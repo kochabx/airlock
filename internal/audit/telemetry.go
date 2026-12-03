@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"airlock/internal/broker"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.opentelemetry.io/otel"
@@ -19,7 +20,6 @@ import (
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
-	"airlock/internal/broker"
 )
 
 // TelemetryOptions selects the exporters: OTLP push (traces and metrics)

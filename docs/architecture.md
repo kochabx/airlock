@@ -10,10 +10,10 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 | 2 | Fail-Closed 审计 | audit | 每个调用一条事件；`auditFailure: block` 时写入失败即扣留结果 |
 | 3 | 粗粒度配额 | connector | 全局、租户、主体三个维度，在任何解析、策略和数据库操作之前拒绝超额请求 |
 | 4 | 计划装载 | approval | 把 `gateway.execute_plan` 还原为计划中的工具调用 |
-| 5 | 能力解析 | capability | 按调用者的租户和角色视图解析工具、资源、提示词；校验参数 Schema；`routeByArg` 工具解析目标 server、凭据和可信环境 |
+| 5 | 能力解析 | exports | 按调用者的租户和角色视图解析工具、资源、提示词；按 `paramLocks` 拒绝或覆写锁定参数后校验参数 Schema；`routeByArg` 工具解析目标 upstream、凭据和可信环境 |
 | 6 | 工具配额 | connector | 按工具限流（需要先解析出绑定） |
 | 7 | 规范化 | canonicalizer | Shell、MySQL、K8s Manifest/Patch、PromQL/LogQL、Redis 命令和 K8s GVR 转为结构化事实；从资产库补全环境与等级 |
-| 8 | 策略决策 | policy | 四层 OPA 单调合并；执行 Obligations（强制参数、未知必填义务 Fail-Closed） |
+| 8 | 策略决策 | policy | 四层 OPA 单调合并；执行 Obligations（强制参数；与静态 `paramLocks` 冲突或未知必填义务均 Fail-Closed） |
 | 9 | 取证 | audit | 策略要求时，先把原始参数用 HPKE 封装写入取证库 |
 | 10 | 风险闸门 | approval | 写操作生成带 `plan_hash` 的计划（可附 Dry-Run 差异）；执行时校验哈希、会签、写意图审计、CAS 领取 |
 | 11 | 出口治理 | egress | 结构化脱敏（含多文档 YAML）、DLP、会话假名化、控制符清洗、提示词注入检测（打标或按义务扣留）与信封、首尾预算截断，以及 `post_call` Hook；进度消息经同一套脱敏后才转发 |
@@ -28,7 +28,7 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 |---|---|
 | app | 组装根：装配网关、运行时快照与热重载、指纹与锁同步、`check` 体检、策略 Shadow 与 Bundle 服务 |
 | broker | 领域模型、Ports 接口（含 `CapabilityCatalog`、`PlanDesk`）、Pipeline、描述指纹；只依赖标准库 |
-| capability | 工具、资源、提示词目录；租户视图；Schema 校验 |
+| exports | 工具、资源、提示词目录；租户视图；Schema 校验 |
 | ingress | stdio / Streamable HTTP；多 Token、OIDC JWT、mTLS 认证；按主体过滤列表；审批 HTTP 接口 |
 | canonicalizer | `mvdan.cc/sh` Shell 语法树、TiDB parser（MySQL 8.0）、K8s Manifest/Patch 逃逸信号、Prometheus PromQL 解析与 LogQL 选择器、Redis 命令分类、YAML 资产库 |
 | policy | 平台红线、环境资产、租户 RBAC、自定义与插件四层；签名 Bundle、热切换、Shadow 对比、Rego 测试 |
@@ -46,9 +46,9 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 
 ## 能力暴露：规则与锁文件
 
-`capabilities.yaml` 中的 `rules` 按后端用通配符批量暴露下游工具，工具说明和 Schema 来自 `capabilities.yaml` 旁边的锁文件（`*.lock.yaml`）。锁文件由 `airlock capability sync --write` 生成，记录每个工具的完整描述及其 SHA-256。`controlplane.Load` 读取锁文件时会重新计算指纹，手动改过的锁文件会被拒绝。随后把规则展开为普通工具，展开结果带固定指纹，并改为拒绝 Schema 之外的参数。合并顺序：显式 `tools:` 优先，其次按规则先后，`risk: unknown` 表示永不暴露，未命中任何规则的工具一律隐藏。连接器在启动时和每次调用前比对下游实际描述与固定指纹，不一致时拒绝启动或暂停该 server。锁文件同时纳入热加载监视。
+`exports.yaml` 中的 `rules` 按后端用通配符批量暴露下游工具，工具说明和 Schema 来自 `exports.yaml` 旁边的锁文件（`*.lock.yaml`）。锁文件由 `airlock exports sync --write` 生成，记录每个工具的完整描述及其 SHA-256。`controlplane.Load` 读取锁文件时会重新计算指纹，手动改过的锁文件会被拒绝。随后把规则展开为普通工具，展开结果带固定指纹，并改为拒绝 Schema 之外的参数。合并顺序：显式 `tools:` 优先，其次按规则先后，`risk: unknown` 表示永不暴露，未命中任何规则的工具一律隐藏。连接器在启动时和每次调用前比对下游实际描述与固定指纹，不一致时拒绝启动或暂停该 server。锁文件同时纳入热加载监视。
 
-规则可以用 `routeByArg` 把一个暴露工具路由到多个 server（如多集群）。展开时要求同名工具在每个目标 server 上的锁定描述完全一致，并把路由参数作为必填枚举注入暴露的 Schema。调用时，能力解析阶段按参数值把绑定改写为目标 server 和目标凭据，并把目标环境记入 `facts.route`；策略输入的 `env` 优先采用它。`strip: true` 的路由参数在转发前去掉。
+规则可以用 `routeByArg` 把一个暴露工具路由到多个 upstream（如多集群）。展开时要求同名工具在每个目标 upstream 上的锁定描述完全一致，并把路由参数作为必填枚举注入暴露的 Schema。调用时，能力解析阶段按参数值把绑定改写为目标 upstream 和目标凭据，并把目标环境记入 `facts.route`；策略输入的 `env` 优先采用它。`strip: true` 的路由参数在转发前去掉。
 
 ## 命名约定
 
@@ -98,7 +98,7 @@ HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的�
 ## MCP 连接器
 
 - **指纹校验缓存**：一次校验在 `schemaCheckSeconds`（默认 30 秒）内有效，并发调用通过 `singleflight` 共用同一次 `tools/list`。收到下游的 `tools/list_changed` 通知时立即重新校验；后台也会低频巡检。设为 `-1` 则每次调用都校验。
-- **漂移暂停与多副本同步**：发现漂移后暂停整个 server（该 server 的所有工具调用都返回 `tool_paused`），并通过 `DriftStore` 广播：配置 Redis 时写入 `airlock:drift:<server>` 并在 `airlock:drift` 频道发布，其他副本收到后立即暂停同一 server；新启动的副本也会读取现有标记。标记记录它针对的锁定指纹，锁文件更新后旧标记自动作废并清除；管理员复核后可调用 `POST /admin/servers/{server}/resume` 清除标记，仍在漂移的工具会在下次校验时再次暂停。
+- **漂移暂停与多副本同步**：发现漂移后暂停整个 upstream（该 upstream 的所有工具调用都返回 `tool_paused`），并通过 `DriftStore` 广播：配置 Redis 时写入 `airlock:drift:upstream:<upstream>` 并在 `airlock:drift` 频道发布，其他副本收到后立即暂停同一 server；新启动的副本也会读取现有标记。标记记录它针对的锁定指纹，锁文件更新后旧标记自动作废并清除；管理员复核后可调用 `POST /admin/upstreams/{upstream}/resume` 清除标记，仍在漂移的工具会在下次校验时再次暂停。
 - **进度转发**：Agent 请求带 `progressToken` 时，连接器给下游发一个网关生成的 token，并把下游的 `notifications/progress` 经出口脱敏后转发给 Agent。SDK 会先交付响应、后处理排在它前面的通知，所以 token 在调用结束后再保留 2 秒，以免丢掉最后几条进度。
 - **并发与会话**：并发槽位由 `maxConcurrency` 配置（默认 32）。下游返回的 JSON-RPC 错误、单个 HTTP 请求超时都不会关闭共享会话；只有连接真正断开，或 stdio 子进程在超时后被强制结束时，才会重建会话。
 - **按调用注入凭据**：HTTP MCP 后端把当次调用的 `SecretLease` 放进该请求的认证头，覆盖静态 `secretEnv`。规则可以设置 `secretRef`，让同一个下游的读规则用只读 Token、写规则用写 Token。写凭据只在审批通过、进入执行时才申请。
@@ -113,6 +113,7 @@ HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的�
 - **ID**：`trace_id`、计划 ID 都使用按时间排序的 UUIDv7。
 - **内存擦除**：以 `GOEXPERIMENT=runtimesecret` 构建时，凭据签发在 `runtime/secret.Do` 内执行，返回后擦除用过的栈和寄存器（linux/amd64、linux/arm64）。默认构建只清零网关持有的字节缓冲；已转为 `string` 的值无法原地清零。
 - **日志**：设置 `logFile` 后，通过 `slog.NewMultiHandler` 同时写入 stderr 和该文件。
+- **stdio stderr**：`connector` 接管 stdio 子进程的 `stderr`，单行 4KB 截断、令牌桶限流（20 行/秒，突发 50），再调用注入的 `Scrub func(string) string`（由 `internal/app` 注入 `egress` 标准 DLP，`connector` 不依赖 `egress`）后写入 `slog.Warn`（`upstream` 标签）与每个 upstream 100 行的环形缓冲；未注入脱敏函数时整行扣留。缓冲经 `GET /admin/status` 的 `upstreams[].stderr` 与 `airlock status` 透出；子进程重启后保留，便于排查崩溃循环。
 
 ## 诊断
 

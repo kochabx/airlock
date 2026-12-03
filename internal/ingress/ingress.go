@@ -13,8 +13,8 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"airlock/internal/broker"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const Version = "0.2.0"

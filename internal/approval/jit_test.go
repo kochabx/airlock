@@ -120,12 +120,12 @@ func TestJITWindowLifecycle(t *testing.T) {
 }
 
 func TestJITServerScope(t *testing.T) {
-	g := Grant{State: GrantActive, Subject: "sre-bot", Environment: "production", Servers: []string{"k8s-prod"}, Expires: time.Now().Add(time.Hour)}
+	g := Grant{State: GrantActive, Subject: "sre-bot", Environment: "production", Upstreams: []string{"k8s-prod"}, Expires: time.Now().Add(time.Hour)}
 	call := jitCall("sre-bot", "production", "")
 	if !g.Covers(call, time.Now()) {
 		t.Fatal("server scope not matched")
 	}
-	call.Facts["route"] = map[string]any{"server": "k8s-dev", "environment": "production"}
+	call.Facts["route"] = map[string]any{"upstream": "k8s-dev", "environment": "production"}
 	if g.Covers(call, time.Now()) {
 		t.Fatal("routed call to another server matched")
 	}

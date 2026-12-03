@@ -10,8 +10,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"airlock/internal/broker"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestBreakerStates(t *testing.T) {
@@ -92,7 +92,7 @@ func TestBreakerFastFailsDeadDownstream(t *testing.T) {
 		handler.ServeHTTP(w, r)
 	}))
 	defer httpServer.Close()
-	source := NewMCP(Server{Transport: "http", URL: httpServer.URL, CircuitBreaker: &BreakerSettings{FailureThreshold: 2, OpenSeconds: 1}})
+	source := NewMCP(Upstream{Transport: "http", Endpoint: httpServer.URL, CircuitBreaker: &BreakerSettings{FailureThreshold: 2, OpenSeconds: 1}})
 	if err := source.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}

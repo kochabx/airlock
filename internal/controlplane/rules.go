@@ -13,24 +13,24 @@ import (
 	"slices"
 	"strings"
 
-	"go.yaml.in/yaml/v3"
 	"airlock/internal/broker"
+	"go.yaml.in/yaml/v3"
 )
 
 // Rule exposes every locked downstream tool of one backend whose name
 // matches Match and not Exclude, inheriting description and schemas from
-// capabilities.lock.yaml. Explicit tools with the same exposed name take precedence;
+// exports.lock.yaml. Explicit tools with the same exposed name take precedence;
 // earlier rules win over later ones; unmatched tools stay hidden.
 type Rule struct {
 	// Name labels the rule in errors and logs.
 	Name         string      `json:"name"`
-	Server       string      `json:"server" validate:"required_without=RouteByArg,excluded_with=RouteByArg"`
+	Upstream     string      `json:"upstream" validate:"required_without=RouteByArg,excluded_with=RouteByArg"`
 	RouteByArg   *RouteByArg `json:"routeByArg"`
 	Prefix       string      `json:"prefix"`
 	Match        []string    `json:"match" validate:"required,min=1,dive,required"`
 	Exclude      []string    `json:"exclude"`
 	Risk         string      `json:"risk" validate:"oneof=read write unknown"`
-	Scope        string      `json:"scope" validate:"omitempty,oneof=namespace backend"`
+	Scope        string      `json:"scope" validate:"omitempty,oneof=namespace upstream"`
 	Approval     bool        `json:"approval"`
 	Impact       string      `json:"impact"`
 	Roles        []string    `json:"roles"`
@@ -54,6 +54,10 @@ type Rule struct {
 	DryRunTool string         `json:"dryRunTool"`
 	DryRunArgs map[string]any `json:"dryRunArgs"`
 	StatusTool string         `json:"statusTool"`
+	// ParamLocks and ParamLockMode apply to every tool the rule exposes
+	// (see Tool.ParamLocks).
+	ParamLocks    map[string]any `json:"paramLocks"`
+	ParamLockMode string         `json:"paramLockMode" validate:"omitempty,oneof=reject override"`
 }
 
 // RouteByArg exposes one tool per downstream tool name and sends each call
@@ -69,7 +73,7 @@ type RouteByArg struct {
 
 // RouteTarget is where one routing value leads.
 type RouteTarget struct {
-	Server      string `json:"server" validate:"required"`
+	Upstream    string `json:"upstream" validate:"required"`
 	Environment string `json:"environment"`
 	SecretRef   string `json:"secretRef"`
 }
@@ -77,13 +81,13 @@ type RouteTarget struct {
 var routeArg = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 
 // Servers returns every server the rule reads from.
-func (r Rule) Servers() []string {
+func (r Rule) Upstreams() []string {
 	if r.RouteByArg == nil {
-		return []string{r.Server}
+		return []string{r.Upstream}
 	}
 	var out []string
 	for _, key := range slices.Sorted(maps.Keys(r.RouteByArg.Targets)) {
-		if server := r.RouteByArg.Targets[key].Server; !slices.Contains(out, server) {
+		if server := r.RouteByArg.Targets[key].Upstream; !slices.Contains(out, server) {
 			out = append(out, server)
 		}
 	}
@@ -116,7 +120,7 @@ func (r Rule) checkRoute() error {
 func (r Rule) ExposedName(downstream string) string {
 	prefix := r.Prefix
 	if prefix == "" {
-		prefix = r.Server + "."
+		prefix = r.Upstream + "."
 	}
 	return prefix + downstream
 }
@@ -152,23 +156,23 @@ func (t LockedTool) Descriptor() broker.Descriptor {
 	return broker.Descriptor{Name: t.Name, Description: t.Description, Annotations: t.Annotations, InputSchema: t.InputSchema, OutputSchema: t.OutputSchema}
 }
 
-// Lock is capabilities.lock.yaml: the reviewed descriptors of rule-exposed tools.
+// Lock is exports.lock.yaml: the reviewed descriptors of rule-exposed tools.
 type Lock struct {
-	Version int                     `json:"version"`
-	Servers map[string]LockedServer `json:"servers"`
+	Version   int                       `json:"version"`
+	Upstreams map[string]LockedUpstream `json:"upstreams"`
 }
 
-type LockedServer struct {
+type LockedUpstream struct {
 	Tools []LockedTool `json:"tools"`
 }
 
 const LockVersion = 1
 
 // LockPath returns the lock file that belongs to a tools file:
-// capabilities.yaml -> capabilities.lock.yaml.
-func LockPath(capabilitiesFile string) string {
-	ext := filepath.Ext(capabilitiesFile)
-	return strings.TrimSuffix(capabilitiesFile, ext) + ".lock" + ext
+// exports.yaml -> exports.lock.yaml.
+func LockPath(exportsFile string) string {
+	ext := filepath.Ext(exportsFile)
+	return strings.TrimSuffix(exportsFile, ext) + ".lock" + ext
 }
 
 // readRooted reads a file through an os.Root on its directory, so symlinks
@@ -192,14 +196,14 @@ func ReadLock(file string) (*Lock, error) {
 	if lock.Version != LockVersion {
 		return nil, fmt.Errorf("%s: unsupported lock version %d", file, lock.Version)
 	}
-	for backend, locked := range lock.Servers {
+	for backend, locked := range lock.Upstreams {
 		for _, tool := range locked.Tools {
 			sum, err := broker.Fingerprint(tool.Descriptor())
 			if err != nil {
 				return nil, err
 			}
 			if sum != tool.SHA256 {
-				return nil, fmt.Errorf("%s: %s/%s fingerprint does not match its descriptor; run `airlock capability sync --write`", file, backend, tool.Name)
+				return nil, fmt.Errorf("%s: %s/%s fingerprint does not match its descriptor; run `airlock exports sync --write`", file, backend, tool.Name)
 			}
 		}
 	}
@@ -209,9 +213,9 @@ func ReadLock(file string) (*Lock, error) {
 // Marshal encodes the lock deterministically with the same camelCase keys
 // it is read with (backends and tools sorted).
 func (l *Lock) Marshal() ([]byte, error) {
-	for name, b := range l.Servers {
+	for name, b := range l.Upstreams {
 		slices.SortFunc(b.Tools, func(a, b LockedTool) int { return strings.Compare(a.Name, b.Name) })
-		l.Servers[name] = b
+		l.Upstreams[name] = b
 	}
 	encoded, err := json.Marshal(l, json.Deterministic(true))
 	if err != nil {
@@ -222,7 +226,7 @@ func (l *Lock) Marshal() ([]byte, error) {
 		return nil, err
 	}
 	var out bytes.Buffer
-	out.WriteString("# Generated by `airlock capability sync --write`. Review changes before committing.\n")
+	out.WriteString("# Generated by `airlock exports sync --write`. Review changes before committing.\n")
 	encoder := yaml.NewEncoder(&out)
 	encoder.SetIndent(2)
 	if err := encoder.Encode(generic); err != nil {
@@ -262,7 +266,7 @@ func DiffLocks(old, next *Lock) []string {
 		if l == nil {
 			return out
 		}
-		for backend, b := range l.Servers {
+		for backend, b := range l.Upstreams {
 			for _, t := range b.Tools {
 				out[backend+"/"+t.Name] = t.SHA256
 			}
@@ -310,19 +314,19 @@ func ExpandRules(rules []Rule, lock *Lock, explicit map[string]bool) ([]Tool, er
 		taken = map[string]bool{}
 	}
 	for i, rule := range rules {
-		servers := rule.Servers()
+		servers := rule.Upstreams()
 		indexes := make([]map[string]LockedTool, len(servers))
 		for j, server := range servers {
-			locked, ok := lock.Servers[server]
+			locked, ok := lock.Upstreams[server]
 			if !ok {
-				return nil, fmt.Errorf("rule %d: server %q is not in the lock file; run `airlock capability sync --write`", i+1, server)
+				return nil, fmt.Errorf("rule %d: upstream %q is not in the lock file; run `airlock exports sync --write`", i+1, server)
 			}
 			indexes[j] = map[string]LockedTool{}
 			for _, t := range locked.Tools {
 				indexes[j][t.Name] = t
 			}
 		}
-		for _, downstream := range lock.Servers[servers[0]].Tools {
+		for _, downstream := range lock.Upstreams[servers[0]].Tools {
 			if !rule.Matches(downstream.Name) {
 				continue
 			}
@@ -339,10 +343,10 @@ func ExpandRules(rules []Rule, lock *Lock, explicit map[string]bool) ([]Tool, er
 			for j, server := range servers[1:] {
 				other, ok := indexes[j+1][downstream.Name]
 				if !ok {
-					return nil, fmt.Errorf("rule %d: %s exists on %s but not on %s; align server versions and run `airlock capability sync --write`", i+1, downstream.Name, servers[0], server)
+					return nil, fmt.Errorf("rule %d: %s exists on %s but not on %s; align server versions and run `airlock exports sync --write`", i+1, downstream.Name, servers[0], server)
 				}
 				if other.SHA256 != downstream.SHA256 {
-					return nil, fmt.Errorf("rule %d: %s differs between %s and %s; align server versions and run `airlock capability sync --write`", i+1, downstream.Name, servers[0], server)
+					return nil, fmt.Errorf("rule %d: %s differs between %s and %s; align server versions and run `airlock exports sync --write`", i+1, downstream.Name, servers[0], server)
 				}
 			}
 			schema := closedSchema(downstream.InputSchema)
@@ -359,14 +363,15 @@ func ExpandRules(rules []Rule, lock *Lock, explicit map[string]bool) ([]Tool, er
 			impact := rule.Impact
 			if rule.Risk == "write" && impact == "" {
 				first, _, _ := strings.Cut(description, "\n")
-				impact = fmt.Sprintf("Runs %s on %s: %s", downstream.Name, rule.Server, truncate(first, 200))
+				impact = fmt.Sprintf("Runs %s on %s: %s", downstream.Name, rule.Upstream, truncate(first, 200))
 			}
 			tools = append(tools, Tool{
-				Name: name, Description: description, Server: servers[0], Tool: downstream.Name, Route: rule.RouteByArg,
+				Name: name, Description: description, Upstream: servers[0], Tool: downstream.Name, Route: rule.RouteByArg,
 				Risk: rule.Risk, Scope: rule.Scope, Approval: rule.Approval, Impact: impact, Roles: rule.Roles, Tenants: rule.Tenants,
 				Timeout: rule.Timeout, Retries: rule.Retries, Concurrency: rule.Concurrency, Rate: rule.Rate,
 				MaxBytes: rule.MaxBytes, MaxLines: rule.MaxLines, MaxTokens: rule.MaxTokens, RedactFields: rule.RedactFields, Canonical: rule.Canonical, SecretRef: rule.SecretRef,
 				DryRunTool: rule.DryRunTool, DryRunArgs: rule.DryRunArgs, StatusTool: rule.StatusTool,
+				ParamLocks: rule.ParamLocks, ParamLockMode: rule.ParamLockMode,
 				InputSchema: schema, SchemaSHA256: downstream.SHA256,
 			})
 		}

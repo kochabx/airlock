@@ -11,13 +11,13 @@ import (
 )
 
 // Server configures one downstream.
-type Server struct {
+type Upstream struct {
 	CAFile string
 	// CertFile/KeyFile present a reloading client certificate (mTLS).
 	CertFile, KeyFile string
 	Timeout           int
 	Transport         string // stdio | http
-	URL               string
+	Endpoint          string
 	SecretEnv         string
 	Header            string
 	Command           string

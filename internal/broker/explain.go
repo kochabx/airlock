@@ -38,6 +38,8 @@ var byReason = map[string]code{
 	"invalid_plan":             {"plan_unavailable", "The plan ID is invalid, expired or not yours; create a new plan.", false},
 	"plan_drift":               planInvalidated,
 	"forced_args_changed":      planInvalidated,
+	"param_locked":             {"param_locked", "This argument is fixed by the gateway; omit it or pass the const value from the tool schema.", false},
+	"forced_args_conflict":     policyError,
 	"canonicalize_rejected":    {"command_rejected", "Use one plain command without variable expansion, command substitution or eval.", false},
 	"canonicalize_error":       {"command_rejected", "The command could not be analyzed; simplify it.", false},
 	"change_freeze":            changeWindow,

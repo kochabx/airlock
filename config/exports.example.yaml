@@ -1,7 +1,7 @@
 tools:
   - name: k8s.list_pods
     description: List pods in an authorized namespace.
-    server: k8s
+    upstream: k8s
     tool: pods_list_in_namespace
     risk: read
     inputSchema:
@@ -13,7 +13,7 @@ tools:
       additionalProperties: false
   - name: k8s.get_pod
     description: Get a named pod in an authorized namespace.
-    server: k8s
+    upstream: k8s
     tool: pods_get
     risk: read
     inputSchema:
@@ -25,7 +25,7 @@ tools:
       additionalProperties: false
   - name: k8s.list_events
     description: List events in an authorized namespace.
-    server: k8s
+    upstream: k8s
     tool: events_list
     risk: read
     inputSchema:

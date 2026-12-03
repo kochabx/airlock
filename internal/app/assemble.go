@@ -8,9 +8,9 @@ import (
 
 	"airlock/internal/broker"
 	"airlock/internal/canonicalizer"
-	"airlock/internal/capability"
 	"airlock/internal/connector"
 	"airlock/internal/controlplane"
+	"airlock/internal/exports"
 	"airlock/internal/plugin"
 )
 
@@ -65,20 +65,20 @@ func ApplyPlugins(cfg controlplane.Config) (controlplane.Config, []plugin.Loaded
 		return cfg, nil, err
 	}
 	existing := map[string]bool{}
-	for name := range cfg.Servers {
+	for name := range cfg.Upstreams {
 		existing[name] = true
 	}
 	refs := make([]plugin.ToolRef, len(cfg.Tools))
 	for i, t := range cfg.Tools {
-		refs[i] = plugin.ToolRef{Name: t.Name, Server: t.Server, Risk: t.Risk, SchemaSHA256: t.SchemaSHA256, InputSchema: t.InputSchema, RedactFields: t.RedactFields}
+		refs[i] = plugin.ToolRef{Name: t.Name, Upstream: t.Upstream, Risk: t.Risk, SchemaSHA256: t.SchemaSHA256, InputSchema: t.InputSchema, RedactFields: t.RedactFields}
 	}
 	backends, refs, err := plugin.Overlay(existing, refs, plugins)
 	if err != nil {
 		return cfg, nil, err
 	}
-	cfg.Servers = maps.Clone(cfg.Servers)
+	cfg.Upstreams = maps.Clone(cfg.Upstreams)
 	for name, b := range backends {
-		cfg.Servers[name] = controlplane.Server{Transport: b.Transport, Command: b.Command, Args: b.Args, URL: b.URL, SecretEnv: b.Credential}
+		cfg.Upstreams[name] = controlplane.Upstream{Transport: b.Transport, Command: b.Command, Args: b.Args, Endpoint: b.Endpoint, SecretEnv: b.Credential}
 	}
 	tools := make([]controlplane.Tool, len(cfg.Tools))
 	for i, t := range cfg.Tools {
@@ -89,23 +89,24 @@ func ApplyPlugins(cfg controlplane.Config) (controlplane.Config, []plugin.Loaded
 	return cfg, plugins, nil
 }
 
-func compileCatalog(cfg controlplane.Config) (*capability.Catalog, error) {
-	spec := capability.Spec{Servers: map[string]bool{}}
-	for name := range cfg.Servers {
-		spec.Servers[name] = true
+func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
+	spec := exports.Spec{Upstreams: map[string]bool{}}
+	for name := range cfg.Upstreams {
+		spec.Upstreams[name] = true
 	}
 	for _, t := range cfg.Tools {
-		tool := capability.Tool{
-			Name: t.Name, Description: t.Description, Server: t.Server, Tool: t.Tool, Risk: t.Risk, Scope: t.Scope, Impact: t.Impact,
+		tool := exports.Tool{
+			Name: t.Name, Description: t.Description, Upstream: t.Upstream, Tool: t.Tool, Risk: t.Risk, Scope: t.Scope, Impact: t.Impact,
 			Approval: t.Approval, SchemaSHA256: t.SchemaSHA256, SecretRef: t.SecretRef,
 			Roles: t.Roles, Tenants: t.Tenants, InputSchema: t.InputSchema,
 			DryRunTool: t.DryRunTool, DryRunArgs: t.DryRunArgs, StatusTool: t.StatusTool,
-			Limits: capability.Limits{Timeout: t.Timeout, Retries: t.Retries, Concurrency: t.Concurrency, Rate: t.Rate, MaxBytes: t.MaxBytes, MaxLines: t.MaxLines, MaxTokens: t.MaxTokens, RedactFields: t.RedactFields},
+			ParamLocks: t.ParamLocks, ParamLockMode: t.ParamLockMode,
+			Limits: exports.Limits{Timeout: t.Timeout, Retries: t.Retries, Concurrency: t.Concurrency, Rate: t.Rate, MaxBytes: t.MaxBytes, MaxLines: t.MaxLines, MaxTokens: t.MaxTokens, RedactFields: t.RedactFields},
 		}
 		if r := t.Route; r != nil {
 			route := &broker.Route{Arg: r.Arg, Strip: r.Strip, Targets: map[string]broker.RouteTarget{}}
 			for key, target := range r.Targets {
-				route.Targets[key] = broker.RouteTarget{Server: target.Server, Environment: target.Environment, SecretRef: target.SecretRef}
+				route.Targets[key] = broker.RouteTarget{Upstream: target.Upstream, Environment: target.Environment, SecretRef: target.SecretRef}
 			}
 			tool.Route = route
 		}
@@ -115,17 +116,17 @@ func compileCatalog(cfg controlplane.Config) (*capability.Catalog, error) {
 		spec.Tools = append(spec.Tools, tool)
 	}
 	for _, r := range cfg.Resources {
-		spec.Resources = append(spec.Resources, capability.Resource{Name: r.Name, Description: r.Description, Server: r.Server, URITemplate: r.URITemplate, Allow: r.Allow, MaxBytes: r.MaxBytes, Roles: r.Roles, Tenants: r.Tenants})
+		spec.Resources = append(spec.Resources, exports.Resource{Name: r.Name, Description: r.Description, Upstream: r.Upstream, URITemplate: r.URITemplate, Allow: r.Allow, MaxBytes: r.MaxBytes, Roles: r.Roles, Tenants: r.Tenants})
 	}
 	for _, p := range cfg.Prompts {
-		spec.Prompts = append(spec.Prompts, capability.Prompt{Name: p.Name, Description: p.Description, Server: p.Server, Prompt: p.Prompt, Roles: p.Roles, Tenants: p.Tenants})
+		spec.Prompts = append(spec.Prompts, exports.Prompt{Name: p.Name, Description: p.Description, Upstream: p.Upstream, Prompt: p.Prompt, Roles: p.Roles, Tenants: p.Tenants})
 	}
-	return capability.Compile(spec)
+	return exports.Compile(spec)
 }
 
-func serverSettings(b controlplane.Server) connector.Server {
-	out := connector.Server{
-		CAFile: b.CAFile, CertFile: b.CertFile, KeyFile: b.KeyFile, Timeout: b.Timeout, Transport: b.Transport, URL: b.URL, SecretEnv: b.SecretEnv, Header: b.Header,
+func upstreamSettings(b controlplane.Upstream) connector.Upstream {
+	out := connector.Upstream{
+		CAFile: b.CAFile, CertFile: b.CertFile, KeyFile: b.KeyFile, Timeout: b.Timeout, Transport: b.Transport, Endpoint: b.Endpoint, SecretEnv: b.SecretEnv, Header: b.Header,
 		Command: b.Command, Args: b.Args, PassEnv: b.PassEnv,
 		MaxConcurrency: b.MaxConcurrency, SchemaCheckSeconds: b.SchemaCheckSeconds, MaxResponseBytes: b.MaxResponseBytes,
 	}

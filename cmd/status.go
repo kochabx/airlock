@@ -8,8 +8,8 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/spf13/cobra"
 	"airlock/internal/app"
+	"github.com/spf13/cobra"
 )
 
 // statusCommand shows a running gateway's downstream health, circuit
@@ -17,6 +17,7 @@ import (
 func statusCommand() *cobra.Command {
 	var base, tokenEnv, caFile string
 	var asJSON bool
+	var tail int
 	c := &cobra.Command{
 		Use: "status", Short: "Show downstream health, circuit breakers, drift pauses and lock version of a running gateway", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -39,8 +40,8 @@ func statusCommand() *cobra.Command {
 			}
 			fmt.Fprintln(out)
 			w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(w, "SERVER\tTRANSPORT\tHEALTH\tCIRCUIT\tDRIFT\tPINS")
-			for _, s := range status.Servers {
+			fmt.Fprintln(w, "UPSTREAM\tTRANSPORT\tHEALTH\tCIRCUIT\tDRIFT\tPINS")
+			for _, s := range status.Upstreams {
 				health, drift := "ok", "-"
 				if !s.Healthy {
 					health = "DOWN (" + s.Error + ")"
@@ -50,12 +51,26 @@ func statusCommand() *cobra.Command {
 				}
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\n", s.Name, s.Transport, health, s.Circuit, drift, s.Pins)
 			}
-			return w.Flush()
+			if err := w.Flush(); err != nil {
+				return err
+			}
+			for _, s := range status.Upstreams {
+				if tail <= 0 || s.Stderr == nil || len(s.Stderr.Lines) == 0 && s.Stderr.Dropped == 0 {
+					continue
+				}
+				lines := s.Stderr.Lines[max(0, len(s.Stderr.Lines)-tail):]
+				fmt.Fprintf(out, "\nstderr %s (last %d of %d kept lines, %d dropped, %d truncated)\n", s.Name, len(lines), len(s.Stderr.Lines), s.Stderr.Dropped, s.Stderr.Truncated)
+				for _, l := range lines {
+					fmt.Fprintf(out, "  %s  %s\n", l.Time.Local().Format(time.TimeOnly), l.Line)
+				}
+			}
+			return nil
 		},
 	}
 	c.Flags().StringVar(&base, "url", os.Getenv("AIRLOCK_URL"), "Gateway base URL (or AIRLOCK_URL)")
 	c.Flags().StringVar(&tokenEnv, "token-env", "AIRLOCK_ADMIN_TOKEN", "Environment variable holding the admin token")
 	c.Flags().StringVar(&caFile, "ca-file", "", "CA bundle for the gateway's TLS certificate")
 	c.Flags().BoolVar(&asJSON, "json", false, "Print the raw JSON response")
+	c.Flags().IntVar(&tail, "stderr-lines", 10, "Scrubbed stderr lines to show per stdio upstream (0 hides them)")
 	return c
 }

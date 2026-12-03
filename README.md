@@ -10,32 +10,32 @@ airlock 是面向运维场景的通用 MCP 安全网关（Go 1.27）。任何标
 
 以集群内单实例 `kubernetes-mcp-server` 为例（部署清单见 [deploy/kubernetes-mcp](deploy/kubernetes-mcp/README.md)）。这个服务本身不持有任何凭据：只读调用使用 `k8s-ro` 账号的短期 Token，写调用在审批通过后才使用 `k8s-rw` 账号的短期 Token，均由 airlock 按调用签发。
 
-1. **配 server**（`config/servers.k8s-mcp.example.yaml`）：
+1. **配 upstream**（`config/upstreams.k8s-mcp.example.yaml`）：
 
    ```yaml
-   servers:
-     k8s: {transport: http, url: http://k8s-mcp.mcp-system.svc.cluster.local:8080/mcp}
+   upstreams:
+     k8s: {transport: http, endpoint: http://k8s-mcp.mcp-system.svc.cluster.local:8080/mcp}
    ```
 
-2. **写规则**（`config/capabilities.k8s-mcp.example.yaml`）。用通配符批量暴露，不用逐个手写工具和 Schema：
+2. **写规则**（`config/exports.k8s-mcp.example.yaml`）。用通配符批量暴露，不用逐个手写工具和 Schema：
 
    ```yaml
    rules:
-     - {server: k8s, match: ["pods_exec", "resources_delete"], risk: unknown}   # 永不暴露
-     - {server: k8s, match: ["resources_scale", "resources_create_or_update", "pods_delete", "pods_run"], risk: write, scope: backend, secretRef: "exec:k8s-rw", roles: [sre], approval: true}
-     - {server: k8s, match: ["*"], exclude: ["*secret*", "configuration_view"], risk: read, scope: backend, secretRef: "exec:k8s-ro", roles: [observer, dev, sre]}
+     - {upstream: k8s, match: ["pods_exec", "resources_delete"], risk: unknown}   # 永不暴露
+     - {upstream: k8s, match: ["resources_scale", "resources_create_or_update", "pods_delete", "pods_run"], risk: write, scope: upstream, secretRef: "exec:k8s-rw", roles: [sre], approval: true}
+     - {upstream: k8s, match: ["*"], exclude: ["*secret*", "configuration_view"], risk: read, scope: upstream, secretRef: "exec:k8s-ro", roles: [observer, dev, sre]}
    ```
 
-   暴露名为 `<server>.<下游工具名>`（可用 `prefix` 改）。同名的显式 `tools:` 条目优先；多条规则命中同一工具时，排在前面的规则生效（所以永不暴露和写工具的规则写在前面）；`risk: unknown` 表示永不暴露；没有被任何规则命中的工具一律隐藏。规则暴露的工具会拒绝 Schema 之外的参数。
+   暴露名为 `<upstream>.<下游工具名>`（可用 `prefix` 改）。同名的显式 `tools:` 条目优先；多条规则命中同一工具时，排在前面的规则生效（所以永不暴露和写工具的规则写在前面）；`risk: unknown` 表示永不暴露；没有被任何规则命中的工具一律隐藏。规则暴露的工具会拒绝 Schema 之外的参数。
 
 3. **锁定下游描述**：
 
    ```sh
-   airlock capability sync -c config/gateway.k8s-mcp.example.yaml          # 查看新增、变更、移除
-   airlock capability sync -c config/gateway.k8s-mcp.example.yaml --write  # 审查后写入 capabilities.k8s-mcp.example.lock.yaml
+   airlock exports sync -c config/airlock.k8s-mcp.example.yaml          # 查看新增、变更、移除
+   airlock exports sync -c config/airlock.k8s-mcp.example.yaml --write  # 审查后写入 exports.k8s-mcp.example.lock.yaml
    ```
 
-   `sync` 调用下游的 `tools/list`，按规则筛选，记录每个工具的完整描述（名称、说明、注解、输入输出 Schema）及其 SHA-256，写入 `capabilities.yaml` 旁边的 `*.lock.yaml`。网关只暴露锁文件里记录的工具。启动时和运行时一旦发现下游描述与锁文件不一致，就拒绝启动或暂停该工具。手动改过的锁文件会因指纹不符被拒绝。CI 中可用 `sync --diff`：锁文件过期时返回非零退出码。
+   `sync` 调用下游的 `tools/list`，按规则筛选，记录每个工具的完整描述（名称、说明、注解、输入输出 Schema）及其 SHA-256，写入 `exports.yaml` 旁边的 `*.lock.yaml`。网关只暴露锁文件里记录的工具。启动时和运行时一旦发现下游描述与锁文件不一致，就拒绝启动或暂停该工具。手动改过的锁文件会因指纹不符被拒绝。CI 中可用 `sync --diff`：锁文件过期时返回非零退出码。
 
 示例锁文件是用 `kubernetes-mcp-server` v0.1.3 实际生成的。换版本后请重新执行 `sync`。
 
@@ -66,7 +66,7 @@ airlock approval resolve $PLAN_ID --state succeeded
 
 **审批后自动执行与状态查询**：`approval.autoExecute: true` 时，计划一旦达到会签人数（或被破窗批准），网关就在后台以发起计划的身份执行它：重新走一遍策略、计划哈希校验、审计意图和 CAS 领取，所以即使 Agent 同时调用 `gateway.execute_plan` 或多个副本同时收到审批，一个计划也只执行一次。审批接口立即返回，不等待执行。Agent 用只读工具 `gateway.plan_status`（参数 `plan_id`）查询状态（`planned`、`approved`、`executing`、`succeeded`、`failed`、`unknown` 等）、已批准人数和脱敏后的结果摘要（最多 1 KB），只能查自己的计划；计划过期后不可再查。执行在领取前就被拒绝（如策略已变更）时，计划记为 `failed`，摘要里是拒绝原因码。终态都会触发 `succeeded` / `failed` / `unknown` 通知。
 
-**限时提权窗口（JIT）**：故障处理时可以为某个 Agent 开一个限时、限范围的写窗口，窗口内它的写操作不再逐条审批。一名审批人发起（`POST /grants`，或 `airlock approval grant request --subject sre-bot --env production --namespace orders --ttl 1h --reason INC-42`），必须写明主体、环境和至少一个 `namespaces` 或 `servers`，时长 60 秒到 `approval.jitMaxSeconds`（默认 4 小时）。另一名持 `break-glass` 或 `jit-approver` 角色的审批人批准后窗口生效（`grant approve <id> --totp 123456`，TOTP 规则同计划审批）；发起人和窗口主体本人都不能批准。待批准的申请 10 分钟后失效。窗口内命中范围的写调用跳过逐条审批，但强制 `recordForensics`：没有配置 `audit.forensicsFile` 或取证写入失败时调用被拒绝；审计事件带 `jit_grant` 字段。窗口不会放行策略拒绝，也不会绕过要求两人以上会签的操作。`grant revoke <id>` 随时结束窗口；吊销或到期后立即恢复逐条审批，窗口内创建但尚未执行的计划也需要重新审批。窗口和计划存在同一个审批库里，多副本共享。
+**限时提权窗口（JIT）**：故障处理时可以为某个 Agent 开一个限时、限范围的写窗口，窗口内它的写操作不再逐条审批。一名审批人发起（`POST /grants`，或 `airlock approval grant request --subject sre-bot --env production --namespace orders --ttl 1h --reason INC-42`），必须写明主体、环境和至少一个 `namespaces` 或 `upstreams`，时长 60 秒到 `approval.jitMaxSeconds`（默认 4 小时）。另一名持 `break-glass` 或 `jit-approver` 角色的审批人批准后窗口生效（`grant approve <id> --totp 123456`，TOTP 规则同计划审批）；发起人和窗口主体本人都不能批准。待批准的申请 10 分钟后失效。窗口内命中范围的写调用跳过逐条审批，但强制 `recordForensics`：没有配置 `audit.forensicsFile` 或取证写入失败时调用被拒绝；审计事件带 `jit_grant` 字段。窗口不会放行策略拒绝，也不会绕过要求两人以上会签的操作。`grant revoke <id>` 随时结束窗口；吊销或到期后立即恢复逐条审批，窗口内创建但尚未执行的计划也需要重新审批。窗口和计划存在同一个审批库里，多副本共享。
 
 **飞书 / Lark 卡片审批**：配置 `approval.lark`（`domain` 为 `feishu`、`lark` 或私有部署的 https 地址，`appIdEnv`、`appSecretEnv`，`receiveIdType` 为 `chat_id` 或 `open_id`，`receiveId`），并在 `reviewers[]` 上写 `larkOpenId`。新计划会发一张卡片 JSON 2.0 卡片，只显示计划 ID、工具、影响、发起人、会签进度和过期时间，不含工具参数；卡片里有一个表单，包含 6 位 TOTP 输入框（`totpCode`）和批准按钮，拒绝按钮在表单外。网关用自建应用的 WebSocket 长连接接收点击回调，不需要公网回调地址。点击者的 `open_id` 必须对应登记的审批人，批准时校验 TOTP，验证码只经过飞书和网关，不进入 Agent 上下文。审批结果和执行终态都会原地更新同一张卡片，表单在计划决定后消失。卡片上的点击和 HTTP 审批一样记审计。
 
@@ -76,20 +76,22 @@ airlock approval resolve $PLAN_ID --state succeeded
 
 ## stdio 单机示例
 
-`config/gateway.example.yaml` 是最小用法：网关以子进程启动 Kubernetes MCP，只暴露 Pod 列表、Pod 详情和事件列表。完整生产配置见 `config/gateway.production.example.yaml`。
+`config/airlock.example.yaml` 是最小用法：网关以子进程启动 Kubernetes MCP，只暴露 Pod 列表、Pod 详情和事件列表。完整生产配置见 `config/airlock.production.example.yaml`。
+
+stdio 子进程的 `stderr` 由网关接管：每行截断到 4KB、按速率限流，再经 `egress` 标准 DLP 脱敏后写入 `slog`（`upstream` 标签）。每个 stdio upstream 保留最近 100 行脱敏输出，可在 `airlock status`（`--stderr-lines` 控制显示行数）与 `GET /admin/status` 中查看，便于排查 `npx`/`uvx`/脚本启动失败；`airlock check` 连接失败时也会附上最后几行。
 
 ## 运行
 
 ```sh
 GOWORK=off go build -buildvcs=false -o ./bin/airlock .
-./bin/airlock serve --config ./config/gateway.example.yaml
+./bin/airlock serve --config ./config/airlock.example.yaml
 ```
 
 将示例中的二进制、子 MCP 配置和 kubeconfig 路径替换为部署路径。按目标命名空间为 Kubernetes MCP 配置专用的只读身份。建议只配置一个 kubeconfig 集群上下文。把网关二进制和 `--config` 参数填到所用 MCP 客户端的 stdio 配置中。也可以通过环境变量 `AIRLOCK_CONFIG` 指定入口配置。
 
-- `config/gateway.example.yaml` 绑定身份、命名空间和审计配置。
-- `config/servers.example.yaml` 声明本地子进程命令。通过 `passEnv` 显式传入需要的环境变量。
-- `config/capabilities.example.yaml` 声明公开名称、后端、下游工具、风险和调用参数 Schema。新增 stdio 后端后更新两份配置并重启网关。
+- `config/airlock.example.yaml` 绑定身份、命名空间和审计配置。
+- `config/upstreams.example.yaml` 声明本地子进程命令。通过 `passEnv` 显式传入需要的环境变量。
+- `config/exports.example.yaml` 声明公开名称、后端、下游工具、风险和调用参数 Schema。新增 stdio 后端后更新两份配置并重启网关。
 - JSONL 默认写入配置目录下的 `audit.jsonl`。可启用 `auditStderr` 供宿主采集。stdout 专用于 MCP 协议。审计事件记录参数数量和状态，省略原始参数和下游结果。默认写入失败时返回错误并扣留查询结果。`auditFailure: warn` 可允许查询结果返回并记录告警。
 
 ## 验证
@@ -107,18 +109,18 @@ make bench
 
 ## HTTP 与 Grafana
 
-使用 `config/gateway.http.example.yaml` 启动 HTTP 模式。通过环境注入独立的 Agent、审批人和 Grafana 凭据。监听地址默认由示例绑定环回。生产环境通过认证后的 TLS 入口代理 `/mcp`，审批接口仅向审批方的网络开放。网关内部以配置中的固定身份识别 Agent，一套 Agent Token 对应一个网关身份。
+使用 `config/airlock.http.example.yaml` 启动 HTTP 模式。通过环境注入独立的 Agent、审批人和 Grafana 凭据。监听地址默认由示例绑定环回。生产环境通过认证后的 TLS 入口代理 `/mcp`，审批接口仅向审批方的网络开放。网关内部以配置中的固定身份识别 Agent，一套 Agent Token 对应一个网关身份。
 
 - `/mcp` 使用 Streamable HTTP，要求 Agent Bearer Token。
 - `GET /healthz` 检查进程响应，`GET /readyz` 探测已连接的 MCP 下游。
 - 远程 MCP 支持 HTTPS、Bearer、指定认证 header 和附加 CA。无凭据的受信网络可使用 HTTP。
-- Kubernetes 继续使用命名空间级只读 RBAC。Grafana 的 `scope: backend` 依赖下游只读身份划定数据范围。工具结果统一标为不可信数据，脱敏后按行数及字节限制截断。
+- Kubernetes 继续使用命名空间级只读 RBAC。Grafana 的 `scope: upstream` 依赖下游只读身份划定数据范围。工具结果统一标为不可信数据，脱敏后按行数及字节限制截断。
 - 读取可配置 `timeoutSeconds`、`retries`、`concurrency` 和 `ratePerSecond`。崩溃或超时会使当前会话失效，后续调用或探针按退避重新连接。超时会终止发生超时的本地子进程。
 - 长耗时工具：Agent 在 `tools/call` 中带 `progressToken` 时，下游的 `notifications/progress` 会实时转发给 Agent。网关给下游另发一个自己的 token；进度消息经过与结果相同的脱敏和控制符清洗，单条最多 512 字节。
 
 ## 多集群路由（`routeByArg`）
 
-一个暴露工具可以按参数路由到多个 server，例如同一组 Kubernetes 工具对应 dev 和 prod 两个集群：
+一个暴露工具可以按参数路由到多个 upstream，例如同一组 Kubernetes 工具对应 dev 和 prod 两个集群：
 
 ```yaml
 rules:
@@ -128,19 +130,41 @@ rules:
       arg: cluster
       strip: true
       targets:
-        dev:  {server: k8s-dev,  environment: dev,        secretRef: exec:k8s-dev-ro}
-        prod: {server: k8s-prod, environment: production, secretRef: exec:k8s-prod-ro}
+        dev:  {upstream: k8s-dev,  environment: dev,        secretRef: exec:k8s-dev-ro}
+        prod: {upstream: k8s-prod, environment: production, secretRef: exec:k8s-prod-ro}
     match: ["*_get", "*_list", "*_log*", "events_*"]
     exclude: ["*secret*"]
     risk: read
-    scope: backend
+    scope: upstream
 ```
 
 - 网关把 `cluster` 作为必填枚举（`[dev, prod]`）注入暴露给 Agent 的 `inputSchema`，非法值在 Schema 校验阶段就被拒绝。
 - OPA 看到的 `input.env` 取自命中目标的 `environment`，不采用调用方或模型给出的环境；路由信息同时记录在 `input.facts.route`。
 - `strip: true` 时，转发前去掉 `cluster`，下游无需认识这个参数。
-- `capability sync` 为每个目标 server 分别锁定指纹。同名工具在各目标上的描述必须完全一致，否则加载失败，提示先对齐下游版本。
+- `exports sync` 为每个目标 upstream 分别锁定指纹。同名工具在各目标上的描述必须完全一致，否则加载失败，提示先对齐下游版本。
 - 路由规则必须设置 `prefix`；凭据写在各目标的 `secretRef` 上，不写在规则上。
+
+## 参数锁（`paramLocks`）
+
+`exports.yaml` 的 `tools[]` 与 `rules[]` 可以用一行声明把某些参数钉死，例如只允许查看 `production` 命名空间：
+
+```yaml
+rules:
+  - name: k8s-prod-read
+    prefix: "k8s."
+    upstream: k8s-prod
+    match: ["pods_get", "pods_list"]
+    risk: read
+    scope: namespace
+    paramLockMode: reject     # reject（默认）| override
+    paramLocks:
+      namespace: production
+    roles: [sre, dev]
+```
+
+- 暴露给 Agent 的 `inputSchema` 保留锁定字段并标注 `const`，模型无需试错。锁定值必须满足字段自身的 Schema，且不能锁定 `routeByArg` 的路由参数。
+- 网关在 Schema 校验、`canonicalizer` 与 OPA 之前处理锁：`reject` 模式下传入其他值直接拒绝（拒因 `param_locked`），`override` 模式下强制覆写；两种模式下省略的字段都会自动补上锁定值。因此策略、审计和下游看到的都是真实生效的参数。
+- 只收紧不放宽：OPA 义务 `forcedArgs` 与静态锁对同一字段给出不同值时，网关 Fail-Closed 拒绝（`forced_args_conflict`）。
 
 ## 两阶段执行
 
@@ -158,7 +182,7 @@ rules:
 
 ## 生产部署
 
-`config/gateway.production.example.yaml` 展示了全部能力：
+`config/airlock.production.example.yaml` 展示了全部能力：
 
 - **身份**：`identities`（每个 Agent 一个 Token 或证书 CN，带租户、角色、可用环境）、`oidc`（JWT + JWKS）、`tls.clientCaFile`（mTLS）。`tools/list` 只返回调用者可见的工具。
 - **策略**：`policy.directory` 放自定义 Rego 和 `data.json`（封网窗口、夜间禁写、P0 会签、命令授权，示例见 `config/policy/`）；`policy.bundleUrl` 拉取签名 Bundle 并热切换；`policy.shadowDirectory` 灰度对比。
@@ -171,7 +195,7 @@ rules:
   - `redis`：命令名大小写、多余空白和引号都会规范化；拒绝 `KEYS`、`FLUSHALL`、`FLUSHDB`、`CONFIG SET`、`EVAL`/`EVALSHA`/`FCALL`、`DEBUG`、`SHUTDOWN`、`REPLICAOF`、`MODULE`、`MONITOR` 等，以及读工具里的写命令；`GET`、`TTL`、`HGETALL`、`SCAN`、`INFO`、`CONFIG GET` 正常放行。
 - **审批**：`approval.store: postgres` 支持多副本；`notify` 接飞书、钉钉、企微、Slack；`reviewers` 带角色（`break-glass` 可紧急破窗）。
 - **死循环熔断**：`limits.maxCallsPerSession` 限制单个 MCP 会话的调用总数（会话最后一次调用 1 小时后计数清零；stdio 进程算一个会话；不带 `X-Airlock-Session` 的无状态 HTTP 请求没有会话预算）。`limits.repeatFailureLimit` 在同一会话里同一工具、同一组参数（与键顺序无关）连续失败达到阈值后，直接拒绝后续相同调用，不再到达策略和下游；成功一次即清零，失败计数 15 分钟无新失败后过期，换参数排障不受影响。Agent 收到 `repeated_failure` 或 `session_budget_exceeded`，审计结果为 `loop_blocked`。配置 `redis` 时计数在副本间共享，计数器不可用时拒绝调用。
-- **共享状态**：`redis` 承载四维限流（`limits`）、会话假名盐和描述漂移标记。任一副本发现某个 server 的工具描述与锁定指纹不一致，所有副本立即暂停这个 server 的全部工具调用；更新锁文件并重载后恢复，或在复核后调用 `POST /admin/servers/{server}/resume` 解除。
+- **共享状态**：`redis` 承载四维限流（`limits`）、会话假名盐和描述漂移标记。任一副本发现某个 upstream 的工具描述与锁定指纹不一致，所有副本立即暂停这个 upstream 的全部工具调用；更新锁文件并重载后恢复，或在复核后调用 `POST /admin/upstreams/{upstream}/resume` 解除。
 - **凭据**：`secretRef` 支持 `env:`、`exec:`（KMS / STS 助手，如 `kubectl create token`）、`vault:`（含动态租约撤销），按调用作为 Bearer Token 发给 HTTP MCP server。
 - **审计**：`audit.hashChain` 防篡改链；`forensicsFile` + `forensicsPublicKeyFile` 用 HPKE（ML-KEM-768 + X25519）加密取证，网关只持有公钥；ClickHouse 和 Syslog 外送；`logFile` 让日志同时写入 stderr 和该文件。
 - **传输安全**：HTTP server 可配 `certFile` / `keyFile` 做出站 mTLS（配合 `caFile`）；`redis` 支持 `tls`、`caFile`、`certFile`、`keyFile`。入站证书、出站客户端证书和 Redis 客户端证书在文件变化后的下一次握手自动重载，适配 cert-manager 轮换，无需重启。`tls.requireDownstreamTls` 让非本机的 `http://` server 成为加载错误，`tls.requireDownstreamMtls` 还要求每个非本机 server 配客户端证书；本机（`127.0.0.1`、`localhost`）server 不受这两条约束。`check` 会对非本机明文下游和明文 Redis 给出告警。原生不支持 mTLS 的社区 MCP Server 可以套 `deploy/mtls-sidecar` 的 nginx Sidecar。
@@ -187,17 +211,17 @@ Kubernetes 部署使用 `deploy/helm/airlock`（网关 + 签名 Bundle 控制面
 ```sh
 airlock policy test internal/policy config/policy                    # Rego 测试（CI 门禁）
 airlock policy build --dir policy --signing-key key.pem --out b.tar.gz # 签名 Bundle
-airlock policy shadow -c gateway.yaml --candidate next/ --input inputs.jsonl
+airlock policy shadow -c airlock.yaml --candidate next/ --input inputs.jsonl
 airlock audit verify audit.jsonl                                       # 校验 Hash 链，定位被改动的行
 airlock audit query audit.jsonl --trace $TRACE_ID                      # 按信封里的 traceId 取出一次调用的全部记录
 airlock audit query audit.jsonl --subject sre-bot --outcome denied --since 2h [--json]
-airlock status --url https://airlock.example                           # 下游健康、熔断、漂移暂停、锁文件版本（AIRLOCK_ADMIN_TOKEN）
+airlock status --url https://airlock.example                           # upstream 健康、熔断、漂移暂停、锁文件版本、stdio stderr 尾部（AIRLOCK_ADMIN_TOKEN）
 airlock audit keygen --out-dir /secure                                 # 生成取证密钥对（私钥离线保存）
 airlock audit decrypt --private-key forensics.key forensics.jsonl [trace-id]
 airlock policy mldsa-keygen --out-dir /secure                          # ML-DSA-65 Bundle 签名密钥
-airlock capability pin -c gateway.yaml                                 # 查看下游描述指纹（`capability` 可简写为 `cap`）
+airlock exports pin -c airlock.yaml                                 # 查看下游描述指纹
 airlock control-plane serve --dir policy --signing-key key.pem         # Bundle 服务
-airlock check -c gateway.yaml [--json]                                # 上线前体检，有失败项时退出码非零
+airlock check -c airlock.yaml [--json]                                # 上线前体检，有失败项时退出码非零
 airlock plugin keygen --algorithm ed25519 --out-dir /secure            # 插件签名密钥（也可 ml-dsa-65）
 airlock plugin sign --key /secure/plugin.ed25519.key ./my-plugin       # 打包前写入 plugin.sig
 ```
@@ -216,4 +240,4 @@ airlock plugin sign --key /secure/plugin.ed25519.key ./my-plugin       # 打包�
 
 同机开发，或由 MCP 客户端启动单个专用进程时，使用 stdio。跨机器或集中部署时使用 Streamable HTTP，通过 TLS 入口接入并按 Agent 分配凭据。HTTP 网关可以继续使用 stdio 连接同机 Kubernetes MCP。
 
-Server、Pack 和进程外 gRPC Hook 的配置与 CLI 见 [插件说明](docs/plugins.md)。
+Upstream、Pack 和进程外 gRPC Hook 的配置与 CLI 见 [插件说明](docs/plugins.md)。

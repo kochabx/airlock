@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"airlock/internal/broker"
-	"airlock/internal/capability"
 	"airlock/internal/connector"
 	"airlock/internal/controlplane"
+	"airlock/internal/exports"
 	"airlock/internal/plugin"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -24,8 +24,8 @@ import (
 // the connectors and execution controls that serve it. Reloads build a new
 // runtime and swap it atomically; the hot path only reads maps.
 type runtime struct {
-	catalog     *capability.Catalog
-	servers    map[string]controlplane.Server // settings each connector was built from
+	catalog     *exports.Catalog
+	upstreams   map[string]controlplane.Upstream // settings each connector was built from
 	readers     map[string]broker.Connector
 	writers     map[string]broker.Executable
 	downstreams map[string]*connector.MCP
@@ -40,24 +40,24 @@ type runtime struct {
 }
 
 type control struct {
-	limits capability.Limits
+	limits exports.Limits
 	*connector.Control
 }
 
-func (rt *runtime) lookup(kind, name string) (capability.Binding, bool) {
+func (rt *runtime) lookup(kind, name string) (exports.Binding, bool) {
 	return rt.catalog.Lookup(kind, name)
 }
 
-func (rt *runtime) bindings() []capability.Binding {
-	var out []capability.Binding
-	for _, kind := range []string{capability.KindTool, capability.KindResource, capability.KindPrompt} {
+func (rt *runtime) bindings() []exports.Binding {
+	var out []exports.Binding
+	for _, kind := range []string{exports.KindTool, exports.KindResource, exports.KindPrompt} {
 		out = append(out, rt.catalog.Bindings(kind)...)
 	}
 	return out
 }
 
-// stopServer closes one backend's connectors.
-func (rt *runtime) stopServer(name string) error {
+// stopUpstream closes one backend's connectors.
+func (rt *runtime) stopUpstream(name string) error {
 	var errs []error
 	if d, ok := rt.downstreams[name]; ok {
 		if err := d.Stop(); !errors.Is(err, io.EOF) {
@@ -80,21 +80,21 @@ func (gw *Gateway) build(ctx context.Context, cfg controlplane.Config, plugins [
 	}
 	// rt is a local so `return nil, err` cannot hide it from the cleanup.
 	rt := &runtime{
-		catalog: catalog, servers: map[string]controlplane.Server{}, readers: map[string]broker.Connector{}, writers: map[string]broker.Executable{},
+		catalog: catalog, upstreams: map[string]controlplane.Upstream{}, readers: map[string]broker.Connector{}, writers: map[string]broker.Executable{},
 		downstreams: map[string]*connector.MCP{}, closers: map[string]io.Closer{}, controls: map[string]*control{}, prompts: map[string]*mcp.Prompt{},
 		pins: map[string]map[string]string{}, previous: prev,
 	}
 	defer func() {
 		if err != nil {
 			for _, name := range rt.started {
-				_ = rt.stopServer(name)
+				_ = rt.stopUpstream(name)
 			}
 		}
 	}()
 	pluginBackends := map[string]plugin.Loaded{}
 	used := map[string]bool{}
 	for _, p := range plugins {
-		if p.Spec.Server != nil {
+		if p.Spec.Upstream != nil {
 			pluginBackends[p.Metadata.Name] = p
 			used[p.Metadata.Name] = true
 		}
@@ -102,7 +102,7 @@ func (gw *Gateway) build(ctx context.Context, cfg controlplane.Config, plugins [
 	bindings := rt.bindings()
 	for _, b := range bindings {
 		// A routed binding pins the same descriptor on every target server.
-		for _, server := range b.Servers() {
+		for _, server := range b.Upstreams() {
 			used[server] = true
 			if b.PinnedSHA256 == "" {
 				continue
@@ -117,22 +117,22 @@ func (gw *Gateway) build(ctx context.Context, cfg controlplane.Config, plugins [
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(used)) {
-		settings := cfg.Servers[name]
-		rt.servers[name] = settings
-		if prev != nil && reflect.DeepEqual(prev.servers[name], settings) && (prev.readers[name] != nil || prev.writers[name] != nil) {
+		settings := cfg.Upstreams[name]
+		rt.upstreams[name] = settings
+		if prev != nil && reflect.DeepEqual(prev.upstreams[name], settings) && (prev.readers[name] != nil || prev.writers[name] != nil) {
 			if err := gw.reuse(ctx, rt, prev, name, bindings); err != nil {
-				return nil, fmt.Errorf("backend %q: %w", name, err)
+				return nil, fmt.Errorf("upstream %q: %w", name, err)
 			}
 			continue
 		}
 		if err := gw.startMCP(ctx, rt, name, settings, pluginBackends, bindings); err != nil {
-			return nil, fmt.Errorf("backend %q: %w", name, err)
+			return nil, fmt.Errorf("upstream %q: %w", name, err)
 		}
 	}
 	if prev != nil {
 		// Retire backends that are gone, and old connectors replaced by new ones.
-		for name := range prev.servers {
-			if _, kept := rt.servers[name]; !kept || slices.Contains(rt.started, name) {
+		for name := range prev.upstreams {
+			if _, kept := rt.upstreams[name]; !kept || slices.Contains(rt.started, name) {
 				rt.retired = append(rt.retired, name)
 			}
 		}
@@ -154,7 +154,7 @@ func (gw *Gateway) build(ctx context.Context, cfg controlplane.Config, plugins [
 
 // reuse carries a live backend into the next runtime. New pins for an MCP
 // backend are checked against the downstream now and applied on swap.
-func (gw *Gateway) reuse(ctx context.Context, rt, prev *runtime, name string, bindings []capability.Binding) error {
+func (gw *Gateway) reuse(ctx context.Context, rt, prev *runtime, name string, bindings []exports.Binding) error {
 	rt.readers[name], rt.writers[name] = prev.readers[name], prev.writers[name]
 	if c, ok := prev.closers[name]; ok {
 		rt.closers[name] = c
@@ -173,7 +173,7 @@ func (gw *Gateway) reuse(ctx context.Context, rt, prev *runtime, name string, bi
 		}
 		for tool, pin := range want {
 			if current[tool] != pin {
-				return fmt.Errorf("pin for %s does not match the live downstream descriptor; run `airlock capability sync`", tool)
+				return fmt.Errorf("pin for %s does not match the live downstream descriptor; run `airlock exports sync`", tool)
 			}
 		}
 	}
@@ -181,10 +181,13 @@ func (gw *Gateway) reuse(ctx context.Context, rt, prev *runtime, name string, bi
 }
 
 // startMCP connects to one MCP server and verifies its pinned descriptors.
-func (gw *Gateway) startMCP(ctx context.Context, rt *runtime, name string, settings controlplane.Server, pluginBackends map[string]plugin.Loaded, bindings []capability.Binding) error {
-	source := connector.NewMCP(serverSettings(settings))
+func (gw *Gateway) startMCP(ctx context.Context, rt *runtime, name string, settings controlplane.Upstream, pluginBackends map[string]plugin.Loaded, bindings []exports.Binding) error {
+	source := connector.NewMCP(upstreamSettings(settings))
 	source.OnDrift = gw.driftAlert(name)
 	source.Name, source.Drift = name, gw.drift
+	// stdio stderr is scrubbed with the default egress DLP before it is
+	// logged or kept for `airlock status`.
+	source.Logger, source.Scrub = gw.logger, func(line string) string { return gw.egress.ScrubLine(line) }
 	if p, ok := pluginBackends[name]; ok {
 		source.Secrets = p.Secrets
 		if settings.Transport == "stdio" {
@@ -208,9 +211,9 @@ func (gw *Gateway) startMCP(ctx context.Context, rt *runtime, name string, setti
 		var hashes map[string]string
 		if hashes, err = source.SchemaHashes(startup); err == nil {
 			for tool, expected := range source.SchemaPins {
-				gw.logger.Info("downstream descriptor recorded", "server", name, "tool", tool, "sha256", hashes[tool])
+				gw.logger.Info("downstream descriptor recorded", "upstream", name, "tool", tool, "sha256", hashes[tool])
 				if hashes[tool] != expected {
-					gw.logger.Warn("downstream tool descriptor changed", "server", name, "tool", tool, "expected", expected, "actual", hashes[tool])
+					gw.logger.Warn("downstream tool descriptor changed", "upstream", name, "tool", tool, "expected", expected, "actual", hashes[tool])
 					err = connector.ErrSchemaDrift
 				}
 			}
@@ -220,7 +223,7 @@ func (gw *Gateway) startMCP(ctx context.Context, rt *runtime, name string, setti
 		return fmt.Errorf("discover: %w", err)
 	}
 	for _, b := range bindings {
-		if slices.Contains(b.Servers(), name) && b.Meta.Kind == capability.KindTool && !tools[b.DownstreamID] {
+		if slices.Contains(b.Upstreams(), name) && b.Meta.Kind == exports.KindTool && !tools[b.DownstreamID] {
 			return fmt.Errorf("downstream tool %q missing", b.DownstreamID)
 		}
 	}
@@ -232,10 +235,10 @@ func (gw *Gateway) startMCP(ctx context.Context, rt *runtime, name string, setti
 	return gw.discoverPrompts(ctx, rt, name, source, bindings)
 }
 
-func (gw *Gateway) discoverPrompts(ctx context.Context, rt *runtime, name string, source *connector.MCP, bindings []capability.Binding) error {
+func (gw *Gateway) discoverPrompts(ctx context.Context, rt *runtime, name string, source *connector.MCP, bindings []exports.Binding) error {
 	var prompts map[string]*mcp.Prompt
 	for _, b := range bindings {
-		if b.ConnectorID != name || b.Meta.Kind != capability.KindPrompt {
+		if b.ConnectorID != name || b.Meta.Kind != exports.KindPrompt {
 			continue
 		}
 		if prompts == nil {
@@ -258,7 +261,7 @@ func (gw *Gateway) discoverPrompts(ctx context.Context, rt *runtime, name string
 
 // validate checks that every binding has a server able to serve it.
 func (rt *runtime) validate() error {
-	for _, kind := range []string{capability.KindTool, capability.KindResource, capability.KindPrompt} {
+	for _, kind := range []string{exports.KindTool, exports.KindResource, exports.KindPrompt} {
 		for _, b := range rt.catalog.Bindings(kind) {
 			metas := []broker.BindingMeta{b.Meta}
 			if r := b.Meta.Route; r != nil {
@@ -271,7 +274,7 @@ func (rt *runtime) validate() error {
 			for _, meta := range metas {
 				source, ok := rt.downstreams[meta.Connector]
 				if !ok {
-					return fmt.Errorf("server %q for %s %q is not running", meta.Connector, kind, b.Meta.Name)
+					return fmt.Errorf("upstream %q for %s %q is not running", meta.Connector, kind, b.Meta.Name)
 				}
 				if err := source.CheckBinding(meta); err != nil {
 					return err
@@ -291,11 +294,11 @@ func (gw *Gateway) activate(rt *runtime) {
 			ctx, cancel := context.WithTimeout(context.Background(), startupTimeout)
 			if err := source.AdoptDrift(ctx); err != nil {
 				// Fail closed: without the shared marks, pause until resumed.
-				source.PauseServer()
-				gw.logger.Warn("drift marks unavailable; server paused", "server", name, "error", err)
+				source.PauseUpstream()
+				gw.logger.Warn("drift marks unavailable; upstream paused", "upstream", name, "error", err)
 			}
 			cancel()
-			gw.logger.Info("downstream pins updated", "server", name)
+			gw.logger.Info("downstream pins updated", "upstream", name)
 		}
 	}
 	prev := rt.previous
@@ -304,16 +307,16 @@ func (gw *Gateway) activate(rt *runtime) {
 		return
 	}
 	for _, name := range rt.retired {
-		grace := max(time.Duration(prev.servers[name].Timeout)*time.Second+5*time.Second, 30*time.Second)
-		gw.drain(func() { _ = prev.stopServer(name) }, grace)
-		gw.logger.Info("backend draining", "server", name, "grace", grace)
+		grace := max(time.Duration(prev.upstreams[name].Timeout)*time.Second+5*time.Second, 30*time.Second)
+		gw.drain(func() { _ = prev.stopUpstream(name) }, grace)
+		gw.logger.Info("backend draining", "upstream", name, "grace", grace)
 	}
 }
 
 // discard stops what a runtime that never went live started.
 func (gw *Gateway) discard(rt *runtime) {
 	for _, name := range rt.started {
-		_ = rt.stopServer(name)
+		_ = rt.stopUpstream(name)
 	}
 }
 

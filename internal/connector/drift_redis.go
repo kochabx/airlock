@@ -9,14 +9,14 @@ import (
 )
 
 // RedisDrift shares drift marks between replicas: each mark is a field of
-// the hash <prefix>drift:<server>, and new marks are announced on the
+// the hash <prefix>drift:upstream:<upstream>, and new marks are announced on the
 // <prefix>drift channel so other replicas pause the server at once.
 type RedisDrift struct {
 	Client *redis.Client
 	Prefix string
 }
 
-func (r RedisDrift) key(server string) string { return r.Prefix + "drift:" + server }
+func (r RedisDrift) key(server string) string { return r.Prefix + "drift:upstream:" + server }
 func (r RedisDrift) channel() string          { return r.Prefix + "drift" }
 
 func (r RedisDrift) Report(ctx context.Context, mark DriftMark) error {
@@ -25,7 +25,7 @@ func (r RedisDrift) Report(ctx context.Context, mark DriftMark) error {
 		return err
 	}
 	pipe := r.Client.TxPipeline()
-	pipe.HSet(ctx, r.key(mark.Server), mark.Tool, raw)
+	pipe.HSet(ctx, r.key(mark.Upstream), mark.Tool, raw)
 	pipe.Publish(ctx, r.channel(), raw)
 	_, err = pipe.Exec(ctx)
 	return err

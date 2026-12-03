@@ -75,7 +75,7 @@ func TestPackCannotExposeUnlistedTool(t *testing.T) {
 	p.Metadata.Kind = "Pack"
 	p.Spec.Tools = []PackTool{{Name: "fixture.read", InputSchema: map[string]any{"required": []string{"namespace"}}}}
 	if _, _, err := Overlay(nil, nil, []Loaded{p}); err == nil {
-		t.Fatal("pack exposed a tool absent from capabilities.yaml")
+		t.Fatal("pack exposed a tool absent from exports.yaml")
 	}
 	tools := []ToolRef{{Name: "fixture.read", InputSchema: map[string]any{"type": "object", "additionalProperties": false}}}
 	_, tools, err := Overlay(nil, tools, []Loaded{p})

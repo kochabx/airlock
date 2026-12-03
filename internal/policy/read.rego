@@ -31,7 +31,7 @@ environment_allowed if lower(input.env) in {lower(e) | some e in input.allowedEn
 
 
 read_scope_allowed if {
- input.scope == "backend"
+ input.scope == "upstream"
 }
 
 read_scope_allowed if {

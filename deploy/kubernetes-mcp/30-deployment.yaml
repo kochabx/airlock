@@ -19,7 +19,7 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 65532, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: server
-          # Pin to the version whose tool list you reviewed with `airlock capability sync`.
+          # Pin to the version whose tool list you reviewed with `airlock exports sync`.
           image: quay.io/containers/kubernetes_mcp_server:v0.1.3
           args: ["--config", "/etc/k8s-mcp/config.toml"]
           ports: [{name: mcp, containerPort: 8080}]

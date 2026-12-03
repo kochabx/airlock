@@ -12,13 +12,13 @@ import (
 const installManifest = `apiVersion: airlock/v1
 metadata:
   name: bundle
-  kind: Server
+  kind: Upstream
 spec:
-  server:
+  upstream:
     transport: stdio
     command: ./bin/backend
     credential: PLUGIN_TOKEN
-  requires: ["server", "secret:PLUGIN_TOKEN"]
+  requires: ["upstream", "secret:PLUGIN_TOKEN"]
 `
 
 func TestInstallDirectoryPublishesWithoutCredentials(t *testing.T) {
@@ -47,12 +47,12 @@ func TestInstallDirectoryPublishesWithoutCredentials(t *testing.T) {
 	cfg := Settings{
 		Directory: destination, Enabled: []string{"bundle"},
 		Grant: map[string]Grant{
-			"bundle": {Capabilities: []string{"server", "secret:PLUGIN_TOKEN"}, Credentials: map[string]string{"PLUGIN_TOKEN": "INSTALL_TEST_TOKEN"}},
+			"bundle": {Capabilities: []string{"upstream", "secret:PLUGIN_TOKEN"}, Credentials: map[string]string{"PLUGIN_TOKEN": "INSTALL_TEST_TOKEN"}},
 		},
 	}
 	t.Setenv("INSTALL_TEST_TOKEN", "fixture")
 	plugins, err = Discover(cfg, nil)
-	if err != nil || plugins[0].Spec.Server.Command != command {
+	if err != nil || plugins[0].Spec.Upstream.Command != command {
 		t.Fatalf("bundled executable did not resolve from installed directory: %v", err)
 	}
 	if _, err := Install(t.Context(), destination, source, nil, nil); err == nil {

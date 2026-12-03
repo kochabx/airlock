@@ -17,12 +17,12 @@ import (
 	"time"
 	"uuid"
 
+	"airlock/internal/broker"
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/time/rate"
-	"airlock/internal/broker"
 )
 
 // Approver is the subject recorded for the legacy single approver token.
@@ -41,8 +41,8 @@ type AdminAPI interface {
 	// Status reports downstream health, circuit breakers and drift pauses.
 	Status(ctx context.Context) any
 	Reload(ctx context.Context) (version string, err error)
-	// ResumeServer clears shared drift marks after an operator reviewed them.
-	ResumeServer(ctx context.Context, server string) error
+	// ResumeUpstream clears shared drift marks after an operator reviewed them.
+	ResumeUpstream(ctx context.Context, server string) error
 }
 
 // HTTP serves Streamable HTTP for agents, the Headless review API and the
@@ -73,7 +73,7 @@ type GrantCreateRequest struct {
 	Subject     string   `json:"subject" binding:"required,max=128"`
 	Environment string   `json:"environment" binding:"required,max=64"`
 	Namespaces  []string `json:"namespaces" binding:"max=32,dive,required,max=253"`
-	Servers     []string `json:"servers" binding:"max=32,dive,required,max=64"`
+	Upstreams   []string `json:"upstreams" binding:"max=32,dive,required,max=64"`
 	TTLSeconds  int      `json:"ttlSeconds" binding:"required,min=60,max=86400"`
 	Reason      string   `json:"reason" binding:"required,min=1,max=500"`
 }
@@ -246,15 +246,15 @@ func (h HTTP) Handler() http.Handler {
 			c.Status(http.StatusOK)
 			_ = json.MarshalWrite(c.Writer, h.Admin.Status(c.Request.Context()))
 		})
-		admin.POST("/servers/:server/resume", func(c *gin.Context) {
+		admin.POST("/upstreams/:upstream/resume", func(c *gin.Context) {
 			var uri struct {
-				Server string `uri:"server" binding:"required,max=64"`
+				Upstream string `uri:"upstream" binding:"required,max=64"`
 			}
 			if err := c.ShouldBindUri(&uri); err != nil {
 				problem(c, http.StatusBadRequest, "invalid_request", "server name does not match the contract")
 				return
 			}
-			if err := h.Admin.ResumeServer(c.Request.Context(), uri.Server); err != nil {
+			if err := h.Admin.ResumeUpstream(c.Request.Context(), uri.Upstream); err != nil {
 				logger.Error("server resume rejected", "error", err)
 				problem(c, http.StatusNotFound, "not_found", "server not found or drift marks unavailable")
 				return

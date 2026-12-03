@@ -37,7 +37,7 @@ components:
         subject: {type: string}
         environment: {type: string}
         namespaces: {type: array, items: {type: string}}
-        servers: {type: array, items: {type: string}}
+        upstreams: {type: array, items: {type: string}}
         ttlSeconds: {type: integer}
         reason: {type: string}
         requestedBy: {type: string}
@@ -89,7 +89,7 @@ components:
             dry_run_unavailable, credentials_unavailable, backend_misconfigured, forensics_unavailable, policy_error,
             platform_guardrail, requires_approval, rate_limited, backend_unavailable, downstream_error, tool_paused,
             audit_unavailable, response_withheld, execution_status_unknown, query_too_expensive,
-            repeated_failure, session_budget_exceeded, loop_guard_unavailable]
+            repeated_failure, session_budget_exceeded, loop_guard_unavailable, param_locked]
         message: {type: string}
         hint: {type: string}
         retryable: {type: boolean, description: "Whether the same call may succeed later"}
@@ -178,12 +178,12 @@ paths:
                 subject: {type: string, maxLength: 128, description: Agent subject the window is for}
                 environment: {type: string, maxLength: 64}
                 namespaces: {type: array, maxItems: 32, items: {type: string, maxLength: 253}}
-                servers: {type: array, maxItems: 32, items: {type: string, maxLength: 64}}
+                upstreams: {type: array, maxItems: 32, items: {type: string, maxLength: 64}}
                 ttlSeconds: {type: integer, minimum: 60, maximum: 86400, description: "Capped by approval.jitMaxSeconds (default 14400)"}
                 reason: {type: string, minLength: 1, maxLength: 500}
       responses:
         "201": {description: Requested, content: {application/json: {schema: {type: object, properties: {id: {type: string, format: uuid}}}}}}
-        "409": {description: "No namespaces or servers, missing reason, or ttl out of range"}
+        "409": {description: "No namespaces or upstreams, missing reason, or ttl out of range"}
   /grants/{id}/approve:
     parameters: [{$ref: "#/components/parameters/PlanID"}]
     post:
@@ -210,10 +210,10 @@ paths:
           content: {application/json: {schema: {type: object, properties: {version: {type: string}, loaded: {type: string, format: date-time}, tools: {type: array, items: {type: string}}, policy_version: {type: string}}}}}
   /admin/status:
     get:
-      summary: Downstream health, circuit breakers, drift pauses and lock version (airlock status)
+      summary: Upstream health, circuit breakers, drift pauses, lock version and scrubbed stdio stderr tails (airlock status)
       responses:
         "200":
-          description: Runtime status; every server is probed with an MCP ping (3 s timeout)
+          description: Runtime status; every upstream is probed with an MCP ping (3 s timeout)
           content:
             application/json:
               schema:
@@ -224,7 +224,7 @@ paths:
                   policyVersion: {type: string}
                   lockFile: {type: string}
                   lockSha256: {type: string}
-                  servers:
+                  upstreams:
                     type: array
                     items:
                       type: object
@@ -236,7 +236,7 @@ paths:
                         circuit: {type: string, enum: [closed, open, half_open]}
                         driftPaused: {type: boolean}
                         pins: {type: integer}
-  /admin/servers/{server}/resume:
+  /admin/upstreams/{server}/resume:
     parameters: [{name: server, in: path, required: true, schema: {type: string, maxLength: 64}}]
     post:
       summary: Resume a server paused after descriptor drift

@@ -3,8 +3,8 @@ package cmd
 import (
 	"fmt"
 
-	"github.com/spf13/cobra"
 	"airlock/internal/app"
+	"github.com/spf13/cobra"
 )
 
 func checkCommand(path *string) *cobra.Command {

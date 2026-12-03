@@ -88,6 +88,9 @@ func (s *MCP) Stop() error {
 		return nil
 	}
 	err := s.session.Close()
+	if capture := s.stderr.Load(); capture != nil {
+		capture.Flush()
+	}
 	s.session = nil
 	return err
 }
@@ -144,6 +147,9 @@ func (s *MCP) invalidate(session *mcp.ClientSession, err error) {
 		_ = s.process.Kill()
 	}
 	_ = session.Close()
+	if capture := s.stderr.Load(); capture != nil {
+		capture.Flush()
+	}
 	s.session = nil
 	s.process = nil
 	s.closeIdle()

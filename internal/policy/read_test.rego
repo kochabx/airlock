@@ -19,7 +19,7 @@ test_write_requires_impact if {
 }
 
 test_environment_restriction if {
-	result.decision == "deny" with input as {"subject": "observer", "agent": "agent", "risk": "read", "tool": "k8s.list_pods", "scope": "backend", "env": "prod", "allowedEnvs": ["staging"]} with data.airlock.allowedTools as ["k8s.list_pods"]
+	result.decision == "deny" with input as {"subject": "observer", "agent": "agent", "risk": "read", "tool": "k8s.list_pods", "scope": "upstream", "env": "prod", "allowedEnvs": ["staging"]} with data.airlock.allowedTools as ["k8s.list_pods"]
 }
 
 test_namespace_reason if {

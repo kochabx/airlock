@@ -12,8 +12,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func capabilityCommand(path *string, logger *slog.Logger) *cobra.Command {
-	root := &cobra.Command{Use: "capability", Aliases: []string{"cap"}, Short: "Inspect exposed capabilities"}
+func exportsCommand(path *string, logger *slog.Logger) *cobra.Command {
+	root := &cobra.Command{Use: "exports", Short: "Inspect exported tools and their upstream descriptors"}
 	root.AddCommand(&cobra.Command{
 		Use: "pin", Short: "Print current downstream descriptor fingerprints for schema_sha256", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -30,14 +30,14 @@ func capabilityCommand(path *string, logger *slog.Logger) *cobra.Command {
 				case p.Configured != p.SHA256:
 					state = "CHANGED"
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s/%s\t%s\t%s\n", p.Tool, p.Server, p.Downstream, p.SHA256, state)
+				fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s/%s\t%s\t%s\n", p.Tool, p.Upstream, p.Downstream, p.SHA256, state)
 			}
 			return err
 		},
 	})
 	var write, diffOnly bool
 	sync := &cobra.Command{
-		Use: "sync", Short: "Discover downstream tools matched by rules and update capabilities.lock.yaml", Args: cobra.NoArgs,
+		Use: "sync", Short: "Discover downstream tools matched by rules and update exports.lock.yaml", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if *path == "" {
 				return fmt.Errorf("set AIRLOCK_CONFIG or --config")
@@ -47,13 +47,13 @@ func capabilityCommand(path *string, logger *slog.Logger) *cobra.Command {
 				return err
 			}
 			if len(cfg.Rules) == 0 {
-				return fmt.Errorf("capabilities file has no rules to sync")
+				return fmt.Errorf("exports file has no rules to sync")
 			}
 			next, err := app.SyncLock(cmd.Context(), cfg)
 			if err != nil {
 				return err
 			}
-			previous, err := controlplane.ReadLock(cfg.CapabilitiesLockFile)
+			previous, err := controlplane.ReadLock(cfg.ExportsLockFile)
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				fmt.Fprintf(cmd.ErrOrStderr(), "existing lock ignored: %v\n", err)
 				previous = nil
@@ -67,16 +67,16 @@ func capabilityCommand(path *string, logger *slog.Logger) *cobra.Command {
 				return nil
 			}
 			if diffOnly || !write {
-				fmt.Fprintf(cmd.OutOrStdout(), "%d changes; review them and rerun with --write to update %s\n", len(changes), cfg.CapabilitiesLockFile)
+				fmt.Fprintf(cmd.OutOrStdout(), "%d changes; review them and rerun with --write to update %s\n", len(changes), cfg.ExportsLockFile)
 				if diffOnly {
 					return fmt.Errorf("tools lock is out of date")
 				}
 				return nil
 			}
-			if err := controlplane.WriteLock(cfg.CapabilitiesLockFile, next); err != nil {
+			if err := controlplane.WriteLock(cfg.ExportsLockFile, next); err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "wrote %s\n", cfg.CapabilitiesLockFile)
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "wrote %s\n", cfg.ExportsLockFile)
 			return err
 		},
 	}

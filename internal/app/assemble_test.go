@@ -4,13 +4,13 @@ import (
 	"path/filepath"
 	"testing"
 
-	"airlock/internal/capability"
 	"airlock/internal/controlplane"
+	"airlock/internal/exports"
 )
 
 // The shipped example configurations must compile into a catalog.
 func TestExampleCatalogs(t *testing.T) {
-	for name, tools := range map[string]int{"gateway.example.yaml": 3, "gateway.http.example.yaml": 2, "gateway.production.example.yaml": 5, "gateway.k8s-mcp.example.yaml": 18} {
+	for name, tools := range map[string]int{"airlock.example.yaml": 3, "airlock.http.example.yaml": 2, "airlock.production.example.yaml": 5, "airlock.k8s-mcp.example.yaml": 18} {
 		cfg, err := controlplane.Load(filepath.Join("..", "..", "config", name))
 		if err != nil {
 			t.Fatal(err)
@@ -23,7 +23,7 @@ func TestExampleCatalogs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if got := len(catalog.Bindings(capability.KindTool)); got != tools {
+		if got := len(catalog.Bindings(exports.KindTool)); got != tools {
 			t.Errorf("%s: %d tools, want %d", name, got, tools)
 		}
 	}

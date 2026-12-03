@@ -1,6 +1,6 @@
-// Package capability compiles the exposed MCP capabilities, fingerprints
+// Package exports compiles the exposed MCP capabilities, fingerprints
 // their full descriptors and validates call arguments against their schemas.
-package capability
+package exports
 
 import (
 	"context"
@@ -13,8 +13,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/jsonschema-go/jsonschema"
 	"airlock/internal/broker"
+	"github.com/google/jsonschema-go/jsonschema"
 )
 
 const (
@@ -32,28 +32,31 @@ func Fingerprint(d Descriptor) (string, error) { return broker.Fingerprint(d) }
 
 // Tool is the administrator's declaration of one exposed tool.
 type Tool struct {
-	Name, Description, Server, Tool, Risk, Scope, Impact string
-	Approval                                              bool
-	SchemaSHA256, SecretRef                               string
-	Roles, Tenants                                        []string
-	Canonical                                             *broker.CanonicalSpec
-	DryRunTool, StatusTool                                string
-	DryRunArgs                                            map[string]any
-	InputSchema                                           map[string]any
-	Limits                                                Limits
-	// Route sends calls to one of several servers by an argument value;
-	// Server is then the first target, used for defaults only.
+	Name, Description, Upstream, Tool, Risk, Scope, Impact string
+	Approval                                               bool
+	SchemaSHA256, SecretRef                                string
+	Roles, Tenants                                         []string
+	Canonical                                              *broker.CanonicalSpec
+	DryRunTool, StatusTool                                 string
+	DryRunArgs                                             map[string]any
+	InputSchema                                            map[string]any
+	Limits                                                 Limits
+	// Route sends calls to one of several upstreams by an argument value;
+	// Upstream is then the first target, used for defaults only.
 	Route *broker.Route
+	// ParamLocks pin argument values (see broker.BindingMeta.ParamLocks).
+	ParamLocks    map[string]any
+	ParamLockMode string
 }
 
 // Servers returns every server a binding can reach.
-func (b Binding) Servers() []string {
+func (b Binding) Upstreams() []string {
 	if b.Meta.Route == nil {
 		return []string{b.ConnectorID}
 	}
 	var out []string
 	for _, key := range slices.Sorted(maps.Keys(b.Meta.Route.Targets)) {
-		if server := b.Meta.Route.Targets[key].Server; !slices.Contains(out, server) {
+		if server := b.Meta.Route.Targets[key].Upstream; !slices.Contains(out, server) {
 			out = append(out, server)
 		}
 	}
@@ -62,21 +65,21 @@ func (b Binding) Servers() []string {
 
 // Resource exposes downstream resources whose URIs match Allow.
 type Resource struct {
-	Name, Description, Server, URITemplate string
-	Allow                                   []string
-	MaxBytes                                int
-	Roles, Tenants                          []string
+	Name, Description, Upstream, URITemplate string
+	Allow                                    []string
+	MaxBytes                                 int
+	Roles, Tenants                           []string
 }
 
 // Prompt exposes one downstream prompt.
 type Prompt struct {
-	Name, Description, Server, Prompt string
-	Roles, Tenants                     []string
+	Name, Description, Upstream, Prompt string
+	Roles, Tenants                      []string
 }
 
 // Spec is everything Compile needs. Servers names the configured servers.
 type Spec struct {
-	Servers  map[string]bool
+	Upstreams map[string]bool
 	Tools     []Tool
 	Resources []Resource
 	Prompts   []Prompt
@@ -122,6 +125,14 @@ func (b Binding) AllowsURI(uri string) bool {
 
 // Arguments decodes raw JSON arguments and validates them against the schema.
 func (b Binding) Arguments(raw []byte) (map[string]any, error) {
+	args, err := b.decode(raw)
+	if err != nil {
+		return nil, err
+	}
+	return args, b.Validate(args)
+}
+
+func (b Binding) decode(raw []byte) (map[string]any, error) {
 	if len(raw) == 0 {
 		raw = []byte("{}")
 	}
@@ -129,7 +140,7 @@ func (b Binding) Arguments(raw []byte) (map[string]any, error) {
 	if err := json.Unmarshal(raw, &args); err != nil || args == nil {
 		return nil, fmt.Errorf("expected a JSON object")
 	}
-	return args, b.Validate(args)
+	return args, nil
 }
 
 func (b Binding) Validate(args map[string]any) error {
@@ -174,8 +185,8 @@ func Compile(cfg Spec) (*Catalog, error) {
 		if _, duplicate := bindings[tool.Name]; duplicate || !validName.MatchString(tool.Name) || strings.HasPrefix(tool.Name, "gateway.") {
 			return nil, fmt.Errorf("invalid or duplicate tool %q", tool.Name)
 		}
-		if !cfg.Servers[tool.Server] {
-			return nil, fmt.Errorf("unknown backend %q for %q", tool.Server, tool.Name)
+		if !cfg.Upstreams[tool.Upstream] {
+			return nil, fmt.Errorf("unknown upstream %q for %q", tool.Upstream, tool.Name)
 		}
 		if risk == broker.RiskDestructive {
 			return nil, fmt.Errorf("tool %q: destructive tools are not supported", tool.Name)
@@ -183,15 +194,36 @@ func Compile(cfg Spec) (*Catalog, error) {
 		if risk == broker.RiskWrite && (tool.Limits.Retries != 0 || tool.InputSchema["additionalProperties"] != false || tool.Impact == "") {
 			return nil, fmt.Errorf("write tool %q requires an impact, a closed argument schema, and no retries", tool.Name)
 		}
+		if len(tool.ParamLocks) > 0 {
+			locked, err := lockedSchema(tool.Name, tool.InputSchema, tool.ParamLocks)
+			if err != nil {
+				return nil, err
+			}
+			tool.InputSchema = locked
+		}
 		resolved, err := resolveSchema(tool.Name, tool.InputSchema)
 		if err != nil {
 			return nil, err
 		}
 		meta := broker.BindingMeta{
 			Kind: KindTool, Name: tool.Name, Description: tool.Description, Risk: risk, Scope: tool.Scope,
-			Impact: tool.Impact, Approval: tool.Approval, Connector: tool.Server, Downstream: tool.Tool,
+			Impact: tool.Impact, Approval: tool.Approval, Connector: tool.Upstream, Downstream: tool.Tool,
 			SecretRef: tool.SecretRef, Roles: tool.Roles, Tenants: tool.Tenants, InputSchema: tool.InputSchema,
 			DryRunTool: tool.DryRunTool, DryRunArgs: tool.DryRunArgs, StatusTool: tool.StatusTool,
+		}
+		if len(tool.ParamLocks) > 0 {
+			meta.ParamLocks, meta.ParamLockMode = maps.Clone(tool.ParamLocks), tool.ParamLockMode
+			if meta.ParamLockMode == "" {
+				meta.ParamLockMode = broker.ParamLockReject
+			}
+			if meta.ParamLockMode != broker.ParamLockReject && meta.ParamLockMode != broker.ParamLockOverride {
+				return nil, fmt.Errorf("tool %q: paramLockMode must be reject or override", tool.Name)
+			}
+			if r := tool.Route; r != nil {
+				if _, ok := tool.ParamLocks[r.Arg]; ok {
+					return nil, fmt.Errorf("tool %q: routing argument %q cannot be locked; drop the other routeByArg targets instead", tool.Name, r.Arg)
+				}
+			}
 		}
 		if r := tool.Route; r != nil {
 			if err := checkRoute(cfg, tool, r); err != nil {
@@ -209,7 +241,7 @@ func Compile(cfg Spec) (*Catalog, error) {
 			meta.Canonical = *tool.Canonical
 		}
 		binding := Binding{
-			Meta: meta, ConnectorID: tool.Server, DownstreamID: tool.Tool, PinnedSHA256: tool.SchemaSHA256,
+			Meta: meta, ConnectorID: tool.Upstream, DownstreamID: tool.Tool, PinnedSHA256: tool.SchemaSHA256,
 			InputSchema: tool.InputSchema, schema: resolved, Limits: tool.Limits,
 		}
 		if binding.Meta.Fingerprint, err = bindingFingerprint(binding); err != nil {
@@ -242,8 +274,8 @@ func checkRoute(cfg Spec, tool Tool, r *broker.Route) error {
 		return fmt.Errorf("tool %q: route needs an argument and targets", tool.Name)
 	}
 	for key, target := range r.Targets {
-		if key == "" || !cfg.Servers[target.Server] {
-			return fmt.Errorf("tool %q: route target %q names unknown server %q", tool.Name, key, target.Server)
+		if key == "" || !cfg.Upstreams[target.Upstream] {
+			return fmt.Errorf("tool %q: route target %q names unknown upstream %q", tool.Name, key, target.Upstream)
 		}
 	}
 	properties, _ := tool.InputSchema["properties"].(map[string]any)
@@ -275,7 +307,7 @@ func bindingFingerprint(b Binding) (string, error) {
 		"exposed": exposed, "connector": b.ConnectorID, "downstream": b.DownstreamID, "pin": b.PinnedSHA256,
 		"canonical": b.Meta.Canonical, "secret": b.Meta.SecretRef, "roles": b.Meta.Roles, "tenants": b.Meta.Tenants,
 		"dryRunTool": b.Meta.DryRunTool, "dryRunArgs": b.Meta.DryRunArgs, "statusTool": b.Meta.StatusTool,
-		"route": b.Meta.Route,
+		"route": b.Meta.Route, "paramLocks": b.Meta.ParamLocks, "paramLockMode": b.Meta.ParamLockMode,
 	}, json.Deterministic(true))
 	if err != nil {
 		return "", err
@@ -374,12 +406,12 @@ var _ broker.CapabilityCatalog = (*Catalog)(nil)
 
 func (c *Catalog) compileResources(cfg Spec) error {
 	for _, r := range cfg.Resources {
-		if !cfg.Servers[r.Server] || !validName.MatchString(r.Name) || c.resources[r.Name].Meta.Name != "" {
+		if !cfg.Upstreams[r.Upstream] || !validName.MatchString(r.Name) || c.resources[r.Name].Meta.Name != "" {
 			return fmt.Errorf("invalid resource %q", r.Name)
 		}
 		b := Binding{
-			Meta:        broker.BindingMeta{Kind: KindResource, Name: r.Name, Description: r.Description, Risk: broker.RiskRead, Scope: "backend", Connector: r.Server, Downstream: r.URITemplate, Roles: r.Roles, Tenants: r.Tenants},
-			ConnectorID: r.Server, DownstreamID: r.URITemplate, Limits: Limits{MaxBytes: r.MaxBytes},
+			Meta:        broker.BindingMeta{Kind: KindResource, Name: r.Name, Description: r.Description, Risk: broker.RiskRead, Scope: "upstream", Connector: r.Upstream, Downstream: r.URITemplate, Roles: r.Roles, Tenants: r.Tenants},
+			ConnectorID: r.Upstream, DownstreamID: r.URITemplate, Limits: Limits{MaxBytes: r.MaxBytes},
 		}
 		for _, pattern := range r.Allow {
 			compiled, err := regexp.Compile("^(?:" + pattern + ")$")
@@ -399,12 +431,12 @@ func (c *Catalog) compileResources(cfg Spec) error {
 
 func (c *Catalog) compilePrompts(cfg Spec) error {
 	for _, p := range cfg.Prompts {
-		if !cfg.Servers[p.Server] || !validName.MatchString(p.Name) || c.prompts[p.Name].Meta.Name != "" {
+		if !cfg.Upstreams[p.Upstream] || !validName.MatchString(p.Name) || c.prompts[p.Name].Meta.Name != "" {
 			return fmt.Errorf("invalid prompt %q", p.Name)
 		}
 		b := Binding{
-			Meta:        broker.BindingMeta{Kind: KindPrompt, Name: p.Name, Description: p.Description, Risk: broker.RiskRead, Scope: "backend", Connector: p.Server, Downstream: p.Prompt, Roles: p.Roles, Tenants: p.Tenants},
-			ConnectorID: p.Server, DownstreamID: p.Prompt,
+			Meta:        broker.BindingMeta{Kind: KindPrompt, Name: p.Name, Description: p.Description, Risk: broker.RiskRead, Scope: "upstream", Connector: p.Upstream, Downstream: p.Prompt, Roles: p.Roles, Tenants: p.Tenants},
+			ConnectorID: p.Upstream, DownstreamID: p.Prompt,
 		}
 		var err error
 		if b.Meta.Fingerprint, err = bindingFingerprint(b); err != nil {
@@ -456,7 +488,7 @@ func route(call *broker.Call) error {
 	if call.Facts == nil {
 		call.Facts = map[string]any{}
 	}
-	call.Facts["route"] = map[string]any{"arg": routed.Route.Arg, "target": value, "server": target.Server, "environment": target.Environment}
+	call.Facts["route"] = map[string]any{"arg": routed.Route.Arg, "target": value, "upstream": target.Upstream, "environment": target.Environment}
 	return nil
 }
 
@@ -486,8 +518,16 @@ func Middleware(current func() View) broker.Middleware {
 					return nil, broker.Deny("rejected", "invalid_arguments", "plan arguments no longer match the tool schema")
 				}
 			default:
-				args, err := binding.Arguments(call.RawArgs)
+				args, err := binding.decode(call.RawArgs)
 				if err != nil {
+					return nil, broker.Deny("rejected", "invalid_arguments", err.Error())
+				}
+				// Locks apply before schema validation, canonicalization and
+				// policy, so OPA and the audit log see the effective values.
+				if args, err = ApplyParamLocks(binding.Meta, args); err != nil {
+					return nil, err
+				}
+				if err := binding.Validate(args); err != nil {
 					return nil, broker.Deny("rejected", "invalid_arguments", err.Error())
 				}
 				call.Args = args
@@ -498,4 +538,71 @@ func Middleware(current func() View) broker.Middleware {
 			return next(ctx, call)
 		}
 	}
+}
+
+// ApplyParamLocks enforces a binding's static argument locks. In reject
+// mode a call that passes a different value is refused; in override mode the
+// value is replaced. Omitted locked arguments are filled in either way, so
+// everything after this point sees the effective arguments.
+func ApplyParamLocks(meta broker.BindingMeta, args map[string]any) (map[string]any, error) {
+	if len(meta.ParamLocks) == 0 {
+		return args, nil
+	}
+	out := maps.Clone(args)
+	if out == nil {
+		out = map[string]any{}
+	}
+	for _, key := range slices.Sorted(maps.Keys(meta.ParamLocks)) {
+		locked := meta.ParamLocks[key]
+		if value, ok := out[key]; ok && !broker.SameValue(value, locked) && meta.ParamLockMode != broker.ParamLockOverride {
+			return nil, broker.Deny("rejected", "param_locked", fmt.Sprintf("argument %q is locked to %s", key, describe(locked)))
+		}
+		out[key] = locked
+	}
+	return out, nil
+}
+
+func describe(v any) string {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "a fixed value"
+	}
+	return string(raw)
+}
+
+// lockedSchema returns a copy of schema in which every locked argument is a
+// declared property carrying const, after checking that the locked value
+// satisfies the property's own schema.
+func lockedSchema(name string, schema map[string]any, locks map[string]any) (map[string]any, error) {
+	out := maps.Clone(schema)
+	properties, _ := schema["properties"].(map[string]any)
+	properties = maps.Clone(properties)
+	if properties == nil {
+		properties = map[string]any{}
+	}
+	for _, key := range slices.Sorted(maps.Keys(locks)) {
+		value := locks[key]
+		original, declared := properties[key].(map[string]any)
+		if !declared && schema["additionalProperties"] == false {
+			return nil, fmt.Errorf("tool %q: paramLocks.%s is not an argument of the tool", name, key)
+		}
+		if declared {
+			check, err := resolveSchema(name, map[string]any{"type": "object", "properties": map[string]any{key: original}})
+			if err != nil {
+				return nil, err
+			}
+			if err := check.Validate(map[string]any{key: value}); err != nil {
+				return nil, fmt.Errorf("tool %q: paramLocks.%s value %s does not satisfy the argument schema", name, key, describe(value))
+			}
+		}
+		property := maps.Clone(original)
+		if property == nil {
+			property = map[string]any{}
+		}
+		property["const"] = value
+		delete(property, "default")
+		properties[key] = property
+	}
+	out["properties"] = properties
+	return out, nil
 }

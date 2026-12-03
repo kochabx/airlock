@@ -42,7 +42,7 @@ type Grant struct {
 	Subject     string     `json:"subject"`
 	Environment string     `json:"environment"`
 	Namespaces  []string   `json:"namespaces,omitempty"`
-	Servers     []string   `json:"servers,omitempty"`
+	Upstreams   []string   `json:"upstreams,omitempty"`
 	TTLSeconds  int        `json:"ttlSeconds"`
 	Reason      string     `json:"reason"`
 	RequestedBy string     `json:"requestedBy"`
@@ -69,7 +69,7 @@ func (g Grant) Covers(call *broker.Call, now time.Time) bool {
 	if len(g.Namespaces) > 0 && !slices.Contains(g.Namespaces, callNamespace(call)) {
 		return false
 	}
-	return len(g.Servers) == 0 || slices.Contains(g.Servers, callServer(call))
+	return len(g.Upstreams) == 0 || slices.Contains(g.Upstreams, callUpstream(call))
 }
 
 // callNamespace is the namespace the canonicalizer resolved for the call.
@@ -84,10 +84,10 @@ func callNamespace(call *broker.Call) string {
 	return ""
 }
 
-// callServer is the server the call goes to (the route target if routed).
-func callServer(call *broker.Call) string {
+// callUpstream is the server the call goes to (the route target if routed).
+func callUpstream(call *broker.Call) string {
 	if route, ok := call.Facts["route"].(map[string]any); ok {
-		if server, ok := route["server"].(string); ok && server != "" {
+		if server, ok := route["upstream"].(string); ok && server != "" {
 			return server
 		}
 	}
@@ -159,7 +159,7 @@ func (d GrantDesk) RequestGrant(_ context.Context, r broker.GrantRequest, reques
 	switch {
 	case r.Subject == "" || r.Environment == "" || strings.TrimSpace(r.Reason) == "":
 		return "", fmt.Errorf("%w: subject, environment and reason are required", broker.ErrPlanConflict)
-	case len(r.Namespaces) == 0 && len(r.Servers) == 0:
+	case len(r.Namespaces) == 0 && len(r.Upstreams) == 0:
 		return "", fmt.Errorf("%w: a window must name namespaces or servers", broker.ErrPlanConflict)
 	case ttl < time.Minute || ttl > d.maxTTL():
 		return "", fmt.Errorf("%w: ttl must be between 60 s and %s", broker.ErrPlanConflict, d.maxTTL())
@@ -167,7 +167,7 @@ func (d GrantDesk) RequestGrant(_ context.Context, r broker.GrantRequest, reques
 	now := time.Now()
 	g, err := d.Store.CreateGrant(Grant{
 		ID: uuid.NewV7().String(), State: GrantPending, Subject: r.Subject, Environment: r.Environment,
-		Namespaces: slices.Compact(slices.Sorted(slices.Values(r.Namespaces))), Servers: slices.Compact(slices.Sorted(slices.Values(r.Servers))),
+		Namespaces: slices.Compact(slices.Sorted(slices.Values(r.Namespaces))), Upstreams: slices.Compact(slices.Sorted(slices.Values(r.Upstreams))),
 		TTLSeconds: r.TTLSeconds, Reason: r.Reason, RequestedBy: requester.Subject, Created: now, Expires: now.Add(pendingGrantTTL),
 	})
 	return g.ID, err

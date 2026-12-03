@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/redis/go-redis/v9"
 	"airlock/internal/broker"
+	"github.com/redis/go-redis/v9"
 )
 
 // RFC 6238 parameters every authenticator app uses by default.

@@ -20,12 +20,12 @@ import (
 func (gw *Gateway) watchDrift(ctx context.Context) {
 	for ctx.Err() == nil {
 		err := gw.drift.Watch(ctx, func(mark connector.DriftMark) {
-			source, ok := gw.rt().downstreams[mark.Server]
+			source, ok := gw.rt().downstreams[mark.Upstream]
 			if !ok || source.Pins()[mark.Tool] != mark.Expected || source.Paused() {
 				return
 			}
-			source.PauseServer()
-			gw.logger.Warn("server paused after drift reported by another replica", "server", mark.Server, "tool", mark.Tool)
+			source.PauseUpstream()
+			gw.logger.Warn("upstream paused after drift reported by another replica", "upstream", mark.Upstream, "tool", mark.Tool)
 		})
 		if err != nil {
 			gw.logger.Warn("drift subscription failed; retrying", "error", err)
@@ -37,18 +37,18 @@ func (gw *Gateway) watchDrift(ctx context.Context) {
 	}
 }
 
-// ResumeServer clears the shared drift marks for a server and lets its
+// ResumeUpstream clears the shared drift marks for a server and lets its
 // tools be verified again: still-drifting tools pause again on next use.
-func (gw *Gateway) ResumeServer(ctx context.Context, server string) error {
+func (gw *Gateway) ResumeUpstream(ctx context.Context, server string) error {
 	source, ok := gw.rt().downstreams[server]
 	if !ok {
-		return fmt.Errorf("unknown server %q", server)
+		return fmt.Errorf("unknown upstream %q", server)
 	}
 	if err := gw.drift.Clear(ctx, server); err != nil {
 		return err
 	}
 	source.SetPins(maps.Clone(source.Pins()))
-	gw.logger.Warn("server resumed by an administrator", "server", server)
+	gw.logger.Warn("upstream resumed by an administrator", "upstream", server)
 	return nil
 }
 
@@ -81,7 +81,7 @@ type alertSink struct{ audit.Sink }
 // notification or background sweep) as a warning and an audit event.
 func (gw *Gateway) driftAlert(backend string) func(tool, expected, actual string) {
 	return func(tool, expected, actual string) {
-		gw.logger.Warn("downstream tool paused after descriptor drift", "server", backend, "tool", tool, "expected", expected, "actual", actual)
+		gw.logger.Warn("downstream tool paused after descriptor drift", "upstream", backend, "tool", tool, "expected", expected, "actual", actual)
 		sink, _ := gw.alerts.Load().(alertSink)
 		if sink.Sink == nil {
 			return
@@ -90,7 +90,7 @@ func (gw *Gateway) driftAlert(backend string) func(tool, expected, actual string
 		defer cancel()
 		event := audit.Event{Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: "airlock", Agent: "airlock", Tool: backend + "/" + tool, Decision: "deny", Reason: "descriptor_drift", Result: "schema_paused"}
 		if err := sink.Write(ctx, event); err != nil {
-			gw.logger.Warn("drift alert audit write failed", "server", backend, "tool", tool)
+			gw.logger.Warn("drift alert audit write failed", "upstream", backend, "tool", tool)
 		}
 	}
 }

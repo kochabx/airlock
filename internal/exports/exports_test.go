@@ -1,6 +1,8 @@
-package capability
+package exports
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"airlock/internal/broker"
@@ -16,11 +18,11 @@ func closed(props map[string]any, required ...string) map[string]any {
 
 func TestCatalogValidatesArguments(t *testing.T) {
 	spec := Spec{
-		Servers: map[string]bool{"k8s": true, "awx": true},
+		Upstreams: map[string]bool{"k8s": true, "awx": true},
 		Tools: []Tool{
-			{Name: "k8s.list_pods", Description: "List.", Server: "k8s", Tool: "pods", Risk: "read", InputSchema: closed(map[string]any{"namespace": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer"}}, "namespace")},
-			{Name: "awx.deploy", Description: "Deploy.", Server: "awx", Tool: "launch", Risk: "write", Impact: "deploy", InputSchema: closed(map[string]any{"release": map[string]any{"type": "string"}}, "release")},
-			{Name: "k8s.hidden", Description: "Unrated.", Server: "k8s", Tool: "x", InputSchema: closed(nil)},
+			{Name: "k8s.list_pods", Description: "List.", Upstream: "k8s", Tool: "pods", Risk: "read", InputSchema: closed(map[string]any{"namespace": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer"}}, "namespace")},
+			{Name: "awx.deploy", Description: "Deploy.", Upstream: "awx", Tool: "launch", Risk: "write", Impact: "deploy", InputSchema: closed(map[string]any{"release": map[string]any{"type": "string"}}, "release")},
+			{Name: "k8s.hidden", Description: "Unrated.", Upstream: "k8s", Tool: "x", InputSchema: closed(nil)},
 		},
 	}
 	catalog, err := Compile(spec)
@@ -48,22 +50,22 @@ func TestCatalogValidatesArguments(t *testing.T) {
 }
 
 func TestWriteBindingRules(t *testing.T) {
-	spec := Spec{Servers: map[string]bool{"k8s": true}}
+	spec := Spec{Upstreams: map[string]bool{"k8s": true}}
 	schema := closed(nil)
 	for name, tool := range map[string]Tool{
-		"open schema":  {Name: "k8s.scale", Server: "k8s", Tool: "scale", Risk: "write", Impact: "x", InputSchema: map[string]any{"type": "object"}},
-		"retries":      {Name: "k8s.scale", Server: "k8s", Tool: "scale", Risk: "write", Impact: "x", Limits: Limits{Retries: 1}, InputSchema: schema},
-		"no impact":    {Name: "k8s.scale", Server: "k8s", Tool: "scale", Risk: "write", InputSchema: schema},
-		"destructive":  {Name: "k8s.drop", Server: "k8s", Tool: "drop", Risk: "destructive", Impact: "x", InputSchema: schema},
-		"reserved":     {Name: "gateway.x", Server: "k8s", Tool: "x", Risk: "read", InputSchema: schema},
-		"missing host": {Name: "db.x", Server: "db", Tool: "x", Risk: "read", InputSchema: schema},
+		"open schema":  {Name: "k8s.scale", Upstream: "k8s", Tool: "scale", Risk: "write", Impact: "x", InputSchema: map[string]any{"type": "object"}},
+		"retries":      {Name: "k8s.scale", Upstream: "k8s", Tool: "scale", Risk: "write", Impact: "x", Limits: Limits{Retries: 1}, InputSchema: schema},
+		"no impact":    {Name: "k8s.scale", Upstream: "k8s", Tool: "scale", Risk: "write", InputSchema: schema},
+		"destructive":  {Name: "k8s.drop", Upstream: "k8s", Tool: "drop", Risk: "destructive", Impact: "x", InputSchema: schema},
+		"reserved":     {Name: "gateway.x", Upstream: "k8s", Tool: "x", Risk: "read", InputSchema: schema},
+		"missing host": {Name: "db.x", Upstream: "db", Tool: "x", Risk: "read", InputSchema: schema},
 	} {
 		spec.Tools = []Tool{tool}
 		if _, err := Compile(spec); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	spec.Tools = []Tool{{Name: "k8s.scale", Server: "k8s", Tool: "scale", Risk: "write", Impact: "scale", InputSchema: schema}}
+	spec.Tools = []Tool{{Name: "k8s.scale", Upstream: "k8s", Tool: "scale", Risk: "write", Impact: "scale", InputSchema: schema}}
 	if _, err := Compile(spec); err != nil {
 		t.Fatal(err)
 	}
@@ -71,13 +73,13 @@ func TestWriteBindingRules(t *testing.T) {
 
 func TestViewsResourcesAndPrompts(t *testing.T) {
 	catalog, err := Compile(Spec{
-		Servers: map[string]bool{"k8s": true},
+		Upstreams: map[string]bool{"k8s": true},
 		Tools: []Tool{
-			{Name: "k8s.read", Description: "Read.", Server: "k8s", Tool: "r", Risk: "read", InputSchema: closed(nil)},
-			{Name: "k8s.admin", Description: "Admin.", Server: "k8s", Tool: "a", Risk: "read", Roles: []string{"sre"}, Tenants: []string{"infra"}, InputSchema: closed(nil)},
+			{Name: "k8s.read", Description: "Read.", Upstream: "k8s", Tool: "r", Risk: "read", InputSchema: closed(nil)},
+			{Name: "k8s.admin", Description: "Admin.", Upstream: "k8s", Tool: "a", Risk: "read", Roles: []string{"sre"}, Tenants: []string{"infra"}, InputSchema: closed(nil)},
 		},
-		Resources: []Resource{{Name: "pod", Description: "Pod.", Server: "k8s", URITemplate: "k8s://pods/{name}", Allow: []string{"k8s://pods/[a-z0-9-]+"}}},
-		Prompts:   []Prompt{{Name: "triage", Description: "Triage.", Server: "k8s", Prompt: "triage"}},
+		Resources: []Resource{{Name: "pod", Description: "Pod.", Upstream: "k8s", URITemplate: "k8s://pods/{name}", Allow: []string{"k8s://pods/[a-z0-9-]+"}}},
+		Prompts:   []Prompt{{Name: "triage", Description: "Triage.", Upstream: "k8s", Prompt: "triage"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -119,5 +121,90 @@ func TestFingerprintCoversDescriptionAndAnnotations(t *testing.T) {
 	again, _ := Fingerprint(Descriptor{Name: "query", Description: "Read rows.", InputSchema: map[string]any{"type": "object"}})
 	if again != original {
 		t.Fatal("fingerprint is not deterministic")
+	}
+}
+
+func lockedSpec(mode string) Spec {
+	return Spec{
+		Upstreams: map[string]bool{"k8s": true},
+		Tools: []Tool{{Name: "k8s.pods_list", Description: "List.", Upstream: "k8s", Tool: "pods_list", Risk: "read",
+			InputSchema: closed(map[string]any{"namespace": map[string]any{"type": "string", "default": "default"}, "limit": map[string]any{"type": "integer"}}, "namespace"),
+			ParamLocks:  map[string]any{"namespace": "production"}, ParamLockMode: mode}},
+	}
+}
+
+func TestParamLocksSchemaConst(t *testing.T) {
+	catalog, err := Compile(lockedSpec(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := catalog.Lookup(KindTool, "k8s.pods_list")
+	property := b.Meta.InputSchema["properties"].(map[string]any)["namespace"].(map[string]any)
+	if property["const"] != "production" || property["default"] != nil || property["type"] != "string" || b.Meta.ParamLockMode != broker.ParamLockReject {
+		t.Fatalf("lock not reflected in the exposed schema: %v mode=%q", property, b.Meta.ParamLockMode)
+	}
+	if exposed := b.Exposed().InputSchema["properties"].(map[string]any)["namespace"].(map[string]any); exposed["const"] != "production" {
+		t.Fatalf("agents do not see const: %v", exposed)
+	}
+	unlocked := lockedSpec("")
+	unlocked.Tools[0].ParamLocks = nil
+	plain, _ := Compile(unlocked)
+	if pb, _ := plain.Lookup(KindTool, "k8s.pods_list"); pb.Meta.Fingerprint == b.Meta.Fingerprint {
+		t.Fatal("lock does not change the binding fingerprint")
+	}
+	for name, mutate := range map[string]func(*Tool){
+		"wrong type":     func(t *Tool) { t.ParamLocks = map[string]any{"limit": "ten"} },
+		"undeclared arg": func(t *Tool) { t.ParamLocks = map[string]any{"context": "prod"} },
+		"bad mode":       func(t *Tool) { t.ParamLockMode = "relax" },
+		"locked route arg": func(t *Tool) {
+			t.Route = &broker.Route{Arg: "cluster", Strip: true, Targets: map[string]broker.RouteTarget{"prod": {Upstream: "k8s"}}}
+			t.InputSchema = closed(map[string]any{"cluster": map[string]any{"type": "string", "enum": []any{"prod"}}, "namespace": map[string]any{"type": "string"}}, "cluster")
+			t.ParamLocks = map[string]any{"cluster": "prod"}
+		},
+	} {
+		spec := lockedSpec("")
+		mutate(&spec.Tools[0])
+		if _, err := Compile(spec); err == nil {
+			t.Errorf("%s: compiled", name)
+		}
+	}
+}
+
+// TestParamLocksEnforcedBeforePolicy: what runs after the exports
+// middleware (canonicalizer, OPA, audit, the upstream) sees the locked value.
+func TestParamLocksEnforcedBeforePolicy(t *testing.T) {
+	for _, mode := range []string{"reject", "override"} {
+		catalog, err := Compile(lockedSpec(mode))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var seen map[string]any
+		pipeline := broker.NewPipeline(func(_ context.Context, c *broker.Call) (*broker.Result, error) {
+			seen = c.Args
+			return &broker.Result{}, nil
+		}, Middleware(func() View { return catalog }))
+		run := func(raw string) error {
+			seen = nil
+			_, err := pipeline.Execute(t.Context(), &broker.Call{Kind: KindTool, Name: "k8s.pods_list", RawArgs: []byte(raw), Principal: broker.Principal{Subject: "dev"}})
+			return err
+		}
+		// Omitted and matching values are filled in under both modes.
+		for _, raw := range []string{`{"limit": 5}`, `{"namespace": "production"}`} {
+			if err := run(raw); err != nil || seen["namespace"] != "production" {
+				t.Fatalf("%s %s: %v %v", mode, raw, seen, err)
+			}
+		}
+		err = run(`{"namespace": "kube-system", "limit": 5}`)
+		var rejection *broker.Rejection
+		switch mode {
+		case "reject":
+			if err == nil || seen != nil || !errors.As(err, &rejection) || rejection.Reason != "param_locked" {
+				t.Fatalf("reject mode let a foreign namespace through: %v %v", seen, err)
+			}
+		case "override":
+			if err != nil || seen["namespace"] != "production" || seen["limit"] != 5.0 {
+				t.Fatalf("override mode did not overwrite: %v %v", seen, err)
+			}
+		}
 	}
 }

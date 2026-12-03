@@ -10,9 +10,9 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"airlock/internal/approval"
-	"airlock/internal/capability"
 	"airlock/internal/connector"
 	"airlock/internal/controlplane"
+	"airlock/internal/exports"
 	"airlock/internal/plugin"
 	"airlock/internal/policy"
 )
@@ -27,7 +27,7 @@ func (gw *Gateway) registerGauges() error {
 	if err != nil {
 		return err
 	}
-	circuit, err := meter.Int64ObservableGauge("airlock.server.circuit_state", metric.WithDescription("0 closed, 1 half-open, 2 open"))
+	circuit, err := meter.Int64ObservableGauge("airlock.upstream.circuit_state", metric.WithDescription("0 closed, 1 half-open, 2 open"))
 	if err != nil {
 		return err
 	}
@@ -37,7 +37,7 @@ func (gw *Gateway) registerGauges() error {
 		}
 		for name, source := range gw.rt().downstreams {
 			value := map[connector.BreakerState]int64{connector.Closed: 0, connector.HalfOpen: 1, connector.Open: 2}[source.Breaker().State()]
-			o.ObserveInt64(circuit, value, metric.WithAttributes(attribute.String("server", name)))
+			o.ObserveInt64(circuit, value, metric.WithAttributes(attribute.String("upstream", name)))
 		}
 		return nil
 	}, unknown, circuit)
@@ -56,7 +56,7 @@ func (gw *Gateway) setupPolicy(ctx context.Context, plugins []plugin.Loaded) err
 	}
 	tools := func() []string {
 		var names []string
-		for _, kind := range []string{capability.KindTool, capability.KindResource, capability.KindPrompt} {
+		for _, kind := range []string{exports.KindTool, exports.KindResource, exports.KindPrompt} {
 			for _, b := range gw.rt().catalog.Bindings(kind) {
 				names = append(names, b.Meta.Name)
 			}

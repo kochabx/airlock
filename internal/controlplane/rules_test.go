@@ -17,7 +17,7 @@ func locked(name, description string) LockedTool {
 }
 
 func testLock() *Lock {
-	return &Lock{Version: LockVersion, Servers: map[string]LockedServer{
+	return &Lock{Version: LockVersion, Upstreams: map[string]LockedUpstream{
 		"k8s-ro": {Tools: []LockedTool{locked("pods_list", "List pods."), locked("secrets_get", "Read a secret."), locked("events_list", "List events.")}},
 		"k8s-rw": {Tools: []LockedTool{locked("pods_delete", "Delete a pod.\nDangerous."), locked("resources_scale", "Scale.")}},
 	}}
@@ -34,9 +34,9 @@ func names(tools []Tool) []string {
 
 func TestExpandRules(t *testing.T) {
 	rules := []Rule{
-		{Server: "k8s-ro", Match: []string{"*"}, Exclude: []string{"*secret*"}, Risk: "read", Scope: "backend", Roles: []string{"dev"}},
-		{Server: "k8s-rw", Match: []string{"pods_delete"}, Risk: "unknown"},
-		{Server: "k8s-rw", Match: []string{"*"}, Risk: "write", Approval: true, Roles: []string{"sre"}},
+		{Upstream: "k8s-ro", Match: []string{"*"}, Exclude: []string{"*secret*"}, Risk: "read", Scope: "upstream", Roles: []string{"dev"}},
+		{Upstream: "k8s-rw", Match: []string{"pods_delete"}, Risk: "unknown"},
+		{Upstream: "k8s-rw", Match: []string{"*"}, Risk: "write", Approval: true, Roles: []string{"sre"}},
 	}
 	tools, err := ExpandRules(rules, testLock(), map[string]bool{"k8s-ro.events_list": true})
 	if err != nil {
@@ -53,19 +53,19 @@ func TestExpandRules(t *testing.T) {
 			t.Errorf("write rule attributes lost: %+v", tool)
 		}
 	}
-	if _, err := ExpandRules([]Rule{{Server: "db", Match: []string{"*"}, Risk: "read"}}, testLock(), nil); err == nil {
+	if _, err := ExpandRules([]Rule{{Upstream: "db", Match: []string{"*"}, Risk: "read"}}, testLock(), nil); err == nil {
 		t.Fatal("rule for an unsynced backend accepted")
 	}
 }
 
 func TestLockRoundTripAndTamper(t *testing.T) {
 	dir := t.TempDir()
-	file := filepath.Join(dir, "capabilities.lock.yaml")
+	file := filepath.Join(dir, "exports.lock.yaml")
 	if err := WriteLock(file, testLock()); err != nil {
 		t.Fatal(err)
 	}
 	lock, err := ReadLock(file)
-	if err != nil || len(lock.Servers["k8s-ro"].Tools) != 3 {
+	if err != nil || len(lock.Upstreams["k8s-ro"].Tools) != 3 {
 		t.Fatalf("round trip: %v", err)
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
@@ -78,7 +78,7 @@ func TestLockRoundTripAndTamper(t *testing.T) {
 		t.Fatal("hand-edited lock accepted")
 	}
 	next := testLock()
-	next.Servers["k8s-ro"] = LockedServer{Tools: []LockedTool{locked("pods_list", "List pods, now with logs."), locked("nodes_list", "List nodes.")}}
+	next.Upstreams["k8s-ro"] = LockedUpstream{Tools: []LockedTool{locked("pods_list", "List pods, now with logs."), locked("nodes_list", "List nodes.")}}
 	diff := strings.Join(DiffLocks(testLock(), next), "\n")
 	for _, want := range []string{"+ k8s-ro/nodes_list", "~ k8s-ro/pods_list", "- k8s-ro/secrets_get"} {
 		if !strings.Contains(diff, want) {
@@ -94,43 +94,43 @@ func TestLoadWithRules(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("gateway.yaml", "principal: p\nagent: a\nenvironment: staging\nserversFile: servers.yaml\ncapabilitiesFile: capabilities.yaml\nnamespaces: [orders]\nauditStderr: true\n")
-	write("servers.yaml", "servers:\n  k8s-ro: {transport: http, url: http://k8s-ro.mcp.svc:8080/mcp}\n  k8s-rw: {transport: http, url: http://k8s-rw.mcp.svc:8080/mcp}\n")
-	write("capabilities.yaml", "rules:\n  - {server: k8s-ro, match: ['*'], exclude: ['*secret*'], risk: read, scope: backend}\n  - {server: k8s-rw, match: ['*'], risk: write, scope: backend, approval: true}\n")
-	if _, err := Load(filepath.Join(dir, "gateway.yaml")); err == nil || !strings.Contains(err.Error(), "lock") {
+	write("airlock.yaml", "principal: p\nagent: a\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\nnamespaces: [orders]\nauditStderr: true\n")
+	write("upstreams.yaml", "upstreams:\n  k8s-ro: {transport: http, endpoint: http://k8s-ro.mcp.svc:8080/mcp}\n  k8s-rw: {transport: http, endpoint: http://k8s-rw.mcp.svc:8080/mcp}\n")
+	write("exports.yaml", "rules:\n  - {upstream: k8s-ro, match: ['*'], exclude: ['*secret*'], risk: read, scope: upstream}\n  - {upstream: k8s-rw, match: ['*'], risk: write, scope: upstream, approval: true}\n")
+	if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil || !strings.Contains(err.Error(), "lock") {
 		t.Fatalf("missing lock not reported: %v", err)
 	}
-	if cfg, err := LoadWith(filepath.Join(dir, "gateway.yaml"), LoadOptions{SkipLock: true}); err != nil || len(cfg.Rules) != 2 || len(cfg.Tools) != 0 {
+	if cfg, err := LoadWith(filepath.Join(dir, "airlock.yaml"), LoadOptions{SkipLock: true}); err != nil || len(cfg.Rules) != 2 || len(cfg.Tools) != 0 {
 		t.Fatalf("sync-mode load: %v", err)
 	}
-	if err := WriteLock(filepath.Join(dir, "capabilities.lock.yaml"), testLock()); err != nil {
+	if err := WriteLock(filepath.Join(dir, "exports.lock.yaml"), testLock()); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := Load(filepath.Join(dir, "gateway.yaml"))
+	cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := names(cfg.Tools); !slices.Equal(got, []string{"k8s-ro.events_list", "k8s-ro.pods_list", "k8s-rw.pods_delete", "k8s-rw.resources_scale"}) {
 		t.Fatalf("expanded %v", got)
 	}
-	if !slices.Contains(cfg.Files(), filepath.Join(dir, "capabilities.lock.yaml")) {
+	if !slices.Contains(cfg.Files(), filepath.Join(dir, "exports.lock.yaml")) {
 		t.Fatal("lock file not watched for reloads")
 	}
 }
 
 func TestRouteByArgExpansion(t *testing.T) {
 	lock := testLock()
-	lock.Servers["k8s-prod"] = lock.Servers["k8s-ro"]
+	lock.Upstreams["k8s-prod"] = lock.Upstreams["k8s-ro"]
 	route := &RouteByArg{Arg: "cluster", Strip: true, Targets: map[string]RouteTarget{
-		"dev":  {Server: "k8s-ro", Environment: "dev"},
-		"prod": {Server: "k8s-prod", Environment: "production", SecretRef: "exec:prod-ro"},
+		"dev":  {Upstream: "k8s-ro", Environment: "dev"},
+		"prod": {Upstream: "k8s-prod", Environment: "production", SecretRef: "exec:prod-ro"},
 	}}
 	rule := Rule{RouteByArg: route, Prefix: "k8s.", Match: []string{"pods_*"}, Risk: "read"}
 	tools, err := ExpandRules([]Rule{rule}, lock, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools) != 1 || tools[0].Route != route || tools[0].Server != "k8s-ro" {
+	if len(tools) != 1 || tools[0].Route != route || tools[0].Upstream != "k8s-ro" {
 		t.Fatalf("routed tools wrong: %+v", tools)
 	}
 	cluster := tools[0].InputSchema["properties"].(map[string]any)["cluster"].(map[string]any)
@@ -139,15 +139,15 @@ func TestRouteByArgExpansion(t *testing.T) {
 	}
 
 	drifted := testLock()
-	prod := slices.Clone(drifted.Servers["k8s-ro"].Tools)
+	prod := slices.Clone(drifted.Upstreams["k8s-ro"].Tools)
 	prod[0].Description = "changed"
 	prod[0].SHA256 = strings.Repeat("0", 64)
-	drifted.Servers["k8s-prod"] = LockedServer{Tools: prod}
+	drifted.Upstreams["k8s-prod"] = LockedUpstream{Tools: prod}
 	if _, err := ExpandRules([]Rule{rule}, drifted, nil); err == nil || !strings.Contains(err.Error(), "differs between") {
 		t.Fatalf("diverging descriptors across targets accepted: %v", err)
 	}
 	missing := testLock()
-	missing.Servers["k8s-prod"] = LockedServer{}
+	missing.Upstreams["k8s-prod"] = LockedUpstream{}
 	if _, err := ExpandRules([]Rule{rule}, missing, nil); err == nil || !strings.Contains(err.Error(), "not on k8s-prod") {
 		t.Fatalf("tool missing on one target accepted: %v", err)
 	}
@@ -163,5 +163,18 @@ func TestRouteByArgExpansion(t *testing.T) {
 	}
 	if _, err := routedSchema(map[string]any{"properties": map[string]any{"cluster": map[string]any{"type": "string"}}}, route); err == nil {
 		t.Error("stripped routing argument collides with a downstream argument")
+	}
+}
+
+func TestRuleParamLocksExpand(t *testing.T) {
+	rules := []Rule{{Upstream: "k8s-ro", Match: []string{"pods_*"}, Risk: "read", ParamLocks: map[string]any{"namespace": "production"}, ParamLockMode: "override"}}
+	tools, err := ExpandRules(rules, testLock(), nil)
+	if err != nil || len(tools) == 0 {
+		t.Fatal(tools, err)
+	}
+	for _, tool := range tools {
+		if tool.ParamLocks["namespace"] != "production" || tool.ParamLockMode != "override" {
+			t.Fatalf("%s: locks not inherited: %v %q", tool.Name, tool.ParamLocks, tool.ParamLockMode)
+		}
 	}
 }

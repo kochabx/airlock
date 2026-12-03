@@ -25,7 +25,7 @@ type Manifest struct {
 		Kind string `json:"kind"`
 	} `json:"metadata"`
 	Spec struct {
-		Server   *Server             `json:"server"`
+		Upstream *Upstream           `json:"upstream"`
 		Tools    []PackTool          `json:"tools"`
 		Policy   string              `json:"policy"`
 		Redact   map[string][]string `json:"redact"`
@@ -39,11 +39,11 @@ type PackTool struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
-type Server struct {
+type Upstream struct {
 	Transport  string   `json:"transport"`
 	Command    string   `json:"command"`
 	Args       []string `json:"args"`
-	URL        string   `json:"url"`
+	Endpoint   string   `json:"endpoint"`
 	Credential string   `json:"credential"`
 }
 
@@ -169,27 +169,27 @@ func loadManifest(root *os.Root, name string, grant *Grant, verify Verifier, dec
 	spec := out.Spec
 	var aliases []string
 	switch out.Metadata.Kind {
-	case "Server":
-		if spec.Server == nil || spec.Hooks != nil || len(spec.Tools) > 0 || spec.Policy != "" || len(spec.Redact) > 0 {
-			return out, errors.New("Server requires only spec.server")
+	case "Upstream":
+		if spec.Upstream == nil || spec.Hooks != nil || len(spec.Tools) > 0 || spec.Policy != "" || len(spec.Redact) > 0 {
+			return out, errors.New("Upstream requires only spec.upstream")
 		}
-		if err := require("server"); err != nil {
+		if err := require("upstream"); err != nil {
 			return out, err
 		}
-		if spec.Server.Transport == "stdio" {
-			spec.Server.Command, err = resolveCommand(root, spec.Server.Command)
+		if spec.Upstream.Transport == "stdio" {
+			spec.Upstream.Command, err = resolveCommand(root, spec.Upstream.Command)
 			if err != nil {
 				return out, err
 			}
 		}
-		if err := validateServer(spec.Server); err != nil {
+		if err := validateUpstream(spec.Upstream); err != nil {
 			return out, err
 		}
-		if spec.Server.Credential != "" {
-			aliases = append(aliases, spec.Server.Credential)
+		if spec.Upstream.Credential != "" {
+			aliases = append(aliases, spec.Upstream.Credential)
 		}
 	case "Pack":
-		if spec.Server != nil || spec.Hooks != nil || (len(spec.Tools) == 0 && spec.Policy == "" && len(spec.Redact) == 0) {
+		if spec.Upstream != nil || spec.Hooks != nil || (len(spec.Tools) == 0 && spec.Policy == "" && len(spec.Redact) == 0) {
 			return out, errors.New("Pack requires tools, policy or redact")
 		}
 		if len(spec.Tools) > 0 {
@@ -216,7 +216,7 @@ func loadManifest(root *os.Root, name string, grant *Grant, verify Verifier, dec
 			out.PolicySource = string(source)
 		}
 	case "Hook":
-		if spec.Hooks == nil || spec.Server != nil || len(spec.Tools) > 0 || spec.Policy != "" || len(spec.Redact) > 0 {
+		if spec.Hooks == nil || spec.Upstream != nil || len(spec.Tools) > 0 || spec.Policy != "" || len(spec.Redact) > 0 {
 			return out, errors.New("Hook requires only spec.hooks")
 		}
 		if len(spec.Hooks.Points) == 0 {

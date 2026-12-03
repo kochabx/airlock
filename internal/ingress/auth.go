@@ -18,8 +18,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"airlock/internal/broker"
+	"github.com/golang-jwt/jwt/v5"
 )
 
 var ErrUnauthenticated = errors.New("unauthenticated")

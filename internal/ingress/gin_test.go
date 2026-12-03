@@ -11,18 +11,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/broker"
-	"airlock/internal/capability"
+	"airlock/internal/exports"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type fakeAdmin struct{ fail bool }
 
 func (fakeAdmin) Snapshot(context.Context) map[string]any { return map[string]any{"version": "v1"} }
-func (fakeAdmin) Status(context.Context) any              { return map[string]any{"servers": []any{}} }
-func (a fakeAdmin) ResumeServer(_ context.Context, server string) error {
+func (fakeAdmin) Status(context.Context) any              { return map[string]any{"upstreams": []any{}} }
+func (a fakeAdmin) ResumeUpstream(_ context.Context, server string) error {
 	if server != "k8s" {
 		return errors.New("unknown server")
 	}
@@ -31,7 +31,7 @@ func (a fakeAdmin) ResumeServer(_ context.Context, server string) error {
 
 func (a fakeAdmin) Reload(context.Context) (string, error) {
 	if a.fail {
-		return "", errors.New("open /etc/airlock/capabilities.yaml: secret path detail")
+		return "", errors.New("open /etc/airlock/exports.yaml: secret path detail")
 	}
 	return "v2", nil
 }
@@ -135,11 +135,11 @@ func TestAdminRoutes(t *testing.T) {
 	if w := send(ok, "admin-token", "POST", "/admin/reload", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "v2") {
 		t.Fatalf("reload: %d %s", w.Code, w.Body)
 	}
-	if w := send(ok, "admin-token", "POST", "/admin/servers/k8s/resume", ""); w.Code != http.StatusNoContent {
+	if w := send(ok, "admin-token", "POST", "/admin/upstreams/k8s/resume", ""); w.Code != http.StatusNoContent {
 		t.Fatalf("resume: %d %s", w.Code, w.Body)
 	}
-	if w := send(ok, "admin-token", "POST", "/admin/servers/nope/resume", ""); w.Code != http.StatusNotFound {
-		t.Fatalf("resume of unknown server: %d", w.Code)
+	if w := send(ok, "admin-token", "POST", "/admin/upstreams/nope/resume", ""); w.Code != http.StatusNotFound {
+		t.Fatalf("resume of unknown upstream: %d", w.Code)
 	}
 	failing := ginHandler(t, plans, fakeAdmin{fail: true})
 	w := send(failing, "admin-token", "POST", "/admin/reload", "")
@@ -155,7 +155,7 @@ func TestSessionHeaderScopesPseudonymSessions(t *testing.T) {
 		seen <- call.Principal.SessionID
 		return &broker.Result{Data: map[string]any{}, Trusted: true}, nil
 	}
-	pipeline := broker.NewPipeline(terminal, capability.Middleware(func() capability.View { return c }))
+	pipeline := broker.NewPipeline(terminal, exports.Middleware(func() exports.View { return c }))
 	server := NewServer(pipeline, func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
 	h := HTTP{Agent: Tokens{"t": {Subject: "dev"}}, Server: server.MCP}.Handler()
 	call := func(session string) string {

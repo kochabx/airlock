@@ -19,10 +19,10 @@ func TestProgressRelay(t *testing.T) {
 	_, path := writeConfig(t, `tools:
   - name: ops.slow_job
     description: A long job.
-    server: ops
+    upstream: ops
     tool: slow_job
     risk: read
-    scope: backend
+    scope: upstream
     inputSchema: {type: object, additionalProperties: false}
 `)
 	var mu sync.Mutex

@@ -383,6 +383,14 @@ func Middleware(engine broker.PolicyEngine, validate func(*broker.Call) error) b
 				call.Decision.Kind = broker.DecisionDeny
 				return nil, broker.Deny("rejected", "obligation_unsupported:"+o.RequiredUnknowns[0], message)
 			}
+			// Static paramLocks only tighten: an obligation that forces a
+			// different value for a locked argument fails closed.
+			for key, value := range decision.Obligations.ForcedArgs {
+				if locked, ok := call.Binding.ParamLocks[key]; ok && !broker.SameValue(locked, value) {
+					call.Decision.Kind = broker.DecisionDeny
+					return nil, broker.Deny("rejected", "forced_args_conflict", message)
+				}
+			}
 			if forced := decision.Obligations.ForcedArgs; len(forced) > 0 && call.Executing {
 				for key, value := range forced {
 					if !reflect.DeepEqual(call.Args[key], value) {

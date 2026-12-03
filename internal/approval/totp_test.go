@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"airlock/internal/broker"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
-	"airlock/internal/broker"
 )
 
 // RFC 6238 Appendix B, SHA-1 secret "12345678901234567890", truncated to
@@ -105,4 +105,3 @@ func TestTOTPReplaySharedAcrossReplicas(t *testing.T) {
 		t.Fatalf("replay key ttl %v", ttl)
 	}
 }
-

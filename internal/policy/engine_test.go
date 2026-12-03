@@ -288,3 +288,29 @@ func TestMLDSABundleSignature(t *testing.T) {
 		server.Close()
 	}
 }
+
+// TestForcedArgsConflictWithParamLock: obligations may only tighten static
+// locks; a forced value that disagrees with a lock fails closed.
+func TestForcedArgsConflictWithParamLock(t *testing.T) {
+	var reached bool
+	terminal := func(context.Context, *broker.Call) (*broker.Result, error) {
+		reached = true
+		return &broker.Result{}, nil
+	}
+	locked := func(args map[string]any) *broker.Call {
+		c := call("k8s.list", broker.RiskRead, args, nil)
+		c.Binding.ParamLocks = map[string]any{"namespace": "production", "limit": 10}
+		return c
+	}
+	conflict := broker.NewPipeline(terminal, Middleware(fixedEngine{Kind: broker.DecisionAllow, Obligations: broker.Obligations{ForcedArgs: map[string]any{"namespace": "kube-system"}}}, nil))
+	c := locked(map[string]any{"namespace": "production"})
+	_, err := conflict.Execute(t.Context(), c)
+	var rejection *broker.Rejection
+	if err == nil || reached || !errors.As(err, &rejection) || rejection.Reason != "forced_args_conflict" || c.Decision.Kind != broker.DecisionDeny {
+		t.Fatalf("conflicting forcedArgs not failed closed: %v reached=%v", err, reached)
+	}
+	same := broker.NewPipeline(terminal, Middleware(fixedEngine{Kind: broker.DecisionAllow, Obligations: broker.Obligations{ForcedArgs: map[string]any{"limit": 10.0, "pageSize": 5.0}}}, nil))
+	if _, err := same.Execute(t.Context(), locked(map[string]any{"namespace": "production", "limit": 10})); err != nil || !reached {
+		t.Fatalf("agreeing forcedArgs rejected: %v", err)
+	}
+}

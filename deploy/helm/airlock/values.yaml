@@ -9,7 +9,7 @@ replicaCount: 2
 
 # Gateway configuration files, mounted at /etc/airlock.
 config:
-  gateway.yaml: |
+  airlock.yaml: |
     principal: platform-default
     agent: platform-default
     environment: production
@@ -19,8 +19,8 @@ config:
     reviewers:
       - {tokenEnv: AIRLOCK_REVIEWER_TOKEN, subject: oncall-reviewer, roles: [sre, break-glass]}
     adminTokenEnv: AIRLOCK_ADMIN_TOKEN
-    serversFile: servers.yaml
-    capabilitiesFile: capabilities.yaml
+    upstreamsFile: upstreams.yaml
+    exportsFile: exports.yaml
     namespaces: [orders]
     auditStderr: true
     auditFailure: block
@@ -29,20 +29,20 @@ config:
     redis: {address: "airlock-redis:6379", passwordEnv: AIRLOCK_REDIS_PASSWORD}
     limits: {perPrincipal: 20, perTenant: 100, global: 500}
     policy: {bundleUrl: "http://airlock-control-plane:8181/bundles/airlock.tar.gz", publicKeyFile: /etc/airlock-keys/bundle.pub, pollSeconds: 30}
-  servers.yaml: |
-    servers:
+  upstreams.yaml: |
+    upstreams:
       grafana:
         transport: http
-        url: https://grafana-mcp.example.invalid/mcp
+        endpoint: https://grafana-mcp.example.invalid/mcp
         secretEnv: GRAFANA_MCP_TOKEN
-  capabilities.yaml: |
+  exports.yaml: |
     tools:
       - name: grafana.list_datasources
         description: List the data sources visible to the Grafana read-only identity.
-        server: grafana
+        upstream: grafana
         tool: list_datasources
         risk: read
-        scope: backend
+        scope: upstream
         inputSchema: {type: object, additionalProperties: false}
 
 # Existing Secret whose keys become environment variables (tokens, DSNs).

@@ -310,3 +310,12 @@ func Middleware(egress broker.EgressProcessor) broker.Middleware {
 		}
 	}
 }
+
+// ScrubLine redacts one log line with the default standard profile (no
+// pseudonyms, no per-call fields) and strips control characters. It backs
+// the stderr capture of local stdio upstreams, which never pass through a
+// call's egress obligations.
+func (p Processor) ScrubLine(line string) string {
+	s := &scrubber{level: levelStandard, tuning: p.Tuning}
+	return strings.Join(strings.Fields(sanitize(s.document(line))), " ")
+}

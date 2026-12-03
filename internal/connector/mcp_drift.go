@@ -28,17 +28,17 @@ func (s *MCP) currentPins() map[string]string {
 func (s *MCP) SetPins(pins map[string]string) {
 	s.pins.Store(&pins)
 	s.paused.Clear()
-	s.serverPaused.Store(false)
+	s.upstreamPaused.Store(false)
 	s.verified.Store(0)
 }
 
-// PauseServer stops every tool call to this server until SetPins.
-func (s *MCP) PauseServer() { s.serverPaused.Store(true) }
+// PauseUpstream stops every tool call to this server until SetPins.
+func (s *MCP) PauseUpstream() { s.upstreamPaused.Store(true) }
 
 // Paused reports whether the whole server is paused.
-func (s *MCP) Paused() bool { return s.serverPaused.Load() }
+func (s *MCP) Paused() bool { return s.upstreamPaused.Load() }
 
-// AdoptDrift applies the shared drift marks for this server: a mark raised
+// AdoptDrift applies the shared drift marks for this upstream: a mark raised
 // against a current pin pauses the server; marks raised against older pins
 // (the lock has moved on since) are stale and cleared.
 func (s *MCP) AdoptDrift(ctx context.Context) error {
@@ -54,7 +54,7 @@ func (s *MCP) AdoptDrift(ctx context.Context) error {
 	for _, mark := range marks {
 		if pins[mark.Tool] != "" && pins[mark.Tool] == mark.Expected {
 			s.paused.Store(mark.Tool, true)
-			s.PauseServer()
+			s.PauseUpstream()
 			stale = false
 		}
 	}
@@ -157,13 +157,13 @@ func (s *MCP) schemaHashes(ctx context.Context, session *mcp.ClientSession) (map
 	}
 	for tool, expected := range pins {
 		if hashes[tool] != expected {
-			s.PauseServer()
+			s.PauseUpstream()
 			if _, already := s.paused.LoadOrStore(tool, true); !already {
 				if s.OnDrift != nil {
 					s.OnDrift(tool, expected, hashes[tool])
 				}
 				if s.Drift != nil {
-					_ = s.Drift.Report(ctx, DriftMark{Server: s.Name, Tool: tool, Expected: expected, Actual: hashes[tool]})
+					_ = s.Drift.Report(ctx, DriftMark{Upstream: s.Name, Tool: tool, Expected: expected, Actual: hashes[tool]})
 				}
 			}
 		}

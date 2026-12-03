@@ -11,11 +11,11 @@ import (
 	"slices"
 	"time"
 
+	"airlock/internal/broker"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/structpb"
-	"airlock/internal/broker"
 )
 
 const service = "/airlock.hooks.v1.Hook/"

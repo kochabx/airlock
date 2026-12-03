@@ -1,4 +1,4 @@
-servers:
+upstreams:
   k8s:
     transport: stdio
     command: /opt/airlock/bin/kubernetes-mcp-server

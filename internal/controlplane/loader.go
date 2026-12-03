@@ -30,7 +30,7 @@ var caseSensitive = map[string]bool{
 	// JSON Schema and descriptors
 	"inputSchema": true, "outputSchema": true, "annotations": true, "dryRunArgs": true,
 	// maps keyed by operator-chosen names
-	"servers": true, "assets": true, "grant": true, "credentials": true, "env": true, "exec": true,
+	"upstreams": true, "assets": true, "grant": true, "credentials": true, "env": true, "exec": true,
 	"endpoints": true, "labels": true, "redact": true, "targets": true,
 }
 

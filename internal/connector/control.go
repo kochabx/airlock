@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"golang.org/x/time/rate"
 	"airlock/internal/broker"
+	"golang.org/x/time/rate"
 )
 
 type Control struct {

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"airlock/internal/controlplane"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // TestRouteByArg: one exposed tool reaches two servers by argument. The
@@ -22,21 +22,21 @@ func TestRouteByArg(t *testing.T) {
       arg: cluster
       strip: true
       targets:
-        dev:  {server: ops, environment: staging}
-        dev2: {server: ops-prod, environment: staging}
-        prod: {server: ops-prod, environment: production}
+        dev:  {upstream: ops, environment: staging}
+        dev2: {upstream: ops-prod, environment: staging}
+        prod: {upstream: ops-prod, environment: production}
     match: ["run_command"]
     risk: read
-    scope: backend
+    scope: upstream
 `)
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	servers := "servers:\n" +
+	servers := "upstreams:\n" +
 		"  ops:\n    transport: stdio\n    command: " + executable + "\n    args: [\"-test.run=^TestMCPChild$\"]\n    passEnv: [AIRLOCK_TEST_CHILD_MARKER, GORACE, AIRLOCK_TEST_ID_DEV]\n" +
 		"  ops-prod:\n    transport: stdio\n    command: " + executable + "\n    args: [\"-test.run=^TestMCPChild$\"]\n    passEnv: [AIRLOCK_TEST_CHILD_MARKER, GORACE, AIRLOCK_TEST_ID_PROD]\n"
-	if err := os.WriteFile(filepath.Join(dir, "servers.yaml"), []byte(servers), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "upstreams.yaml"), []byte(servers), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// A custom layer that blocks production proves which environment policy saw.
@@ -61,10 +61,10 @@ func TestRouteByArg(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(lock.Servers["ops"].Tools) != 1 || len(lock.Servers["ops-prod"].Tools) != 1 {
-		t.Fatalf("lock does not cover every target: %+v", lock.Servers)
+	if len(lock.Upstreams["ops"].Tools) != 1 || len(lock.Upstreams["ops-prod"].Tools) != 1 {
+		t.Fatalf("lock does not cover every target: %+v", lock.Upstreams)
 	}
-	if err := controlplane.WriteLock(cfg.CapabilitiesLockFile, lock); err != nil {
+	if err := controlplane.WriteLock(cfg.ExportsLockFile, lock); err != nil {
 		t.Fatal(err)
 	}
 	_, session, auditLog := start(t, path)
@@ -101,7 +101,7 @@ func TestRouteByArg(t *testing.T) {
 	}
 	other := call(map[string]any{"cluster": "dev2"})
 	if other.IsError || !strings.Contains(text(other), "on prod-server") {
-		t.Fatalf("dev2 call not routed to the second server: %s", text(other))
+		t.Fatalf("dev2 call not routed to the second upstream: %s", text(other))
 	}
 	// The caller's own environment is staging; the prod target's trusted
 	// environment is production, and that is what policy evaluates.

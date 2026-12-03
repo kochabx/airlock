@@ -23,7 +23,7 @@ func syncAndWrite(t *testing.T, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := controlplane.WriteLock(cfg.CapabilitiesLockFile, lock); err != nil {
+	if err := controlplane.WriteLock(cfg.ExportsLockFile, lock); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -45,7 +45,7 @@ func toolNames(t *testing.T, session *mcp.ClientSession) []string {
 // take effect through reload, without a restart, and a lock that does not
 // match the live downstream is refused.
 func TestReloadPinsAndBackends(t *testing.T) {
-	dir, path := writeConfig(t, "rules:\n  - {server: ops, match: [\"events_*\"], risk: read, scope: backend}\n")
+	dir, path := writeConfig(t, "rules:\n  - {upstream: ops, match: [\"events_*\"], risk: read, scope: upstream}\n")
 	syncAndWrite(t, path)
 	gw, session, _ := start(t, path)
 	before := gw.rt().downstreams["ops"]
@@ -59,7 +59,7 @@ func TestReloadPinsAndBackends(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("capabilities.yaml", "rules:\n  - {server: ops, match: [\"events_*\", \"pods_*\"], risk: read, scope: backend}\n")
+	write("exports.yaml", "rules:\n  - {upstream: ops, match: [\"events_*\", \"pods_*\"], risk: read, scope: upstream}\n")
 	syncAndWrite(t, path)
 	if _, err := gw.Plane.Reload(t.Context()); err != nil {
 		t.Fatalf("reload with new pins: %v", err)
@@ -75,12 +75,12 @@ func TestReloadPinsAndBackends(t *testing.T) {
 	}
 
 	// A lock whose fingerprint does not match the live downstream is refused.
-	lockFile := filepath.Join(dir, "capabilities.lock.yaml")
+	lockFile := filepath.Join(dir, "exports.lock.yaml")
 	lock, err := controlplane.ReadLock(lockFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tools := lock.Servers["ops"].Tools
+	tools := lock.Upstreams["ops"].Tools
 	for i := range tools {
 		if tools[i].Name == "pods_get" {
 			tools[i].Description = "A different description than the server reports."
@@ -97,12 +97,12 @@ func TestReloadPinsAndBackends(t *testing.T) {
 	syncAndWrite(t, path)
 
 	// Add a second backend at runtime.
-	raw, _ := os.ReadFile(filepath.Join(dir, "servers.yaml"))
-	write("servers.yaml", string(raw)+strings.Replace(strings.SplitN(string(raw), "\n", 2)[1], "  ops:", "  ops2:", 1))
-	write("capabilities.yaml", "rules:\n  - {server: ops, match: [\"events_*\", \"pods_*\"], risk: read, scope: backend}\n  - {server: ops2, match: [\"hidden\"], risk: read, scope: backend}\n")
+	raw, _ := os.ReadFile(filepath.Join(dir, "upstreams.yaml"))
+	write("upstreams.yaml", string(raw)+strings.Replace(strings.SplitN(string(raw), "\n", 2)[1], "  ops:", "  ops2:", 1))
+	write("exports.yaml", "rules:\n  - {upstream: ops, match: [\"events_*\", \"pods_*\"], risk: read, scope: upstream}\n  - {upstream: ops2, match: [\"hidden\"], risk: read, scope: upstream}\n")
 	syncAndWrite(t, path)
 	if _, err := gw.Plane.Reload(t.Context()); err != nil {
-		t.Fatalf("reload with a new server: %v", err)
+		t.Fatalf("reload with a new upstream: %v", err)
 	}
 	if r, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ops2.hidden", Arguments: map[string]any{}}); err != nil || r.IsError {
 		t.Fatalf("tool on the new backend failed: %v %v", text(r), err)

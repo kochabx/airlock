@@ -93,7 +93,7 @@ func TestMCPChild(t *testing.T) {
 }
 
 func TestGatewayStdioChild(t *testing.T) {
-	cfg, err := controlplane.Load("../../config/gateway.example.yaml")
+	cfg, err := controlplane.Load("../../config/airlock.example.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestGatewayStdioChild(t *testing.T) {
 	for i := range cfg.Tools {
 		cfg.Tools[i].Retries = 1
 	}
-	cfg.Servers["k8s"] = controlplane.Server{Command: executable, Args: []string{"-test.run=^TestMCPChild$"}, PassEnv: []string{"AIRLOCK_TEST_CHILD_MARKER", "AIRLOCK_TEST_CRASH_MARKER", "GORACE"}}
+	cfg.Upstreams["k8s"] = controlplane.Upstream{Command: executable, Args: []string{"-test.run=^TestMCPChild$"}, PassEnv: []string{"AIRLOCK_TEST_CHILD_MARKER", "AIRLOCK_TEST_CRASH_MARKER", "GORACE"}}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	var events bytes.Buffer
@@ -179,7 +179,7 @@ func TestGatewayStdioChild(t *testing.T) {
 // TestNonAWXWritePlan checks that a write tool on an ordinary MCP backend goes
 // through the plan and execute flow.
 func TestNonAWXWritePlan(t *testing.T) {
-	cfg, err := controlplane.Load("../../config/gateway.example.yaml")
+	cfg, err := controlplane.Load("../../config/airlock.example.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,9 +189,9 @@ func TestNonAWXWritePlan(t *testing.T) {
 	}
 	t.Setenv("AIRLOCK_TEST_CHILD_MARKER", filepath.Join(t.TempDir(), "closed"))
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
-	cfg.Servers["k8s"] = controlplane.Server{Command: executable, Args: []string{"-test.run=^TestMCPChild$"}, PassEnv: []string{"AIRLOCK_TEST_CHILD_MARKER", "GORACE"}}
+	cfg.Upstreams["k8s"] = controlplane.Upstream{Command: executable, Args: []string{"-test.run=^TestMCPChild$"}, PassEnv: []string{"AIRLOCK_TEST_CHILD_MARKER", "GORACE"}}
 	cfg.Tools = append(cfg.Tools, controlplane.Tool{
-		Name: "k8s.scale", Description: "Scale a deployment.", Server: "k8s", Tool: "scale_deployment", Risk: "write", Impact: "Changes replica count.",
+		Name: "k8s.scale", Description: "Scale a deployment.", Upstream: "k8s", Tool: "scale_deployment", Risk: "write", Impact: "Changes replica count.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"namespace": map[string]any{"type": "string"}}, "additionalProperties": false},
 	})
 	var events bytes.Buffer

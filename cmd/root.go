@@ -25,11 +25,11 @@ func NewRoot(logger *slog.Logger) *cobra.Command {
 		Use: "airlock", Short: "Route MCP tools through a policy-controlled gateway",
 		Args: cobra.NoArgs, SilenceUsage: true, SilenceErrors: true, RunE: runGateway,
 	}
-	root.PersistentFlags().StringVarP(&path, "config", "c", os.Getenv("AIRLOCK_CONFIG"), "Gateway YAML configuration")
+	root.PersistentFlags().StringVarP(&path, "config", "c", os.Getenv("AIRLOCK_CONFIG"), "airlock YAML configuration (airlock.yaml)")
 	root.AddCommand(&cobra.Command{
 		Use: "serve", Short: "Start the MCP gateway", Args: cobra.NoArgs, RunE: runGateway,
 	})
-	root.AddCommand(pluginCommand(&path, logger), policyCommand(&path), auditCommand(), capabilityCommand(&path, logger), controlPlaneCommand(logger), sandboxCommand(), approvalCommand(), checkCommand(&path), statusCommand())
+	root.AddCommand(pluginCommand(&path, logger), policyCommand(&path), auditCommand(), exportsCommand(&path, logger), controlPlaneCommand(logger), sandboxCommand(), approvalCommand(), checkCommand(&path), statusCommand())
 	return root
 }
 

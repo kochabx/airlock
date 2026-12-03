@@ -23,7 +23,7 @@ func writePlugin(t *testing.T) string {
 
 func settings(dir string) Settings {
 	return Settings{Directory: dir, Enabled: []string{"bundle"}, Grant: map[string]Grant{
-		"bundle": {Capabilities: []string{"server", "secret:PLUGIN_TOKEN"}, Credentials: map[string]string{"PLUGIN_TOKEN": "SIGNATURE_TEST_TOKEN"}},
+		"bundle": {Capabilities: []string{"upstream", "secret:PLUGIN_TOKEN"}, Credentials: map[string]string{"PLUGIN_TOKEN": "SIGNATURE_TEST_TOKEN"}},
 	}}
 }
 

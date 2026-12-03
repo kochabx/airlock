@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/ingress"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestApprovalCLI(t *testing.T) {

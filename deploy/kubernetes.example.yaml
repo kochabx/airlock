@@ -3,31 +3,31 @@ kind: ConfigMap
 metadata:
   name: airlock
 data:
-  gateway.yaml: |
+  airlock.yaml: |
     principal: grafana-reader
     agent: multica-observer
     environment: production
     listen: 0.0.0.0:8080
     authTokenEnv: AIRLOCK_TOKEN
-    serversFile: servers.yaml
-    capabilitiesFile: capabilities.yaml
+    upstreamsFile: upstreams.yaml
+    exportsFile: exports.yaml
     namespaces: [orders]
     auditStderr: true
     auditFailure: block
-  servers.yaml: |
-    servers:
+  upstreams.yaml: |
+    upstreams:
       grafana:
         transport: http
-        url: https://grafana-mcp.example.invalid/mcp
+        endpoint: https://grafana-mcp.example.invalid/mcp
         secretEnv: GRAFANA_MCP_TOKEN
-  capabilities.yaml: |
+  exports.yaml: |
     tools:
       - name: grafana.list_datasources
         description: List the data sources visible to the Grafana read-only identity.
-        server: grafana
+        upstream: grafana
         tool: list_datasources
         risk: read
-        scope: backend
+        scope: upstream
         inputSchema:
           type: object
           additionalProperties: false
@@ -50,7 +50,7 @@ spec:
       containers:
         - name: gateway
           image: registry.example.invalid/airlock:replace-me
-          args: ["serve", "--config", "/etc/airlock/gateway.yaml"]
+          args: ["serve", "--config", "/etc/airlock/airlock.yaml"]
           env:
             - name: AIRLOCK_TOKEN
               valueFrom:

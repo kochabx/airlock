@@ -15,10 +15,10 @@ func TestStatusReportsCircuitAndDrift(t *testing.T) {
 	_, path := writeConfig(t, opsTools)
 	gw, _, _ := start(t, path)
 	status := gw.Status(t.Context())
-	if len(status.Servers) != 1 || status.PolicyVersion == "" || status.ConfigVersion == "" {
+	if len(status.Upstreams) != 1 || status.PolicyVersion == "" || status.ConfigVersion == "" {
 		t.Fatalf("status %+v", status)
 	}
-	ops := status.Servers[0]
+	ops := status.Upstreams[0]
 	if ops.Name != "ops" || ops.Transport != "stdio" || !ops.Healthy || ops.Circuit != "closed" || ops.DriftPaused {
 		t.Fatalf("healthy server reported as %+v", ops)
 	}
@@ -28,8 +28,8 @@ func TestStatusReportsCircuitAndDrift(t *testing.T) {
 			source.Breaker().Done(true)
 		}
 	}
-	source.PauseServer()
-	ops = gw.Status(t.Context()).Servers[0]
+	source.PauseUpstream()
+	ops = gw.Status(t.Context()).Upstreams[0]
 	if ops.Circuit != "open" || !ops.DriftPaused {
 		t.Fatalf("open circuit and drift pause not reported: %+v", ops)
 	}

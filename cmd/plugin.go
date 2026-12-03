@@ -32,7 +32,7 @@ func pluginCommand(path *string, logger *slog.Logger) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Installed %s. Configure plugins.enabled, grant, and capabilities.yaml before use.\n", name)
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Installed %s. Configure plugins.enabled, grant, and exports.yaml before use.\n", name)
 			return err
 		},
 	})

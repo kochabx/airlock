@@ -16,10 +16,10 @@ import (
 // configured statusTool settles the execution for reconciliation.
 func TestMCPDryRunAndStatus(t *testing.T) {
 	dir, path := writeConfig(t, `rules:
-  - server: ops
+  - upstream: ops
     match: ["patch_app"]
     risk: write
-    scope: backend
+    scope: upstream
     dryRunArgs: {dryRun: All}
     statusTool: op_status
 `)

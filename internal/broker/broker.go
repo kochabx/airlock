@@ -5,7 +5,9 @@ package broker
 
 import (
 	"context"
+	"encoding/json/v2"
 	"fmt"
+	"reflect"
 	"slices"
 	"time"
 )
@@ -109,9 +111,35 @@ type BindingMeta struct {
 	DryRunTool string
 	DryRunArgs map[string]any
 	StatusTool string
-	// Route sends calls to one of several servers by an argument value.
+	// Route sends calls to one of several upstreams by an argument value.
 	Route *Route
+	// ParamLocks are static argument values the administrator pinned; they
+	// are enforced before canonicalization and policy, and an OPA forcedArgs
+	// obligation that disagrees with one fails closed.
+	ParamLocks    map[string]any
+	ParamLockMode string // reject (default) | override
 }
+
+// SameValue compares two decoded JSON values, so 3 and 3.0 (or an int
+// from YAML and a float64 from JSON) are equal.
+func SameValue(a, b any) bool {
+	ra, errA := json.Marshal(a, json.Deterministic(true))
+	rb, errB := json.Marshal(b, json.Deterministic(true))
+	if errA != nil || errB != nil {
+		return false
+	}
+	var na, nb any
+	if json.Unmarshal(ra, &na) != nil || json.Unmarshal(rb, &nb) != nil {
+		return false
+	}
+	return reflect.DeepEqual(na, nb)
+}
+
+// Param lock modes.
+const (
+	ParamLockReject   = "reject"
+	ParamLockOverride = "override"
+)
 
 // Route picks a server per call from a trusted, administrator-defined table
 // keyed by the value of one argument (for example cluster: dev | prod).
@@ -124,7 +152,7 @@ type Route struct {
 // RouteTarget is where one routing value leads. Environment, when set,
 // replaces the caller's environment in policy input.
 type RouteTarget struct {
-	Server      string `json:"server"`
+	Upstream    string `json:"upstream"`
 	Environment string `json:"environment,omitempty"`
 	SecretRef   string `json:"secretRef,omitempty"`
 }
@@ -141,7 +169,7 @@ func (m BindingMeta) Routed(args map[string]any) (BindingMeta, string, RouteTarg
 	if !ok {
 		return m, "", RouteTarget{}, fmt.Errorf("argument %q must name a configured target", m.Route.Arg)
 	}
-	m.Connector = target.Server
+	m.Connector = target.Upstream
 	if target.SecretRef != "" {
 		m.SecretRef = target.SecretRef
 	}

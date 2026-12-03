@@ -8,10 +8,10 @@ import (
 
 	"airlock/internal/approval"
 	"airlock/internal/broker"
-	"airlock/internal/capability"
 	"airlock/internal/connector"
 	"airlock/internal/controlplane"
 	"airlock/internal/egress"
+	"airlock/internal/exports"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -45,7 +45,7 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 	return &controlplane.Snapshot[*runtime]{Value: rt, Version: rt.catalog.Version(), Loaded: time.Now()}, nil
 }
 
-func (gw *Gateway) lookup(kind, name string) (capability.Binding, bool) {
+func (gw *Gateway) lookup(kind, name string) (exports.Binding, bool) {
 	return gw.rt().lookup(kind, name)
 }
 
@@ -55,7 +55,7 @@ func (gw *Gateway) limits(kind, name string) egress.Limits {
 }
 
 func (gw *Gateway) toolRate(name string) int {
-	b, _ := gw.lookup(capability.KindTool, name)
+	b, _ := gw.lookup(exports.KindTool, name)
 	return b.Limits.Rate
 }
 
@@ -81,7 +81,7 @@ func (gw *Gateway) secretRef(call *broker.Call) string {
 	if call.Binding.SecretRef != "" {
 		return call.Binding.SecretRef
 	}
-	return gw.rt().servers[call.Binding.Connector].SecretRef
+	return gw.rt().upstreams[call.Binding.Connector].SecretRef
 }
 
 // withLease acquires the call's credentials for the duration of f only.
@@ -152,7 +152,7 @@ func (gw *Gateway) dryRun(ctx context.Context, call *broker.Call) (string, error
 // status asks the connector that ran a plan how its execution ended.
 func (gw *Gateway) status(ctx context.Context, plan approval.Plan) (approval.State, error) {
 	if source, ok := gw.rt().writers[plan.Connector].(*connector.MCP); ok {
-		b, found := gw.lookup(capability.KindTool, plan.Tool)
+		b, found := gw.lookup(exports.KindTool, plan.Tool)
 		if !found || b.Meta.StatusTool == "" || plan.ExecutionID == "" {
 			return "", errors.New("execution status unavailable")
 		}

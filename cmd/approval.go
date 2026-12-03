@@ -163,7 +163,7 @@ func grantCommand(call func(cmd *cobra.Command, method, path string, body any) (
 		Use: "request", Short: "Request a window; a second reviewer must approve it", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			raw, err := call(cmd, http.MethodPost, "/grants", map[string]any{"subject": subject, "environment": environment,
-				"namespaces": namespaces, "servers": servers, "ttlSeconds": int(ttl.Seconds()), "reason": reason})
+				"namespaces": namespaces, "upstreams": servers, "ttlSeconds": int(ttl.Seconds()), "reason": reason})
 			if err != nil {
 				return err
 			}
@@ -180,7 +180,7 @@ func grantCommand(call func(cmd *cobra.Command, method, path string, body any) (
 	request.Flags().StringVar(&subject, "subject", "", "Agent subject the window is for")
 	request.Flags().StringVar(&environment, "env", "", "Environment the window covers")
 	request.Flags().StringSliceVar(&namespaces, "namespace", nil, "Namespace in scope (repeatable)")
-	request.Flags().StringSliceVar(&servers, "server", nil, "Server in scope (repeatable)")
+	request.Flags().StringSliceVar(&servers, "upstream", nil, "Upstream in scope (repeatable)")
 	request.Flags().DurationVar(&ttl, "ttl", time.Hour, "Window length")
 	request.Flags().StringVar(&reason, "reason", "", "Incident or ticket reference")
 	for _, name := range []string{"subject", "env", "reason"} {
@@ -227,7 +227,7 @@ func grantCommand(call func(cmd *cobra.Command, method, path string, body any) (
 					Environment string    `json:"environment"`
 					Reason      string    `json:"reason"`
 					Namespaces  []string  `json:"namespaces"`
-					Servers     []string  `json:"servers"`
+					Upstreams   []string  `json:"upstreams"`
 					Expires     time.Time `json:"expires"`
 				} `json:"grants"`
 			}
@@ -237,7 +237,7 @@ func grantCommand(call func(cmd *cobra.Command, method, path string, body any) (
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
 			fmt.Fprintln(w, "ID\tSTATE\tSUBJECT\tENV\tSCOPE\tEXPIRES\tREASON")
 			for _, g := range body.Grants {
-				scope := strings.Join(append(slices.Clone(g.Namespaces), g.Servers...), ",")
+				scope := strings.Join(append(slices.Clone(g.Namespaces), g.Upstreams...), ",")
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", g.ID, g.State, g.Subject, g.Environment, scope, g.Expires.Local().Format(time.DateTime), g.Reason)
 			}
 			return w.Flush()

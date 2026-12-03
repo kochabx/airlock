@@ -26,29 +26,29 @@ type Grant struct {
 
 // ToolRef is the part of an exposed tool that plugins may constrain.
 type ToolRef struct {
-	Name, Server, Risk, SchemaSHA256 string
-	InputSchema                       map[string]any
-	RedactFields                      []string
+	Name, Upstream, Risk, SchemaSHA256 string
+	InputSchema                        map[string]any
+	RedactFields                       []string
 }
 
 // Overlay checks plugin contributions against the exposed tools. It returns
 // validated plugin backends by name and the tools with pack schema
 // constraints and redaction rules applied. existing names configured backends.
-func Overlay(existing map[string]bool, tools []ToolRef, plugins []Loaded) (map[string]Server, []ToolRef, error) {
+func Overlay(existing map[string]bool, tools []ToolRef, plugins []Loaded) (map[string]Upstream, []ToolRef, error) {
 	tools = slices.Clone(tools)
-	backends := map[string]Server{}
+	backends := map[string]Upstream{}
 	for _, p := range plugins {
 		id := p.Metadata.Name
-		if source := p.Spec.Server; source != nil {
+		if source := p.Spec.Upstream; source != nil {
 			if existing[id] {
 				return nil, nil, fmt.Errorf("duplicate backend %q", id)
 			}
-			if err := validateServer(source); err != nil {
+			if err := validateUpstream(source); err != nil {
 				return nil, nil, fmt.Errorf("plugin %q: %w", id, err)
 			}
 			backends[id] = *source
 			for _, tool := range tools {
-				if tool.Server == id && tool.Risk != "" && tool.Risk != "unknown" && (!strings.HasPrefix(tool.Name, id+".") || tool.SchemaSHA256 == "") {
+				if tool.Upstream == id && tool.Risk != "" && tool.Risk != "unknown" && (!strings.HasPrefix(tool.Name, id+".") || tool.SchemaSHA256 == "") {
 					return nil, nil, fmt.Errorf("plugin tool %q requires namespace %q and schema_sha256", tool.Name, id)
 				}
 			}
@@ -64,7 +64,7 @@ func Overlay(existing map[string]bool, tools []ToolRef, plugins []Loaded) (map[s
 			name := tool.Name
 			i, ok := exposed[name]
 			if !ok || !strings.HasPrefix(name, id+".") {
-				return nil, nil, fmt.Errorf("pack tool %q is not exposed in capabilities.yaml under namespace %q", name, id)
+				return nil, nil, fmt.Errorf("pack tool %q is not exposed in exports.yaml under namespace %q", name, id)
 			}
 			if tool.InputSchema != nil {
 				base := tools[i].InputSchema
@@ -92,14 +92,14 @@ func Overlay(existing map[string]bool, tools []ToolRef, plugins []Loaded) (map[s
 	return backends, tools, nil
 }
 
-func validateServer(source *Server) error {
+func validateUpstream(source *Upstream) error {
 	switch source.Transport {
 	case "stdio":
-		if !filepath.IsAbs(source.Command) || source.URL != "" {
+		if !filepath.IsAbs(source.Command) || source.Endpoint != "" {
 			return fmt.Errorf("invalid stdio server")
 		}
 	case "http":
-		endpoint, err := url.Parse(source.URL)
+		endpoint, err := url.Parse(source.Endpoint)
 		if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.Fragment != "" || source.Command != "" || len(source.Args) != 0 || (endpoint.Scheme != "https" && (endpoint.Scheme != "http" || source.Credential != "")) {
 			return fmt.Errorf("invalid HTTP server")
 		}

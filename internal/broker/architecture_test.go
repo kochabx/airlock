@@ -16,7 +16,7 @@ import (
 // standard library, app is the composition root that may import any
 // package, and every other package imports no internal package except broker.
 func TestDependencyRule(t *testing.T) {
-	planned := []string{"app", "approval", "audit", "broker", "canonicalizer", "capability", "connector", "controlplane", "egress", "ingress", "plugin", "policy", "secrets"}
+	planned := []string{"app", "approval", "audit", "broker", "canonicalizer", "connector", "controlplane", "egress", "exports", "ingress", "plugin", "policy", "secrets"}
 	entries, err := os.ReadDir("..")
 	if err != nil {
 		t.Fatal(err)

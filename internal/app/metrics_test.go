@@ -24,7 +24,7 @@ func TestGatewayMetrics(t *testing.T) {
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
 	body := w.Body.String()
-	for _, want := range []string{`airlock_tool_calls_total{`, `tool="ops.run"`, `airlock_plans_unknown{`, `airlock_server_circuit_state{`, `server="ops"`} {
+	for _, want := range []string{`airlock_tool_calls_total{`, `tool="ops.run"`, `airlock_plans_unknown{`, `airlock_upstream_circuit_state{`, `upstream="ops"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("metrics lack %s", want)
 		}

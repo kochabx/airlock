@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
 	"airlock/internal/controlplane"
+	"github.com/alicebob/miniredis/v2"
 )
 
 // writeCert writes a self-signed certificate valid for 127.0.0.1 and
@@ -101,9 +101,9 @@ func TestRedisMutualTLS(t *testing.T) {
 // loopback http is not.
 func TestCheckWarnsAboutPlaintextServers(t *testing.T) {
 	dir, path := writeConfig(t, opsTools)
-	servers := filepath.Join(dir, "servers.yaml")
+	servers := filepath.Join(dir, "upstreams.yaml")
 	b, _ := os.ReadFile(servers)
-	b = append(b, "  remote:\n    transport: http\n    url: http://mcp.internal.example:8080/mcp\n  sidecar:\n    transport: http\n    url: http://127.0.0.1:8080/mcp\n"...)
+	b = append(b, "  remote:\n    transport: http\n    endpoint: http://mcp.internal.example:8080/mcp\n  sidecar:\n    transport: http\n    endpoint: http://127.0.0.1:8080/mcp\n"...)
 	if err := os.WriteFile(servers, b, 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -27,8 +27,8 @@ oidc:
   tenantClaim: tenant
   rolesClaim: roles
 adminTokenEnv: AIRLOCK_ADMIN_TOKEN
-serversFile: servers.production.example.yaml
-capabilitiesFile: capabilities.production.example.yaml
+upstreamsFile: upstreams.production.example.yaml
+exportsFile: exports.production.example.yaml
 assetsFile: assets.example.yaml
 namespaces: [orders, payments]
 auditFile: /var/lib/airlock/audit.jsonl

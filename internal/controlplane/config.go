@@ -42,33 +42,33 @@ type Config struct {
 	Principal        string   `json:"principal" validate:"required"`
 	Agent            string   `json:"agent" validate:"required"`
 	Environment      string   `json:"environment" validate:"required"`
-	// Servers and capabilities come from serversFile / capabilitiesFile, or are
+	// Servers and capabilities come from upstreamsFile / exportsFile, or are
 	// written inline below in this file; each pair is one or the other.
-	ServersFile          string            `json:"serversFile"`
-	CapabilitiesFile     string            `json:"capabilitiesFile"`
-	CapabilitiesLockFile string            `json:"capabilitiesLockFile"`
-	AuditFile            string            `json:"auditFile"`
-	AuditStderr          bool              `json:"auditStderr"`
-	LogFile              string            `json:"logFile"`
-	AuditFailure         string            `json:"auditFailure" validate:"oneof=block warn"`
-	Namespaces           []string          `json:"namespaces" validate:"required,min=1,dive,required"`
-	AssetsFile           string            `json:"assetsFile"`
-	AdminTokenEnv        string            `json:"adminTokenEnv"`
-	Identities           []Identity        `json:"identities" validate:"dive"`
-	Reviewers            []Identity        `json:"reviewers" validate:"dive"`
-	OIDC                 *OIDC             `json:"oidc"`
-	TLS                  *TLS              `json:"tls"`
-	Policy               Policy            `json:"policy"`
-	Approval             Approval          `json:"approval"`
-	Redis                *Redis            `json:"redis"`
-	Limits               Limits            `json:"limits"`
-	Egress               Egress            `json:"egress"`
-	Secrets              Secrets           `json:"secrets"`
-	Audit                Audit             `json:"audit"`
-	Servers              map[string]Server `json:"servers" validate:"dive"`
-	Tools                []Tool            `json:"tools" validate:"dive"`
-	Resources            []Resource        `json:"resources" validate:"dive"`
-	Prompts              []Prompt          `json:"prompts" validate:"dive"`
+	UpstreamsFile   string              `json:"upstreamsFile"`
+	ExportsFile     string              `json:"exportsFile"`
+	ExportsLockFile string              `json:"exportsLockFile"`
+	AuditFile       string              `json:"auditFile"`
+	AuditStderr     bool                `json:"auditStderr"`
+	LogFile         string              `json:"logFile"`
+	AuditFailure    string              `json:"auditFailure" validate:"oneof=block warn"`
+	Namespaces      []string            `json:"namespaces" validate:"required,min=1,dive,required"`
+	AssetsFile      string              `json:"assetsFile"`
+	AdminTokenEnv   string              `json:"adminTokenEnv"`
+	Identities      []Identity          `json:"identities" validate:"dive"`
+	Reviewers       []Identity          `json:"reviewers" validate:"dive"`
+	OIDC            *OIDC               `json:"oidc"`
+	TLS             *TLS                `json:"tls"`
+	Policy          Policy              `json:"policy"`
+	Approval        Approval            `json:"approval"`
+	Redis           *Redis              `json:"redis"`
+	Limits          Limits              `json:"limits"`
+	Egress          Egress              `json:"egress"`
+	Secrets         Secrets             `json:"secrets"`
+	Audit           Audit               `json:"audit"`
+	Upstreams       map[string]Upstream `json:"upstreams" validate:"dive"`
+	Tools           []Tool              `json:"tools" validate:"dive"`
+	Resources       []Resource          `json:"resources" validate:"dive"`
+	Prompts         []Prompt            `json:"prompts" validate:"dive"`
 	// Rules are the batch exposure rules; Lock is the pinned descriptor set
 	// they expand from. Expanded tools are already in Tools.
 	Rules []Rule `json:"rules" validate:"dive"`
@@ -259,14 +259,14 @@ type ClickHouse struct {
 }
 
 // Server is one downstream MCP server, reached over stdio or Streamable HTTP.
-type Server struct {
+type Upstream struct {
 	CAFile string `json:"caFile" validate:"excluded_if=Transport stdio"`
 	// CertFile/KeyFile present a client certificate (outbound mTLS).
 	CertFile  string   `json:"certFile" validate:"excluded_if=Transport stdio"`
 	KeyFile   string   `json:"keyFile" validate:"excluded_if=Transport stdio"`
 	Timeout   int      `json:"timeoutSeconds" validate:"min=0,max=300,excluded_if=Transport stdio"`
 	Transport string   `json:"transport" validate:"oneof=stdio http"`
-	URL       string   `json:"url" validate:"required_unless=Transport stdio,excluded_if=Transport stdio"`
+	Endpoint  string   `json:"endpoint" validate:"required_unless=Transport stdio,excluded_if=Transport stdio"`
 	SecretEnv string   `json:"secretEnv" validate:"excluded_if=Transport stdio"`
 	SecretRef string   `json:"secretRef"`
 	Header    string   `json:"header"`
@@ -305,10 +305,10 @@ type Tool struct {
 	SchemaSHA256 string         `json:"schemaSha256" validate:"omitempty,len=64,hexadecimal"`
 	Approval     bool           `json:"approval"`
 	Impact       string         `json:"impact" validate:"required_if=Risk write"`
-	Scope        string         `json:"scope" validate:"omitempty,oneof=namespace backend"`
+	Scope        string         `json:"scope" validate:"omitempty,oneof=namespace upstream"`
 	Name         string         `json:"name" validate:"required"`
 	Description  string         `json:"description" validate:"required"`
-	Server       string         `json:"server" validate:"required"`
+	Upstream     string         `json:"upstream" validate:"required"`
 	Tool         string         `json:"tool" validate:"required"`
 	Risk         string         `json:"risk" validate:"omitempty,oneof=read write destructive unknown"`
 	Timeout      int            `json:"timeoutSeconds" validate:"min=0,max=300"`
@@ -329,6 +329,12 @@ type Tool struct {
 	DryRunTool string         `json:"dryRunTool"`
 	DryRunArgs map[string]any `json:"dryRunArgs"`
 	StatusTool string         `json:"statusTool"`
+	// ParamLocks pin argument values: the exposed schema marks them const,
+	// and calls that pass another value are rejected (paramLockMode reject,
+	// the default) or overwritten (override) before canonicalization and
+	// policy see them.
+	ParamLocks    map[string]any `json:"paramLocks"`
+	ParamLockMode string         `json:"paramLockMode" validate:"omitempty,oneof=reject override"`
 	// Route is set on tools expanded from a rule with routeByArg.
 	Route *RouteByArg `json:"-"`
 }
@@ -355,7 +361,7 @@ type Canonical struct {
 type Resource struct {
 	Name        string   `json:"name" validate:"required"`
 	Description string   `json:"description" validate:"required"`
-	Server      string   `json:"server" validate:"required"`
+	Upstream    string   `json:"upstream" validate:"required"`
 	URITemplate string   `json:"uriTemplate" validate:"required"`
 	Allow       []string `json:"allow" validate:"required,min=1"`
 	MaxBytes    int      `json:"maxBytes" validate:"min=0,max=1048576"`
@@ -367,7 +373,7 @@ type Resource struct {
 type Prompt struct {
 	Name        string   `json:"name" validate:"required"`
 	Description string   `json:"description" validate:"required"`
-	Server      string   `json:"server" validate:"required"`
+	Upstream    string   `json:"upstream" validate:"required"`
 	Prompt      string   `json:"prompt" validate:"required"`
 	Roles       []string `json:"roles"`
 	Tenants     []string `json:"tenants"`
@@ -422,47 +428,47 @@ func LoadWith(path string, opts LoadOptions) (Config, error) {
 		cfg.AuditFile = relative(base, cfg.AuditFile)
 	}
 
-	inlineServers := len(cfg.Servers) > 0
+	inlineServers := len(cfg.Upstreams) > 0
 	inlineTools := len(cfg.Tools)+len(cfg.Rules)+len(cfg.Resources)+len(cfg.Prompts) > 0
 	switch {
-	case cfg.ServersFile != "" && inlineServers:
-		return cfg, errors.New("set either serversFile or inline servers, not both")
-	case cfg.ServersFile == "" && !inlineServers:
-		return cfg, errors.New("configure serversFile or inline servers")
-	case cfg.CapabilitiesFile != "" && inlineTools:
-		return cfg, errors.New("set either capabilitiesFile or inline tools/rules/resources/prompts, not both")
-	case cfg.CapabilitiesFile == "" && !inlineTools:
-		return cfg, errors.New("configure capabilitiesFile or inline tools, rules, resources or prompts")
+	case cfg.UpstreamsFile != "" && inlineServers:
+		return cfg, errors.New("set either upstreamsFile or inline upstreams, not both")
+	case cfg.UpstreamsFile == "" && !inlineServers:
+		return cfg, errors.New("configure upstreamsFile or inline upstreams")
+	case cfg.ExportsFile != "" && inlineTools:
+		return cfg, errors.New("set either exportsFile or inline tools/rules/resources/prompts, not both")
+	case cfg.ExportsFile == "" && !inlineTools:
+		return cfg, errors.New("configure exportsFile or inline tools, rules, resources or prompts")
 	}
-	if cfg.ServersFile != "" {
-		cfg.ServersFile = relative(base, cfg.ServersFile)
+	if cfg.UpstreamsFile != "" {
+		cfg.UpstreamsFile = relative(base, cfg.UpstreamsFile)
 		var sources struct {
-			Servers map[string]Server `json:"servers" validate:"required,dive"`
+			Upstreams map[string]Upstream `json:"upstreams" validate:"required,dive"`
 		}
-		if err := DecodeFile(cfg.ServersFile, &sources); err != nil {
+		if err := DecodeFile(cfg.UpstreamsFile, &sources); err != nil {
 			return cfg, err
 		}
 		if err := validate.Struct(sources); err != nil {
 			return cfg, err
 		}
-		cfg.Servers = sources.Servers
+		cfg.Upstreams = sources.Upstreams
 	}
-	for _, name := range slices.Sorted(maps.Keys(cfg.Servers)) {
-		source := cfg.Servers[name]
-		if err := checkServer(base, name, &source, cfg.TLS); err != nil {
+	for _, name := range slices.Sorted(maps.Keys(cfg.Upstreams)) {
+		source := cfg.Upstreams[name]
+		if err := checkUpstream(base, name, &source, cfg.TLS); err != nil {
 			return cfg, err
 		}
-		cfg.Servers[name] = source
+		cfg.Upstreams[name] = source
 	}
-	if cfg.CapabilitiesFile != "" {
-		cfg.CapabilitiesFile = relative(base, cfg.CapabilitiesFile)
+	if cfg.ExportsFile != "" {
+		cfg.ExportsFile = relative(base, cfg.ExportsFile)
 		var exposure struct {
 			Tools     []Tool     `json:"tools" validate:"dive"`
 			Rules     []Rule     `json:"rules" validate:"dive"`
 			Resources []Resource `json:"resources" validate:"dive"`
 			Prompts   []Prompt   `json:"prompts" validate:"dive"`
 		}
-		if err := DecodeFile(cfg.CapabilitiesFile, &exposure); err != nil {
+		if err := DecodeFile(cfg.ExportsFile, &exposure); err != nil {
 			return cfg, err
 		}
 		if err := validate.Struct(exposure); err != nil {
@@ -475,17 +481,17 @@ func LoadWith(path string, opts LoadOptions) (Config, error) {
 	}
 	cfg.Path = path
 	switch {
-	case cfg.CapabilitiesLockFile != "":
-		cfg.CapabilitiesLockFile = relative(base, cfg.CapabilitiesLockFile)
-	case cfg.CapabilitiesFile != "":
-		cfg.CapabilitiesLockFile = LockPath(cfg.CapabilitiesFile)
+	case cfg.ExportsLockFile != "":
+		cfg.ExportsLockFile = relative(base, cfg.ExportsLockFile)
+	case cfg.ExportsFile != "":
+		cfg.ExportsLockFile = LockPath(cfg.ExportsFile)
 	default:
-		cfg.CapabilitiesLockFile = LockPath(path)
+		cfg.ExportsLockFile = LockPath(path)
 	}
 	for i, rule := range cfg.Rules {
-		for _, server := range rule.Servers() {
-			if _, ok := cfg.Servers[server]; !ok {
-				return cfg, fmt.Errorf("rule %d references unknown server %q", i+1, server)
+		for _, server := range rule.Upstreams() {
+			if _, ok := cfg.Upstreams[server]; !ok {
+				return cfg, fmt.Errorf("rule %d references unknown upstream %q", i+1, server)
 			}
 		}
 		if err := rule.checkRoute(); err != nil {
@@ -493,7 +499,7 @@ func LoadWith(path string, opts LoadOptions) (Config, error) {
 		}
 	}
 	if len(cfg.Rules) > 0 && !opts.SkipLock {
-		if cfg.Lock, err = ReadLock(cfg.CapabilitiesLockFile); err != nil {
+		if cfg.Lock, err = ReadLock(cfg.ExportsLockFile); err != nil {
 			return cfg, fmt.Errorf("tools lock: %w", err)
 		}
 		explicit := map[string]bool{}
@@ -567,41 +573,41 @@ func LoadWith(path string, opts LoadOptions) (Config, error) {
 	return cfg, nil
 }
 
-// checkServer validates transport-specific endpoint rules, the inbound
+// checkUpstream validates transport-specific endpoint rules, the inbound
 // TLS section's downstream requirements, and resolves paths.
-func checkServer(base, name string, source *Server, inbound *TLS) error {
+func checkUpstream(base, name string, source *Upstream, inbound *TLS) error {
 	if source.Transport == "stdio" {
 		if !filepath.IsAbs(source.Command) {
-			return fmt.Errorf("server %q command must be absolute", name)
+			return fmt.Errorf("upstream %q command must be absolute", name)
 		}
 		return nil
 	}
 	if (source.CertFile == "") != (source.KeyFile == "") {
-		return fmt.Errorf("server %q certFile and keyFile must be set together", name)
+		return fmt.Errorf("upstream %q certFile and keyFile must be set together", name)
 	}
 	for _, field := range []*string{&source.CAFile, &source.CertFile, &source.KeyFile} {
 		if *field != "" {
 			*field = relative(base, *field)
 		}
 	}
-	endpoint, err := url.Parse(source.URL)
+	endpoint, err := url.Parse(source.Endpoint)
 	if err != nil || endpoint.User != nil || endpoint.Fragment != "" {
-		return fmt.Errorf("invalid endpoint for server %q", name)
+		return fmt.Errorf("invalid endpoint for upstream %q", name)
 	}
 	credential := source.SecretEnv != "" || source.SecretRef != ""
 	if endpoint.Hostname() == "" || (endpoint.Scheme != "https" && (endpoint.Scheme != "http" || credential || source.CAFile != "" || source.CertFile != "")) {
-		return fmt.Errorf("invalid endpoint for server %q", name)
+		return fmt.Errorf("invalid endpoint for upstream %q", name)
 	}
 	if inbound != nil && !Loopback(endpoint.Hostname()) {
 		if inbound.RequireDownstreamTLS && endpoint.Scheme != "https" {
-			return fmt.Errorf("server %q uses plaintext http but tls.requireDownstreamTls is set", name)
+			return fmt.Errorf("upstream %q uses plaintext http but tls.requireDownstreamTls is set", name)
 		}
 		if inbound.RequireDownstreamMTLS && (endpoint.Scheme != "https" || source.CertFile == "") {
-			return fmt.Errorf("server %q has no client certificate but tls.requireDownstreamMtls is set", name)
+			return fmt.Errorf("upstream %q has no client certificate but tls.requireDownstreamMtls is set", name)
 		}
 	}
 	if source.Header != "" && (!credential || http.CanonicalHeaderKey(source.Header) != source.Header || source.Header == "Host" || source.Header == "Cookie") {
-		return fmt.Errorf("invalid auth header for server %q", name)
+		return fmt.Errorf("invalid auth header for upstream %q", name)
 	}
 	return nil
 }
@@ -625,13 +631,13 @@ func relative(base, path string) string {
 // Files lists every file the configuration was assembled from.
 func (c Config) Files() []string {
 	files := []string{c.Path}
-	for _, f := range []string{c.ServersFile, c.CapabilitiesFile} {
+	for _, f := range []string{c.UpstreamsFile, c.ExportsFile} {
 		if f != "" {
 			files = append(files, f)
 		}
 	}
 	if len(c.Rules) > 0 {
-		files = append(files, c.CapabilitiesLockFile)
+		files = append(files, c.ExportsLockFile)
 	}
 	if c.AssetsFile != "" {
 		files = append(files, c.AssetsFile)

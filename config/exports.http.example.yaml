@@ -1,10 +1,10 @@
 tools:
   - name: grafana.list_datasources
     description: List data sources visible to the Grafana read identity.
-    server: grafana
+    upstream: grafana
     tool: list_datasources
     risk: read
-    scope: backend
+    scope: upstream
     timeoutSeconds: 10
     retries: 1
     maxBytes: 32768
@@ -13,10 +13,10 @@ tools:
       additionalProperties: false
   - name: grafana.query_prometheus
     description: Query target health or rank running Pods cluster-wide by CPU (5-minute average, cores) and memory (working set, bytes). For Pod resource usage, run both topk expressions in the expr enum, then report namespace and Pod separately for CPU and memory.
-    server: grafana
+    upstream: grafana
     tool: query_prometheus
     risk: read
-    scope: backend
+    scope: upstream
     inputSchema:
       type: object
       properties:

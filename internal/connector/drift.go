@@ -9,7 +9,7 @@ import (
 // longer matches its pin. Expected is the pin the mark was raised against:
 // once the lock moves on, a mark for an older pin is stale.
 type DriftMark struct {
-	Server   string `json:"server"`
+	Upstream string `json:"upstream"`
 	Tool     string `json:"tool"`
 	Expected string `json:"expected"`
 	Actual   string `json:"actual"`
@@ -41,10 +41,10 @@ func (m *MemoryDrift) Report(_ context.Context, mark DriftMark) error {
 	if m.marks == nil {
 		m.marks = map[string]map[string]DriftMark{}
 	}
-	if m.marks[mark.Server] == nil {
-		m.marks[mark.Server] = map[string]DriftMark{}
+	if m.marks[mark.Upstream] == nil {
+		m.marks[mark.Upstream] = map[string]DriftMark{}
 	}
-	m.marks[mark.Server][mark.Tool] = mark
+	m.marks[mark.Upstream][mark.Tool] = mark
 	watchers := make([]func(DriftMark), 0, len(m.watchers))
 	for _, w := range m.watchers {
 		watchers = append(watchers, w)

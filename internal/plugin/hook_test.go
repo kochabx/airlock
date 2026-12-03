@@ -7,10 +7,10 @@ import (
 	"os"
 	"testing"
 
+	"airlock/internal/broker"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/structpb"
-	"airlock/internal/broker"
 )
 
 func TestHookChild(t *testing.T) {

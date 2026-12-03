@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"airlock/internal/approval"
 	"airlock/internal/audit"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // BenchmarkReviewRoute measures the Gin entry: authentication, CSRF check,

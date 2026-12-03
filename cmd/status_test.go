@@ -12,21 +12,23 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"airlock/internal/app"
 	"airlock/internal/audit"
+	"airlock/internal/connector"
 	"airlock/internal/ingress"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type statusAdmin struct{}
 
 func (statusAdmin) Snapshot(context.Context) map[string]any { return nil }
 func (statusAdmin) Status(context.Context) any {
-	return app.Status{ConfigVersion: "v7", PolicyVersion: "p3", LockFile: "/etc/airlock/capabilities.lock.yaml", LockSHA256: strings.Repeat("ab", 32),
-		Servers: []app.ServerStatus{{Name: "k8s", Transport: "http", Healthy: true, Circuit: "closed", Pins: 12}, {Name: "ssh", Transport: "http", Error: "timeout", Circuit: "open", DriftPaused: true}}}
+	return app.Status{ConfigVersion: "v7", PolicyVersion: "p3", LockFile: "/etc/airlock/exports.lock.yaml", LockSHA256: strings.Repeat("ab", 32),
+		Upstreams: []app.UpstreamStatus{{Name: "k8s", Transport: "http", Healthy: true, Circuit: "closed", Pins: 12}, {Name: "ssh", Transport: "http", Error: "timeout", Circuit: "open", DriftPaused: true},
+			{Name: "local", Transport: "stdio", Error: "unreachable", Circuit: "open", Stderr: &connector.StderrSnapshot{Lines: []connector.StderrLine{{Time: time.Now(), Line: "npm ERR! token=[REDACTED]"}}, Dropped: 7}}}}
 }
-func (statusAdmin) Reload(context.Context) (string, error)     { return "", nil }
-func (statusAdmin) ResumeServer(context.Context, string) error { return nil }
+func (statusAdmin) Reload(context.Context) (string, error)       { return "", nil }
+func (statusAdmin) ResumeUpstream(context.Context, string) error { return nil }
 
 func run(t *testing.T, args ...string) (string, error) {
 	t.Helper()
@@ -47,7 +49,7 @@ func TestStatusCLI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"v7", "p3", "sha256:abababababab", "k8s", "ok", "DOWN (timeout)", "open", "PAUSED"} {
+	for _, want := range []string{"v7", "p3", "sha256:abababababab", "k8s", "ok", "DOWN (timeout)", "open", "PAUSED", "stderr local", "7 dropped", "npm ERR! token=[REDACTED]"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status lacks %q:\n%s", want, out)
 		}

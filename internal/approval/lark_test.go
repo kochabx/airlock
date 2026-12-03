@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
 	"airlock/internal/audit"
+	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
 )
 
 type fakeLark struct {

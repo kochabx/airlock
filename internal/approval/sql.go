@@ -10,9 +10,9 @@ import (
 	"time"
 	"uuid"
 
-	_ "github.com/jackc/pgx/v5/stdlib" // registers "pgx"
 	"airlock/internal/broker"
-	_ "modernc.org/sqlite" // registers "sqlite"
+	_ "github.com/jackc/pgx/v5/stdlib" // registers "pgx"
+	_ "modernc.org/sqlite"             // registers "sqlite"
 )
 
 // SQL stores plans in SQLite (single node) or PostgreSQL (replicated

@@ -19,14 +19,14 @@ import (
 // description stops the gateway from starting.
 func TestRulesSyncAndDrift(t *testing.T) {
 	dir, path := writeConfig(t, `rules:
-  - server: ops
+  - upstream: ops
     match: ["pods_*", "events_*"]
     risk: read
-    scope: backend
-  - server: ops
+    scope: upstream
+  - upstream: ops
     match: ["scale_*"]
     risk: write
-    scope: backend
+    scope: upstream
     approval: true
 `)
 	t.Setenv("AIRLOCK_TEST_DESCRIPTION", "Fixture tool.")
@@ -38,11 +38,11 @@ func TestRulesSyncAndDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := controlplane.WriteLock(cfg.CapabilitiesLockFile, lock); err != nil {
+	if err := controlplane.WriteLock(cfg.ExportsLockFile, lock); err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Dir(cfg.CapabilitiesLockFile) != dir {
-		t.Fatalf("lock written outside the config directory: %s", cfg.CapabilitiesLockFile)
+	if filepath.Dir(cfg.ExportsLockFile) != dir {
+		t.Fatalf("lock written outside the config directory: %s", cfg.ExportsLockFile)
 	}
 	_, session, auditLog := start(t, path)
 	list, err := session.ListTools(t.Context(), nil)
@@ -98,11 +98,11 @@ func TestRulesSyncAndDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	previous, _ := controlplane.ReadLock(cfg.CapabilitiesLockFile)
+	previous, _ := controlplane.ReadLock(cfg.ExportsLockFile)
 	if diff := controlplane.DiffLocks(previous, next); len(diff) != 4 || !strings.HasPrefix(diff[0], "~ ops/") {
 		t.Fatalf("drift diff: %v", diff)
 	}
-	_ = os.Remove(cfg.CapabilitiesLockFile)
+	_ = os.Remove(cfg.ExportsLockFile)
 	if _, err := controlplane.Load(path); err == nil {
 		t.Fatal("rules loaded without a lock file")
 	}

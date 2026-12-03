@@ -19,7 +19,7 @@ import (
 // approval runs without it and is recorded for forensics; after revocation
 // the same write needs approval again.
 func TestJITWindowEndToEnd(t *testing.T) {
-	cfg, err := controlplane.Load("../../config/gateway.example.yaml")
+	cfg, err := controlplane.Load("../../config/airlock.example.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,9 +38,9 @@ func TestJITWindowEndToEnd(t *testing.T) {
 	if err := os.WriteFile(cfg.Audit.ForensicsPublicKeyFile, []byte(public), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg.Servers["k8s"] = controlplane.Server{Command: executable, Args: []string{"-test.run=^TestMCPChild$"}, PassEnv: []string{"AIRLOCK_TEST_CHILD_MARKER", "GORACE"}}
+	cfg.Upstreams["k8s"] = controlplane.Upstream{Command: executable, Args: []string{"-test.run=^TestMCPChild$"}, PassEnv: []string{"AIRLOCK_TEST_CHILD_MARKER", "GORACE"}}
 	cfg.Tools = append(cfg.Tools, controlplane.Tool{
-		Name: "k8s.scale", Description: "Scale a deployment.", Server: "k8s", Tool: "scale_deployment", Risk: "write", Impact: "Changes replica count.", Approval: true,
+		Name: "k8s.scale", Description: "Scale a deployment.", Upstream: "k8s", Tool: "scale_deployment", Risk: "write", Impact: "Changes replica count.", Approval: true,
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"namespace": map[string]any{"type": "string"}}, "additionalProperties": false},
 	})
 	var events bytes.Buffer
@@ -64,7 +64,7 @@ func TestJITWindowEndToEnd(t *testing.T) {
 		t.Fatal("write did not need approval before the window")
 	}
 	desk := gw.GrantDesk()
-	id, err := desk.RequestGrant(t.Context(), broker.GrantRequest{Subject: gw.Principal.Subject, Environment: gw.Principal.Environment, Servers: []string{"k8s"}, TTLSeconds: 600, Reason: "INC-7"}, broker.Principal{Subject: "alice"})
+	id, err := desk.RequestGrant(t.Context(), broker.GrantRequest{Subject: gw.Principal.Subject, Environment: gw.Principal.Environment, Upstreams: []string{"k8s"}, TTLSeconds: 600, Reason: "INC-7"}, broker.Principal{Subject: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}

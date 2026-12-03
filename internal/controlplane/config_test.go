@@ -6,7 +6,7 @@ import (
 )
 
 func TestExampleConfigsLoad(t *testing.T) {
-	for _, name := range []string{"gateway.example.yaml", "gateway.http.example.yaml", "gateway.production.example.yaml"} {
+	for _, name := range []string{"airlock.example.yaml", "airlock.http.example.yaml", "airlock.production.example.yaml"} {
 		t.Run(name, func(t *testing.T) {
 			cfg, err := Load(filepath.Join("..", "..", "config", name))
 			if err != nil {
@@ -20,31 +20,31 @@ func TestExampleConfigsLoad(t *testing.T) {
 }
 
 func TestServerRules(t *testing.T) {
-	for name, b := range map[string]Server{
-		"http credential over plain http": {Transport: "http", URL: "http://x.example/mcp", SecretEnv: "T"},
-		"user info in URL":                {Transport: "http", URL: "https://u:p@x.example/mcp"},
+	for name, b := range map[string]Upstream{
+		"http credential over plain http": {Transport: "http", Endpoint: "http://x.example/mcp", SecretEnv: "T"},
+		"user info in URL":                {Transport: "http", Endpoint: "https://u:p@x.example/mcp"},
 		"relative stdio command":          {Transport: "stdio", Command: "server"},
-		"header without credential":       {Transport: "http", URL: "https://x.example/mcp", Header: "X-Token"},
-		"cookie header":                   {Transport: "http", URL: "https://x.example/mcp", Header: "Cookie", SecretRef: "env:x"},
-		"cert without key":                {Transport: "http", URL: "https://x.example/mcp", CertFile: "c.pem"},
-		"client cert over plain http":     {Transport: "http", URL: "http://x.example/mcp", CertFile: "c.pem", KeyFile: "k.pem"},
+		"header without credential":       {Transport: "http", Endpoint: "https://x.example/mcp", Header: "X-Token"},
+		"cookie header":                   {Transport: "http", Endpoint: "https://x.example/mcp", Header: "Cookie", SecretRef: "env:x"},
+		"cert without key":                {Transport: "http", Endpoint: "https://x.example/mcp", CertFile: "c.pem"},
+		"client cert over plain http":     {Transport: "http", Endpoint: "http://x.example/mcp", CertFile: "c.pem", KeyFile: "k.pem"},
 	} {
-		if err := checkServer("/etc", name, &b, nil); err == nil {
+		if err := checkUpstream("/etc", name, &b, nil); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
 }
 
 func TestDownstreamTLSRequirements(t *testing.T) {
-	plain := Server{Transport: "http", URL: "http://mcp.internal:8080/mcp"}
-	tlsOnly := Server{Transport: "http", URL: "https://mcp.internal/mcp"}
-	mutual := Server{Transport: "http", URL: "https://mcp.internal/mcp", CertFile: "c.pem", KeyFile: "k.pem"}
-	loopback := Server{Transport: "http", URL: "http://127.0.0.1:8080/mcp"}
-	stdio := Server{Transport: "stdio", Command: "/bin/true"}
+	plain := Upstream{Transport: "http", Endpoint: "http://mcp.internal:8080/mcp"}
+	tlsOnly := Upstream{Transport: "http", Endpoint: "https://mcp.internal/mcp"}
+	mutual := Upstream{Transport: "http", Endpoint: "https://mcp.internal/mcp", CertFile: "c.pem", KeyFile: "k.pem"}
+	loopback := Upstream{Transport: "http", Endpoint: "http://127.0.0.1:8080/mcp"}
+	stdio := Upstream{Transport: "stdio", Command: "/bin/true"}
 	for _, c := range []struct {
 		name    string
 		inbound *TLS
-		server  Server
+		server  Upstream
 		ok      bool
 	}{
 		{"no requirement allows plaintext", &TLS{}, plain, true},
@@ -57,12 +57,12 @@ func TestDownstreamTLSRequirements(t *testing.T) {
 		{"stdio exempt", &TLS{RequireDownstreamMTLS: true}, stdio, true},
 	} {
 		s := c.server
-		if err := checkServer("/etc", "s", &s, c.inbound); (err == nil) != c.ok {
+		if err := checkUpstream("/etc", "s", &s, c.inbound); (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", c.name, err)
 		}
 	}
 	s := mutual
-	if err := checkServer("/etc/airlock", "s", &s, nil); err != nil || s.CertFile != "/etc/airlock/c.pem" || s.KeyFile != "/etc/airlock/k.pem" {
+	if err := checkUpstream("/etc/airlock", "s", &s, nil); err != nil || s.CertFile != "/etc/airlock/c.pem" || s.KeyFile != "/etc/airlock/k.pem" {
 		t.Fatalf("paths not resolved: %v %+v", err, s)
 	}
 }
@@ -77,8 +77,8 @@ func TestRedisTLSRules(t *testing.T) {
 		"files without tls":   {"redis:\n  address: r.internal:6379\n  caFile: ca.pem\n", false},
 		"plain redis allowed": {"redis:\n  address: r.internal:6379\n", true},
 	} {
-		dir := writeFiles(t, map[string]string{"gateway.yaml": mainFile + c.redis, "servers.yaml": serversFile, "capabilities.yaml": capabilitiesFile})
-		cfg, err := Load(filepath.Join(dir, "gateway.yaml"))
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.redis, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
 		if (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", name, err)
 		}
@@ -99,8 +99,8 @@ func TestReviewerOnlyFields(t *testing.T) {
 		"signed slack":               {"approval:\n  notify: [{type: slack, urlEnv: U, secretEnv: S}]\n", false},
 		"signed feishu":              {"approval:\n  notify: [{type: feishu, urlEnv: U, secretEnv: S}]\n", true},
 	} {
-		dir := writeFiles(t, map[string]string{"gateway.yaml": mainFile + c.extra, "servers.yaml": serversFile, "capabilities.yaml": capabilitiesFile})
-		if _, err := Load(filepath.Join(dir, "gateway.yaml")); (err == nil) != c.ok {
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}

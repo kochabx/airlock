@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -38,7 +39,7 @@ type MCP struct {
 	httpClient *http.Client
 	slots      chan struct{}
 	process    *os.Process
-	Settings   Server
+	Settings   Upstream
 	Secrets    SecretProvider
 	PluginEnv  map[string]string
 	// SchemaPins are the expected descriptor fingerprints set before Start;
@@ -67,8 +68,13 @@ type MCP struct {
 	// reported, and a reported drift pauses every tool of this server.
 	Name  string
 	Drift DriftStore
-	// serverPaused stops every tool call until pins are replaced.
-	serverPaused atomic.Bool
+	// upstreamPaused stops every tool call until pins are replaced.
+	upstreamPaused atomic.Bool
+	// Logger and Scrub receive a stdio child's stderr: Scrub (injected
+	// egress DLP) redacts each line before it is logged or kept.
+	Logger *slog.Logger
+	Scrub  func(string) string
+	stderr atomic.Pointer[StderrLog]
 }
 
 const (
@@ -77,7 +83,7 @@ const (
 	defaultMaxResponseBytes = 16 << 20
 )
 
-func NewMCP(settings Server) *MCP {
+func NewMCP(settings Upstream) *MCP {
 	slots := settings.MaxConcurrency
 	if slots <= 0 {
 		slots = defaultMaxConcurrency
@@ -139,7 +145,7 @@ func (s *MCP) Call(ctx context.Context, name string, args map[string]any) (_ *mc
 	if err != nil {
 		return nil, err
 	}
-	if s.serverPaused.Load() {
+	if s.upstreamPaused.Load() {
 		return nil, ErrSchemaDrift
 	}
 	if expected := s.currentPins()[name]; expected != "" {

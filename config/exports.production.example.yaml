@@ -1,14 +1,14 @@
 tools:
   - name: grafana.list_datasources
     description: List data sources visible to the Grafana read identity.
-    server: grafana
+    upstream: grafana
     tool: list_datasources
     risk: read
-    scope: backend
+    scope: upstream
     inputSchema: {type: object, additionalProperties: false}
   - name: k8s.list_pods
     description: List pods in an authorized namespace.
-    server: k8s
+    upstream: k8s
     tool: pods_list_in_namespace
     risk: read
     canonical: {kind: k8s, resource: pods, verb: list, namespaceArg: namespace}
@@ -22,7 +22,7 @@ tools:
       additionalProperties: false
   - name: k8s.scale_deployment
     description: Scale a deployment. Creates a plan; production changes need approval.
-    server: k8s
+    upstream: k8s
     tool: resources_scale
     risk: write
     impact: Changes the replica count of one deployment.
@@ -41,10 +41,10 @@ tools:
       additionalProperties: false
   - name: ops.diagnose
     description: Run a read-only diagnostic command on an inventoried host.
-    server: ssh
+    upstream: ssh
     tool: run_command
     risk: read
-    scope: backend
+    scope: upstream
     roles: [sre]
     canonical: {kind: shell, arg: command, assetArg: host}
     maxLines: 300
@@ -57,10 +57,10 @@ tools:
       additionalProperties: false
   - name: orders.query
     description: Run one read-only SQL statement on the orders database.
-    server: orders-db
+    upstream: orders-db
     tool: query
     risk: read
-    scope: backend
+    scope: upstream
     canonical: {kind: sql, arg: sql, assetArg: database}
     inputSchema:
       type: object

@@ -9,8 +9,8 @@ identities:
   - {tokenEnv: AIRLOCK_SRE_TOKEN, subject: sre-agent, tenant: platform, roles: [sre]}
 reviewers:
   - {tokenEnv: AIRLOCK_REVIEWER_TOKEN, subject: oncall, roles: [sre, break-glass]}
-serversFile: servers.k8s-mcp.example.yaml
-capabilitiesFile: capabilities.k8s-mcp.example.yaml
+upstreamsFile: upstreams.k8s-mcp.example.yaml
+exportsFile: exports.k8s-mcp.example.yaml
 namespaces: [default]
 auditStderr: true
 auditFailure: block

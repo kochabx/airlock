@@ -1,10 +1,10 @@
 # Every downstream is an MCP server. Kubernetes, hosts, databases and cloud
 # APIs each sit behind their own MCP server; the gateway never talks to them
 # directly. Per-call credentials (secretRef) need transport: http.
-servers:
+upstreams:
   grafana:
     transport: http
-    url: https://grafana-mcp.example.invalid/mcp
+    endpoint: https://grafana-mcp.example.invalid/mcp
     secretEnv: GRAFANA_MCP_TOKEN
   k8s-local:
     transport: stdio
@@ -15,7 +15,7 @@ servers:
     # kubernetes-mcp-server in passthrough mode; the gateway sends a short-lived
     # ServiceAccount token per call (see deploy/kubernetes-mcp).
     transport: http
-    url: https://k8s-mcp.example.invalid/mcp
+    endpoint: https://k8s-mcp.example.invalid/mcp
     caFile: /etc/airlock/k8s-mcp-ca.crt
     # Outbound mTLS: the client certificate is reloaded when it rotates.
     certFile: /etc/airlock/client/tls.crt
@@ -26,12 +26,12 @@ servers:
     # The gateway checks the command with canonicalizer.Shell and the
     # command_grants policy before the server ever sees it.
     transport: http
-    url: https://ssh-mcp.example.invalid/mcp
+    endpoint: https://ssh-mcp.example.invalid/mcp
     secretRef: vault:secret/data/ssh-mcp#token
     maxConcurrency: 8
     circuitBreaker: {failureThreshold: 3, openSeconds: 60}
   orders-db:
     # A read-only database MCP server for the orders database.
     transport: http
-    url: https://orders-db-mcp.example.invalid/mcp
+    endpoint: https://orders-db-mcp.example.invalid/mcp
     secretRef: vault:database/creds/orders-readonly#token

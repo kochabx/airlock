@@ -8,7 +8,7 @@ plugins:
   enabled: [grafana_ext, hardening, observer]
   grant:
     grafana_ext:
-      capabilities: [server, "secret:GRAFANA_TOKEN"]
+      capabilities: [upstream, "secret:GRAFANA_TOKEN"]
       credentials:
         GRAFANA_TOKEN: GRAFANA_PLUGIN_TOKEN
     hardening:
@@ -17,38 +17,38 @@ plugins:
       capabilities: ["hook:post_call", "hook:audit_sink"]
 ```
 
-Server 插件清单示例。
+Upstream 插件清单示例。
 
 ```yaml
 apiVersion: airlock/v1
 metadata:
   name: grafana_ext
-  kind: Server
+  kind: Upstream
 spec:
-  server:
+  upstream:
     transport: http
-    url: https://grafana.example.invalid/mcp
+    endpoint: https://grafana.example.invalid/mcp
     credential: GRAFANA_TOKEN
-  requires: [server, "secret:GRAFANA_TOKEN"]
+  requires: [upstream, "secret:GRAFANA_TOKEN"]
 ```
 
-stdio Server 插件使用 `transport: stdio`、绝对路径 `command` 和可选 `args`。HTTP credential 以 Bearer Token 注入，要求 HTTPS。stdio 将获授别名作为环境变量注入。
+stdio Upstream 插件使用 `transport: stdio`、绝对路径 `command` 和可选 `args`。HTTP credential 以 Bearer Token 注入，要求 HTTPS。stdio 将获授别名作为环境变量注入。
 
 
 ## 安装本地插件
 
 ```sh
-airlock plugin install ./my-plugin --config gateway.yaml
-airlock plugin install ./my-plugin.tar.gz --config gateway.yaml
+airlock plugin install ./my-plugin --config airlock.yaml
+airlock plugin install ./my-plugin.tar.gz --config airlock.yaml
 ```
 
-目录或归档的根层包含 `plugin.yaml`。可以用 `tar -czf my-plugin.tar.gz -C my-plugin .` 打包。包内运行文件使用清单中的 `command: ./bin/server` 形式，并在打包前设置可执行权限。远程 Server 插件可以只含清单。安装器校验清单和可选 Rego，把文件发布到 `plugins.directory/<metadata.name>`。已安装的同名插件会报错。
+目录或归档的根层包含 `plugin.yaml`。可以用 `tar -czf my-plugin.tar.gz -C my-plugin .` 打包。包内运行文件使用清单中的 `command: ./bin/server` 形式，并在打包前设置可执行权限。远程 Upstream 插件可以只含清单。安装器校验清单和可选 Rego，把文件发布到 `plugins.directory/<metadata.name>`。已安装的同名插件会报错。
 
-安装完成后，再按需配置 `plugins.enabled`、`grant` 和 `capabilities.yaml`，然后运行 `plugin status` 对账。安装期间无需提供凭据。凭据在插件启用并加载时由网关注入。`plugin list` 列出已启用项。`plugin list --installed` 显示插件目录中的已安装项及启用状态。
+安装完成后，再按需配置 `plugins.enabled`、`grant` 和 `exports.yaml`，然后运行 `plugin status` 对账。安装期间无需提供凭据。凭据在插件启用并加载时由网关注入。`plugin list` 列出已启用项。`plugin list --installed` 显示插件目录中的已安装项及启用状态。
 
 ## 工具暴露与策略
 
-在全局 `capabilities.yaml` 显式声明工具，例如 `name: grafana_ext.list_datasources`、`server: grafana_ext`、`tool: list_datasources`、`risk: read` 及本地输入 Schema。Server 插件的工具还需提供 `schemaSha256`，它是下游工具完整描述（`name`、`description`、`annotations`、`inputSchema`、`outputSchema`）确定性 JSON 编码的 SHA-256，可以发现借描述或注解实施的工具投毒。首次对账可填 64 位零运行 `plugin status`，从 stderr 查看实际哈希，审核 Schema 后再固定哈希。未分级或 `unknown` 的工具不注册。启动对账失败时整个网关退出；运行时发现变化会暂停工具并写告警和审计，审核后更新哈希并重启。
+在全局 `exports.yaml` 显式声明工具，例如 `name: grafana_ext.list_datasources`、`upstream: grafana_ext`、`tool: list_datasources`、`risk: read` 及本地输入 Schema。Upstream 插件的工具还需提供 `schemaSha256`，它是下游工具完整描述（`name`、`description`、`annotations`、`inputSchema`、`outputSchema`）确定性 JSON 编码的 SHA-256，可以发现借描述或注解实施的工具投毒。首次对账可填 64 位零运行 `plugin status`，从 stderr 查看实际哈希，审核 Schema 后再固定哈希。未分级或 `unknown` 的工具不注册。启动对账失败时整个网关退出；运行时发现变化会暂停工具并写告警和审计，审核后更新哈希并重启。
 
 Pack 清单示例。
 
@@ -88,10 +88,10 @@ spec:
 网关启动 Hook 进程，并通过 `AIRLOCK_HOOK_SOCKET` 告知私有 Unix socket 的路径。Hook 实现 [v1 proto](../api/hooks.proto)，先响应 Describe。post_call 接收已脱敏和截断的查询结果，可放行或扣留结果。audit_sink 接收结构化审计事件，沿用网关的审计故障处理。两种调用均有超时。无需继承宿主环境，Hook 只收到协议变量和明确授予的凭据。进程仍以网关的 OS 身份启动。部署者若运行不受信任的可执行文件，须通过受限的执行环境隔离宿主文件、网络和进程访问。
 
 ```sh
-airlock plugin validate --config gateway.yaml
-airlock plugin list --config gateway.yaml
-airlock plugin list --installed --config gateway.yaml
-airlock plugin status --config gateway.yaml
+airlock plugin validate --config airlock.yaml
+airlock plugin list --config airlock.yaml
+airlock plugin list --installed --config airlock.yaml
+airlock plugin status --config airlock.yaml
 ```
 
 validate 校验清单、授权、策略和签名。list 列出启用项。status 启动一次配置图并对账后关闭，适用于启动前联调。它读取当前配置并做主动检查。

@@ -1,30 +1,42 @@
 # One in-cluster kubernetes-mcp-server, two credentials. Every call carries a
 # short-lived token minted for that call: k8s-ro for reads, k8s-rw only when
 # an approved plan executes. Descriptions and schemas come from
-# capabilities.k8s-mcp.example.lock.yaml (`airlock capability sync --write`).
+# exports.k8s-mcp.example.lock.yaml (`airlock exports sync --write`).
 # Earlier rules win, so the withheld and write tools are listed first.
 rules:
   # Never exposed: arbitrary command execution and deletion of any resource.
-  - server: k8s
+  - upstream: k8s
     match: ["pods_exec", "resources_delete"]
     risk: unknown
 
   # Writes: each call becomes a plan; after Headless API approval it runs
   # with a fresh k8s-rw token.
-  - server: k8s
+  - upstream: k8s
     match: ["resources_scale", "resources_create_or_update", "pods_delete", "pods_run"]
     risk: write
-    scope: backend
+    scope: upstream
     secretRef: exec:k8s-rw
     roles: [sre]
     approval: true
 
+  # Optional: pin arguments with paramLocks. The exposed schema marks the
+  # field const; reject (default) refuses other values, override replaces
+  # them before policy sees the call. For example:
+  #
+  # - name: k8s-prod-read
+  #   prefix: "k8s."
+  #   upstream: k8s
+  #   match: ["pods_list_in_namespace"]
+  #   risk: read
+  #   scope: namespace
+  #   paramLocks: {namespace: production}
+
   # Everything else is read-only and runs with a k8s-ro token.
-  - server: k8s
+  - upstream: k8s
     match: ["*"]
     exclude: ["*secret*", "configuration_view"]
     risk: read
-    scope: backend
+    scope: upstream
     secretRef: exec:k8s-ro
     roles: [observer, dev, sre]
     maxLines: 400

@@ -145,7 +145,7 @@ type GrantRequest struct {
 	Subject     string
 	Environment string
 	Namespaces  []string
-	Servers     []string
+	Upstreams   []string
 	TTLSeconds  int
 	Reason      string
 }

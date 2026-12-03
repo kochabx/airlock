@@ -15,21 +15,21 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/broker"
-	"airlock/internal/capability"
+	"airlock/internal/exports"
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func catalog(t *testing.T) *capability.Catalog {
+func catalog(t *testing.T) *exports.Catalog {
 	schema := map[string]any{"type": "object", "additionalProperties": false}
-	c, err := capability.Compile(capability.Spec{
-		Servers: map[string]bool{"k8s": true},
-		Tools: []capability.Tool{
-			{Name: "k8s.read", Description: "Read.", Server: "k8s", Tool: "read", Risk: "read", InputSchema: schema},
-			{Name: "k8s.admin", Description: "Admin only.", Server: "k8s", Tool: "admin", Risk: "read", InputSchema: schema, Roles: []string{"sre"}},
+	c, err := exports.Compile(exports.Spec{
+		Upstreams: map[string]bool{"k8s": true},
+		Tools: []exports.Tool{
+			{Name: "k8s.read", Description: "Read.", Upstream: "k8s", Tool: "read", Risk: "read", InputSchema: schema},
+			{Name: "k8s.admin", Description: "Admin only.", Upstream: "k8s", Tool: "admin", Risk: "read", InputSchema: schema, Roles: []string{"sre"}},
 		},
 	})
 	if err != nil {
@@ -39,11 +39,11 @@ func catalog(t *testing.T) *capability.Catalog {
 }
 
 // echoPipeline resolves capabilities and returns who called.
-func echoPipeline(c *capability.Catalog) *broker.Pipeline {
+func echoPipeline(c *exports.Catalog) *broker.Pipeline {
 	terminal := func(_ context.Context, call *broker.Call) (*broker.Result, error) {
 		return &broker.Result{Data: map[string]any{"subject": call.Principal.Subject, "tenant": call.Principal.Tenant}, Trusted: true}, nil
 	}
-	return broker.NewPipeline(terminal, capability.Middleware(func() capability.View { return c }))
+	return broker.NewPipeline(terminal, exports.Middleware(func() exports.View { return c }))
 }
 
 func connect(t *testing.T, handler http.Handler, token string) *mcp.ClientSession {

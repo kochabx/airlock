@@ -12,9 +12,9 @@ import (
 	"airlock/internal/audit"
 	"airlock/internal/broker"
 	"airlock/internal/canonicalizer"
-	"airlock/internal/capability"
 	"airlock/internal/connector"
 	"airlock/internal/egress"
+	"airlock/internal/exports"
 	"airlock/internal/policy"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -25,9 +25,9 @@ import (
 // DLP and execution control, with an in-process downstream.
 func BenchmarkPipelineOverhead(b *testing.B) {
 	schema := map[string]any{"type": "object", "properties": map[string]any{"command": map[string]any{"type": "string"}, "host": map[string]any{"type": "string"}}, "additionalProperties": false}
-	catalog, err := capability.Compile(capability.Spec{
-		Servers: map[string]bool{"ops": true},
-		Tools:    []capability.Tool{{Name: "ops.run", Description: "Run.", Server: "ops", Tool: "run", Risk: "read", Scope: "backend", InputSchema: schema, Canonical: &broker.CanonicalSpec{Kind: "shell", Arg: "command"}}},
+	catalog, err := exports.Compile(exports.Spec{
+		Upstreams: map[string]bool{"ops": true},
+		Tools:     []exports.Tool{{Name: "ops.run", Description: "Run.", Upstream: "ops", Tool: "run", Risk: "read", Scope: "upstream", InputSchema: schema, Canonical: &broker.CanonicalSpec{Kind: "shell", Arg: "command"}}},
 	})
 	if err != nil {
 		b.Fatal(err)
@@ -46,7 +46,7 @@ func BenchmarkPipelineOverhead(b *testing.B) {
 	p := broker.NewPipeline(terminal,
 		audit.Middleware(sink, "block", slog.New(slog.DiscardHandler)),
 		approval.Load(approval.NewMemory()),
-		capability.Middleware(func() capability.View { return catalog }),
+		exports.Middleware(func() exports.View { return catalog }),
 		canonicalizer.Middleware(canonicalizer.Canonicalizer{}),
 		policy.Middleware(engine, nil),
 		connector.QuotaMiddleware(&connector.LocalLimiter{}, connector.Quotas{}),
@@ -72,7 +72,7 @@ func TestStdioRoundTripLatency(t *testing.T) {
 		t.Skip("latency measurement")
 	}
 	// Raise the per-tool limit (default 10/s) so the measurement shows latency, not throttling.
-	_, path := writeConfig(t, strings.Replace(opsTools, "    scope: backend\n    canonical", "    scope: backend\n    ratePerSecond: 1000\n    canonical", 1))
+	_, path := writeConfig(t, strings.Replace(opsTools, "    scope: upstream\n    canonical", "    scope: upstream\n    ratePerSecond: 1000\n    canonical", 1))
 	_, session, _ := start(t, path)
 	const calls = 300
 	started := time.Now()

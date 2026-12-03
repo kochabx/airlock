@@ -24,7 +24,7 @@ func TestCheckHealthyConfig(t *testing.T) {
 	if !report.OK {
 		t.Fatalf("healthy config failed: %+v", report.Checks)
 	}
-	for name, want := range map[string]string{"config": checkOK, "server ops": checkWarn, "approval store": checkWarn, "path auditFile": checkOK, "policy": checkOK} {
+	for name, want := range map[string]string{"config": checkOK, "upstream ops": checkWarn, "approval store": checkWarn, "path auditFile": checkOK, "policy": checkOK} {
 		if got := checkStatus(report, name); got != want {
 			t.Errorf("%s = %q, want %q (%+v)", name, got, want, report.Checks)
 		}
@@ -49,9 +49,9 @@ func TestCheckReportsEveryFailure(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "policy", "custom_test.rego"), []byte(rego), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	backends := filepath.Join(dir, "servers.yaml")
+	backends := filepath.Join(dir, "upstreams.yaml")
 	b, _ := os.ReadFile(backends)
-	b = append(b, "  db:\n    transport: http\n    url: https://127.0.0.1:1/mcp\n    secretRef: exec:broken\n"...)
+	b = append(b, "  db:\n    transport: http\n    endpoint: https://127.0.0.1:1/mcp\n    secretRef: exec:broken\n"...)
 	if err := os.WriteFile(backends, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestCheckReportsEveryFailure(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
 		t.Fatalf("invalid JSON: %v\n%s", err, out.String())
 	}
-	for _, name := range []string{"env", "path logFile", "redis", "server db", "credentials exec:broken", "policy tests"} {
+	for _, name := range []string{"env", "path logFile", "redis", "upstream db", "credentials exec:broken", "policy tests"} {
 		if got := checkStatus(report, name); got != checkFail {
 			t.Errorf("%s = %q, want fail", name, got)
 		}
@@ -75,13 +75,13 @@ func TestCheckReportsEveryFailure(t *testing.T) {
 			t.Errorf("%s failed without a fix hint", c.Name)
 		}
 	}
-	if report.OK || checkStatus(report, "server ops") != checkWarn {
+	if report.OK || checkStatus(report, "upstream ops") != checkWarn {
 		t.Fatalf("unexpected report: %+v", report.Checks)
 	}
 }
 
 func TestCheckBadConfig(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "gateway.yaml")
+	path := filepath.Join(t.TempDir(), "airlock.yaml")
 	if err := os.WriteFile(path, []byte("principal: x\naudit_file: a.jsonl\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

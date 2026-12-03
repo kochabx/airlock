@@ -271,8 +271,8 @@ func (a adminAPI) Snapshot(context.Context) map[string]any {
 
 func (a adminAPI) Status(ctx context.Context) any { return a.gw.Status(ctx) }
 
-func (a adminAPI) ResumeServer(ctx context.Context, server string) error {
-	return a.gw.ResumeServer(ctx, server)
+func (a adminAPI) ResumeUpstream(ctx context.Context, server string) error {
+	return a.gw.ResumeUpstream(ctx, server)
 }
 
 func (a adminAPI) Reload(ctx context.Context) (string, error) {

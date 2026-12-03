@@ -19,7 +19,7 @@ import (
 // approval starts execution in the background; the agent only polls
 // gateway.plan_status, and a late execute_plan does not run it twice.
 func TestAutoExecuteAfterApproval(t *testing.T) {
-	cfg, err := controlplane.Load("../../config/gateway.example.yaml")
+	cfg, err := controlplane.Load("../../config/airlock.example.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,9 +29,9 @@ func TestAutoExecuteAfterApproval(t *testing.T) {
 	}
 	t.Setenv("AIRLOCK_TEST_CHILD_MARKER", filepath.Join(t.TempDir(), "closed"))
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
-	cfg.Servers["k8s"] = controlplane.Server{Command: executable, Args: []string{"-test.run=^TestMCPChild$"}, PassEnv: []string{"AIRLOCK_TEST_CHILD_MARKER", "GORACE"}}
+	cfg.Upstreams["k8s"] = controlplane.Upstream{Command: executable, Args: []string{"-test.run=^TestMCPChild$"}, PassEnv: []string{"AIRLOCK_TEST_CHILD_MARKER", "GORACE"}}
 	cfg.Tools = append(cfg.Tools, controlplane.Tool{
-		Name: "k8s.scale", Description: "Scale a deployment.", Server: "k8s", Tool: "scale_deployment", Risk: "write", Impact: "Changes replica count.", Approval: true,
+		Name: "k8s.scale", Description: "Scale a deployment.", Upstream: "k8s", Tool: "scale_deployment", Risk: "write", Impact: "Changes replica count.", Approval: true,
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"namespace": map[string]any{"type": "string"}}, "additionalProperties": false},
 	})
 	cfg.Approval.AutoExecute = true

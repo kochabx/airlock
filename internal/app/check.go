@@ -17,9 +17,10 @@ import (
 	"time"
 
 	"airlock/internal/approval"
-	"airlock/internal/capability"
 	"airlock/internal/connector"
 	"airlock/internal/controlplane"
+	"airlock/internal/egress"
+	"airlock/internal/exports"
 	"airlock/internal/policy"
 	"airlock/internal/secrets"
 
@@ -74,13 +75,13 @@ func Check(ctx context.Context, path string) Report {
 	if err != nil {
 		hint := "Fix the configuration; keys are camelCase and unknown keys are rejected."
 		if errors.Is(err, os.ErrNotExist) && strings.Contains(err.Error(), "lock") {
-			hint = "Run `airlock capability sync --write` to create the tools lock file."
+			hint = "Run `airlock exports sync --write` to create the tools lock file."
 		}
 		d.add("config", checkFail, err.Error(), hint)
 		return d.report()
 	}
 	d.cfg = cfg
-	d.add("config", checkOK, fmt.Sprintf("%s (%d servers, %d tools, %d rules)", path, len(cfg.Servers), len(cfg.Tools), len(cfg.Rules)), "")
+	d.add("config", checkOK, fmt.Sprintf("%s (%d upstreams, %d tools, %d rules)", path, len(cfg.Upstreams), len(cfg.Tools), len(cfg.Rules)), "")
 	d.environment()
 	d.files()
 	d.transport()
@@ -134,7 +135,7 @@ func (d *checker) environment() {
 	if l := cfg.Approval.Lark; l != nil {
 		vars[l.AppIDEnv], vars[l.AppSecretEnv] = "approval.lark.appIdEnv", "approval.lark.appSecretEnv"
 	}
-	for name, b := range cfg.Servers {
+	for name, b := range cfg.Upstreams {
 		vars[b.SecretEnv] = "servers." + name + ".secretEnv"
 	}
 	for alias, name := range cfg.Secrets.Env {
@@ -179,7 +180,7 @@ func (d *checker) files() {
 	if cfg.Secrets.Vault != nil {
 		read["secrets.vault.caFile"] = cfg.Secrets.Vault.CAFile
 	}
-	for name, b := range cfg.Servers {
+	for name, b := range cfg.Upstreams {
 		read["servers."+name+".caFile"], read["servers."+name+".certFile"], read["servers."+name+".keyFile"] = b.CAFile, b.CertFile, b.KeyFile
 	}
 	if r := cfg.Redis; r != nil {
@@ -215,12 +216,12 @@ func (d *checker) files() {
 // arguments and results cross the network unencrypted. Loopback servers
 // (a sidecar in the same pod) are fine.
 func (d *checker) transport() {
-	for _, name := range slices.Sorted(maps.Keys(d.cfg.Servers)) {
-		s := d.cfg.Servers[name]
+	for _, name := range slices.Sorted(maps.Keys(d.cfg.Upstreams)) {
+		s := d.cfg.Upstreams[name]
 		if s.Transport != "http" {
 			continue
 		}
-		endpoint, err := url.Parse(s.URL)
+		endpoint, err := url.Parse(s.Endpoint)
 		if err != nil || endpoint.Scheme != "http" || controlplane.Loopback(endpoint.Hostname()) {
 			continue
 		}
@@ -249,7 +250,7 @@ func writableDir(dir string) error {
 func (d *checker) credentials(ctx context.Context) {
 	cfg := d.cfg
 	refs := map[string]bool{}
-	for _, b := range cfg.Servers {
+	for _, b := range cfg.Upstreams {
 		if b.SecretRef != "" {
 			refs[b.SecretRef] = true
 		}
@@ -305,7 +306,7 @@ func (d *checker) policy(ctx context.Context) {
 		return
 	}
 	var names []string
-	for _, kind := range []string{capability.KindTool, capability.KindResource, capability.KindPrompt} {
+	for _, kind := range []string{exports.KindTool, exports.KindResource, exports.KindPrompt} {
 		for _, b := range catalog.Bindings(kind) {
 			names = append(names, b.Meta.Name)
 		}
@@ -341,8 +342,8 @@ func lastLine(s string) string {
 	return s[strings.LastIndex(s, "\n")+1:]
 }
 
-// serverError picks one server's failure out of the joined Fingerprints error.
-func serverError(err error, name string) string {
+// upstreamError picks one server's failure out of the joined Fingerprints error.
+func upstreamError(err error, name string) string {
 	if err == nil {
 		return ""
 	}
@@ -359,23 +360,23 @@ func serverError(err error, name string) string {
 // compare descriptor fingerprints with the configured pins.
 func (d *checker) servers(ctx context.Context) {
 	cfg := d.cfg
-	if len(cfg.Servers) == 0 {
+	if len(cfg.Upstreams) == 0 {
 		return
 	}
 	pins, err := Fingerprints(ctx, cfg)
-	byServer := map[string][]Pin{}
+	byUpstream := map[string][]Pin{}
 	for _, p := range pins {
-		byServer[p.Server] = append(byServer[p.Server], p)
+		byUpstream[p.Upstream] = append(byUpstream[p.Upstream], p)
 	}
-	for _, name := range slices.Sorted(maps.Keys(cfg.Servers)) {
-		got, ok := byServer[name]
-		if failure := serverError(err, name); failure != "" {
-			d.add("server "+name, checkFail, failure, "Check that the MCP server is running and reachable, and its credentials.")
+	for _, name := range slices.Sorted(maps.Keys(cfg.Upstreams)) {
+		got, ok := byUpstream[name]
+		if failure := upstreamError(err, name); failure != "" {
+			d.add("upstream "+name, checkFail, failure, "Check that the upstream MCP server is running and reachable, and its credentials.")
 			continue
 		}
 		if !ok {
 			// No tool routes here yet: still prove the server answers.
-			d.result("server "+name, connectOnly(ctx, cfg.Servers[name]), "connected; no tools route to this server", "Check that the MCP server is running and reachable, and its credentials.")
+			d.result("upstream "+name, connectOnly(ctx, cfg.Upstreams[name]), "connected; no tools route to this server", "Check that the upstream MCP server is running and reachable, and its credentials.")
 			continue
 		}
 		var missing, changed, unpinned []string
@@ -391,27 +392,36 @@ func (d *checker) servers(ctx context.Context) {
 		}
 		switch {
 		case len(missing) > 0:
-			d.add("server "+name, checkFail, "downstream tools missing: "+strings.Join(missing, ", "), "The server no longer offers these tools; update the tool definitions or rules.")
+			d.add("upstream "+name, checkFail, "downstream tools missing: "+strings.Join(missing, ", "), "The server no longer offers these tools; update the tool definitions or rules.")
 		case len(changed) > 0:
-			d.add("server "+name, checkFail, "descriptor changed: "+strings.Join(changed, ", "), "Review the change with `airlock capability pin`, then update schemaSha256 or run `airlock capability sync --write`.")
+			d.add("upstream "+name, checkFail, "descriptor changed: "+strings.Join(changed, ", "), "Review the change with `airlock exports pin`, then update schemaSha256 or run `airlock exports sync --write`.")
 		case len(unpinned) > 0:
-			d.add("server "+name, checkWarn, fmt.Sprintf("connected; %d tools not pinned: %s", len(unpinned), strings.Join(unpinned, ", ")), "Pin descriptors with schemaSha256 or rules plus a tools lock file.")
+			d.add("upstream "+name, checkWarn, fmt.Sprintf("connected; %d tools not pinned: %s", len(unpinned), strings.Join(unpinned, ", ")), "Pin descriptors with schemaSha256 or rules plus a tools lock file.")
 		default:
-			d.add("server "+name, checkOK, fmt.Sprintf("connected; %d tool fingerprints match", len(got)), "")
+			d.add("upstream "+name, checkOK, fmt.Sprintf("connected; %d tool fingerprints match", len(got)), "")
 		}
 	}
 }
 
 // connectOnly starts an MCP session and lists the server's tools.
-func connectOnly(ctx context.Context, settings controlplane.Server) error {
-	source := connector.NewMCP(serverSettings(settings))
+func connectOnly(ctx context.Context, settings controlplane.Upstream) error {
+	source := connector.NewMCP(upstreamSettings(settings))
+	source.Scrub = egress.Processor{}.ScrubLine
 	start, cancel := context.WithTimeout(ctx, startupTimeout)
 	defer cancel()
-	defer func() { _ = source.Stop() }()
-	if err := source.Start(start); err != nil {
-		return err
+	err := source.Start(start)
+	if err == nil {
+		_, err = source.ListTools(start)
 	}
-	_, err := source.ListTools(start)
+	_ = source.Stop()
+	if tail, ok := source.Stderr(); ok && err != nil && len(tail.Lines) > 0 {
+		lines := tail.Lines[max(0, len(tail.Lines)-3):]
+		texts := make([]string, len(lines))
+		for i, l := range lines {
+			texts[i] = l.Line
+		}
+		err = fmt.Errorf("%w; stderr: %s", err, strings.Join(texts, " | "))
+	}
 	return err
 }
 

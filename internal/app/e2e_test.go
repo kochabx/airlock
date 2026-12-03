@@ -27,26 +27,26 @@ func writeConfig(t *testing.T, tools string) (string, string) {
 	t.Setenv("AIRLOCK_TEST_CHILD_MARKER", filepath.Join(dir, "closed"))
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	files := map[string]string{
-		"gateway.yaml":      "principal: sre-bot\nagent: test\nenvironment: staging\nserversFile: servers.yaml\ncapabilitiesFile: capabilities.yaml\nassetsFile: assets.yaml\nnamespaces: [orders]\nauditStderr: false\nauditFile: audit.jsonl\naudit:\n  hashChain: true\n",
-		"servers.yaml":      "servers:\n  ops:\n    transport: stdio\n    command: " + executable + "\n    args: [\"-test.run=^TestMCPChild$\"]\n    passEnv: [AIRLOCK_TEST_CHILD_MARKER, GORACE, AIRLOCK_TEST_DESCRIPTION]\n",
-		"assets.yaml":       "assets:\n  web-prod: {environment: prod, ownerTeam: sre, criticality: P1}\n  web-stg: {environment: staging, ownerTeam: sre, criticality: P3}\n",
-		"capabilities.yaml": tools,
+		"airlock.yaml":   "principal: sre-bot\nagent: test\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\nassetsFile: assets.yaml\nnamespaces: [orders]\nauditStderr: false\nauditFile: audit.jsonl\naudit:\n  hashChain: true\n",
+		"upstreams.yaml": "upstreams:\n  ops:\n    transport: stdio\n    command: " + executable + "\n    args: [\"-test.run=^TestMCPChild$\"]\n    passEnv: [AIRLOCK_TEST_CHILD_MARKER, GORACE, AIRLOCK_TEST_DESCRIPTION]\n",
+		"assets.yaml":    "assets:\n  web-prod: {environment: prod, ownerTeam: sre, criticality: P1}\n  web-stg: {environment: staging, ownerTeam: sre, criticality: P3}\n",
+		"exports.yaml":   tools,
 	}
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return dir, filepath.Join(dir, "gateway.yaml")
+	return dir, filepath.Join(dir, "airlock.yaml")
 }
 
 const opsTools = `tools:
   - name: ops.run
     description: Run a diagnostic command on a host.
-    server: ops
+    upstream: ops
     tool: run_command
     risk: read
-    scope: backend
+    scope: upstream
     canonical: {kind: shell, arg: command, assetArg: host}
     inputSchema:
       type: object
@@ -58,13 +58,13 @@ const opsTools = `tools:
 resources:
   - name: ops.pod
     description: Pod details.
-    server: ops
+    upstream: ops
     uriTemplate: "k8s://pods/{name}"
     allow: ["k8s://pods/[a-z0-9-]+"]
 prompts:
   - name: ops.triage
     description: Triage prompt.
-    server: ops
+    upstream: ops
     prompt: triage
 `
 
@@ -185,10 +185,10 @@ func TestResourcesPromptsAndReload(t *testing.T) {
 	extra := opsTools + "" // add a second tool by appending to the tools list
 	extra = strings.Replace(extra, "resources:", `  - name: ops.run_quick
     description: Same tool, second name.
-    server: ops
+    upstream: ops
     tool: run_command
     risk: read
-    scope: backend
+    scope: upstream
     canonical: {kind: shell, arg: command, assetArg: host}
     inputSchema:
       type: object
@@ -198,7 +198,7 @@ func TestResourcesPromptsAndReload(t *testing.T) {
       required: [command, host]
       additionalProperties: false
 resources:`, 1)
-	if err := os.WriteFile(filepath.Join(dir, "capabilities.yaml"), []byte(extra), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "exports.yaml"), []byte(extra), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := gw.Plane.Reload(t.Context()); err != nil {
@@ -220,7 +220,7 @@ resources:`, 1)
 		t.Fatalf("reloaded tool failed: %v %v", text(result), err)
 	}
 	// A reload that changes backends is refused and keeps the running snapshot.
-	backends := filepath.Join(dir, "servers.yaml")
+	backends := filepath.Join(dir, "upstreams.yaml")
 	raw, _ := os.ReadFile(backends)
 	_ = os.WriteFile(backends, bytes.Replace(raw, []byte("passEnv"), []byte("argsExtra: [x]\n    passEnv"), 1), 0600)
 	current := gw.Plane.Current().Version

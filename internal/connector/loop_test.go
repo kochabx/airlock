@@ -5,9 +5,9 @@ import (
 	"errors"
 	"testing"
 
+	"airlock/internal/broker"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
-	"airlock/internal/broker"
 )
 
 func loopCall(session string, args map[string]any) *broker.Call {

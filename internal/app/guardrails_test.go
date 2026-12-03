@@ -14,10 +14,10 @@ func TestManifestGuardrailsEndToEnd(t *testing.T) {
 	_, path := writeConfig(t, `tools:
   - name: ops.apply
     description: Create or update a resource.
-    server: ops
+    upstream: ops
     tool: run_command
     risk: read
-    scope: backend
+    scope: upstream
     canonical: {kind: k8s_manifest, arg: resource}
     inputSchema:
       type: object
@@ -54,10 +54,10 @@ func TestQueryGuardrailsEndToEnd(t *testing.T) {
 	_, path := writeConfig(t, `tools:
   - name: ops.promql
     description: Run a PromQL query.
-    server: ops
+    upstream: ops
     tool: run_command
     risk: read
-    scope: backend
+    scope: upstream
     canonical: {kind: promql, arg: expr}
     inputSchema:
       type: object
@@ -94,10 +94,10 @@ func TestRedisGuardrailsEndToEnd(t *testing.T) {
 	_, path := writeConfig(t, `tools:
   - name: ops.redis
     description: Run a Redis command.
-    server: ops
+    upstream: ops
     tool: run_command
     risk: read
-    scope: backend
+    scope: upstream
     canonical: {kind: redis, arg: command}
     inputSchema:
       type: object

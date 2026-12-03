@@ -23,7 +23,7 @@ func (s *MCP) transport() (mcp.Transport, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &mcp.StreamableClientTransport{Endpoint: s.Settings.URL, HTTPClient: client, DisableStandaloneSSE: true, MaxRetries: -1}, nil
+		return &mcp.StreamableClientTransport{Endpoint: s.Settings.Endpoint, HTTPClient: client, DisableStandaloneSSE: true, MaxRetries: -1}, nil
 	}
 	cmd, err := SandboxCommand(s.Settings.Sandbox, s.Settings.Command, s.Settings.Args)
 	if err != nil {
@@ -38,10 +38,20 @@ func (s *MCP) transport() (mcp.Transport, error) {
 			cmd.Env = append(cmd.Env, key+"="+value)
 		}
 	}
+	// stderr is captured, bounded and scrubbed; the log survives restarts
+	// so a crash loop stays visible. WaitDelay bounds the copy goroutine
+	// when a grandchild keeps the pipe open.
+	capture := s.stderr.Load()
+	if capture == nil {
+		capture = NewStderrLog(s.Name, s.Logger, s.Scrub)
+		s.stderr.Store(capture)
+	}
+	cmd.Stderr = capture
+	cmd.WaitDelay = time.Second
 	return &mcp.CommandTransport{Command: cmd, TerminateDuration: 250 * time.Millisecond}, nil
 }
 
-func HTTPClient(settings Server, provider SecretProvider) (*http.Client, error) {
+func HTTPClient(settings Upstream, provider SecretProvider) (*http.Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	config, err := broker.ClientTLS(settings.CAFile, settings.CertFile, settings.KeyFile)
 	if err != nil {
@@ -144,4 +154,14 @@ func (s *MCP) withLease(ctx context.Context, lease broker.SecretLease) (context.
 		}
 	}
 	return context.WithValue(ctx, credentialKey{}, credential{header: header, value: value}), nil
+}
+
+// Stderr returns the captured stderr of a stdio upstream; ok is false for
+// HTTP upstreams and before the first start.
+func (s *MCP) Stderr() (StderrSnapshot, bool) {
+	capture := s.stderr.Load()
+	if capture == nil {
+		return StderrSnapshot{}, false
+	}
+	return capture.Snapshot(), true
 }

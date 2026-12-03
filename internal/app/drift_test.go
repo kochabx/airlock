@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"airlock/internal/controlplane"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"airlock/internal/controlplane"
 )
 
 // TestDriftPausesEveryReplica: replica A sees a downstream descriptor
@@ -22,18 +22,18 @@ func TestDriftPausesEveryReplica(t *testing.T) {
 		return `tools:
   - name: ops.pods_get
     description: Get a pod.
-    server: ops
+    upstream: ops
     tool: pods_get
     risk: read
-    scope: backend
+    scope: upstream
     schemaSha256: "` + pin + `"
     inputSchema: {type: object, additionalProperties: false}
   - name: ops.mutate
     description: Change the downstream.
-    server: ops
+    upstream: ops
     tool: mutate
     risk: read
-    scope: backend
+    scope: upstream
     inputSchema: {type: object, additionalProperties: false}
 `
 	}
@@ -45,8 +45,8 @@ func TestDriftPausesEveryReplica(t *testing.T) {
 	if err := os.WriteFile(path, gateway, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	servers, _ := os.ReadFile(filepath.Join(dir, "servers.yaml"))
-	if err := os.WriteFile(filepath.Join(dir, "servers.yaml"), append(servers, "    schemaCheckSeconds: -1\n"...), 0o600); err != nil {
+	servers, _ := os.ReadFile(filepath.Join(dir, "upstreams.yaml"))
+	if err := os.WriteFile(filepath.Join(dir, "upstreams.yaml"), append(servers, "    schemaCheckSeconds: -1\n"...), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := controlplane.Load(path)
@@ -59,7 +59,7 @@ func TestDriftPausesEveryReplica(t *testing.T) {
 	}
 	for _, p := range pins {
 		if p.Tool == "ops.pods_get" {
-			if err := os.WriteFile(filepath.Join(dir, "capabilities.yaml"), []byte(tools(p.SHA256)), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, "exports.yaml"), []byte(tools(p.SHA256)), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -105,7 +105,7 @@ func TestDriftPausesEveryReplica(t *testing.T) {
 		t.Fatal("a replica started after the drift ignored the shared mark")
 	}
 	// An administrator who checked B's downstream resumes it.
-	if err := gwB.ResumeServer(t.Context(), "ops"); err != nil {
+	if err := gwB.ResumeUpstream(t.Context(), "ops"); err != nil {
 		t.Fatal(err)
 	}
 	if r := call(b, "ops.pods_get"); r.IsError {

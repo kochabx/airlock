@@ -1,10 +1,10 @@
 # Wraps a community MCP server with the mTLS sidecar. The gateway reaches it
 # with:
 #
-#   servers:
+#   upstreams:
 #     community:
 #       transport: http
-#       url: https://community-mcp.mcp.svc:8443/mcp
+#       endpoint: https://community-mcp.mcp.svc:8443/mcp
 #       caFile: /etc/airlock/sidecar-ca.crt
 #       certFile: /etc/airlock/client/tls.crt   # CN=airlock, reloaded on rotation
 #       keyFile: /etc/airlock/client/tls.key

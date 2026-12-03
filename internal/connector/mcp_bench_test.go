@@ -26,7 +26,7 @@ func benchSource(b *testing.B) *MCP {
 	if err != nil {
 		b.Fatal(err)
 	}
-	source := NewMCP(Server{})
+	source := NewMCP(Upstream{})
 	source.session = session
 	source.SchemaPins = map[string]string{"toolaa": "pending"}
 	hashes, err := source.SchemaHashes(b.Context())

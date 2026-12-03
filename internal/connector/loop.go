@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/redis/go-redis/v9"
 	"airlock/internal/broker"
+	"github.com/redis/go-redis/v9"
 )
 
 // Counter keeps sliding counters: each Incr extends the key's lifetime.

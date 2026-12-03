@@ -206,3 +206,10 @@ func TestBudgetKeepsErrorLinesAndTokenLimit(t *testing.T) {
 		t.Fatalf("token budget not applied: %d bytes", len(data(result)))
 	}
 }
+
+func TestScrubLine(t *testing.T) {
+	got := Processor{}.ScrubLine("\x1b[31mERROR\x1b[0m auth failed password=hunter2 for {\"token\": \"abc\"}\r")
+	if strings.Contains(got, "hunter2") || strings.Contains(got, "\x1b") || !strings.Contains(got, "ERROR auth failed") {
+		t.Fatalf("ScrubLine: %q", got)
+	}
+}

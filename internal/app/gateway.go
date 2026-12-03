@@ -16,10 +16,10 @@ import (
 	"airlock/internal/audit"
 	"airlock/internal/broker"
 	"airlock/internal/canonicalizer"
-	"airlock/internal/capability"
 	"airlock/internal/connector"
 	"airlock/internal/controlplane"
 	"airlock/internal/egress"
+	"airlock/internal/exports"
 	"airlock/internal/ingress"
 	"airlock/internal/plugin"
 	"airlock/internal/policy"
@@ -166,7 +166,7 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 		limiter = connector.RedisLimiter{Client: gw.Redis, Prefix: redisPrefix}
 		counter = connector.RedisCounter{Client: gw.Redis, Prefix: redisPrefix}
 	}
-	view := func() capability.View { return gw.rt().catalog }
+	view := func() exports.View { return gw.rt().catalog }
 	var custom []egress.CustomRule
 	for _, r := range cfg.Egress.CustomRules {
 		custom = append(custom, egress.CustomRule{Name: r.Name, Pattern: r.Pattern, Profile: r.Profile})
@@ -191,7 +191,7 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 		// flood of requests cannot amplify into AST, OPA or plan-store load.
 		connector.QuotaMiddleware(limiter, connector.Quotas{PerPrincipal: cfg.Limits.PerPrincipal, PerTenant: cfg.Limits.PerTenant, Global: cfg.Limits.Global}),
 		approval.Load(gw.Plans),
-		capability.Middleware(view),
+		exports.Middleware(view),
 		// Per-tool quotas need the resolved binding.
 		connector.QuotaMiddleware(limiter, connector.Quotas{PerTool: gw.toolRate}),
 		// Loop protection keys on the tool and its arguments.
@@ -253,8 +253,8 @@ func (gw *Gateway) Close() error {
 	gw.draining = nil
 	gw.drainMu.Unlock()
 	if gw.Plane != nil {
-		for name := range gw.rt().servers {
-			errs = append(errs, gw.rt().stopServer(name))
+		for name := range gw.rt().upstreams {
+			errs = append(errs, gw.rt().stopUpstream(name))
 		}
 	}
 	for _, hook := range gw.hooks {

@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"airlock/internal/broker"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // fixture serves tools in memory and counts tools/list requests.
@@ -23,7 +23,7 @@ type fixture struct {
 	source *MCP
 }
 
-func newFixture(t *testing.T, settings Server) *fixture {
+func newFixture(t *testing.T, settings Upstream) *fixture {
 	f := &fixture{server: mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil)}
 	f.server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
@@ -71,7 +71,7 @@ func (f *fixture) register(name, description string) {
 }
 
 func TestPinCheckIsCachedAndShared(t *testing.T) {
-	f := newFixture(t, Server{SchemaCheckSeconds: 60})
+	f := newFixture(t, Upstream{SchemaCheckSeconds: 60})
 	var group sync.WaitGroup
 	for range 50 {
 		group.Go(func() {
@@ -90,7 +90,7 @@ func TestPinCheckIsCachedAndShared(t *testing.T) {
 }
 
 func TestListChangedTriggersRecheck(t *testing.T) {
-	f := newFixture(t, Server{SchemaCheckSeconds: 3600})
+	f := newFixture(t, Upstream{SchemaCheckSeconds: 3600})
 	if _, err := f.source.Call(t.Context(), "query", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestListChangedTriggersRecheck(t *testing.T) {
 }
 
 func TestToolErrorKeepsSharedSession(t *testing.T) {
-	f := newFixture(t, Server{})
+	f := newFixture(t, Upstream{})
 	session := f.source.session
 	if _, err := f.source.Call(t.Context(), "fails", nil); err == nil {
 		// The SDK reports handler errors as an error result, not a call error.
@@ -124,7 +124,7 @@ func TestToolErrorKeepsSharedSession(t *testing.T) {
 	if !f.source.broken(errors.New("connection closed")) || f.source.broken(context.DeadlineExceeded) == false {
 		t.Fatal("transport failures must still rebuild a stdio session")
 	}
-	httpSource := NewMCP(Server{Transport: "http"})
+	httpSource := NewMCP(Upstream{Transport: "http"})
 	if httpSource.broken(context.DeadlineExceeded) {
 		t.Fatal("one slow HTTP request must not tear down the session")
 	}
@@ -149,7 +149,7 @@ func TestPerCallLeaseAndResponseLimit(t *testing.T) {
 	}))
 	defer httpServer.Close()
 	t.Setenv("STATIC_TOKEN", "static")
-	source := NewMCP(Server{Transport: "http", URL: httpServer.URL, SecretEnv: "STATIC_TOKEN", MaxResponseBytes: 32 << 10})
+	source := NewMCP(Upstream{Transport: "http", Endpoint: httpServer.URL, SecretEnv: "STATIC_TOKEN", MaxResponseBytes: 32 << 10})
 	if err := source.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestPerCallLeaseAndResponseLimit(t *testing.T) {
 	if err == nil {
 		t.Fatal("oversized response accepted")
 	}
-	stdio := NewMCP(Server{Transport: "stdio"})
+	stdio := NewMCP(Upstream{Transport: "stdio"})
 	if _, err := stdio.withLease(t.Context(), broker.SecretLease{Values: map[string]string{"value": "x"}}); err == nil {
 		t.Fatal("per-call credential accepted for a stdio backend")
 	}
@@ -189,7 +189,7 @@ func TestPerCallLeaseAndResponseLimit(t *testing.T) {
 }
 
 func TestDryRunStatusAndExecutionID(t *testing.T) {
-	f := newFixture(t, Server{})
+	f := newFixture(t, Upstream{})
 	var seen map[string]any
 	f.server.AddTool(&mcp.Tool{Name: "scale", InputSchema: map[string]any{"type": "object"}}, func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		seen = map[string]any{}
@@ -227,7 +227,7 @@ func TestDryRunStatusAndExecutionID(t *testing.T) {
 }
 
 func TestDriftCallbackFiresOnce(t *testing.T) {
-	f := newFixture(t, Server{SchemaCheckSeconds: -1})
+	f := newFixture(t, Upstream{SchemaCheckSeconds: -1})
 	var mu sync.Mutex
 	var alerts []string
 	f.source.OnDrift = func(tool, _, _ string) { mu.Lock(); alerts = append(alerts, tool); mu.Unlock() }

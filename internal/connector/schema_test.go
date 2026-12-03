@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"airlock/internal/broker"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestSchemaDriftPausesTool(t *testing.T) {
@@ -28,7 +28,7 @@ func TestSchemaDriftPausesTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := &MCP{session: session, slots: make(chan struct{}, 1), SchemaPins: map[string]string{"query": "placeholder"}, Settings: Server{SchemaCheckSeconds: -1}}
+	source := &MCP{session: session, slots: make(chan struct{}, 1), SchemaPins: map[string]string{"query": "placeholder"}, Settings: Upstream{SchemaCheckSeconds: -1}}
 	defer source.Stop()
 	hashes, err := source.SchemaHashes(t.Context())
 	if err != nil {
@@ -36,7 +36,7 @@ func TestSchemaDriftPausesTool(t *testing.T) {
 	}
 	source.SchemaPins["query"] = hashes["query"]
 	source.paused.Delete("query")
-	source.serverPaused.Store(false)
+	source.upstreamPaused.Store(false)
 	if _, err := source.Call(t.Context(), "query", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestDescriptionDriftPausesTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := &MCP{session: session, slots: make(chan struct{}, 1), SchemaPins: map[string]string{"query": "placeholder"}, Settings: Server{SchemaCheckSeconds: -1}}
+	source := &MCP{session: session, slots: make(chan struct{}, 1), SchemaPins: map[string]string{"query": "placeholder"}, Settings: Upstream{SchemaCheckSeconds: -1}}
 	defer source.Stop()
 	hashes, err := source.SchemaHashes(t.Context())
 	if err != nil {
@@ -76,7 +76,7 @@ func TestDescriptionDriftPausesTool(t *testing.T) {
 	}
 	source.SchemaPins["query"] = hashes["query"]
 	source.paused.Delete("query")
-	source.serverPaused.Store(false)
+	source.upstreamPaused.Store(false)
 	call := &broker.Call{Binding: broker.BindingMeta{Downstream: "query"}}
 	if _, err := source.Invoke(t.Context(), call, broker.SecretLease{}); err != nil {
 		t.Fatal(err)

@@ -8,7 +8,7 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: A downstream tool descriptor changed and the tool was paused
-          description: Possible tool poisoning or an unreviewed upgrade. Review the change with `airlock capability sync --diff` before re-pinning.
+          description: Possible tool poisoning or an unreviewed upgrade. Review the change with `airlock exports sync --diff` before re-pinning.
       - alert: AirlockBreakGlassUsed
         expr: increase(airlock_approval_break_glass_total[5m]) > 0
         labels: {severity: critical}
@@ -29,7 +29,7 @@ groups:
           summary: Plans with an unknown execution outcome are not being reconciled
           description: Check the downstream and settle them with `airlock approval resolve`.
       - alert: AirlockServerCircuitOpen
-        expr: max by (server) (airlock_server_circuit_state) == 2
+        expr: max by (server) (airlock_upstream_circuit_state) == 2
         for: 2m
         labels: {severity: warning}
         annotations:

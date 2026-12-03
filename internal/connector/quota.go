@@ -4,8 +4,8 @@ import (
 	"context"
 	"sync"
 
-	"golang.org/x/time/rate"
 	"airlock/internal/broker"
+	"golang.org/x/time/rate"
 )
 
 // Limiter grants one event for key at up to perSecond events per second.
