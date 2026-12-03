@@ -221,7 +221,7 @@ airlock audit keygen --out-dir /secure                                 # 生成�
 airlock audit decrypt --private-key forensics.key forensics.jsonl [trace-id]
 airlock policy mldsa-keygen --out-dir /secure                          # ML-DSA-65 Bundle 签名密钥
 airlock exports pin -c airlock.yaml                                 # 查看下游描述指纹
-airlock control-plane serve --dir policy --signing-key key.pem         # Bundle 服务
+airlock policy serve --dir policy --signing-key key.pem                # 签名 Bundle 服务
 airlock check -c airlock.yaml [--json]                                # 上线前体检，有失败项时退出码非零
 airlock plugin keygen --algorithm ed25519 --out-dir /secure            # 插件签名密钥（也可 ml-dsa-65）
 airlock plugin sign --key /secure/plugin.ed25519.key ./my-plugin       # 打包前写入 plugin.sig

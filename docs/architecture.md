@@ -108,7 +108,7 @@ HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的�
 ## 密码学
 
 - **取证库**：用 HPKE（ML-KEM-768 + X25519，HKDF-SHA256，AES-256-GCM）封装，`trace_id` 作为 info 绑定到记录上。网关只持有公钥；`airlock audit keygen` 生成密钥对，`audit decrypt --private-key` 离线解密。
-- **策略 Bundle**：配置 `policy.mldsaPublicKeyFile` 后，除 OPA 自带的 RS256 签名外，还要求 `<bundleUrl>.mldsa` 处有有效的 ML-DSA-65 分离签名，两者都通过才接受。`policy build --mldsa-key` 和 `control-plane serve --mldsa-key` 负责生成这个签名。
+- **策略 Bundle**：配置 `policy.mldsaPublicKeyFile` 后，除 OPA 自带的 RS256 签名外，还要求 `<bundleUrl>.mldsa` 处有有效的 ML-DSA-65 分离签名，两者都通过才接受。`policy build --mldsa-key` 和 `policy serve --mldsa-key` 负责生成这个签名。
 - **假名**：每个实体类型（IP、主机、邮箱）的 HMAC 密钥由会话盐经 HKDF 单独派生。
 - **ID**：`trace_id`、计划 ID 都使用按时间排序的 UUIDv7。
 - **内存擦除**：以 `GOEXPERIMENT=runtimesecret` 构建时，凭据签发在 `runtime/secret.Do` 内执行，返回后擦除用过的栈和寄存器（linux/amd64、linux/arm64）。默认构建只清零网关持有的字节缓冲；已转为 `string` 的值无法原地清零。

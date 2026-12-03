@@ -17,7 +17,7 @@ spec:
       containers:
         - name: bundles
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
-          args: ["control-plane", "serve", "--dir", "/policy", "--signing-key", "/keys/signing.pem", "--listen", "0.0.0.0:8181"]
+          args: ["policy", "serve", "--dir", "/policy", "--signing-key", "/keys/signing.pem", "--listen", "0.0.0.0:8181"]
           ports: [{name: bundles, containerPort: 8181}]
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           volumeMounts:

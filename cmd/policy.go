@@ -18,8 +18,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func policyCommand(path *string) *cobra.Command {
-	root := &cobra.Command{Use: "policy", Short: "Test, build and compare OPA policy"}
+func policyCommand(path *string, logger *slog.Logger) *cobra.Command {
+	root := &cobra.Command{Use: "policy", Short: "Test, build, serve and compare OPA policy"}
+	root.AddCommand(policyServeCommand(logger))
 	root.AddCommand(&cobra.Command{
 		Use: "test [dir...]", Short: "Run *_test.rego suites (CI gate)",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -105,8 +106,9 @@ func policyCommand(path *string) *cobra.Command {
 	return root
 }
 
-// controlPlaneCommand serves signed policy bundles to data-plane replicas.
-func controlPlaneCommand(logger *slog.Logger) *cobra.Command {
+// policyServeCommand serves signed bundles for gateways polling
+// policy.bundleUrl (`airlock policy serve`).
+func policyServeCommand(logger *slog.Logger) *cobra.Command {
 	var dir, key, listen, mldsaKey string
 	serve := &cobra.Command{
 		Use: "serve", Short: "Serve signed policy bundles at /bundles/airlock.tar.gz", Args: cobra.NoArgs,
@@ -139,7 +141,5 @@ func controlPlaneCommand(logger *slog.Logger) *cobra.Command {
 	serve.Flags().StringVar(&key, "signing-key", "", "RSA private key (PEM)")
 	serve.Flags().StringVar(&mldsaKey, "mldsa-key", "", "Also serve a detached ML-DSA-65 signature at /bundles/airlock.tar.gz.mldsa")
 	serve.Flags().StringVar(&listen, "listen", "127.0.0.1:8181", "Listen address")
-	root := &cobra.Command{Use: "control-plane", Short: "Run control-plane services"}
-	root.AddCommand(serve)
-	return root
+	return serve
 }
