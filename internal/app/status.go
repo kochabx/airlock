@@ -32,9 +32,6 @@ type UpstreamStatus struct {
 
 // Status is the gateway's read-only runtime state.
 type Status struct {
-	// Environment is the gateway's configured environment (production,
-	// staging...), shown as the console's environment badge.
-	Environment   string           `json:"environment"`
 	ConfigVersion string           `json:"configVersion"`
 	Loaded        time.Time        `json:"loaded"`
 	PolicyVersion string           `json:"policyVersion"`
@@ -50,7 +47,7 @@ const statusProbeTimeout = 3 * time.Second
 func (gw *Gateway) Status(ctx context.Context) Status {
 	snapshot := gw.Plane.Current()
 	rt := snapshot.Value
-	out := Status{Environment: gw.cfg.Environment, ConfigVersion: snapshot.Version, Loaded: snapshot.Loaded, PolicyVersion: gw.Policy.Version(), Upstreams: []UpstreamStatus{}}
+	out := Status{ConfigVersion: snapshot.Version, Loaded: snapshot.Loaded, PolicyVersion: gw.Policy.Version(), Upstreams: []UpstreamStatus{}}
 	if len(gw.cfg.Rules) > 0 {
 		out.LockFile = gw.cfg.ExportsLockFile
 		if raw, err := os.ReadFile(gw.cfg.ExportsLockFile); err == nil {

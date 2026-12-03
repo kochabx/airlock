@@ -15,14 +15,10 @@
     <div class="logo" aria-hidden="true">
       <svg viewBox="0 0 24 24"><path d="M12 2.5 4 5.5v6.2c0 4.7 3.3 8.6 8 9.8 4.7-1.2 8-5.1 8-9.8V5.5l-8-3Z"/><path class="logo-check" d="m8.5 12 2.5 2.5 4.5-5"/></svg>
     </div>
-    <div class="brand-text">
-      <div class="brand-name">airlock <span id="env-pill" class="env-pill" hidden></span></div>
-      <div id="brand-sub" class="brand-sub">MCP 安全网关</div>
-    </div>
+    <div class="brand-name">airlock</div>
   </div>
   <nav id="tabs" aria-label="控制台">
     <span id="nav-indicator" class="nav-indicator" aria-hidden="true"></span>
-    <div class="nav-label">审批与访问</div>
     <button data-tab="approvals" class="active">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg>
       <span>审批中心</span><span id="pending-count" class="nav-count" hidden></span>
@@ -31,8 +27,7 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
       <span>JIT 窗口</span>
     </button>
-    <div class="nav-label">运维</div>
-    <button data-tab="status">
+    <button data-tab="status" class="group-start">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
       <span>运行观测</span>
     </button>
@@ -40,8 +35,7 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
       <span>审计检索</span>
     </button>
-    <div class="nav-label">配置</div>
-    <button data-tab="config">
+    <button data-tab="config" class="group-start">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
       <span>配置与插件</span>
     </button>
@@ -182,12 +176,19 @@
           <h1>运行观测</h1>
           <p id="status-meta">上游健康、熔断、描述漂移暂停与 stdio 脱敏 stderr。</p>
         </div>
-        <div class="toolbar"><button id="load-status" class="secondary">刷新</button></div>
+        <div class="toolbar">
+          <button id="status-live" class="live-toggle on" type="button" aria-pressed="true" title="每 5 秒自动刷新"><i aria-hidden="true"></i><span>实时</span></button>
+          <span id="status-updated" class="hint"></span>
+          <button id="load-status" class="secondary">刷新</button>
+        </div>
       </div>
       <div class="card table-card">
         <table><thead><tr><th>Upstream</th><th>传输</th><th>健康</th><th>熔断</th><th>漂移</th><th>指纹</th><th></th></tr></thead><tbody id="upstreams"></tbody></table>
       </div>
-      <div id="stderr"></div>
+      <div id="stderr" class="card stderr-card" hidden>
+        <div class="card-head"><h2><span class="stream-dot"></span>stderr</h2><span id="stderr-meta" class="hint"></span></div>
+        <pre id="stderr-log" class="code log"></pre>
+      </div>
     </section>
 
     <section id="audit" class="tab" data-title="审计检索" hidden>

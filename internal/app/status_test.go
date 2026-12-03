@@ -15,7 +15,7 @@ func TestStatusReportsCircuitAndDrift(t *testing.T) {
 	_, path := writeConfig(t, opsTools)
 	gw, _, _ := start(t, path)
 	status := gw.Status(t.Context())
-	if len(status.Upstreams) != 1 || status.PolicyVersion == "" || status.ConfigVersion == "" || status.Environment == "" {
+	if len(status.Upstreams) != 1 || status.PolicyVersion == "" || status.ConfigVersion == "" {
 		t.Fatalf("status %+v", status)
 	}
 	ops := status.Upstreams[0]

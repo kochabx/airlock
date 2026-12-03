@@ -327,6 +327,7 @@ function showTab(name, load) {
   $("page-title").textContent = $(name).dataset.title || name;
   moveIndicator();
   if (name !== "approvals") closePlan();
+  if (name === "status") scheduleStatus(); else clearTimeout(statusTimer);
   if (!load) return;
   const loaders = { approvals: [loadPlans, "reviewer"], grants: [loadGrants, "reviewer"], status: [loadStatus, "admin"], config: [loadConfig, "admin"] };
   const [loader, role] = loaders[name] || [];
@@ -414,7 +415,12 @@ function series(items, when, value) {
 
 const sum = (xs) => xs.reduce((a, b) => a + b, 0);
 
+// drawSpark draws a 7-day trend. It is not redrawn when unchanged, so the
+// 30s refresh does not replay the draw-in animation.
 function drawSpark(svg, values) {
+  const key = values.join(",");
+  if (svg.dataset.values === key) return;
+  svg.dataset.values = key;
   svg.replaceChildren();
   const max = Math.max(...values, 1);
   const pts = values.map((v, i) => [Math.round((i / (values.length - 1)) * 92 * 10) / 10, Math.round((30 - (v / max) * 26) * 10) / 10]);
@@ -867,8 +873,6 @@ const reviewPlan = (action) => guard(async () => {
 });
 
 // Gateway status card in the sidebar (admin credentials only).
-const envTones = { production: "prod", prod: "prod", staging: "stage", stage: "stage", preprod: "stage" };
-const envShort = { production: "PROD", staging: "STG", development: "DEV", preprod: "PRE" };
 
 function renderGateway(s) {
   const live = $("gw-live");
@@ -895,11 +899,6 @@ function renderGateway(s) {
   $("gw-health").replaceChildren(el("b", ok + "/" + ups.length), document.createTextNode(" 上游正常"));
   $("gw-version").textContent = s.configVersion ? "cfg " + String(s.configVersion).slice(0, 8) : "";
   $("gw-version").title = "配置 " + (s.configVersion || "—") + " · 策略 " + (s.policyVersion || "—");
-  const env = $("env-pill");
-  env.textContent = envShort[String(s.environment).toLowerCase()] || s.environment || "";
-  env.title = s.environment || "";
-  env.hidden = !s.environment;
-  env.className = "env-pill " + (envTones[String(s.environment).toLowerCase()] || "");
 }
 
 // gatewayDenied stops background polling after a rejected call until the
@@ -962,16 +961,97 @@ const requestGrant = guard(async () => {
   await loadGrants();
 });
 
-// Runtime status.
-const loadStatus = guard(async () => {
+// Runtime status. While the tab is open and "实时" is on, it polls every
+// 5s (one request in flight at a time) and appends only stderr lines whose
+// seq is newer than the last one shown.
+const livePeriod = 5000;
+const stderrSeen = new Map(); // upstream name -> last seq shown
+const maxStderrLines = 500;
+let statusTimer = 0;
+let statusAt = 0;
+
+function clock(value) {
+  const d = new Date(value);
+  return isNaN(d) ? "" : d.toLocaleTimeString([], { hour12: false });
+}
+
+const stderrHue = new Map(); // upstream name -> colour slot, by config order
+function hue(name) {
+  return stderrHue.get(name) || 0;
+}
+
+function logLine(l, fresh) {
+  const row = el("span", null, fresh ? "log-line fresh" : "log-line");
+  const ts = el("span", clock(l.time), "log-time");
+  ts.title = fmtTime(l.time);
+  row.append(ts, el("span", l.src, "log-src src-" + hue(l.src)), document.createTextNode(l.line));
+  return row;
+}
+
+// renderStderr merges every upstream's redacted stderr into one stream,
+// ordered by time. Upstreams with no output take no space, and the whole
+// card stays hidden until some upstream has written something.
+function renderStderr(upstreams) {
+  const pre = $("stderr-log");
+  const card = $("stderr");
+  const fresh = pre.childElementCount > 0;
+  const stick = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24;
+  const all = [];
+  let kept = 0, dropped = 0, truncated = 0, sources = 0;
+  for (const u of upstreams) {
+    const snap = u.stderr;
+    const lines = (snap && snap.lines) || [];
+    kept += lines.length;
+    dropped += (snap && snap.dropped) || 0;
+    truncated += (snap && snap.truncated) || 0;
+    if (lines.length) sources++;
+    for (const l of lines) all.push({ ...l, src: u.name });
+  }
+  upstreams.forEach((u, i) => stderrHue.set(u.name, i % 6));
+  const names = new Set(upstreams.map((u) => u.name));
+  for (const name of stderrSeen.keys()) if (!names.has(name)) stderrSeen.delete(name);
+  for (const name of stderrHue.keys()) if (!names.has(name)) stderrHue.delete(name);
+  const byTime = (a, b) => String(a.time).localeCompare(String(b.time));
+  let added = [];
+  if (!all.every((l) => typeof l.seq === "number")) {
+    pre.replaceChildren(...all.sort(byTime).map((l) => logLine(l, false))); // gateway without seq: redraw
+  } else {
+    const items = [];
+    for (const u of upstreams) {
+      const last = stderrSeen.get(u.name) || 0;
+      const newer = all.filter((l) => l.src === u.name && l.seq > last);
+      if (!newer.length) continue;
+      if (last && newer[0].seq > last + 1) {
+        items.push({ time: newer[0].time, src: u.name, gap: newer[0].seq - last - 1 });
+      }
+      items.push(...newer);
+      stderrSeen.set(u.name, newer[newer.length - 1].seq);
+    }
+    added = items.sort(byTime);
+    for (const l of added) {
+      if (l.gap) {
+        const g = el("span", null, "log-line log-gap");
+        g.append(el("span", l.src, "log-src src-" + hue(l.src)), document.createTextNode("… 期间有 " + l.gap + " 行已滚出缓冲区"));
+        pre.append(g);
+      } else pre.append(logLine(l, fresh));
+    }
+  }
+  while (pre.childElementCount > maxStderrLines) pre.firstChild.remove();
+  card.hidden = pre.childElementCount === 0;
+  if (stick || !fresh) pre.scrollTop = pre.scrollHeight;
+  card.classList.toggle("active", fresh && added.length > 0);
+  $("stderr-meta").textContent = "已脱敏 · " + sources + " 个上游 · 保留 " + kept + " 行" +
+    (dropped ? " · 丢弃 " + dropped : "") + (truncated ? " · 截断 " + truncated : "");
+}
+
+async function fetchStatus() {
   const s = await api("admin", "GET", "/admin/status");
+  statusAt = Date.now();
   renderGateway(s);
   $("status-meta").textContent = "配置 " + (s.configVersion || "—") + " · 策略 " + (s.policyVersion || "—") +
     (s.lockSha256 ? " · 锁文件 " + s.lockSha256.slice(0, 12) : "") + (s.loaded ? " · 加载于 " + fmtTime(s.loaded) : "");
   const body = $("upstreams");
   body.replaceChildren();
-  const logs = $("stderr");
-  logs.replaceChildren();
   for (const u of s.upstreams || []) {
     const health = badge(u.healthy ? "正常" : "异常", u.healthy ? "success" : "danger");
     if (!u.healthy && u.error) health.title = u.error;
@@ -989,16 +1069,47 @@ const loadStatus = guard(async () => {
       action.append(b);
     }
     body.append(row([el("span", u.name, "mono"), u.transport, health, circuit, drift, u.pins, action]));
-    if (u.stderr && ((u.stderr.lines || []).length || u.stderr.dropped)) {
-      const block = el("div", null, "card");
-      const head = el("div", null, "card-head");
-      head.append(el("h2", u.name + " · stderr"), el("span", "已脱敏 · 丢弃 " + (u.stderr.dropped || 0) + " 行 · 截断 " + (u.stderr.truncated || 0) + " 行", "hint"));
-      block.append(head, el("pre", (u.stderr.lines || []).map((l) => fmtTime(l.time) + "  " + l.line).join("\n"), "code"));
-      logs.append(block);
-    }
   }
   if (!body.children.length) emptyRow(body, "没有配置 upstream");
-});
+  renderStderr(s.upstreams || []);
+  updatedLabel();
+}
+
+const loadStatus = guard(fetchStatus);
+
+function updatedLabel() {
+  if (!statusAt) { $("status-updated").textContent = ""; return; }
+  const s = Math.round((Date.now() - statusAt) / 1000);
+  $("status-updated").textContent = s < 2 ? "刚刚更新" : s + " 秒前更新";
+}
+setInterval(updatedLabel, 1000);
+
+// scheduleStatus polls while the status tab is visible and live is on.
+function scheduleStatus() {
+  clearTimeout(statusTimer);
+  const live = $("status-live").classList.contains("on");
+  if (!live || $("status").hidden || !hasCredentials("admin")) return;
+  statusTimer = setTimeout(async () => {
+    if (!document.hidden && !$("status").hidden) {
+      try {
+        await fetchStatus();
+      } catch (err) {
+        setLive(false); // one error, not one every period
+        notify("实时刷新已暂停：" + err.message, true);
+        return;
+      }
+    }
+    scheduleStatus();
+  }, livePeriod);
+}
+
+function setLive(on) {
+  const b = $("status-live");
+  b.classList.toggle("on", on);
+  b.setAttribute("aria-pressed", String(on));
+  b.lastChild.textContent = on ? "实时" : "已暂停";
+  if (on) loadStatus().then(scheduleStatus); else clearTimeout(statusTimer);
+}
 
 // Audit search.
 const searchAudit = guard(async () => {
@@ -1152,6 +1263,8 @@ document.addEventListener("DOMContentLoaded", () => {
   $("load-grants").addEventListener("click", loadGrants);
   $("request-grant").addEventListener("click", requestGrant);
   $("load-status").addEventListener("click", loadStatus);
+  $("status-live").addEventListener("click", () => setLive(!$("status-live").classList.contains("on")));
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("status").hidden) loadStatus().then(scheduleStatus); });
   $("search-audit").addEventListener("click", searchAudit);
   $("load-config").addEventListener("click", loadConfig);
   $("generate").addEventListener("click", generate);

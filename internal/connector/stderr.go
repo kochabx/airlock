@@ -31,6 +31,9 @@ const withheldLine = "[stderr line withheld: no scrubber configured]"
 
 // StderrLine is one scrubbed stderr line.
 type StderrLine struct {
+	// Seq numbers kept lines from 1 per upstream, so a live view can append
+	// only what is new since its last poll.
+	Seq  uint64    `json:"seq"`
 	Time time.Time `json:"time"`
 	Line string    `json:"line"`
 }
@@ -48,6 +51,7 @@ type StderrLog struct {
 	limiter   *rate.Limiter
 	ring      [StderrRingLines]StderrLine
 	next, n   int
+	seq       uint64
 	dropped   uint64
 	truncated uint64
 	now       func() time.Time
@@ -116,7 +120,8 @@ func (l *StderrLog) emit(line string) {
 	} else {
 		line = withheldLine
 	}
-	l.ring[l.next] = StderrLine{Time: l.now().UTC(), Line: line}
+	l.seq++
+	l.ring[l.next] = StderrLine{Seq: l.seq, Time: l.now().UTC(), Line: line}
 	l.next = (l.next + 1) % StderrRingLines
 	l.n = min(l.n+1, StderrRingLines)
 	if l.Logger != nil {

@@ -29,6 +29,11 @@ func TestStderrLinesTruncatedScrubbedAndRinged(t *testing.T) {
 	if long := got.Lines[2].Line; len(long) > StderrMaxLine+32 || strings.Contains(long, "TAIL") || got.Truncated != 1 {
 		t.Fatalf("long line not cut: %d bytes, truncated=%d", len(long), got.Truncated)
 	}
+	for i, l := range got.Lines {
+		if l.Seq != uint64(i+1) {
+			t.Fatalf("line %d seq %d", i, l.Seq)
+		}
+	}
 	// A flood within one instant: only the burst passes, the rest are counted.
 	for i := range 1000 {
 		fmt.Fprintf(log, "flood %d s3cr3t\n", i)
@@ -50,6 +55,10 @@ func TestStderrLinesTruncatedScrubbedAndRinged(t *testing.T) {
 	got = log.Snapshot()
 	if len(got.Lines) != StderrRingLines || got.Lines[0].Line != fmt.Sprintf("line %d", 2*StderrRingLines) || got.Lines[StderrRingLines-1].Line != fmt.Sprintf("line %d", 3*StderrRingLines-1) {
 		t.Fatalf("ring: %d lines, first %q", len(got.Lines), got.Lines[0].Line)
+	}
+	// Seq keeps counting kept lines across the wrap, so a poller can resume.
+	if first, last := got.Lines[0].Seq, got.Lines[StderrRingLines-1].Seq; last-first != StderrRingLines-1 || last != uint64(stderrBurst+3*StderrRingLines) {
+		t.Fatalf("seq across wrap: first %d last %d", first, last)
 	}
 }
 
