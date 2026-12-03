@@ -1,0 +1,14 @@
+syntax = "proto3";
+package airlock.hooks.v1;
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/empty.proto";
+
+service Hook {
+  // Returns {"version":"v1","points":["post_call","audit_sink"]}.
+  rpc Describe(google.protobuf.Empty) returns (google.protobuf.Struct);
+  // Receives only filtered results; returns {"allow":true|false}.
+  rpc PostCall(google.protobuf.Struct) returns (google.protobuf.Struct);
+  // Receives a gateway audit event.
+  rpc AuditSink(google.protobuf.Struct) returns (google.protobuf.Empty);
+}

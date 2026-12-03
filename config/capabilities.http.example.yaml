@@ -1,0 +1,34 @@
+tools:
+  - name: grafana.list_datasources
+    description: List data sources visible to the Grafana read identity.
+    server: grafana
+    tool: list_datasources
+    risk: read
+    scope: backend
+    timeoutSeconds: 10
+    retries: 1
+    maxBytes: 32768
+    inputSchema:
+      type: object
+      additionalProperties: false
+  - name: grafana.query_prometheus
+    description: Query target health or rank running Pods cluster-wide by CPU (5-minute average, cores) and memory (working set, bytes). For Pod resource usage, run both topk expressions in the expr enum, then report namespace and Pod separately for CPU and memory.
+    server: grafana
+    tool: query_prometheus
+    risk: read
+    scope: backend
+    inputSchema:
+      type: object
+      properties:
+        datasourceUid: {type: string}
+        expr:
+          type: string
+          enum:
+            - "sum(up)"
+            - "count(up)"
+            - 'topk(5, sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{job="kubelet", metrics_path="/metrics/cadvisor", namespace!="", pod!="", container!="", container!="POD"}[5m])) and on (namespace, pod) (kube_pod_status_phase{phase="Running"} == 1))'
+            - 'topk(5, sum by (namespace, pod) (container_memory_working_set_bytes{job="kubelet", metrics_path="/metrics/cadvisor", namespace!="", pod!="", container!="", container!="POD"}) and on (namespace, pod) (kube_pod_status_phase{phase="Running"} == 1))'
+        queryType: {type: string, enum: ["instant"]}
+        endTime: {type: string, enum: ["now"]}
+      required: [datasourceUid, expr, queryType, endTime]
+      additionalProperties: false

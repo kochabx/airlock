@@ -1,0 +1,112 @@
+package broker
+
+import (
+	"errors"
+	"strings"
+)
+
+// Explanation tells an agent why a call failed in terms it can act on,
+// without revealing policy rules, internal errors or data. Code is stable
+// for programs; Retryable says whether the same call may succeed later.
+type Explanation struct {
+	Code      string `json:"error"`
+	Message   string `json:"message"`
+	Hint      string `json:"hint,omitempty"`
+	Retryable bool   `json:"retryable"`
+}
+
+type code struct {
+	name, hint string
+	retryable  bool
+}
+
+var (
+	rateLimited      = code{"rate_limited", "Too many requests; wait and retry with backoff.", true}
+	guardrail        = code{"platform_guardrail", "This operation is never allowed through the gateway in this environment; do not retry it.", false}
+	changeWindow     = code{"change_window_closed", "Changes are blocked by a change window; retry after it ends.", true}
+	schemaInvalid    = code{"schema_validation_failed", "Fix the arguments to match the tool's input schema and call again.", false}
+	planInvalidated  = code{"plan_invalidated", "The plan no longer matches policy or arguments; create a new plan.", false}
+	requiresApproval = code{"requires_approval", "Ask a reviewer to approve the plan, then execute it again.", true}
+	policyError      = code{"policy_error", "The request could not be evaluated safely; contact an operator.", false}
+)
+
+// byReason maps internal audit reasons to public codes.
+var byReason = map[string]code{
+	"unknown_tool":             {"unknown_tool", "Use a tool from tools/list.", false},
+	"invalid_arguments":        schemaInvalid,
+	"forced_args_invalid":      schemaInvalid,
+	"invalid_plan":             {"plan_unavailable", "The plan ID is invalid, expired or not yours; create a new plan.", false},
+	"plan_drift":               planInvalidated,
+	"forced_args_changed":      planInvalidated,
+	"canonicalize_rejected":    {"command_rejected", "Use one plain command without variable expansion, command substitution or eval.", false},
+	"canonicalize_error":       {"command_rejected", "The command could not be analyzed; simplify it.", false},
+	"change_freeze":            changeWindow,
+	"night_write_block":        changeWindow,
+	"namespace_not_allowed":    {"namespace_not_allowed", "Use a namespace you are allowed to access.", false},
+	"outside_read_allowlist":   {"not_authorized", "You are not allowed to use this tool with these arguments.", false},
+	"plugin_policy_denied":     {"plugin_denied", "A policy extension denied this request.", false},
+	"command_not_granted":      {"command_not_granted", "This command is not on the allowed list for this host and role.", false},
+	"dry_run_unavailable":      {"dry_run_unavailable", "This change needs a dry run, which failed or is not supported; contact an operator.", false},
+	"secret_unavailable":       {"credentials_unavailable", "The gateway could not obtain credentials for this backend; retry later.", true},
+	"lease_unsupported":        {"backend_misconfigured", "This backend cannot take per-call credentials; contact an operator.", false},
+	"forensics_unavailable":    {"forensics_unavailable", "This call must be recorded for forensics, which is unavailable; retry later.", true},
+	"policy_error":             policyError,
+	"prod_destructive_command": guardrail, "pipe_to_interpreter": guardrail, "prod_interpreter": guardrail,
+	"prod_env_override": guardrail, "sensitive_redirect": guardrail, "unbounded_sql_write": guardrail,
+	"prod_ddl": guardrail, "read_tool_mutates": guardrail, "secret_read": guardrail,
+	"unbounded_query":              {"query_too_expensive", "Add a metric name and a namespace/service label instead of a match-everything selector.", false},
+	"query_range_too_large":        {"query_too_expensive", "Use a shorter range window or step.", false},
+	"query_subquery_too_deep":      {"query_too_expensive", "Avoid nested subqueries; query a recording rule or a shorter window.", false},
+	"query_missing_scope_labels":   {"query_too_expensive", "Add a namespace, service, job or app label, or use a window of at most one hour.", false},
+	"redis_dangerous_command":      {"command_rejected", "Use read-only troubleshooting commands such as SCAN, GET, TTL or INFO.", false},
+	"redis_admin_command":          {"command_rejected", "Server administration is not allowed through the gateway; use INFO, CONFIG GET or SLOWLOG GET to inspect.", false},
+	"redis_blocking_command":       {"command_rejected", "Avoid commands that block Redis; use SCAN with MATCH and COUNT instead of KEYS.", false},
+	"session_call_budget_exceeded": {"session_budget_exceeded", "This session has used its call budget; summarize what you found and ask a human before continuing.", false},
+	"repeated_failure":             {"repeated_failure", "This exact call already failed several times; change the arguments or the approach instead of retrying.", false},
+	"loop_guard_unavailable":       {"loop_guard_unavailable", "The gateway could not check its loop limits; retry later.", true},
+	"privileged_container":         guardrail, "host_namespace": guardrail, "sensitive_host_path": guardrail, "dangerous_capability": guardrail,
+}
+
+// byOutcome maps audit outcomes that are not policy decisions.
+var byOutcome = map[string]code{
+	"rate_limited":             rateLimited,
+	"circuit_open":             {"backend_unavailable", "The downstream is unavailable; retry later.", true},
+	"downstream_error":         {"downstream_error", "The downstream failed; check the arguments or retry later.", true},
+	"schema_paused":            {"tool_paused", "The tool's definition changed and it is paused until an operator reviews it.", false},
+	"audit_failed":             {"audit_unavailable", "The audit trail is unavailable; retry later.", true},
+	"hook_rejected":            {"response_withheld", "A policy extension withheld the response.", false},
+	"injection_withheld":       {"response_withheld", "The response looked like instructions to the model and was withheld; do not retry, ask an operator.", false},
+	"launch_failed_or_unknown": {"execution_status_unknown", "Do not retry: the change may have been applied; an operator will reconcile the plan.", false},
+}
+
+// Explain derives the agent-facing explanation of a failed call.
+func Explain(call *Call, err error) Explanation {
+	e := Explanation{Code: "denied", Message: PublicMessage(err)}
+	reason := ""
+	var rejection *Rejection
+	if errors.As(err, &rejection) {
+		reason = rejection.Reason
+	}
+	if reason == "" && call != nil {
+		reason = call.Decision.Reason()
+	}
+	outcome := Outcome(nil, err)
+	var c code
+	var ok bool
+	switch {
+	case strings.HasPrefix(reason, "quota_"):
+		c, ok = rateLimited, true
+	case strings.HasPrefix(reason, "obligation_unsupported"):
+		c, ok = policyError, true
+	case call != nil && call.Executing && call.Decision.Kind == DecisionRequireApproval && e.Message == "plan not authorized" && (rejection == nil || rejection.Reason == ""):
+		c, ok = requiresApproval, true
+	default:
+		if c, ok = byOutcome[outcome]; !ok {
+			c, ok = byReason[reason]
+		}
+	}
+	if ok {
+		e.Code, e.Hint, e.Retryable = c.name, c.hint, c.retryable
+	}
+	return e
+}

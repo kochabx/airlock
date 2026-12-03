@@ -1,0 +1,69 @@
+# Wraps a community MCP server with the mTLS sidecar. The gateway reaches it
+# with:
+#
+#   servers:
+#     community:
+#       transport: http
+#       url: https://community-mcp.mcp.svc:8443/mcp
+#       caFile: /etc/airlock/sidecar-ca.crt
+#       certFile: /etc/airlock/client/tls.crt   # CN=airlock, reloaded on rotation
+#       keyFile: /etc/airlock/client/tls.key
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: community-mcp
+  namespace: mcp
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: community-mcp}
+  template:
+    metadata:
+      labels: {app: community-mcp}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 101, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: mcp
+          image: registry.example.invalid/community-mcp:1.0.0
+          # The MCP server must bind loopback only; the sidecar is its only door.
+          args: ["--listen", "127.0.0.1:8080"]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+        - name: mtls
+          image: nginxinc/nginx-unprivileged:1.27-alpine
+          ports: [{name: https, containerPort: 8443}]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/nginx/nginx.conf, subPath: nginx.conf, readOnly: true}
+            - {name: tls, mountPath: /etc/sidecar/tls, readOnly: true}
+            - {name: client-ca, mountPath: /etc/sidecar/client-ca, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: config, configMap: {name: community-mcp-mtls}}
+        - {name: tls, secret: {secretName: community-mcp-tls}}            # server certificate (cert-manager)
+        - {name: client-ca, secret: {secretName: airlock-client-ca, items: [{key: ca.crt, path: ca.crt}]}}
+        - {name: tmp, emptyDir: {}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: community-mcp
+  namespace: mcp
+spec:
+  selector: {app: community-mcp}
+  ports: [{name: https, port: 8443, targetPort: https}]
+---
+# Only the gateway may reach the sidecar.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: community-mcp
+  namespace: mcp
+spec:
+  podSelector: {matchLabels: {app: community-mcp}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: airlock}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: airlock}}
+      ports: [{port: 8443}]

@@ -1,0 +1,13 @@
+# Build output
+/airlock
+/bin/
+*.test
+*.out
+
+# Runtime state written next to example configs
+audit.jsonl
+forensics.jsonl
+*.db
+*.db-wal
+*.db-shm
+*.trace

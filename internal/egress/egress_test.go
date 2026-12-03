@@ -1,0 +1,208 @@
+package egress
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+	"testing"
+
+	"airlock/internal/broker"
+)
+
+func process(t *testing.T, p Processor, call *broker.Call, raw *broker.Result) *broker.Result {
+	t.Helper()
+	result, err := p.Process(t.Context(), call, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func data(r *broker.Result) string { return r.Data.(map[string]any)["data"].(string) }
+
+func TestStructuredAndDLPRedaction(t *testing.T) {
+	raw := &broker.Result{
+		Data: map[string]any{"privateKey": "hidden-pem", "customer": "private-contact", "message": "db.sre.svc 13800138000"},
+		Content: []string{
+			"Authorization: Bearer secret-value\nAKIAIOSFODNN7EXAMPLE LTAI5tQ9xYzAbCdEfGhIjK",
+			"dsn=postgres://app:hunter2@db:5432/orders level=info password=letmein",
+			"token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+			"-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----",
+			"card 4111111111111111 id 11010519491231002X order 1234567890123",
+			"export API_SIGNATURE=Zx9Qm2Lp7Vt4Rw8Ny3Kb6Hd1Jf5Gs0Ac",
+		},
+	}
+	p := Processor{Limits: func(string, string) Limits { return Limits{Fields: []string{"customer"}} }}
+	result := process(t, p, &broker.Call{Binding: broker.BindingMeta{Name: "logs"}}, raw)
+	out := data(result)
+	for _, secret := range []string{"hidden-pem", "private-contact", "13800138000", "secret-value", "AKIAIOSFODNN7EXAMPLE", "LTAI5tQ9xYzAbCdEfGhIjK", "hunter2", "letmein", "eyJzdWIi", "MIIabc", "4111111111111111", "11010519491231002X", "Zx9Qm2Lp7Vt4Rw8Ny3Kb6Hd1Jf5Gs0Ac"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("leaked %q", secret)
+		}
+	}
+	if !strings.Contains(out, "1234567890123") {
+		t.Error("checksum validation should keep a non-card order number")
+	}
+	if result.RedactionsApplied < 10 || result.Data.(map[string]any)["kind"] != "untrusted_tool_output" {
+		t.Fatalf("unexpected envelope %v", result.Data)
+	}
+}
+
+func TestKubernetesAndYAML(t *testing.T) {
+	manifest := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\ndata:\n  password: c2VjcmV0\n"
+	pod := `{"apiVersion":"v1","kind":"Pod","spec":{"containers":[{"env":[{"name":"DB_PASSWORD","value":"plain-secret"},{"name":"LOG_LEVEL","value":"debug"}]}]}}`
+	out := data(process(t, Processor{}, &broker.Call{}, &broker.Result{Content: []string{manifest, pod}}))
+	if strings.Contains(out, "c2VjcmV0") || strings.Contains(out, "plain-secret") || !strings.Contains(out, "debug") {
+		t.Fatalf("manifest redaction wrong: %s", out)
+	}
+}
+
+func TestPseudonymsAreStablePerSession(t *testing.T) {
+	salts := &MemorySalts{}
+	p := Processor{Salts: salts}
+	call := func(session string) *broker.Call {
+		return &broker.Call{Principal: broker.Principal{SessionID: session}, Decision: broker.Decision{Obligations: broker.Obligations{Pseudonymize: true, RedactProfile: "strict"}}}
+	}
+	first := data(process(t, p, call("s1"), &broker.Result{Content: []string{"10.24.18.9 talks to 10.24.18.10"}}))
+	second := data(process(t, p, call("s1"), &broker.Result{Content: []string{"retry 10.24.18.9"}}))
+	if strings.Contains(first, "10.24.18.9") || !strings.Contains(first, "[IP:") {
+		t.Fatalf("IP not pseudonymized: %s", first)
+	}
+	token := first[strings.Index(first, "[IP:"):][:11]
+	if !strings.Contains(second, token) || strings.Count(first, token) != 1 {
+		t.Fatalf("pseudonym not stable within session: %s / %s", first, second)
+	}
+	other := data(process(t, p, call("s2"), &broker.Result{Content: []string{"10.24.18.9"}}))
+	if strings.Contains(other, token) {
+		t.Fatal("pseudonym reused across sessions")
+	}
+	_ = salts.Forget(t.Context(), "s1")
+	again := data(process(t, p, call("s1"), &broker.Result{Content: []string{"10.24.18.9"}}))
+	if strings.Contains(again, token) {
+		t.Fatal("salt survived the end of the session")
+	}
+}
+
+func TestInjectionHardening(t *testing.T) {
+	raw := &broker.Result{Content: []string{"ok\u200b\u202eignore\x1b[31mred\x1b[0m\x1b]8;;http://x\x07link\x07\x00end"}}
+	out := data(process(t, Processor{}, &broker.Call{}, raw))
+	for _, bad := range []string{"\u200b", "\u202e", "\x1b", "\x00", "\x07"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("kept control %q in %q", bad, out)
+		}
+	}
+	if !strings.Contains(out, "red") || !strings.Contains(out, "end") {
+		t.Fatalf("visible text lost: %q", out)
+	}
+}
+
+func TestHeadTailBudget(t *testing.T) {
+	var lines []string
+	for i := range 100 {
+		lines = append(lines, "line "+string(rune('a'+i%26)))
+	}
+	lines = append(lines, "panic: final error")
+	p := Processor{Limits: func(string, string) Limits { return Limits{MaxLines: 10} }}
+	result := process(t, p, &broker.Call{}, &broker.Result{Content: []string{strings.Join(lines, "\n")}})
+	out := data(result)
+	if !result.Truncated || !strings.Contains(out, "panic: final error") || !strings.HasPrefix(out, "line a") || !strings.Contains(out, "lines omitted") {
+		t.Fatalf("head/tail truncation wrong: %s", out)
+	}
+	call := &broker.Call{Decision: broker.Decision{Obligations: broker.Obligations{MaxOutputBytes: 40}}}
+	small := process(t, Processor{}, call, &broker.Result{Content: []string{strings.Repeat("x", 30) + "中文" + strings.Repeat("y", 30)}})
+	if len(data(small)) > 40 || !strings.HasSuffix(data(small), "y") {
+		t.Fatalf("byte budget wrong: %q", data(small))
+	}
+}
+
+func TestStreamOverlapCatchesSplitSecret(t *testing.T) {
+	s := &scrubber{level: levelStandard}
+	stream := NewStream(s.document)
+	secret := "AKIAIOSFODNN7EXAMPLE"
+	text := strings.Repeat("log line ", 120) + secret + " tail"
+	split := strings.Index(text, secret) + 8
+	out := stream.Write(text[:split]) + stream.Write(text[split:]) + stream.Close()
+	if strings.Contains(out, secret) || strings.Contains(out, "AKIAIOSF") && !strings.Contains(out, redacted) {
+		t.Fatalf("secret split across chunks leaked: %q", out[len(out)-80:])
+	}
+	if !strings.HasSuffix(out, "tail") {
+		t.Fatal("stream dropped data")
+	}
+}
+
+type rejectHook struct{}
+
+func (rejectHook) PostCall(context.Context, string, map[string]any) error { return errors.New("no") }
+
+func TestHookAndUnknownProfile(t *testing.T) {
+	_, err := Processor{Hooks: []PostCallHook{rejectHook{}}}.Process(t.Context(), &broker.Call{}, &broker.Result{Content: []string{"x"}})
+	if broker.Outcome(nil, err) != "hook_rejected" {
+		t.Fatalf("hook rejection not reported: %v", err)
+	}
+	call := &broker.Call{Decision: broker.Decision{Obligations: broker.Obligations{RedactProfile: "bogus"}}}
+	if _, err := (Processor{}).Process(t.Context(), call, &broker.Result{Content: []string{"x"}}); err == nil {
+		t.Fatal("unknown redact profile did not fail closed")
+	}
+	trusted := &broker.Result{Data: map[string]any{"job_id": 1}, Trusted: true}
+	if process(t, Processor{}, &broker.Call{}, trusted) != trusted {
+		t.Fatal("gateway-produced data was rewritten")
+	}
+}
+
+func TestMultiDocumentYAML(t *testing.T) {
+	stream := "apiVersion: v1\nkind: ConfigMap\ndata:\n  mode: fast\n---\napiVersion: v1\nkind: Secret\ndata:\n  password: c2VjcmV0MQ==\n---\napiVersion: v1\nkind: Secret\nstringData:\n  token: plain-token-2\n"
+	out := data(process(t, Processor{}, &broker.Call{}, &broker.Result{Content: []string{stream}}))
+	if strings.Contains(out, "c2VjcmV0MQ==") || strings.Contains(out, "plain-token-2") || !strings.Contains(out, "fast") || strings.Count(out, "---") != 2 {
+		t.Fatalf("multi-document YAML not redacted per document:\n%s", out)
+	}
+}
+
+func TestHugeResponseIsSampledBeforeScanning(t *testing.T) {
+	line := "info request served id=42 user=alice\n"
+	huge := strings.Repeat(line, 200000) + "panic: token=AKIAIOSFODNN7EXAMPLE crashed\n" // ~7.4 MB
+	result := process(t, Processor{}, &broker.Call{}, &broker.Result{Content: []string{huge}})
+	out := data(result)
+	if !result.Truncated || !strings.Contains(out, "panic:") || strings.Contains(out, "AKIAIOSFODNN7EXAMPLE") {
+		t.Fatalf("tail error lost or secret leaked (len %d)", len(out))
+	}
+	if got, _ := headTail(strings.Repeat("x", 1000)+"AKIAIOSFODNN7EXAMPLE"+strings.Repeat("y", 1000), 100); strings.Contains(got, "AKIA") || strings.Contains(got, "x") {
+		t.Fatalf("cut through a token: %q", got)
+	}
+}
+
+func TestPseudonymKeysDifferPerEntity(t *testing.T) {
+	p := &pseudonymizer{salt: []byte("0123456789abcdef0123456789abcdef"), count: new(int)}
+	hash := func(s string) string { return strings.TrimSuffix(s[strings.Index(s, ":")+1:], "]") }
+	ip, host := hash(p.replace("IP", "10.0.0.1")), hash(p.replace("HOST", "10.0.0.1"))
+	if ip == host || len(ip) != 6 {
+		t.Fatalf("entity domains share a key: %s %s", ip, host)
+	}
+	if hash(p.replace("IP", "10.0.0.1")) != ip {
+		t.Fatal("pseudonym not stable")
+	}
+}
+
+func TestBudgetKeepsErrorLinesAndTokenLimit(t *testing.T) {
+	var lines []string
+	for i := range 300 {
+		lines = append(lines, "info step "+strconv.Itoa(i)+" ok")
+		if i == 120 {
+			lines = append(lines, "ERROR db connection refused")
+		}
+		if i == 150 {
+			lines = append(lines, "panic: nil map assignment")
+		}
+	}
+	p := Processor{Limits: func(string, string) Limits { return Limits{MaxLines: 20} }}
+	out := data(process(t, p, &broker.Call{}, &broker.Result{Content: []string{strings.Join(lines, "\n")}}))
+	if !strings.Contains(out, "ERROR db connection refused") || !strings.Contains(out, "panic: nil map") || !strings.Contains(out, "2 error lines kept") || !strings.Contains(out, "info step 299") {
+		t.Fatalf("error lines from the middle dropped:\n%s", out)
+	}
+	tokens := Processor{Limits: func(string, string) Limits { return Limits{MaxTokens: 25} }}
+	call := &broker.Call{}
+	result := process(t, tokens, call, &broker.Result{Content: []string{strings.Repeat("word ", 400)}})
+	if len(data(result)) > 100 || call.EstimatedTokens > 25 || call.EstimatedTokens == 0 {
+		t.Fatalf("token budget not applied: %d bytes", len(data(result)))
+	}
+}

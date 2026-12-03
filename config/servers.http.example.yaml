@@ -1,0 +1,6 @@
+servers:
+  grafana:
+    transport: http
+    url: https://grafana-mcp.example.invalid/mcp
+    secretEnv: GRAFANA_MCP_TOKEN
+    timeoutSeconds: 15

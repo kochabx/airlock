@@ -1,0 +1,165 @@
+package app
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+
+	"airlock/internal/broker"
+	"airlock/internal/canonicalizer"
+	"airlock/internal/capability"
+	"airlock/internal/connector"
+	"airlock/internal/controlplane"
+	"airlock/internal/plugin"
+)
+
+// The composition root translates control-plane configuration into each
+// adapter's own settings, so adapters depend only on broker.
+
+func PluginSettings(p controlplane.Plugins) plugin.Settings {
+	s := plugin.Settings{Directory: p.Directory, Enabled: p.Enabled, Grant: map[string]plugin.Grant{}, Decode: controlplane.Decode}
+	for name, g := range p.Grant {
+		s.Grant[name] = plugin.Grant{Capabilities: g.Capabilities, Credentials: g.Credentials}
+	}
+	return s
+}
+
+// PluginVerifier returns the signature check configured for plugins, or nil
+// when no trusted key is configured.
+func PluginVerifier(p controlplane.Plugins) (plugin.Verifier, error) {
+	if p.PublicKeyFile == "" {
+		return nil, nil
+	}
+	key, err := os.ReadFile(p.PublicKeyFile)
+	if err != nil {
+		return nil, fmt.Errorf("plugins.publicKeyFile: %w", err)
+	}
+	v, err := plugin.NewSignatureVerifier(string(key), p.RequireSignature)
+	if err != nil {
+		return nil, fmt.Errorf("plugins.publicKeyFile: %w", err)
+	}
+	return v, nil
+}
+
+// ApplyPlugins discovers enabled plugins and returns a copy of cfg with their
+// backends, schema constraints and redaction rules applied.
+func ApplyPlugins(cfg controlplane.Config) (controlplane.Config, []plugin.Loaded, error) {
+	reserved := map[string]bool{cfg.AuthTokenEnv: true, cfg.ApproverTokenEnv: true, cfg.AdminTokenEnv: true}
+	for _, id := range append(append([]controlplane.Identity{}, cfg.Identities...), cfg.Reviewers...) {
+		reserved[id.TokenEnv] = true
+	}
+	for _, grant := range cfg.Plugins.Grant {
+		for _, source := range grant.Credentials {
+			if source != "" && reserved[source] {
+				return cfg, nil, errors.New("gateway identity credentials cannot be granted to plugins")
+			}
+		}
+	}
+	verify, err := PluginVerifier(cfg.Plugins)
+	if err != nil {
+		return cfg, nil, err
+	}
+	plugins, err := plugin.Discover(PluginSettings(cfg.Plugins), verify)
+	if err != nil {
+		return cfg, nil, err
+	}
+	existing := map[string]bool{}
+	for name := range cfg.Servers {
+		existing[name] = true
+	}
+	refs := make([]plugin.ToolRef, len(cfg.Tools))
+	for i, t := range cfg.Tools {
+		refs[i] = plugin.ToolRef{Name: t.Name, Server: t.Server, Risk: t.Risk, SchemaSHA256: t.SchemaSHA256, InputSchema: t.InputSchema, RedactFields: t.RedactFields}
+	}
+	backends, refs, err := plugin.Overlay(existing, refs, plugins)
+	if err != nil {
+		return cfg, nil, err
+	}
+	cfg.Servers = maps.Clone(cfg.Servers)
+	for name, b := range backends {
+		cfg.Servers[name] = controlplane.Server{Transport: b.Transport, Command: b.Command, Args: b.Args, URL: b.URL, SecretEnv: b.Credential}
+	}
+	tools := make([]controlplane.Tool, len(cfg.Tools))
+	for i, t := range cfg.Tools {
+		t.InputSchema, t.RedactFields = refs[i].InputSchema, refs[i].RedactFields
+		tools[i] = t
+	}
+	cfg.Tools = tools
+	return cfg, plugins, nil
+}
+
+func compileCatalog(cfg controlplane.Config) (*capability.Catalog, error) {
+	spec := capability.Spec{Servers: map[string]bool{}}
+	for name := range cfg.Servers {
+		spec.Servers[name] = true
+	}
+	for _, t := range cfg.Tools {
+		tool := capability.Tool{
+			Name: t.Name, Description: t.Description, Server: t.Server, Tool: t.Tool, Risk: t.Risk, Scope: t.Scope, Impact: t.Impact,
+			Approval: t.Approval, SchemaSHA256: t.SchemaSHA256, SecretRef: t.SecretRef,
+			Roles: t.Roles, Tenants: t.Tenants, InputSchema: t.InputSchema,
+			DryRunTool: t.DryRunTool, DryRunArgs: t.DryRunArgs, StatusTool: t.StatusTool,
+			Limits: capability.Limits{Timeout: t.Timeout, Retries: t.Retries, Concurrency: t.Concurrency, Rate: t.Rate, MaxBytes: t.MaxBytes, MaxLines: t.MaxLines, MaxTokens: t.MaxTokens, RedactFields: t.RedactFields},
+		}
+		if r := t.Route; r != nil {
+			route := &broker.Route{Arg: r.Arg, Strip: r.Strip, Targets: map[string]broker.RouteTarget{}}
+			for key, target := range r.Targets {
+				route.Targets[key] = broker.RouteTarget{Server: target.Server, Environment: target.Environment, SecretRef: target.SecretRef}
+			}
+			tool.Route = route
+		}
+		if c := t.Canonical; c != nil {
+			tool.Canonical = &broker.CanonicalSpec{Kind: c.Kind, Arg: c.Arg, AssetArg: c.AssetArg, NamespaceArg: c.NamespaceArg, NameArg: c.NameArg, Group: c.Group, Version: c.Version, Resource: c.Resource, Verb: c.Verb, Dialect: c.Dialect, RequiredLabels: c.RequiredLabels}
+		}
+		spec.Tools = append(spec.Tools, tool)
+	}
+	for _, r := range cfg.Resources {
+		spec.Resources = append(spec.Resources, capability.Resource{Name: r.Name, Description: r.Description, Server: r.Server, URITemplate: r.URITemplate, Allow: r.Allow, MaxBytes: r.MaxBytes, Roles: r.Roles, Tenants: r.Tenants})
+	}
+	for _, p := range cfg.Prompts {
+		spec.Prompts = append(spec.Prompts, capability.Prompt{Name: p.Name, Description: p.Description, Server: p.Server, Prompt: p.Prompt, Roles: p.Roles, Tenants: p.Tenants})
+	}
+	return capability.Compile(spec)
+}
+
+func serverSettings(b controlplane.Server) connector.Server {
+	out := connector.Server{
+		CAFile: b.CAFile, CertFile: b.CertFile, KeyFile: b.KeyFile, Timeout: b.Timeout, Transport: b.Transport, URL: b.URL, SecretEnv: b.SecretEnv, Header: b.Header,
+		Command: b.Command, Args: b.Args, PassEnv: b.PassEnv,
+		MaxConcurrency: b.MaxConcurrency, SchemaCheckSeconds: b.SchemaCheckSeconds, MaxResponseBytes: b.MaxResponseBytes,
+	}
+	if s := b.Sandbox; s != nil {
+		out.Sandbox = &connector.Sandbox{Namespaces: s.Namespaces, Network: s.Network, Wrapper: s.Wrapper, MaxMemoryMB: s.MaxMemoryMB, MaxProcesses: s.MaxProcesses, MaxOpenFiles: s.MaxOpenFiles, WorkDir: s.WorkDir}
+	}
+	if c := b.CircuitBreaker; c != nil {
+		out.CircuitBreaker = &connector.BreakerSettings{FailureThreshold: c.FailureThreshold, OpenSeconds: c.OpenSeconds, HalfOpenMaxCalls: c.HalfOpenMaxCalls}
+	}
+	return out
+}
+
+// assetEntry is one asset as written in the assets file (camelCase keys).
+type assetEntry struct {
+	Environment string            `json:"environment" validate:"required"`
+	OwnerTeam   string            `json:"ownerTeam"`
+	Criticality string            `json:"criticality"`
+	Labels      map[string]string `json:"labels"`
+}
+
+// loadInventory reads the trusted asset inventory with the shared loader.
+func loadInventory(path string) (*canonicalizer.FileInventory, error) {
+	if path == "" {
+		return canonicalizer.NewInventory(nil)
+	}
+	var document struct {
+		Assets map[string]assetEntry `json:"assets"`
+	}
+	if err := controlplane.DecodeFile(path, &document); err != nil {
+		return nil, err
+	}
+	assets := make(map[string]canonicalizer.Asset, len(document.Assets))
+	for id, a := range document.Assets {
+		assets[id] = canonicalizer.Asset{Environment: a.Environment, OwnerTeam: a.OwnerTeam, Criticality: a.Criticality, Labels: a.Labels}
+	}
+	return canonicalizer.NewInventory(assets)
+}

@@ -1,0 +1,210 @@
+package ingress
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/base64"
+	"encoding/json/v2"
+	"io"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"airlock/internal/approval"
+	"airlock/internal/audit"
+	"airlock/internal/broker"
+	"airlock/internal/capability"
+)
+
+func catalog(t *testing.T) *capability.Catalog {
+	schema := map[string]any{"type": "object", "additionalProperties": false}
+	c, err := capability.Compile(capability.Spec{
+		Servers: map[string]bool{"k8s": true},
+		Tools: []capability.Tool{
+			{Name: "k8s.read", Description: "Read.", Server: "k8s", Tool: "read", Risk: "read", InputSchema: schema},
+			{Name: "k8s.admin", Description: "Admin only.", Server: "k8s", Tool: "admin", Risk: "read", InputSchema: schema, Roles: []string{"sre"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// echoPipeline resolves capabilities and returns who called.
+func echoPipeline(c *capability.Catalog) *broker.Pipeline {
+	terminal := func(_ context.Context, call *broker.Call) (*broker.Result, error) {
+		return &broker.Result{Data: map[string]any{"subject": call.Principal.Subject, "tenant": call.Principal.Tenant}, Trusted: true}, nil
+	}
+	return broker.NewPipeline(terminal, capability.Middleware(func() capability.View { return c }))
+}
+
+func connect(t *testing.T, handler http.Handler, token string) *mcp.ClientSession {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		r.Header.Set("Authorization", "Bearer "+token)
+		return http.DefaultTransport.RoundTrip(r)
+	})}
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "t", Version: "1"}, nil).Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: server.URL + "/mcp", HTTPClient: client, DisableStandaloneSSE: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { session.Close() })
+	return session
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestPerPrincipalViewsAndIdentity(t *testing.T) {
+	c := catalog(t)
+	server := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
+	tokens := Tokens{
+		"dev-token": {Subject: "dev", Agent: "a", Tenant: "orders"},
+		"sre-token": {Subject: "oncall", Agent: "a", Tenant: "infra", Roles: []string{"sre"}},
+	}
+	handler := HTTP{Agent: tokens, Server: server.MCP}.Handler()
+	names := func(session *mcp.ClientSession) []string {
+		list, err := session.ListTools(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, tool := range list.Tools {
+			out = append(out, tool.Name)
+		}
+		slices.Sort(out)
+		return out
+	}
+	dev, sre := connect(t, handler, "dev-token"), connect(t, handler, "sre-token")
+	if got := names(dev); !slices.Equal(got, []string{"k8s.read"}) {
+		t.Fatalf("dev sees %v", got)
+	}
+	if got := names(sre); !slices.Equal(got, []string{"k8s.admin", "k8s.read"}) {
+		t.Fatalf("sre sees %v", got)
+	}
+	result, err := dev.CallTool(t.Context(), &mcp.CallToolParams{Name: "k8s.admin", Arguments: map[string]any{}})
+	if err != nil || !result.IsError {
+		t.Fatalf("dev called a hidden tool: %v %v", result, err)
+	}
+	result, err = sre.CallTool(t.Context(), &mcp.CallToolParams{Name: "k8s.admin", Arguments: map[string]any{}})
+	if err != nil || result.IsError || result.StructuredContent.(map[string]any)["tenant"] != "infra" {
+		t.Fatalf("identity not isolated per request: %+v %v", result, err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer wrong")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated request got %d", w.Code)
+	}
+}
+
+func TestReviewEndpoints(t *testing.T) {
+	plans := approval.NewMemory()
+	create := func(quorum int) approval.Plan {
+		plan, err := plans.Create(approval.Plan{Owner: "agent", NeedsApproval: true, Quorum: quorum, Expires: time.Now().Add(time.Minute)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return plan
+	}
+	plan, rejected, urgent := create(2), create(1), create(3)
+	reviewers := Tokens{
+		"alice": {Subject: "alice", Roles: []string{"sre"}},
+		"bob":   {Subject: "bob", Roles: []string{"sre", "break-glass"}},
+		"agent": {Subject: "agent"},
+	}
+	serve := HTTP{Agent: Tokens{"agent-token": {Subject: "agent"}}, Reviewer: reviewers, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil), Plans: approval.Desk{Store: plans}, Audit: &audit.JSONL{Writer: io.Discard}}.Handler()
+	do := func(token, method, path, body string) int {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		if body != "" {
+			req.ContentLength = int64(len(body))
+		}
+		w := httptest.NewRecorder()
+		serve.ServeHTTP(w, req)
+		return w.Code
+	}
+	for _, tc := range []struct {
+		token, method, path, body string
+		status                    int
+	}{
+		{"agent-token", "POST", "/approvals/" + plan.ID, "", http.StatusUnauthorized},
+		{"agent", "POST", "/approvals/" + plan.ID, "", http.StatusForbidden},
+		{"alice", "POST", "/approvals/" + plan.ID, "", http.StatusNoContent},
+		{"alice", "POST", "/approvals/" + plan.ID, "", http.StatusConflict},
+		{"bob", "POST", "/approvals/" + plan.ID, "", http.StatusNoContent},
+		{"alice", "POST", "/approvals/" + rejected.ID + "/reject", "", http.StatusNoContent},
+		{"alice", "POST", "/approvals/" + urgent.ID + "/break-glass", `{"reason":"outage"}`, http.StatusForbidden},
+		{"bob", "POST", "/approvals/" + urgent.ID + "/break-glass", `{"reason":"outage"}`, http.StatusNoContent},
+		{"bob", "GET", "/approvals/" + plan.ID, "", http.StatusOK},
+	} {
+		if got := do(tc.token, tc.method, tc.path, tc.body); got != tc.status {
+			t.Errorf("%s %s as %s: got %d want %d", tc.method, tc.path, tc.token, got, tc.status)
+		}
+	}
+	if got, _ := plans.Get(plan.ID); got.State != approval.Approved || len(got.Approvals) != 2 {
+		t.Fatalf("quorum approval not saved: %+v", got)
+	}
+}
+
+func TestOIDCAndCertificates(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwks := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.MarshalWrite(w, map[string]any{"keys": []any{map[string]any{
+			"kid": "k1", "kty": "RSA", "use": "sig",
+			"n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
+			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
+		}}})
+	}))
+	defer jwks.Close()
+	o := &OIDC{Issuer: "https://idp.example", Audience: "airlock", JWKSURL: jwks.URL}
+	sign := func(claims jwt.MapClaims, k *rsa.PrivateKey) string {
+		token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+		token.Header["kid"] = "k1"
+		raw, err := token.SignedString(k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	good := jwt.MapClaims{"iss": "https://idp.example", "aud": "airlock", "sub": "u1", "azp": "ide", "tenant": "orders", "roles": []any{"sre"}, "environments": []any{"staging"}, "exp": time.Now().Add(time.Hour).Unix()}
+	p, err := o.Authenticate(t.Context(), sign(good, key), nil)
+	if err != nil || p.Subject != "u1" || p.Tenant != "orders" || !slices.Equal(p.Roles, []string{"sre"}) || p.Environment != "staging" {
+		t.Fatalf("claims not mapped: %+v %v", p, err)
+	}
+	other, _ := rsa.GenerateKey(rand.Reader, 2048)
+	expired := jwt.MapClaims{"iss": "https://idp.example", "aud": "airlock", "sub": "u1", "exp": time.Now().Add(-time.Hour).Unix()}
+	wrongAud := jwt.MapClaims{"iss": "https://idp.example", "aud": "other", "sub": "u1", "exp": time.Now().Add(time.Hour).Unix()}
+	for name, raw := range map[string]string{"forged": sign(good, other), "expired": sign(expired, key), "audience": sign(wrongAud, key), "garbage": "a.b.c"} {
+		if _, err := o.Authenticate(t.Context(), raw, nil); err == nil {
+			t.Errorf("%s token accepted", name)
+		}
+	}
+	none := jwt.NewWithClaims(jwt.SigningMethodNone, good)
+	raw, _ := none.SignedString(jwt.UnsafeAllowNoneSignatureType)
+	if _, err := o.Authenticate(t.Context(), raw, nil); err == nil {
+		t.Fatal("alg=none accepted")
+	}
+	certs := Certificates{"agent-01": {Subject: "agent-01"}}
+	if p, err := (Chain{Tokens{}, certs}).Authenticate(t.Context(), "", map[string]string{"tls_common_name": "agent-01"}); err != nil || p.Subject != "agent-01" {
+		t.Fatalf("certificate identity rejected: %v", err)
+	}
+	if _, err := certs.Authenticate(t.Context(), "", map[string]string{"tls_common_name": "intruder"}); err == nil {
+		t.Fatal("unknown certificate accepted")
+	}
+}

@@ -1,0 +1,94 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"log/slog"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"airlock/internal/app"
+	"airlock/internal/audit"
+	"airlock/internal/ingress"
+)
+
+type statusAdmin struct{}
+
+func (statusAdmin) Snapshot(context.Context) map[string]any { return nil }
+func (statusAdmin) Status(context.Context) any {
+	return app.Status{ConfigVersion: "v7", PolicyVersion: "p3", LockFile: "/etc/airlock/capabilities.lock.yaml", LockSHA256: strings.Repeat("ab", 32),
+		Servers: []app.ServerStatus{{Name: "k8s", Transport: "http", Healthy: true, Circuit: "closed", Pins: 12}, {Name: "ssh", Transport: "http", Error: "timeout", Circuit: "open", DriftPaused: true}}}
+}
+func (statusAdmin) Reload(context.Context) (string, error)     { return "", nil }
+func (statusAdmin) ResumeServer(context.Context, string) error { return nil }
+
+func run(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	root := NewRoot(slog.New(slog.DiscardHandler))
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(io.Discard)
+	root.SetArgs(args)
+	err := root.ExecuteContext(t.Context())
+	return out.String(), err
+}
+
+func TestStatusCLI(t *testing.T) {
+	server := httptest.NewServer(ingress.HTTP{AdminAuth: ingress.Tokens{"adm": {Subject: "admin"}}, Admin: statusAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil)}.Handler())
+	defer server.Close()
+	t.Setenv("AIRLOCK_ADMIN_TOKEN", "adm")
+	out, err := run(t, "status", "--url", server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"v7", "p3", "sha256:abababababab", "k8s", "ok", "DOWN (timeout)", "open", "PAUSED"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status lacks %q:\n%s", want, out)
+		}
+	}
+	t.Setenv("AIRLOCK_ADMIN_TOKEN", "wrong")
+	if _, err := run(t, "status", "--url", server.URL); err == nil || !strings.Contains(err.Error(), "unauthorized") {
+		t.Fatalf("bad token: %v", err)
+	}
+}
+
+func TestAuditQueryCLI(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := &audit.Chained{Writer: file}
+	now := time.Now().UTC()
+	for i, e := range []audit.Event{
+		{Time: now.Add(-3 * time.Hour), TraceID: "01-old", Principal: "sre-bot", Tool: "k8s.scale", Result: "planned"},
+		{Time: now.Add(-time.Minute), TraceID: "02-new", Principal: "sre-bot", Tool: "k8s.scale", Result: "submitted"},
+		{Time: now, TraceID: "03-deny", Principal: "orders-bot", Tool: "db.query", Result: "denied"},
+	} {
+		if err := sink.Write(t.Context(), e); err != nil {
+			t.Fatal(i, err)
+		}
+	}
+	file.Close()
+	out, err := run(t, "audit", "query", path, "--trace", "02-new")
+	if err != nil || !strings.Contains(out, "02-new") || strings.Contains(out, "01-old") {
+		t.Fatalf("by trace: %v\n%s", err, out)
+	}
+	out, _ = run(t, "audit", "query", path, "--subject", "sre-bot", "--since", "2h", "--json")
+	if lines := strings.Split(strings.TrimSpace(out), "\n"); len(lines) != 1 || !strings.Contains(lines[0], `"trace_id":"02-new"`) {
+		t.Fatalf("subject + since: %s", out)
+	}
+	out, _ = run(t, "audit", "query", path, "--outcome", "denied")
+	if !strings.Contains(out, "03-deny") || strings.Contains(out, "02-new") {
+		t.Fatalf("by outcome: %s", out)
+	}
+	if _, err := run(t, "audit", "query", path, "--since", "yesterday"); err == nil {
+		t.Fatal("bad --since accepted")
+	}
+}

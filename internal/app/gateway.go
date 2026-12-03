@@ -1,0 +1,300 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+
+	"airlock/internal/approval"
+	"airlock/internal/audit"
+	"airlock/internal/broker"
+	"airlock/internal/canonicalizer"
+	"airlock/internal/capability"
+	"airlock/internal/connector"
+	"airlock/internal/controlplane"
+	"airlock/internal/egress"
+	"airlock/internal/ingress"
+	"airlock/internal/plugin"
+	"airlock/internal/policy"
+	"airlock/internal/secrets"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const (
+	startupTimeout = 15 * time.Second
+	redisPrefix    = "airlock:"
+	// planExpirySweep is how often plans past their expiry are announced.
+	planExpirySweep = 30 * time.Second
+)
+
+type Gateway struct {
+	Plane  *controlplane.Plane[*runtime]
+	Policy *policy.Engine
+	Plans  approval.Store
+	// TOTP checks reviewers' second factor (nil when no reviewer has one).
+	TOTP *approval.TOTP
+	// Grants are the JIT access windows (kept in the plan store).
+	Grants approval.GrantStore
+	// lark is the Feishu/Lark approval channel, when configured.
+	lark      *approval.Lark
+	larkApp   approval.LarkApp
+	Pipeline  *broker.Pipeline
+	Principal broker.Principal
+	Secrets   *secrets.Broker
+	Salts     egress.SaltStore
+	Redis     *redis.Client
+	drift     connector.DriftStore
+
+	cfg        controlplane.Config
+	plugins    []plugin.Loaded
+	loader     *policy.Loader
+	hooks      []*plugin.Hook
+	closers    []io.Closer
+	stops      []func()
+	servers    []*ingress.Server
+	logger     *slog.Logger
+	cancel     context.CancelFunc
+	background sync.WaitGroup
+	// bgctx is the background context; bgMu orders new background work
+	// against Close.
+	bgctx    context.Context
+	bgMu     sync.Mutex
+	drainMu  sync.Mutex
+	draining []func()
+	egress   egress.Processor
+	alerts   atomic.Value // audit.Sink for alerts raised outside a call
+}
+
+// rt returns the live runtime.
+func (gw *Gateway) rt() *runtime { return gw.Plane.Current().Value }
+
+// New starts every downstream and plugin hook the configuration needs and
+// reconciles them before any call is served. On error nothing is left running.
+func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *slog.Logger) (_ *Gateway, err error) {
+	gw := &Gateway{
+		cfg: cfg, logger: logger,
+		Principal: broker.Principal{Subject: cfg.Principal, Agent: cfg.Agent, Environment: cfg.Environment},
+	}
+	gw.alerts.Store(alertSink{sink})
+	// gw is a local, not the named result, so `return nil, err` cannot hide
+	// it from this cleanup: a failed startup stops everything it started.
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, gw.Close())
+		}
+	}()
+	applied, plugins, err := ApplyPlugins(cfg)
+	if err != nil {
+		return nil, err
+	}
+	gw.plugins = plugins
+	// Redis comes first: connectors share drift marks through it from the
+	// moment they start.
+	if err := gw.setupRedis(ctx); err != nil {
+		return nil, err
+	}
+	initial, err := gw.build(ctx, applied, plugins, nil)
+	if err != nil {
+		return nil, err
+	}
+	gw.Plane = controlplane.New(&controlplane.Snapshot[*runtime]{Value: initial, Version: initial.catalog.Version(), Loaded: time.Now()})
+	gw.Plane.Logger = logger
+	gw.Plane.Build = gw.rebuild
+	gw.Plane.OnDiscard = func(s *controlplane.Snapshot[*runtime]) { gw.discard(s.Value) }
+
+	if err := gw.setupPolicy(ctx, plugins); err != nil {
+		return nil, err
+	}
+	if err := gw.setupState(ctx); err != nil {
+		return nil, err
+	}
+	gw.Secrets = &secrets.Broker{Env: cfg.Secrets.Env, Exec: cfg.Secrets.Exec}
+	if v := cfg.Secrets.Vault; v != nil {
+		token, err := (controlplane.EnvSecrets{}).Get(v.TokenEnv)
+		if err != nil {
+			return nil, err
+		}
+		if gw.Secrets.Vault, err = secrets.NewVault(v.Address, token, v.CAFile); err != nil {
+			return nil, err
+		}
+	}
+	inventory, err := loadInventory(cfg.AssetsFile)
+	if err != nil {
+		return nil, err
+	}
+
+	sinks := audit.Sinks{sink}
+	var postCall []egress.PostCallHook
+	for _, p := range plugins {
+		if p.Spec.Hooks == nil {
+			continue
+		}
+		hook, err := plugin.StartHook(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		gw.hooks = append(gw.hooks, hook)
+		sinks = append(sinks, hook)
+		postCall = append(postCall, hook)
+	}
+	if len(gw.hooks) > 0 {
+		sink = sinks
+		gw.alerts.Store(alertSink{sink})
+	}
+	if gw.lark != nil {
+		gw.lark.Audit = sink
+	}
+	forensics, err := openForensics(cfg, gw)
+	if err != nil {
+		return nil, err
+	}
+	calls, err := audit.NewCalls()
+	if err != nil {
+		return nil, err
+	}
+	var limiter connector.Limiter = &connector.LocalLimiter{}
+	var counter connector.Counter = &connector.MemoryCounter{}
+	if gw.Redis != nil {
+		limiter = connector.RedisLimiter{Client: gw.Redis, Prefix: redisPrefix}
+		counter = connector.RedisCounter{Client: gw.Redis, Prefix: redisPrefix}
+	}
+	view := func() capability.View { return gw.rt().catalog }
+	var custom []egress.CustomRule
+	for _, r := range cfg.Egress.CustomRules {
+		custom = append(custom, egress.CustomRule{Name: r.Name, Pattern: r.Pattern, Profile: r.Profile})
+	}
+	tuning, err := egress.NewTuning(custom, cfg.Egress.AllowKeys)
+	if err != nil {
+		return nil, err
+	}
+	gw.egress = egress.Processor{Limits: gw.limits, Hooks: postCall, Salts: gw.Salts, Tuning: tuning}
+	middlewares := []broker.Middleware{audit.TelemetryMiddleware(calls)}
+	if fr := cfg.Audit.FlightRecorder; fr != nil {
+		recorder, err := audit.StartFlightRecorder(fr.Directory, time.Duration(fr.LatencyMS)*time.Millisecond, logger)
+		if err != nil {
+			return nil, fmt.Errorf("flight recorder: %w", err)
+		}
+		gw.stops = append(gw.stops, recorder.Stop)
+		middlewares = append(middlewares, recorder.Middleware())
+	}
+	gw.Pipeline = broker.NewPipeline(gw.terminal, append(middlewares,
+		audit.Middleware(sink, cfg.AuditFailure, logger),
+		// Coarse quotas run before any parsing, policy or database work, so a
+		// flood of requests cannot amplify into AST, OPA or plan-store load.
+		connector.QuotaMiddleware(limiter, connector.Quotas{PerPrincipal: cfg.Limits.PerPrincipal, PerTenant: cfg.Limits.PerTenant, Global: cfg.Limits.Global}),
+		approval.Load(gw.Plans),
+		capability.Middleware(view),
+		// Per-tool quotas need the resolved binding.
+		connector.QuotaMiddleware(limiter, connector.Quotas{PerTool: gw.toolRate}),
+		// Loop protection keys on the tool and its arguments.
+		connector.LoopGuard(counter, connector.LoopLimits{MaxCallsPerSession: cfg.Limits.MaxCallsPerSession, RepeatFailureLimit: cfg.Limits.RepeatFailureLimit}),
+		canonicalizer.Middleware(canonicalizer.Canonicalizer{Inventory: inventory}),
+		policy.Middleware(gw.Policy, gw.revalidate),
+		// An active access window waives single approvals and forces forensics.
+		approval.JIT(gw.Grants),
+		audit.ForensicsMiddleware(forensics),
+		approval.Gate(gw.Plans, audit.Intent(sink), gw.dryRun),
+		egress.Middleware(gw.egress),
+		connector.ResilienceMiddleware(gw.control),
+	)...)
+	gw.Plane.OnSwap = append(gw.Plane.OnSwap, func(ctx context.Context, next *controlplane.Snapshot[*runtime]) error {
+		if err := gw.loader.Load(ctx); err != nil {
+			return err
+		}
+		// Nothing below can fail, so the old runtime is retired only once the
+		// new one is certainly live.
+		gw.activate(next.Value)
+		for _, s := range gw.servers {
+			s.Sync(gw.promptArguments)
+		}
+		return nil
+	})
+	if err := gw.registerGauges(); err != nil {
+		return nil, err
+	}
+	gw.startBackground(ctx)
+	return gw, nil
+}
+
+// Ready reports whether every downstream answers a ping.
+func (gw *Gateway) Ready(ctx context.Context) error {
+	for _, d := range gw.rt().downstreams {
+		if err := d.Health(ctx); err != nil {
+			return err
+		}
+	}
+	if gw.Redis != nil {
+		return gw.Redis.Ping(ctx).Err()
+	}
+	return nil
+}
+
+// Close stops background work, downstreams, hooks and stores.
+func (gw *Gateway) Close() error {
+	if gw.cancel != nil {
+		gw.bgMu.Lock()
+		gw.cancel()
+		gw.bgMu.Unlock()
+		gw.background.Wait()
+	}
+	var errs []error
+	gw.drainMu.Lock()
+	for _, stop := range gw.draining {
+		stop()
+	}
+	gw.draining = nil
+	gw.drainMu.Unlock()
+	if gw.Plane != nil {
+		for name := range gw.rt().servers {
+			errs = append(errs, gw.rt().stopServer(name))
+		}
+	}
+	for _, hook := range gw.hooks {
+		hook.Close()
+	}
+	for _, c := range gw.closers {
+		errs = append(errs, c.Close())
+	}
+	for _, stop := range gw.stops {
+		stop()
+	}
+	gw.hooks, gw.closers, gw.stops = nil, nil, nil
+	return errors.Join(errs...)
+}
+
+// Server exposes the gateway to MCP clients.
+func (gw *Gateway) Server(logger *slog.Logger) *ingress.Server {
+	hasWrites := gw.rt().catalog.HasWrites()
+	s := ingress.NewServer(gw.Pipeline, func() broker.CapabilityCatalog { return gw.rt().catalog }, gw.Principal, hasWrites, logger)
+	s.Sync(gw.promptArguments)
+	s.OnSessionEnd = func(session string) { _ = gw.Salts.Forget(context.Background(), session) }
+	gw.servers = append(gw.servers, s)
+	return s
+}
+
+// Run serves one MCP client over transport, typically stdio.
+func Run(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *slog.Logger, transport mcp.Transport) (err error) {
+	gw, err := New(ctx, cfg, sink, logger)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, gw.Close()) }()
+	return gw.Server(logger).Run(ctx, transport)
+}
+
+// CheckPlugins starts and reconciles the configured graph without serving MCP.
+func CheckPlugins(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *slog.Logger) error {
+	gw, err := New(ctx, cfg, sink, logger)
+	if err != nil {
+		return err
+	}
+	return gw.Close()
+}

@@ -1,0 +1,215 @@
+package ingress
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"airlock/internal/approval"
+	"airlock/internal/audit"
+	"airlock/internal/broker"
+	"airlock/internal/capability"
+)
+
+type fakeAdmin struct{ fail bool }
+
+func (fakeAdmin) Snapshot(context.Context) map[string]any { return map[string]any{"version": "v1"} }
+func (fakeAdmin) Status(context.Context) any              { return map[string]any{"servers": []any{}} }
+func (a fakeAdmin) ResumeServer(_ context.Context, server string) error {
+	if server != "k8s" {
+		return errors.New("unknown server")
+	}
+	return nil
+}
+
+func (a fakeAdmin) Reload(context.Context) (string, error) {
+	if a.fail {
+		return "", errors.New("open /etc/airlock/capabilities.yaml: secret path detail")
+	}
+	return "v2", nil
+}
+
+func ginHandler(t *testing.T, plans approval.Store, admin AdminAPI) http.Handler {
+	return HTTP{
+		Agent:     Tokens{"agent-token": {Subject: "agent"}},
+		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre"}}, "bob": {Subject: "bob", Roles: []string{"break-glass"}}},
+		AdminAuth: Tokens{"admin-token": {Subject: "admin"}},
+		Admin:     admin,
+		Server:    mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
+		Plans:     approval.Desk{Store: plans}, Audit: &audit.JSONL{Writer: io.Discard},
+		ReviewRate: 1000, AdminRate: 1000,
+	}.Handler()
+}
+
+func send(h http.Handler, token, method, path, body string, headers ...string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for i := 0; i+1 < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w
+}
+
+func TestShouldBindContracts(t *testing.T) {
+	plans := approval.NewMemory()
+	plan, _ := plans.Create(approval.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
+	unknown, _ := plans.Create(approval.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
+	h := ginHandler(t, plans, fakeAdmin{})
+	id := plan.ID
+	for _, tc := range []struct {
+		name, token, method, path, body string
+		status                          int
+	}{
+		{"malformed id", "alice", "GET", "/approvals/not-a-uuid", "", http.StatusNotFound},
+		{"missing plan", "alice", "GET", "/approvals/0190c8a2-5c5e-7cc0-9b5e-2f1c9d1e0a11", "", http.StatusNotFound},
+		{"unknown field", "alice", "POST", "/approvals/" + id, `{"reason":"ok","approve_all":true}`, http.StatusBadRequest},
+		{"reason too long", "alice", "POST", "/approvals/" + id, `{"reason":"` + strings.Repeat("x", 501) + `"}`, http.StatusBadRequest},
+		{"not json", "alice", "POST", "/approvals/" + id, `reason=ok`, http.StatusBadRequest},
+		{"break-glass without body", "bob", "POST", "/approvals/" + unknown.ID + "/break-glass", "", http.StatusBadRequest},
+		{"break-glass empty reason", "bob", "POST", "/approvals/" + unknown.ID + "/break-glass", `{"reason":""}`, http.StatusBadRequest},
+		{"resolve bad state", "alice", "POST", "/approvals/" + id + "/resolve", `{"state":"done"}`, http.StatusBadRequest},
+		{"approve with empty body", "alice", "POST", "/approvals/" + id, "", http.StatusNoContent},
+		{"view", "alice", "GET", "/approvals/" + id, "", http.StatusOK},
+		{"wrong method", "alice", "DELETE", "/approvals/" + id, "", http.StatusMethodNotAllowed},
+	} {
+		w := send(h, tc.token, tc.method, tc.path, tc.body)
+		if w.Code != tc.status {
+			t.Errorf("%s: got %d want %d (%s)", tc.name, w.Code, tc.status, w.Body)
+			continue
+		}
+		if tc.status == http.StatusBadRequest {
+			var body map[string]string
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body["error"] != "invalid_request" {
+				t.Errorf("%s: unexpected error body %s", tc.name, w.Body)
+			}
+			for _, leak := range []string{"ReviewActionRequest", "BreakGlassRequest", "Field validation", "json:", "unknown member"} {
+				if strings.Contains(w.Body.String(), leak) {
+					t.Errorf("%s: response leaks %q: %s", tc.name, leak, w.Body)
+				}
+			}
+		}
+	}
+	if w := send(h, "alice", "GET", "/approvals/"+id, ""); w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("review response cacheable")
+	}
+}
+
+func TestCrossOriginAndRateLimit(t *testing.T) {
+	plans := approval.NewMemory()
+	plan, _ := plans.Create(approval.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
+	h := ginHandler(t, plans, fakeAdmin{})
+	if w := send(h, "alice", "POST", "/approvals/"+plan.ID, "", "Sec-Fetch-Site", "cross-site"); w.Code != http.StatusForbidden {
+		t.Fatalf("cross-site approval got %d", w.Code)
+	}
+	if got, _ := plans.Get(plan.ID); got.State != approval.Planned {
+		t.Fatal("cross-site request changed the plan")
+	}
+	limited := HTTP{Reviewer: Tokens{"alice": {Subject: "alice"}}, Plans: approval.Desk{Store: plans}, Audit: &audit.JSONL{Writer: io.Discard}, ReviewRate: 1}.Handler()
+	codes := map[int]int{}
+	for range 5 {
+		codes[send(limited, "alice", "GET", "/approvals/"+plan.ID, "").Code]++
+	}
+	if codes[http.StatusTooManyRequests] == 0 {
+		t.Fatalf("no request was rate limited: %v", codes)
+	}
+}
+
+func TestAdminRoutes(t *testing.T) {
+	plans := approval.NewMemory()
+	ok := ginHandler(t, plans, fakeAdmin{})
+	if w := send(ok, "alice", "POST", "/admin/reload", ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("reviewer reached admin: %d", w.Code)
+	}
+	if w := send(ok, "admin-token", "POST", "/admin/reload", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "v2") {
+		t.Fatalf("reload: %d %s", w.Code, w.Body)
+	}
+	if w := send(ok, "admin-token", "POST", "/admin/servers/k8s/resume", ""); w.Code != http.StatusNoContent {
+		t.Fatalf("resume: %d %s", w.Code, w.Body)
+	}
+	if w := send(ok, "admin-token", "POST", "/admin/servers/nope/resume", ""); w.Code != http.StatusNotFound {
+		t.Fatalf("resume of unknown server: %d", w.Code)
+	}
+	failing := ginHandler(t, plans, fakeAdmin{fail: true})
+	w := send(failing, "admin-token", "POST", "/admin/reload", "")
+	if w.Code != http.StatusUnprocessableEntity || strings.Contains(w.Body.String(), "/etc/airlock") {
+		t.Fatalf("reload failure leaked details or wrong status: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestSessionHeaderScopesPseudonymSessions(t *testing.T) {
+	c := catalog(t)
+	seen := make(chan string, 4)
+	terminal := func(_ context.Context, call *broker.Call) (*broker.Result, error) {
+		seen <- call.Principal.SessionID
+		return &broker.Result{Data: map[string]any{}, Trusted: true}, nil
+	}
+	pipeline := broker.NewPipeline(terminal, capability.Middleware(func() capability.View { return c }))
+	server := NewServer(pipeline, func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
+	h := HTTP{Agent: Tokens{"t": {Subject: "dev"}}, Server: server.MCP}.Handler()
+	call := func(session string) string {
+		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"k8s.read","arguments":{}}}`
+		headers := []string{"Accept", "application/json, text/event-stream", "Mcp-Protocol-Version", "2025-06-18"}
+		if session != "" {
+			headers = append(headers, SessionHeader, session)
+		}
+		if w := send(h, "t", "POST", "/mcp", body, headers...); w.Code != http.StatusOK {
+			t.Fatalf("mcp call: %d %s", w.Code, w.Body)
+		}
+		return <-seen
+	}
+	a, b := call("triage-session-1"), call("triage-session-1")
+	if a != b || a != "dev/triage-session-1" {
+		t.Fatalf("session header not honoured: %q %q", a, b)
+	}
+	if x, y := call(""), call(""); x == y || !strings.HasPrefix(x, "dev/request-") {
+		t.Fatalf("requests without a session header shared one: %q %q", x, y)
+	}
+	if bad := call("../../other"); !strings.HasPrefix(bad, "dev/request-") {
+		t.Fatalf("invalid session header accepted: %q", bad)
+	}
+}
+
+func TestListPlansQuery(t *testing.T) {
+	plans := approval.NewMemory()
+	for _, tool := range []string{"k8s.scale", "k8s.scale", "awx.deploy"} {
+		_, _ = plans.Create(approval.Plan{Owner: "agent", Tool: tool, NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
+	}
+	h := ginHandler(t, plans, fakeAdmin{})
+	list := func(query string) (int, []map[string]any) {
+		w := send(h, "alice", "GET", "/approvals"+query, "")
+		var body struct {
+			Plans []map[string]any `json:"plans"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &body)
+		return w.Code, body.Plans
+	}
+	if code, got := list("?state=planned&tool=k8s.scale"); code != http.StatusOK || len(got) != 2 {
+		t.Fatalf("filtered list: %d %d", code, len(got))
+	}
+	if code, got := list("?limit=1"); code != http.StatusOK || len(got) != 1 {
+		t.Fatalf("limit not applied: %d %d", code, len(got))
+	}
+	if code, got := list("?state=approved"); code != http.StatusOK || len(got) != 0 {
+		t.Fatalf("empty queue: %d %v", code, got)
+	}
+	for _, bad := range []string{"?state=done", "?limit=0", "?limit=500", "?limit=abc", "?owner=" + strings.Repeat("x", 200)} {
+		if code, _ := list(bad); code != http.StatusBadRequest {
+			t.Errorf("%s: got %d", bad, code)
+		}
+	}
+	if w := send(h, "agent-token", "GET", "/approvals", ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("agent listed the review queue: %d", w.Code)
+	}
+}

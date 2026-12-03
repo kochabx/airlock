@@ -1,0 +1,272 @@
+package ingress
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rsa"
+	"crypto/subtle"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"math/big"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+	"airlock/internal/broker"
+)
+
+var ErrUnauthenticated = errors.New("unauthenticated")
+
+// Static authenticates one bearer token as one principal.
+type Static struct {
+	Token     string
+	Principal broker.Principal
+}
+
+var _ broker.AuthN = Static{}
+
+func (s Static) Authenticate(ctx context.Context, rawToken string, md map[string]string) (broker.Principal, error) {
+	return Tokens{s.Token: s.Principal}.Authenticate(ctx, rawToken, md)
+}
+
+// Tokens maps bearer tokens to principals. Every token is compared in
+// constant time so lookup timing does not reveal which tokens exist.
+type Tokens map[string]broker.Principal
+
+func (t Tokens) Authenticate(_ context.Context, rawToken string, _ map[string]string) (broker.Principal, error) {
+	var found broker.Principal
+	ok := 0
+	for token, principal := range t {
+		if token != "" && subtle.ConstantTimeCompare([]byte(rawToken), []byte(token)) == 1 {
+			found, ok = principal, 1
+		}
+	}
+	if ok == 0 || rawToken == "" {
+		return broker.Principal{}, ErrUnauthenticated
+	}
+	return found, nil
+}
+
+// Certificates maps verified client certificate common names to principals.
+// The TLS layer has already verified the chain against the client CA.
+type Certificates map[string]broker.Principal
+
+func (c Certificates) Authenticate(_ context.Context, _ string, md map[string]string) (broker.Principal, error) {
+	cn := md["tls_common_name"]
+	principal, ok := c[cn]
+	if cn == "" || !ok {
+		return broker.Principal{}, ErrUnauthenticated
+	}
+	return principal, nil
+}
+
+// Chain tries each authenticator in order.
+type Chain []broker.AuthN
+
+func (c Chain) Authenticate(ctx context.Context, rawToken string, md map[string]string) (broker.Principal, error) {
+	for _, a := range c {
+		if a == nil {
+			continue
+		}
+		if principal, err := a.Authenticate(ctx, rawToken, md); err == nil {
+			return principal, nil
+		}
+	}
+	return broker.Principal{}, ErrUnauthenticated
+}
+
+// OIDC validates JWT access tokens against an issuer's JWKS and maps claims
+// to a principal. Only asymmetric algorithms are accepted.
+type OIDC struct {
+	Issuer            string
+	Audience          string
+	JWKSURL           string
+	SubjectClaim      string
+	AgentClaim        string
+	TenantClaim       string
+	RolesClaim        string
+	EnvironmentsClaim string
+	Client            *http.Client
+
+	mu      sync.Mutex
+	keys    map[string]any
+	fetched time.Time
+}
+
+func (o *OIDC) Authenticate(ctx context.Context, rawToken string, _ map[string]string) (broker.Principal, error) {
+	if strings.Count(rawToken, ".") != 2 {
+		return broker.Principal{}, ErrUnauthenticated
+	}
+	claims := jwt.MapClaims{}
+	_, err := jwt.ParseWithClaims(rawToken, claims, func(token *jwt.Token) (any, error) {
+		kid, _ := token.Header["kid"].(string)
+		return o.key(ctx, kid)
+	}, jwt.WithIssuer(o.Issuer), jwt.WithAudience(o.Audience), jwt.WithExpirationRequired(), jwt.WithLeeway(30*time.Second),
+		jwt.WithValidMethods([]string{"RS256", "RS384", "RS512", "ES256", "ES384", "PS256"}))
+	if err != nil {
+		return broker.Principal{}, ErrUnauthenticated
+	}
+	claim := func(name, fallback string) string {
+		if name == "" {
+			name = fallback
+		}
+		value, _ := claims[name].(string)
+		return value
+	}
+	list := func(name string) []string {
+		var out []string
+		switch v := claims[name].(type) {
+		case []any:
+			for _, item := range v {
+				if s, ok := item.(string); ok {
+					out = append(out, s)
+				}
+			}
+		case string:
+			out = strings.Fields(v)
+		}
+		return out
+	}
+	p := broker.Principal{Subject: claim(o.SubjectClaim, "sub"), Agent: claim(o.AgentClaim, "azp"), Tenant: claim(o.TenantClaim, "tenant"),
+		Roles:       list(cmp(o.RolesClaim, "roles")),
+		AllowedEnvs: list(cmp(o.EnvironmentsClaim, "environments"))}
+	if p.Subject == "" {
+		return broker.Principal{}, ErrUnauthenticated
+	}
+	if p.Agent == "" {
+		p.Agent = p.Subject
+	}
+	if len(p.AllowedEnvs) == 1 {
+		p.Environment = p.AllowedEnvs[0]
+	}
+	return p, nil
+}
+
+func cmp(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+	return value
+}
+
+// key returns the verification key for kid, refreshing the JWKS at most
+// once a minute for unknown key IDs and every ten minutes otherwise.
+func (o *OIDC) key(ctx context.Context, kid string) (any, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	stale := time.Since(o.fetched) > 10*time.Minute
+	if key, ok := o.keys[kid]; ok && !stale {
+		return key, nil
+	}
+	if !stale && time.Since(o.fetched) < time.Minute {
+		return nil, fmt.Errorf("unknown key id %q", kid)
+	}
+	keys, err := fetchJWKS(ctx, o.client(), o.JWKSURL)
+	if err != nil {
+		if key, ok := o.keys[kid]; ok {
+			return key, nil
+		}
+		return nil, err
+	}
+	o.keys, o.fetched = keys, time.Now()
+	if key, ok := keys[kid]; ok {
+		return key, nil
+	}
+	return nil, fmt.Errorf("unknown key id %q", kid)
+}
+
+func (o *OIDC) client() *http.Client {
+	if o.Client != nil {
+		return o.Client
+	}
+	return &http.Client{Timeout: 10 * time.Second}
+}
+
+func fetchJWKS(ctx context.Context, client *http.Client, url string) (map[string]any, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("JWKS returned HTTP %d", resp.StatusCode)
+	}
+	var set struct {
+		Keys []struct {
+			Kid string   `json:"kid"`
+			Kty string   `json:"kty"`
+			Use string   `json:"use"`
+			N   string   `json:"n"`
+			E   string   `json:"e"`
+			Crv string   `json:"crv"`
+			X   string   `json:"x"`
+			Y   string   `json:"y"`
+			X5c []string `json:"x5c"`
+		} `json:"keys"`
+	}
+	if err := json.UnmarshalRead(http.MaxBytesReader(nil, resp.Body, 1<<20), &set); err != nil {
+		return nil, err
+	}
+	keys := map[string]any{}
+	decode := func(s string) []byte { b, _ := base64.RawURLEncoding.DecodeString(s); return b }
+	for _, k := range set.Keys {
+		if k.Use != "" && k.Use != "sig" {
+			continue
+		}
+		switch k.Kty {
+		case "RSA":
+			n, e := new(big.Int).SetBytes(decode(k.N)), new(big.Int).SetBytes(decode(k.E))
+			if n.BitLen() < 2048 || !e.IsInt64() {
+				continue
+			}
+			keys[k.Kid] = &rsa.PublicKey{N: n, E: int(e.Int64())}
+		case "EC":
+			curve := map[string]elliptic.Curve{"P-256": elliptic.P256(), "P-384": elliptic.P384()}[k.Crv]
+			if curve == nil {
+				continue
+			}
+			uncompressed := append(append([]byte{4}, leftPad(decode(k.X), (curve.Params().BitSize+7)/8)...), leftPad(decode(k.Y), (curve.Params().BitSize+7)/8)...)
+			key, err := ecdsa.ParseUncompressedPublicKey(curve, uncompressed)
+			if err != nil {
+				continue
+			}
+			keys[k.Kid] = key
+		default:
+			if len(k.X5c) > 0 {
+				der, err := base64.StdEncoding.DecodeString(k.X5c[0])
+				if err == nil {
+					if cert, err := x509.ParseCertificate(der); err == nil {
+						keys[k.Kid] = cert.PublicKey
+					}
+				}
+			}
+		}
+	}
+	if len(keys) == 0 {
+		return nil, errors.New("JWKS has no usable signing keys")
+	}
+	return keys, nil
+}
+
+func leftPad(b []byte, size int) []byte {
+	if len(b) >= size {
+		return b
+	}
+	return append(make([]byte, size-len(b)), b...)
+}
+
+// HasRole reports whether a principal holds any of roles.
+func HasRole(p broker.Principal, roles ...string) bool {
+	return slices.ContainsFunc(p.Roles, func(r string) bool { return slices.Contains(roles, r) })
+}

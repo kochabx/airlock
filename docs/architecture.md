@@ -1,0 +1,127 @@
+# 网关架构
+
+airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类 MCP Server（Kubernetes、SSH、数据库、云 API、作业平台等各自的 MCP Server）之间，自身不内置任何原生驱动。每个请求都经过同一条洋葱管道（`broker.Pipeline`），能力目录、策略和凭据由控制面管理。设计目标与演进计划见 [architecture-plan.md](architecture-plan.md)。
+
+## 数据面管道
+
+| 顺序 | 中间件 | 包 | 职责 |
+|---|---|---|---|
+| 1 | 观测 | audit | Span、指标；审计 `trace_id` 与 OTel trace 关联；可选 FlightRecorder |
+| 2 | Fail-Closed 审计 | audit | 每个调用一条事件；`auditFailure: block` 时写入失败即扣留结果 |
+| 3 | 粗粒度配额 | connector | 全局、租户、主体三个维度，在任何解析、策略和数据库操作之前拒绝超额请求 |
+| 4 | 计划装载 | approval | 把 `gateway.execute_plan` 还原为计划中的工具调用 |
+| 5 | 能力解析 | capability | 按调用者的租户和角色视图解析工具、资源、提示词；校验参数 Schema；`routeByArg` 工具解析目标 server、凭据和可信环境 |
+| 6 | 工具配额 | connector | 按工具限流（需要先解析出绑定） |
+| 7 | 规范化 | canonicalizer | Shell、MySQL、K8s Manifest/Patch、PromQL/LogQL、Redis 命令和 K8s GVR 转为结构化事实；从资产库补全环境与等级 |
+| 8 | 策略决策 | policy | 四层 OPA 单调合并；执行 Obligations（强制参数、未知必填义务 Fail-Closed） |
+| 9 | 取证 | audit | 策略要求时，先把原始参数用 HPKE 封装写入取证库 |
+| 10 | 风险闸门 | approval | 写操作生成带 `plan_hash` 的计划（可附 Dry-Run 差异）；执行时校验哈希、会签、写意图审计、CAS 领取 |
+| 11 | 出口治理 | egress | 结构化脱敏（含多文档 YAML）、DLP、会话假名化、控制符清洗、提示词注入检测（打标或按义务扣留）与信封、首尾预算截断，以及 `post_call` Hook；进度消息经同一套脱敏后才转发 |
+| 12 | 执行控制 | connector | 超时、读重试、并发 |
+| 终端 | 连接器 | connector | 按调用即时申请凭据租约，调用下游，结束后释放；HTTP MCP 后端把租约凭据放进当次请求头 |
+
+## 包与依赖
+
+`internal/` 与 [architecture-plan.md](architecture-plan.md) §2.2 的目标结构一致，再加上 V2 的组装包 `app`，共 13 个包：
+
+| 包 | 职责 |
+|---|---|
+| app | 组装根：装配网关、运行时快照与热重载、指纹与锁同步、`check` 体检、策略 Shadow 与 Bundle 服务 |
+| broker | 领域模型、Ports 接口（含 `CapabilityCatalog`、`PlanDesk`）、Pipeline、描述指纹；只依赖标准库 |
+| capability | 工具、资源、提示词目录；租户视图；Schema 校验 |
+| ingress | stdio / Streamable HTTP；多 Token、OIDC JWT、mTLS 认证；按主体过滤列表；审批 HTTP 接口 |
+| canonicalizer | `mvdan.cc/sh` Shell 语法树、TiDB parser（MySQL 8.0）、K8s Manifest/Patch 逃逸信号、Prometheus PromQL 解析与 LogQL 选择器、Redis 命令分类、YAML 资产库 |
+| policy | 平台红线、环境资产、租户 RBAC、自定义与插件四层；签名 Bundle、热切换、Shadow 对比、Rego 测试 |
+| approval | 状态机；内存 / SQLite / PostgreSQL 存储；会签、审批角色、紧急破窗（`Desk`）；通知；Reconciler 对账 |
+| egress | 五阶段出口管道；会话盐（内存或 Redis）；流式重叠窗口 |
+| connector | MCP（stdio / HTTP，含资源与提示词、进度转发）；指纹漂移共享（内存或 Redis）；stdio 沙箱（命名空间、rlimit、no_new_privs、seccomp-BPF）；超时、重试、并发和四维配额（本地或 Redis） |
+| secrets | 即时凭据：环境变量、凭据助手（KMS / STS / TokenRequest）、Vault KV 与动态租约 |
+| audit | Fail-Closed 审计、Hash 链、加密取证库、ClickHouse、Syslog（SIEM）、OTel 追踪与指标 |
+| plugin | 插件发现与授权、签名验签（Ed25519 / ML-DSA-65）、Pack 约束、插件 Rego、进程外 gRPC Hook |
+| controlplane | 配置加载与校验、版本化原子快照、SIGHUP / 文件变更 / 管理 API 热加载 |
+
+`internal/app` 是组装根：把 `controlplane` 的配置翻译成各适配器自己的设置类型，启动下游与插件，构建管道和控制面。`cmd` 包只保留 Cobra 子命令、参数绑定和退出处理，仓库根目录的 `main.go` 调用 `cmd.NewRoot`，`go build .` 即可构建。
+
+依赖方向：`broker` 只依赖标准库；`app` 可以导入任何包，但没有包导入 `app`；其余 11 个包只依赖 `broker`，彼此之间没有导入。跨包协作都通过 `broker` 中的接口，由组装根注入实现。`internal/broker/architecture_test.go` 在测试中校验目录清单和这条规则。下游一律是 MCP server，新增一类运维对象就是接入一个新的 MCP Server，网关代码不需要改。
+
+## 能力暴露：规则与锁文件
+
+`capabilities.yaml` 中的 `rules` 按后端用通配符批量暴露下游工具，工具说明和 Schema 来自 `capabilities.yaml` 旁边的锁文件（`*.lock.yaml`）。锁文件由 `airlock capability sync --write` 生成，记录每个工具的完整描述及其 SHA-256。`controlplane.Load` 读取锁文件时会重新计算指纹，手动改过的锁文件会被拒绝。随后把规则展开为普通工具，展开结果带固定指纹，并改为拒绝 Schema 之外的参数。合并顺序：显式 `tools:` 优先，其次按规则先后，`risk: unknown` 表示永不暴露，未命中任何规则的工具一律隐藏。连接器在启动时和每次调用前比对下游实际描述与固定指纹，不一致时拒绝启动或暂停该 server。锁文件同时纳入热加载监视。
+
+规则可以用 `routeByArg` 把一个暴露工具路由到多个 server（如多集群）。展开时要求同名工具在每个目标 server 上的锁定描述完全一致，并把路由参数作为必填枚举注入暴露的 Schema。调用时，能力解析阶段按参数值把绑定改写为目标 server 和目标凭据，并把目标环境记入 `facts.route`；策略输入的 `env` 优先采用它。`strip: true` 的路由参数在转发前去掉。
+
+## 命名约定
+
+YAML 配置、返回给 Agent 的结果信封、OPA `input`（含全部 `facts`）、策略义务和策略数据使用小驼峰；审计日志、Prometheus 指标和 Webhook 通知使用 snake_case，便于 SIEM、ClickHouse 和告警系统直接消费。拒因码是稳定取值，不随字段命名变化。
+
+## 策略分层
+
+1. **平台红线**（`internal/policy/platform.rego`）：生产环境破坏性命令、管道送入解释器、无 WHERE 的 UPDATE / DELETE、生产 DDL、只读工具里的写 SQL、读取 K8s Secret。
+2. **环境与资产**（`environment.rego`，数据来自 `data.settings.environment`）：封网窗口、夜间禁写、P0 资产会签。
+3. **租户 RBAC**（`read.rego`）：默认拒绝的工具与命名空间白名单、主体环境限制。
+4. **自定义与插件**：`package airlock.custom.<name>` 模块，以及插件 Rego。示例 `config/policy/command_grants.rego` 用模板授权 Shell 命令：按角色、环境、资产通配符、程序、子命令、参数模式和允许的 flag 匹配；只接受单条简单命令（不允许链式、管道、重定向、子 Shell、通配符或环境变量覆盖）。
+
+合并规则：取最严格的决策；输出上限取最小，会签人数取最大，脱敏级别取最严格，冲突的强制参数直接拒绝；未知的 Obligation 字段视为策略错误并拒绝。策略可来自目录或签名 Bundle（必须验签），失败时保留旧策略。Shadow 策略只记录差异，不影响结果。环境以资产库为准，不采信模型传入的 `env`。
+
+## 两阶段审批
+
+状态：`planned → approved / rejected / expired → executing → succeeded / failed / unknown`。`plan_hash` 绑定工具、规范化参数、目标指纹和策略版本，任一变化即作废。请求人不能审批自己的计划；会签需要不同审批人，并可要求审批角色。紧急破窗需要 `break-glass` 角色和理由，会通知所有渠道。`unknown` 不会自动重试，由 Reconciler 通过 MCP 工具声明的 `statusTool` 或人工 `resolve` 收敛（`GET /approvals?state=unknown` 或 `airlock approval list --state unknown` 查看积压）。MCP 写工具可以声明 `dryRunTool` 或 `dryRunArgs`，策略要求 `dryRunFirst` 时据此生成预览；未声明则拒绝创建计划。SQL 存储以版本号做 CAS，多副本并发领取同一计划只有一个成功。
+
+## 信任边界
+
+- 身份来自凭据（Token、OIDC、客户端证书），每个 HTTP 请求单独解析；stdio 使用配置的固定身份。
+- 下游凭据只在调用期间以租约形式存在，不进入参数、审计或结果。Vault 动态租约在调用结束时撤销。
+- 下游返回内容一律视为不可信数据，以 `untrusted_tool_output` 信封返回（`kind`、`tool`、`traceId`、`data`，必要时附 `redactionsApplied`、`truncated`、`injectionSuspected`）。
+- 本地 MCP 子进程环境变量清空，可置于独立命名空间（无网络）并受 seccomp 限制。文件系统视图由 `wrapper`（bwrap）或容器运行时提供。
+- 热加载可以更新工具、资源、提示词、资产、策略、锁指纹和后端。新的锁指纹会先和下游实际描述比对，不一致则拒绝重载。新增或修改的后端在切换前建好连接；被替换的旧连接留出宽限期（至少 30 秒），让在途请求完成后再关闭。只有插件变更仍需重启，因为 Hook 是独立进程。
+- 运行时快照（`internal/app/runtime.go`）一起持有目录、连接器、执行控制和提示词，随 `atomic.Pointer` 整体切换。热路径只读 map，取执行控制时没有内存分配。
+
+## 已知边界
+
+- PostgreSQL 存储使用与 SQLite 相同的 SQL 和 CAS 逻辑，自动化测试只在 SQLite 上执行（含双连接并发领取）。接入生产库前请做一次集成验证。
+- Vault、OIDC、ClickHouse 和飞书等外部系统用协议级的假服务测试，没有连接真实服务。
+- KMS / STS 通过凭据助手命令接入（`secrets.exec`），没有内置云厂商 SDK。
+- 流式重叠窗口用于网关内的文本分块处理。下游 MCP 结果目前是整块返回的，所以还没有 SSE 透传场景。
+
+## HTTP 接入层
+
+HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的日志会写到 stdout）。中间件包括 panic 恢复和基于 `slog` 的访问日志（只记录路由模板、状态码和耗时）。路由分组：
+
+- `/healthz`、`/readyz`：探针。
+- `/mcp`：Agent 认证，1 MB 请求体上限，剥离原始 `Authorization` 头，再交给 SDK 的 Streamable HTTP 处理器。
+- `/approvals`、`/admin`：独立认证，`http.NewCrossOriginProtection` 跨站防护，按主体分别限流，`Cache-Control: no-store`。
+
+参数统一用 `ShouldBindUri` / `ShouldBindWith` / `ShouldBindQuery` 校验。JSON 绑定器基于 `encoding/json/v2` 并拒绝未知字段，校验失败返回脱敏的 `{"error","message"}`。
+
+无状态 HTTP 模式下，客户端可通过 `X-Airlock-Session` 头（8 到 128 位，字符限 `[A-Za-z0-9._-]`）在多次请求间保持同一个假名会话。会话按调用主体隔离；不带这个头时，每个请求使用一次性会话，假名不会跨请求关联。
+
+## MCP 连接器
+
+- **指纹校验缓存**：一次校验在 `schemaCheckSeconds`（默认 30 秒）内有效，并发调用通过 `singleflight` 共用同一次 `tools/list`。收到下游的 `tools/list_changed` 通知时立即重新校验；后台也会低频巡检。设为 `-1` 则每次调用都校验。
+- **漂移暂停与多副本同步**：发现漂移后暂停整个 server（该 server 的所有工具调用都返回 `tool_paused`），并通过 `DriftStore` 广播：配置 Redis 时写入 `airlock:drift:<server>` 并在 `airlock:drift` 频道发布，其他副本收到后立即暂停同一 server；新启动的副本也会读取现有标记。标记记录它针对的锁定指纹，锁文件更新后旧标记自动作废并清除；管理员复核后可调用 `POST /admin/servers/{server}/resume` 清除标记，仍在漂移的工具会在下次校验时再次暂停。
+- **进度转发**：Agent 请求带 `progressToken` 时，连接器给下游发一个网关生成的 token，并把下游的 `notifications/progress` 经出口脱敏后转发给 Agent。SDK 会先交付响应、后处理排在它前面的通知，所以 token 在调用结束后再保留 2 秒，以免丢掉最后几条进度。
+- **并发与会话**：并发槽位由 `maxConcurrency` 配置（默认 32）。下游返回的 JSON-RPC 错误、单个 HTTP 请求超时都不会关闭共享会话；只有连接真正断开，或 stdio 子进程在超时后被强制结束时，才会重建会话。
+- **按调用注入凭据**：HTTP MCP 后端把当次调用的 `SecretLease` 放进该请求的认证头，覆盖静态 `secretEnv`。规则可以设置 `secretRef`，让同一个下游的读规则用只读 Token、写规则用写 Token。写凭据只在审批通过、进入执行时才申请。
+- **熔断器**：每个后端一个三态熔断器（`circuitBreaker: {failureThreshold, openSeconds, halfOpenMaxCalls}`，默认 5 / 30 / 1）。只有传输失败、超时和 HTTP 5xx 计数；下游正常返回的工具错误不计数。打开后直接返回 `backend_unavailable`，不占并发槽位；冷却后放行试探调用，成功即关闭。只作用于 `tools/call`。
+- **响应上限**：`maxResponseBytes`（默认 16 MiB）。超过上限的响应直接报错，不会把网关内存撑爆。
+
+## 密码学
+
+- **取证库**：用 HPKE（ML-KEM-768 + X25519，HKDF-SHA256，AES-256-GCM）封装，`trace_id` 作为 info 绑定到记录上。网关只持有公钥；`airlock audit keygen` 生成密钥对，`audit decrypt --private-key` 离线解密。
+- **策略 Bundle**：配置 `policy.mldsaPublicKeyFile` 后，除 OPA 自带的 RS256 签名外，还要求 `<bundleUrl>.mldsa` 处有有效的 ML-DSA-65 分离签名，两者都通过才接受。`policy build --mldsa-key` 和 `control-plane serve --mldsa-key` 负责生成这个签名。
+- **假名**：每个实体类型（IP、主机、邮箱）的 HMAC 密钥由会话盐经 HKDF 单独派生。
+- **ID**：`trace_id`、计划 ID 都使用按时间排序的 UUIDv7。
+- **内存擦除**：以 `GOEXPERIMENT=runtimesecret` 构建时，凭据签发在 `runtime/secret.Do` 内执行，返回后擦除用过的栈和寄存器（linux/amd64、linux/arm64）。默认构建只清零网关持有的字节缓冲；已转为 `string` 的值无法原地清零。
+- **日志**：设置 `logFile` 后，通过 `slog.NewMultiHandler` 同时写入 stderr 和该文件。
+
+## 诊断
+
+被拒绝或失败的工具调用在 `structuredContent` 中返回稳定的拒因码（如 `schema_validation_failed`、`change_window_closed`、`requires_approval`、`namespace_not_allowed`、`backend_unavailable`）、修复提示和 `retryable`，让 Agent 区分该改参数、等待还是放弃。拒因码不暴露 Rego 规则或内部错误。
+
+`airlock check` 在上线前检查配置、凭据、策略、下游、状态存储和可写路径，失败时退出码非零，可用 `--json` 接入 CI。
+
+`metrics.listen` 在独立端口提供 Prometheus `/metrics`（可用 Bearer 保护），包括工具调用、审计事件、break-glass、审计写入失败、`unknown` 计划数和各后端熔断状态。告警规则模板在 `deploy/alerts.prometheus.yaml`。
+
+`audit.flightRecorder` 启用 `runtime/trace.FlightRecorder`，在内存中保留最近约 10 秒的运行轨迹。调用超过 `latencyMs`，或以 `error`、`schema_paused`、`launch_failed_or_unknown`、`audit_failed` 结束时，把轨迹快照写入目录（每分钟最多一次），可用 `go tool trace` 分析。
+
+性能基线见 [benchmark.md](benchmark.md)。

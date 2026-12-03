@@ -1,0 +1,160 @@
+package approval
+
+import (
+	"database/sql"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func sealedStore(t *testing.T, driver, dsn, key string, require bool) *SQL {
+	t.Helper()
+	s, err := OpenSQL(t.Context(), driver, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	var sealer *Sealer
+	if key != "" {
+		if sealer, err = ParseEncryptionKey(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Encrypt(sealer, require); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func rawDocument(t *testing.T, db *sql.DB, q func(string) string, id string) string {
+	t.Helper()
+	var doc string
+	if err := db.QueryRow(q(`SELECT document FROM airlock_plans WHERE id = $1`), id).Scan(&doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
+func setDocument(t *testing.T, s *SQL, id, doc string) {
+	t.Helper()
+	if _, err := s.db.Exec(s.q(`UPDATE airlock_plans SET document = $1 WHERE id = $2`), doc, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+var (
+	keyA = strings.Repeat("11", 32)
+	keyB = strings.Repeat("22", 32)
+)
+
+// testEncryptedDocuments covers the at-rest guarantees on one database.
+func testEncryptedDocuments(t *testing.T, driver, dsn string) {
+	s := sealedStore(t, driver, dsn, keyA, true)
+	secret := "password=hunter2-" + time.Now().Format(time.RFC3339Nano)
+	a, err := s.Create(Plan{Owner: "agent", Tool: "db.migrate", Args: map[string]any{"sql": secret}, Expires: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.Create(Plan{Owner: "agent", Tool: "db.migrate", Args: map[string]any{"sql": "other"}, Expires: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	docA := rawDocument(t, s.db, s.q, a.ID)
+	if !strings.HasPrefix(docA, sealPrefix) || strings.Contains(docA, "hunter2") || strings.Contains(docA, "db.migrate") || strings.Contains(docA, "agent") {
+		t.Fatalf("document not encrypted at rest: %.80s", docA)
+	}
+	if got, err := s.Get(a.ID); err != nil || got.Args["sql"] != secret {
+		t.Fatalf("round trip: %v %v", got.Args, err)
+	}
+	// Two records never share a salt or ciphertext.
+	if again, _ := s.sealer.Seal(a.ID, []byte("x")); again == docA {
+		t.Fatal("salt reused")
+	}
+
+	// Tampering with one byte fails the GCM tag.
+	tampered := []byte(docA)
+	tampered[len(tampered)-5] ^= 'A' ^ 'B'
+	setDocument(t, s, a.ID, string(tampered))
+	if _, err := s.Get(a.ID); err == nil {
+		t.Fatal("tampered document opened")
+	}
+	// Moving plan B's document onto plan A fails the plan-ID binding (AAD).
+	setDocument(t, s, a.ID, rawDocument(t, s.db, s.q, b.ID))
+	if _, err := s.Get(a.ID); err == nil {
+		t.Fatal("document moved to another plan opened")
+	}
+	setDocument(t, s, a.ID, docA)
+	if _, err := s.Get(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Another key cannot open it.
+	wrong := sealedStore(t, driver, dsn, keyB, false)
+	if _, err := wrong.Get(a.ID); err == nil {
+		t.Fatal("wrong key opened the document")
+	}
+	if _, err := wrong.List(Filter{}); err == nil {
+		t.Fatal("wrong key listed documents")
+	}
+	// Without a key an encrypted document is unreadable, never misparsed.
+	if _, err := sealedStore(t, driver, dsn, "", false).Get(a.ID); err == nil {
+		t.Fatal("encrypted document read without a key")
+	}
+}
+
+func TestEncryptedDocumentsSQLite(t *testing.T) {
+	testEncryptedDocuments(t, "sqlite", filepath.Join(t.TempDir(), "plans.db"))
+}
+
+// TestEncryptedDocumentsPostgres runs against AIRLOCK_TEST_POSTGRES_DSN.
+func TestEncryptedDocumentsPostgres(t *testing.T) {
+	dsn := os.Getenv("AIRLOCK_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("set AIRLOCK_TEST_POSTGRES_DSN to run against PostgreSQL")
+	}
+	testEncryptedDocuments(t, "pgx", dsn)
+}
+
+func TestPlaintextDocumentsAndRequireEncryption(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "plans.db")
+	plain := sealedStore(t, "sqlite", path, "", false)
+	old, err := plain.Create(Plan{Owner: "agent", Args: map[string]any{"replicas": 3}, Expires: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc := rawDocument(t, plain.db, plain.q, old.ID); !strings.HasPrefix(doc, "{") {
+		t.Fatalf("development store should keep JSON: %.40s", doc)
+	}
+	// Turning a key on keeps old plaintext plans readable (migration) and
+	// encrypts everything written from then on.
+	keyed := sealedStore(t, "sqlite", path, keyA, false)
+	if _, err := keyed.Get(old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keyed.Approve(old.ID, Reviewer{Subject: "r"}); err == nil {
+		t.Fatal("plan without NeedsApproval was approved")
+	}
+	fresh, _ := keyed.Create(Plan{Owner: "agent", Expires: time.Now().Add(time.Hour)})
+	if doc := rawDocument(t, keyed.db, keyed.q, fresh.ID); !strings.HasPrefix(doc, sealPrefix) {
+		t.Fatal("new document not encrypted once a key is set")
+	}
+	// requireEncryption refuses plaintext documents and a missing key.
+	strict := sealedStore(t, "sqlite", path, keyA, true)
+	if _, err := strict.Get(old.ID); err == nil {
+		t.Fatal("plaintext document accepted under requireEncryption")
+	}
+	s, err := OpenSQL(t.Context(), "sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Encrypt(nil, true); err == nil {
+		t.Fatal("requireEncryption without a key accepted")
+	}
+	for _, bad := range []string{"short", strings.Repeat("zz", 32), strings.Repeat("11", 31)} {
+		if _, err := ParseEncryptionKey(bad); err == nil {
+			t.Errorf("key %q accepted", bad)
+		}
+	}
+}

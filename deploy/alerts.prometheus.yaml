@@ -1,0 +1,50 @@
+# Prometheus alert rules for airlock. Metric names are those the gateway
+# exports on its metrics listener (metrics.listen), verified by tests.
+groups:
+  - name: airlock-security
+    rules:
+      - alert: AirlockToolPausedAfterDrift
+        expr: increase(airlock_audit_events_total{result="schema_paused"}[10m]) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: A downstream tool descriptor changed and the tool was paused
+          description: Possible tool poisoning or an unreviewed upgrade. Review the change with `airlock capability sync --diff` before re-pinning.
+      - alert: AirlockBreakGlassUsed
+        expr: increase(airlock_approval_break_glass_total[5m]) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: A plan was approved with break-glass
+          description: Emergency approval bypassed the quorum. Start the post-incident compliance review.
+      - alert: AirlockAuditWriteFailing
+        expr: increase(airlock_audit_write_failures_total[5m]) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: Audit events cannot be written
+          description: With auditFailure=block the gateway withholds results; with warn it is running without a complete audit trail.
+      - alert: AirlockUnknownPlansBacklog
+        expr: max_over_time(airlock_plans_unknown[15m]) > 0
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: Plans with an unknown execution outcome are not being reconciled
+          description: Check the downstream and settle them with `airlock approval resolve`.
+      - alert: AirlockServerCircuitOpen
+        expr: max by (server) (airlock_server_circuit_state) == 2
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Circuit open for MCP server {{ $labels.server }}"
+          description: The server failed repeatedly; calls to it fail fast until a half-open trial succeeds.
+      - alert: AirlockDenialSpike
+        expr: sum(rate(airlock_audit_events_total{decision="deny"}[5m])) > 5 * sum(rate(airlock_audit_events_total{decision="deny"}[1h] offset 1d))
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: Policy denials are far above the usual rate
+          description: An agent may be probing for allowed operations or stuck retrying a denied call.
+      - alert: AirlockPromptInjectionSuspected
+        expr: sum by (tool) (increase(airlock_egress_injection_suspected_total[10m])) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "Tool output from {{ $labels.tool }} looks like prompt injection"
+          description: Check the downstream data source; set the blockPromptInjection obligation to withhold such output.

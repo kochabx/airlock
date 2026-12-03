@@ -1,0 +1,96 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"time"
+	"uuid"
+
+	"airlock/internal/approval"
+	"airlock/internal/audit"
+	"airlock/internal/connector"
+)
+
+// Background work: drift watching and sweeps, Lark card actions, and the
+// admin resume of drift-paused servers.
+
+// watchDrift pauses a server as soon as another replica reports drift on
+// one of its current pins. It reconnects when the subscription drops.
+func (gw *Gateway) watchDrift(ctx context.Context) {
+	for ctx.Err() == nil {
+		err := gw.drift.Watch(ctx, func(mark connector.DriftMark) {
+			source, ok := gw.rt().downstreams[mark.Server]
+			if !ok || source.Pins()[mark.Tool] != mark.Expected || source.Paused() {
+				return
+			}
+			source.PauseServer()
+			gw.logger.Warn("server paused after drift reported by another replica", "server", mark.Server, "tool", mark.Tool)
+		})
+		if err != nil {
+			gw.logger.Warn("drift subscription failed; retrying", "error", err)
+			select {
+			case <-ctx.Done():
+			case <-time.After(5 * time.Second):
+			}
+		}
+	}
+}
+
+// ResumeServer clears the shared drift marks for a server and lets its
+// tools be verified again: still-drifting tools pause again on next use.
+func (gw *Gateway) ResumeServer(ctx context.Context, server string) error {
+	source, ok := gw.rt().downstreams[server]
+	if !ok {
+		return fmt.Errorf("unknown server %q", server)
+	}
+	if err := gw.drift.Clear(ctx, server); err != nil {
+		return err
+	}
+	source.SetPins(maps.Clone(source.Pins()))
+	gw.logger.Warn("server resumed by an administrator", "server", server)
+	return nil
+}
+
+func (gw *Gateway) startBackground(ctx context.Context) {
+	ctx, gw.cancel = context.WithCancel(context.WithoutCancel(ctx))
+	gw.bgctx = ctx
+	run := func(f func(context.Context)) {
+		gw.background.Go(func() { f(ctx) })
+	}
+	run(gw.loader.Run)
+	run(gw.Plane.WatchSignals)
+	run(func(ctx context.Context) { gw.Plane.WatchFiles(ctx, gw.cfg.Files(), 10*time.Second) })
+	reconciler := approval.Reconciler{Store: gw.Plans, Status: gw.status, Interval: time.Duration(gw.cfg.Approval.ReconcileSeconds) * time.Second, Logger: gw.logger}
+	run(reconciler.Run)
+	run(gw.watchDrift)
+	run(approval.Expirer{Store: gw.Plans, Interval: planExpirySweep, Logger: gw.logger}.Run)
+	if gw.lark != nil {
+		run(func(ctx context.Context) {
+			if err := gw.lark.Listen(ctx, gw.larkApp); err != nil && ctx.Err() == nil {
+				gw.logger.Error("lark card callbacks stopped", "error", err)
+			}
+		})
+	}
+}
+
+// alertSink wraps the audit sink so it can live in an atomic.Value.
+type alertSink struct{ audit.Sink }
+
+// driftAlert records a pin mismatch found outside a call (list_changed
+// notification or background sweep) as a warning and an audit event.
+func (gw *Gateway) driftAlert(backend string) func(tool, expected, actual string) {
+	return func(tool, expected, actual string) {
+		gw.logger.Warn("downstream tool paused after descriptor drift", "server", backend, "tool", tool, "expected", expected, "actual", actual)
+		sink, _ := gw.alerts.Load().(alertSink)
+		if sink.Sink == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		event := audit.Event{Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: "airlock", Agent: "airlock", Tool: backend + "/" + tool, Decision: "deny", Reason: "descriptor_drift", Result: "schema_paused"}
+		if err := sink.Write(ctx, event); err != nil {
+			gw.logger.Warn("drift alert audit write failed", "server", backend, "tool", tool)
+		}
+	}
+}

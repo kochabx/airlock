@@ -1,0 +1,27 @@
+# MCP-first gateway for Kubernetes: one MCP server, per-call read or write tokens, Headless API
+# approval for writes, egress redaction and audit, no duplicated RBAC.
+principal: platform-default
+agent: platform-default
+environment: production
+listen: 0.0.0.0:8080
+identities:
+  - {tokenEnv: AIRLOCK_OBSERVER_TOKEN, subject: observer-agent, tenant: platform, roles: [observer]}
+  - {tokenEnv: AIRLOCK_SRE_TOKEN, subject: sre-agent, tenant: platform, roles: [sre]}
+reviewers:
+  - {tokenEnv: AIRLOCK_REVIEWER_TOKEN, subject: oncall, roles: [sre, break-glass]}
+serversFile: servers.k8s-mcp.example.yaml
+capabilitiesFile: capabilities.k8s-mcp.example.yaml
+namespaces: [default]
+auditStderr: true
+auditFailure: block
+# Short-lived ServiceAccount tokens through the TokenRequest API. With Vault's
+# Kubernetes secrets engine, use secretRef: vault:kubernetes/creds/k8s-ro#service_account_token instead.
+secrets:
+  exec:
+    k8s-ro: [/opt/airlock/bin/token-helper.sh, k8s-ro, 10m]
+    k8s-rw: [/opt/airlock/bin/token-helper.sh, k8s-rw, 5m]
+approval:
+  store: sqlite
+  path: /var/lib/airlock/plans.db
+  notify:
+    - {type: webhook, urlEnv: AIRLOCK_APPROVAL_WEBHOOK}

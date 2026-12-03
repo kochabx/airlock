@@ -1,0 +1,77 @@
+{
+  "settings": {
+    "environment": {
+      "criticalQuorum": 2,
+      "freezes": [],
+      "nightWriteBlock": {
+        "environments": [
+          "prod",
+          "production"
+        ],
+        "startHour": 23,
+        "endHour": 6,
+        "timezone": "UTC"
+      }
+    },
+    "commandGrants": [
+      {
+        "roles": [
+          "sre"
+        ],
+        "environments": [
+          "staging"
+        ],
+        "assetGlob": "*-stg-*",
+        "program": "systemctl",
+        "subcommands": [
+          "status",
+          "is-active",
+          "restart"
+        ],
+        "argPatterns": [
+          "*.service"
+        ],
+        "flags": [
+          "q"
+        ],
+        "longFlags": [
+          "no-pager"
+        ],
+        "effect": "allow"
+      },
+      {
+        "roles": [
+          "sre"
+        ],
+        "environments": [
+          "production"
+        ],
+        "assetGlob": "orders-prod-*",
+        "program": "systemctl",
+        "subcommands": [
+          "restart"
+        ],
+        "argPatterns": [
+          "orders*.service"
+        ],
+        "effect": "require_approval"
+      },
+      {
+        "program": "uptime",
+        "effect": "allow"
+      },
+      {
+        "program": "journalctl",
+        "flags": [
+          "n"
+        ],
+        "longFlags": [
+          "no-pager",
+          "since"
+        ],
+        "argPatterns": [],
+        "effect": "allow"
+      }
+    ]
+  }
+}

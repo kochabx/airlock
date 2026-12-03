@@ -1,0 +1,140 @@
+# Layer 1: platform guardrails. Nothing below this layer can relax them.
+package airlock.platform
+
+import rego.v1
+
+default decision := {"decision": "allow", "reasons": [], "obligations": {}}
+
+decision := {"decision": "deny", "reasons": sort([r | some r in reasons]), "obligations": {}} if count(reasons) > 0
+
+prod if lower(input.env) in {"prod", "production"}
+
+destructive_programs := {
+	"rm", "dd", "shred", "wipefs", "fdisk", "sfdisk", "parted", "mkswap",
+	"reboot", "shutdown", "halt", "poweroff", "init", "telinit",
+}
+
+destructive(p) if p in destructive_programs
+
+destructive(p) if startswith(p, "mkfs")
+
+sensitive_path(t) if startswith(t, "/etc/")
+
+sensitive_path(t) if startswith(t, "/boot/")
+
+sensitive_path(t) if startswith(t, "/dev/sd")
+
+sensitive_path(t) if startswith(t, "/dev/nvme")
+
+sensitive_path(t) if startswith(t, "/proc/sys")
+
+reasons contains "prod_destructive_command" if {
+	prod
+	some p in input.facts.shell.programs
+	destructive(p)
+}
+
+reasons contains "pipe_to_interpreter" if input.facts.shell.pipesToInterpreter
+
+reasons contains "prod_interpreter" if {
+	prod
+	input.facts.shell.hasInterpreter
+}
+
+reasons contains "prod_env_override" if {
+	prod
+	input.facts.shell.hasEnvOverride
+}
+
+reasons contains "sensitive_redirect" if {
+	some t in input.facts.shell.redirectTargets
+	sensitive_path(t)
+}
+
+reasons contains "unbounded_sql_write" if {
+	input.facts.sql.statementType in {"UPDATE", "DELETE"}
+	not input.facts.sql.hasWhere
+}
+
+reasons contains "prod_ddl" if {
+	prod
+	input.facts.sql.statementType == "DDL"
+}
+
+reasons contains "read_tool_mutates" if {
+	input.risk == "read"
+	input.facts.sql
+	not input.facts.sql.readOnly
+}
+
+reasons contains "secret_read" if {
+	input.facts.k8s.resource == "secrets"
+	input.facts.k8s.verb in {"get", "list", "watch"}
+}
+
+# Container escapes through manifests or patches (any environment).
+reasons contains "privileged_container" if input.facts.k8s_manifest.privileged
+
+reasons contains "host_namespace" if input.facts.k8s_manifest.hostNetwork
+
+reasons contains "host_namespace" if input.facts.k8s_manifest.hostPID
+
+reasons contains "host_namespace" if input.facts.k8s_manifest.hostIPC
+
+reasons contains "sensitive_host_path" if {
+	some p in input.facts.k8s_manifest.hostPaths
+	sensitive_host_path(p)
+}
+
+reasons contains "dangerous_capability" if {
+	some c in input.facts.k8s_manifest.addedCapabilities
+	c in dangerous_capabilities
+}
+
+# An empty path means the hostPath could not be read: treat it as sensitive.
+sensitive_host_path(p) if p in {"", "/"}
+
+sensitive_host_path(p) if {
+	some dir in sensitive_host_dirs
+	p == dir
+}
+
+sensitive_host_path(p) if {
+	some dir in sensitive_host_dirs
+	startswith(p, concat("", [dir, "/"]))
+}
+
+sensitive_host_dirs := {
+	"/etc", "/root", "/home", "/boot", "/dev", "/proc", "/sys",
+	"/var/run", "/run", "/var/lib/kubelet", "/var/lib/docker", "/var/lib/containerd",
+	"/var/log", "/usr", "/bin", "/sbin", "/lib",
+}
+
+dangerous_capabilities := {
+	"ALL", "SYS_ADMIN", "SYS_PTRACE", "SYS_MODULE", "SYS_RAWIO", "SYS_BOOT",
+	"NET_ADMIN", "DAC_READ_SEARCH", "BPF", "PERFMON", "MAC_ADMIN",
+}
+
+# A PromQL/LogQL selector that can match every series scans the whole
+# monitoring database.
+reasons contains "unbounded_query" if input.facts.query.unboundedRegex
+
+# Redis: commands that wipe data, run arbitrary code, reconfigure or
+# replicate the server, or stall its single main thread.
+redis := input.facts.redis
+
+redis_dangerous_commands := {
+	"KEYS", "FLUSHALL", "FLUSHDB", "SWAPDB", "EVAL", "EVALSHA", "EVAL_RO", "EVALSHA_RO", "FCALL", "FCALL_RO",
+	"DEBUG", "SHUTDOWN", "SLAVEOF", "REPLICAOF", "FAILOVER", "MODULE", "MONITOR", "SAVE", "SYNC", "PSYNC", "MIGRATE",
+}
+
+reasons contains "redis_dangerous_command" if redis.command in redis_dangerous_commands
+
+reasons contains "redis_admin_command" if redis.isAdmin
+
+reasons contains "redis_blocking_command" if redis.isBlocking
+
+reasons contains "read_tool_mutates" if {
+	input.risk == "read"
+	redis.isWrite
+}

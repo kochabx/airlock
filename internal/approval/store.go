@@ -1,0 +1,376 @@
+// Package approval implements the two-phase plan/approve/execute state machine.
+package approval
+
+import (
+	"crypto/sha256"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+	"uuid"
+
+	"airlock/internal/broker"
+)
+
+type State string
+
+const (
+	Planned   State = "planned"
+	Approved  State = "approved"
+	Rejected  State = "rejected"
+	Expired   State = "expired"
+	Executing State = "executing"
+	Succeeded State = "succeeded"
+	Failed    State = "failed"
+	Unknown   State = "unknown" // outcome uncertain; never retried automatically
+)
+
+// Claimed reports whether execution has started.
+func (s State) Claimed() bool {
+	return s == Executing || s == Succeeded || s == Failed || s == Unknown
+}
+
+// Reviewer is an authenticated approver.
+type Reviewer struct {
+	Subject string
+	Roles   []string
+}
+
+type Approval struct {
+	Subject string    `json:"subject"`
+	At      time.Time `json:"at"`
+}
+
+type Plan struct {
+	ID               string
+	TraceID          string
+	Owner            string
+	Tool             string
+	Impact           string
+	Args             map[string]any
+	Hash             string
+	PolicyVersion    string
+	Created          time.Time
+	Expires          time.Time
+	NeedsApproval    bool
+	Quorum           int
+	ApproverRoles    []string
+	DryRun           string
+	State            State
+	Approvals        []Approval
+	BreakGlass       bool
+	BreakGlassReason string
+	ExecutionID      string
+	Result           any
+	Connector        string
+	// Requester is the identity the plan was created under (no session), so
+	// an approved plan can be executed in the background as its owner.
+	Requester *broker.Principal `json:",omitzero"`
+	// LarkMessageID is the approval card to update in place.
+	LarkMessageID string `json:",omitzero"`
+}
+
+// ApprovedBy lists the subjects who approved the plan.
+func (p Plan) ApprovedBy() []string {
+	out := make([]string, 0, len(p.Approvals))
+	for _, a := range p.Approvals {
+		out = append(out, a.Subject)
+	}
+	return out
+}
+
+// Hash binds a plan to its tool, canonical arguments, target and policy version,
+// so any drift between approval and execution invalidates it.
+func Hash(tool string, args map[string]any, target, policyVersion string) (string, error) {
+	raw, err := json.Marshal(map[string]any{"tool": tool, "args": args, "target": target, "policy_version": policyVersion}, json.Deterministic(true))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(raw)), nil
+}
+
+var (
+	ErrUnavailable = errors.New("plan missing or expired")
+	ErrTransition  = errors.New("plan is not in a state that allows this action")
+	ErrSelfReview  = errors.New("requester cannot review their own plan")
+	ErrRole        = errors.New("reviewer lacks a required approver role")
+)
+
+// Filter selects plans for review queues and reconciliation.
+type Filter struct {
+	State State
+	Owner string
+	Tool  string
+	Limit int // default 100, at most 200
+}
+
+func (f Filter) match(p Plan) bool {
+	return (f.State == "" || p.State == f.State) && (f.Owner == "" || p.Owner == f.Owner) && (f.Tool == "" || p.Tool == f.Tool)
+}
+
+func (f Filter) limit() int {
+	switch {
+	case f.Limit <= 0:
+		return 100
+	case f.Limit > 200:
+		return 200
+	}
+	return f.Limit
+}
+
+type Store interface {
+	Create(Plan) (Plan, error)
+	Get(id string) (Plan, error)
+	// Approve records one approval; the plan becomes Approved at its quorum.
+	Approve(id string, reviewer Reviewer) (Plan, error)
+	Reject(id string, reviewer Reviewer) error
+	// BreakGlass approves an emergency plan without quorum and flags it for review.
+	BreakGlass(id string, reviewer Reviewer, reason string) (Plan, error)
+	// Claim atomically moves an executable plan with a matching hash to Executing.
+	Claim(id, owner, hash string) (Plan, error)
+	Complete(id string, state State, executionID string, result any) error
+	// Resolve settles an Unknown plan after reconciliation.
+	Resolve(id string, state State, executionID string) error
+	// List returns plans matching every non-empty filter field, oldest first.
+	List(filter Filter) ([]Plan, error)
+	// Abort fails an approved plan that background execution could not
+	// start (policy changed, plan drift); nothing ran downstream.
+	Abort(id string, result any) (Plan, error)
+	// SetLarkMessage records the approval card of a plan.
+	SetLarkMessage(id, messageID string) error
+	// Expire moves planned and approved plans past their expiry to Expired
+	// and returns the plans this call moved. Each plan is returned by exactly
+	// one call, even with several replicas sharing the store.
+	Expire(now time.Time) ([]Plan, error)
+}
+
+// expirable reports whether a plan should become Expired at now.
+func expirable(p Plan, now time.Time) bool {
+	return (p.State == Planned || p.State == Approved) && !now.Before(p.Expires)
+}
+
+// review applies an approval decision to a plan in memory; stores call it
+// inside their own transaction so the rules stay identical.
+func review(plan *Plan, reviewer Reviewer, now time.Time) error {
+	if plan.State != Planned || !plan.NeedsApproval || reviewer.Subject == "" {
+		return ErrTransition
+	}
+	if reviewer.Subject == plan.Owner {
+		return ErrSelfReview
+	}
+	if len(plan.ApproverRoles) > 0 && !slices.ContainsFunc(reviewer.Roles, func(r string) bool { return slices.Contains(plan.ApproverRoles, r) }) {
+		return ErrRole
+	}
+	if slices.Contains(plan.ApprovedBy(), reviewer.Subject) {
+		return errors.New("reviewer already approved this plan")
+	}
+	plan.Approvals = append(plan.Approvals, Approval{Subject: reviewer.Subject, At: now})
+	if len(plan.Approvals) >= max(1, plan.Quorum) {
+		plan.State = Approved
+	}
+	return nil
+}
+
+func breakGlass(plan *Plan, reviewer Reviewer, reason string, now time.Time) error {
+	if plan.State != Planned || reviewer.Subject == "" || reason == "" {
+		return ErrTransition
+	}
+	if reviewer.Subject == plan.Owner {
+		return ErrSelfReview
+	}
+	plan.State, plan.BreakGlass, plan.BreakGlassReason = Approved, true, reason
+	plan.Approvals = append(plan.Approvals, Approval{Subject: reviewer.Subject, At: now})
+	return nil
+}
+
+func claimable(plan Plan, owner, hash string) error {
+	if plan.Owner != owner || plan.Hash != hash {
+		return errors.New("plan does not match the request")
+	}
+	if plan.State == Approved || (plan.State == Planned && !plan.NeedsApproval) {
+		return nil
+	}
+	return ErrTransition
+}
+
+func abort(p *Plan, result any) error {
+	if p.State != Approved {
+		return ErrTransition
+	}
+	p.State, p.Result = Failed, result
+	return nil
+}
+
+func finalState(state State) bool { return state == Succeeded || state == Failed || state == Unknown }
+
+const capacity = 4096
+
+type Memory struct {
+	mu    sync.Mutex
+	plans map[string]Plan
+	grantMemory
+}
+
+func NewMemory() *Memory { return &Memory{plans: make(map[string]Plan)} }
+
+func (m *Memory) Create(plan Plan) (Plan, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	for id, p := range m.plans {
+		if now.After(p.Expires) && !p.State.Claimed() {
+			delete(m.plans, id)
+		}
+	}
+	if len(m.plans) >= capacity {
+		return Plan{}, errors.New("plan capacity reached")
+	}
+	plan.ID, plan.State, plan.Created = uuid.NewV7().String(), Planned, now
+	m.plans[plan.ID] = plan
+	return plan, nil
+}
+
+func (m *Memory) Get(id string) (Plan, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.active(id)
+}
+
+// active returns a live plan. Expiry applies only before execution starts.
+func (m *Memory) active(id string) (Plan, error) {
+	plan, ok := m.plans[id]
+	if !ok {
+		return Plan{}, ErrUnavailable
+	}
+	// An expired plan is unavailable at once; the expiry sweep (Expire)
+	// records the transition, so it is reported exactly once.
+	if !plan.State.Claimed() && !time.Now().Before(plan.Expires) {
+		return Plan{}, ErrUnavailable
+	}
+	return plan, nil
+}
+
+func (m *Memory) Expire(now time.Time) ([]Plan, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Plan
+	for id, plan := range m.plans {
+		if expirable(plan, now) {
+			plan.State = Expired
+			m.plans[id] = plan
+			out = append(out, plan)
+		}
+	}
+	slices.SortFunc(out, func(a, b Plan) int { return a.Created.Compare(b.Created) })
+	return out, nil
+}
+
+func (m *Memory) update(id string, apply func(*Plan) error) (Plan, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	plan, err := m.active(id)
+	if err != nil {
+		return Plan{}, err
+	}
+	if err := apply(&plan); err != nil {
+		return Plan{}, err
+	}
+	m.plans[id] = plan
+	return plan, nil
+}
+
+func (m *Memory) Approve(id string, reviewer Reviewer) (Plan, error) {
+	return m.update(id, func(p *Plan) error { return review(p, reviewer, time.Now()) })
+}
+
+func (m *Memory) Reject(id string, reviewer Reviewer) error {
+	_, err := m.update(id, func(p *Plan) error {
+		if p.State != Planned || !p.NeedsApproval || reviewer.Subject == "" {
+			return ErrTransition
+		}
+		if reviewer.Subject == p.Owner {
+			return ErrSelfReview
+		}
+		p.State = Rejected
+		return nil
+	})
+	return err
+}
+
+func (m *Memory) BreakGlass(id string, reviewer Reviewer, reason string) (Plan, error) {
+	return m.update(id, func(p *Plan) error { return breakGlass(p, reviewer, reason, time.Now()) })
+}
+
+func (m *Memory) Claim(id, owner, hash string) (Plan, error) {
+	return m.update(id, func(p *Plan) error {
+		if err := claimable(*p, owner, hash); err != nil {
+			return err
+		}
+		p.State = Executing
+		return nil
+	})
+}
+
+func (m *Memory) Complete(id string, state State, executionID string, result any) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	plan, ok := m.plans[id]
+	if !ok || plan.State != Executing || !finalState(state) {
+		return ErrTransition
+	}
+	plan.State, plan.ExecutionID, plan.Result = state, executionID, result
+	m.plans[id] = plan
+	return nil
+}
+
+func (m *Memory) Abort(id string, result any) (Plan, error) {
+	return m.update(id, func(p *Plan) error { return abort(p, result) })
+}
+
+func (m *Memory) SetLarkMessage(id, messageID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	plan, ok := m.plans[id]
+	if !ok {
+		return ErrUnavailable
+	}
+	plan.LarkMessageID = messageID
+	m.plans[id] = plan
+	return nil
+}
+
+func (m *Memory) Resolve(id string, state State, executionID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	plan, ok := m.plans[id]
+	if !ok || plan.State != Unknown || (state != Succeeded && state != Failed) {
+		return ErrTransition
+	}
+	plan.State = state
+	if executionID != "" {
+		plan.ExecutionID = executionID
+	}
+	m.plans[id] = plan
+	return nil
+}
+
+func (m *Memory) List(filter Filter) ([]Plan, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Plan
+	for id := range m.plans {
+		_, _ = m.active(id) // marks expired plans
+	}
+	for _, p := range m.plans {
+		if filter.match(p) {
+			out = append(out, p)
+		}
+	}
+	slices.SortFunc(out, func(a, b Plan) int { return a.Created.Compare(b.Created) })
+	if len(out) > filter.limit() {
+		out = out[:filter.limit()]
+	}
+	return out, nil
+}

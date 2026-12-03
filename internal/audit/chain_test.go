@@ -1,0 +1,137 @@
+package audit
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"airlock/internal/broker"
+)
+
+func TestChainDetectsTampering(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	chain, file, err := OpenChain(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"a", "b", "c", "d"} {
+		if err := chain.Write(t.Context(), Event{Tool: tool, Result: "success"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file.Close()
+	// Reopening resumes the chain instead of starting a new one.
+	chain, file, err = OpenChain(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chain.Write(t.Context(), Event{Tool: "e"}); err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+	raw, _ := os.ReadFile(path)
+	if report, err := Verify(bytes.NewReader(raw)); err != nil || report.Records != 5 {
+		t.Fatalf("valid chain rejected: %v %+v", err, report)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	edited := slicesWith(lines, 2, strings.Replace(lines[2], `"tool":"c"`, `"tool":"x"`, 1))
+	removed := append(append([]string{}, lines[:1]...), lines[2:]...)
+	reordered := slicesWith(slicesWith(lines, 1, lines[2]), 2, lines[1])
+	for name, tc := range map[string]struct {
+		lines []string
+		line  int
+	}{"edited": {edited, 3}, "removed": {removed, 2}, "reordered": {reordered, 2}} {
+		_, err := Verify(strings.NewReader(strings.Join(tc.lines, "\n")))
+		var chainErr *ChainError
+		if !errors.As(err, &chainErr) || chainErr.Line != tc.line {
+			t.Errorf("%s: expected failure at line %d, got %v", name, tc.line, err)
+		}
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(edited, "\n")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := OpenChain(path); err == nil {
+		t.Fatal("gateway resumed a tampered chain")
+	}
+}
+
+func slicesWith(lines []string, i int, value string) []string {
+	out := append([]string{}, lines...)
+	out[i] = value
+	return out
+}
+
+func TestForensicsRoundTrip(t *testing.T) {
+	public, private, err := GenerateForensicsKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buffer bytes.Buffer
+	f, err := NewForensics(&buffer, public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Record("trace-1", map[string]any{"args": map[string]any{"command": "rm -rf /tmp/x"}}); err != nil {
+		t.Fatal(err)
+	}
+	line := bytes.TrimSpace(buffer.Bytes())
+	if strings.Contains(string(line), "rm -rf") {
+		t.Fatal("forensic record stored in clear text")
+	}
+	trace, plain, err := OpenForensic(private, line)
+	if err != nil || trace != "trace-1" || !strings.Contains(string(plain), "rm -rf /tmp/x") {
+		t.Fatalf("decrypt failed: %v %s", err, plain)
+	}
+	if _, _, err := OpenForensic(private, []byte(strings.Replace(string(line), "trace-1", "trace-2", 1))); err == nil {
+		t.Fatal("record moved to another trace still decrypted")
+	}
+	_, other, _ := GenerateForensicsKey()
+	if _, _, err := OpenForensic(other, line); err == nil {
+		t.Fatal("record opened with the wrong private key")
+	}
+	if _, err := NewForensics(&buffer, "not-a-key"); err == nil {
+		t.Fatal("invalid public key accepted")
+	}
+}
+
+func TestForensicsMiddlewareFailsClosed(t *testing.T) {
+	reached := false
+	terminal := func(context.Context, *broker.Call) (*broker.Result, error) {
+		reached = true
+		return &broker.Result{}, nil
+	}
+	call := &broker.Call{Decision: broker.Decision{Obligations: broker.Obligations{RecordForensics: true}}}
+	if _, err := broker.NewPipeline(terminal, ForensicsMiddleware(nil)).Execute(t.Context(), call); err == nil || reached {
+		t.Fatal("call ran without required forensic recording")
+	}
+	public, _, _ := GenerateForensicsKey()
+	var buffer bytes.Buffer
+	f, _ := NewForensics(&buffer, public)
+	if _, err := broker.NewPipeline(terminal, ForensicsMiddleware(f)).Execute(t.Context(), call); err != nil || !reached || buffer.Len() == 0 {
+		t.Fatalf("forensic record missing: %v", err)
+	}
+}
+
+func TestClickHouseSink(t *testing.T) {
+	var query, body string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.Query().Get("query")
+		raw := new(bytes.Buffer)
+		raw.ReadFrom(r.Body)
+		body = raw.String()
+	}))
+	defer server.Close()
+	sink := ClickHouse{URL: server.URL, Table: "audit.events"}
+	if err := sink.Write(t.Context(), Event{TraceID: "t1", Tool: "k8s.list"}); err != nil {
+		t.Fatal(err)
+	}
+	if query != "INSERT INTO audit.events FORMAT JSONEachRow" || !strings.Contains(body, `"trace_id":"t1"`) {
+		t.Fatalf("unexpected insert %q %q", query, body)
+	}
+}

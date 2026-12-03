@@ -1,0 +1,92 @@
+# Production gateway: per-agent identities, OIDC, mTLS, layered policy from a
+# signed bundle, PostgreSQL plans, Redis-shared quotas, Vault credentials and
+# a hash-chained audit trail. Secrets are always referenced by env var name.
+principal: platform-default
+agent: platform-default
+environment: production
+listen: 0.0.0.0:8443
+tls:
+  certFile: /etc/airlock/tls/tls.crt
+  keyFile: /etc/airlock/tls/tls.key
+  clientCaFile: /etc/airlock/tls/agents-ca.crt
+  # Every non-loopback HTTP server must use https; certificates are re-read
+  # when cert-manager rotates them. requireDownstreamMtls additionally needs
+  # certFile/keyFile on each server (see deploy/mtls-sidecar).
+  requireDownstreamTls: true
+identities:
+  - {tokenEnv: AIRLOCK_SRE_AGENT_TOKEN, subject: sre-agent, agent: sre-agent, tenant: platform, roles: [sre], environments: [production, staging]}
+  - {commonName: orders-agent.agents.internal, subject: orders-agent, agent: orders-agent, tenant: orders, roles: [dev], environments: [staging]}
+reviewers:
+  - {tokenEnv: AIRLOCK_ONCALL_TOKEN, subject: oncall, roles: [sre, break-glass], totpSecretEnv: AIRLOCK_ONCALL_TOTP, larkOpenId: ou_example_oncall}
+  # An OIDC reviewer: no token, only the TOTP secret and Feishu identity.
+  - {subject: alice, roles: [sre], totpSecretEnv: AIRLOCK_ALICE_TOTP, larkOpenId: ou_example_alice}
+oidc:
+  issuer: https://idp.example.invalid/realms/ops
+  audience: airlock
+  jwksUrl: https://idp.example.invalid/realms/ops/protocol/openid-connect/certs
+  tenantClaim: tenant
+  rolesClaim: roles
+adminTokenEnv: AIRLOCK_ADMIN_TOKEN
+serversFile: servers.production.example.yaml
+capabilitiesFile: capabilities.production.example.yaml
+assetsFile: assets.example.yaml
+namespaces: [orders, payments]
+auditFile: /var/lib/airlock/audit.jsonl
+auditFailure: block
+audit:
+  hashChain: true
+  forensicsFile: /var/lib/airlock/forensics.jsonl
+  forensicsPublicKeyFile: /etc/airlock/forensics.pub
+  clickhouse: {url: "https://clickhouse.example.invalid:8443", table: security.airlock_audit, user: airlock, passwordEnv: CLICKHOUSE_PASSWORD}
+policy:
+  directory: policy
+  bundleUrl: https://policy.example.invalid/bundles/airlock.tar.gz
+  publicKeyFile: /etc/airlock/bundle.pub
+  pollSeconds: 30
+approval:
+  store: postgres
+  dsnEnv: AIRLOCK_PLANS_DSN
+  reconcileSeconds: 60
+  reviewUrl: https://airlock.example.invalid/approvals
+  # Every approval needs the reviewer's TOTP code; approved plans run in
+  # the background and agents poll gateway.plan_status.
+  requireTotp: true
+  autoExecute: true
+  # Plan documents (pending write arguments, result summaries) are encrypted
+  # at rest: HKDF per record + AES-256-GCM bound to the plan ID.
+  encryptionKeyEnv: AIRLOCK_PLANS_KEY
+  requireEncryption: true
+  # Card 2.0 approval cards with a TOTP form, over the app's WebSocket
+  # connection (no public callback URL).
+  lark:
+    domain: feishu
+    appIdEnv: LARK_APP_ID
+    appSecretEnv: LARK_APP_SECRET
+    receiveIdType: chat_id
+    receiveId: oc_example_sre_oncall
+  notify:
+    - {type: feishu, urlEnv: FEISHU_WEBHOOK_URL, secretEnv: FEISHU_WEBHOOK_SECRET}
+    - {type: slack, urlEnv: SLACK_WEBHOOK_URL}
+redis:
+  address: "redis.example.invalid:6380"
+  passwordEnv: AIRLOCK_REDIS_PASSWORD
+  tls: true
+  caFile: /etc/airlock/redis/ca.crt
+  certFile: /etc/airlock/redis/tls.crt
+  keyFile: /etc/airlock/redis/tls.key
+limits: {perPrincipal: 20, perTenant: 100, global: 500}
+egress:
+  pseudonymTtlSeconds: 3600
+  # Internal token formats the built-in rules do not know.
+  customRules:
+    - {name: acme-deploy-key, pattern: '\bacme_dk_[0-9a-f]{32}\b'}
+  # Extra fields whose random-looking values are IDs, not secrets.
+  allowKeys: [build_id]
+secrets:
+  vault: {address: https://vault.example.invalid, tokenEnv: VAULT_TOKEN}
+  env: {grafana: GRAFANA_MCP_TOKEN}
+telemetry: true
+# Prometheus pull endpoint on its own port; keep it on an internal interface.
+metrics:
+  listen: 127.0.0.1:9464
+  tokenEnv: AIRLOCK_METRICS_TOKEN

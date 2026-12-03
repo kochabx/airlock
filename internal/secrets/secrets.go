@@ -1,0 +1,241 @@
+// Package secrets issues short-lived credentials to connectors at the moment
+// of each call. Credentials never enter prompts, tool arguments, audit
+// records or results; leases are released as soon as the call ends.
+package secrets
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"airlock/internal/broker"
+)
+
+// Broker resolves secret references. Reference forms:
+//
+//	env:<NAME>                     static value from the gateway environment
+//	exec:<name>                    credential helper configured by name
+//	vault:<path>#<field>           Vault KV v2 or dynamic secret (lease revoked after use)
+//
+// The lease reaches the MCP server as a bearer token (the "value" or
+// "token" field) on the HTTP request that carries the call.
+type Broker struct {
+	Env   map[string]string   // alias -> environment variable
+	Exec  map[string][]string // alias -> helper command
+	Vault *Vault
+}
+
+var _ broker.SecretBroker = (*Broker)(nil)
+
+// Lease is a broker.SecretLease plus its release function.
+type Lease struct {
+	broker.SecretLease
+	release func(context.Context) error
+}
+
+// Release revokes dynamic credentials and clears the values from memory.
+func (l *Lease) Release(ctx context.Context) error {
+	var err error
+	if l.release != nil {
+		err = l.release(ctx)
+	}
+	for k := range l.Values {
+		l.Values[k] = ""
+		delete(l.Values, k)
+	}
+	return err
+}
+
+func (b *Broker) Acquire(ctx context.Context, principal broker.Principal, ref string) (broker.SecretLease, error) {
+	lease, err := b.Lease(ctx, principal, ref)
+	return lease.SecretLease, err
+}
+
+// Lease resolves ref for one call. Issuance runs under protect, which with
+// GOEXPERIMENT=runtimesecret erases the memory credential handling used.
+func (b *Broker) Lease(ctx context.Context, principal broker.Principal, ref string) (lease *Lease, err error) {
+	protect(func() { lease, err = b.lease(ctx, principal, ref) })
+	return lease, err
+}
+
+// wipe zeroes a buffer that held credential bytes.
+func wipe(b []byte) { clear(b) }
+
+func (b *Broker) lease(ctx context.Context, principal broker.Principal, ref string) (*Lease, error) {
+	lease := &Lease{Ref: ref, Values: map[string]string{}, Expires: time.Now().Add(5 * time.Minute)}
+	if ref == "" {
+		return lease, nil
+	}
+	kind, target, _ := strings.Cut(ref, ":")
+	switch kind {
+	case "env":
+		name := target
+		if alias, ok := b.Env[target]; ok {
+			name = alias
+		}
+		value := os.Getenv(name)
+		if value == "" {
+			return nil, fmt.Errorf("secret %q is not set", ref)
+		}
+		lease.Values["value"] = value
+	case "exec":
+		command, ok := b.Exec[target]
+		if !ok || len(command) == 0 {
+			return nil, fmt.Errorf("credential helper %q is not configured", target)
+		}
+		if err := runHelper(ctx, command, principal, lease); err != nil {
+			return nil, err
+		}
+	case "vault":
+		if b.Vault == nil {
+			return nil, errors.New("vault is not configured")
+		}
+		if err := b.Vault.read(ctx, target, lease); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, fmt.Errorf("unknown secret reference %q", ref)
+	}
+	return lease, nil
+}
+
+// runHelper executes a credential helper (for KMS, STS or a cloud CLI) with
+// a minimal environment. The helper prints {"values": {...}, "expires": RFC3339}
+// or {"value": "...", "expires": ...}.
+func runHelper(ctx context.Context, command []string, principal broker.Principal, lease *Lease) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "AIRLOCK_SUBJECT=" + principal.Subject, "AIRLOCK_TENANT=" + principal.Tenant}
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	defer func() { wipe(stdout.Bytes()) }()
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("credential helper failed: %w", err)
+	}
+	var out struct {
+		Value   string            `json:"value"`
+		Values  map[string]string `json:"values"`
+		Expires time.Time         `json:"expires"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+		return errors.New("credential helper returned invalid JSON")
+	}
+	maps.Copy(lease.Values, out.Values)
+	if out.Value != "" {
+		lease.Values["value"] = out.Value
+	}
+	if !out.Expires.IsZero() {
+		lease.Expires = out.Expires
+	}
+	if len(lease.Values) == 0 {
+		return errors.New("credential helper returned no credential")
+	}
+	return nil
+}
+
+// Vault talks to the HashiCorp Vault HTTP API.
+type Vault struct {
+	Address string
+	Token   string
+	Client  *http.Client
+}
+
+func NewVault(address, token, caFile string) (*Vault, error) {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	if caFile != "" {
+		raw, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, err
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(raw) {
+			return nil, errors.New("invalid Vault CA file")
+		}
+		transport.TLSClientConfig.RootCAs = pool
+	}
+	return &Vault{Address: strings.TrimRight(address, "/"), Token: token, Client: &http.Client{Transport: transport, Timeout: 15 * time.Second}}, nil
+}
+
+func (v *Vault) do(ctx context.Context, method, path string, body any) (map[string]any, error) {
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, v.Address+"/v1/"+strings.TrimPrefix(path, "/"), reader)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-Vault-Token", v.Token)
+	resp, err := v.Client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNoContent {
+		return map[string]any{}, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("vault %s %s returned HTTP %d", method, path, resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	defer wipe(raw)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// read fetches path (KV v2 or a dynamic engine). Dynamic leases are revoked on release.
+func (v *Vault) read(ctx context.Context, target string, lease *Lease) error {
+	path, field, _ := strings.Cut(target, "#")
+	out, err := v.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return err
+	}
+	data, _ := out["data"].(map[string]any)
+	if inner, ok := data["data"].(map[string]any); ok {
+		data = inner // KV v2 nests the secret
+	}
+	for k, value := range data {
+		if s, ok := value.(string); ok && (field == "" || k == field) {
+			lease.Values[k] = s
+		}
+	}
+	if field != "" {
+		lease.Values["value"] = lease.Values[field]
+	}
+	if len(lease.Values) == 0 {
+		return fmt.Errorf("vault secret %q has no usable fields", path)
+	}
+	if seconds, ok := out["lease_duration"].(float64); ok && seconds > 0 {
+		lease.Expires = time.Now().Add(time.Duration(seconds) * time.Second)
+	}
+	if id, _ := out["lease_id"].(string); id != "" {
+		lease.release = func(ctx context.Context) error {
+			_, err := v.do(ctx, http.MethodPut, "sys/leases/revoke", map[string]any{"lease_id": id})
+			return err
+		}
+	}
+	return nil
+}

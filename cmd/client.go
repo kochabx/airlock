@@ -1,0 +1,83 @@
+package cmd
+
+import (
+	"bytes"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+)
+
+// apiClient calls the gateway's HTTP API. The token comes from an
+// environment variable, never a flag, so it does not land in shell history
+// or the process list.
+type apiClient struct {
+	base, tokenEnv, caFile string
+	role                   string // reviewer | admin, for error messages
+}
+
+func (a apiClient) call(cmd *cobra.Command, method, path string, body any) ([]byte, error) {
+	if a.base == "" {
+		return nil, errors.New("set --url or AIRLOCK_URL")
+	}
+	token := os.Getenv(a.tokenEnv)
+	if token == "" {
+		return nil, fmt.Errorf("%s token missing: set %s", a.role, a.tokenEnv)
+	}
+	client := &http.Client{Timeout: 30 * time.Second}
+	if a.caFile != "" {
+		pem, err := os.ReadFile(a.caFile)
+		if err != nil {
+			return nil, err
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, errors.New("invalid CA file")
+		}
+		client.Transport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
+	}
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(cmd.Context(), method, strings.TrimRight(a.base, "/")+path, reader)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 300 {
+		var problem struct {
+			Error   string `json:"error"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(raw, &problem) == nil && problem.Error != "" {
+			return nil, fmt.Errorf("%s: %s (HTTP %d)", problem.Error, problem.Message, resp.StatusCode)
+		}
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return raw, nil
+}

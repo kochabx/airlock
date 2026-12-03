@@ -1,0 +1,12 @@
+principal: orders-operator
+agent: multica-operator
+environment: production
+listen: 127.0.0.1:8080
+authTokenEnv: AIRLOCK_TOKEN
+approverTokenEnv: AIRLOCK_APPROVER_TOKEN
+serversFile: servers.http.example.yaml
+capabilitiesFile: capabilities.http.example.yaml
+namespaces: [orders]
+auditFile: audit.jsonl
+auditFailure: block
+telemetry: false

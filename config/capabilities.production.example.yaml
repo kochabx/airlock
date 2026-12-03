@@ -1,0 +1,71 @@
+tools:
+  - name: grafana.list_datasources
+    description: List data sources visible to the Grafana read identity.
+    server: grafana
+    tool: list_datasources
+    risk: read
+    scope: backend
+    inputSchema: {type: object, additionalProperties: false}
+  - name: k8s.list_pods
+    description: List pods in an authorized namespace.
+    server: k8s
+    tool: pods_list_in_namespace
+    risk: read
+    canonical: {kind: k8s, resource: pods, verb: list, namespaceArg: namespace}
+    inputSchema:
+      type: object
+      properties:
+        namespace: {type: string}
+        labelSelector: {type: string}
+        limit: {type: integer, minimum: 1, maximum: 200}
+      required: [namespace]
+      additionalProperties: false
+  - name: k8s.scale_deployment
+    description: Scale a deployment. Creates a plan; production changes need approval.
+    server: k8s
+    tool: resources_scale
+    risk: write
+    impact: Changes the replica count of one deployment.
+    roles: [sre]
+    secretRef: vault:kubernetes/creds/airlock-rw#service_account_token
+    canonical: {kind: k8s, group: apps, version: v1, resource: deployments, verb: scale, namespaceArg: namespace, nameArg: name}
+    inputSchema:
+      type: object
+      properties:
+        apiVersion: {type: string, enum: [apps/v1]}
+        kind: {type: string, enum: [Deployment]}
+        namespace: {type: string}
+        name: {type: string}
+        scale: {type: integer, minimum: 0, maximum: 50}
+      required: [apiVersion, kind, namespace, name, scale]
+      additionalProperties: false
+  - name: ops.diagnose
+    description: Run a read-only diagnostic command on an inventoried host.
+    server: ssh
+    tool: run_command
+    risk: read
+    scope: backend
+    roles: [sre]
+    canonical: {kind: shell, arg: command, assetArg: host}
+    maxLines: 300
+    inputSchema:
+      type: object
+      properties:
+        host: {type: string}
+        command: {type: string, maxLength: 512}
+      required: [host, command]
+      additionalProperties: false
+  - name: orders.query
+    description: Run one read-only SQL statement on the orders database.
+    server: orders-db
+    tool: query
+    risk: read
+    scope: backend
+    canonical: {kind: sql, arg: sql, assetArg: database}
+    inputSchema:
+      type: object
+      properties:
+        database: {type: string, enum: [orders-db]}
+        sql: {type: string, maxLength: 4000}
+      required: [database, sql]
+      additionalProperties: false

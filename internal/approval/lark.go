@@ -1,0 +1,292 @@
+package approval
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"strings"
+	"time"
+	"uuid"
+
+	lark "github.com/larksuite/oapi-sdk-go/v3"
+	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
+	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
+	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
+	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
+	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
+	"airlock/internal/broker"
+)
+
+// LarkBaseURL maps the configured domain to the Open Platform base URL:
+// feishu (China), lark (international) or a custom https URL (private
+// deployment).
+func LarkBaseURL(domain string) (string, error) {
+	switch domain {
+	case "", "feishu":
+		return lark.FeishuBaseUrl, nil
+	case "lark":
+		return lark.LarkBaseUrl, nil
+	}
+	u, err := url.Parse(domain)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" {
+		return "", fmt.Errorf("lark domain must be feishu, lark or an https base URL")
+	}
+	return strings.TrimRight(domain, "/"), nil
+}
+
+// LarkAPI sends and updates interactive cards.
+type LarkAPI interface {
+	Send(ctx context.Context, receiveIDType, receiveID, idempotencyKey, card string) (messageID string, err error)
+	Patch(ctx context.Context, messageID, card string) error
+}
+
+// LarkApp is the self-built app's identity.
+type LarkApp struct {
+	BaseURL, AppID, AppSecret string
+}
+
+// NewLarkAPI talks to the Open Platform with the app's tenant token.
+func NewLarkAPI(app LarkApp) LarkAPI {
+	return larkSDK{client: lark.NewClient(app.AppID, app.AppSecret, lark.WithOpenBaseUrl(app.BaseURL), lark.WithLogLevel(larkcore.LogLevelError), lark.WithReqTimeout(10*time.Second))}
+}
+
+type larkSDK struct{ client *lark.Client }
+
+func (l larkSDK) Send(ctx context.Context, receiveIDType, receiveID, key, card string) (string, error) {
+	req := larkim.NewCreateMessageReqBuilder().ReceiveIdType(receiveIDType).
+		Body(larkim.NewCreateMessageReqBodyBuilder().ReceiveId(receiveID).MsgType("interactive").Content(card).Uuid(key).Build()).Build()
+	resp, err := l.client.Im.V1.Message.Create(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	if !resp.Success() || resp.Data == nil || resp.Data.MessageId == nil {
+		return "", fmt.Errorf("lark send card: code %d", resp.Code)
+	}
+	return *resp.Data.MessageId, nil
+}
+
+func (l larkSDK) Patch(ctx context.Context, messageID, card string) error {
+	req := larkim.NewPatchMessageReqBuilder().MessageId(messageID).Body(larkim.NewPatchMessageReqBodyBuilder().Content(card).Build()).Build()
+	resp, err := l.client.Im.V1.Message.Patch(ctx, req)
+	if err != nil {
+		return err
+	}
+	if !resp.Success() {
+		return fmt.Errorf("lark update card: code %d", resp.Code)
+	}
+	return nil
+}
+
+// Lark posts approval cards (Card JSON 2.0) to a chat or user, takes
+// approve/reject clicks over the app's WebSocket connection, and updates the
+// card in place as the plan moves on. Cards show what a reviewer needs to
+// decide; tool arguments never appear on them.
+type Lark struct {
+	API                      LarkAPI
+	ReceiveIDType, ReceiveID string
+	Store                    Store
+	Desk                     Desk
+	// Reviewers maps a Lark open_id to the reviewer it acts as.
+	Reviewers map[string]Reviewer
+	Audit     broker.AuditSink
+	Logger    *slog.Logger
+}
+
+// Notify sends the approval card for a new plan and updates it on every
+// later event. The card shows the plan's current state, so notifications
+// that arrive out of order still leave the latest state on the card.
+func (l *Lark) Notify(ctx context.Context, n Notice) error {
+	plan, current := l.current(n)
+	if n.Event == EventApprovalRequested && plan.LarkMessageID == "" {
+		card, err := json.Marshal(LarkCard(plan))
+		if err != nil {
+			return err
+		}
+		id, err := l.API.Send(ctx, l.ReceiveIDType, l.ReceiveID, plan.ID, string(card))
+		if err != nil {
+			return err
+		}
+		return l.Store.SetLarkMessage(plan.ID, id)
+	}
+	if plan.LarkMessageID == "" {
+		if n.Event != EventBreakGlass {
+			return nil // no card to update
+		}
+		// Break-glass without a card (created before Lark was set up): post one.
+		card, err := json.Marshal(LarkCard(plan))
+		if err != nil {
+			return err
+		}
+		_, err = l.API.Send(ctx, l.ReceiveIDType, l.ReceiveID, plan.ID+"-bg", string(card))
+		return err
+	}
+	if !current && n.Event == EventExpired {
+		plan.State = Expired
+	}
+	card, err := json.Marshal(LarkCard(plan))
+	if err != nil {
+		return err
+	}
+	return l.API.Patch(ctx, plan.LarkMessageID, string(card))
+}
+
+// current re-reads the plan; an expired plan is no longer readable, so the
+// notice stands in for it.
+func (l *Lark) current(n Notice) (Plan, bool) {
+	if plan, err := l.Store.Get(n.PlanID); err == nil {
+		return plan, true
+	}
+	return Plan{ID: n.PlanID, State: State(n.State), Tool: n.Tool, Impact: n.Impact, Owner: n.Owner, Quorum: n.Quorum, Expires: n.Expires,
+		BreakGlass: n.Event == EventBreakGlass, LarkMessageID: n.LarkMessageID}, false
+}
+
+// Card colors by state.
+func larkTemplate(state State) string {
+	switch state {
+	case Approved, Executing:
+		return "blue"
+	case Succeeded:
+		return "green"
+	case Failed, Unknown:
+		return "red"
+	case Rejected, Expired:
+		return "grey"
+	}
+	return "orange"
+}
+
+var larkStateText = map[State]string{
+	Planned: "Waiting for approval", Approved: "Approved", Executing: "Executing", Succeeded: "Succeeded",
+	Failed: "Failed", Unknown: "Outcome unknown — reconcile before retrying", Rejected: "Rejected", Expired: "Expired",
+}
+
+func plainText(s string) map[string]any { return map[string]any{"tag": "plain_text", "content": s} }
+
+// LarkCard renders a plan as a Card JSON 2.0 card. Only a planned plan gets
+// the review form: a TOTP input and an approve button that submit together,
+// and a reject button outside the form.
+func LarkCard(p Plan) map[string]any {
+	title := "Approval requested: " + p.Tool
+	if p.BreakGlass {
+		title = "BREAK-GLASS: " + p.Tool + " — compliance review required"
+	}
+	lines := []string{
+		"**Plan** " + p.ID,
+		"**Tool** " + p.Tool,
+		"**Impact** " + p.Impact,
+		"**Requested by** " + p.Owner,
+		fmt.Sprintf("**Approvals** %d/%d", len(p.Approvals), max(1, p.Quorum)),
+		"**Expires** " + p.Expires.UTC().Format(time.RFC3339),
+		"**State** " + larkStateText[p.State],
+	}
+	// Failed includes plans aborted before execution; their result is the reason.
+	if p.State.Claimed() {
+		if summary := Summary(p.Result); summary != "" {
+			lines = append(lines, "**Result** "+larkEscape(summary))
+		}
+	}
+	elements := []any{map[string]any{"tag": "markdown", "content": strings.Join(lines, "\n")}}
+	if p.State == Planned {
+		value := func(action string) map[string]any { return map[string]any{"action": action, "planId": p.ID} }
+		elements = append(elements,
+			map[string]any{"tag": "form", "name": "review", "elements": []any{
+				map[string]any{"tag": "input", "name": "totpCode", "max_length": 6, "width": "fill",
+					"label": plainText("TOTP"), "placeholder": plainText("6-digit code from your authenticator")},
+				map[string]any{"tag": "button", "name": "approve", "type": "primary", "text": plainText("Approve"),
+					"form_action_type": "submit", "behaviors": []any{map[string]any{"type": "callback", "value": value("approve")}}},
+			}},
+			map[string]any{"tag": "button", "name": "reject", "type": "danger", "text": plainText("Reject"),
+				"behaviors": []any{map[string]any{"type": "callback", "value": value("reject")}}},
+		)
+	}
+	return map[string]any{
+		"schema": "2.0",
+		"config": map[string]any{"update_multi": true},
+		"header": map[string]any{"title": plainText(title), "template": larkTemplate(p.State)},
+		"body":   map[string]any{"elements": elements},
+	}
+}
+
+// larkEscape keeps result text from turning into card markup or mentions.
+func larkEscape(s string) string {
+	return strings.NewReplacer("<", "&lt;", ">", "&gt;", "*", "\\*", "_", "\\_", "`", "'", "\n", " ").Replace(s)
+}
+
+// HandleCardAction handles a click on an approval card. The clicking user
+// must be a registered reviewer; approving needs their TOTP code from the
+// card form when TOTP applies. The response replaces the card with its new
+// state, so the form disappears once the plan is decided.
+func (l *Lark) HandleCardAction(ctx context.Context, event *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
+	toast := func(kind, text string) *callback.CardActionTriggerResponse {
+		return &callback.CardActionTriggerResponse{Toast: &callback.Toast{Type: kind, Content: text}}
+	}
+	if event == nil || event.Event == nil || event.Event.Action == nil || event.Event.Operator == nil {
+		return toast("error", "Malformed card action."), nil
+	}
+	action, _ := event.Event.Action.Value["action"].(string)
+	planID, _ := event.Event.Action.Value["planId"].(string)
+	if _, err := uuid.Parse(planID); err != nil || (action != "approve" && action != "reject") {
+		return toast("error", "Unknown card action."), nil
+	}
+	reviewer, ok := l.Reviewers[event.Event.Operator.OpenID]
+	if !ok {
+		l.audit(ctx, "unknown", action, planID, string(broker.DecisionDeny), "reviewer_unregistered")
+		return toast("error", "You are not a registered reviewer."), nil
+	}
+	principal := broker.Principal{Subject: reviewer.Subject, Roles: reviewer.Roles}
+	decision := string(broker.DecisionAllow)
+	if action == "reject" {
+		decision = string(broker.DecisionDeny)
+	}
+	if !l.audit(ctx, reviewer.Subject, action, planID, decision, "review_intent") {
+		return toast("error", "Audit trail unavailable; nothing was changed."), nil
+	}
+	var err error
+	if action == "approve" {
+		code, _ := event.Event.Action.FormValue["totpCode"].(string)
+		err = l.Desk.Approve(ctx, planID, principal, code)
+	} else {
+		err = l.Desk.Reject(ctx, planID, principal)
+	}
+	switch {
+	case errors.Is(err, broker.ErrTOTPInvalid):
+		l.audit(ctx, reviewer.Subject, action, planID, string(broker.DecisionDeny), "totp_rejected")
+		return toast("error", "TOTP code missing, wrong or already used."), nil
+	case errors.Is(err, broker.ErrReviewDenied):
+		return toast("error", "You may not review this plan (own plan or missing role)."), nil
+	case errors.Is(err, broker.ErrPlanNotFound):
+		return toast("error", "The plan expired or no longer exists."), nil
+	case err != nil:
+		return toast("warning", "The plan was already decided."), nil
+	}
+	response := toast("success", map[string]string{"approve": "Approval recorded.", "reject": "Plan rejected."}[action])
+	if plan, err := l.Store.Get(planID); err == nil {
+		response.Card = &callback.Card{Type: "raw", Data: LarkCard(plan)}
+	}
+	return response, nil
+}
+
+func (l *Lark) audit(ctx context.Context, subject, action, planID, decision, result string) bool {
+	if l.Audit == nil {
+		return true
+	}
+	event := broker.AuditEvent{Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: subject, Agent: "reviewer:lark", Tool: action + "_plan", PlanID: planID, Decision: decision, Result: result}
+	if err := l.Audit.Write(ctx, event); err != nil {
+		if l.Logger != nil {
+			l.Logger.Error("lark review audit failed", "plan_id", planID, "error", err)
+		}
+		return false
+	}
+	return true
+}
+
+// Listen keeps the app's WebSocket connection to the Open Platform and
+// dispatches card clicks until ctx ends. No inbound port is opened.
+func (l *Lark) Listen(ctx context.Context, app LarkApp) error {
+	handler := dispatcher.NewEventDispatcher("", "").OnP2CardActionTrigger(l.HandleCardAction)
+	client := larkws.NewClient(app.AppID, app.AppSecret, larkws.WithEventHandler(handler), larkws.WithDomain(app.BaseURL), larkws.WithLogLevel(larkcore.LogLevelError))
+	return client.Start(ctx)
+}

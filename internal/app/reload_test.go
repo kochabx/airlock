@@ -1,0 +1,136 @@
+package app
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"airlock/internal/broker"
+	"airlock/internal/controlplane"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func syncAndWrite(t *testing.T, path string) {
+	t.Helper()
+	cfg, err := controlplane.LoadWith(path, controlplane.LoadOptions{SkipLock: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := SyncLock(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := controlplane.WriteLock(cfg.CapabilitiesLockFile, lock); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func toolNames(t *testing.T, session *mcp.ClientSession) []string {
+	list, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range list.Tools {
+		names = append(names, tool.Name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// TestReloadPinsAndBackends: a reviewed lock change and a new backend both
+// take effect through reload, without a restart, and a lock that does not
+// match the live downstream is refused.
+func TestReloadPinsAndBackends(t *testing.T) {
+	dir, path := writeConfig(t, "rules:\n  - {server: ops, match: [\"events_*\"], risk: read, scope: backend}\n")
+	syncAndWrite(t, path)
+	gw, session, _ := start(t, path)
+	before := gw.rt().downstreams["ops"]
+	if got := toolNames(t, session); !slices.Equal(got, []string{"ops.events_list"}) {
+		t.Fatalf("initial tools %v", got)
+	}
+
+	// Widen the rule and re-sync: new pins on the same live backend.
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("capabilities.yaml", "rules:\n  - {server: ops, match: [\"events_*\", \"pods_*\"], risk: read, scope: backend}\n")
+	syncAndWrite(t, path)
+	if _, err := gw.Plane.Reload(t.Context()); err != nil {
+		t.Fatalf("reload with new pins: %v", err)
+	}
+	if gw.rt().downstreams["ops"] != before {
+		t.Fatal("unchanged backend was reconnected")
+	}
+	if got := toolNames(t, session); !slices.Contains(got, "ops.pods_get") {
+		t.Fatalf("new pinned tools not exposed: %v", got)
+	}
+	if r, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ops.pods_get", Arguments: map[string]any{}}); err != nil || r.IsError {
+		t.Fatalf("newly pinned tool failed: %v %v", text(r), err)
+	}
+
+	// A lock whose fingerprint does not match the live downstream is refused.
+	lockFile := filepath.Join(dir, "capabilities.lock.yaml")
+	lock, err := controlplane.ReadLock(lockFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := lock.Servers["ops"].Tools
+	for i := range tools {
+		if tools[i].Name == "pods_get" {
+			tools[i].Description = "A different description than the server reports."
+			tools[i].SHA256, _ = broker.Fingerprint(tools[i].Descriptor())
+		}
+	}
+	if err := controlplane.WriteLock(lockFile, lock); err != nil {
+		t.Fatal(err)
+	}
+	version := gw.Plane.Current().Version
+	if _, err := gw.Plane.Reload(t.Context()); err == nil || !strings.Contains(err.Error(), "pods_get") || gw.Plane.Current().Version != version {
+		t.Fatalf("stale lock accepted: %v", err)
+	}
+	syncAndWrite(t, path)
+
+	// Add a second backend at runtime.
+	raw, _ := os.ReadFile(filepath.Join(dir, "servers.yaml"))
+	write("servers.yaml", string(raw)+strings.Replace(strings.SplitN(string(raw), "\n", 2)[1], "  ops:", "  ops2:", 1))
+	write("capabilities.yaml", "rules:\n  - {server: ops, match: [\"events_*\", \"pods_*\"], risk: read, scope: backend}\n  - {server: ops2, match: [\"hidden\"], risk: read, scope: backend}\n")
+	syncAndWrite(t, path)
+	if _, err := gw.Plane.Reload(t.Context()); err != nil {
+		t.Fatalf("reload with a new server: %v", err)
+	}
+	if r, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ops2.hidden", Arguments: map[string]any{}}); err != nil || r.IsError {
+		t.Fatalf("tool on the new backend failed: %v %v", text(r), err)
+	}
+	if gw.rt().downstreams["ops"] != before {
+		t.Fatal("adding a backend reconnected an unchanged one")
+	}
+
+	// The hot path resolves execution controls without allocating.
+	if allocs := testing.AllocsPerRun(1000, func() { _ = gw.control("ops.pods_get") }); allocs != 0 {
+		t.Fatalf("control() allocates %.0f times per call", allocs)
+	}
+}
+
+// TestCoarseQuotaRunsFirst: once a principal is over its quota, requests are
+// refused before the canonicalizer or policy runs.
+func TestCoarseQuotaRunsFirst(t *testing.T) {
+	_, path := writeConfig(t, opsTools)
+	raw, _ := os.ReadFile(path)
+	if err := os.WriteFile(path, append(raw, []byte("limits: {perPrincipal: 2}\n")...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, session, auditLog := start(t, path)
+	for range 3 {
+		_, _ = session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ops.run", Arguments: map[string]any{"command": "echo $(id)", "host": "web-stg"}})
+	}
+	log := auditLog()
+	if strings.Count(log, `"reason":"canonicalize_rejected"`) != 2 || !strings.Contains(log, `"reason":"quota_principal:sre-bot"`) {
+		t.Fatalf("over-quota request reached the canonicalizer:\n%s", log)
+	}
+}

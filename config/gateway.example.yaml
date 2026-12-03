@@ -1,0 +1,9 @@
+principal: staging-observer
+agent: multica-observer
+environment: staging
+serversFile: servers.example.yaml
+capabilitiesFile: capabilities.example.yaml
+namespaces: [orders]
+auditFile: audit.jsonl
+auditFailure: block
+auditStderr: false

@@ -1,0 +1,150 @@
+package cmd
+
+import (
+	"bytes"
+	"io"
+	"log/slog"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"airlock/internal/approval"
+	"airlock/internal/audit"
+	"airlock/internal/ingress"
+)
+
+func TestApprovalCLI(t *testing.T) {
+	plans := approval.NewMemory()
+	plan, _ := plans.Create(approval.Plan{Owner: "agent", Tool: "k8s.scale", Impact: "Scale orders", NeedsApproval: true, Expires: time.Now().Add(time.Hour)})
+	server := httptest.NewServer(ingress.HTTP{
+		Reviewer: ingress.Tokens{"rev": {Subject: "oncall"}}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
+		Plans: approval.Desk{Store: plans}, Audit: &audit.JSONL{Writer: io.Discard},
+	}.Handler())
+	defer server.Close()
+	t.Setenv("AIRLOCK_REVIEWER_TOKEN", "rev")
+	run := func(args ...string) (string, error) {
+		root := NewRoot(slog.New(slog.DiscardHandler))
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetErr(io.Discard)
+		root.SetArgs(append([]string{"approval", "--url", server.URL}, args...))
+		err := root.ExecuteContext(t.Context())
+		return out.String(), err
+	}
+	out, err := run("list")
+	if err != nil || !strings.Contains(out, plan.ID) || !strings.Contains(out, "k8s.scale") || !strings.Contains(out, "0/1") {
+		t.Fatalf("list: %v\n%s", err, out)
+	}
+	if out, err := run("view", plan.ID); err != nil || !strings.Contains(out, "Scale orders") {
+		t.Fatalf("view: %v %s", err, out)
+	}
+	if _, err := run("approve", plan.ID, "--reason", "looks good"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := plans.Get(plan.ID); got.State != approval.Approved {
+		t.Fatalf("approve did not apply: %s", got.State)
+	}
+	if _, err := run("approve", plan.ID); err == nil || !strings.Contains(err.Error(), "conflict") {
+		t.Fatalf("second approval error not surfaced: %v", err)
+	}
+	if out, _ := run("list"); strings.Contains(out, plan.ID) {
+		t.Fatal("approved plan still listed as waiting")
+	}
+	if out, err := run("list", "--state", "approved", "--json"); err != nil || !strings.Contains(out, `"plans"`) {
+		t.Fatalf("json list: %v %s", err, out)
+	}
+	if _, err := run("break-glass", plan.ID); err == nil {
+		t.Fatal("break-glass without a reason accepted")
+	}
+	t.Setenv("AIRLOCK_REVIEWER_TOKEN", "")
+	if _, err := run("list"); err == nil || !strings.Contains(err.Error(), "AIRLOCK_REVIEWER_TOKEN") {
+		t.Fatalf("missing token not reported: %v", err)
+	}
+}
+
+// TestApprovalCLITOTP: with requireTotp the approve call needs the
+// reviewer's current code, a failed code is audited, and a code works once.
+func TestApprovalCLITOTP(t *testing.T) {
+	plans := approval.NewMemory()
+	plan, _ := plans.Create(approval.Plan{Owner: "agent", Tool: "k8s.scale", Impact: "Scale orders", NeedsApproval: true, Quorum: 2, Expires: time.Now().Add(time.Hour)})
+	key := []byte("12345678901234567890")
+	totp := &approval.TOTP{Secrets: map[string][]byte{"oncall": key}, Require: true, Replay: &approval.MemoryReplay{}}
+	var trail bytes.Buffer
+	server := httptest.NewServer(ingress.HTTP{
+		Reviewer: ingress.Tokens{"rev": {Subject: "oncall"}}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
+		Plans: approval.Desk{Store: plans, TOTP: totp}, Audit: &audit.JSONL{Writer: &trail},
+	}.Handler())
+	defer server.Close()
+	t.Setenv("AIRLOCK_REVIEWER_TOKEN", "rev")
+	run := func(args ...string) error {
+		root := NewRoot(slog.New(slog.DiscardHandler))
+		root.SetOut(io.Discard)
+		root.SetErr(io.Discard)
+		root.SetArgs(append([]string{"approval", "--url", server.URL}, args...))
+		return root.ExecuteContext(t.Context())
+	}
+	if err := run("approve", plan.ID); err == nil || !strings.Contains(err.Error(), "totp_invalid") {
+		t.Fatalf("approve without a code: %v", err)
+	}
+	if !strings.Contains(trail.String(), `"totp_rejected"`) {
+		t.Fatalf("failed TOTP not audited:\n%s", trail.String())
+	}
+	code := approval.TOTPCode(key, time.Now().Unix()/30)
+	if err := run("approve", plan.ID, "--totp", code); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := plans.Get(plan.ID); len(got.Approvals) != 1 {
+		t.Fatalf("vote not counted: %+v", got.Approvals)
+	}
+	if err := run("approve", plan.ID, "--totp", code); err == nil || !strings.Contains(err.Error(), "totp_invalid") {
+		t.Fatalf("replayed code: %v", err)
+	}
+}
+
+// TestGrantCLI drives JIT windows over the review API.
+func TestGrantCLI(t *testing.T) {
+	store := approval.NewMemory()
+	var trail bytes.Buffer
+	server := httptest.NewServer(ingress.HTTP{
+		Reviewer: ingress.Tokens{"alice-token": {Subject: "alice", Roles: []string{"sre"}}, "bob-token": {Subject: "bob", Roles: []string{"break-glass"}}},
+		Server:   mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
+		Plans:    approval.Desk{Store: store}, Grants: approval.GrantDesk{Store: store}, Audit: &audit.JSONL{Writer: &trail},
+	}.Handler())
+	defer server.Close()
+	run := func(token string, args ...string) (string, error) {
+		t.Setenv("AIRLOCK_REVIEWER_TOKEN", token)
+		root := NewRoot(slog.New(slog.DiscardHandler))
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetErr(io.Discard)
+		root.SetArgs(append([]string{"approval", "--url", server.URL, "grant"}, args...))
+		err := root.ExecuteContext(t.Context())
+		return strings.TrimSpace(out.String()), err
+	}
+	id, err := run("alice-token", "request", "--subject", "sre-bot", "--env", "production", "--namespace", "orders", "--ttl", "30m", "--reason", "INC-9")
+	if err != nil || id == "" {
+		t.Fatalf("request: %q %v", id, err)
+	}
+	if _, err := run("alice-token", "approve", id); err == nil || !strings.Contains(err.Error(), "forbidden") {
+		t.Fatalf("requester approved: %v", err)
+	}
+	if _, err := run("bob-token", "approve", id); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run("alice-token", "list"); err != nil || !strings.Contains(out, "active") || !strings.Contains(out, "orders") {
+		t.Fatalf("list: %v\n%s", err, out)
+	}
+	if _, err := run("alice-token", "revoke", id); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := run("alice-token", "list"); !strings.Contains(out, "revoked") {
+		t.Fatalf("revoke not listed: %s", out)
+	}
+	for _, want := range []string{`"jit_request"`, `"jit_approve"`, `"jit_revoke"`} {
+		if !strings.Contains(trail.String(), want) {
+			t.Errorf("audit lacks %s", want)
+		}
+	}
+}

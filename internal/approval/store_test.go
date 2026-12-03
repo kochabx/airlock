@@ -1,0 +1,214 @@
+package approval
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+// TestPlanExpiryVirtualClock checks TTL handling on a deterministic clock.
+func TestPlanExpiryVirtualClock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := NewMemory()
+		plan, _ := store.Create(Plan{Owner: "agent", Hash: "h", NeedsApproval: true, Expires: time.Now().Add(10 * time.Minute)})
+		time.Sleep(9*time.Minute + 59*time.Second)
+		if _, err := store.Approve(plan.ID, Reviewer{Subject: "reviewer"}); err != nil {
+			t.Fatalf("plan expired early: %v", err)
+		}
+		time.Sleep(2 * time.Second)
+		if _, err := store.Claim(plan.ID, "agent", "h"); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("expired plan claimed: %v", err)
+		}
+	})
+}
+
+// stores returns a memory store and two SQL stores sharing one SQLite file,
+// standing in for two gateway replicas.
+func stores(t *testing.T) map[string][2]Store {
+	path := filepath.Join(t.TempDir(), "plans.db")
+	a, err := OpenSQL(t.Context(), "sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := OpenSQL(t.Context(), "sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close(); b.Close() })
+	// The same tests run against an encrypted store; both replicas share
+	// the key.
+	sealedPath := filepath.Join(t.TempDir(), "sealed.db")
+	key, _ := ParseEncryptionKey(strings.Repeat("ab", 32))
+	sealed := [2]Store{}
+	for i := range sealed {
+		s, err := OpenSQL(t.Context(), "sqlite", sealedPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Encrypt(key, true); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		sealed[i] = s
+	}
+	memory := NewMemory()
+	return map[string][2]Store{"memory": {memory, memory}, "sqlite": {a, b}, "sqlite-encrypted": sealed}
+}
+
+func TestStoresApprovalAndOnlyOneClaim(t *testing.T) {
+	for name, pair := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			store, replica := pair[0], pair[1]
+			plan, err := store.Create(Plan{Owner: "agent", Hash: "h", NeedsApproval: true, Quorum: 1, Expires: time.Now().Add(time.Minute)})
+			if err != nil || plan.State != Planned {
+				t.Fatalf("create: %v %s", err, plan.State)
+			}
+			if _, err := store.Claim(plan.ID, "agent", "h"); err == nil {
+				t.Fatal("unapproved plan was claimed")
+			}
+			if _, err := store.Approve(plan.ID, Reviewer{Subject: "agent"}); !errors.Is(err, ErrSelfReview) {
+				t.Fatalf("requester approved their own plan: %v", err)
+			}
+			if _, err := replica.Approve(plan.ID, Reviewer{Subject: "reviewer"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Reject(plan.ID, Reviewer{Subject: "reviewer"}); err == nil {
+				t.Fatal("approved plan was rejected afterwards")
+			}
+			if _, err := store.Claim(plan.ID, "other", "h"); err == nil {
+				t.Fatal("other identity claimed plan")
+			}
+			if _, err := store.Claim(plan.ID, "agent", "tampered"); err == nil {
+				t.Fatal("plan claimed with a different hash")
+			}
+			var claims atomic.Int32
+			var group sync.WaitGroup
+			for i := range 20 {
+				group.Go(func() {
+					s := store
+					if i%2 == 1 {
+						s = replica
+					}
+					if _, err := s.Claim(plan.ID, "agent", "h"); err == nil {
+						claims.Add(1)
+					}
+				})
+			}
+			group.Wait()
+			if claims.Load() != 1 {
+				t.Fatalf("got %d claims", claims.Load())
+			}
+			if err := store.Complete(plan.ID, Unknown, "", nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Complete(plan.ID, Succeeded, "1", nil); err == nil {
+				t.Fatal("unknown outcome was overwritten without reconciliation")
+			}
+			unknown, _ := replica.List(Filter{State: Unknown, Limit: 10})
+			if len(unknown) != 1 {
+				t.Fatalf("unknown plan not listed: %v", unknown)
+			}
+			if err := replica.Resolve(plan.ID, Succeeded, "77"); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := store.Get(plan.ID); got.State != Succeeded || got.ExecutionID != "77" {
+				t.Fatalf("resolution not stored: %+v", got)
+			}
+		})
+	}
+}
+
+func TestStoresRejectExpireBreakGlass(t *testing.T) {
+	for name, pair := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			store := pair[0]
+			rejected, _ := store.Create(Plan{Owner: "agent", Hash: "h", NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
+			if err := store.Reject(rejected.ID, Reviewer{Subject: "reviewer"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Claim(rejected.ID, "agent", "h"); err == nil {
+				t.Fatal("rejected plan was claimed")
+			}
+			expired, _ := store.Create(Plan{Owner: "agent", Hash: "h", Expires: time.Now().Add(-time.Second)})
+			if _, err := store.Claim(expired.ID, "agent", "h"); err == nil {
+				t.Fatal("expired plan was claimed")
+			}
+			urgent, _ := store.Create(Plan{Owner: "agent", Hash: "h", NeedsApproval: true, Quorum: 3, Expires: time.Now().Add(time.Minute)})
+			if _, err := store.BreakGlass(urgent.ID, Reviewer{Subject: "oncall"}, ""); err == nil {
+				t.Fatal("break-glass without a reason")
+			}
+			plan, err := store.BreakGlass(urgent.ID, Reviewer{Subject: "oncall"}, "SEV1 outage")
+			if err != nil || plan.State != Approved || !plan.BreakGlass {
+				t.Fatalf("break-glass failed: %v %+v", err, plan)
+			}
+		})
+	}
+}
+
+func TestHashBindsArgumentsTargetAndPolicy(t *testing.T) {
+	base, _ := Hash("awx.deploy", map[string]any{"release": "v1"}, "fp", "policy.v1")
+	for _, other := range [][4]any{
+		{"awx.deploy", map[string]any{"release": "v2"}, "fp", "policy.v1"},
+		{"awx.deploy", map[string]any{"release": "v1"}, "fp2", "policy.v1"},
+		{"awx.deploy", map[string]any{"release": "v1"}, "fp", "policy.v2"},
+	} {
+		got, _ := Hash(other[0].(string), other[1].(map[string]any), other[2].(string), other[3].(string))
+		if got == base {
+			t.Fatalf("hash ignored a change: %v", other)
+		}
+	}
+}
+
+func TestNotificationsAndReconciler(t *testing.T) {
+	received := make(chan map[string]any, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.UnmarshalRead(r.Body, &body)
+		received <- body
+	}))
+	defer server.Close()
+	store := Notifying{Store: NewMemory(), Notifiers: []Notifier{Webhook{Kind: "feishu", URL: server.URL}}, ReviewURL: "https://gate.example/approvals"}
+	plan, err := store.Create(Plan{Owner: "agent", Tool: "k8s.scale", NeedsApproval: true, Hash: "h", Expires: time.Now().Add(time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case body := <-received:
+		if body["msg_type"] != "interactive" {
+			t.Fatalf("unexpected feishu payload %v", body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no approval notification")
+	}
+	if _, err := store.BreakGlass(plan.ID, Reviewer{Subject: "oncall"}, "outage"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-received:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no break-glass notification")
+	}
+	if _, err := store.Claim(plan.ID, "agent", "h"); err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Complete(plan.ID, Unknown, "job-9", nil)
+	r := Reconciler{Store: store, Status: func(_ context.Context, p Plan) (State, error) {
+		if p.ExecutionID != "job-9" {
+			return "", errors.New("unexpected")
+		}
+		return Failed, nil
+	}, Logger: discard()}
+	r.Once(t.Context())
+	if got, _ := store.Get(plan.ID); got.State != Failed {
+		t.Fatalf("reconciler did not settle plan: %s", got.State)
+	}
+}

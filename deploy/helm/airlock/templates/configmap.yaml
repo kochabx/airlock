@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-config
+  labels: {{- include "airlock.labels" . | nindent 4 }}
+data:
+{{- range $name, $body := .Values.config }}
+  {{ $name }}: |
+{{ $body | indent 4 }}
+{{- end }}

@@ -1,0 +1,147 @@
+package connector
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"airlock/internal/broker"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// Transports: stdio child processes and Streamable HTTP with TLS/mTLS,
+// static headers, per-call credential leases and response size limits.
+
+func (s *MCP) transport() (mcp.Transport, error) {
+	if s.Settings.Transport == "http" {
+		client, err := HTTPClient(s.Settings, s.Secrets)
+		if err != nil {
+			return nil, err
+		}
+		return &mcp.StreamableClientTransport{Endpoint: s.Settings.URL, HTTPClient: client, DisableStandaloneSSE: true, MaxRetries: -1}, nil
+	}
+	cmd, err := SandboxCommand(s.Settings.Sandbox, s.Settings.Command, s.Settings.Args)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Env = []string{}
+	for alias, value := range s.PluginEnv {
+		cmd.Env = append(cmd.Env, alias+"="+value)
+	}
+	for _, key := range s.Settings.PassEnv {
+		if value, ok := os.LookupEnv(key); ok {
+			cmd.Env = append(cmd.Env, key+"="+value)
+		}
+	}
+	return &mcp.CommandTransport{Command: cmd, TerminateDuration: 250 * time.Millisecond}, nil
+}
+
+func HTTPClient(settings Server, provider SecretProvider) (*http.Client, error) {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	config, err := broker.ClientTLS(settings.CAFile, settings.CertFile, settings.KeyFile)
+	if err != nil {
+		return nil, err
+	}
+	transport.TLSClientConfig = config
+	limit := settings.MaxResponseBytes
+	if limit <= 0 {
+		limit = defaultMaxResponseBytes
+	}
+	h := headerTransport{next: transport, limit: limit}
+	if settings.SecretEnv != "" {
+		if provider == nil {
+			provider = EnvSecrets{}
+		}
+		token, err := provider.Get(settings.SecretEnv)
+		if err != nil {
+			return nil, err
+		}
+		h.header, h.value = settings.Header, token
+		if h.header == "" {
+			h.header, h.value = "Authorization", "Bearer "+token
+		}
+	}
+	return &http.Client{Transport: h, Timeout: time.Duration(settings.Timeout) * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
+}
+
+// headerTransport adds the call's lease credential (or the static backend
+// credential) and bounds how much of a response body is read.
+type headerTransport struct {
+	header, value string
+	next          *http.Transport
+	limit         int64
+}
+
+func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	req := r.Clone(r.Context())
+	if c, ok := r.Context().Value(credentialKey{}).(credential); ok {
+		req.Header.Set(c.header, c.value)
+	} else if h.header != "" {
+		req.Header.Set(h.header, h.value)
+	}
+	resp, err := h.next.RoundTrip(req)
+	if err == nil && h.limit > 0 {
+		resp.Body = &limitedBody{ReadCloser: resp.Body, remaining: h.limit}
+	}
+	return resp, err
+}
+
+var ErrResponseTooLarge = errors.New("downstream response exceeds max_response_bytes")
+
+// limitedBody fails a read once the downstream sends more than allowed,
+// so an oversized response cannot exhaust gateway memory.
+type limitedBody struct {
+	io.ReadCloser
+	remaining int64
+}
+
+func (b *limitedBody) Read(p []byte) (int, error) {
+	if b.remaining <= 0 {
+		return 0, ErrResponseTooLarge
+	}
+	if int64(len(p)) > b.remaining {
+		p = p[:b.remaining]
+	}
+	n, err := b.ReadCloser.Read(p)
+	b.remaining -= int64(n)
+	return n, err
+}
+
+func (h headerTransport) CloseIdleConnections() { h.next.CloseIdleConnections() }
+
+func (s *MCP) closeIdle() {
+	if s.httpClient != nil {
+		s.httpClient.CloseIdleConnections()
+		s.httpClient = nil
+	}
+}
+
+type credentialKey struct{}
+
+type credential struct{ header, value string }
+
+// withLease attaches this call's credential to the HTTP request that carries
+// it, overriding any static backend credential. Each call carries only its
+// own lease, so concurrent callers with different roles never share a token.
+func (s *MCP) withLease(ctx context.Context, lease broker.SecretLease) (context.Context, error) {
+	token := lease.Values["value"]
+	if token == "" {
+		return ctx, nil
+	}
+	if s.Settings.Transport != "http" {
+		return nil, &broker.Rejection{Outcome: "rejected", Reason: "lease_unsupported", Message: "per-call credentials need an HTTP MCP backend"}
+	}
+	header, value := s.Settings.Header, token
+	if header == "" {
+		header = "Authorization"
+		if !strings.Contains(token, " ") {
+			value = "Bearer " + token
+		}
+	}
+	return context.WithValue(ctx, credentialKey{}, credential{header: header, value: value}), nil
+}

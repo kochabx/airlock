@@ -1,0 +1,114 @@
+package app
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"airlock/internal/controlplane"
+)
+
+// TestDriftPausesEveryReplica: replica A sees a downstream descriptor
+// change; replica B, whose own checks still pass, refuses calls at once
+// because the drift is shared through Redis. An administrator resume or a
+// lock update lifts the pause.
+func TestDriftPausesEveryReplica(t *testing.T) {
+	redis := miniredis.RunT(t)
+	tools := func(pin string) string {
+		return `tools:
+  - name: ops.pods_get
+    description: Get a pod.
+    server: ops
+    tool: pods_get
+    risk: read
+    scope: backend
+    schemaSha256: "` + pin + `"
+    inputSchema: {type: object, additionalProperties: false}
+  - name: ops.mutate
+    description: Change the downstream.
+    server: ops
+    tool: mutate
+    risk: read
+    scope: backend
+    inputSchema: {type: object, additionalProperties: false}
+`
+	}
+	dir, path := writeConfig(t, tools(strings.Repeat("0", 64)))
+	gateway, _ := os.ReadFile(path)
+	// Replicas share the audit file here, so it cannot be one hash chain.
+	gateway = []byte(strings.Replace(string(gateway), "hashChain: true", "hashChain: false", 1))
+	gateway = append(gateway, "redis: {address: \""+redis.Addr()+"\"}\n"...)
+	if err := os.WriteFile(path, gateway, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	servers, _ := os.ReadFile(filepath.Join(dir, "servers.yaml"))
+	if err := os.WriteFile(filepath.Join(dir, "servers.yaml"), append(servers, "    schemaCheckSeconds: -1\n"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := controlplane.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pins, err := Fingerprints(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range pins {
+		if p.Tool == "ops.pods_get" {
+			if err := os.WriteFile(filepath.Join(dir, "capabilities.yaml"), []byte(tools(p.SHA256)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	_, a, _ := start(t, path)
+	gwB, b, _ := start(t, path)
+	call := func(session *mcp.ClientSession, name string) *mcp.CallToolResult {
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: map[string]any{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	if r := call(b, "ops.pods_get"); r.IsError {
+		t.Fatalf("replica B not serving: %s", text(r))
+	}
+	// A's downstream changes the pinned descriptor; A notices on next use.
+	if r := call(a, "ops.mutate"); r.IsError {
+		t.Fatalf("mutate failed: %s", text(r))
+	}
+	if r := call(a, "ops.pods_get"); !r.IsError || !strings.Contains(text(r), "paused") {
+		t.Fatalf("replica A did not pause: %s", text(r))
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		r := call(b, "ops.pods_get")
+		if r.IsError && strings.Contains(text(r), "paused") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("replica B still serves after A reported drift: %s", text(r))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Unpinned tools on the same server are paused too: the server is suspect.
+	if r := call(b, "ops.mutate"); !r.IsError {
+		t.Fatal("server-wide pause did not cover other tools")
+	}
+	// A new replica adopts the existing mark at startup.
+	_, c, _ := start(t, path)
+	if r := call(c, "ops.pods_get"); !r.IsError {
+		t.Fatal("a replica started after the drift ignored the shared mark")
+	}
+	// An administrator who checked B's downstream resumes it.
+	if err := gwB.ResumeServer(t.Context(), "ops"); err != nil {
+		t.Fatal(err)
+	}
+	if r := call(b, "ops.pods_get"); r.IsError {
+		t.Fatalf("resume did not lift the pause on a healthy downstream: %s", text(r))
+	}
+}

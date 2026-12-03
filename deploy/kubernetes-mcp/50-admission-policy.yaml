@@ -1,0 +1,37 @@
+# Optional: a last line of defense for the k8s-rw identity, enforced by the
+# API server even if every layer above it is bypassed (Kubernetes 1.30+).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: k8s-rw-limits}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [deployments, statefulsets, deployments/scale, statefulsets/scale]
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [pods]
+  matchConditions:
+    - name: k8s-rw-identity
+      expression: request.userInfo.username == "system:serviceaccount:mcp-system:k8s-rw"
+  validations:
+    - expression: "!has(object.spec.replicas) || object.spec.replicas <= 20"
+      message: k8s-rw may not scale above 20 replicas
+    - expression: >-
+        request.resource.resource != "pods" ||
+        object.spec.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || c.securityContext.privileged == false)
+      message: k8s-rw may not create privileged pods
+    - expression: >-
+        request.resource.resource != "pods" || !has(object.spec.hostNetwork) || object.spec.hostNetwork == false
+      message: k8s-rw may not create host-network pods
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: k8s-rw-limits}
+spec:
+  policyName: k8s-rw-limits
+  validationActions: [Deny]
