@@ -34,14 +34,14 @@ type Config struct {
 
 	Telemetry bool `json:"telemetry"`
 	// Metrics serves Prometheus /metrics on its own listener, meant for an
-	// internal network; tokenEnv adds bearer authentication.
-	Metrics          *Metrics `json:"metrics"`
-	Listen           string   `json:"listen" validate:"omitempty,hostname_port"`
-	ApproverTokenEnv string   `json:"approverTokenEnv"`
-	AuthTokenEnv     string   `json:"authTokenEnv"`
-	Principal        string   `json:"principal" validate:"required"`
-	Agent            string   `json:"agent" validate:"required"`
-	Environment      string   `json:"environment" validate:"required"`
+	// internal network; token adds bearer authentication.
+	Metrics       *Metrics     `json:"metrics"`
+	Listen        string       `json:"listen" validate:"omitempty,hostname_port"`
+	ApproverToken SecretString `json:"approverToken"`
+	AuthToken     SecretString `json:"authToken"`
+	Principal     string       `json:"principal" validate:"required"`
+	Agent         string       `json:"agent" validate:"required"`
+	Environment   string       `json:"environment" validate:"required"`
 	// Servers and capabilities come from upstreamsFile / exportsFile, or are
 	// written inline below in this file; each pair is one or the other.
 	UpstreamsFile   string              `json:"upstreamsFile"`
@@ -53,7 +53,7 @@ type Config struct {
 	AuditFailure    string              `json:"auditFailure" validate:"oneof=block warn"`
 	Namespaces      []string            `json:"namespaces" validate:"required,min=1,dive,required"`
 	AssetsFile      string              `json:"assetsFile"`
-	AdminTokenEnv   string              `json:"adminTokenEnv"`
+	AdminToken      SecretString        `json:"adminToken"`
 	Identities      []Identity          `json:"identities" validate:"dive"`
 	Reviewers       []Identity          `json:"reviewers" validate:"dive"`
 	OIDC            *OIDC               `json:"oidc"`
@@ -77,26 +77,26 @@ type Config struct {
 	Path string `json:"-"`
 }
 
-// Identity maps one credential to a principal. Token identities name the
-// environment variable that holds the token; mTLS identities name the
-// certificate subject common name.
+// Identity maps one credential to a principal. Token identities reference
+// the token as ${VAR}; mTLS identities name the certificate subject common
+// name.
 type Identity struct {
-	TokenEnv     string   `json:"tokenEnv"`
-	CommonName   string   `json:"commonName"`
-	Subject      string   `json:"subject" validate:"required"`
-	Agent        string   `json:"agent"`
-	Tenant       string   `json:"tenant"`
-	Roles        []string `json:"roles"`
-	Environments []string `json:"environments"`
-	// Reviewers only: the variable holding the base32 TOTP secret, and the
-	// Feishu/Lark open_id whose card clicks act as this reviewer.
-	TOTPSecretEnv string `json:"totpSecretEnv"`
-	LarkOpenID    string `json:"larkOpenId"`
+	Token        SecretString `json:"token"`
+	CommonName   string       `json:"commonName"`
+	Subject      string       `json:"subject" validate:"required"`
+	Agent        string       `json:"agent"`
+	Tenant       string       `json:"tenant"`
+	Roles        []string     `json:"roles"`
+	Environments []string     `json:"environments"`
+	// Reviewers only: the base32 TOTP secret, and the Feishu/Lark open_id
+	// whose card clicks act as this reviewer.
+	TOTPSecret SecretString `json:"totpSecret"`
+	LarkOpenID string       `json:"larkOpenId"`
 }
 
 type Metrics struct {
-	Listen   string `json:"listen" validate:"required,hostname_port"`
-	TokenEnv string `json:"tokenEnv"`
+	Listen string       `json:"listen" validate:"required,hostname_port"`
+	Token  SecretString `json:"token"`
 }
 
 type OIDC struct {
@@ -108,6 +108,16 @@ type OIDC struct {
 	TenantClaim       string `json:"tenantClaim"`
 	RolesClaim        string `json:"rolesClaim"`
 	EnvironmentsClaim string `json:"environmentsClaim"`
+	// UI* enable SSO for the `serve --ui` console: a backend-for-frontend
+	// Authorization Code + PKCE login whose session lives in an encrypted
+	// HttpOnly cookie. Access tokens must be JWTs for audience above.
+	UIClientID     string       `json:"uiClientId"`
+	UIClientSecret SecretString `json:"uiClientSecret"`
+	UIRedirectURL  string       `json:"uiRedirectUrl" validate:"required_with=UIClientID,omitempty,url"`
+	UIScopes       []string     `json:"uiScopes" validate:"dive,required,max=128"`
+	// UISessionKey is a 32-byte AES-256-GCM key (base64 or hex) for the
+	// cookies; required with several replicas, random per process otherwise.
+	UISessionKey SecretString `json:"uiSessionKey"`
 }
 
 // TLS is the inbound listener certificate (reloaded when the files change)
@@ -134,55 +144,55 @@ type Policy struct {
 }
 
 type Approval struct {
-	Store            string   `json:"store" validate:"omitempty,oneof=memory sqlite postgres"`
-	Path             string   `json:"path"`
-	DSNEnv           string   `json:"dsnEnv"`
-	ReconcileSeconds int      `json:"reconcileSeconds" validate:"min=0,max=3600"`
-	Notify           []Notify `json:"notify" validate:"dive"`
-	ReviewURL        string   `json:"reviewUrl"`
+	Store            string       `json:"store" validate:"omitempty,oneof=memory sqlite postgres"`
+	Path             string       `json:"path"`
+	DSN              SecretString `json:"dsn"`
+	ReconcileSeconds int          `json:"reconcileSeconds" validate:"min=0,max=3600"`
+	Notify           []Notify     `json:"notify" validate:"dive"`
+	ReviewURL        string       `json:"reviewUrl"`
 	// Lark posts approval cards to Feishu/Lark and takes clicks over the
 	// app's WebSocket connection (no inbound port).
 	Lark *Lark `json:"lark"`
 	// JITMaxSeconds caps access windows (default 14400, at most 86400).
 	JITMaxSeconds int `json:"jitMaxSeconds" validate:"min=0,max=86400"`
-	// EncryptionKeyEnv names the variable holding a 32-byte key (base64 or
-	// hex) that encrypts plan documents in sqlite/postgres stores.
+	// EncryptionKey is a 32-byte key (base64 or hex) that encrypts plan
+	// documents in sqlite/postgres stores.
 	// RequireEncryption refuses to start without it and refuses plaintext
 	// documents.
-	EncryptionKeyEnv  string `json:"encryptionKeyEnv"`
-	RequireEncryption bool   `json:"requireEncryption"`
+	EncryptionKey     SecretString `json:"encryptionKey"`
+	RequireEncryption bool         `json:"requireEncryption"`
 	// AutoExecute runs a plan in the background as soon as it is approved;
 	// the agent polls gateway.plan_status instead of calling execute_plan.
 	AutoExecute bool `json:"autoExecute"`
 	// RequireTOTP makes every approve and break-glass carry a valid TOTP
-	// code of a reviewer that has totpSecretEnv.
+	// code of a reviewer that has totpSecret.
 	RequireTOTP bool `json:"requireTotp"`
 }
 
 // Lark is a self-built Feishu/Lark app. Domain is feishu (open.feishu.cn),
 // lark (open.larksuite.com) or an https base URL of a private deployment.
 type Lark struct {
-	Domain        string `json:"domain"`
-	AppIDEnv      string `json:"appIdEnv" validate:"required"`
-	AppSecretEnv  string `json:"appSecretEnv" validate:"required"`
-	ReceiveIDType string `json:"receiveIdType" validate:"oneof=chat_id open_id"`
-	ReceiveID     string `json:"receiveId" validate:"required"`
+	Domain        string       `json:"domain"`
+	AppID         SecretString `json:"appId"`
+	AppSecret     SecretString `json:"appSecret"`
+	ReceiveIDType string       `json:"receiveIdType" validate:"oneof=chat_id open_id"`
+	ReceiveID     string       `json:"receiveId" validate:"required"`
 }
 
 type Notify struct {
-	Type   string `json:"type" validate:"oneof=slack feishu dingtalk wecom webhook"`
-	URLEnv string `json:"urlEnv" validate:"required"`
+	Type string       `json:"type" validate:"oneof=slack feishu dingtalk wecom webhook"`
+	URL  SecretString `json:"url"`
 	// Events this channel receives (default approval_requested, break_glass).
 	Events []string `json:"events" validate:"dive,oneof=approval_requested break_glass approved rejected expired succeeded failed unknown"`
-	// SecretEnv names the variable holding the signing secret: HMAC headers
-	// for webhook, the bot signature for feishu and dingtalk.
-	SecretEnv string `json:"secretEnv"`
+	// Secret is the signing secret: HMAC headers for webhook, the bot
+	// signature for feishu and dingtalk.
+	Secret SecretString `json:"secret"`
 }
 
 type Redis struct {
-	Address     string `json:"address" validate:"required,hostname_port"`
-	PasswordEnv string `json:"passwordEnv"`
-	DB          int    `json:"db" validate:"min=0,max=15"`
+	Address  string       `json:"address" validate:"required,hostname_port"`
+	Password SecretString `json:"password"`
+	DB       int          `json:"db" validate:"min=0,max=15"`
 	// TLS connects with TLS; caFile adds roots, certFile/keyFile present a
 	// client certificate (mTLS) that is reloaded when the files change.
 	TLS      bool   `json:"tls"`
@@ -229,9 +239,9 @@ type Secrets struct {
 }
 
 type Vault struct {
-	Address  string `json:"address" validate:"required,url"`
-	TokenEnv string `json:"tokenEnv" validate:"required"`
-	CAFile   string `json:"caFile"`
+	Address string       `json:"address" validate:"required,url"`
+	Token   SecretString `json:"token"`
+	CAFile  string       `json:"caFile"`
 }
 
 type Audit struct {
@@ -252,28 +262,28 @@ type FlightRecorder struct {
 }
 
 type ClickHouse struct {
-	URL         string `json:"url" validate:"required,url"`
-	Table       string `json:"table" validate:"required"`
-	User        string `json:"user"`
-	PasswordEnv string `json:"passwordEnv"`
+	URL      string       `json:"url" validate:"required,url"`
+	Table    string       `json:"table" validate:"required"`
+	User     string       `json:"user"`
+	Password SecretString `json:"password"`
 }
 
 // Server is one downstream MCP server, reached over stdio or Streamable HTTP.
 type Upstream struct {
 	CAFile string `json:"caFile" validate:"excluded_if=Transport stdio"`
 	// CertFile/KeyFile present a client certificate (outbound mTLS).
-	CertFile  string   `json:"certFile" validate:"excluded_if=Transport stdio"`
-	KeyFile   string   `json:"keyFile" validate:"excluded_if=Transport stdio"`
-	Timeout   int      `json:"timeoutSeconds" validate:"min=0,max=300,excluded_if=Transport stdio"`
-	Transport string   `json:"transport" validate:"oneof=stdio http"`
-	Endpoint  string   `json:"endpoint" validate:"required_unless=Transport stdio,excluded_if=Transport stdio"`
-	SecretEnv string   `json:"secretEnv" validate:"excluded_if=Transport stdio"`
-	SecretRef string   `json:"secretRef"`
-	Header    string   `json:"header"`
-	Command   string   `json:"command" validate:"required_if=Transport stdio,excluded_unless=Transport stdio"`
-	Args      []string `json:"args"`
-	PassEnv   []string `json:"passEnv"`
-	Sandbox   *Sandbox `json:"sandbox" validate:"excluded_unless=Transport stdio"`
+	CertFile  string       `json:"certFile" validate:"excluded_if=Transport stdio"`
+	KeyFile   string       `json:"keyFile" validate:"excluded_if=Transport stdio"`
+	Timeout   int          `json:"timeoutSeconds" validate:"min=0,max=300,excluded_if=Transport stdio"`
+	Transport string       `json:"transport" validate:"oneof=stdio http"`
+	Endpoint  string       `json:"endpoint" validate:"required_unless=Transport stdio,excluded_if=Transport stdio"`
+	Secret    SecretString `json:"secret"`
+	SecretRef string       `json:"secretRef"`
+	Header    string       `json:"header"`
+	Command   string       `json:"command" validate:"required_if=Transport stdio,excluded_unless=Transport stdio"`
+	Args      []string     `json:"args"`
+	PassEnv   []string     `json:"passEnv"`
+	Sandbox   *Sandbox     `json:"sandbox" validate:"excluded_unless=Transport stdio"`
 	// In-flight call slots, pin re-check interval (negative
 	// checks every call) and the largest HTTP response accepted.
 	MaxConcurrency     int             `json:"maxConcurrency" validate:"min=0,max=4096"`
@@ -528,17 +538,29 @@ func LoadWith(path string, opts LoadOptions) (Config, error) {
 		}
 	}
 	for _, id := range cfg.Identities {
-		if id.TOTPSecretEnv != "" || id.LarkOpenID != "" {
-			return cfg, fmt.Errorf("identity %q: totpSecretEnv and larkOpenId belong to reviewers", id.Subject)
+		if !id.TOTPSecret.IsZero() || id.LarkOpenID != "" {
+			return cfg, fmt.Errorf("identity %q: totpSecret and larkOpenId belong to reviewers", id.Subject)
 		}
 	}
-	if cfg.Approval.RequireTOTP && !slices.ContainsFunc(cfg.Reviewers, func(r Identity) bool { return r.TOTPSecretEnv != "" }) {
-		return cfg, fmt.Errorf("approval.requireTotp needs at least one reviewer with totpSecretEnv")
+	if cfg.Approval.RequireTOTP && !slices.ContainsFunc(cfg.Reviewers, func(r Identity) bool { return !r.TOTPSecret.IsZero() }) {
+		return cfg, fmt.Errorf("approval.requireTotp needs at least one reviewer with totpSecret")
 	}
-	if cfg.Approval.RequireEncryption && cfg.Approval.EncryptionKeyEnv == "" {
-		return cfg, fmt.Errorf("approval.requireEncryption needs approval.encryptionKeyEnv")
+	if o := cfg.OIDC; o != nil && o.UIClientID == "" && (!o.UIClientSecret.IsZero() || o.UIRedirectURL != "" || len(o.UIScopes) > 0 || !o.UISessionKey.IsZero()) {
+		return cfg, fmt.Errorf("oidc.ui* settings need oidc.uiClientId")
+	}
+	if o := cfg.OIDC; o != nil && o.UIClientID != "" {
+		u, err := url.Parse(o.UIRedirectURL)
+		if err != nil || (u.Scheme != "https" && !(u.Scheme == "http" && Loopback(u.Hostname()))) || u.Path != "/ui/auth/callback" || u.RawQuery != "" || u.Fragment != "" {
+			return cfg, fmt.Errorf("oidc.uiRedirectUrl must be https://<gateway>/ui/auth/callback (http only for localhost)")
+		}
+	}
+	if cfg.Approval.RequireEncryption && cfg.Approval.EncryptionKey.IsZero() {
+		return cfg, fmt.Errorf("approval.requireEncryption needs approval.encryptionKey")
 	}
 	if l := cfg.Approval.Lark; l != nil {
+		if l.AppID.IsZero() || l.AppSecret.IsZero() {
+			return cfg, fmt.Errorf("approval.lark needs appId and appSecret")
+		}
 		if u, err := url.Parse(l.Domain); l.Domain != "" && l.Domain != "feishu" && l.Domain != "lark" && (err != nil || u.Scheme != "https" || u.Host == "") {
 			return cfg, fmt.Errorf("approval.lark.domain must be feishu, lark or an https URL")
 		}
@@ -547,9 +569,15 @@ func LoadWith(path string, opts LoadOptions) (Config, error) {
 		}
 	}
 	for i, n := range cfg.Approval.Notify {
-		if n.SecretEnv != "" && (n.Type == "slack" || n.Type == "wecom") {
-			return cfg, fmt.Errorf("approval.notify[%d]: %s webhooks have no request signing; remove secretEnv", i, n.Type)
+		if n.URL.IsZero() {
+			return cfg, fmt.Errorf("approval.notify[%d]: url is required", i)
 		}
+		if !n.Secret.IsZero() && (n.Type == "slack" || n.Type == "wecom") {
+			return cfg, fmt.Errorf("approval.notify[%d]: %s webhooks have no request signing; remove secret", i, n.Type)
+		}
+	}
+	if v := cfg.Secrets.Vault; v != nil && v.Token.IsZero() {
+		return cfg, fmt.Errorf("secrets.vault.token is required")
 	}
 	if r := cfg.Redis; r != nil {
 		if (r.CertFile == "") != (r.KeyFile == "") {
@@ -564,8 +592,8 @@ func LoadWith(path string, opts LoadOptions) (Config, error) {
 			}
 		}
 	}
-	if cfg.Approval.Store == "sqlite" && cfg.Approval.Path == "" || cfg.Approval.Store == "postgres" && cfg.Approval.DSNEnv == "" {
-		return cfg, fmt.Errorf("approval store %q needs a path or dsnEnv", cfg.Approval.Store)
+	if cfg.Approval.Store == "sqlite" && cfg.Approval.Path == "" || cfg.Approval.Store == "postgres" && cfg.Approval.DSN.IsZero() {
+		return cfg, fmt.Errorf("approval store %q needs a path or dsn", cfg.Approval.Store)
 	}
 	if cfg.Audit.ForensicsFile != "" && cfg.Audit.ForensicsPublicKeyFile == "" {
 		return cfg, fmt.Errorf("forensicsFile requires forensicsPublicKeyFile")
@@ -577,6 +605,9 @@ func LoadWith(path string, opts LoadOptions) (Config, error) {
 // TLS section's downstream requirements, and resolves paths.
 func checkUpstream(base, name string, source *Upstream, inbound *TLS) error {
 	if source.Transport == "stdio" {
+		if !source.Secret.IsZero() {
+			return fmt.Errorf("upstream %q: secret is for http upstreams; stdio servers get credentials through passEnv", name)
+		}
 		if !filepath.IsAbs(source.Command) {
 			return fmt.Errorf("upstream %q command must be absolute", name)
 		}
@@ -594,7 +625,7 @@ func checkUpstream(base, name string, source *Upstream, inbound *TLS) error {
 	if err != nil || endpoint.User != nil || endpoint.Fragment != "" {
 		return fmt.Errorf("invalid endpoint for upstream %q", name)
 	}
-	credential := source.SecretEnv != "" || source.SecretRef != ""
+	credential := !source.Secret.IsZero() || source.SecretRef != ""
 	if endpoint.Hostname() == "" || (endpoint.Scheme != "https" && (endpoint.Scheme != "http" || credential || source.CAFile != "" || source.CertFile != "")) {
 		return fmt.Errorf("invalid endpoint for upstream %q", name)
 	}

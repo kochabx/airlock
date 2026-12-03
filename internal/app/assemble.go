@@ -45,9 +45,9 @@ func PluginVerifier(p controlplane.Plugins) (plugin.Verifier, error) {
 // ApplyPlugins discovers enabled plugins and returns a copy of cfg with their
 // backends, schema constraints and redaction rules applied.
 func ApplyPlugins(cfg controlplane.Config) (controlplane.Config, []plugin.Loaded, error) {
-	reserved := map[string]bool{cfg.AuthTokenEnv: true, cfg.ApproverTokenEnv: true, cfg.AdminTokenEnv: true}
+	reserved := map[string]bool{cfg.AuthToken.Env(): true, cfg.ApproverToken.Env(): true, cfg.AdminToken.Env(): true}
 	for _, id := range append(append([]controlplane.Identity{}, cfg.Identities...), cfg.Reviewers...) {
-		reserved[id.TokenEnv] = true
+		reserved[id.Token.Env()] = true
 	}
 	for _, grant := range cfg.Plugins.Grant {
 		for _, source := range grant.Credentials {
@@ -78,7 +78,7 @@ func ApplyPlugins(cfg controlplane.Config) (controlplane.Config, []plugin.Loaded
 	}
 	cfg.Upstreams = maps.Clone(cfg.Upstreams)
 	for name, b := range backends {
-		cfg.Upstreams[name] = controlplane.Upstream{Transport: b.Transport, Command: b.Command, Args: b.Args, Endpoint: b.Endpoint, SecretEnv: b.Credential}
+		cfg.Upstreams[name] = controlplane.Upstream{Transport: b.Transport, Command: b.Command, Args: b.Args, Endpoint: b.Endpoint, Secret: controlplane.SecretFromEnv(b.Credential)}
 	}
 	tools := make([]controlplane.Tool, len(cfg.Tools))
 	for i, t := range cfg.Tools {
@@ -126,7 +126,7 @@ func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
 
 func upstreamSettings(b controlplane.Upstream) connector.Upstream {
 	out := connector.Upstream{
-		CAFile: b.CAFile, CertFile: b.CertFile, KeyFile: b.KeyFile, Timeout: b.Timeout, Transport: b.Transport, Endpoint: b.Endpoint, SecretEnv: b.SecretEnv, Header: b.Header,
+		CAFile: b.CAFile, CertFile: b.CertFile, KeyFile: b.KeyFile, Timeout: b.Timeout, Transport: b.Transport, Endpoint: b.Endpoint, SecretEnv: b.Secret.Env(), Header: b.Header,
 		Command: b.Command, Args: b.Args, PassEnv: b.PassEnv,
 		MaxConcurrency: b.MaxConcurrency, SchemaCheckSeconds: b.SchemaCheckSeconds, MaxResponseBytes: b.MaxResponseBytes,
 	}

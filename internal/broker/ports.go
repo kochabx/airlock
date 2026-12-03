@@ -140,7 +140,7 @@ var (
 
 // GrantRequest asks for a time-boxed write window: per-call approval is
 // waived for Subject's writes in Environment within the listed namespaces
-// and servers, while forensics recording is forced.
+// and upstreams, while forensics recording is forced.
 type GrantRequest struct {
 	Subject     string
 	Environment string

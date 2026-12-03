@@ -134,7 +134,7 @@ func newViper(whole bool) *viper.Viper {
 
 func decoderOptions(dc *mapstructure.DecoderConfig) {
 	dc.TagName = "json"
-	dc.DecodeHook = mapstructure.ComposeDecodeHookFunc(restore, mapstructure.StringToTimeDurationHookFunc())
+	dc.DecodeHook = mapstructure.ComposeDecodeHookFunc(restore, secretHook, mapstructure.StringToTimeDurationHookFunc())
 }
 
 // Decode reads one YAML document into target with the shared conventions.
@@ -174,5 +174,5 @@ func DecodeFile(path string, target any) error {
 // envBindings map camelCase keys to the AIRLOCK_* variables that override them.
 var envBindings = map[string]string{
 	"principal": "AIRLOCK_PRINCIPAL", "agent": "AIRLOCK_AGENT", "environment": "AIRLOCK_ENVIRONMENT",
-	"auditFile": "AIRLOCK_AUDIT_FILE", "listen": "AIRLOCK_LISTEN", "authTokenEnv": "AIRLOCK_AUTH_TOKEN_ENV",
+	"auditFile": "AIRLOCK_AUDIT_FILE", "listen": "AIRLOCK_LISTEN",
 }

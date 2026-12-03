@@ -15,6 +15,11 @@ components:
       type: http
       scheme: bearer
       description: Reviewer token, OIDC token with the approver/admin role, or admin token.
+    consoleSession:
+      type: apiKey
+      in: cookie
+      name: airlock_ui_session
+      description: "serve --ui with oidc.uiClientId only: encrypted HttpOnly session from /ui/auth/callback; carries an OIDC access token that is checked exactly like a bearer token. Not accepted on /mcp."
   parameters:
     PlanID:
       name: id
@@ -48,7 +53,7 @@ components:
     TOTPCode:
       type: string
       pattern: "^[0-9]{6}$"
-      description: Reviewer's current RFC 6238 code (30 s step, ±1 step, each code usable once). Required when approval.requireTotp is set or the reviewer has totpSecretEnv.
+      description: Reviewer's current RFC 6238 code (30 s step, ±1 step, each code usable once). Required when approval.requireTotp is set or the reviewer has totpSecret.
     Problem:
       type: object
       properties:
@@ -208,6 +213,50 @@ paths:
         "200":
           description: Snapshot summary
           content: {application/json: {schema: {type: object, properties: {version: {type: string}, loaded: {type: string, format: date-time}, tools: {type: array, items: {type: string}}, policy_version: {type: string}}}}}
+  /ui/auth/login:
+    get:
+      summary: Start console SSO (serve --ui with oidc.uiClientId; 404 otherwise)
+      responses:
+        "302": {description: "Redirect to the IdP authorization_endpoint with PKCE S256, state and nonce; sets the encrypted airlock_ui_login transaction cookie (10 min, SameSite=Lax)"}
+        "404": {description: Console or SSO not enabled}
+  /ui/auth/callback:
+    get:
+      summary: OIDC redirect target; redeems the code server-side
+      parameters:
+        - {name: code, in: query, required: true, schema: {type: string}}
+        - {name: state, in: query, required: true, schema: {type: string}}
+      responses:
+        "302": {description: "Redirect to /ui/ with the airlock_ui_session cookie (HttpOnly, SameSite=Strict, Secure on HTTPS, expires with the access token)"}
+        "401": {description: Missing or tampered transaction, state or nonce mismatch, failed token exchange or validation}
+  /ui/auth/me:
+    get:
+      summary: Current console session (never returns the token)
+      security: [{consoleSession: []}]
+      responses:
+        "200": {description: "{subject, roles}"}
+        "401": {description: No valid session}
+  /ui/auth/logout:
+    post:
+      summary: Clear the console session (cross-origin requests are refused)
+      responses:
+        "204": {description: Session cookie cleared}
+        "403": {description: Cross-origin request}
+  /admin/audit:
+    get:
+      summary: Search the local audit file (read-only; used by the --ui console)
+      security: [{bearer: []}]
+      parameters:
+        - {name: traceId, in: query, schema: {type: string, maxLength: 128}}
+        - {name: tool, in: query, schema: {type: string, maxLength: 128}}
+        - {name: subject, in: query, schema: {type: string, maxLength: 128}}
+        - {name: outcome, in: query, schema: {type: string, maxLength: 64}}
+        - {name: planId, in: query, schema: {type: string, maxLength: 64}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 100}}
+      responses:
+        "200": {description: "Newest matching events, oldest first: {events: [...]}"}
+        "400": {description: Query does not match the contract}
+        "401": {description: Missing or invalid admin token}
+        "501": {description: No local auditFile is configured}
   /admin/status:
     get:
       summary: Upstream health, circuit breakers, drift pauses, lock version and scrubbed stdio stderr tails (airlock status)

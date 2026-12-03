@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>airlock console</title>
+<link rel="stylesheet" href="/ui/app.css">
+<script src="/ui/app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>airlock</h1>
+  <nav id="tabs">
+    <button data-tab="approvals" class="active">审批中心</button>
+    <button data-tab="grants">JIT 窗口</button>
+    <button data-tab="status">运行观测</button>
+    <button data-tab="audit">审计检索</button>
+    <button data-tab="config">配置与插件</button>
+    <button data-tab="generator">YAML 生成</button>
+  </nav>
+  <div id="sso" hidden>
+    <span id="sso-user"></span>
+    <a id="sso-login" class="button" href="/ui/auth/login" hidden>SSO 登录</a>
+    <button id="sso-logout" class="secondary" hidden>退出</button>
+  </div>
+  <details id="tokens">
+    <summary>令牌</summary>
+    <label>Reviewer Token <input id="reviewer-token" type="password" autocomplete="off"></label>
+    <label>Admin Token <input id="admin-token" type="password" autocomplete="off"></label>
+    <button id="save-tokens">保存到本标签页</button>
+    <button id="clear-tokens" class="secondary">清除</button>
+    <p class="hint">令牌只保存在本标签页的 sessionStorage 中，关闭标签页即失效。已通过 SSO 登录时无需填写：会话保存在浏览器无法读取的加密 HttpOnly Cookie 中。</p>
+  </details>
+</header>
+<div id="notice" role="status" hidden></div>
+<main>
+  <section id="approvals" class="tab">
+    <div class="bar">
+      <label>状态 <select id="plan-state">
+        <option value="planned">planned</option><option value="approved">approved</option>
+        <option value="executing">executing</option><option value="unknown">unknown</option>
+        <option value="succeeded">succeeded</option><option value="failed">failed</option>
+        <option value="rejected">rejected</option><option value="expired">expired</option>
+      </select></label>
+      <button id="load-plans">刷新</button>
+    </div>
+    <table><thead><tr><th>计划</th><th>工具</th><th>发起人</th><th>状态</th><th>创建时间</th></tr></thead><tbody id="plans"></tbody></table>
+    <div id="plan-detail" hidden>
+      <h2>计划详情</h2>
+      <pre id="plan-json"></pre>
+      <div class="bar">
+        <label>TOTP <input id="plan-totp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"></label>
+        <label>理由 <input id="plan-reason" maxlength="500"></label>
+        <button id="approve-plan">同意</button>
+        <button id="reject-plan" class="danger">拒绝</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="grants" class="tab" hidden>
+    <div class="bar"><button id="load-grants">刷新</button></div>
+    <table><thead><tr><th>窗口</th><th>主体</th><th>环境</th><th>范围</th><th>状态</th><th>操作</th></tr></thead><tbody id="grant-list"></tbody></table>
+    <h2>申请窗口</h2>
+    <div class="form">
+      <label>主体 <input id="grant-subject" maxlength="128"></label>
+      <label>环境 <input id="grant-env" maxlength="64"></label>
+      <label>命名空间（逗号分隔） <input id="grant-namespaces"></label>
+      <label>Upstream（逗号分隔） <input id="grant-upstreams"></label>
+      <label>时长（秒） <input id="grant-ttl" type="number" min="60" max="86400" value="3600"></label>
+      <label>理由 <input id="grant-reason" maxlength="500"></label>
+      <button id="request-grant">提交申请</button>
+    </div>
+    <label class="inline">审批 TOTP <input id="grant-totp" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></label>
+  </section>
+
+  <section id="status" class="tab" hidden>
+    <div class="bar"><button id="load-status">刷新</button><span id="status-meta"></span></div>
+    <table><thead><tr><th>Upstream</th><th>传输</th><th>健康</th><th>熔断</th><th>漂移</th><th>指纹</th><th></th></tr></thead><tbody id="upstreams"></tbody></table>
+    <div id="stderr"></div>
+  </section>
+
+  <section id="audit" class="tab" hidden>
+    <div class="form row">
+      <label>traceId <input id="audit-trace"></label>
+      <label>tool <input id="audit-tool"></label>
+      <label>subject <input id="audit-subject"></label>
+      <label>outcome <input id="audit-outcome"></label>
+      <label>条数 <input id="audit-limit" type="number" min="1" max="500" value="100"></label>
+      <button id="search-audit">检索</button>
+    </div>
+    <table><thead><tr><th>时间</th><th>traceId</th><th>主体</th><th>工具</th><th>决策</th><th>结果</th><th>原因</th></tr></thead><tbody id="audit-events"></tbody></table>
+    <pre id="audit-json" hidden></pre>
+  </section>
+
+  <section id="config" class="tab" hidden>
+    <div class="bar"><button id="load-config">刷新</button><span class="hint">只读视图。修改请提交到 Git 仓库并走评审。</span></div>
+    <h2>Upstreams</h2>
+    <table><thead><tr><th>名称</th><th>传输</th><th>地址 / 命令</th></tr></thead><tbody id="cfg-upstreams"></tbody></table>
+    <h2>导出工具</h2>
+    <table><thead><tr><th>名称</th><th>Upstream</th><th>风险</th><th>角色</th><th>参数锁</th></tr></thead><tbody id="cfg-tools"></tbody></table>
+    <h2>插件</h2>
+    <table><thead><tr><th>名称</th><th>类型</th><th>启用</th></tr></thead><tbody id="cfg-plugins"></tbody></table>
+  </section>
+
+  <section id="generator" class="tab" hidden>
+    <p class="hint">在浏览器本地生成 YAML 片段，不会写入网关。复制或下载后提交到配置仓库，再执行 <code>airlock exports sync</code>。</p>
+    <div class="columns">
+      <div class="form">
+        <h2>upstreams.yaml</h2>
+        <label>名称 <input id="gen-up-name" value="k8s-prod"></label>
+        <label>传输 <select id="gen-up-transport"><option>http</option><option>stdio</option></select></label>
+        <label>endpoint / command <input id="gen-up-target" value="https://k8s-mcp.prod.svc:8443/mcp"></label>
+        <label>timeoutSeconds <input id="gen-up-timeout" type="number" value="30"></label>
+        <label>secretRef <input id="gen-up-secret" placeholder="exec:k8s-ro"></label>
+        <h2>exports.yaml 规则</h2>
+        <label>规则名 <input id="gen-rule-name" value="k8s-prod-read"></label>
+        <label>prefix <input id="gen-rule-prefix" value="k8s."></label>
+        <label>match（逗号分隔） <input id="gen-rule-match" value="pods_get, pods_list"></label>
+        <label>risk <select id="gen-rule-risk"><option>read</option><option>write</option><option>unknown</option></select></label>
+        <label>scope <select id="gen-rule-scope"><option>namespace</option><option>upstream</option></select></label>
+        <label>roles（逗号分隔） <input id="gen-rule-roles" value="sre, dev"></label>
+        <label>paramLocks（key=value，逗号分隔） <input id="gen-rule-locks" value="namespace=production"></label>
+        <label>paramLockMode <select id="gen-rule-lockmode"><option>reject</option><option>override</option></select></label>
+        <button id="generate">生成</button>
+      </div>
+      <div>
+        <h2>upstreams.yaml</h2><pre id="gen-upstreams"></pre>
+        <button id="download-upstreams" class="secondary">下载</button>
+        <h2>exports.yaml</h2><pre id="gen-exports"></pre>
+        <button id="download-exports" class="secondary">下载</button>
+      </div>
+    </div>
+  </section>
+</main>
+</body>
+</html>

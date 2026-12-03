@@ -23,7 +23,7 @@ func writeFiles(t *testing.T, files map[string]string) string {
 
 const mainFile = "principal: p\nagent: a\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\nnamespaces: [orders]\nauditStderr: true\n"
 
-const upstreamsFile = "upstreams:\n  Grafana-Prod: {transport: http, endpoint: https://grafana.example/mcp, secretEnv: TOKEN}\n"
+const upstreamsFile = "upstreams:\n  Grafana-Prod: {transport: http, endpoint: https://grafana.example/mcp, secret: '${TOKEN}'}\n"
 
 const exportsFile = `tools:
   - name: grafana.query
@@ -65,7 +65,7 @@ func TestOldKeysAndMultipleDocumentsRejected(t *testing.T) {
 	for name, files := range map[string]map[string]string{
 		"snake key in main":     {"airlock.yaml": strings.Replace(mainFile, "auditStderr", "audit_stderr", 1), "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile},
 		"snake key in tools":    {"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile, "exports.yaml": strings.Replace(exportsFile, "timeoutSeconds", "timeout_seconds", 1)},
-		"snake key in backend":  {"airlock.yaml": mainFile, "upstreams.yaml": strings.Replace(upstreamsFile, "secretEnv", "secret_env", 1), "exports.yaml": exportsFile},
+		"snake key in backend":  {"airlock.yaml": mainFile, "upstreams.yaml": strings.Replace(upstreamsFile, "secret:", "secret_value:", 1), "exports.yaml": exportsFile},
 		"two tools documents":   {"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile + "---\n" + exportsFile},
 		"two backend documents": {"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile + "---\n" + upstreamsFile, "exports.yaml": exportsFile},
 		"old backends key":      {"airlock.yaml": strings.Replace(mainFile, "upstreamsFile: upstreams.yaml", "backendsFile: upstreams.yaml", 1), "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile},

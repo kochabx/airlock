@@ -61,7 +61,27 @@ type HTTP struct {
 	Logger    *slog.Logger
 	// Per-principal request rates for the review and admin routes.
 	ReviewRate, AdminRate rate.Limit
+	// UI mounts the embedded management console at /ui (`serve --ui`).
+	UI bool
+	// UIAuth enables console SSO (with UI only): the review and admin
+	// routes then also accept its encrypted session cookie.
+	UIAuth *UIAuth
+	// AuditSearch backs GET /admin/audit; nil disables the route.
+	AuditSearch func(ctx context.Context, q AuditQuery) ([]any, error)
 }
+
+// AuditQuery is the read-only audit search contract of GET /admin/audit.
+type AuditQuery struct {
+	TraceID string `form:"traceId" binding:"omitempty,max=128"`
+	Tool    string `form:"tool" binding:"omitempty,max=128"`
+	Subject string `form:"subject" binding:"omitempty,max=128"`
+	Outcome string `form:"outcome" binding:"omitempty,max=64"`
+	PlanID  string `form:"planId" binding:"omitempty,max=64"`
+	Limit   int    `form:"limit" binding:"omitempty,min=1,max=500"`
+}
+
+// ErrAuditUnsearchable means no local audit file is configured.
+var ErrAuditUnsearchable = errors.New("audit log is not searchable on this gateway")
 
 type TLSFiles struct {
 	CertFile, KeyFile, ClientCAFile string
@@ -251,16 +271,44 @@ func (h HTTP) Handler() http.Handler {
 				Upstream string `uri:"upstream" binding:"required,max=64"`
 			}
 			if err := c.ShouldBindUri(&uri); err != nil {
-				problem(c, http.StatusBadRequest, "invalid_request", "server name does not match the contract")
+				problem(c, http.StatusBadRequest, "invalid_request", "upstream name does not match the contract")
 				return
 			}
 			if err := h.Admin.ResumeUpstream(c.Request.Context(), uri.Upstream); err != nil {
-				logger.Error("server resume rejected", "error", err)
-				problem(c, http.StatusNotFound, "not_found", "server not found or drift marks unavailable")
+				logger.Error("upstream resume rejected", "error", err)
+				problem(c, http.StatusNotFound, "not_found", "upstream not found or drift marks unavailable")
 				return
 			}
 			c.Status(http.StatusNoContent)
 		})
+		if h.AuditSearch != nil {
+			admin.GET("/audit", func(c *gin.Context) {
+				var q AuditQuery
+				if err := c.ShouldBindQuery(&q); err != nil {
+					problem(c, http.StatusBadRequest, "invalid_request", "query parameters do not match the audit contract")
+					return
+				}
+				if q.Limit == 0 {
+					q.Limit = 100
+				}
+				events, err := h.AuditSearch(c.Request.Context(), q)
+				switch {
+				case errors.Is(err, ErrAuditUnsearchable):
+					problem(c, http.StatusNotImplemented, "audit_unsearchable", err.Error())
+					return
+				case err != nil:
+					logger.Error("audit search failed", "error", err)
+					problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+					return
+				}
+				if events == nil {
+					events = []any{}
+				}
+				c.Header("Content-Type", "application/json")
+				c.Status(http.StatusOK)
+				_ = json.MarshalWrite(c.Writer, map[string]any{"events": events})
+			})
+		}
 		admin.POST("/reload", func(c *gin.Context) {
 			version, err := h.Admin.Reload(c.Request.Context())
 			if err != nil {
@@ -270,6 +318,9 @@ func (h HTTP) Handler() http.Handler {
 			}
 			c.JSON(http.StatusOK, gin.H{"version": version})
 		})
+	}
+	if h.UI {
+		mountUI(engine, protect, h.UIAuth)
 	}
 	return engine
 }
@@ -297,7 +348,17 @@ func (h HTTP) authenticate(a broker.AuthN, role string) gin.HandlerFunc {
 			problem(c, http.StatusUnauthorized, "unauthorized", "unauthorized")
 			return
 		}
-		principal, err := a.Authenticate(c.Request.Context(), bearer(c.Request), metadata(c.Request))
+		token := bearer(c.Request)
+		var principal broker.Principal
+		var err error
+		if token == "" && role != "agent" && h.UI && h.UIAuth != nil {
+			// Console SSO: the cookie's access token goes through the same
+			// chain (signature, expiry, role filter) as a bearer token.
+			// These routes also run CrossOriginProtection.
+			principal, err = h.UIAuth.principalFromCookie(c.Request.Context(), c.Request, a)
+		} else {
+			principal, err = a.Authenticate(c.Request.Context(), token, metadata(c.Request))
+		}
 		if err != nil {
 			if role == "agent" {
 				c.Header("WWW-Authenticate", "Bearer")

@@ -17,25 +17,7 @@ import (
 
 func pluginCommand(path *string, logger *slog.Logger) *cobra.Command {
 	root := &cobra.Command{Use: "plugin", Short: "Install and inspect gateway plugins"}
-	root.AddCommand(&cobra.Command{
-		Use: "install <directory|archive.tar.gz>", Short: "Install a local plugin artifact", Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := loadConfig(path)
-			if err != nil {
-				return err
-			}
-			verify, err := app.PluginVerifier(cfg.Plugins)
-			if err != nil {
-				return err
-			}
-			name, err := plugin.Install(cmd.Context(), cfg.Plugins.Directory, args[0], verify, controlplane.Decode)
-			if err != nil {
-				return err
-			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Installed %s. Configure plugins.enabled, grant, and exports.yaml before use.\n", name)
-			return err
-		},
-	})
+	root.AddCommand(pluginInstallCommand(path, "install", false), pluginInstallCommand(path, "upgrade", true), pluginUninstallCommand(path))
 	root.AddCommand(pluginListCommand(path), pluginKeygenCommand(), pluginSignCommand())
 	for _, action := range []string{"validate", "status"} {
 		root.AddCommand(&cobra.Command{
@@ -65,6 +47,70 @@ func pluginCommand(path *string, logger *slog.Logger) *cobra.Command {
 		})
 	}
 	return root
+}
+
+// pluginInstallCommand installs or atomically upgrades a plugin from a local
+// directory or archive, an https:// archive or github:<owner>/<repo>@<tag>.
+func pluginInstallCommand(path *string, action string, upgrade bool) *cobra.Command {
+	var sha string
+	short := "Install a plugin artifact"
+	if upgrade {
+		short = "Atomically replace an installed plugin; the old version is kept on any failure"
+	}
+	cmd := &cobra.Command{
+		Use: action + " <directory|archive.tar.gz|https://...tar.gz|github:owner/repo@tag>", Short: short, Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := loadConfig(path)
+			if err != nil {
+				return err
+			}
+			verify, err := app.PluginVerifier(cfg.Plugins)
+			if err != nil {
+				return err
+			}
+			source, cleanup, err := plugin.Resolve(cmd.Context(), args[0], verify != nil, plugin.FetchOptions{SHA256: sha})
+			if err != nil {
+				return err
+			}
+			defer cleanup()
+			run, verb := plugin.Install, "Installed"
+			if upgrade {
+				run, verb = plugin.Upgrade, "Upgraded"
+			}
+			name, err := run(cmd.Context(), cfg.Plugins.Directory, source, verify, controlplane.Decode)
+			if err != nil {
+				return err
+			}
+			if upgrade {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s. Reload or restart the gateway to load the new version.\n", verb, name)
+			} else {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s. Configure plugins.enabled, grant, and exports.yaml before use.\n", verb, name)
+			}
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&sha, "sha256", "", "Expected SHA-256 of the archive (required for remote sources without plugins.publicKeyFile)")
+	return cmd
+}
+
+func pluginUninstallCommand(path *string) *cobra.Command {
+	var force bool
+	cmd := &cobra.Command{
+		Use: "uninstall <name>", Short: "Remove an installed plugin (refuses plugins still in plugins.enabled)", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := loadConfig(path)
+			if err != nil {
+				return err
+			}
+			if err := plugin.Uninstall(cfg.Plugins.Directory, args[0], cfg.Plugins.Enabled, force); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Uninstalled %s.\n", args[0])
+			return err
+		},
+	}
+	cmd.Flags().BoolVar(&force, "force", false, "Remove the plugin even though plugins.enabled still lists it")
+	return cmd
 }
 
 func pluginListCommand(path *string) *cobra.Command {

@@ -2,8 +2,8 @@ principal: orders-operator
 agent: multica-operator
 environment: production
 listen: 127.0.0.1:8080
-authTokenEnv: AIRLOCK_TOKEN
-approverTokenEnv: AIRLOCK_APPROVER_TOKEN
+authToken: "${AIRLOCK_TOKEN}"
+approverToken: "${AIRLOCK_APPROVER_TOKEN}"
 upstreamsFile: upstreams.http.example.yaml
 exportsFile: exports.http.example.yaml
 namespaces: [orders]

@@ -8,7 +8,7 @@ data:
     agent: multica-observer
     environment: production
     listen: 0.0.0.0:8080
-    authTokenEnv: AIRLOCK_TOKEN
+    authToken: "${AIRLOCK_TOKEN}"
     upstreamsFile: upstreams.yaml
     exportsFile: exports.yaml
     namespaces: [orders]
@@ -19,7 +19,7 @@ data:
       grafana:
         transport: http
         endpoint: https://grafana-mcp.example.invalid/mcp
-        secretEnv: GRAFANA_MCP_TOKEN
+        secret: "${GRAFANA_MCP_TOKEN}"
   exports.yaml: |
     tools:
       - name: grafana.list_datasources

@@ -38,7 +38,7 @@ func TestCheckHealthyConfig(t *testing.T) {
 func TestCheckReportsEveryFailure(t *testing.T) {
 	dir, path := writeConfig(t, opsTools)
 	raw, _ := os.ReadFile(path)
-	extra := "authTokenEnv: AIRLOCK_DOCTOR_MISSING\nlogFile: missing-dir/gateway.log\npolicy:\n  directory: policy\nredis:\n  address: 127.0.0.1:1\nsecrets:\n  exec:\n    broken: [\"false\"]\n"
+	extra := "authToken: '${AIRLOCK_DOCTOR_MISSING}'\nlogFile: missing-dir/gateway.log\npolicy:\n  directory: policy\nredis:\n  address: 127.0.0.1:1\nsecrets:\n  exec:\n    broken: [\"false\"]\n"
 	if err := os.WriteFile(path, append(raw, extra...), 0o600); err != nil {
 		t.Fatal(err)
 	}

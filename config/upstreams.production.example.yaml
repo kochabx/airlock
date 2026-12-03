@@ -5,7 +5,7 @@ upstreams:
   grafana:
     transport: http
     endpoint: https://grafana-mcp.example.invalid/mcp
-    secretEnv: GRAFANA_MCP_TOKEN
+    secret: "${GRAFANA_MCP_TOKEN}"
   k8s-local:
     transport: stdio
     command: /opt/airlock/bin/kubernetes-mcp-server

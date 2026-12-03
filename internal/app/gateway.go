@@ -118,7 +118,7 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	}
 	gw.Secrets = &secrets.Broker{Env: cfg.Secrets.Env, Exec: cfg.Secrets.Exec}
 	if v := cfg.Secrets.Vault; v != nil {
-		token, err := (controlplane.EnvSecrets{}).Get(v.TokenEnv)
+		token, err := v.Token.Reveal()
 		if err != nil {
 			return nil, err
 		}

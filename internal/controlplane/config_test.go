@@ -21,7 +21,7 @@ func TestExampleConfigsLoad(t *testing.T) {
 
 func TestServerRules(t *testing.T) {
 	for name, b := range map[string]Upstream{
-		"http credential over plain http": {Transport: "http", Endpoint: "http://x.example/mcp", SecretEnv: "T"},
+		"http credential over plain http": {Transport: "http", Endpoint: "http://x.example/mcp", Secret: SecretFromEnv("T")},
 		"user info in URL":                {Transport: "http", Endpoint: "https://u:p@x.example/mcp"},
 		"relative stdio command":          {Transport: "stdio", Command: "server"},
 		"header without credential":       {Transport: "http", Endpoint: "https://x.example/mcp", Header: "X-Token"},
@@ -93,13 +93,37 @@ func TestReviewerOnlyFields(t *testing.T) {
 		extra string
 		ok    bool
 	}{
-		"reviewer totp":              {"reviewers:\n  - {subject: alice, roles: [sre], totpSecretEnv: ALICE_TOTP, larkOpenId: ou_1}\napproval: {requireTotp: true}\n", true},
-		"agent identity with totp":   {"identities:\n  - {tokenEnv: T, subject: bot, totpSecretEnv: X}\n", false},
-		"requireTotp without secret": {"reviewers:\n  - {tokenEnv: R, subject: alice}\napproval: {requireTotp: true}\n", false},
-		"signed slack":               {"approval:\n  notify: [{type: slack, urlEnv: U, secretEnv: S}]\n", false},
-		"signed feishu":              {"approval:\n  notify: [{type: feishu, urlEnv: U, secretEnv: S}]\n", true},
+		"reviewer totp":              {"reviewers:\n  - {subject: alice, roles: [sre], totpSecret: '${ALICE_TOTP}', larkOpenId: ou_1}\napproval: {requireTotp: true}\n", true},
+		"agent identity with totp":   {"identities:\n  - {token: '${T}', subject: bot, totpSecret: '${X}'}\n", false},
+		"requireTotp without secret": {"reviewers:\n  - {token: '${R}', subject: alice}\napproval: {requireTotp: true}\n", false},
+		"signed slack":               {"approval:\n  notify: [{type: slack, url: '${U}', secret: '${S}'}]\n", false},
+		"signed feishu":              {"approval:\n  notify: [{type: feishu, url: '${U}', secret: '${S}'}]\n", true},
 	} {
 		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != c.ok {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+func TestConsoleSSOSettings(t *testing.T) {
+	const base = "oidc:\n  issuer: https://idp.example\n  audience: airlock\n  jwksUrl: https://idp.example/jwks\n"
+	for name, c := range map[string]struct {
+		extra string
+		ok    bool
+	}{
+		"no sso":              {"", true},
+		"https callback":      {"  uiClientId: console\n  uiRedirectUrl: https://gw.example/ui/auth/callback\n  uiScopes: [profile]\n  uiSessionKey: '${K}'\n", true},
+		"loopback http":       {"  uiClientId: console\n  uiRedirectUrl: http://127.0.0.1:8080/ui/auth/callback\n", true},
+		"remote http":         {"  uiClientId: console\n  uiRedirectUrl: http://gw.example/ui/auth/callback\n", false},
+		"wrong path":          {"  uiClientId: console\n  uiRedirectUrl: https://gw.example/callback\n", false},
+		"query in callback":   {"  uiClientId: console\n  uiRedirectUrl: https://gw.example/ui/auth/callback?x=1\n", false},
+		"missing redirect":    {"  uiClientId: console\n", false},
+		"settings without id": {"  uiSessionKey: '${K}'\n", false},
+		"redirect without id": {"  uiRedirectUrl: https://gw.example/ui/auth/callback\n", false},
+		"empty scope":         {"  uiClientId: console\n  uiRedirectUrl: https://gw.example/ui/auth/callback\n  uiScopes: ['']\n", false},
+	} {
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + base + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", name, err)
 		}

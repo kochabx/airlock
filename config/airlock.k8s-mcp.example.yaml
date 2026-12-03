@@ -5,10 +5,10 @@ agent: platform-default
 environment: production
 listen: 0.0.0.0:8080
 identities:
-  - {tokenEnv: AIRLOCK_OBSERVER_TOKEN, subject: observer-agent, tenant: platform, roles: [observer]}
-  - {tokenEnv: AIRLOCK_SRE_TOKEN, subject: sre-agent, tenant: platform, roles: [sre]}
+  - {token: "${AIRLOCK_OBSERVER_TOKEN}", subject: observer-agent, tenant: platform, roles: [observer]}
+  - {token: "${AIRLOCK_SRE_TOKEN}", subject: sre-agent, tenant: platform, roles: [sre]}
 reviewers:
-  - {tokenEnv: AIRLOCK_REVIEWER_TOKEN, subject: oncall, roles: [sre, break-glass]}
+  - {token: "${AIRLOCK_REVIEWER_TOKEN}", subject: oncall, roles: [sre, break-glass]}
 upstreamsFile: upstreams.k8s-mcp.example.yaml
 exportsFile: exports.k8s-mcp.example.yaml
 namespaces: [default]
@@ -24,4 +24,4 @@ approval:
   store: sqlite
   path: /var/lib/airlock/plans.db
   notify:
-    - {type: webhook, urlEnv: AIRLOCK_APPROVAL_WEBHOOK}
+    - {type: webhook, url: "${AIRLOCK_APPROVAL_WEBHOOK}"}

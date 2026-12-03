@@ -19,49 +19,176 @@ const maxArtifactEntries = 10000
 
 // Install stages an artifact, validates it without granting capabilities, and publishes it.
 func Install(ctx context.Context, directory, source string, verify Verifier, decode Decoder) (string, error) {
-	info, err := os.Lstat(source)
+	staged, err := stage(ctx, directory, source, verify, decode)
 	if err != nil {
 		return "", err
 	}
-	if !info.IsDir() && (!info.Mode().IsRegular() || !strings.HasSuffix(source, ".tar.gz")) {
-		return "", errors.New("expected a local plugin directory or .tar.gz archive")
-	}
-	if err := os.MkdirAll(directory, 0750); err != nil {
+	defer staged.discard()
+	unlock, err := lockPlugin(staged.dir, staged.name)
+	if err != nil {
 		return "", err
 	}
+	defer unlock()
+	if _, err := staged.dir.Lstat(staged.name); err == nil {
+		return "", fmt.Errorf("plugin %q is already installed; use upgrade", staged.name)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := staged.dir.Rename(staged.staging, staged.name); err != nil {
+		return "", err
+	}
+	return staged.name, nil
+}
+
+// Upgrade replaces an installed plugin with a new artifact of the same name.
+// The new version is fully staged, verified and its policy compiled before
+// the old one is touched; the swap keeps a backup and puts it back if any
+// step fails, so a failed upgrade leaves the previous version in place.
+func Upgrade(ctx context.Context, directory, source string, verify Verifier, decode Decoder) (string, error) {
+	staged, err := stage(ctx, directory, source, verify, decode)
+	if err != nil {
+		return "", err
+	}
+	defer staged.discard()
+	name := staged.name
+	unlock, err := lockPlugin(staged.dir, name)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	if info, err := staged.dir.Lstat(name); errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("plugin %q is not installed; use install", name)
+	} else if err != nil {
+		return "", err
+	} else if !info.IsDir() {
+		return "", fmt.Errorf("plugin %q is not a directory", name)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	backup := ".backup-" + name + "-" + filepath.Base(staged.staging)
+	if err := staged.dir.Rename(name, backup); err != nil {
+		return "", err
+	}
+	if err := upgradeSwap(staged.dir, staged.staging, name); err != nil {
+		if rollback := staged.dir.Rename(backup, name); rollback != nil {
+			return "", fmt.Errorf("upgrade failed (%w) and rollback failed: %v; previous version kept at %s", err, rollback, backup)
+		}
+		return "", fmt.Errorf("upgrade failed, previous version restored: %w", err)
+	}
+	_ = staged.dir.RemoveAll(backup)
+	return name, nil
+}
+
+// upgradeSwap publishes the staged directory; tests replace it to inject a
+// failure between moving the old version aside and publishing the new one.
+var upgradeSwap = func(dir *os.Root, staging, name string) error { return dir.Rename(staging, name) }
+
+// Uninstall removes an installed plugin. A plugin still listed in
+// plugins.enabled is kept unless force is set, so a running configuration
+// does not lose a dependency by accident. The directory is first renamed
+// away under the plugin lock, so it disappears atomically.
+func Uninstall(directory, name string, enabled []string, force bool) error {
+	if !identifier.MatchString(name) {
+		return fmt.Errorf("invalid plugin name %q", name)
+	}
+	if slices.Contains(enabled, name) && !force {
+		return fmt.Errorf("plugin %q is enabled in plugins.enabled; remove it from the configuration first or pass --force", name)
+	}
+	dir, err := os.OpenRoot(directory)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	unlock, err := lockPlugin(dir, name)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	info, err := dir.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("plugin %q is not installed", name)
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("plugin %q is not a directory", name)
+	}
+	trash, err := os.MkdirTemp(directory, ".remove-"+name+"-")
+	if err != nil {
+		return err
+	}
+	_ = os.Remove(trash)
+	if err := dir.Rename(name, filepath.Base(trash)); err != nil {
+		return err
+	}
+	return dir.RemoveAll(filepath.Base(trash))
+}
+
+// lockPlugin takes the per-plugin lock shared by install, upgrade and
+// uninstall.
+func lockPlugin(dir *os.Root, name string) (func(), error) {
+	lockName := ".install-" + name + ".lock"
+	lock, err := dir.OpenFile(lockName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return nil, fmt.Errorf("acquire plugin lock (another install, upgrade or uninstall may be running): %w", err)
+	}
+	_ = lock.Close()
+	return func() { _ = dir.Remove(lockName) }, nil
+}
+
+// staged is a validated artifact waiting in the plugin directory.
+type staged struct {
+	dir     *os.Root
+	staging string // directory name inside dir
+	name    string
+}
+
+func (s staged) discard() {
+	_ = s.dir.RemoveAll(s.staging)
+	_ = s.dir.Close()
+}
+
+// stage copies or extracts the artifact into a staging directory next to
+// the installed plugins, then verifies its signature and manifest and
+// compiles its policy. Nothing installed is touched.
+func stage(ctx context.Context, directory, source string, verify Verifier, decode Decoder) (staged, error) {
+	info, err := os.Lstat(source)
+	if err != nil {
+		return staged{}, err
+	}
+	if !info.IsDir() && (!info.Mode().IsRegular() || !strings.HasSuffix(source, ".tar.gz")) {
+		return staged{}, errors.New("expected a local plugin directory or .tar.gz archive")
+	}
+	if err := os.MkdirAll(directory, 0750); err != nil {
+		return staged{}, err
+	}
 	if info.IsDir() {
-		src, err := filepath.EvalSymlinks(source)
-		if err != nil {
-			return "", err
+		if err := checkNotNested(source, directory); err != nil {
+			return staged{}, err
 		}
-		dst, err := filepath.EvalSymlinks(directory)
-		if err != nil {
-			return "", err
-		}
-		src, err = filepath.Abs(src)
-		if err != nil {
-			return "", err
-		}
-		dst, err = filepath.Abs(dst)
-		if err != nil {
-			return "", err
-		}
-		relative, err := filepath.Rel(src, dst)
-		if err != nil {
-			return "", err
-		}
-		if filepath.IsLocal(relative) {
-			return "", errors.New("plugin directory cannot contain the install destination")
-		}
+	}
+	dir, err := os.OpenRoot(directory)
+	if err != nil {
+		return staged{}, err
 	}
 	staging, err := os.MkdirTemp(directory, ".install-")
 	if err != nil {
-		return "", err
+		dir.Close()
+		return staged{}, err
 	}
-	defer os.RemoveAll(staging)
+	out := staged{dir: dir, staging: filepath.Base(staging)}
+	fail := func(err error) (staged, error) {
+		out.discard()
+		return staged{}, err
+	}
 	root, err := os.OpenRoot(staging)
 	if err != nil {
-		return "", err
+		return fail(err)
 	}
 	defer root.Close()
 	if info.IsDir() {
@@ -70,40 +197,46 @@ func Install(ctx context.Context, directory, source string, verify Verifier, dec
 		err = extractArchive(ctx, root, source)
 	}
 	if err != nil {
-		return "", err
+		return fail(err)
 	}
 	loaded, err := loadManifest(root, "", nil, verify, decode)
 	if err != nil {
-		return "", err
+		return fail(err)
 	}
 	if _, err := CompilePolicies(ctx, []Loaded{loaded}); err != nil {
-		return "", err
+		return fail(err)
 	}
-	name := loaded.Metadata.Name
-	destination, err := os.OpenRoot(directory)
+	out.name = loaded.Metadata.Name
+	if !identifier.MatchString(out.name) {
+		return fail(fmt.Errorf("invalid plugin name %q", out.name))
+	}
+	return out, nil
+}
+
+// checkNotNested refuses a source directory that contains the destination.
+func checkNotNested(source, directory string) error {
+	src, err := filepath.EvalSymlinks(source)
 	if err != nil {
-		return "", err
+		return err
 	}
-	defer destination.Close()
-	lockName := ".install-" + name + ".lock"
-	lock, err := destination.OpenFile(lockName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	dst, err := filepath.EvalSymlinks(directory)
 	if err != nil {
-		return "", fmt.Errorf("acquire plugin install lock: %w", err)
+		return err
 	}
-	_ = lock.Close()
-	defer destination.Remove(lockName)
-	if _, err := destination.Lstat(name); err == nil {
-		return "", fmt.Errorf("plugin %q is already installed", name)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
+	if src, err = filepath.Abs(src); err != nil {
+		return err
 	}
-	if err := ctx.Err(); err != nil {
-		return "", err
+	if dst, err = filepath.Abs(dst); err != nil {
+		return err
 	}
-	if err := destination.Rename(filepath.Base(staging), name); err != nil {
-		return "", err
+	relative, err := filepath.Rel(src, dst)
+	if err != nil {
+		return err
 	}
-	return name, nil
+	if filepath.IsLocal(relative) {
+		return errors.New("plugin directory cannot contain the install destination")
+	}
+	return nil
 }
 
 type artifactBudget struct {

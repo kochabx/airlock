@@ -20,13 +20,13 @@ import (
 // setupState opens plan storage, Redis and notification channels.
 func (gw *Gateway) setupState(ctx context.Context) error {
 	var sealer *approval.Sealer
-	if env := gw.cfg.Approval.EncryptionKeyEnv; env != "" {
-		text, err := (controlplane.EnvSecrets{}).Get(env)
+	if key := gw.cfg.Approval.EncryptionKey; !key.IsZero() {
+		text, err := key.Reveal()
 		if err != nil {
 			return err
 		}
 		if sealer, err = approval.ParseEncryptionKey(text); err != nil {
-			return fmt.Errorf("approval.encryptionKeyEnv: %w", err)
+			return fmt.Errorf("approval.encryptionKey: %w", err)
 		}
 	}
 	open := func(driver, dsn string) (approval.Store, error) {
@@ -48,7 +48,7 @@ func (gw *Gateway) setupState(ctx context.Context) error {
 		}
 		store = s
 	case "postgres":
-		dsn, err := (controlplane.EnvSecrets{}).Get(gw.cfg.Approval.DSNEnv)
+		dsn, err := gw.cfg.Approval.DSN.Reveal()
 		if err != nil {
 			return err
 		}
@@ -61,13 +61,13 @@ func (gw *Gateway) setupState(ctx context.Context) error {
 	gw.Grants, _ = store.(approval.GrantStore)
 	var notifiers []approval.Notifier
 	for _, n := range gw.cfg.Approval.Notify {
-		url, err := (controlplane.EnvSecrets{}).Get(n.URLEnv)
+		url, err := n.URL.Reveal()
 		if err != nil {
 			return err
 		}
 		secret := ""
-		if n.SecretEnv != "" {
-			if secret, err = (controlplane.EnvSecrets{}).Get(n.SecretEnv); err != nil {
+		if !n.Secret.IsZero() {
+			if secret, err = n.Secret.Reveal(); err != nil {
 				return err
 			}
 		}
@@ -105,10 +105,10 @@ func (gw *Gateway) setupState(ctx context.Context) error {
 func (gw *Gateway) totp() (*approval.TOTP, error) {
 	t := &approval.TOTP{Secrets: map[string][]byte{}, Require: gw.cfg.Approval.RequireTOTP, Replay: &approval.MemoryReplay{}}
 	for _, r := range gw.cfg.Reviewers {
-		if r.TOTPSecretEnv == "" {
+		if r.TOTPSecret.IsZero() {
 			continue
 		}
-		text, err := (controlplane.EnvSecrets{}).Get(r.TOTPSecretEnv)
+		text, err := r.TOTPSecret.Reveal()
 		if err != nil {
 			return nil, err
 		}
@@ -136,9 +136,9 @@ func (gw *Gateway) setupRedis(ctx context.Context) error {
 		return nil
 	}
 	password := ""
-	if r.PasswordEnv != "" {
+	if !r.Password.IsZero() {
 		var err error
-		if password, err = (controlplane.EnvSecrets{}).Get(r.PasswordEnv); err != nil {
+		if password, err = r.Password.Reveal(); err != nil {
 			return err
 		}
 	}
@@ -167,11 +167,11 @@ func (gw *Gateway) setupLark(l *controlplane.Lark) error {
 	if err != nil {
 		return err
 	}
-	id, err := (controlplane.EnvSecrets{}).Get(l.AppIDEnv)
+	id, err := l.AppID.Reveal()
 	if err != nil {
 		return err
 	}
-	secret, err := (controlplane.EnvSecrets{}).Get(l.AppSecretEnv)
+	secret, err := l.AppSecret.Reveal()
 	if err != nil {
 		return err
 	}

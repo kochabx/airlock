@@ -15,18 +15,18 @@ config:
     environment: production
     listen: 0.0.0.0:8080
     identities:
-      - {tokenEnv: AIRLOCK_AGENT_TOKEN, subject: sre-agent, agent: sre-agent, tenant: platform, roles: [sre], environments: [production]}
+      - {token: "${AIRLOCK_AGENT_TOKEN}", subject: sre-agent, agent: sre-agent, tenant: platform, roles: [sre], environments: [production]}
     reviewers:
-      - {tokenEnv: AIRLOCK_REVIEWER_TOKEN, subject: oncall-reviewer, roles: [sre, break-glass]}
-    adminTokenEnv: AIRLOCK_ADMIN_TOKEN
+      - {token: "${AIRLOCK_REVIEWER_TOKEN}", subject: oncall-reviewer, roles: [sre, break-glass]}
+    adminToken: "${AIRLOCK_ADMIN_TOKEN}"
     upstreamsFile: upstreams.yaml
     exportsFile: exports.yaml
     namespaces: [orders]
     auditStderr: true
     auditFailure: block
     telemetry: true
-    approval: {store: postgres, dsnEnv: AIRLOCK_PLANS_DSN, reconcileSeconds: 60}
-    redis: {address: "airlock-redis:6379", passwordEnv: AIRLOCK_REDIS_PASSWORD}
+    approval: {store: postgres, dsn: "${AIRLOCK_PLANS_DSN}", reconcileSeconds: 60}
+    redis: {address: "airlock-redis:6379", password: "${AIRLOCK_REDIS_PASSWORD}"}
     limits: {perPrincipal: 20, perTenant: 100, global: 500}
     policy: {bundleUrl: "http://airlock-control-plane:8181/bundles/airlock.tar.gz", publicKeyFile: /etc/airlock-keys/bundle.pub, pollSeconds: 30}
   upstreams.yaml: |
@@ -34,7 +34,7 @@ config:
       grafana:
         transport: http
         endpoint: https://grafana-mcp.example.invalid/mcp
-        secretEnv: GRAFANA_MCP_TOKEN
+        secret: "${GRAFANA_MCP_TOKEN}"
   exports.yaml: |
     tools:
       - name: grafana.list_datasources

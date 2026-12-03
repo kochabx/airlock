@@ -101,7 +101,7 @@ HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的�
 - **漂移暂停与多副本同步**：发现漂移后暂停整个 upstream（该 upstream 的所有工具调用都返回 `tool_paused`），并通过 `DriftStore` 广播：配置 Redis 时写入 `airlock:drift:upstream:<upstream>` 并在 `airlock:drift` 频道发布，其他副本收到后立即暂停同一 server；新启动的副本也会读取现有标记。标记记录它针对的锁定指纹，锁文件更新后旧标记自动作废并清除；管理员复核后可调用 `POST /admin/upstreams/{upstream}/resume` 清除标记，仍在漂移的工具会在下次校验时再次暂停。
 - **进度转发**：Agent 请求带 `progressToken` 时，连接器给下游发一个网关生成的 token，并把下游的 `notifications/progress` 经出口脱敏后转发给 Agent。SDK 会先交付响应、后处理排在它前面的通知，所以 token 在调用结束后再保留 2 秒，以免丢掉最后几条进度。
 - **并发与会话**：并发槽位由 `maxConcurrency` 配置（默认 32）。下游返回的 JSON-RPC 错误、单个 HTTP 请求超时都不会关闭共享会话；只有连接真正断开，或 stdio 子进程在超时后被强制结束时，才会重建会话。
-- **按调用注入凭据**：HTTP MCP 后端把当次调用的 `SecretLease` 放进该请求的认证头，覆盖静态 `secretEnv`。规则可以设置 `secretRef`，让同一个下游的读规则用只读 Token、写规则用写 Token。写凭据只在审批通过、进入执行时才申请。
+- **按调用注入凭据**：HTTP MCP 后端把当次调用的 `SecretLease` 放进该请求的认证头，覆盖静态 `secret`。规则可以设置 `secretRef`，让同一个下游的读规则用只读 Token、写规则用写 Token。写凭据只在审批通过、进入执行时才申请。
 - **熔断器**：每个后端一个三态熔断器（`circuitBreaker: {failureThreshold, openSeconds, halfOpenMaxCalls}`，默认 5 / 30 / 1）。只有传输失败、超时和 HTTP 5xx 计数；下游正常返回的工具错误不计数。打开后直接返回 `backend_unavailable`，不占并发槽位；冷却后放行试探调用，成功即关闭。只作用于 `tools/call`。
 - **响应上限**：`maxResponseBytes`（默认 16 MiB）。超过上限的响应直接报错，不会把网关内存撑爆。
 

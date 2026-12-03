@@ -106,44 +106,44 @@ func (d *checker) report() Report {
 func (d *checker) environment() {
 	cfg := d.cfg
 	vars := map[string]string{
-		cfg.AuthTokenEnv: "authTokenEnv", cfg.ApproverTokenEnv: "approverTokenEnv", cfg.AdminTokenEnv: "adminTokenEnv",
-		cfg.Approval.DSNEnv: "approval.dsnEnv",
+		cfg.AuthToken.Env(): "authToken", cfg.ApproverToken.Env(): "approverToken", cfg.AdminToken.Env(): "adminToken",
+		cfg.Approval.DSN.Env(): "approval.dsn",
 	}
 	if cfg.Metrics != nil {
-		vars[cfg.Metrics.TokenEnv] = "metrics.tokenEnv"
+		vars[cfg.Metrics.Token.Env()] = "metrics.token"
 	}
 	if cfg.Redis != nil {
-		vars[cfg.Redis.PasswordEnv] = "redis.passwordEnv"
+		vars[cfg.Redis.Password.Env()] = "redis.password"
 	}
 	if cfg.Audit.ClickHouse != nil {
-		vars[cfg.Audit.ClickHouse.PasswordEnv] = "audit.clickhouse.passwordEnv"
+		vars[cfg.Audit.ClickHouse.Password.Env()] = "audit.clickhouse.password"
 	}
 	if cfg.Secrets.Vault != nil {
-		vars[cfg.Secrets.Vault.TokenEnv] = "secrets.vault.tokenEnv"
+		vars[cfg.Secrets.Vault.Token.Env()] = "secrets.vault.token"
 	}
 	for _, n := range cfg.Approval.Notify {
-		vars[n.URLEnv] = "approval.notify." + n.Type
-		vars[n.SecretEnv] = "approval.notify." + n.Type + ".secretEnv"
+		vars[n.URL.Env()] = "approval.notify." + n.Type + ".url"
+		vars[n.Secret.Env()] = "approval.notify." + n.Type + ".secret"
 	}
-	vars[cfg.Approval.EncryptionKeyEnv] = "approval.encryptionKeyEnv"
+	vars[cfg.Approval.EncryptionKey.Env()] = "approval.encryptionKey"
 	for _, i := range append(slices.Clone(cfg.Identities), cfg.Reviewers...) {
-		vars[i.TokenEnv] = "token of " + i.Subject
+		vars[i.Token.Env()] = "token of " + i.Subject
 	}
 	for _, r := range cfg.Reviewers {
-		vars[r.TOTPSecretEnv] = "TOTP secret of " + r.Subject
+		vars[r.TOTPSecret.Env()] = "TOTP secret of " + r.Subject
 	}
 	if l := cfg.Approval.Lark; l != nil {
-		vars[l.AppIDEnv], vars[l.AppSecretEnv] = "approval.lark.appIdEnv", "approval.lark.appSecretEnv"
+		vars[l.AppID.Env()], vars[l.AppSecret.Env()] = "approval.lark.appId", "approval.lark.appSecret"
 	}
 	for name, b := range cfg.Upstreams {
-		vars[b.SecretEnv] = "servers." + name + ".secretEnv"
+		vars[b.Secret.Env()] = "upstreams." + name + ".secret"
 	}
 	for alias, name := range cfg.Secrets.Env {
 		vars[name] = "secrets.env." + alias
 	}
 	delete(vars, "")
 	if cfg.Approval.Store != "postgres" {
-		delete(vars, cfg.Approval.DSNEnv)
+		delete(vars, cfg.Approval.DSN.Env())
 	}
 	if len(vars) == 0 {
 		d.add("env", checkSkip, "no environment variables referenced", "")
@@ -181,7 +181,7 @@ func (d *checker) files() {
 		read["secrets.vault.caFile"] = cfg.Secrets.Vault.CAFile
 	}
 	for name, b := range cfg.Upstreams {
-		read["servers."+name+".caFile"], read["servers."+name+".certFile"], read["servers."+name+".keyFile"] = b.CAFile, b.CertFile, b.KeyFile
+		read["upstreams."+name+".caFile"], read["upstreams."+name+".certFile"], read["upstreams."+name+".keyFile"] = b.CAFile, b.CertFile, b.KeyFile
 	}
 	if r := cfg.Redis; r != nil {
 		read["redis.caFile"], read["redis.certFile"], read["redis.keyFile"] = r.CAFile, r.CertFile, r.KeyFile
@@ -266,7 +266,7 @@ func (d *checker) credentials(ctx context.Context) {
 	}
 	b := &secrets.Broker{Env: cfg.Secrets.Env, Exec: cfg.Secrets.Exec}
 	if v := cfg.Secrets.Vault; v != nil {
-		vault, err := secrets.NewVault(v.Address, os.Getenv(v.TokenEnv), v.CAFile)
+		vault, err := secrets.NewVault(v.Address, v.Token.RevealOrEmpty(), v.CAFile)
 		if err != nil {
 			d.add("credentials vault", checkFail, err.Error(), "Check secrets.vault.caFile.")
 			return
@@ -436,7 +436,7 @@ func (d *checker) state(ctx context.Context) {
 	case "sqlite", "postgres":
 		driver, dsn := "sqlite", cfg.Approval.Path
 		if cfg.Approval.Store == "postgres" {
-			driver, dsn = "pgx", os.Getenv(cfg.Approval.DSNEnv)
+			driver, dsn = "pgx", cfg.Approval.DSN.RevealOrEmpty()
 		}
 		var err error
 		if dsn == "" {
@@ -447,13 +447,13 @@ func (d *checker) state(ctx context.Context) {
 				err = s.Close()
 			}
 		}
-		d.result("approval store", err, cfg.Approval.Store+" reachable and migrated", "Check approval.path / approval.dsnEnv and that the database accepts connections.")
+		d.result("approval store", err, cfg.Approval.Store+" reachable and migrated", "Check approval.path / approval.dsn and that the database accepts connections.")
 	}
 	if r := cfg.Redis; r != nil {
-		client := redis.NewClient(&redis.Options{Addr: r.Address, Password: os.Getenv(r.PasswordEnv), DB: r.DB})
+		client := redis.NewClient(&redis.Options{Addr: r.Address, Password: r.Password.RevealOrEmpty(), DB: r.DB})
 		err := client.Ping(sctx).Err()
 		client.Close()
-		d.result("redis", err, r.Address+" reachable", "Check redis.address, redis.passwordEnv and network access.")
+		d.result("redis", err, r.Address+" reachable", "Check redis.address, redis.password and network access.")
 	}
 }
 

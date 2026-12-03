@@ -62,13 +62,13 @@ airlock approval approve $PLAN_ID --totp 123456   # 开启 TOTP 时带上验证�
 airlock approval resolve $PLAN_ID --state succeeded
 ```
 
-**TOTP 二次核验**：在 `reviewers[]` 上设 `totpSecretEnv`（Base32 密钥所在的环境变量，至少 80 位），该审批人的批准和破窗请求必须在请求体带 `"totp": "123456"`。`approval.requireTotp: true` 时所有审批人都必须带有效验证码，没有配置密钥的审批人（包括共享的 `approverTokenEnv`）无法批准。验证码按 RFC 6238 计算（HMAC-SHA1、6 位、30 秒步长），允许前后各偏一步；同一审批人在同一时间步的验证码只能用一次，多副本时通过 Redis 共享已用记录。验证码绑定审批人身份，只经过审批通道，不会进入 Agent 上下文。校验失败返回 `403 totp_invalid`，审计记一条 `totp_rejected`（不记录验证码）。只用 OIDC 登录的审批人可以只写 `subject` 和 `totpSecretEnv`，不写 `tokenEnv`。
+**TOTP 二次核验**：在 `reviewers[]` 上设 `totpSecret`（`${VAR}` 引用的 Base32 密钥，至少 80 位），该审批人的批准和破窗请求必须在请求体带 `"totp": "123456"`。`approval.requireTotp: true` 时所有审批人都必须带有效验证码，没有配置密钥的审批人（包括共享的 `approverToken`）无法批准。验证码按 RFC 6238 计算（HMAC-SHA1、6 位、30 秒步长），允许前后各偏一步；同一审批人在同一时间步的验证码只能用一次，多副本时通过 Redis 共享已用记录。验证码绑定审批人身份，只经过审批通道，不会进入 Agent 上下文。校验失败返回 `403 totp_invalid`，审计记一条 `totp_rejected`（不记录验证码）。只用 OIDC 登录的审批人可以只写 `subject` 和 `totpSecret`，不写 `token`。
 
 **审批后自动执行与状态查询**：`approval.autoExecute: true` 时，计划一旦达到会签人数（或被破窗批准），网关就在后台以发起计划的身份执行它：重新走一遍策略、计划哈希校验、审计意图和 CAS 领取，所以即使 Agent 同时调用 `gateway.execute_plan` 或多个副本同时收到审批，一个计划也只执行一次。审批接口立即返回，不等待执行。Agent 用只读工具 `gateway.plan_status`（参数 `plan_id`）查询状态（`planned`、`approved`、`executing`、`succeeded`、`failed`、`unknown` 等）、已批准人数和脱敏后的结果摘要（最多 1 KB），只能查自己的计划；计划过期后不可再查。执行在领取前就被拒绝（如策略已变更）时，计划记为 `failed`，摘要里是拒绝原因码。终态都会触发 `succeeded` / `failed` / `unknown` 通知。
 
 **限时提权窗口（JIT）**：故障处理时可以为某个 Agent 开一个限时、限范围的写窗口，窗口内它的写操作不再逐条审批。一名审批人发起（`POST /grants`，或 `airlock approval grant request --subject sre-bot --env production --namespace orders --ttl 1h --reason INC-42`），必须写明主体、环境和至少一个 `namespaces` 或 `upstreams`，时长 60 秒到 `approval.jitMaxSeconds`（默认 4 小时）。另一名持 `break-glass` 或 `jit-approver` 角色的审批人批准后窗口生效（`grant approve <id> --totp 123456`，TOTP 规则同计划审批）；发起人和窗口主体本人都不能批准。待批准的申请 10 分钟后失效。窗口内命中范围的写调用跳过逐条审批，但强制 `recordForensics`：没有配置 `audit.forensicsFile` 或取证写入失败时调用被拒绝；审计事件带 `jit_grant` 字段。窗口不会放行策略拒绝，也不会绕过要求两人以上会签的操作。`grant revoke <id>` 随时结束窗口；吊销或到期后立即恢复逐条审批，窗口内创建但尚未执行的计划也需要重新审批。窗口和计划存在同一个审批库里，多副本共享。
 
-**飞书 / Lark 卡片审批**：配置 `approval.lark`（`domain` 为 `feishu`、`lark` 或私有部署的 https 地址，`appIdEnv`、`appSecretEnv`，`receiveIdType` 为 `chat_id` 或 `open_id`，`receiveId`），并在 `reviewers[]` 上写 `larkOpenId`。新计划会发一张卡片 JSON 2.0 卡片，只显示计划 ID、工具、影响、发起人、会签进度和过期时间，不含工具参数；卡片里有一个表单，包含 6 位 TOTP 输入框（`totpCode`）和批准按钮，拒绝按钮在表单外。网关用自建应用的 WebSocket 长连接接收点击回调，不需要公网回调地址。点击者的 `open_id` 必须对应登记的审批人，批准时校验 TOTP，验证码只经过飞书和网关，不进入 Agent 上下文。审批结果和执行终态都会原地更新同一张卡片，表单在计划决定后消失。卡片上的点击和 HTTP 审批一样记审计。
+**飞书 / Lark 卡片审批**：配置 `approval.lark`（`domain` 为 `feishu`、`lark` 或私有部署的 https 地址，`appId`、`appSecret`，`receiveIdType` 为 `chat_id` 或 `open_id`，`receiveId`），并在 `reviewers[]` 上写 `larkOpenId`。新计划会发一张卡片 JSON 2.0 卡片，只显示计划 ID、工具、影响、发起人、会签进度和过期时间，不含工具参数；卡片里有一个表单，包含 6 位 TOTP 输入框（`totpCode`）和批准按钮，拒绝按钮在表单外。网关用自建应用的 WebSocket 长连接接收点击回调，不需要公网回调地址。点击者的 `open_id` 必须对应登记的审批人，批准时校验 TOTP，验证码只经过飞书和网关，不进入 Agent 上下文。审批结果和执行终态都会原地更新同一张卡片，表单在计划决定后消失。卡片上的点击和 HTTP 审批一样记审计。
 
 返回码：`204` 成功；`400` 请求体不符合约定（含未知字段、超长 `reason`、非法 `state`），返回体为 `{"error":"invalid_request","message":...}`；`403` 自审、缺少审批角色、跨站请求或 TOTP 校验失败（`totp_invalid`）；`404` 计划不存在、已过期或 ID 不合法；`409` 状态不允许（如已批准或已执行）；`429` 超出频率限制。审批通过后，Agent 调用 `gateway.execute_plan` 执行计划。完整定义见 `api/openapi.yaml`。
 
@@ -169,14 +169,14 @@ rules:
 ## 两阶段执行
 
 1. 调用写工具（如 `k8s.scale_deployment`）生成计划。Agent 只能传符合工具 Schema 的参数。
-2. 审批人持独立凭据（`approverTokenEnv`、`reviewers` 或带 `approver` 角色的 OIDC 用户）通过 `GET /approvals/{id}` 检查计划（含 Dry-Run 差异），再用 `POST /approvals/{id}` 批准，或用 `POST /approvals/{id}/reject` 拒绝。请求人不能审批自己的计划；策略要求会签时需要多名不同审批人。持 `break-glass` 角色可用 `POST /approvals/{id}/break-glass` 紧急放行，所有通知渠道会收到复核提醒。生产写操作和显式要求审批的操作均需要审批。计划有效期为十分钟。
+2. 审批人持独立凭据（`approverToken`、`reviewers` 或带 `approver` 角色的 OIDC 用户）通过 `GET /approvals/{id}` 检查计划（含 Dry-Run 差异），再用 `POST /approvals/{id}` 批准，或用 `POST /approvals/{id}/reject` 拒绝。请求人不能审批自己的计划；策略要求会签时需要多名不同审批人。持 `break-glass` 角色可用 `POST /approvals/{id}/break-glass` 紧急放行，所有通知渠道会收到复核提醒。生产写操作和显式要求审批的操作均需要审批。计划有效期为十分钟。
 3. Agent 调用 `gateway.execute_plan`。网关重新校验参数、复核策略与审批，并校验 `plan_hash`（工具、规范化参数、目标指纹和策略版本）。参数、工具定义或策略版本变化后计划作废。随后先写审计意图，再原子领取计划并执行。已提交的计划返回原结果。状态不明的提交进入 `unknown` 状态，不自动重试。
 
 `risk: write` 的工具直接指向 MCP server 的下游工具。写工具必须声明 `impact`、使用封闭参数 Schema，且不能重试。下游返回的 `executionId`（或 `jobId`、`operationId`、`id`）记为审计事件的 `execution_id`；声明了 `statusTool` 的工具由 Reconciler 查询最终状态。作业平台（如 AWX）也通过它自己的 MCP Server 接入，模板和 inventory 由下游固定。
 
-计划的每次状态变化都可以推送到通知渠道：`approval_requested`、`break_glass`、`approved`、`rejected`、`expired`、`succeeded`、`failed`、`unknown`。每个渠道用 `events` 选择要接收的事件，不配置时只接收需要审批人处理的 `approval_requested` 和 `break_glass`。过期由后台每 30 秒扫描一次；多副本共享 SQL 存储时，同一计划的过期通知只发一次。通知内容不含工具参数和执行结果。每个渠道可以设 `secretEnv`（签名密钥所在的环境变量）：通用 `webhook` 渠道附带 `X-Airlock-Timestamp`（Unix 秒）和 `X-Airlock-Signature: v1=<hex(HMAC-SHA256(secret, timestamp + "." + body))>`，接收方重算签名并拒绝过旧的时间戳；飞书和钉钉按各自自定义机器人的加签规范生成 `timestamp` 和 `sign`（飞书写在请求体，钉钉写在 URL 查询参数）。Slack 和企微的 Webhook 没有加签机制，配置 `secretEnv` 会报错。
+计划的每次状态变化都可以推送到通知渠道：`approval_requested`、`break_glass`、`approved`、`rejected`、`expired`、`succeeded`、`failed`、`unknown`。每个渠道用 `events` 选择要接收的事件，不配置时只接收需要审批人处理的 `approval_requested` 和 `break_glass`。过期由后台每 30 秒扫描一次；多副本共享 SQL 存储时，同一计划的过期通知只发一次。通知内容不含工具参数和执行结果。每个渠道可以设 `secret`（`${VAR}` 引用的签名密钥）：通用 `webhook` 渠道附带 `X-Airlock-Timestamp`（Unix 秒）和 `X-Airlock-Signature: v1=<hex(HMAC-SHA256(secret, timestamp + "." + body))>`，接收方重算签名并拒绝过旧的时间戳；飞书和钉钉按各自自定义机器人的加签规范生成 `timestamp` 和 `sign`（飞书写在请求体，钉钉写在 URL 查询参数）。Slack 和企微的 Webhook 没有加签机制，配置 `secret` 会报错。
 
-**审批库落盘加密**：计划文档里有待审批写操作的参数和执行结果摘要。设置 `approval.encryptionKeyEnv`（32 字节主密钥，base64 或 hex）后，SQLite / PostgreSQL 中 `airlock_plans.document` 列的每条记录用独立随机盐经 HKDF-SHA256 派生子密钥，再用 AES-256-GCM 加密，计划 ID 作为附加认证数据：篡改密文、把一条记录的密文挪到另一个计划、或换错主密钥都无法解密。已有的明文记录在加密开启后仍可读，之后写入的都是密文。`approval.requireEncryption: true` 时没有密钥无法启动，读到明文记录直接报错。生成密钥：`openssl rand -base64 32`。
+**审批库落盘加密**：计划文档里有待审批写操作的参数和执行结果摘要。设置 `approval.encryptionKey`（32 字节主密钥，base64 或 hex）后，SQLite / PostgreSQL 中 `airlock_plans.document` 列的每条记录用独立随机盐经 HKDF-SHA256 派生子密钥，再用 AES-256-GCM 加密，计划 ID 作为附加认证数据：篡改密文、把一条记录的密文挪到另一个计划、或换错主密钥都无法解密。已有的明文记录在加密开启后仍可读，之后写入的都是密文。`approval.requireEncryption: true` 时没有密钥无法启动，读到明文记录直接报错。生成密钥：`openssl rand -base64 32`。
 
 默认的内存审批存储随进程重启清空，只适合单副本。多副本或要求跨重启恢复时，设置 `approval.store: sqlite`（单机持久化）或 `postgres`（多副本，CAS 原子领取）。stdio 模式适用于查询及无需审批的计划，人工审批入口在 HTTP 模式提供。
 
@@ -196,6 +196,7 @@ rules:
 - **审批**：`approval.store: postgres` 支持多副本；`notify` 接飞书、钉钉、企微、Slack；`reviewers` 带角色（`break-glass` 可紧急破窗）。
 - **死循环熔断**：`limits.maxCallsPerSession` 限制单个 MCP 会话的调用总数（会话最后一次调用 1 小时后计数清零；stdio 进程算一个会话；不带 `X-Airlock-Session` 的无状态 HTTP 请求没有会话预算）。`limits.repeatFailureLimit` 在同一会话里同一工具、同一组参数（与键顺序无关）连续失败达到阈值后，直接拒绝后续相同调用，不再到达策略和下游；成功一次即清零，失败计数 15 分钟无新失败后过期，换参数排障不受影响。Agent 收到 `repeated_failure` 或 `session_budget_exceeded`，审计结果为 `loop_blocked`。配置 `redis` 时计数在副本间共享，计数器不可用时拒绝调用。
 - **共享状态**：`redis` 承载四维限流（`limits`）、会话假名盐和描述漂移标记。任一副本发现某个 upstream 的工具描述与锁定指纹不一致，所有副本立即暂停这个 upstream 的全部工具调用；更新锁文件并重载后恢复，或在复核后调用 `POST /admin/upstreams/{upstream}/resume` 解除。
+- **凭据写法**：所有凭据字段（`authToken`、`approverToken`、`adminToken`、`identities[].token`、`reviewers[].totpSecret`、`oidc.uiClientSecret` / `uiSessionKey`、`approval.dsn` / `encryptionKey`、`approval.lark.appId` / `appSecret`、`approval.notify[].url` / `secret`、`redis.password`、`secrets.vault.token`、`audit.clickhouse.password`、`upstreams.*.secret`、`metrics.token`）只接受整值 `"${ENV_NAME}"` 环境变量引用，写明文、`$VAR`、`Bearer ${VAR}` 或旧的 `*Env` 键都会在加载时报错，避免密钥被提交进 Git。只有这些字段会解析 `${...}`，描述、正则、Schema 等其他字段里的 `$1`、`${foo}` 原样保留。凭据在内存中是 `SecretString`：日志、`%+v`、JSON 序列化和配置快照里一律显示 `[REDACTED]`。YAML 流式写法（`{token: ...}`）中必须加引号。`upstreams[].passEnv` 是 stdio 子进程的环境变量透传白名单，不是凭据，保持不变。
 - **凭据**：`secretRef` 支持 `env:`、`exec:`（KMS / STS 助手，如 `kubectl create token`）、`vault:`（含动态租约撤销），按调用作为 Bearer Token 发给 HTTP MCP server。
 - **审计**：`audit.hashChain` 防篡改链；`forensicsFile` + `forensicsPublicKeyFile` 用 HPKE（ML-KEM-768 + X25519）加密取证，网关只持有公钥；ClickHouse 和 Syslog 外送；`logFile` 让日志同时写入 stderr 和该文件。
 - **传输安全**：HTTP server 可配 `certFile` / `keyFile` 做出站 mTLS（配合 `caFile`）；`redis` 支持 `tls`、`caFile`、`certFile`、`keyFile`。入站证书、出站客户端证书和 Redis 客户端证书在文件变化后的下一次握手自动重载，适配 cert-manager 轮换，无需重启。`tls.requireDownstreamTls` 让非本机的 `http://` server 成为加载错误，`tls.requireDownstreamMtls` 还要求每个非本机 server 配客户端证书；本机（`127.0.0.1`、`localhost`）server 不受这两条约束。`check` 会对非本机明文下游和明文 Redis 给出告警。原生不支持 mTLS 的社区 MCP Server 可以套 `deploy/mtls-sidecar` 的 nginx Sidecar。
@@ -224,6 +225,10 @@ airlock control-plane serve --dir policy --signing-key key.pem         # Bundle 
 airlock check -c airlock.yaml [--json]                                # 上线前体检，有失败项时退出码非零
 airlock plugin keygen --algorithm ed25519 --out-dir /secure            # 插件签名密钥（也可 ml-dsa-65）
 airlock plugin sign --key /secure/plugin.ed25519.key ./my-plugin       # 打包前写入 plugin.sig
+airlock plugin install github:acme/grafana_ext@v1.4.0 -c airlock.yaml  # 远程安装（需验签公钥或 --sha256）
+airlock plugin upgrade ./grafana_ext-1.5.0.tar.gz -c airlock.yaml      # 原子升级，失败自动回滚
+airlock plugin uninstall grafana_ext -c airlock.yaml                   # 仍启用时需先移除配置或 --force
+airlock serve -c airlock.yaml --ui                                     # 开启内嵌管理控制台 /ui（仅 HTTP 模式）
 ```
 
 `audit query` 支持按 `--trace`、`--tool`、`--subject`、`--outcome`、`--plan` 和时间段（`--since` / `--until`，RFC 3339 或"多久以前"如 `2h`）筛选，普通和 Hash 链格式的审计文件都能读，`--json` 输出匹配的事件（JSONL），只读不校验链（校验用 `audit verify`）。`status` 调用管理接口 `GET /admin/status`，并行探测每个下游（MCP ping，3 秒超时），列出健康状况、熔断器状态（`closed` / `open` / `half_open`）、是否因描述漂移暂停、已锁定的工具数，以及配置版本、策略版本和锁文件的 SHA-256。
@@ -232,9 +237,42 @@ airlock plugin sign --key /secure/plugin.ed25519.key ./my-plugin       # 打包�
 
 热加载：`kill -HUP`、修改配置文件（10 秒内生效），或 `POST /admin/reload`。工具、策略、锁文件和后端都可以热加载，旧连接会留出宽限期后再关闭；只有插件变更需要重启。
 
+## 管理控制台（可选，`--ui`）
+
+默认不提供任何 Web 界面。`airlock serve --ui` 在 HTTP 模式下额外挂载 `/ui`：页面是编译进二进制的原生 HTML/CSS/JS（`go:embed`，无 Node.js 构建、无外部 CDN），不开启时 `/ui` 返回 404。
+
+- **审批中心**：查看待审批计划及详情，填写 6 位 TOTP 后同意或拒绝；申请、批准、吊销 JIT 窗口。
+- **运行观测**：各 upstream 的健康、熔断、漂移暂停（可一键调用 `POST /admin/upstreams/{upstream}/resume`）和 stdio 脱敏 `stderr`。
+- **审计检索**：调用只读接口 `GET /admin/audit?traceId=&tool=&subject=&outcome=&limit=`（读取 `auditFile`，返回最新的匹配事件，默认 100 条、最多 500 条；未配置本地审计文件时返回 501）。
+- **配置与插件**：只读查看 upstream、导出工具（含参数锁）和已安装插件（`GET /admin/snapshot`）；YAML 生成器在浏览器本地生成 `upstreams.yaml` / `exports.yaml` 片段供下载，**不会写入网关**，改动仍走 Git 评审和 `exports sync`。
+
+控制台本身不持有权限：所有操作都调用现有的鉴权接口。默认由操作者输入 Reviewer / Admin Token，只保存在当前标签页的 `sessionStorage`。
+
+**SSO 登录（可选）**：在 `oidc` 下配置 `uiClientId` 后，页面右上角出现【SSO 登录】。网关作为 BFF 走 Authorization Code + PKCE（S256，带 `state` 与 `nonce`）：
+
+```yaml
+oidc:
+  issuer: https://idp.example/realms/ops
+  audience: airlock
+  jwksUrl: https://idp.example/realms/ops/protocol/openid-connect/certs
+  uiClientId: airlock-console                       # IdP 中的 Web 客户端
+  uiClientSecret: "${AIRLOCK_UI_CLIENT_SECRET}"       # 可选；公共客户端可省略
+  uiRedirectUrl: https://airlock.example/ui/auth/callback
+  uiScopes: [profile]                               # 自动追加 openid
+  uiSessionKey: "${AIRLOCK_UI_SESSION_KEY}"           # 32 字节 hex/base64；多副本必须共享
+```
+
+- IdP 侧注册回调地址 `https://<网关>/ui/auth/callback`（仅 localhost 允许 http），并确保签发的 **access token 是 JWT**、`aud` 含 `oidc.audience`、带 `rolesClaim` 中的 `approver` / `admin` 角色；IdP 的 discovery、授权与 token 端点须为 https。
+- 网关后端兑换 Token、校验 `id_token` 的签名、`iss`、`aud` 与 `nonce`，再把 access token 放进 AES-256-GCM 加密的 `HttpOnly; SameSite=Strict` 会话 Cookie（HTTPS 时带 `Secure`，有效期不超过 Token 的 `exp`）。浏览器脚本读不到 Token，`GET /ui/auth/me` 只返回 `subject` 与 `roles`。
+- 每个请求都用 Cookie 中的 Token 重新走与 Bearer 完全相同的 OIDC 验签和角色过滤：只有 approver 角色的会话访问 `/admin/*` 仍是 401，审批仍需 TOTP；请求带 `Authorization` 头时优先使用 Bearer。Cookie 只对 `/approvals`、`/grants`、`/admin` 生效，`/mcp` 不接受。
+- `POST /ui/auth/logout` 与所有写接口一样经过 `http.CrossOriginProtection`，跨站请求返回 403。CSP 的 `connect-src 'self'` 不变，IdP 无需配置 CORS。
+- 未设置 `uiSessionKey` 时每次启动随机生成密钥（重启后需重新登录）；未开 `--ui` 或未配 `uiClientId` 时 `/ui/auth/*` 返回 404。
+
+`/ui` 响应带严格 CSP（`default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'` 等，禁止内联脚本与外部资源）、`X-Frame-Options: DENY`、`nosniff` 和 `no-store`；所有写接口照常经过 `http.CrossOriginProtection`。
+
 ## 打包与可观测
 
-`telemetry: true` 启用 OTLP HTTP 指标和追踪。`metrics: {listen: "127.0.0.1:9464", tokenEnv: METRICS_TOKEN}` 在独立端口提供 Prometheus `/metrics`，可与 OTLP 同时启用；告警规则模板见 `deploy/alerts.prometheus.yaml`（描述漂移暂停、break-glass、审计写入失败、`unknown` 积压、熔断打开、拒绝激增）。用 `GOEXPERIMENT=runtimesecret` 构建时，凭据签发在 `runtime/secret.Do` 中执行，返回后擦除用过的栈和寄存器。按 OpenTelemetry 环境变量配置 Collector，例如 `OTEL_EXPORTER_OTLP_ENDPOINT`。日志和审计保持 slog 结构化日志及 JSONL。Dockerfile 构建单网关镜像。部署示例在 `deploy/kubernetes.example.yaml`，需要填入镜像、下游地址和已创建的 Secret。
+`telemetry: true` 启用 OTLP HTTP 指标和追踪。`metrics: {listen: "127.0.0.1:9464", token: "${METRICS_TOKEN}"}` 在独立端口提供 Prometheus `/metrics`，可与 OTLP 同时启用；告警规则模板见 `deploy/alerts.prometheus.yaml`（描述漂移暂停、break-glass、审计写入失败、`unknown` 积压、熔断打开、拒绝激增）。用 `GOEXPERIMENT=runtimesecret` 构建时，凭据签发在 `runtime/secret.Do` 中执行，返回后擦除用过的栈和寄存器。按 OpenTelemetry 环境变量配置 Collector，例如 `OTEL_EXPORTER_OTLP_ENDPOINT`。日志只写 stderr（stdout 留给 stdio MCP 协议）：交互式终端上默认输出彩色文本（暗灰的完整日期时间（`2006-01-02 15:04:05.000`）与键名、`DBG`/`INF`/`WRN`/`ERR` 级别配色、`error` 值标红），设置 `NO_COLOR` 去掉颜色；容器、Kubernetes 和管道等非终端环境自动输出 JSON。全局参数 `--log-format=auto|text|json`（或环境变量 `AIRLOCK_LOG_FORMAT`）可强制指定格式，`logFile` 副本始终是 JSON。审计保持 JSONL。Dockerfile 构建单网关镜像。部署示例在 `deploy/kubernetes.example.yaml`，需要填入镜像、下游地址和已创建的 Secret。
 
 更多边界和信任关系见 [架构说明](docs/architecture.md)。
 
