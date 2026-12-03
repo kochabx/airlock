@@ -54,7 +54,8 @@ approval:
   store: postgres
   dsn: "${AIRLOCK_PLANS_DSN}"
   reconcileSeconds: 60
-  reviewUrl: https://airlock.example.invalid/approvals
+  # Deep link in every notice: https://...:9443/ui/?plan=<id> (serve --ui).
+  reviewUrl: https://airlock.example.invalid:9443/ui/
   # Every approval needs the reviewer's TOTP code; approved plans run in
   # the background and agents poll gateway.plan_status.
   requireTotp: true

@@ -41,7 +41,13 @@ airlock 是面向运维场景的通用 MCP 安全网关（Go 1.27）。任何标
 
 ## Headless 审批 API
 
-网关不提供审批页面，审批交给上层编排平台或 IM 机器人完成。需要审批时，网关按配置的 `approval.notify` 发送 Webhook（飞书、钉钉、企微、Slack 或通用 JSON），通知中包含计划 ID 和 `reviewUrl`。审批方用独立的审批人凭据（Bearer、mTLS 或带 `approver` 角色的 OIDC）调用：
+审批不绑定任何 IM 厂商，三种方式可自由组合：
+
+- **通知**（可选）：`approval.notify[]` 向通用 Webhook、飞书、钉钉、企微或 Slack 单向推送（支持 HMAC 加签），通知里带计划 ID 和直达链接 `review_url`。
+- **Web 审批**：链接由 `approval.reviewUrl` 加上 `plan=<id>` 拼成（保留已有查询参数和 `#` 片段，已有的 `plan` 参数会被替换），一般指向管理端口上的控制台，如 `reviewUrl: https://airlock.example:9443/ui/` → `https://airlock.example:9443/ui/?plan=<id>`。`serve --ui` 打开该链接后自动切到审批中心并定位这条计划，展示影响范围、会签进度、Dry-Run 和 6 位 TOTP 表单；未登录时先 SSO 登录或填写 Reviewer Token，登录回来后继续定位。`plan` 只接受 UUID，其他值忽略。`reviewUrl` 必须是 http(s) 地址。
+- **飞书卡片**（可选）：`approval.lark` 卡片 2.0 长连接，不配置就不启动，没有运行时开销。
+
+也可以由上层编排平台直接调用 Headless API。审批方用独立的审批人凭据（Bearer、mTLS 或带 `approver` 角色的 OIDC）调用：
 
 ```sh
 curl -H "Authorization: Bearer $REVIEWER_TOKEN" https://airlock.example/approvals/$PLAN_ID          # 查看计划、影响和 Dry-Run 差异

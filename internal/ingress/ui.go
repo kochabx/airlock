@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 
@@ -66,7 +67,11 @@ func mountUI(engine *gin.Engine, protect *http.CrossOriginProtection, auth *UIAu
 		c.Data(http.StatusOK, contentType, data)
 	}
 	ui := engine.Group("/ui", uiHeaders, crossOrigin(protect))
-	ui.GET("", func(c *gin.Context) { c.Redirect(http.StatusMovedPermanently, "/ui/") })
+	ui.GET("", func(c *gin.Context) {
+		// Keep the query so /ui?plan=<id> deep links survive the redirect;
+		// the path is fixed, so this cannot redirect off the console.
+		c.Redirect(http.StatusMovedPermanently, (&url.URL{Path: "/ui/", RawQuery: c.Request.URL.RawQuery}).String())
+	})
 	ui.GET("/*file", serve)
 	ui.HEAD("/*file", serve)
 	ui.POST("/*file", serve)

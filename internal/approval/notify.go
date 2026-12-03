@@ -229,13 +229,29 @@ func (w Webhook) Notify(ctx context.Context, n Notice) error {
 	return nil
 }
 
+// ReviewLink is the deep link a notice carries: base with plan=<id> added to
+// its query (existing parameters and the fragment are kept, an existing plan
+// parameter is replaced), e.g. https://gw:9443/ui/?plan=<id>.
+func ReviewLink(base, planID string) string {
+	u, err := url.Parse(base)
+	if err != nil || base == "" {
+		return ""
+	}
+	q := u.Query()
+	q.Set("plan", planID)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
 // Notifying wraps a store and announces every plan state change to the
 // channels that subscribe to it. Notifications are sent after the change is
 // stored and never block or undo it.
 type Notifying struct {
 	Store
 	Notifiers []Notifier
-	ReviewURL string // prefix; the plan ID is appended
+	// ReviewURL is the console (or any review page) that opens one plan;
+	// notices link to ReviewLink(ReviewURL, plan ID).
+	ReviewURL string
 	Logger    *slog.Logger
 }
 
@@ -245,7 +261,7 @@ type subscriber interface{ Wants(event string) bool }
 func (n Notifying) send(plan Plan, event string) {
 	notice := Notice{Event: event, State: string(plan.State), PlanID: plan.ID, Tool: plan.Tool, Impact: plan.Impact, Owner: plan.Owner, Quorum: plan.Quorum, Reason: plan.BreakGlassReason, Expires: plan.Expires, LarkMessageID: plan.LarkMessageID}
 	if n.ReviewURL != "" {
-		notice.ReviewURL = strings.TrimRight(n.ReviewURL, "/") + "/" + plan.ID
+		notice.ReviewURL = ReviewLink(n.ReviewURL, plan.ID)
 	}
 	for _, notifier := range n.Notifiers {
 		if s, ok := notifier.(subscriber); ok && !s.Wants(event) {

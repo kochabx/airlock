@@ -133,7 +133,7 @@ rules:
     - **体检告警与部署更新**：`airlock check` 在生产环境未配置 `adminListen`（尤其配了 `adminToken`、`reviewers` 或开启 `--ui`）时输出安全告警；同步更新 `config/airlock.production.example.yaml` 与 `deploy/`（Helm Service / NetworkPolicy 分端口隔离）。
   - 验收标准：单测验证配置 `adminListen` 后，数据面端口访问 `/admin`/`/approvals`/`/ui` 一律返回 404，管理面端口访问 `/mcp` 返回 404，双监听优雅关闭无协程泄漏（`goroutineleak` 为零），`make fix && make build && make vet && make test` 全绿。
 
-- [ ] **V3-9：通用独立 Web 审批直达（`/ui/?plan=<id>`）与可选 IM 通知解耦**
+- [x] **V3-9：通用独立 Web 审批直达（`/ui/?plan=<id>`）与可选 IM 通知解耦**
   - 涉及路径：`internal/approval/notify.go`、`internal/ingress/ui/`、`config/`、`docs/`
   - 交付物：
     - **不强制绑定 IM 厂商，自由开关**：保留已实现的通用单向通知 `approval.notify[]`（`webhook` / `feishu` / `dingtalk` / `wecom` / `slack` + HMAC-SHA256 加签，可用于审批提醒与告警通知）与可选的 `approval.lark` 卡片 2.0 长连接（不配置即不启用，零运行时开销）；

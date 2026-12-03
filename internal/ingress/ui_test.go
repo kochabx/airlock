@@ -105,7 +105,8 @@ func TestUIAssetsSelfContained(t *testing.T) {
 				t.Errorf("%s has inline code: %q", name, m)
 			}
 		}
-		if m := external.FindString(text); m != "" && !strings.Contains(text, "k8s-mcp.prod.svc") {
+		// The SVG namespace is an XML identifier for createElementNS, never fetched.
+		if m := external.FindString(strings.ReplaceAll(text, `"http://www.w3.org/2000/svg"`, "")); m != "" && !strings.Contains(text, "k8s-mcp.prod.svc") {
 			t.Errorf("%s references an external origin: %q", name, m)
 		}
 		for _, sink := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "localStorage", "document.cookie"} {

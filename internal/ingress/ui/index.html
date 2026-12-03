@@ -3,134 +3,329 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>airlock console</title>
 <link rel="stylesheet" href="/ui/app.css">
+<script src="/ui/deeplink.js" defer></script>
 <script src="/ui/app.js" defer></script>
 </head>
 <body>
-<header>
-  <h1>airlock</h1>
-  <nav id="tabs">
-    <button data-tab="approvals" class="active">审批中心</button>
-    <button data-tab="grants">JIT 窗口</button>
-    <button data-tab="status">运行观测</button>
-    <button data-tab="audit">审计检索</button>
-    <button data-tab="config">配置与插件</button>
-    <button data-tab="generator">YAML 生成</button>
-  </nav>
-  <div id="sso" hidden>
-    <span id="sso-user"></span>
-    <a id="sso-login" class="button" href="/ui/auth/login" hidden>SSO 登录</a>
-    <button id="sso-logout" class="secondary" hidden>退出</button>
+<aside class="sidebar">
+  <div class="brand">
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24"><path d="M12 2.5 4 5.5v6.2c0 4.7 3.3 8.6 8 9.8 4.7-1.2 8-5.1 8-9.8V5.5l-8-3Z"/><path class="logo-check" d="m8.5 12 2.5 2.5 4.5-5"/></svg>
+    </div>
+    <div class="brand-text">
+      <div class="brand-name">airlock <span id="env-pill" class="env-pill" hidden></span></div>
+      <div id="brand-sub" class="brand-sub">MCP 安全网关</div>
+    </div>
   </div>
-  <details id="tokens">
-    <summary>令牌</summary>
-    <label>Reviewer Token <input id="reviewer-token" type="password" autocomplete="off"></label>
-    <label>Admin Token <input id="admin-token" type="password" autocomplete="off"></label>
-    <button id="save-tokens">保存到本标签页</button>
-    <button id="clear-tokens" class="secondary">清除</button>
-    <p class="hint">令牌只保存在本标签页的 sessionStorage 中，关闭标签页即失效。已通过 SSO 登录时无需填写：会话保存在浏览器无法读取的加密 HttpOnly Cookie 中。</p>
-  </details>
-</header>
-<div id="notice" role="status" hidden></div>
-<main>
-  <section id="approvals" class="tab">
-    <div class="bar">
-      <label>状态 <select id="plan-state">
-        <option value="planned">planned</option><option value="approved">approved</option>
-        <option value="executing">executing</option><option value="unknown">unknown</option>
-        <option value="succeeded">succeeded</option><option value="failed">failed</option>
-        <option value="rejected">rejected</option><option value="expired">expired</option>
-      </select></label>
-      <button id="load-plans">刷新</button>
-    </div>
-    <table><thead><tr><th>计划</th><th>工具</th><th>发起人</th><th>状态</th><th>创建时间</th></tr></thead><tbody id="plans"></tbody></table>
-    <div id="plan-detail" hidden>
-      <h2>计划详情</h2>
-      <pre id="plan-json"></pre>
-      <div class="bar">
-        <label>TOTP <input id="plan-totp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"></label>
-        <label>理由 <input id="plan-reason" maxlength="500"></label>
-        <button id="approve-plan">同意</button>
-        <button id="reject-plan" class="danger">拒绝</button>
+  <nav id="tabs" aria-label="控制台">
+    <span id="nav-indicator" class="nav-indicator" aria-hidden="true"></span>
+    <div class="nav-label">审批与访问</div>
+    <button data-tab="approvals" class="active">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg>
+      <span>审批中心</span><span id="pending-count" class="nav-count" hidden></span>
+    </button>
+    <button data-tab="grants">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+      <span>JIT 窗口</span>
+    </button>
+    <div class="nav-label">运维</div>
+    <button data-tab="status">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
+      <span>运行观测</span>
+    </button>
+    <button data-tab="audit">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+      <span>审计检索</span>
+    </button>
+    <div class="nav-label">配置</div>
+    <button data-tab="config">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+      <span>配置与插件</span>
+    </button>
+    <button data-tab="generator">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 6-6 6 6 6M16 6l6 6-6 6"/></svg>
+      <span>YAML 生成</span>
+    </button>
+  </nav>
+  <button id="gw-card" class="gw-card" type="button" title="查看运行观测">
+    <span class="gw-top"><span>网关状态</span><span id="gw-live" class="live unknown"><i></i><span id="gw-state">未连接</span></span></span>
+    <span id="gw-bars" class="gw-bars" aria-hidden="true"></span>
+    <span class="gw-meta"><span id="gw-health">需 Admin 令牌</span><span id="gw-version" class="mono"></span></span>
+  </button>
+</aside>
+
+<div class="shell">
+  <header class="topbar">
+    <div class="crumbs"><span class="crumb-muted">airlock</span><span class="crumb-sep">/</span><span id="page-title">审批中心</span></div>
+    <label class="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+      <input id="plan-search" type="search" placeholder="搜索计划、工具、发起人、traceId…" aria-label="搜索计划" autocomplete="off">
+      <kbd id="search-key">⌘K</kbd>
+    </label>
+    <div class="topbar-actions">
+      <div id="sso" hidden>
+        <span id="sso-user" class="user-chip"><span id="sso-avatar" class="avatar"></span><span class="user-text"><b id="sso-name"></b><small id="sso-roles"></small></span></span>
+        <a id="sso-login" class="button" href="/ui/auth/login" hidden>SSO 登录</a>
+        <button id="sso-logout" class="ghost" hidden>退出</button>
       </div>
+      <details id="tokens" class="popover">
+        <summary class="button secondary">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3"/></svg>
+          <span>令牌</span>
+        </summary>
+        <div class="popover-panel">
+          <h3>API 令牌</h3>
+          <label class="field">Reviewer Token <input id="reviewer-token" type="password" autocomplete="off" placeholder="审批人令牌"></label>
+          <label class="field">Admin Token <input id="admin-token" type="password" autocomplete="off" placeholder="管理员令牌"></label>
+          <div class="row-actions">
+            <button id="clear-tokens" class="ghost">清除</button>
+            <button id="save-tokens">保存到本标签页</button>
+          </div>
+          <p class="hint">令牌只保存在本标签页的 sessionStorage 中，关闭标签页即失效。已通过 SSO 登录时无需填写：会话保存在浏览器无法读取的加密 HttpOnly Cookie 中。</p>
+        </div>
+      </details>
     </div>
-  </section>
+  </header>
 
-  <section id="grants" class="tab" hidden>
-    <div class="bar"><button id="load-grants">刷新</button></div>
-    <table><thead><tr><th>窗口</th><th>主体</th><th>环境</th><th>范围</th><th>状态</th><th>操作</th></tr></thead><tbody id="grant-list"></tbody></table>
-    <h2>申请窗口</h2>
-    <div class="form">
-      <label>主体 <input id="grant-subject" maxlength="128"></label>
-      <label>环境 <input id="grant-env" maxlength="64"></label>
-      <label>命名空间（逗号分隔） <input id="grant-namespaces"></label>
-      <label>Upstream（逗号分隔） <input id="grant-upstreams"></label>
-      <label>时长（秒） <input id="grant-ttl" type="number" min="60" max="86400" value="3600"></label>
-      <label>理由 <input id="grant-reason" maxlength="500"></label>
-      <button id="request-grant">提交申请</button>
-    </div>
-    <label class="inline">审批 TOTP <input id="grant-totp" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></label>
-  </section>
+  <div id="notice" class="toast" role="status" aria-live="polite" hidden>
+    <span class="toast-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path id="toast-glyph" d="m5 12 5 5 9-10"/></svg></span>
+    <span class="toast-body"><b id="toast-title"></b><span id="toast-text"></span></span>
+    <button id="toast-close" class="toast-close ghost" type="button" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    <span class="toast-life" aria-hidden="true"></span>
+  </div>
 
-  <section id="status" class="tab" hidden>
-    <div class="bar"><button id="load-status">刷新</button><span id="status-meta"></span></div>
-    <table><thead><tr><th>Upstream</th><th>传输</th><th>健康</th><th>熔断</th><th>漂移</th><th>指纹</th><th></th></tr></thead><tbody id="upstreams"></tbody></table>
-    <div id="stderr"></div>
-  </section>
-
-  <section id="audit" class="tab" hidden>
-    <div class="form row">
-      <label>traceId <input id="audit-trace"></label>
-      <label>tool <input id="audit-tool"></label>
-      <label>subject <input id="audit-subject"></label>
-      <label>outcome <input id="audit-outcome"></label>
-      <label>条数 <input id="audit-limit" type="number" min="1" max="500" value="100"></label>
-      <button id="search-audit">检索</button>
-    </div>
-    <table><thead><tr><th>时间</th><th>traceId</th><th>主体</th><th>工具</th><th>决策</th><th>结果</th><th>原因</th></tr></thead><tbody id="audit-events"></tbody></table>
-    <pre id="audit-json" hidden></pre>
-  </section>
-
-  <section id="config" class="tab" hidden>
-    <div class="bar"><button id="load-config">刷新</button><span class="hint">只读视图。修改请提交到 Git 仓库并走评审。</span></div>
-    <h2>Upstreams</h2>
-    <table><thead><tr><th>名称</th><th>传输</th><th>地址 / 命令</th></tr></thead><tbody id="cfg-upstreams"></tbody></table>
-    <h2>导出工具</h2>
-    <table><thead><tr><th>名称</th><th>Upstream</th><th>风险</th><th>角色</th><th>参数锁</th></tr></thead><tbody id="cfg-tools"></tbody></table>
-    <h2>插件</h2>
-    <table><thead><tr><th>名称</th><th>类型</th><th>启用</th></tr></thead><tbody id="cfg-plugins"></tbody></table>
-  </section>
-
-  <section id="generator" class="tab" hidden>
-    <p class="hint">在浏览器本地生成 YAML 片段，不会写入网关。复制或下载后提交到配置仓库，再执行 <code>airlock exports sync</code>。</p>
-    <div class="columns">
-      <div class="form">
-        <h2>upstreams.yaml</h2>
-        <label>名称 <input id="gen-up-name" value="k8s-prod"></label>
-        <label>传输 <select id="gen-up-transport"><option>http</option><option>stdio</option></select></label>
-        <label>endpoint / command <input id="gen-up-target" value="https://k8s-mcp.prod.svc:8443/mcp"></label>
-        <label>timeoutSeconds <input id="gen-up-timeout" type="number" value="30"></label>
-        <label>secretRef <input id="gen-up-secret" placeholder="exec:k8s-ro"></label>
-        <h2>exports.yaml 规则</h2>
-        <label>规则名 <input id="gen-rule-name" value="k8s-prod-read"></label>
-        <label>prefix <input id="gen-rule-prefix" value="k8s."></label>
-        <label>match（逗号分隔） <input id="gen-rule-match" value="pods_get, pods_list"></label>
-        <label>risk <select id="gen-rule-risk"><option>read</option><option>write</option><option>unknown</option></select></label>
-        <label>scope <select id="gen-rule-scope"><option>namespace</option><option>upstream</option></select></label>
-        <label>roles（逗号分隔） <input id="gen-rule-roles" value="sre, dev"></label>
-        <label>paramLocks（key=value，逗号分隔） <input id="gen-rule-locks" value="namespace=production"></label>
-        <label>paramLockMode <select id="gen-rule-lockmode"><option>reject</option><option>override</option></select></label>
-        <button id="generate">生成</button>
+  <main>
+    <section id="approvals" class="tab" data-title="审批中心">
+      <div class="page-head reveal">
+        <div>
+          <h1>审批中心</h1>
+          <p>核对 Dry-Run 与影响范围后，用 6 位 TOTP 同意或拒绝写操作计划。</p>
+        </div>
       </div>
-      <div>
-        <h2>upstreams.yaml</h2><pre id="gen-upstreams"></pre>
-        <button id="download-upstreams" class="secondary">下载</button>
-        <h2>exports.yaml</h2><pre id="gen-exports"></pre>
-        <button id="download-exports" class="secondary">下载</button>
+      <div class="stats">
+        <div class="stat stat-warning reveal" id="stat-pending">
+          <div class="stat-label"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>待审批</div>
+          <div class="stat-value"><span data-stat="pending">—</span></div>
+          <div class="stat-sub" data-sub="pending">&nbsp;</div>
+          <svg class="spark" data-spark="pending" viewBox="0 0 92 34" preserveAspectRatio="none" aria-hidden="true"></svg>
+        </div>
+        <div class="stat stat-success reveal">
+          <div class="stat-label"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg></span>今日已批准</div>
+          <div class="stat-value"><span data-stat="approved">—</span></div>
+          <div class="stat-sub" data-sub="approved">&nbsp;</div>
+          <svg class="spark" data-spark="approved" viewBox="0 0 92 34" preserveAspectRatio="none" aria-hidden="true"></svg>
+        </div>
+        <div class="stat stat-info reveal">
+          <div class="stat-label"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></span>平均审批耗时（7 天）</div>
+          <div class="stat-value"><span data-stat="latency">—</span></div>
+          <div class="stat-sub" data-sub="latency">&nbsp;</div>
+          <svg class="spark" data-spark="latency" viewBox="0 0 92 34" preserveAspectRatio="none" aria-hidden="true"></svg>
+        </div>
+        <div class="stat stat-danger reveal">
+          <div class="stat-label"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20h20L12 3ZM12 10v4M12 17h0"/></svg></span>今日拒绝 / 过期</div>
+          <div class="stat-value"><span data-stat="rejected">—</span></div>
+          <div class="stat-sub" data-sub="rejected">&nbsp;</div>
+          <svg class="spark" data-spark="rejected" viewBox="0 0 92 34" preserveAspectRatio="none" aria-hidden="true"></svg>
+        </div>
       </div>
+      <div class="panel reveal">
+        <div class="panel-head">
+          <div id="plan-filter" class="segmented" role="tablist" aria-label="计划状态">
+            <span class="segmented-thumb" aria-hidden="true"></span>
+            <button type="button" role="tab" data-state="planned" class="on">待审批<em></em></button>
+            <button type="button" role="tab" data-state="approved">已批准<em></em></button>
+            <button type="button" role="tab" data-state="executing">执行中<em></em></button>
+            <button type="button" role="tab" data-state="succeeded">已成功<em></em></button>
+            <button type="button" role="tab" data-state="failed">失败 / 待对账<em></em></button>
+            <button type="button" role="tab" data-state="closed">已拒绝 / 过期<em></em></button>
+            <button type="button" role="tab" data-state="">全部<em></em></button>
+          </div>
+          <button id="load-plans" class="secondary"><svg class="spin" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>刷新</button>
+        </div>
+        <div id="plans" class="plan-list" role="list"></div>
+      </div>
+    </section>
+    <section id="grants" class="tab" data-title="JIT 窗口" hidden>
+      <div class="page-head">
+        <div>
+          <h1>JIT 窗口</h1>
+          <p>限时访问窗口：申请后需另一名审批人批准，到期自动收回。</p>
+        </div>
+        <div class="toolbar">
+          <input id="grant-totp" class="otp small" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="审批 TOTP" aria-label="审批 TOTP">
+          <button id="load-grants" class="secondary">刷新</button>
+        </div>
+      </div>
+      <div class="card table-card">
+        <table><thead><tr><th>窗口</th><th>主体</th><th>环境</th><th>范围</th><th>状态</th><th>操作</th></tr></thead><tbody id="grant-list"></tbody></table>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>申请窗口</h2></div>
+        <div class="form-grid">
+          <label class="field">主体 <input id="grant-subject" maxlength="128" placeholder="sre-agent"></label>
+          <label class="field">环境 <input id="grant-env" maxlength="64" placeholder="production"></label>
+          <label class="field">时长（秒） <input id="grant-ttl" type="number" min="60" max="86400" value="3600"></label>
+          <label class="field">命名空间（逗号分隔） <input id="grant-namespaces" placeholder="orders, payments"></label>
+          <label class="field">Upstream（逗号分隔） <input id="grant-upstreams" placeholder="k8s-prod"></label>
+          <label class="field">理由 <input id="grant-reason" maxlength="500" placeholder="INC-1234 排障"></label>
+        </div>
+        <div class="card-foot"><button id="request-grant">提交申请</button></div>
+      </div>
+    </section>
+
+    <section id="status" class="tab" data-title="运行观测" hidden>
+      <div class="page-head">
+        <div>
+          <h1>运行观测</h1>
+          <p id="status-meta">上游健康、熔断、描述漂移暂停与 stdio 脱敏 stderr。</p>
+        </div>
+        <div class="toolbar"><button id="load-status" class="secondary">刷新</button></div>
+      </div>
+      <div class="card table-card">
+        <table><thead><tr><th>Upstream</th><th>传输</th><th>健康</th><th>熔断</th><th>漂移</th><th>指纹</th><th></th></tr></thead><tbody id="upstreams"></tbody></table>
+      </div>
+      <div id="stderr"></div>
+    </section>
+
+    <section id="audit" class="tab" data-title="审计检索" hidden>
+      <div class="page-head">
+        <div>
+          <h1>审计检索</h1>
+          <p>只读查询本地审计文件，返回最新的匹配事件；点击一行查看完整记录。</p>
+        </div>
+      </div>
+      <div class="card filters">
+        <label class="field">traceId <input id="audit-trace" placeholder="任意"></label>
+        <label class="field">tool <input id="audit-tool" placeholder="k8s.pods_list"></label>
+        <label class="field">subject <input id="audit-subject" placeholder="sre-agent"></label>
+        <label class="field">outcome <input id="audit-outcome" placeholder="denied"></label>
+        <label class="field narrow">条数 <input id="audit-limit" type="number" min="1" max="500" value="100"></label>
+        <button id="search-audit">检索</button>
+      </div>
+      <div class="card table-card">
+        <table><thead><tr><th>时间</th><th>traceId</th><th>主体</th><th>工具</th><th>决策</th><th>结果</th><th>原因</th></tr></thead><tbody id="audit-events"></tbody></table>
+      </div>
+      <pre id="audit-json" class="code card" hidden></pre>
+    </section>
+
+    <section id="config" class="tab" data-title="配置与插件" hidden>
+      <div class="page-head">
+        <div>
+          <h1>配置与插件</h1>
+          <p>只读视图。修改请提交到 Git 仓库并走评审。</p>
+        </div>
+        <div class="toolbar"><button id="load-config" class="secondary">刷新</button></div>
+      </div>
+      <div class="card table-card">
+        <div class="card-head"><h2>Upstreams</h2></div>
+        <table><thead><tr><th>名称</th><th>传输</th><th>地址 / 命令</th></tr></thead><tbody id="cfg-upstreams"></tbody></table>
+      </div>
+      <div class="card table-card">
+        <div class="card-head"><h2>导出工具</h2></div>
+        <table><thead><tr><th>名称</th><th>Upstream</th><th>风险</th><th>角色</th><th>参数锁</th></tr></thead><tbody id="cfg-tools"></tbody></table>
+      </div>
+      <div class="card table-card">
+        <div class="card-head"><h2>插件</h2></div>
+        <table><thead><tr><th>名称</th><th>类型</th><th>启用</th></tr></thead><tbody id="cfg-plugins"></tbody></table>
+      </div>
+    </section>
+
+    <section id="generator" class="tab" data-title="YAML 生成" hidden>
+      <div class="page-head">
+        <div>
+          <h1>YAML 生成</h1>
+          <p>在浏览器本地生成片段，不会写入网关。下载后提交到配置仓库，再执行 <code>airlock exports sync</code>。</p>
+        </div>
+      </div>
+      <div class="columns">
+        <div class="card">
+          <div class="card-head"><h2>Upstream</h2></div>
+          <div class="form-stack">
+            <label class="field">名称 <input id="gen-up-name" value="k8s-prod"></label>
+            <div class="form-pair">
+              <label class="field">传输 <select id="gen-up-transport"><option>http</option><option>stdio</option></select></label>
+              <label class="field">timeoutSeconds <input id="gen-up-timeout" type="number" value="30"></label>
+            </div>
+            <label class="field">endpoint / command <input id="gen-up-target" value="https://k8s-mcp.prod.svc:8443/mcp"></label>
+            <label class="field">secretRef <input id="gen-up-secret" placeholder="exec:k8s-ro"></label>
+          </div>
+          <div class="card-head spaced"><h2>导出规则</h2></div>
+          <div class="form-stack">
+            <div class="form-pair">
+              <label class="field">规则名 <input id="gen-rule-name" value="k8s-prod-read"></label>
+              <label class="field">prefix <input id="gen-rule-prefix" value="k8s."></label>
+            </div>
+            <label class="field">match（逗号分隔） <input id="gen-rule-match" value="pods_get, pods_list"></label>
+            <div class="form-pair">
+              <label class="field">risk <select id="gen-rule-risk"><option>read</option><option>write</option><option>unknown</option></select></label>
+              <label class="field">scope <select id="gen-rule-scope"><option>namespace</option><option>upstream</option></select></label>
+            </div>
+            <label class="field">roles（逗号分隔） <input id="gen-rule-roles" value="sre, dev"></label>
+            <div class="form-pair">
+              <label class="field">paramLocks（key=value） <input id="gen-rule-locks" value="namespace=production"></label>
+              <label class="field">paramLockMode <select id="gen-rule-lockmode"><option>reject</option><option>override</option></select></label>
+            </div>
+          </div>
+          <div class="card-foot"><button id="generate">生成</button></div>
+        </div>
+        <div class="output-stack">
+          <div class="card">
+            <div class="card-head"><h2 class="mono">upstreams.yaml</h2><button id="download-upstreams" class="ghost">下载</button></div>
+            <pre id="gen-upstreams" class="code"></pre>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2 class="mono">exports.yaml</h2><button id="download-exports" class="ghost">下载</button></div>
+            <pre id="gen-exports" class="code"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<div id="scrim" class="scrim"></div>
+<aside id="plan-detail" class="drawer" role="dialog" aria-modal="true" aria-labelledby="plan-tool" inert>
+  <div class="drawer-head">
+    <span id="plan-icon" class="risk risk-lg"></span>
+    <div class="drawer-title">
+      <h2 id="plan-tool" class="mono"></h2>
+      <div class="drawer-meta"><span id="plan-status" class="badge"></span><span id="plan-id" class="mono dim"></span></div>
     </div>
-  </section>
-</main>
+    <div id="plan-ring" class="ring" title="剩余有效期">
+      <svg viewBox="0 0 58 58" aria-hidden="true"><circle class="ring-track" cx="29" cy="29" r="25"/><circle id="plan-ring-arc" class="ring-arc" cx="29" cy="29" r="25"/></svg>
+      <b id="plan-expires"></b>
+    </div>
+    <button id="close-plan" class="ghost icon-only" type="button" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+  </div>
+  <div class="drawer-body">
+    <dl id="plan-summary" class="kv">
+      <div><dt>发起人</dt><dd id="plan-owner"></dd></div>
+      <div><dt>会签</dt><dd id="plan-quorum"></dd></div>
+      <div class="wide"><dt>影响范围</dt><dd id="plan-impact"></dd></div>
+    </dl>
+    <div>
+      <h3 class="section-label">Dry-Run</h3>
+      <pre id="plan-dryrun" class="code diff"></pre>
+    </div>
+    <div>
+      <h3 class="section-label">进度</h3>
+      <ol id="plan-timeline" class="timeline"></ol>
+    </div>
+    <details class="disclosure"><summary>完整计划（JSON）</summary><pre id="plan-json" class="code"></pre></details>
+  </div>
+  <div id="plan-decision" class="drawer-foot">
+    <div class="otp-head"><span class="section-label">TOTP 验证码</span><span class="hint">验证码只经过审批通道，不进入 Agent 上下文</span></div>
+    <div id="plan-totp" class="otp-boxes" role="group" aria-label="6 位 TOTP">
+      <input inputmode="numeric" maxlength="1" autocomplete="one-time-code" aria-label="第 1 位"><input inputmode="numeric" maxlength="1" autocomplete="off" aria-label="第 2 位"><input inputmode="numeric" maxlength="1" autocomplete="off" aria-label="第 3 位"><span class="otp-sep" aria-hidden="true">–</span><input inputmode="numeric" maxlength="1" autocomplete="off" aria-label="第 4 位"><input inputmode="numeric" maxlength="1" autocomplete="off" aria-label="第 5 位"><input inputmode="numeric" maxlength="1" autocomplete="off" aria-label="第 6 位">
+    </div>
+    <div class="decision">
+      <input id="plan-reason" maxlength="500" placeholder="审批理由（可选，记入审计）" aria-label="审批理由">
+      <button id="reject-plan" class="danger-outline lg">拒绝</button>
+      <button id="approve-plan" class="approve lg"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg><span>同意</span></button>
+    </div>
+  </div>
+</aside>
 </body>
 </html>

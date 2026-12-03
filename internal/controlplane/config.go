@@ -153,7 +153,9 @@ type Approval struct {
 	DSN              SecretString `json:"dsn"`
 	ReconcileSeconds int          `json:"reconcileSeconds" validate:"min=0,max=3600"`
 	Notify           []Notify     `json:"notify" validate:"dive"`
-	ReviewURL        string       `json:"reviewUrl"`
+	// ReviewURL is the page notifications link to, with ?plan=<id> added:
+	// normally the console, https://<adminListen host>/ui/.
+	ReviewURL string `json:"reviewUrl" validate:"omitempty,url"`
 	// Lark posts approval cards to Feishu/Lark and takes clicks over the
 	// app's WebSocket connection (no inbound port).
 	Lark *Lark `json:"lark"`
@@ -548,6 +550,11 @@ func LoadWith(path string, opts LoadOptions) (Config, error) {
 	}
 	if cfg.Approval.RequireTOTP && !slices.ContainsFunc(cfg.Reviewers, func(r Identity) bool { return !r.TOTPSecret.IsZero() }) {
 		return cfg, fmt.Errorf("approval.requireTotp needs at least one reviewer with totpSecret")
+	}
+	if r := cfg.Approval.ReviewURL; r != "" {
+		if u, err := url.Parse(r); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
+			return cfg, fmt.Errorf("approval.reviewUrl must be an http(s) URL such as https://airlock.example/ui/")
+		}
 	}
 	if cfg.AdminListen != "" {
 		if cfg.Listen == "" {

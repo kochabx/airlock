@@ -157,3 +157,15 @@ func TestAdminListen(t *testing.T) {
 		t.Fatalf("AIRLOCK_ADMIN_LISTEN: %v %q", err, cfg.AdminListen)
 	}
 }
+
+func TestReviewURL(t *testing.T) {
+	for value, ok := range map[string]bool{
+		"https://gw.example:9443/ui/": true, "http://127.0.0.1:8081/ui/?tab=approvals": true,
+		"gw.example/ui/": false, "javascript:alert(1)": false, "ftp://gw.example/ui/": false, "https://user:pw@gw.example/ui/": false,
+	} {
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + "approval: {reviewUrl: '" + value + "'}\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != ok {
+			t.Errorf("%s: err = %v", value, err)
+		}
+	}
+}
