@@ -10,8 +10,8 @@ identities:
   - {token: "${AIRLOCK_SRE_TOKEN}", subject: sre-agent, tenant: platform, roles: [sre]}
 reviewers:
   - {token: "${AIRLOCK_REVIEWER_TOKEN}", subject: oncall, roles: [sre, break-glass]}
-upstreamsFile: upstreams.k8s-mcp.example.yaml
-exportsFile: exports.k8s-mcp.example.yaml
+upstreamsFile: upstreams.yaml
+exportsFile: exports.yaml
 namespaces: [default]
 auditStderr: true
 auditFailure: block

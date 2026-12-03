@@ -1,0 +1,13 @@
+# exports.yaml 片段：把参数钉死，只允许查看 production 命名空间。
+# 规则见 docs/configuration.md「参数锁」。
+rules:
+  - name: k8s-prod-read
+    prefix: "k8s."
+    upstream: k8s-prod
+    match: ["pods_get", "pods_list"]
+    risk: read
+    scope: namespace
+    paramLockMode: reject          # reject（默认，传入其他值即拒绝）| override（强制覆写）
+    paramLocks:
+      namespace: production        # 暴露的 inputSchema 中标注为 const
+    roles: [sre, dev]

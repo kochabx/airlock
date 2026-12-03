@@ -34,9 +34,9 @@ oidc:
   # uiRedirectUrl: https://airlock.example.invalid/ui/auth/callback
   # uiSessionKey: "${AIRLOCK_UI_SESSION_KEY}"
 adminToken: "${AIRLOCK_ADMIN_TOKEN}"
-upstreamsFile: upstreams.production.example.yaml
-exportsFile: exports.production.example.yaml
-assetsFile: assets.example.yaml
+upstreamsFile: upstreams.yaml
+exportsFile: exports.yaml
+assetsFile: assets.yaml
 namespaces: [orders, payments]
 auditFile: /var/lib/airlock/audit.jsonl
 auditFailure: block

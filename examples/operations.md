@@ -1,0 +1,32 @@
+# 运维命令示例
+
+命令语义见 [docs/configuration.md](../docs/configuration.md#运维命令)。
+
+```sh
+airlock check -c airlock.yaml [--json]                                 # 上线前体检，有失败项时退出码非零
+airlock status --url https://airlock.example                           # 健康、熔断、漂移暂停、锁文件、stdio stderr 尾部（AIRLOCK_ADMIN_TOKEN）
+airlock serve -c airlock.yaml --ui                                     # 开启内嵌管理控制台 /ui（仅 HTTP 模式）
+
+airlock exports sync -c airlock.yaml [--write | --diff]                # 锁定下游描述
+airlock exports pin -c airlock.yaml                                    # 查看下游描述指纹
+
+airlock policy test internal/policy examples/production/policy        # Rego 测试（CI 门禁）
+airlock policy build --dir policy --signing-key key.pem --out b.tar.gz # 签名 Bundle
+airlock policy serve --dir policy --signing-key key.pem                # 签名 Bundle 服务
+airlock policy shadow -c airlock.yaml --candidate next/ --input inputs.jsonl
+airlock policy mldsa-keygen --out-dir /secure                          # ML-DSA-65 Bundle 签名密钥
+
+airlock audit verify audit.jsonl                                       # 校验 Hash 链，定位被改动的行
+airlock audit query audit.jsonl --trace $TRACE_ID                      # 一次调用的全部记录
+airlock audit query audit.jsonl --subject sre-bot --outcome denied --since 2h [--json]
+airlock audit keygen --out-dir /secure                                 # 取证密钥对（私钥离线保存）
+airlock audit decrypt --private-key forensics.key forensics.jsonl [trace-id]
+
+airlock plugin keygen --algorithm ed25519 --out-dir /secure            # 插件签名密钥（也可 ml-dsa-65）
+airlock plugin sign --key /secure/plugin.ed25519.key ./my-plugin
+airlock plugin install github:acme/grafana_ext@v1.4.0 -c airlock.yaml  # 远程安装（需验签公钥或 --sha256）
+airlock plugin upgrade ./grafana_ext-1.5.0.tar.gz -c airlock.yaml      # 原子升级，失败自动回滚
+airlock plugin uninstall grafana_ext -c airlock.yaml                   # 仍启用时需先移除配置或 --force
+
+kill -HUP $(pidof airlock)                                             # 热加载（或改配置文件 / POST /admin/reload）
+```

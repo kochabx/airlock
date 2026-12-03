@@ -22,7 +22,7 @@ fix-check:
 
 # OPA policy gate: every *_test.rego suite, including bypass cases.
 policy-test:
-	$(GO) run . policy test internal/policy config/policy
+	$(GO) run . policy test internal/policy examples/production/policy
 
 bench:
 	$(GO) test ./internal/app/ -run '^$$' -bench BenchmarkPipelineOverhead -benchtime 3s -cpu 1,4,8

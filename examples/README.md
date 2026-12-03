@@ -1,0 +1,38 @@
+# 示例
+
+每个目录是一套可直接加载的完整配置（`airlock.yaml` 引用同目录的 `upstreams.yaml`、`exports.yaml`），由 `internal/app`、`internal/controlplane` 的测试保证能加载并编译出工具目录。配置规则见 [docs/configuration.md](../docs/configuration.md)。
+
+| 目录 | 场景 | 暴露工具数 |
+|---|---|---|
+| [local-stdio](local-stdio/) | 最小用法：stdio 拉起本地 Kubernetes MCP，只暴露 Pod 列表、Pod 详情和事件 | 3 |
+| [http-grafana](http-grafana/) | Streamable HTTP 模式，独立的 Agent、审批人和 Grafana 凭据 | 2 |
+| [k8s-mcp](k8s-mcp/) | 集群内单实例 `kubernetes-mcp-server`，通配符规则批量暴露，按调用签发只读 / 写短期 Token；锁文件由 v0.1.3 实际生成 | 18 |
+| [production](production/) | 全部能力：端口隔离、mTLS、OIDC、TOTP、Postgres 审批库、Redis、Vault、签名策略 Bundle、取证加密、飞书卡片；`policy/` 为自定义 Rego 与策略数据 | 5 |
+
+片段与操作：
+
+- [snippets/route-by-arg.yaml](snippets/route-by-arg.yaml)：按参数路由到多集群
+- [snippets/param-locks.yaml](snippets/param-locks.yaml)：参数锁
+- [snippets/oidc-console.yaml](snippets/oidc-console.yaml)：控制台 SSO 登录
+- [approval-api.md](approval-api.md)：Headless 审批 API、CLI、JIT 窗口、通知签名
+- [operations.md](operations.md)：运维命令
+
+## 运行
+
+```sh
+GOWORK=off go build -buildvcs=false -o ./bin/airlock .
+./bin/airlock check -c examples/local-stdio/airlock.yaml
+./bin/airlock serve -c examples/local-stdio/airlock.yaml
+```
+
+示例中的二进制路径、kubeconfig、证书和 `${VAR}` 环境变量要换成部署环境的值；`check` 会逐项列出缺失项和修复建议。审计默认写到配置目录下的 `audit.jsonl`（已被 `.gitignore` 忽略）。
+
+## 锁定下游描述（k8s-mcp）
+
+```sh
+airlock exports sync -c examples/k8s-mcp/airlock.yaml           # 查看新增、变更、移除
+airlock exports sync -c examples/k8s-mcp/airlock.yaml --write   # 审查后写入 exports.lock.yaml
+airlock exports sync -c examples/k8s-mcp/airlock.yaml --diff    # CI：锁文件过期时非零退出
+```
+
+换 `kubernetes-mcp-server` 版本后重新执行 `sync`。集群侧部署清单见 [deploy/kubernetes-mcp](../deploy/kubernetes-mcp/README.md)。

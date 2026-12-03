@@ -1,0 +1,12 @@
+# airlock.yaml 片段：管理控制台 SSO 登录（serve --ui）。
+# 规则见 docs/configuration.md「管理控制台」。
+adminListen: 0.0.0.0:9443
+oidc:
+  issuer: https://idp.example/realms/ops
+  audience: airlock
+  jwksUrl: https://idp.example/realms/ops/protocol/openid-connect/certs
+  uiClientId: airlock-console                       # IdP 中的 Web 客户端
+  uiClientSecret: "${AIRLOCK_UI_CLIENT_SECRET}"     # 可选；公共客户端可省略
+  uiRedirectUrl: https://airlock.example:9443/ui/auth/callback   # 配了 adminListen 时指向管理端口
+  uiScopes: [profile]                               # 自动追加 openid
+  uiSessionKey: "${AIRLOCK_UI_SESSION_KEY}"         # 32 字节 hex/base64；多副本必须共享

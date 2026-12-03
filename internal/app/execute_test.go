@@ -19,7 +19,7 @@ import (
 // approval starts execution in the background; the agent only polls
 // gateway.plan_status, and a late execute_plan does not run it twice.
 func TestAutoExecuteAfterApproval(t *testing.T) {
-	cfg, err := controlplane.Load("../../config/airlock.example.yaml")
+	cfg, err := controlplane.Load("../../examples/local-stdio/airlock.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,16 @@
 # 网关架构
 
-airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类 MCP Server（Kubernetes、SSH、数据库、云 API、作业平台等各自的 MCP Server）之间，自身不内置任何原生驱动。每个请求都经过同一条洋葱管道（`broker.Pipeline`），能力目录、策略和凭据由控制面管理。设计目标与演进计划见 [architecture-plan.md](architecture-plan.md)。
+airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类 MCP Server（Kubernetes、SSH、数据库、云 API、作业平台等各自的 MCP Server）之间，自身不内置任何原生驱动。每个请求都经过同一条洋葱管道（`broker.Pipeline`），能力目录、策略和凭据由控制面管理。配置与接口行为见 [configuration.md](configuration.md)。
+
+## 设计原则
+
+1. **默认拒绝、最小权限**：未注册、未分级（`risk: unknown`）或未通过策略的能力一律不可见、不可调。身份、租户、环境由网关从凭据和资产库解析，不采信模型传入的 `env`、`owner`、`role`。
+2. **凭据零透传**：下游凭据只在调用期间以租约注入，不进入 Prompt、参数、审计或结果。
+3. **先规范化再决策**：命令和查询先解析成结构化事实，再交给 OPA，不对原始字符串做正则放行。
+4. **策略单调收紧**：下层策略和插件只能收紧；未知的必填义务 Fail-Closed。
+5. **控制面与数据面解耦**：单二进制（内存 / SQLite + 本地 YAML）与多副本集群（Postgres + Redis + 签名 Bundle + Vault）共用同一套领域接口。
+6. **MCP-First**：上游接任意标准 MCP 客户端，下游只接 MCP Server；新增一类运维对象就是接入一个新的 MCP Server，网关代码不改。
+7. **配置走 GitOps**：控制台和 API 只读配置，不在线写入；改动经 Git 评审、`exports sync` 和热加载生效。
 
 ## 数据面管道
 
@@ -22,7 +32,7 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 
 ## 包与依赖
 
-`internal/` 与 [architecture-plan.md](architecture-plan.md) §2.2 的目标结构一致，再加上 V2 的组装包 `app`，共 13 个包：
+`internal/` 共 13 个包：
 
 | 包 | 职责 |
 |---|---|
@@ -59,7 +69,7 @@ YAML 配置、返回给 Agent 的结果信封、OPA `input`（含全部 `facts`�
 1. **平台红线**（`internal/policy/platform.rego`）：生产环境破坏性命令、管道送入解释器、无 WHERE 的 UPDATE / DELETE、生产 DDL、只读工具里的写 SQL、读取 K8s Secret。
 2. **环境与资产**（`environment.rego`，数据来自 `data.settings.environment`）：封网窗口、夜间禁写、P0 资产会签。
 3. **租户 RBAC**（`read.rego`）：默认拒绝的工具与命名空间白名单、主体环境限制。
-4. **自定义与插件**：`package airlock.custom.<name>` 模块，以及插件 Rego。示例 `config/policy/command_grants.rego` 用模板授权 Shell 命令：按角色、环境、资产通配符、程序、子命令、参数模式和允许的 flag 匹配；只接受单条简单命令（不允许链式、管道、重定向、子 Shell、通配符或环境变量覆盖）。
+4. **自定义与插件**：`package airlock.custom.<name>` 模块，以及插件 Rego。示例 `examples/production/policy/command_grants.rego` 用模板授权 Shell 命令：按角色、环境、资产通配符、程序、子命令、参数模式和允许的 flag 匹配；只接受单条简单命令（不允许链式、管道、重定向、子 Shell、通配符或环境变量覆盖）。
 
 合并规则：取最严格的决策；输出上限取最小，会签人数取最大，脱敏级别取最严格，冲突的强制参数直接拒绝；未知的 Obligation 字段视为策略错误并拒绝。策略可来自目录或签名 Bundle（必须验签），失败时保留旧策略。Shadow 策略只记录差异，不影响结果。环境以资产库为准，不采信模型传入的 `env`。
 
@@ -89,7 +99,7 @@ HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的�
 
 - `/healthz`、`/readyz`：探针。
 - `/mcp`：Agent 认证，1 MB 请求体上限，剥离原始 `Authorization` 头，再交给 SDK 的 Streamable HTTP 处理器。
-- `/approvals`、`/admin`：独立认证，`http.NewCrossOriginProtection` 跨站防护，按主体分别限流，`Cache-Control: no-store`。
+- `/approvals`、`/grants`、`/admin`：独立认证，`http.NewCrossOriginProtection` 跨站防护，按主体分别限流，`Cache-Control: no-store`。
 
 参数统一用 `ShouldBindUri` / `ShouldBindWith` / `ShouldBindQuery` 校验。JSON 绑定器基于 `encoding/json/v2` 并拒绝未知字段，校验失败返回脱敏的 `{"error","message"}`。
 
@@ -113,7 +123,7 @@ HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的�
 - **ID**：`trace_id`、计划 ID 都使用按时间排序的 UUIDv7。
 - **内存擦除**：以 `GOEXPERIMENT=runtimesecret` 构建时，凭据签发在 `runtime/secret.Do` 内执行，返回后擦除用过的栈和寄存器（linux/amd64、linux/arm64）。默认构建只清零网关持有的字节缓冲；已转为 `string` 的值无法原地清零。
 - **日志**：设置 `logFile` 后，通过 `slog.NewMultiHandler` 同时写入 stderr 和该文件。
-- **stdio stderr**：`connector` 接管 stdio 子进程的 `stderr`，单行 4KB 截断、令牌桶限流（20 行/秒，突发 50），再调用注入的 `Scrub func(string) string`（由 `internal/app` 注入 `egress` 标准 DLP，`connector` 不依赖 `egress`）后写入 `slog.Warn`（`upstream` 标签）与每个 upstream 100 行的环形缓冲；未注入脱敏函数时整行扣留。缓冲经 `GET /admin/status` 的 `upstreams[].stderr` 与 `airlock status` 透出；子进程重启后保留，便于排查崩溃循环。
+- **stdio stderr**：`connector` 接管 stdio 子进程的 `stderr`，单行 4KB 截断、令牌桶限流（20 行/秒，突发 50），再调用注入的 `Scrub func(string) string`（由 `internal/app` 注入 `egress` 标准 DLP，`connector` 不依赖 `egress`）后写入 `slog.Warn`（`upstream` 标签）与每个 upstream 100 行的环形缓冲；未注入脱敏函数时整行扣留。每行带单调递增的 `seq`（环形缓冲回绕后仍连续），控制台据此增量追加并标出滚出缓冲区的缺口。缓冲经 `GET /admin/status` 的 `upstreams[].stderr` 与 `airlock status` 透出；子进程重启后保留，便于排查崩溃循环。
 
 ## 诊断
 
@@ -126,3 +136,34 @@ HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的�
 `audit.flightRecorder` 启用 `runtime/trace.FlightRecorder`，在内存中保留最近约 10 秒的运行轨迹。调用超过 `latencyMs`，或以 `error`、`schema_paused`、`launch_failed_or_unknown`、`audit_failed` 结束时，把轨迹快照写入目录（每分钟最多一次），可用 `go tool trace` 分析。
 
 性能基线见 [benchmark.md](benchmark.md)。
+
+## 依赖选型
+
+| 用途 | 选型 | 说明 |
+|---|---|---|
+| MCP 协议 | 官方 MCP Go SDK | stdio 与 Streamable HTTP 的 transport、handler 和进程回收都用 SDK |
+| 策略 | OPA Rego SDK（嵌入） | 不另起 OPA 进程；签名 Bundle 用 OPA 自带 RS256，可叠加 ML-DSA-65 |
+| Schema 校验 | google/jsonschema-go | |
+| 配置 | Viper | 解码标签为 `json`，键名小驼峰；自定义 Codec 把 JSON Schema、注解等大小写敏感子树原样保留。下游响应体的 YAML 脱敏直接用 go.yaml.in/yaml/v3 |
+| HTTP | Gin（Release 模式） | 参数绑定基于 `encoding/json/v2` 并拒绝未知字段 |
+| 限流 | golang.org/x/time/rate | |
+| 可观测 | OpenTelemetry SDK + OTLP HTTP | 沿用组织已有 Collector |
+| 插件 Hook | grpc-go + Protobuf | 网关拉起进程，私有 Unix socket + 版本化 Describe 握手；未采用 HashiCorp go-plugin，需要远程重连或更完整协商时再评估 |
+| 标准库 | slog、`encoding/json/v2`、`crypto/hpke`、`crypto/mldsa`、`testing/synctest`、goroutineleak profile | |
+
+作业平台（如 AWX）不内置客户端，通过它自己的 MCP Server 接入，模板和 inventory 由下游固定。
+
+## 验收门禁
+
+每次变更合并前必须通过（Go ≥ 1.27.3，CI 同步执行）：
+
+```sh
+make fix-check   # go fix -diff ./... 无差异
+make build       # CGO_ENABLED=0 全量编译
+make vet
+make test        # go test -race ./...
+make policy-test # Rego 测试（internal/policy 与 examples/production/policy）
+helm lint deploy/helm/airlock
+```
+
+专项回归覆盖：命令注入与绕过（引号拆分、命令替换、管道、重定向、环境变量覆盖、编码混淆）、Tool Poisoning / Rug-Pull（下游篡改描述后立即暂停）、DLP 跨块与控制符清洗、审批并发领取与 `plan_hash` 防篡改、`testing/synctest` 确定性并发测试与 goroutine 零泄漏断言、规则通配与锁文件防漂移，以及控制台静态资源的 CSP 与无内联代码约束。

@@ -26,17 +26,14 @@
 
 出口脱敏是单次调用中最重的环节，开销随输出大小和脱敏级别增加；`maxBytes` 和 `maxLines` 同时限制了它的上限。
 
-## 生产优化前后对比（O1–O10）
+## 其他热点
 
-同一台机器、相同 `-benchtime`，`-benchmem`：
-
-| 基准 | 优化前 | 优化后 | 变化 |
-|---|---|---|---|
-| `connector.BenchmarkMCPCallPinned`（下游 40 个工具，调用其中一个已锁定的工具） | 256 µs，483 KB，603 次分配 | 86 µs，235 KB，105 次分配 | 约快 3 倍，分配减少 83%。指纹校验改为按周期缓存，不再每次调用都拉取全部 `tools/list` |
-| `policy.BenchmarkEvaluate` | 46.9 µs，444 次分配 | 42.2 µs，419 次分配 | 约快 10%。`parseLayer` 去掉了 JSON 往返；剩下的主要是 OPA 求值本身 |
-| `ingress.BenchmarkReviewRoute`（Gin：认证、CSRF、限流、`ShouldBindUri`、JSON 响应） | —（新增） | 7.0 µs，39 次分配 | |
-| `internal/app` 中 `gw.control()` | 每次 `fmt.Sprintf` 并查 `sync.Map` | 0 次分配（`testing.AllocsPerRun` 断言） | |
-| `egress.BenchmarkProcess` | 3.24 ms | 3.24 ms | 不变。新增的首尾采样只在输入超过扫描窗口时生效 |
+| 基准 | 结果 | 说明 |
+|---|---|---|
+| `connector.BenchmarkMCPCallPinned`（下游 40 个工具，调用其中一个已锁定的工具） | 86 µs，235 KB，105 次分配 | 指纹校验按周期缓存，不在每次调用时拉取 `tools/list` |
+| `policy.BenchmarkEvaluate` | 42.2 µs，419 次分配 | 主要是 OPA 求值本身 |
+| `ingress.BenchmarkReviewRoute`（认证、CSRF、限流、`ShouldBindUri`、JSON 响应） | 7.0 µs，39 次分配 | |
+| `internal/app` 中 `gw.control()` | 0 次分配 | `testing.AllocsPerRun` 断言 |
 
 ## 端到端往返
 

@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// TestDependencyRule enforces docs/architecture-plan.md §2.2 and V2-3:
+// TestDependencyRule enforces docs/architecture.md (包与依赖):
 // internal/ holds exactly the planned packages, broker imports only the
 // standard library, app is the composition root that may import any
 // package, and every other package imports no internal package except broker.

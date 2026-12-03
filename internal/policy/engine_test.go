@@ -21,7 +21,7 @@ import (
 )
 
 func TestRegoSuites(t *testing.T) {
-	for _, dir := range []string{".", filepath.Join("..", "..", "config", "policy")} {
+	for _, dir := range []string{".", filepath.Join("..", "..", "examples", "production", "policy")} {
 		if report, err := RunTests(t.Context(), dir); err != nil {
 			t.Fatalf("%s: %v\n%s", dir, err, report)
 		}

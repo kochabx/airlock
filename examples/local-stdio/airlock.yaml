@@ -1,8 +1,8 @@
 principal: staging-observer
 agent: multica-observer
 environment: staging
-upstreamsFile: upstreams.example.yaml
-exportsFile: exports.example.yaml
+upstreamsFile: upstreams.yaml
+exportsFile: exports.yaml
 namespaces: [orders]
 auditFile: audit.jsonl
 auditFailure: block

@@ -6,9 +6,9 @@ import (
 )
 
 func TestExampleConfigsLoad(t *testing.T) {
-	for _, name := range []string{"airlock.example.yaml", "airlock.http.example.yaml", "airlock.production.example.yaml"} {
+	for _, name := range []string{"local-stdio", "http-grafana", "production"} {
 		t.Run(name, func(t *testing.T) {
-			cfg, err := Load(filepath.Join("..", "..", "config", name))
+			cfg, err := Load(filepath.Join("..", "..", "examples", name, "airlock.yaml"))
 			if err != nil {
 				t.Fatal(err)
 			}

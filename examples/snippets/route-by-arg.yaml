@@ -1,0 +1,15 @@
+# exports.yaml 片段：一个暴露工具按参数路由到多个 upstream（多集群）。
+# 规则见 docs/configuration.md「多集群路由」。
+rules:
+  - name: k8s-read
+    prefix: "k8s."                 # 路由规则必须设置 prefix
+    routeByArg:
+      arg: cluster                 # 作为必填枚举 [dev, prod] 注入暴露的 inputSchema
+      strip: true                  # 转发前去掉 cluster，下游无需认识它
+      targets:
+        dev:  {upstream: k8s-dev,  environment: dev,        secretRef: exec:k8s-dev-ro}
+        prod: {upstream: k8s-prod, environment: production, secretRef: exec:k8s-prod-ro}
+    match: ["*_get", "*_list", "*_log*", "events_*"]
+    exclude: ["*secret*"]
+    risk: read
+    scope: upstream

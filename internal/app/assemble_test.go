@@ -10,8 +10,8 @@ import (
 
 // The shipped example configurations must compile into a catalog.
 func TestExampleCatalogs(t *testing.T) {
-	for name, tools := range map[string]int{"airlock.example.yaml": 3, "airlock.http.example.yaml": 2, "airlock.production.example.yaml": 5, "airlock.k8s-mcp.example.yaml": 18} {
-		cfg, err := controlplane.Load(filepath.Join("..", "..", "config", name))
+	for name, tools := range map[string]int{"local-stdio": 3, "http-grafana": 2, "production": 5, "k8s-mcp": 18} {
+		cfg, err := controlplane.Load(filepath.Join("..", "..", "examples", name, "airlock.yaml"))
 		if err != nil {
 			t.Fatal(err)
 		}
