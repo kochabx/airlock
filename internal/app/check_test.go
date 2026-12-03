@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"airlock/internal/controlplane"
 )
 
 func checkStatus(r Report, name string) string {
@@ -88,5 +90,28 @@ func TestCheckBadConfig(t *testing.T) {
 	report := Check(t.Context(), path)
 	if report.OK || len(report.Checks) != 1 || report.Checks[0].Status != checkFail || !strings.Contains(report.Checks[0].Hint, "camelCase") {
 		t.Fatalf("bad config not reported: %+v", report.Checks)
+	}
+}
+
+func TestCheckManagementPlaneWarning(t *testing.T) {
+	admin := controlplane.SecretFromEnv("ADMIN")
+	for name, c := range map[string]struct {
+		cfg  controlplane.Config
+		warn bool
+	}{
+		"stdio":                    {controlplane.Config{Environment: "production", AdminToken: admin}, false},
+		"production shared port":   {controlplane.Config{Environment: "production", Listen: "127.0.0.1:8080", AdminToken: admin}, true},
+		"exposed staging reviewer": {controlplane.Config{Environment: "staging", Listen: "0.0.0.0:8080", Reviewers: []controlplane.Identity{{Subject: "a"}}}, true},
+		"exposed oidc":             {controlplane.Config{Environment: "staging", Listen: "0.0.0.0:8080", OIDC: &controlplane.OIDC{}}, true},
+		"loopback dev":             {controlplane.Config{Environment: "staging", Listen: "127.0.0.1:8080", AdminToken: admin}, false},
+		"agents only":              {controlplane.Config{Environment: "production", Listen: "0.0.0.0:8080"}, false},
+		"split":                    {controlplane.Config{Environment: "production", Listen: "0.0.0.0:8443", AdminListen: "0.0.0.0:9443", AdminToken: admin}, false},
+	} {
+		d := &checker{cfg: c.cfg}
+		d.managementPlane()
+		got := checkStatus(d.report(), "management plane") == checkWarn
+		if got != c.warn {
+			t.Errorf("%s: warn = %v, want %v", name, got, c.warn)
+		}
 	}
 }

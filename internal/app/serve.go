@@ -278,6 +278,9 @@ func RunHTTP(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logg
 	if cfg.TLS != nil {
 		h.TLS = &ingress.TLSFiles{CertFile: cfg.TLS.CertFile, KeyFile: cfg.TLS.KeyFile, ClientCAFile: cfg.TLS.ClientCAFile}
 	}
+	if h.AdminListen = cfg.AdminListen; h.AdminListen != "" {
+		logger.Info("management plane on a separate listener", "listen", cfg.Listen, "adminListen", cfg.AdminListen)
+	}
 	return h.Listen(ctx, cfg.Listen)
 }
 

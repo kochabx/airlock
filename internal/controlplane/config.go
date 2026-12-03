@@ -35,8 +35,12 @@ type Config struct {
 	Telemetry bool `json:"telemetry"`
 	// Metrics serves Prometheus /metrics on its own listener, meant for an
 	// internal network; token adds bearer authentication.
-	Metrics       *Metrics     `json:"metrics"`
-	Listen        string       `json:"listen" validate:"omitempty,hostname_port"`
+	Metrics *Metrics `json:"metrics"`
+	Listen  string   `json:"listen" validate:"omitempty,hostname_port"`
+	// AdminListen moves the review, admin and console routes (/approvals,
+	// /grants, /admin, /ui) to their own listener; listen then serves only
+	// /mcp and the health probes. Empty keeps one shared port (development).
+	AdminListen   string       `json:"adminListen" validate:"omitempty,hostname_port"`
 	ApproverToken SecretString `json:"approverToken"`
 	AuthToken     SecretString `json:"authToken"`
 	Principal     string       `json:"principal" validate:"required"`
@@ -545,6 +549,17 @@ func LoadWith(path string, opts LoadOptions) (Config, error) {
 	if cfg.Approval.RequireTOTP && !slices.ContainsFunc(cfg.Reviewers, func(r Identity) bool { return !r.TOTPSecret.IsZero() }) {
 		return cfg, fmt.Errorf("approval.requireTotp needs at least one reviewer with totpSecret")
 	}
+	if cfg.AdminListen != "" {
+		if cfg.Listen == "" {
+			return cfg, fmt.Errorf("adminListen needs listen (HTTP mode)")
+		}
+		if SameSocket(cfg.AdminListen, cfg.Listen) {
+			return cfg, fmt.Errorf("adminListen %q must differ from listen %q", cfg.AdminListen, cfg.Listen)
+		}
+		if cfg.Metrics != nil && SameSocket(cfg.AdminListen, cfg.Metrics.Listen) {
+			return cfg, fmt.Errorf("adminListen %q must differ from metrics.listen %q", cfg.AdminListen, cfg.Metrics.Listen)
+		}
+	}
 	if o := cfg.OIDC; o != nil && o.UIClientID == "" && (!o.UIClientSecret.IsZero() || o.UIRedirectURL != "" || len(o.UIScopes) > 0 || !o.UISessionKey.IsZero()) {
 		return cfg, fmt.Errorf("oidc.ui* settings need oidc.uiClientId")
 	}
@@ -641,6 +656,18 @@ func checkUpstream(base, name string, source *Upstream, inbound *TLS) error {
 		return fmt.Errorf("invalid auth header for upstream %q", name)
 	}
 	return nil
+}
+
+// SameSocket reports whether two host:port addresses would collide: the
+// same port on the same host, or on any host when either is a wildcard.
+func SameSocket(a, b string) bool {
+	ha, pa, errA := net.SplitHostPort(a)
+	hb, pb, errB := net.SplitHostPort(b)
+	if errA != nil || errB != nil || pa != pb {
+		return false
+	}
+	wildcard := func(h string) bool { ip := net.ParseIP(h); return h == "" || ip != nil && ip.IsUnspecified() }
+	return wildcard(ha) || wildcard(hb) || strings.EqualFold(ha, hb) || Loopback(ha) && Loopback(hb)
 }
 
 // Loopback reports whether host is this machine (localhost or a loopback IP).

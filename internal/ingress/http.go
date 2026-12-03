@@ -45,8 +45,9 @@ type AdminAPI interface {
 	ResumeUpstream(ctx context.Context, server string) error
 }
 
-// HTTP serves Streamable HTTP for agents, the Headless review API and the
-// control-plane admin API on one Gin engine.
+// HTTP serves Streamable HTTP for agents (the data plane) and the Headless
+// review, JIT, admin and console routes (the management plane), on one
+// port or, with AdminListen, on two.
 type HTTP struct {
 	Agent     broker.AuthN
 	Reviewer  broker.AuthN // nil disables the review routes
@@ -68,6 +69,9 @@ type HTTP struct {
 	UIAuth *UIAuth
 	// AuditSearch backs GET /admin/audit; nil disables the route.
 	AuditSearch func(ctx context.Context, q AuditQuery) ([]any, error)
+	// AdminListen, when set, serves the management plane on its own
+	// listener and leaves only /mcp and the probes on the main address.
+	AdminListen string
 }
 
 // AuditQuery is the read-only audit search contract of GET /admin/audit.
@@ -190,9 +194,33 @@ func (h HTTP) logger() *slog.Logger {
 	return slog.New(slog.DiscardHandler)
 }
 
-// Handler builds the Gin engine. gin.Default is never used: its logger
-// writes unstructured text to stdout, which stdio mode reserves for MCP.
+// Handler serves every route on one engine (no adminListen: development).
 func (h HTTP) Handler() http.Handler {
+	engine := h.engine()
+	h.mountData(engine)
+	h.mountManagement(engine)
+	return engine
+}
+
+// DataHandler is the agent-facing plane: /mcp and the health probes only.
+func (h HTTP) DataHandler() http.Handler {
+	engine := h.engine()
+	h.mountData(engine)
+	return engine
+}
+
+// ManagementHandler is the review, admin and console plane (/approvals,
+// /grants, /admin, /ui) plus the health probes; it never serves /mcp.
+func (h HTTP) ManagementHandler() http.Handler {
+	engine := h.engine()
+	h.mountManagement(engine)
+	return engine
+}
+
+// engine builds a Gin engine with recovery, access logs and the health
+// probes. gin.Default is never used: its logger writes unstructured text to
+// stdout, which stdio mode reserves for MCP.
+func (h HTTP) engine() *gin.Engine {
 	ginInit.Do(func() {
 		gin.SetMode(gin.ReleaseMode)
 		gin.DefaultWriter, gin.DefaultErrorWriter = io.Discard, io.Discard
@@ -216,7 +244,11 @@ func (h HTTP) Handler() http.Handler {
 		}
 		c.Status(http.StatusOK)
 	})
+	return engine
+}
 
+// mountData adds the Streamable HTTP endpoint for agents.
+func (h HTTP) mountData(engine *gin.Engine) {
 	stream := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return h.Server }, &mcp.StreamableHTTPOptions{Stateless: true})
 	// The SDK carries TokenInfo into every request handler; the principal
 	// authenticated here rides along in TokenInfo.Extra.
@@ -237,7 +269,11 @@ func (h HTTP) Handler() http.Handler {
 		r.Body = http.MaxBytesReader(c.Writer, r.Body, 1<<20)
 		verified.ServeHTTP(c.Writer, r)
 	})
+}
 
+// mountManagement adds the review, JIT, admin and console routes.
+func (h HTTP) mountManagement(engine *gin.Engine) {
+	logger := h.logger()
 	protect := http.NewCrossOriginProtection()
 	guards := func(a broker.AuthN, role string, perSecond rate.Limit) []gin.HandlerFunc {
 		return []gin.HandlerFunc{h.authenticate(a, role), crossOrigin(protect), limitPerPrincipal(perSecond), noStore}
@@ -322,7 +358,6 @@ func (h HTTP) Handler() http.Handler {
 	if h.UI {
 		mountUI(engine, protect, h.UIAuth)
 	}
-	return engine
 }
 
 func or(r, fallback rate.Limit) rate.Limit {
@@ -530,32 +565,69 @@ func (h HTTP) review(action string) gin.HandlerFunc {
 	}
 }
 
-// Listen serves until ctx ends, then shuts down gracefully.
+// Listen serves until ctx ends, then shuts down gracefully. With
+// AdminListen the data and management planes run on separate servers that
+// start and stop together: if either fails, both shut down.
 func (h HTTP) Listen(ctx context.Context, addr string) error {
-	server := &http.Server{Addr: addr, Handler: h.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, WriteTimeout: 5 * time.Minute}
-	if h.TLS != nil {
-		// The certificate is re-read when its files change (cert-manager
-		// rotation) without restarting the listener.
-		pair, err := broker.LoadKeyPair(h.TLS.CertFile, h.TLS.KeyFile)
-		if err != nil {
-			return err
-		}
-		config := &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: pair.GetCertificate}
-		if h.TLS.ClientCAFile != "" {
-			pem, err := os.ReadFile(h.TLS.ClientCAFile)
-			if err != nil {
-				return err
-			}
-			pool := x509.NewCertPool()
-			if !pool.AppendCertsFromPEM(pem) {
-				return errors.New("invalid client CA file")
-			}
-			// Certificates are optional so bearer clients still work; any
-			// certificate presented must chain to the client CA.
-			config.ClientCAs, config.ClientAuth = pool, tls.VerifyClientCertIfGiven
-		}
-		server.TLSConfig = config
+	tlsConfig, err := h.tlsConfig()
+	if err != nil {
+		return err
 	}
+	if h.AdminListen == "" {
+		return serve(ctx, newServer(addr, h.Handler(), tlsConfig))
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	servers := []*http.Server{newServer(addr, h.DataHandler(), tlsConfig), newServer(h.AdminListen, h.ManagementHandler(), tlsConfig)}
+	errs := make(chan error, len(servers))
+	for _, server := range servers {
+		go func() {
+			err := serve(ctx, server)
+			cancel()
+			errs <- err
+		}()
+	}
+	var all []error
+	for range servers {
+		all = append(all, <-errs)
+	}
+	return errors.Join(all...)
+}
+
+func newServer(addr string, handler http.Handler, config *tls.Config) *http.Server {
+	return &http.Server{Addr: addr, Handler: handler, TLSConfig: config, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, WriteTimeout: 5 * time.Minute}
+}
+
+// tlsConfig is shared by both listeners; nil means plaintext.
+func (h HTTP) tlsConfig() (*tls.Config, error) {
+	if h.TLS == nil {
+		return nil, nil
+	}
+	// The certificate is re-read when its files change (cert-manager
+	// rotation) without restarting the listener.
+	pair, err := broker.LoadKeyPair(h.TLS.CertFile, h.TLS.KeyFile)
+	if err != nil {
+		return nil, err
+	}
+	config := &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: pair.GetCertificate}
+	if h.TLS.ClientCAFile != "" {
+		pem, err := os.ReadFile(h.TLS.ClientCAFile)
+		if err != nil {
+			return nil, err
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, errors.New("invalid client CA file")
+		}
+		// Certificates are optional so bearer clients still work; any
+		// certificate presented must chain to the client CA.
+		config.ClientCAs, config.ClientAuth = pool, tls.VerifyClientCertIfGiven
+	}
+	return config, nil
+}
+
+// serve runs one server until ctx ends, then shuts it down gracefully.
+func serve(ctx context.Context, server *http.Server) error {
 	done := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(done)
@@ -566,7 +638,7 @@ func (h HTTP) Listen(ctx context.Context, addr string) error {
 		}
 	})
 	var err error
-	if h.TLS != nil {
+	if server.TLSConfig != nil {
 		err = server.ListenAndServeTLS("", "")
 	} else {
 		err = server.ListenAndServe()

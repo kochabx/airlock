@@ -16,4 +16,11 @@ spec:
         {{- end }}
       ports:
         - {port: 8080}
+    - from:
+        {{- range .Values.networkPolicy.adminNamespaces }}
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ . }}}
+        {{- end }}
+      ports:
+        - {port: 8081}
 {{- end }}

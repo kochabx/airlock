@@ -5,6 +5,9 @@ principal: platform-default
 agent: platform-default
 environment: production
 listen: 0.0.0.0:8443
+# Review, admin and console routes on their own TLS port: agents reach only
+# /mcp on 8443, operators reach /approvals, /grants, /admin and /ui on 9443.
+adminListen: 0.0.0.0:9443
 tls:
   certFile: /etc/airlock/tls/tls.crt
   keyFile: /etc/airlock/tls/tls.key

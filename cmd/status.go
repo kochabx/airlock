@@ -67,7 +67,7 @@ func statusCommand() *cobra.Command {
 			return nil
 		},
 	}
-	c.Flags().StringVar(&base, "url", os.Getenv("AIRLOCK_URL"), "Gateway base URL (or AIRLOCK_URL)")
+	c.Flags().StringVar(&base, "url", os.Getenv("AIRLOCK_URL"), "Gateway management base URL: the adminListen address when set (or AIRLOCK_URL)")
 	c.Flags().StringVar(&tokenEnv, "token-env", "AIRLOCK_ADMIN_TOKEN", "Environment variable holding the admin token")
 	c.Flags().StringVar(&caFile, "ca-file", "", "CA bundle for the gateway's TLS certificate")
 	c.Flags().BoolVar(&asJSON, "json", false, "Print the raw JSON response")

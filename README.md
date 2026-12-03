@@ -184,6 +184,7 @@ rules:
 
 `config/airlock.production.example.yaml` 展示了全部能力：
 
+- **端口隔离**：`adminListen` 把管理面（`/approvals`、`/grants`、`/admin`、`/ui`）挪到独立监听，`listen` 只剩数据面 `/mcp` 与 `/healthz`、`/readyz`：数据面端口上访问管理路由返回 404，管理端口上访问 `/mcp` 也返回 404。两个端口共用 `tls` 证书，一起启动、一起优雅退出，任一端口出错两者都停。建议端口：开发 `listen: 127.0.0.1:8080` + `adminListen: 127.0.0.1:8081`，生产 TLS `listen: 0.0.0.0:8443` + `adminListen: 0.0.0.0:9443`（指标 `9464`）；`adminListen` 不能与 `listen`、`metrics.listen` 冲突（同端口且主机相同或任一为通配地址即视为冲突），也可用 `AIRLOCK_ADMIN_LISTEN` 覆盖。不配置时所有路由共用一个端口，便于单机开发；生产环境或非本机监听时，若配了 `adminToken`、审批人或 OIDC，`airlock check` 会告警。Helm Chart 默认开启 `8081` 管理端口，NetworkPolicy 分别用 `ingressNamespaces`（数据面）和 `adminNamespaces`（管理面）放行。
 - **身份**：`identities`（每个 Agent 一个 Token 或证书 CN，带租户、角色、可用环境）、`oidc`（JWT + JWKS）、`tls.clientCaFile`（mTLS）。`tools/list` 只返回调用者可见的工具。
 - **策略**：`policy.directory` 放自定义 Rego 和 `data.json`（封网窗口、夜间禁写、P0 会签、命令授权，示例见 `config/policy/`）；`policy.bundleUrl` 拉取签名 Bundle 并热切换；`policy.shadowDirectory` 灰度对比。
 - **资产**：`assetsFile` 是可信资产库。工具用 `canonical.assetArg` 指向资产，环境和等级以资产库为准。
@@ -264,7 +265,7 @@ oidc:
 
 - IdP 侧注册回调地址 `https://<网关>/ui/auth/callback`（仅 localhost 允许 http），并确保签发的 **access token 是 JWT**、`aud` 含 `oidc.audience`、带 `rolesClaim` 中的 `approver` / `admin` 角色；IdP 的 discovery、授权与 token 端点须为 https。
 - 网关后端兑换 Token、校验 `id_token` 的签名、`iss`、`aud` 与 `nonce`，再把 access token 放进 AES-256-GCM 加密的 `HttpOnly; SameSite=Strict` 会话 Cookie（HTTPS 时带 `Secure`，有效期不超过 Token 的 `exp`）。浏览器脚本读不到 Token，`GET /ui/auth/me` 只返回 `subject` 与 `roles`。
-- 每个请求都用 Cookie 中的 Token 重新走与 Bearer 完全相同的 OIDC 验签和角色过滤：只有 approver 角色的会话访问 `/admin/*` 仍是 401，审批仍需 TOTP；请求带 `Authorization` 头时优先使用 Bearer。Cookie 只对 `/approvals`、`/grants`、`/admin` 生效，`/mcp` 不接受。
+- 每个请求都用 Cookie 中的 Token 重新走与 Bearer 完全相同的 OIDC 验签和角色过滤：只有 approver 角色的会话访问 `/admin/*` 仍是 401，审批仍需 TOTP；请求带 `Authorization` 头时优先使用 Bearer。Cookie 只对 `/approvals`、`/grants`、`/admin` 生效，`/mcp` 不接受。配置 `adminListen` 时，`uiRedirectUrl` 要指向管理端口。
 - `POST /ui/auth/logout` 与所有写接口一样经过 `http.CrossOriginProtection`，跨站请求返回 403。CSP 的 `connect-src 'self'` 不变，IdP 无需配置 CORS。
 - 未设置 `uiSessionKey` 时每次启动随机生成密钥（重启后需重新登录）；未开 `--ui` 或未配 `uiClientId` 时 `/ui/auth/*` 返回 404。
 

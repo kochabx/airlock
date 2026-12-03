@@ -14,5 +14,5 @@ spec:
       http:
         paths:
           - {path: /mcp, pathType: Exact, backend: {service: {name: {{ .Release.Name }}, port: {name: http}}}}
-          - {path: /approvals, pathType: Prefix, backend: {service: {name: {{ .Release.Name }}, port: {name: http}}}}
+          - {path: /approvals, pathType: Prefix, backend: {service: {name: {{ .Release.Name }}, port: {name: admin}}}}
 {{- end }}

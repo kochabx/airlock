@@ -4,6 +4,7 @@ principal: platform-default
 agent: platform-default
 environment: production
 listen: 0.0.0.0:8080
+adminListen: 0.0.0.0:8081     # management plane; restrict it to operators (NetworkPolicy)
 identities:
   - {token: "${AIRLOCK_OBSERVER_TOKEN}", subject: observer-agent, tenant: platform, roles: [observer]}
   - {token: "${AIRLOCK_SRE_TOKEN}", subject: sre-agent, tenant: platform, roles: [sre]}

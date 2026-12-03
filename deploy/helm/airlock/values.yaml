@@ -14,6 +14,7 @@ config:
     agent: platform-default
     environment: production
     listen: 0.0.0.0:8080
+    adminListen: 0.0.0.0:8081
     identities:
       - {token: "${AIRLOCK_AGENT_TOKEN}", subject: sre-agent, agent: sre-agent, tenant: platform, roles: [sre], environments: [production]}
     reviewers:
@@ -78,8 +79,11 @@ ingress:
 
 networkPolicy:
   enabled: true
-  # Namespaces allowed to reach the gateway.
+  # Namespaces allowed to reach the agent port (/mcp).
   ingressNamespaces: [agents]
+  # Namespaces allowed to reach the management port (/approvals, /grants,
+  # /admin, /ui; config.airlock.yaml adminListen).
+  adminNamespaces: [ops]
 
 controlPlane:
   enabled: true

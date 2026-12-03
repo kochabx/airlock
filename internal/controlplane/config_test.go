@@ -129,3 +129,31 @@ func TestConsoleSSOSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminListen(t *testing.T) {
+	for name, c := range map[string]struct {
+		extra string
+		ok    bool
+	}{
+		"split dev ports":        {"listen: 127.0.0.1:8080\nadminListen: 127.0.0.1:8081\n", true},
+		"split production ports": {"listen: 0.0.0.0:8443\nadminListen: 0.0.0.0:9443\nmetrics: {listen: '127.0.0.1:9464'}\n", true},
+		"different hosts":        {"listen: 10.0.0.1:8080\nadminListen: 127.0.0.1:8080\n", true},
+		"same as listen":         {"listen: 127.0.0.1:8080\nadminListen: 127.0.0.1:8080\n", false},
+		"wildcard collides":      {"listen: 0.0.0.0:8080\nadminListen: 127.0.0.1:8080\n", false},
+		"empty host collides":    {"listen: ':8080'\nadminListen: 127.0.0.1:8080\n", false},
+		"localhost collides":     {"listen: localhost:8080\nadminListen: 127.0.0.1:8080\n", false},
+		"same as metrics":        {"listen: 127.0.0.1:8080\nadminListen: 127.0.0.1:9464\nmetrics: {listen: '0.0.0.0:9464'}\n", false},
+		"needs listen":           {"adminListen: 127.0.0.1:8081\n", false},
+		"not host:port":          {"listen: 127.0.0.1:8080\nadminListen: admin\n", false},
+	} {
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != c.ok {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + "listen: 127.0.0.1:8080\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+	t.Setenv("AIRLOCK_ADMIN_LISTEN", "127.0.0.1:8081")
+	if cfg, err := Load(filepath.Join(dir, "airlock.yaml")); err != nil || cfg.AdminListen != "127.0.0.1:8081" {
+		t.Fatalf("AIRLOCK_ADMIN_LISTEN: %v %q", err, cfg.AdminListen)
+	}
+}

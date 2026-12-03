@@ -2,6 +2,7 @@ principal: orders-operator
 agent: multica-operator
 environment: production
 listen: 127.0.0.1:8080
+adminListen: 127.0.0.1:8081   # /approvals, /grants, /admin, /ui; agents only reach /mcp on 8080
 authToken: "${AIRLOCK_TOKEN}"
 approverToken: "${AIRLOCK_APPROVER_TOKEN}"
 upstreamsFile: upstreams.http.example.yaml

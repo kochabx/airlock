@@ -32,6 +32,7 @@ spec:
           args: ["serve", "--config", "/etc/airlock/airlock.yaml"]
           ports:
             - {name: http, containerPort: 8080}
+            - {name: admin, containerPort: 8081}
           envFrom:
             - secretRef: {name: {{ .Values.existingSecret }}}
           {{- with .Values.env }}

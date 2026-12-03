@@ -21,7 +21,7 @@ import (
 func approvalCommand() *cobra.Command {
 	var base, tokenEnv, caFile string
 	root := &cobra.Command{Use: "approval", Short: "Review plans through the gateway's Headless API"}
-	root.PersistentFlags().StringVar(&base, "url", os.Getenv("AIRLOCK_URL"), "Gateway base URL (or AIRLOCK_URL)")
+	root.PersistentFlags().StringVar(&base, "url", os.Getenv("AIRLOCK_URL"), "Gateway management base URL: the adminListen address when set (or AIRLOCK_URL)")
 	root.PersistentFlags().StringVar(&tokenEnv, "token-env", "AIRLOCK_REVIEWER_TOKEN", "Environment variable holding the reviewer token")
 	root.PersistentFlags().StringVar(&caFile, "ca-file", "", "CA bundle for the gateway's TLS certificate")
 

@@ -228,11 +228,38 @@ func (d *checker) transport() {
 		d.add("transport "+name, checkWarn, "plaintext http to "+endpoint.Host,
 			"Use https (with certFile/keyFile for mTLS), or front the server with the mTLS sidecar in deploy/mtls-sidecar; tls.requireDownstreamTls turns this into a load error.")
 	}
+	d.managementPlane()
 	if r := d.cfg.Redis; r != nil && !r.TLS {
 		if host, _, _ := net.SplitHostPort(r.Address); !controlplane.Loopback(host) {
 			d.add("transport redis", checkWarn, "plaintext connection to "+r.Address, "Set redis.tls (and caFile/certFile/keyFile for mTLS).")
 		}
 	}
+}
+
+// managementPlane warns when review, admin or console routes share the
+// agent-facing port of a production or network-exposed HTTP gateway.
+func (d *checker) managementPlane() {
+	cfg := d.cfg
+	if cfg.Listen == "" || cfg.AdminListen != "" {
+		return
+	}
+	var exposed []string
+	if !cfg.AdminToken.IsZero() {
+		exposed = append(exposed, "adminToken")
+	}
+	if !cfg.ApproverToken.IsZero() || len(cfg.Reviewers) > 0 {
+		exposed = append(exposed, "reviewers")
+	}
+	if cfg.OIDC != nil {
+		exposed = append(exposed, "oidc approver/admin roles")
+	}
+	host, _, _ := net.SplitHostPort(cfg.Listen)
+	production := strings.EqualFold(cfg.Environment, "production") || !controlplane.Loopback(host)
+	if !production || len(exposed) == 0 {
+		return
+	}
+	d.add("management plane", checkWarn, "/admin, /approvals, /grants and /ui share the agent port "+cfg.Listen+" ("+strings.Join(exposed, ", ")+")",
+		"Set adminListen (e.g. 0.0.0.0:9443 with TLS, or 127.0.0.1:8081) so agents cannot reach management routes; also applies to serve --ui.")
 }
 
 // writableDir proves dir accepts new files without touching existing ones.

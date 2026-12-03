@@ -174,5 +174,5 @@ func DecodeFile(path string, target any) error {
 // envBindings map camelCase keys to the AIRLOCK_* variables that override them.
 var envBindings = map[string]string{
 	"principal": "AIRLOCK_PRINCIPAL", "agent": "AIRLOCK_AGENT", "environment": "AIRLOCK_ENVIRONMENT",
-	"auditFile": "AIRLOCK_AUDIT_FILE", "listen": "AIRLOCK_LISTEN",
+	"auditFile": "AIRLOCK_AUDIT_FILE", "listen": "AIRLOCK_LISTEN", "adminListen": "AIRLOCK_ADMIN_LISTEN",
 }

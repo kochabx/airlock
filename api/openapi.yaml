@@ -5,6 +5,9 @@ info:
   description: |
     Plan review endpoints for approvers and the control-plane admin API.
     Agents use Streamable HTTP at /mcp (see the MCP specification), not this API.
+    With adminListen set, every path here is served only on the management
+    port; the agent port (listen) keeps /mcp, /healthz and /readyz and returns
+    404 for these routes.
 servers:
   - url: https://airlock.example.invalid
 security:

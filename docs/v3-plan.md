@@ -4,7 +4,7 @@
 >
 > **V3 约定**：
 > - **工具链与框架基线**：**Go 1.27.3+**（`CGO_ENABLED=0`、`GOWORK=off`、`encoding/json/v2`、`uuid.NewV7()`、`os.OpenRoot`、`testing/synctest`、`goroutineleak`）、**Gin + `ShouldBind*`**、**Viper（`dc.TagName = "json"` + 全量小驼峰 Key + JSON Schema 大小写保真）**。
-> - **架构边界**：坚持 **Headless + GitOps 声明式配置 + 纯 MCP-First**（默认 Headless，支持通过 `airlock serve --ui` 显式开启单二进制 `go:embed` 内嵌管理 Web，挂载 `/ui`，仅包含审批/观测/审计检索/只读配置与导出 YAML，不直接在线改盘，保持 GitOps 与 `exports.lock.yaml` 防投毒闭环；支持审批人 TOTP 二次核验与飞书/Lark 卡片 2.0 长连接审批）；Streamable HTTP 保持现有 `Stateless: true` 无状态模式（多副本零 Sticky Session，限流/漂移/会话预算/TOTP 防重放已共享 Redis），不引入冗余 `sessionStore`；保持单入口 `/mcp` + `routeByArg` 多集群参数路由 + 按角色裁剪工具面，不引入多路径 `routes[]`；**明确不做**简易 Web 在线安装 MCP 或在线勾选工具白名单/修改配置，避免绕过变更审计与 `exports.lock.yaml` 防投毒闭环。
+> - **架构边界**：坚持 **Headless + GitOps 声明式配置 + 纯 MCP-First**（默认 Headless，支持通过 `airlock serve --ui` 显式开启单二进制 `go:embed` 内嵌管理 Web，挂载 `/ui`，仅包含审批/观测/审计检索/只读配置与导出 YAML，不直接在线改盘，保持 GitOps 与 `exports.lock.yaml` 防投毒闭环；不强制绑定任何 IM 厂商，默认以独立 `adminListen` 端口的 `/ui` Web 页、Headless API 与 CLI 作为通用审批面，IM Webhook 通知与可选的飞书/Lark 卡片 2.0 长连接审批均可按需自由开关）；Streamable HTTP 保持现有 `Stateless: true` 无状态模式（多副本零 Sticky Session，限流/漂移/会话预算/TOTP 防重放已共享 Redis），不引入冗余 `sessionStore`；保持单入口 `/mcp` + `routeByArg` 多集群参数路由 + 按角色裁剪工具面，不引入多路径 `routes[]`；**明确不做**简易 Web 在线安装 MCP 或在线勾选工具白名单/修改配置，避免绕过变更审计与 `exports.lock.yaml` 防投毒闭环。
 
 ---
 
@@ -48,7 +48,7 @@ rules:
 
 ---
 
-## 3. 可执行任务清单（`V3-0` → `V3-7`）
+## 3. 可执行任务清单（`V3-0` → `V3-9`）
 
 - [x] **V3-0：网关命名定型：`servers` → `upstreams`、`url` → `endpoint`、`gateway.yaml` → `airlock.yaml`、`capabilities` → `exports`、`scope: backend` → `scope: upstream`（不做旧键兼容）**
   - 涉及路径：`internal/controlplane/`、`internal/capability/` → `internal/exports/`、`internal/connector/`、`internal/broker/`、`internal/policy/`、`internal/app/`、`internal/plugin/`、`cmd/capability.go` → `cmd/exports.go`、`cmd/`、`config/`、`deploy/`、`docs/`、`README.md`
@@ -124,6 +124,22 @@ rules:
     - 默认按 `os.Stderr` 是否为交互式终端（`os.ModeCharDevice`）及 `NO_COLOR` 环境变量自动切换：TTY 且未设 `NO_COLOR` 时输出彩色文本，非 TTY（容器/K8s/管道）自动切回 `slog.NewJSONHandler`；
     - 支持全局标志 `--log-format=auto|text|json`（及环境变量 `AIRLOCK_LOG_FORMAT`）显式覆盖，且始终仅输出至 `os.Stderr`（严禁写 `os.Stdout`，保护 `stdio` MCP 管道）。
   - 验收标准：单测覆盖 TTY 彩色输出、`NO_COLOR` 禁用 ANSI、非 TTY 自动切 JSON、`--log-format` 强制覆盖、`WithGroup`/`WithAttrs`/`error` 标红与并发写竞态（`-race`），`make fix && make build && make vet && make test` 全绿。
+
+- [x] **V3-8：数据面与管理/审批/UI 面端口物理隔离（`adminListen`）**
+  - 涉及路径：`internal/controlplane/config.go`、`internal/ingress/http.go`、`internal/app/serve.go`、`internal/app/check.go`、`config/`、`deploy/`、`docs/`
+  - 交付物：
+    - **新增独立管理监听配置**：在 `airlock.yaml` 新增小驼峰字段 `adminListen`（`validate:"omitempty,hostname_port"`），推荐端口约定为开发 `127.0.0.1:8081`、生产 TLS `0.0.0.0:9443`（与数据面 `8080`/`8443`、指标面 `9464` 零冲突），配置校验确保 `adminListen` 与 `listen`、`metrics.listen` 互不重复；
+    - **Gin 引擎物理拆分**：将 `internal/ingress/http.go` 拆分为数据面路由（`/mcp`、`/healthz`、`/readyz`）与管理/审批/UI 面路由（`/approvals`、`/grants`、`/admin`、`/ui`）；配置了 `adminListen` 时分别在两个独立 HTTP/TLS Server 上监听并同步优雅退出（数据面端口彻底不暴露 `/admin`、`/approvals`、`/grants`、`/ui`）；未配置 `adminListen` 时保留单端口共用以便单机快速开发；
+    - **体检告警与部署更新**：`airlock check` 在生产环境未配置 `adminListen`（尤其配了 `adminToken`、`reviewers` 或开启 `--ui`）时输出安全告警；同步更新 `config/airlock.production.example.yaml` 与 `deploy/`（Helm Service / NetworkPolicy 分端口隔离）。
+  - 验收标准：单测验证配置 `adminListen` 后，数据面端口访问 `/admin`/`/approvals`/`/ui` 一律返回 404，管理面端口访问 `/mcp` 返回 404，双监听优雅关闭无协程泄漏（`goroutineleak` 为零），`make fix && make build && make vet && make test` 全绿。
+
+- [ ] **V3-9：通用独立 Web 审批直达（`/ui/?plan=<id>`）与可选 IM 通知解耦**
+  - 涉及路径：`internal/approval/notify.go`、`internal/ingress/ui/`、`config/`、`docs/`
+  - 交付物：
+    - **不强制绑定 IM 厂商，自由开关**：保留已实现的通用单向通知 `approval.notify[]`（`webhook` / `feishu` / `dingtalk` / `wecom` / `slack` + HMAC-SHA256 加签，可用于审批提醒与告警通知）与可选的 `approval.lark` 卡片 2.0 长连接（不配置即不启用，零运行时开销）；
+    - **`reviewUrl` 直达链接规范化**：将 `Notice.ReviewURL` 拼装为 `<reviewUrl>?plan=<planId>`（兼容已有 query），方便所有 IM 通知渠道一键跳转到独立管理端口的审批页；
+    - **`/ui/` 审批直达定位**：前端 `/ui/` 解析 `?plan=<planId>` 参数，鉴权后自动切换至审批中心并高亮展开对应待审批计划（展示 DryRun、影响范围与 6 位 TOTP 表单），实现不依赖任何特定 IM 厂商的通用 Web 审批闭环。
+  - 验收标准：单测验证 `reviewUrl` 拼装（含无 query / 已有 query 场景）、`/ui/?plan=<id>` 定位逻辑，以及不配置 `approval.lark` 时纯 Webhook + Web 审批闭环正常，`make fix && make build && make vet && make test` 全绿。
 
 ---
 
