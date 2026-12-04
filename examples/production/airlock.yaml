@@ -32,7 +32,4 @@ limits:
   global: 100
   maxCallsPerSession: 1000
   repeatFailureLimit: 3
-secrets:
-  exec:
-    k8s-ro: [/opt/airlock/bin/token-helper.sh, k8s-ro, 10m]
 telemetry: true

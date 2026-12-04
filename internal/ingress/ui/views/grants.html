@@ -2,7 +2,7 @@
   <div class="page-head">
     <div>
       <h1>JIT 窗口</h1>
-      <p>为自己申请限时写窗口：另一名审批人批准后生效，到期自动收回。</p>
+      <p>申请限时写权限，另一名审批人批准后生效，到期自动收回。</p>
     </div>
     <div class="toolbar">
       <button id="load-grants" class="secondary">刷新</button>
@@ -11,9 +11,7 @@
   <div class="card">
     <div class="card-head">
       <h2>申请窗口</h2>
-      <span class="hint">申请人 <b id="grant-me" class="mono">—</b></span>
     </div>
-    <p id="grant-signin" class="hint">窗口只能为自己申请；Agent 用你签发的 API Token 调用 MCP 工具 <code>gateway.request_access</code>，同样以你的身份申请。</p>
     <div id="grant-form" hidden>
       <div class="form-grid">
         <label class="field">环境 <select id="grant-env" data-dynamic></select></label>
@@ -25,9 +23,8 @@
         <div id="grant-namespaces" class="choices" role="group" aria-label="命名空间"></div>
         <input id="grant-ns-input" list="grant-ns-list" placeholder="orders, payments" hidden>
         <datalist id="grant-ns-list"></datalist>
-        <span id="grant-ns-hint" class="hint"></span>
       </div>
-      <div class="card-foot"><span id="grant-empty" class="hint" role="status"></span><button id="request-grant" disabled>提交申请</button></div>
+      <div class="card-foot"><span id="grant-empty" class="foot-status" role="status"></span><button id="request-grant" disabled>提交申请</button></div>
     </div>
   </div>
   <div class="card table-card">
@@ -37,7 +34,6 @@
   <div id="grant-review" class="card table-card" hidden>
     <div class="card-head">
       <h2>审批</h2>
-      <input id="grant-totp" class="otp small" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="审批 TOTP" aria-label="审批 TOTP">
     </div>
     <table><thead><tr><th>窗口</th><th>主体</th><th>环境</th><th>范围</th><th>状态</th><th>操作</th></tr></thead><tbody id="grant-list"></tbody></table>
   </div>

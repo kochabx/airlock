@@ -46,13 +46,8 @@ type AdminAPI interface {
 // reviewer's TOTP.
 type ExportReview interface {
 	ListExports(ctx context.Context, state string) ([]broker.ToolReview, error)
-	DiscoverExports(ctx context.Context) (any, error)
 	ApproveExport(ctx context.Context, id string, p broker.Principal, totp string) (broker.ToolReview, error)
 	ApproveExports(ctx context.Context, ids []string, p broker.Principal, totp string) (broker.ReviewBatch, error)
-	// PruneExports deletes records no exposure rule matches any more.
-	PruneExports(ctx context.Context) (int, error)
-	// ExportSnapshot returns the approved descriptors as a review snapshot.
-	ExportSnapshot(ctx context.Context) (any, error)
 	RejectExport(ctx context.Context, id string, p broker.Principal) (broker.ToolReview, error)
 }
 

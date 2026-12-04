@@ -50,16 +50,7 @@ func (s *MCP) connect(ctx context.Context) (*mcp.ClientSession, error) {
 				)
 			}
 		},
-		ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) {
-			s.verified.Store(0)
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
-				defer cancel()
-				if session, err := s.connect(ctx); err == nil {
-					_ = s.verify(ctx, session, true)
-				}
-			}()
-		},
+		ToolListChangedHandler: s.toolsChanged,
 	})
 	if remote, ok := transport.(*mcp.StreamableClientTransport); ok {
 		s.httpClient = remote.HTTPClient
@@ -71,10 +62,80 @@ func (s *MCP) connect(ctx context.Context) (*mcp.ClientSession, error) {
 		return nil, err
 	}
 	s.session = session
+	if s.connected {
+		// A rebuilt session usually means the server restarted, perhaps
+		// upgraded: check its tools at once.
+		s.verified.Store(0)
+		s.Rescan()
+	}
+	s.connected = true
+	if s.Discover != nil {
+		go func() {
+			_ = session.Wait()
+			s.invalidate(session, errors.New("session closed"))
+		}()
+	}
 	if local, ok := transport.(*mcp.CommandTransport); ok {
 		s.process = local.Command.Process
 	}
 	return session, nil
+}
+
+// Rescan coalesces notifications, including those arriving during a scan.
+func (s *MCP) Rescan() {
+	s.workerOnce.Do(func() { go s.scanLoop() })
+	select {
+	case s.dirty <- struct{}{}:
+	default:
+	}
+}
+
+func (s *MCP) toolsChanged(context.Context, *mcp.ToolListChangedRequest) {
+	s.verified.Store(0)
+	s.Rescan()
+}
+
+func (s *MCP) scanLoop() {
+	for {
+		select {
+		case <-s.scanCtx.Done():
+			return
+		case <-s.dirty:
+		}
+		for delay := backoffBase; s.scanCtx.Err() == nil; delay = min(2*delay, 30*time.Second) {
+			ctx, cancel := context.WithTimeout(s.scanCtx, controlTimeout)
+			err := s.scan(ctx)
+			cancel()
+			if err == nil {
+				break
+			}
+			if s.Logger != nil {
+				s.Logger.Warn("tool scan failed; retrying", "upstream", s.Name, "error", err)
+			}
+			select {
+			case <-s.scanCtx.Done():
+				return
+			case <-s.dirty:
+			case <-time.After(delay):
+			}
+		}
+	}
+}
+
+func (s *MCP) scan(ctx context.Context) error {
+	read := func() ([]broker.Descriptor, error) {
+		session, err := s.connect(ctx)
+		if err != nil {
+			return nil, err
+		}
+		_, tools, err := s.readTools(ctx, session, s.Discover != nil)
+		return tools, err
+	}
+	if s.Discover != nil {
+		return s.Discover(ctx, read)
+	}
+	_, err := read()
+	return err
 }
 
 func (s *MCP) delay() {
@@ -83,12 +144,13 @@ func (s *MCP) delay() {
 }
 
 func (s *MCP) Stop() error {
+	if s.stopScan != nil {
+		s.stopScan()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.stopped && s.done != nil {
-		close(s.done)
-	}
 	s.stopped = true
+
 	defer s.closeIdle()
 	if s.session == nil {
 		return nil
@@ -160,4 +222,7 @@ func (s *MCP) invalidate(session *mcp.ClientSession, err error) {
 	s.process = nil
 	s.closeIdle()
 	s.delay()
+	if !s.stopped && s.Discover != nil {
+		s.Rescan()
+	}
 }

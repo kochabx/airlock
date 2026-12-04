@@ -48,3 +48,72 @@ export function createOTP(group, { onComplete = () => {}, onEnter = () => {} } =
     setDisabled(disabled) { for (const b of boxes) b.disabled = disabled; },
   };
 }
+
+// askTOTP asks for the reviewer's TOTP at the moment of a decision. submit
+// runs with the code; a wrong code keeps the dialog open for another try,
+// any other error closes it and is rethrown. It resolves with submit's
+// result (true for an empty response), or null when the reviewer cancels.
+let dialogOTP;
+export function askTOTP(title, description, submit, action = "批准") {
+  const dialog = $("totp-dialog");
+  const form = $("totp-form");
+  const error = $("totp-error");
+  const button = $("totp-submit");
+  dialogOTP ??= createOTP("totp-boxes", { onComplete: () => form.requestSubmit() });
+  $("totp-title").textContent = title;
+  $("totp-description").textContent = description;
+  $("totp-description").hidden = !description;
+  button.textContent = action;
+  error.hidden = true;
+  dialogOTP.clear();
+  dialogOTP.setDisabled(false);
+  button.disabled = false;
+
+  return new Promise((resolve, reject) => {
+    let busy = false;
+    const fail = (message) => {
+      error.textContent = message;
+      error.hidden = false;
+      const group = $("totp-boxes");
+      group.classList.remove("shake");
+      void group.offsetWidth; // restart the animation
+      group.classList.add("shake");
+      dialogOTP.clear();
+      dialogOTP.focus();
+    };
+    const finish = (value, err) => {
+      form.removeEventListener("submit", onSubmit);
+      $("totp-cancel").removeEventListener("click", onCancel);
+      dialog.removeEventListener("cancel", onCancel);
+      dialog.close();
+      if (err) reject(err); else resolve(value);
+    };
+    async function onSubmit(e) {
+      e.preventDefault();
+      if (busy) return;
+      const code = dialogOTP.value();
+      if (!/^[0-9]{6}$/.test(code)) { fail("请输入 6 位数字验证码"); return; }
+      busy = true;
+      button.disabled = true;
+      dialogOTP.setDisabled(true);
+      try {
+        finish((await submit(code)) ?? true); // an empty 204 still means done
+      } catch (err) {
+        busy = false;
+        button.disabled = false;
+        dialogOTP.setDisabled(false);
+        if (err?.code === "totp_invalid") fail(err.message);
+        else finish(null, err);
+      }
+    }
+    function onCancel(e) {
+      e.preventDefault();
+      if (!busy) finish(null);
+    }
+    form.addEventListener("submit", onSubmit);
+    $("totp-cancel").addEventListener("click", onCancel);
+    dialog.addEventListener("cancel", onCancel);
+    dialog.showModal();
+    dialogOTP.focus();
+  });
+}

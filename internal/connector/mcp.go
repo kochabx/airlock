@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"airlock/internal/broker"
 
@@ -58,12 +59,17 @@ type MCP struct {
 	stopped     bool
 	nextStart   time.Time
 	failures    int
-	sweepOnce   sync.Once
-	done        chan struct{}
+	workerOnce  sync.Once
+	dirty       chan struct{}
+	scanCtx     context.Context
+	stopScan    context.CancelFunc
 	breaker     *Breaker
 	// OnDrift is called once for each tool that a pin check newly pauses,
 	// so operators get an alert even when no call hits the tool.
 	OnDrift func(tool, expected, actual string)
+	// Discover reserves a database sequence before calling read for the whole snapshot.
+	Discover  func(ctx context.Context, read func() ([]broker.Descriptor, error)) error
+	connected bool
 	// Name and Drift share drift with other replicas: a drift seen here is
 	// reported, and a reported drift pauses every tool of this server.
 	Name  string
@@ -100,19 +106,17 @@ func NewMCP(settings Upstream) *MCP {
 	if settings.CircuitBreaker != nil {
 		breaker = NewBreaker(*settings.CircuitBreaker)
 	}
-	return &MCP{Settings: settings, slots: make(chan struct{}, slots), done: make(chan struct{}), breaker: breaker}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &MCP{dirty: make(chan struct{}, 1), scanCtx: ctx, stopScan: cancel, Settings: settings, slots: make(chan struct{}, slots), breaker: breaker}
 }
 
 // Breaker exposes the backend's circuit breaker (nil when disabled).
 func (s *MCP) Breaker() *Breaker { return s.breaker }
 
-// Start connects and begins the background pin sweep.
+// Start establishes the session. Publication triggers the initial discovery.
 func (s *MCP) Start(ctx context.Context) error {
-	if _, err := s.connect(ctx); err != nil {
-		return err
-	}
-	s.sweepOnce.Do(func() { go s.sweep() })
-	return nil
+	_, err := s.connect(ctx)
+	return err
 }
 
 func (s *MCP) ListTools(ctx context.Context) (map[string]bool, error) {
@@ -344,7 +348,16 @@ func (s *MCP) forward(ctx context.Context, call *broker.Call) (*broker.Result, e
 			Err:     err,
 		}
 	}
-	if err != nil || response == nil || response.IsError {
+	if err == nil && response != nil && response.IsError {
+		// A tool error is meant for the caller to correct its call (wrong
+		// source, bad argument); egress decides whether it may be shown.
+		return nil, &broker.Rejection{
+			Outcome: broker.OutcomeDownstreamError,
+			Message: "downstream tool failed",
+			Detail:  toolErrorText(response),
+		}
+	}
+	if err != nil || response == nil {
 		return nil, &broker.Rejection{
 			Outcome: broker.OutcomeDownstreamError,
 			Message: "downstream tool failed",
@@ -439,4 +452,24 @@ func (s *MCP) Prompts(ctx context.Context) (map[string]*mcp.Prompt, error) {
 		out[prompt.Name] = prompt
 	}
 	return out, nil
+}
+
+// maxToolErrorText bounds the tool error text kept for egress. Egress
+// scrubs it and then shortens it further for the caller.
+const maxToolErrorText = 16 << 10
+
+// toolErrorText joins the text parts of a tool error result.
+func toolErrorText(response *mcp.CallToolResult) string {
+	var parts []string
+	for _, content := range response.Content {
+		if text, ok := content.(*mcp.TextContent); ok {
+			parts = append(parts, text.Text)
+		}
+	}
+	text := strings.Join(parts, " ")
+	if len(text) > maxToolErrorText {
+		// Drop the word the cut falls in, so no partial secret is kept.
+		text = text[:max(strings.LastIndexFunc(text[:maxToolErrorText], unicode.IsSpace), 0)]
+	}
+	return text
 }

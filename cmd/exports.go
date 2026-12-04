@@ -78,7 +78,7 @@ func reviewCommands(path *string, logger *slog.Logger) []*cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%d new, %d pending review\n", found.Pending, len(pending))
+			fmt.Fprintf(cmd.OutOrStdout(), "%d new, %d pending review, %d removed (no rule matches)\n", found.Pending, len(pending), found.Pruned)
 			if check && (len(pending) > 0 || len(found.Failed) > 0) {
 				return fmt.Errorf("tools wait for review or upstreams are unreachable")
 			}
@@ -191,26 +191,8 @@ func reviewCommands(path *string, logger *slog.Logger) []*cobra.Command {
 		c.Flags().StringVar(&by, "by", "", "Reviewer recorded with the decision (default cli:$USER)")
 		return c
 	}
-	prune := &cobra.Command{
-		Use:   "prune",
-		Short: "Delete review records that no exposure rule matches any more",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, store, closeStore, err := open(cmd)
-			if err != nil {
-				return err
-			}
-			defer closeStore()
-			removed, err := app.PruneReviews(cmd.Context(), cfg.Rules, store)
-			if err != nil {
-				return err
-			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "removed %d records\n", removed)
-			return err
-		},
-	}
 	return []*cobra.Command{
-		sync, review, show, prune, snapshotCommand(open),
+		sync, review, show, snapshotCommand(open),
 		decide("approve", "Expose reviewed tool descriptors", true),
 		decide("reject", "Withhold pending descriptors or withdraw approved ones", false),
 	}

@@ -46,10 +46,7 @@ func (h HTTP) mountManagement(engine *gin.Engine) {
 	if h.Reviewer != nil && h.Exports != nil {
 		review := engine.Group("/exports", guards(h.Reviewer, planeReviewer)...)
 		review.GET("", h.listExports)
-		review.POST("/discover", h.discoverExports)
 		review.POST("/approve", limitBody(64<<10), h.approveExports)
-		review.POST("/prune", h.pruneExports)
-		review.GET("/snapshot", h.exportSnapshot)
 		review.POST("/:id/approve", limitBody(maxSmallJSONBody), h.exportAction("approve"))
 		review.POST("/:id/reject", limitBody(maxSmallJSONBody), h.exportAction("reject"))
 	}

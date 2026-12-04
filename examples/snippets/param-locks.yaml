@@ -9,5 +9,5 @@ rules:
     scope: namespace
     paramLockMode: reject          # reject（默认，传入其他值即拒绝）| override（强制覆写）
     paramLocks:
-      namespace: production        # 暴露的 inputSchema 中标注为 const
+      namespace: production        # Agent 看不到此参数，由网关补上
     roles: [sre, dev]

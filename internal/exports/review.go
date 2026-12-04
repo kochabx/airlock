@@ -52,9 +52,6 @@ const queryTimeout = 5 * time.Second
 // Open migrates the table in the approval database.
 func OpenReviews(ctx context.Context, db *sql.DB, dialect string) (*ReviewStore, error) {
 	s := &ReviewStore{db: db, dialect: dialect}
-	if err := s.renameLegacy(ctx); err != nil {
-		return nil, err
-	}
 	for _, stmt := range []string{
 		`CREATE TABLE IF NOT EXISTS airlock_tool_reviews (
 			id TEXT PRIMARY KEY,
@@ -70,6 +67,8 @@ func OpenReviews(ctx context.Context, db *sql.DB, dialect string) (*ReviewStore,
 			version BIGINT NOT NULL,
 			UNIQUE (upstream, tool, sha256)
 		)`,
+		`CREATE TABLE IF NOT EXISTS airlock_discovery (upstream TEXT PRIMARY KEY, issued BIGINT NOT NULL, committed BIGINT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS airlock_current_tools (upstream TEXT NOT NULL, tool TEXT NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY (upstream, tool))`,
 		`CREATE INDEX IF NOT EXISTS airlock_tool_reviews_state ON airlock_tool_reviews (state, upstream, tool)`,
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
@@ -103,9 +102,36 @@ func (s *ReviewStore) q(query string) string {
 func (s *ReviewStore) Record(ctx context.Context, upstream string, tool broker.Descriptor, signals []string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	// Offline imports can seed an unscanned upstream, but cannot replace a live observation.
+	if _, err = tx.ExecContext(ctx, s.q(`INSERT INTO airlock_discovery (upstream,issued,committed) VALUES ($1,0,0) ON CONFLICT(upstream) DO UPDATE SET issued=airlock_discovery.issued`), upstream); err != nil {
+		return false, err
+	}
+	var committed int64
+	if err = tx.QueryRowContext(ctx, s.q(`SELECT committed FROM airlock_discovery WHERE upstream=$1`), upstream).Scan(&committed); err != nil {
+		return false, err
+	}
+	added, err := s.record(ctx, tx, upstream, tool, signals, committed == 0)
+	if err != nil {
+		return false, err
+	}
+	return added, tx.Commit()
+}
+
+func (s *ReviewStore) record(ctx context.Context, tx *sql.Tx, upstream string, tool broker.Descriptor, signals []string, current bool) (bool, error) {
 	sum, err := broker.Fingerprint(tool)
 	if err != nil {
 		return false, err
+	}
+	if current {
+		_, err = tx.ExecContext(ctx, s.q(`INSERT INTO airlock_current_tools (upstream,tool,sha256) VALUES ($1,$2,$3) ON CONFLICT(upstream,tool) DO UPDATE SET sha256=excluded.sha256`), upstream, tool.Name, sum)
+		if err != nil {
+			return false, err
+		}
 	}
 	doc, err := json.Marshal(tool, json.Deterministic(true))
 	if err != nil {
@@ -118,7 +144,7 @@ func (s *ReviewStore) Record(ctx context.Context, upstream string, tool broker.D
 	if err != nil {
 		return false, err
 	}
-	res, err := s.db.ExecContext(ctx, s.q(`INSERT INTO airlock_tool_reviews
+	res, err := tx.ExecContext(ctx, s.q(`INSERT INTO airlock_tool_reviews
 		(id, upstream, tool, sha256, state, discovered_unix, decided_unix, decided_by, signals, descriptor, version)
 		VALUES ($1, $2, $3, $4, $5, $6, 0, '', $7, $8, 1)
 		ON CONFLICT (upstream, tool, sha256) DO NOTHING`),
@@ -129,7 +155,7 @@ func (s *ReviewStore) Record(ctx context.Context, upstream string, tool broker.D
 	if n, _ := res.RowsAffected(); n == 1 {
 		return true, nil
 	}
-	res, err = s.db.ExecContext(ctx, s.q(`UPDATE airlock_tool_reviews
+	res, err = tx.ExecContext(ctx, s.q(`UPDATE airlock_tool_reviews
 		SET state = $1, discovered_unix = $2, decided_unix = 0, decided_by = '', version = version + 1
 		WHERE upstream = $3 AND tool = $4 AND sha256 = $5 AND state = $6`),
 		string(ReviewPending), s.now().UnixNano(), upstream, tool.Name, sum, string(ReviewSuperseded))
@@ -173,6 +199,9 @@ func (s *ReviewStore) List(ctx context.Context, state ReviewState) ([]Review, er
 	if state != "" {
 		query += ` WHERE state = $1`
 		args = append(args, string(state))
+	}
+	if state == ReviewPending {
+		query += ` AND EXISTS (SELECT 1 FROM airlock_current_tools c WHERE c.upstream=airlock_tool_reviews.upstream AND c.tool=airlock_tool_reviews.tool AND c.sha256=airlock_tool_reviews.sha256)`
 	}
 	rows, err := s.db.QueryContext(ctx, s.q(query+` ORDER BY upstream, tool, discovered_unix DESC`), args...)
 	if err != nil {
@@ -220,6 +249,14 @@ func (s *ReviewStore) decide(ctx context.Context, id, reviewer string, next Revi
 		return Review{}, err
 	}
 	defer tx.Rollback()
+	e, err := s.decideTx(ctx, tx, id, reviewer, next, from...)
+	if err != nil {
+		return Review{}, err
+	}
+	return e, tx.Commit()
+}
+
+func (s *ReviewStore) decideTx(ctx context.Context, tx *sql.Tx, id, reviewer string, next ReviewState, from ...ReviewState) (Review, error) {
 	e, err := scan(tx.QueryRowContext(ctx, s.q(`SELECT `+columns+` FROM airlock_tool_reviews WHERE id = $1`), id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Review{}, ErrReviewNotFound
@@ -232,6 +269,23 @@ func (s *ReviewStore) decide(ctx context.Context, id, reviewer string, next Revi
 	}
 	now := s.now()
 	if next == ReviewApproved {
+		// Serialize this decision with snapshot replacement on every replica.
+		res, err := tx.ExecContext(ctx, s.q(`UPDATE airlock_discovery SET committed=committed WHERE upstream=$1`), e.Upstream)
+		if err != nil {
+			return Review{}, err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return Review{}, ErrReviewConflict
+		}
+		var sum string
+		err = tx.QueryRowContext(ctx, s.q(`SELECT sha256 FROM airlock_current_tools WHERE upstream=$1 AND tool=$2`), e.Upstream, e.Tool).Scan(&sum)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && sum != e.SHA256) {
+			return Review{}, ErrReviewConflict
+		}
+		if err != nil {
+			return Review{}, err
+		}
+
 		if _, err := tx.ExecContext(ctx, s.q(`UPDATE airlock_tool_reviews SET state = $1, version = version + 1
 			WHERE upstream = $2 AND tool = $3 AND state = $4`),
 			string(ReviewSuperseded), e.Upstream, e.Tool, string(ReviewApproved)); err != nil {
@@ -247,9 +301,6 @@ func (s *ReviewStore) decide(ctx context.Context, id, reviewer string, next Revi
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
 		return Review{}, ErrReviewConflict
-	}
-	if err := tx.Commit(); err != nil {
-		return Review{}, err
 	}
 	e.State, e.Decided, e.DecidedBy = next, now.UTC(), reviewer
 	e.Version++
@@ -286,36 +337,6 @@ func (s *ReviewStore) Revision(ctx context.Context) (string, error) {
 		COALESCE(MAX(decided_unix), 0)
 		FROM airlock_tool_reviews`), string(ReviewApproved)).Scan(&approved, &last)
 	return fmt.Sprintf("%d:%d", approved, last), err
-}
-
-// renameLegacy moves review records kept under the earlier table name
-// (airlock_tool_locks) to airlock_tool_reviews.
-func (s *ReviewStore) renameLegacy(ctx context.Context) error {
-	exists := func(name string) (bool, error) {
-		query := `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = $1`
-		if s.dialect != "sqlite" {
-			query = `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = $1`
-		}
-		var n int
-		err := s.db.QueryRowContext(ctx, s.q(query), name).Scan(&n)
-		return n > 0, err
-	}
-	legacy, err := exists("airlock_tool_locks")
-	if err != nil || !legacy {
-		return err
-	}
-	if current, err := exists("airlock_tool_reviews"); err != nil || current {
-		return err
-	}
-	for _, stmt := range []string{
-		`DROP INDEX IF EXISTS airlock_tool_locks_state`,
-		`ALTER TABLE airlock_tool_locks RENAME TO airlock_tool_reviews`,
-	} {
-		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("rename tool review table: %w", err)
-		}
-	}
-	return nil
 }
 
 // Delete removes review records (records no exposure rule matches any more).

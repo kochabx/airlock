@@ -83,6 +83,9 @@ func (gw *Gateway) startBackground(ctx context.Context) {
 		run(gw.resumeServicePlans)
 	}
 	run(approval.Expirer{Store: gw.Plans, Interval: planExpirySweep, Logger: gw.logger}.Run)
+	if gw.AuditLog != nil {
+		run(gw.pruneAudit)
+	}
 	if gw.lark != nil {
 		run(func(ctx context.Context) {
 			if err := gw.lark.Listen(ctx, gw.larkApp); err != nil && ctx.Err() == nil {
@@ -96,7 +99,7 @@ func (gw *Gateway) startBackground(ctx context.Context) {
 type alertSink struct{ audit.Sink }
 
 // driftAlert records a pin mismatch found outside a call (list_changed
-// notification or background sweep) as a warning and an audit event.
+// notification or session discovery) as a warning and an audit event.
 func (gw *Gateway) driftAlert(backend string) func(tool, expected, actual string) {
 	return func(tool, expected, actual string) {
 		gw.logger.Warn(
@@ -128,6 +131,34 @@ func (gw *Gateway) driftAlert(backend string) func(tool, expected, actual string
 		}
 		if err := sink.Write(ctx, event); err != nil {
 			gw.logger.Warn("drift alert audit write failed", "upstream", backend, "tool", tool)
+		}
+	}
+}
+
+// auditRetention is how long the database keeps audit events.
+func (gw *Gateway) auditRetention() time.Duration {
+	days := gw.cfg.Audit.RetentionDays
+	if days == 0 {
+		days = 90
+	}
+	return time.Duration(days) * 24 * time.Hour
+}
+
+// pruneAudit deletes audit events past retention from the database.
+func (gw *Gateway) pruneAudit(ctx context.Context) {
+	ticker := time.NewTicker(auditPruneSweep)
+	defer ticker.Stop()
+	for {
+		n, err := gw.AuditLog.Prune(ctx, time.Now().Add(-gw.auditRetention()))
+		if err != nil && ctx.Err() == nil {
+			gw.logger.Warn("audit retention sweep failed", "error", err)
+		} else if n > 0 {
+			gw.logger.Info("audit events past retention deleted", "count", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 		}
 	}
 }

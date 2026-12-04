@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"airlock/internal/broker"
 )
@@ -44,8 +45,8 @@ func describe(v any) string {
 	return string(raw)
 }
 
-// lockedSchema returns a copy of schema in which every locked argument is a
-// declared property carrying const, after checking that the locked value
+// lockedSchema returns the schema calls are validated against: every locked
+// argument is a declared property carrying const, after checking that the locked value
 // satisfies the property's own schema.
 func lockedSchema(name string, schema map[string]any, locks map[string]any) (map[string]any, error) {
 	out := maps.Clone(schema)
@@ -87,4 +88,65 @@ func lockedSchema(name string, schema map[string]any, locks map[string]any) (map
 	}
 	out["properties"] = properties
 	return out, nil
+}
+
+// lockReferenceKeywords may name a property outside properties and
+// required; hiding a locked argument would leave such a reference dangling.
+var lockReferenceKeywords = []string{
+	"allOf", "anyOf", "oneOf", "not", "if", "then", "else",
+	"dependentRequired", "dependentSchemas", "dependencies",
+	"patternProperties", "propertyNames", "unevaluatedProperties",
+}
+
+// checkHideable refuses a lock that the schema mentions outside properties
+// and required, since agents would see a schema naming a hidden argument.
+func checkHideable(name string, schema map[string]any, locks map[string]any) error {
+	for _, keyword := range lockReferenceKeywords {
+		part, ok := schema[keyword]
+		if !ok {
+			continue
+		}
+		raw, err := json.Marshal(part)
+		if err != nil {
+			return fmt.Errorf("tool %q: %s: %w", name, keyword, err)
+		}
+		for _, key := range slices.Sorted(maps.Keys(locks)) {
+			quoted, _ := json.Marshal(key)
+			if strings.Contains(string(raw), string(quoted)) {
+				return fmt.Errorf(
+					"tool %q: paramLocks.%s is referenced by the schema's %s and cannot be hidden from agents",
+					name, key, keyword,
+				)
+			}
+		}
+	}
+	return nil
+}
+
+// hideLocked returns the schema agents see: locked arguments are removed
+// from properties and required, since the gateway fills them in.
+func hideLocked(schema map[string]any, locks map[string]any) map[string]any {
+	out := maps.Clone(schema)
+	if properties, ok := schema["properties"].(map[string]any); ok {
+		properties = maps.Clone(properties)
+		for key := range locks {
+			delete(properties, key)
+		}
+		out["properties"] = properties
+	}
+	switch required := schema["required"].(type) {
+	case []any:
+		kept := slices.DeleteFunc(slices.Clone(required), func(v any) bool {
+			key, _ := v.(string)
+			_, locked := locks[key]
+			return locked
+		})
+		out["required"] = kept
+	case []string:
+		out["required"] = slices.DeleteFunc(slices.Clone(required), func(key string) bool {
+			_, locked := locks[key]
+			return locked
+		})
+	}
+	return out
 }

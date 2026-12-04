@@ -28,6 +28,7 @@ export const tones = {
   require_approval: "warning", rate_limited: "warning", loop_blocked: "danger", already_submitted: "neutral",
   launch_failed_or_unknown: "warning", downstream_error: "danger", schema_paused: "warning", circuit_open: "warning",
   injection_withheld: "danger", hook_rejected: "danger", audit_failed: "danger", review_intent: "info",
+  totp_rejected: "danger",
 };
 export const labels = {
   planned: "待审批", approved: "已批准", executing: "执行中", unknown: "待对账", succeeded: "已成功", failed: "已失败",
@@ -37,12 +38,25 @@ export const labels = {
   rate_limited: "限流", loop_blocked: "循环拦截", already_submitted: "已提交", launch_failed_or_unknown: "结果未知",
   downstream_error: "下游错误", schema_paused: "描述漂移暂停", circuit_open: "熔断中", injection_withheld: "注入拦截",
   hook_rejected: "钩子拒绝", audit_failed: "审计失败", review_intent: "审核操作",
+  dispatch_intent: "执行意图", account_intent: "账户操作", grant_intent: "申请窗口", password_change_intent: "修改密码",
+  recovery_intent: "账户恢复", setup_intent: "初始化", totp_rejected: "TOTP 未通过",
 };
+
+// label names a value for display; audit intents not listed above still
+// read as an operation record rather than a raw code.
+function label(text) {
+  if (labels[text]) return labels[text];
+  if (/^grant_\w+_intent$/.test(text)) return "窗口审批";
+  if (/_intent$/.test(text)) return "操作意图";
+  return "";
+}
 
 export function badge(value, tone) {
   const text = value === undefined || value === null ? "" : String(value);
-  const b = el("span", labels[text] || text, "badge badge-" + (tone || tones[text.toLowerCase()] || "neutral"));
-  if (labels[text]) b.title = text;
+  const name = label(text);
+  const intent = /_intent$/.test(text) ? "info" : "";
+  const b = el("span", name || text, "badge badge-" + (tone || tones[text.toLowerCase()] || intent || "neutral"));
+  if (name) b.title = text;
   return b;
 }
 

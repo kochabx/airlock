@@ -1,12 +1,11 @@
-# OPTIONAL exports.yaml fragment. Merge tools with existing rules, never replace
-# the entire exports document with this fragment. Add secrets.exec.k8s-rw:
-# [/opt/airlock/bin/token-helper.sh, k8s-rw, 5m] to airlock.yaml too.
+# OPTIONAL exports.yaml fragment. Merge tools with existing rules.
+# Configure k8s-write as a separate MCP upstream using the k8s-rw identity.
 # Requires write-rbac, admission policy and MCP config.read_only=false.
 # Upstream resources_scale currently has no native dryRun argument. Do not
 # invent dryRunArgs or call a write tool while pretending it is a preview.
 tools:
   - name: k8s.scale_deployment
-    upstream: k8s
+    upstream: k8s-write
     tool: resources_scale
     description: Scale one Deployment in orders after independent approval.
     access: write
@@ -14,7 +13,6 @@ tools:
     impact: Changes one Deployment replica count in orders to between 0 and 20.
     scope: namespace
     roles: [sre]
-    secretRef: exec:k8s-rw
     paramLocks: {namespace: orders, apiVersion: apps/v1, kind: Deployment}
     canonical: {kind: k8s, group: apps, version: v1, resource: deployments, verb: scale, namespaceArg: namespace, nameArg: name}
     timeoutSeconds: 30

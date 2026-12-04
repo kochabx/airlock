@@ -138,11 +138,3 @@ func ImportSnapshot(ctx context.Context, store *exports.ReviewStore, snap Snapsh
 	}
 	return lines, nil
 }
-
-// ExportSnapshot captures this gateway's approved descriptors.
-func (gw *Gateway) ExportSnapshot(ctx context.Context) (Snapshot, error) {
-	if gw.ToolReviews == nil {
-		return Snapshot{}, errors.New("tool review needs rules and an approval store")
-	}
-	return ExportSnapshot(ctx, gw.ToolReviews)
-}

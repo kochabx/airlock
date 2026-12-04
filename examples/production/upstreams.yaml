@@ -2,6 +2,9 @@
 upstreams:
   k8s:
     transport: http
+    # Set this to your existing Kubernetes MCP HTTPS endpoint.
+    # If its listener requires Bearer auth, add secret: "${K8S_MCP_TOKEN}".
+    # The MCP server manages cluster credentials.
     endpoint: https://kubernetes-mcp.mcp-system.svc.cluster.local:8080/mcp
     caFile: /etc/airlock-trust/ca.crt
     timeoutSeconds: 30

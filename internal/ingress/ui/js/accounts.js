@@ -107,7 +107,6 @@ export async function editUser(user = null, kind = user?.kind || "user") {
   }
   $("user-lark-field").hidden = service;
   $("user-certs-field").hidden = service;
-  $("service-profile-hint").hidden = !service;
   $("user-name").value = user?.username || "";
   $("user-name").readOnly = Boolean(user);
   $("user-tenant").value = user?.tenant || "";
@@ -119,7 +118,8 @@ export async function editUser(user = null, kind = user?.kind || "user") {
   $("user-oidc-hint").hidden = !oidc;
   for (const [id, field] of userFields) {
     const box = $(id);
-    const selected = user?.[field] || [];
+    // "*" means no limit, the same as selecting nothing, so it is not a choice.
+    const selected = (user?.[field] || []).filter(v => v !== "*");
     box.replaceChildren();
     const available = [...new Set([...(options[field] || []), ...selected])];
     choices(box, service && field === "roles" ? available.filter(role => !(options.staffRoles || []).includes(role)) : available, id);

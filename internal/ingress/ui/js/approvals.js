@@ -89,11 +89,10 @@ export function drawSpark(svg, values) {
   svg.append(area, path, dot);
 }
 
-export function setStat(key, value, fmt, sub, quiet) {
+export function setStat(key, value, fmt, sub) {
   countUp(document.querySelector('[data-stat="' + key + '"]'), value, fmt);
-  const s = document.querySelector('[data-sub="' + key + '"]');
-  s.textContent = sub || " ";
-  s.classList.toggle("quiet", Boolean(quiet));
+  // The detail line is a tooltip on the card, not small text under it.
+  document.querySelector('[data-stat="' + key + '"]').closest(".stat").title = sub || "";
 }
 
 export function renderStats() {
@@ -101,7 +100,7 @@ export function renderStats() {
   const today = startOfDay(now);
   const pending = plans.filter(filters.planned);
   const soonest = Math.min(...pending.map((p) => Date.parse(p.Expires)).filter((t) => !isNaN(t)));
-  setStat("pending", pending.length, null, pending.length ? (isFinite(soonest) ? "最早 " + fmtDuration(soonest - now) + "后过期" : "") : "队列已清空", !pending.length);
+  setStat("pending", pending.length, null, pending.length ? (isFinite(soonest) ? "最早 " + fmtDuration(soonest - now) + "后过期" : "") : "队列已清空");
   $("stat-pending").classList.toggle("hot", pending.length > 0);
   drawSpark(document.querySelector('[data-spark="pending"]'), series(plans, (p) => Date.parse(p.Created)).map((d) => d.length));
 
@@ -110,28 +109,20 @@ export function renderStats() {
   const todayN = approvedDays[6];
   const yesterday = approvedDays[5];
   const delta = yesterday ? Math.round(((todayN - yesterday) / yesterday) * 100) : null;
-  setStat("approved", todayN, null, delta === null ? "昨日 0" : (delta >= 0 ? "↑ " : "↓ ") + Math.abs(delta) + "% 较昨日", delta === null);
+  setStat("approved", todayN, null, delta === null ? "昨日 0" : (delta >= 0 ? "↑ " : "↓ ") + Math.abs(delta) + "% 较昨日");
   drawSpark(document.querySelector('[data-spark="approved"]'), approvedDays);
 
   const latency = series(decided, decidedAt, (p) => decidedAt(p) - Date.parse(p.Created));
   const all = latency.flat().filter((v) => v >= 0);
   const avg = all.length ? sum(all) / all.length : 0;
-  const latNode = document.querySelector('[data-stat="latency"]');
-  latNode.classList.toggle("empty", !all.length);
-  if (all.length) {
-    setStat("latency", avg, (v) => fmtDuration(v), "近 7 天 " + all.length + " 个计划", true);
-  } else {
-    latNode.dataset.value = "0";
-    latNode.textContent = "—";
-    setSub("latency", "近 7 天没有审批");
-  }
+  setStat("latency", avg, (v) => fmtDuration(v), all.length ? "近 7 天 " + all.length + " 个计划" : "近 7 天没有审批");
   drawSpark(document.querySelector('[data-spark="latency"]'), latency.map((d) => (d.length ? sum(d) / d.length : 0)));
 
   const closed = plans.filter(filters.closed);
   const closedDays = series(closed, (p) => Date.parse(p.Created));
   const todayClosed = closedDays[6];
   const rejected = todayClosed.length ? closed.filter((p) => p.State === "rejected" && Date.parse(p.Created) >= today).length : 0;
-  setStat("rejected", todayClosed.length, null, todayClosed.length ? "拒绝 " + rejected + " · 过期 " + (todayClosed.length - rejected) : "今日无", !todayClosed.length);
+  setStat("rejected", todayClosed.length, null, todayClosed.length ? "拒绝 " + rejected + " · 过期 " + (todayClosed.length - rejected) : "今日无");
   drawSpark(document.querySelector('[data-spark="rejected"]'), closedDays.map((d) => d.length));
 
   const badgeNode = $("pending-count");
@@ -142,12 +133,6 @@ export function renderStats() {
   }
   badgeNode.textContent = String(pending.length);
   badgeNode.hidden = pending.length === 0;
-}
-
-export function setSub(key, text) {
-  const s = document.querySelector('[data-sub="' + key + '"]');
-  s.textContent = text;
-  s.classList.add("quiet");
 }
 
 export function moveThumb() {
@@ -189,7 +174,7 @@ export function faces(p) {
   const quorum = Math.max(p.Quorum || 1, approvals.length);
   approvals.forEach((a) => f.append(avatar(a.subject)));
   for (let i = approvals.length; i < Math.min(quorum, 4); i++) f.append(el("span", "?", "avatar empty"));
-  box.append(f, el("span", approvals.length + " / " + (p.Quorum || 1), "sub"));
+  box.append(f, el("span", approvals.length + " / " + (p.Quorum || 1)));
   return box;
 }
 
@@ -255,8 +240,8 @@ export function renderPlans() {
     r.style.animationDelay = Math.min(i, 12) * 0.05 + "s";
     r.classList.toggle("selected", p.ID === selectedPlan);
     const main = el("span", null, "plan-main");
-    main.append(el("span", p.Tool, "plan-tool"), el("span", (p.Owner || "—") + " · " + shortID(p.ID), "sub"));
-    main.title = p.ID;
+    main.append(el("span", p.Tool, "plan-tool"));
+    main.title = (p.Owner || "—") + " · " + p.ID;
     const state = el("span");
     state.append(badge(p.State));
     const chev = icon("m9 6 6 6-6 6");
@@ -319,10 +304,10 @@ export function diffLines(text) {
 export function timeline(p) {
   const list = $("plan-timeline");
   list.replaceChildren();
-  const step = (state, text, small) => {
+  const step = (state, text, detail) => {
     const li = el("li", null, state);
     li.append(el("i"), document.createTextNode(text));
-    if (small) li.append(el("small", small));
+    if (detail) li.title = detail;
     list.append(li);
   };
   step("done", "Agent 创建计划", fmtTime(p.Created) + (p.TraceID ? " · trace " + shortID(p.TraceID) : ""));

@@ -165,6 +165,9 @@ func Compile(cfg Spec) (*Catalog, error) {
 			)
 		}
 		if len(tool.ParamLocks) > 0 {
+			if err := checkHideable(tool.Name, tool.InputSchema, tool.ParamLocks); err != nil {
+				return nil, err
+			}
 			locked, err := lockedSchema(tool.Name, tool.InputSchema, tool.ParamLocks)
 			if err != nil {
 				return nil, err
@@ -182,6 +185,10 @@ func Compile(cfg Spec) (*Catalog, error) {
 			DryRunTool: tool.DryRunTool, DryRunArgs: tool.DryRunArgs, StatusTool: tool.StatusTool,
 		}
 		if len(tool.ParamLocks) > 0 {
+			// Calls are validated against the locked schema (resolved above);
+			// agents see it without the locked arguments, which the gateway
+			// fills in.
+			meta.InputSchema = hideLocked(tool.InputSchema, tool.ParamLocks)
 			meta.ParamLocks, meta.ParamLockMode = maps.Clone(tool.ParamLocks), tool.ParamLockMode
 			if meta.ParamLockMode == "" {
 				meta.ParamLockMode = broker.ParamLockReject

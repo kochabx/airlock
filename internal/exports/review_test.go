@@ -136,32 +136,66 @@ func TestApprovedRejectsTamperedRows(t *testing.T) {
 	}
 }
 
-// TestLegacyTableRenamed: records kept under the earlier table name move to
-// airlock_tool_reviews on open.
-func TestLegacyTableRenamed(t *testing.T) {
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "legacy.db"))
+// A delayed observation from one replica cannot resurrect a version replaced
+// by another. Merely reserving a newer sequence does not discard a good scan.
+func TestDiscoveryAcrossReplicas(t *testing.T) {
+	first := openReviews(t)
+	var index int
+	var name, path string
+	if err := first.db.QueryRow("PRAGMA database_list").Scan(&index, &name, &path); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-	first, err := OpenReviews(t.Context(), db, "sqlite")
+	t.Cleanup(func() { db.Close() })
+	second, err := OpenReviews(t.Context(), db, "sqlite")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := first.Record(t.Context(), "k8s", descriptor("v1"), nil); err != nil {
-		t.Fatal(err)
+	ctx := t.Context()
+	begin := func(s *ReviewStore) int64 {
+		t.Helper()
+		n, err := s.BeginScan(ctx, "ops")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
 	}
-	for _, stmt := range []string{`DROP INDEX airlock_tool_reviews_state`, `ALTER TABLE airlock_tool_reviews RENAME TO airlock_tool_locks`} {
-		if _, err := db.ExecContext(t.Context(), stmt); err != nil {
+	commit := func(s *ReviewStore, n int64, ds ...broker.Descriptor) {
+		t.Helper()
+		if _, err := s.CommitScan(ctx, "ops", n, ds, func(broker.Descriptor) []string { return nil }, false); err != nil {
 			t.Fatal(err)
 		}
 	}
-	s, err := OpenReviews(t.Context(), db, "sqlite")
-	if err != nil {
-		t.Fatal(err)
+	pending := func() []Review {
+		t.Helper()
+		r, err := first.List(ctx, ReviewPending)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
 	}
-	if all, err := s.List(t.Context(), ""); err != nil || len(all) != 1 {
-		t.Fatalf("legacy records lost: %v %v", all, err)
+	commit(first, begin(first), descriptor("B"))
+	old := pending()[0]
+	delayed := begin(first)
+	current := begin(second)
+	begin(first) // this scan fails before publishing a snapshot
+	commit(second, current, descriptor("C"))
+	commit(first, delayed, descriptor("B"))
+	if r := pending(); len(r) != 1 || r[0].Descriptor.Description != "C" {
+		t.Fatalf("current pending: %v", r)
+	}
+	if _, err := first.Approve(ctx, old.ID, "alice"); !errors.Is(err, ErrReviewConflict) {
+		t.Fatalf("stale approval: %v", err)
+	}
+	id := pending()[0].ID
+	commit(second, begin(second))
+	if len(pending()) != 0 {
+		t.Fatal("successful empty list left pending tools")
+	}
+	if _, err := first.Approve(ctx, id, "alice"); !errors.Is(err, ErrReviewConflict) {
+		t.Fatalf("removed tool approval: %v", err)
 	}
 }

@@ -20,14 +20,3 @@ kind: RoleBinding
 metadata: {name: mcp-scale, namespace: orders}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: mcp-scale}
 subjects: [{kind: ServiceAccount, name: k8s-rw, namespace: mcp-system}]
----
-# Deliberately expands the base issuer Role. Reapplying base rbac.yaml removes
-# this grant, so upgrades must reapply this optional profile explicitly.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata: {name: mcp-token-issuer, namespace: mcp-system}
-rules:
-  - apiGroups: [""]
-    resources: [serviceaccounts/token]
-    resourceNames: [k8s-ro, k8s-rw]
-    verbs: [create]

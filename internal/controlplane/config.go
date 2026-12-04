@@ -66,9 +66,6 @@ type Config struct {
 	// descriptors they expose come from review records in the approval
 	// database, which the gateway expands them from (ExpandFromStore).
 	Rules []Rule `json:"rules" validate:"dive"`
-	// ExportsDiscoverSeconds is how often the gateway looks for new or
-	// changed downstream tools that rules match (default 600).
-	ExportsDiscoverSeconds int `json:"exportsDiscoverSeconds" validate:"min=0,max=86400"`
 	// Path is the file the configuration was loaded from, for reloads.
 	Path string `json:"-"`
 }
@@ -301,6 +298,9 @@ type Audit struct {
 	Syslog                 string      `json:"syslog"`
 	// FlightRecorder snapshots the execution trace of slow or failed calls.
 	FlightRecorder *FlightRecorder `json:"flightRecorder"`
+	// RetentionDays is how long events stay in the approval database for
+	// console search (0: 90 days).
+	RetentionDays int `json:"retentionDays" validate:"min=0"`
 }
 
 type FlightRecorder struct {

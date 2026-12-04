@@ -109,6 +109,9 @@ func (gw *Gateway) executePlan(ctx context.Context, planID string) error {
 		// transient refusal (rate limit, change window, backend down) keeps
 		// the plan approved so the agent can execute it later; anything else
 		// fails it with the agent-facing explanation.
+		if broker.Outcome(nil, err) == broker.OutcomeLaunchUnknown {
+			return nil // claimed and left Unknown; the gate logged the cause
+		}
 		e := broker.Explain(call, err)
 		if e.Retryable {
 			gw.logger.Warn("approved plan not executed yet; it stays approved", "plan_id", planID, "error", e.Code)

@@ -52,7 +52,6 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 			return nil, err
 		}
 	}
-	gw.exports.config.Store(&next)
 	applied, _, err := ApplyPlugins(next)
 	if err != nil {
 		return nil, err
@@ -61,6 +60,7 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 	if err != nil {
 		return nil, err
 	}
+	rt.config = &next
 	return &controlplane.Snapshot[*runtime]{Value: rt, Version: rt.catalog.Version(), Loaded: time.Now()}, nil
 }
 

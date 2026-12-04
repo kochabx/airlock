@@ -42,7 +42,6 @@ rules:
     scope: namespace
     roles: [observer, sre]
     paramLocks: {namespace: orders}
-    secretRef: exec:k8s-ro
 ```
 
 其他场景见 [示例索引](examples/README.md)：Kubernetes-only、已有 Grafana MCP、受控单机 stdio；均使用明确的只读权限范围。EKS MCP 仅在需要 AWS 服务层面的能力时增加。

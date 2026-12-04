@@ -2,32 +2,28 @@
   <div class="page-head reveal">
     <div>
       <h1>审批中心</h1>
-      <p>核对 Dry-Run 与影响范围后，用 6 位 TOTP 同意或拒绝写操作计划。</p>
+      <p>核对写操作计划的 Dry-Run 和影响范围，同意后才会执行。</p>
     </div>
   </div>
   <div class="stats">
     <div class="stat stat-warning reveal" id="stat-pending">
       <div class="stat-label"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>待审批</div>
       <div class="stat-value"><span data-stat="pending">—</span></div>
-      <div class="stat-sub" data-sub="pending">&nbsp;</div>
       <svg class="spark" data-spark="pending" viewBox="0 0 92 34" preserveAspectRatio="none" aria-hidden="true"></svg>
     </div>
     <div class="stat stat-success reveal">
       <div class="stat-label"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg></span>今日已批准</div>
       <div class="stat-value"><span data-stat="approved">—</span></div>
-      <div class="stat-sub" data-sub="approved">&nbsp;</div>
       <svg class="spark" data-spark="approved" viewBox="0 0 92 34" preserveAspectRatio="none" aria-hidden="true"></svg>
     </div>
     <div class="stat stat-info reveal">
       <div class="stat-label"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></span>平均审批耗时（7 天）</div>
       <div class="stat-value"><span data-stat="latency">—</span></div>
-      <div class="stat-sub" data-sub="latency">&nbsp;</div>
       <svg class="spark" data-spark="latency" viewBox="0 0 92 34" preserveAspectRatio="none" aria-hidden="true"></svg>
     </div>
     <div class="stat stat-danger reveal">
       <div class="stat-label"><span class="stat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20h20L12 3ZM12 10v4M12 17h0"/></svg></span>今日拒绝 / 过期</div>
       <div class="stat-value"><span data-stat="rejected">—</span></div>
-      <div class="stat-sub" data-sub="rejected">&nbsp;</div>
       <svg class="spark" data-spark="rejected" viewBox="0 0 92 34" preserveAspectRatio="none" aria-hidden="true"></svg>
     </div>
   </div>

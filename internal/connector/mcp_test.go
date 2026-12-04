@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -47,7 +48,7 @@ func newFixture(t *testing.T, settings Upstream) *fixture {
 	f.source.SchemaPins = map[string]string{"query": "pending"}
 	// Connect the way connect() does, so list_changed notifications arrive.
 	client := mcp.NewClient(&mcp.Implementation{Name: "t", Version: "1"}, &mcp.ClientOptions{
-		ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) { f.source.verified.Store(0) },
+		ToolListChangedHandler: f.source.toolsChanged,
 	})
 	session, err := client.Connect(t.Context(), ct, nil)
 	if err != nil {
@@ -105,6 +106,65 @@ func TestListChangedTriggersRecheck(t *testing.T) {
 			t.Fatalf("drift not detected after list_changed: %v", err)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// toolReports collects discovery observations, as tool name lists.
+func toolReports(source *MCP) chan []string {
+	reports := make(chan []string, 16)
+	source.Discover = func(_ context.Context, read func() ([]broker.Descriptor, error)) error {
+		tools, err := read()
+		if err != nil {
+			return err
+		}
+		var names []string
+		for _, d := range tools {
+			names = append(names, d.Name)
+		}
+		slices.Sort(names)
+		reports <- names
+		return nil
+	}
+	return reports
+}
+
+func nextReport(t *testing.T, reports chan []string) []string {
+	t.Helper()
+	select {
+	case names := <-reports:
+		return names
+	case <-time.After(5 * time.Second):
+		t.Fatal("discovery was not called")
+		return nil
+	}
+}
+
+// tools/list_changed makes the connector list again and report the new set.
+func TestListChangedReportsTools(t *testing.T) {
+	f := newFixture(t, Upstream{SchemaCheckSeconds: 3600})
+	reports := toolReports(f.source)
+	f.register("export_rows", "Export rows.")
+	for {
+		if names := nextReport(t, reports); slices.Contains(names, "export_rows") {
+			return
+		}
+	}
+}
+
+// A completed scan stays idle until another event.
+func TestDiscoveryIdleUntilRescan(t *testing.T) {
+	f := newFixture(t, Upstream{SchemaCheckSeconds: 3600})
+	reports := toolReports(f.source)
+	f.source.Rescan()
+	first := nextReport(t, reports)
+	select {
+	case again := <-reports:
+		t.Fatalf("unchanged set reported again: %v", again)
+	case <-time.After(200 * time.Millisecond):
+	}
+	f.source.Rescan()
+	if again := nextReport(t, reports); !slices.Equal(again, first) {
+		t.Fatalf("rescan reported %v, want %v", again, first)
 	}
 }
 
@@ -239,5 +299,88 @@ func TestDriftCallbackFiresOnce(t *testing.T) {
 	defer mu.Unlock()
 	if len(alerts) != 1 || alerts[0] != "query" {
 		t.Fatalf("drift alerts %v, want exactly one for query", alerts)
+	}
+}
+
+// A tool error result keeps the tool's own text for egress to show.
+func TestToolErrorKeepsDetail(t *testing.T) {
+	f := newFixture(t, Upstream{})
+	f.server.AddTool(&mcp.Tool{Name: "rejects", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		result := &mcp.CallToolResult{}
+		result.SetError(errors.New("business failure"))
+		return result, nil
+	})
+	_, err := f.source.Invoke(t.Context(), &broker.Call{Binding: broker.BindingMeta{Downstream: "rejects"}}, broker.SecretLease{})
+	rejection, ok := errors.AsType[*broker.Rejection](err)
+	if !ok || rejection.Outcome != broker.OutcomeDownstreamError || rejection.Message != "downstream tool failed" ||
+		!strings.Contains(rejection.Detail, "business failure") {
+		t.Fatalf("err=%v rejection=%+v", err, rejection)
+	}
+}
+
+// A rebuilt session (the server restarted, perhaps upgraded) lists the
+// tools at once; the first connection does not count as a reconnect.
+func TestReconnectReportsTools(t *testing.T) {
+	server := mcp.NewServer(&mcp.Implementation{Name: "up", Version: "1"}, nil)
+	server.AddTool(&mcp.Tool{Name: "events_list", InputSchema: map[string]any{"type": "object"}},
+		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{}, nil
+		})
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true})
+	httpServer := httptest.NewServer(handler)
+	t.Cleanup(httpServer.Close)
+	source := NewMCP(Upstream{Transport: "http", Endpoint: httpServer.URL})
+	t.Cleanup(func() { source.Stop() })
+	reports := toolReports(source)
+	first, err := source.connect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case names := <-reports:
+		t.Fatalf("first connection reported as a reconnect: %v", names)
+	case <-time.After(200 * time.Millisecond):
+	}
+	source.invalidate(first, errors.New("connection closed"))
+	if _, err := source.connect(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if names := nextReport(t, reports); !slices.Equal(names, []string{"events_list"}) {
+		t.Fatalf("reported %v after reconnect", names)
+	}
+}
+
+func TestNotificationsDuringDiscoveryCoalesce(t *testing.T) {
+	source := NewMCP(Upstream{})
+	defer source.Stop()
+	entered := make(chan struct{}, 4)
+	release := make(chan struct{})
+	source.Discover = func(ctx context.Context, _ func() ([]broker.Descriptor, error)) error {
+		entered <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil
+	}
+	wait := func() {
+		t.Helper()
+		select {
+		case <-entered:
+		case <-time.After(time.Second):
+			t.Fatal("missed discovery")
+		}
+	}
+	source.Rescan()
+	wait()
+	for range 20 {
+		source.toolsChanged(t.Context(), nil)
+	}
+	close(release)
+	wait()
+	select {
+	case <-entered:
+		t.Fatal("extra scan without an event")
+	case <-time.After(100 * time.Millisecond):
 	}
 }

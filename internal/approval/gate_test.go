@@ -3,6 +3,8 @@ package approval
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -189,5 +191,90 @@ func TestBreakGlassSatisfiesQuorum(t *testing.T) {
 	}
 	if err := execute(urgent); err != nil || launches != 1 {
 		t.Fatalf("break-glass plan did not run: %v (launches %d)", err, launches)
+	}
+}
+
+func TestPlanLinksToConsoleWithoutReviewURL(t *testing.T) {
+	store := NewMemory()
+	decision := broker.Decision{Kind: broker.DecisionRequireApproval, PolicyVersion: "v1"}
+	launches := 0
+	p := pipeline(store, &decision, func(context.Context, *broker.Call) error { return nil }, &launches)
+
+	c := call("awx.deploy", `{"release":"v1"}`)
+	c.Principal.ConsoleURL = "https://gw.example:9443/ui/"
+	planned, err := p.Execute(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := planned.Data.(map[string]any)
+	if want := "https://gw.example:9443/ui/?plan=" + data["plan_id"].(string); data["review_url"] != want {
+		t.Fatalf("review_url = %v, want %s", data["review_url"], want)
+	}
+	planned, err = p.Execute(t.Context(), call("awx.deploy", `{"release":"v1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := planned.Data.(map[string]any)["review_url"]; ok {
+		t.Fatal("review_url without a console or approval.reviewUrl")
+	}
+}
+
+func TestPlanTextHighlightsReviewLink(t *testing.T) {
+	text := planText(map[string]any{
+		broker.PlanIDArg: "p1", "requires_approval": true, "approvals_required": 1,
+		"expires": time.Now().Add(10 * time.Minute), "review_url": "https://gw/ui/?plan=p1", "impact": "重启一个 Pod",
+	})
+	if !strings.Contains(text, "> 🔗 **[打开审批页面](https://gw/ui/?plan=p1)**\n") || !strings.Contains(text, "10 分钟内有效") ||
+		!strings.Contains(text, "> **影响**：重启一个 Pod\n") ||
+		!strings.HasSuffix(text, `"review_url":"https://gw/ui/?plan=p1"}`) {
+		t.Fatalf("notice:\n%s", text)
+	}
+	if text := planText(map[string]any{"requires_approval": false}); text != `{"requires_approval":false}` {
+		t.Fatalf("auto-approved plan: %s", text)
+	}
+}
+
+func TestFailedExecutionKeepsCauseAndStatusIsAllowed(t *testing.T) {
+	store := NewMemory()
+	decision := broker.Decision{Kind: broker.DecisionRequireApproval, PolicyVersion: "v1"}
+	binding := broker.BindingMeta{Name: "awx.deploy", Access: broker.AccessWrite, Impact: "deploy", Fingerprint: "fp"}
+	resolve := func(next broker.Handler) broker.Handler {
+		return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
+			call.Binding, call.Access, call.Decision = binding, binding.Access, decision
+			return next(ctx, call)
+		}
+	}
+	terminal := func(context.Context, *broker.Call) (*broker.Result, error) {
+		return nil, broker.Deny(broker.OutcomeDownstreamError, "pod_not_found", "pod restart-demo not found")
+	}
+	var decided string
+	record := func(next broker.Handler) broker.Handler {
+		return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
+			result, err := next(ctx, call)
+			decided = string(call.Decision.Kind)
+			return result, err
+		}
+	}
+	p := broker.NewPipeline(terminal, record, Load(store), resolve,
+		Gate(store, func(context.Context, *broker.Call) error { return nil }, nil, "", slog.New(slog.DiscardHandler)))
+	planned, err := p.Execute(t.Context(), call("awx.deploy", `{"release":"v1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := planned.Data.(map[string]any)["plan_id"].(string)
+	if _, err := store.Approve(t.Context(), id, Reviewer{Subject: "reviewer"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.Execute(t.Context(), call(broker.ExecutePlanTool, `{"plan_id":"`+id+`"}`))
+	rejection, ok := errors.AsType[*broker.Rejection](err)
+	if !ok || rejection.Outcome != broker.OutcomeLaunchUnknown || rejection.Reason != "pod_not_found" {
+		t.Fatalf("want unknown outcome with the cause, got %v", err)
+	}
+	plan, _ := store.Get(t.Context(), id)
+	if plan.State != Unknown || plan.Result.(map[string]any)["error"] != "pod_not_found" {
+		t.Fatalf("plan %s result %v", plan.State, plan.Result)
+	}
+	if _, err := p.Execute(t.Context(), call(broker.PlanStatusTool, `{"plan_id":"`+id+`"}`)); err != nil || decided != string(broker.DecisionAllow) {
+		t.Fatalf("plan_status decision %q, err %v", decided, err)
 	}
 }

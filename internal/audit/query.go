@@ -3,9 +3,11 @@ package audit
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"io"
+	"slices"
 	"time"
 )
 
@@ -30,26 +32,8 @@ func (q Query) match(e Event) bool {
 func Search(r io.Reader, q Query, emit func(Event, jsontext.Value) error) (matched int, err error) {
 	scanner := NewLineScanner(r)
 	for scanner.Scan() {
-		raw := bytes.TrimSpace(scanner.Bytes())
-		if len(raw) == 0 || raw[0] != '{' {
-			continue
-		}
-		// Cheap prefilter: a trace ID always appears verbatim in its line.
-		if q.TraceID != "" && !bytes.Contains(raw, []byte(q.TraceID)) {
-			continue
-		}
-		var probe struct {
-			Event jsontext.Value `json:"event"`
-		}
-		value := jsontext.Value(raw)
-		if json.Unmarshal(raw, &probe) == nil && len(probe.Event) > 0 && probe.Event.Kind() == '{' {
-			value = probe.Event // hash-chained record
-		}
-		var event Event
-		if json.Unmarshal(value, &event) != nil || event.TraceID == "" {
-			continue
-		}
-		if !q.match(event) {
+		event, value, ok := q.parse(scanner.Bytes())
+		if !ok {
 			continue
 		}
 		if err := emit(event, bytes.Clone(value)); err != nil {
@@ -61,6 +45,82 @@ func Search(r io.Reader, q Query, emit func(Event, jsontext.Value) error) (match
 		}
 	}
 	return matched, scanner.Err()
+}
+
+// parse decodes one JSONL line (plain or hash-chained) and reports whether
+// it is an audit event that q matches. value aliases line.
+func (q Query) parse(line []byte) (Event, jsontext.Value, bool) {
+	raw := bytes.TrimSpace(line)
+	if len(raw) == 0 || raw[0] != '{' {
+		return Event{}, nil, false
+	}
+	// Cheap prefilter: a trace ID always appears verbatim in its line.
+	if q.TraceID != "" && !bytes.Contains(raw, []byte(q.TraceID)) {
+		return Event{}, nil, false
+	}
+	var probe struct {
+		Event jsontext.Value `json:"event"`
+	}
+	value := jsontext.Value(raw)
+	if json.Unmarshal(raw, &probe) == nil && len(probe.Event) > 0 && probe.Event.Kind() == '{' {
+		value = probe.Event // hash-chained record
+	}
+	var event Event
+	if json.Unmarshal(value, &event) != nil || event.TraceID == "" || !q.match(event) {
+		return Event{}, nil, false
+	}
+	return event, value, true
+}
+
+// searchChunk is how much SearchNewest reads from the file at a time.
+var searchChunk int64 = 64 << 10
+
+// SearchNewest returns the newest events that q matches, at most q.Limit
+// (0: all), in file order. It reads the file backwards from its end and
+// stops once it has enough, so a query for recent events does not scan the
+// whole log. It checks ctx between chunks.
+func SearchNewest(ctx context.Context, r io.ReaderAt, size int64, q Query) ([]Event, error) {
+	var found []Event
+	full := func() bool { return q.Limit > 0 && len(found) >= q.Limit }
+	visit := func(line []byte) {
+		if event, _, ok := q.parse(line); ok {
+			found = append(found, event)
+		}
+	}
+	// partial holds the start of the file side's line in progress: the bytes
+	// after the last chunk boundary up to the first newline seen so far.
+	var partial []byte
+	for offset := size; offset > 0 && !full(); {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		n := min(searchChunk, offset)
+		offset -= n
+		buf := make([]byte, int(n)+len(partial))
+		if _, err := r.ReadAt(buf[:n], offset); err != nil && err != io.EOF {
+			return nil, err
+		}
+		copy(buf[n:], partial)
+		first := bytes.IndexByte(buf, '\n')
+		if first < 0 {
+			if len(buf) > MaxLineBytes {
+				return nil, bufio.ErrTooLong
+			}
+			partial = buf
+			continue
+		}
+		for end := len(buf); end > first && !full(); {
+			start := bytes.LastIndexByte(buf[first+1:end], '\n') + first + 2
+			visit(buf[start:end])
+			end = start - 1
+		}
+		partial = buf[:first]
+	}
+	if !full() {
+		visit(partial)
+	}
+	slices.Reverse(found)
+	return found, nil
 }
 
 // MaxLineBytes bounds one JSONL record (audit event or decision log line).

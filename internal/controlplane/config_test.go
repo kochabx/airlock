@@ -50,8 +50,8 @@ func TestProductionProfileBoundaries(t *testing.T) {
 						t.Fatalf("tool whitelist contains wildcard %q", match)
 					}
 				}
-				if rule.Upstream == "k8s" && (rule.Scope != "namespace" || rule.ParamLocks["namespace"] != "orders" || rule.SecretRef != "exec:k8s-ro") {
-					t.Fatal("Kubernetes baseline must lock namespace and use the read identity")
+				if rule.Upstream == "k8s" && (rule.Scope != "namespace" || rule.ParamLocks["namespace"] != "orders" || rule.SecretRef != "") {
+					t.Fatal("Kubernetes baseline must lock namespace and leave cluster credentials to MCP")
 				}
 			}
 		})

@@ -2,7 +2,7 @@
   <div class="page-head">
     <div>
       <h1>YAML 生成</h1>
-      <p>在浏览器本地生成片段，不会写入网关。复制到配置仓库对应文件后提交，再执行 <code>airlock exports sync</code>。</p>
+      <p>在浏览器里生成配置片段，不会改动网关；复制到配置文件后重载即可生效。</p>
     </div>
     <div class="toolbar"><div class="segmented account-switch config-switch" role="tablist" aria-label="配置"><button type="button" role="tab" data-sub="config">配置概览</button><button type="button" role="tab" data-sub="generator">YAML 生成</button></div></div>
   </div>
@@ -16,7 +16,7 @@
           <label class="field">timeoutSeconds <input id="gen-up-timeout" type="number" value="30"></label>
         </div>
         <label class="field">endpoint / command <input id="gen-up-target" value="https://k8s-mcp.prod.svc:8443/mcp"></label>
-        <label class="field">secretRef <input id="gen-up-secret" placeholder="exec:k8s-ro"></label>
+        <label class="field">secretRef <input id="gen-up-secret" placeholder="env:mcp-token"></label>
       </div>
       <div class="card-head spaced"><h2>导出规则</h2></div>
       <div class="form-stack">

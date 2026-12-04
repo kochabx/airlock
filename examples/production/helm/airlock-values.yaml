@@ -2,7 +2,7 @@
 replicaCount: 2
 existingSecret: airlock-runtime
 bundleKeySecret: ""
-serviceAccount: {name: airlock-token-issuer}
+serviceAccount: {name: airlock}
 serverTls: {enabled: true}
 autoscaling: {enabled: false}
 podDisruptionBudget: {minAvailable: 1}
@@ -26,14 +26,6 @@ extraVolumes:
     secret: {secretName: airlock-tls}
   - name: trust
     configMap: {name: airlock-trust}
-  - name: issuer
-    projected:
-      sources:
-        - serviceAccountToken: {path: token, expirationSeconds: 3600}
-        - configMap:
-            name: kube-root-ca.crt
-            items: [{key: ca.crt, path: ca.crt}]
 extraVolumeMounts:
   - {name: listener-tls, mountPath: /etc/airlock-tls, readOnly: true}
   - {name: trust, mountPath: /etc/airlock-trust, readOnly: true}
-  - {name: issuer, mountPath: /var/run/airlock-issuer, readOnly: true}

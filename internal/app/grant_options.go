@@ -90,5 +90,5 @@ func (gw *Gateway) userOptions() ingress.UserOptions {
 			namespaces = append(namespaces, g.Namespaces...)
 		}
 	}
-	return ingress.UserOptions{Roles: unique(roles), StaffRoles: broker.StaffRoles, Environments: unique(envs), Namespaces: unique(append(namespaces, "*"))}
+	return ingress.UserOptions{Roles: unique(roles), StaffRoles: broker.StaffRoles, Environments: unique(envs), Namespaces: unique(slices.DeleteFunc(namespaces, func(v string) bool { return v == "*" }))}
 }

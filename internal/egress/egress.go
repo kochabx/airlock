@@ -6,6 +6,7 @@ package egress
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"strconv"
 	"strings"
 	"unicode"
@@ -117,7 +118,13 @@ func (p Processor) ScrubProgress(ctx context.Context, call *broker.Call, message
 		return "", false
 	}
 	if len(message) > 4*maxProgressMessage {
-		message = message[:4*maxProgressMessage]
+		// Cut before scrubbing at a word boundary and drop the cut word: a
+		// secret split mid-token may no longer match its redaction pattern.
+		cut := strings.LastIndexFunc(message[:4*maxProgressMessage], unicode.IsSpace)
+		if cut <= 0 {
+			return "", false
+		}
+		message = message[:cut]
 	}
 	// One line: progress is a status, not a log stream.
 	out, _ := budget(strings.Join(strings.Fields(sanitize(s.document(message))), " "), maxProgressMessage, 1)
@@ -330,8 +337,11 @@ func Middleware(egress broker.EgressProcessor) broker.Middleware {
 				}
 			}
 			result, err := next(ctx, call)
-			if err != nil || result == nil {
-				return result, err
+			if err != nil {
+				return nil, withToolError(ctx, egress, call, err)
+			}
+			if result == nil {
+				return nil, nil
 			}
 			return egress.Process(ctx, call, result)
 		}
@@ -345,4 +355,27 @@ func Middleware(egress broker.EgressProcessor) broker.Middleware {
 func (p Processor) ScrubLine(line string) string {
 	s := &scrubber{level: levelStandard, tuning: p.Tuning}
 	return strings.Join(strings.Fields(sanitize(s.document(line))), " ")
+}
+
+// withToolError shows a downstream tool's error text to the caller, so an
+// agent can fix its call, after the same redaction as progress messages. Text
+// that cannot be scrubbed or looks like instructions to the model is dropped
+// and the generic message stays.
+func withToolError(ctx context.Context, egress broker.EgressProcessor, call *broker.Call, err error) error {
+	rejection, ok := errors.AsType[*broker.Rejection](err)
+	if !ok || rejection.Detail == "" {
+		return err
+	}
+	shown := *rejection
+	shown.Detail = ""
+	scrub, ok := egress.(progressScrubber)
+	if !ok {
+		return &shown
+	}
+	detail, ok := scrub.ScrubProgress(ctx, call, rejection.Detail)
+	if !ok || detail == "" || len(detectInjection(detail)) > 0 {
+		return &shown
+	}
+	shown.Message += ": " + detail
+	return &shown
 }

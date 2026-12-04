@@ -13,7 +13,7 @@ import (
 )
 
 func readCall(subject, tool string, access broker.AccessLevel, args map[string]any) *broker.Call {
-	return &broker.Call{Kind: broker.KindTool, Principal: broker.Principal{Subject: subject}, Binding: broker.BindingMeta{Name: tool, Access: access, SecretRef: "exec:k8s-ro"}, Args: args}
+	return &broker.Call{Kind: broker.KindTool, Principal: broker.Principal{Subject: subject}, Binding: broker.BindingMeta{Name: tool, Access: access, SecretRef: "env:mcp-token"}, Args: args}
 }
 
 // TestReadCacheCoalescesInFlightReads: identical concurrent reads make one

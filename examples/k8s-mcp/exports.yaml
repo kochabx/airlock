@@ -6,7 +6,6 @@ rules:
     scope: namespace
     roles: [observer, sre]
     paramLocks: {namespace: orders}
-    secretRef: exec:k8s-ro
     timeoutSeconds: 20
     retries: 1
     concurrency: 8

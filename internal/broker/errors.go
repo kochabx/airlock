@@ -28,7 +28,10 @@ type Rejection struct {
 	Outcome string
 	Reason  string
 	Message string
-	Err     error
+	// Detail is a downstream tool's own error text. It is untrusted output:
+	// the caller sees it only after egress has scrubbed it into Message.
+	Detail string
+	Err    error
 }
 
 func (r *Rejection) Error() string { return r.Message }

@@ -25,7 +25,7 @@ func TestAuditSearcherReturnsNewestMatches(t *testing.T) {
 	}
 	_ = sink.Write(t.Context(), audit.Event{Time: now, TraceID: "other", Principal: "dev", Tool: "k8s.list", Result: "succeeded"})
 	f.Close()
-	search := AuditSearcher(file)
+	search := AuditSearcher(nil, file)
 	got, err := search(t.Context(), ingress.AuditQuery{Tool: "k8s.scale", Outcome: "denied", Limit: 2})
 	if err != nil || len(got) != 2 || got[0].(audit.Event).TraceID != "t-d" || got[1].(audit.Event).TraceID != "t-e" {
 		t.Fatalf("newest matches: %v %v", got, err)
@@ -33,7 +33,7 @@ func TestAuditSearcherReturnsNewestMatches(t *testing.T) {
 	if got, _ := search(t.Context(), ingress.AuditQuery{TraceID: "other", Limit: 10}); len(got) != 1 {
 		t.Fatalf("trace lookup: %v", got)
 	}
-	if _, err := AuditSearcher("")(t.Context(), ingress.AuditQuery{}); err != ingress.ErrAuditUnsearchable {
+	if _, err := AuditSearcher(nil, "")(t.Context(), ingress.AuditQuery{}); err != ingress.ErrAuditUnsearchable {
 		t.Fatalf("no audit file: %v", err)
 	}
 }

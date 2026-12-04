@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 	"uuid"
 
@@ -97,7 +99,9 @@ func Load(store Store) broker.Middleware {
 				return nil, broker.Deny(broker.OutcomeRejected, "invalid_plan", "plan unavailable")
 			}
 			if call.Name == broker.PlanStatusTool {
+				// The owner reading its own plan needs no policy decision.
 				call.PlanID = plan.ID
+				call.Decision = broker.Decision{Kind: broker.DecisionAllow, Reasons: []string{"plan_owner"}}
 				return &broker.Result{Data: Status(plan), Trusted: true}, nil
 			}
 			call.PlanID, call.Executing, call.Approved = plan.ID, true, plan.State == Approved ||
@@ -164,13 +168,19 @@ func Gate(
 				"approvals_required": plan.Quorum,
 				"expires":            plan.Expires,
 			}
-			if plan.NeedsApproval && reviewURL != "" {
-				data["review_url"] = ReviewLink(reviewURL, id)
+			if plan.NeedsApproval {
+				base := reviewURL
+				if base == "" {
+					base = call.Principal.ConsoleURL
+				}
+				if link := ReviewLink(base, id); link != "" {
+					data["review_url"] = link
+				}
 			}
 			if diff != "" {
 				data["dry_run"] = diff
 			}
-			return &broker.Result{Data: data, Trusted: true, Outcome: broker.OutcomePlanned}, nil
+			return &broker.Result{Data: data, Text: planText(data), Trusted: true, Outcome: broker.OutcomePlanned}, nil
 		}
 	}
 }
@@ -220,15 +230,27 @@ func execute(
 	}
 	result, err := next(ctx, call)
 	if err != nil {
-		// The downstream may have acted; leave the outcome for reconciliation.
-		recordOutcome(ctx, engine, logger, call, broker.Completion{State: string(Unknown), ExecutionID: call.ExecutionID})
+		// The downstream may have acted; leave the outcome for reconciliation,
+		// keeping why the call failed so an operator can settle it.
+		cause := broker.Outcome(nil, err)
 		var rejection *broker.Rejection
-		if errors.As(err, &rejection) && rejection.Outcome == broker.OutcomeSchemaPaused {
+		if errors.As(err, &rejection) && rejection.Reason != "" {
+			cause = rejection.Reason
+		}
+		message := broker.PublicMessage(err)
+		logger.WarnContext(ctx, "plan execution failed; outcome unknown until reconciled",
+			"plan", call.PlanID, "tool", call.Name, "cause", cause, "message", message, "error", err)
+		recordOutcome(ctx, engine, logger, call, broker.Completion{
+			State: string(Unknown), ExecutionID: call.ExecutionID,
+			Data: map[string]any{"error": cause, "message": message},
+		})
+		if rejection != nil && rejection.Outcome == broker.OutcomeSchemaPaused {
 			return nil, err
 		}
 		return nil, &broker.Rejection{
 			Outcome: broker.OutcomeLaunchUnknown,
-			Message: "execution failed or status unknown",
+			Reason:  cause,
+			Message: "execution failed or status unknown: " + message,
 			Err:     err,
 		}
 	}
@@ -248,4 +270,36 @@ func recordOutcome(ctx context.Context, engine Engine, logger *slog.Logger, call
 		logger.ErrorContext(ctx, "plan outcome not recorded; plan stays executing",
 			"plan", call.PlanID, "state", c.State, "execution", call.ExecutionID, "error", err)
 	}
+}
+
+// planText leads a plan that waits for approval with a notice the agent
+// shows the user as is, so the review link stands out instead of being
+// folded into a sentence; the plan fields follow as JSON for the agent.
+func planText(data map[string]any) string {
+	raw, _ := json.Marshal(data, json.Deterministic(true))
+	if data["requires_approval"] != true {
+		return string(raw)
+	}
+	var b strings.Builder
+	b.WriteString("请把下面的引用块原样展示给用户（保留格式，不要改写或并入句子）：\n\n")
+	b.WriteString("> **🔒 需要审批 · 操作尚未执行**\n>\n")
+	if impact, _ := data["impact"].(string); impact != "" {
+		fmt.Fprintf(&b, "> **影响**：%s\n", impact)
+	}
+	fmt.Fprintf(&b, "> **审批**：需 %v 人批准", data["approvals_required"])
+	if expires, ok := data["expires"].(time.Time); ok {
+		if left := time.Until(expires).Round(time.Minute); left > 0 {
+			fmt.Fprintf(&b, "，%d 分钟内有效", int(left.Minutes()))
+		}
+	}
+	fmt.Fprintf(&b, "\n> **计划**：`%v`\n>\n", data[broker.PlanIDArg])
+	if link, ok := data["review_url"].(string); ok {
+		fmt.Fprintf(&b, "> 🔗 **[打开审批页面](%s)**\n>\n", link)
+	} else {
+		b.WriteString("> 🔗 请在 Airlock 控制台的审批中心批准\n>\n")
+	}
+	b.WriteString("> 批准后回复我，我会确认结果并继续。\n\n")
+	fmt.Fprintf(&b, "用户确认批准后，用 %s 查询结果；尚未执行时调用 %s。计划字段：\n%s",
+		broker.PlanStatusTool, broker.ExecutePlanTool, raw)
+	return b.String()
 }

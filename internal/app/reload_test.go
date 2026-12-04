@@ -101,7 +101,11 @@ func TestReloadPinsAndBackends(t *testing.T) {
 		t.Fatal(err)
 	}
 	stale := broker.Descriptor{Name: "pods_get", Description: "A different description than the server reports.", InputSchema: map[string]any{"type": "object"}}
-	if _, err := store.Record(t.Context(), "ops", stale, nil); err != nil {
+	seq, err := store.BeginScan(t.Context(), "ops")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CommitScan(t.Context(), "ops", seq, []broker.Descriptor{stale}, descriptorSignals, false); err != nil {
 		t.Fatal(err)
 	}
 	pending, _ := store.List(t.Context(), exports.ReviewPending)

@@ -13,7 +13,6 @@ airlock exports sync -c airlock.yaml [--check]                         # 发现�
 airlock exports review -c airlock.yaml [--all]                         # 列出待审核的工具描述
 airlock exports show -c airlock.yaml <id>                              # 查看一条描述全文
 airlock exports approve|reject -c airlock.yaml <id>... [--by name]     # 批准 / 拒绝（或撤回已批准的）
-airlock exports prune -c airlock.yaml                                  # 删除已没有规则命中的审核记录
 airlock exports snapshot export -c airlock.yaml -o reviews.json        # 导出已批准的描述（迁移 / 灾备）
 airlock exports snapshot import -c airlock.yaml reviews.json [--pending | --approve]  # 先看变化，再导入
 airlock exports pin -c airlock.yaml                                    # 查看下游描述指纹

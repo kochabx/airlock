@@ -2,7 +2,7 @@
   <div class="page-head">
     <div>
       <h1>工具版本审核</h1>
-      <p>新增或描述变化的版本先待审核，批准后才暴露给 Agent。</p>
+      <p>上游新增或变更的工具版本，批准后才会提供给 Agent。</p>
     </div>
     <div class="toolbar">
       <select id="export-state" aria-label="审核状态">
@@ -12,9 +12,6 @@
         <option value="superseded">已被替代</option>
         <option value="">全部</option>
       </select>
-      <button id="discover-exports" class="secondary">立即发现</button>
-      <button id="prune-exports" class="secondary" title="删除已没有任何规则命中的记录">清理未命中</button>
-      <a id="export-snapshot" class="button secondary" href="/exports/snapshot" download="airlock-tool-reviews.json" title="下载已批准描述，用 airlock exports snapshot import 导入其他环境">导出快照</a>
       <button id="load-exports" class="secondary">刷新</button>
     </div>
   </div>
@@ -22,14 +19,14 @@
     <div class="card-head">
       <h2>工具描述</h2>
       <span class="toolbar">
-      <input id="export-totp" class="otp small" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="审批 TOTP" aria-label="审批 TOTP">
       <button id="approve-selected" class="success" disabled>批准选中</button>
       </span>
     </div>
     <table><thead><tr><th class="check-col"><input id="export-select-all" type="checkbox" aria-label="全选可批准的工具"></th><th>工具</th><th>命中规则</th><th>指纹</th><th>注入检测</th><th>状态</th><th>发现时间</th><th>操作</th></tr></thead><tbody id="export-list"></tbody></table>
   </div>
   <div id="export-detail" class="card" hidden>
-    <div class="card-head"><h2 id="export-detail-title"></h2><span id="export-detail-hint" class="hint"></span></div>
+    <div class="card-head"><h2 id="export-detail-title"></h2></div>
+    <p id="export-detail-hint" class="detail-line"></p>
     <div id="export-signals" class="callout warn" hidden></div>
     <pre id="export-diff" class="code diff"></pre>
   </div>

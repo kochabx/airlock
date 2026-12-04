@@ -7,6 +7,7 @@ import { refreshSSO, sso } from "./auth.js";
 // Server errors carry a stable code; the console shows them in Chinese.
 // Codes whose message varies keep the server detail after the label.
 export const errorText = {
+  review_changed: "工具版本或审核状态已变化，请刷新列表后重试",
   unauthorized: "登录已失效，请重新登录",
   invalid_credentials: "用户名或密码错误",
   "invalid_credentials:403": "当前密码错误",

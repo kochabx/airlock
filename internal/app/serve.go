@@ -6,7 +6,6 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -213,13 +212,15 @@ func RunHTTP(
 	if gw.Accounts == nil {
 		return errors.New("HTTP mode keeps users in the approval database: set approval.store to sqlite or postgres")
 	}
+	// Console and access events go to the database audit log as well.
+	sink = gw.Audit
 	agent, management := Authenticators(cfg, gw.Accounts)
 	server := gw.Server(logger)
 	h := ingress.HTTP{
 		Agent: agent, Reviewer: management, AdminAuth: management, Requester: management,
 		Accounts: gw.Accounts, UserOptions: gw.userOptions,
 		Admin: adminAPI{gw}, Server: server.MCP, Plans: gw.Desk(), Audit: sink, Ready: gw.Ready, Logger: logger,
-		UI: opts.UI, AuditSearch: AuditSearcher(cfg.Audit.File), TrustedProxies: cfg.TrustedProxies,
+		UI: opts.UI, AuditSearch: AuditSearcher(gw.AuditLog, cfg.Audit.File), TrustedProxies: cfg.TrustedProxies,
 	}
 	if opts.UI {
 		logger.Info("management console enabled", "path", "/ui")
@@ -390,36 +391,43 @@ func (a adminAPI) Snapshot(context.Context) map[string]any {
 	}
 }
 
-// AuditSearcher backs GET /admin/audit with the local JSONL audit file,
-// returning the newest matches (oldest first). Without a file it reports
-// the log as unsearchable.
-func AuditSearcher(file string) func(context.Context, ingress.AuditQuery) ([]any, error) {
+// AuditSearcher backs GET /admin/audit, returning the newest matches
+// (oldest first) from the database audit log, or else from the local JSONL
+// audit file. With neither it reports the log as unsearchable.
+func AuditSearcher(store *audit.Store, file string) func(context.Context, ingress.AuditQuery) ([]any, error) {
 	return func(ctx context.Context, q ingress.AuditQuery) ([]any, error) {
-		if file == "" {
+		query := audit.Query{
+			TraceID: q.TraceID, Tool: q.Tool, Subject: q.Subject, Outcome: q.Outcome, PlanID: q.PlanID,
+			Limit: max(q.Limit, 1),
+		}
+		var events []audit.Event
+		switch {
+		case store != nil:
+			var err error
+			if events, err = store.Search(ctx, query); err != nil {
+				return nil, err
+			}
+		case file != "":
+			f, err := os.Open(file)
+			if err != nil {
+				return nil, err
+			}
+			defer f.Close()
+			info, err := f.Stat()
+			if err != nil {
+				return nil, err
+			}
+			if events, err = audit.SearchNewest(ctx, f, info.Size(), query); err != nil {
+				return nil, err
+			}
+		default:
 			return nil, ingress.ErrAuditUnsearchable
 		}
-		f, err := os.Open(file)
-		if err != nil {
-			return nil, err
+		out := make([]any, len(events))
+		for i, e := range events {
+			out[i] = e
 		}
-		defer f.Close()
-		limit := max(q.Limit, 1)
-		var newest []any
-		_, err = audit.Search(
-			f,
-			audit.Query{TraceID: q.TraceID, Tool: q.Tool, Subject: q.Subject, Outcome: q.Outcome, PlanID: q.PlanID},
-			func(e audit.Event, _ jsontext.Value) error {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				newest = append(newest, e)
-				if len(newest) > limit {
-					newest = newest[1:]
-				}
-				return nil
-			},
-		)
-		return newest, err
+		return out, nil
 	}
 }
 
@@ -493,11 +501,3 @@ func Serve(ctx context.Context, path string, logger *slog.Logger, opts ServeOpti
 
 // exportDesk adapts the gateway's tool review to ingress.ExportReview.
 type exportDesk struct{ *Gateway }
-
-func (d exportDesk) DiscoverExports(ctx context.Context) (any, error) {
-	return d.Gateway.DiscoverExports(ctx)
-}
-
-func (d exportDesk) ExportSnapshot(ctx context.Context) (any, error) {
-	return d.Gateway.ExportSnapshot(ctx)
-}

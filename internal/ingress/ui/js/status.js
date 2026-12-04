@@ -86,7 +86,7 @@ export function renderStderr(upstreams) {
   card.hidden = pre.childElementCount === 0;
   if (stick || !fresh) pre.scrollTop = pre.scrollHeight;
   card.classList.toggle("active", fresh && added.length > 0);
-  $("stderr-meta").textContent = "已脱敏 · " + sources + " 个上游 · 保留 " + kept + " 行" +
+  card.querySelector("h2").title = "已脱敏 · " + sources + " 个上游 · 保留 " + kept + " 行" +
     (dropped ? " · 丢弃 " + dropped : "") + (truncated ? " · 截断 " + truncated : "");
 }
 
@@ -95,8 +95,6 @@ export async function fetchStatus() {
   statusAt = Date.now();
   pulseLive();
   renderGateway(s);
-  $("status-meta").textContent = "配置 " + (s.configVersion || "—") + " · 策略 " + (s.policyVersion || "—") +
-    (s.lockSha256 ? " · 锁文件 " + s.lockSha256.slice(0, 12) : "") + (s.loaded ? " · 加载于 " + fmtTime(s.loaded) : "");
   const body = $("upstreams");
   body.replaceChildren();
   for (const u of s.upstreams || []) {

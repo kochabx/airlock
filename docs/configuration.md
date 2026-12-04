@@ -5,7 +5,7 @@
 ## 配置文件
 
 - 入口是 `airlock.yaml`（`-c` / `--config` 或环境变量 `AIRLOCK_CONFIG`），通过 `upstreamsFile`、`exportsFile`、`assetsFile` 引用同目录的其他文件。
-- 所有文件经 Viper 加载，键名一律小驼峰；未知键、旧的 snake_case 键、旧的 `*Env` 键和多文档 YAML 都会在加载时报错。已移除、不做兼容的旧键：`exportsLockFile`（工具描述改在审批库中审核，见「工具审核」）、`risk`（改为 `access`）、`authToken` / `approverToken`（改用账户签发的 API Token）、顶层 `auditFile` / `auditStderr` / `auditFailure`（改为 `audit.file` / `audit.stderr` / `audit.failure`）、`oidc.uiClientId` 等 `ui*` 平铺字段（改为 `oidc.ui.clientId` / `clientSecret` / `redirectUrl` / `scopes` / `sessionKey`）。
+- 所有文件经 Viper 加载，键名一律小驼峰；未知键、旧的 snake_case 键、旧的 `*Env` 键和多文档 YAML 都会在加载时报错。已移除、不做兼容的旧键：`exportsDiscoverSeconds`（发现改为事件触发，另有每小时兜底）、`exportsLockFile`（工具描述改在审批库中审核，见「工具审核」）、`risk`（改为 `access`）、`authToken` / `approverToken`（改用账户签发的 API Token）、顶层 `auditFile` / `auditStderr` / `auditFailure`（改为 `audit.file` / `audit.stderr` / `audit.failure`）、`oidc.uiClientId` 等 `ui*` 平铺字段（改为 `oidc.ui.clientId` / `clientSecret` / `redirectUrl` / `scopes` / `sessionKey`）。
 - `principal`、`agent` 只在 stdio 模式（未配置 `listen`）下必填；HTTP 模式下每个调用方以自己的凭据认证。没有顶层 `namespaces`：命名空间只是 Kubernetes 一类下游的概念，按工具（`scope: namespace`）和按主体（账户资料中的命名空间、`oidc.groups.*.namespaces`）声明；stdio 模式需要固定命名空间时用 `paramLocks`（如 `{namespace: orders}`）。
 - **凭据只接受整值 `"${ENV_NAME}"` 引用**：`oidc.ui.clientSecret` / `sessionKey`、`approval.dsn` / `encryptionKey`、`approval.lark.appId` / `appSecret`、`approval.notify[].url` / `secret`、`redis.password`、`secrets.vault.token`、`audit.clickhouse.password`、`upstreams.*.secret`、`metrics.token`。写明文、`$VAR`、`Bearer ${VAR}` 都会报错。只有这些字段解析 `${...}`，其他字段里的 `$1`、`${foo}` 原样保留。凭据在内存中是 `SecretString`，日志、`%+v`、JSON 和配置快照里一律显示 `[REDACTED]`。YAML 流式写法（`{token: ...}`）中必须加引号。
 - `upstreams[].passEnv` 是 stdio 子进程的环境变量透传白名单，不是凭据。
@@ -41,16 +41,16 @@
 | 谁来改 | Git 评审 + 热加载 | 审批人在控制台或命令行批准 / 拒绝 |
 | 性质 | 配置（Policy） | 信任状态（Trust State），不是配置文件 |
 
-一个工具要同时满足两边才会暴露：有规则命中、且命中的那个描述版本已批准。改规则不会改审核记录，反之亦然；控制台「工具审核」每条记录旁边都显示当前命中的规则（编号、名称、`access`、是否需审批、暴露名），已经没有规则命中的记录标为「未命中规则」，它们不会暴露，可用「清理未命中」（`POST /exports/prune`、`airlock exports prune`）删除，以后规则再次命中时会重新进入待审核。
+一个工具要同时满足两边才会暴露：有规则命中、且命中的那个描述版本已批准。改规则不会改审核记录，反之亦然；控制台「工具审核」每条记录旁边都显示当前命中的规则（编号、名称、`access`、是否需审批、暴露名），已经没有规则命中的记录不会暴露，在启动和每次热加载成功生效后自动删除（`airlock exports sync` 也会删除），无需手动清理；热加载失败时不做任何删除；以后规则再次命中时会重新进入待审核。
 
 审核记录的生命周期：
 
-- **发现**：网关启动时和每隔 `exportsDiscoverSeconds`（默认 600）秒调用下游的 `tools/list`，按规则筛选，记录每个工具的完整描述（名称、说明、注解、输入输出 Schema）及其 SHA-256。第一次出现或描述有变化的版本进入「待审核」；已经批准、拒绝过的同一版本不会重复记录。下游回滚到被替代的旧版本时重新进入待审核。控制台「立即发现」、`POST /exports/discover` 和 `airlock exports sync` 可手动触发。
+- **发现**：网关为规则引用的每个上游保持一条连接，包括还没有已批准工具的上游（这类上游只用于审核，不暴露任何工具，连不上也不影响启动和热加载，连接器会在后台重试）。连接器每次拉取 `tools/list` 时，都把规则命中的工具的完整描述（名称、说明、注解、输入输出 Schema）及其 SHA-256 记入审批库。拉取时机：启动时、热加载生效后、上游推送 `notifications/tools/list_changed` 时、与上游重新建立连接时（上游重启或升级），以及后台指纹巡检（默认每 60 秒，`schemaCheckSeconds` 的两倍）。工具列表没有变化时不会重复写库。第一次出现或描述有变化的版本进入「待审核」；已经批准、拒绝过的同一版本不会重复记录。下游回滚到被替代的旧版本时重新进入待审核。已批准工具的描述变化（包括上游不发通知、会话也没断的情况，比如无状态 HTTP 上游重启升级）会在指纹巡检或调用时被检测到：先暂停该上游并告警，新版本同时进入「待审核」。控制台不提供手动发现；`airlock exports sync` 用独立连接在命令行做一次完整发现（适用于 stdio 部署和 CI）。
 - **注入检测**：每个描述的说明、注解和 Schema 文字都过一遍提示词注入检测（与出口检测同一套规则），命中的在控制台标红，批准前需再次确认。
 - **审核**：审批人在控制台「工具审核」对比新旧描述后批准或拒绝，批准需要 TOTP；可勾选多条（或表头全选）一次批准，一个 TOTP 覆盖整批（`POST /exports/approve`，`{"ids": [...], "totp": "123456"}`），命中注入检测的条目会再次列出确认；也可用 `airlock exports review` / `show` / `approve` / `reject` 在命令行审核（直接写审批库，适用于 stdio 部署、CI 和网关起不来的情况）。批准新版本会替代该工具的旧版本；已批准的版本也可以撤回。**使用持久化审批库时，发现工具不会自动批准任何版本。**
 - **生效**：批准或拒绝后本副本立即重载；其他副本每 15 秒检查一次审核变更并重载。描述变化后旧的批准版本继续生效；网关在启动时和调用前比对指纹，发现漂移就暂停该 upstream（启动时不会因此失败，控制台照常可用），直到新版本被批准。网关读取审核记录时会重新计算指纹，手改过的记录会被拒绝。
 - **开发模式**：`approval.store: memory` 时审核记录只在进程内，发现的工具立即生效、不经审核，仅用于本地开发。
-- **快照（冷启动、多环境、灾备）**：`airlock exports snapshot export -o reviews.json`（或控制台「导出快照」、`GET /exports/snapshot`）导出全部已批准的描述及批准人；在目标环境先 `airlock exports snapshot import reviews.json` 查看变化（`new` / `replace` / `unchanged` / `rejected` / `no-rule`），复核后用 `--approve` 直接批准，或 `--pending` 只记为待审核、再到控制台逐条审批。导入前会校验所有条目的描述与指纹是否一致。指纹用于校验内容一致性，无法证明快照来源。只对来源可信且已复核的快照使用 `--approve`。目标环境没有规则命中的条目会跳过，新写入的描述会重新做注入检测。快照用于迁移和恢复审核记录。
+- **快照（冷启动、多环境、灾备）**：`airlock exports snapshot export -o reviews.json` 导出全部已批准的描述及批准人；在目标环境先 `airlock exports snapshot import reviews.json` 查看变化（`new` / `replace` / `unchanged` / `rejected` / `no-rule`），复核后用 `--approve` 直接批准，或 `--pending` 只记为待审核、再到控制台逐条审批。导入前会校验所有条目的描述与指纹是否一致。指纹用于校验内容一致性，无法证明快照来源。只对来源可信且已复核的快照使用 `--approve`。目标环境没有规则命中的条目会跳过，新写入的描述会重新做注入检测。快照用于迁移和恢复审核记录。
 
 ### 多集群路由（`routeByArg`）
 
@@ -66,7 +66,7 @@
 
 示例：[snippets/param-locks.yaml](../examples/snippets/param-locks.yaml)。
 
-- 暴露的 `inputSchema` 保留锁定字段并标注 `const`。锁定值必须满足字段自身的 Schema，且不能锁定 `routeByArg` 的路由参数。
+- Agent 看到的 `inputSchema` 不含锁定字段（也从 `required` 中去掉），调用时由网关补上；网关内部仍按锁定值（`const`）校验参数。锁定值必须满足字段自身的 Schema，且不能锁定 `routeByArg` 的路由参数。不同角色要锁不同值时，按 `roles` 拆成多条规则。
 - 在 Schema 校验、规范化和 OPA 之前处理：`reject`（默认）模式下传入其他值即拒绝（`param_locked`），`override` 模式下强制覆写；省略的字段自动补上锁定值。
 - 只收紧不放宽：OPA 义务 `forcedArgs` 与静态锁冲突时 Fail-Closed（`forced_args_conflict`）。
 
@@ -110,7 +110,7 @@
 ### 审批入口
 
 - **Headless API**：`GET /approvals/{id}`、`POST /approvals/{id}`、`/reject`、`/break-glass`、`/resolve`，列表 `GET /approvals?state=&owner=&tool=&limit=`（返回最新的 `limit` 条，按创建时间从旧到新排列；`limit` 1–200，默认 100）。示例见 [examples/approval-api.md](../examples/approval-api.md)。返回码：`204` 成功；`400` 请求体不符（含未知字段），返回 `{"error":"invalid_request","message":...}`；`403` 自审、缺角色、跨站或 `totp_invalid`；`404` 不存在、过期或 ID 非法；`409` 状态不允许；`429` 超出频率限制。
-- **Web 审批**：通知里的 `review_url` 由 `approval.reviewUrl`（必须是 http(s)）加 `plan=<id>` 拼成，保留已有查询参数和片段。指向控制台时自动打开该计划；`plan` 只接受 UUID。
+- **Web 审批**：通知里的 `review_url` 由 `approval.reviewUrl`（必须是 http(s)）加 `plan=<id>` 拼成，保留已有查询参数和片段。指向控制台时自动打开该计划；`plan` 只接受 UUID。需要审批的计划结果里同样带 `review_url`；结果文本以一个中文引用块开头（影响、所需审批人数、剩余有效时间、计划 ID 和「打开审批页面」链接），要求 Agent 原样展示给用户，计划字段以 JSON 跟在后面；未配置 `approval.reviewUrl` 而 `serve --ui` 开着控制台时，链接取 Agent 访问 `/mcp` 所用的地址加 `/ui/`（TLS 或 `X-Forwarded-Proto: https` 时为 https）。经反向代理对外时请配置 `approval.reviewUrl`，以免链接指向内部地址。
 - **飞书 / Lark 卡片**：`approval.lark`（`domain`、`appId`、`appSecret`、`receiveIdType`、`receiveId`）配合账户中绑定的飞书 Open ID。卡片 JSON 2.0 只显示计划 ID、工具、影响、发起人、会签进度和过期时间，不含参数；表单带 6 位 TOTP 输入。网关用自建应用的 WebSocket 长连接收回调，不需要公网地址。结果原地更新同一张卡片。不配置就不启动。
 - **CLI**：`airlock approval list | view | approve | reject | break-glass | resolve`，令牌只从环境变量读取。
 
@@ -176,7 +176,7 @@ approval:
 - **审批中心**：计划统计、按状态筛选与搜索，详情抽屉含影响、会签进度、Dry-Run 差异、时间线和 6 位 TOTP 表单；`?plan=<id>` 深链直接打开计划。
 - **JIT 窗口**：为自己申请（环境、upstream、命名空间只能从可选项中选）、查看与撤回自己的窗口；审批人批准或吊销。
 - **运行观测**：各 upstream 的健康、熔断、漂移暂停（可一键解除）；所有 stdio upstream 的脱敏 stderr 按时间合并在一个面板，没有输出的 upstream 不显示，全部为空时面板隐藏。默认每 5 秒实时刷新（同一时刻只有一个请求），按 `seq` 只追加新行，最多保留 500 行。
-- **审计检索**：`GET /admin/audit?traceId=&tool=&subject=&outcome=&limit=`，读取 `audit.file`，默认 100 条、最多 500 条；未配置本地审计文件时返回 501。
+- **审计检索**：`GET /admin/audit?traceId=&tool=&subject=&outcome=&limit=`，返回最新的匹配事件（默认 100 条、最多 500 条）。`approval.store` 为 sqlite / postgres 时，审计事件同时写入审批库的 `airlock_audit` 表并从中检索，多副本共用 PostgreSQL 时任一副本都能查到全部事件；保留 `audit.retentionDays` 天（默认 90），每小时清理一次。内存存储时改读 `audit.file`；两者都没有时返回 501。
 - **配置与插件**：只读查看 upstream、导出工具（含参数锁）和插件；YAML 生成器只在浏览器本地生成片段供下载，**不写入网关**，改动仍走 Git 评审；规则匹配的下游工具在「工具审核」中审批。
 
 安全约束：

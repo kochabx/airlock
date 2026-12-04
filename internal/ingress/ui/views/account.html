@@ -2,7 +2,7 @@
   <div class="page-head">
     <div>
       <h1>我的账号</h1>
-      <p>API Token 以你的身份调用 <code>/mcp</code> 和管理 API，继承你的角色、环境和命名空间；JIT 窗口对它同样生效。</p>
+      <p>管理你的 API Token，Token 以你的身份调用网关，权限与你的账号相同。</p>
     </div>
   </div>
   <div class="columns account-columns">
@@ -13,13 +13,13 @@
         <div class="card-head spaced"><h2>修改密码</h2></div>
         <form id="password-form" class="form-stack">
           <label class="field">当前密码 <input id="pw-current" type="password" autocomplete="current-password" required></label>
-          <label class="field">新密码 <input id="pw-new" type="password" autocomplete="new-password" minlength="10" maxlength="72" required></label>
+          <label class="field">新密码 <input id="pw-new" type="password" autocomplete="new-password" placeholder="至少 10 个字符" minlength="10" maxlength="72" required></label>
           <label class="field">确认新密码 <input id="pw-confirm" type="password" autocomplete="new-password" minlength="10" maxlength="72" required></label>
-          <p class="hint">至少 10 个字符。修改后其他已登录的会话会退出。</p>
+          
           <div class="row-actions"><button type="submit">修改密码</button></div>
         </form>
       </div>
-      <p id="acct-sso-hint" class="hint spaced-hint" hidden>SSO 账号的密码在身份提供方修改；角色和环境按 <code>oidc.groups</code> 在每次登录时更新。</p>
+      <p id="acct-sso-hint" class="callout" hidden>SSO 账号的密码在身份提供方修改；角色和环境按 <code>oidc.groups</code> 在每次登录时更新。</p>
     </div>
     <div class="output-stack">
       <div class="card">
@@ -29,9 +29,10 @@
           <label class="field">有效期 <select id="token-ttl"><option value="30">30 天</option><option value="90" selected>90 天</option><option value="180">180 天</option><option value="366">1 年</option><option value="0">不过期</option></select></label>
           <button type="submit">签发</button>
         </form>
-        <p class="hint">名称会作为 Agent 名记入审计，建议用调用方的名字。</p>
+        
         <div id="token-secret" class="secret" hidden>
-          <div class="secret-head"><b>新令牌</b><span class="hint">只显示这一次，请立即保存</span></div>
+          <div class="secret-head"><b>新令牌</b></div>
+          <p class="secret-note">只显示这一次，请立即保存。</p>
           <div class="secret-row"><code id="token-secret-value"></code><button id="token-copy" type="button" class="secondary">复制</button></div>
         </div>
       </div>

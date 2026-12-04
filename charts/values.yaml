@@ -1,5 +1,5 @@
 # Production defaults. Supply your built image, TLS Secrets, trust bundle,
-# PostgreSQL/Redis credentials and issuer RBAC before installing.
+# PostgreSQL/Redis credentials before installing.
 # Start with examples/production/README.md for direct Helm commands.
 image:
   repository: registry.example.invalid/airlock
@@ -8,7 +8,7 @@ image:
 imagePullSecrets: []
 replicaCount: 2
 serviceAccount:
-  name: airlock-token-issuer
+  name: airlock
 serverTls:
   enabled: true
 extraVolumes:
@@ -18,26 +18,12 @@ extraVolumes:
 - name: trust
   configMap:
     name: airlock-trust
-- name: issuer
-  projected:
-    sources:
-    - serviceAccountToken:
-        path: token
-        expirationSeconds: 3600
-    - configMap:
-        name: kube-root-ca.crt
-        items:
-        - key: ca.crt
-          path: ca.crt
 extraVolumeMounts:
 - name: listener-tls
   mountPath: /etc/airlock-tls
   readOnly: true
 - name: trust
   mountPath: /etc/airlock-trust
-  readOnly: true
-- name: issuer
-  mountPath: /var/run/airlock-issuer
   readOnly: true
 topologySpreadConstraints:
 - maxSkew: 1
@@ -83,9 +69,6 @@ config:
       global: 100
       maxCallsPerSession: 1000
       repeatFailureLimit: 3
-    secrets:
-      exec:
-        k8s-ro: [/opt/airlock/bin/token-helper.sh, k8s-ro, 10m]
     telemetry: true
   upstreams.yaml: |
     # Fixed service names and certificate SANs; override in your site copy if needed.
@@ -115,7 +98,6 @@ config:
         scope: namespace
         roles: [observer, sre]
         paramLocks: {namespace: orders}
-        secretRef: exec:k8s-ro
         timeoutSeconds: 20
         retries: 1
         concurrency: 8
@@ -134,21 +116,6 @@ config:
         ratePerSecond: 2
         maxBytes: 262144
         maxLines: 300
-  issuer-kubeconfig.yaml: |
-    apiVersion: v1
-    kind: Config
-    clusters:
-      - name: in-cluster
-        cluster:
-          server: https://kubernetes.default.svc
-          certificate-authority: /var/run/airlock-issuer/ca.crt
-    users:
-      - name: issuer
-        user: {tokenFile: /var/run/airlock-issuer/token}
-    contexts:
-      - name: issuer
-        context: {cluster: in-cluster, user: issuer, namespace: mcp-system}
-    current-context: issuer
 existingSecret: airlock-runtime
 bundleKeySecret: ''
 env: []

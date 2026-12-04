@@ -2,7 +2,7 @@
   <div class="page-head">
     <div>
       <h1>运行观测</h1>
-      <p id="status-meta">上游健康、熔断、描述漂移暂停与 stdio 脱敏 stderr。</p>
+      <p>上游连接、熔断和暂停状态，以及 stdio 上游的错误输出（已脱敏）。</p>
     </div>
     <div class="toolbar">
       <div class="live-group">
@@ -15,7 +15,7 @@
     <table><thead><tr><th>Upstream</th><th>传输</th><th>健康</th><th>熔断</th><th>漂移</th><th>指纹</th><th></th></tr></thead><tbody id="upstreams"></tbody></table>
   </div>
   <div id="stderr" class="card stderr-card" hidden>
-    <div class="card-head"><h2><span class="stream-dot"></span>stderr</h2><span id="stderr-meta" class="hint"></span></div>
+    <div class="card-head"><h2><span class="stream-dot"></span>stderr</h2></div>
     <pre id="stderr-log" class="code log"></pre>
   </div>
 </section>

@@ -76,6 +76,10 @@ type Principal struct {
 	// EphemeralSession: SessionID lives for one request only (stateless HTTP
 	// without a session header), so it cannot carry per-session counters.
 	EphemeralSession bool
+	// ConsoleURL is the management console as this caller reaches the
+	// gateway (empty when no console is served); plan results link to it
+	// when approval.reviewUrl is not set.
+	ConsoleURL string
 }
 
 // Obligations are emitted by policy and enforced by the data plane.

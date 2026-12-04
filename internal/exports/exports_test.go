@@ -3,6 +3,8 @@ package exports
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	"airlock/internal/broker"
@@ -134,18 +136,29 @@ func lockedSpec(mode string) Spec {
 	}
 }
 
-func TestParamLocksSchemaConst(t *testing.T) {
+func TestParamLocksHiddenFromAgents(t *testing.T) {
 	catalog, err := Compile(lockedSpec(""))
 	if err != nil {
 		t.Fatal(err)
 	}
 	b, _ := catalog.Lookup(KindTool, "k8s.pods_list")
-	property := b.Meta.InputSchema["properties"].(map[string]any)["namespace"].(map[string]any)
-	if property["const"] != "production" || property["default"] != nil || property["type"] != "string" || b.Meta.ParamLockMode != broker.ParamLockReject {
-		t.Fatalf("lock not reflected in the exposed schema: %v mode=%q", property, b.Meta.ParamLockMode)
+	if b.Meta.ParamLockMode != broker.ParamLockReject {
+		t.Fatalf("default mode = %q", b.Meta.ParamLockMode)
 	}
-	if exposed := b.Exposed().InputSchema["properties"].(map[string]any)["namespace"].(map[string]any); exposed["const"] != "production" {
-		t.Fatalf("agents do not see const: %v", exposed)
+	exposed := b.Exposed().InputSchema
+	required, _ := exposed["required"].([]string)
+	if _, shown := exposed["properties"].(map[string]any)["namespace"]; shown || slices.Contains(required, "namespace") {
+		t.Fatalf("agents still see the locked argument: %v", exposed)
+	}
+	if _, kept := exposed["properties"].(map[string]any)["limit"]; !kept {
+		t.Fatalf("unlocked argument hidden: %v", exposed)
+	}
+	// Calls are still validated against the locked value.
+	if err := b.Validate(map[string]any{"namespace": "production"}); err != nil {
+		t.Fatalf("locked value rejected: %v", err)
+	}
+	if err := b.Validate(map[string]any{"namespace": "kube-system"}); err == nil {
+		t.Fatal("schema accepted a value other than the lock")
 	}
 	unlocked := lockedSpec("")
 	unlocked.Tools[0].ParamLocks = nil
@@ -207,5 +220,19 @@ func TestParamLocksEnforcedBeforePolicy(t *testing.T) {
 				t.Fatalf("override mode did not overwrite: %v %v", seen, err)
 			}
 		}
+	}
+}
+
+// A lock the schema names outside properties and required cannot be hidden.
+func TestParamLocksReferencedElsewhereRejected(t *testing.T) {
+	spec := lockedSpec("")
+	spec.Tools[0].InputSchema["dependentRequired"] = map[string]any{"limit": []any{"namespace"}}
+	if _, err := Compile(spec); err == nil || !strings.Contains(err.Error(), "dependentRequired") {
+		t.Fatalf("err = %v", err)
+	}
+	spec = lockedSpec("")
+	spec.Tools[0].InputSchema["anyOf"] = []any{map[string]any{"required": []any{"limit"}}}
+	if _, err := Compile(spec); err != nil {
+		t.Fatalf("unrelated anyOf rejected: %v", err)
 	}
 }

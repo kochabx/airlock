@@ -7,7 +7,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// TestParamLocksEndToEnd: a declared lock shows up as const in tools/list,
+// TestParamLocksEndToEnd: a locked argument is hidden from tools/list,
 // a foreign value is rejected (reject) or overwritten (override), and the
 // upstream and the audit log see the effective arguments.
 func TestParamLocksEndToEnd(t *testing.T) {
@@ -48,9 +48,8 @@ func TestParamLocksEndToEnd(t *testing.T) {
 	for _, tool := range tools.Tools {
 		schema, _ := tool.InputSchema.(map[string]any)
 		properties, _ := schema["properties"].(map[string]any)
-		namespace, _ := properties["namespace"].(map[string]any)
-		if namespace["const"] != "orders" {
-			t.Errorf("%s: namespace not const in tools/list: %v", tool.Name, schema)
+		if _, shown := properties["namespace"]; shown {
+			t.Errorf("%s: locked namespace shown in tools/list: %v", tool.Name, schema)
 		}
 	}
 	call := func(name string, args map[string]any) *mcp.CallToolResult {

@@ -34,6 +34,8 @@ const (
 	redisPrefix    = "airlock:"
 	// planExpirySweep is how often plans past their expiry are announced.
 	planExpirySweep = 30 * time.Second
+	// auditPruneSweep is how often audit events past retention are deleted.
+	auditPruneSweep = time.Hour
 	// shortTimeout bounds small housekeeping I/O: an alert write, a
 	// metrics server shutdown, a retry pause.
 	shortTimeout = 5 * time.Second
@@ -74,6 +76,12 @@ type Gateway struct {
 	cfg controlplane.Config
 	// sql is the approval database (nil with the memory store).
 	sql *approval.SQL
+	// Audit receives events raised outside the call pipeline (console
+	// actions, alerts); it includes AuditLog.
+	Audit audit.Sink
+	// AuditLog keeps audit events in the approval database for console
+	// search (nil with the memory store).
+	AuditLog *audit.Store
 	// ToolReviews holds console-reviewed tool descriptors (LockConsole mode).
 	ToolReviews *exports.ReviewStore
 	exports     exportsState
@@ -145,12 +153,22 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	gw.Plane.Logger = logger
 	gw.Plane.Build = gw.rebuild
 	gw.Plane.OnDiscard = func(s *controlplane.Snapshot[*runtime]) { gw.discard(s.Value) }
+	gw.published(initial)
 
 	if err := gw.setupPolicy(ctx, plugins); err != nil {
 		return nil, err
 	}
 	if err := gw.setupState(ctx); err != nil {
 		return nil, err
+	}
+	gw.Audit = sink
+	if gw.sql != nil {
+		if gw.AuditLog, err = audit.OpenStore(ctx, gw.sql.DB(), gw.sql.Dialect()); err != nil {
+			return nil, err
+		}
+		sink = audit.Sinks{sink, gw.AuditLog}
+		gw.Audit = sink
+		gw.alerts.Store(alertSink{sink})
 	}
 	if err := gw.setupSecrets(); err != nil {
 		return nil, err
@@ -175,6 +193,7 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 		// Nothing below can fail, so the old runtime is retired only once the
 		// new one is certainly live.
 		gw.activate(next.Value)
+		gw.published(next.Value)
 		for _, s := range gw.servers {
 			s.Sync(gw.promptArguments)
 		}

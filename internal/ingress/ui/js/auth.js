@@ -51,7 +51,7 @@ export async function refreshSSO() {
     $("me-avatar").className = av.className;
     $("me-avatar").textContent = av.textContent;
     $("me-name").textContent = me.subject;
-    $("me-roles").textContent = (me.roles || []).join(" · ");
+    $("me-toggle").title = (me.roles || []).join(" · ");
     $("enroll-qr").removeAttribute("src");
     $("enroll-secret").textContent = "";
     $("auth").hidden = true;

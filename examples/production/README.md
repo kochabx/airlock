@@ -2,19 +2,23 @@
 
 这是默认生产入口。部署三个 Helm release：`airlock`、`kubernetes-mcp`、`prometheus-mcp`。默认仅查询 `orders` 命名空间的 Pod/事件与一个 Prometheus 后端，不开放执行命令、Secret、写资源或 Prometheus 管理接口。工具描述审核通过后才对 Agent 可见。
 
-配置使用真实的 Kubernetes Service DNS、挂载路径、投射身份和 TokenRequest 流程。你只需提供自己环境的镜像版本、数据库连接、后端 URL、CA 和证书。示例不附带任何可用凭据，也没有预设你的集群地址。所有命令从仓库根目录执行。
+配置使用 Kubernetes Service DNS 和挂载路径，Kubernetes MCP 自行管理集群身份。你只需提供自己环境的镜像版本、数据库连接、后端 URL、CA 和证书。示例不附带任何可用凭据，也没有预设你的集群地址。所有命令从仓库根目录执行。
+
+
+已有 Kubernetes MCP 时，直接修改 `.local/production/upstreams.yaml` 中的 `k8s.endpoint` 为实际 HTTPS MCP 地址，并配置其 CA。跳过 Kubernetes MCP 安装步骤，保留其现有集群身份配置。若 MCP 入口需要 Bearer 认证，在该 upstream 添加 `secret: "${K8S_MCP_TOKEN}"`，并将 `K8S_MCP_TOKEN` 写入 `airlock-runtime` 使用的 runtime.env 后更新 Secret、滚动重启 Airlock。入口认证与集群身份分别由 MCP 配置。导出规则和 upstream 的集群凭据由 MCP 管理。
+
 
 ## 1. 基础设施与参数
 
 需要：
 
-- Kubernetes 及支持 NetworkPolicy 的 CNI；两台可调度节点供 airlock 分散部署。部署机安装支持 OCI 的 Helm 3、kubectl、jq、Docker 和 openssl。
+- Kubernetes 及支持 NetworkPolicy 的 CNI；两台可调度节点供 airlock 分散部署。部署机安装支持 OCI 的 Helm 3、kubectl、Docker 和 openssl。
 - 可用的生产 PostgreSQL 和启用 TLS、认证的 Redis。使用托管服务或已有运维体系提供备份、恢复与监控。本例不把无备份的单 Pod 数据库当作生产依赖。
 - 一个 Prometheus HTTP API；默认使用 HTTPS，地址在 `site.env` 的 `PROMETHEUS_URL` 修改。
 - 由可信 CA 签发的三组 TLS 证书及 CA trust bundle；可使用企业 PKI 或 cert-manager，私钥不得提交 Git。
-- 部署管理员拥有创建命名空间、RBAC 和相关资源的权限。运行中的 airlock 只持有为 `k8s-ro` 签发短 Token 的权限。
+- 部署管理员拥有创建命名空间、RBAC 和相关资源的权限。运行中的 airlock 通过 MCP 访问工具，集群权限授予 MCP 的身份。
 
-固定命名空间为 `airlock`、`mcp-system`、`orders`；修改时必须同步更改 RBAC、DNS、NetworkPolicy、助手和参数锁，不能只改 `helm -n`。
+固定命名空间为 `airlock`、`mcp-system`、`orders`；修改时必须同步更改 RBAC、DNS、NetworkPolicy 和参数锁，不能只改 `helm -n`。
 
 证书 SAN：
 
@@ -38,23 +42,16 @@ cp examples/production/site.env.example .local/production/site.env
 
 `charts/` 仅包含本项目的 airlock Chart。Kubernetes MCP 和 Prometheus MCP 从上游 OCI 安装，完整 `helm upgrade --install --set ...` 命令见 [MCP 安装 README](../../deploy/mcp-servers/README.md)。已拉取核对 Kubernetes Chart `0.1.3` 与 Prometheus Chart `0.18.0`；版本升级前重新审核参数与镜像。Prometheus 使用同一项目迁移前的正式版发行渠道，不能将旧 Chart 直接配新版本镜像。
 
-## 2. 构建可签发短期 Token 的 airlock 镜像
+## 2. 构建 airlock 镜像
 
 ```bash
 set -euo pipefail
 source .local/production/site.env
-# BASE_TAG 固定为当前审核过的源码构建版本。
-export BASE_TAG='YOUR_REGISTRY/airlock-base:YOUR_SOURCE_BUILD_TAG'
-docker build -t "$BASE_TAG" .
-docker build -f examples/production/Dockerfile \
-  --build-arg AIRLOCK_IMAGE="$BASE_TAG" \
-  -t "$AIRLOCK_IMAGE_REPOSITORY:$AIRLOCK_IMAGE_TAG" .
+docker build -t "$AIRLOCK_IMAGE_REPOSITORY:$AIRLOCK_IMAGE_TAG" .
 docker push "$AIRLOCK_IMAGE_REPOSITORY:$AIRLOCK_IMAGE_TAG"
 ```
 
-扩展镜像安装 `kubectl` 和 `jq` 并包含 Token 助手；部署前检查 kubectl 与目标集群版本偏差在支持范围内，扫描并固定最终镜像构建产物。私有仓库拉取凭据使用平台已有的工作负载凭据机制或 Chart 的 `imagePullSecrets` 配置。
-
-airlock 使用 `airlock-token-issuer` 身份，只有它的投射 Token 可访问签发接口。每次调用新签发的 `k8s-ro` Token 使用 API 返回的真实过期时间；MCP Pod 本身没有集群凭据。助手显式指定 kubeconfig，不依赖被凭据执行器清空的环境变量。
+Kubernetes MCP 使用自己的 kubeconfig 或工作负载身份访问目标集群。Airlock 镜像直接使用仓库 Dockerfile 构建。
 
 ## 3. 准备 Secret 和信任配置
 
@@ -129,7 +126,6 @@ helm upgrade --install airlock ./charts \
   --set-file "config.airlock\.yaml=$SITE_DIR/airlock.yaml" \
   --set-file "config.upstreams\.yaml=$SITE_DIR/upstreams.yaml" \
   --set-file "config.exports\.yaml=$SITE_DIR/exports.yaml" \
-  --set-file "config.issuer-kubeconfig\.yaml=examples/production/helm/issuer-kubeconfig.yaml" \
   --wait --timeout 5m
 ```
 
@@ -167,7 +163,7 @@ Agent 使用 `https://airlock.airlock.svc.cluster.local:8080/mcp` 和自己的 A
 
 修改固定镜像或 Chart 版本后，使用完整 Helm 命令 dry-run、审核并重新安装，再同步下游描述。Secret 环境变量变更后滚动重启 airlock；修改 Prometheus backend Secret 后重启 Prometheus MCP，确认认证生效。回滚分别使用 `helm history` / `helm rollback`，数据库迁移和加密密钥的回滚兼容性需单独核对。
 
-默认不部署写身份。确需伸缩时，管理员单独审核并安装 [write-rbac.yaml](../../deploy/mcp-servers/kubernetes/write-rbac.yaml)、[admission-policy.yaml](../../deploy/mcp-servers/kubernetes/admission-policy.yaml)（Kubernetes 1.30+），将 Kubernetes MCP 安装命令的 `--set config.read_only=true` 改为 `false` 后完整重跑，再合并 [写规则片段](../snippets/k8s-write.yaml)。只开放 `resources_scale`，副本上限 20；请求者与审批者分离，先在受控工作负载上验证审批、执行和失败恢复。当前上游 `resources_scale` 没有原生 Dry-Run 参数，本例不伪造预演；若组织策略要求真实 Dry-Run，应保持写操作关闭，直到接入支持预演的工具。不能只凭配置加载成功即上线写入。
+写操作需要部署独立的 Kubernetes MCP 写实例，为其配置经过审核的最小写权限，再增加独立 upstream 与审批规则。只读 MCP 使用 `k8s-ro` 身份，写实例使用独立的 `k8s-rw` 身份。可参考 [write-rbac.yaml](../../deploy/mcp-servers/kubernetes/write-rbac.yaml) 中的伸缩 Role 和 RoleBinding，以及 [admission-policy.yaml](../../deploy/mcp-servers/kubernetes/admission-policy.yaml) 的限制，并核对写实例实际使用的身份。
 
 `policy/` 保留可选的 Rego 模板与测试；本基线使用内置策略，不自动加载这些业务授权样例。需要时通过审核后的签名 Bundle 启用。EKS MCP 与 Grafana 接入属于额外配置，不是本基线依赖，参见 [MCP 部署指南](../../deploy/mcp-servers/README.md) 与 [HTTP Grafana 配置](../http-grafana/)。
 

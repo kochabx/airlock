@@ -1,5 +1,6 @@
-import { $, badge, confirmAction, el, emptyRow, fmtTime, notify, row } from "./core.js";
+import { $, badge, el, emptyRow, fmtTime, notify, row } from "./core.js";
 import { api, guard } from "./api.js";
+import { askTOTP } from "./otp.js";
 
 // Tool review. Approvers accept the downstream descriptors that exposure
 // rules match; the detail panel shows a pending descriptor against the
@@ -84,17 +85,6 @@ function ruleCell(r) {
   return box;
 }
 
-export const pruneExports = guard(async () => {
-  const stale = reviews.filter((r) => !r.rule).length;
-  const count = stale ? "当前列表中有 " + stale + " 条未命中记录。\n" : "";
-  if (!await confirmAction("清理未命中规则的记录",
-    count + "此操作会删除所有未命中规则的审核记录。工具日后再次匹配规则时，需要重新审核。",
-    "确认清理")) return;
-  const res = await api("reviewer", "POST", "/exports/prune");
-  notify("已清理 " + res.removed + " 条未命中规则的记录");
-  await loadExports();
-});
-
 function syncSelection() {
   const candidates = reviews.filter(approvable);
   const all = $("export-select-all");
@@ -114,45 +104,39 @@ export function selectAllExports() {
   render();
 }
 
-function readTOTP() {
-  const totp = $("export-totp").value.trim();
-  if (!/^[0-9]{6}$/.test(totp)) throw new Error("批准需要 6 位 TOTP");
-  return totp;
-}
-
 export const approveSelected = guard(async () => {
   const picked = reviews.filter((r) => selected.has(r.id));
   if (!picked.length) return;
-  const totp = readTOTP();
   const flagged = picked.filter((r) => r.signals?.length);
-  if (flagged.length && !await confirmAction("确认批量批准",
-    "请先人工核对以下命中注入检测的工具描述：\n" + flagged.map(key).join("\n"),
-    "批准选中")) return;
-  const res = await api("reviewer", "POST", "/exports/approve", { ids: picked.map((r) => r.id), totp });
-  $("export-totp").value = "";
+  let description = "将批准以下 " + picked.length + " 个工具版本：\n" + picked.map(key).join("\n");
+  if (flagged.length) description += "\n\n⚠ 以下描述命中注入检测，请先人工核对：\n" + flagged.map((r) => key(r) + "（" + r.signals.join(", ") + "）").join("\n");
+  const res = await askTOTP("批准选中的工具", description,
+    (totp) => api("reviewer", "POST", "/exports/approve", { ids: picked.map((r) => r.id), totp }));
+  if (!res) return;
   selected.clear();
   const failed = Object.keys(res.failed || {}).length;
   let message = "已批准 " + res.approved.length + " 个工具";
-  if (failed) message += "；" + failed + " 个已不是待审核状态，已跳过";
+  if (failed) message += "；" + failed + " 个工具版本或审核状态已变化，已跳过";
   if (res.live === false) message += "；本副本重载失败，稍后自动生效";
-  notify(message, failed > 0);
   $("export-detail").hidden = true;
   await loadExports();
+  notify(message, failed > 0);
 });
 
 function action(r, kind, label) {
   const b = el("button", label, kind === "approve" ? "success" : "danger-outline");
   b.addEventListener("click", guard(async () => {
-    const body = {};
+    const path = "/exports/" + encodeURIComponent(r.id) + "/" + kind;
+    let res;
     if (kind === "approve") {
-      const totp = readTOTP();
-      if (r.signals?.length && !await confirmAction("确认批准 " + key(r),
-        "该描述命中注入检测（" + r.signals.join(", ") + "）。请先人工核对工具描述。",
-        "批准")) return;
-      body.totp = totp;
+      const description = r.signals?.length
+        ? "⚠ 该描述命中注入检测（" + r.signals.join(", ") + "），请先人工核对工具描述。"
+        : "批准后该版本会暴露给 Agent。";
+      res = await askTOTP("批准 " + key(r), description, (totp) => api("reviewer", "POST", path, { totp }));
+      if (!res) return;
+    } else {
+      res = await api("reviewer", "POST", path, {});
     }
-    const res = await api("reviewer", "POST", "/exports/" + encodeURIComponent(r.id) + "/" + kind, body);
-    $("export-totp").value = "";
     const done = kind === "approve" ? "已批准 " + key(r) : "已" + (r.state === "approved" ? "撤回 " : "拒绝 ") + key(r);
     notify(res && res.live === false ? done + "；本副本重载失败，稍后自动生效" : done);
     $("export-detail").hidden = true;
@@ -210,10 +194,3 @@ function showDetail(r) {
   $("export-detail").hidden = false;
   $("export-detail").scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
-
-export const discoverExports = guard(async () => {
-  const res = await api("reviewer", "POST", "/exports/discover");
-  const failed = Object.keys(res.failed || {});
-  notify("发现完成：新增待审核 " + (res.pending || 0) + " 个" + (failed.length ? "；不可达：" + failed.join(", ") : ""), failed.length > 0);
-  await loadExports();
-});

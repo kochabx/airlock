@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"airlock/internal/accounts"
 	"airlock/internal/broker"
@@ -236,7 +237,7 @@ func TestBatchApproveUsesOneCode(t *testing.T) {
 }
 
 // TestReviewRulesPruneAndSnapshot: review records carry the rule that
-// matches them, records no rule matches can be pruned, and a snapshot of
+// matches them, records no rule matches are pruned by discovery, and a snapshot of
 // the approved set moves to a fresh database (another environment).
 func TestReviewRulesPruneAndSnapshot(t *testing.T) {
 	dir, path := writeConfig(t, "rules:\n  - {name: ops-read, upstream: ops, match: [\"events_*\", \"pods_*\"], access: read, scope: upstream}\n")
@@ -252,7 +253,7 @@ func TestReviewRulesPruneAndSnapshot(t *testing.T) {
 			t.Fatalf("%s: rule context %+v", r.Tool, r.Rule)
 		}
 	}
-	snap, err := gw.ExportSnapshot(t.Context())
+	snap, err := ExportSnapshot(t.Context(), gw.ToolReviews)
 	if err != nil || len(snap.Reviews) != len(reviews) {
 		t.Fatalf("snapshot: %d %v", len(snap.Reviews), err)
 	}
@@ -264,18 +265,19 @@ func TestReviewRulesPruneAndSnapshot(t *testing.T) {
 	if _, err := gw.Plane.Reload(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	// Discovery (here run directly; the reload also requests one) deletes the
+	// records no rule matches any more, without anyone pruning by hand.
+	if _, err := gw.DiscoverExports(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	reviews, _ = gw.ListExports(t.Context(), "")
-	unmatched := 0
 	for _, r := range reviews {
 		if r.Rule == nil {
-			unmatched++
+			t.Fatalf("%s/%s outside every rule was not pruned", r.Upstream, r.Tool)
 		}
 	}
-	if unmatched == 0 {
-		t.Fatal("records outside every rule not flagged")
-	}
-	if removed, err := gw.PruneExports(t.Context()); err != nil || removed != unmatched {
-		t.Fatalf("pruned %d of %d: %v", removed, unmatched, err)
+	if len(reviews) == 0 {
+		t.Fatal("records the narrowed rule still matches were pruned too")
 	}
 
 	// Another environment: plan, then approve the snapshot.
@@ -321,5 +323,88 @@ func TestReviewRulesPruneAndSnapshot(t *testing.T) {
 	snap.Reviews[0].Descriptor.Description = "edited"
 	if _, err := ImportSnapshot(t.Context(), store, snap, cfg.Rules, ImportApprove, "x"); err == nil {
 		t.Fatal("edited snapshot imported")
+	}
+}
+
+// waitPending waits until the review store holds want pending descriptors.
+func waitPending(t *testing.T, gw *Gateway, want int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		pending, err := gw.ListExports(t.Context(), "pending")
+		if err == nil && len(pending) == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pending = %d (%v), want %d", len(pending), err, want)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestWatchedUpstreamRecordsAtStart: an upstream with no approved tool yet
+// is still connected, and what its rules match waits for review at once.
+func TestWatchedUpstreamRecordsAtStart(t *testing.T) {
+	_, path := writeConfig(t, "rules:\n  - {upstream: ops, match: [\"events_*\"], access: read, scope: upstream}\n")
+	t.Setenv("AIRLOCK_TEST_DESCRIPTION", "Fixture tool.")
+	gw, _, _ := start(t, path)
+	waitPending(t, gw, 1) // events_list, recorded by the live connector
+}
+
+// TestChangedToolRecordedFromLiveSession: when a served upstream changes a
+// tool (and sends tools/list_changed), the live connector records the new
+// version for review; no separate discovery run is involved.
+func TestChangedToolRecordedFromLiveSession(t *testing.T) {
+	_, path := writeConfig(t, "rules:\n  - {upstream: ops, match: [\"pods_*\", \"mutate\"], access: read, scope: upstream}\n")
+	t.Setenv("AIRLOCK_TEST_DESCRIPTION", "Fixture tool.")
+	approveAll(t, path)
+	gw, session, _ := start(t, path)
+	waitPending(t, gw, 0)
+	if _, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ops.mutate", Arguments: map[string]any{}}); err != nil {
+		t.Fatal(err)
+	}
+	waitPending(t, gw, 1) // pods_get, mutated
+}
+
+// TestReloadRecordsNewRuleMatches: a reload that widens the rules records
+// what they now match, with no discovery run.
+func TestReloadRecordsNewRuleMatches(t *testing.T) {
+	_, path := writeConfig(t, "rules:\n  - {upstream: ops, match: [\"events_*\"], access: read, scope: upstream}\n")
+	t.Setenv("AIRLOCK_TEST_DESCRIPTION", "Fixture tool.")
+	gw, _, _ := start(t, path)
+	waitPending(t, gw, 1)
+	rules := filepath.Join(filepath.Dir(path), "exports.yaml")
+	if err := os.WriteFile(rules, []byte("rules:\n  - {upstream: ops, match: [\"events_*\", \"pods_*\"], access: read, scope: upstream}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gw.Plane.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitPending(t, gw, 3) // + pods_get, pods_list_in_namespace
+}
+
+// TestRejectedReloadKeepsReviews: a reload that fails leaves tool review on
+// the live configuration, so records it still serves are not pruned.
+func TestRejectedReloadKeepsReviews(t *testing.T) {
+	dir, path := writeConfig(t, "rules:\n  - {upstream: ops, match: [\"events_*\", \"pods_*\"], access: read, scope: upstream}\n")
+	approveAll(t, path)
+	gw, _, _ := start(t, path)
+	before, _ := gw.ListExports(t.Context(), "approved")
+	// Narrower rules plus a lock its schema refuses: the files load, but the
+	// runtime does not compile, so the reload is rejected.
+	bad := "rules:\n  - {upstream: ops, match: [\"events_*\"], access: read, scope: upstream, paramLocks: {namespace: [1, 2]}}\n"
+	if err := os.WriteFile(filepath.Join(dir, "exports.yaml"), []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gw.Plane.Reload(t.Context()); err == nil {
+		t.Fatal("reload with an invalid lock was accepted")
+	}
+	time.Sleep(300 * time.Millisecond) // give a wrongly triggered prune time to run
+	if _, err := gw.DiscoverExports(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := gw.ListExports(t.Context(), "approved")
+	if len(after) != len(before) {
+		t.Fatalf("rejected reload pruned approved records: %d -> %d", len(before), len(after))
 	}
 }

@@ -79,6 +79,9 @@ func (h HTTP) mountData(engine *gin.Engine) {
 		principal := c.MustGet(principalCtxKeyName).(broker.Principal)
 		principal.SessionID = sessionID(c.Request, principal)
 		principal.EphemeralSession = !sessionValue.MatchString(c.Request.Header.Get(SessionHeader))
+		if h.UI {
+			principal.ConsoleURL = consoleURL(c.Request)
+		}
 		r := c.Request.WithContext(context.WithValue(c.Request.Context(), principalCtxKey{}, principal))
 		// Replace the credential so it never travels further than this check.
 		r.Header.Set("Authorization", "Bearer authenticated")
@@ -94,4 +97,17 @@ func sessionID(r *http.Request, p broker.Principal) string {
 		return p.Subject + "/" + value
 	}
 	return p.Subject + "/request-" + uuid.NewV7().String()
+}
+
+// consoleURL is the console address on the origin the request reached:
+// https when TLS ends here or at a proxy that says so.
+func consoleURL(r *http.Request) string {
+	if r.Host == "" || strings.ContainsAny(r.Host, "/?#@\\ ") {
+		return ""
+	}
+	scheme := "http"
+	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+		scheme = "https"
+	}
+	return (&url.URL{Scheme: scheme, Host: r.Host, Path: "/ui/"}).String()
 }

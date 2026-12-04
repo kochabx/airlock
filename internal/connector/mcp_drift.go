@@ -12,7 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Descriptor pins: fingerprint verification, background sweeps and the
+// Descriptor pins: fingerprint verification, event-driven checks and the
 // drift pause that stops calls to a tool whose schema changed.
 
 // currentPins returns the pins in force.
@@ -95,34 +95,6 @@ func (s *MCP) verify(ctx context.Context, session *mcp.ClientSession, force bool
 	return err
 }
 
-// sweep re-checks pins in the background so drift is caught even when no
-// call arrives and the downstream sends no list_changed notification.
-func (s *MCP) sweep() {
-	interval := s.checkInterval() * 2
-	if interval <= 0 {
-		interval = 2 * defaultSchemaCheck
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-s.done:
-			return
-		case <-ticker.C:
-			if len(s.currentPins()) == 0 {
-				continue
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
-			if session, err := s.connect(ctx); err == nil {
-				if err := s.verify(ctx, session, true); err != nil && s.Logger != nil {
-					s.Logger.Warn("background schema check failed", "upstream", s.Name, "error", err)
-				}
-			}
-			cancel()
-		}
-	}
-}
-
 var ErrSchemaDrift = errors.New("downstream tool schema changed")
 
 // SchemaHashes returns the full-descriptor fingerprint of every pinned tool.
@@ -137,24 +109,37 @@ func (s *MCP) SchemaHashes(ctx context.Context) (map[string]string, error) {
 // schemaHashes fingerprints name, description, annotations and both schemas of
 // each pinned tool, and pauses any tool whose fingerprint no longer matches.
 func (s *MCP) schemaHashes(ctx context.Context, session *mcp.ClientSession) (map[string]string, error) {
+	hashes, _, err := s.readTools(ctx, session, false)
+	return hashes, err
+}
+
+func (s *MCP) readTools(ctx context.Context, session *mcp.ClientSession, collect bool) (map[string]string, []broker.Descriptor, error) {
 	hashes := map[string]string{}
 	pins := s.currentPins()
+	var all []broker.Descriptor
 	for tool, err := range session.Tools(ctx, nil) {
 		if err != nil {
 			if s.broken(err) {
 				s.invalidate(session, err)
 			}
-			return nil, err
+			return nil, nil, err
 		}
-		if pins[tool.Name] == "" {
+		if pins[tool.Name] == "" && !collect {
 			continue
 		}
 		descriptor, err := Describe(tool)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if hashes[tool.Name], err = broker.Fingerprint(descriptor); err != nil {
-			return nil, err
+		sum, err := broker.Fingerprint(descriptor)
+		if err != nil {
+			return nil, nil, err
+		}
+		if pins[tool.Name] != "" {
+			hashes[tool.Name] = sum
+		}
+		if collect {
+			all = append(all, descriptor)
 		}
 	}
 	for tool, expected := range pins {
@@ -173,7 +158,7 @@ func (s *MCP) schemaHashes(ctx context.Context, session *mcp.ClientSession) (map
 			}
 		}
 	}
-	return hashes, nil
+	return hashes, all, nil
 }
 
 // Describe converts a downstream MCP tool into a capability descriptor.

@@ -1,4 +1,4 @@
-import { $, el } from "./core.js";
+import { $, el, fmtTime } from "./core.js";
 import { api } from "./api.js";
 import { hasCredentials } from "./auth.js";
 
@@ -12,7 +12,7 @@ export function renderGateway(s) {
     live.className = "live unknown";
     $("gw-state").textContent = "未连接";
     $("gw-health").textContent = "需 Admin 令牌";
-    $("gw-version").textContent = "";
+    $("gw-health").title = "";
     return;
   }
   const ups = s.upstreams || [];
@@ -27,8 +27,9 @@ export function renderGateway(s) {
   live.className = "live " + state[0];
   $("gw-state").textContent = state[1];
   $("gw-health").replaceChildren(el("b", ok + "/" + ups.length), document.createTextNode(" 上游正常"));
-  $("gw-version").textContent = s.configVersion ? "cfg " + String(s.configVersion).slice(0, 8) : "";
-  $("gw-version").title = "配置 " + (s.configVersion || "—") + " · 策略 " + (s.policyVersion || "—");
+  // Versions are for troubleshooting: kept in the tooltip, not on the page.
+  $("gw-health").title = "配置 " + (s.configVersion || "—") + "\n策略 " + (s.policyVersion || "—") +
+    (s.loaded ? "\n加载于 " + fmtTime(s.loaded) : "");
 }
 
 // gatewayDenied stops background polling after a rejected call until the

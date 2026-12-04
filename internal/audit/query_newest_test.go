@@ -1,0 +1,66 @@
+package audit
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/jsontext"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+// SearchNewest agrees with a full forward scan for every chunk size,
+// including chunks smaller than one line, and stops early when it can.
+func TestSearchNewestMatchesForwardScan(t *testing.T) {
+	var file bytes.Buffer
+	sink := &Chained{Writer: &file}
+	now := time.Now().UTC()
+	for i := range 40 {
+		tool := "k8s.list"
+		if i%3 == 0 {
+			tool = "k8s.scale"
+		}
+		if err := sink.Write(t.Context(), Event{Time: now.Add(time.Duration(i) * time.Second), TraceID: fmt.Sprintf("t-%02d", i), Tool: tool, Result: "denied"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file.WriteString("not json\n\n")
+	data := file.Bytes()
+	for _, limit := range []int{0, 1, 5, 100} {
+		q := Query{Tool: "k8s.scale", Limit: limit}
+		var want []string
+		_, _ = Search(bytes.NewReader(data), Query{Tool: "k8s.scale"}, func(e Event, _ jsontext.Value) error {
+			want = append(want, e.TraceID)
+			return nil
+		})
+		if limit > 0 && len(want) > limit {
+			want = want[len(want)-limit:]
+		}
+		for _, chunk := range []int64{7, 100, 64 << 10} {
+			searchChunk = chunk
+			got, err := SearchNewest(t.Context(), bytes.NewReader(data), int64(len(data)), q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ids []string
+			for _, e := range got {
+				ids = append(ids, e.TraceID)
+			}
+			if strings.Join(ids, ",") != strings.Join(want, ",") {
+				t.Fatalf("limit=%d chunk=%d: got %v want %v", limit, chunk, ids, want)
+			}
+		}
+	}
+	searchChunk = 64 << 10
+}
+
+// A cancelled search stops even when nothing matches.
+func TestSearchNewestHonoursCancel(t *testing.T) {
+	data := bytes.Repeat([]byte(`{"traceId":"x","tool":"a"}`+"\n"), 10000)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := SearchNewest(ctx, bytes.NewReader(data), int64(len(data)), Query{Tool: "never"}); err == nil {
+		t.Fatal("cancelled search returned no error")
+	}
+}

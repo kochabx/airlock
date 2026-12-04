@@ -2,7 +2,7 @@
   <div class="page-head">
     <div>
       <h1>账户管理</h1>
-      <p>用户账户用于登录和审批，服务账户用于通过 MCP 调用已授权的工具。</p>
+      <p>用户账户用于登录和审批，服务账户供 Agent 调用工具。</p>
     </div>
     <div class="toolbar"><button id="load-users" class="secondary">刷新</button></div>
   </div>
@@ -14,7 +14,6 @@
           <button id="user-kind-user" type="button" role="radio" class="on" aria-checked="true">用户账户</button>
           <button id="user-kind-service" type="button" role="radio" aria-checked="false">服务账户</button>
         </div>
-        <span id="user-kind-hint" class="hint">用户账户用于登录控制台和审批；服务账户只通过 API Token 调用已授权的工具。</span>
       </div>
       <div class="form-grid">
         <label class="field">用户名 <input id="user-name" maxlength="128" autocomplete="off" required></label>
@@ -23,12 +22,11 @@
       </div>
       <div class="field choice-field">角色 <div id="user-roles" class="choices" role="group" aria-label="角色"></div></div>
       <div class="field choice-field">环境 <div id="user-envs" class="choices" role="group" aria-label="环境"></div></div>
-      <div class="field choice-field">命名空间 <div id="user-namespaces" class="choices" role="group" aria-label="命名空间"></div><span class="hint">不选或选 * 表示不限制命名空间。</span></div>
+      <div class="field choice-field">命名空间（不选即不限） <div id="user-namespaces" class="choices" role="group" aria-label="命名空间"></div></div>
       <div class="form-grid choice-field">
         <label id="user-certs-field" class="field wide">mTLS 证书 CN（逗号分隔） <input id="user-certs" placeholder="sre-agent.prod"></label>
         <label class="choice toggle"><input id="user-disabled" type="checkbox"><span>禁用</span></label>
       </div>
-      <p id="service-profile-hint" class="hint" hidden>至少选择一个工具角色和一个环境。</p>
       <div id="service-no-roles" class="callout warn" hidden>
         <b>还没有可分配的工具角色</b>
         <p>服务账户只能持有工具角色，而当前配置的导出规则都没有声明 <code>roles</code>。在 <code>exports.yaml</code> 的规则里加上角色后重载网关，这里就会出现可选项：</p>
@@ -37,14 +35,14 @@
 match: [pods_list, pods_get]
 access: read
 roles: [sre]   # 只有持有 sre 的主体能看到这些工具</pre>
-        <p class="hint">注意：声明了 roles 的规则只对持有该角色的主体可见。</p>
       </div>
-      <p id="user-oidc-hint" class="hint" hidden>SSO 用户：角色、租户、环境和命名空间来自 oidc.groups，只能修改证书 CN、飞书 open_id 和禁用状态。</p>
+      <p id="user-oidc-hint" class="callout" hidden>SSO 用户：角色、租户、环境和命名空间来自 oidc.groups，只能修改证书 CN、飞书 open_id 和禁用状态。</p>
       <div class="card-foot"><button id="user-save" type="submit">保存</button></div>
     </form>
   </div>
   <div id="user-secret" class="card secret" hidden>
-    <div class="secret-head"><b id="user-secret-title">临时密码</b><span class="hint">只显示这一次；对方用它登录后必须修改密码并绑定 TOTP</span></div>
+    <div class="secret-head"><b id="user-secret-title">临时密码</b></div>
+    <p class="secret-note">只显示这一次；对方用它登录后必须修改密码并绑定 TOTP。</p>
     <div class="secret-row"><code id="user-secret-value"></code><button id="user-secret-copy" type="button" class="secondary">复制</button></div>
   </div>
   <div id="service-token-editor" class="card" hidden>
@@ -57,7 +55,7 @@ roles: [sre]   # 只有持有 sre 的主体能看到这些工具</pre>
       <div class="card-foot"><button type="submit">签发</button></div>
     </form>
     <div id="service-token-secret" class="secret" hidden>
-      <p class="hint">令牌只显示一次，请复制后保存到调用方。</p>
+      <p class="secret-note">令牌只显示这一次，请复制后保存到调用方。</p>
       <div class="secret-row"><code id="service-token-secret-value"></code><button id="service-token-copy" type="button" class="secondary">复制</button></div>
     </div>
   </div>
@@ -72,7 +70,7 @@ roles: [sre]   # 只有持有 sre 的主体能看到这些工具</pre>
     <table><thead><tr><th>账户</th><th>来源</th><th>角色</th><th>环境</th><th>TOTP</th><th>状态</th><th>操作</th></tr></thead><tbody id="user-list"></tbody></table>
   </div>
   <div class="card table-card">
-    <div class="card-head"><div><h2>全部 API Token</h2><p class="hint">用户在“我的账号”中签发，服务账户在上方“签发令牌”签发；吊销立即失效，删除同时移出列表。</p></div></div>
+    <div class="card-head"><h2>全部 API Token</h2></div>
     <table><thead><tr><th>属主</th><th>名称</th><th>创建</th><th>到期</th><th>最近使用</th><th>状态</th><th></th></tr></thead><tbody id="all-tokens"></tbody></table>
   </div>
 </section>

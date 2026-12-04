@@ -2,6 +2,7 @@ import { $, badge, el, emptyRow, fmtTime, list, notify, row, shortID, tags } fro
 import { checked, choices, fillSelect } from "./select.js";
 import { api, guard } from "./api.js";
 import { sso } from "./auth.js";
+import { askTOTP } from "./otp.js";
 
 // JIT grants. Anyone signed in with SSO requests windows for themselves,
 // choosing only what /access/options offers; reviewers approve below.
@@ -9,9 +10,7 @@ export let grantOptions = null;
 
 export const loadGrants = guard(async () => {
   const signedIn = Boolean(sso);
-  $("grant-signin").hidden = signedIn;
   $("grant-form").hidden = !signedIn;
-  $("grant-me").textContent = signedIn ? sso.subject : "—";
   const mine = $("my-grant-list");
   mine.replaceChildren();
   if (signedIn) {
@@ -65,10 +64,8 @@ export function renderGrantOptions(opts) {
     choices($("grant-namespaces"), [], "grant-namespace");
   } else if (open) {
     $("grant-ns-list").replaceChildren(...(k8s.namespaces || []).map((n) => { const o = el("option"); o.value = n; return o; }));
-    $("grant-ns-hint").textContent = "不受命名空间限制：可填任意合法名称，逗号分隔；不填则按 upstream 划定范围。";
   } else {
     choices($("grant-namespaces"), k8s.namespaces || [], "grant-namespace");
-    $("grant-ns-hint").textContent = "只能选择你被授权的命名空间。";
   }
   const noEnvironment = !opts.environments?.length;
   $("grant-empty").textContent = noWriteTools
@@ -87,14 +84,14 @@ export function grantButton(id, action, label) {
       await loadGrants();
       return;
     }
-    const totp = $("grant-totp").value.trim();
-    const body = {};
-    if (totp) {
-      if (!/^[0-9]{6}$/.test(totp)) throw new Error("TOTP 必须是 6 位数字");
-      body.totp = totp;
+    const path = "/grants/" + encodeURIComponent(id) + "/" + action;
+    if (action === "approve") {
+      const done = await askTOTP("批准 JIT 窗口", "批准后申请人在窗口有效期内可直接执行范围内的写操作。",
+        (totp) => api("reviewer", "POST", path, { totp }));
+      if (!done) return;
+    } else {
+      await api("reviewer", "POST", path, {});
     }
-    await api("reviewer", "POST", "/grants/" + encodeURIComponent(id) + "/" + action, body);
-    $("grant-totp").value = "";
     notify(action === "approve" ? "窗口已批准" : "窗口已吊销");
     await loadGrants();
   }));

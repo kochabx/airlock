@@ -14,6 +14,7 @@ import (
 
 	"airlock/internal/approval"
 	"airlock/internal/broker"
+	"airlock/internal/connector"
 	"airlock/internal/controlplane"
 	"airlock/internal/exports"
 )
@@ -27,13 +28,16 @@ import (
 // database whose discoveries are accepted at once.
 
 const (
-	defaultDiscoverInterval = 10 * time.Minute
 	// exportsPoll is how often a replica checks whether another replica
 	// changed the approved set.
 	exportsPoll = 15 * time.Second
+	// discoverParallel bounds how many upstreams one discovery run fetches
+	// at once.
+	discoverParallel = 8
 )
 
 type exportsState struct {
+	live atomic.Pointer[runtime]
 	// config is the latest loaded configuration (rules and upstreams).
 	config atomic.Pointer[controlplane.Config]
 	// revision is the approved-set revision the live runtime expanded.
@@ -108,30 +112,16 @@ func (gw *Gateway) expandFromStore(ctx context.Context, cfg *controlplane.Config
 	return nil
 }
 
-// watchExports discovers downstream tools on start and every
-// exportsDiscoverSeconds, and reloads when another replica's decision
-// changed the approved set.
+// watchExports reloads when another replica's decision changed the
+// approved set. Discovery is triggered separately by connector events.
 func (gw *Gateway) watchExports(ctx context.Context) {
-	interval := defaultDiscoverInterval
-	if s := gw.cfg.ExportsDiscoverSeconds; s > 0 {
-		interval = time.Duration(s) * time.Second
-	}
-	discover := func() {
-		if _, err := gw.DiscoverExports(ctx); err != nil && ctx.Err() == nil {
-			gw.logger.Warn("tool discovery failed", "error", err)
-		}
-	}
-	discover()
-	discoverTick, pollTick := time.NewTicker(interval), time.NewTicker(exportsPoll)
-	defer discoverTick.Stop()
-	defer pollTick.Stop()
+	poll := time.NewTicker(exportsPoll)
+	defer poll.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-discoverTick.C:
-			discover()
-		case <-pollTick.C:
+		case <-poll.C:
 			revision, err := gw.ToolReviews.Revision(ctx)
 			if err != nil || revision == gw.exports.revision.Load() {
 				continue
@@ -144,12 +134,85 @@ func (gw *Gateway) watchExports(ctx context.Context) {
 	}
 }
 
+// scanTools publishes observations only from connectors in the serving runtime.
+func (gw *Gateway) scanTools(name string, source *connector.MCP) func(context.Context, func() ([]broker.Descriptor, error)) error {
+	return func(ctx context.Context, read func() ([]broker.Descriptor, error)) error {
+		rt := gw.exports.live.Load()
+		if rt == nil || rt.downstreams[name] != source {
+			_, err := read() // Draining sessions still enforce their own pins.
+			return err
+		}
+		cfg := rt.config
+		if cfg == nil {
+			cfg = gw.exports.config.Load()
+		}
+		rules := rulesByUpstream(cfg.Rules)[name]
+		if len(rules) == 0 {
+			_, err := read()
+			return err
+		}
+		seq, err := gw.ToolReviews.BeginScan(ctx, name)
+		if err != nil {
+			return err
+		}
+		tools, err := read()
+		if err != nil {
+			return err
+		}
+		matched := slices.DeleteFunc(tools, func(d broker.Descriptor) bool {
+			return !slices.ContainsFunc(rules, func(r controlplane.Rule) bool { return r.Matches(d.Name) })
+		})
+		gw.exports.discovering.Lock()
+		defer gw.exports.discovering.Unlock()
+		if gw.exports.live.Load() != rt {
+			return nil
+		}
+		_, err = gw.ToolReviews.CommitScan(ctx, name, seq, matched, descriptorSignals, gw.exports.autoApprove)
+		return err
+	}
+}
+
+// published runs once a runtime is live. Tool review follows the
+// configuration actually serving: records no live rule matches are
+// deleted, and every connector reports its tools again for the live rules.
+func (gw *Gateway) published(rt *runtime) {
+	if gw.ToolReviews == nil {
+		return
+	}
+	if rt.config != nil {
+		gw.exports.config.Store(rt.config)
+	}
+	gw.exports.live.Store(rt)
+	rules := gw.exports.config.Load().Rules
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), startupTimeout)
+		defer cancel()
+		gw.exports.discovering.Lock()
+		defer gw.exports.discovering.Unlock()
+		if gw.exports.live.Load() != rt {
+			return
+		}
+		if removed, err := pruneReviews(ctx, rules, gw.ToolReviews); err != nil {
+			gw.logger.Warn("tool review prune failed", "error", err)
+		} else if removed > 0 {
+			gw.logger.Info("removed review records no rule matches", "count", removed)
+		}
+	}()
+	for _, source := range rt.downstreams {
+		if source.Discover != nil {
+			source.Rescan()
+		}
+	}
+}
+
 // Discovery reports one discovery run.
 type Discovery struct {
 	// Pending counts descriptors that now wait for review because of this run.
 	Pending int `json:"pending"`
 	// Approved counts descriptors accepted at once (development mode).
 	Approved int `json:"approved"`
+	// Pruned counts records deleted because no exposure rule matches them.
+	Pruned int `json:"pruned"`
 	// Failed maps unreachable upstreams to their error.
 	Failed map[string]string `json:"failed"`
 }
@@ -165,40 +228,64 @@ func (gw *Gateway) DiscoverExports(ctx context.Context) (Discovery, error) {
 	return Discover(ctx, *gw.exports.config.Load(), gw.ToolReviews, gw.logger, gw.exports.autoApprove)
 }
 
-// Discover connects to every upstream the rules reference and records each
-// matched descriptor. Unreachable upstreams are reported and skipped; what
-// they had approved stays exposed. autoApprove (development mode) accepts
-// new descriptors at once.
+// Discover first deletes the review records no rule matches any more, then
+// connects to every upstream the rules reference and records each matched
+// descriptor. Unreachable upstreams are reported and skipped; what they had
+// approved stays exposed. autoApprove (development mode) accepts new
+// descriptors at once.
 func Discover(ctx context.Context, cfg controlplane.Config, store *exports.ReviewStore, logger *slog.Logger, autoApprove bool) (Discovery, error) {
 	out := Discovery{Failed: map[string]string{}}
+	pruned, err := pruneReviews(ctx, cfg.Rules, store)
+	if err != nil {
+		return out, err
+	}
+	if out.Pruned = pruned; pruned > 0 {
+		logger.Info("tool discovery: removed review records no rule matches", "count", pruned)
+	}
 	byUpstream := rulesByUpstream(cfg.Rules)
-	for _, name := range slices.Sorted(maps.Keys(byUpstream)) {
-		tools, err := discoverUpstream(ctx, cfg.Upstreams[name], byUpstream[name])
+	names := slices.Sorted(maps.Keys(byUpstream))
+	// Upstreams are fetched in parallel, so one slow or unreachable upstream
+	// does not hold up the rest; records are written in a stable order.
+	fetched := make([]struct {
+		seq   int64
+		tools []controlplane.ReviewedTool
+		err   error
+	}, len(names))
+	var group sync.WaitGroup
+	slots := make(chan struct{}, discoverParallel)
+	for i, name := range names {
+		group.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			fetched[i].seq, fetched[i].err = store.BeginScan(ctx, name)
+			if fetched[i].err != nil {
+				return
+			}
+			fetched[i].tools, fetched[i].err = discoverUpstream(ctx, cfg.Upstreams[name], byUpstream[name])
+		})
+	}
+	group.Wait()
+	for i, name := range names {
+		tools, err := fetched[i].tools, fetched[i].err
 		if err != nil {
 			out.Failed[name] = err.Error()
 			logger.Warn("tool discovery: upstream unreachable", "upstream", name, "error", err)
 			continue
 		}
+		var descriptors []broker.Descriptor
 		for _, tool := range tools {
-			descriptor := tool.Descriptor()
-			signals := descriptorSignals(descriptor)
-			added, err := store.Record(ctx, name, descriptor, signals)
-			if err != nil {
-				return out, err
-			}
-			switch {
-			case !added:
-			case autoApprove:
-				if _, err := approveRecorded(ctx, store, name, tool.Name); err != nil {
-					return out, err
-				}
-				out.Approved++
-			default:
-				out.Pending++
-				logger.Warn("downstream tool waits for review", "upstream", name, "tool", tool.Name,
-					"sha256", tool.SHA256, "injectionSignals", signals)
-			}
+			descriptors = append(descriptors, tool.Descriptor())
 		}
+		count, err := store.CommitScan(ctx, name, fetched[i].seq, descriptors, descriptorSignals, autoApprove)
+		if err != nil {
+			return out, err
+		}
+		if autoApprove {
+			out.Approved += count
+		} else {
+			out.Pending += count
+		}
+
 	}
 	return out, nil
 }
@@ -232,18 +319,10 @@ func AnnotateRules(rules []controlplane.Rule, reviews []exports.Review) {
 	}
 }
 
-// PruneExports deletes review records that no exposure rule matches any
-// more: after a rule was narrowed or removed, they only clutter the list.
-// Approved ones were not exposed anyway, so nothing reloads.
-func (gw *Gateway) PruneExports(ctx context.Context) (int, error) {
-	if gw.ToolReviews == nil {
-		return 0, errors.New("tool review needs rules and an approval store")
-	}
-	return PruneReviews(ctx, gw.exports.config.Load().Rules, gw.ToolReviews)
-}
-
-// PruneReviews deletes the review records rules no longer match.
-func PruneReviews(ctx context.Context, rules []controlplane.Rule, store *exports.ReviewStore) (int, error) {
+// pruneReviews deletes the review records no exposure rule matches any more.
+// They are never exposed, so nothing reloads; if a rule matches the tool
+// again, its descriptor is recorded anew and waits for review.
+func pruneReviews(ctx context.Context, rules []controlplane.Rule, store *exports.ReviewStore) (int, error) {
 	all, err := store.List(ctx, "")
 	if err != nil {
 		return 0, err
@@ -335,21 +414,6 @@ func (gw *Gateway) reloadExports(ctx context.Context) error {
 		return fmt.Errorf("%w: %v", ErrReviewSaved, err)
 	}
 	return nil
-}
-
-// approveRecorded accepts the newest pending descriptor of one tool
-// (development mode only).
-func approveRecorded(ctx context.Context, store *exports.ReviewStore, upstream, tool string) (exports.Review, error) {
-	pending, err := store.List(ctx, exports.ReviewPending)
-	if err != nil {
-		return exports.Review{}, err
-	}
-	for _, r := range pending {
-		if r.Upstream == upstream && r.Tool == tool {
-			return store.Approve(ctx, r.ID, "development-mode")
-		}
-	}
-	return exports.Review{}, exports.ErrReviewNotFound
 }
 
 // OpenReviews opens the tool review table of cfg's approval database for

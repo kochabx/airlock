@@ -17,23 +17,3 @@ kind: RoleBinding
 metadata: {name: mcp-readonly, namespace: orders}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: mcp-readonly}
 subjects: [{kind: ServiceAccount, name: k8s-ro, namespace: mcp-system}]
----
-apiVersion: v1
-kind: ServiceAccount
-metadata: {name: airlock-token-issuer, namespace: airlock}
-automountServiceAccountToken: false
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata: {name: mcp-token-issuer, namespace: mcp-system}
-rules:
-  - apiGroups: [""]
-    resources: [serviceaccounts/token]
-    resourceNames: [k8s-ro]
-    verbs: [create]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata: {name: mcp-token-issuer, namespace: mcp-system}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: mcp-token-issuer}
-subjects: [{kind: ServiceAccount, name: airlock-token-issuer, namespace: airlock}]

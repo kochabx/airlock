@@ -20,7 +20,8 @@ type AuditQuery struct {
 	Limit   int    `form:"limit" binding:"omitempty,min=1,max=500"`
 }
 
-// ErrAuditUnsearchable means no local audit file is configured.
+// ErrAuditUnsearchable means neither a database audit log nor a local
+// audit file is available.
 var ErrAuditUnsearchable = errors.New("audit log is not searchable on this gateway")
 
 // Request contracts, validated by ShouldBind.

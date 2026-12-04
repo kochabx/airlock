@@ -34,6 +34,9 @@ type runtime struct {
 	controls    map[string]*control // by binding name
 	prompts     map[string]*mcp.Prompt
 	pins        map[string]map[string]string // MCP backend -> tool -> fingerprint
+	// config is the configuration this runtime serves (before plugins), so
+	// tool review follows what is live, never a reload that failed.
+	config *controlplane.Config
 	// started are backends this generation created; retired are backends of
 	// the previous generation it no longer uses.
 	started, retired []string
@@ -134,6 +137,19 @@ func (gw *Gateway) build(
 			rt.pins[server][b.DownstreamID] = b.PinnedSHA256
 		}
 	}
+	// Servers that rules reference but no approved tool uses yet are watched
+	// for review only: their tools are recorded, none is exposed, and being
+	// unreachable does not fail the build.
+	watched := map[string]bool{}
+	if gw.ToolReviews != nil {
+		for _, r := range cfg.Rules {
+			for _, server := range r.Upstreams() {
+				if !used[server] {
+					watched[server], used[server] = true, true
+				}
+			}
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(used)) {
 		settings := cfg.Upstreams[name]
 		rt.upstreams[name] = settings
@@ -142,6 +158,10 @@ func (gw *Gateway) build(
 			if err := gw.reuse(ctx, rt, prev, name, bindings); err != nil {
 				return nil, fmt.Errorf("upstream %q: %w", name, err)
 			}
+			continue
+		}
+		if watched[name] {
+			gw.watchMCP(ctx, rt, name, settings, pluginBackends)
 			continue
 		}
 		if err := gw.startMCP(ctx, rt, name, settings, pluginBackends, bindings); err != nil {
@@ -214,18 +234,7 @@ func (gw *Gateway) startMCP(
 	pluginBackends map[string]plugin.Loaded,
 	bindings []exports.Binding,
 ) error {
-	source := connector.NewMCP(upstreamSettings(settings))
-	source.OnDrift = gw.driftAlert(name)
-	source.Name, source.Drift = name, gw.drift
-	// stdio stderr is scrubbed with the default egress DLP before it is
-	// logged or kept for `airlock status`.
-	source.Logger, source.Scrub = gw.logger, func(line string) string { return gw.egress.ScrubLine(line) }
-	if p, ok := pluginBackends[name]; ok {
-		source.Secrets = p.Secrets
-		if settings.Transport == broker.TransportStdio {
-			source.PluginEnv = p.Secrets
-		}
-	}
+	source := gw.newMCP(name, settings, pluginBackends)
 	source.SchemaPins = maps.Clone(rt.pins[name])
 	if source.SchemaPins == nil {
 		source.SchemaPins = map[string]string{}
@@ -239,7 +248,7 @@ func (gw *Gateway) startMCP(
 	rt.downstreams[name] = source
 	rt.started = append(rt.started, name)
 	tools, err := source.ListTools(startup)
-	if err == nil && len(source.SchemaPins) > 0 {
+	if err == nil && (len(source.SchemaPins) > 0) {
 		// A descriptor that no longer matches its pin pauses the upstream
 		// (schemaHashes alerts and shares the drift mark) instead of failing
 		// startup: the gateway stays up, so the console can review the new
@@ -272,6 +281,43 @@ func (gw *Gateway) startMCP(
 	}
 	rt.readers[name], rt.writers[name] = source, source
 	return gw.discoverPrompts(ctx, rt, name, source, bindings)
+}
+
+// newMCP builds the connector for one MCP server. Discovery uses the serving runtime’s exposure rules.
+func (gw *Gateway) newMCP(name string, settings controlplane.Upstream, pluginBackends map[string]plugin.Loaded) *connector.MCP {
+	source := connector.NewMCP(upstreamSettings(settings))
+	source.OnDrift = gw.driftAlert(name)
+	if gw.ToolReviews != nil {
+		source.Discover = gw.scanTools(name, source)
+	}
+	source.Name, source.Drift = name, gw.drift
+	// stdio stderr is scrubbed with the default egress DLP before it is
+	// logged or kept for `airlock status`.
+	source.Logger, source.Scrub = gw.logger, func(line string) string { return gw.egress.ScrubLine(line) }
+	if p, ok := pluginBackends[name]; ok {
+		source.Secrets = p.Secrets
+		if settings.Transport == broker.TransportStdio {
+			source.PluginEnv = p.Secrets
+		}
+	}
+	source.SchemaPins = map[string]string{}
+	return source
+}
+
+// watchMCP connects to a server that only rules reference, for review. A
+// server that cannot be reached is retried by the discovery worker.
+func (gw *Gateway) watchMCP(ctx context.Context, rt *runtime, name string, settings controlplane.Upstream, pluginBackends map[string]plugin.Loaded) {
+	source := gw.newMCP(name, settings, pluginBackends)
+	startup, cancel := context.WithTimeout(ctx, startupTimeout)
+	defer cancel()
+	if err := source.Start(startup); err != nil {
+		gw.logger.Warn("upstream unreachable; its tools are recorded once it answers", "upstream", name, "error", err)
+		// Publication schedules discovery, including retries for this upstream.
+
+	}
+	rt.downstreams[name] = source
+	rt.started = append(rt.started, name)
+	rt.readers[name], rt.writers[name] = source, source
 }
 
 func (gw *Gateway) discoverPrompts(
