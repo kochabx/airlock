@@ -26,7 +26,7 @@ func pipeline(store Store, decision *broker.Decision, intent func(context.Contex
 		call.ExecutionID = "42"
 		return &broker.Result{Data: map[string]any{"job_id": 42}, Trusted: true, Outcome: "submitted"}, nil
 	}
-	return broker.NewPipeline(terminal, Load(store), resolve, Gate(store, intent, nil))
+	return broker.NewPipeline(terminal, Load(store), resolve, Gate(store, intent, nil, ""))
 }
 
 func call(name, raw string) *broker.Call {
@@ -111,12 +111,12 @@ func TestQuorumAndDryRun(t *testing.T) {
 		return &broker.Result{Data: map[string]any{"ok": true}, Trusted: true}, nil
 	}
 	intent := func(context.Context, *broker.Call) error { return nil }
-	noPreview := broker.NewPipeline(terminal, Load(store), resolve, Gate(store, intent, nil))
+	noPreview := broker.NewPipeline(terminal, Load(store), resolve, Gate(store, intent, nil, ""))
 	if _, err := noPreview.Execute(t.Context(), call("k8s.scale", `{}`)); err == nil {
 		t.Fatal("dryRunFirst accepted without a dry run")
 	}
 	preview := func(context.Context, *broker.Call) (string, error) { return "replicas: 2 -> 5", nil }
-	p := broker.NewPipeline(terminal, Load(store), resolve, Gate(store, intent, preview))
+	p := broker.NewPipeline(terminal, Load(store), resolve, Gate(store, intent, preview, ""))
 	planned, err := p.Execute(t.Context(), call("k8s.scale", `{}`))
 	if err != nil {
 		t.Fatal(err)

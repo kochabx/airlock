@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"reflect"
 	"time"
 
@@ -37,6 +40,10 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 	if !reflect.DeepEqual(next.Secrets, gw.cfg.Secrets) || !reflect.DeepEqual(next.OIDC, gw.cfg.OIDC) {
 		return nil, errors.New("credential provider or OIDC changes require a restart")
 	}
+	if !reflect.DeepEqual(next.Approval.AlwaysReviewSubjects, gw.cfg.Approval.AlwaysReviewSubjects) ||
+		next.Approval.ReviewURL != gw.cfg.Approval.ReviewURL || next.Approval.AutoExecute != gw.cfg.Approval.AutoExecute {
+		return nil, errors.New("approval workflow changes require a restart")
+	}
 	applied, _, err := ApplyPlugins(next)
 	if err != nil {
 		return nil, err
@@ -62,6 +69,9 @@ type callRuntimeKey struct{}
 
 func (gw *Gateway) pinRuntime(next broker.Handler) broker.Handler {
 	return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
+		if call.Principal.AccountKind == broker.AccountKindService {
+			call.Principal.Environment = gw.cfg.Environment
+		}
 		return next(context.WithValue(ctx, callRuntimeKey{}, gw.rt()), call)
 	}
 }
@@ -126,6 +136,24 @@ func (gw *Gateway) withLease(ctx context.Context, call *broker.Call, f func(brok
 		}
 	}()
 	return f(lease.SecretLease)
+}
+
+func (gw *Gateway) bindServiceTarget(next broker.Handler) broker.Handler {
+	return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
+		if call.Principal.AccountKind == broker.AccountKindService && call.Access == broker.AccessWrite {
+			target := gw.callRuntime(ctx).upstreams[call.Binding.Connector]
+			data, err := json.Marshal(struct {
+				Upstream      controlplane.Upstream
+				CredentialEnv string
+				Environment   string
+			}{target, target.Secret.Env(), call.Environment()}, json.Deterministic(true))
+			if err != nil {
+				return nil, fmt.Errorf("fingerprint approval target: %w", err)
+			}
+			call.TargetFingerprint = fmt.Sprintf("%x", sha256.Sum256(data))
+		}
+		return next(ctx, call)
+	}
 }
 
 func (gw *Gateway) terminal(ctx context.Context, call *broker.Call) (*broker.Result, error) {

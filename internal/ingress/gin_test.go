@@ -39,8 +39,8 @@ func (a fakeAdmin) Reload(context.Context) (string, error) {
 func ginHandler(t *testing.T, plans approval.Store, admin AdminAPI) http.Handler {
 	return HTTP{
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
-		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre"}}, "bob": {Subject: "bob", Roles: []string{"break-glass"}}},
-		AdminAuth: Tokens{"admin-token": {Subject: "admin"}},
+		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre", broker.RoleApprover}}, "bob": {Subject: "bob", Roles: []string{"break-glass", broker.RoleApprover}}},
+		AdminAuth: Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}},
 		Admin:     admin,
 		Server:    mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans:     approval.Desk{Store: plans}, Audit: &audit.JSONL{Writer: io.Discard},
@@ -116,7 +116,7 @@ func TestCrossOriginAndRateLimit(t *testing.T) {
 	if got, _ := plans.Get(plan.ID); got.State != approval.Planned {
 		t.Fatal("cross-site request changed the plan")
 	}
-	limited := HTTP{Reviewer: Tokens{"alice": {Subject: "alice"}}, Plans: approval.Desk{Store: plans}, Audit: &audit.JSONL{Writer: io.Discard}, ReviewRate: 1}.Handler()
+	limited := HTTP{Reviewer: Tokens{"alice": {Subject: "alice", Roles: []string{broker.RoleApprover}}}, Plans: approval.Desk{Store: plans}, Audit: &audit.JSONL{Writer: io.Discard}, ReviewRate: 1}.Handler()
 	codes := map[int]int{}
 	for range 5 {
 		codes[send(limited, "alice", "GET", "/approvals/"+plan.ID, "").Code]++

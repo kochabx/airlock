@@ -76,6 +76,9 @@ func (gw *Gateway) startBackground(ctx context.Context) {
 	}
 	run(reconciler.Run)
 	run(gw.watchDrift)
+	if gw.Accounts != nil {
+		run(gw.resumeServicePlans)
+	}
 	run(approval.Expirer{Store: gw.Plans, Interval: planExpirySweep, Logger: gw.logger}.Run)
 	if gw.lark != nil {
 		run(func(ctx context.Context) {

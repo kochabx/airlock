@@ -21,7 +21,7 @@ func TestApprovalCLI(t *testing.T) {
 	plans := approval.NewMemory()
 	plan, _ := plans.Create(approval.Plan{Owner: "agent", Tool: "k8s.scale", Impact: "Scale orders", NeedsApproval: true, Expires: time.Now().Add(time.Hour)})
 	server := httptest.NewServer(ingress.HTTP{
-		Reviewer: ingress.Tokens{"rev": {Subject: "oncall"}}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
+		Reviewer: ingress.Tokens{"rev": {Subject: "oncall", Roles: []string{broker.RoleApprover}}}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: plans}, Audit: &audit.JSONL{Writer: io.Discard},
 	}.Handler())
 	defer server.Close()
@@ -77,7 +77,7 @@ func TestApprovalCLITOTP(t *testing.T) {
 	}, Replay: &approval.MemoryReplay{}}
 	var trail bytes.Buffer
 	server := httptest.NewServer(ingress.HTTP{
-		Reviewer: ingress.Tokens{"rev": {Subject: "oncall"}}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
+		Reviewer: ingress.Tokens{"rev": {Subject: "oncall", Roles: []string{broker.RoleApprover}}}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: plans, TOTP: totp}, Audit: &audit.JSONL{Writer: &trail},
 	}.Handler())
 	defer server.Close()
@@ -112,12 +112,12 @@ func TestApprovalCLITOTP(t *testing.T) {
 func TestGrantCLI(t *testing.T) {
 	store := approval.NewMemory()
 	var trail bytes.Buffer
-	alice := broker.Principal{Subject: "alice", Roles: []string{"sre"}}
+	alice := broker.Principal{Subject: "alice", Roles: []string{"sre", broker.RoleApprover}}
 	options := func(broker.Principal) broker.GrantOptions {
 		return broker.GrantOptions{Environments: []string{"production"}, Upstreams: []string{"k8s"}, NamespacesOpen: true}
 	}
 	server := httptest.NewServer(ingress.HTTP{
-		Reviewer:  ingress.Tokens{"alice-token": alice, "bob-token": {Subject: "bob", Roles: []string{"break-glass"}}},
+		Reviewer:  ingress.Tokens{"alice-token": alice, "bob-token": {Subject: "bob", Roles: []string{"break-glass", broker.RoleApprover}}},
 		Requester: ingress.Tokens{"alice-token": alice},
 		Server:    mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans:     approval.Desk{Store: store}, Grants: approval.GrantDesk{Store: store, Options: options},

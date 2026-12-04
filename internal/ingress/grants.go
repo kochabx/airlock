@@ -72,7 +72,6 @@ func (h HTTP) grantOptions(c *gin.Context) {
 }
 
 func (h HTTP) requestGrant(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8192)
 	var body GrantCreateRequest
 	if err := c.ShouldBindWith(&body, strictJSON{}); err != nil {
 		problem(c, http.StatusBadRequest, "invalid_request", "request body does not match the grant contract")
@@ -102,7 +101,6 @@ func (h HTTP) grantAction(action string) gin.HandlerFunc {
 			problem(c, http.StatusNotFound, "not_found", "access window not found")
 			return
 		}
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
 		var body GrantActionRequest
 		if err := c.ShouldBindWith(&body, strictJSON{optional: true}); err != nil {
 			problem(c, http.StatusBadRequest, "invalid_request", "request body does not match the grant contract")

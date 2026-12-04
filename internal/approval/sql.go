@@ -218,6 +218,9 @@ func (s *SQL) Reject(id string, reviewer Reviewer) error {
 		if reviewer.Subject == p.Owner {
 			return ErrSelfReview
 		}
+		if p.serviceRequest() && !p.serviceReviewer(reviewer) {
+			return ErrRole
+		}
 		p.State = Rejected
 		return nil
 	})

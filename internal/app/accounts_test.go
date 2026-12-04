@@ -65,18 +65,13 @@ func TestAPITokenActsAsItsOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	planes := Authenticators(cfg, gw.Accounts)
-	p, err := planes.Agent.Authenticate(t.Context(), secret, nil)
+	agent, management := Authenticators(cfg, gw.Accounts)
+	p, err := agent.Authenticate(t.Context(), secret, nil)
 	if err != nil || p.Subject != "alice" || p.Agent != "sre-agent" || p.Environment != cfg.Environment {
 		t.Fatalf("agent plane: %+v %v", p, err)
 	}
-	if _, err := planes.Requester.Authenticate(t.Context(), secret, nil); err != nil {
+	if _, err := management.Authenticate(t.Context(), secret, nil); err != nil {
 		t.Fatalf("self-service plane: %v", err)
-	}
-	for name, plane := range map[string]broker.AuthN{"reviewer": planes.Reviewer, "admin": planes.Admin} {
-		if _, err := plane.Authenticate(t.Context(), secret, nil); err == nil {
-			t.Errorf("%s plane accepted a token without the role", name)
-		}
 	}
 
 	run := func() map[string]any {

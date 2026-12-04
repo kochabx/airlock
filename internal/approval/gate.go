@@ -20,7 +20,11 @@ type Engine struct {
 var _ broker.ApprovalEngine = Engine{}
 
 func planHash(call *broker.Call, policyVersion string) (string, error) {
-	return Hash(call.Binding.Name, call.Args, call.Binding.Fingerprint, policyVersion)
+	target := call.Binding.Fingerprint
+	if call.TargetFingerprint != "" {
+		target += ":" + call.TargetFingerprint
+	}
+	return Hash(call.Binding.Name, call.Args, target, policyVersion)
 }
 
 func planTTL(call *broker.Call) time.Duration {
@@ -46,7 +50,7 @@ func (e Engine) CreatePlan(_ context.Context, call *broker.Call, dryRunDiff stri
 			1,
 			o.ApprovalQuorum,
 		), ApproverRoles: o.ApproverRoles, DryRun: dryRunDiff, Connector: call.Binding.Connector,
-		Requester: requester(call.Principal),
+		Requester: requester(call.Principal), Environment: call.Environment(),
 	})
 	return plan.ID, err
 }
@@ -109,7 +113,9 @@ type DryRun func(ctx context.Context, call *broker.Call) (string, error)
 
 // Gate turns authorized write calls into plans and runs claimed plans exactly
 // once. intent is written to the audit trail before a plan is claimed.
-func Gate(store Store, intent func(context.Context, *broker.Call) error, dryRun DryRun) broker.Middleware {
+func Gate(
+	store Store, intent func(context.Context, *broker.Call) error, dryRun DryRun, reviewURL string,
+) broker.Middleware {
 	engine := Engine{Store: store}
 	return func(next broker.Handler) broker.Handler {
 		return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
@@ -153,6 +159,9 @@ func Gate(store Store, intent func(context.Context, *broker.Call) error, dryRun 
 				"requires_approval":  plan.NeedsApproval,
 				"approvals_required": plan.Quorum,
 				"expires":            plan.Expires,
+			}
+			if plan.NeedsApproval && reviewURL != "" {
+				data["review_url"] = ReviewLink(reviewURL, id)
 			}
 			if diff != "" {
 				data["dry_run"] = diff

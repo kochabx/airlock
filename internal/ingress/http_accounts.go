@@ -23,14 +23,15 @@ type UserOptions struct {
 
 // UserRequest creates (with username) or updates a user.
 type UserRequest struct {
-	Username     string   `json:"username" binding:"max=128"`
-	Roles        []string `json:"roles" binding:"max=64,dive,required,max=128"`
-	Tenant       string   `json:"tenant" binding:"max=128"`
-	Environments []string `json:"environments" binding:"max=64,dive,required,max=128"`
-	Namespaces   []string `json:"namespaces" binding:"max=64,dive,required,max=128"`
-	CertCNs      []string `json:"certCns" binding:"max=64,dive,required,max=128"`
-	LarkOpenID   string   `json:"larkOpenId" binding:"max=128"`
-	Disabled     bool     `json:"disabled"`
+	Username     string             `json:"username" binding:"max=128"`
+	Kind         broker.AccountKind `json:"kind" binding:"omitempty,oneof=user service"`
+	Roles        []string           `json:"roles" binding:"max=64,dive,required,max=128"`
+	Tenant       string             `json:"tenant" binding:"max=128"`
+	Environments []string           `json:"environments" binding:"max=64,dive,required,max=128"`
+	Namespaces   []string           `json:"namespaces" binding:"max=64,dive,required,max=128"`
+	CertCNs      []string           `json:"certCns" binding:"max=64,dive,required,max=128"`
+	LarkOpenID   string             `json:"larkOpenId" binding:"max=128"`
+	Disabled     bool               `json:"disabled"`
 }
 
 func (r UserRequest) profile() broker.AccountProfile {
@@ -62,23 +63,27 @@ func (h HTTP) mountAccounts(engine *gin.Engine, guards func(broker.AuthN, string
 		return
 	}
 	if h.Requester != nil {
-		self := engine.Group("/account", guards(h.Requester, planeRequest, or(h.ReviewRate, 5))...)
+		self := engine.Group("/account", guards(h.Requester, planeRequest, or(h.ReviewRate, defaultReviewRate))...)
 		self.GET("", h.profile)
 		self.GET("/tokens", h.listTokens(false))
-		self.POST("/tokens", h.issueToken)
+		self.POST("/tokens", limitBody(maxSmallJSONBody), h.issueToken)
 		self.POST("/tokens/:id/revoke", h.revokeToken(false))
+		self.DELETE("/tokens/:id", h.deleteToken(false))
 	}
 	if h.AdminAuth != nil {
-		users := engine.Group("/admin/users", guards(h.AdminAuth, planeAdmin, or(h.AdminRate, 1))...)
+		users := engine.Group("/admin/users", guards(h.AdminAuth, planeAdmin, or(h.AdminRate, defaultAdminRate))...)
 		users.GET("", h.listUsers)
 		users.GET("/options", h.userOptions)
-		users.POST("", h.createUser)
-		users.PUT("/:name", h.updateUser)
+		users.POST("", limitBody(16<<10), h.createUser)
+		users.PUT("/:name", limitBody(16<<10), h.updateUser)
+		users.DELETE("/:name", h.deleteUser)
+		users.POST("/:name/tokens", limitBody(maxSmallJSONBody), h.issueServiceToken)
 		users.POST("/:name/reset-password", h.resetPassword)
 		users.POST("/:name/reset-totp", h.resetTOTP)
-		tokens := engine.Group("/admin/tokens", guards(h.AdminAuth, planeAdmin, or(h.AdminRate, 1))...)
+		tokens := engine.Group("/admin/tokens", guards(h.AdminAuth, planeAdmin, or(h.AdminRate, defaultAdminRate))...)
 		tokens.GET("", h.listTokens(true))
 		tokens.POST("/:id/revoke", h.revokeToken(true))
+		tokens.DELETE("/:id", h.deleteToken(true))
 	}
 }
 
@@ -141,16 +146,37 @@ func (h HTTP) listTokens(all bool) gin.HandlerFunc {
 // issueToken creates an API token for the caller; the secret is in this
 // response only.
 func (h HTTP) issueToken(c *gin.Context) {
+	h.issueAccountToken(c, actor(c).Subject)
+}
+
+func (h HTTP) issueServiceToken(c *gin.Context) {
+	var uri UserURI
+	if err := c.ShouldBindUri(&uri); err != nil {
+		problem(c, http.StatusBadRequest, "invalid_request", "invalid account name")
+		return
+	}
+	u, err := h.Accounts.Get(c.Request.Context(), uri.Name)
+	if err != nil {
+		h.accountProblem(c, err)
+		return
+	}
+	if u.Kind != broker.AccountKindService {
+		h.accountProblem(c, broker.ErrAccountInvalid)
+		return
+	}
+	h.issueAccountToken(c, u.Username)
+}
+
+func (h HTTP) issueAccountToken(c *gin.Context, owner string) {
 	var body TokenCreateRequest
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
 	if err := c.ShouldBindWith(&body, strictJSON{}); err != nil {
 		problem(c, http.StatusBadRequest, "invalid_request", "request body does not match the token contract")
 		return
 	}
-	if !h.accountAudit(c, "token_issue", body.Name) {
+	if !h.accountAudit(c, "token_issue", owner+"/"+body.Name) {
 		return
 	}
-	t, secret, err := h.Accounts.IssueToken(c.Request.Context(), actor(c).Subject, body.Name,
+	t, secret, err := h.Accounts.IssueToken(c.Request.Context(), owner, body.Name,
 		time.Duration(body.TTLDays)*24*time.Hour)
 	if err != nil {
 		h.accountProblem(c, err)
@@ -182,6 +208,48 @@ func (h HTTP) revokeToken(everyone bool) gin.HandlerFunc {
 	}
 }
 
+func (h HTTP) deleteToken(everyone bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var uri TokenURI
+		if err := c.ShouldBindUri(&uri); err != nil {
+			problem(c, http.StatusNotFound, "not_found", "token not found")
+			return
+		}
+		owner := actor(c).Subject
+		if everyone {
+			owner = ""
+		}
+		if !h.accountAudit(c, "token_delete", uri.ID) {
+			return
+		}
+		if err := h.Accounts.DeleteToken(c.Request.Context(), uri.ID, owner); err != nil {
+			h.accountProblem(c, err)
+			return
+		}
+		c.Status(http.StatusNoContent)
+	}
+}
+
+func (h HTTP) deleteUser(c *gin.Context) {
+	var uri UserURI
+	if err := c.ShouldBindUri(&uri); err != nil {
+		problem(c, http.StatusNotFound, "not_found", "account not found")
+		return
+	}
+	if actor(c).Subject == uri.Name {
+		problem(c, http.StatusConflict, "self_delete", "cannot delete your own account")
+		return
+	}
+	if !h.accountAudit(c, "account_delete", uri.Name) {
+		return
+	}
+	if err := h.Accounts.Delete(c.Request.Context(), uri.Name); err != nil {
+		h.accountProblem(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
 func (h HTTP) listUsers(c *gin.Context) {
 	users, err := h.Accounts.List(c.Request.Context())
 	if err != nil {
@@ -201,7 +269,6 @@ func (h HTTP) userOptions(c *gin.Context) {
 
 func bindUser(c *gin.Context) (UserRequest, bool) {
 	var body UserRequest
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16384)
 	if err := c.ShouldBindWith(&body, strictJSON{}); err != nil {
 		problem(c, http.StatusBadRequest, "invalid_request", "request body does not match the user contract")
 		return body, false
@@ -221,6 +288,15 @@ func (h HTTP) createUser(c *gin.Context) {
 		return
 	}
 	if !h.accountAudit(c, "user_create", body.Username) {
+		return
+	}
+	if body.Kind == broker.AccountKindService {
+		u, err := h.Accounts.CreateService(c.Request.Context(), body.Username, body.profile(), body.Disabled)
+		if err != nil {
+			h.accountProblem(c, err)
+			return
+		}
+		c.JSON(http.StatusCreated, gin.H{"user": u})
 		return
 	}
 	u, temp, err := h.Accounts.Create(c.Request.Context(), body.Username, body.profile())
@@ -261,6 +337,17 @@ func (h HTTP) updateUser(c *gin.Context) {
 	}
 	if !h.accountAudit(c, "user_update", uri.Name) {
 		return
+	}
+	if body.Kind != "" {
+		u, err := h.Accounts.Get(c.Request.Context(), uri.Name)
+		if err != nil {
+			h.accountProblem(c, err)
+			return
+		}
+		if u.Kind != body.Kind {
+			h.accountProblem(c, broker.ErrAccountInvalid)
+			return
+		}
 	}
 	u, err := h.Accounts.Update(c.Request.Context(), uri.Name, body.profile(), body.Disabled)
 	if err != nil {

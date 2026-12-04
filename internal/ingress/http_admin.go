@@ -22,30 +22,30 @@ func (h HTTP) mountManagement(engine *gin.Engine) {
 		return []gin.HandlerFunc{h.authenticate(a, role), crossOrigin(protect), limitPerPrincipal(perSecond), noStore}
 	}
 	if h.Reviewer != nil && h.Plans != nil {
-		review := engine.Group("/approvals", guards(h.Reviewer, planeReviewer, or(h.ReviewRate, 5))...)
+		review := engine.Group("/approvals", guards(h.Reviewer, planeReviewer, or(h.ReviewRate, defaultReviewRate))...)
 		review.GET("", h.listPlans)
 		review.GET("/:id", h.viewPlan)
-		review.POST("/:id", h.review("approve"))
-		review.POST("/:id/reject", h.review("reject"))
-		review.POST("/:id/break-glass", h.review("break_glass"))
-		review.POST("/:id/resolve", h.review("resolve"))
+		review.POST("/:id", limitBody(maxSmallJSONBody), h.review("approve"))
+		review.POST("/:id/reject", limitBody(maxSmallJSONBody), h.review("reject"))
+		review.POST("/:id/break-glass", limitBody(maxSmallJSONBody), h.review("break_glass"))
+		review.POST("/:id/resolve", limitBody(maxSmallJSONBody), h.review("resolve"))
 	}
 	if h.Reviewer != nil && h.Grants != nil {
-		grants := engine.Group("/grants", guards(h.Reviewer, planeReviewer, or(h.ReviewRate, 5))...)
+		grants := engine.Group("/grants", guards(h.Reviewer, planeReviewer, or(h.ReviewRate, defaultReviewRate))...)
 		grants.GET("", h.listGrants)
-		grants.POST("/:id/approve", h.grantAction("approve"))
-		grants.POST("/:id/revoke", h.grantAction("revoke"))
+		grants.POST("/:id/approve", limitBody(maxSmallJSONBody), h.grantAction("approve"))
+		grants.POST("/:id/revoke", limitBody(maxSmallJSONBody), h.grantAction("revoke"))
 	}
 	if h.Requester != nil && h.Grants != nil {
 		// JIT self-service: a window is always for the signed-in caller.
-		access := engine.Group("/access", guards(h.Requester, planeRequest, or(h.ReviewRate, 5))...)
+		access := engine.Group("/access", guards(h.Requester, planeRequest, or(h.ReviewRate, defaultReviewRate))...)
 		access.GET("", h.myGrants)
 		access.GET("/options", h.grantOptions)
-		access.POST("", h.requestGrant)
-		access.POST("/:id/revoke", h.grantAction("withdraw"))
+		access.POST("", limitBody(8<<10), h.requestGrant)
+		access.POST("/:id/revoke", limitBody(maxSmallJSONBody), h.grantAction("withdraw"))
 	}
 	if h.AdminAuth != nil && h.Admin != nil {
-		admin := engine.Group("/admin", guards(h.AdminAuth, planeAdmin, or(h.AdminRate, 1))...)
+		admin := engine.Group("/admin", guards(h.AdminAuth, planeAdmin, or(h.AdminRate, defaultAdminRate))...)
 		admin.GET("/snapshot", func(c *gin.Context) { c.JSON(http.StatusOK, h.Admin.Snapshot(c.Request.Context())) })
 		admin.GET("/status", func(c *gin.Context) {
 			c.Header("Content-Type", "application/json")
@@ -121,6 +121,14 @@ func (h HTTP) mountManagement(engine *gin.Engine) {
 	}
 }
 
+// Default per-principal rates. A console page load fans out to several
+// endpoints at once (lists, options, status polling), so the burst is a few
+// seconds' worth rather than a single request.
+const (
+	defaultAdminRate  rate.Limit = 5
+	defaultReviewRate rate.Limit = 10
+)
+
 func or(r, fallback rate.Limit) rate.Limit {
 	if r > 0 {
 		return r
@@ -144,7 +152,7 @@ func crossOrigin(protect *http.CrossOriginProtection) gin.HandlerFunc {
 func limitPerPrincipal(perSecond rate.Limit) gin.HandlerFunc {
 	var mu sync.Mutex
 	buckets := map[string]*rate.Limiter{}
-	burst := max(1, int(perSecond*2))
+	burst := max(4, int(perSecond*4))
 	return func(c *gin.Context) {
 		subject := c.MustGet(principalCtxKeyName).(broker.Principal).Subject
 		mu.Lock()
@@ -179,7 +187,7 @@ func (h HTTP) listPlans(c *gin.Context) {
 	}
 	plans, err := h.Plans.List(
 		c.Request.Context(),
-		broker.PlanQuery{State: query.State, Owner: query.Owner, Tool: query.Tool, Limit: limit},
+		broker.PlanQuery{State: query.State, Owner: query.Owner, Tool: query.Tool, Limit: limit, Reviewer: actor(c)},
 	)
 	if err != nil {
 		h.logger().Error("list plans failed", "error", err)
@@ -200,7 +208,7 @@ func (h HTTP) viewPlan(c *gin.Context) {
 		problem(c, http.StatusNotFound, "not_found", "plan not found")
 		return
 	}
-	plan, err := h.Plans.View(c.Request.Context(), uri.ID)
+	plan, err := h.Plans.View(c.Request.Context(), uri.ID, actor(c))
 	if err != nil {
 		problem(c, http.StatusNotFound, "not_found", "plan not found")
 		return
@@ -217,7 +225,6 @@ func (h HTTP) review(action string) gin.HandlerFunc {
 			problem(c, http.StatusNotFound, "not_found", "plan not found")
 			return
 		}
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
 		var reason, state, executionID, totp string
 		var err error
 		switch action {

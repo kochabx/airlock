@@ -33,6 +33,7 @@ var (
 	ErrSetupDone      = broker.ErrSetupDone
 	ErrInvalid        = broker.ErrAccountInvalid
 	ErrEnrolled       = broker.ErrTOTPEnrolled
+	ErrNoTOTPKey      = broker.ErrTOTPUnavailable
 	ErrSourceConflict = broker.ErrAccountSource
 	ErrTokenInvalid   = broker.ErrAPITokenInvalid
 	ErrInUse          = broker.ErrAccountValueInUse

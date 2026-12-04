@@ -61,7 +61,7 @@ func TestJITWindowLifecycle(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			middleware := JIT(store)
+			middleware := JIT(store, nil)
 			waived := func(call *broker.Call) bool {
 				t.Helper()
 				var seen *broker.Call
@@ -91,6 +91,18 @@ func TestJITWindowLifecycle(t *testing.T) {
 			}
 			if !waived(jitCall("sre-bot", "production", "orders")) {
 				t.Fatal("active window did not waive approval")
+			}
+			restricted := jitCall(bot.Subject, "production", "orders")
+			restricted.Access = broker.AccessWrite
+			verify := JIT(store, []string{bot.Subject})(func(_ context.Context, call *broker.Call) (*broker.Result, error) {
+				if call.Decision.Kind != broker.DecisionRequireApproval || call.JITGrant != "" ||
+					len(call.Decision.Obligations.ApproverRoles) != 1 {
+					t.Fatalf("shared account bypassed review or lost reviewer policy: %+v", call)
+				}
+				return nil, nil
+			})
+			if _, err := verify(t.Context(), restricted); err != nil {
+				t.Fatal(err)
 			}
 			for name, call := range map[string]*broker.Call{
 				"other subject":   jitCall("other-bot", "production", "orders"),

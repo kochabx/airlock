@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"time"
 	"uuid"
 
@@ -13,8 +14,15 @@ import (
 // Desk is the review desk shared by the HTTP API and the Lark card handler.
 func (gw *Gateway) Desk() approval.Desk {
 	desk := approval.Desk{Store: gw.Plans, TOTP: gw.TOTP}
-	if gw.cfg.Approval.AutoExecute {
-		desk.OnApproved = gw.ExecuteApproved
+	desk.OnApproved = func(id string) {
+		if gw.cfg.Approval.AutoExecute {
+			gw.ExecuteApproved(id)
+			return
+		}
+		plan, err := gw.Plans.Get(id)
+		if err == nil && plan.Requester != nil && plan.Requester.AccountKind == broker.AccountKindService {
+			gw.ExecuteApproved(id)
+		}
 	}
 	return desk
 }
@@ -66,6 +74,19 @@ func (gw *Gateway) executePlan(ctx context.Context, planID string) error {
 		return err
 	}
 	principal := *plan.Requester
+	if gw.Accounts != nil && principal.AccountKind != "" {
+		u, err := gw.Accounts.Get(ctx, plan.Owner)
+		if err != nil && !errors.Is(err, broker.ErrAccountNotFound) {
+			return err
+		}
+		if u.Disabled || principal.AccountKind == broker.AccountKindService && u.Kind != broker.AccountKindService {
+			_, err := gw.Plans.Abort(planID, map[string]any{"error": "account_unavailable"})
+			return err
+		}
+		if principal.AccountKind == broker.AccountKindService {
+			principal = u.Principal(principal.Agent)
+		}
+	}
 	principal.SessionID = "plan/" + planID
 	raw, err := json.Marshal(map[string]string{broker.PlanIDArg: planID})
 	if err != nil {
@@ -97,4 +118,50 @@ func (gw *Gateway) executePlan(ctx context.Context, planID string) error {
 		}
 	}
 	return nil
+}
+
+const servicePlanPollInterval = 15 * time.Second
+
+// resumeServicePlans recovers approved plans after a restart. The plan store's
+// atomic claim also coordinates this worker with callbacks and other replicas.
+func (gw *Gateway) resumeServicePlans(ctx context.Context) {
+	ticker := time.NewTicker(servicePlanPollInterval)
+	defer ticker.Stop()
+	for {
+		gw.runApprovedServicePlans(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (gw *Gateway) runApprovedServicePlans(ctx context.Context) {
+	users, err := gw.Accounts.List(ctx)
+	if err != nil {
+		gw.logger.Warn("approved plan account scan failed", "error", err)
+		return
+	}
+	for _, user := range users {
+		if ctx.Err() != nil {
+			return
+		}
+		if user.Kind != broker.AccountKindService {
+			continue
+		}
+		plans, err := gw.Plans.List(approval.Filter{State: approval.Approved, Owner: user.Username, Limit: 200})
+		if err != nil {
+			gw.logger.Warn("approved service plan scan failed", "subject", user.Username, "error", err)
+			continue
+		}
+		for _, plan := range plans {
+			if ctx.Err() != nil {
+				return
+			}
+			if err := gw.executePlan(ctx, plan.ID); err != nil {
+				gw.logger.Warn("approved service plan execution failed", "plan_id", plan.ID, "error", err)
+			}
+		}
+	}
 }

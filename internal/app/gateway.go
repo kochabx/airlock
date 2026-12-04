@@ -241,10 +241,11 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 		// it can stop toxic flows such as a write after a secret was read.
 		(&policy.History{}).Middleware(),
 		policy.Middleware(gw.Policy, gw.revalidate),
+		gw.bindServiceTarget,
 		// An active access window waives single approvals and forces forensics.
-		approval.JIT(gw.Grants),
+		approval.JIT(gw.Grants, cfg.Approval.AlwaysReviewSubjects),
 		audit.ForensicsMiddleware(forensics),
-		approval.Gate(gw.Plans, audit.Intent(sink), gw.dryRun),
+		approval.Gate(gw.Plans, audit.Intent(sink), gw.dryRun, cfg.Approval.ReviewURL),
 		egress.Middleware(gw.egress),
 		// Identical in-flight reads share one downstream request; with
 		// cacheSeconds the raw result is reused. Egress still runs per call.

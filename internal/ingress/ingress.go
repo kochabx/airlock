@@ -184,6 +184,9 @@ func (s *Server) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 		}
 		view := s.current()
 		visible := func(kind, name string) bool {
+			if principal.AccountKind == broker.AccountKindService && (name == RequestAccessTool || name == AccessOptionsTool) {
+				return false
+			}
 			if kind == broker.KindTool &&
 				(name == broker.ExecutePlanTool || name == broker.PlanStatusTool || name == SearchToolsTool || name == CallToolTool ||
 					name == RequestAccessTool || name == AccessOptionsTool) {

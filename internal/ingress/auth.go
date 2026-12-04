@@ -331,8 +331,3 @@ func leftPad(b []byte, size int) []byte {
 	}
 	return append(make([]byte, size-len(b)), b...)
 }
-
-// HasRole reports whether a principal holds any of roles.
-func HasRole(p broker.Principal, roles ...string) bool {
-	return slices.ContainsFunc(p.Roles, func(r string) bool { return slices.Contains(roles, r) })
-}

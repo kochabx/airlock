@@ -238,7 +238,7 @@ func (a *UIAuth) session(ctx context.Context, r *http.Request) (uiSession, broke
 		return uiSession{}, broker.Account{}, ErrUISession
 	}
 	u, err := a.Accounts.Get(ctx, s.User)
-	if err != nil || u.Disabled || u.Generation != s.Gen {
+	if err != nil || u.Kind != broker.AccountKindUser || u.Disabled || u.Generation != s.Gen {
 		return uiSession{}, broker.Account{}, ErrUISession
 	}
 	return s, u, nil
@@ -256,18 +256,11 @@ func next(s uiSession, u broker.Account) string {
 	}
 }
 
-// planeRoles is the role a console session needs on each plane.
-var planeRoles = map[string]string{planeReviewer: broker.RoleApprover, planeAdmin: broker.RoleAdmin}
-
-// principalFromCookie authenticates a signed-in console session for a
-// plane: the user needs that plane's role (none for self-service).
-func (a *UIAuth) principalFromCookie(ctx context.Context, r *http.Request, plane string) (broker.Principal, error) {
+// principalFromCookie authenticates an active console session.
+func (a *UIAuth) principalFromCookie(ctx context.Context, r *http.Request) (broker.Principal, error) {
 	s, u, err := a.session(ctx, r)
 	if err != nil || s.Stage != stageActive {
 		return broker.Principal{}, ErrUISession
-	}
-	if role := planeRoles[plane]; role != "" && !u.HasRole(role) {
-		return broker.Principal{}, ErrUnauthenticated
 	}
 	return u.Principal("console"), nil
 }

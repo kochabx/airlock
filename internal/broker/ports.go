@@ -26,6 +26,9 @@ type CapabilityCatalog interface {
 // Visible reports whether a principal may see and call a binding. Empty role
 // or tenant lists place no restriction on that dimension.
 func Visible(meta BindingMeta, principal Principal) bool {
+	if principal.AccountKind == AccountKindService && len(meta.Roles) == 0 {
+		return false
+	}
 	if len(meta.Roles) > 0 {
 		match := false
 		for _, want := range meta.Roles {
@@ -181,13 +184,14 @@ type GrantOptions struct {
 // PlanQuery filters a review queue. Empty fields match everything.
 type PlanQuery struct {
 	State, Owner, Tool string
+	Reviewer           Principal
 	Limit              int
 }
 
 // PlanDesk is the human side of two-phase approval.
 type PlanDesk interface {
 	List(ctx context.Context, query PlanQuery) ([]any, error)
-	View(ctx context.Context, planID string) (any, error)
+	View(ctx context.Context, planID string, reviewer Principal) (any, error)
 	// Approve and BreakGlass take the reviewer's TOTP code ("" when none).
 	Approve(ctx context.Context, planID string, reviewer Principal, totp string) error
 	Reject(ctx context.Context, planID string, reviewer Principal) error

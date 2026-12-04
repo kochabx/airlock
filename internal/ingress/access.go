@@ -73,6 +73,9 @@ func (s *Server) callAccess(ctx context.Context, request *mcp.CallToolRequest) (
 		return nil, false
 	}
 	principal := s.principal(request)
+	if principal.AccountKind == broker.AccountKindService {
+		return toolError("service accounts cannot request JIT access"), true
+	}
 	if name == AccessOptionsTool {
 		opts, err := s.Access.Desk.GrantOptions(ctx, principal)
 		if err != nil {

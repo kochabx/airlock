@@ -14,6 +14,7 @@ import (
 
 	"airlock/internal/app"
 	"airlock/internal/audit"
+	"airlock/internal/broker"
 	"airlock/internal/connector"
 	"airlock/internal/ingress"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -42,7 +43,7 @@ func run(t *testing.T, args ...string) (string, error) {
 }
 
 func TestStatusCLI(t *testing.T) {
-	server := httptest.NewServer(ingress.HTTP{AdminAuth: ingress.Tokens{"adm": {Subject: "admin"}}, Admin: statusAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil)}.Handler())
+	server := httptest.NewServer(ingress.HTTP{AdminAuth: ingress.Tokens{"adm": {Subject: "admin", Roles: []string{broker.RoleAdmin}}}, Admin: statusAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil)}.Handler())
 	defer server.Close()
 	t.Setenv("AIRLOCK_ADMIN_TOKEN", "adm")
 	out, err := run(t, "status", "--url", server.URL)

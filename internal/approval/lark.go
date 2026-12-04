@@ -264,7 +264,7 @@ func (l *Lark) HandleCardAction(
 		l.audit(ctx, "unknown", action, planID, string(broker.DecisionDeny), "reviewer_unregistered")
 		return toast("error", "You are not a registered reviewer."), nil
 	}
-	principal := broker.Principal{Subject: reviewer.Subject, Roles: reviewer.Roles}
+	principal := broker.Principal{Subject: reviewer.Subject, Roles: reviewer.Roles, AllowedEnvs: reviewer.AllowedEnvs}
 	decision := string(broker.DecisionAllow)
 	if action == "reject" {
 		decision = string(broker.DecisionDeny)

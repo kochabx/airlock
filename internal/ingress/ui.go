@@ -74,5 +74,5 @@ func mountUI(engine *gin.Engine, protect *http.CrossOriginProtection, auth *UIAu
 	})
 	ui.GET("/*file", serve)
 	ui.HEAD("/*file", serve)
-	ui.POST("/*file", serve)
+	ui.POST("/*file", limitBody(maxSmallJSONBody), serve)
 }

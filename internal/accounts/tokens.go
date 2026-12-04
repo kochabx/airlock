@@ -30,13 +30,6 @@ func (s *Store) IssueToken(ctx context.Context, owner, name string, ttl time.Dur
 	if name == "" || len(name) > 64 || ttl < 0 || ttl > MaxTokenTTL {
 		return Token{}, "", ErrInvalid
 	}
-	u, err := s.Get(ctx, owner)
-	if err != nil {
-		return Token{}, "", err
-	}
-	if u.Disabled {
-		return Token{}, "", ErrNotFound
-	}
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		return Token{}, "", err
@@ -51,10 +44,30 @@ func (s *Store) IssueToken(ctx context.Context, owner, name string, ttl time.Dur
 	}
 	ctx, cancel := ctxTimeout(ctx)
 	defer cancel()
-	_, err = s.db.ExecContext(ctx, s.q(`INSERT INTO airlock_api_tokens
+	// Serialize issuance with deletion of the owner on PostgreSQL.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Token{}, "", err
+	}
+	defer func() { _ = tx.Rollback() }()
+	where := "username = $1"
+	if s.dialect != DialectSQLite {
+		where += " FOR UPDATE"
+	}
+	account, err := s.load(ctx, tx, where, owner)
+	if err != nil {
+		return Token{}, "", err
+	}
+	if account.Disabled {
+		return Token{}, "", ErrNotFound
+	}
+	_, err = tx.ExecContext(ctx, s.q(`INSERT INTO airlock_api_tokens
 		(id, owner, name, hash, expires_unix, last_used_unix, revoked_unix, created_unix)
 		VALUES ($1, $2, $3, $4, $5, 0, 0, $6)`), t.ID, owner, name, hashToken(secret), expires, now.UnixNano())
 	if err != nil {
+		return Token{}, "", err
+	}
+	if err := tx.Commit(); err != nil {
 		return Token{}, "", err
 	}
 	return t, secret, nil
@@ -126,6 +139,24 @@ func (s *Store) RevokeToken(ctx context.Context, id, owner string) (Token, error
 		t.Revoked = &now
 	}
 	return t, nil
+}
+
+// DeleteToken removes the credential and its metadata.
+func (s *Store) DeleteToken(ctx context.Context, id, owner string) error {
+	ctx, cancel := ctxTimeout(ctx)
+	defer cancel()
+	result, err := s.db.ExecContext(ctx, s.q("DELETE FROM airlock_api_tokens WHERE id = $1 AND ($2 = '' OR owner = $3)"), id, owner, owner)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // Authenticate resolves an API token to its active owner.

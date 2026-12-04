@@ -42,26 +42,36 @@ func reviewError(err error) error {
 	return fmt.Errorf("%w: %v", broker.ErrPlanConflict, err)
 }
 
-func reviewer(p broker.Principal) Reviewer { return Reviewer{Subject: p.Subject, Roles: p.Roles} }
+func reviewer(p broker.Principal) Reviewer {
+	return Reviewer{Subject: p.Subject, Roles: p.Roles, AllowedEnvs: p.AllowedEnvs}
+}
 
 func (d Desk) List(_ context.Context, q broker.PlanQuery) ([]any, error) {
 	plans, err := d.Store.List(Filter{State: State(q.State), Owner: q.Owner, Tool: q.Tool, Limit: q.Limit})
 	if err != nil {
 		return nil, err
 	}
-	out := make([]any, len(plans))
-	for i, p := range plans {
-		out[i] = p
+	out := make([]any, 0, len(plans))
+	for _, p := range plans {
+		if !p.serviceRequest() || p.serviceReviewer(reviewer(q.Reviewer)) {
+			out = append(out, p)
+		}
 	}
 	return out, nil
 }
 
-func (d Desk) View(_ context.Context, id string) (any, error) {
+func (d Desk) View(_ context.Context, id string, actor broker.Principal) (any, error) {
 	plan, err := d.Store.Get(id)
+	if err == nil && plan.serviceRequest() && !plan.serviceReviewer(reviewer(actor)) {
+		return nil, broker.ErrPlanNotFound
+	}
 	return plan, reviewError(err)
 }
 
 func (d Desk) Approve(ctx context.Context, id string, p broker.Principal, totp string) error {
+	if _, err := d.View(ctx, id, p); err != nil {
+		return err
+	}
 	if err := d.TOTP.Verify(ctx, p.Subject, totp); err != nil {
 		return err
 	}

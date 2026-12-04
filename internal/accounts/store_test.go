@@ -148,11 +148,11 @@ func TestAPITokens(t *testing.T) {
 	if stored != 0 {
 		t.Fatal("token stored in clear")
 	}
-	p, err := TokenAuth{s}.Authenticate(t.Context(), secret, nil)
+	p, err := TokenAuth{Store: s}.Authenticate(t.Context(), secret, nil)
 	if err != nil || p.Subject != "carol" || p.Agent != "ci-agent" || p.Roles[0] != "sre" {
 		t.Fatalf("authenticate: %+v %v", p, err)
 	}
-	if _, err := (TokenAuth{s}).Authenticate(t.Context(), secret+"x", nil); err == nil {
+	if _, err := (TokenAuth{Store: s}).Authenticate(t.Context(), secret+"x", nil); err == nil {
 		t.Fatal("wrong token accepted")
 	}
 	if _, err := s.RevokeToken(t.Context(), tok.ID, "mallory"); !errors.Is(err, ErrNotFound) {
@@ -223,5 +223,33 @@ func TestUniqueBindingsAndOIDC(t *testing.T) {
 	}
 	if _, err := s.SetPassword(t.Context(), "frank", "some long password", false); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("password for an OIDC user: %v", err)
+	}
+}
+
+func TestOpenRejectsDatabaseWithoutAccountKind(t *testing.T) {
+	db, err := approval.OpenSQL(t.Context(), approval.DriverSQLite, filepath.Join(t.TempDir(), "old.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.DB().ExecContext(t.Context(), "CREATE TABLE airlock_users (username TEXT PRIMARY KEY, lark_open_id TEXT NOT NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(t.Context(), db.DB(), db.Dialect(), nil); err == nil || !strings.Contains(err.Error(), "account kind") {
+		t.Fatalf("existing schema should be rejected: %v", err)
+	}
+}
+
+func TestEnrollTOTPWithoutKey(t *testing.T) {
+	s := newStore(t, nil)
+	s.sealer = nil // newStore wraps a typed nil; production passes a true nil (app/setup_state.go)
+	if s.CanEnrollTOTP() {
+		t.Fatal("a store without a sealer must not offer TOTP enrollment")
+	}
+	if _, err := s.Bootstrap(t.Context(), "root", "correct horse battery"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnrollTOTP(t.Context(), "root", []byte("12345678901234567890")); !errors.Is(err, ErrNoTOTPKey) {
+		t.Fatalf("enroll without key: %v", err)
 	}
 }

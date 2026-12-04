@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 	"uuid"
@@ -34,8 +35,9 @@ func (s State) Claimed() bool {
 
 // Reviewer is an authenticated approver.
 type Reviewer struct {
-	Subject string
-	Roles   []string
+	Subject     string
+	Roles       []string
+	AllowedEnvs []string
 }
 
 type Approval struct {
@@ -65,6 +67,7 @@ type Plan struct {
 	ExecutionID      string
 	Result           any
 	Connector        string
+	Environment      string `json:",omitzero"`
 	// Requester is the identity the plan was created under (no session), so
 	// an approved plan can be executed in the background as its owner.
 	Requester *broker.Principal `json:",omitzero"`
@@ -156,6 +159,22 @@ func expirable(p Plan, now time.Time) bool {
 	return (p.State == Planned || p.State == Approved) && !now.Before(p.Expires)
 }
 
+func (p Plan) serviceRequest() bool {
+	return p.Requester != nil && p.Requester.AccountKind == broker.AccountKindService
+}
+
+func (p Plan) reviewerRole(r Reviewer) bool {
+	return len(p.ApproverRoles) == 0 ||
+		slices.ContainsFunc(r.Roles, func(role string) bool { return slices.Contains(p.ApproverRoles, role) })
+}
+
+func (p Plan) serviceReviewer(r Reviewer) bool {
+	return r.Subject != "" && r.Subject != p.Owner && slices.Contains(r.Roles, broker.RoleApprover) && p.reviewerRole(r) &&
+		(len(r.AllowedEnvs) == 0 || slices.ContainsFunc(r.AllowedEnvs, func(env string) bool {
+			return strings.EqualFold(env, p.Environment)
+		}))
+}
+
 // review applies an approval decision to a plan in memory; stores call it
 // inside their own transaction so the rules stay identical.
 func review(plan *Plan, reviewer Reviewer, now time.Time) error {
@@ -165,8 +184,7 @@ func review(plan *Plan, reviewer Reviewer, now time.Time) error {
 	if reviewer.Subject == plan.Owner {
 		return ErrSelfReview
 	}
-	if len(plan.ApproverRoles) > 0 &&
-		!slices.ContainsFunc(reviewer.Roles, func(r string) bool { return slices.Contains(plan.ApproverRoles, r) }) {
+	if !plan.reviewerRole(reviewer) || plan.serviceRequest() && !plan.serviceReviewer(reviewer) {
 		return ErrRole
 	}
 	if slices.Contains(plan.ApprovedBy(), reviewer.Subject) {
@@ -180,6 +198,9 @@ func review(plan *Plan, reviewer Reviewer, now time.Time) error {
 }
 
 func breakGlass(plan *Plan, reviewer Reviewer, reason string, now time.Time) error {
+	if plan.serviceRequest() {
+		return ErrRole
+	}
 	if plan.State != Planned || reviewer.Subject == "" || reason == "" {
 		return ErrTransition
 	}
@@ -314,6 +335,9 @@ func (m *Memory) Reject(id string, reviewer Reviewer) error {
 		}
 		if reviewer.Subject == p.Owner {
 			return ErrSelfReview
+		}
+		if p.serviceRequest() && !p.serviceReviewer(reviewer) {
+			return ErrRole
 		}
 		p.State = Rejected
 		return nil

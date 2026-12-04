@@ -169,6 +169,15 @@ function authError(error) {
   $("auth").hidden = false;
   $("auth-error").textContent = error.message;
   $("auth-error").hidden = false;
+  if (!$("auth-totp").hidden) {
+    // A rejected code is spent; start over with empty boxes.
+    clearOTP("auth-totp-boxes");
+    const group = $("auth-totp-boxes");
+    group.classList.remove("shake");
+    void group.offsetWidth;
+    group.classList.add("shake");
+    otpBoxes("auth-totp-boxes")[0].focus();
+  }
 }
 
 async function refreshSSO() {
@@ -179,6 +188,7 @@ async function refreshSSO() {
   sso = me?.stage === "active" ? me : null;
   $("me").hidden = !sso;
   document.querySelector('[data-tab="users"]').hidden = !sso?.roles?.includes("admin");
+  syncNavLabels();
   if (sso) {
     const av = avatar(me.subject);
     $("me-avatar").className = av.className;
@@ -195,9 +205,9 @@ async function refreshSSO() {
   const screens = {
     setup: ["setup", "初始化管理员"],
     login: ["login", "登录"],
-    change_password: ["change", "修改密码"],
+    change_password: ["change", "设置新密码"],
     enroll_totp: ["enroll", "绑定验证器"],
-    totp: ["totp", "验证身份"]
+    totp: ["totp", "两步验证"]
   };
   const [panel, title] = screens[step];
   for (const [id] of Object.values(screens)) $("auth-" + id).hidden = id !== panel;
@@ -205,6 +215,10 @@ async function refreshSSO() {
   $("auth-restart").hidden = !me?.next;
   $("auth-sso").hidden = !methods?.sso;
   $("auth").hidden = false;
+  if (panel === "totp" || step === "enroll_totp") {
+    clearOTP("auth-totp-boxes");
+    setTimeout(() => otpBoxes("auth-totp-boxes")[0].focus());
+  }
   if (step === "enroll_totp") {
     $("auth-totp").hidden = false;
     const offer = await api(null, "POST", "/ui/auth/totp/enroll");
@@ -254,7 +268,9 @@ function bindAuth() {
   submit("auth-change", "password/change", () => ({
     password: password("change-password", "change-confirm")
   }));
-  submit("auth-totp", "totp", () => ({ code: $("totp-code").value }));
+  submit("auth-totp", "totp", () => ({ code: otpValue("auth-totp-boxes") }));
+  const sendTOTP = () => { if (!$("auth-totp").querySelector("button[type=submit]")?.disabled) $("auth-totp").requestSubmit(); };
+  initOTP("auth-totp-boxes", sendTOTP, sendTOTP);
   const logout = async () => {
     try {
       await api(null, "POST", "/ui/auth/logout");
@@ -265,6 +281,26 @@ function bindAuth() {
     }
   };
   $("logout").addEventListener("click", logout);
+  // Avatar menu: my account and sign out.
+  const menu = $("me-menu"), toggle = $("me-toggle");
+  const setMenu = open => { menu.hidden = !open; toggle.setAttribute("aria-expanded", String(open)); };
+  toggle.addEventListener("click", event => { event.stopPropagation(); setMenu(menu.hidden); });
+  document.addEventListener("click", event => { if (!menu.hidden && !menu.contains(event.target)) setMenu(false); });
+  document.addEventListener("keydown", event => { if (event.key === "Escape" && !menu.hidden) { setMenu(false); toggle.focus(); } });
+  $("me-account").addEventListener("click", () => { setMenu(false); showTab("account", true); });
+  for (const b of document.querySelectorAll(".config-switch button")) {
+    b.addEventListener("click", () => showTab(b.dataset.sub, b.dataset.sub === "config"));
+  }
+  for (const toggle of document.querySelectorAll(".pw-toggle")) {
+    toggle.addEventListener("click", () => {
+      const input = toggle.parentElement.querySelector("input");
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      toggle.classList.toggle("on", show);
+      toggle.setAttribute("aria-label", show ? "隐藏密码" : "显示密码");
+      input.focus();
+    });
+  }
   $("auth-restart").addEventListener("click", logout);
 }
 
@@ -370,18 +406,38 @@ document.addEventListener("click", (e) => {
 });
 
 // Tabs and tokens. The sidebar indicator slides to the active entry.
+// syncNavLabels hides a group heading when every entry under it is hidden.
+function syncNavLabels() {
+  for (const label of document.querySelectorAll("#tabs .nav-label")) {
+    let any = false;
+    for (let n = label.nextElementSibling; n && !n.classList.contains("nav-label"); n = n.nextElementSibling) {
+      if (n.tagName === "BUTTON" && !n.hidden) any = true;
+    }
+    label.hidden = !any;
+  }
+}
+
+// Tabs reached from inside another entry keep that entry highlighted.
+const navParent = { generator: "config" };
+
 function moveIndicator() {
   const active = document.querySelector("#tabs button.active");
   const bar = $("nav-indicator");
-  if (!active || !active.offsetParent) return;
+  if (!active || !active.offsetParent) { bar.classList.remove("ready"); return; }
   bar.style.transform = "translateY(" + active.offsetTop + "px)";
   requestAnimationFrame(() => bar.classList.add("ready"));
 }
 
 function showTab(name, load) {
   if (name !== "account") showAccountSecret("token");
-  if (name !== "users") showAccountSecret("user");
-  for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("active", b.dataset.tab === name);
+  if (name !== "users") {
+    showAccountSecret("user");
+    showAccountSecret("service-token");
+    $("service-token-editor").hidden = true;
+  }
+  const navTab = navParent[name] || name;
+  for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("active", b.dataset.tab === navTab);
+  for (const b of document.querySelectorAll(".config-switch button")) b.classList.toggle("on", b.dataset.sub === name);
   for (const s of document.querySelectorAll("section.tab")) s.hidden = s.id !== name;
   $("page-title").textContent = $(name).dataset.title || name;
   moveIndicator();
@@ -505,6 +561,7 @@ function renderStats() {
   const all = latency.flat().filter((v) => v >= 0);
   const avg = all.length ? sum(all) / all.length : 0;
   const latNode = document.querySelector('[data-stat="latency"]');
+  latNode.classList.toggle("empty", !all.length);
   if (all.length) {
     setStat("latency", avg, (v) => fmtDuration(v), "近 7 天 " + all.length + " 个计划", true);
   } else {
@@ -796,20 +853,22 @@ function closePlan() {
 }
 
 // TOTP: six boxes with auto-advance, backspace and paste of a whole code.
-function otpBoxes() {
-  return [...$("plan-totp").querySelectorAll("input")];
+function otpBoxes(group = "plan-totp") {
+  return [...$(group).querySelectorAll("input")];
 }
 
-function otpValue() {
-  return otpBoxes().map((b) => b.value).join("");
+function otpValue(group = "plan-totp") {
+  return otpBoxes(group).map((b) => b.value).join("");
 }
 
-function clearOTP() {
-  for (const b of otpBoxes()) { b.value = ""; b.classList.remove("filled"); }
+function clearOTP(group = "plan-totp") {
+  for (const b of otpBoxes(group)) { b.value = ""; b.classList.remove("filled"); }
 }
 
-function fillOTP(from, digits) {
-  const boxes = otpBoxes();
+function fillBoxes(group, from, digits) { return fillOTP(from, digits, group); }
+
+function fillOTP(from, digits, group = "plan-totp") {
+  const boxes = otpBoxes(group);
   let i = from;
   for (const d of digits) {
     if (i >= boxes.length) break;
@@ -820,20 +879,22 @@ function fillOTP(from, digits) {
   (boxes[Math.min(i, boxes.length - 1)]).focus();
 }
 
-function initOTP() {
-  otpBoxes().forEach((box, i, boxes) => {
+// initOTP wires a box group; complete runs once all six digits are in.
+function initOTP(group = "plan-totp", complete = () => $("approve-plan").focus(), enter = () => $("approve-plan").click()) {
+  const otpValue = () => otpBoxes(group).map((b) => b.value).join("");
+  const fillOTP = (from, digits) => { fillBoxes(group, from, digits); if (otpValue().length === 6) complete(); };
+  otpBoxes(group).forEach((box, i, boxes) => {
     box.addEventListener("input", () => {
       const digits = box.value.replace(/\D/g, "");
       box.value = "";
       box.classList.remove("filled");
       if (digits) fillOTP(i, digits);
-      if (otpValue().length === 6) $("approve-plan").focus();
     });
     box.addEventListener("keydown", (e) => {
       if (e.key === "Backspace" && !box.value && i > 0) { boxes[i - 1].value = ""; boxes[i - 1].classList.remove("filled"); boxes[i - 1].focus(); e.preventDefault(); }
       else if (e.key === "ArrowLeft" && i > 0) boxes[i - 1].focus();
       else if (e.key === "ArrowRight" && i < boxes.length - 1) boxes[i + 1].focus();
-      else if (e.key === "Enter" && otpValue().length === 6) $("approve-plan").click();
+      else if (e.key === "Enter" && otpValue().length === 6) enter();
     });
     box.addEventListener("paste", (e) => {
       const digits = (e.clipboardData.getData("text") || "").replace(/\D/g, "");
@@ -1201,7 +1262,7 @@ async function fetchStatus() {
     if (u.driftPaused) {
       const b = el("button", "解除暂停", "secondary");
       b.addEventListener("click", guard(async () => {
-        if (!window.confirm("确认已审查 " + u.name + " 的描述变更，并解除暂停？")) return;
+        if (!await confirmAction("解除暂停", "确认已审查「" + u.name + "」的描述变更？", "解除暂停")) return;
         await api("admin", "POST", "/admin/upstreams/" + encodeURIComponent(u.name) + "/resume");
         notify(u.name + " 已恢复");
         await loadStatus();
@@ -1370,8 +1431,20 @@ function download(id, filename) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-function accountButton(label, action) {
-  const button = el("button", label, "secondary");
+function confirmAction(title, description, action) {
+  const dialog = $("action-dialog");
+  $("action-title").textContent = title;
+  $("action-description").textContent = description;
+  $("action-confirm").textContent = action;
+  dialog.returnValue = "cancel";
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "confirm"), { once: true });
+    dialog.showModal();
+  });
+}
+
+function accountButton(label, action, cls = "secondary") {
+  const button = el("button", label, cls);
   button.type = "button";
   button.addEventListener("click", guard(async () => {
     button.disabled = true;
@@ -1392,21 +1465,35 @@ function renderTokens(id, tokens, admin) {
   for (const token of tokens || []) {
     const row = el("tr");
     const expired = token.expires && Date.parse(token.expires) <= Date.now();
-    const values = [token.name, fmtTime(token.created), fmtTime(token.expires) || "不过期",
-      fmtTime(token.lastUsed) || "—", token.revoked ? "已吊销" : expired ? "已过期" : "有效"];
+    const values = [token.name, fmtTime(token.created), fmtTime(token.expires) || "不过期", fmtTime(token.lastUsed) || "—"];
     if (admin) values.unshift(token.owner);
     row.append(...values.map(value => el("td", value)));
-    const action = el("td");
+    const status = el("td");
+    status.append(el("span", token.revoked ? "已吊销" : expired ? "已过期" : "有效",
+      "badge badge-" + (token.revoked ? "danger" : expired ? "warning" : "success")));
+    row.append(status);
+    const cell = el("td");
+    const action = el("div", "", "actions");
+    cell.append(action);
     if (!token.revoked && !expired) {
       action.append(accountButton("吊销", async () => {
-        if (!confirm("吊销令牌「" + token.name + "」？")) return;
+        if (!await confirmAction("吊销令牌", "「" + token.name + "」将立即失效。", "吊销")) return;
         const base = admin ? "/admin/tokens" : "/account/tokens";
         await api(admin ? "admin" : "requester", "POST", base + "/" + encodeURIComponent(token.id) + "/revoke");
         showAccountSecret("token");
         await (admin ? loadUsers() : loadAccount());
       }));
     }
-    row.append(action);
+    action.append(accountButton("删除", async () => {
+      if (!await confirmAction("删除令牌", "「" + token.name + "」将从列表移除，并立即失效。", "删除")) return;
+      const base = admin ? "/admin/tokens" : "/account/tokens";
+      await api(admin ? "admin" : "requester", "DELETE", base + "/" + encodeURIComponent(token.id));
+      showAccountSecret("token");
+      showAccountSecret("service-token");
+      await (admin ? loadUsers() : loadAccount());
+      notify("令牌已删除");
+    }, "danger-outline"));
+    row.append(cell);
     body.append(row);
   }
   if (!body.childElementCount) emptyRow(body, "暂无 API Token");
@@ -1428,13 +1515,27 @@ const loadAccount = guard(async () => {
 });
 
 let editedUser = null;
+let editedKind = "user";
+let accountKindFilter = "user";
+let serviceTokenOwner = "";
+const staffRoles = new Set(["admin", "approver", "break-glass", "jit-approver"]);
 const userFields = [["user-roles", "roles"], ["user-envs", "environments"], ["user-namespaces", "namespaces"]];
 
-async function editUser(user = null) {
+async function editUser(user = null, kind = user?.kind || "user") {
   const options = await api("admin", "GET", "/admin/users/options");
   editedUser = user;
+  editedKind = kind;
+  const service = kind === "service";
   const oidc = user?.source === "oidc";
-  $("user-editor-title").textContent = user ? "编辑用户" : "新建用户";
+  $("user-editor-title").textContent = user ? "编辑" + (service ? "服务账户" : "用户") : "新建用户";
+  $("user-kind-field").hidden = Boolean(user);
+  for (const [id, value] of [["user-kind-user", "user"], ["user-kind-service", "service"]]) {
+    $(id).classList.toggle("on", kind === value);
+    $(id).setAttribute("aria-checked", String(kind === value));
+  }
+  $("user-lark-field").hidden = service;
+  $("user-certs-field").hidden = service;
+  $("service-profile-hint").hidden = !service;
   $("user-name").value = user?.username || "";
   $("user-name").readOnly = Boolean(user);
   $("user-tenant").value = user?.tenant || "";
@@ -1448,12 +1549,18 @@ async function editUser(user = null) {
     const box = $(id);
     const selected = user?.[field] || [];
     box.replaceChildren();
-    choices(box, [...new Set([...(options[field] || []), ...selected])], id);
+    const available = [...new Set([...(options[field] || []), ...selected])];
+    choices(box, service && field === "roles" ? available.filter(role => !staffRoles.has(role)) : available, id);
     for (const input of box.querySelectorAll("input")) {
       input.checked = selected.includes(input.value);
       input.disabled = oidc;
     }
   }
+  // A service account needs a tool role; without any in the config, say
+  // how to declare one instead of letting the save fail.
+  const noRoles = service && !$("user-roles").querySelector("input");
+  $("service-no-roles").hidden = !noRoles;
+  $("user-save").disabled = noRoles;
   $("user-editor").hidden = false;
   $("user-name").focus();
 }
@@ -1462,31 +1569,70 @@ const loadUsers = guard(async () => {
   const result = await api("admin", "GET", "/admin/users");
   const body = $("user-list");
   body.replaceChildren();
-  for (const user of result.users || []) {
+  const all = result.users || [];
+  $("user-count").textContent = String(all.filter(u => u.kind !== "service").length);
+  $("service-count").textContent = String(all.filter(u => u.kind === "service").length);
+  for (const user of all) {
+    if (user.kind !== accountKindFilter) continue;
+    const service = user.kind === "service";
     const row = el("tr");
-    row.append(...[user.username, user.source, (user.roles || []).join(" · "), (user.environments || []).join(", "),
-      user.totpEnrolled ? "已绑定" : "未绑定", user.disabled ? "已禁用" : "启用"].map(value => el("td", value || "—")));
-    const action = el("td");
+    const self = user.username === sso?.subject;
+    const name = el("td", user.username);
+    if (self) name.append(el("span", "当前账户", "tag self-tag"));
+    const badge = (text, kind) => { const td = el("td"); td.append(el("span", text, "badge badge-" + kind)); return td; };
+    row.append(name, ...[user.source, (user.roles || []).join(" · "), (user.environments || []).join(", ")].map(value => el("td", value || "—")),
+      service ? el("td", "—") : badge(user.totpEnrolled ? "已绑定" : "未绑定", user.totpEnrolled ? "success" : "warning"),
+      badge(user.disabled ? "已禁用" : "启用", user.disabled ? "danger" : "success"));
+    const cell = el("td");
+    const action = el("div", "", "actions");
+    cell.append(action);
     const path = "/admin/users/" + encodeURIComponent(user.username);
     action.append(accountButton("编辑", () => editUser(user)));
-    if (user.source === "local") action.append(accountButton("重置密码", async () => {
-      if (!confirm("重置「" + user.username + "」的密码？")) return;
+    if (service && !user.disabled) action.append(accountButton("签发令牌", () => {
+      serviceTokenOwner = user.username;
+      $("service-token-title").textContent = "为 " + user.username + " 签发令牌";
+      $("service-token-form").reset();
+      showAccountSecret("service-token");
+      $("service-token-editor").hidden = false;
+      $("service-token-name").focus();
+    }));
+    if (!service && user.source === "local") action.append(accountButton("重置密码", async () => {
+      if (!await confirmAction("重置密码", "为「" + user.username + "」生成临时密码，现有登录会话将失效。", "重置密码")) return;
       const result = await api("admin", "POST", path + "/reset-password");
       showAccountSecret("user", result.password);
     }));
     if (user.totpEnrolled) action.append(accountButton("重置 TOTP", async () => {
-      if (!confirm("重置「" + user.username + "」的 TOTP？")) return;
+      if (!await confirmAction("重置 TOTP", "「" + user.username + "」下次登录时需要重新绑定 TOTP。", "重置 TOTP")) return;
       await api("admin", "POST", path + "/reset-totp");
       await loadUsers();
       notify("TOTP 已重置");
     }));
-    row.append(action);
+    if (!self) action.append(accountButton("删除", async () => {
+      if (!await confirmAction("删除账户", "「" + user.username + "」的会话和 API Token 将失效，历史审计仍可查询。", "删除")) return;
+      await api("admin", "DELETE", path);
+      showAccountSecret("user");
+      showAccountSecret("service-token");
+      $("service-token-editor").hidden = true;
+      $("user-editor").hidden = true;
+      await loadUsers();
+      notify("账户已删除");
+    }, "danger-outline"));
+    row.append(cell);
     body.append(row);
   }
-  if (!body.childElementCount) emptyRow(body, "暂无用户");
+  if (!body.childElementCount) emptyRow(body, accountKindFilter === "service" ? "暂无服务账户" : "暂无用户账户");
   const tokens = await api("admin", "GET", "/admin/tokens");
   renderTokens("all-tokens", tokens.tokens, true);
 });
+
+function showAccounts(kind) {
+  accountKindFilter = kind;
+  $("show-user-accounts").setAttribute("aria-pressed", String(kind === "user"));
+  $("show-service-accounts").setAttribute("aria-pressed", String(kind === "service"));
+  $("show-user-accounts").classList.toggle("on", kind === "user");
+  $("show-service-accounts").classList.toggle("on", kind === "service");
+  return loadUsers();
+}
 
 function bindAccounts() {
   function submit(id, action) {
@@ -1516,25 +1662,54 @@ function bindAccounts() {
     notify("密码已修改");
   });
   $("new-user").addEventListener("click", guard(() => editUser()));
+  // Switching the kind of a new account keeps what was already typed.
+  for (const [id, kind] of [["user-kind-user", "user"], ["user-kind-service", "service"]]) {
+    $(id).addEventListener("click", guard(async () => {
+      if (editedUser || editedKind === kind) return;
+      const name = $("user-name").value, tenant = $("user-tenant").value;
+      await editUser(null, kind);
+      $("user-name").value = name;
+      $("user-tenant").value = tenant;
+    }));
+  }
+  $("show-user-accounts").addEventListener("click", () => showAccounts("user"));
+  $("show-service-accounts").addEventListener("click", () => showAccounts("service"));
+  $("service-token-cancel").addEventListener("click", () => {
+    showAccountSecret("service-token");
+    $("service-token-editor").hidden = true;
+  });
+  submit("service-token-form", async () => {
+    showAccountSecret("service-token");
+    const path = "/admin/users/" + encodeURIComponent(serviceTokenOwner) + "/tokens";
+    const issued = await api("admin", "POST", path, {
+      name: $("service-token-name").value.trim(), ttlDays: Number($("service-token-ttl").value)
+    });
+    showAccountSecret("service-token", issued.secret);
+    await loadUsers();
+    notify("令牌已签发");
+  });
   $("load-users").addEventListener("click", loadUsers);
   $("user-cancel").addEventListener("click", () => { $("user-editor").hidden = true; });
   submit("user-form", async () => {
     const user = editedUser;
     const body = {
-      username: $("user-name").value.trim(), tenant: $("user-tenant").value.trim(),
+      kind: editedKind, username: $("user-name").value.trim(), tenant: $("user-tenant").value.trim(),
       larkOpenId: $("user-lark").value.trim(), certCns: list($("user-certs").value),
       disabled: $("user-disabled").checked
     };
     for (const [id, key] of userFields) body[key] = checked($(id));
+    if (editedKind === "service" && (!body.roles.length || !body.environments.length)) {
+      throw new Error("服务账户至少选择一个工具角色和一个环境");
+    }
     const path = "/admin/users" + (user ? "/" + encodeURIComponent(user.username) : "");
     showAccountSecret("user");
     const result = await api("admin", user ? "PUT" : "POST", path, body);
     $("user-editor").hidden = true;
     if (result.password) showAccountSecret("user", result.password);
-    await loadUsers();
-    notify(user ? "用户已保存" : "用户已创建");
+    await showAccounts(editedKind);
+    notify(user ? "账户已保存" : "账户已创建");
   });
-  for (const [button, prefix] of [["token-copy", "token"], ["user-secret-copy", "user"]]) {
+  for (const [button, prefix] of [["token-copy", "token"], ["user-secret-copy", "user"], ["service-token-copy", "service-token"]]) {
     $(button).addEventListener("click", guard(async () => {
       await navigator.clipboard.writeText($(prefix + "-secret-value").textContent);
       notify("已复制");

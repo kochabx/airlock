@@ -157,44 +157,38 @@ func newOIDC(o *controlplane.OIDC) *ingress.OIDC {
 	}
 }
 
-// roleFilter admits principals from an authenticator that hold a role.
-type roleFilter struct {
+// accountOIDC reserves service-account subjects for credentials issued by Airlock.
+type accountOIDC struct {
 	inner broker.AuthN
-	role  string
+	users *accounts.Store
 }
 
-func (f roleFilter) Authenticate(ctx context.Context, token string, md map[string]string) (broker.Principal, error) {
-	p, err := f.inner.Authenticate(ctx, token, md)
-	if err != nil || !ingress.HasRole(p, f.role) {
-		return broker.Principal{}, ingress.ErrUnauthenticated
+func (a accountOIDC) Authenticate(ctx context.Context, token string, md map[string]string) (broker.Principal, error) {
+	p, err := a.inner.Authenticate(ctx, token, md)
+	if err != nil {
+		return broker.Principal{}, err
 	}
+	if a.users != nil {
+		u, err := a.users.Get(ctx, p.Subject)
+		if err == nil && (u.Kind == broker.AccountKindService || u.Disabled) ||
+			err != nil && !errors.Is(err, broker.ErrAccountNotFound) {
+			return broker.Principal{}, ingress.ErrUnauthenticated
+		}
+	}
+	p.AccountKind = broker.AccountKindUser
 	return p, nil
 }
 
-// Planes are the bearer authenticators of the HTTP planes.
-type Planes struct {
-	Agent, Reviewer, Admin, Requester broker.AuthN
-}
-
-// Authenticators builds bearer authentication over HTTP. Every caller is
-// a user: an API token acts as the user who issued it, a client
-// certificate as the user who registered its CN (agents only), and an
-// OIDC token as the identity its groups grant. The review and admin planes
-// also need the approver and admin roles; self-service needs none.
-func Authenticators(cfg controlplane.Config, users *accounts.Store) Planes {
+// Authenticators resolves identities on the MCP and management planes.
+func Authenticators(cfg controlplane.Config, users *accounts.Store) (agent, management broker.AuthN) {
 	tokens := accounts.TokenAuth{Store: users}
-	agent := ingress.Chain{tokens, accounts.CertAuth{Store: users}}
+	agents := ingress.Chain{tokens, accounts.CertAuth{Store: users}}
 	people := ingress.Chain{tokens}
 	if o := cfg.OIDC; o != nil {
-		oidc := newOIDC(o)
-		agent, people = append(agent, oidc), append(people, oidc)
+		oidc := accountOIDC{inner: newOIDC(o), users: users}
+		agents, people = append(agents, oidc), append(people, oidc)
 	}
-	return Planes{
-		Agent:     agent,
-		Reviewer:  roleFilter{people, broker.RoleApprover},
-		Admin:     roleFilter{people, broker.RoleAdmin},
-		Requester: people,
-	}
+	return agents, people
 }
 
 // ServeOptions are command-line switches for `airlock serve`.
@@ -219,10 +213,10 @@ func RunHTTP(
 	if gw.Accounts == nil {
 		return errors.New("HTTP mode keeps users in the approval database: set approval.store to sqlite or postgres")
 	}
-	planes := Authenticators(cfg, gw.Accounts)
+	agent, management := Authenticators(cfg, gw.Accounts)
 	server := gw.Server(logger)
 	h := ingress.HTTP{
-		Agent: planes.Agent, Reviewer: planes.Reviewer, AdminAuth: planes.Admin, Requester: planes.Requester,
+		Agent: agent, Reviewer: management, AdminAuth: management, Requester: management,
 		Accounts: gw.Accounts, UserOptions: gw.userOptions,
 		Admin: adminAPI{gw}, Server: server.MCP, Plans: gw.Desk(), Audit: sink, Ready: gw.Ready, Logger: logger,
 		UI: opts.UI, AuditSearch: AuditSearcher(cfg.Audit.File),

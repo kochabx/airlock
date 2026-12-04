@@ -81,7 +81,6 @@ func (a *UIAuth) audit(ctx context.Context, user, step string, decision broker.D
 }
 
 func bindJSON(c *gin.Context, body any) bool {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
 	if err := c.ShouldBindWith(body, strictJSON{}); err != nil {
 		problem(c, http.StatusBadRequest, "invalid_request", "request body does not match the sign-in contract")
 		return false
@@ -254,6 +253,13 @@ func (a *UIAuth) enroll(c *gin.Context) {
 		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
 		return
 	}
+	// Refuse before showing a key that could never be stored, so the user
+	// does not burn a code on a doomed enrollment.
+	if t, ok := a.Accounts.(interface{ CanEnrollTOTP() bool }); ok && !t.CanEnrollTOTP() {
+		problem(c, http.StatusServiceUnavailable, "totp_unavailable",
+			"TOTP enrollment is unavailable: the gateway has no approval.encryptionKey configured")
+		return
+	}
 	offer, err := a.NewTOTP(u.Username)
 	if err != nil {
 		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
@@ -315,6 +321,11 @@ func (a *UIAuth) verifyTOTP(c *gin.Context) {
 	}
 	if result == "totp_enrolled" {
 		if err := a.Accounts.EnrollTOTP(ctx, u.Username, s.Enroll); err != nil {
+			if errors.Is(err, broker.ErrTOTPUnavailable) {
+				problem(c, http.StatusServiceUnavailable, "totp_unavailable",
+					"TOTP enrollment is unavailable: the gateway has no approval.encryptionKey configured")
+				return
+			}
 			problem(c, http.StatusConflict, "conflict", "TOTP could not be enrolled; sign in again")
 			return
 		}

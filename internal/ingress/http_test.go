@@ -121,8 +121,8 @@ func TestReviewEndpoints(t *testing.T) {
 	}
 	plan, rejected, urgent := create(2), create(1), create(3)
 	reviewers := Tokens{
-		"alice": {Subject: "alice", Roles: []string{"sre"}},
-		"bob":   {Subject: "bob", Roles: []string{"sre", "break-glass"}},
+		"alice": {Subject: "alice", Roles: []string{"sre", broker.RoleApprover}},
+		"bob":   {Subject: "bob", Roles: []string{"sre", "break-glass", broker.RoleApprover}},
 		"agent": {Subject: "agent"},
 	}
 	serve := HTTP{Agent: Tokens{"agent-token": {Subject: "agent"}}, Reviewer: reviewers, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil), Plans: approval.Desk{Store: plans}, Audit: &audit.JSONL{Writer: io.Discard}}.Handler()
@@ -141,7 +141,7 @@ func TestReviewEndpoints(t *testing.T) {
 		status                    int
 	}{
 		{"agent-token", "POST", "/approvals/" + plan.ID, "", http.StatusUnauthorized},
-		{"agent", "POST", "/approvals/" + plan.ID, "", http.StatusForbidden},
+		{"agent", "POST", "/approvals/" + plan.ID, "", http.StatusUnauthorized},
 		{"alice", "POST", "/approvals/" + plan.ID, "", http.StatusNoContent},
 		{"alice", "POST", "/approvals/" + plan.ID, "", http.StatusConflict},
 		{"bob", "POST", "/approvals/" + plan.ID, "", http.StatusNoContent},

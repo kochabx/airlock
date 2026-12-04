@@ -59,6 +59,7 @@ const PlanIDArg = "plan_id"
 // Principal is resolved by ingress from trusted credentials, never from model input.
 type Principal struct {
 	Subject     string
+	AccountKind AccountKind
 	Agent       string
 	Tenant      string
 	Environment string
@@ -239,17 +240,19 @@ type CanonicalSpec struct {
 
 // Call is the context carried through the whole pipeline.
 type Call struct {
-	TraceID   string
-	Timestamp time.Time
-	Kind      string
-	Name      string // capability name requested by the agent
-	Principal Principal
-	RawArgs   []byte
-	Args      map[string]any
-	Facts     map[string]any
-	Binding   BindingMeta
-	Access    AccessLevel
-	Decision  Decision
+	// TargetFingerprint binds an approval to the configured downstream target.
+	TargetFingerprint string
+	TraceID           string
+	Timestamp         time.Time
+	Kind              string
+	Name              string // capability name requested by the agent
+	Principal         Principal
+	RawArgs           []byte
+	Args              map[string]any
+	Facts             map[string]any
+	Binding           BindingMeta
+	Access            AccessLevel
+	Decision          Decision
 
 	// Injection holds prompt-injection signals egress found in the output.
 	Injection []string

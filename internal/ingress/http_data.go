@@ -75,14 +75,13 @@ func (h HTTP) mountData(engine *gin.Engine) {
 			Extra:      map[string]any{principalKey: p},
 		}, nil
 	}, nil)(stream)
-	engine.Any("/mcp", h.authenticate(h.Agent, planeAgent), func(c *gin.Context) {
+	engine.Any("/mcp", h.authenticate(h.Agent, planeAgent), limitBody(maxRequestBytes), func(c *gin.Context) {
 		principal := c.MustGet(principalCtxKeyName).(broker.Principal)
 		principal.SessionID = sessionID(c.Request, principal)
 		principal.EphemeralSession = !sessionValue.MatchString(c.Request.Header.Get(SessionHeader))
 		r := c.Request.WithContext(context.WithValue(c.Request.Context(), principalCtxKey{}, principal))
 		// Replace the credential so it never travels further than this check.
 		r.Header.Set("Authorization", "Bearer authenticated")
-		r.Body = http.MaxBytesReader(c.Writer, r.Body, maxRequestBytes)
 		verified.ServeHTTP(c.Writer, r)
 	})
 }

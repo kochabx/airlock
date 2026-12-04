@@ -21,16 +21,16 @@
     <p id="auth-error" class="auth-error" role="alert" hidden></p>
 
     <form id="auth-setup" class="form-stack" hidden>
-      <label class="field">初始化令牌 <input id="setup-token" autocomplete="off" spellcheck="false" placeholder="见网关启动日志 setupToken" required></label>
-      <label class="field">管理员用户名 <input id="setup-user" autocomplete="username" maxlength="128" required></label>
-      <label class="field">密码 <input id="setup-password" type="password" autocomplete="new-password" minlength="10" maxlength="72" required></label>
-      <label class="field">确认密码 <input id="setup-confirm" type="password" autocomplete="new-password" minlength="10" maxlength="72" required></label>
+      <label class="field">初始化令牌 <span class="input-wrap"><svg class="input-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9m-4 4 3 3"/></svg><input id="setup-token" autocomplete="off" spellcheck="false" placeholder="见网关启动日志 setupToken" required></span></label>
+      <label class="field">管理员用户名 <span class="input-wrap"><svg class="input-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5"/></svg><input id="setup-user" autocomplete="username" maxlength="128" placeholder="admin" required></span></label>
+      <label class="field">密码 <span class="input-wrap"><svg class="input-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg><input id="setup-password" type="password" autocomplete="new-password" minlength="10" maxlength="72" placeholder="至少 10 位" required><button type="button" class="pw-toggle" aria-label="显示密码" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></span></label>
+      <label class="field">确认密码 <span class="input-wrap"><svg class="input-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg><input id="setup-confirm" type="password" autocomplete="new-password" minlength="10" maxlength="72" placeholder="再次输入密码" required><button type="button" class="pw-toggle" aria-label="显示密码" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></span></label>
       <button type="submit" class="lg">创建管理员</button>
     </form>
 
     <form id="auth-login" class="form-stack" hidden>
-      <label class="field">用户名 <input id="login-user" autocomplete="username" maxlength="128" required></label>
-      <label class="field">密码 <input id="login-password" type="password" autocomplete="current-password" maxlength="256" required></label>
+      <label class="field">用户名 <span class="input-wrap"><svg class="input-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5"/></svg><input id="login-user" autocomplete="username" maxlength="128" placeholder="输入用户名" required></span></label>
+      <label class="field">密码 <span class="input-wrap"><svg class="input-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg><input id="login-password" type="password" autocomplete="current-password" maxlength="256" placeholder="输入密码" required><button type="button" class="pw-toggle" aria-label="显示密码" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></span></label>
       <button type="submit" class="lg">登录</button>
       <div id="auth-sso" class="auth-sso" hidden>
         <span class="auth-or">或</span>
@@ -39,8 +39,8 @@
     </form>
 
     <form id="auth-change" class="form-stack" hidden>
-      <label class="field">新密码 <input id="change-password" type="password" autocomplete="new-password" minlength="10" maxlength="72" required></label>
-      <label class="field">确认新密码 <input id="change-confirm" type="password" autocomplete="new-password" minlength="10" maxlength="72" required></label>
+      <label class="field">新密码 <span class="input-wrap"><svg class="input-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg><input id="change-password" type="password" autocomplete="new-password" minlength="10" maxlength="72" placeholder="至少 10 位" required><button type="button" class="pw-toggle" aria-label="显示密码" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></span></label>
+      <label class="field">确认新密码 <span class="input-wrap"><svg class="input-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg><input id="change-confirm" type="password" autocomplete="new-password" minlength="10" maxlength="72" placeholder="再次输入新密码" required><button type="button" class="pw-toggle" aria-label="显示密码" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></span></label>
       <button type="submit" class="lg">设置密码</button>
     </form>
 
@@ -56,7 +56,11 @@
     </div>
 
     <form id="auth-totp" class="form-stack" hidden>
-      <label class="field">6 位验证码 <input id="totp-code" class="otp auth-otp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></label>
+      <div class="field">6 位验证码
+        <div id="auth-totp-boxes" class="otp-boxes auth-otp-boxes" role="group" aria-label="6 位 TOTP"><input inputmode="numeric" maxlength="1" autocomplete="one-time-code" aria-label="第 1 位"><input inputmode="numeric" maxlength="1" autocomplete="off" aria-label="第 2 位"><input inputmode="numeric" maxlength="1" autocomplete="off" aria-label="第 3 位"><span class="otp-sep" aria-hidden="true">–</span><input inputmode="numeric" maxlength="1" autocomplete="off" aria-label="第 4 位"><input inputmode="numeric" maxlength="1" autocomplete="off" aria-label="第 5 位"><input inputmode="numeric" maxlength="1" autocomplete="off" aria-label="第 6 位"></div>
+        <span class="hint">打开验证器 App 输入当前显示的 6 位数字，输满自动提交</span>
+        <input id="totp-code" type="hidden">
+      </div>
       <button type="submit" class="lg">验证</button>
     </form>
 
@@ -72,6 +76,7 @@
   </div>
   <nav id="tabs" aria-label="控制台">
     <span id="nav-indicator" class="nav-indicator" aria-hidden="true"></span>
+    <span class="nav-label" aria-hidden="true">审批</span>
     <button data-tab="approvals" data-role="approver" class="active">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg>
       <span>审批中心</span><span id="pending-count" class="nav-count" hidden></span>
@@ -80,7 +85,8 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
       <span>JIT 窗口</span>
     </button>
-    <button data-tab="status" data-role="admin" class="group-start">
+    <span class="nav-label" aria-hidden="true">观测</span>
+    <button data-tab="status" data-role="admin">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
       <span>运行观测</span>
     </button>
@@ -88,17 +94,10 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
       <span>审计检索</span>
     </button>
-    <button data-tab="config" data-role="admin" class="group-start">
+    <span class="nav-label" aria-hidden="true">管理</span>
+    <button data-tab="config" data-role="admin">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
-      <span>配置与插件</span>
-    </button>
-    <button data-tab="generator">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 6-6 6 6 6M16 6l6 6-6 6"/></svg>
-      <span>YAML 生成</span>
-    </button>
-    <button data-tab="account" class="group-start">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>
-      <span>我的账号</span>
+      <span>配置</span>
     </button>
     <button data-tab="users" data-role="admin">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c1.2-3.4 3.7-5 6.5-5s5.3 1.6 6.5 5M16 4.5a3.5 3.5 0 0 1 0 7M18 15c1.8.6 3 2.2 3.5 5"/></svg>
@@ -122,8 +121,12 @@
     </label>
     <div class="topbar-actions">
       <div id="me" hidden>
-        <span class="user-chip"><span id="me-avatar" class="avatar"></span><span class="user-text"><b id="me-name"></b><small id="me-roles"></small></span></span>
-        <button id="logout" class="ghost">退出</button>
+        <button id="me-toggle" type="button" class="user-chip" aria-haspopup="menu" aria-expanded="false"><span id="me-avatar" class="avatar"></span><span class="user-text"><b id="me-name"></b><small id="me-roles"></small></span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+        <div id="me-menu" class="me-menu" role="menu" hidden>
+          <button id="me-account" type="button" role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>我的账号</button>
+          <div class="me-sep" role="separator"></div>
+          <button id="logout" type="button" role="menuitem" class="me-danger"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10"/></svg>退出登录</button>
+        </div>
       </div>
     </div>
   </header>
@@ -280,7 +283,7 @@
           <h1>配置与插件</h1>
           <p>只读视图。修改请提交到 Git 仓库并走评审。</p>
         </div>
-        <div class="toolbar"><button id="load-config" class="secondary">刷新</button></div>
+        <div class="toolbar"><div class="segmented account-switch config-switch" role="tablist" aria-label="配置"><button type="button" role="tab" data-sub="config">配置与插件</button><button type="button" role="tab" data-sub="generator">YAML 生成</button></div><button id="load-config" class="secondary">刷新</button></div>
       </div>
       <div class="card table-card">
         <div class="card-head"><h2>Upstreams</h2></div>
@@ -302,6 +305,7 @@
           <h1>YAML 生成</h1>
           <p>在浏览器本地生成片段，不会写入网关。下载后提交到配置仓库，再执行 <code>airlock exports sync</code>。</p>
         </div>
+        <div class="toolbar"><div class="segmented account-switch config-switch" role="tablist" aria-label="配置"><button type="button" role="tab" data-sub="config">配置与插件</button><button type="button" role="tab" data-sub="generator">YAML 生成</button></div></div>
       </div>
       <div class="columns">
         <div class="card">
@@ -394,25 +398,43 @@
     <section id="users" class="tab" data-title="用户" hidden>
       <div class="page-head">
         <div>
-          <h1>用户</h1>
-          <p>创建本地用户并分配角色、环境和命名空间；重置密码会生成临时密码，对方下次登录时必须修改。SSO 用户的授权来自 <code>oidc.groups</code>，此处只读。</p>
+          <h1>账户管理</h1>
+          <p>用户账户用于登录和审批，服务账户用于通过 MCP 调用已授权的工具。</p>
         </div>
-        <div class="toolbar"><button id="load-users" class="secondary">刷新</button><button id="new-user">新建用户</button></div>
+        <div class="toolbar"><button id="load-users" class="secondary">刷新</button></div>
       </div>
       <div id="user-editor" class="card" hidden>
         <div class="card-head"><h2 id="user-editor-title">新建用户</h2><button id="user-cancel" type="button" class="ghost">取消</button></div>
         <form id="user-form">
+          <div id="user-kind-field" class="field choice-field">账户类型
+            <div class="segmented account-switch" role="radiogroup" aria-label="账户类型">
+              <button id="user-kind-user" type="button" role="radio" class="on" aria-checked="true">用户账户</button>
+              <button id="user-kind-service" type="button" role="radio" aria-checked="false">服务账户</button>
+            </div>
+            <span id="user-kind-hint" class="hint">用户账户用于登录控制台和审批；服务账户只通过 API Token 调用已授权的工具。</span>
+          </div>
           <div class="form-grid">
             <label class="field">用户名 <input id="user-name" maxlength="128" autocomplete="off" required></label>
             <label class="field">租户 <input id="user-tenant" maxlength="128" placeholder="可选"></label>
-            <label class="field">飞书 open_id <input id="user-lark" maxlength="128" placeholder="ou_…（接收审批卡片）"></label>
+            <label id="user-lark-field" class="field">飞书 open_id <input id="user-lark" maxlength="128" placeholder="ou_…（接收审批卡片）"></label>
           </div>
           <div class="field choice-field">角色 <div id="user-roles" class="choices" role="group" aria-label="角色"></div></div>
           <div class="field choice-field">环境 <div id="user-envs" class="choices" role="group" aria-label="环境"></div></div>
           <div class="field choice-field">命名空间 <div id="user-namespaces" class="choices" role="group" aria-label="命名空间"></div><span class="hint">不选或选 * 表示不限制命名空间。</span></div>
           <div class="form-grid choice-field">
-            <label class="field wide">mTLS 证书 CN（逗号分隔） <input id="user-certs" placeholder="sre-agent.prod"></label>
+            <label id="user-certs-field" class="field wide">mTLS 证书 CN（逗号分隔） <input id="user-certs" placeholder="sre-agent.prod"></label>
             <label class="choice toggle"><input id="user-disabled" type="checkbox"><span>禁用</span></label>
+          </div>
+          <p id="service-profile-hint" class="hint" hidden>至少选择一个工具角色和一个环境。</p>
+          <div id="service-no-roles" class="callout warn" hidden>
+            <b>还没有可分配的工具角色</b>
+            <p>服务账户只能持有工具角色，而当前配置的导出规则都没有声明 <code>roles</code>。在 <code>exports.yaml</code> 的规则里加上角色后重载网关，这里就会出现可选项：</p>
+            <pre>rules:
+  - upstream: k8s
+    match: [pods_list, pods_get]
+    access: read
+    roles: [sre]   # 只有持有 sre 的主体能看到这些工具</pre>
+            <p class="hint">注意：声明了 roles 的规则只对持有该角色的主体可见。</p>
           </div>
           <p id="user-oidc-hint" class="hint" hidden>SSO 用户：角色、租户、环境和命名空间来自 oidc.groups，只能修改证书 CN、飞书 open_id 和禁用状态。</p>
           <div class="card-foot"><button id="user-save" type="submit">保存</button></div>
@@ -422,16 +444,47 @@
         <div class="secret-head"><b id="user-secret-title">临时密码</b><span class="hint">只显示这一次；对方用它登录后必须修改密码并绑定 TOTP</span></div>
         <div class="secret-row"><code id="user-secret-value"></code><button id="user-secret-copy" type="button" class="secondary">复制</button></div>
       </div>
-      <div class="card table-card">
-        <table><thead><tr><th>用户</th><th>来源</th><th>角色</th><th>环境</th><th>TOTP</th><th>状态</th><th>操作</th></tr></thead><tbody id="user-list"></tbody></table>
+      <div id="service-token-editor" class="card" hidden>
+        <div class="card-head"><h2 id="service-token-title">签发服务账户令牌</h2><button id="service-token-cancel" type="button" class="ghost">关闭</button></div>
+        <form id="service-token-form">
+          <div class="form-grid">
+            <label class="field">令牌名称 <input id="service-token-name" maxlength="64" required autocomplete="off"></label>
+            <label class="field">有效期（天） <input id="service-token-ttl" type="number" min="1" max="366" required value="90"></label>
+          </div>
+          <div class="card-foot"><button type="submit">签发</button></div>
+        </form>
+        <div id="service-token-secret" class="secret" hidden>
+          <p class="hint">令牌只显示一次，请复制后保存到调用方。</p>
+          <div class="secret-row"><code id="service-token-secret-value"></code><button id="service-token-copy" type="button" class="secondary">复制</button></div>
+        </div>
       </div>
       <div class="card table-card">
-        <div class="card-head"><h2>全部 API Token</h2></div>
+        <div class="card-head account-head">
+          <div class="segmented account-switch" role="group" aria-label="账户类型">
+            <button id="show-user-accounts" type="button" class="on" aria-pressed="true">用户账户<em id="user-count"></em></button>
+            <button id="show-service-accounts" type="button" aria-pressed="false">服务账户<em id="service-count"></em></button>
+          </div>
+          <div class="toolbar"><button id="new-user" type="button">新建用户</button></div>
+        </div>
+        <table><thead><tr><th>账户</th><th>来源</th><th>角色</th><th>环境</th><th>TOTP</th><th>状态</th><th>操作</th></tr></thead><tbody id="user-list"></tbody></table>
+      </div>
+      <div class="card table-card">
+        <div class="card-head"><div><h2>全部 API Token</h2><p class="hint">用户在“我的账号”中签发，服务账户在上方“签发令牌”签发；吊销立即失效，删除同时移出列表。</p></div></div>
         <table><thead><tr><th>属主</th><th>名称</th><th>创建</th><th>到期</th><th>最近使用</th><th>状态</th><th></th></tr></thead><tbody id="all-tokens"></tbody></table>
       </div>
     </section>
   </main>
 </div>
+<dialog id="action-dialog" class="action-dialog" aria-labelledby="action-title" aria-describedby="action-description">
+  <form method="dialog">
+    <h2 id="action-title"></h2>
+    <p id="action-description"></p>
+    <div class="card-foot">
+      <button type="submit" value="cancel" class="secondary" autofocus>取消</button>
+      <button id="action-confirm" type="submit" value="confirm" class="danger">确认</button>
+    </div>
+  </form>
+</dialog>
 <div id="scrim" class="scrim"></div>
 <aside id="plan-detail" class="drawer" role="dialog" aria-modal="true" aria-labelledby="plan-tool" inert>
   <div class="drawer-head">

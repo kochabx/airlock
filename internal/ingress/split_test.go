@@ -14,13 +14,15 @@ import (
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"airlock/internal/broker"
 )
 
 func splitGateway(adminListen string) HTTP {
 	return HTTP{
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
-		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre"}}},
-		AdminAuth: Tokens{"admin-token": {Subject: "admin"}},
+		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre", broker.RoleApprover}}},
+		AdminAuth: Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}},
 		Admin:     fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: approval.NewMemory()}, Grants: fakeGrants{}, Audit: &audit.JSONL{Writer: io.Discard},
 		ReviewRate: 1000, AdminRate: 1000, UI: true, AdminListen: adminListen,

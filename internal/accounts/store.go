@@ -48,7 +48,7 @@ const (
 	lastUsedEvery = time.Minute
 )
 
-// Open migrates the account tables in db (a database/sql handle of the
+// Open creates the account tables in db (a database/sql handle of the
 // "sqlite" or "pgx" driver). A nil sealer disables TOTP enrollment.
 func Open(ctx context.Context, db *sql.DB, dialect string, sealer Sealer) (*Store, error) {
 	s := &Store{db: db, dialect: dialect, sealer: sealer, cost: bcryptCost}
@@ -56,11 +56,13 @@ func Open(ctx context.Context, db *sql.DB, dialect string, sealer Sealer) (*Stor
 		`CREATE TABLE IF NOT EXISTS airlock_users (
 			username TEXT PRIMARY KEY,
 			source TEXT NOT NULL,
+			kind TEXT NOT NULL CHECK (kind IN ('user', 'service')),
 			password_hash TEXT NOT NULL,
 			totp_secret TEXT NOT NULL,
 			profile TEXT NOT NULL,
 			lark_open_id TEXT NOT NULL,
 			disabled BIGINT NOT NULL,
+			deleted BIGINT NOT NULL DEFAULT 0,
 			must_change BIGINT NOT NULL,
 			generation BIGINT NOT NULL,
 			created_unix BIGINT NOT NULL,
@@ -93,6 +95,10 @@ func Open(ctx context.Context, db *sql.DB, dialect string, sealer Sealer) (*Stor
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			return nil, fmt.Errorf("accounts schema: %w", err)
 		}
+	}
+	// Reject a database created with an older account schema at startup.
+	if _, err := db.ExecContext(ctx, "SELECT kind, deleted FROM airlock_users WHERE 1=0"); err != nil {
+		return nil, fmt.Errorf("accounts schema requires account kind and deletion columns: %w", err)
 	}
 	return s, nil
 }
@@ -128,18 +134,21 @@ func bit(b bool) int64 {
 type row struct {
 	User
 	hash, totp string
+	deleted    bool
 }
 
-const userColumns = `username, source, password_hash, totp_secret, profile, disabled, must_change, generation, created_unix, updated_unix`
+const userColumns = `username, source, kind, password_hash, totp_secret, profile, disabled, must_change, generation, created_unix, updated_unix`
+
+const accountColumns = userColumns + ", deleted"
 
 type scanner interface{ Scan(dest ...any) error }
 
 func scanUser(sc scanner) (row, error) {
 	var r row
 	var profile string
-	var disabled, mustChange, created, updated int64
-	err := sc.Scan(&r.Username, &r.Source, &r.hash, &r.totp, &profile, &disabled, &mustChange, &r.Generation,
-		&created, &updated)
+	var deleted, disabled, mustChange, created, updated int64
+	err := sc.Scan(&r.Username, &r.Source, &r.Kind, &r.hash, &r.totp, &profile, &disabled, &mustChange, &r.Generation,
+		&created, &updated, &deleted)
 	if err != nil {
 		return row{}, err
 	}
@@ -147,6 +156,7 @@ func scanUser(sc scanner) (row, error) {
 		return row{}, fmt.Errorf("user %s profile: %w", r.Username, err)
 	}
 	r.AccountProfile = normalized(r.AccountProfile)
+	r.deleted = deleted == 1
 	r.Disabled, r.MustChangePassword, r.TOTPEnrolled = disabled == 1, mustChange == 1, r.totp != ""
 	r.Created, r.Updated = time.Unix(0, created).UTC(), time.Unix(0, updated).UTC()
 	return r, nil
@@ -156,7 +166,7 @@ func (s *Store) load(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, where string, arg any,
 ) (row, error) {
-	r, err := scanUser(q.QueryRowContext(ctx, s.q(`SELECT `+userColumns+` FROM airlock_users WHERE `+where), arg))
+	r, err := scanUser(q.QueryRowContext(ctx, s.q(`SELECT `+accountColumns+` FROM airlock_users WHERE `+where), arg))
 	if errors.Is(err, sql.ErrNoRows) {
 		return row{}, ErrNotFound
 	}
@@ -206,7 +216,7 @@ func (s *Store) ByCertCN(ctx context.Context, cn string) (User, error) {
 func (s *Store) List(ctx context.Context) ([]User, error) {
 	ctx, cancel := ctxTimeout(ctx)
 	defer cancel()
-	rows, err := s.db.QueryContext(ctx, `SELECT `+userColumns+` FROM airlock_users ORDER BY username`)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+accountColumns+` FROM airlock_users WHERE deleted = 0 ORDER BY username`)
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +273,7 @@ func (s *Store) Bootstrap(ctx context.Context, username, password string) (User,
 		return User{}, ErrSetupDone
 	}
 	profile := Profile{Roles: []string{broker.RoleAdmin, broker.RoleApprover}}
-	if err := s.insert(ctx, tx, username, SourceLocal, string(hash), profile, false, now); err != nil {
+	if err := s.insert(ctx, tx, username, SourceLocal, string(hash), broker.AccountKindUser, profile, false, now); err != nil {
 		return User{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -272,7 +282,7 @@ func (s *Store) Bootstrap(ctx context.Context, username, password string) (User,
 	return s.Get(ctx, username)
 }
 
-func (s *Store) insert(ctx context.Context, tx *sql.Tx, username, source, hash string, p Profile, mustChange bool,
+func (s *Store) insert(ctx context.Context, tx *sql.Tx, username, source, hash string, kind broker.AccountKind, p Profile, mustChange bool,
 	now time.Time,
 ) error {
 	p = normalized(p)
@@ -289,8 +299,8 @@ func (s *Store) insert(ctx context.Context, tx *sql.Tx, username, source, hash s
 		return err
 	}
 	_, err = tx.ExecContext(ctx, s.q(`INSERT INTO airlock_users (`+userColumns+`, lark_open_id)
-		VALUES ($1, $2, $3, '', $4, 0, $5, 1, $6, $7, $8)`),
-		username, source, hash, string(doc), bit(mustChange), now.UnixNano(), now.UnixNano(), p.LarkOpenID)
+		VALUES ($1, $2, $3, $4, '', $5, 0, $6, 1, $7, $8, $9)`),
+		username, source, kind, hash, string(doc), bit(mustChange), now.UnixNano(), now.UnixNano(), p.LarkOpenID)
 	if err != nil {
 		return err
 	}
@@ -347,7 +357,7 @@ func (s *Store) Create(ctx context.Context, username string, p Profile) (User, s
 		return User{}, "", err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := s.insert(ctx, tx, username, SourceLocal, string(hash), p, true, s.now()); err != nil {
+	if err := s.insert(ctx, tx, username, SourceLocal, string(hash), broker.AccountKindUser, p, true, s.now()); err != nil {
 		return User{}, "", err
 	}
 	if err := tx.Commit(); err != nil {
@@ -355,6 +365,56 @@ func (s *Store) Create(ctx context.Context, username string, p Profile) (User, s
 	}
 	u, err := s.Get(ctx, username)
 	return u, temp, err
+}
+
+// checkServiceProfile says why a service-account profile is refused, so
+// the console can show the admin what to fix.
+func checkServiceProfile(p Profile) error {
+	switch {
+	case !validProfile(p):
+		return ErrInvalid
+	case len(p.Roles) == 0:
+		return fmt.Errorf("%w: a service account needs at least one tool role (declared by roles: on export rules)", ErrInvalid)
+	case len(p.Environments) == 0:
+		return fmt.Errorf("%w: a service account needs at least one environment", ErrInvalid)
+	case len(p.CertCNs) != 0 || p.LarkOpenID != "":
+		return fmt.Errorf("%w: service accounts take no certificate CNs or Lark open_id", ErrInvalid)
+	}
+	for _, role := range p.Roles {
+		switch role {
+		case broker.RoleAdmin, broker.RoleApprover, broker.RoleBreakGlass, broker.RoleJITApprover:
+			return fmt.Errorf("%w: service accounts cannot hold the %s role", ErrInvalid, role)
+		}
+	}
+	return nil
+}
+
+func (s *Store) CreateService(ctx context.Context, username string, p Profile, disabled bool) (User, error) {
+	if !ValidUsername(username) {
+		return User{}, ErrInvalid
+	}
+	if err := checkServiceProfile(p); err != nil {
+		return User{}, err
+	}
+	ctx, cancel := ctxTimeout(ctx)
+	defer cancel()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return User{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := s.insert(ctx, tx, username, SourceLocal, "", broker.AccountKindService, p, false, s.now()); err != nil {
+		return User{}, err
+	}
+	if disabled {
+		if _, err := tx.ExecContext(ctx, s.q("UPDATE airlock_users SET disabled = 1 WHERE username = $1"), username); err != nil {
+			return User{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return User{}, err
+	}
+	return s.Get(ctx, username)
 }
 
 // Update replaces a user's profile and disabled flag. For OIDC users the
@@ -365,6 +425,11 @@ func (s *Store) Update(ctx context.Context, username string, p Profile, disabled
 		return User{}, ErrInvalid
 	}
 	return s.mutate(ctx, username, func(r *row) error {
+		if r.Kind == broker.AccountKindService {
+			if err := checkServiceProfile(p); err != nil {
+				return err
+			}
+		}
 		if r.Source == SourceOIDC {
 			p.Roles, p.Tenant, p.Environments, p.Namespaces = r.Roles, r.Tenant, r.Environments, r.Namespaces
 		}
@@ -374,6 +439,37 @@ func (s *Store) Update(ctx context.Context, username string, p Profile, disabled
 		r.AccountProfile, r.Disabled = normalized(p), disabled
 		return nil
 	})
+}
+
+// Delete removes credentials and keeps the subject reserved for historical plans.
+func (s *Store) Delete(ctx context.Context, username string) error {
+	ctx, cancel := ctxTimeout(ctx)
+	defer cancel()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	result, err := tx.ExecContext(ctx, s.q(`UPDATE airlock_users SET deleted = 1, disabled = 1,
+		password_hash = '', totp_secret = '', profile = '{}', lark_open_id = '', must_change = 0,
+		generation = generation + 1, updated_unix = $1 WHERE username = $2 AND deleted = 0`), s.now().UnixNano(), username)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, s.q("DELETE FROM airlock_user_certs WHERE username = $1"), username); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, s.q("DELETE FROM airlock_api_tokens WHERE owner = $1"), username); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // mutate loads a user in a transaction, applies change and writes it back.
@@ -392,6 +488,9 @@ func (s *Store) mutate(ctx context.Context, username string, change func(*row) e
 	r, err := s.load(ctx, tx, where, username)
 	if err != nil {
 		return User{}, err
+	}
+	if r.deleted {
+		return User{}, ErrNotFound
 	}
 	certs := strings.Join(r.CertCNs, "\x00")
 	if err := change(&r); err != nil {
@@ -440,7 +539,7 @@ func (s *Store) CheckPassword(ctx context.Context, username, password string) (U
 		return User{}, err
 	}
 	hash := dummyHash
-	usable := err == nil && r.Source == SourceLocal && r.hash != "" && !r.Disabled
+	usable := err == nil && r.Kind == broker.AccountKindUser && r.Source == SourceLocal && r.hash != "" && !r.Disabled
 	if usable {
 		hash = []byte(r.hash)
 	}
@@ -461,7 +560,7 @@ func (s *Store) SetPassword(ctx context.Context, username, password string, must
 		return User{}, err
 	}
 	return s.mutate(ctx, username, func(r *row) error {
-		if r.Source != SourceLocal {
+		if r.Kind != broker.AccountKindUser || r.Source != SourceLocal {
 			return fmt.Errorf("%w: OIDC users sign in at the identity provider", ErrInvalid)
 		}
 		r.hash, r.MustChangePassword = string(hash), mustChange
@@ -493,6 +592,9 @@ func (s *Store) EnrollTOTP(ctx context.Context, username string, key []byte) err
 		return err
 	}
 	_, err = s.mutate(ctx, username, func(r *row) error {
+		if r.Kind != broker.AccountKindUser {
+			return ErrInvalid
+		}
 		if r.totp != "" {
 			return ErrEnrolled
 		}
@@ -506,6 +608,9 @@ func (s *Store) EnrollTOTP(ctx context.Context, username string, key []byte) err
 // again at the next login.
 func (s *Store) ResetTOTP(ctx context.Context, username string) error {
 	_, err := s.mutate(ctx, username, func(r *row) error {
+		if r.Kind != broker.AccountKindUser {
+			return ErrInvalid
+		}
 		r.totp = ""
 		r.Generation++
 		return nil
@@ -527,12 +632,15 @@ func (s *Store) TOTPKey(ctx context.Context, username string) ([]byte, error) {
 	return s.openTOTP(username, r.totp)
 }
 
+// CanEnrollTOTP reports whether TOTP keys can be stored (a sealer is set).
+func (s *Store) CanEnrollTOTP() bool { return s.sealer != nil }
+
 func (s *Store) sealTOTP(username string, key []byte) (string, error) {
 	if len(key) < 10 {
 		return "", ErrInvalid
 	}
 	if s.sealer == nil {
-		return "", errors.New("TOTP enrollment requires approval.encryptionKey")
+		return "", ErrNoTOTPKey
 	}
 	return s.sealer.Seal("totp:"+username, key)
 }
@@ -571,7 +679,7 @@ func (s *Store) UpsertOIDC(ctx context.Context, username string, grants Profile)
 	}
 	defer func() { _ = tx.Rollback() }()
 	grants.CertCNs, grants.LarkOpenID = nil, ""
-	if err := s.insert(ctx, tx, username, SourceOIDC, "", grants, false, s.now()); err != nil {
+	if err := s.insert(ctx, tx, username, SourceOIDC, "", broker.AccountKindUser, grants, false, s.now()); err != nil {
 		return User{}, err
 	}
 	if err := tx.Commit(); err != nil {

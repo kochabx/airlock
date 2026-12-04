@@ -11,6 +11,8 @@ import (
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"airlock/internal/broker"
 )
 
 // BenchmarkReviewRoute measures the Gin entry: authentication, CSRF check,
@@ -19,7 +21,7 @@ func BenchmarkReviewRoute(b *testing.B) {
 	plans := approval.NewMemory()
 	plan, _ := plans.Create(approval.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Hour)})
 	h := HTTP{
-		Reviewer: Tokens{"alice": {Subject: "alice"}}, Server: mcp.NewServer(&mcp.Implementation{Name: "b", Version: "1"}, nil),
+		Reviewer: Tokens{"alice": {Subject: "alice", Roles: []string{broker.RoleApprover}}}, Server: mcp.NewServer(&mcp.Implementation{Name: "b", Version: "1"}, nil),
 		Plans: approval.Desk{Store: plans}, Audit: &audit.JSONL{Writer: io.Discard}, ReviewRate: 1e9,
 	}.Handler()
 	for b.Loop() {

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -167,7 +168,14 @@ func (h HTTP) engine() *gin.Engine {
 	return engine
 }
 
-func (h HTTP) authenticate(a broker.AuthN, role string) gin.HandlerFunc {
+func (h HTTP) authenticate(a broker.AuthN, plane string) gin.HandlerFunc {
+	var requiredRole string
+	switch plane {
+	case planeReviewer:
+		requiredRole = broker.RoleApprover
+	case planeAdmin:
+		requiredRole = broker.RoleAdmin
+	}
 	return func(c *gin.Context) {
 		if a == nil {
 			problem(c, http.StatusUnauthorized, "unauthorized", "unauthorized")
@@ -176,16 +184,15 @@ func (h HTTP) authenticate(a broker.AuthN, role string) gin.HandlerFunc {
 		token := bearer(c.Request)
 		var principal broker.Principal
 		var err error
-		if token == "" && role != planeAgent && h.UI && h.UIAuth != nil {
-			// A signed-in console session (password or SSO, plus TOTP)
-			// holding the plane's role. These routes also run
-			// CrossOriginProtection.
-			principal, err = h.UIAuth.principalFromCookie(c.Request.Context(), c.Request, role)
+		if token == "" && plane != planeAgent && h.UI && h.UIAuth != nil {
+			principal, err = h.UIAuth.principalFromCookie(c.Request.Context(), c.Request)
 		} else {
 			principal, err = a.Authenticate(c.Request.Context(), token, metadata(c.Request))
 		}
-		if err != nil {
-			if role == planeAgent {
+		if err != nil ||
+			(plane != planeAgent && principal.AccountKind == broker.AccountKindService) ||
+			(requiredRole != "" && !slices.Contains(principal.Roles, requiredRole)) {
+			if plane == planeAgent {
 				challenge := "Bearer"
 				if h.Resource != nil {
 					challenge += ` resource_metadata="` + h.Resource.MetadataURL() + `"`
@@ -196,6 +203,15 @@ func (h HTTP) authenticate(a broker.AuthN, role string) gin.HandlerFunc {
 			return
 		}
 		c.Set(principalCtxKeyName, principal)
+		c.Next()
+	}
+}
+
+const maxSmallJSONBody = 4 << 10
+
+func limitBody(bytes int64) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, bytes)
 		c.Next()
 	}
 }

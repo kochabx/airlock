@@ -174,6 +174,8 @@ type Approval struct {
 	// AutoExecute runs a plan in the background as soon as it is approved;
 	// the agent polls gateway.plan_status instead of calling execute_plan.
 	AutoExecute bool `json:"autoExecute"`
+	// AlwaysReviewSubjects require individual review for writes and cannot use JIT.
+	AlwaysReviewSubjects []string `json:"alwaysReviewSubjects" validate:"omitempty,unique,dive,required"`
 }
 
 // Lark is a self-built Feishu/Lark app. Domain is feishu (open.feishu.cn),

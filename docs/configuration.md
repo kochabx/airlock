@@ -133,6 +133,21 @@
 
 `redis`（支持 `tls`、`caFile`、`certFile`、`keyFile`）承载四维限流、会话假名盐、TOTP 已用记录、死循环计数和描述漂移标记。任一副本发现漂移，所有副本立即暂停该 upstream；更新锁文件并重载后恢复，或复核后调用 `POST /admin/upstreams/{upstream}/resume`。
 
+## 共享 Agent 审批
+
+在控制台「账户管理」中创建 `kind: service` 的服务账户，例如 `multica-agent`，明确授权环境和工具角色。服务账户只可调用与其角色显式匹配的导出工具。对于 Kubernetes 命名空间隔离，导出规则还需配置 `scope: namespace`。
+
+管理员在服务账户行点击「签发令牌」，把一次性展示的令牌配置到 Multica 的 MCP HTTP 请求头。服务账户不能登录控制台、管理网关、审批或使用 JIT，写调用始终生成审批计划。配置控制台 URL 后，MCP 计划结果会返回 `review_url`：
+
+```yaml
+approval:
+  reviewUrl: https://airlock.example/ui/
+```
+
+审批人登录 Airlock 后打开链接，按计划的环境、角色及会签要求输入自己的 TOTP。获批的服务账户计划自动执行，网关定期拾取仍处于已批准状态的计划。Agent 用 `gateway.plan_status` 查看结果。普通用户继续遵循原有 `autoExecute` 和 `alwaysReviewSubjects` 设置。
+
+新账户表要求 `kind` 字段。这一版本需使用新建的 SQLite 文件或 PostgreSQL 数据库，启动时不会自动迁移旧账户库。
+
 ## 管理控制台（`serve --ui`）
 
 默认不提供 Web 界面。`--ui` 在 HTTP 模式下挂载 `/ui`：编译进二进制的原生 HTML/CSS/JS，无构建步骤、无外部资源；不开启时 `/ui` 返回 404。

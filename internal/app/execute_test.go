@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"airlock/internal/accounts"
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/broker"
@@ -19,6 +20,13 @@ import (
 // approval starts execution in the background; the agent only polls
 // gateway.plan_status, and a late execute_plan does not run it twice.
 func TestAutoExecuteAfterApproval(t *testing.T) {
+	t.Run("user", func(t *testing.T) { testAutoExecuteAfterApproval(t, false, false) })
+	t.Run("service", func(t *testing.T) { testAutoExecuteAfterApproval(t, true, false) })
+	t.Run("service recovery", func(t *testing.T) { testAutoExecuteAfterApproval(t, true, true) })
+}
+
+func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
+	t.Helper()
 	cfg, err := controlplane.Load("../../examples/local-stdio/airlock.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -31,23 +39,75 @@ func TestAutoExecuteAfterApproval(t *testing.T) {
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	cfg.Upstreams["k8s"] = controlplane.Upstream{Command: executable, Args: []string{"-test.run=^TestMCPChild$"}, PassEnv: []string{"AIRLOCK_TEST_CHILD_MARKER", "GORACE"}}
 	cfg.Tools = append(cfg.Tools, controlplane.Tool{
-		Name: "k8s.scale", Description: "Scale a deployment.", Upstream: "k8s", Tool: "scale_deployment", Access: "write", Impact: "Changes replica count.", Approval: true,
+		Name: "k8s.scale", Description: "Scale a deployment.", Upstream: "k8s", Tool: "scale_deployment", Access: "write", Impact: "Changes replica count.", Approval: false,
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"namespace": map[string]any{"type": "string"}}, "additionalProperties": false},
 	})
-	cfg.Approval.AutoExecute = true
+	cfg.Approval.AutoExecute = !service
+	if service {
+		cfg.Approval.Store, cfg.Approval.Path = controlplane.StoreSQLite, filepath.Join(t.TempDir(), "plans.db")
+		t.Setenv("AIRLOCK_TEST_PLANS_KEY", strings.Repeat("ab", 32))
+		cfg.Approval.EncryptionKey = controlplane.SecretFromEnv("AIRLOCK_TEST_PLANS_KEY")
+		cfg.Tools[len(cfg.Tools)-1].Roles = []string{"deployer"}
+	}
+	cfg.Approval.ReviewURL = "https://airlock.example/ui/"
+	if !service {
+		cfg.Approval.AlwaysReviewSubjects = []string{cfg.Principal}
+	}
 	gw, err := New(t.Context(), cfg, &audit.JSONL{Writer: io.Discard}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer gw.Close()
+	requester := gw.Principal
+	reviewer := broker.Principal{Subject: "alice"}
+	var code string
+	if service {
+		u, err := gw.Accounts.CreateService(t.Context(), "multica", accounts.Profile{
+			Roles: []string{"deployer"}, Environments: []string{cfg.Environment},
+		}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, raw, err := gw.Accounts.IssueToken(t.Context(), u.Username, "multica", time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		agent, _ := Authenticators(cfg, gw.Accounts)
+		requester, err = agent.Authenticate(t.Context(), raw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reviewer.Roles = []string{broker.RoleApprover}
+		reviewer.AllowedEnvs = []string{cfg.Environment}
+		key := []byte("12345678901234567890")
+		if _, _, err := gw.Accounts.Create(t.Context(), reviewer.Subject, accounts.Profile{Roles: reviewer.Roles}); err != nil {
+			t.Fatal(err)
+		}
+		if err := gw.Accounts.EnrollTOTP(t.Context(), reviewer.Subject, key); err != nil {
+			t.Fatal(err)
+		}
+		code = totpNow(key)
+	}
 	run := func(name, raw string) (*broker.Result, error) {
-		return gw.Pipeline.Execute(t.Context(), &broker.Call{Kind: "tool", Name: name, RawArgs: []byte(raw), Timestamp: time.Now(), Principal: gw.Principal})
+		return gw.Pipeline.Execute(t.Context(), &broker.Call{Kind: "tool", Name: name, RawArgs: []byte(raw), Timestamp: time.Now(), Principal: requester})
 	}
 	planned, err := run("k8s.scale", `{"namespace":"orders"}`)
 	if err != nil || planned.Outcome != "planned" || planned.Data.(map[string]any)["requires_approval"] != true {
 		t.Fatalf("plan: %+v %v", planned, err)
 	}
-	id := planned.Data.(map[string]any)["plan_id"].(string)
+	data := planned.Data.(map[string]any)
+	id := data[broker.PlanIDArg].(string)
+	if got, want := data["review_url"], cfg.Approval.ReviewURL+"?plan="+id; got != want {
+		t.Fatalf("review link = %v, want %s", got, want)
+	}
+	if _, err := gw.GrantDesk().RequestGrant(t.Context(), broker.GrantRequest{
+		Environment: cfg.Environment, Upstreams: []string{"k8s"}, TTLSeconds: 600, Reason: "test",
+	}, requester); err == nil {
+		t.Fatal("shared subject was allowed to request JIT")
+	}
+	if _, err := run(broker.ExecutePlanTool, `{"plan_id":"`+id+`"}`); err == nil {
+		t.Fatal("plan executed before approval")
+	}
 	status := func() map[string]any {
 		t.Helper()
 		result, err := run(broker.PlanStatusTool, `{"plan_id":"`+id+`"}`)
@@ -59,8 +119,25 @@ func TestAutoExecuteAfterApproval(t *testing.T) {
 	if s := status(); s["state"] != "planned" || s["approvals"] != 0 {
 		t.Fatalf("status before approval: %v", s)
 	}
-	if err := gw.Desk().Approve(t.Context(), id, broker.Principal{Subject: "alice"}, ""); err != nil {
+	if service {
+		wrongEnv := reviewer
+		wrongEnv.AllowedEnvs = []string{"wrong-environment"}
+		if _, err := gw.Desk().View(t.Context(), id, wrongEnv); err == nil {
+			t.Fatal("reviewer outside the plan environment could view it")
+		}
+		if err := gw.Desk().Approve(t.Context(), id, reviewer, ""); err == nil {
+			t.Fatal("service plan approved without a TOTP")
+		}
+	}
+	desk := gw.Desk()
+	if recoverApproved {
+		desk.OnApproved = nil
+	}
+	if err := desk.Approve(t.Context(), id, reviewer, code); err != nil {
 		t.Fatal(err)
+	}
+	if recoverApproved {
+		gw.runApprovedServicePlans(t.Context())
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for status()["state"] != "succeeded" {

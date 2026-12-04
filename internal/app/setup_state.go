@@ -189,7 +189,7 @@ func (gw *Gateway) setupLark(l *controlplane.Lark) error {
 			if err != nil || u.Disabled {
 				return approval.Reviewer{}, false
 			}
-			return approval.Reviewer{Subject: u.Username, Roles: u.Roles}, true
+			return approval.Reviewer{Subject: u.Username, Roles: u.Roles, AllowedEnvs: u.Environments}, true
 		},
 		Logger: gw.logger,
 	}

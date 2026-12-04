@@ -50,7 +50,7 @@ func BenchmarkPipelineOverhead(b *testing.B) {
 		canonicalizer.Middleware(canonicalizer.Canonicalizer{}),
 		policy.Middleware(engine, nil),
 		connector.QuotaMiddleware(&connector.LocalLimiter{}, connector.Quotas{}),
-		approval.Gate(approval.NewMemory(), audit.Intent(sink), nil),
+		approval.Gate(approval.NewMemory(), audit.Intent(sink), nil, ""),
 		egress.Middleware(egress.Processor{}),
 		connector.ResilienceMiddleware(func(context.Context, string) *connector.Control { return control }),
 	)

@@ -110,9 +110,15 @@ var ErrGrantUnavailable = errors.New("access window missing or expired")
 // right after policy, so the forced forensics obligation is enforced by
 // the forensics stage and the plan gate sees the waived decision. Windows
 // never lift denials or multi-person quorums.
-func JIT(grants GrantStore) broker.Middleware {
+func JIT(grants GrantStore, alwaysReviewSubjects []string) broker.Middleware {
 	return func(next broker.Handler) broker.Handler {
 		return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
+			if call.Principal.AccountKind == broker.AccountKindService || slices.Contains(alwaysReviewSubjects, call.Principal.Subject) {
+				if call.Access == broker.AccessWrite && call.Decision.Kind == broker.DecisionAllow {
+					call.Decision.Kind = broker.DecisionRequireApproval
+				}
+				return next(ctx, call)
+			}
 			o := call.Decision.Obligations
 			if grants == nil || call.Binding.Access != broker.AccessWrite ||
 				call.Decision.Kind != broker.DecisionRequireApproval ||

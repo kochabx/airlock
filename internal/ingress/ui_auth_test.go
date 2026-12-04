@@ -1,7 +1,6 @@
 package ingress
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -120,46 +119,34 @@ type ssoFixture struct {
 	store   *accounts.Store
 	handler http.Handler
 	now     time.Time
+	// totpKeys remembers enrolled keys per user so a test can sign in again.
+	totpKeys map[string][]byte
 }
 
 func newSSO(t *testing.T) *ssoFixture {
 	idp := newMockIdP(t)
-	f := &ssoFixture{idp: idp, now: time.Now()}
+	f := &ssoFixture{idp: idp, now: time.Now(), totpKeys: map[string][]byte{}}
 	oidc := &OIDC{Issuer: idp.URL, Audience: "airlock", JWKSURL: idp.URL + "/jwks", Client: idp.Client(),
 		Groups: map[string]GroupGrant{"approver": {Roles: []string{"approver"}}, "admin": {Roles: []string{"admin"}}}}
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
 	f.store = newAccounts(t)
 	f.auth = &UIAuth{
-		Accounts: f.store, TOTP: &approval.TOTP{Lookup: f.store.TOTPKey, Replay: &approval.MemoryReplay{}},
+		// The verifier shares the fixture clock: f.code advances it a step per code.
+		Accounts: f.store, TOTP: &approval.TOTP{Lookup: f.store.TOTPKey, Replay: &approval.MemoryReplay{}, Now: func() time.Time { return f.now }},
 		SSO:        &SSO{OIDC: oidc, ClientID: "console", RedirectURL: "https://gw.example/ui/auth/callback"},
 		SessionKey: key, Now: func() time.Time { return f.now }, NewTOTP: testNewTOTP,
 	}
-	role := func(r string) broker.AuthN { return roleOnly{oidc, r} }
 	f.handler = HTTP{
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
-		Reviewer:  Chain{Tokens{"rev-token": {Subject: "bob"}}, role("approver")},
-		AdminAuth: Chain{Tokens{"admin-token": {Subject: "admin"}}, role("admin")},
+		Reviewer:  Chain{Tokens{"rev-token": {Subject: "bob", Roles: []string{broker.RoleApprover}}}, oidc},
+		AdminAuth: Chain{Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}}, oidc},
 		Requester: Chain{Tokens{"rev-token": {Subject: "bob"}}, oidc},
 		Admin:     fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: approval.NewMemory()}, Audit: &audit.JSONL{Writer: io.Discard},
 		ReviewRate: 1000, AdminRate: 1000, UI: true, UIAuth: f.auth, Accounts: f.store,
 	}.Handler()
 	return f
-}
-
-// roleOnly mirrors app.roleFilter.
-type roleOnly struct {
-	inner broker.AuthN
-	role  string
-}
-
-func (r roleOnly) Authenticate(ctx context.Context, token string, md map[string]string) (broker.Principal, error) {
-	p, err := r.inner.Authenticate(ctx, token, md)
-	if err != nil || !HasRole(p, r.role) {
-		return broker.Principal{}, ErrUnauthenticated
-	}
-	return p, nil
 }
 
 func (f *ssoFixture) do(method, target string, cookies []*http.Cookie, headers ...string) *httptest.ResponseRecorder {

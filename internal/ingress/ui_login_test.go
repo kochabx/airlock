@@ -45,9 +45,6 @@ func testNewTOTP(account string) (TOTPOffer, error) {
 	return TOTPOffer{Key: key, URI: uri, QR: qr}, nil
 }
 
-// totpKeys remembers enrolled keys per user so tests can sign in again.
-var totpKeys = map[string][]byte{}
-
 // code returns a fresh TOTP code: the fixture clock moves one step first,
 // so the replay guard never sees a code twice.
 func (f *ssoFixture) code(key []byte) string {
@@ -83,7 +80,7 @@ func (f *ssoFixture) completeTOTP(t *testing.T, pending *http.Cookie) *http.Cook
 		if err != nil {
 			t.Fatal(err)
 		}
-		totpKeys[me.Username] = key
+		f.totpKeys[me.Username] = key
 		pending = cookie(w, UISessionCookie)
 		// A wrong code never stores the key.
 		if w := f.send("POST", "/ui/auth/totp", `{"code":"000000"}`, []*http.Cookie{pending}); w.Code != http.StatusUnauthorized {
@@ -95,7 +92,7 @@ func (f *ssoFixture) completeTOTP(t *testing.T, pending *http.Cookie) *http.Cook
 	} else if me.Next != nextTOTP {
 		t.Fatalf("unexpected next step %q", me.Next)
 	}
-	w = f.send("POST", "/ui/auth/totp", `{"code":"`+f.code(totpKeys[me.Username])+`"}`, []*http.Cookie{pending})
+	w = f.send("POST", "/ui/auth/totp", `{"code":"`+f.code(f.totpKeys[me.Username])+`"}`, []*http.Cookie{pending})
 	session := cookie(w, UISessionCookie)
 	if w.Code != http.StatusOK || session == nil {
 		t.Fatalf("totp: %d %s", w.Code, w.Body)
@@ -116,7 +113,7 @@ func (f *ssoFixture) signIn(t *testing.T) *http.Cookie {
 // newConsole is a password-only console on a fresh account store, with
 // API tokens as the bearer credential on every plane.
 func newConsole(t *testing.T) *ssoFixture {
-	f := &ssoFixture{now: time.Now()}
+	f := &ssoFixture{now: time.Now(), totpKeys: map[string][]byte{}}
 	f.store = newAccounts(t)
 	key := make([]byte, 32)
 	tokens := accounts.TokenAuth{Store: f.store}
@@ -125,7 +122,7 @@ func newConsole(t *testing.T) *ssoFixture {
 		TOTP: &approval.TOTP{Lookup: f.store.TOTPKey, Replay: &approval.MemoryReplay{}, Now: func() time.Time { return f.now }},
 	}
 	f.handler = HTTP{
-		Agent: tokens, Reviewer: roleOnly{tokens, broker.RoleApprover}, AdminAuth: roleOnly{tokens, broker.RoleAdmin}, Requester: tokens,
+		Agent: tokens, Reviewer: tokens, AdminAuth: tokens, Requester: tokens,
 		Admin: fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: approval.NewMemory()}, Audit: &audit.JSONL{Writer: io.Discard},
 		ReviewRate: 1000, AdminRate: 1000, UI: true, UIAuth: f.auth, Accounts: f.store,
@@ -220,7 +217,7 @@ func TestPasswordSignIn(t *testing.T) {
 	}
 	pending = cookie(w, UISessionCookie)
 	f.now = f.now.Add(31 * time.Second)
-	code := approval.TOTPCode(totpKeys["alice"], f.now.Unix()/30)
+	code := approval.TOTPCode(f.totpKeys["alice"], f.now.Unix()/30)
 	if w := f.send("POST", "/ui/auth/totp", `{"code":"`+code+`"}`, []*http.Cookie{pending}); w.Code != http.StatusOK {
 		t.Fatalf("totp: %d %s", w.Code, w.Body)
 	}
@@ -335,4 +332,50 @@ func TestAPITokensActAsTheirOwner(t *testing.T) {
 		t.Fatalf("/mcp with a console cookie: %d", w.Code)
 	}
 	var _ broker.AuthN = accounts.TokenAuth{}
+}
+
+func TestServiceAccountCredentialBoundary(t *testing.T) {
+	f := newConsole(t)
+	admin := []*http.Cookie{f.setupAdmin(t)}
+	create := func(roles string) *httptest.ResponseRecorder {
+		return f.send("POST", "/admin/users", `{"username":"multica","kind":"service","roles":[`+roles+`],"environments":["local"]}`, admin)
+	}
+	if w := create(`"admin"`); w.Code != http.StatusBadRequest {
+		t.Fatalf("staff role on service account: %d", w.Code)
+	}
+	if w := create(`"reader"`); w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), `"kind":"service"`) ||
+		strings.Contains(w.Body.String(), `"password":`) {
+		t.Fatalf("create service account: %d", w.Code)
+	}
+	w := f.send("POST", "/admin/users/multica/tokens", `{"name":"multica","ttlDays":30}`, admin)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("issue service token: %d", w.Code)
+	}
+	issued := decodeJSON[struct {
+		Secret string         `json:"secret"`
+		Token  accounts.Token `json:"token"`
+	}](t, w)
+	bearer := "Bearer " + issued.Secret
+	p, err := (accounts.TokenAuth{Store: f.store}).Authenticate(t.Context(), issued.Secret, nil)
+	if err != nil || p.Subject != "multica" || p.AccountKind != broker.AccountKindService {
+		t.Fatalf("service principal: %+v %v", p, err)
+	}
+	session := connect(t, f.handler, issued.Secret)
+	if _, err := session.ListTools(t.Context(), nil); err != nil {
+		t.Fatalf("service token cannot list MCP tools: %v", err)
+	}
+	for _, path := range []string{"/account", "/admin/users", "/approvals"} {
+		if w := f.do("GET", path, nil, "Authorization", bearer); w.Code != http.StatusUnauthorized {
+			t.Errorf("service credential accessed %s: %d", path, w.Code)
+		}
+	}
+	if w := f.send("POST", "/admin/tokens/"+issued.Token.ID+"/revoke", "", admin); w.Code != http.StatusOK {
+		t.Fatalf("revoke service token: %d", w.Code)
+	}
+	if _, err := session.ListTools(t.Context(), nil); err == nil {
+		t.Fatal("revoked token retained its existing MCP session")
+	}
+	if _, err := (accounts.TokenAuth{Store: f.store}).Authenticate(t.Context(), issued.Secret, nil); err == nil {
+		t.Fatal("revoked service token authenticated")
+	}
 }

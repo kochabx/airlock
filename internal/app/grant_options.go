@@ -19,6 +19,9 @@ import (
 //     valid name with namespaces pinned by paramLocks as suggestions.
 func (gw *Gateway) grantOptions(p broker.Principal) broker.GrantOptions {
 	opts := broker.GrantOptions{Subject: p.Subject}
+	if p.AccountKind == broker.AccountKindService || slices.Contains(gw.cfg.Approval.AlwaysReviewSubjects, p.Subject) {
+		return opts
+	}
 	envs := []string{gw.cfg.Environment}
 	envs = append(envs, gw.assetEnvs...)
 	var upstreams, suggested []string

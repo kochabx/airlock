@@ -22,6 +22,13 @@ const (
 	RoleJITApprover = "jit-approver"
 )
 
+type AccountKind string
+
+const (
+	AccountKindUser    AccountKind = "user"
+	AccountKindService AccountKind = "service"
+)
+
 // Account sources.
 const (
 	AccountLocal = "local" // username and password, managed in the console
@@ -42,6 +49,7 @@ var (
 	ErrSetupDone         = errors.New("airlock is already initialized")
 	ErrAccountInvalid    = errors.New("invalid account data")
 	ErrTOTPEnrolled      = errors.New("TOTP is already enrolled")
+	ErrTOTPUnavailable   = errors.New("TOTP enrollment requires approval.encryptionKey")
 	ErrAccountSource     = errors.New("a local user with this name exists")
 	ErrAPITokenInvalid   = errors.New("API token invalid, expired or revoked")
 	ErrAccountValueInUse = errors.New("value is already used by another user")
@@ -64,8 +72,9 @@ type AccountProfile struct {
 // Account is one user. Secrets (password hash, TOTP key) never leave the
 // store through this type.
 type Account struct {
-	Username string `json:"username"`
-	Source   string `json:"source"`
+	Username string      `json:"username"`
+	Kind     AccountKind `json:"kind"`
+	Source   string      `json:"source"`
 	AccountProfile
 	Disabled           bool      `json:"disabled"`
 	MustChangePassword bool      `json:"mustChangePassword"`
@@ -80,7 +89,7 @@ type Account struct {
 // Principal is the identity a user's sessions and tokens act as.
 func (u Account) Principal(agent string) Principal {
 	p := Principal{
-		Subject: u.Username, Agent: agent, Tenant: u.Tenant,
+		Subject: u.Username, Agent: agent, Tenant: u.Tenant, AccountKind: u.Kind,
 		Roles:       slices.Clone(u.Roles),
 		AllowedEnvs: slices.Clone(u.Environments), AllowedNamespaces: slices.Clone(u.Namespaces),
 	}
@@ -127,7 +136,9 @@ type AccountStore interface {
 	Bootstrap(ctx context.Context, username, password string) (Account, error)
 	// Create adds a local user and returns their temporary password.
 	Create(ctx context.Context, username string, p AccountProfile) (Account, string, error)
+	CreateService(ctx context.Context, username string, p AccountProfile, disabled bool) (Account, error)
 	Update(ctx context.Context, username string, p AccountProfile, disabled bool) (Account, error)
+	Delete(ctx context.Context, username string) error
 	CheckPassword(ctx context.Context, username, password string) (Account, error)
 	SetPassword(ctx context.Context, username, password string, mustChange bool) (Account, error)
 	ResetPassword(ctx context.Context, username string) (string, error)
@@ -140,4 +151,5 @@ type AccountStore interface {
 	// RevokeToken likewise matches only owner's tokens unless owner is empty.
 	Tokens(ctx context.Context, owner string) ([]APIToken, error)
 	RevokeToken(ctx context.Context, id, owner string) (APIToken, error)
+	DeleteToken(ctx context.Context, id, owner string) error
 }
