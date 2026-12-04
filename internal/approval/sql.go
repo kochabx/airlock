@@ -24,6 +24,8 @@ type SQL struct {
 	dialect string
 	// sealer encrypts plan documents (nil: stored as JSON).
 	sealer *Sealer
+	// Clock decides expiry and stamps decisions (nil: time.Now).
+	Clock Clock
 }
 
 // database/sql driver names OpenSQL accepts.
@@ -103,10 +105,10 @@ func (s *SQL) q(query string) string {
 	return query
 }
 
-func (s *SQL) Create(plan Plan) (Plan, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+func (s *SQL) Create(ctx context.Context, plan Plan) (Plan, error) {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	now := time.Now()
+	now := s.Clock.Now()
 	if _, err := s.db.ExecContext(ctx, s.q(`DELETE FROM airlock_plans WHERE expires_unix < $1 AND state IN ('planned','approved','rejected','expired')`), now.Add(-retention).UnixNano()); err != nil {
 		return Plan{}, err
 	}
@@ -153,14 +155,14 @@ func (s *SQL) load(ctx context.Context, id string) (Plan, int64, error) {
 	return plan, version, nil
 }
 
-func (s *SQL) Get(id string) (Plan, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+func (s *SQL) Get(ctx context.Context, id string) (Plan, error) {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	plan, _, err := s.load(ctx, id)
 	if err != nil {
 		return Plan{}, err
 	}
-	if !plan.State.Claimed() && !time.Now().Before(plan.Expires) {
+	if !plan.State.Claimed() && !s.Clock.Now().Before(plan.Expires) {
 		return Plan{}, ErrUnavailable
 	}
 	return plan, nil
@@ -168,15 +170,15 @@ func (s *SQL) Get(id string) (Plan, error) {
 
 // update reads, applies and writes back with a version check, retrying on
 // concurrent modification. live requires the plan to be unexpired.
-func (s *SQL) update(id string, live bool, apply func(*Plan) error) (Plan, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+func (s *SQL) update(ctx context.Context, id string, live bool, apply func(*Plan) error) (Plan, error) {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	for range 8 {
 		plan, version, err := s.load(ctx, id)
 		if err != nil {
 			return Plan{}, err
 		}
-		if live && !plan.State.Claimed() && !time.Now().Before(plan.Expires) {
+		if live && !plan.State.Claimed() && !s.Clock.Now().Before(plan.Expires) {
 			return Plan{}, ErrUnavailable
 		}
 		if err := apply(&plan); err != nil {
@@ -206,12 +208,12 @@ func (s *SQL) update(id string, live bool, apply func(*Plan) error) (Plan, error
 	return Plan{}, fmt.Errorf("plan %s: too much contention", id)
 }
 
-func (s *SQL) Approve(id string, reviewer Reviewer) (Plan, error) {
-	return s.update(id, true, func(p *Plan) error { return review(p, reviewer, time.Now()) })
+func (s *SQL) Approve(ctx context.Context, id string, reviewer Reviewer) (Plan, error) {
+	return s.update(ctx, id, true, func(p *Plan) error { return review(p, reviewer, s.Clock.Now()) })
 }
 
-func (s *SQL) Reject(id string, reviewer Reviewer) error {
-	_, err := s.update(id, true, func(p *Plan) error {
+func (s *SQL) Reject(ctx context.Context, id string, reviewer Reviewer) error {
+	_, err := s.update(ctx, id, true, func(p *Plan) error {
 		if p.State != Planned || !p.NeedsApproval || reviewer.Subject == "" {
 			return ErrTransition
 		}
@@ -227,20 +229,20 @@ func (s *SQL) Reject(id string, reviewer Reviewer) error {
 	return err
 }
 
-func (s *SQL) BreakGlass(id string, reviewer Reviewer, reason string) (Plan, error) {
-	return s.update(id, true, func(p *Plan) error { return breakGlass(p, reviewer, reason, time.Now()) })
+func (s *SQL) BreakGlass(ctx context.Context, id string, reviewer Reviewer, reason string) (Plan, error) {
+	return s.update(ctx, id, true, func(p *Plan) error { return breakGlass(p, reviewer, reason, s.Clock.Now()) })
 }
 
 // Claim is a single conditional update: only the replica whose version
 // check succeeds moves the plan to Executing.
-func (s *SQL) Claim(id, owner, hash string) (Plan, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+func (s *SQL) Claim(ctx context.Context, id, owner, hash string) (Plan, error) {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	plan, version, err := s.load(ctx, id)
 	if err != nil {
 		return Plan{}, err
 	}
-	if !time.Now().Before(plan.Expires) {
+	if !s.Clock.Now().Before(plan.Expires) {
 		return Plan{}, ErrUnavailable
 	}
 	if err := claimable(plan, owner, hash); err != nil {
@@ -271,8 +273,8 @@ func (s *SQL) Claim(id, owner, hash string) (Plan, error) {
 	return plan, nil
 }
 
-func (s *SQL) Complete(id string, state State, executionID string, result any) error {
-	_, err := s.update(id, false, func(p *Plan) error {
+func (s *SQL) Complete(ctx context.Context, id string, state State, executionID string, result any) error {
+	_, err := s.update(ctx, id, false, func(p *Plan) error {
 		if p.State != Executing || !finalState(state) {
 			return ErrTransition
 		}
@@ -282,20 +284,20 @@ func (s *SQL) Complete(id string, state State, executionID string, result any) e
 	return err
 }
 
-func (s *SQL) Abort(id string, result any) (Plan, error) {
-	return s.update(id, true, func(p *Plan) error { return abort(p, result) })
+func (s *SQL) Abort(ctx context.Context, id string, result any) (Plan, error) {
+	return s.update(ctx, id, true, func(p *Plan) error { return abort(p, result) })
 }
 
-func (s *SQL) SetLarkMessage(id, messageID string) error {
-	_, err := s.update(id, false, func(p *Plan) error {
+func (s *SQL) SetLarkMessage(ctx context.Context, id, messageID string) error {
+	_, err := s.update(ctx, id, false, func(p *Plan) error {
 		p.LarkMessageID = messageID
 		return nil
 	})
 	return err
 }
 
-func (s *SQL) Resolve(id string, state State, executionID string) error {
-	_, err := s.update(id, false, func(p *Plan) error {
+func (s *SQL) Resolve(ctx context.Context, id string, state State, executionID string) error {
+	_, err := s.update(ctx, id, false, func(p *Plan) error {
 		if p.State != Unknown || (state != Succeeded && state != Failed) {
 			return ErrTransition
 		}
@@ -311,8 +313,8 @@ func (s *SQL) Resolve(id string, state State, executionID string) error {
 // Expire moves due plans to Expired one by one with a version check, so
 // when replicas sweep at the same time each plan is moved (and reported)
 // by only one of them.
-func (s *SQL) Expire(now time.Time) ([]Plan, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), sweepTimeout)
+func (s *SQL) Expire(ctx context.Context, now time.Time) ([]Plan, error) {
+	ctx, cancel := context.WithTimeout(ctx, sweepTimeout)
 	defer cancel()
 	rows, err := s.db.QueryContext(
 		ctx,
@@ -369,8 +371,8 @@ func (s *SQL) Expire(now time.Time) ([]Plan, error) {
 	return out, nil
 }
 
-func (s *SQL) List(filter Filter) ([]Plan, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+func (s *SQL) List(ctx context.Context, filter Filter) ([]Plan, error) {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	rows, err := s.db.QueryContext(
 		ctx,
@@ -400,7 +402,7 @@ func (s *SQL) List(filter Filter) ([]Plan, error) {
 		if err := json.Unmarshal(raw, &plan); err != nil {
 			return nil, err
 		}
-		if expiredAt(plan, time.Now()) {
+		if expiredAt(plan, s.Clock.Now()) {
 			plan.State = Expired
 		}
 		if filter.match(plan) {
@@ -413,10 +415,10 @@ func (s *SQL) List(filter Filter) ([]Plan, error) {
 
 // CreateGrant stores a new access window and prunes windows that ended
 // more than a day ago.
-func (s *SQL) CreateGrant(g Grant) (Grant, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+func (s *SQL) CreateGrant(ctx context.Context, g Grant) (Grant, error) {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	if _, err := s.db.ExecContext(ctx, s.q(`DELETE FROM airlock_grants WHERE expires_unix < $1`), time.Now().Add(-retention).UnixNano()); err != nil {
+	if _, err := s.db.ExecContext(ctx, s.q(`DELETE FROM airlock_grants WHERE expires_unix < $1`), s.Clock.Now().Add(-retention).UnixNano()); err != nil {
 		return Grant{}, err
 	}
 	doc, err := json.Marshal(g)
@@ -453,8 +455,8 @@ func (s *SQL) loadGrant(ctx context.Context, id string) (Grant, int64, error) {
 	return g, version, err
 }
 
-func (s *SQL) GetGrant(id string) (Grant, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+func (s *SQL) GetGrant(ctx context.Context, id string) (Grant, error) {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	g, _, err := s.loadGrant(ctx, id)
 	return g, err
@@ -462,8 +464,8 @@ func (s *SQL) GetGrant(id string) (Grant, error) {
 
 // UpdateGrant is a version compare-and-swap, so two replicas approving or
 // revoking at once cannot both apply.
-func (s *SQL) UpdateGrant(id string, apply func(*Grant) error) (Grant, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+func (s *SQL) UpdateGrant(ctx context.Context, id string, apply func(*Grant) error) (Grant, error) {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	for range 8 {
 		g, version, err := s.loadGrant(ctx, id)
@@ -500,8 +502,8 @@ func (s *SQL) UpdateGrant(id string, apply func(*Grant) error) (Grant, error) {
 	return Grant{}, fmt.Errorf("grant %s: too much contention", id)
 }
 
-func (s *SQL) Grants(subject string) ([]Grant, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+func (s *SQL) Grants(ctx context.Context, subject string) ([]Grant, error) {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	rows, err := s.db.QueryContext(
 		ctx,

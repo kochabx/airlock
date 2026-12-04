@@ -36,7 +36,7 @@ func TestWebhookToWebApproval(t *testing.T) {
 		Notifiers: []approval.Notifier{approval.Webhook{Kind: "webhook", URL: hook.URL, Events: []string{approval.EventApprovalRequested, approval.EventApproved}}},
 		ReviewURL: "https://gw.example:9443/ui/",
 	}
-	plan, err := store.Create(approval.Plan{Owner: "agent", Tool: "k8s.scale", Impact: "orders/web replicas 3→5", DryRun: "replicas: 3 -> 5", NeedsApproval: true, Hash: "h", Expires: time.Now().Add(time.Minute)})
+	plan, err := store.Create(t.Context(), approval.Plan{Owner: "agent", Tool: "k8s.scale", Impact: "orders/web replicas 3→5", DryRun: "replicas: 3 -> 5", NeedsApproval: true, Hash: "h", Expires: time.Now().Add(time.Minute)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestWebhookToWebApproval(t *testing.T) {
 		AdminAuth: Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}},
 		Admin:     fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: store}, Audit: &audit.JSONL{Writer: io.Discard},
-		ReviewRate: 1000, AdminRate: 1000, UI: true, AdminListen: "127.0.0.1:9443",
+		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: true, AdminListen: "127.0.0.1:9443",
 	}
 	management := h.ManagementHandler()
 	page := send(management, "", "GET", link.RequestURI(), "")
@@ -92,11 +92,14 @@ func TestWebhookToWebApproval(t *testing.T) {
 }
 
 func TestConsoleDeepLinkWiring(t *testing.T) {
-	index, _ := uiFiles.ReadFile("ui/index.html")
-	app, _ := uiFiles.ReadFile("ui/app.js")
+	index, err := consolePage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := consoleScript(t)
 	page := string(index)
-	if i, j := strings.Index(page, "/ui/deeplink.js"), strings.Index(page, "/ui/app.js"); i < 0 || j < i {
-		t.Fatal("deeplink.js must load before app.js")
+	if i, j := strings.Index(page, "/ui/deeplink.js"), strings.Index(page, "/ui/js/main.js"); i < 0 || j < i {
+		t.Fatal("deeplink.js must load before the console modules")
 	}
 	for _, id := range []string{"plan-dryrun", "plan-impact", "plan-quorum", "plan-totp"} {
 		if !strings.Contains(page, `id="`+id+`"`) {
@@ -104,8 +107,8 @@ func TestConsoleDeepLinkWiring(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"planFromSearch(window.location.search)", "searchWithoutPlan(", "openPendingPlan", `showTab("approvals")`, "scrollIntoView"} {
-		if !strings.Contains(string(app), want) {
-			t.Errorf("app.js lacks %s", want)
+		if !strings.Contains(app, want) {
+			t.Errorf("console modules lack %s", want)
 		}
 	}
 }

@@ -44,7 +44,7 @@ func ginHandler(t *testing.T, plans approval.Store, admin AdminAPI) http.Handler
 		Admin:     admin,
 		Server:    mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans:     approval.Desk{Store: plans}, Audit: &audit.JSONL{Writer: io.Discard},
-		ReviewRate: 1000, AdminRate: 1000,
+		Limits: RateLimits{Review: 1000, Admin: 1000},
 	}.Handler()
 }
 
@@ -64,8 +64,8 @@ func send(h http.Handler, token, method, path, body string, headers ...string) *
 
 func TestShouldBindContracts(t *testing.T) {
 	plans := approval.NewMemory()
-	plan, _ := plans.Create(approval.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
-	unknown, _ := plans.Create(approval.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
+	plan, _ := plans.Create(t.Context(), approval.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
+	unknown, _ := plans.Create(t.Context(), approval.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
 	h := ginHandler(t, plans, fakeAdmin{})
 	id := plan.ID
 	for _, tc := range []struct {
@@ -108,15 +108,15 @@ func TestShouldBindContracts(t *testing.T) {
 
 func TestCrossOriginAndRateLimit(t *testing.T) {
 	plans := approval.NewMemory()
-	plan, _ := plans.Create(approval.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
+	plan, _ := plans.Create(t.Context(), approval.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
 	h := ginHandler(t, plans, fakeAdmin{})
 	if w := send(h, "alice", "POST", "/approvals/"+plan.ID, "", "Sec-Fetch-Site", "cross-site"); w.Code != http.StatusForbidden {
 		t.Fatalf("cross-site approval got %d", w.Code)
 	}
-	if got, _ := plans.Get(plan.ID); got.State != approval.Planned {
+	if got, _ := plans.Get(t.Context(), plan.ID); got.State != approval.Planned {
 		t.Fatal("cross-site request changed the plan")
 	}
-	limited := HTTP{Reviewer: Tokens{"alice": {Subject: "alice", Roles: []string{broker.RoleApprover}}}, Plans: approval.Desk{Store: plans}, Audit: &audit.JSONL{Writer: io.Discard}, ReviewRate: 1}.Handler()
+	limited := HTTP{Reviewer: Tokens{"alice": {Subject: "alice", Roles: []string{broker.RoleApprover}}}, Plans: approval.Desk{Store: plans}, Audit: &audit.JSONL{Writer: io.Discard}, Limits: RateLimits{Review: 1}}.Handler()
 	codes := map[int]int{}
 	for range 5 {
 		codes[send(limited, "alice", "GET", "/approvals/"+plan.ID, "").Code]++
@@ -184,7 +184,7 @@ func TestSessionHeaderScopesPseudonymSessions(t *testing.T) {
 func TestListPlansQuery(t *testing.T) {
 	plans := approval.NewMemory()
 	for _, tool := range []string{"k8s.scale", "k8s.scale", "awx.deploy"} {
-		_, _ = plans.Create(approval.Plan{Owner: "agent", Tool: tool, NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
+		_, _ = plans.Create(t.Context(), approval.Plan{Owner: "agent", Tool: tool, NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
 	}
 	h := ginHandler(t, plans, fakeAdmin{})
 	list := func(query string) (int, []map[string]any) {
@@ -243,5 +243,22 @@ func TestProtectedResourceMetadata(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("{}")))
 	if got := w.Header().Get("WWW-Authenticate"); got != "Bearer" {
 		t.Fatalf("bare challenge: %q", got)
+	}
+}
+
+// The admin plane has one budget per principal, however many route groups
+// (/admin, /admin/users, /admin/tokens) the requests are spread over.
+func TestAdminRateSharedAcrossGroups(t *testing.T) {
+	h := HTTP{
+		AdminAuth: Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}},
+		Admin:     fakeAdmin{}, Accounts: newAccounts(t), Audit: &audit.JSONL{Writer: io.Discard}, Limits: RateLimits{Admin: 1},
+	}.Handler()
+	codes := map[int]int{}
+	for _, path := range []string{"/admin/users", "/admin/tokens", "/admin/users", "/admin/tokens", "/admin/users", "/admin/tokens"} {
+		codes[send(h, "admin-token", "GET", path, "").Code]++
+	}
+	// Burst 4 at 1/s: six quick requests over two groups must hit the limit.
+	if codes[http.StatusTooManyRequests] == 0 {
+		t.Fatalf("budget not shared across admin groups: %v", codes)
 	}
 }

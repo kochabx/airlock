@@ -144,7 +144,7 @@ func TestJITWindowLifecycle(t *testing.T) {
 				t.Fatalf("withdraw own window: %v", err)
 			}
 			// An expired window ends by itself.
-			g, _ := store.UpdateGrant(self, func(g *Grant) error { g.State, g.Expires = GrantActive, time.Now().Add(-time.Second); return nil })
+			g, _ := store.UpdateGrant(t.Context(), self, func(g *Grant) error { g.State, g.Expires = GrantActive, time.Now().Add(-time.Second); return nil })
 			if g.Covers(jitCall("bob", "production", "orders"), time.Now()) {
 				t.Fatal("expired window covers calls")
 			}
@@ -202,7 +202,7 @@ func TestJITRequestStaysWithinOptions(t *testing.T) {
 			continue
 		}
 		if err == nil {
-			if g, _ := desk.Store.GetGrant(id); g.Subject != "dev" || g.RequestedBy != "dev" {
+			if g, _ := desk.Store.GetGrant(t.Context(), id); g.Subject != "dev" || g.RequestedBy != "dev" {
 				t.Errorf("%s: window not bound to the requester: %+v", name, g)
 			}
 		}

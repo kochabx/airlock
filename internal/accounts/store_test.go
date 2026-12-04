@@ -33,14 +33,14 @@ func TestBootstrapOnce(t *testing.T) {
 	if need, err := s.NeedsSetup(t.Context()); err != nil || !need {
 		t.Fatalf("fresh store needs setup: %v %v", need, err)
 	}
-	if _, err := s.Bootstrap(t.Context(), "root", "short"); !errors.Is(err, ErrInvalid) {
+	if _, err := s.Bootstrap(t.Context(), "root", "short"); !errors.Is(err, broker.ErrAccountInvalid) {
 		t.Fatalf("short password: %v", err)
 	}
 	admin, err := s.Bootstrap(t.Context(), "root", "correct horse battery")
 	if err != nil || !admin.HasRole(broker.RoleAdmin) || !admin.HasRole(broker.RoleApprover) || admin.MustChangePassword {
 		t.Fatalf("bootstrap: %+v %v", admin, err)
 	}
-	if _, err := s.Bootstrap(t.Context(), "mallory", "another long password"); !errors.Is(err, ErrSetupDone) {
+	if _, err := s.Bootstrap(t.Context(), "mallory", "another long password"); !errors.Is(err, broker.ErrSetupDone) {
 		t.Fatalf("second bootstrap: %v", err)
 	}
 	if need, _ := s.NeedsSetup(t.Context()); need {
@@ -54,17 +54,17 @@ func TestPasswordLifecycle(t *testing.T) {
 	if err != nil || !u.MustChangePassword || len(temp) != 20 || len(u.Roles) != 1 {
 		t.Fatalf("create: %+v %q %v", u, temp, err)
 	}
-	if _, _, err := s.Create(t.Context(), "alice", Profile{}); !errors.Is(err, ErrExists) {
+	if _, _, err := s.Create(t.Context(), "alice", Profile{}); !errors.Is(err, broker.ErrAccountExists) {
 		t.Fatalf("duplicate: %v", err)
 	}
-	if _, _, err := s.Create(t.Context(), "bad name", Profile{}); !errors.Is(err, ErrInvalid) {
+	if _, _, err := s.Create(t.Context(), "bad name", Profile{}); !errors.Is(err, broker.ErrAccountInvalid) {
 		t.Fatalf("bad name: %v", err)
 	}
 	if _, err := s.CheckPassword(t.Context(), "alice", temp); err != nil {
 		t.Fatalf("temporary password: %v", err)
 	}
 	for _, c := range [][2]string{{"alice", "wrong password"}, {"nobody", temp}} {
-		if _, err := s.CheckPassword(t.Context(), c[0], c[1]); !errors.Is(err, ErrBadCredentials) {
+		if _, err := s.CheckPassword(t.Context(), c[0], c[1]); !errors.Is(err, broker.ErrBadCredentials) {
 			t.Fatalf("%v: %v", c, err)
 		}
 	}
@@ -73,13 +73,13 @@ func TestPasswordLifecycle(t *testing.T) {
 	if err != nil || u.MustChangePassword || u.Generation == gen {
 		t.Fatalf("set password: %+v %v", u, err)
 	}
-	if _, err := s.CheckPassword(t.Context(), "alice", temp); !errors.Is(err, ErrBadCredentials) {
+	if _, err := s.CheckPassword(t.Context(), "alice", temp); !errors.Is(err, broker.ErrBadCredentials) {
 		t.Fatal("old password still works")
 	}
 	if _, err := s.Update(t.Context(), "alice", u.AccountProfile, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CheckPassword(t.Context(), "alice", "a much better password"); !errors.Is(err, ErrBadCredentials) {
+	if _, err := s.CheckPassword(t.Context(), "alice", "a much better password"); !errors.Is(err, broker.ErrBadCredentials) {
 		t.Fatal("disabled user signed in")
 	}
 	p := u.Principal("")
@@ -104,7 +104,7 @@ func TestTOTPEnrollment(t *testing.T) {
 	if err := s.EnrollTOTP(t.Context(), "bob", key); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.EnrollTOTP(t.Context(), "bob", []byte("09876543210987654321")); !errors.Is(err, ErrEnrolled) {
+	if err := s.EnrollTOTP(t.Context(), "bob", []byte("09876543210987654321")); !errors.Is(err, broker.ErrTOTPEnrolled) {
 		t.Fatalf("re-enroll over a key: %v", err)
 	}
 	got, err := s.TOTPKey(t.Context(), "bob")
@@ -155,11 +155,11 @@ func TestAPITokens(t *testing.T) {
 	if _, err := (TokenAuth{Store: s}).Authenticate(t.Context(), secret+"x", nil); err == nil {
 		t.Fatal("wrong token accepted")
 	}
-	if _, err := s.RevokeToken(t.Context(), tok.ID, "mallory"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.RevokeToken(t.Context(), tok.ID, "mallory"); !errors.Is(err, broker.ErrAccountNotFound) {
 		t.Fatalf("revoke someone else's token: %v", err)
 	}
 	now = now.Add(2 * time.Hour)
-	if _, _, err := s.Authenticate(t.Context(), secret); !errors.Is(err, ErrTokenInvalid) {
+	if _, _, err := s.Authenticate(t.Context(), secret); !errors.Is(err, broker.ErrAPITokenInvalid) {
 		t.Fatalf("expired token: %v", err)
 	}
 	now = time.Now()
@@ -167,7 +167,7 @@ func TestAPITokens(t *testing.T) {
 	if _, err := s.RevokeToken(t.Context(), mustTokens(t, s)[0].ID, "carol"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Authenticate(t.Context(), live); !errors.Is(err, ErrTokenInvalid) {
+	if _, _, err := s.Authenticate(t.Context(), live); !errors.Is(err, broker.ErrAPITokenInvalid) {
 		t.Fatalf("revoked token: %v", err)
 	}
 	_, other, _ := s.IssueToken(t.Context(), "carol", "other", 0)
@@ -175,7 +175,7 @@ func TestAPITokens(t *testing.T) {
 	if _, err := s.Update(t.Context(), "carol", u.AccountProfile, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Authenticate(t.Context(), other); !errors.Is(err, ErrTokenInvalid) {
+	if _, _, err := s.Authenticate(t.Context(), other); !errors.Is(err, broker.ErrAPITokenInvalid) {
 		t.Fatalf("token of a disabled user: %v", err)
 	}
 }
@@ -194,7 +194,7 @@ func TestUniqueBindingsAndOIDC(t *testing.T) {
 	if _, _, err := s.Create(t.Context(), "dave", Profile{CertCNs: []string{"agent-1"}, LarkOpenID: "ou_dave"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Create(t.Context(), "erin", Profile{CertCNs: []string{"agent-1"}}); !errors.Is(err, ErrInUse) {
+	if _, _, err := s.Create(t.Context(), "erin", Profile{CertCNs: []string{"agent-1"}}); !errors.Is(err, broker.ErrAccountValueInUse) {
 		t.Fatalf("shared certificate: %v", err)
 	}
 	if u, err := (CertAuth{s}).Authenticate(t.Context(), "", map[string]string{"tls_common_name": "agent-1"}); err != nil || u.Subject != "dave" {
@@ -203,7 +203,7 @@ func TestUniqueBindingsAndOIDC(t *testing.T) {
 	if u, err := s.ByLarkOpenID(t.Context(), "ou_dave"); err != nil || u.Username != "dave" {
 		t.Fatalf("lark: %+v %v", u, err)
 	}
-	if _, err := s.UpsertOIDC(t.Context(), "dave", Profile{}); !errors.Is(err, ErrSourceConflict) {
+	if _, err := s.UpsertOIDC(t.Context(), "dave", Profile{}); !errors.Is(err, broker.ErrAccountSource) {
 		t.Fatalf("SSO took over a local user: %v", err)
 	}
 	u, err := s.UpsertOIDC(t.Context(), "frank", Profile{Roles: []string{"dev"}, Environments: []string{"staging"}})
@@ -221,7 +221,7 @@ func TestUniqueBindingsAndOIDC(t *testing.T) {
 	if !u.HasRole("sre") || u.HasRole("dev") || u.LarkOpenID != "ou_frank" {
 		t.Fatalf("oidc refresh: %+v", u)
 	}
-	if _, err := s.SetPassword(t.Context(), "frank", "some long password", false); !errors.Is(err, ErrInvalid) {
+	if _, err := s.SetPassword(t.Context(), "frank", "some long password", false); !errors.Is(err, broker.ErrAccountInvalid) {
 		t.Fatalf("password for an OIDC user: %v", err)
 	}
 }
@@ -249,7 +249,33 @@ func TestEnrollTOTPWithoutKey(t *testing.T) {
 	if _, err := s.Bootstrap(t.Context(), "root", "correct horse battery"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.EnrollTOTP(t.Context(), "root", []byte("12345678901234567890")); !errors.Is(err, ErrNoTOTPKey) {
+	if err := s.EnrollTOTP(t.Context(), "root", []byte("12345678901234567890")); !errors.Is(err, broker.ErrTOTPUnavailable) {
 		t.Fatalf("enroll without key: %v", err)
+	}
+}
+
+func TestDeletedAccountIsGone(t *testing.T) {
+	s := newStore(t, nil)
+	if _, err := s.Bootstrap(t.Context(), "root", "correct horse battery"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Create(t.Context(), "bob", Profile{Roles: []string{"approver"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(t.Context(), "bob"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Get(t.Context(), "bob"); !errors.Is(err, broker.ErrAccountNotFound) {
+		t.Fatalf("Get returned a deleted account: %v", err)
+	}
+	if _, err := s.CheckPassword(t.Context(), "bob", "anything at all"); err == nil {
+		t.Fatal("deleted account signed in")
+	}
+	// The name stays reserved for historical plans.
+	if _, _, err := s.Create(t.Context(), "bob", Profile{}); !errors.Is(err, broker.ErrAccountExists) {
+		t.Fatalf("deleted name reused: %v", err)
+	}
+	if err := s.Delete(t.Context(), "bob"); !errors.Is(err, broker.ErrAccountNotFound) {
+		t.Fatalf("second delete: %v", err)
 	}
 }

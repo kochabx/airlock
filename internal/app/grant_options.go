@@ -64,7 +64,7 @@ func unique(values []string) []string {
 // built-in roles and every role, environment and namespace the
 // configuration mentions (exports, routes, assets, paramLocks, OIDC groups).
 func (gw *Gateway) userOptions() ingress.UserOptions {
-	roles := []string{broker.RoleAdmin, broker.RoleApprover, broker.RoleBreakGlass, broker.RoleJITApprover}
+	roles := slices.Clone(broker.StaffRoles)
 	envs := append([]string{gw.cfg.Environment}, gw.assetEnvs...)
 	var namespaces []string
 	for _, b := range gw.rt().catalog.All(broker.KindTool) {
@@ -85,5 +85,5 @@ func (gw *Gateway) userOptions() ingress.UserOptions {
 			namespaces = append(namespaces, g.Namespaces...)
 		}
 	}
-	return ingress.UserOptions{Roles: unique(roles), Environments: unique(envs), Namespaces: unique(append(namespaces, "*"))}
+	return ingress.UserOptions{Roles: unique(roles), StaffRoles: broker.StaffRoles, Environments: unique(envs), Namespaces: unique(append(namespaces, "*"))}
 }

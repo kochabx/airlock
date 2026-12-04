@@ -52,7 +52,7 @@ decision := {"decision": "allow", "reasons": [], "obligations": {"dryRunFirst": 
 	if err != nil || executed.IsError {
 		t.Fatalf("execute: %v %v", text(executed), err)
 	}
-	plan, err := gw.Plans.Get(id)
+	plan, err := gw.Plans.Get(t.Context(), id)
 	if err != nil || plan.ExecutionID != "op-1" {
 		t.Fatalf("execution id not recorded: %+v %v", plan, err)
 	}

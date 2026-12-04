@@ -81,32 +81,43 @@ func (c Canonicalizer) Canonicalize(
 ) (map[string]any, error) {
 	spec := binding.Canonical
 	facts := map[string]any{}
+	if spec.Kind != "" {
+		key, parsed, err := parse(call.Args, spec)
+		if err != nil {
+			return nil, err
+		}
+		if facts[key], err = toMap(parsed); err != nil {
+			return nil, err
+		}
+	}
+	if spec.AssetArg != "" {
+		asset, err := c.asset(ctx, call.Args, spec.AssetArg)
+		if err != nil {
+			return nil, err
+		}
+		if facts["asset"], err = toMap(asset); err != nil {
+			return nil, err
+		}
+	}
+	return facts, nil
+}
+
+// parse runs the canonicalizer spec.Kind names over its argument and returns
+// the fact key it is published under (input.facts.<key>) with the result.
+func parse(args map[string]any, spec broker.CanonicalSpec) (string, any, error) {
 	switch spec.Kind {
-	case "":
 	case "shell":
-		source, err := stringArg(call.Args, spec.Arg)
-		if err != nil {
-			return nil, err
-		}
-		shell, err := Shell(source)
-		if err != nil {
-			return nil, err
-		}
-		if facts["shell"], err = toMap(shell); err != nil {
-			return nil, err
-		}
+		return parseString(args, spec.Arg, "shell", Shell)
 	case "sql":
-		source, err := stringArg(call.Args, spec.Arg)
-		if err != nil {
-			return nil, err
-		}
-		sql, err := SQLDialect(source, spec.Dialect)
-		if err != nil {
-			return nil, err
-		}
-		if facts["sql"], err = toMap(sql); err != nil {
-			return nil, err
-		}
+		return parseString(args, spec.Arg, "sql", func(s string) (any, error) { return SQLDialect(s, spec.Dialect) })
+	case "promql":
+		return parseString(args, spec.Arg, "query", func(s string) (any, error) { return PromQL(s, spec.RequiredLabels) })
+	case "logql":
+		return parseString(args, spec.Arg, "query", func(s string) (any, error) { return LogQL(s, spec.RequiredLabels) })
+	case "redis":
+		return parseValue(args, spec.Arg, "redis", Redis)
+	case "k8s_manifest":
+		return parseValue(args, spec.Arg, "k8s_manifest", Manifest)
 	case "k8s":
 		k8s := map[string]any{
 			"group":    spec.Group,
@@ -118,77 +129,56 @@ func (c Canonicalizer) Canonicalize(
 			if arg == "" {
 				continue
 			}
-			value, err := stringArg(call.Args, arg)
+			value, err := stringArg(args, arg)
 			if err != nil {
-				return nil, err
+				return "", nil, err
 			}
 			k8s[key] = value
 		}
-		facts["k8s"] = k8s
-	case "promql", "logql":
-		source, err := stringArg(call.Args, spec.Arg)
-		if err != nil {
-			return nil, err
-		}
-		parse := PromQL
-		if spec.Kind == "logql" {
-			parse = LogQL
-		}
-		query, err := parse(source, spec.RequiredLabels)
-		if err != nil {
-			return nil, err
-		}
-		if facts["query"], err = toMap(query); err != nil {
-			return nil, err
-		}
-	case "redis":
-		value, ok := call.Args[spec.Arg]
-		if !ok {
-			return nil, illegal("argument %q is required", spec.Arg)
-		}
-		command, err := Redis(value)
-		if err != nil {
-			return nil, err
-		}
-		if facts["redis"], err = toMap(command); err != nil {
-			return nil, err
-		}
-	case "k8s_manifest":
-		value, ok := call.Args[spec.Arg]
-		if !ok {
-			return nil, illegal("argument %q is required", spec.Arg)
-		}
-		manifest, err := Manifest(value)
-		if err != nil {
-			return nil, err
-		}
-		if facts["k8s_manifest"], err = toMap(manifest); err != nil {
-			return nil, err
-		}
+		return "k8s", k8s, nil
 	default:
-		return nil, fmt.Errorf("unknown canonicalizer %q", spec.Kind)
+		return "", nil, fmt.Errorf("unknown canonicalizer %q", spec.Kind)
 	}
-	if spec.AssetArg != "" {
-		id, err := stringArg(call.Args, spec.AssetArg)
-		if err != nil {
-			return nil, err
-		}
-		if c.Inventory == nil {
-			return nil, illegal("no asset inventory is configured")
-		}
-		asset, ok, err := c.Inventory.Lookup(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			return nil, illegal("unknown asset %q", id)
-		}
-		asset.ID = id
-		if facts["asset"], err = toMap(asset); err != nil {
-			return nil, err
-		}
+}
+
+// parseString applies fn to the string argument name.
+func parseString[T any](args map[string]any, name, key string, fn func(string) (T, error)) (string, any, error) {
+	source, err := stringArg(args, name)
+	if err != nil {
+		return "", nil, err
 	}
-	return facts, nil
+	parsed, err := fn(source)
+	return key, parsed, err
+}
+
+// parseValue applies fn to the argument name, whatever its JSON type.
+func parseValue[T any](args map[string]any, name, key string, fn func(any) (T, error)) (string, any, error) {
+	value, ok := args[name]
+	if !ok {
+		return "", nil, illegal("argument %q is required", name)
+	}
+	parsed, err := fn(value)
+	return key, parsed, err
+}
+
+// asset resolves the asset ID in argument name against the inventory.
+func (c Canonicalizer) asset(ctx context.Context, args map[string]any, name string) (Asset, error) {
+	id, err := stringArg(args, name)
+	if err != nil {
+		return Asset{}, err
+	}
+	if c.Inventory == nil {
+		return Asset{}, illegal("no asset inventory is configured")
+	}
+	asset, ok, err := c.Inventory.Lookup(ctx, id)
+	if err != nil {
+		return Asset{}, err
+	}
+	if !ok {
+		return Asset{}, illegal("unknown asset %q", id)
+	}
+	asset.ID = id
+	return asset, nil
 }
 
 func stringArg(args map[string]any, name string) (string, error) {

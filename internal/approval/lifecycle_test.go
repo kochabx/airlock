@@ -48,25 +48,25 @@ func TestLifecycleNotifications(t *testing.T) {
 	rec := &recorder{}
 	store := Notifying{Store: NewMemory(), Notifiers: []Notifier{rec}, Logger: discard()}
 	secret := map[string]any{"password": "hunter2-arg"}
-	plan, _ := store.Create(Plan{Owner: "agent", Tool: "k8s.scale", NeedsApproval: true, Quorum: 2, Hash: "h", Args: secret, Expires: time.Now().Add(time.Minute)})
-	if _, err := store.Approve(plan.ID, Reviewer{Subject: "r1"}); err != nil {
+	plan, _ := store.Create(t.Context(), Plan{Owner: "agent", Tool: "k8s.scale", NeedsApproval: true, Quorum: 2, Hash: "h", Args: secret, Expires: time.Now().Add(time.Minute)})
+	if _, err := store.Approve(t.Context(), plan.ID, Reviewer{Subject: "r1"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Approve(plan.ID, Reviewer{Subject: "r2"}); err != nil {
+	if _, err := store.Approve(t.Context(), plan.ID, Reviewer{Subject: "r2"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Claim(plan.ID, "agent", "h"); err != nil {
+	if _, err := store.Claim(t.Context(), plan.ID, "agent", "h"); err != nil {
 		t.Fatal(err)
 	}
-	_ = store.Complete(plan.ID, Unknown, "job-1", map[string]any{"output": "secret-result"})
-	_ = store.Resolve(plan.ID, Succeeded, "job-1")
-	rejected, _ := store.Create(Plan{Owner: "agent", Tool: "k8s.scale", NeedsApproval: true, Hash: "h", Expires: time.Now().Add(time.Minute)})
-	_ = store.Reject(rejected.ID, Reviewer{Subject: "r1"})
-	stale, _ := store.Create(Plan{Owner: "agent", Tool: "k8s.scale", NeedsApproval: true, Hash: "h", Expires: time.Now().Add(-time.Second)})
-	if expired, _ := store.Expire(time.Now()); len(expired) != 1 || expired[0].ID != stale.ID {
+	_ = store.Complete(t.Context(), plan.ID, Unknown, "job-1", map[string]any{"output": "secret-result"})
+	_ = store.Resolve(t.Context(), plan.ID, Succeeded, "job-1")
+	rejected, _ := store.Create(t.Context(), Plan{Owner: "agent", Tool: "k8s.scale", NeedsApproval: true, Hash: "h", Expires: time.Now().Add(time.Minute)})
+	_ = store.Reject(t.Context(), rejected.ID, Reviewer{Subject: "r1"})
+	stale, _ := store.Create(t.Context(), Plan{Owner: "agent", Tool: "k8s.scale", NeedsApproval: true, Hash: "h", Expires: time.Now().Add(-time.Second)})
+	if expired, _ := store.Expire(t.Context(), time.Now()); len(expired) != 1 || expired[0].ID != stale.ID {
 		t.Fatalf("expiry sweep wrong: %v", expired)
 	}
-	if again, _ := store.Expire(time.Now()); len(again) != 0 {
+	if again, _ := store.Expire(t.Context(), time.Now()); len(again) != 0 {
 		t.Fatal("expired plan reported twice")
 	}
 	got := rec.events(t, 8)
@@ -109,7 +109,7 @@ func TestExpiryReportedOncePerReplicaSet(t *testing.T) {
 	pair := stores(t)["sqlite"]
 	var ids []string
 	for range 20 {
-		p, err := pair[0].Create(Plan{Owner: "agent", Hash: "h", NeedsApproval: true, Expires: time.Now().Add(-time.Second)})
+		p, err := pair[0].Create(t.Context(), Plan{Owner: "agent", Hash: "h", NeedsApproval: true, Expires: time.Now().Add(-time.Second)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -121,7 +121,7 @@ func TestExpiryReportedOncePerReplicaSet(t *testing.T) {
 	for _, store := range pair {
 		for range 3 {
 			wg.Go(func() {
-				plans, err := store.Expire(time.Now())
+				plans, err := store.Expire(t.Context(), time.Now())
 				if err != nil {
 					t.Error(err)
 				}

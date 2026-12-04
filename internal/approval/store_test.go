@@ -19,13 +19,13 @@ import (
 func TestPlanExpiryVirtualClock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := NewMemory()
-		plan, _ := store.Create(Plan{Owner: "agent", Hash: "h", NeedsApproval: true, Expires: time.Now().Add(10 * time.Minute)})
+		plan, _ := store.Create(t.Context(), Plan{Owner: "agent", Hash: "h", NeedsApproval: true, Expires: time.Now().Add(10 * time.Minute)})
 		time.Sleep(9*time.Minute + 59*time.Second)
-		if _, err := store.Approve(plan.ID, Reviewer{Subject: "reviewer"}); err != nil {
+		if _, err := store.Approve(t.Context(), plan.ID, Reviewer{Subject: "reviewer"}); err != nil {
 			t.Fatalf("plan expired early: %v", err)
 		}
 		time.Sleep(2 * time.Second)
-		if _, err := store.Claim(plan.ID, "agent", "h"); !errors.Is(err, ErrUnavailable) {
+		if _, err := store.Claim(t.Context(), plan.ID, "agent", "h"); !errors.Is(err, ErrUnavailable) {
 			t.Fatalf("expired plan claimed: %v", err)
 		}
 	})
@@ -72,26 +72,26 @@ func TestStoresApprovalAndOnlyOneClaim(t *testing.T) {
 	for name, pair := range stores(t) {
 		t.Run(name, func(t *testing.T) {
 			store, replica := pair[0], pair[1]
-			plan, err := store.Create(Plan{Owner: "agent", Hash: "h", NeedsApproval: true, Quorum: 1, Expires: time.Now().Add(time.Minute)})
+			plan, err := store.Create(t.Context(), Plan{Owner: "agent", Hash: "h", NeedsApproval: true, Quorum: 1, Expires: time.Now().Add(time.Minute)})
 			if err != nil || plan.State != Planned {
 				t.Fatalf("create: %v %s", err, plan.State)
 			}
-			if _, err := store.Claim(plan.ID, "agent", "h"); err == nil {
+			if _, err := store.Claim(t.Context(), plan.ID, "agent", "h"); err == nil {
 				t.Fatal("unapproved plan was claimed")
 			}
-			if _, err := store.Approve(plan.ID, Reviewer{Subject: "agent"}); !errors.Is(err, ErrSelfReview) {
+			if _, err := store.Approve(t.Context(), plan.ID, Reviewer{Subject: "agent"}); !errors.Is(err, ErrSelfReview) {
 				t.Fatalf("requester approved their own plan: %v", err)
 			}
-			if _, err := replica.Approve(plan.ID, Reviewer{Subject: "reviewer"}); err != nil {
+			if _, err := replica.Approve(t.Context(), plan.ID, Reviewer{Subject: "reviewer"}); err != nil {
 				t.Fatal(err)
 			}
-			if err := store.Reject(plan.ID, Reviewer{Subject: "reviewer"}); err == nil {
+			if err := store.Reject(t.Context(), plan.ID, Reviewer{Subject: "reviewer"}); err == nil {
 				t.Fatal("approved plan was rejected afterwards")
 			}
-			if _, err := store.Claim(plan.ID, "other", "h"); err == nil {
+			if _, err := store.Claim(t.Context(), plan.ID, "other", "h"); err == nil {
 				t.Fatal("other identity claimed plan")
 			}
-			if _, err := store.Claim(plan.ID, "agent", "tampered"); err == nil {
+			if _, err := store.Claim(t.Context(), plan.ID, "agent", "tampered"); err == nil {
 				t.Fatal("plan claimed with a different hash")
 			}
 			var claims atomic.Int32
@@ -102,7 +102,7 @@ func TestStoresApprovalAndOnlyOneClaim(t *testing.T) {
 					if i%2 == 1 {
 						s = replica
 					}
-					if _, err := s.Claim(plan.ID, "agent", "h"); err == nil {
+					if _, err := s.Claim(t.Context(), plan.ID, "agent", "h"); err == nil {
 						claims.Add(1)
 					}
 				})
@@ -111,20 +111,20 @@ func TestStoresApprovalAndOnlyOneClaim(t *testing.T) {
 			if claims.Load() != 1 {
 				t.Fatalf("got %d claims", claims.Load())
 			}
-			if err := store.Complete(plan.ID, Unknown, "", nil); err != nil {
+			if err := store.Complete(t.Context(), plan.ID, Unknown, "", nil); err != nil {
 				t.Fatal(err)
 			}
-			if err := store.Complete(plan.ID, Succeeded, "1", nil); err == nil {
+			if err := store.Complete(t.Context(), plan.ID, Succeeded, "1", nil); err == nil {
 				t.Fatal("unknown outcome was overwritten without reconciliation")
 			}
-			unknown, _ := replica.List(Filter{State: Unknown, Limit: 10})
+			unknown, _ := replica.List(t.Context(), Filter{State: Unknown, Limit: 10})
 			if len(unknown) != 1 {
 				t.Fatalf("unknown plan not listed: %v", unknown)
 			}
-			if err := replica.Resolve(plan.ID, Succeeded, "77"); err != nil {
+			if err := replica.Resolve(t.Context(), plan.ID, Succeeded, "77"); err != nil {
 				t.Fatal(err)
 			}
-			if got, _ := store.Get(plan.ID); got.State != Succeeded || got.ExecutionID != "77" {
+			if got, _ := store.Get(t.Context(), plan.ID); got.State != Succeeded || got.ExecutionID != "77" {
 				t.Fatalf("resolution not stored: %+v", got)
 			}
 		})
@@ -135,22 +135,22 @@ func TestStoresRejectExpireBreakGlass(t *testing.T) {
 	for name, pair := range stores(t) {
 		t.Run(name, func(t *testing.T) {
 			store := pair[0]
-			rejected, _ := store.Create(Plan{Owner: "agent", Hash: "h", NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
-			if err := store.Reject(rejected.ID, Reviewer{Subject: "reviewer"}); err != nil {
+			rejected, _ := store.Create(t.Context(), Plan{Owner: "agent", Hash: "h", NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
+			if err := store.Reject(t.Context(), rejected.ID, Reviewer{Subject: "reviewer"}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := store.Claim(rejected.ID, "agent", "h"); err == nil {
+			if _, err := store.Claim(t.Context(), rejected.ID, "agent", "h"); err == nil {
 				t.Fatal("rejected plan was claimed")
 			}
-			expired, _ := store.Create(Plan{Owner: "agent", Hash: "h", Expires: time.Now().Add(-time.Second)})
-			if _, err := store.Claim(expired.ID, "agent", "h"); err == nil {
+			expired, _ := store.Create(t.Context(), Plan{Owner: "agent", Hash: "h", Expires: time.Now().Add(-time.Second)})
+			if _, err := store.Claim(t.Context(), expired.ID, "agent", "h"); err == nil {
 				t.Fatal("expired plan was claimed")
 			}
-			urgent, _ := store.Create(Plan{Owner: "agent", Hash: "h", NeedsApproval: true, Quorum: 3, Expires: time.Now().Add(time.Minute)})
-			if _, err := store.BreakGlass(urgent.ID, Reviewer{Subject: "oncall"}, ""); err == nil {
+			urgent, _ := store.Create(t.Context(), Plan{Owner: "agent", Hash: "h", NeedsApproval: true, Quorum: 3, Expires: time.Now().Add(time.Minute)})
+			if _, err := store.BreakGlass(t.Context(), urgent.ID, Reviewer{Subject: "oncall"}, ""); err == nil {
 				t.Fatal("break-glass without a reason")
 			}
-			plan, err := store.BreakGlass(urgent.ID, Reviewer{Subject: "oncall"}, "SEV1 outage")
+			plan, err := store.BreakGlass(t.Context(), urgent.ID, Reviewer{Subject: "oncall"}, "SEV1 outage")
 			if err != nil || plan.State != Approved || !plan.BreakGlass {
 				t.Fatalf("break-glass failed: %v %+v", err, plan)
 			}
@@ -181,7 +181,7 @@ func TestNotificationsAndReconciler(t *testing.T) {
 	}))
 	defer server.Close()
 	store := Notifying{Store: NewMemory(), Notifiers: []Notifier{Webhook{Kind: "feishu", URL: server.URL}}, ReviewURL: "https://gate.example/approvals"}
-	plan, err := store.Create(Plan{Owner: "agent", Tool: "k8s.scale", NeedsApproval: true, Hash: "h", Expires: time.Now().Add(time.Minute)})
+	plan, err := store.Create(t.Context(), Plan{Owner: "agent", Tool: "k8s.scale", NeedsApproval: true, Hash: "h", Expires: time.Now().Add(time.Minute)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestNotificationsAndReconciler(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("no approval notification")
 	}
-	if _, err := store.BreakGlass(plan.ID, Reviewer{Subject: "oncall"}, "outage"); err != nil {
+	if _, err := store.BreakGlass(t.Context(), plan.ID, Reviewer{Subject: "oncall"}, "outage"); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -201,10 +201,10 @@ func TestNotificationsAndReconciler(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("no break-glass notification")
 	}
-	if _, err := store.Claim(plan.ID, "agent", "h"); err != nil {
+	if _, err := store.Claim(t.Context(), plan.ID, "agent", "h"); err != nil {
 		t.Fatal(err)
 	}
-	_ = store.Complete(plan.ID, Unknown, "job-9", nil)
+	_ = store.Complete(t.Context(), plan.ID, Unknown, "job-9", nil)
 	r := Reconciler{Store: store, Status: func(_ context.Context, p Plan) (State, error) {
 		if p.ExecutionID != "job-9" {
 			return "", errors.New("unexpected")
@@ -212,7 +212,7 @@ func TestNotificationsAndReconciler(t *testing.T) {
 		return Failed, nil
 	}, Logger: discard()}
 	r.Once(t.Context())
-	if got, _ := store.Get(plan.ID); got.State != Failed {
+	if got, _ := store.Get(t.Context(), plan.ID); got.State != Failed {
 		t.Fatalf("reconciler did not settle plan: %s", got.State)
 	}
 }
@@ -226,13 +226,13 @@ func TestListKeepsNewestPlans(t *testing.T) {
 			store := pair[0]
 			var ids []string
 			for i := range 205 {
-				p, err := store.Create(Plan{Owner: "agent", Tool: "t", Hash: "h", Expires: time.Now().Add(time.Hour), NeedsApproval: true, Quorum: 1, Args: map[string]any{"i": i}})
+				p, err := store.Create(t.Context(), Plan{Owner: "agent", Tool: "t", Hash: "h", Expires: time.Now().Add(time.Hour), NeedsApproval: true, Quorum: 1, Args: map[string]any{"i": i}})
 				if err != nil {
 					t.Fatal(err)
 				}
 				ids = append(ids, p.ID)
 			}
-			plans, err := store.List(Filter{Limit: 200})
+			plans, err := store.List(t.Context(), Filter{Limit: 200})
 			if err != nil || len(plans) != 200 {
 				t.Fatalf("list: %d %v", len(plans), err)
 			}
@@ -251,29 +251,29 @@ func TestMemoryStoreRecyclesFinishedPlans(t *testing.T) {
 		store := NewMemory()
 		var unknown string
 		for i := range capacity {
-			p, err := store.Create(Plan{Owner: "agent", Hash: "h", Expires: time.Now().Add(10 * time.Minute)})
+			p, err := store.Create(t.Context(), Plan{Owner: "agent", Hash: "h", Expires: time.Now().Add(10 * time.Minute)})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := store.Claim(p.ID, "agent", "h"); err != nil {
+			if _, err := store.Claim(t.Context(), p.ID, "agent", "h"); err != nil {
 				t.Fatal(err)
 			}
 			state := Succeeded
 			if i == 0 {
 				state, unknown = Unknown, p.ID
 			}
-			if err := store.Complete(p.ID, state, "", nil); err != nil {
+			if err := store.Complete(t.Context(), p.ID, state, "", nil); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if _, err := store.Create(Plan{Owner: "agent", Hash: "h", Expires: time.Now().Add(10 * time.Minute)}); err == nil {
+		if _, err := store.Create(t.Context(), Plan{Owner: "agent", Hash: "h", Expires: time.Now().Add(10 * time.Minute)}); err == nil {
 			t.Fatal("store grew past its capacity")
 		}
 		time.Sleep(25 * time.Hour)
-		if _, err := store.Create(Plan{Owner: "agent", Hash: "h", Expires: time.Now().Add(10 * time.Minute)}); err != nil {
+		if _, err := store.Create(t.Context(), Plan{Owner: "agent", Hash: "h", Expires: time.Now().Add(10 * time.Minute)}); err != nil {
 			t.Fatalf("finished plans were not recycled: %v", err)
 		}
-		if p, err := store.Get(unknown); err != nil || p.State != Unknown {
+		if p, err := store.Get(t.Context(), unknown); err != nil || p.State != Unknown {
 			t.Fatalf("unreconciled plan dropped: %v %v", p.State, err)
 		}
 	})

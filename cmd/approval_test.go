@@ -19,7 +19,7 @@ import (
 
 func TestApprovalCLI(t *testing.T) {
 	plans := approval.NewMemory()
-	plan, _ := plans.Create(approval.Plan{Owner: "agent", Tool: "k8s.scale", Impact: "Scale orders", NeedsApproval: true, Expires: time.Now().Add(time.Hour)})
+	plan, _ := plans.Create(t.Context(), approval.Plan{Owner: "agent", Tool: "k8s.scale", Impact: "Scale orders", NeedsApproval: true, Expires: time.Now().Add(time.Hour)})
 	server := httptest.NewServer(ingress.HTTP{
 		Reviewer: ingress.Tokens{"rev": {Subject: "oncall", Roles: []string{broker.RoleApprover}}}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: plans}, Audit: &audit.JSONL{Writer: io.Discard},
@@ -45,7 +45,7 @@ func TestApprovalCLI(t *testing.T) {
 	if _, err := run("approve", plan.ID, "--reason", "looks good"); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := plans.Get(plan.ID); got.State != approval.Approved {
+	if got, _ := plans.Get(t.Context(), plan.ID); got.State != approval.Approved {
 		t.Fatalf("approve did not apply: %s", got.State)
 	}
 	if _, err := run("approve", plan.ID); err == nil || !strings.Contains(err.Error(), "conflict") {
@@ -70,7 +70,7 @@ func TestApprovalCLI(t *testing.T) {
 // reviewer's current code, a failed code is audited, and a code works once.
 func TestApprovalCLITOTP(t *testing.T) {
 	plans := approval.NewMemory()
-	plan, _ := plans.Create(approval.Plan{Owner: "agent", Tool: "k8s.scale", Impact: "Scale orders", NeedsApproval: true, Quorum: 2, Expires: time.Now().Add(time.Hour)})
+	plan, _ := plans.Create(t.Context(), approval.Plan{Owner: "agent", Tool: "k8s.scale", Impact: "Scale orders", NeedsApproval: true, Quorum: 2, Expires: time.Now().Add(time.Hour)})
 	key := []byte("12345678901234567890")
 	totp := &approval.TOTP{Lookup: func(_ context.Context, subject string) ([]byte, error) {
 		return map[string][]byte{"oncall": key}[subject], nil
@@ -99,7 +99,7 @@ func TestApprovalCLITOTP(t *testing.T) {
 	if err := run("approve", plan.ID, "--totp", code); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := plans.Get(plan.ID); len(got.Approvals) != 1 {
+	if got, _ := plans.Get(t.Context(), plan.ID); len(got.Approvals) != 1 {
 		t.Fatalf("vote not counted: %+v", got.Approvals)
 	}
 	if err := run("approve", plan.ID, "--totp", code); err == nil || !strings.Contains(err.Error(), "totp_invalid") {

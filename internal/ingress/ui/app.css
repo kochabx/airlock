@@ -69,11 +69,12 @@
 .account-head { padding-bottom: 4px; flex-wrap: wrap; }
 .account-switch button.on { background: var(--surface); box-shadow: 0 1px 3px rgba(15, 23, 42, .12), 0 0 0 1px var(--border); }
 .account-switch em { margin-left: 6px; }
-#user-kind-field { margin: 0 0 16px; }
-#user-kind-field .segmented { justify-self: start; width: fit-content; }
-#user-kind-field .hint { font-weight: 400; }
+/* A field whose control keeps its natural width instead of stretching. */
+.field-compact { margin: 0 0 16px; }
+.field-compact > .segmented { justify-self: start; width: fit-content; }
+.field .hint { font-weight: 400; }
 .table-card .card-head .hint { margin: 4px 0 0; }
-td .actions button { height: 28px; padding: 0 10px; font-size: 12px; }
+td .actions button { height: 28px; padding: 0 10px; font-size: 12.5px; }
 .self-tag { margin-left: 8px; font-size: 11px; }
 .callout { margin-top: 14px; padding: 12px 14px; border-radius: 10px; font-size: 13px; line-height: 1.6; }
 .callout p { margin: 4px 0; }
@@ -101,7 +102,7 @@ code { background: var(--sunken); border: 1px solid var(--border); border-radius
 .brand-name { font-weight: 700; font-size: 16px; color: #fafafa; letter-spacing: -.01em; }
 nav { position: relative; display: flex; flex-direction: column; gap: 2px; }
 nav button { all: unset; position: relative; z-index: 1; box-sizing: border-box; display: flex; align-items: center; gap: 11px; width: 100%; height: 36px; padding: 0 10px; border-radius: 7px; color: var(--sidebar-text); cursor: pointer; font-size: 14px; transition: color .15s, background .15s; }
-.nav-label { padding: 0 10px; margin: 16px 0 6px; font-size: 11px; font-weight: 600; letter-spacing: .06em; color: rgba(255, 255, 255, .38); user-select: none; }
+.nav-label { padding: 0 10px; margin: 16px 0 6px; font-size: 11px; font-weight: 600; letter-spacing: .06em; color: var(--sidebar-muted); user-select: none; }
 .nav-indicator + .nav-label { margin-top: 4px; }
 .nav-label[hidden] { display: none; }
 nav button svg { opacity: .8; transition: opacity .15s; }
@@ -152,10 +153,9 @@ nav button.active svg { opacity: 1; stroke: #a5b4fc; }
 .search input::-webkit-search-cancel-button { cursor: pointer; }
 .search kbd { font: 600 11px var(--mono); padding: 2px 6px; border-radius: 5px; border: 1px solid var(--border); background: var(--surface-2); color: var(--muted); }
 .topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
-#me { display: flex; align-items: center; gap: 8px; }
+#me { position: relative; display: flex; align-items: center; gap: 8px; }
 .user-chip { display: inline-flex; align-items: center; gap: 9px; padding: 3px 12px 3px 3px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); white-space: nowrap; }
 .user-chip[hidden] { display: none; }
-#me { position: relative; }
 button.user-chip { height: auto; font: inherit; text-align: left; color: var(--text); cursor: pointer; box-shadow: none; padding-right: 10px; transition: border-color .15s, background .15s; }
 button.user-chip:hover { border-color: var(--border-strong); background: var(--surface-2); }
 button.user-chip:active { transform: none; }
@@ -322,7 +322,7 @@ tbody tr.clickable { cursor: pointer; }
 tbody tr.clickable:hover { background: var(--surface-2); }
 tbody tr.selected, tbody tr.selected:hover { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
 td.empty { text-align: center; color: var(--muted); padding: 44px 16px; }
-td .actions { display: inline-flex; gap: 6px; }
+td .actions { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .truncate { display: inline-block; max-width: 26ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 
 /* Badges */
@@ -576,8 +576,7 @@ body.signed-out > :not(#auth):not(#notice) { visibility: hidden; }
 .spaced-hint { margin-top: 18px; }
 #user-form .wide { grid-column: span 2; }
 .choice.toggle { align-self: end; height: 36px; justify-self: start; }
-#user-list .actions, #all-tokens .actions, #my-tokens .actions { display: flex; gap: 6px; flex-wrap: wrap; }
-#user-list button, #all-tokens button, #my-tokens button { height: 28px; padding: 0 10px; font-size: 12.5px; }
+
 
 /* Generator */
 .columns { display: grid; grid-template-columns: minmax(320px, 460px) minmax(0, 1fr); gap: 20px; align-items: start; }

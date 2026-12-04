@@ -28,7 +28,7 @@ func hashToken(raw string) string {
 func (s *Store) IssueToken(ctx context.Context, owner, name string, ttl time.Duration) (Token, string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > 64 || ttl < 0 || ttl > MaxTokenTTL {
-		return Token{}, "", ErrInvalid
+		return Token{}, "", broker.ErrAccountInvalid
 	}
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -59,7 +59,7 @@ func (s *Store) IssueToken(ctx context.Context, owner, name string, ttl time.Dur
 		return Token{}, "", err
 	}
 	if account.Disabled {
-		return Token{}, "", ErrNotFound
+		return Token{}, "", broker.ErrAccountNotFound
 	}
 	_, err = tx.ExecContext(ctx, s.q(`INSERT INTO airlock_api_tokens
 		(id, owner, name, hash, expires_unix, last_used_unix, revoked_unix, created_unix)
@@ -125,7 +125,7 @@ func (s *Store) RevokeToken(ctx context.Context, id, owner string) (Token, error
 	defer cancel()
 	t, err := scanToken(s.db.QueryRowContext(ctx, s.q(`SELECT `+tokenColumns+` FROM airlock_api_tokens WHERE id = $1`), id))
 	if errors.Is(err, sql.ErrNoRows) || err == nil && owner != "" && t.Owner != owner {
-		return Token{}, ErrNotFound
+		return Token{}, broker.ErrAccountNotFound
 	}
 	if err != nil {
 		return Token{}, err
@@ -154,7 +154,7 @@ func (s *Store) DeleteToken(ctx context.Context, id, owner string) error {
 		return err
 	}
 	if n == 0 {
-		return ErrNotFound
+		return broker.ErrAccountNotFound
 	}
 	return nil
 }
@@ -162,25 +162,25 @@ func (s *Store) DeleteToken(ctx context.Context, id, owner string) error {
 // Authenticate resolves an API token to its active owner.
 func (s *Store) Authenticate(ctx context.Context, raw string) (User, Token, error) {
 	if !strings.HasPrefix(raw, TokenPrefix) || len(raw) > 128 {
-		return User{}, Token{}, ErrTokenInvalid
+		return User{}, Token{}, broker.ErrAPITokenInvalid
 	}
 	ctx, cancel := ctxTimeout(ctx)
 	defer cancel()
 	t, err := scanToken(s.db.QueryRowContext(ctx, s.q(`SELECT `+tokenColumns+` FROM airlock_api_tokens WHERE hash = $1`),
 		hashToken(raw)))
 	if errors.Is(err, sql.ErrNoRows) {
-		return User{}, Token{}, ErrTokenInvalid
+		return User{}, Token{}, broker.ErrAPITokenInvalid
 	}
 	if err != nil {
 		return User{}, Token{}, err
 	}
 	now := s.now()
 	if !t.Active(now) {
-		return User{}, Token{}, ErrTokenInvalid
+		return User{}, Token{}, broker.ErrAPITokenInvalid
 	}
 	r, err := s.load(ctx, s.db, `username = $1`, t.Owner)
-	if errors.Is(err, ErrNotFound) || err == nil && r.Disabled {
-		return User{}, Token{}, ErrTokenInvalid
+	if errors.Is(err, broker.ErrAccountNotFound) || err == nil && r.Disabled {
+		return User{}, Token{}, broker.ErrAPITokenInvalid
 	}
 	if err != nil {
 		return User{}, Token{}, err
@@ -212,7 +212,7 @@ func (a CertAuth) Authenticate(ctx context.Context, _ string, md map[string]stri
 	cn := md["tls_common_name"]
 	u, err := a.Store.ByCertCN(ctx, cn)
 	if err != nil || u.Disabled {
-		return broker.Principal{}, ErrTokenInvalid
+		return broker.Principal{}, broker.ErrAPITokenInvalid
 	}
 	return u.Principal(cn), nil
 }

@@ -184,105 +184,138 @@ func loadManifest(root *os.Root, name string, grant *Grant, verify Verifier, dec
 		}
 		return nil
 	}
-	spec := out.Spec
 	var aliases []string
 	switch out.Metadata.Kind {
 	case "Upstream":
-		if spec.Upstream == nil || spec.Hooks != nil || len(spec.Tools) > 0 || spec.Policy != "" ||
-			len(spec.Redact) > 0 {
-			return out, errors.New("Upstream requires only spec.upstream")
-		}
-		if err := require("upstream"); err != nil {
-			return out, err
-		}
-		if spec.Upstream.Transport == broker.TransportStdio {
-			spec.Upstream.Command, err = resolveCommand(root, spec.Upstream.Command)
-			if err != nil {
-				return out, err
-			}
-		}
-		if err := validateUpstream(spec.Upstream); err != nil {
-			return out, err
-		}
-		if spec.Upstream.Credential != "" {
-			aliases = append(aliases, spec.Upstream.Credential)
-		}
+		aliases, err = checkUpstream(root, &out, require)
 	case "Pack":
-		if spec.Upstream != nil || spec.Hooks != nil ||
-			(len(spec.Tools) == 0 && spec.Policy == "" && len(spec.Redact) == 0) {
-			return out, errors.New("kind Pack requires tools, policy or redact")
-		}
-		if len(spec.Tools) > 0 {
-			if err := require("tools"); err != nil {
-				return out, err
-			}
-		}
-		if len(spec.Redact) > 0 {
-			if err := require("redact"); err != nil {
-				return out, err
-			}
-		}
-		if spec.Policy != "" {
-			if err := require("policy"); err != nil {
-				return out, err
-			}
-			if !filepath.IsLocal(spec.Policy) {
-				return out, errors.New("policy must be inside the plugin directory")
-			}
-			source, err := root.ReadFile(spec.Policy)
-			if err != nil {
-				return out, err
-			}
-			out.PolicySource = string(source)
-		}
+		err = checkPack(root, &out, require)
 	case "Hook":
-		if spec.Hooks == nil || spec.Upstream != nil || len(spec.Tools) > 0 || spec.Policy != "" ||
-			len(spec.Redact) > 0 {
-			return out, errors.New("Hook requires only spec.hooks")
-		}
-		if len(spec.Hooks.Points) == 0 {
-			return out, errors.New("hook requires at least one hook point")
-		}
-		spec.Hooks.Command, err = resolveCommand(root, spec.Hooks.Command)
-		if err != nil {
-			return out, err
-		}
-		seen := map[string]bool{}
-		for _, point := range spec.Hooks.Points {
-			if (point != "post_call" && point != "audit_sink") || seen[point] {
-				return out, fmt.Errorf("invalid hook point %q", point)
-			}
-			seen[point] = true
-			if err := require("hook:" + point); err != nil {
-				return out, err
-			}
-		}
-		aliases = spec.Hooks.Credentials
+		aliases, err = checkHook(root, &out, require)
 	default:
-		return out, errors.New("unknown plugin kind")
+		err = errors.New("unknown plugin kind")
 	}
-	out.Secrets = Credentials{}
+	if err != nil {
+		return out, err
+	}
+	out.Secrets, err = grantSecrets(aliases, grant, require)
+	return out, err
+}
+
+// checkUpstream validates an Upstream plugin; its credential, if any, is
+// the one secret it may receive.
+func checkUpstream(root *os.Root, out *Loaded, require func(string) error) ([]string, error) {
+	spec := out.Spec
+	var aliases []string
+	var err error
+	if spec.Upstream == nil || spec.Hooks != nil || len(spec.Tools) > 0 || spec.Policy != "" ||
+		len(spec.Redact) > 0 {
+		return nil, errors.New("Upstream requires only spec.upstream")
+	}
+	if err := require("upstream"); err != nil {
+		return nil, err
+	}
+	if spec.Upstream.Transport == broker.TransportStdio {
+		spec.Upstream.Command, err = resolveCommand(root, spec.Upstream.Command)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := validateUpstream(spec.Upstream); err != nil {
+		return nil, err
+	}
+	if spec.Upstream.Credential != "" {
+		aliases = append(aliases, spec.Upstream.Credential)
+	}
+	return aliases, nil
+}
+
+// checkPack validates a Pack plugin and reads its policy source into out.
+func checkPack(root *os.Root, out *Loaded, require func(string) error) error {
+	spec := out.Spec
+	if spec.Upstream != nil || spec.Hooks != nil ||
+		(len(spec.Tools) == 0 && spec.Policy == "" && len(spec.Redact) == 0) {
+		return errors.New("kind Pack requires tools, policy or redact")
+	}
+	if len(spec.Tools) > 0 {
+		if err := require("tools"); err != nil {
+			return err
+		}
+	}
+	if len(spec.Redact) > 0 {
+		if err := require("redact"); err != nil {
+			return err
+		}
+	}
+	if spec.Policy != "" {
+		if err := require("policy"); err != nil {
+			return err
+		}
+		if !filepath.IsLocal(spec.Policy) {
+			return errors.New("policy must be inside the plugin directory")
+		}
+		source, err := root.ReadFile(spec.Policy)
+		if err != nil {
+			return err
+		}
+		out.PolicySource = string(source)
+	}
+	return nil
+}
+
+// checkHook validates a Hook plugin and returns the credentials it asks for.
+func checkHook(root *os.Root, out *Loaded, require func(string) error) ([]string, error) {
+	spec := out.Spec
+	var err error
+	if spec.Hooks == nil || spec.Upstream != nil || len(spec.Tools) > 0 || spec.Policy != "" ||
+		len(spec.Redact) > 0 {
+		return nil, errors.New("Hook requires only spec.hooks")
+	}
+	if len(spec.Hooks.Points) == 0 {
+		return nil, errors.New("hook requires at least one hook point")
+	}
+	spec.Hooks.Command, err = resolveCommand(root, spec.Hooks.Command)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, point := range spec.Hooks.Points {
+		if (point != "post_call" && point != "audit_sink") || seen[point] {
+			return nil, fmt.Errorf("invalid hook point %q", point)
+		}
+		seen[point] = true
+		if err := require("hook:" + point); err != nil {
+			return nil, err
+		}
+	}
+	return spec.Hooks.Credentials, nil
+}
+
+// grantSecrets resolves each credential alias through the operator's grant
+// (nil grant: validate only, resolve nothing).
+func grantSecrets(aliases []string, grant *Grant, require func(string) error) (Credentials, error) {
+	secrets := Credentials{}
 	for _, alias := range aliases {
 		if err := require("secret:" + alias); err != nil {
-			return out, err
+			return nil, err
 		}
 		if !envName.MatchString(alias) || strings.HasPrefix(alias, "AIRLOCK_") {
-			return out, errors.New("invalid credential grant")
+			return nil, errors.New("invalid credential grant")
 		}
 		if grant == nil {
 			continue
 		}
 		source := grant.Credentials[alias]
 		if !envName.MatchString(source) {
-			return out, errors.New("invalid credential grant")
+			return nil, errors.New("invalid credential grant")
 		}
 		value, err := envSecret(source)
 		if err != nil {
-			return out, err
+			return nil, err
 		}
-		out.Secrets[alias] = value
+		secrets[alias] = value
 	}
-	return out, nil
+	return secrets, nil
 }
 
 func resolveCommand(root *os.Root, command string) (string, error) {

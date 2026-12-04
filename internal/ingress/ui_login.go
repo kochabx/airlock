@@ -255,9 +255,8 @@ func (a *UIAuth) enroll(c *gin.Context) {
 	}
 	// Refuse before showing a key that could never be stored, so the user
 	// does not burn a code on a doomed enrollment.
-	if t, ok := a.Accounts.(interface{ CanEnrollTOTP() bool }); ok && !t.CanEnrollTOTP() {
-		problem(c, http.StatusServiceUnavailable, "totp_unavailable",
-			"TOTP enrollment is unavailable: the gateway has no approval.encryptionKey configured")
+	if !a.Accounts.CanEnrollTOTP() {
+		problemTOTPUnavailable(c)
 		return
 	}
 	offer, err := a.NewTOTP(u.Username)
@@ -308,7 +307,7 @@ func (a *UIAuth) verifyTOTP(c *gin.Context) {
 	}
 	if err != nil {
 		a.audit(ctx, u.Username, "totp", broker.DecisionDeny, "totp_rejected")
-		problem(c, http.StatusUnauthorized, "totp_invalid", "TOTP code missing, invalid or already used")
+		problemTOTPInvalid(c, http.StatusUnauthorized)
 		return
 	}
 	result := "signed_in"
@@ -322,8 +321,7 @@ func (a *UIAuth) verifyTOTP(c *gin.Context) {
 	if result == "totp_enrolled" {
 		if err := a.Accounts.EnrollTOTP(ctx, u.Username, s.Enroll); err != nil {
 			if errors.Is(err, broker.ErrTOTPUnavailable) {
-				problem(c, http.StatusServiceUnavailable, "totp_unavailable",
-					"TOTP enrollment is unavailable: the gateway has no approval.encryptionKey configured")
+				problemTOTPUnavailable(c)
 				return
 			}
 			problem(c, http.StatusConflict, "conflict", "TOTP could not be enrolled; sign in again")

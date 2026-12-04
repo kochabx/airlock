@@ -2,6 +2,7 @@
 package approval
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json/v2"
 	"errors"
@@ -128,30 +129,30 @@ func (f Filter) limit() int {
 }
 
 type Store interface {
-	Create(Plan) (Plan, error)
-	Get(id string) (Plan, error)
+	Create(ctx context.Context, plan Plan) (Plan, error)
+	Get(ctx context.Context, id string) (Plan, error)
 	// Approve records one approval; the plan becomes Approved at its quorum.
-	Approve(id string, reviewer Reviewer) (Plan, error)
-	Reject(id string, reviewer Reviewer) error
+	Approve(ctx context.Context, id string, reviewer Reviewer) (Plan, error)
+	Reject(ctx context.Context, id string, reviewer Reviewer) error
 	// BreakGlass approves an emergency plan without quorum and flags it for review.
-	BreakGlass(id string, reviewer Reviewer, reason string) (Plan, error)
+	BreakGlass(ctx context.Context, id string, reviewer Reviewer, reason string) (Plan, error)
 	// Claim atomically moves an executable plan with a matching hash to Executing.
-	Claim(id, owner, hash string) (Plan, error)
-	Complete(id string, state State, executionID string, result any) error
+	Claim(ctx context.Context, id, owner, hash string) (Plan, error)
+	Complete(ctx context.Context, id string, state State, executionID string, result any) error
 	// Resolve settles an Unknown plan after reconciliation.
-	Resolve(id string, state State, executionID string) error
+	Resolve(ctx context.Context, id string, state State, executionID string) error
 	// List returns the newest plans matching every non-empty filter field
 	// (at most the filter limit), ordered oldest first.
-	List(filter Filter) ([]Plan, error)
+	List(ctx context.Context, filter Filter) ([]Plan, error)
 	// Abort fails an approved plan that background execution could not
 	// start (policy changed, plan drift); nothing ran downstream.
-	Abort(id string, result any) (Plan, error)
+	Abort(ctx context.Context, id string, result any) (Plan, error)
 	// SetLarkMessage records the approval card of a plan.
-	SetLarkMessage(id, messageID string) error
+	SetLarkMessage(ctx context.Context, id, messageID string) error
 	// Expire moves planned and approved plans past their expiry to Expired
 	// and returns the plans this call moved. Each plan is returned by exactly
 	// one call, even with several replicas sharing the store.
-	Expire(now time.Time) ([]Plan, error)
+	Expire(ctx context.Context, now time.Time) ([]Plan, error)
 }
 
 // expirable reports whether a plan should become Expired at now.
@@ -254,10 +255,10 @@ type Memory struct {
 
 func NewMemory() *Memory { return &Memory{plans: make(map[string]Plan)} }
 
-func (m *Memory) Create(plan Plan) (Plan, error) {
+func (m *Memory) Create(ctx context.Context, plan Plan) (Plan, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	now := time.Now()
+	now := m.Clock.Now()
 	for id, p := range m.plans {
 		// Unstarted plans go once expired; finished ones are kept a day for
 		// plan_status and review, like the SQL store. Executing and Unknown
@@ -275,7 +276,7 @@ func (m *Memory) Create(plan Plan) (Plan, error) {
 	return plan, nil
 }
 
-func (m *Memory) Get(id string) (Plan, error) {
+func (m *Memory) Get(ctx context.Context, id string) (Plan, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.active(id)
@@ -289,13 +290,13 @@ func (m *Memory) active(id string) (Plan, error) {
 	}
 	// An expired plan is unavailable at once; the expiry sweep (Expire)
 	// records the transition, so it is reported exactly once.
-	if !plan.State.Claimed() && !time.Now().Before(plan.Expires) {
+	if !plan.State.Claimed() && !m.Clock.Now().Before(plan.Expires) {
 		return Plan{}, ErrUnavailable
 	}
 	return plan, nil
 }
 
-func (m *Memory) Expire(now time.Time) ([]Plan, error) {
+func (m *Memory) Expire(ctx context.Context, now time.Time) ([]Plan, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []Plan
@@ -324,11 +325,11 @@ func (m *Memory) update(id string, apply func(*Plan) error) (Plan, error) {
 	return plan, nil
 }
 
-func (m *Memory) Approve(id string, reviewer Reviewer) (Plan, error) {
-	return m.update(id, func(p *Plan) error { return review(p, reviewer, time.Now()) })
+func (m *Memory) Approve(ctx context.Context, id string, reviewer Reviewer) (Plan, error) {
+	return m.update(id, func(p *Plan) error { return review(p, reviewer, m.Clock.Now()) })
 }
 
-func (m *Memory) Reject(id string, reviewer Reviewer) error {
+func (m *Memory) Reject(ctx context.Context, id string, reviewer Reviewer) error {
 	_, err := m.update(id, func(p *Plan) error {
 		if p.State != Planned || !p.NeedsApproval || reviewer.Subject == "" {
 			return ErrTransition
@@ -345,11 +346,11 @@ func (m *Memory) Reject(id string, reviewer Reviewer) error {
 	return err
 }
 
-func (m *Memory) BreakGlass(id string, reviewer Reviewer, reason string) (Plan, error) {
-	return m.update(id, func(p *Plan) error { return breakGlass(p, reviewer, reason, time.Now()) })
+func (m *Memory) BreakGlass(ctx context.Context, id string, reviewer Reviewer, reason string) (Plan, error) {
+	return m.update(id, func(p *Plan) error { return breakGlass(p, reviewer, reason, m.Clock.Now()) })
 }
 
-func (m *Memory) Claim(id, owner, hash string) (Plan, error) {
+func (m *Memory) Claim(ctx context.Context, id, owner, hash string) (Plan, error) {
 	return m.update(id, func(p *Plan) error {
 		if err := claimable(*p, owner, hash); err != nil {
 			return err
@@ -359,7 +360,7 @@ func (m *Memory) Claim(id, owner, hash string) (Plan, error) {
 	})
 }
 
-func (m *Memory) Complete(id string, state State, executionID string, result any) error {
+func (m *Memory) Complete(ctx context.Context, id string, state State, executionID string, result any) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	plan, ok := m.plans[id]
@@ -371,11 +372,11 @@ func (m *Memory) Complete(id string, state State, executionID string, result any
 	return nil
 }
 
-func (m *Memory) Abort(id string, result any) (Plan, error) {
+func (m *Memory) Abort(ctx context.Context, id string, result any) (Plan, error) {
 	return m.update(id, func(p *Plan) error { return abort(p, result) })
 }
 
-func (m *Memory) SetLarkMessage(id, messageID string) error {
+func (m *Memory) SetLarkMessage(ctx context.Context, id, messageID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	plan, ok := m.plans[id]
@@ -387,7 +388,7 @@ func (m *Memory) SetLarkMessage(id, messageID string) error {
 	return nil
 }
 
-func (m *Memory) Resolve(id string, state State, executionID string) error {
+func (m *Memory) Resolve(ctx context.Context, id string, state State, executionID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	plan, ok := m.plans[id]
@@ -402,11 +403,11 @@ func (m *Memory) Resolve(id string, state State, executionID string) error {
 	return nil
 }
 
-func (m *Memory) List(filter Filter) ([]Plan, error) {
+func (m *Memory) List(ctx context.Context, filter Filter) ([]Plan, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []Plan
-	now := time.Now()
+	now := m.Clock.Now()
 	for _, p := range m.plans {
 		if expiredAt(p, now) {
 			p.State = Expired // the sweep records the transition later

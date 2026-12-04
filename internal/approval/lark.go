@@ -102,6 +102,7 @@ type Lark struct {
 	ReceiveIDType, ReceiveID string
 	Store                    Store
 	Desk                     Desk
+	Clock                    Clock
 	// Lookup resolves a Lark open_id to an account reviewer.
 	Lookup func(ctx context.Context, openID string) (Reviewer, bool)
 	Audit  broker.AuditSink
@@ -112,7 +113,7 @@ type Lark struct {
 // later event. The card shows the plan's current state, so notifications
 // that arrive out of order still leave the latest state on the card.
 func (l *Lark) Notify(ctx context.Context, n Notice) error {
-	plan, current := l.current(n)
+	plan, current := l.current(ctx, n)
 	if n.Event == EventApprovalRequested && plan.LarkMessageID == "" {
 		card, err := json.Marshal(LarkCard(plan))
 		if err != nil {
@@ -122,7 +123,7 @@ func (l *Lark) Notify(ctx context.Context, n Notice) error {
 		if err != nil {
 			return err
 		}
-		return l.Store.SetLarkMessage(plan.ID, id)
+		return l.Store.SetLarkMessage(ctx, plan.ID, id)
 	}
 	if plan.LarkMessageID == "" {
 		if n.Event != EventBreakGlass {
@@ -148,8 +149,8 @@ func (l *Lark) Notify(ctx context.Context, n Notice) error {
 
 // current re-reads the plan; an expired plan is no longer readable, so the
 // notice stands in for it.
-func (l *Lark) current(n Notice) (Plan, bool) {
-	if plan, err := l.Store.Get(n.PlanID); err == nil {
+func (l *Lark) current(ctx context.Context, n Notice) (Plan, bool) {
+	if plan, err := l.Store.Get(ctx, n.PlanID); err == nil {
 		return plan, true
 	}
 	return Plan{
@@ -291,7 +292,7 @@ func (l *Lark) HandleCardAction(
 		return toast("warning", "The plan was already decided."), nil
 	}
 	response := toast("success", map[string]string{"approve": "Approval recorded.", "reject": "Plan rejected."}[action])
-	if plan, err := l.Store.Get(planID); err == nil {
+	if plan, err := l.Store.Get(ctx, planID); err == nil {
 		response.Card = &callback.Card{Type: "raw", Data: LarkCard(plan)}
 	}
 	return response, nil
@@ -302,7 +303,7 @@ func (l *Lark) audit(ctx context.Context, subject, action, planID, decision, res
 		return true
 	}
 	event := broker.AuditEvent{
-		Time:      time.Now().UTC(),
+		Time:      l.Clock.Now().UTC(),
 		TraceID:   uuid.NewV7().String(),
 		Principal: subject,
 		Agent:     "reviewer:lark",

@@ -16,13 +16,20 @@ import (
 
 // mountManagement adds the review, JIT, admin and console routes.
 func (h HTTP) mountManagement(engine *gin.Engine) {
-	logger := h.logger()
 	protect := http.NewCrossOriginProtection()
-	guards := func(a broker.AuthN, role string, perSecond rate.Limit) []gin.HandlerFunc {
-		return []gin.HandlerFunc{h.authenticate(a, role), crossOrigin(protect), limitPerPrincipal(perSecond), noStore}
+	// One limiter per plane, shared by every route group on that plane, so a
+	// principal's budget does not grow with the number of groups.
+	limits := h.Limits.withDefaults()
+	limiters := map[string]gin.HandlerFunc{
+		planeReviewer: limitPerPrincipal(limits.Review),
+		planeRequest:  limitPerPrincipal(limits.Review),
+		planeAdmin:    limitPerPrincipal(limits.Admin),
+	}
+	guards := func(a broker.AuthN, plane string) []gin.HandlerFunc {
+		return []gin.HandlerFunc{h.authenticate(a, plane), crossOrigin(protect), limiters[plane], noStore}
 	}
 	if h.Reviewer != nil && h.Plans != nil {
-		review := engine.Group("/approvals", guards(h.Reviewer, planeReviewer, or(h.ReviewRate, defaultReviewRate))...)
+		review := engine.Group("/approvals", guards(h.Reviewer, planeReviewer)...)
 		review.GET("", h.listPlans)
 		review.GET("/:id", h.viewPlan)
 		review.POST("/:id", limitBody(maxSmallJSONBody), h.review("approve"))
@@ -31,89 +38,28 @@ func (h HTTP) mountManagement(engine *gin.Engine) {
 		review.POST("/:id/resolve", limitBody(maxSmallJSONBody), h.review("resolve"))
 	}
 	if h.Reviewer != nil && h.Grants != nil {
-		grants := engine.Group("/grants", guards(h.Reviewer, planeReviewer, or(h.ReviewRate, defaultReviewRate))...)
+		grants := engine.Group("/grants", guards(h.Reviewer, planeReviewer)...)
 		grants.GET("", h.listGrants)
 		grants.POST("/:id/approve", limitBody(maxSmallJSONBody), h.grantAction("approve"))
 		grants.POST("/:id/revoke", limitBody(maxSmallJSONBody), h.grantAction("revoke"))
 	}
 	if h.Requester != nil && h.Grants != nil {
 		// JIT self-service: a window is always for the signed-in caller.
-		access := engine.Group("/access", guards(h.Requester, planeRequest, or(h.ReviewRate, defaultReviewRate))...)
+		access := engine.Group("/access", guards(h.Requester, planeRequest)...)
 		access.GET("", h.myGrants)
 		access.GET("/options", h.grantOptions)
 		access.POST("", limitBody(8<<10), h.requestGrant)
 		access.POST("/:id/revoke", limitBody(maxSmallJSONBody), h.grantAction("withdraw"))
 	}
 	if h.AdminAuth != nil && h.Admin != nil {
-		admin := engine.Group("/admin", guards(h.AdminAuth, planeAdmin, or(h.AdminRate, defaultAdminRate))...)
+		admin := engine.Group("/admin", guards(h.AdminAuth, planeAdmin)...)
 		admin.GET("/snapshot", func(c *gin.Context) { c.JSON(http.StatusOK, h.Admin.Snapshot(c.Request.Context())) })
-		admin.GET("/status", func(c *gin.Context) {
-			c.Header("Content-Type", "application/json")
-			c.Status(http.StatusOK)
-			_ = json.MarshalWrite(c.Writer, h.Admin.Status(c.Request.Context()))
-		})
-		admin.POST("/upstreams/:upstream/resume", func(c *gin.Context) {
-			var uri struct {
-				Upstream string `uri:"upstream" binding:"required,max=64"`
-			}
-			if err := c.ShouldBindUri(&uri); err != nil {
-				problem(c, http.StatusBadRequest, "invalid_request", "upstream name does not match the contract")
-				return
-			}
-			if err := h.Admin.ResumeUpstream(c.Request.Context(), uri.Upstream); err != nil {
-				logger.Error("upstream resume rejected", "error", err)
-				problem(c, http.StatusNotFound, "not_found", "upstream not found or drift marks unavailable")
-				return
-			}
-			c.Status(http.StatusNoContent)
-		})
+		admin.GET("/status", h.adminStatus)
+		admin.POST("/upstreams/:upstream/resume", h.resumeUpstream)
 		if h.AuditSearch != nil {
-			admin.GET("/audit", func(c *gin.Context) {
-				var q AuditQuery
-				if err := c.ShouldBindQuery(&q); err != nil {
-					problem(
-						c,
-						http.StatusBadRequest,
-						"invalid_request",
-						"query parameters do not match the audit contract",
-					)
-					return
-				}
-				if q.Limit == 0 {
-					q.Limit = 100
-				}
-				events, err := h.AuditSearch(c.Request.Context(), q)
-				switch {
-				case errors.Is(err, ErrAuditUnsearchable):
-					problem(c, http.StatusNotImplemented, "audit_unsearchable", err.Error())
-					return
-				case err != nil:
-					logger.Error("audit search failed", "error", err)
-					problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
-					return
-				}
-				if events == nil {
-					events = []any{}
-				}
-				c.Header("Content-Type", "application/json")
-				c.Status(http.StatusOK)
-				_ = json.MarshalWrite(c.Writer, map[string]any{"events": events})
-			})
+			admin.GET("/audit", h.searchAudit)
 		}
-		admin.POST("/reload", func(c *gin.Context) {
-			version, err := h.Admin.Reload(c.Request.Context())
-			if err != nil {
-				logger.Error("configuration reload rejected", "error", err)
-				problem(
-					c,
-					http.StatusUnprocessableEntity,
-					"reload_rejected",
-					"configuration reload was rejected; see gateway logs",
-				)
-				return
-			}
-			c.JSON(http.StatusOK, gin.H{"version": version})
-		})
+		admin.POST("/reload", h.reload)
 	}
 	h.mountAccounts(engine, guards)
 	if h.UI {
@@ -121,19 +67,99 @@ func (h HTTP) mountManagement(engine *gin.Engine) {
 	}
 }
 
-// Default per-principal rates. A console page load fans out to several
-// endpoints at once (lists, options, status polling), so the burst is a few
-// seconds' worth rather than a single request.
-const (
-	defaultAdminRate  rate.Limit = 5
-	defaultReviewRate rate.Limit = 10
-)
+// adminStatus streams the runtime status document.
+func (h HTTP) adminStatus(c *gin.Context) {
+	c.Header("Content-Type", "application/json")
+	c.Status(http.StatusOK)
+	_ = json.MarshalWrite(c.Writer, h.Admin.Status(c.Request.Context()))
+}
 
-func or(r, fallback rate.Limit) rate.Limit {
-	if r > 0 {
-		return r
+// resumeUpstream clears an upstream paused by schema drift.
+func (h HTTP) resumeUpstream(c *gin.Context) {
+	logger := h.logger()
+	var uri struct {
+		Upstream string `uri:"upstream" binding:"required,max=64"`
 	}
-	return fallback
+	if err := c.ShouldBindUri(&uri); err != nil {
+		problem(c, http.StatusBadRequest, "invalid_request", "upstream name does not match the contract")
+		return
+	}
+	if err := h.Admin.ResumeUpstream(c.Request.Context(), uri.Upstream); err != nil {
+		logger.Error("upstream resume rejected", "error", err)
+		problem(c, http.StatusNotFound, "not_found", "upstream not found or drift marks unavailable")
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// searchAudit queries the audit log (100 events unless limit is given).
+func (h HTTP) searchAudit(c *gin.Context) {
+	logger := h.logger()
+	var q AuditQuery
+	if err := c.ShouldBindQuery(&q); err != nil {
+		problem(
+			c,
+			http.StatusBadRequest,
+			"invalid_request",
+			"query parameters do not match the audit contract",
+		)
+		return
+	}
+	if q.Limit == 0 {
+		q.Limit = 100
+	}
+	events, err := h.AuditSearch(c.Request.Context(), q)
+	switch {
+	case errors.Is(err, ErrAuditUnsearchable):
+		problem(c, http.StatusNotImplemented, "audit_unsearchable", err.Error())
+		return
+	case err != nil:
+		logger.Error("audit search failed", "error", err)
+		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+		return
+	}
+	if events == nil {
+		events = []any{}
+	}
+	c.Header("Content-Type", "application/json")
+	c.Status(http.StatusOK)
+	_ = json.MarshalWrite(c.Writer, map[string]any{"events": events})
+}
+
+// reload rebuilds the runtime from the configuration files.
+func (h HTTP) reload(c *gin.Context) {
+	logger := h.logger()
+	version, err := h.Admin.Reload(c.Request.Context())
+	if err != nil {
+		logger.Error("configuration reload rejected", "error", err)
+		problem(
+			c,
+			http.StatusUnprocessableEntity,
+			"reload_rejected",
+			"configuration reload was rejected; see gateway logs",
+		)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"version": version})
+}
+
+// RateLimits are per-principal request rates by plane. Review covers the
+// reviewer and requester planes (/approvals, /grants, /access, /account).
+type RateLimits struct {
+	Review, Admin rate.Limit
+}
+
+// withDefaults fills zero rates. A console page load fans out to several
+// endpoints at once (lists, options, status polling), so the defaults and
+// the burst (see limitPerPrincipal) allow a few seconds' worth.
+func (l RateLimits) withDefaults() RateLimits {
+	if l.Review <= 0 {
+		l.Review = 10
+	}
+	if l.Admin <= 0 {
+		l.Admin = 5
+	}
+	return l
 }
 
 // crossOrigin rejects browser requests forged from another origin
@@ -289,7 +315,7 @@ func (h HTTP) review(action string) gin.HandlerFunc {
 		}
 		switch {
 		case errors.Is(err, broker.ErrTOTPInvalid):
-			problem(c, http.StatusForbidden, "totp_invalid", "TOTP code missing, invalid or already used")
+			problemTOTPInvalid(c, http.StatusForbidden)
 		case errors.Is(err, broker.ErrPlanNotFound):
 			problem(c, http.StatusNotFound, "not_found", "plan not found")
 		case errors.Is(err, broker.ErrReviewDenied):

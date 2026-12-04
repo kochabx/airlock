@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"log/slog"
 	"time"
 	"uuid"
 
@@ -35,13 +36,13 @@ func planTTL(call *broker.Call) time.Duration {
 	return defaultTTL
 }
 
-func (e Engine) CreatePlan(_ context.Context, call *broker.Call, dryRunDiff string) (string, error) {
+func (e Engine) CreatePlan(ctx context.Context, call *broker.Call, dryRunDiff string) (string, error) {
 	hash, err := planHash(call, call.Decision.PolicyVersion)
 	if err != nil {
 		return "", err
 	}
 	o := call.Decision.Obligations
-	plan, err := e.Store.Create(Plan{
+	plan, err := e.Store.Create(ctx, Plan{
 		TraceID: call.TraceID, Owner: call.Principal.Subject, Tool: call.Binding.Name, Impact: call.Binding.Impact, Args: call.Args,
 		Hash: hash, PolicyVersion: call.Decision.PolicyVersion, Expires: call.Timestamp.Add(planTTL(call)),
 		NeedsApproval: call.Decision.Kind == broker.DecisionRequireApproval || o.ApprovalQuorum > 1 ||
@@ -61,17 +62,17 @@ func requester(p broker.Principal) *broker.Principal {
 	return &p
 }
 
-func (e Engine) ClaimAndVerify(_ context.Context, planID string, call *broker.Call, currentPolicyVersion string) error {
+func (e Engine) ClaimAndVerify(ctx context.Context, planID string, call *broker.Call, currentPolicyVersion string) error {
 	hash, err := planHash(call, currentPolicyVersion)
 	if err != nil {
 		return err
 	}
-	_, err = e.Store.Claim(planID, call.Principal.Subject, hash)
+	_, err = e.Store.Claim(ctx, planID, call.Principal.Subject, hash)
 	return err
 }
 
-func (e Engine) Complete(_ context.Context, planID string, c broker.Completion) error {
-	return e.Store.Complete(planID, State(c.State), c.ExecutionID, c.Data)
+func (e Engine) Complete(ctx context.Context, planID string, c broker.Completion) error {
+	return e.Store.Complete(ctx, planID, State(c.State), c.ExecutionID, c.Data)
 }
 
 // Load turns a gateway.execute_plan call into a call for the planned tool, so
@@ -91,7 +92,7 @@ func Load(store Store) broker.Middleware {
 			if _, err := uuid.Parse(request.ID); err != nil {
 				return nil, broker.Deny(broker.OutcomeRejected, "invalid_plan", "invalid plan ID")
 			}
-			plan, err := store.Get(request.ID)
+			plan, err := store.Get(ctx, request.ID)
 			if err != nil || plan.Owner != call.Principal.Subject {
 				return nil, broker.Deny(broker.OutcomeRejected, "invalid_plan", "plan unavailable")
 			}
@@ -114,8 +115,11 @@ type DryRun func(ctx context.Context, call *broker.Call) (string, error)
 // Gate turns authorized write calls into plans and runs claimed plans exactly
 // once. intent is written to the audit trail before a plan is claimed.
 func Gate(
-	store Store, intent func(context.Context, *broker.Call) error, dryRun DryRun, reviewURL string,
+	store Store, intent func(context.Context, *broker.Call) error, dryRun DryRun, reviewURL string, logger *slog.Logger,
 ) broker.Middleware {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	engine := Engine{Store: store}
 	return func(next broker.Handler) broker.Handler {
 		return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
@@ -126,7 +130,7 @@ func Gate(
 				return next(ctx, call)
 			}
 			if call.Executing {
-				return execute(ctx, call, store, engine, intent, next)
+				return execute(ctx, call, store, engine, intent, next, logger)
 			}
 			diff := ""
 			if call.Decision.Obligations.DryRunFirst {
@@ -148,7 +152,7 @@ func Gate(
 			if err != nil {
 				return nil, broker.Reject(broker.OutcomeRejected, "could not create plan")
 			}
-			plan, err := store.Get(id)
+			plan, err := store.Get(ctx, id)
 			if err != nil {
 				return nil, broker.Reject(broker.OutcomeRejected, "could not create plan")
 			}
@@ -178,8 +182,9 @@ func execute(
 	engine Engine,
 	intent func(context.Context, *broker.Call) error,
 	next broker.Handler,
+	logger *slog.Logger,
 ) (*broker.Result, error) {
-	plan, err := store.Get(call.PlanID)
+	plan, err := store.Get(ctx, call.PlanID)
 	if err != nil {
 		return nil, broker.Reject(broker.OutcomeRejected, "plan unavailable")
 	}
@@ -216,7 +221,7 @@ func execute(
 	result, err := next(ctx, call)
 	if err != nil {
 		// The downstream may have acted; leave the outcome for reconciliation.
-		_ = engine.Complete(ctx, call.PlanID, broker.Completion{State: string(Unknown), ExecutionID: call.ExecutionID})
+		recordOutcome(ctx, engine, logger, call, broker.Completion{State: string(Unknown), ExecutionID: call.ExecutionID})
 		var rejection *broker.Rejection
 		if errors.As(err, &rejection) && rejection.Outcome == broker.OutcomeSchemaPaused {
 			return nil, err
@@ -228,10 +233,19 @@ func execute(
 		}
 	}
 	// Egress runs inside the gate, so the stored result is already filtered.
-	_ = engine.Complete(
-		ctx,
-		call.PlanID,
-		broker.Completion{State: string(Succeeded), ExecutionID: call.ExecutionID, Data: result.Data},
-	)
+	recordOutcome(ctx, engine, logger, call,
+		broker.Completion{State: string(Succeeded), ExecutionID: call.ExecutionID, Data: result.Data})
 	return result, nil
+}
+
+// recordOutcome stores how a claimed plan ended. It must land even when the
+// caller has gone (a cancelled request is often why the downstream failed),
+// so it ignores cancellation; a plan whose outcome cannot be stored stays
+// Executing, which only an operator can settle, so the failure is logged.
+func recordOutcome(ctx context.Context, engine Engine, logger *slog.Logger, call *broker.Call, c broker.Completion) {
+	ctx = context.WithoutCancel(ctx)
+	if err := engine.Complete(ctx, call.PlanID, c); err != nil {
+		logger.ErrorContext(ctx, "plan outcome not recorded; plan stays executing",
+			"plan", call.PlanID, "state", c.State, "execution", call.ExecutionID, "error", err)
+	}
 }

@@ -320,16 +320,16 @@ func (n Notifying) send(plan Plan, event string) {
 	}
 }
 
-func (n Notifying) Create(plan Plan) (Plan, error) {
-	created, err := n.Store.Create(plan)
+func (n Notifying) Create(ctx context.Context, plan Plan) (Plan, error) {
+	created, err := n.Store.Create(ctx, plan)
 	if err == nil && created.NeedsApproval {
 		n.send(created, EventApprovalRequested)
 	}
 	return created, err
 }
 
-func (n Notifying) BreakGlass(id string, reviewer Reviewer, reason string) (Plan, error) {
-	plan, err := n.Store.BreakGlass(id, reviewer, reason)
+func (n Notifying) BreakGlass(ctx context.Context, id string, reviewer Reviewer, reason string) (Plan, error) {
+	plan, err := n.Store.BreakGlass(ctx, id, reviewer, reason)
 	if err == nil {
 		n.send(plan, EventBreakGlass)
 	}
@@ -337,48 +337,48 @@ func (n Notifying) BreakGlass(id string, reviewer Reviewer, reason string) (Plan
 }
 
 // Approve announces the plan once its quorum is reached.
-func (n Notifying) Approve(id string, reviewer Reviewer) (Plan, error) {
-	plan, err := n.Store.Approve(id, reviewer)
+func (n Notifying) Approve(ctx context.Context, id string, reviewer Reviewer) (Plan, error) {
+	plan, err := n.Store.Approve(ctx, id, reviewer)
 	if err == nil && plan.State == Approved {
 		n.send(plan, EventApproved)
 	}
 	return plan, err
 }
 
-func (n Notifying) Reject(id string, reviewer Reviewer) error {
-	err := n.Store.Reject(id, reviewer)
+func (n Notifying) Reject(ctx context.Context, id string, reviewer Reviewer) error {
+	err := n.Store.Reject(ctx, id, reviewer)
 	if err == nil {
-		n.sendCurrent(id, EventRejected)
+		n.sendCurrent(ctx, id, EventRejected)
 	}
 	return err
 }
 
-func (n Notifying) Complete(id string, state State, executionID string, result any) error {
-	err := n.Store.Complete(id, state, executionID, result)
+func (n Notifying) Complete(ctx context.Context, id string, state State, executionID string, result any) error {
+	err := n.Store.Complete(ctx, id, state, executionID, result)
 	if err == nil {
-		n.sendCurrent(id, string(state))
+		n.sendCurrent(ctx, id, string(state))
 	}
 	return err
 }
 
-func (n Notifying) Resolve(id string, state State, executionID string) error {
-	err := n.Store.Resolve(id, state, executionID)
+func (n Notifying) Resolve(ctx context.Context, id string, state State, executionID string) error {
+	err := n.Store.Resolve(ctx, id, state, executionID)
 	if err == nil {
-		n.sendCurrent(id, string(state))
+		n.sendCurrent(ctx, id, string(state))
 	}
 	return err
 }
 
-func (n Notifying) Abort(id string, result any) (Plan, error) {
-	plan, err := n.Store.Abort(id, result)
+func (n Notifying) Abort(ctx context.Context, id string, result any) (Plan, error) {
+	plan, err := n.Store.Abort(ctx, id, result)
 	if err == nil {
 		n.send(plan, EventFailed)
 	}
 	return plan, err
 }
 
-func (n Notifying) Expire(now time.Time) ([]Plan, error) {
-	plans, err := n.Store.Expire(now)
+func (n Notifying) Expire(ctx context.Context, now time.Time) ([]Plan, error) {
+	plans, err := n.Store.Expire(ctx, now)
 	for _, plan := range plans {
 		n.send(plan, EventExpired)
 	}
@@ -386,8 +386,8 @@ func (n Notifying) Expire(now time.Time) ([]Plan, error) {
 }
 
 // sendCurrent announces a change whose store method returns no plan.
-func (n Notifying) sendCurrent(id, event string) {
-	plan, err := n.Store.Get(id)
+func (n Notifying) sendCurrent(ctx context.Context, id, event string) {
+	plan, err := n.Store.Get(ctx, id)
 	if err != nil {
 		if n.Logger != nil {
 			n.Logger.Warn("plan notification skipped: plan unreadable", "plan_id", id, "event", event)
@@ -403,6 +403,7 @@ type Expirer struct {
 	Store    Store
 	Interval time.Duration
 	Logger   *slog.Logger
+	Clock    Clock
 }
 
 func (e Expirer) Run(ctx context.Context) {
@@ -416,7 +417,7 @@ func (e Expirer) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if plans, err := e.Store.Expire(time.Now()); err != nil {
+			if plans, err := e.Store.Expire(ctx, e.Clock.Now()); err != nil {
 				e.Logger.Warn("plan expiry sweep failed", "error", err)
 			} else if len(plans) > 0 {
 				e.Logger.Info("plans expired", "count", len(plans))
@@ -436,7 +437,7 @@ type Reconciler struct {
 
 // Once checks every Unknown plan one time.
 func (r Reconciler) Once(ctx context.Context) {
-	plans, err := r.Store.List(Filter{State: Unknown, Limit: 100})
+	plans, err := r.Store.List(ctx, Filter{State: Unknown, Limit: 100})
 	if err != nil {
 		r.Logger.Warn("reconcile list failed", "error", err)
 		return
@@ -446,7 +447,7 @@ func (r Reconciler) Once(ctx context.Context) {
 		if err != nil || (state != Succeeded && state != Failed) {
 			continue
 		}
-		if err := r.Store.Resolve(plan.ID, state, plan.ExecutionID); err == nil {
+		if err := r.Store.Resolve(ctx, plan.ID, state, plan.ExecutionID); err == nil {
 			r.Logger.Info("plan reconciled", "plan_id", plan.ID, "state", state)
 		}
 	}

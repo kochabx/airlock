@@ -1,13 +1,17 @@
 package ingress
 
 import (
+	"bytes"
 	"embed"
+	"errors"
 	"io/fs"
 	"mime"
 	"net/http"
 	"net/url"
 	"path"
+	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/gin-gonic/gin"
 )
@@ -55,7 +59,13 @@ func mountUI(engine *gin.Engine, protect *http.CrossOriginProtection, auth *UIAu
 		if name == "" {
 			name = "index.html"
 		}
-		data, err := fs.ReadFile(static, name)
+		var data []byte
+		var err error
+		if name == "index.html" {
+			data, err = consolePage()
+		} else {
+			data, err = fs.ReadFile(static, name)
+		}
 		if err != nil {
 			problem(c, http.StatusNotFound, "not_found", "not found")
 			return
@@ -76,3 +86,25 @@ func mountUI(engine *gin.Engine, protect *http.CrossOriginProtection, auth *UIAu
 	ui.HEAD("/*file", serve)
 	ui.POST("/*file", limitBody(maxSmallJSONBody), serve)
 }
+
+// include marks where index.html pulls in one tab's markup from ui/views.
+var include = regexp.MustCompile(`(?m)^[ \t]*<!-- include (views/[\w-]+\.html) -->$`)
+
+// consolePage is index.html with every include replaced by its view, built
+// once: the files are embedded, so the result cannot change at runtime.
+var consolePage = sync.OnceValues(func() ([]byte, error) {
+	page, err := uiFiles.ReadFile("ui/index.html")
+	if err != nil {
+		return nil, err
+	}
+	var missing error
+	page = include.ReplaceAllFunc(page, func(line []byte) []byte {
+		name := include.FindSubmatch(line)[1]
+		view, err := uiFiles.ReadFile("ui/" + string(name))
+		if err != nil {
+			missing = errors.Join(missing, err)
+		}
+		return bytes.TrimRight(view, "\n")
+	})
+	return page, missing
+})

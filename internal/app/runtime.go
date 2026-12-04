@@ -103,7 +103,9 @@ func (gw *Gateway) build(
 	defer func() {
 		if err != nil {
 			for _, name := range rt.started {
-				_ = rt.stopUpstream(name)
+				if stopErr := rt.stopUpstream(name); stopErr != nil {
+					gw.logger.Warn("upstream not stopped after failed build", "upstream", name, "error", stopErr)
+				}
 			}
 		}
 	}()

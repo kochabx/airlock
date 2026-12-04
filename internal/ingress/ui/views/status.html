@@ -1,0 +1,21 @@
+<section id="status" class="tab" data-title="运行观测" hidden>
+  <div class="page-head">
+    <div>
+      <h1>运行观测</h1>
+      <p id="status-meta">上游健康、熔断、描述漂移暂停与 stdio 脱敏 stderr。</p>
+    </div>
+    <div class="toolbar">
+      <div class="live-group">
+        <button id="status-live" class="live-toggle on" type="button" aria-pressed="true" title="每 5 秒自动刷新，点击暂停"><i aria-hidden="true"></i><span id="status-live-label">实时</span><span id="status-updated"></span></button>
+        <button id="load-status" class="ghost icon-button" type="button" title="立即刷新" aria-label="立即刷新"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>
+      </div>
+    </div>
+  </div>
+  <div class="card table-card">
+    <table><thead><tr><th>Upstream</th><th>传输</th><th>健康</th><th>熔断</th><th>漂移</th><th>指纹</th><th></th></tr></thead><tbody id="upstreams"></tbody></table>
+  </div>
+  <div id="stderr" class="card stderr-card" hidden>
+    <div class="card-head"><h2><span class="stream-dot"></span>stderr</h2><span id="stderr-meta" class="hint"></span></div>
+    <pre id="stderr-log" class="code log"></pre>
+  </div>
+</section>

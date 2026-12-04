@@ -52,11 +52,11 @@ var (
 func testEncryptedDocuments(t *testing.T, driver, dsn string) {
 	s := sealedStore(t, driver, dsn, keyA, true)
 	secret := "password=hunter2-" + time.Now().Format(time.RFC3339Nano)
-	a, err := s.Create(Plan{Owner: "agent", Tool: "db.migrate", Args: map[string]any{"sql": secret}, Expires: time.Now().Add(time.Hour)})
+	a, err := s.Create(t.Context(), Plan{Owner: "agent", Tool: "db.migrate", Args: map[string]any{"sql": secret}, Expires: time.Now().Add(time.Hour)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := s.Create(Plan{Owner: "agent", Tool: "db.migrate", Args: map[string]any{"sql": "other"}, Expires: time.Now().Add(time.Hour)})
+	b, err := s.Create(t.Context(), Plan{Owner: "agent", Tool: "db.migrate", Args: map[string]any{"sql": "other"}, Expires: time.Now().Add(time.Hour)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func testEncryptedDocuments(t *testing.T, driver, dsn string) {
 	if !strings.HasPrefix(docA, sealPrefix) || strings.Contains(docA, "hunter2") || strings.Contains(docA, "db.migrate") || strings.Contains(docA, "agent") {
 		t.Fatalf("document not encrypted at rest: %.80s", docA)
 	}
-	if got, err := s.Get(a.ID); err != nil || got.Args["sql"] != secret {
+	if got, err := s.Get(t.Context(), a.ID); err != nil || got.Args["sql"] != secret {
 		t.Fatalf("round trip: %v %v", got.Args, err)
 	}
 	// Two records never share a salt or ciphertext.
@@ -76,28 +76,28 @@ func testEncryptedDocuments(t *testing.T, driver, dsn string) {
 	tampered := []byte(docA)
 	tampered[len(tampered)-5] ^= 'A' ^ 'B'
 	setDocument(t, s, a.ID, string(tampered))
-	if _, err := s.Get(a.ID); err == nil {
+	if _, err := s.Get(t.Context(), a.ID); err == nil {
 		t.Fatal("tampered document opened")
 	}
 	// Moving plan B's document onto plan A fails the plan-ID binding (AAD).
 	setDocument(t, s, a.ID, rawDocument(t, s.db, s.q, b.ID))
-	if _, err := s.Get(a.ID); err == nil {
+	if _, err := s.Get(t.Context(), a.ID); err == nil {
 		t.Fatal("document moved to another plan opened")
 	}
 	setDocument(t, s, a.ID, docA)
-	if _, err := s.Get(a.ID); err != nil {
+	if _, err := s.Get(t.Context(), a.ID); err != nil {
 		t.Fatal(err)
 	}
 	// Another key cannot open it.
 	wrong := sealedStore(t, driver, dsn, keyB, false)
-	if _, err := wrong.Get(a.ID); err == nil {
+	if _, err := wrong.Get(t.Context(), a.ID); err == nil {
 		t.Fatal("wrong key opened the document")
 	}
-	if _, err := wrong.List(Filter{}); err == nil {
+	if _, err := wrong.List(t.Context(), Filter{}); err == nil {
 		t.Fatal("wrong key listed documents")
 	}
 	// Without a key an encrypted document is unreadable, never misparsed.
-	if _, err := sealedStore(t, driver, dsn, "", false).Get(a.ID); err == nil {
+	if _, err := sealedStore(t, driver, dsn, "", false).Get(t.Context(), a.ID); err == nil {
 		t.Fatal("encrypted document read without a key")
 	}
 }
@@ -118,7 +118,7 @@ func TestEncryptedDocumentsPostgres(t *testing.T) {
 func TestPlaintextDocumentsAndRequireEncryption(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "plans.db")
 	plain := sealedStore(t, "sqlite", path, "", false)
-	old, err := plain.Create(Plan{Owner: "agent", Args: map[string]any{"replicas": 3}, Expires: time.Now().Add(time.Hour)})
+	old, err := plain.Create(t.Context(), Plan{Owner: "agent", Args: map[string]any{"replicas": 3}, Expires: time.Now().Add(time.Hour)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,19 +127,19 @@ func TestPlaintextDocumentsAndRequireEncryption(t *testing.T) {
 	}
 	// A configured key requires sealed documents regardless of requireEncryption.
 	keyed := sealedStore(t, "sqlite", path, keyA, false)
-	if _, err := keyed.Get(old.ID); err == nil {
+	if _, err := keyed.Get(t.Context(), old.ID); err == nil {
 		t.Fatal("plaintext document accepted with an encryption key")
 	}
-	if _, err := keyed.Approve(old.ID, Reviewer{Subject: "r"}); err == nil {
+	if _, err := keyed.Approve(t.Context(), old.ID, Reviewer{Subject: "r"}); err == nil {
 		t.Fatal("plan without NeedsApproval was approved")
 	}
-	fresh, _ := keyed.Create(Plan{Owner: "agent", Expires: time.Now().Add(time.Hour)})
+	fresh, _ := keyed.Create(t.Context(), Plan{Owner: "agent", Expires: time.Now().Add(time.Hour)})
 	if doc := rawDocument(t, keyed.db, keyed.q, fresh.ID); !strings.HasPrefix(doc, sealPrefix) {
 		t.Fatal("new document not encrypted once a key is set")
 	}
 	// requireEncryption refuses plaintext documents and a missing key.
 	strict := sealedStore(t, "sqlite", path, keyA, true)
-	if _, err := strict.Get(old.ID); err == nil {
+	if _, err := strict.Get(t.Context(), old.ID); err == nil {
 		t.Fatal("plaintext document accepted under requireEncryption")
 	}
 	s, err := OpenSQL(t.Context(), "sqlite", path)

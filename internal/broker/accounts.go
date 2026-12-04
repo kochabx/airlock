@@ -22,6 +22,12 @@ const (
 	RoleJITApprover = "jit-approver"
 )
 
+// StaffRoles are the management roles; service accounts never hold them.
+var StaffRoles = []string{RoleAdmin, RoleApprover, RoleBreakGlass, RoleJITApprover}
+
+// IsStaffRole reports whether role is one of StaffRoles.
+func IsStaffRole(role string) bool { return slices.Contains(StaffRoles, role) }
+
 type AccountKind string
 
 const (
@@ -142,6 +148,9 @@ type AccountStore interface {
 	CheckPassword(ctx context.Context, username, password string) (Account, error)
 	SetPassword(ctx context.Context, username, password string, mustChange bool) (Account, error)
 	ResetPassword(ctx context.Context, username string) (string, error)
+	// CanEnrollTOTP reports whether TOTP keys can be stored (an encryption
+	// key is configured); the console checks it before offering a key.
+	CanEnrollTOTP() bool
 	EnrollTOTP(ctx context.Context, username string, key []byte) error
 	ResetTOTP(ctx context.Context, username string) error
 	// UpsertOIDC records an SSO user with the grants their groups give.

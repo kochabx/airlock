@@ -26,7 +26,7 @@ func pipeline(store Store, decision *broker.Decision, intent func(context.Contex
 		call.ExecutionID = "42"
 		return &broker.Result{Data: map[string]any{"job_id": 42}, Trusted: true, Outcome: "submitted"}, nil
 	}
-	return broker.NewPipeline(terminal, Load(store), resolve, Gate(store, intent, nil, ""))
+	return broker.NewPipeline(terminal, Load(store), resolve, Gate(store, intent, nil, "", nil))
 }
 
 func call(name, raw string) *broker.Call {
@@ -51,7 +51,7 @@ func TestPlanApprovalExecutionAndAudit(t *testing.T) {
 	if _, err := execute(p); err == nil || launches != 0 {
 		t.Fatal("unapproved plan launched")
 	}
-	if _, err := store.Approve(id, Reviewer{Subject: "reviewer"}); err != nil {
+	if _, err := store.Approve(t.Context(), id, Reviewer{Subject: "reviewer"}); err != nil {
 		t.Fatal(err)
 	}
 	blocked := pipeline(store, &decision, func(context.Context, *broker.Call) error { return errors.New("sink down") }, &launches)
@@ -111,12 +111,12 @@ func TestQuorumAndDryRun(t *testing.T) {
 		return &broker.Result{Data: map[string]any{"ok": true}, Trusted: true}, nil
 	}
 	intent := func(context.Context, *broker.Call) error { return nil }
-	noPreview := broker.NewPipeline(terminal, Load(store), resolve, Gate(store, intent, nil, ""))
+	noPreview := broker.NewPipeline(terminal, Load(store), resolve, Gate(store, intent, nil, "", nil))
 	if _, err := noPreview.Execute(t.Context(), call("k8s.scale", `{}`)); err == nil {
 		t.Fatal("dryRunFirst accepted without a dry run")
 	}
 	preview := func(context.Context, *broker.Call) (string, error) { return "replicas: 2 -> 5", nil }
-	p := broker.NewPipeline(terminal, Load(store), resolve, Gate(store, intent, preview, ""))
+	p := broker.NewPipeline(terminal, Load(store), resolve, Gate(store, intent, preview, "", nil))
 	planned, err := p.Execute(t.Context(), call("k8s.scale", `{}`))
 	if err != nil {
 		t.Fatal(err)
@@ -126,10 +126,10 @@ func TestQuorumAndDryRun(t *testing.T) {
 	if data["dry_run"] != "replicas: 2 -> 5" || data["approvals_required"] != 2 || data["requires_approval"] != true {
 		t.Fatalf("plan missing quorum or preview: %v", data)
 	}
-	if _, err := store.Approve(id, Reviewer{Subject: "dev", Roles: []string{"dev"}}); !errors.Is(err, ErrRole) {
+	if _, err := store.Approve(t.Context(), id, Reviewer{Subject: "dev", Roles: []string{"dev"}}); !errors.Is(err, ErrRole) {
 		t.Fatalf("reviewer without role approved: %v", err)
 	}
-	if _, err := store.Approve(id, Reviewer{Subject: "alice", Roles: []string{"sre"}}); err != nil {
+	if _, err := store.Approve(t.Context(), id, Reviewer{Subject: "alice", Roles: []string{"sre"}}); err != nil {
 		t.Fatal(err)
 	}
 	exec := func() error {
@@ -139,10 +139,10 @@ func TestQuorumAndDryRun(t *testing.T) {
 	if exec() == nil || launches != 0 {
 		t.Fatal("plan ran with one of two approvals")
 	}
-	if _, err := store.Approve(id, Reviewer{Subject: "alice", Roles: []string{"sre"}}); err == nil {
+	if _, err := store.Approve(t.Context(), id, Reviewer{Subject: "alice", Roles: []string{"sre"}}); err == nil {
 		t.Fatal("same reviewer counted twice")
 	}
-	if _, err := store.Approve(id, Reviewer{Subject: "bob", Roles: []string{"sre"}}); err != nil {
+	if _, err := store.Approve(t.Context(), id, Reviewer{Subject: "bob", Roles: []string{"sre"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := exec(); err != nil || launches != 1 {
@@ -171,7 +171,7 @@ func TestBreakGlassSatisfiesQuorum(t *testing.T) {
 	}
 
 	single := plan()
-	if _, err := store.Approve(single, Reviewer{Subject: "alice"}); err != nil {
+	if _, err := store.Approve(t.Context(), single, Reviewer{Subject: "alice"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := execute(single); !errors.Is(err, broker.ErrAwaitingApproval) || launches != 0 {
@@ -179,7 +179,7 @@ func TestBreakGlassSatisfiesQuorum(t *testing.T) {
 	}
 
 	urgent := plan()
-	if _, err := store.BreakGlass(urgent, Reviewer{Subject: "oncall"}, "SEV1"); err != nil {
+	if _, err := store.BreakGlass(t.Context(), urgent, Reviewer{Subject: "oncall"}, "SEV1"); err != nil {
 		t.Fatal(err)
 	}
 	drifted := decision

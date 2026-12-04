@@ -1,0 +1,51 @@
+<section id="generator" class="tab" data-title="YAML 生成" hidden>
+  <div class="page-head">
+    <div>
+      <h1>YAML 生成</h1>
+      <p>在浏览器本地生成片段，不会写入网关。下载后提交到配置仓库，再执行 <code>airlock exports sync</code>。</p>
+    </div>
+    <div class="toolbar"><div class="segmented account-switch config-switch" role="tablist" aria-label="配置"><button type="button" role="tab" data-sub="config">配置与插件</button><button type="button" role="tab" data-sub="generator">YAML 生成</button></div></div>
+  </div>
+  <div class="columns">
+    <div class="card">
+      <div class="card-head"><h2>Upstream</h2></div>
+      <div class="form-stack">
+        <label class="field">名称 <input id="gen-up-name" value="k8s-prod"></label>
+        <div class="form-pair">
+          <label class="field">传输 <select id="gen-up-transport"><option>http</option><option>stdio</option></select></label>
+          <label class="field">timeoutSeconds <input id="gen-up-timeout" type="number" value="30"></label>
+        </div>
+        <label class="field">endpoint / command <input id="gen-up-target" value="https://k8s-mcp.prod.svc:8443/mcp"></label>
+        <label class="field">secretRef <input id="gen-up-secret" placeholder="exec:k8s-ro"></label>
+      </div>
+      <div class="card-head spaced"><h2>导出规则</h2></div>
+      <div class="form-stack">
+        <div class="form-pair">
+          <label class="field">规则名 <input id="gen-rule-name" value="k8s-prod-read"></label>
+          <label class="field">prefix <input id="gen-rule-prefix" value="k8s."></label>
+        </div>
+        <label class="field">match（逗号分隔） <input id="gen-rule-match" value="pods_get, pods_list"></label>
+        <div class="form-pair">
+          <label class="field">access <select id="gen-rule-access"><option>read</option><option>write</option><option>deny</option></select></label>
+          <label class="field">scope <select id="gen-rule-scope"><option>namespace</option><option>upstream</option></select></label>
+        </div>
+        <label class="field">roles（逗号分隔） <input id="gen-rule-roles" value="sre, dev"></label>
+        <div class="form-pair">
+          <label class="field">paramLocks（key=value） <input id="gen-rule-locks" value="namespace=production"></label>
+          <label class="field">paramLockMode <select id="gen-rule-lockmode"><option>reject</option><option>override</option></select></label>
+        </div>
+      </div>
+      <div class="card-foot"><button id="generate">生成</button></div>
+    </div>
+    <div class="output-stack">
+      <div class="card">
+        <div class="card-head"><h2 class="mono">upstreams.yaml</h2><button id="download-upstreams" class="ghost">下载</button></div>
+        <pre id="gen-upstreams" class="code"></pre>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2 class="mono">exports.yaml</h2><button id="download-exports" class="ghost">下载</button></div>
+        <pre id="gen-exports" class="code"></pre>
+      </div>
+    </div>
+  </div>
+</section>

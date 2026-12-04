@@ -117,12 +117,12 @@ func newLarkRig(t *testing.T, quorum int) (*larkRig, Plan) {
 	totp := &TOTP{Lookup: func(_ context.Context, subject string) ([]byte, error) {
 		return map[string][]byte{"alice": r.key, "bob": r.key}[subject], nil
 	}, Replay: &MemoryReplay{}}
-	r.lark.Desk = Desk{Store: r.store, TOTP: totp, OnApproved: func(string) { r.execute.Add(1) }}
-	plan, err := r.store.Create(Plan{Owner: "sre-bot", Tool: "k8s.scale", Impact: "Scale orders", NeedsApproval: true, Quorum: quorum, Expires: time.Now().Add(time.Hour)})
+	r.lark.Desk = Desk{Store: r.store, TOTP: totp, OnApproved: func(context.Context, string) { r.execute.Add(1) }}
+	plan, err := r.store.Create(t.Context(), Plan{Owner: "sre-bot", Tool: "k8s.scale", Impact: "Scale orders", NeedsApproval: true, Quorum: quorum, Expires: time.Now().Add(time.Hour)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, func() bool { p, _ := r.store.Get(plan.ID); return p.LarkMessageID != "" })
+	eventually(t, func() bool { p, _ := r.store.Get(t.Context(), plan.ID); return p.LarkMessageID != "" })
 	return r, plan
 }
 
@@ -175,7 +175,7 @@ func TestLarkCardActions(t *testing.T) {
 	if resp.Toast.Type != "error" || !strings.Contains(resp.Toast.Content, "TOTP") || !strings.Contains(r.trailText(), "totp_rejected") {
 		t.Fatalf("wrong TOTP: %+v", resp.Toast)
 	}
-	if got, _ := r.store.Get(plan.ID); got.State != Planned {
+	if got, _ := r.store.Get(t.Context(), plan.ID); got.State != Planned {
 		t.Fatalf("failed clicks changed the plan: %s", got.State)
 	}
 	resp, _ = r.lark.HandleCardAction(t.Context(), click("ou_alice", "approve", plan.ID, code))
@@ -194,10 +194,10 @@ func TestLarkCardActions(t *testing.T) {
 		t.Fatalf("execution started %d times", n)
 	}
 	// Terminal states update the same card in place.
-	if _, err := r.store.Claim(plan.ID, "sre-bot", plan.Hash); err != nil {
+	if _, err := r.store.Claim(t.Context(), plan.ID, "sre-bot", plan.Hash); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.store.Complete(plan.ID, Succeeded, "op-1", map[string]any{"replicas": 3}); err != nil {
+	if err := r.store.Complete(t.Context(), plan.ID, Succeeded, "op-1", map[string]any{"replicas": 3}); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, func() bool {
@@ -215,7 +215,7 @@ func TestLarkReject(t *testing.T) {
 	if resp.Toast.Type != "success" {
 		t.Fatalf("reject: %+v", resp.Toast)
 	}
-	if got, _ := r.store.Get(plan.ID); got.State != Rejected {
+	if got, _ := r.store.Get(t.Context(), plan.ID); got.State != Rejected {
 		t.Fatalf("state %s", got.State)
 	}
 	eventually(t, func() bool {

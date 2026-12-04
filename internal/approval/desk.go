@@ -17,12 +17,12 @@ type Desk struct {
 	TOTP *TOTP
 	// OnApproved runs when a review moves a plan to Approved (quorum
 	// reached or break-glass), e.g. to execute it in the background.
-	OnApproved func(planID string)
+	OnApproved func(ctx context.Context, planID string)
 }
 
-func (d Desk) approved(plan Plan) {
+func (d Desk) approved(ctx context.Context, plan Plan) {
 	if d.OnApproved != nil && plan.State == Approved {
-		d.OnApproved(plan.ID)
+		d.OnApproved(ctx, plan.ID)
 	}
 }
 
@@ -46,8 +46,8 @@ func reviewer(p broker.Principal) Reviewer {
 	return Reviewer{Subject: p.Subject, Roles: p.Roles, AllowedEnvs: p.AllowedEnvs}
 }
 
-func (d Desk) List(_ context.Context, q broker.PlanQuery) ([]any, error) {
-	plans, err := d.Store.List(Filter{State: State(q.State), Owner: q.Owner, Tool: q.Tool, Limit: q.Limit})
+func (d Desk) List(ctx context.Context, q broker.PlanQuery) ([]any, error) {
+	plans, err := d.Store.List(ctx, Filter{State: State(q.State), Owner: q.Owner, Tool: q.Tool, Limit: q.Limit})
 	if err != nil {
 		return nil, err
 	}
@@ -60,8 +60,8 @@ func (d Desk) List(_ context.Context, q broker.PlanQuery) ([]any, error) {
 	return out, nil
 }
 
-func (d Desk) View(_ context.Context, id string, actor broker.Principal) (any, error) {
-	plan, err := d.Store.Get(id)
+func (d Desk) View(ctx context.Context, id string, actor broker.Principal) (any, error) {
+	plan, err := d.Store.Get(ctx, id)
 	if err == nil && plan.serviceRequest() && !plan.serviceReviewer(reviewer(actor)) {
 		return nil, broker.ErrPlanNotFound
 	}
@@ -75,15 +75,15 @@ func (d Desk) Approve(ctx context.Context, id string, p broker.Principal, totp s
 	if err := d.TOTP.Verify(ctx, p.Subject, totp); err != nil {
 		return err
 	}
-	plan, err := d.Store.Approve(id, reviewer(p))
+	plan, err := d.Store.Approve(ctx, id, reviewer(p))
 	if err == nil {
-		d.approved(plan)
+		d.approved(ctx, plan)
 	}
 	return reviewError(err)
 }
 
-func (d Desk) Reject(_ context.Context, id string, p broker.Principal) error {
-	return reviewError(d.Store.Reject(id, reviewer(p)))
+func (d Desk) Reject(ctx context.Context, id string, p broker.Principal) error {
+	return reviewError(d.Store.Reject(ctx, id, reviewer(p)))
 }
 
 func (d Desk) BreakGlass(ctx context.Context, id string, p broker.Principal, reason, totp string) error {
@@ -93,13 +93,13 @@ func (d Desk) BreakGlass(ctx context.Context, id string, p broker.Principal, rea
 	if err := d.TOTP.Verify(ctx, p.Subject, totp); err != nil {
 		return err
 	}
-	plan, err := d.Store.BreakGlass(id, reviewer(p), reason)
+	plan, err := d.Store.BreakGlass(ctx, id, reviewer(p), reason)
 	if err == nil {
-		d.approved(plan)
+		d.approved(ctx, plan)
 	}
 	return reviewError(err)
 }
 
-func (d Desk) Resolve(_ context.Context, id, state, executionID string) error {
-	return reviewError(d.Store.Resolve(id, State(state), executionID))
+func (d Desk) Resolve(ctx context.Context, id, state, executionID string) error {
+	return reviewError(d.Store.Resolve(ctx, id, State(state), executionID))
 }

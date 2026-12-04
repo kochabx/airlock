@@ -125,7 +125,7 @@ func newConsole(t *testing.T) *ssoFixture {
 		Agent: tokens, Reviewer: tokens, AdminAuth: tokens, Requester: tokens,
 		Admin: fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: approval.NewMemory()}, Audit: &audit.JSONL{Writer: io.Discard},
-		ReviewRate: 1000, AdminRate: 1000, UI: true, UIAuth: f.auth, Accounts: f.store,
+		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: true, UIAuth: f.auth, Accounts: f.store,
 		UserOptions: func() UserOptions { return UserOptions{Roles: []string{"admin", "approver", "sre"}} },
 	}.Handler()
 	return f

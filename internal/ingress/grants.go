@@ -134,7 +134,7 @@ func (h HTTP) grantAction(action string) gin.HandlerFunc {
 func grantProblem(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, broker.ErrTOTPInvalid):
-		problem(c, http.StatusForbidden, "totp_invalid", "TOTP code missing, invalid or already used")
+		problemTOTPInvalid(c, http.StatusForbidden)
 	case errors.Is(err, broker.ErrReviewDenied):
 		problem(c, http.StatusForbidden, "forbidden", "reviewer may not take this action")
 	case errors.Is(err, broker.ErrPlanNotFound):

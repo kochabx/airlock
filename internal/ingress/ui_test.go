@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"path"
 	"regexp"
 	"strings"
 	"testing"
@@ -39,13 +40,13 @@ func consoleHandler(t *testing.T, ui bool, search func(context.Context, AuditQue
 		AdminAuth: Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}},
 		Admin:     fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: approval.NewMemory()}, Grants: fakeGrants{}, Audit: &audit.JSONL{Writer: io.Discard},
-		ReviewRate: 1000, AdminRate: 1000, UI: ui, AuditSearch: search,
+		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: ui, AuditSearch: search,
 	}.Handler()
 }
 
 func TestUIDisabledByDefault(t *testing.T) {
 	h := consoleHandler(t, false, nil)
-	for _, path := range []string{"/ui", "/ui/", "/ui/app.js"} {
+	for _, path := range []string{"/ui", "/ui/", "/ui/js/main.js"} {
 		if w := send(h, "", "GET", path, ""); w.Code != http.StatusNotFound {
 			t.Errorf("%s without --ui: %d", path, w.Code)
 		}
@@ -60,7 +61,7 @@ func TestUIServesWithStrictHeaders(t *testing.T) {
 	if w := send(h, "", "GET", "/ui", ""); w.Code != http.StatusMovedPermanently || w.Header().Get("Location") != "/ui/" {
 		t.Fatalf("/ui redirect: %d %q", w.Code, w.Header().Get("Location"))
 	}
-	for path, kind := range map[string]string{"/ui/": "text/html", "/ui/index.html": "text/html", "/ui/app.js": "javascript", "/ui/app.css": "text/css"} {
+	for path, kind := range map[string]string{"/ui/": "text/html", "/ui/index.html": "text/html", "/ui/js/main.js": "javascript", "/ui/js/core.js": "javascript", "/ui/app.css": "text/css"} {
 		w := send(h, "", "GET", path, "")
 		if w.Code != http.StatusOK || !strings.Contains(w.Header().Get("Content-Type"), kind) {
 			t.Fatalf("%s: %d %q", path, w.Code, w.Header().Get("Content-Type"))
@@ -132,8 +133,7 @@ func TestUIAssetsSelfContained(t *testing.T) {
 // exists and rejects calls without a token.
 func TestUICallsOnlyAuthenticatedRoutes(t *testing.T) {
 	h := consoleHandler(t, true, func(context.Context, AuditQuery) ([]any, error) { return nil, nil })
-	raw, _ := fs.ReadFile(uiFiles, "ui/app.js")
-	paths := regexp.MustCompile(`"(/(?:approvals|grants|admin)[^"?]*)`).FindAllStringSubmatch(string(raw), -1)
+	paths := regexp.MustCompile(`"(/(?:approvals|grants|admin)[^"?]*)`).FindAllStringSubmatch(consoleScript(t), -1)
 	if len(paths) < 6 {
 		t.Fatalf("console API paths not found: %v", paths)
 	}
@@ -181,5 +181,45 @@ func TestAdminAuditSearch(t *testing.T) {
 	unsearchable := consoleHandler(t, true, func(context.Context, AuditQuery) ([]any, error) { return nil, ErrAuditUnsearchable })
 	if w := send(unsearchable, "admin-token", "GET", "/admin/audit", ""); w.Code != http.StatusNotImplemented {
 		t.Fatalf("unsearchable audit: %d", w.Code)
+	}
+}
+
+// consoleScript is every console module concatenated, for tests that check
+// what the console calls or wires up.
+func consoleScript(t *testing.T) string {
+	t.Helper()
+	names, err := fs.Glob(uiFiles, "ui/js/*.js")
+	if err != nil || len(names) == 0 {
+		t.Fatalf("console modules: %v %v", names, err)
+	}
+	var b strings.Builder
+	for _, name := range names {
+		data, err := fs.ReadFile(uiFiles, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Write(data)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func TestConsolePageIncludesEveryView(t *testing.T) {
+	page, err := consolePage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(page), "<!-- include") {
+		t.Fatal("unresolved include left in the console page")
+	}
+	views, _ := fs.Glob(uiFiles, "ui/views/*.html")
+	if len(views) == 0 {
+		t.Fatal("no views embedded")
+	}
+	for _, v := range views {
+		id := strings.TrimSuffix(path.Base(v), ".html")
+		if !strings.Contains(string(page), `<section id="`+id+`"`) {
+			t.Errorf("view %s missing from the console page", id)
+		}
 	}
 }

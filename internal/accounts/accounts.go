@@ -26,19 +26,6 @@ const (
 	MaxPassword = broker.MaxPassword
 )
 
-var (
-	ErrNotFound       = broker.ErrAccountNotFound
-	ErrExists         = broker.ErrAccountExists
-	ErrBadCredentials = broker.ErrBadCredentials
-	ErrSetupDone      = broker.ErrSetupDone
-	ErrInvalid        = broker.ErrAccountInvalid
-	ErrEnrolled       = broker.ErrTOTPEnrolled
-	ErrNoTOTPKey      = broker.ErrTOTPUnavailable
-	ErrSourceConflict = broker.ErrAccountSource
-	ErrTokenInvalid   = broker.ErrAPITokenInvalid
-	ErrInUse          = broker.ErrAccountValueInUse
-)
-
 // ValidUsername reports whether name can be a username (and subject).
 func ValidUsername(name string) bool { return broker.ValidUsername(name) }
 

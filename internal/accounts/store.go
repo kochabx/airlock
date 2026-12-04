@@ -162,13 +162,25 @@ func scanUser(sc scanner) (row, error) {
 	return r, nil
 }
 
-func (s *Store) load(ctx context.Context, q interface {
+type rowQuerier interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, where string, arg any,
-) (row, error) {
+}
+
+// load reads one live account; a deleted account is broker.ErrAccountNotFound.
+func (s *Store) load(ctx context.Context, q rowQuerier, where string, arg any) (row, error) {
+	r, err := s.loadAny(ctx, q, where, arg)
+	if err == nil && r.deleted {
+		return row{}, broker.ErrAccountNotFound
+	}
+	return r, err
+}
+
+// loadAny reads one account even if deleted. Only the name check on insert
+// uses it: a deleted account's name stays reserved for its historical plans.
+func (s *Store) loadAny(ctx context.Context, q rowQuerier, where string, arg any) (row, error) {
 	r, err := scanUser(q.QueryRowContext(ctx, s.q(`SELECT `+accountColumns+` FROM airlock_users WHERE `+where), arg))
 	if errors.Is(err, sql.ErrNoRows) {
-		return row{}, ErrNotFound
+		return row{}, broker.ErrAccountNotFound
 	}
 	return r, err
 }
@@ -184,7 +196,7 @@ func (s *Store) Get(ctx context.Context, username string) (User, error) {
 // ByLarkOpenID returns the user a Feishu/Lark card click acts as.
 func (s *Store) ByLarkOpenID(ctx context.Context, openID string) (User, error) {
 	if openID == "" {
-		return User{}, ErrNotFound
+		return User{}, broker.ErrAccountNotFound
 	}
 	ctx, cancel := ctxTimeout(ctx)
 	defer cancel()
@@ -195,7 +207,7 @@ func (s *Store) ByLarkOpenID(ctx context.Context, openID string) (User, error) {
 // ByCertCN returns the user a verified client certificate maps to.
 func (s *Store) ByCertCN(ctx context.Context, cn string) (User, error) {
 	if cn == "" {
-		return User{}, ErrNotFound
+		return User{}, broker.ErrAccountNotFound
 	}
 	ctx, cancel := ctxTimeout(ctx)
 	defer cancel()
@@ -203,7 +215,7 @@ func (s *Store) ByCertCN(ctx context.Context, cn string) (User, error) {
 	err := s.db.QueryRowContext(ctx, s.q(`SELECT username FROM airlock_user_certs WHERE common_name = $1`), cn).
 		Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {
-		return User{}, ErrNotFound
+		return User{}, broker.ErrAccountNotFound
 	}
 	if err != nil {
 		return User{}, err
@@ -247,7 +259,7 @@ func (s *Store) NeedsSetup(ctx context.Context) (bool, error) {
 // It succeeds once per database.
 func (s *Store) Bootstrap(ctx context.Context, username, password string) (User, error) {
 	if !ValidUsername(username) || !validPassword(password) {
-		return User{}, ErrInvalid
+		return User{}, broker.ErrAccountInvalid
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), s.cost)
 	if err != nil {
@@ -266,11 +278,11 @@ func (s *Store) Bootstrap(ctx context.Context, username, password string) (User,
 		return User{}, err
 	}
 	if n > 0 {
-		return User{}, ErrSetupDone
+		return User{}, broker.ErrSetupDone
 	}
 	if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO airlock_setup (id, username, done_unix) VALUES (1, $1, $2)`),
 		username, now.UnixNano()); err != nil {
-		return User{}, ErrSetupDone
+		return User{}, broker.ErrSetupDone
 	}
 	profile := Profile{Roles: []string{broker.RoleAdmin, broker.RoleApprover}}
 	if err := s.insert(ctx, tx, username, SourceLocal, string(hash), broker.AccountKindUser, profile, false, now); err != nil {
@@ -290,9 +302,9 @@ func (s *Store) insert(ctx context.Context, tx *sql.Tx, username, source, hash s
 	if err != nil {
 		return err
 	}
-	if _, err := s.load(ctx, tx, `username = $1`, username); err == nil {
-		return ErrExists
-	} else if !errors.Is(err, ErrNotFound) {
+	if _, err := s.loadAny(ctx, tx, `username = $1`, username); err == nil {
+		return broker.ErrAccountExists
+	} else if !errors.Is(err, broker.ErrAccountNotFound) {
 		return err
 	}
 	if err := s.checkUnique(ctx, tx, username, p); err != nil {
@@ -312,7 +324,7 @@ func (s *Store) checkUnique(ctx context.Context, tx *sql.Tx, username string, p 
 	if p.LarkOpenID != "" {
 		other, err := s.load(ctx, tx, `lark_open_id = $1`, p.LarkOpenID)
 		if err == nil && other.Username != username {
-			return fmt.Errorf("%w: larkOpenId", ErrInUse)
+			return fmt.Errorf("%w: larkOpenId", broker.ErrAccountValueInUse)
 		}
 	}
 	for _, cn := range p.CertCNs {
@@ -320,7 +332,7 @@ func (s *Store) checkUnique(ctx context.Context, tx *sql.Tx, username string, p 
 		err := tx.QueryRowContext(ctx, s.q(`SELECT username FROM airlock_user_certs WHERE common_name = $1`), cn).
 			Scan(&owner)
 		if err == nil && owner != username {
-			return fmt.Errorf("%w: certificate %s", ErrInUse, cn)
+			return fmt.Errorf("%w: certificate %s", broker.ErrAccountValueInUse, cn)
 		}
 	}
 	return nil
@@ -333,7 +345,7 @@ func (s *Store) writeCerts(ctx context.Context, tx *sql.Tx, username string, cns
 	for _, cn := range cns {
 		if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO airlock_user_certs (common_name, username) VALUES ($1, $2)`),
 			cn, username); err != nil {
-			return fmt.Errorf("%w: certificate %s", ErrInUse, cn)
+			return fmt.Errorf("%w: certificate %s", broker.ErrAccountValueInUse, cn)
 		}
 	}
 	return nil
@@ -343,7 +355,7 @@ func (s *Store) writeCerts(ctx context.Context, tx *sql.Tx, username string, cns
 // first login.
 func (s *Store) Create(ctx context.Context, username string, p Profile) (User, string, error) {
 	if !ValidUsername(username) || !validProfile(p) {
-		return User{}, "", ErrInvalid
+		return User{}, "", broker.ErrAccountInvalid
 	}
 	temp := TemporaryPassword()
 	hash, err := bcrypt.GenerateFromPassword([]byte(temp), s.cost)
@@ -372,18 +384,17 @@ func (s *Store) Create(ctx context.Context, username string, p Profile) (User, s
 func checkServiceProfile(p Profile) error {
 	switch {
 	case !validProfile(p):
-		return ErrInvalid
+		return broker.ErrAccountInvalid
 	case len(p.Roles) == 0:
-		return fmt.Errorf("%w: a service account needs at least one tool role (declared by roles: on export rules)", ErrInvalid)
+		return fmt.Errorf("%w: a service account needs at least one tool role (declared by roles: on export rules)", broker.ErrAccountInvalid)
 	case len(p.Environments) == 0:
-		return fmt.Errorf("%w: a service account needs at least one environment", ErrInvalid)
+		return fmt.Errorf("%w: a service account needs at least one environment", broker.ErrAccountInvalid)
 	case len(p.CertCNs) != 0 || p.LarkOpenID != "":
-		return fmt.Errorf("%w: service accounts take no certificate CNs or Lark open_id", ErrInvalid)
+		return fmt.Errorf("%w: service accounts take no certificate CNs or Lark open_id", broker.ErrAccountInvalid)
 	}
 	for _, role := range p.Roles {
-		switch role {
-		case broker.RoleAdmin, broker.RoleApprover, broker.RoleBreakGlass, broker.RoleJITApprover:
-			return fmt.Errorf("%w: service accounts cannot hold the %s role", ErrInvalid, role)
+		if broker.IsStaffRole(role) {
+			return fmt.Errorf("%w: service accounts cannot hold the %s role", broker.ErrAccountInvalid, role)
 		}
 	}
 	return nil
@@ -391,7 +402,7 @@ func checkServiceProfile(p Profile) error {
 
 func (s *Store) CreateService(ctx context.Context, username string, p Profile, disabled bool) (User, error) {
 	if !ValidUsername(username) {
-		return User{}, ErrInvalid
+		return User{}, broker.ErrAccountInvalid
 	}
 	if err := checkServiceProfile(p); err != nil {
 		return User{}, err
@@ -422,7 +433,7 @@ func (s *Store) CreateService(ctx context.Context, username string, p Profile, d
 // each login, so only certificates, the Lark open_id and disabled change.
 func (s *Store) Update(ctx context.Context, username string, p Profile, disabled bool) (User, error) {
 	if !validProfile(p) {
-		return User{}, ErrInvalid
+		return User{}, broker.ErrAccountInvalid
 	}
 	return s.mutate(ctx, username, func(r *row) error {
 		if r.Kind == broker.AccountKindService {
@@ -461,7 +472,7 @@ func (s *Store) Delete(ctx context.Context, username string) error {
 		return err
 	}
 	if n == 0 {
-		return ErrNotFound
+		return broker.ErrAccountNotFound
 	}
 	if _, err := tx.ExecContext(ctx, s.q("DELETE FROM airlock_user_certs WHERE username = $1"), username); err != nil {
 		return err
@@ -488,9 +499,6 @@ func (s *Store) mutate(ctx context.Context, username string, change func(*row) e
 	r, err := s.load(ctx, tx, where, username)
 	if err != nil {
 		return User{}, err
-	}
-	if r.deleted {
-		return User{}, ErrNotFound
 	}
 	certs := strings.Join(r.CertCNs, "\x00")
 	if err := change(&r); err != nil {
@@ -535,7 +543,7 @@ func (s *Store) CheckPassword(ctx context.Context, username, password string) (U
 	ctx, cancel := ctxTimeout(ctx)
 	defer cancel()
 	r, err := s.load(ctx, s.db, `username = $1`, username)
-	if err != nil && !errors.Is(err, ErrNotFound) {
+	if err != nil && !errors.Is(err, broker.ErrAccountNotFound) {
 		return User{}, err
 	}
 	hash := dummyHash
@@ -544,7 +552,7 @@ func (s *Store) CheckPassword(ctx context.Context, username, password string) (U
 		hash = []byte(r.hash)
 	}
 	if bcrypt.CompareHashAndPassword(hash, []byte(password)) != nil || !usable || len(password) > MaxPassword {
-		return User{}, ErrBadCredentials
+		return User{}, broker.ErrBadCredentials
 	}
 	return r.User, nil
 }
@@ -553,7 +561,7 @@ func (s *Store) CheckPassword(ctx context.Context, username, password string) (U
 // mustChange forces another change at the next login (temporary password).
 func (s *Store) SetPassword(ctx context.Context, username, password string, mustChange bool) (User, error) {
 	if !validPassword(password) {
-		return User{}, ErrInvalid
+		return User{}, broker.ErrAccountInvalid
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), s.cost)
 	if err != nil {
@@ -561,7 +569,7 @@ func (s *Store) SetPassword(ctx context.Context, username, password string, must
 	}
 	return s.mutate(ctx, username, func(r *row) error {
 		if r.Kind != broker.AccountKindUser || r.Source != SourceLocal {
-			return fmt.Errorf("%w: OIDC users sign in at the identity provider", ErrInvalid)
+			return fmt.Errorf("%w: OIDC users sign in at the identity provider", broker.ErrAccountInvalid)
 		}
 		r.hash, r.MustChangePassword = string(hash), mustChange
 		r.Generation++
@@ -593,10 +601,10 @@ func (s *Store) EnrollTOTP(ctx context.Context, username string, key []byte) err
 	}
 	_, err = s.mutate(ctx, username, func(r *row) error {
 		if r.Kind != broker.AccountKindUser {
-			return ErrInvalid
+			return broker.ErrAccountInvalid
 		}
 		if r.totp != "" {
-			return ErrEnrolled
+			return broker.ErrTOTPEnrolled
 		}
 		r.totp = stored
 		return nil
@@ -609,7 +617,7 @@ func (s *Store) EnrollTOTP(ctx context.Context, username string, key []byte) err
 func (s *Store) ResetTOTP(ctx context.Context, username string) error {
 	_, err := s.mutate(ctx, username, func(r *row) error {
 		if r.Kind != broker.AccountKindUser {
-			return ErrInvalid
+			return broker.ErrAccountInvalid
 		}
 		r.totp = ""
 		r.Generation++
@@ -627,7 +635,7 @@ func (s *Store) TOTPKey(ctx context.Context, username string) ([]byte, error) {
 		return nil, err
 	}
 	if r.Disabled {
-		return nil, ErrNotFound
+		return nil, broker.ErrAccountNotFound
 	}
 	return s.openTOTP(username, r.totp)
 }
@@ -637,10 +645,10 @@ func (s *Store) CanEnrollTOTP() bool { return s.sealer != nil }
 
 func (s *Store) sealTOTP(username string, key []byte) (string, error) {
 	if len(key) < 10 {
-		return "", ErrInvalid
+		return "", broker.ErrAccountInvalid
 	}
 	if s.sealer == nil {
-		return "", ErrNoTOTPKey
+		return "", broker.ErrTOTPUnavailable
 	}
 	return s.sealer.Seal("totp:"+username, key)
 }
@@ -657,18 +665,18 @@ func (s *Store) openTOTP(username, stored string) ([]byte, error) {
 // user of the same name is never taken over.
 func (s *Store) UpsertOIDC(ctx context.Context, username string, grants Profile) (User, error) {
 	if !ValidUsername(username) {
-		return User{}, ErrInvalid
+		return User{}, broker.ErrAccountInvalid
 	}
 	u, err := s.mutate(ctx, username, func(r *row) error {
 		if r.Source != SourceOIDC {
-			return ErrSourceConflict
+			return broker.ErrAccountSource
 		}
 		r.Roles, r.Tenant, r.Environments, r.Namespaces = grants.Roles, grants.Tenant, grants.Environments,
 			grants.Namespaces
 		r.AccountProfile = normalized(r.AccountProfile)
 		return nil
 	})
-	if !errors.Is(err, ErrNotFound) {
+	if !errors.Is(err, broker.ErrAccountNotFound) {
 		return u, err
 	}
 	ctx, cancel := ctxTimeout(ctx)

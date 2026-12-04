@@ -9,14 +9,15 @@ import (
 
 	"airlock/internal/broker"
 	"github.com/gin-gonic/gin"
-	"golang.org/x/time/rate"
 )
 
 // UserOptions are the values the console offers when an administrator
 // assigns roles, environments and namespaces: everything the configuration
 // mentions, so assignments match what exports and policies check.
 type UserOptions struct {
-	Roles        []string `json:"roles"`
+	Roles []string `json:"roles"`
+	// StaffRoles are the management roles a service account cannot hold.
+	StaffRoles   []string `json:"staffRoles"`
 	Environments []string `json:"environments"`
 	Namespaces   []string `json:"namespaces"`
 }
@@ -58,12 +59,12 @@ type TokenURI struct {
 // mountAccounts adds self-service (/account: profile and own API tokens,
 // any signed-in user) and user administration (/admin/users and
 // /admin/tokens, the admin role).
-func (h HTTP) mountAccounts(engine *gin.Engine, guards func(broker.AuthN, string, rate.Limit) []gin.HandlerFunc) {
+func (h HTTP) mountAccounts(engine *gin.Engine, guards func(broker.AuthN, string) []gin.HandlerFunc) {
 	if h.Accounts == nil {
 		return
 	}
 	if h.Requester != nil {
-		self := engine.Group("/account", guards(h.Requester, planeRequest, or(h.ReviewRate, defaultReviewRate))...)
+		self := engine.Group("/account", guards(h.Requester, planeRequest)...)
 		self.GET("", h.profile)
 		self.GET("/tokens", h.listTokens(false))
 		self.POST("/tokens", limitBody(maxSmallJSONBody), h.issueToken)
@@ -71,7 +72,7 @@ func (h HTTP) mountAccounts(engine *gin.Engine, guards func(broker.AuthN, string
 		self.DELETE("/tokens/:id", h.deleteToken(false))
 	}
 	if h.AdminAuth != nil {
-		users := engine.Group("/admin/users", guards(h.AdminAuth, planeAdmin, or(h.AdminRate, defaultAdminRate))...)
+		users := engine.Group("/admin/users", guards(h.AdminAuth, planeAdmin)...)
 		users.GET("", h.listUsers)
 		users.GET("/options", h.userOptions)
 		users.POST("", limitBody(16<<10), h.createUser)
@@ -80,7 +81,7 @@ func (h HTTP) mountAccounts(engine *gin.Engine, guards func(broker.AuthN, string
 		users.POST("/:name/tokens", limitBody(maxSmallJSONBody), h.issueServiceToken)
 		users.POST("/:name/reset-password", h.resetPassword)
 		users.POST("/:name/reset-totp", h.resetTOTP)
-		tokens := engine.Group("/admin/tokens", guards(h.AdminAuth, planeAdmin, or(h.AdminRate, defaultAdminRate))...)
+		tokens := engine.Group("/admin/tokens", guards(h.AdminAuth, planeAdmin)...)
 		tokens.GET("", h.listTokens(true))
 		tokens.POST("/:id/revoke", h.revokeToken(true))
 		tokens.DELETE("/:id", h.deleteToken(true))
@@ -260,7 +261,7 @@ func (h HTTP) listUsers(c *gin.Context) {
 }
 
 func (h HTTP) userOptions(c *gin.Context) {
-	opts := UserOptions{Roles: []string{}, Environments: []string{}, Namespaces: []string{}}
+	opts := UserOptions{Roles: []string{}, StaffRoles: broker.StaffRoles, Environments: []string{}, Namespaces: []string{}}
 	if h.UserOptions != nil {
 		opts = h.UserOptions()
 	}

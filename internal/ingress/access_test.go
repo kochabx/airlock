@@ -26,7 +26,7 @@ func TestAccessIsSelfService(t *testing.T) {
 		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre", broker.RoleApprover}}},
 		Requester: Tokens{"dev-token": {Subject: "dev"}},
 		Server:    mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Grants:    desk, Audit: &audit.JSONL{Writer: io.Discard}, ReviewRate: 1000,
+		Grants:    desk, Audit: &audit.JSONL{Writer: io.Discard}, Limits: RateLimits{Review: 1000},
 	}.Handler()
 
 	w := send(h, "dev-token", "GET", "/access/options", "")
@@ -51,7 +51,7 @@ func TestAccessIsSelfService(t *testing.T) {
 	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &created) != nil {
 		t.Fatalf("request: %d %s", w.Code, w.Body)
 	}
-	if g, _ := desk.Store.GetGrant(created.ID); g.Subject != "dev" || g.RequestedBy != "dev" {
+	if g, _ := desk.Store.GetGrant(t.Context(), created.ID); g.Subject != "dev" || g.RequestedBy != "dev" {
 		t.Fatalf("window not bound to the requester: %+v", g)
 	}
 	if w := send(h, "alice", "POST", "/grants", body); w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
@@ -92,7 +92,7 @@ func TestAccessTools(t *testing.T) {
 	if r.IsError {
 		t.Fatalf("request: %s", text(r))
 	}
-	grants, _ := desk.Store.Grants("sre-bot")
+	grants, _ := desk.Store.Grants(t.Context(), "sre-bot")
 	if len(grants) != 1 || grants[0].RequestedBy != "sre-bot" || grants[0].State != approval.GrantPending {
 		t.Fatalf("window: %+v", grants)
 	}

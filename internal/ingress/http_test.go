@@ -113,7 +113,7 @@ func TestPerPrincipalViewsAndIdentity(t *testing.T) {
 func TestReviewEndpoints(t *testing.T) {
 	plans := approval.NewMemory()
 	create := func(quorum int) approval.Plan {
-		plan, err := plans.Create(approval.Plan{Owner: "agent", NeedsApproval: true, Quorum: quorum, Expires: time.Now().Add(time.Minute)})
+		plan, err := plans.Create(t.Context(), approval.Plan{Owner: "agent", NeedsApproval: true, Quorum: quorum, Expires: time.Now().Add(time.Minute)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -154,7 +154,7 @@ func TestReviewEndpoints(t *testing.T) {
 			t.Errorf("%s %s as %s: got %d want %d", tc.method, tc.path, tc.token, got, tc.status)
 		}
 	}
-	if got, _ := plans.Get(plan.ID); got.State != approval.Approved || len(got.Approvals) != 2 {
+	if got, _ := plans.Get(t.Context(), plan.ID); got.State != approval.Approved || len(got.Approvals) != 2 {
 		t.Fatalf("quorum approval not saved: %+v", got)
 	}
 }

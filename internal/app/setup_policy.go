@@ -37,8 +37,8 @@ func (gw *Gateway) registerGauges() error {
 	if err != nil {
 		return err
 	}
-	registration, err := meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
-		if plans, err := gw.Plans.List(approval.Filter{State: approval.Unknown, Limit: 200}); err == nil {
+	registration, err := meter.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
+		if plans, err := gw.Plans.List(ctx, approval.Filter{State: approval.Unknown, Limit: 200}); err == nil {
 			o.ObserveInt64(unknown, int64(len(plans)))
 		}
 		for name, source := range gw.rt().downstreams {

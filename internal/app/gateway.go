@@ -138,18 +138,8 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	if err := gw.setupState(ctx); err != nil {
 		return nil, err
 	}
-	gw.Secrets = &secrets.Broker{Env: cfg.Secrets.Env, Exec: cfg.Secrets.Exec}
-	if gw.Secrets.OAuth, err = oauthCredentials(cfg.Secrets.OAuth, controlplane.SecretString.Reveal); err != nil {
+	if err := gw.setupSecrets(); err != nil {
 		return nil, err
-	}
-	if v := cfg.Secrets.Vault; v != nil {
-		token, err := v.Token.Reveal()
-		if err != nil {
-			return nil, err
-		}
-		if gw.Secrets.Vault, err = secrets.NewVault(v.Address, token, v.CAFile); err != nil {
-			return nil, err
-		}
 	}
 	inventory, err := loadInventory(cfg.AssetsFile)
 	if err != nil {
@@ -157,15 +147,63 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	}
 	gw.assetEnvs = inventory.Environments()
 
+	sink, postCall, err := gw.startHooks(ctx, sink)
+	if err != nil {
+		return nil, err
+	}
+	if err := gw.buildPipeline(cfg, sink, postCall, inventory); err != nil {
+		return nil, err
+	}
+	gw.Plane.OnSwap = append(gw.Plane.OnSwap, func(ctx context.Context, next *controlplane.Snapshot[*runtime]) error {
+		if err := gw.loader.Load(ctx); err != nil {
+			return err
+		}
+		// Nothing below can fail, so the old runtime is retired only once the
+		// new one is certainly live.
+		gw.activate(next.Value)
+		for _, s := range gw.servers {
+			s.Sync(gw.promptArguments)
+		}
+		return nil
+	})
+	if err := gw.registerGauges(); err != nil {
+		return nil, err
+	}
+	gw.startBackground(ctx)
+	return gw, nil
+}
+
+// setupSecrets wires the secret broker: env, exec, OAuth and Vault sources.
+func (gw *Gateway) setupSecrets() (err error) {
+	cfg := gw.cfg
+	gw.Secrets = &secrets.Broker{Env: cfg.Secrets.Env, Exec: cfg.Secrets.Exec}
+	if gw.Secrets.OAuth, err = oauthCredentials(cfg.Secrets.OAuth, controlplane.SecretString.Reveal); err != nil {
+		return err
+	}
+	if v := cfg.Secrets.Vault; v != nil {
+		token, err := v.Token.Reveal()
+		if err != nil {
+			return err
+		}
+		if gw.Secrets.Vault, err = secrets.NewVault(v.Address, token, v.CAFile); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// startHooks starts plugin hook processes; each one also receives audit
+// events and post-call results, so the returned sink fans out to them.
+func (gw *Gateway) startHooks(ctx context.Context, sink audit.Sink) (audit.Sink, []egress.PostCallHook, error) {
 	sinks := audit.Sinks{sink}
 	var postCall []egress.PostCallHook
-	for _, p := range plugins {
+	for _, p := range gw.plugins {
 		if p.Spec.Hooks == nil {
 			continue
 		}
 		hook, err := plugin.StartHook(ctx, p)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		gw.hooks = append(gw.hooks, hook)
 		sinks = append(sinks, hook)
@@ -178,13 +216,20 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	if gw.lark != nil {
 		gw.lark.Audit = sink
 	}
+	return sink, postCall, nil
+}
+
+// buildPipeline assembles the call pipeline; the order of the middlewares
+// is the order every call passes through.
+func (gw *Gateway) buildPipeline(cfg controlplane.Config, sink audit.Sink, postCall []egress.PostCallHook, inventory canonicalizer.Inventory) error {
+	logger := gw.logger
 	forensics, err := openForensics(cfg, gw)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	calls, err := audit.NewCalls()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var limiter connector.Limiter = &connector.LocalLimiter{}
 	var counter connector.Counter = &connector.MemoryCounter{}
@@ -199,14 +244,14 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	}
 	tuning, err := egress.NewTuning(custom, cfg.Egress.AllowKeys)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	gw.egress = egress.Processor{Limits: gw.limits, Hooks: postCall, Salts: gw.Salts, Tuning: tuning}
 	middlewares := []broker.Middleware{gw.pinRuntime, audit.TelemetryMiddleware(calls)}
 	if fr := cfg.Audit.FlightRecorder; fr != nil {
 		recorder, err := audit.StartFlightRecorder(fr.Directory, time.Duration(fr.LatencyMS)*time.Millisecond, logger)
 		if err != nil {
-			return nil, fmt.Errorf("flight recorder: %w", err)
+			return fmt.Errorf("flight recorder: %w", err)
 		}
 		gw.stops = append(gw.stops, recorder.Stop)
 		middlewares = append(middlewares, recorder.Middleware())
@@ -245,30 +290,14 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 		// An active access window waives single approvals and forces forensics.
 		approval.JIT(gw.Grants, cfg.Approval.AlwaysReviewSubjects),
 		audit.ForensicsMiddleware(forensics),
-		approval.Gate(gw.Plans, audit.Intent(sink), gw.dryRun, cfg.Approval.ReviewURL),
+		approval.Gate(gw.Plans, audit.Intent(sink), gw.dryRun, cfg.Approval.ReviewURL, gw.logger),
 		egress.Middleware(gw.egress),
 		// Identical in-flight reads share one downstream request; with
 		// cacheSeconds the raw result is reused. Egress still runs per call.
 		gw.cacheReads,
 		connector.ResilienceMiddleware(gw.callControl),
 	)...)
-	gw.Plane.OnSwap = append(gw.Plane.OnSwap, func(ctx context.Context, next *controlplane.Snapshot[*runtime]) error {
-		if err := gw.loader.Load(ctx); err != nil {
-			return err
-		}
-		// Nothing below can fail, so the old runtime is retired only once the
-		// new one is certainly live.
-		gw.activate(next.Value)
-		for _, s := range gw.servers {
-			s.Sync(gw.promptArguments)
-		}
-		return nil
-	})
-	if err := gw.registerGauges(); err != nil {
-		return nil, err
-	}
-	gw.startBackground(ctx)
-	return gw, nil
+	return nil
 }
 
 // Ready reports whether every downstream answers a ping.

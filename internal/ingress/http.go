@@ -14,7 +14,6 @@ import (
 	"airlock/internal/broker"
 	"github.com/gin-gonic/gin"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"golang.org/x/time/rate"
 )
 
 // Planes name who a credential chain authenticates, for challenges, logs
@@ -66,8 +65,8 @@ type HTTP struct {
 	Ready       func(context.Context) error
 	TLS         *TLSFiles
 	Logger      *slog.Logger
-	// Per-principal request rates for the review and admin routes.
-	ReviewRate, AdminRate rate.Limit
+	// Limits are the per-principal request rates; zero fields take defaults.
+	Limits RateLimits
 	// UI mounts the embedded management console at /ui (`serve --ui`).
 	UI bool
 	// UIAuth is the console sign-in (with UI only): the management routes
@@ -106,6 +105,18 @@ func metadata(r *http.Request) map[string]string {
 
 func problem(c *gin.Context, status int, code, message string) {
 	c.AbortWithStatusJSON(status, gin.H{"error": code, "message": message})
+}
+
+// problemTOTPInvalid answers a rejected TOTP code: 401 on console sign-in,
+// 403 when an otherwise authorized reviewer sent a bad code.
+func problemTOTPInvalid(c *gin.Context, status int) {
+	problem(c, status, "totp_invalid", "TOTP code missing, invalid or already used")
+}
+
+// problemTOTPUnavailable answers an enrollment the gateway cannot store.
+func problemTOTPUnavailable(c *gin.Context) {
+	problem(c, http.StatusServiceUnavailable, "totp_unavailable",
+		"TOTP enrollment is unavailable: the gateway has no approval.encryptionKey configured")
 }
 
 func (h HTTP) logger() *slog.Logger {

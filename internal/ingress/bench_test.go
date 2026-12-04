@@ -19,10 +19,10 @@ import (
 // rate limit, ShouldBindUri and the JSON response for GET /approvals/:id.
 func BenchmarkReviewRoute(b *testing.B) {
 	plans := approval.NewMemory()
-	plan, _ := plans.Create(approval.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Hour)})
+	plan, _ := plans.Create(b.Context(), approval.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Hour)})
 	h := HTTP{
 		Reviewer: Tokens{"alice": {Subject: "alice", Roles: []string{broker.RoleApprover}}}, Server: mcp.NewServer(&mcp.Implementation{Name: "b", Version: "1"}, nil),
-		Plans: approval.Desk{Store: plans}, Audit: &audit.JSONL{Writer: io.Discard}, ReviewRate: 1e9,
+		Plans: approval.Desk{Store: plans}, Audit: &audit.JSONL{Writer: io.Discard}, Limits: RateLimits{Review: 1e9},
 	}.Handler()
 	for b.Loop() {
 		req := httptest.NewRequest(http.MethodGet, "/approvals/"+plan.ID, strings.NewReader(""))

@@ -1,0 +1,135 @@
+export const $ = (id) => document.getElementById(id);
+export const store = window.sessionStorage;
+
+export function el(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  if (cls) node.className = cls;
+  return node;
+}
+
+export function row(cells) {
+  const tr = document.createElement("tr");
+  for (const c of cells) {
+    const td = c instanceof Node ? (() => { const t = document.createElement("td"); t.append(c); return t; })() : el("td", c);
+    tr.append(td);
+  }
+  return tr;
+}
+
+// Status badges: plan, grant, health and audit values map to a tone; the
+// label is localized where one exists and the raw value is kept as title.
+export const tones = {
+  planned: "warning", approved: "info", executing: "violet", unknown: "neutral", succeeded: "success",
+  failed: "danger", rejected: "danger", expired: "neutral", pending: "warning", active: "success", revoked: "neutral",
+  read: "success", write: "warning", closed: "success", open: "danger", half_open: "warning",
+  allow: "success", allowed: "success", deny: "danger", denied: "danger", ok: "success", success: "success",
+  error: "danger", blocked: "danger", approval_required: "warning", planned_for_approval: "warning",
+};
+export const labels = {
+  planned: "待审批", approved: "已批准", executing: "执行中", unknown: "待对账", succeeded: "已成功", failed: "已失败",
+  rejected: "已拒绝", expired: "已过期", pending: "待批准", active: "生效中", revoked: "已吊销",
+  closed: "闭合", open: "打开", half_open: "半开",
+};
+
+export function badge(value, tone) {
+  const text = value === undefined || value === null ? "" : String(value);
+  const b = el("span", labels[text] || text, "badge badge-" + (tone || tones[text.toLowerCase()] || "neutral"));
+  if (labels[text]) b.title = text;
+  return b;
+}
+
+// shortID keeps both ends of a UUID: v7 IDs share their timestamp prefix.
+export function shortID(id) {
+  const s = String(id || "");
+  return s.length > 16 ? s.slice(0, 8) + "…" + s.slice(-4) : s;
+}
+
+export function tags(values) {
+  const box = document.createElement("span");
+  for (const v of values || []) box.append(el("span", v, "tag"));
+  if (!box.children.length) box.append(el("span", "—", "dim"));
+  return box;
+}
+
+export function emptyRow(body, text) {
+  const cols = body.closest("table").querySelectorAll("thead th").length;
+  const td = el("td", text, "empty");
+  td.colSpan = cols;
+  const tr = document.createElement("tr");
+  tr.append(td);
+  body.append(tr);
+}
+
+// Toast: success notices close themselves after 4s (with a draining life
+// bar); errors stay until dismissed or replaced.
+export let noticeTimer = 0;
+export function notify(message, isError, title) {
+  const n = $("notice");
+  clearTimeout(noticeTimer);
+  n.hidden = true;
+  if (!message) return;
+  $("toast-title").textContent = title || (isError ? "操作失败" : "");
+  $("toast-text").textContent = message;
+  $("toast-glyph").setAttribute("d", isError ? "M12 7v6M12 17h0" : "m5 12 5 5 9-10");
+  n.className = "toast" + (isError ? " error" : " timed");
+  n.setAttribute("role", isError ? "alert" : "status");
+  void n.offsetWidth; // restart the entrance animation
+  n.hidden = false;
+  if (!isError) noticeTimer = setTimeout(() => { n.hidden = true; }, 4000);
+}
+
+export const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+// countUp animates a number into node; fmt renders intermediate values.
+export function countUp(node, to, fmt) {
+  const render = fmt || ((v) => String(Math.round(v)));
+  const from = Number(node.dataset.value || 0);
+  node.dataset.value = String(to);
+  if (reducedMotion.matches || from === to) { node.textContent = render(to); return; }
+  const t0 = performance.now();
+  const step = (t) => {
+    const p = Math.min(1, (t - t0) / 900);
+    node.textContent = render(from + (to - from) * (1 - Math.pow(1 - p, 3)));
+    if (p < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+export function initials(name) {
+  const parts = String(name || "?").split(/[\s._@-]+/).filter(Boolean);
+  return ((parts[0] || "?")[0] + (parts[1] ? parts[1][0] : (parts[0] || "").slice(1, 2))).toUpperCase();
+}
+
+export function avatar(name) {
+  let h = 0;
+  for (const ch of String(name)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const a = el("span", initials(name), "avatar av-" + (h % 6));
+  a.title = name;
+  return a;
+}
+
+// hasCredentials reports whether a role can call the API right now.
+
+export function list(value) {
+  return value.split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+export function fmtTime(value) {
+  if (!value) return "";
+  const d = new Date(value);
+  return isNaN(d) ? String(value) : d.toLocaleString();
+}
+
+
+export function confirmAction(title, description, action) {
+  const dialog = $("action-dialog");
+  $("action-title").textContent = title;
+  $("action-description").textContent = description;
+  $("action-confirm").textContent = action;
+  dialog.returnValue = "cancel";
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "confirm"), { once: true });
+    dialog.showModal();
+  });
+}

@@ -114,7 +114,9 @@ func (s *MCP) sweep() {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 			if session, err := s.connect(ctx); err == nil {
-				_ = s.verify(ctx, session, true)
+				if err := s.verify(ctx, session, true); err != nil && s.Logger != nil {
+					s.Logger.Warn("background schema check failed", "upstream", s.Name, "error", err)
+				}
 			}
 			cancel()
 		}
