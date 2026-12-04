@@ -1,0 +1,4 @@
+# HTTPS backend: configure your actual PROMETHEUS_URL in site.env.
+# Add basic_auth / authorization here only when your backend requires it.
+tls_config:
+  ca_file: /etc/prometheus-mcp-server/ca.crt

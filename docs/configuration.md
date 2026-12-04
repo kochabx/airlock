@@ -200,6 +200,13 @@ Upstream 插件、Pack 和进程外 gRPC Hook 的安装、签名与 CLI 见 [plu
 
 ## 部署
 
-- 容器：`Dockerfile` 构建单网关镜像。Kubernetes 示例与 Helm chart 使用 PostgreSQL 保存账户和审批状态。部署前在 `airlock` Secret 中注入 `AIRLOCK_PLANS_DSN`、`AIRLOCK_PLANS_KEY`、`AIRLOCK_CONSOLE_SESSION_KEY` 和 `GRAFANA_MCP_TOKEN`，Helm 示例还需要 `AIRLOCK_REDIS_PASSWORD`。首次安装时，端口转发到一个网关 Pod 的管理端口 8081，用同一 Pod 日志里的 `setupToken` 初始化管理员，随后从账户签发 MCP 调用所需的 API Token。 [Kubernetes 示例](../deploy/kubernetes.example.yaml) · [Helm 默认值](../deploy/helm/airlock/values.yaml)
-- Helm：[deploy/helm/airlock](../deploy/helm/airlock/)（网关 + 签名 Bundle 控制面、HPA、PDB、NetworkPolicy、可选 gVisor RuntimeClass）。默认开启 `8081` 管理端口，NetworkPolicy 分别用 `ingressNamespaces`（数据面）和 `adminNamespaces`（管理面）放行。
-- 下游：[deploy/mcp-servers](../deploy/mcp-servers/README.md)（单实例 `kubernetes-mcp-server` + 按调用签发的只读 / 写 Token）、[deploy/mtls-sidecar](../deploy/mtls-sidecar/README.md)、[deploy/otel-collector.yaml](../deploy/otel-collector.yaml)。
+推荐按 [生产快速部署](../examples/production/README.md) 安装，配置文件、Helm values、Secret 创建与身份投射均有完整示例。默认部署 airlock、Kubernetes MCP 和 Prometheus MCP，不依赖 Grafana、Vault、OIDC、飞书或签名 Bundle 服务。
+
+- 网关两副本必须共享 PostgreSQL 和 Redis，账户/工具审核/审批记录使用 PostgreSQL；配置共享的 `AIRLOCK_PLANS_KEY` 和 `AIRLOCK_CONSOLE_SESSION_KEY`。默认不开 HPA；数据库、Redis 的高可用、备份恢复与 TLS 由现有平台提供。
+- 所有监听与下游启用 TLS，证书和 trust bundle 通过 Secret / ConfigMap 挂载。Chart 的 `serverTls.enabled` 只控制探针协议，必须与 `config.airlock.yaml` 的 `tls` 配置和实际证书挂载一致。
+- Kubernetes 读取身份限制在 orders 命名空间；网关通过专用 ServiceAccount 的投射 Token 调用 TokenRequest，MCP Pod 不挂载任何集群凭据。写权限通过独立清单和配置显式启用。
+- 管理端口 8081 仅允许受控运维网络，Agent 端口 8080 仅允许接入命名空间；不要将两者同时公开。初始化时选择一个具体 Pod，使用同一 Pod 日志里的 setup token 并端口转发到该 Pod，避免多副本令牌不一致。
+- 日志通过 stderr 接入持久采集系统，Hash 链按进程而非跨副本建立。不要依赖容器临时文件保存审计或取证记录。
+- [airlock Chart](../charts/) 是配置载体，部署必须提供环境实际 values；[MCP 部署说明](../deploy/mcp-servers/README.md) 提供第三方 MCP 上游 Chart 的直接安装命令，本仓库 `charts/` 只维护 airlock。
+
+其他集成参考 [mTLS sidecar](../deploy/mtls-sidecar/README.md)、[OpenTelemetry Collector](../deploy/otel-collector.yaml)。它们按需接入，不是快速生产基线的隐式依赖。

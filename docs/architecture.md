@@ -169,7 +169,7 @@ make vet
 make lint        # golangci-lint（.golangci.yml）零告警
 make test        # go test -race ./...
 make policy-test # Rego 测试（internal/policy 与 examples/production/policy）
-helm lint deploy/helm/airlock
+helm lint charts
 ```
 
 专项回归覆盖：命令注入与绕过（引号拆分、命令替换、管道、重定向、环境变量覆盖、编码混淆）、Tool Poisoning / Rug-Pull（下游篡改描述后立即暂停）、DLP 跨块与控制符清洗、审批并发领取与 `plan_hash` 防篡改、`testing/synctest` 确定性并发测试与 goroutine 零泄漏断言、规则通配与已审核描述的防漂移检查，以及控制台静态资源的 CSP 与无内联代码约束。

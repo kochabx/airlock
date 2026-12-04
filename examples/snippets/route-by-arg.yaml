@@ -9,7 +9,8 @@ rules:
       targets:
         dev:  {upstream: k8s-dev,  environment: dev,        secretRef: exec:k8s-dev-ro}
         prod: {upstream: k8s-prod, environment: production, secretRef: exec:k8s-prod-ro}
-    match: ["*_get", "*_list", "*_log*", "events_*"]
-    exclude: ["*secret*"]
+    match: [pods_get, pods_list_in_namespace, events_list]
     access: read
-    scope: upstream
+    scope: namespace
+    roles: [sre]
+    paramLocks: {namespace: orders}

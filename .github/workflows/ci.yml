@@ -34,4 +34,4 @@ jobs:
       - name: Helm lint
         run: |
           curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
-          helm lint deploy/helm/airlock
+          helm lint charts

@@ -1,27 +1,38 @@
-# MCP-first gateway for Kubernetes: one MCP server, per-call read or write tokens, Headless API
-# approval for writes, egress redaction and audit, no duplicated RBAC.
+# Kubernetes-only production profile; same TLS, PostgreSQL and Redis prerequisites.
 environment: production
 listen: 0.0.0.0:8080
-adminListen: 0.0.0.0:8081     # management plane; restrict it to operators (NetworkPolicy)
-# Callers are console users (serve --ui): create observer-agent (role
-# observer) and sre-agent (role sre) with tenant platform, issue each an API
-# token, and give the on-call reviewers the approver and break-glass roles.
+adminListen: 0.0.0.0:8081
+tls:
+  certFile: /etc/airlock-tls/tls.crt
+  keyFile: /etc/airlock-tls/tls.key
+  requireDownstreamTls: true
+console:
+  sessionKey: "${AIRLOCK_CONSOLE_SESSION_KEY}"
 upstreamsFile: upstreams.yaml
 exportsFile: exports.yaml
 audit:
   stderr: true
   failure: block
-# Short-lived ServiceAccount tokens through the TokenRequest API. With Vault's
-# Kubernetes secrets engine, use secretRef: vault:kubernetes/creds/k8s-ro#service_account_token instead.
+  hashChain: true
+approval:
+  store: postgres
+  dsn: "${AIRLOCK_PLANS_DSN}"
+  encryptionKey: "${AIRLOCK_PLANS_KEY}"
+  requireEncryption: true
+  reconcileSeconds: 60
+  autoExecute: false
+redis:
+  address: redis.airlock-data.svc.cluster.local:6379
+  password: "${AIRLOCK_REDIS_PASSWORD}"
+  tls: true
+  caFile: /etc/airlock-trust/ca.crt
+limits:
+  perPrincipal: 10
+  perTenant: 30
+  global: 100
+  maxCallsPerSession: 1000
+  repeatFailureLimit: 3
 secrets:
   exec:
     k8s-ro: [/opt/airlock/bin/token-helper.sh, k8s-ro, 10m]
-    k8s-rw: [/opt/airlock/bin/token-helper.sh, k8s-rw, 5m]
-approval:
-  store: sqlite
-  path: /var/lib/airlock/plans.db
-  # Notices link to <reviewUrl>?plan=<id>: the console on the management
-  # port (serve --ui) opens that plan with its Dry-Run and TOTP form.
-  reviewUrl: https://airlock.example.invalid:8081/ui/
-  notify:
-    - {type: webhook, url: "${AIRLOCK_APPROVAL_WEBHOOK}"}
+telemetry: true

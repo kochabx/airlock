@@ -16,43 +16,45 @@ airlock 是面向运维场景的通用 MCP 安全网关。任何标准 MCP 客�
 | [api/openapi.yaml](api/openapi.yaml) | 审批、JIT 与管理接口 |
 | [examples/](examples/README.md) | 完整配置示例、片段、审批与运维命令 |
 
-## 3 步接入一个 MCP 后端
+## 生产部署
 
-以集群内单实例 `kubernetes-mcp-server` 为例（完整配置 [examples/k8s-mcp](examples/k8s-mcp/)，Helm 部署说明 [deploy/mcp-servers](deploy/mcp-servers/README.md)）。这个服务本身不持有凭据：只读调用用 `k8s-ro` 的短期 Token，写调用在审批通过后才用 `k8s-rw` 的短期 Token，均由 airlock 按调用签发。
+使用 [生产快速部署指南](examples/production/README.md)。默认部署 airlock、Kubernetes MCP 和 Prometheus MCP，采用 TLS、两副本网关、PostgreSQL、Redis、受限工作负载身份和按调用签发的只读 Token。Kubernetes MCP 本身不持有集群凭据。
 
-1. **配 upstream**（`upstreams.yaml`）：
+准备私有配置、镜像、数据库连接与证书后，按指南直接执行 `helm upgrade --install airlock ./charts --set ...`。第三方 MCP 的安装命令在 [MCP 安装 README](deploy/mcp-servers/README.md)，直接使用上游 Chart 和 `--set` 参数，本仓库只维护 airlock 的 Chart。
 
-   ```yaml
-   upstreams:
-     k8s: {transport: http, endpoint: http://kubernetes-mcp.mcp-system.svc.cluster.local:8080/mcp}
-   ```
+默认只允许 orders 命名空间的 Pod/事件查询与 PromQL 查询。初始化管理员、绑定 TOTP 并审核下游工具描述后，才能接入 Agent。写操作需单独启用，不能将未分类的新工具自动视为只读。
 
-2. **写规则**（`exports.yaml`），用通配符批量暴露，规则从上到下匹配：
+生产配置中的 Kubernetes 接入：
 
-   ```yaml
-   rules:
-     - {upstream: k8s, match: ["pods_exec", "resources_delete"], access: deny}   # 永不暴露
-     - {upstream: k8s, match: ["resources_scale", "pods_delete"], access: write, scope: upstream, secretRef: "exec:k8s-rw", roles: [sre], approval: true}
-     - {upstream: k8s, match: ["*"], exclude: ["*secret*"], access: read, scope: upstream, secretRef: "exec:k8s-ro", roles: [observer, dev, sre]}
-   ```
-
-3. **审核下游描述**：网关自动发现规则匹配的下游工具，新增或描述变化的先进入待审核；在控制台「工具审核」（或命令行）批准后才暴露，下游描述一变就暂停：
-
-   ```sh
-   airlock exports sync -c examples/k8s-mcp/airlock.yaml      # 发现并记录待审核
-   airlock exports review -c examples/k8s-mcp/airlock.yaml    # 列出待审核
-   airlock exports approve -c examples/k8s-mcp/airlock.yaml <id>...
-   ```
-
-## 构建与运行
-
-```sh
-GOWORK=off go build -buildvcs=false -o ./bin/airlock .
-./bin/airlock check -c examples/local-stdio/airlock.yaml   # 上线前体检
-./bin/airlock serve -c examples/local-stdio/airlock.yaml   # stdio；HTTP 模式见 examples/http-grafana
+```yaml
+upstreams:
+  k8s:
+    transport: http
+    endpoint: https://kubernetes-mcp.mcp-system.svc.cluster.local:8080/mcp
+    caFile: /etc/airlock-trust/ca.crt
 ```
 
-同机开发或由 MCP 客户端启动专用进程时用 stdio；跨机器或集中部署时用 Streamable HTTP，经 TLS 入口接入并按 Agent 分配凭据。`serve --ui` 额外开启内嵌管理控制台。
+```yaml
+rules:
+  - upstream: k8s
+    match: [pods_list_in_namespace, pods_get, events_list]
+    access: read
+    scope: namespace
+    roles: [observer, sre]
+    paramLocks: {namespace: orders}
+    secretRef: exec:k8s-ro
+```
+
+其他场景见 [示例索引](examples/README.md)：Kubernetes-only、已有 Grafana MCP、受控单机 stdio；均使用明确的只读权限范围。EKS MCP 仅在需要 AWS 服务层面的能力时增加。
+
+## 构建
+
+```bash
+GOWORK=off go build -buildvcs=false -o ./bin/airlock .
+docker build -t YOUR_REGISTRY/airlock:YOUR_FIXED_BUILD_TAG .
+```
+
+生产 TokenRequest 扩展镜像、证书与 Secret 的准备步骤见生产指南。`serve --ui` 开启管理控制台，管理端与 Agent 端口分开。
 
 ## 验证
 

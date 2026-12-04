@@ -1,10 +1,12 @@
 # 运维命令示例
 
+生产部署、数据库备份和升级顺序见 [生产指南](production/README.md)。管理 CLI 使用管理端 HTTPS URL，令牌从环境变量读取，不使用管理员 kubeconfig。下方带方括号或选择符的命令是语法说明，需要替换为实际参数。
+
 命令语义见 [docs/configuration.md](../docs/configuration.md#运维命令)。
 
 ```sh
 airlock check -c airlock.yaml [--json]                                 # 上线前体检，有失败项时退出码非零
-airlock status --url https://airlock.example                           # 健康、熔断、漂移暂停、工具审核计数、stdio stderr 尾部（AIRLOCK_ADMIN_TOKEN）
+airlock status --url https://localhost:8081 --ca-file .local/production/ca.crt                           # 健康、熔断、漂移暂停、工具审核计数、stdio stderr 尾部（AIRLOCK_ADMIN_TOKEN）
 airlock serve -c airlock.yaml --ui                                     # 开启内嵌管理控制台 /ui（仅 HTTP 模式）
 
 airlock exports sync -c airlock.yaml [--check]                         # 发现下游工具，新增 / 变化的记为待审核（--check：有待审核时非零退出）

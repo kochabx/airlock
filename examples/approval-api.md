@@ -6,34 +6,41 @@
 
 审批方用独立的审批人凭据（Bearer、mTLS 或带 `approver` 角色的 OIDC）调用：
 
-```sh
-curl -H "Authorization: Bearer $REVIEWER_TOKEN" https://airlock.example/approvals/$PLAN_ID          # 查看计划、影响和 Dry-Run 差异
-curl -X POST -H "Authorization: Bearer $REVIEWER_TOKEN" https://airlock.example/approvals/$PLAN_ID  # 批准（计入会签）
-curl -X POST -H "Authorization: Bearer $REVIEWER_TOKEN" -d '{"totp":"123456"}' https://airlock.example/approvals/$PLAN_ID  # 开启 TOTP 时
-curl -X POST -H "Authorization: Bearer $REVIEWER_TOKEN" https://airlock.example/approvals/$PLAN_ID/reject
-curl -X POST -H "Authorization: Bearer $REVIEWER_TOKEN" -d '{"reason":"SEV1"}' https://airlock.example/approvals/$PLAN_ID/break-glass
-curl -X POST -H "Authorization: Bearer $REVIEWER_TOKEN" -d '{"state":"succeeded"}' https://airlock.example/approvals/$PLAN_ID/resolve
-curl -H "Authorization: Bearer $REVIEWER_TOKEN" "https://airlock.example/approvals?state=planned&limit=50"
+先按 [生产指南](production/README.md) 端口转发到管理端，准备可信 CA 和独立审批账号。令牌通过密码管理器注入 `REVIEWER_TOKEN`，TOTP 使用当前真实值：
+
+```bash
+export ADMIN_URL=https://localhost:8081
+export CA_FILE=.local/production/ca.crt
+# PLAN_ID、REVIEWER_TOKEN 和 TOTP_CODE 由真实计划、审批人凭据与验证器提供。
+curl --fail-with-body --cacert "$CA_FILE" -H "Authorization: Bearer $REVIEWER_TOKEN" \
+  "$ADMIN_URL/approvals/$PLAN_ID"
+# 确认目标、参数、影响及可用的预演结果后，再由不同于请求者的审批人批准。
+curl --fail-with-body --cacert "$CA_FILE" -X POST \
+  -H "Authorization: Bearer $REVIEWER_TOKEN" -H 'Content-Type: application/json' \
+  --data "{\"totp\":\"$TOTP_CODE\"}" "$ADMIN_URL/approvals/$PLAN_ID"
 ```
+
+没有实际 Dry-Run 能力的工具不会凭空产生预演结果。默认 `autoExecute: false` 时，批准后由 Agent 调用 `gateway.execute_plan`。执行状态不明不能盲目重试，先核对实际资源再按运维流程解决。
 
 ## CLI
 
-令牌只从环境变量读取：
-
-```sh
-export AIRLOCK_URL=https://airlock.example AIRLOCK_REVIEWER_TOKEN=...
-airlock approval list --state unknown
-airlock approval view $PLAN_ID
-airlock approval approve $PLAN_ID --totp 123456
-airlock approval resolve $PLAN_ID --state succeeded
+```bash
+export AIRLOCK_URL=https://localhost:8081
+# 通过受控环境注入 AIRLOCK_REVIEWER_TOKEN，不在命令行参数中传令牌。
+airlock approval list --state planned --ca-file "$CA_FILE"
+airlock approval view "$PLAN_ID" --ca-file "$CA_FILE"
+airlock approval approve "$PLAN_ID" --totp "$TOTP_CODE" --ca-file "$CA_FILE"
 ```
 
-## 限时提权窗口（JIT）
+## 可选 JIT 窗口
 
-```sh
-airlock approval grant request --env production --namespace orders --ttl 1h --reason INC-42   # 为自己申请（OIDC Token）；Agent 用 MCP 工具 gateway.request_access
-airlock approval grant approve $GRANT_ID --totp 123456   # 另一名 break-glass / jit-approver 审批人
-airlock approval grant revoke $GRANT_ID
+基线只读权限不需要 JIT。启用写配置后，只有实际授予窗口所需权限的账号才能申请，另一个 `break-glass` / `jit-approver` 审批：
+
+```bash
+airlock approval grant request --env production --namespace orders --ttl 1h \
+  --reason INC-42 --ca-file "$CA_FILE"
+airlock approval grant approve "$GRANT_ID" --totp "$TOTP_CODE" --ca-file "$CA_FILE"
+airlock approval grant revoke "$GRANT_ID" --ca-file "$CA_FILE"
 ```
 
 ## 通知签名校验

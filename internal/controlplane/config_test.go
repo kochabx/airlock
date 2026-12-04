@@ -10,23 +10,58 @@ import (
 )
 
 func TestExampleConfigsLoad(t *testing.T) {
-	for _, name := range []string{"local-stdio", "http-grafana", "production"} {
+	for _, name := range []string{"local-stdio", "http-grafana", "k8s-mcp", "production"} {
 		t.Run(name, func(t *testing.T) {
 			cfg, err := Load(filepath.Join("..", "..", "examples", name, "airlock.yaml"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(cfg.Tools) == 0 || len(cfg.Files()) < 3 {
+			if len(cfg.Tools)+len(cfg.Rules) == 0 || len(cfg.Files()) < 3 {
 				t.Fatalf("incomplete config %+v", cfg.Files())
 			}
 		})
 	}
 }
 
+// These are security invariants of the shipped production profiles, not just
+// parsing checks: no future tool can silently become a read operation.
+func TestProductionProfileBoundaries(t *testing.T) {
+	for _, name := range []string{"http-grafana", "k8s-mcp", "production"} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := Load(filepath.Join("..", "..", "examples", name, "airlock.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Environment != "production" || cfg.TLS == nil || !cfg.TLS.RequireDownstreamTLS || cfg.Listen == cfg.AdminListen {
+				t.Fatal("profile must isolate management and require TLS")
+			}
+			if cfg.Approval.Store != StorePostgres || !cfg.Approval.RequireEncryption || cfg.Approval.EncryptionKey.IsZero() || cfg.Console.SessionKey.IsZero() {
+				t.Fatal("profile must persist and encrypt shared identity/approval state")
+			}
+			if cfg.Redis == nil || !cfg.Redis.TLS || cfg.Redis.Password.IsZero() {
+				t.Fatal("profile must use authenticated TLS Redis")
+			}
+			for _, rule := range cfg.Rules {
+				if rule.Access != "read" || len(rule.Roles) == 0 {
+					t.Fatal("baseline must only expose explicitly authorized read tools")
+				}
+				for _, match := range rule.Match {
+					if strings.ContainsAny(match, "*?[") {
+						t.Fatalf("tool whitelist contains wildcard %q", match)
+					}
+				}
+				if rule.Upstream == "k8s" && (rule.Scope != "namespace" || rule.ParamLocks["namespace"] != "orders" || rule.SecretRef != "exec:k8s-ro") {
+					t.Fatal("Kubernetes baseline must lock namespace and use the read identity")
+				}
+			}
+		})
+	}
+}
+
 func TestDeploymentConfigsLoad(t *testing.T) {
-	for _, path := range []string{"kubernetes.example.yaml", "helm/airlock/values.yaml"} {
+	for _, path := range []string{"charts/values.yaml"} {
 		t.Run(path, func(t *testing.T) {
-			file, err := os.Open(filepath.Join("..", "..", "deploy", path))
+			file, err := os.Open(filepath.Join("..", "..", path))
 			if err != nil {
 				t.Fatal(err)
 			}

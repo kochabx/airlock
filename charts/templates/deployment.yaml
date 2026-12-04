@@ -19,7 +19,16 @@ spec:
       annotations:
         checksum/config: {{ toYaml .Values.config | sha256sum }}
     spec:
+      {{- with .Values.serviceAccount.name }}
+      serviceAccountName: {{ . }}
+      {{- end }}
       automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints: {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- with .Values.runtimeClassName }}
       runtimeClassName: {{ . }}
       {{- end }}
@@ -43,10 +52,14 @@ spec:
           env: {{- toYaml . | nindent 12 }}
           {{- end }}
           readinessProbe:
-            httpGet: {path: /readyz, port: http}
+            httpGet: {path: /readyz, port: http, scheme: {{ ternary "HTTPS" "HTTP" .Values.serverTls.enabled }}}
             periodSeconds: 10
+          startupProbe:
+            httpGet: {path: /healthz, port: http, scheme: {{ ternary "HTTPS" "HTTP" .Values.serverTls.enabled }}}
+            failureThreshold: 60
+            periodSeconds: 2
           livenessProbe:
-            httpGet: {path: /healthz, port: http}
+            httpGet: {path: /healthz, port: http, scheme: {{ ternary "HTTPS" "HTTP" .Values.serverTls.enabled }}}
             periodSeconds: 20
           resources: {{- toYaml .Values.resources | nindent 12 }}
           securityContext:
@@ -55,12 +68,22 @@ spec:
             capabilities: {drop: [ALL]}
           volumeMounts:
             - {name: config, mountPath: /etc/airlock, readOnly: true}
+            {{- if .Values.bundleKeySecret }}
             - {name: bundle-key, mountPath: /etc/airlock-keys, readOnly: true}
+            {{- end }}
             - {name: tmp, mountPath: /tmp}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: config
           configMap: {name: {{ .Release.Name }}-config}
+        {{- if .Values.bundleKeySecret }}
         - name: bundle-key
           secret: {secretName: {{ .Values.bundleKeySecret }}}
+        {{- end }}
         - name: tmp
           emptyDir: {medium: Memory, sizeLimit: 64Mi}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}

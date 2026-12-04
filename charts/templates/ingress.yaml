@@ -4,6 +4,9 @@ kind: Ingress
 metadata:
   name: {{ .Release.Name }}
   labels: {{- include "airlock.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   ingressClassName: {{ .Values.ingress.className }}
   tls:
@@ -14,5 +17,5 @@ spec:
       http:
         paths:
           - {path: /mcp, pathType: Exact, backend: {service: {name: {{ .Release.Name }}, port: {name: http}}}}
-          - {path: /approvals, pathType: Prefix, backend: {service: {name: {{ .Release.Name }}, port: {name: admin}}}}
+          # Management routes stay on the private admin Service port.
 {{- end }}

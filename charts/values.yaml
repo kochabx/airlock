@@ -1,0 +1,186 @@
+# Production defaults. Supply your built image, TLS Secrets, trust bundle,
+# PostgreSQL/Redis credentials and issuer RBAC before installing.
+# Start with examples/production/README.md for direct Helm commands.
+image:
+  repository: registry.example.invalid/airlock
+  tag: 0.2.0
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+replicaCount: 2
+serviceAccount:
+  name: airlock-token-issuer
+serverTls:
+  enabled: true
+extraVolumes:
+- name: listener-tls
+  secret:
+    secretName: airlock-tls
+- name: trust
+  configMap:
+    name: airlock-trust
+- name: issuer
+  projected:
+    sources:
+    - serviceAccountToken:
+        path: token
+        expirationSeconds: 3600
+    - configMap:
+        name: kube-root-ca.crt
+        items:
+        - key: ca.crt
+          path: ca.crt
+extraVolumeMounts:
+- name: listener-tls
+  mountPath: /etc/airlock-tls
+  readOnly: true
+- name: trust
+  mountPath: /etc/airlock-trust
+  readOnly: true
+- name: issuer
+  mountPath: /var/run/airlock-issuer
+  readOnly: true
+topologySpreadConstraints:
+- maxSkew: 1
+  topologyKey: kubernetes.io/hostname
+  whenUnsatisfiable: DoNotSchedule
+  labelSelector:
+    matchLabels:
+      app.kubernetes.io/name: airlock
+      app.kubernetes.io/instance: airlock
+config:
+  airlock.yaml: |
+    # Production baseline: read-only tools, local accounts, encrypted shared state.
+    environment: production
+    listen: 0.0.0.0:8080
+    adminListen: 0.0.0.0:8081
+    tls:
+      certFile: /etc/airlock-tls/tls.crt
+      keyFile: /etc/airlock-tls/tls.key
+      requireDownstreamTls: true
+    console:
+      sessionKey: "${AIRLOCK_CONSOLE_SESSION_KEY}"
+    upstreamsFile: upstreams.yaml
+    exportsFile: exports.yaml
+    audit:
+      stderr: true
+      failure: block
+      hashChain: true
+    approval:
+      store: postgres
+      dsn: "${AIRLOCK_PLANS_DSN}"
+      encryptionKey: "${AIRLOCK_PLANS_KEY}"
+      requireEncryption: true
+      reconcileSeconds: 60
+      autoExecute: false
+    redis:
+      address: redis.airlock-data.svc.cluster.local:6379
+      password: "${AIRLOCK_REDIS_PASSWORD}"
+      tls: true
+      caFile: /etc/airlock-trust/ca.crt
+    limits:
+      perPrincipal: 10
+      perTenant: 30
+      global: 100
+      maxCallsPerSession: 1000
+      repeatFailureLimit: 3
+    secrets:
+      exec:
+        k8s-ro: [/opt/airlock/bin/token-helper.sh, k8s-ro, 10m]
+    telemetry: true
+  upstreams.yaml: |
+    # Fixed service names and certificate SANs; override in your site copy if needed.
+    upstreams:
+      k8s:
+        transport: http
+        endpoint: https://kubernetes-mcp.mcp-system.svc.cluster.local:8080/mcp
+        caFile: /etc/airlock-trust/ca.crt
+        timeoutSeconds: 30
+        maxConcurrency: 16
+        maxResponseBytes: 2097152
+        circuitBreaker: {failureThreshold: 5, openSeconds: 30, halfOpenMaxCalls: 1}
+      prometheus:
+        transport: http
+        endpoint: https://prometheus-mcp.mcp-system.svc.cluster.local:8080/mcp
+        caFile: /etc/airlock-trust/ca.crt
+        timeoutSeconds: 30
+        maxConcurrency: 8
+        maxResponseBytes: 2097152
+        circuitBreaker: {failureThreshold: 5, openSeconds: 30, halfOpenMaxCalls: 1}
+  exports.yaml: |
+    # Only explicitly named tools enter review. New tools are never implicitly read-only.
+    rules:
+      - upstream: k8s
+        match: [pods_list_in_namespace, pods_get, events_list]
+        access: read
+        scope: namespace
+        roles: [observer, sre]
+        paramLocks: {namespace: orders}
+        secretRef: exec:k8s-ro
+        timeoutSeconds: 20
+        retries: 1
+        concurrency: 8
+        ratePerSecond: 5
+        maxBytes: 262144
+        maxLines: 300
+      - upstream: prometheus
+        match: [query, range_query]
+        access: read
+        scope: upstream
+        roles: [observer, sre]
+        canonical: {kind: promql, arg: query}
+        timeoutSeconds: 20
+        retries: 1
+        concurrency: 4
+        ratePerSecond: 2
+        maxBytes: 262144
+        maxLines: 300
+  issuer-kubeconfig.yaml: |
+    apiVersion: v1
+    kind: Config
+    clusters:
+      - name: in-cluster
+        cluster:
+          server: https://kubernetes.default.svc
+          certificate-authority: /var/run/airlock-issuer/ca.crt
+    users:
+      - name: issuer
+        user: {tokenFile: /var/run/airlock-issuer/token}
+    contexts:
+      - name: issuer
+        context: {cluster: in-cluster, user: issuer, namespace: mcp-system}
+    current-context: issuer
+existingSecret: airlock-runtime
+bundleKeySecret: ''
+env: []
+runtimeClassName: ''
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    cpu: '1'
+    memory: 512Mi
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+podDisruptionBudget:
+  minAvailable: 1
+ingress:
+  enabled: false
+  className: nginx
+  host: airlock.example.invalid
+  tlsSecret: airlock-tls
+  annotations:
+    nginx.ingress.kubernetes.io/backend-protocol: HTTPS
+networkPolicy:
+  enabled: true
+  ingressNamespaces:
+  - agents
+  adminNamespaces:
+  - ops
+controlPlane:
+  enabled: false
+  signingKeySecret: airlock-bundle-signing
+  policyConfigMap: airlock-policy

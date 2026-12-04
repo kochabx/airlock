@@ -1,0 +1,39 @@
+# Merge after charts/values.yaml; config files are supplied by --set-file.
+replicaCount: 2
+existingSecret: airlock-runtime
+bundleKeySecret: ""
+serviceAccount: {name: airlock-token-issuer}
+serverTls: {enabled: true}
+autoscaling: {enabled: false}
+podDisruptionBudget: {minAvailable: 1}
+controlPlane: {enabled: false}
+ingress: {enabled: false}
+resources:
+  requests: {cpu: 250m, memory: 256Mi}
+  limits: {cpu: "1", memory: 512Mi}
+networkPolicy:
+  enabled: true
+  ingressNamespaces: [agents]
+  adminNamespaces: [ops]
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: DoNotSchedule
+    labelSelector:
+      matchLabels: {app.kubernetes.io/name: airlock, app.kubernetes.io/instance: airlock}
+extraVolumes:
+  - name: listener-tls
+    secret: {secretName: airlock-tls}
+  - name: trust
+    configMap: {name: airlock-trust}
+  - name: issuer
+    projected:
+      sources:
+        - serviceAccountToken: {path: token, expirationSeconds: 3600}
+        - configMap:
+            name: kube-root-ca.crt
+            items: [{key: ca.crt, path: ca.crt}]
+extraVolumeMounts:
+  - {name: listener-tls, mountPath: /etc/airlock-tls, readOnly: true}
+  - {name: trust, mountPath: /etc/airlock-trust, readOnly: true}
+  - {name: issuer, mountPath: /var/run/airlock-issuer, readOnly: true}

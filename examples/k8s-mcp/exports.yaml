@@ -1,43 +1,15 @@
-# One in-cluster kubernetes-mcp-server, two credentials. Every call carries a
-# short-lived token minted for that call: k8s-ro for reads, k8s-rw only when
-# an approved plan executes. Descriptions and schemas come from the
-# downstream, once an approver accepted them (console 工具审核, or
-# `airlock exports approve`).
-# Earlier rules win, so the withheld and write tools are listed first.
+# Only explicitly named tools enter review. New tools are never implicitly read-only.
 rules:
-  # Never exposed: arbitrary command execution and deletion of any resource.
   - upstream: k8s
-    match: ["pods_exec", "resources_delete"]
-    access: deny
-
-  # Writes: each call becomes a plan; after Headless API approval it runs
-  # with a fresh k8s-rw token.
-  - upstream: k8s
-    match: ["resources_scale", "resources_create_or_update", "pods_delete", "pods_run"]
-    access: write
-    scope: upstream
-    secretRef: exec:k8s-rw
-    roles: [sre]
-    approval: true
-
-  # Optional: pin arguments with paramLocks. The exposed schema marks the
-  # field const; reject (default) refuses other values, override replaces
-  # them before policy sees the call. For example:
-  #
-  # - name: k8s-prod-read
-  #   prefix: "k8s."
-  #   upstream: k8s
-  #   match: ["pods_list_in_namespace"]
-  #   access: read
-  #   scope: namespace
-  #   paramLocks: {namespace: production}
-
-  # Everything else is read-only and runs with a k8s-ro token.
-  - upstream: k8s
-    match: ["*"]
-    exclude: ["*secret*", "configuration_view"]
+    match: [pods_list_in_namespace, pods_get, events_list]
     access: read
-    scope: upstream
+    scope: namespace
+    roles: [observer, sre]
+    paramLocks: {namespace: orders}
     secretRef: exec:k8s-ro
-    roles: [observer, dev, sre]
-    maxLines: 400
+    timeoutSeconds: 20
+    retries: 1
+    concurrency: 8
+    ratePerSecond: 5
+    maxBytes: 262144
+    maxLines: 300

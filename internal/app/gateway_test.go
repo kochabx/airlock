@@ -183,6 +183,9 @@ func TestNonAWXWritePlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// This test exercises execution without production approval; shipped
+	// examples now default to production, which requires an independent reviewer.
+	cfg.Environment = "staging"
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

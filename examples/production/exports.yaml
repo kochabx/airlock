@@ -1,73 +1,27 @@
-tools:
-  - name: grafana.list_datasources
-    description: List data sources visible to the Grafana read identity.
-    upstream: grafana
-    tool: list_datasources
+# Only explicitly named tools enter review. New tools are never implicitly read-only.
+rules:
+  - upstream: k8s
+    match: [pods_list_in_namespace, pods_get, events_list]
     access: read
-    scope: upstream
-    inputSchema: {type: object, additionalProperties: false}
-  - name: k8s.list_pods
-    description: List pods in an authorized namespace.
-    upstream: k8s
-    tool: pods_list_in_namespace
-    access: read
-    # Limited per caller by identities[].namespaces / oidc.groups.*.namespaces.
     scope: namespace
-    canonical: {kind: k8s, resource: pods, verb: list, namespaceArg: namespace}
-    inputSchema:
-      type: object
-      properties:
-        namespace: {type: string}
-        labelSelector: {type: string}
-        limit: {type: integer, minimum: 1, maximum: 200}
-      required: [namespace]
-      additionalProperties: false
-  - name: k8s.scale_deployment
-    description: Scale a deployment. Creates a plan; production changes need approval.
-    upstream: k8s
-    tool: resources_scale
-    access: write
-    impact: Changes the replica count of one deployment.
-    roles: [sre]
-    secretRef: vault:kubernetes/creds/airlock-rw#service_account_token
-    canonical: {kind: k8s, group: apps, version: v1, resource: deployments, verb: scale, namespaceArg: namespace, nameArg: name}
-    inputSchema:
-      type: object
-      properties:
-        apiVersion: {type: string, enum: [apps/v1]}
-        kind: {type: string, enum: [Deployment]}
-        namespace: {type: string}
-        name: {type: string}
-        scale: {type: integer, minimum: 0, maximum: 50}
-      required: [apiVersion, kind, namespace, name, scale]
-      additionalProperties: false
-  - name: ops.diagnose
-    description: Run a read-only diagnostic command on an inventoried host.
-    upstream: ssh
-    tool: run_command
-    access: read
-    scope: upstream
-    roles: [sre]
-    canonical: {kind: shell, arg: command, assetArg: host}
+    roles: [observer, sre]
+    paramLocks: {namespace: orders}
+    secretRef: exec:k8s-ro
+    timeoutSeconds: 20
+    retries: 1
+    concurrency: 8
+    ratePerSecond: 5
+    maxBytes: 262144
     maxLines: 300
-    inputSchema:
-      type: object
-      properties:
-        host: {type: string}
-        command: {type: string, maxLength: 512}
-      required: [host, command]
-      additionalProperties: false
-  - name: orders.query
-    description: Run one read-only SQL statement on the orders database.
-    upstream: orders-db
-    tool: query
+  - upstream: prometheus
+    match: [query, range_query]
     access: read
     scope: upstream
-    canonical: {kind: sql, arg: sql, assetArg: database}
-    inputSchema:
-      type: object
-      properties:
-        database: {type: string, enum: [orders-db]}
-        sql: {type: string, maxLength: 4000}
-      required: [database, sql]
-      additionalProperties: false
+    roles: [observer, sre]
+    canonical: {kind: promql, arg: query}
+    timeoutSeconds: 20
+    retries: 1
+    concurrency: 4
+    ratePerSecond: 2
+    maxBytes: 262144
+    maxLines: 300

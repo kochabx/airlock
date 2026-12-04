@@ -1,15 +1,35 @@
+# Production baseline: read-only tools, local accounts, encrypted shared state.
 environment: production
-listen: 127.0.0.1:8080
-adminListen: 127.0.0.1:8081   # /approvals, /grants, /admin, /ui; agents only reach /mcp on 8080
-# Users live in the plan database: at first start airlock logs a one-time
-# setup token; open http://127.0.0.1:8081/ui/ (serve --ui) to create the
-# administrator, then create users and issue API tokens for agents there.
-approval:
-  store: sqlite
-  path: plans.db
+listen: 0.0.0.0:8080
+adminListen: 0.0.0.0:8081
+tls:
+  certFile: /etc/airlock-tls/tls.crt
+  keyFile: /etc/airlock-tls/tls.key
+  requireDownstreamTls: true
+console:
+  sessionKey: "${AIRLOCK_CONSOLE_SESSION_KEY}"
 upstreamsFile: upstreams.yaml
 exportsFile: exports.yaml
 audit:
-  file: audit.jsonl
+  stderr: true
   failure: block
-telemetry: false
+  hashChain: true
+approval:
+  store: postgres
+  dsn: "${AIRLOCK_PLANS_DSN}"
+  encryptionKey: "${AIRLOCK_PLANS_KEY}"
+  requireEncryption: true
+  reconcileSeconds: 60
+  autoExecute: false
+redis:
+  address: redis.airlock-data.svc.cluster.local:6379
+  password: "${AIRLOCK_REDIS_PASSWORD}"
+  tls: true
+  caFile: /etc/airlock-trust/ca.crt
+limits:
+  perPrincipal: 10
+  perTenant: 30
+  global: 100
+  maxCallsPerSession: 1000
+  repeatFailureLimit: 3
+telemetry: true

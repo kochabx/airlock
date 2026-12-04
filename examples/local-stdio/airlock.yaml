@@ -1,8 +1,9 @@
-principal: staging-observer
-agent: multica-observer
-environment: staging
+principal: orders-observer
+agent: orders-local-agent
+environment: production
 upstreamsFile: upstreams.yaml
 exportsFile: exports.yaml
 audit:
-  file: audit.jsonl
+  stderr: true
+  hashChain: true
   failure: block

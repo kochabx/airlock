@@ -11,3 +11,6 @@ forensics.jsonl
 *.db-wal
 *.db-shm
 *.trace
+
+# Per-site production configuration and credentials
+/.local/

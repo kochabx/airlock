@@ -1,9 +1,10 @@
-# A single kubernetes-mcp-server in the target cluster (deploy/mcp-servers/),
-# reachable only from airlock through a NetworkPolicy. It holds no credentials:
-# airlock sends the per-call ServiceAccount token as the Authorization header.
+# Fixed service names and certificate SANs; override in your site copy if needed.
 upstreams:
   k8s:
     transport: http
-    endpoint: http://kubernetes-mcp.mcp-system.svc.cluster.local:8080/mcp
-    timeoutSeconds: 60
-    maxConcurrency: 64
+    endpoint: https://kubernetes-mcp.mcp-system.svc.cluster.local:8080/mcp
+    caFile: /etc/airlock-trust/ca.crt
+    timeoutSeconds: 30
+    maxConcurrency: 16
+    maxResponseBytes: 2097152
+    circuitBreaker: {failureThreshold: 5, openSeconds: 30, halfOpenMaxCalls: 1}

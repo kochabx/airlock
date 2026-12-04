@@ -1,81 +1,27 @@
-# Two least-privilege identities. kubernetes-mcp-server itself holds neither:
-# airlock issues a short-lived token for one of them per call and the server
-# forwards it to the API server (cluster_auth_mode = "passthrough").
+# Default: orders namespace reads only; no Secret, exec, node proxy or writes.
 apiVersion: v1
 kind: ServiceAccount
 metadata: {name: k8s-ro, namespace: mcp-system}
 automountServiceAccountToken: false
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata: {name: mcp-readonly}
+kind: Role
+metadata: {name: mcp-readonly, namespace: orders}
 rules:
   - apiGroups: [""]
-    resources: [pods, pods/log, services, endpoints, events, namespaces, nodes, configmaps, persistentvolumeclaims, replicationcontrollers]
+    resources: [pods, events]
     verbs: [get, list, watch]
-  - apiGroups: [apps]
-    resources: [deployments, statefulsets, daemonsets, replicasets]
-    verbs: [get, list, watch]
-  - apiGroups: [batch]
-    resources: [jobs, cronjobs]
-    verbs: [get, list, watch]
-  - apiGroups: [networking.k8s.io]
-    resources: [ingresses, networkpolicies]
-    verbs: [get, list, watch]
-  - apiGroups: [metrics.k8s.io]
-    resources: [pods, nodes]
-    verbs: [get, list]
-  - apiGroups: [""]
-    resources: [nodes/proxy, nodes/stats]
-    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata: {name: k8s-ro}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: mcp-readonly}
+kind: RoleBinding
+metadata: {name: mcp-readonly, namespace: orders}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: mcp-readonly}
 subjects: [{kind: ServiceAccount, name: k8s-ro, namespace: mcp-system}]
 ---
 apiVersion: v1
 kind: ServiceAccount
-metadata: {name: k8s-rw, namespace: mcp-system}
+metadata: {name: airlock-token-issuer, namespace: airlock}
 automountServiceAccountToken: false
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata: {name: mcp-limited-write}
-rules:
-  - apiGroups: [apps]
-    resources: [deployments, statefulsets]
-    verbs: [get, list, watch, patch, update]
-  - apiGroups: [apps]
-    resources: [deployments/scale, statefulsets/scale]
-    verbs: [get, patch, update]
-  - apiGroups: [""]
-    resources: [pods]
-    verbs: [get, list, watch, create, delete]
-  - apiGroups: [""]
-    resources: [pods/log, events]
-    verbs: [get, list, watch]
----
-# Bind the write role per namespace; repeat for every namespace agents may change.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata: {name: k8s-rw, namespace: default}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: mcp-limited-write}
-subjects: [{kind: ServiceAccount, name: k8s-rw, namespace: mcp-system}]
----
-# Writes also need discovery and reads to answer lookups.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata: {name: k8s-rw-read}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: mcp-readonly}
-subjects: [{kind: ServiceAccount, name: k8s-rw, namespace: mcp-system}]
----
-# airlock's own identity may only mint short tokens for exactly these two
-# ServiceAccounts (TokenRequest API) - used by token-helper.sh.
-apiVersion: v1
-kind: ServiceAccount
-metadata: {name: airlock-token-issuer, namespace: mcp-system}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -83,11 +29,11 @@ metadata: {name: mcp-token-issuer, namespace: mcp-system}
 rules:
   - apiGroups: [""]
     resources: [serviceaccounts/token]
-    resourceNames: [k8s-ro, k8s-rw]
+    resourceNames: [k8s-ro]
     verbs: [create]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata: {name: mcp-token-issuer, namespace: mcp-system}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: mcp-token-issuer}
-subjects: [{kind: ServiceAccount, name: airlock-token-issuer, namespace: mcp-system}]
+subjects: [{kind: ServiceAccount, name: airlock-token-issuer, namespace: airlock}]

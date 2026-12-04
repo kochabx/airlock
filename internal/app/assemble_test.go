@@ -11,7 +11,7 @@ import (
 // The shipped example configurations must compile into a catalog. Rule
 // tools appear only once reviewed, so k8s-mcp starts with none.
 func TestExampleCatalogs(t *testing.T) {
-	for name, tools := range map[string]int{"local-stdio": 3, "http-grafana": 2, "production": 5, "k8s-mcp": 0} {
+	for name, tools := range map[string]int{"local-stdio": 3, "http-grafana": 0, "production": 0, "k8s-mcp": 0} {
 		cfg, err := controlplane.Load(filepath.Join("..", "..", "examples", name, "airlock.yaml"))
 		if err != nil {
 			t.Fatal(err)

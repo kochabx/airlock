@@ -1,32 +1,18 @@
-# Every downstream is an MCP server. Kubernetes, hosts, databases and cloud
-# APIs each sit behind their own MCP server; the gateway never talks to them
-# directly. Per-call credentials (secretRef) need transport: http.
+# Fixed service names and certificate SANs; override in your site copy if needed.
 upstreams:
-  grafana:
-    transport: http
-    endpoint: https://grafana-mcp.example.invalid/mcp
-    secret: "${GRAFANA_MCP_TOKEN}"
   k8s:
-    # kubernetes-mcp-server in passthrough mode; the gateway sends a short-lived
-    # ServiceAccount token per call (see deploy/mcp-servers).
     transport: http
-    endpoint: https://k8s-mcp.example.invalid/mcp
-    caFile: /etc/airlock/k8s-mcp-ca.crt
-    # Outbound mTLS: the client certificate is reloaded when it rotates.
-    certFile: /etc/airlock/client/tls.crt
-    keyFile: /etc/airlock/client/tls.key
-    secretRef: vault:kubernetes/creds/airlock-ro#service_account_token
-  ssh:
-    # A standalone SSH MCP server that runs one command on an inventoried host.
-    # The gateway checks the command with canonicalizer.Shell and the
-    # command_grants policy before the server ever sees it.
+    endpoint: https://kubernetes-mcp.mcp-system.svc.cluster.local:8080/mcp
+    caFile: /etc/airlock-trust/ca.crt
+    timeoutSeconds: 30
+    maxConcurrency: 16
+    maxResponseBytes: 2097152
+    circuitBreaker: {failureThreshold: 5, openSeconds: 30, halfOpenMaxCalls: 1}
+  prometheus:
     transport: http
-    endpoint: https://ssh-mcp.example.invalid/mcp
-    secretRef: vault:secret/data/ssh-mcp#token
+    endpoint: https://prometheus-mcp.mcp-system.svc.cluster.local:8080/mcp
+    caFile: /etc/airlock-trust/ca.crt
+    timeoutSeconds: 30
     maxConcurrency: 8
-    circuitBreaker: {failureThreshold: 3, openSeconds: 60}
-  orders-db:
-    # A read-only database MCP server for the orders database.
-    transport: http
-    endpoint: https://orders-db-mcp.example.invalid/mcp
-    secretRef: vault:database/creds/orders-readonly#token
+    maxResponseBytes: 2097152
+    circuitBreaker: {failureThreshold: 5, openSeconds: 30, halfOpenMaxCalls: 1}

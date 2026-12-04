@@ -11,6 +11,6 @@ oidc:
     redirectUrl: https://airlock.example:9443/ui/auth/callback   # 配了 adminListen 时指向管理端口
     scopes: [profile]                               # 自动追加 openid
   groups:                                           # 必填：IdP 组 → 角色等授权
-    sre-oncall: {roles: [sre, approver]}
+    sre-oncall: {roles: [sre, approver], tenant: platform, environments: [production], namespaces: [orders]}
 console:
   sessionKey: "${AIRLOCK_CONSOLE_SESSION_KEY}"      # 32 字节 hex/base64；多副本必须共享

@@ -1,6 +1,10 @@
+# Requires a deployed Grafana MCP server and a read-only Grafana service account.
 upstreams:
   grafana:
     transport: http
-    endpoint: https://grafana-mcp.example.invalid/mcp
+    endpoint: https://grafana-mcp.observability.svc.cluster.local/mcp
+    caFile: /etc/airlock-trust/ca.crt
     secret: "${GRAFANA_MCP_TOKEN}"
-    timeoutSeconds: 15
+    timeoutSeconds: 20
+    maxConcurrency: 8
+    maxResponseBytes: 1048576

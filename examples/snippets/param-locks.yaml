@@ -4,7 +4,7 @@ rules:
   - name: k8s-prod-read
     prefix: "k8s."
     upstream: k8s-prod
-    match: ["pods_get", "pods_list"]
+    match: ["pods_get", "pods_list_in_namespace"]
     access: read
     scope: namespace
     paramLockMode: reject          # reject（默认，传入其他值即拒绝）| override（强制覆写）
