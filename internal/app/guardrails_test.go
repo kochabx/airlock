@@ -16,7 +16,7 @@ func TestManifestGuardrailsEndToEnd(t *testing.T) {
     description: Create or update a resource.
     upstream: ops
     tool: run_command
-    risk: read
+    access: read
     scope: upstream
     canonical: {kind: k8s_manifest, arg: resource}
     inputSchema:
@@ -56,7 +56,7 @@ func TestQueryGuardrailsEndToEnd(t *testing.T) {
     description: Run a PromQL query.
     upstream: ops
     tool: run_command
-    risk: read
+    access: read
     scope: upstream
     canonical: {kind: promql, arg: expr}
     inputSchema:
@@ -96,7 +96,7 @@ func TestRedisGuardrailsEndToEnd(t *testing.T) {
     description: Run a Redis command.
     upstream: ops
     tool: run_command
-    risk: read
+    access: read
     scope: upstream
     canonical: {kind: redis, arg: command}
     inputSchema:

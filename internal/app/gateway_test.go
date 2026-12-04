@@ -191,7 +191,7 @@ func TestNonAWXWritePlan(t *testing.T) {
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	cfg.Upstreams["k8s"] = controlplane.Upstream{Command: executable, Args: []string{"-test.run=^TestMCPChild$"}, PassEnv: []string{"AIRLOCK_TEST_CHILD_MARKER", "GORACE"}}
 	cfg.Tools = append(cfg.Tools, controlplane.Tool{
-		Name: "k8s.scale", Description: "Scale a deployment.", Upstream: "k8s", Tool: "scale_deployment", Risk: "write", Impact: "Changes replica count.",
+		Name: "k8s.scale", Description: "Scale a deployment.", Upstream: "k8s", Tool: "scale_deployment", Access: "write", Impact: "Changes replica count.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"namespace": map[string]any{"type": "string"}}, "additionalProperties": false},
 	})
 	var events bytes.Buffer

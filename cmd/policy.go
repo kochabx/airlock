@@ -64,7 +64,8 @@ func policyCommand(path *string, logger *slog.Logger) *cobra.Command {
 	build.Flags().StringVar(&dir, "dir", "policy", "Policy directory")
 	build.Flags().StringVar(&key, "signing-key", "", "RSA private key (PEM)")
 	build.Flags().StringVar(&out, "out", "bundle.tar.gz", "Output bundle")
-	build.Flags().StringVar(&mldsaKey, "mldsa-key", "", "Also write a detached ML-DSA-65 signature (<out>.mldsa) with this private key file")
+	build.Flags().
+		StringVar(&mldsaKey, "mldsa-key", "", "Also write a detached ML-DSA-65 signature (<out>.mldsa) with this private key file")
 	build.Flags().StringVar(&revision, "revision", time.Now().UTC().Format("2006.01.02-150405"), "Bundle revision")
 	root.AddCommand(build)
 	var keyDir string
@@ -124,10 +125,10 @@ func policyServeCommand(logger *slog.Logger) *cobra.Command {
 				}
 			}
 			mux := app.BundleServer(dir, string(private), string(seed), logger)
-			server := &http.Server{Addr: listen, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+			server := &http.Server{Addr: listen, Handler: mux, ReadHeaderTimeout: serverGrace}
 			go func() {
 				<-cmd.Context().Done()
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), serverGrace)
 				defer cancel()
 				_ = server.Shutdown(ctx)
 			}()
@@ -139,7 +140,8 @@ func policyServeCommand(logger *slog.Logger) *cobra.Command {
 	}
 	serve.Flags().StringVar(&dir, "dir", "policy", "Policy directory")
 	serve.Flags().StringVar(&key, "signing-key", "", "RSA private key (PEM)")
-	serve.Flags().StringVar(&mldsaKey, "mldsa-key", "", "Also serve a detached ML-DSA-65 signature at /bundles/airlock.tar.gz.mldsa")
+	serve.Flags().
+		StringVar(&mldsaKey, "mldsa-key", "", "Also serve a detached ML-DSA-65 signature at /bundles/airlock.tar.gz.mldsa")
 	serve.Flags().StringVar(&listen, "listen", "127.0.0.1:8181", "Listen address")
 	return serve
 }

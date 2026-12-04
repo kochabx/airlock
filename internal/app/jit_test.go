@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +41,7 @@ func TestJITWindowEndToEnd(t *testing.T) {
 	}
 	cfg.Upstreams["k8s"] = controlplane.Upstream{Command: executable, Args: []string{"-test.run=^TestMCPChild$"}, PassEnv: []string{"AIRLOCK_TEST_CHILD_MARKER", "GORACE"}}
 	cfg.Tools = append(cfg.Tools, controlplane.Tool{
-		Name: "k8s.scale", Description: "Scale a deployment.", Upstream: "k8s", Tool: "scale_deployment", Risk: "write", Impact: "Changes replica count.", Approval: true,
+		Name: "k8s.scale", Description: "Scale a deployment.", Upstream: "k8s", Tool: "scale_deployment", Access: "write", Impact: "Changes replica count.", Approval: true,
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"namespace": map[string]any{"type": "string"}}, "additionalProperties": false},
 	})
 	var events bytes.Buffer
@@ -64,7 +65,12 @@ func TestJITWindowEndToEnd(t *testing.T) {
 		t.Fatal("write did not need approval before the window")
 	}
 	desk := gw.GrantDesk()
-	id, err := desk.RequestGrant(t.Context(), broker.GrantRequest{Subject: gw.Principal.Subject, Environment: gw.Principal.Environment, Upstreams: []string{"k8s"}, TTLSeconds: 600, Reason: "INC-7"}, broker.Principal{Subject: "alice"})
+	opts, _ := desk.GrantOptions(t.Context(), gw.Principal)
+	if !slices.Contains(opts.Upstreams, "k8s") || !slices.Contains(opts.Environments, gw.Principal.Environment) {
+		t.Fatalf("options from config: %+v", opts)
+	}
+	request := broker.GrantRequest{Environment: gw.Principal.Environment, Upstreams: []string{"k8s"}, TTLSeconds: 600, Reason: "INC-7"}
+	id, err := desk.RequestGrant(t.Context(), request, gw.Principal)
 	if err != nil {
 		t.Fatal(err)
 	}

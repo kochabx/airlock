@@ -68,7 +68,7 @@ const lockedTool = `tools:
     description: Locked.
     upstream: ops
     tool: run_command
-    risk: read
+    access: read
     scope: namespace
     paramLocks: {namespace: orders}
     inputSchema:

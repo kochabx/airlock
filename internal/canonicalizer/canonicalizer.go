@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"airlock/internal/broker"
@@ -52,6 +53,20 @@ func (i *FileInventory) Lookup(_ context.Context, id string) (Asset, bool, error
 	return asset, ok, nil
 }
 
+// Environments lists the distinct environments of the inventory's assets.
+func (i *FileInventory) Environments() []string {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	var out []string
+	for _, asset := range i.assets {
+		if !slices.Contains(out, asset.Environment) {
+			out = append(out, asset.Environment)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // Canonicalizer implements broker.Canonicalizer.
 type Canonicalizer struct {
 	Inventory Inventory
@@ -59,7 +74,11 @@ type Canonicalizer struct {
 
 var _ broker.Canonicalizer = Canonicalizer{}
 
-func (c Canonicalizer) Canonicalize(ctx context.Context, call *broker.Call, binding broker.BindingMeta) (map[string]any, error) {
+func (c Canonicalizer) Canonicalize(
+	ctx context.Context,
+	call *broker.Call,
+	binding broker.BindingMeta,
+) (map[string]any, error) {
 	spec := binding.Canonical
 	facts := map[string]any{}
 	switch spec.Kind {
@@ -89,7 +108,12 @@ func (c Canonicalizer) Canonicalize(ctx context.Context, call *broker.Call, bind
 			return nil, err
 		}
 	case "k8s":
-		k8s := map[string]any{"group": spec.Group, "version": spec.Version, "resource": spec.Resource, "verb": spec.Verb}
+		k8s := map[string]any{
+			"group":    spec.Group,
+			"version":  spec.Version,
+			"resource": spec.Resource,
+			"verb":     spec.Verb,
+		}
 		for key, arg := range map[string]string{"namespace": spec.NamespaceArg, "name": spec.NameArg} {
 			if arg == "" {
 				continue
@@ -192,9 +216,13 @@ func Middleware(c broker.Canonicalizer) broker.Middleware {
 			facts, err := c.Canonicalize(ctx, call, call.Binding)
 			if err != nil {
 				if bad, ok := errors.AsType[*IllegalError](err); ok {
-					return nil, broker.Deny("rejected", "canonicalize_rejected", "command rejected: "+bad.Reason)
+					return nil, broker.Deny(
+						broker.OutcomeRejected,
+						"canonicalize_rejected",
+						"command rejected: "+bad.Reason,
+					)
 				}
-				return nil, broker.Deny("rejected", "canonicalize_error", "command could not be analyzed")
+				return nil, broker.Deny(broker.OutcomeRejected, "canonicalize_error", "command could not be analyzed")
 			}
 			// Keep facts earlier stages recorded (such as the route).
 			for k, v := range call.Facts {

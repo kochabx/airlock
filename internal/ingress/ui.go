@@ -45,7 +45,7 @@ func mountUI(engine *gin.Engine, protect *http.CrossOriginProtection, auth *UIAu
 	static, _ := fs.Sub(uiFiles, "ui")
 	serve := func(c *gin.Context) {
 		name := strings.TrimPrefix(path.Clean("/"+c.Param("file")), "/")
-		if auth.serveAuth(c, name, protect) {
+		if auth.serveAuth(c, name) {
 			return
 		}
 		if c.Request.Method == http.MethodPost {

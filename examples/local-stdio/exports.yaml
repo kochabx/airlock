@@ -3,7 +3,10 @@ tools:
     description: List pods in an authorized namespace.
     upstream: k8s
     tool: pods_list_in_namespace
-    risk: read
+    access: read
+    scope: namespace
+    # stdio has one fixed caller: pin the namespace instead of trusting the model.
+    paramLocks: {namespace: orders}
     inputSchema:
       type: object
       properties:
@@ -15,7 +18,9 @@ tools:
     description: Get a named pod in an authorized namespace.
     upstream: k8s
     tool: pods_get
-    risk: read
+    access: read
+    scope: namespace
+    paramLocks: {namespace: orders}
     inputSchema:
       type: object
       properties:
@@ -27,7 +32,9 @@ tools:
     description: List events in an authorized namespace.
     upstream: k8s
     tool: events_list
-    risk: read
+    access: read
+    scope: namespace
+    paramLocks: {namespace: orders}
     inputSchema:
       type: object
       properties:

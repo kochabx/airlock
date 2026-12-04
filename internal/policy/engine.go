@@ -64,9 +64,12 @@ func Input(call *broker.Call) map[string]any {
 	return map[string]any{
 		"subject": call.Principal.Subject, "agent": call.Principal.Agent, "session": call.Principal.SessionID,
 		"tenant": call.Principal.Tenant, "roles": orEmpty(call.Principal.Roles), "allowedEnvs": orEmpty(call.Principal.AllowedEnvs),
-		"env": env, "principalEnv": call.Principal.Environment, "kind": call.Kind,
-		"tool": call.Binding.Name, "risk": string(call.Binding.Risk), "scope": call.Binding.Scope, "args": call.Args, "facts": facts,
-		"time": call.Timestamp.UTC().Format(time.RFC3339Nano), "impact": call.Binding.Impact, "approval": call.Binding.Approval,
+		"allowedNamespaces": orEmpty(call.Principal.AllowedNamespaces),
+		"env":               env, "principalEnv": call.Principal.Environment, "kind": call.Kind,
+		"tool": call.Binding.Name, "access": string(call.Binding.Access), "scope": call.Binding.Scope, "args": call.Args, "facts": facts,
+		"time": call.Timestamp.UTC().
+			Format(time.RFC3339Nano),
+		"impact": call.Binding.Impact, "approval": call.Binding.Approval,
 	}
 }
 
@@ -94,8 +97,21 @@ func (e *Engine) Evaluate(ctx context.Context, call *broker.Call) (broker.Decisi
 	}
 	if shadow := e.shadow.Load(); shadow != nil {
 		candidate, shadowErr := evaluate(ctx, shadow, input)
-		if shadowErr != nil || candidate.Kind != decision.Kind || !reflect.DeepEqual(candidate.Obligations, decision.Obligations) {
-			e.Logger.Info("shadow policy decision differs", "tool", call.Binding.Name, "active", decision.Kind, "shadow", candidate.Kind, "shadow_version", shadow.Version(), "error", shadowErr)
+		if shadowErr != nil || candidate.Kind != decision.Kind ||
+			!reflect.DeepEqual(candidate.Obligations, decision.Obligations) {
+			e.Logger.Info(
+				"shadow policy decision differs",
+				"tool",
+				call.Binding.Name,
+				"active",
+				decision.Kind,
+				"shadow",
+				candidate.Kind,
+				"shadow_version",
+				shadow.Version(),
+				"error",
+				shadowErr,
+			)
 			if e.OnShadowDiff != nil {
 				e.OnShadowDiff(ctx, call, decision, candidate)
 			}
@@ -113,7 +129,11 @@ type layerDecision struct {
 }
 
 func evaluate(ctx context.Context, compiled *Compiled, input map[string]any) (broker.Decision, error) {
-	denied := broker.Decision{Kind: broker.DecisionDeny, PolicyVersion: compiled.Version(), Reasons: []string{"policy_error"}}
+	denied := broker.Decision{
+		Kind:          broker.DecisionDeny,
+		PolicyVersion: compiled.Version(),
+		Reasons:       []string{"policy_error"},
+	}
 	layers, err := compiled.layers(ctx, input)
 	if err != nil {
 		return denied, err
@@ -277,7 +297,11 @@ func asInt(key string, v any) (int, error) {
 	return 0, fmt.Errorf("%s must be an integer", key)
 }
 
-var rank = map[string]int{"allow": 0, "require_approval": 1, "deny": 2}
+var rank = map[string]int{
+	string(broker.DecisionAllow):           0,
+	string(broker.DecisionRequireApproval): 1,
+	string(broker.DecisionDeny):            2,
+}
 
 // Merge combines layer decisions monotonically: the strictest decision wins
 // and obligations only ever tighten. Conflicting forced arguments deny.
@@ -288,7 +312,13 @@ func Merge(layers ...layerDecision) (broker.Decision, error) {
 	for _, layer := range layers {
 		r, known := rank[layer.Decision]
 		if !known {
-			return broker.Decision{Kind: broker.DecisionDeny, Reasons: []string{"policy_error"}}, fmt.Errorf("unknown decision %q", layer.Decision)
+			return broker.Decision{
+				Kind:    broker.DecisionDeny,
+				Reasons: []string{"policy_error"},
+			}, fmt.Errorf(
+				"unknown decision %q",
+				layer.Decision,
+			)
 		}
 		switch {
 		case r > strictest:
@@ -366,36 +396,40 @@ func minPositive(a, b int) int {
 
 // Middleware is the policy enforcement point. validate re-checks arguments
 // after forced arguments are applied.
-func Middleware(engine broker.PolicyEngine, validate func(*broker.Call) error) broker.Middleware {
+func Middleware(engine broker.PolicyEngine, validate func(context.Context, *broker.Call) error) broker.Middleware {
 	return func(next broker.Handler) broker.Handler {
 		return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
 			message := "request denied by policy"
 			if call.Executing {
-				message = "plan not authorized"
+				message = broker.MessagePlanNotAuthorized
 			}
 			decision, err := engine.Evaluate(ctx, call)
 			call.Decision = decision
 			if err != nil || decision.Kind == broker.DecisionDeny {
 				call.Decision.Kind = broker.DecisionDeny
-				return nil, broker.Reject("rejected", message)
+				return nil, broker.Reject(broker.OutcomeRejected, message)
 			}
 			if o := decision.Obligations; len(o.RequiredUnknowns) > 0 {
 				call.Decision.Kind = broker.DecisionDeny
-				return nil, broker.Deny("rejected", "obligation_unsupported:"+o.RequiredUnknowns[0], message)
+				return nil, broker.Deny(
+					broker.OutcomeRejected,
+					broker.ReasonObligationUnsupported+":"+o.RequiredUnknowns[0],
+					message,
+				)
 			}
 			// Static paramLocks only tighten: an obligation that forces a
 			// different value for a locked argument fails closed.
 			for key, value := range decision.Obligations.ForcedArgs {
 				if locked, ok := call.Binding.ParamLocks[key]; ok && !broker.SameValue(locked, value) {
 					call.Decision.Kind = broker.DecisionDeny
-					return nil, broker.Deny("rejected", "forced_args_conflict", message)
+					return nil, broker.Deny(broker.OutcomeRejected, "forced_args_conflict", message)
 				}
 			}
 			if forced := decision.Obligations.ForcedArgs; len(forced) > 0 && call.Executing {
 				for key, value := range forced {
 					if !reflect.DeepEqual(call.Args[key], value) {
 						call.Decision.Kind = broker.DecisionDeny
-						return nil, broker.Deny("rejected", "forced_args_changed", message)
+						return nil, broker.Deny(broker.OutcomeRejected, "forced_args_changed", message)
 					}
 				}
 			} else if len(forced) > 0 {
@@ -403,14 +437,14 @@ func Middleware(engine broker.PolicyEngine, validate func(*broker.Call) error) b
 				maps.Copy(args, forced)
 				call.Args = args
 				if validate != nil {
-					if err := validate(call); err != nil {
+					if err := validate(ctx, call); err != nil {
 						call.Decision.Kind = broker.DecisionDeny
-						return nil, broker.Deny("rejected", "forced_args_invalid", message)
+						return nil, broker.Deny(broker.OutcomeRejected, "forced_args_invalid", message)
 					}
 				}
 			}
-			if call.Risk == broker.RiskRead && decision.Kind != broker.DecisionAllow {
-				return nil, broker.Reject("rejected", message)
+			if call.Access == broker.AccessRead && decision.Kind != broker.DecisionAllow {
+				return nil, broker.Reject(broker.OutcomeRejected, message)
 			}
 			return next(ctx, call)
 		}

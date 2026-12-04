@@ -9,6 +9,7 @@ import (
 
 	"airlock/internal/approval"
 	"airlock/internal/audit"
+	"airlock/internal/broker"
 	"airlock/internal/connector"
 )
 
@@ -25,13 +26,19 @@ func (gw *Gateway) watchDrift(ctx context.Context) {
 				return
 			}
 			source.PauseUpstream()
-			gw.logger.Warn("upstream paused after drift reported by another replica", "upstream", mark.Upstream, "tool", mark.Tool)
+			gw.logger.Warn(
+				"upstream paused after drift reported by another replica",
+				"upstream",
+				mark.Upstream,
+				"tool",
+				mark.Tool,
+			)
 		})
 		if err != nil {
 			gw.logger.Warn("drift subscription failed; retrying", "error", err)
 			select {
 			case <-ctx.Done():
-			case <-time.After(5 * time.Second):
+			case <-time.After(shortTimeout):
 			}
 		}
 	}
@@ -60,8 +67,13 @@ func (gw *Gateway) startBackground(ctx context.Context) {
 	}
 	run(gw.loader.Run)
 	run(gw.Plane.WatchSignals)
-	run(func(ctx context.Context) { gw.Plane.WatchFiles(ctx, gw.cfg.Files(), 10*time.Second) })
-	reconciler := approval.Reconciler{Store: gw.Plans, Status: gw.status, Interval: time.Duration(gw.cfg.Approval.ReconcileSeconds) * time.Second, Logger: gw.logger}
+	run(func(ctx context.Context) { gw.Plane.WatchFiles(ctx, gw.cfg.Files(), configPoll) })
+	reconciler := approval.Reconciler{
+		Store:    gw.Plans,
+		Status:   gw.status,
+		Interval: time.Duration(gw.cfg.Approval.ReconcileSeconds) * time.Second,
+		Logger:   gw.logger,
+	}
 	run(reconciler.Run)
 	run(gw.watchDrift)
 	run(approval.Expirer{Store: gw.Plans, Interval: planExpirySweep, Logger: gw.logger}.Run)
@@ -81,14 +93,33 @@ type alertSink struct{ audit.Sink }
 // notification or background sweep) as a warning and an audit event.
 func (gw *Gateway) driftAlert(backend string) func(tool, expected, actual string) {
 	return func(tool, expected, actual string) {
-		gw.logger.Warn("downstream tool paused after descriptor drift", "upstream", backend, "tool", tool, "expected", expected, "actual", actual)
+		gw.logger.Warn(
+			"downstream tool paused after descriptor drift",
+			"upstream",
+			backend,
+			"tool",
+			tool,
+			"expected",
+			expected,
+			"actual",
+			actual,
+		)
 		sink, _ := gw.alerts.Load().(alertSink)
 		if sink.Sink == nil {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), shortTimeout)
 		defer cancel()
-		event := audit.Event{Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: "airlock", Agent: "airlock", Tool: backend + "/" + tool, Decision: "deny", Reason: "descriptor_drift", Result: "schema_paused"}
+		event := audit.Event{
+			Time:      time.Now().UTC(),
+			TraceID:   uuid.NewV7().String(),
+			Principal: "airlock",
+			Agent:     "airlock",
+			Tool:      backend + "/" + tool,
+			Decision:  string(broker.DecisionDeny),
+			Reason:    "descriptor_drift",
+			Result:    broker.OutcomeSchemaPaused,
+		}
 		if err := sink.Write(ctx, event); err != nil {
 			gw.logger.Warn("drift alert audit write failed", "upstream", backend, "tool", tool)
 		}

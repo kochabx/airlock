@@ -23,7 +23,7 @@ test_delete_without_where_denied if {
 }
 
 test_read_tool_write_sql_denied if {
-	decision.decision == "deny" with input as {"env": "dev", "risk": "read", "facts": {"sql": {"statementType": "UPDATE", "hasWhere": true, "readOnly": false}}}
+	decision.decision == "deny" with input as {"env": "dev", "access": "read", "facts": {"sql": {"statementType": "UPDATE", "hasWhere": true, "readOnly": false}}}
 }
 
 test_secret_read_denied if {
@@ -87,9 +87,9 @@ test_redis_keys_denied if {
 }
 
 test_redis_write_on_read_tool_denied if {
-	"read_tool_mutates" in decision.reasons with input as {"env": "dev", "risk": "read", "facts": {"redis": {"command": "SET", "isWrite": true}}}
+	"read_tool_mutates" in decision.reasons with input as {"env": "dev", "access": "read", "facts": {"redis": {"command": "SET", "isWrite": true}}}
 }
 
 test_redis_get_allowed if {
-	decision.decision == "allow" with input as {"env": "prod", "risk": "read", "facts": {"redis": {"command": "GET", "isWrite": false, "isAdmin": false, "isBlocking": false}}}
+	decision.decision == "allow" with input as {"env": "prod", "access": "read", "facts": {"redis": {"command": "GET", "isWrite": false, "isAdmin": false, "isBlocking": false}}}
 }

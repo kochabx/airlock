@@ -5,8 +5,12 @@ oidc:
   issuer: https://idp.example/realms/ops
   audience: airlock
   jwksUrl: https://idp.example/realms/ops/protocol/openid-connect/certs
-  uiClientId: airlock-console                       # IdP 中的 Web 客户端
-  uiClientSecret: "${AIRLOCK_UI_CLIENT_SECRET}"     # 可选；公共客户端可省略
-  uiRedirectUrl: https://airlock.example:9443/ui/auth/callback   # 配了 adminListen 时指向管理端口
-  uiScopes: [profile]                               # 自动追加 openid
-  uiSessionKey: "${AIRLOCK_UI_SESSION_KEY}"         # 32 字节 hex/base64；多副本必须共享
+  ui:
+    clientId: airlock-console                       # IdP 中的 Web 客户端
+    clientSecret: "${AIRLOCK_UI_CLIENT_SECRET}"     # 可选；公共客户端可省略
+    redirectUrl: https://airlock.example:9443/ui/auth/callback   # 配了 adminListen 时指向管理端口
+    scopes: [profile]                               # 自动追加 openid
+  groups:                                           # 必填：IdP 组 → 角色等授权
+    sre-oncall: {roles: [sre, approver]}
+console:
+  sessionKey: "${AIRLOCK_CONSOLE_SESSION_KEY}"      # 32 字节 hex/base64；多副本必须共享

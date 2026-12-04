@@ -43,7 +43,7 @@ func probe() {
 }
 
 func run(t *testing.T, cfg *Sandbox) (string, error) {
-	SandboxSelf = func() (string, error) { return os.Executable() }
+	SandboxSelf = os.Executable
 	self, _ := os.Executable()
 	cmd, err := SandboxCommand(cfg, self, nil)
 	if err != nil {

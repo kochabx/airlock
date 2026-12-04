@@ -16,6 +16,16 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const (
+	// apiTimeout bounds one call to the gateway's management API;
+	// maxAPIResponse caps its reply (an audit search can be large).
+	apiTimeout     = 30 * time.Second
+	maxAPIResponse = 8 << 20
+	// serverGrace is the read-header timeout and shutdown grace of the
+	// small servers the CLI runs (`policy serve`).
+	serverGrace = 5 * time.Second
+)
+
 // apiClient calls the gateway's HTTP API. The token comes from an
 // environment variable, never a flag, so it does not land in shell history
 // or the process list.
@@ -32,7 +42,7 @@ func (a apiClient) call(cmd *cobra.Command, method, path string, body any) ([]by
 	if token == "" {
 		return nil, fmt.Errorf("%s token missing: set %s", a.role, a.tokenEnv)
 	}
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := &http.Client{Timeout: apiTimeout}
 	if a.caFile != "" {
 		pem, err := os.ReadFile(a.caFile)
 		if err != nil {
@@ -65,7 +75,7 @@ func (a apiClient) call(cmd *cobra.Command, method, path string, body any) ([]by
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponse))
 	if err != nil {
 		return nil, err
 	}

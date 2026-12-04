@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -97,7 +98,7 @@ func TestSlimEnvelope(t *testing.T) {
 	if !slices.Equal(keys, []string{"data", "kind", "tool", "traceId"}) || envelope["traceId"] != "019a-trace" || call.EstimatedTokens != 2 {
 		t.Fatalf("envelope not minimal: %v (tokens %d)", envelope, call.EstimatedTokens)
 	}
-	envelope = process(t, Processor{Limits: func(string, string) Limits { return Limits{MaxLines: 2} }}, call, &broker.Result{Content: []string{"password=hunter2\na\nb\nc\nd"}}).Data.(map[string]any)
+	envelope = process(t, Processor{Limits: func(context.Context, string, string) Limits { return Limits{MaxLines: 2} }}, call, &broker.Result{Content: []string{"password=hunter2\na\nb\nc\nd"}}).Data.(map[string]any)
 	if n, _ := envelope["redactionsApplied"].(int); n < 1 || envelope["truncated"] != true {
 		t.Fatalf("counters missing when they matter: %v", envelope)
 	}

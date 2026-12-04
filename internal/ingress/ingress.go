@@ -30,6 +30,11 @@ type Server struct {
 	current  func() broker.CapabilityCatalog
 	fallback broker.Principal
 	plans    bool
+	// Search, when set before Sync, lists only some tools and adds the
+	// gateway.search_tools and gateway.call_tool meta tools.
+	Search *ToolSearch
+	// Access, when set before Sync, adds the JIT self-service tools.
+	Access *Access
 
 	mu        sync.Mutex
 	tools     map[string]bool
@@ -41,9 +46,18 @@ type Server struct {
 
 // NewServer registers every capability in the current view. fallback is the
 // principal for transports without per-request authentication (stdio).
-func NewServer(pipeline *broker.Pipeline, current func() broker.CapabilityCatalog, fallback broker.Principal, executePlans bool, logger *slog.Logger) *Server {
+func NewServer(
+	pipeline *broker.Pipeline,
+	current func() broker.CapabilityCatalog,
+	fallback broker.Principal,
+	executePlans bool,
+	logger *slog.Logger,
+) *Server {
 	s := &Server{
-		MCP:      mcp.NewServer(&mcp.Implementation{Name: "airlock", Version: Version}, &mcp.ServerOptions{Logger: logger}),
+		MCP: mcp.NewServer(
+			&mcp.Implementation{Name: "airlock", Version: Version},
+			&mcp.ServerOptions{Logger: logger},
+		),
 		pipeline: pipeline, current: current, fallback: fallback, plans: executePlans,
 		tools: map[string]bool{}, resources: map[string]bool{}, prompts: map[string]bool{},
 	}
@@ -64,25 +78,54 @@ func (s *Server) Sync(arguments PromptArguments) {
 	for _, b := range view.All(broker.KindTool) {
 		d := b.Exposed()
 		seen[d.Name] = true
-		s.MCP.AddTool(&mcp.Tool{Name: d.Name, Description: d.Description, InputSchema: d.InputSchema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: b.Risk == broker.RiskRead}}, s.callTool)
+		s.MCP.AddTool(
+			&mcp.Tool{
+				Name:        d.Name,
+				Description: d.Description,
+				InputSchema: d.InputSchema,
+				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: b.Access == broker.AccessRead},
+			},
+			s.callTool,
+		)
 	}
 	if s.plans {
 		seen[broker.ExecutePlanTool] = true
-		s.MCP.AddTool(&mcp.Tool{Name: broker.ExecutePlanTool, Description: "Execute a previously authorized plan by ID.", InputSchema: map[string]any{
-			"type": "object", "properties": map[string]any{"plan_id": map[string]any{"type": "string"}}, "required": []string{"plan_id"}, "additionalProperties": false,
-		}}, s.callTool)
+		s.MCP.AddTool(
+			&mcp.Tool{
+				Name:        broker.ExecutePlanTool,
+				Description: "Execute a previously authorized plan by ID.",
+				InputSchema: planIDSchema(),
+			},
+			s.callTool,
+		)
 		seen[broker.PlanStatusTool] = true
-		s.MCP.AddTool(&mcp.Tool{Name: broker.PlanStatusTool, Description: "Read a plan's state (planned, approved, executing, succeeded, failed, unknown, ...) and its redacted result summary.",
-			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}, InputSchema: map[string]any{
-				"type": "object", "properties": map[string]any{"plan_id": map[string]any{"type": "string"}}, "required": []string{"plan_id"}, "additionalProperties": false,
-			}}, s.callTool)
+		s.MCP.AddTool(
+			&mcp.Tool{
+				Name:        broker.PlanStatusTool,
+				Description: "Read a plan's state (planned, approved, executing, succeeded, failed, unknown, ...) and its redacted result summary.",
+				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+				InputSchema: planIDSchema(),
+			},
+			s.callTool,
+		)
+	}
+	if s.Search != nil {
+		seen[SearchToolsTool], seen[CallToolTool] = true, true
+		s.registerSearch()
+	}
+	if s.Access != nil {
+		seen[RequestAccessTool], seen[AccessOptionsTool] = true, true
+		s.registerAccess()
 	}
 	s.tools = removeStale(s.tools, seen, func(names ...string) { s.MCP.RemoveTools(names...) })
 
 	seen = map[string]bool{}
 	for _, b := range view.All(broker.KindResource) {
 		seen[b.Downstream] = true
-		s.MCP.AddResourceTemplate(&mcp.ResourceTemplate{Name: b.Name, Description: b.Description, URITemplate: b.Downstream}, s.readResource)
+		s.MCP.AddResourceTemplate(
+			&mcp.ResourceTemplate{Name: b.Name, Description: b.Description, URITemplate: b.Downstream},
+			s.readResource,
+		)
 	}
 	s.resources = removeStale(s.resources, seen, func(uris ...string) { s.MCP.RemoveResourceTemplates(uris...) })
 
@@ -141,8 +184,13 @@ func (s *Server) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 		}
 		view := s.current()
 		visible := func(kind, name string) bool {
-			if kind == broker.KindTool && (name == broker.ExecutePlanTool || name == broker.PlanStatusTool) {
+			if kind == broker.KindTool &&
+				(name == broker.ExecutePlanTool || name == broker.PlanStatusTool || name == SearchToolsTool || name == CallToolTool ||
+					name == RequestAccessTool || name == AccessOptionsTool) {
 				return true
+			}
+			if kind == broker.KindTool && s.Search != nil && !s.Search.listed(name) {
+				return false // found through gateway.search_tools instead
 			}
 			_, err := view.Resolve(ctx, principal, kind, name)
 			return err == nil
@@ -151,7 +199,9 @@ func (s *Server) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 		case *mcp.ListToolsResult:
 			r.Tools = slices.DeleteFunc(r.Tools, func(t *mcp.Tool) bool { return !visible(broker.KindTool, t.Name) })
 		case *mcp.ListResourceTemplatesResult:
-			r.ResourceTemplates = slices.DeleteFunc(r.ResourceTemplates, func(t *mcp.ResourceTemplate) bool { return !visible(broker.KindResource, t.Name) })
+			r.ResourceTemplates = slices.DeleteFunc(r.ResourceTemplates, func(t *mcp.ResourceTemplate) bool {
+				return !visible(broker.KindResource, t.Name)
+			})
 		case *mcp.ListPromptsResult:
 			r.Prompts = slices.DeleteFunc(r.Prompts, func(p *mcp.Prompt) bool { return !visible(broker.KindPrompt, p.Name) })
 		}
@@ -166,7 +216,14 @@ func (s *Server) newCall(req any, sessionID, kind, name string, raw []byte) *bro
 	if principal.SessionID == "" && sessionID != "" {
 		principal.SessionID = sessionID
 	}
-	return &broker.Call{TraceID: uuid.NewV7().String(), Timestamp: time.Now().UTC(), Kind: kind, Name: name, Principal: principal, RawArgs: raw}
+	return &broker.Call{
+		TraceID:   uuid.NewV7().String(),
+		Timestamp: time.Now().UTC(),
+		Kind:      kind,
+		Name:      name,
+		Principal: principal,
+		RawArgs:   raw,
+	}
 }
 
 func (s *Server) callTool(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -174,16 +231,39 @@ func (s *Server) callTool(ctx context.Context, request *mcp.CallToolRequest) (*m
 	if request.Session != nil {
 		id = request.Session.ID()
 	}
-	call := s.newCall(request, id, broker.KindTool, request.Params.Name, request.Params.Arguments)
+	if result, ok := s.callAccess(ctx, request); ok {
+		return result, nil
+	}
+	name, raw := request.Params.Name, []byte(request.Params.Arguments)
+	if s.Search != nil {
+		switch name {
+		case SearchToolsTool:
+			return s.searchTools(ctx, request), nil
+		case CallToolTool:
+			var problem string
+			if name, raw, problem = unwrapCall(raw); problem != "" {
+				return toolError(problem), nil
+			}
+		}
+	}
+	call := s.newCall(request, id, broker.KindTool, name, raw)
 	if token := request.Params.GetProgressToken(); token != nil && request.Session != nil {
 		session := request.Session
 		// Updates can arrive just after the result (see connector), so they
 		// are sent on a context that outlives the request, but not forever.
 		notify := context.WithoutCancel(ctx)
 		ctx = broker.WithProgressSink(ctx, func(p broker.Progress) {
-			send, cancel := context.WithTimeout(notify, 5*time.Second)
+			send, cancel := context.WithTimeout(notify, notifyTimeout)
 			defer cancel()
-			_ = session.NotifyProgress(send, &mcp.ProgressNotificationParams{ProgressToken: token, Progress: p.Progress, Total: p.Total, Message: p.Message})
+			_ = session.NotifyProgress(
+				send,
+				&mcp.ProgressNotificationParams{
+					ProgressToken: token,
+					Progress:      p.Progress,
+					Total:         p.Total,
+					Message:       p.Message,
+				},
+			)
 		})
 	}
 	result, err := s.pipeline.Execute(ctx, call)
@@ -201,12 +281,16 @@ func (s *Server) readResource(ctx context.Context, request *mcp.ReadResourceRequ
 	call := s.newCall(request, id, broker.KindResource, request.Params.URI, nil)
 	result, err := s.pipeline.Execute(ctx, call)
 	if err != nil {
-		if broker.Outcome(nil, err) == "rejected" {
+		if broker.Outcome(nil, err) == broker.OutcomeRejected {
 			return nil, mcp.ResourceNotFoundError(request.Params.URI)
 		}
 		return nil, errors.New(broker.PublicMessage(err))
 	}
-	return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: request.Params.URI, MIMEType: "application/json", Text: resultText(result)}}}, nil
+	return &mcp.ReadResourceResult{
+		Contents: []*mcp.ResourceContents{
+			{URI: request.Params.URI, MIMEType: "application/json", Text: resultText(result)},
+		},
+	}, nil
 }
 
 func (s *Server) getPrompt(ctx context.Context, request *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
@@ -223,7 +307,9 @@ func (s *Server) getPrompt(ctx context.Context, request *mcp.GetPromptRequest) (
 	if err != nil {
 		return nil, errors.New(broker.PublicMessage(err))
 	}
-	return &mcp.GetPromptResult{Messages: []*mcp.PromptMessage{{Role: "user", Content: &mcp.TextContent{Text: resultText(result)}}}}, nil
+	return &mcp.GetPromptResult{
+		Messages: []*mcp.PromptMessage{{Role: "user", Content: &mcp.TextContent{Text: resultText(result)}}},
+	}, nil
 }
 
 // Run serves one client over transport and reports when its session ends.
@@ -246,7 +332,12 @@ func (s *Server) Run(ctx context.Context, transport mcp.Transport) error {
 // a message, a hint and whether retrying may help.
 func explainedError(e broker.Explanation) *mcp.CallToolResult {
 	result := toolError(e.Message)
-	result.StructuredContent = map[string]any{"error": e.Code, "message": e.Message, "hint": e.Hint, "retryable": e.Retryable}
+	result.StructuredContent = map[string]any{
+		"error":     e.Code,
+		"message":   e.Message,
+		"hint":      e.Hint,
+		"retryable": e.Retryable,
+	}
 	return result
 }
 
@@ -270,4 +361,14 @@ func toolResult(result *broker.Result) *mcp.CallToolResult {
 		out.StructuredContent = data
 	}
 	return out
+}
+
+// planIDSchema is the input schema of the plan meta-tools: one plan ID.
+func planIDSchema() map[string]any {
+	return map[string]any{
+		"type":                 "object",
+		"properties":           map[string]any{broker.PlanIDArg: map[string]any{"type": "string"}},
+		"required":             []string{broker.PlanIDArg},
+		"additionalProperties": false,
+	}
 }

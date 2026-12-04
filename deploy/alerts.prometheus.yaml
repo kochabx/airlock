@@ -20,7 +20,7 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: Audit events cannot be written
-          description: With auditFailure=block the gateway withholds results; with warn it is running without a complete audit trail.
+          description: With audit.failure=block the gateway withholds results; with warn it is running without a complete audit trail.
       - alert: AirlockUnknownPlansBacklog
         expr: max_over_time(airlock_plans_unknown[15m]) > 0
         for: 30m

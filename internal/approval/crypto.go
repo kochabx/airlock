@@ -37,7 +37,9 @@ type Sealer struct{ master []byte }
 func ParseEncryptionKey(text string) (*Sealer, error) {
 	text = strings.TrimSpace(text)
 	for _, decode := range []func(string) ([]byte, error){
-		hex.DecodeString, base64.StdEncoding.DecodeString, base64.RawStdEncoding.DecodeString, base64.URLEncoding.DecodeString, base64.RawURLEncoding.DecodeString,
+		hex.DecodeString,
+		base64.StdEncoding.DecodeString, base64.RawStdEncoding.DecodeString,
+		base64.URLEncoding.DecodeString, base64.RawURLEncoding.DecodeString,
 	} {
 		if key, err := decode(text); err == nil && len(key) == 32 {
 			return &Sealer{master: key}, nil
@@ -78,7 +80,11 @@ func (s *Sealer) Seal(planID string, plain []byte) (string, error) {
 
 // Open decrypts a document sealed for planID.
 func (s *Sealer) Open(planID, stored string) ([]byte, error) {
-	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(stored, sealPrefix))
+	payload, ok := strings.CutPrefix(stored, sealPrefix)
+	if !ok {
+		return nil, errSealed
+	}
+	raw, err := base64.StdEncoding.DecodeString(payload)
 	if err != nil || len(raw) < saltSize+12+16 {
 		return nil, errSealed
 	}
@@ -94,6 +100,9 @@ func (s *Sealer) Open(planID, stored string) ([]byte, error) {
 	return plain, nil
 }
 
+// IsSealed reports whether a stored value was written by Seal.
+func IsSealed(stored string) bool { return strings.HasPrefix(stored, sealPrefix) }
+
 // encode is how a plan document is stored.
 func (s *SQL) encode(id string, doc []byte) (string, error) {
 	if s.sealer == nil {
@@ -102,28 +111,25 @@ func (s *SQL) encode(id string, doc []byte) (string, error) {
 	return s.sealer.Seal(id, doc)
 }
 
-// decode reads a stored document: sealed documents need the key; plaintext
-// ones (written before encryption was turned on) are refused when
-// encryption is required.
+// decode reads documents in the configured storage format.
 func (s *SQL) decode(id, stored string) ([]byte, error) {
-	if strings.HasPrefix(stored, sealPrefix) {
-		if s.sealer == nil {
-			return nil, fmt.Errorf("plan %s is encrypted but no encryption key is configured", id)
+	if s.sealer != nil {
+		if !IsSealed(stored) {
+			return nil, fmt.Errorf("plan %s is stored unencrypted", id)
 		}
 		return s.sealer.Open(id, stored)
 	}
-	if s.requireSealed {
-		return nil, fmt.Errorf("plan %s is stored unencrypted and approval.requireEncryption is set", id)
+	if IsSealed(stored) {
+		return nil, fmt.Errorf("plan %s is encrypted but no encryption key is configured", id)
 	}
 	return []byte(stored), nil
 }
 
-// Encrypt turns on document encryption. require refuses plaintext documents
-// (and a missing key).
+// Encrypt configures document encryption. require rejects a missing key.
 func (s *SQL) Encrypt(sealer *Sealer, require bool) error {
 	if require && sealer == nil {
 		return errors.New("approval.requireEncryption needs an encryption key")
 	}
-	s.sealer, s.requireSealed = sealer, require
+	s.sealer = sealer
 	return nil
 }

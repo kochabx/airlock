@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"log/slog"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 
 	"airlock/internal/approval"
 	"airlock/internal/audit"
+	"airlock/internal/broker"
 	"airlock/internal/ingress"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -70,7 +72,9 @@ func TestApprovalCLITOTP(t *testing.T) {
 	plans := approval.NewMemory()
 	plan, _ := plans.Create(approval.Plan{Owner: "agent", Tool: "k8s.scale", Impact: "Scale orders", NeedsApproval: true, Quorum: 2, Expires: time.Now().Add(time.Hour)})
 	key := []byte("12345678901234567890")
-	totp := &approval.TOTP{Secrets: map[string][]byte{"oncall": key}, Require: true, Replay: &approval.MemoryReplay{}}
+	totp := &approval.TOTP{Lookup: func(_ context.Context, subject string) ([]byte, error) {
+		return map[string][]byte{"oncall": key}[subject], nil
+	}, Replay: &approval.MemoryReplay{}}
 	var trail bytes.Buffer
 	server := httptest.NewServer(ingress.HTTP{
 		Reviewer: ingress.Tokens{"rev": {Subject: "oncall"}}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
@@ -103,14 +107,21 @@ func TestApprovalCLITOTP(t *testing.T) {
 	}
 }
 
-// TestGrantCLI drives JIT windows over the review API.
+// TestGrantCLI drives JIT windows: alice requests one for herself over
+// /access (an OIDC token in production), bob approves it over /grants.
 func TestGrantCLI(t *testing.T) {
 	store := approval.NewMemory()
 	var trail bytes.Buffer
+	alice := broker.Principal{Subject: "alice", Roles: []string{"sre"}}
+	options := func(broker.Principal) broker.GrantOptions {
+		return broker.GrantOptions{Environments: []string{"production"}, Upstreams: []string{"k8s"}, NamespacesOpen: true}
+	}
 	server := httptest.NewServer(ingress.HTTP{
-		Reviewer: ingress.Tokens{"alice-token": {Subject: "alice", Roles: []string{"sre"}}, "bob-token": {Subject: "bob", Roles: []string{"break-glass"}}},
-		Server:   mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans:    approval.Desk{Store: store}, Grants: approval.GrantDesk{Store: store}, Audit: &audit.JSONL{Writer: &trail},
+		Reviewer:  ingress.Tokens{"alice-token": alice, "bob-token": {Subject: "bob", Roles: []string{"break-glass"}}},
+		Requester: ingress.Tokens{"alice-token": alice},
+		Server:    mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
+		Plans:     approval.Desk{Store: store}, Grants: approval.GrantDesk{Store: store, Options: options},
+		Audit: &audit.JSONL{Writer: &trail},
 	}.Handler())
 	defer server.Close()
 	run := func(token string, args ...string) (string, error) {
@@ -123,7 +134,7 @@ func TestGrantCLI(t *testing.T) {
 		err := root.ExecuteContext(t.Context())
 		return strings.TrimSpace(out.String()), err
 	}
-	id, err := run("alice-token", "request", "--subject", "sre-bot", "--env", "production", "--namespace", "orders", "--ttl", "30m", "--reason", "INC-9")
+	id, err := run("alice-token", "request", "--env", "production", "--namespace", "orders", "--ttl", "30m", "--reason", "INC-9")
 	if err != nil || id == "" {
 		t.Fatalf("request: %q %v", id, err)
 	}
@@ -133,7 +144,8 @@ func TestGrantCLI(t *testing.T) {
 	if _, err := run("bob-token", "approve", id); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := run("alice-token", "list"); err != nil || !strings.Contains(out, "active") || !strings.Contains(out, "orders") {
+	if out, err := run("alice-token", "list"); err != nil || !strings.Contains(out, "active") || !strings.Contains(out, "orders") ||
+		!strings.Contains(out, "alice") {
 		t.Fatalf("list: %v\n%s", err, out)
 	}
 	if _, err := run("alice-token", "revoke", id); err != nil {

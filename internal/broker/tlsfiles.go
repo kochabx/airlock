@@ -86,7 +86,7 @@ func (k *KeyPair) fileStamp() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		stamp.WriteString(fmt.Sprintf("%d:%d;", info.ModTime().UnixNano(), info.Size()))
+		fmt.Fprintf(&stamp, "%d:%d;", info.ModTime().UnixNano(), info.Size())
 	}
 	return stamp.String(), nil
 }

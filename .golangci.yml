@@ -1,0 +1,90 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    - govet
+    - errcheck
+    - staticcheck
+    - ineffassign
+    - unused
+    - revive
+    - gocritic
+    - lll
+  settings:
+    errcheck:
+      # Best-effort writes and closes on paths that already report the
+      # primary error.
+      exclude-functions:
+        - (io.Closer).Close
+        - (*os.File).Close
+        - (net/http.ResponseWriter).Write
+        - (*encoding/json.Encoder).Encode
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - fmt.Fprint
+    lll:
+      line-length: 140
+      tab-width: 4
+    revive:
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: dot-imports
+        - name: error-return
+        - name: error-strings
+        - name: errorf
+        - name: increment-decrement
+        - name: indent-error-flow
+        - name: range
+        - name: receiver-naming
+        - name: redefines-builtin-id
+        - name: superfluous-else
+        - name: time-naming
+        - name: unreachable-code
+        - name: var-declaration
+    gocritic:
+      enabled-tags:
+        - diagnostic
+      disabled-checks:
+        - appendAssign
+        # `return v, v.Init()` with a pointer v is intended.
+        - evalOrder
+        # Comments quoting PromQL/LogQL selectors read as code.
+        - commentedOutCode
+    staticcheck:
+      checks:
+        - all
+        - -ST1000
+        - -ST1003
+        - -ST1016
+        - -ST1020
+        - -ST1021
+        - -ST1022
+        # Keep SDK paths such as client.Im.V1.Message explicit.
+        - -QF1008
+  exclusions:
+    generated: lax
+    presets:
+      - std-error-handling
+    rules:
+      # Tests favour table-driven one-line cases.
+      - path: _test\.go
+        linters:
+          - lll
+          - errcheck
+      - path: _test\.go
+        linters:
+          - gocritic
+        text: "dupOption|offBy1"
+      # Regular expressions and long string literals are kept on one line.
+      - linters:
+          - lll
+        source: "regexp\\.MustCompile|`|\"[^\"]{60,}\""
+
+formatters:
+  enable:
+    - gofmt

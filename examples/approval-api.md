@@ -31,7 +31,7 @@ airlock approval resolve $PLAN_ID --state succeeded
 ## 限时提权窗口（JIT）
 
 ```sh
-airlock approval grant request --subject sre-bot --env production --namespace orders --ttl 1h --reason INC-42
+airlock approval grant request --env production --namespace orders --ttl 1h --reason INC-42   # 为自己申请（OIDC Token）；Agent 用 MCP 工具 gateway.request_access
 airlock approval grant approve $GRANT_ID --totp 123456   # 另一名 break-glass / jit-approver 审批人
 airlock approval grant revoke $GRANT_ID
 ```

@@ -23,27 +23,30 @@ import (
 // earlier rules win over later ones; unmatched tools stay hidden.
 type Rule struct {
 	// Name labels the rule in errors and logs.
-	Name         string      `json:"name"`
-	Upstream     string      `json:"upstream" validate:"required_without=RouteByArg,excluded_with=RouteByArg"`
-	RouteByArg   *RouteByArg `json:"routeByArg"`
-	Prefix       string      `json:"prefix"`
-	Match        []string    `json:"match" validate:"required,min=1,dive,required"`
-	Exclude      []string    `json:"exclude"`
-	Risk         string      `json:"risk" validate:"oneof=read write unknown"`
-	Scope        string      `json:"scope" validate:"omitempty,oneof=namespace upstream"`
-	Approval     bool        `json:"approval"`
-	Impact       string      `json:"impact"`
-	Roles        []string    `json:"roles"`
-	Tenants      []string    `json:"tenants"`
-	Timeout      int         `json:"timeoutSeconds" validate:"min=0,max=300"`
-	Retries      int         `json:"retries" validate:"min=0,max=3"`
-	Concurrency  int         `json:"concurrency" validate:"min=0,max=128"`
-	Rate         int         `json:"ratePerSecond" validate:"min=0,max=1000"`
-	MaxBytes     int         `json:"maxBytes" validate:"min=0,max=1048576"`
-	MaxLines     int         `json:"maxLines" validate:"min=0,max=10000"`
-	MaxTokens    int         `json:"maxTokens" validate:"min=0,max=1000000"`
-	RedactFields []string    `json:"redactFields"`
-	Canonical    *Canonical  `json:"canonical"`
+	Name        string      `json:"name"`
+	Upstream    string      `json:"upstream" validate:"required_without=RouteByArg,excluded_with=RouteByArg"`
+	RouteByArg  *RouteByArg `json:"routeByArg"`
+	Prefix      string      `json:"prefix"`
+	Match       []string    `json:"match" validate:"required,min=1,dive,required"`
+	Exclude     []string    `json:"exclude"`
+	Access      string      `json:"access" validate:"oneof=deny read write"`
+	Scope       string      `json:"scope" validate:"omitempty,oneof=namespace upstream"`
+	Approval    bool        `json:"approval"`
+	Impact      string      `json:"impact"`
+	Roles       []string    `json:"roles"`
+	Tenants     []string    `json:"tenants"`
+	Timeout     int         `json:"timeoutSeconds" validate:"min=0,max=300"`
+	Retries     int         `json:"retries" validate:"min=0,max=3"`
+	Concurrency int         `json:"concurrency" validate:"min=0,max=128"`
+	Rate        int         `json:"ratePerSecond" validate:"min=0,max=1000"`
+	MaxBytes    int         `json:"maxBytes" validate:"min=0,max=1048576"`
+	MaxLines    int         `json:"maxLines" validate:"min=0,max=10000"`
+	// CacheSeconds reuses a read tool's identical result for this long
+	// (same caller, credential and arguments); 0 only merges in-flight calls.
+	CacheSeconds int        `json:"cacheSeconds" validate:"min=0,max=300"`
+	MaxTokens    int        `json:"maxTokens" validate:"min=0,max=1000000"`
+	RedactFields []string   `json:"redactFields"`
+	Canonical    *Canonical `json:"canonical"`
 	// SecretRef is leased per call and sent to an HTTP MCP backend, so one
 	// downstream can serve a read rule with a read-only token and a write
 	// rule with a write token.
@@ -153,7 +156,13 @@ type LockedTool struct {
 }
 
 func (t LockedTool) Descriptor() broker.Descriptor {
-	return broker.Descriptor{Name: t.Name, Description: t.Description, Annotations: t.Annotations, InputSchema: t.InputSchema, OutputSchema: t.OutputSchema}
+	return broker.Descriptor{
+		Name:         t.Name,
+		Description:  t.Description,
+		Annotations:  t.Annotations,
+		InputSchema:  t.InputSchema,
+		OutputSchema: t.OutputSchema,
+	}
 }
 
 // Lock is exports.lock.yaml: the reviewed descriptors of rule-exposed tools.
@@ -203,7 +212,12 @@ func ReadLock(file string) (*Lock, error) {
 				return nil, err
 			}
 			if sum != tool.SHA256 {
-				return nil, fmt.Errorf("%s: %s/%s fingerprint does not match its descriptor; run `airlock exports sync --write`", file, backend, tool.Name)
+				return nil, fmt.Errorf(
+					"%s: %s/%s fingerprint does not match its descriptor; run `airlock exports sync --write`",
+					file,
+					backend,
+					tool.Name,
+				)
 			}
 		}
 	}
@@ -319,7 +333,11 @@ func ExpandRules(rules []Rule, lock *Lock, explicit map[string]bool) ([]Tool, er
 		for j, server := range servers {
 			locked, ok := lock.Upstreams[server]
 			if !ok {
-				return nil, fmt.Errorf("rule %d: upstream %q is not in the lock file; run `airlock exports sync --write`", i+1, server)
+				return nil, fmt.Errorf(
+					"rule %d: upstream %q is not in the lock file; run `airlock exports sync --write`",
+					i+1,
+					server,
+				)
 			}
 			indexes[j] = map[string]LockedTool{}
 			for _, t := range locked.Tools {
@@ -335,7 +353,7 @@ func ExpandRules(rules []Rule, lock *Lock, explicit map[string]bool) ([]Tool, er
 				continue
 			}
 			taken[name] = true
-			if rule.Risk == "unknown" {
+			if rule.Access == "deny" {
 				continue // explicitly withheld
 			}
 			// A routed tool must be the same tool on every target, so one
@@ -343,10 +361,22 @@ func ExpandRules(rules []Rule, lock *Lock, explicit map[string]bool) ([]Tool, er
 			for j, server := range servers[1:] {
 				other, ok := indexes[j+1][downstream.Name]
 				if !ok {
-					return nil, fmt.Errorf("rule %d: %s exists on %s but not on %s; align server versions and run `airlock exports sync --write`", i+1, downstream.Name, servers[0], server)
+					return nil, fmt.Errorf(
+						"rule %d: %s exists on %s but not on %s; align server versions and run `airlock exports sync --write`",
+						i+1,
+						downstream.Name,
+						servers[0],
+						server,
+					)
 				}
 				if other.SHA256 != downstream.SHA256 {
-					return nil, fmt.Errorf("rule %d: %s differs between %s and %s; align server versions and run `airlock exports sync --write`", i+1, downstream.Name, servers[0], server)
+					return nil, fmt.Errorf(
+						"rule %d: %s differs between %s and %s; align server versions and run `airlock exports sync --write`",
+						i+1,
+						downstream.Name,
+						servers[0],
+						server,
+					)
 				}
 			}
 			schema := closedSchema(downstream.InputSchema)
@@ -361,15 +391,16 @@ func ExpandRules(rules []Rule, lock *Lock, explicit map[string]bool) ([]Tool, er
 				description = downstream.Name
 			}
 			impact := rule.Impact
-			if rule.Risk == "write" && impact == "" {
+			if rule.Access == "write" && impact == "" {
 				first, _, _ := strings.Cut(description, "\n")
 				impact = fmt.Sprintf("Runs %s on %s: %s", downstream.Name, rule.Upstream, truncate(first, 200))
 			}
 			tools = append(tools, Tool{
 				Name: name, Description: description, Upstream: servers[0], Tool: downstream.Name, Route: rule.RouteByArg,
-				Risk: rule.Risk, Scope: rule.Scope, Approval: rule.Approval, Impact: impact, Roles: rule.Roles, Tenants: rule.Tenants,
+				Access: rule.Access, Scope: rule.Scope, Approval: rule.Approval, Impact: impact, Roles: rule.Roles, Tenants: rule.Tenants,
 				Timeout: rule.Timeout, Retries: rule.Retries, Concurrency: rule.Concurrency, Rate: rule.Rate,
-				MaxBytes: rule.MaxBytes, MaxLines: rule.MaxLines, MaxTokens: rule.MaxTokens, RedactFields: rule.RedactFields, Canonical: rule.Canonical, SecretRef: rule.SecretRef,
+				MaxBytes: rule.MaxBytes, MaxLines: rule.MaxLines, CacheSeconds: rule.CacheSeconds, MaxTokens: rule.MaxTokens,
+				RedactFields: rule.RedactFields, Canonical: rule.Canonical, SecretRef: rule.SecretRef,
 				DryRunTool: rule.DryRunTool, DryRunArgs: rule.DryRunArgs, StatusTool: rule.StatusTool,
 				ParamLocks: rule.ParamLocks, ParamLockMode: rule.ParamLockMode,
 				InputSchema: schema, SchemaSHA256: downstream.SHA256,
@@ -389,14 +420,21 @@ func routedSchema(schema map[string]any, route *RouteByArg) (map[string]any, err
 	}
 	existing, collides := properties[route.Arg].(map[string]any)
 	if collides && route.Strip {
-		return nil, fmt.Errorf("routing argument %q is also a downstream argument; set strip: false to forward it", route.Arg)
+		return nil, fmt.Errorf(
+			"routing argument %q is also a downstream argument; set strip: false to forward it",
+			route.Arg,
+		)
 	}
 	keys := slices.Sorted(maps.Keys(route.Targets))
 	enum := make([]any, len(keys))
 	for i, k := range keys {
 		enum[i] = k
 	}
-	property := map[string]any{"type": "string", "enum": enum, "description": "Target to run against: " + strings.Join(keys, ", ") + "."}
+	property := map[string]any{
+		"type":        "string",
+		"enum":        enum,
+		"description": "Target to run against: " + strings.Join(keys, ", ") + ".",
+	}
 	if description, ok := existing["description"].(string); ok && description != "" {
 		property["description"] = description
 	}

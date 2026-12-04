@@ -81,6 +81,14 @@ const (
 	defaultMaxConcurrency   = 32
 	defaultSchemaCheck      = 30 * time.Second
 	defaultMaxResponseBytes = 16 << 20
+	// controlTimeout bounds gateway-initiated requests to a downstream
+	// (closing a session, schema checks) that no caller is waiting on.
+	controlTimeout = 15 * time.Second
+	// backoffBase is the first retry or reconnect delay; it doubles each time.
+	backoffBase = 100 * time.Millisecond
+	// terminateGrace lets a stdio server exit after stdin closes before it
+	// is killed.
+	terminateGrace = 250 * time.Millisecond
 )
 
 func NewMCP(settings Upstream) *MCP {
@@ -239,7 +247,7 @@ func (s *MCP) DryRun(ctx context.Context, call *broker.Call, lease broker.Secret
 	}
 	response, err := s.Call(ctx, tool, args)
 	if err != nil || response == nil || response.IsError {
-		return "", &broker.Rejection{Outcome: "downstream_error", Message: "dry run failed", Err: err}
+		return "", &broker.Rejection{Outcome: broker.OutcomeDownstreamError, Message: "dry run failed", Err: err}
 	}
 	return resultText(response), nil
 }
@@ -306,7 +314,10 @@ func resultText(response *mcp.CallToolResult) string {
 // CheckBinding reports whether this server can serve binding.
 func (s *MCP) CheckBinding(binding broker.BindingMeta) error {
 	if binding.SecretRef != "" && s.Settings.Transport != "http" {
-		return fmt.Errorf("%s: secretRef needs an HTTP MCP server; stdio servers get credentials only at start", binding.Name)
+		return fmt.Errorf(
+			"%s: secretRef needs an HTTP MCP server; stdio servers get credentials only at start",
+			binding.Name,
+		)
 	}
 	return nil
 }
@@ -320,13 +331,25 @@ func (s *MCP) forward(ctx context.Context, call *broker.Call) (*broker.Result, e
 	}
 	response, err := s.Call(ctx, call.Binding.Downstream, call.Binding.DownstreamArgs(call.Args))
 	if errors.Is(err, ErrCircuitOpen) {
-		return nil, &broker.Rejection{Outcome: "circuit_open", Message: "downstream temporarily unavailable", Err: err}
+		return nil, &broker.Rejection{
+			Outcome: broker.OutcomeCircuitOpen,
+			Message: "downstream temporarily unavailable",
+			Err:     err,
+		}
 	}
 	if errors.Is(err, ErrSchemaDrift) {
-		return nil, &broker.Rejection{Outcome: "schema_paused", Message: "downstream tool paused after schema change", Err: err}
+		return nil, &broker.Rejection{
+			Outcome: broker.OutcomeSchemaPaused,
+			Message: "downstream tool paused after schema change",
+			Err:     err,
+		}
 	}
 	if err != nil || response == nil || response.IsError {
-		return nil, &broker.Rejection{Outcome: "downstream_error", Message: "downstream tool failed", Err: err}
+		return nil, &broker.Rejection{
+			Outcome: broker.OutcomeDownstreamError,
+			Message: "downstream tool failed",
+			Err:     err,
+		}
 	}
 	result := &broker.Result{Data: response.StructuredContent}
 	for _, content := range response.Content {
@@ -340,7 +363,11 @@ func (s *MCP) forward(ctx context.Context, call *broker.Call) (*broker.Result, e
 func (s *MCP) readResource(ctx context.Context, call *broker.Call) (*broker.Result, error) {
 	session, err := s.connect(ctx)
 	if err != nil {
-		return nil, &broker.Rejection{Outcome: "downstream_error", Message: "downstream resource failed", Err: err}
+		return nil, &broker.Rejection{
+			Outcome: broker.OutcomeDownstreamError,
+			Message: "downstream resource failed",
+			Err:     err,
+		}
 	}
 	uri, _ := call.Args["uri"].(string)
 	response, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
@@ -348,7 +375,11 @@ func (s *MCP) readResource(ctx context.Context, call *broker.Call) (*broker.Resu
 		if s.broken(err) {
 			s.invalidate(session, err)
 		}
-		return nil, &broker.Rejection{Outcome: "downstream_error", Message: "downstream resource failed", Err: err}
+		return nil, &broker.Rejection{
+			Outcome: broker.OutcomeDownstreamError,
+			Message: "downstream resource failed",
+			Err:     err,
+		}
 	}
 	result := &broker.Result{}
 	for _, content := range response.Contents {
@@ -362,7 +393,11 @@ func (s *MCP) readResource(ctx context.Context, call *broker.Call) (*broker.Resu
 func (s *MCP) getPrompt(ctx context.Context, call *broker.Call) (*broker.Result, error) {
 	session, err := s.connect(ctx)
 	if err != nil {
-		return nil, &broker.Rejection{Outcome: "downstream_error", Message: "downstream prompt failed", Err: err}
+		return nil, &broker.Rejection{
+			Outcome: broker.OutcomeDownstreamError,
+			Message: "downstream prompt failed",
+			Err:     err,
+		}
 	}
 	args := map[string]string{}
 	for k, v := range call.Args {
@@ -375,7 +410,11 @@ func (s *MCP) getPrompt(ctx context.Context, call *broker.Call) (*broker.Result,
 		if s.broken(err) {
 			s.invalidate(session, err)
 		}
-		return nil, &broker.Rejection{Outcome: "downstream_error", Message: "downstream prompt failed", Err: err}
+		return nil, &broker.Rejection{
+			Outcome: broker.OutcomeDownstreamError,
+			Message: "downstream prompt failed",
+			Err:     err,
+		}
 	}
 	result := &broker.Result{}
 	for _, message := range response.Messages {

@@ -17,12 +17,12 @@ components:
     bearer:
       type: http
       scheme: bearer
-      description: Reviewer token, OIDC token with the approver/admin role, or admin token.
+      description: Reviewer token, OIDC token with the approver/admin role, or admin token; /access takes any OIDC token.
     consoleSession:
       type: apiKey
       in: cookie
       name: airlock_ui_session
-      description: "serve --ui with oidc.uiClientId only: encrypted HttpOnly session from /ui/auth/callback; carries an OIDC access token that is checked exactly like a bearer token. Not accepted on /mcp."
+      description: "serve --ui with oidc.ui only: encrypted HttpOnly session from /ui/auth/callback; carries an OIDC access token that is checked exactly like a bearer token. Not accepted on /mcp."
   parameters:
     PlanID:
       name: id
@@ -112,7 +112,7 @@ paths:
         - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 100}}
       responses:
         "200":
-          description: Plans, oldest first
+          description: Newest matching plans (up to limit), oldest first
           content: {application/json: {schema: {type: object, properties: {plans: {type: array, items: {$ref: "#/components/schemas/Plan"}}}}}}
         "400": {$ref: "#/components/responses/Invalid"}
         "401": {description: Not a reviewer}
@@ -172,26 +172,6 @@ paths:
         "200":
           description: Windows with their effective state (pending, active, revoked, expired)
           content: {application/json: {schema: {type: object, properties: {grants: {type: array, items: {$ref: "#/components/schemas/Grant"}}}}}}
-    post:
-      summary: Request a time-boxed write window; a second reviewer must approve it
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [subject, environment, ttlSeconds, reason]
-              properties:
-                subject: {type: string, maxLength: 128, description: Agent subject the window is for}
-                environment: {type: string, maxLength: 64}
-                namespaces: {type: array, maxItems: 32, items: {type: string, maxLength: 253}}
-                upstreams: {type: array, maxItems: 32, items: {type: string, maxLength: 64}}
-                ttlSeconds: {type: integer, minimum: 60, maximum: 86400, description: "Capped by approval.jitMaxSeconds (default 14400)"}
-                reason: {type: string, minLength: 1, maxLength: 500}
-      responses:
-        "201": {description: Requested, content: {application/json: {schema: {type: object, properties: {id: {type: string, format: uuid}}}}}}
-        "409": {description: "No namespaces or upstreams, missing reason, or ttl out of range"}
   /grants/{id}/approve:
     parameters: [{$ref: "#/components/parameters/PlanID"}]
     post:
@@ -205,9 +185,66 @@ paths:
   /grants/{id}/revoke:
     parameters: [{$ref: "#/components/parameters/PlanID"}]
     post:
-      summary: End a pending or active window now
+      summary: End a pending or active window now (reviewer)
       responses:
         "204": {description: Revoked}
+        "409": {description: Window already ended}
+  /access/options:
+    get:
+      summary: What the caller may request in a JIT window, derived from configuration and its own limits
+      description: Any OIDC user (bearer or console session); no reviewer role needed.
+      security: [{bearer: []}, {consoleSession: []}]
+      responses:
+        "200":
+          description: Choices for the request form
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subject: {type: string, description: The caller; windows are always for it}
+                  environments: {type: array, items: {type: string}}
+                  upstreams: {type: array, items: {type: string}, description: Upstreams behind write tools the caller can see}
+                  namespaces: {type: array, items: {type: string}, description: "Allowed namespaces, or suggestions when namespacesOpen"}
+                  namespacesOpen: {type: boolean, description: "No namespace limit: any RFC 1123 label is accepted"}
+                  maxTtlSeconds: {type: integer}
+  /access:
+    get:
+      summary: The caller's own JIT windows, newest first
+      security: [{bearer: []}, {consoleSession: []}]
+      responses:
+        "200":
+          description: Windows with their effective state
+          content: {application/json: {schema: {type: object, properties: {grants: {type: array, items: {$ref: "#/components/schemas/Grant"}}}}}}
+    post:
+      summary: Request a time-boxed write window for the caller itself; another reviewer must approve it
+      security: [{bearer: []}, {consoleSession: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [environment, ttlSeconds, reason]
+              properties:
+                environment: {type: string, maxLength: 64, description: One of /access/options environments}
+                namespaces: {type: array, maxItems: 32, items: {type: string, maxLength: 253}}
+                upstreams: {type: array, maxItems: 32, items: {type: string, maxLength: 64}}
+                ttlSeconds: {type: integer, minimum: 60, maximum: 86400, description: "At most maxTtlSeconds (approval.jitMaxSeconds, default 14400)"}
+                reason: {type: string, minLength: 1, maxLength: 500}
+      responses:
+        "201": {description: Requested, content: {application/json: {schema: {type: object, properties: {id: {type: string, format: uuid}}}}}}
+        "400": {description: "Body does not match the contract (including a `subject` field)"}
+        "409": {description: "A value outside /access/options, no namespaces or upstreams, missing reason, or ttl out of range"}
+  /access/{id}/revoke:
+    parameters: [{$ref: "#/components/parameters/PlanID"}]
+    post:
+      summary: Withdraw one of the caller's own pending or active windows
+      security: [{bearer: []}, {consoleSession: []}]
+      responses:
+        "204": {description: Withdrawn}
+        "404": {description: No such window of the caller}
         "409": {description: Window already ended}
   /admin/snapshot:
     get:
@@ -218,7 +255,7 @@ paths:
           content: {application/json: {schema: {type: object, properties: {version: {type: string}, loaded: {type: string, format: date-time}, tools: {type: array, items: {type: string}}, policy_version: {type: string}}}}}
   /ui/auth/login:
     get:
-      summary: Start console SSO (serve --ui with oidc.uiClientId; 404 otherwise)
+      summary: Start console SSO (serve --ui with oidc.ui; 404 otherwise)
       responses:
         "302": {description: "Redirect to the IdP authorization_endpoint with PKCE S256, state and nonce; sets the encrypted airlock_ui_login transaction cookie (10 min, SameSite=Lax)"}
         "404": {description: Console or SSO not enabled}
@@ -259,7 +296,7 @@ paths:
         "200": {description: "Newest matching events, oldest first: {events: [...]}"}
         "400": {description: Query does not match the contract}
         "401": {description: Missing or invalid admin token}
-        "501": {description: No local auditFile is configured}
+        "501": {description: No local audit.file is configured}
   /admin/status:
     get:
       summary: Upstream health, circuit breakers, drift pauses, lock version and scrubbed stdio stderr tails (airlock status)

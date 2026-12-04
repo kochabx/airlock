@@ -104,11 +104,19 @@ func newLarkRig(t *testing.T, quorum int) (*larkRig, Plan) {
 	t.Helper()
 	r := &larkRig{api: &fakeLark{}, trail: &strings.Builder{}, key: []byte("12345678901234567890")}
 	r.lark = &Lark{API: r.api, ReceiveIDType: "chat_id", ReceiveID: "oc_1",
-		Reviewers: map[string]Reviewer{"ou_alice": {Subject: "alice", Roles: []string{"sre"}}, "ou_bob": {Subject: "bob", Roles: []string{"sre"}}},
-		Audit:     &audit.JSONL{Writer: lockedWriter{b: r.trail}}}
+		Lookup: func(_ context.Context, openID string) (Reviewer, bool) {
+			reviewer, ok := map[string]Reviewer{
+				"ou_alice": {Subject: "alice", Roles: []string{"sre"}},
+				"ou_bob":   {Subject: "bob", Roles: []string{"sre"}},
+			}[openID]
+			return reviewer, ok
+		},
+		Audit: &audit.JSONL{Writer: lockedWriter{b: r.trail}}}
 	r.store = Notifying{Store: NewMemory(), Notifiers: []Notifier{r.lark}}
 	r.lark.Store = r.store
-	totp := &TOTP{Secrets: map[string][]byte{"alice": r.key, "bob": r.key}, Require: true, Replay: &MemoryReplay{}}
+	totp := &TOTP{Lookup: func(_ context.Context, subject string) ([]byte, error) {
+		return map[string][]byte{"alice": r.key, "bob": r.key}[subject], nil
+	}, Replay: &MemoryReplay{}}
 	r.lark.Desk = Desk{Store: r.store, TOTP: totp, OnApproved: func(string) { r.execute.Add(1) }}
 	plan, err := r.store.Create(Plan{Owner: "sre-bot", Tool: "k8s.scale", Impact: "Scale orders", NeedsApproval: true, Quorum: quorum, Expires: time.Now().Add(time.Hour)})
 	if err != nil {

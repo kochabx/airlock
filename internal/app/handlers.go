@@ -34,6 +34,9 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 	if !reflect.DeepEqual(next.Plugins, gw.cfg.Plugins) {
 		return nil, errors.New("plugin changes require a restart")
 	}
+	if !reflect.DeepEqual(next.Secrets, gw.cfg.Secrets) || !reflect.DeepEqual(next.OIDC, gw.cfg.OIDC) {
+		return nil, errors.New("credential provider or OIDC changes require a restart")
+	}
 	applied, _, err := ApplyPlugins(next)
 	if err != nil {
 		return nil, err
@@ -45,50 +48,77 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 	return &controlplane.Snapshot[*runtime]{Value: rt, Version: rt.catalog.Version(), Loaded: time.Now()}, nil
 }
 
-func (gw *Gateway) lookup(kind, name string) (exports.Binding, bool) {
-	return gw.rt().lookup(kind, name)
+func (gw *Gateway) limits(ctx context.Context, kind, name string) egress.Limits {
+	b, _ := gw.callRuntime(ctx).lookup(kind, name)
+	return egress.Limits{
+		MaxBytes:  b.Limits.MaxBytes,
+		MaxLines:  b.Limits.MaxLines,
+		MaxTokens: b.Limits.MaxTokens,
+		Fields:    b.Limits.RedactFields,
+	}
 }
 
-func (gw *Gateway) limits(kind, name string) egress.Limits {
-	b, _ := gw.lookup(kind, name)
-	return egress.Limits{MaxBytes: b.Limits.MaxBytes, MaxLines: b.Limits.MaxLines, MaxTokens: b.Limits.MaxTokens, Fields: b.Limits.RedactFields}
+type callRuntimeKey struct{}
+
+func (gw *Gateway) pinRuntime(next broker.Handler) broker.Handler {
+	return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
+		return next(context.WithValue(ctx, callRuntimeKey{}, gw.rt()), call)
+	}
 }
 
-func (gw *Gateway) toolRate(name string) int {
-	b, _ := gw.lookup(exports.KindTool, name)
+func (gw *Gateway) cacheReads(next broker.Handler) broker.Handler {
+	return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
+		return gw.callRuntime(ctx).readCache.Middleware()(next)(ctx, call)
+	}
+}
+
+func (gw *Gateway) toolRate(ctx context.Context, name string) int {
+	b, _ := gw.callRuntime(ctx).lookup(exports.KindTool, name)
 	return b.Limits.Rate
 }
 
-// control returns the binding's prebuilt execution control: one map read,
+// callControl returns the binding's prebuilt execution control: one map read,
 // no allocation, and controls of old runtimes are collected with them.
-func (gw *Gateway) control(name string) *connector.Control {
-	if c, ok := gw.rt().controls[name]; ok {
+func (gw *Gateway) callControl(ctx context.Context, name string) *connector.Control {
+	if c, ok := gw.callRuntime(ctx).controls[name]; ok {
 		return c.Control
 	}
 	return nil
 }
 
 // revalidate checks arguments again after policy forced some of them.
-func (gw *Gateway) revalidate(call *broker.Call) error {
-	b, ok := gw.lookup(call.Kind, call.Binding.Name)
+func (gw *Gateway) revalidate(ctx context.Context, call *broker.Call) error {
+	b, ok := gw.callRuntime(ctx).lookup(call.Kind, call.Binding.Name)
 	if !ok {
 		return errors.New("binding disappeared")
 	}
 	return b.Validate(call.Args)
 }
 
-func (gw *Gateway) secretRef(call *broker.Call) string {
+func (gw *Gateway) callRuntime(ctx context.Context) *runtime {
+	if rt, ok := ctx.Value(callRuntimeKey{}).(*runtime); ok {
+		return rt
+	}
+	return gw.rt()
+}
+
+func (gw *Gateway) secretRef(ctx context.Context, call *broker.Call) string {
 	if call.Binding.SecretRef != "" {
 		return call.Binding.SecretRef
 	}
-	return gw.rt().upstreams[call.Binding.Connector].SecretRef
+	return gw.callRuntime(ctx).upstreams[call.Binding.Connector].SecretRef
 }
 
 // withLease acquires the call's credentials for the duration of f only.
 func (gw *Gateway) withLease(ctx context.Context, call *broker.Call, f func(broker.SecretLease) error) error {
-	lease, err := gw.Secrets.Lease(ctx, call.Principal, gw.secretRef(call))
+	lease, err := gw.Secrets.Lease(ctx, call.Principal, gw.secretRef(ctx, call))
 	if err != nil {
-		return &broker.Rejection{Outcome: "rejected", Reason: "secret_unavailable", Message: "credentials for this backend are unavailable", Err: err}
+		return &broker.Rejection{
+			Outcome: broker.OutcomeRejected,
+			Reason:  "secret_unavailable",
+			Message: "credentials for this backend are unavailable",
+			Err:     err,
+		}
 	}
 	defer func() {
 		if err := lease.Release(context.WithoutCancel(ctx)); err != nil {
@@ -100,32 +130,32 @@ func (gw *Gateway) withLease(ctx context.Context, call *broker.Call, f func(brok
 
 func (gw *Gateway) terminal(ctx context.Context, call *broker.Call) (*broker.Result, error) {
 	var result *broker.Result
-	rt := gw.rt()
+	rt := gw.callRuntime(ctx)
 	err := gw.withLease(ctx, call, func(lease broker.SecretLease) error {
 		var err error
 		if call.Executing {
 			w, ok := rt.writers[call.Binding.Connector]
 			if !ok {
-				return broker.Reject("rejected", "backend cannot execute writes")
+				return broker.Reject(broker.OutcomeRejected, "backend cannot execute writes")
 			}
 			result, err = w.Execute(ctx, call, lease)
 		} else {
 			r, ok := rt.readers[call.Binding.Connector]
 			if !ok {
-				return broker.Reject("rejected", "backend cannot serve reads")
+				return broker.Reject(broker.OutcomeRejected, "backend cannot serve reads")
 			}
 			result, err = r.Invoke(ctx, call, lease)
 		}
 		return err
 	})
-	if broker.Outcome(result, err) == "schema_paused" {
+	if broker.Outcome(result, err) == broker.OutcomeSchemaPaused {
 		gw.logger.Warn("downstream tool paused after schema drift", "tool", call.Binding.Name)
 	}
 	return result, err
 }
 
 func (gw *Gateway) dryRun(ctx context.Context, call *broker.Call) (string, error) {
-	runner, ok := gw.rt().writers[call.Binding.Connector].(broker.DryRunner)
+	runner, ok := gw.callRuntime(ctx).writers[call.Binding.Connector].(broker.DryRunner)
 	if !ok {
 		return "", errors.New("backend cannot preview changes")
 	}
@@ -151,15 +181,16 @@ func (gw *Gateway) dryRun(ctx context.Context, call *broker.Call) (string, error
 
 // status asks the connector that ran a plan how its execution ended.
 func (gw *Gateway) status(ctx context.Context, plan approval.Plan) (approval.State, error) {
-	if source, ok := gw.rt().writers[plan.Connector].(*connector.MCP); ok {
-		b, found := gw.lookup(exports.KindTool, plan.Tool)
+	rt := gw.rt()
+	if source, ok := rt.writers[plan.Connector].(*connector.MCP); ok {
+		b, found := rt.lookup(exports.KindTool, plan.Tool)
 		if !found || b.Meta.StatusTool == "" || plan.ExecutionID == "" {
 			return "", errors.New("execution status unavailable")
 		}
 		state, err := source.StatusVia(ctx, b.Meta.StatusTool, plan.ExecutionID)
 		return approval.State(state), err
 	}
-	checker, ok := gw.rt().writers[plan.Connector].(broker.StatusChecker)
+	checker, ok := rt.writers[plan.Connector].(broker.StatusChecker)
 	if !ok || plan.ExecutionID == "" {
 		return "", errors.New("execution status unavailable")
 	}

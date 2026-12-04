@@ -21,8 +21,10 @@ import (
 func approvalCommand() *cobra.Command {
 	var base, tokenEnv, caFile string
 	root := &cobra.Command{Use: "approval", Short: "Review plans through the gateway's Headless API"}
-	root.PersistentFlags().StringVar(&base, "url", os.Getenv("AIRLOCK_URL"), "Gateway management base URL: the adminListen address when set (or AIRLOCK_URL)")
-	root.PersistentFlags().StringVar(&tokenEnv, "token-env", "AIRLOCK_REVIEWER_TOKEN", "Environment variable holding the reviewer token")
+	root.PersistentFlags().
+		StringVar(&base, "url", os.Getenv("AIRLOCK_URL"), "Gateway management base URL: the adminListen address when set (or AIRLOCK_URL)")
+	root.PersistentFlags().
+		StringVar(&tokenEnv, "token-env", "AIRLOCK_REVIEWER_TOKEN", "Environment variable holding the reviewer token")
 	root.PersistentFlags().StringVar(&caFile, "ca-file", "", "CA bundle for the gateway's TLS certificate")
 
 	call := func(cmd *cobra.Command, method, path string, body any) ([]byte, error) {
@@ -70,7 +72,18 @@ func approvalCommand() *cobra.Command {
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
 			fmt.Fprintln(w, "ID\tSTATE\tTOOL\tOWNER\tAPPROVALS\tEXPIRES\tIMPACT")
 			for _, p := range body.Plans {
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d/%d\t%s\t%s\n", p.ID, p.State, p.Tool, p.Owner, len(p.Approvals), max(1, p.Quorum), p.Expires.Local().Format(time.DateTime), p.Impact)
+				fmt.Fprintf(
+					w,
+					"%s\t%s\t%s\t%s\t%d/%d\t%s\t%s\n",
+					p.ID,
+					p.State,
+					p.Tool,
+					p.Owner,
+					len(p.Approvals),
+					max(1, p.Quorum),
+					p.Expires.Local().Format(time.DateTime),
+					p.Impact,
+				)
 			}
 			return w.Flush()
 		},
@@ -156,14 +169,19 @@ func approvalCommand() *cobra.Command {
 // grantCommand manages JIT access windows.
 func grantCommand(call func(cmd *cobra.Command, method, path string, body any) ([]byte, error)) *cobra.Command {
 	grant := &cobra.Command{Use: "grant", Short: "Time-boxed write windows that waive per-call approval (JIT access)"}
-	var subject, environment, reason string
+	var environment, reason string
 	var namespaces, servers []string
 	var ttl time.Duration
 	request := &cobra.Command{
-		Use: "request", Short: "Request a window; a second reviewer must approve it", Args: cobra.NoArgs,
+		Use: "request", Short: "Request a window for yourself (OIDC token); a reviewer must approve it", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			raw, err := call(cmd, http.MethodPost, "/grants", map[string]any{"subject": subject, "environment": environment,
-				"namespaces": namespaces, "upstreams": servers, "ttlSeconds": int(ttl.Seconds()), "reason": reason})
+			raw, err := call(
+				cmd,
+				http.MethodPost,
+				"/access",
+				map[string]any{"environment": environment,
+					"namespaces": namespaces, "upstreams": servers, "ttlSeconds": int(ttl.Seconds()), "reason": reason},
+			)
 			if err != nil {
 				return err
 			}
@@ -177,13 +195,12 @@ func grantCommand(call func(cmd *cobra.Command, method, path string, body any) (
 			return err
 		},
 	}
-	request.Flags().StringVar(&subject, "subject", "", "Agent subject the window is for")
 	request.Flags().StringVar(&environment, "env", "", "Environment the window covers")
 	request.Flags().StringSliceVar(&namespaces, "namespace", nil, "Namespace in scope (repeatable)")
 	request.Flags().StringSliceVar(&servers, "upstream", nil, "Upstream in scope (repeatable)")
 	request.Flags().DurationVar(&ttl, "ttl", time.Hour, "Window length")
 	request.Flags().StringVar(&reason, "reason", "", "Incident or ticket reference")
-	for _, name := range []string{"subject", "env", "reason"} {
+	for _, name := range []string{"env", "reason"} {
 		_ = request.MarkFlagRequired(name)
 	}
 	var totp string
@@ -238,7 +255,17 @@ func grantCommand(call func(cmd *cobra.Command, method, path string, body any) (
 			fmt.Fprintln(w, "ID\tSTATE\tSUBJECT\tENV\tSCOPE\tEXPIRES\tREASON")
 			for _, g := range body.Grants {
 				scope := strings.Join(append(slices.Clone(g.Namespaces), g.Upstreams...), ",")
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", g.ID, g.State, g.Subject, g.Environment, scope, g.Expires.Local().Format(time.DateTime), g.Reason)
+				fmt.Fprintf(
+					w,
+					"%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+					g.ID,
+					g.State,
+					g.Subject,
+					g.Environment,
+					scope,
+					g.Expires.Local().Format(time.DateTime),
+					g.Reason,
+				)
 			}
 			return w.Flush()
 		},

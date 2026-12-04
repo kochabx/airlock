@@ -84,7 +84,10 @@ func (p Plan) ApprovedBy() []string {
 // Hash binds a plan to its tool, canonical arguments, target and policy version,
 // so any drift between approval and execution invalidates it.
 func Hash(tool string, args map[string]any, target, policyVersion string) (string, error) {
-	raw, err := json.Marshal(map[string]any{"tool": tool, "args": args, "target": target, "policy_version": policyVersion}, json.Deterministic(true))
+	raw, err := json.Marshal(
+		map[string]any{"tool": tool, "args": args, "target": target, "policy_version": policyVersion},
+		json.Deterministic(true),
+	)
 	if err != nil {
 		return "", err
 	}
@@ -107,7 +110,8 @@ type Filter struct {
 }
 
 func (f Filter) match(p Plan) bool {
-	return (f.State == "" || p.State == f.State) && (f.Owner == "" || p.Owner == f.Owner) && (f.Tool == "" || p.Tool == f.Tool)
+	return (f.State == "" || p.State == f.State) && (f.Owner == "" || p.Owner == f.Owner) &&
+		(f.Tool == "" || p.Tool == f.Tool)
 }
 
 func (f Filter) limit() int {
@@ -133,7 +137,8 @@ type Store interface {
 	Complete(id string, state State, executionID string, result any) error
 	// Resolve settles an Unknown plan after reconciliation.
 	Resolve(id string, state State, executionID string) error
-	// List returns plans matching every non-empty filter field, oldest first.
+	// List returns the newest plans matching every non-empty filter field
+	// (at most the filter limit), ordered oldest first.
 	List(filter Filter) ([]Plan, error)
 	// Abort fails an approved plan that background execution could not
 	// start (policy changed, plan drift); nothing ran downstream.
@@ -160,7 +165,8 @@ func review(plan *Plan, reviewer Reviewer, now time.Time) error {
 	if reviewer.Subject == plan.Owner {
 		return ErrSelfReview
 	}
-	if len(plan.ApproverRoles) > 0 && !slices.ContainsFunc(reviewer.Roles, func(r string) bool { return slices.Contains(plan.ApproverRoles, r) }) {
+	if len(plan.ApproverRoles) > 0 &&
+		!slices.ContainsFunc(reviewer.Roles, func(r string) bool { return slices.Contains(plan.ApproverRoles, r) }) {
 		return ErrRole
 	}
 	if slices.Contains(plan.ApprovedBy(), reviewer.Subject) {
@@ -185,6 +191,12 @@ func breakGlass(plan *Plan, reviewer Reviewer, reason string, now time.Time) err
 	return nil
 }
 
+// expiredAt reports whether a plan that has not started running is past its
+// expiry; listings show it as Expired before the sweep records it.
+func expiredAt(p Plan, now time.Time) bool {
+	return !p.State.Claimed() && p.State != Rejected && !now.Before(p.Expires)
+}
+
 func claimable(plan Plan, owner, hash string) error {
 	if plan.Owner != owner || plan.Hash != hash {
 		return errors.New("plan does not match the request")
@@ -205,7 +217,13 @@ func abort(p *Plan, result any) error {
 
 func finalState(state State) bool { return state == Succeeded || state == Failed || state == Unknown }
 
-const capacity = 4096
+const (
+	capacity  = 4096
+	retention = 24 * time.Hour // finished plans and grants outlive their expiry this long
+	// queryTimeout bounds one SQL statement; sweepTimeout a bulk cleanup.
+	queryTimeout = 5 * time.Second
+	sweepTimeout = 10 * time.Second
+)
 
 type Memory struct {
 	mu    sync.Mutex
@@ -220,7 +238,11 @@ func (m *Memory) Create(plan Plan) (Plan, error) {
 	defer m.mu.Unlock()
 	now := time.Now()
 	for id, p := range m.plans {
-		if now.After(p.Expires) && !p.State.Claimed() {
+		// Unstarted plans go once expired; finished ones are kept a day for
+		// plan_status and review, like the SQL store. Executing and Unknown
+		// plans stay until reconciled.
+		if (now.After(p.Expires) && !p.State.Claimed()) ||
+			((p.State == Succeeded || p.State == Failed) && now.Sub(p.Expires) > retention) {
 			delete(m.plans, id)
 		}
 	}
@@ -360,17 +382,18 @@ func (m *Memory) List(filter Filter) ([]Plan, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []Plan
-	for id := range m.plans {
-		_, _ = m.active(id) // marks expired plans
-	}
+	now := time.Now()
 	for _, p := range m.plans {
+		if expiredAt(p, now) {
+			p.State = Expired // the sweep records the transition later
+		}
 		if filter.match(p) {
 			out = append(out, p)
 		}
 	}
 	slices.SortFunc(out, func(a, b Plan) int { return a.Created.Compare(b.Created) })
 	if len(out) > filter.limit() {
-		out = out[:filter.limit()]
+		out = out[len(out)-filter.limit():]
 	}
 	return out, nil
 }

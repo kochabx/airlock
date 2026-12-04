@@ -24,7 +24,8 @@ func planHash(call *broker.Call, policyVersion string) (string, error) {
 }
 
 func planTTL(call *broker.Call) time.Duration {
-	if seconds := call.Decision.Obligations.PlanTTLSeconds; seconds > 0 && time.Duration(seconds)*time.Second < defaultTTL {
+	if seconds := call.Decision.Obligations.PlanTTLSeconds; seconds > 0 &&
+		time.Duration(seconds)*time.Second < defaultTTL {
 		return time.Duration(seconds) * time.Second
 	}
 	return defaultTTL
@@ -39,8 +40,12 @@ func (e Engine) CreatePlan(_ context.Context, call *broker.Call, dryRunDiff stri
 	plan, err := e.Store.Create(Plan{
 		TraceID: call.TraceID, Owner: call.Principal.Subject, Tool: call.Binding.Name, Impact: call.Binding.Impact, Args: call.Args,
 		Hash: hash, PolicyVersion: call.Decision.PolicyVersion, Expires: call.Timestamp.Add(planTTL(call)),
-		NeedsApproval: call.Decision.Kind == broker.DecisionRequireApproval || o.ApprovalQuorum > 1 || len(o.ApproverRoles) > 0,
-		Quorum:        max(1, o.ApprovalQuorum), ApproverRoles: o.ApproverRoles, DryRun: dryRunDiff, Connector: call.Binding.Connector,
+		NeedsApproval: call.Decision.Kind == broker.DecisionRequireApproval || o.ApprovalQuorum > 1 ||
+			len(o.ApproverRoles) > 0,
+		Quorum: max(
+			1,
+			o.ApprovalQuorum,
+		), ApproverRoles: o.ApproverRoles, DryRun: dryRunDiff, Connector: call.Binding.Connector,
 		Requester: requester(call.Principal),
 	})
 	return plan.ID, err
@@ -77,20 +82,21 @@ func Load(store Store) broker.Middleware {
 				ID string `json:"plan_id"`
 			}
 			if err := json.Unmarshal(call.RawArgs, &request, json.RejectUnknownMembers(true)); err != nil {
-				return nil, broker.Deny("rejected", "invalid_plan", "invalid plan ID")
+				return nil, broker.Deny(broker.OutcomeRejected, "invalid_plan", "invalid plan ID")
 			}
 			if _, err := uuid.Parse(request.ID); err != nil {
-				return nil, broker.Deny("rejected", "invalid_plan", "invalid plan ID")
+				return nil, broker.Deny(broker.OutcomeRejected, "invalid_plan", "invalid plan ID")
 			}
 			plan, err := store.Get(request.ID)
 			if err != nil || plan.Owner != call.Principal.Subject {
-				return nil, broker.Deny("rejected", "invalid_plan", "plan unavailable")
+				return nil, broker.Deny(broker.OutcomeRejected, "invalid_plan", "plan unavailable")
 			}
 			if call.Name == broker.PlanStatusTool {
 				call.PlanID = plan.ID
 				return &broker.Result{Data: Status(plan), Trusted: true}, nil
 			}
-			call.PlanID, call.Executing, call.Approved = plan.ID, true, plan.State == Approved || len(plan.Approvals) > 0
+			call.PlanID, call.Executing, call.Approved = plan.ID, true, plan.State == Approved ||
+				len(plan.Approvals) > 0
 			call.Name, call.Args = plan.Tool, plan.Args
 			return next(ctx, call)
 		}
@@ -107,9 +113,9 @@ func Gate(store Store, intent func(context.Context, *broker.Call) error, dryRun 
 	engine := Engine{Store: store}
 	return func(next broker.Handler) broker.Handler {
 		return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
-			if call.Risk != broker.RiskWrite {
+			if call.Access != broker.AccessWrite {
 				if call.Executing {
-					return nil, broker.Reject("rejected", "plan not authorized")
+					return nil, broker.Reject(broker.OutcomeRejected, broker.MessagePlanNotAuthorized)
 				}
 				return next(ctx, call)
 			}
@@ -125,66 +131,98 @@ func Gate(store Store, intent func(context.Context, *broker.Call) error, dryRun 
 					diff, err = dryRun(ctx, call)
 				}
 				if err != nil {
-					return nil, broker.Deny("rejected", "dry_run_unavailable", "this change requires a dry run, which failed or is not supported")
+					return nil, broker.Deny(
+						broker.OutcomeRejected,
+						"dry_run_unavailable",
+						"this change requires a dry run, which failed or is not supported",
+					)
 				}
 			}
 			id, err := engine.CreatePlan(ctx, call, diff)
 			if err != nil {
-				return nil, broker.Reject("rejected", "could not create plan")
+				return nil, broker.Reject(broker.OutcomeRejected, "could not create plan")
 			}
 			plan, err := store.Get(id)
 			if err != nil {
-				return nil, broker.Reject("rejected", "could not create plan")
+				return nil, broker.Reject(broker.OutcomeRejected, "could not create plan")
 			}
 			call.PlanID = id
-			data := map[string]any{"plan_id": id, "impact": plan.Impact, "requires_approval": plan.NeedsApproval, "approvals_required": plan.Quorum, "expires": plan.Expires}
+			data := map[string]any{
+				broker.PlanIDArg:     id,
+				"impact":             plan.Impact,
+				"requires_approval":  plan.NeedsApproval,
+				"approvals_required": plan.Quorum,
+				"expires":            plan.Expires,
+			}
 			if diff != "" {
 				data["dry_run"] = diff
 			}
-			return &broker.Result{Data: data, Trusted: true, Outcome: "planned"}, nil
+			return &broker.Result{Data: data, Trusted: true, Outcome: broker.OutcomePlanned}, nil
 		}
 	}
 }
 
-func execute(ctx context.Context, call *broker.Call, store Store, engine Engine, intent func(context.Context, *broker.Call) error, next broker.Handler) (*broker.Result, error) {
+func execute(
+	ctx context.Context,
+	call *broker.Call,
+	store Store,
+	engine Engine,
+	intent func(context.Context, *broker.Call) error,
+	next broker.Handler,
+) (*broker.Result, error) {
 	plan, err := store.Get(call.PlanID)
 	if err != nil {
-		return nil, broker.Reject("rejected", "plan unavailable")
+		return nil, broker.Reject(broker.OutcomeRejected, "plan unavailable")
 	}
 	if plan.State.Claimed() {
 		if plan.ExecutionID != "" || plan.State == Succeeded {
 			call.ExecutionID = plan.ExecutionID
-			return &broker.Result{Data: plan.Result, Trusted: true, Outcome: "already_submitted"}, nil
+			return &broker.Result{Data: plan.Result, Trusted: true, Outcome: broker.OutcomeAlreadySubmitted}, nil
 		}
-		return nil, broker.Reject("rejected", "plan already claimed")
+		return nil, broker.Reject(broker.OutcomeRejected, "plan already claimed")
 	}
-	// The current decision may demand approval the plan did not need when it was created.
+	// The current decision may demand approval the plan did not need when it
+	// was created. A break-glass approval stands in for the quorum; the plan
+	// hash below still binds it to exactly what was approved.
 	o := call.Decision.Obligations
-	needs := plan.NeedsApproval || call.Decision.Kind == broker.DecisionRequireApproval || o.ApprovalQuorum > max(1, plan.Quorum)
-	if needs && (plan.State != Approved || len(plan.Approvals) < max(1, o.ApprovalQuorum)) {
-		return nil, broker.Reject("rejected", "plan not authorized")
+	needs := plan.NeedsApproval || call.Decision.Kind == broker.DecisionRequireApproval ||
+		o.ApprovalQuorum > max(1, plan.Quorum)
+	if needs && (plan.State != Approved || (!plan.BreakGlass && len(plan.Approvals) < max(1, o.ApprovalQuorum))) {
+		return nil, &broker.Rejection{
+			Outcome: broker.OutcomeRejected,
+			Message: broker.MessagePlanNotAuthorized,
+			Err:     broker.ErrAwaitingApproval,
+		}
 	}
 	hash, err := planHash(call, call.Decision.PolicyVersion)
 	if err != nil || hash != plan.Hash {
-		return nil, broker.Deny("rejected", "plan_drift", "plan not authorized")
+		return nil, broker.Deny(broker.OutcomeRejected, "plan_drift", broker.MessagePlanNotAuthorized)
 	}
 	if err := intent(ctx, call); err != nil {
-		return nil, broker.Reject("rejected", "audit unavailable")
+		return nil, broker.Reject(broker.OutcomeRejected, "audit unavailable")
 	}
 	if err := engine.ClaimAndVerify(ctx, call.PlanID, call, call.Decision.PolicyVersion); err != nil {
-		return nil, broker.Reject("rejected", "plan cannot be claimed")
+		return nil, broker.Reject(broker.OutcomeRejected, "plan cannot be claimed")
 	}
 	result, err := next(ctx, call)
 	if err != nil {
 		// The downstream may have acted; leave the outcome for reconciliation.
 		_ = engine.Complete(ctx, call.PlanID, broker.Completion{State: string(Unknown), ExecutionID: call.ExecutionID})
 		var rejection *broker.Rejection
-		if errors.As(err, &rejection) && rejection.Outcome == "schema_paused" {
+		if errors.As(err, &rejection) && rejection.Outcome == broker.OutcomeSchemaPaused {
 			return nil, err
 		}
-		return nil, &broker.Rejection{Outcome: "launch_failed_or_unknown", Message: "execution failed or status unknown", Err: err}
+		return nil, &broker.Rejection{
+			Outcome: broker.OutcomeLaunchUnknown,
+			Message: "execution failed or status unknown",
+			Err:     err,
+		}
 	}
 	// Egress runs inside the gate, so the stored result is already filtered.
-	_ = engine.Complete(ctx, call.PlanID, broker.Completion{State: string(Succeeded), ExecutionID: call.ExecutionID, Data: result.Data})
+	_ = engine.Complete(
+		ctx,
+		call.PlanID,
+		broker.Completion{State: string(Succeeded), ExecutionID: call.ExecutionID, Data: result.Data},
+	)
 	return result, nil
 }

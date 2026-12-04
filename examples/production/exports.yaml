@@ -3,14 +3,16 @@ tools:
     description: List data sources visible to the Grafana read identity.
     upstream: grafana
     tool: list_datasources
-    risk: read
+    access: read
     scope: upstream
     inputSchema: {type: object, additionalProperties: false}
   - name: k8s.list_pods
     description: List pods in an authorized namespace.
     upstream: k8s
     tool: pods_list_in_namespace
-    risk: read
+    access: read
+    # Limited per caller by identities[].namespaces / oidc.groups.*.namespaces.
+    scope: namespace
     canonical: {kind: k8s, resource: pods, verb: list, namespaceArg: namespace}
     inputSchema:
       type: object
@@ -24,7 +26,7 @@ tools:
     description: Scale a deployment. Creates a plan; production changes need approval.
     upstream: k8s
     tool: resources_scale
-    risk: write
+    access: write
     impact: Changes the replica count of one deployment.
     roles: [sre]
     secretRef: vault:kubernetes/creds/airlock-rw#service_account_token
@@ -43,7 +45,7 @@ tools:
     description: Run a read-only diagnostic command on an inventoried host.
     upstream: ssh
     tool: run_command
-    risk: read
+    access: read
     scope: upstream
     roles: [sre]
     canonical: {kind: shell, arg: command, assetArg: host}
@@ -59,7 +61,7 @@ tools:
     description: Run one read-only SQL statement on the orders database.
     upstream: orders-db
     tool: query
-    risk: read
+    access: read
     scope: upstream
     canonical: {kind: sql, arg: sql, assetArg: database}
     inputSchema:

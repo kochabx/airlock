@@ -23,34 +23,112 @@ const (
 	levelMaximum  = 3
 )
 
-var profileLevels = map[string]int{"": levelStandard, "standard": levelStandard, "strict": levelStrict, "strict_pii_and_secrets": levelMaximum}
+var profileLevels = map[string]int{
+	"":                       levelStandard,
+	"standard":               levelStandard,
+	"strict":                 levelStrict,
+	"strict_pii_and_secrets": levelMaximum,
+}
 
 var rules = []rule{
-	{name: "pem_private_key", pattern: regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`), minLevel: levelStandard},
-	{name: "aws_access_key", pattern: regexp.MustCompile(`\b(?:AKIA|ASIA|AGPA|AIDA|AROA)[0-9A-Z]{16}\b`), minLevel: levelStandard},
+	{
+		name:     "pem_private_key",
+		pattern:  regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`),
+		minLevel: levelStandard,
+	},
+	{
+		name:     "aws_access_key",
+		pattern:  regexp.MustCompile(`\b(?:AKIA|ASIA|AGPA|AIDA|AROA)[0-9A-Z]{16}\b`),
+		minLevel: levelStandard,
+	},
 	{name: "aliyun_access_key", pattern: regexp.MustCompile(`\bLTAI[0-9A-Za-z]{12,20}\b`), minLevel: levelStandard},
 	{name: "tencent_secret_id", pattern: regexp.MustCompile(`\bAKID[0-9A-Za-z]{32}\b`), minLevel: levelStandard},
 	{name: "gcp_api_key", pattern: regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`), minLevel: levelStandard},
 	{name: "github_token", pattern: regexp.MustCompile(`\bgh[pousr]_[0-9A-Za-z]{36,}\b`), minLevel: levelStandard},
 	{name: "slack_token", pattern: regexp.MustCompile(`\bxox[abprs]-[0-9A-Za-z-]{10,}\b`), minLevel: levelStandard},
-	{name: "gitlab_token", pattern: regexp.MustCompile(`\bgl(?:pat|rt|dt|ft|ptt|cbt|imt|soat)-[0-9A-Za-z_-]{20,}\b`), minLevel: levelStandard},
+	{
+		name:     "gitlab_token",
+		pattern:  regexp.MustCompile(`\bgl(?:pat|rt|dt|ft|ptt|cbt|imt|soat)-[0-9A-Za-z_-]{20,}\b`),
+		minLevel: levelStandard,
+	},
 	{name: "vault_token", pattern: regexp.MustCompile(`\bhv[sbr]\.[0-9A-Za-z_-]{24,}\b`), minLevel: levelStandard},
-	{name: "grafana_token", pattern: regexp.MustCompile(`\b(?:glsa_[0-9A-Za-z]{32}_[0-9a-fA-F]{8}|glc_[0-9A-Za-z+/=_-]{32,})\b`), minLevel: levelStandard},
-	{name: "llm_api_key", pattern: regexp.MustCompile(`\bsk-(?:proj|ant|svcacct|admin)-[0-9A-Za-z_-]{20,}\b`), minLevel: levelStandard},
-	{name: "cookie_header", pattern: regexp.MustCompile(`(?im)^(\s*(?:set-)?cookie\s*:\s*)\S.*$`), keep: 1, minLevel: levelStandard},
-	{name: "jwt", pattern: regexp.MustCompile(`\beyJ[0-9A-Za-z_-]{8,}\.eyJ[0-9A-Za-z_-]{8,}\.[0-9A-Za-z_-]{8,}\b`), minLevel: levelStandard},
+	{
+		name:     "grafana_token",
+		pattern:  regexp.MustCompile(`\b(?:glsa_[0-9A-Za-z]{32}_[0-9a-fA-F]{8}|glc_[0-9A-Za-z+/=_-]{32,})\b`),
+		minLevel: levelStandard,
+	},
+	{
+		name:     "llm_api_key",
+		pattern:  regexp.MustCompile(`\bsk-(?:proj|ant|svcacct|admin)-[0-9A-Za-z_-]{20,}\b`),
+		minLevel: levelStandard,
+	},
+	{
+		name:     "cookie_header",
+		pattern:  regexp.MustCompile(`(?im)^(\s*(?:set-)?cookie\s*:\s*)\S.*$`),
+		keep:     1,
+		minLevel: levelStandard,
+	},
+	{
+		name:     "jwt",
+		pattern:  regexp.MustCompile(`\beyJ[0-9A-Za-z_-]{8,}\.eyJ[0-9A-Za-z_-]{8,}\.[0-9A-Za-z_-]{8,}\b`),
+		minLevel: levelStandard,
+	},
 	{name: "bearer", pattern: regexp.MustCompile(`(?i)(bearer\s+)[a-z0-9._~+/=-]+`), keep: 1, minLevel: levelStandard},
-	{name: "basic_auth", pattern: regexp.MustCompile(`(?i)(basic\s+)[a-z0-9+/=]{8,}`), keep: 1, minLevel: levelStandard},
-	{name: "dsn_password", pattern: regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^\s:/@]+:)[^\s@/]+(@)`), keep: 1, minLevel: levelStandard},
-	{name: "credential_assignment", pattern: regexp.MustCompile(`(?i)((?:token|password|passwd|pwd|secret|api[_-]?key|access[_-]?key|secret[_-]?key|authorization|credential|client[_-]?key[_-]?data|(?:set-)?cookie)s?\s*["']?\s*[:=]\s*["']?)[^\s,"'}]+`), keep: 1, minLevel: levelStandard},
+	{
+		name:     "basic_auth",
+		pattern:  regexp.MustCompile(`(?i)(basic\s+)[a-z0-9+/=]{8,}`),
+		keep:     1,
+		minLevel: levelStandard,
+	},
+	{
+		name:     "dsn_password",
+		pattern:  regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^\s:/@]+:)[^\s@/]+(@)`),
+		keep:     1,
+		minLevel: levelStandard,
+	},
+	{
+		name: "credential_assignment",
+		pattern: regexp.MustCompile(
+			`(?i)((?:token|password|passwd|pwd|secret|api[_-]?key|access[_-]?key|secret[_-]?key|authorization|credential|client[_-]?key[_-]?data|(?:set-)?cookie)s?\s*["']?\s*[:=]\s*["']?)[^\s,"'}]+`,
+		),
+		keep:     1,
+		minLevel: levelStandard,
+	},
 	{name: "cn_mobile", pattern: regexp.MustCompile(`\b(?:\+?86[- ]?)?1[3-9][0-9]{9}\b`), minLevel: levelStandard},
-	{name: "cn_id_card", pattern: regexp.MustCompile(`\b[1-9][0-9]{16}[0-9Xx]\b`), validate: validGB11643, minLevel: levelStandard},
+	{
+		name:     "cn_id_card",
+		pattern:  regexp.MustCompile(`\b[1-9][0-9]{16}[0-9Xx]\b`),
+		validate: validGB11643,
+		minLevel: levelStandard,
+	},
 	{name: "bank_card", pattern: regexp.MustCompile(`\b[0-9]{13,19}\b`), validate: validCard, minLevel: levelStandard},
 	// Hosts and addresses help troubleshooting; only stricter profiles hide them.
-	{name: "internal_host", pattern: regexp.MustCompile(`(?i)\b(?:[a-z0-9-]+\.)+(?:internal|local|svc|corp|lan)(?:\.cluster\.local)?\b`), entity: "HOST", minLevel: levelStrict},
-	{name: "email", pattern: regexp.MustCompile(`(?i)\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b`), entity: "EMAIL", minLevel: levelStrict},
-	{name: "ipv4", pattern: regexp.MustCompile(`\b(?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])){3}\b`), entity: "IP", minLevel: levelStrict},
-	{name: "ipv6", pattern: regexp.MustCompile(`(?i)\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\b`), entity: "IP", minLevel: levelStrict},
+	{
+		name:     "internal_host",
+		pattern:  regexp.MustCompile(`(?i)\b(?:[a-z0-9-]+\.)+(?:internal|local|svc|corp|lan)(?:\.cluster\.local)?\b`),
+		entity:   "HOST",
+		minLevel: levelStrict,
+	},
+	{
+		name:     "email",
+		pattern:  regexp.MustCompile(`(?i)\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b`),
+		entity:   "EMAIL",
+		minLevel: levelStrict,
+	},
+	{
+		name: "ipv4",
+		pattern: regexp.MustCompile(
+			`\b(?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])){3}\b`,
+		),
+		entity:   "IP",
+		minLevel: levelStrict,
+	},
+	{
+		name:     "ipv6",
+		pattern:  regexp.MustCompile(`(?i)\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\b`),
+		entity:   "IP",
+		minLevel: levelStrict,
+	},
 }
 
 // highEntropy finds random-looking values in assignment and header contexts,
@@ -77,8 +155,28 @@ func entropy(value string) float64 {
 // defaultAllowKeys are fields whose random-looking values are identifiers
 // needed for troubleshooting, not secrets: trace and request IDs, UIDs,
 // commits and image digests. Normalized: lower case without _ - and dots.
-var defaultAllowKeys = []string{"traceid", "spanid", "parentid", "requestid", "correlationid", "uid", "poduid", "containerid",
-	"commit", "commitid", "revision", "digest", "sha", "sha1", "sha256", "imageid", "image", "checksum", "etag", "resourceversion"}
+var defaultAllowKeys = []string{
+	"traceid",
+	"spanid",
+	"parentid",
+	"requestid",
+	"correlationid",
+	"uid",
+	"poduid",
+	"containerid",
+	"commit",
+	"commitid",
+	"revision",
+	"digest",
+	"sha",
+	"sha1",
+	"sha256",
+	"imageid",
+	"image",
+	"checksum",
+	"etag",
+	"resourceversion",
+}
 
 func normalizeKey(key string) string {
 	return strings.ToLower(strings.NewReplacer("_", "", "-", "", ".", "").Replace(key))

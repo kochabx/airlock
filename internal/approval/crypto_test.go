@@ -2,7 +2,6 @@ package approval
 
 import (
 	"database/sql"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -109,9 +108,9 @@ func TestEncryptedDocumentsSQLite(t *testing.T) {
 
 // TestEncryptedDocumentsPostgres runs against AIRLOCK_TEST_POSTGRES_DSN.
 func TestEncryptedDocumentsPostgres(t *testing.T) {
-	dsn := os.Getenv("AIRLOCK_TEST_POSTGRES_DSN")
+	dsn := postgresDSN(t)
 	if dsn == "" {
-		t.Skip("set AIRLOCK_TEST_POSTGRES_DSN to run against PostgreSQL")
+		t.Skip("set " + PostgresDSNEnv + " (or run `make test-pg`) to run against PostgreSQL")
 	}
 	testEncryptedDocuments(t, "pgx", dsn)
 }
@@ -126,11 +125,10 @@ func TestPlaintextDocumentsAndRequireEncryption(t *testing.T) {
 	if doc := rawDocument(t, plain.db, plain.q, old.ID); !strings.HasPrefix(doc, "{") {
 		t.Fatalf("development store should keep JSON: %.40s", doc)
 	}
-	// Turning a key on keeps old plaintext plans readable (migration) and
-	// encrypts everything written from then on.
+	// A configured key requires sealed documents regardless of requireEncryption.
 	keyed := sealedStore(t, "sqlite", path, keyA, false)
-	if _, err := keyed.Get(old.ID); err != nil {
-		t.Fatal(err)
+	if _, err := keyed.Get(old.ID); err == nil {
+		t.Fatal("plaintext document accepted with an encryption key")
 	}
 	if _, err := keyed.Approve(old.ID, Reviewer{Subject: "r"}); err == nil {
 		t.Fatal("plan without NeedsApproval was approved")

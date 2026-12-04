@@ -23,7 +23,20 @@ import (
 const redacted = "[REDACTED]"
 
 // sensitiveKeys are field-name fragments whose values are always withheld.
-var sensitiveKeys = []string{"secret", "token", "password", "passwd", "authorization", "apikey", "privatekey", "credential", "accesskey", "sessionkey", "cookie", "clientkey"}
+var sensitiveKeys = []string{
+	"secret",
+	"token",
+	"password",
+	"passwd",
+	"authorization",
+	"apikey",
+	"privatekey",
+	"credential",
+	"accesskey",
+	"sessionkey",
+	"cookie",
+	"clientkey",
+}
 
 func sensitiveKey(key string, fields []string) bool {
 	for _, name := range fields {
@@ -177,7 +190,8 @@ func looksLikeYAML(text string) bool {
 		return false
 	}
 	first, _, _ := strings.Cut(text, "\n")
-	return strings.HasPrefix(first, "apiVersion:") || strings.HasPrefix(first, "---") || (strings.Count(text, "\n") > 0 && strings.HasSuffix(strings.TrimSpace(first), ":"))
+	return strings.HasPrefix(first, "apiVersion:") || strings.HasPrefix(first, "---") ||
+		(strings.Count(text, "\n") > 0 && strings.HasSuffix(strings.TrimSpace(first), ":"))
 }
 
 // text runs stage 2 (content DLP) and stage 3 (pseudonymization).
@@ -213,7 +227,8 @@ func (s *scrubber) text(value string) string {
 	}
 	return assignment.ReplaceAllStringFunc(value, func(match string) string {
 		groups := assignment.FindStringSubmatch(match)
-		if strings.Contains(groups[2], redacted) || entropy(groups[2]) < threshold || s.tuning.allowed(assignmentKey(groups[1])) {
+		if strings.Contains(groups[2], redacted) || entropy(groups[2]) < threshold ||
+			s.tuning.allowed(assignmentKey(groups[1])) {
 			return match
 		}
 		s.count++
@@ -316,10 +331,50 @@ func (p *pseudonymizer) replace(entity, value string) string {
 // Stage 4: remove characters that hide or restyle text: zero-width and
 // bidirectional controls, ANSI escape sequences and other C0 controls.
 var (
-	ansi      = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])`)
+	ansi = regexp.MustCompile(
+		`\x1b(?:\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[\x40-\x5a\x5c-\x5f])`,
+	)
 	invisible = strings.NewReplacer(
-		"\u200b", "", "\u200c", "", "\u200d", "", "\u200e", "", "\u200f", "", "\u2060", "", "\u2061", "", "\u2062", "", "\u2063", "", "\u2064", "", "\ufeff", "",
-		"\u202a", "", "\u202b", "", "\u202c", "", "\u202d", "", "\u202e", "", "\u2066", "", "\u2067", "", "\u2068", "", "\u2069", "",
+		"\u200b",
+		"",
+		"\u200c",
+		"",
+		"\u200d",
+		"",
+		"\u200e",
+		"",
+		"\u200f",
+		"",
+		"\u2060",
+		"",
+		"\u2061",
+		"",
+		"\u2062",
+		"",
+		"\u2063",
+		"",
+		"\u2064",
+		"",
+		"\ufeff",
+		"",
+		"\u202a",
+		"",
+		"\u202b",
+		"",
+		"\u202c",
+		"",
+		"\u202d",
+		"",
+		"\u202e",
+		"",
+		"\u2066",
+		"",
+		"\u2067",
+		"",
+		"\u2068",
+		"",
+		"\u2069",
+		"",
 	)
 )
 

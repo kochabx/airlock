@@ -107,13 +107,21 @@ func GenerateKey(algorithm string) (public, private string, err error) {
 		if err != nil {
 			return "", "", err
 		}
-		return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})), string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privDER})), nil
+		return string(
+				pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER}),
+			), string(
+				pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privDER}),
+			), nil
 	case AlgorithmMLDSA65:
 		key, err := mldsa.GenerateKey(mldsa.MLDSA65())
 		if err != nil {
 			return "", "", err
 		}
-		return base64.StdEncoding.EncodeToString(key.PublicKey().Bytes()) + "\n", base64.StdEncoding.EncodeToString(key.Bytes()) + "\n", nil
+		return base64.StdEncoding.EncodeToString(
+				key.PublicKey().Bytes(),
+			) + "\n", base64.StdEncoding.EncodeToString(
+				key.Bytes(),
+			) + "\n", nil
 	}
 	return "", "", fmt.Errorf("unknown signature algorithm %q", algorithm)
 }

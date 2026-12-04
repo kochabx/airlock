@@ -17,8 +17,9 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"time"
 
+	"airlock/internal/accounts"
+	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/broker"
 	"airlock/internal/controlplane"
@@ -41,16 +42,16 @@ func OpenAudit(cfg controlplane.Config) (audit.Sink, func() error, error) {
 		}
 		return errors.Join(errs...)
 	}
-	if cfg.AuditFile != "" {
+	if cfg.Audit.File != "" {
 		if cfg.Audit.HashChain {
-			chain, file, err := audit.OpenChain(cfg.AuditFile)
+			chain, file, err := audit.OpenChain(cfg.Audit.File)
 			if err != nil {
 				return nil, closeAll, err
 			}
 			closers = append(closers, file)
 			sinks = append(sinks, chain)
 		} else {
-			file, err := os.OpenFile(cfg.AuditFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+			file, err := os.OpenFile(cfg.Audit.File, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 			if err != nil {
 				return nil, closeAll, err
 			}
@@ -58,7 +59,7 @@ func OpenAudit(cfg controlplane.Config) (audit.Sink, func() error, error) {
 			sinks = append(sinks, &audit.JSONL{Writer: file})
 		}
 	}
-	if cfg.AuditStderr {
+	if cfg.Audit.Stderr {
 		sinks = append(sinks, &audit.JSONL{Writer: os.Stderr})
 	}
 	if c := cfg.Audit.ClickHouse; c != nil {
@@ -84,7 +85,12 @@ func OpenAudit(cfg controlplane.Config) (audit.Sink, func() error, error) {
 
 // serveMetrics exposes Prometheus metrics on a separate listener so the
 // endpoint can stay on an internal interface, optionally behind a token.
-func serveMetrics(ctx context.Context, cfg *controlplane.Metrics, handler http.Handler, logger *slog.Logger) (func(), error) {
+func serveMetrics(
+	ctx context.Context,
+	cfg *controlplane.Metrics,
+	handler http.Handler,
+	logger *slog.Logger,
+) (func(), error) {
 	token := ""
 	if !cfg.Token.IsZero() {
 		var err error
@@ -94,7 +100,8 @@ func serveMetrics(ctx context.Context, cfg *controlplane.Metrics, handler http.H
 	}
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if token != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
+		if token != "" &&
+			subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -104,14 +111,14 @@ func serveMetrics(ctx context.Context, cfg *controlplane.Metrics, handler http.H
 	if err != nil {
 		return nil, fmt.Errorf("metrics listener: %w", err)
 	}
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: shortTimeout}
 	go func() {
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("metrics server stopped", "error", err)
 		}
 	}()
 	return func() {
-		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), shortTimeout)
 		defer cancel()
 		_ = server.Shutdown(shutdown)
 	}, nil
@@ -133,19 +140,21 @@ func openForensics(cfg controlplane.Config, gw *Gateway) (*audit.Forensics, erro
 	return audit.NewForensics(file, string(key))
 }
 
-func principal(i controlplane.Identity) broker.Principal {
-	p := broker.Principal{Subject: i.Subject, Agent: i.Agent, Tenant: i.Tenant, Roles: i.Roles, AllowedEnvs: i.Environments}
-	if p.Agent == "" {
-		p.Agent = p.Subject
-	}
-	if len(i.Environments) == 1 {
-		p.Environment = i.Environments[0]
-	}
-	return p
-}
-
 func newOIDC(o *controlplane.OIDC) *ingress.OIDC {
-	return &ingress.OIDC{Issuer: o.Issuer, Audience: o.Audience, JWKSURL: o.JWKSURL, SubjectClaim: o.SubjectClaim, AgentClaim: o.AgentClaim, TenantClaim: o.TenantClaim, RolesClaim: o.RolesClaim, EnvironmentsClaim: o.EnvironmentsClaim}
+	groups := map[string]ingress.GroupGrant{}
+	for name, g := range o.Groups {
+		groups[name] = ingress.GroupGrant{
+			Roles:        g.Roles,
+			Tenant:       g.Tenant,
+			Environments: g.Environments,
+			Namespaces:   g.Namespaces,
+		}
+	}
+	return &ingress.OIDC{
+		Issuer: o.Issuer, Audience: o.Audience, JWKSURL: o.JWKSURL,
+		SubjectClaim: o.SubjectClaim, AgentClaim: o.AgentClaim,
+		GroupsClaim: o.GroupsClaim, Groups: groups,
+	}
 }
 
 // roleFilter admits principals from an authenticator that hold a role.
@@ -162,84 +171,30 @@ func (f roleFilter) Authenticate(ctx context.Context, token string, md map[strin
 	return p, nil
 }
 
-// Authenticators builds agent, reviewer and admin authentication from
-// configuration. Agent and reviewer credentials must be disjoint.
-func Authenticators(cfg controlplane.Config, fallback broker.Principal) (agent, reviewer, admin broker.AuthN, err error) {
-	agentTokens, reviewerTokens := ingress.Tokens{}, ingress.Tokens{}
-	certs := ingress.Certificates{}
-	if !cfg.AuthToken.IsZero() {
-		token, err := cfg.AuthToken.Reveal()
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		agentTokens[token] = fallback
-	}
-	for _, id := range cfg.Identities {
-		if id.CommonName != "" {
-			certs[id.CommonName] = principal(id)
-		}
-		if !id.Token.IsZero() {
-			token, err := id.Token.Reveal()
-			if err != nil {
-				return nil, nil, nil, err
-			}
-			agentTokens[token] = principal(id)
-		}
-	}
-	if !cfg.ApproverToken.IsZero() {
-		token, err := cfg.ApproverToken.Reveal()
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		reviewerTokens[token] = broker.Principal{Subject: ingress.Approver}
-	}
-	for _, id := range cfg.Reviewers {
-		if id.Token.IsZero() {
-			continue // an OIDC reviewer listed only for its TOTP secret or Lark identity
-		}
-		token, err := id.Token.Reveal()
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		reviewerTokens[token] = principal(id)
-	}
-	for token := range reviewerTokens {
-		if _, shared := agentTokens[token]; shared {
-			return nil, nil, nil, errors.New("approver and agent credentials must differ")
-		}
-	}
-	var oidc *ingress.OIDC
+// Planes are the bearer authenticators of the HTTP planes.
+type Planes struct {
+	Agent, Reviewer, Admin, Requester broker.AuthN
+}
+
+// Authenticators builds bearer authentication over HTTP. Every caller is
+// a user: an API token acts as the user who issued it, a client
+// certificate as the user who registered its CN (agents only), and an
+// OIDC token as the identity its groups grant. The review and admin planes
+// also need the approver and admin roles; self-service needs none.
+func Authenticators(cfg controlplane.Config, users *accounts.Store) Planes {
+	tokens := accounts.TokenAuth{Store: users}
+	agent := ingress.Chain{tokens, accounts.CertAuth{Store: users}}
+	people := ingress.Chain{tokens}
 	if o := cfg.OIDC; o != nil {
-		oidc = newOIDC(o)
+		oidc := newOIDC(o)
+		agent, people = append(agent, oidc), append(people, oidc)
 	}
-	agentChain := ingress.Chain{agentTokens, certs}
-	reviewChain := ingress.Chain{reviewerTokens}
-	adminChain := ingress.Chain{}
-	if oidc != nil {
-		agentChain = append(agentChain, oidc)
-		reviewChain = append(reviewChain, roleFilter{oidc, "approver"})
-		adminChain = append(adminChain, roleFilter{oidc, "admin"})
+	return Planes{
+		Agent:     agent,
+		Reviewer:  roleFilter{people, ingress.RoleApprover},
+		Admin:     roleFilter{people, ingress.RoleAdmin},
+		Requester: people,
 	}
-	if !cfg.AdminToken.IsZero() {
-		token, err := cfg.AdminToken.Reveal()
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		if _, shared := agentTokens[token]; shared {
-			return nil, nil, nil, errors.New("admin and agent credentials must differ")
-		}
-		adminChain = append(adminChain, ingress.Tokens{token: {Subject: "admin"}})
-	}
-	if len(reviewerTokens) > 0 || oidc != nil {
-		reviewer = reviewChain
-	}
-	if len(adminChain) > 0 {
-		admin = adminChain
-	}
-	if len(agentTokens) == 0 && len(certs) == 0 && oidc == nil {
-		return nil, nil, nil, fmt.Errorf("HTTP mode needs auth_token_env, identities or oidc")
-	}
-	return agentChain, reviewer, admin, nil
 }
 
 // ServeOptions are command-line switches for `airlock serve`.
@@ -249,34 +204,60 @@ type ServeOptions struct {
 }
 
 // RunHTTP serves Streamable HTTP, plan review and the admin API.
-func RunHTTP(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *slog.Logger, opts ServeOptions) (err error) {
-	fallback := broker.Principal{Subject: cfg.Principal, Agent: cfg.Agent, Environment: cfg.Environment}
-	agent, reviewer, admin, err := Authenticators(cfg, fallback)
-	if err != nil {
-		return err
-	}
+func RunHTTP(
+	ctx context.Context,
+	cfg controlplane.Config,
+	sink audit.Sink,
+	logger *slog.Logger,
+	opts ServeOptions,
+) (err error) {
 	gw, err := New(ctx, cfg, sink, logger)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, gw.Close()) }()
+	if gw.Accounts == nil {
+		return errors.New("HTTP mode keeps users in the approval database: set approval.store to sqlite or postgres")
+	}
+	planes := Authenticators(cfg, gw.Accounts)
 	server := gw.Server(logger)
 	h := ingress.HTTP{
-		Agent: agent, Reviewer: reviewer, AdminAuth: admin, Admin: adminAPI{gw}, Server: server.MCP,
-		Plans: gw.Desk(), Audit: sink, Ready: gw.Ready, Logger: logger,
-		UI: opts.UI, AuditSearch: AuditSearcher(cfg.AuditFile),
+		Agent: planes.Agent, Reviewer: planes.Reviewer, AdminAuth: planes.Admin, Requester: planes.Requester,
+		Accounts: gw.Accounts, UserOptions: gw.userOptions,
+		Admin: adminAPI{gw}, Server: server.MCP, Plans: gw.Desk(), Audit: sink, Ready: gw.Ready, Logger: logger,
+		UI: opts.UI, AuditSearch: AuditSearcher(cfg.Audit.File),
 	}
 	if opts.UI {
 		logger.Info("management console enabled", "path", "/ui")
-		if h.UIAuth, err = consoleSSO(cfg, logger); err != nil {
+		if h.UIAuth, err = consoleAuth(ctx, cfg, gw, sink, logger); err != nil {
 			return err
 		}
+	} else if need, err := gw.Accounts.NeedsSetup(ctx); err == nil && need {
+		logger.Warn("no administrator yet: restart with serve --ui and create one at /ui/")
 	}
 	if gw.Grants != nil {
 		h.Grants = gw.GrantDesk()
+		// Agents request windows for themselves over MCP; reviewers approve
+		// them in the console, so the tools exist only in HTTP mode.
+		if gw.rt().catalog.HasWrites() && h.Reviewer != nil {
+			server.Access = &ingress.Access{Desk: h.Grants, Audit: sink}
+			server.Sync(gw.promptArguments)
+		}
+	}
+	if o := cfg.OIDC; o != nil && o.Resource != "" {
+		h.Resource = &ingress.ProtectedResource{
+			Resource:             o.Resource,
+			AuthorizationServers: []string{o.Issuer},
+			BearerMethods:        []string{"header"},
+			ResourceName:         "airlock",
+		}
 	}
 	if cfg.TLS != nil {
-		h.TLS = &ingress.TLSFiles{CertFile: cfg.TLS.CertFile, KeyFile: cfg.TLS.KeyFile, ClientCAFile: cfg.TLS.ClientCAFile}
+		h.TLS = &ingress.TLSFiles{
+			CertFile:     cfg.TLS.CertFile,
+			KeyFile:      cfg.TLS.KeyFile,
+			ClientCAFile: cfg.TLS.ClientCAFile,
+		}
 	}
 	if h.AdminListen = cfg.AdminListen; h.AdminListen != "" {
 		logger.Info("management plane on a separate listener", "listen", cfg.Listen, "adminListen", cfg.AdminListen)
@@ -284,44 +265,73 @@ func RunHTTP(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logg
 	return h.Listen(ctx, cfg.Listen)
 }
 
-// consoleSSO builds the --ui OIDC login when oidc.uiClientId is set.
-func consoleSSO(cfg controlplane.Config, logger *slog.Logger) (*ingress.UIAuth, error) {
-	o := cfg.OIDC
-	if o == nil || o.UIClientID == "" {
-		return nil, nil
-	}
-	auth := &ingress.UIAuth{
-		OIDC:     newOIDC(o),
-		ClientID: o.UIClientID, RedirectURL: o.UIRedirectURL, Scopes: o.UIScopes,
-	}
-	if !o.UIClientSecret.IsZero() {
-		secret, err := o.UIClientSecret.Reveal()
-		if err != nil {
-			return nil, err
+// consoleAuth builds the --ui sign-in: local passwords always, OIDC SSO
+// with oidc.ui, TOTP for everyone, and the one-time setup token while no
+// administrator exists.
+func consoleAuth(
+	ctx context.Context,
+	cfg controlplane.Config,
+	gw *Gateway,
+	sink broker.AuditSink,
+	logger *slog.Logger,
+) (*ingress.UIAuth, error) {
+	auth := &ingress.UIAuth{Accounts: gw.Accounts, TOTP: gw.TOTP, Audit: sink, Logger: logger, NewTOTP: newTOTP}
+	if o := cfg.OIDC; o != nil && o.UI != nil {
+		auth.SSO = &ingress.SSO{
+			OIDC: newOIDC(o), ClientID: o.UI.ClientID, RedirectURL: o.UI.RedirectURL, Scopes: o.UI.Scopes,
 		}
-		auth.ClientSecret = secret
+		if !o.UI.ClientSecret.IsZero() {
+			secret, err := o.UI.ClientSecret.Reveal()
+			if err != nil {
+				return nil, err
+			}
+			auth.SSO.ClientSecret = secret
+		}
+		logger.Info("console SSO enabled", "issuer", o.Issuer, "redirect", o.UI.RedirectURL)
 	}
-	if !o.UISessionKey.IsZero() {
-		raw, err := o.UISessionKey.Reveal()
+	if key := cfg.Console.SessionKey; !key.IsZero() {
+		raw, err := key.Reveal()
 		if err != nil {
 			return nil, err
 		}
 		if auth.SessionKey, err = sessionKey(raw); err != nil {
-			return nil, fmt.Errorf("oidc.uiSessionKey: %w", err)
+			return nil, fmt.Errorf("console.sessionKey: %w", err)
 		}
 	} else {
 		auth.SessionKey = make([]byte, 32)
 		_, _ = rand.Read(auth.SessionKey)
-		logger.Warn("console SSO uses a random per-process session key; set oidc.uiSessionKey when running several replicas")
+		logger.Warn("console sessions use a random per-process key; set console.sessionKey when running several replicas")
 	}
-	logger.Info("console SSO enabled", "issuer", o.Issuer, "redirect", o.UIRedirectURL)
+	need, err := gw.Accounts.NeedsSetup(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if need {
+		auth.SetupToken = ingress.NewSetupToken()
+		logger.Warn("airlock has no administrator yet: open /ui/ and enter this one-time setup token",
+			"setupToken", auth.SetupToken)
+	}
 	return auth, nil
+}
+
+// newTOTP makes a key for an enrolling user and the QR code of its
+// otpauth:// URI.
+func newTOTP(account string) (ingress.TOTPOffer, error) {
+	key, uri, qr, err := approval.NewTOTPEnrollment(account)
+	if err != nil {
+		return ingress.TOTPOffer{}, err
+	}
+	return ingress.TOTPOffer{Key: key, URI: uri, QR: qr}, nil
 }
 
 // sessionKey decodes a 32-byte key given as base64 (standard or URL) or hex.
 func sessionKey(raw string) ([]byte, error) {
 	raw = strings.TrimSpace(raw)
-	for _, decode := range []func(string) ([]byte, error){hex.DecodeString, base64.StdEncoding.DecodeString, base64.RawStdEncoding.DecodeString, base64.URLEncoding.DecodeString, base64.RawURLEncoding.DecodeString} {
+	for _, decode := range []func(string) ([]byte, error){
+		hex.DecodeString,
+		base64.StdEncoding.DecodeString, base64.RawStdEncoding.DecodeString,
+		base64.URLEncoding.DecodeString, base64.RawURLEncoding.DecodeString,
+	} {
 		if key, err := decode(raw); err == nil && len(key) == 32 {
 			return key, nil
 		}
@@ -340,7 +350,15 @@ func (a adminAPI) Snapshot(context.Context) map[string]any {
 	exported := []map[string]any{}
 	for _, b := range s.Value.catalog.All(broker.KindTool) {
 		tools = append(tools, b.Name)
-		item := map[string]any{"name": b.Name, "upstream": b.Connector, "tool": b.Downstream, "risk": b.Risk, "scope": b.Scope, "roles": b.Roles, "approval": b.Approval}
+		item := map[string]any{
+			"name":     b.Name,
+			"upstream": b.Connector,
+			"tool":     b.Downstream,
+			"access":   b.Access,
+			"scope":    b.Scope,
+			"roles":    b.Roles,
+			"approval": b.Approval,
+		}
 		if len(b.ParamLocks) > 0 {
 			item["paramLocks"], item["paramLockMode"] = b.ParamLocks, b.ParamLockMode
 		}
@@ -363,8 +381,15 @@ func (a adminAPI) Snapshot(context.Context) map[string]any {
 			plugins = append(plugins, map[string]any{"name": p.Name, "kind": p.Kind, "enabled": p.Enabled})
 		}
 	}
-	return map[string]any{"version": s.Version, "loaded": s.Loaded, "tools": tools, "policy_version": a.gw.Policy.Version(),
-		"upstreams": upstreams, "exports": exported, "plugins": plugins}
+	return map[string]any{
+		"version":        s.Version,
+		"loaded":         s.Loaded,
+		"tools":          tools,
+		"policy_version": a.gw.Policy.Version(),
+		"upstreams":      upstreams,
+		"exports":        exported,
+		"plugins":        plugins,
+	}
 }
 
 // AuditSearcher backs GET /admin/audit with the local JSONL audit file,
@@ -382,16 +407,20 @@ func AuditSearcher(file string) func(context.Context, ingress.AuditQuery) ([]any
 		defer f.Close()
 		limit := max(q.Limit, 1)
 		var newest []any
-		_, err = audit.Search(f, audit.Query{TraceID: q.TraceID, Tool: q.Tool, Subject: q.Subject, Outcome: q.Outcome, PlanID: q.PlanID}, func(e audit.Event, _ jsontext.Value) error {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			newest = append(newest, e)
-			if len(newest) > limit {
-				newest = newest[1:]
-			}
-			return nil
-		})
+		_, err = audit.Search(
+			f,
+			audit.Query{TraceID: q.TraceID, Tool: q.Tool, Subject: q.Subject, Outcome: q.Outcome, PlanID: q.PlanID},
+			func(e audit.Event, _ jsontext.Value) error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				newest = append(newest, e)
+				if len(newest) > limit {
+					newest = newest[1:]
+				}
+				return nil
+			},
+		)
 		return newest, err
 	}
 }
@@ -432,7 +461,10 @@ func Serve(ctx context.Context, path string, logger *slog.Logger, opts ServeOpti
 		// Every record goes to stderr for the host and to the log file.
 		logger = slog.New(slog.NewMultiHandler(logger.Handler(), slog.NewJSONHandler(file, nil)))
 	}
-	shutdown, metricsHandler, err := audit.StartTelemetry(ctx, audit.TelemetryOptions{OTLP: cfg.Telemetry, Prometheus: cfg.Metrics != nil})
+	shutdown, metricsHandler, err := audit.StartTelemetry(
+		ctx,
+		audit.TelemetryOptions{OTLP: cfg.Telemetry, Prometheus: cfg.Metrics != nil},
+	)
 	if err != nil {
 		return err
 	}
@@ -444,7 +476,7 @@ func Serve(ctx context.Context, path string, logger *slog.Logger, opts ServeOpti
 		defer stop()
 	}
 	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 		defer cancel()
 		if err := shutdown(ctx); err != nil {
 			logger.Warn("telemetry shutdown failed")
@@ -454,7 +486,7 @@ func Serve(ctx context.Context, path string, logger *slog.Logger, opts ServeOpti
 	if err != nil {
 		return err
 	}
-	defer closeAudit()
+	defer func() { _ = closeAudit() }()
 	if cfg.Listen != "" {
 		return RunHTTP(ctx, cfg, sink, logger, opts)
 	}

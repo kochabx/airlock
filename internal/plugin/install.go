@@ -75,7 +75,12 @@ func Upgrade(ctx context.Context, directory, source string, verify Verifier, dec
 	}
 	if err := upgradeSwap(staged.dir, staged.staging, name); err != nil {
 		if rollback := staged.dir.Rename(backup, name); rollback != nil {
-			return "", fmt.Errorf("upgrade failed (%w) and rollback failed: %v; previous version kept at %s", err, rollback, backup)
+			return "", fmt.Errorf(
+				"upgrade failed (%w) and rollback failed: %v; previous version kept at %s",
+				err,
+				rollback,
+				backup,
+			)
 		}
 		return "", fmt.Errorf("upgrade failed, previous version restored: %w", err)
 	}
@@ -96,7 +101,10 @@ func Uninstall(directory, name string, enabled []string, force bool) error {
 		return fmt.Errorf("invalid plugin name %q", name)
 	}
 	if slices.Contains(enabled, name) && !force {
-		return fmt.Errorf("plugin %q is enabled in plugins.enabled; remove it from the configuration first or pass --force", name)
+		return fmt.Errorf(
+			"plugin %q is enabled in plugins.enabled; remove it from the configuration first or pass --force",
+			name,
+		)
 	}
 	dir, err := os.OpenRoot(directory)
 	if err != nil {

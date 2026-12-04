@@ -47,7 +47,12 @@ const statusProbeTimeout = 3 * time.Second
 func (gw *Gateway) Status(ctx context.Context) Status {
 	snapshot := gw.Plane.Current()
 	rt := snapshot.Value
-	out := Status{ConfigVersion: snapshot.Version, Loaded: snapshot.Loaded, PolicyVersion: gw.Policy.Version(), Upstreams: []UpstreamStatus{}}
+	out := Status{
+		ConfigVersion: snapshot.Version,
+		Loaded:        snapshot.Loaded,
+		PolicyVersion: gw.Policy.Version(),
+		Upstreams:     []UpstreamStatus{},
+	}
 	if len(gw.cfg.Rules) > 0 {
 		out.LockFile = gw.cfg.ExportsLockFile
 		if raw, err := os.ReadFile(gw.cfg.ExportsLockFile); err == nil {
@@ -60,8 +65,13 @@ func (gw *Gateway) Status(ctx context.Context) Status {
 	var wg sync.WaitGroup
 	for i, name := range names {
 		source := rt.downstreams[name]
-		out.Upstreams[i] = UpstreamStatus{Name: name, Transport: source.Settings.Transport, Circuit: string(source.Breaker().State()),
-			DriftPaused: source.Paused(), Pins: len(source.Pins())}
+		out.Upstreams[i] = UpstreamStatus{
+			Name:        name,
+			Transport:   source.Settings.Transport,
+			Circuit:     string(source.Breaker().State()),
+			DriftPaused: source.Paused(),
+			Pins:        len(source.Pins()),
+		}
 		if tail, ok := source.Stderr(); ok {
 			out.Upstreams[i].Stderr = &tail
 		}

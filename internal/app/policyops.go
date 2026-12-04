@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -13,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"airlock/internal/audit"
 	"airlock/internal/controlplane"
 	"airlock/internal/policy"
 )
@@ -20,7 +20,13 @@ import (
 // ShadowCompare evaluates every OPA input document in inputs (JSONL) with
 // the active policy and the candidate directory, and reports each decision
 // that would change.
-func ShadowCompare(ctx context.Context, cfg controlplane.Config, candidate string, inputs io.Reader, out io.Writer) error {
+func ShadowCompare(
+	ctx context.Context,
+	cfg controlplane.Config,
+	candidate string,
+	inputs io.Reader,
+	out io.Writer,
+) error {
 	var tools []string
 	for _, t := range cfg.Tools {
 		tools = append(tools, t.Name)
@@ -30,7 +36,7 @@ func ShadowCompare(ctx context.Context, cfg controlplane.Config, candidate strin
 		if err != nil {
 			return nil, err
 		}
-		return policy.Compile(ctx, tools, cfg.Namespaces, src)
+		return policy.Compile(ctx, tools, src)
 	}
 	active, err := compile(cfg.Policy.Directory)
 	if err != nil {
@@ -40,8 +46,7 @@ func ShadowCompare(ctx context.Context, cfg controlplane.Config, candidate strin
 	if err != nil {
 		return err
 	}
-	scanner := bufio.NewScanner(inputs)
-	scanner.Buffer(make([]byte, 1<<20), 16<<20)
+	scanner := audit.NewLineScanner(inputs)
 	total, differ := 0, 0
 	for scanner.Scan() {
 		var doc map[string]any
@@ -56,7 +61,13 @@ func ShadowCompare(ctx context.Context, cfg controlplane.Config, candidate strin
 			fmt.Fprintf(out, "line %d tool=%v: %s -> %s %v\n", total, doc["tool"], a.Kind, b.Kind, b.Reasons)
 		}
 	}
-	fmt.Fprintf(out, "%d inputs, %d decisions changed (%.1f%%)\n", total, differ, 100*float64(differ)/float64(max(total, 1)))
+	fmt.Fprintf(
+		out,
+		"%d inputs, %d decisions changed (%.1f%%)\n",
+		total,
+		differ,
+		100*float64(differ)/float64(max(total, 1)),
+	)
 	return scanner.Err()
 }
 

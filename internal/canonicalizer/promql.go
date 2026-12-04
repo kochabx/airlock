@@ -180,7 +180,7 @@ func (f *QueryFacts) addSelectors(selectors [][]*labels.Matcher, names []string,
 		for _, m := range matchers {
 			f.Matchers = append(f.Matchers, QueryMatcher{Label: m.Name, Type: m.Type.String(), Value: m.Value})
 			narrows := narrowing(m)
-			if m.Name == labels.MetricName {
+			if m.Name == model.MetricNameLabel {
 				if m.Type == labels.MatchEqual && m.Value != "" {
 					name = m.Value
 				} else if m.Type == labels.MatchRegexp && !narrows {

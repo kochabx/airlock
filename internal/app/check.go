@@ -16,7 +16,9 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"airlock/internal/accounts"
 	"airlock/internal/approval"
+	"airlock/internal/broker"
 	"airlock/internal/connector"
 	"airlock/internal/controlplane"
 	"airlock/internal/egress"
@@ -70,7 +72,7 @@ func (d *checker) result(name string, err error, okDetail, hint string) {
 // Check runs every pre-flight check against the configuration at path.
 // It never stops at the first failure, so one run lists every problem.
 func Check(ctx context.Context, path string) Report {
-	d := &checker{dial: 5 * time.Second}
+	d := &checker{dial: shortTimeout}
 	cfg, err := controlplane.Load(path)
 	if err != nil {
 		hint := "Fix the configuration; keys are camelCase and unknown keys are rejected."
@@ -81,9 +83,15 @@ func Check(ctx context.Context, path string) Report {
 		return d.report()
 	}
 	d.cfg = cfg
-	d.add("config", checkOK, fmt.Sprintf("%s (%d upstreams, %d tools, %d rules)", path, len(cfg.Upstreams), len(cfg.Tools), len(cfg.Rules)), "")
+	d.add(
+		"config",
+		checkOK,
+		fmt.Sprintf("%s (%d upstreams, %d tools, %d rules)", path, len(cfg.Upstreams), len(cfg.Tools), len(cfg.Rules)),
+		"",
+	)
 	d.environment()
 	d.files()
+	d.descriptors()
 	d.transport()
 	d.credentials(ctx)
 	d.policy(ctx)
@@ -106,8 +114,8 @@ func (d *checker) report() Report {
 func (d *checker) environment() {
 	cfg := d.cfg
 	vars := map[string]string{
-		cfg.AuthToken.Env(): "authToken", cfg.ApproverToken.Env(): "approverToken", cfg.AdminToken.Env(): "adminToken",
-		cfg.Approval.DSN.Env(): "approval.dsn",
+		cfg.Console.SessionKey.Env(): "console.sessionKey",
+		cfg.Approval.DSN.Env():       "approval.dsn",
 	}
 	if cfg.Metrics != nil {
 		vars[cfg.Metrics.Token.Env()] = "metrics.token"
@@ -126,12 +134,6 @@ func (d *checker) environment() {
 		vars[n.Secret.Env()] = "approval.notify." + n.Type + ".secret"
 	}
 	vars[cfg.Approval.EncryptionKey.Env()] = "approval.encryptionKey"
-	for _, i := range append(slices.Clone(cfg.Identities), cfg.Reviewers...) {
-		vars[i.Token.Env()] = "token of " + i.Subject
-	}
-	for _, r := range cfg.Reviewers {
-		vars[r.TOTPSecret.Env()] = "TOTP secret of " + r.Subject
-	}
 	if l := cfg.Approval.Lark; l != nil {
 		vars[l.AppID.Env()], vars[l.AppSecret.Env()] = "approval.lark.appId", "approval.lark.appSecret"
 	}
@@ -142,7 +144,7 @@ func (d *checker) environment() {
 		vars[name] = "secrets.env." + alias
 	}
 	delete(vars, "")
-	if cfg.Approval.Store != "postgres" {
+	if cfg.Approval.Store != controlplane.StorePostgres {
 		delete(vars, cfg.Approval.DSN.Env())
 	}
 	if len(vars) == 0 {
@@ -156,7 +158,12 @@ func (d *checker) environment() {
 		}
 	}
 	if len(missing) > 0 {
-		d.add("env", checkFail, "not set: "+strings.Join(missing, ", "), "Export these variables (or mount them from a Secret) before starting the gateway.")
+		d.add(
+			"env",
+			checkFail,
+			"not set: "+strings.Join(missing, ", "),
+			"Export these variables (or mount them from a Secret) before starting the gateway.",
+		)
 		return
 	}
 	d.add("env", checkOK, fmt.Sprintf("%d variables set", len(vars)), "")
@@ -181,7 +188,8 @@ func (d *checker) files() {
 		read["secrets.vault.caFile"] = cfg.Secrets.Vault.CAFile
 	}
 	for name, b := range cfg.Upstreams {
-		read["upstreams."+name+".caFile"], read["upstreams."+name+".certFile"], read["upstreams."+name+".keyFile"] = b.CAFile, b.CertFile, b.KeyFile
+		prefix := "upstreams." + name
+		read[prefix+".caFile"], read[prefix+".certFile"], read[prefix+".keyFile"] = b.CAFile, b.CertFile, b.KeyFile
 	}
 	if r := cfg.Redis; r != nil {
 		read["redis.caFile"], read["redis.certFile"], read["redis.keyFile"] = r.CAFile, r.CertFile, r.KeyFile
@@ -195,21 +203,68 @@ func (d *checker) files() {
 		if err == nil {
 			f.Close()
 		}
-		d.result("file "+key, err, p, "Create the file or fix the path; relative paths resolve against the config directory.")
+		d.result(
+			"file "+key,
+			err,
+			p,
+			"Create the file or fix the path; relative paths resolve against the config directory.",
+		)
 	}
-	write := map[string]string{"auditFile": cfg.AuditFile, "logFile": resolve(cfg.LogFile), "audit.forensicsFile": resolve(cfg.Audit.ForensicsFile)}
-	if cfg.Approval.Store == "sqlite" {
+	write := map[string]string{
+		"audit.file":          cfg.Audit.File,
+		"logFile":             resolve(cfg.LogFile),
+		"audit.forensicsFile": resolve(cfg.Audit.ForensicsFile),
+	}
+	if cfg.Approval.Store == controlplane.StoreSQLite {
 		write["approval.path"] = resolve(cfg.Approval.Path)
 	}
 	for _, key := range slices.Sorted(maps.Keys(write)) {
 		if p := write[key]; p != "" {
-			d.result("path "+key, writableDir(filepath.Dir(p)), p, "Create the directory and give the gateway user write access.")
+			d.result(
+				"path "+key,
+				writableDir(filepath.Dir(p)),
+				p,
+				"Create the directory and give the gateway user write access.",
+			)
 		}
 	}
 	if fr := cfg.Audit.FlightRecorder; fr != nil {
 		dir := resolve(fr.Directory)
-		d.result("path audit.flightRecorder", writableDir(dir), dir, "Create the directory and give the gateway user write access.")
+		d.result(
+			"path audit.flightRecorder",
+			writableDir(dir),
+			dir,
+			"Create the directory and give the gateway user write access.",
+		)
 	}
+}
+
+// descriptors scans the locked tool descriptors for planted instructions.
+// The lock already pins them, so a hit means a reviewer approved it once:
+// it warns rather than fails.
+func (d *checker) descriptors() {
+	if len(d.cfg.Rules) == 0 || d.cfg.ExportsLockFile == "" {
+		return
+	}
+	lock, err := controlplane.ReadLock(d.cfg.ExportsLockFile)
+	if err != nil {
+		return // config loading already reported a missing or broken lock
+	}
+	poisoned := ScanLock(lock)
+	if len(poisoned) == 0 {
+		d.add("tool descriptors", checkOK, "no instruction-like text in locked descriptions", "")
+		return
+	}
+	var names []string
+	for _, p := range poisoned {
+		names = append(names, fmt.Sprintf("%s/%s (%s)", p.Upstream, p.Tool, strings.Join(p.Signals, ",")))
+	}
+	d.add(
+		"tool descriptors",
+		checkWarn,
+		"instruction-like text in: "+strings.Join(names, "; "),
+		"Review these descriptions; withhold the tools with a `access: deny` rule until the server is fixed.",
+	)
 }
 
 // transport warns about plaintext HTTP to servers on other hosts: tool
@@ -225,13 +280,22 @@ func (d *checker) transport() {
 		if err != nil || endpoint.Scheme != "http" || controlplane.Loopback(endpoint.Hostname()) {
 			continue
 		}
-		d.add("transport "+name, checkWarn, "plaintext http to "+endpoint.Host,
-			"Use https (with certFile/keyFile for mTLS), or front the server with the mTLS sidecar in deploy/mtls-sidecar; tls.requireDownstreamTls turns this into a load error.")
+		d.add(
+			"transport "+name,
+			checkWarn,
+			"plaintext http to "+endpoint.Host,
+			"Use https (with certFile/keyFile for mTLS), or front the server with the mTLS sidecar in deploy/mtls-sidecar; tls.requireDownstreamTls turns this into a load error.",
+		)
 	}
 	d.managementPlane()
 	if r := d.cfg.Redis; r != nil && !r.TLS {
 		if host, _, _ := net.SplitHostPort(r.Address); !controlplane.Loopback(host) {
-			d.add("transport redis", checkWarn, "plaintext connection to "+r.Address, "Set redis.tls (and caFile/certFile/keyFile for mTLS).")
+			d.add(
+				"transport redis",
+				checkWarn,
+				"plaintext connection to "+r.Address,
+				"Set redis.tls (and caFile/certFile/keyFile for mTLS).",
+			)
 		}
 	}
 }
@@ -243,23 +307,17 @@ func (d *checker) managementPlane() {
 	if cfg.Listen == "" || cfg.AdminListen != "" {
 		return
 	}
-	var exposed []string
-	if !cfg.AdminToken.IsZero() {
-		exposed = append(exposed, "adminToken")
-	}
-	if !cfg.ApproverToken.IsZero() || len(cfg.Reviewers) > 0 {
-		exposed = append(exposed, "reviewers")
-	}
-	if cfg.OIDC != nil {
-		exposed = append(exposed, "oidc approver/admin roles")
-	}
 	host, _, _ := net.SplitHostPort(cfg.Listen)
 	production := strings.EqualFold(cfg.Environment, "production") || !controlplane.Loopback(host)
-	if !production || len(exposed) == 0 {
+	if !production {
 		return
 	}
-	d.add("management plane", checkWarn, "/admin, /approvals, /grants and /ui share the agent port "+cfg.Listen+" ("+strings.Join(exposed, ", ")+")",
-		"Set adminListen (e.g. 0.0.0.0:9443 with TLS, or 127.0.0.1:8081) so agents cannot reach management routes; also applies to serve --ui.")
+	d.add(
+		"management plane",
+		checkWarn,
+		"/admin, /approvals, /grants, /account and /ui share the agent port "+cfg.Listen,
+		"Set adminListen (e.g. 0.0.0.0:9443 with TLS, or 127.0.0.1:8081) so agents cannot reach management routes; also applies to serve --ui.",
+	)
 }
 
 // writableDir proves dir accepts new files without touching existing ones.
@@ -292,6 +350,14 @@ func (d *checker) credentials(ctx context.Context) {
 		return
 	}
 	b := &secrets.Broker{Env: cfg.Secrets.Env, Exec: cfg.Secrets.Exec}
+	oauth, err := oauthCredentials(
+		cfg.Secrets.OAuth,
+		func(s controlplane.SecretString) (string, error) { return s.RevealOrEmpty(), nil },
+	)
+	if err != nil {
+		d.add("credentials oauth", checkFail, err.Error(), "Check secrets.oauth caFile paths.")
+	}
+	b.OAuth = oauth
 	if v := cfg.Secrets.Vault; v != nil {
 		vault, err := secrets.NewVault(v.Address, v.Token.RevealOrEmpty(), v.CAFile)
 		if err != nil {
@@ -300,9 +366,11 @@ func (d *checker) credentials(ctx context.Context) {
 		}
 		b.Vault = vault
 	}
-	who := principal(controlplane.Identity{Subject: cfg.Principal, Agent: cfg.Agent, Environments: []string{cfg.Environment}})
+	who := broker.Principal{
+		Subject: cfg.Principal, Agent: cfg.Agent, Environment: cfg.Environment, AllowedEnvs: []string{cfg.Environment},
+	}
 	for _, ref := range slices.Sorted(maps.Keys(refs)) {
-		lctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		lctx, cancel := context.WithTimeout(ctx, checkLeaseTimeout)
 		lease, err := b.Lease(lctx, who, ref)
 		if err == nil {
 			err = lease.Release(lctx)
@@ -314,6 +382,8 @@ func (d *checker) credentials(ctx context.Context) {
 			hint = "Run the helper by hand as the gateway user; it must print {\"value\": ...} or {\"values\": {...}}."
 		case strings.HasPrefix(ref, "vault"):
 			hint = "Check secrets.vault.address, the token's policy and that the path or role exists."
+		case strings.HasPrefix(ref, "oauth:"):
+			hint = "Check secrets.oauth tokenUrl, the client registration, audience/scope and the subject token file."
 		}
 		d.result("credentials "+ref, err, "issued and released", hint)
 	}
@@ -324,7 +394,12 @@ func (d *checker) policy(ctx context.Context) {
 	cfg := d.cfg
 	applied, _, err := ApplyPlugins(cfg)
 	if err != nil {
-		d.add("plugins", checkFail, err.Error(), "Run `airlock plugin list` and reinstall or disable the broken plugin.")
+		d.add(
+			"plugins",
+			checkFail,
+			err.Error(),
+			"Run `airlock plugin list` and reinstall or disable the broken plugin.",
+		)
 		return
 	}
 	catalog, err := compileCatalog(applied)
@@ -344,21 +419,31 @@ func (d *checker) policy(ctx context.Context) {
 		d.add("policy", checkSkip, "bundle "+cfg.Policy.BundleURL+" is fetched and verified at startup", "")
 		return
 	case dir == "":
-		_, err := policy.Compile(ctx, names, cfg.Namespaces, policy.Source{})
+		_, err := policy.Compile(ctx, names, policy.Source{})
 		d.result("policy", err, "built-in platform guardrails", "")
 		return
 	}
 	src, err := policy.LoadDirectoryWith(dir, controlplane.Decode)
 	if err == nil {
-		_, err = policy.Compile(ctx, names, cfg.Namespaces, src)
+		_, err = policy.Compile(ctx, names, src)
 	}
 	d.result("policy compile", err, dir, "Run `opa check` on the policy directory and fix the reported module.")
 	report, err := policy.RunTests(ctx, dir)
 	switch {
 	case err != nil && strings.Contains(err.Error(), "no policy tests"):
-		d.add("policy tests", checkWarn, "no *_test.rego files in "+dir, "Add policy tests; `airlock policy test` runs them in CI.")
+		d.add(
+			"policy tests",
+			checkWarn,
+			"no *_test.rego files in "+dir,
+			"Add policy tests; `airlock policy test` runs them in CI.",
+		)
 	case err != nil:
-		d.add("policy tests", checkFail, strings.TrimSpace(lastLine(report)+" "+err.Error()), "Run `airlock policy test "+dir+"` to see the failing cases.")
+		d.add(
+			"policy tests",
+			checkFail,
+			strings.TrimSpace(lastLine(report)+" "+err.Error()),
+			"Run `airlock policy test "+dir+"` to see the failing cases.",
+		)
 	default:
 		d.add("policy tests", checkOK, lastLine(report), "")
 	}
@@ -398,12 +483,22 @@ func (d *checker) servers(ctx context.Context) {
 	for _, name := range slices.Sorted(maps.Keys(cfg.Upstreams)) {
 		got, ok := byUpstream[name]
 		if failure := upstreamError(err, name); failure != "" {
-			d.add("upstream "+name, checkFail, failure, "Check that the upstream MCP server is running and reachable, and its credentials.")
+			d.add(
+				"upstream "+name,
+				checkFail,
+				failure,
+				"Check that the upstream MCP server is running and reachable, and its credentials.",
+			)
 			continue
 		}
 		if !ok {
 			// No tool routes here yet: still prove the server answers.
-			d.result("upstream "+name, connectOnly(ctx, cfg.Upstreams[name]), "connected; no tools route to this server", "Check that the upstream MCP server is running and reachable, and its credentials.")
+			d.result(
+				"upstream "+name,
+				connectOnly(ctx, cfg.Upstreams[name]),
+				"connected; no tools route to this server",
+				"Check that the upstream MCP server is running and reachable, and its credentials.",
+			)
 			continue
 		}
 		var missing, changed, unpinned []string
@@ -419,11 +514,26 @@ func (d *checker) servers(ctx context.Context) {
 		}
 		switch {
 		case len(missing) > 0:
-			d.add("upstream "+name, checkFail, "downstream tools missing: "+strings.Join(missing, ", "), "The server no longer offers these tools; update the tool definitions or rules.")
+			d.add(
+				"upstream "+name,
+				checkFail,
+				"downstream tools missing: "+strings.Join(missing, ", "),
+				"The server no longer offers these tools; update the tool definitions or rules.",
+			)
 		case len(changed) > 0:
-			d.add("upstream "+name, checkFail, "descriptor changed: "+strings.Join(changed, ", "), "Review the change with `airlock exports pin`, then update schemaSha256 or run `airlock exports sync --write`.")
+			d.add(
+				"upstream "+name,
+				checkFail,
+				"descriptor changed: "+strings.Join(changed, ", "),
+				"Review the change with `airlock exports pin`, then update schemaSha256 or run `airlock exports sync --write`.",
+			)
 		case len(unpinned) > 0:
-			d.add("upstream "+name, checkWarn, fmt.Sprintf("connected; %d tools not pinned: %s", len(unpinned), strings.Join(unpinned, ", ")), "Pin descriptors with schemaSha256 or rules plus a tools lock file.")
+			d.add(
+				"upstream "+name,
+				checkWarn,
+				fmt.Sprintf("connected; %d tools not pinned: %s", len(unpinned), strings.Join(unpinned, ", ")),
+				"Pin descriptors with schemaSha256 or rules plus a tools lock file.",
+			)
 		default:
 			d.add("upstream "+name, checkOK, fmt.Sprintf("connected; %d tool fingerprints match", len(got)), "")
 		}
@@ -452,29 +562,76 @@ func connectOnly(ctx context.Context, settings controlplane.Upstream) error {
 	return err
 }
 
+// accounts reports whether the first administrator exists and whether
+// TOTP keys are encrypted at rest.
+func (d *checker) accounts(ctx context.Context, db *approval.SQL) {
+	store, err := accounts.Open(ctx, db.DB(), db.Dialect(), nil)
+	if err != nil {
+		d.add("accounts", checkFail, err.Error(), "Check that the database user may create tables.")
+		return
+	}
+	need, err := store.NeedsSetup(ctx)
+	switch {
+	case err != nil:
+		d.add("accounts", checkFail, err.Error(), "Check the approval database.")
+	case need:
+		d.add(
+			"accounts",
+			checkWarn,
+			"no administrator yet",
+			"Start `airlock serve --ui`, copy the one-time setup token from the log and open /ui/ to create one.",
+		)
+	default:
+		users, _ := store.List(ctx)
+		d.add("accounts", checkOK, fmt.Sprintf("%d users", len(users)), "")
+	}
+	if d.cfg.Approval.EncryptionKey.IsZero() {
+		d.add(
+			"accounts totp",
+			checkWarn,
+			"TOTP keys are stored unencrypted",
+			"Set approval.encryptionKey to seal TOTP keys (and plan documents) at rest.",
+		)
+	}
+}
+
 // state checks the plan store and Redis.
 func (d *checker) state(ctx context.Context) {
 	cfg := d.cfg
-	sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	sctx, cancel := context.WithTimeout(ctx, checkStoreTimeout)
 	defer cancel()
 	switch cfg.Approval.Store {
-	case "", "memory":
-		d.add("approval store", checkWarn, "in-memory: plans are lost on restart", "Use sqlite or postgres in production.")
-	case "sqlite", "postgres":
-		driver, dsn := "sqlite", cfg.Approval.Path
-		if cfg.Approval.Store == "postgres" {
-			driver, dsn = "pgx", cfg.Approval.DSN.RevealOrEmpty()
+	case "", controlplane.StoreMemory:
+		d.add(
+			"approval store",
+			checkWarn,
+			"in-memory: plans are lost on restart",
+			"Use sqlite or postgres in production.",
+		)
+	case controlplane.StoreSQLite, controlplane.StorePostgres:
+		driver, dsn := approval.DriverSQLite, cfg.Approval.Path
+		if cfg.Approval.Store == controlplane.StorePostgres {
+			driver, dsn = approval.DriverPostgres, cfg.Approval.DSN.RevealOrEmpty()
 		}
 		var err error
+		var s *approval.SQL
 		if dsn == "" {
 			err = errors.New("no DSN")
 		} else {
-			var s *approval.SQL
-			if s, err = approval.OpenSQL(sctx, driver, dsn); err == nil {
-				err = s.Close()
-			}
+			s, err = approval.OpenSQL(sctx, driver, dsn)
 		}
-		d.result("approval store", err, cfg.Approval.Store+" reachable and migrated", "Check approval.path / approval.dsn and that the database accepts connections.")
+		d.result(
+			"approval store",
+			err,
+			cfg.Approval.Store+" reachable and migrated",
+			"Check approval.path / approval.dsn and that the database accepts connections.",
+		)
+		if err == nil {
+			if cfg.Listen != "" {
+				d.accounts(sctx, s)
+			}
+			_ = s.Close()
+		}
 	}
 	if r := cfg.Redis; r != nil {
 		client := redis.NewClient(&redis.Options{Addr: r.Address, Password: r.Password.RevealOrEmpty(), DB: r.DB})

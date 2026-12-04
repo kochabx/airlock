@@ -24,7 +24,11 @@ func GenerateMLDSAKey() (public, private string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	return base64.StdEncoding.EncodeToString(key.PublicKey().Bytes()), base64.StdEncoding.EncodeToString(key.Bytes()), nil
+	return base64.StdEncoding.EncodeToString(
+			key.PublicKey().Bytes(),
+		), base64.StdEncoding.EncodeToString(
+			key.Bytes(),
+		), nil
 }
 
 // SignDetached signs a bundle with a base64 ML-DSA-65 private seed.

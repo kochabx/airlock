@@ -22,11 +22,22 @@ import (
 	"airlock/internal/broker"
 )
 
+const (
+	// defaultLeaseTTL is a lease's lifetime when its source gives none.
+	defaultLeaseTTL = 5 * time.Minute
+	// requestTimeout bounds a credential helper run or a Vault / token
+	// endpoint request.
+	requestTimeout = 15 * time.Second
+	// maxResponseBytes caps what a Vault or token endpoint may return.
+	maxResponseBytes = 1 << 20
+)
+
 // Broker resolves secret references. Reference forms:
 //
 //	env:<NAME>                     static value from the gateway environment
 //	exec:<name>                    credential helper configured by name
 //	vault:<path>#<field>           Vault KV v2 or dynamic secret (lease revoked after use)
+//	oauth:<name>                   OAuth token exchange (RFC 8693) or client credentials
 //
 // The lease reaches the MCP server as a bearer token (the "value" or
 // "token" field) on the HTTP request that carries the call.
@@ -34,6 +45,7 @@ type Broker struct {
 	Env   map[string]string   // alias -> environment variable
 	Exec  map[string][]string // alias -> helper command
 	Vault *Vault
+	OAuth map[string]*OAuth // name -> token endpoint settings
 }
 
 var _ broker.SecretBroker = (*Broker)(nil)
@@ -73,7 +85,7 @@ func (b *Broker) Lease(ctx context.Context, principal broker.Principal, ref stri
 func wipe(b []byte) { clear(b) }
 
 func (b *Broker) lease(ctx context.Context, principal broker.Principal, ref string) (*Lease, error) {
-	lease := &Lease{Ref: ref, Values: map[string]string{}, Expires: time.Now().Add(5 * time.Minute)}
+	lease := &Lease{Ref: ref, Values: map[string]string{}, Expires: time.Now().Add(defaultLeaseTTL)}
 	if ref == "" {
 		return lease, nil
 	}
@@ -104,6 +116,14 @@ func (b *Broker) lease(ctx context.Context, principal broker.Principal, ref stri
 		if err := b.Vault.read(ctx, target, lease); err != nil {
 			return nil, err
 		}
+	case "oauth":
+		o, ok := b.OAuth[target]
+		if !ok {
+			return nil, fmt.Errorf("oauth credential %q is not configured", target)
+		}
+		if err := o.read(ctx, lease); err != nil {
+			return nil, fmt.Errorf("oauth credential %q: %w", target, err)
+		}
 	default:
 		return nil, fmt.Errorf("unknown secret reference %q", ref)
 	}
@@ -114,10 +134,14 @@ func (b *Broker) lease(ctx context.Context, principal broker.Principal, ref stri
 // a minimal environment. The helper prints {"values": {...}, "expires": RFC3339}
 // or {"value": "...", "expires": ...}.
 func runHelper(ctx context.Context, command []string, principal broker.Principal, lease *Lease) error {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "AIRLOCK_SUBJECT=" + principal.Subject, "AIRLOCK_TENANT=" + principal.Tenant}
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"AIRLOCK_SUBJECT=" + principal.Subject,
+		"AIRLOCK_TENANT=" + principal.Tenant,
+	}
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	defer func() { wipe(stdout.Bytes()) }()
@@ -166,7 +190,11 @@ func NewVault(address, token, caFile string) (*Vault, error) {
 		}
 		transport.TLSClientConfig.RootCAs = pool
 	}
-	return &Vault{Address: strings.TrimRight(address, "/"), Token: token, Client: &http.Client{Transport: transport, Timeout: 15 * time.Second}}, nil
+	return &Vault{
+		Address: strings.TrimRight(address, "/"),
+		Token:   token,
+		Client:  &http.Client{Transport: transport, Timeout: requestTimeout},
+	}, nil
 }
 
 func (v *Vault) do(ctx context.Context, method, path string, body any) (map[string]any, error) {
@@ -194,7 +222,7 @@ func (v *Vault) do(ctx context.Context, method, path string, body any) (map[stri
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("vault %s %s returned HTTP %d", method, path, resp.StatusCode)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	defer wipe(raw)
 	if err != nil {
 		return nil, err

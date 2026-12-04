@@ -4,16 +4,19 @@ metadata:
   name: airlock
 data:
   airlock.yaml: |
-    principal: grafana-reader
-    agent: multica-observer
     environment: production
     listen: 0.0.0.0:8080
-    authToken: "${AIRLOCK_TOKEN}"
+    adminListen: 0.0.0.0:8081
+    console:
+      sessionKey: "${AIRLOCK_CONSOLE_SESSION_KEY}"
+    approval:
+      store: postgres
+      dsn: "${AIRLOCK_PLANS_DSN}"
+      encryptionKey: "${AIRLOCK_PLANS_KEY}"
+      requireEncryption: true
     upstreamsFile: upstreams.yaml
     exportsFile: exports.yaml
-    namespaces: [orders]
-    auditStderr: true
-    auditFailure: block
+    audit: {stderr: true, failure: block}
   upstreams.yaml: |
     upstreams:
       grafana:
@@ -26,7 +29,7 @@ data:
         description: List the data sources visible to the Grafana read-only identity.
         upstream: grafana
         tool: list_datasources
-        risk: read
+        access: read
         scope: upstream
         inputSchema:
           type: object
@@ -50,21 +53,17 @@ spec:
       containers:
         - name: gateway
           image: registry.example.invalid/airlock:replace-me
-          args: ["serve", "--config", "/etc/airlock/airlock.yaml"]
-          env:
-            - name: AIRLOCK_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: airlock
-                  key: mcp-token
-            - name: GRAFANA_MCP_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: airlock
-                  key: grafana-token
+          args: ["serve", "--ui", "--config", "/etc/airlock/airlock.yaml"]
+          # Secret keys: AIRLOCK_PLANS_DSN, AIRLOCK_PLANS_KEY,
+          # AIRLOCK_CONSOLE_SESSION_KEY and GRAFANA_MCP_TOKEN.
+          envFrom:
+            - secretRef:
+                name: airlock
           ports:
             - name: http
               containerPort: 8080
+            - name: admin
+              containerPort: 8081
           startupProbe:
             httpGet: {path: /healthz, port: http}
             failureThreshold: 30
@@ -99,3 +98,6 @@ spec:
     - name: http
       port: 8080
       targetPort: http
+    - name: admin
+      port: 8081
+      targetPort: admin

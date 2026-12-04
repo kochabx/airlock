@@ -1,6 +1,8 @@
 package plugin
 
 import (
+	"bytes"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -10,8 +12,6 @@ import (
 	"slices"
 	"strings"
 
-	"bytes"
-	"encoding/json/v2"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -108,6 +108,22 @@ func (c Credentials) Get(alias string) (string, error) {
 var identifier = regexp.MustCompile(`^[a-z][a-z0-9_]{0,47}$`)
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// Settings selects and authorizes plugins.
+type Settings struct {
+	Directory string
+	Enabled   []string
+	Grant     map[string]Grant
+	// Decode reads plugin.yaml; nil uses the strict built-in decoder.
+	Decode Decoder
+}
+
+// Grant is what an operator allows one plugin.
+type Grant struct {
+	Capabilities []string
+	Credentials  map[string]string
+}
+
+// Discover loads and verifies every enabled plugin with its grant.
 func Discover(cfg Settings, verify Verifier) ([]Loaded, error) {
 	result := make([]Loaded, 0, len(cfg.Enabled))
 	seen := map[string]bool{}
@@ -170,7 +186,8 @@ func loadManifest(root *os.Root, name string, grant *Grant, verify Verifier, dec
 	var aliases []string
 	switch out.Metadata.Kind {
 	case "Upstream":
-		if spec.Upstream == nil || spec.Hooks != nil || len(spec.Tools) > 0 || spec.Policy != "" || len(spec.Redact) > 0 {
+		if spec.Upstream == nil || spec.Hooks != nil || len(spec.Tools) > 0 || spec.Policy != "" ||
+			len(spec.Redact) > 0 {
 			return out, errors.New("Upstream requires only spec.upstream")
 		}
 		if err := require("upstream"); err != nil {
@@ -189,8 +206,9 @@ func loadManifest(root *os.Root, name string, grant *Grant, verify Verifier, dec
 			aliases = append(aliases, spec.Upstream.Credential)
 		}
 	case "Pack":
-		if spec.Upstream != nil || spec.Hooks != nil || (len(spec.Tools) == 0 && spec.Policy == "" && len(spec.Redact) == 0) {
-			return out, errors.New("Pack requires tools, policy or redact")
+		if spec.Upstream != nil || spec.Hooks != nil ||
+			(len(spec.Tools) == 0 && spec.Policy == "" && len(spec.Redact) == 0) {
+			return out, errors.New("kind Pack requires tools, policy or redact")
 		}
 		if len(spec.Tools) > 0 {
 			if err := require("tools"); err != nil {
@@ -216,7 +234,8 @@ func loadManifest(root *os.Root, name string, grant *Grant, verify Verifier, dec
 			out.PolicySource = string(source)
 		}
 	case "Hook":
-		if spec.Hooks == nil || spec.Upstream != nil || len(spec.Tools) > 0 || spec.Policy != "" || len(spec.Redact) > 0 {
+		if spec.Hooks == nil || spec.Upstream != nil || len(spec.Tools) > 0 || spec.Policy != "" ||
+			len(spec.Redact) > 0 {
 			return out, errors.New("Hook requires only spec.hooks")
 		}
 		if len(spec.Hooks.Points) == 0 {

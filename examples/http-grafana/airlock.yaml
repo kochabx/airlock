@@ -1,13 +1,15 @@
-principal: orders-operator
-agent: multica-operator
 environment: production
 listen: 127.0.0.1:8080
 adminListen: 127.0.0.1:8081   # /approvals, /grants, /admin, /ui; agents only reach /mcp on 8080
-authToken: "${AIRLOCK_TOKEN}"
-approverToken: "${AIRLOCK_APPROVER_TOKEN}"
+# Users live in the plan database: at first start airlock logs a one-time
+# setup token; open http://127.0.0.1:8081/ui/ (serve --ui) to create the
+# administrator, then create users and issue API tokens for agents there.
+approval:
+  store: sqlite
+  path: plans.db
 upstreamsFile: upstreams.yaml
 exportsFile: exports.yaml
-namespaces: [orders]
-auditFile: audit.jsonl
-auditFailure: block
+audit:
+  file: audit.jsonl
+  failure: block
 telemetry: false

@@ -7,6 +7,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"airlock/internal/accounts"
 	"airlock/internal/approval"
 	"airlock/internal/broker"
 	"airlock/internal/connector"
@@ -35,24 +36,32 @@ func (gw *Gateway) setupState(ctx context.Context) error {
 			return nil, err
 		}
 		gw.closers = append(gw.closers, s)
+		// Users, TOTP keys and API tokens share the plan database.
+		var seal accounts.Sealer
+		if sealer != nil {
+			seal = sealer
+		}
+		if gw.Accounts, err = accounts.Open(ctx, s.DB(), s.Dialect(), seal); err != nil {
+			return nil, err
+		}
 		return s, s.Encrypt(sealer, gw.cfg.Approval.RequireEncryption)
 	}
 	var store approval.Store
 	switch gw.cfg.Approval.Store {
-	case "", "memory":
+	case "", controlplane.StoreMemory:
 		store = approval.NewMemory()
-	case "sqlite":
-		s, err := open("sqlite", gw.cfg.Approval.Path)
+	case controlplane.StoreSQLite:
+		s, err := open(approval.DriverSQLite, gw.cfg.Approval.Path)
 		if err != nil {
 			return err
 		}
 		store = s
-	case "postgres":
+	case controlplane.StorePostgres:
 		dsn, err := gw.cfg.Approval.DSN.Reveal()
 		if err != nil {
 			return err
 		}
-		s, err := open("pgx", dsn)
+		s, err := open(approval.DriverPostgres, dsn)
 		if err != nil {
 			return err
 		}
@@ -80,7 +89,12 @@ func (gw *Gateway) setupState(ctx context.Context) error {
 		notifiers = append(notifiers, gw.lark)
 	}
 	if len(notifiers) > 0 {
-		store = approval.Notifying{Store: store, Notifiers: notifiers, ReviewURL: gw.cfg.Approval.ReviewURL, Logger: gw.logger}
+		store = approval.Notifying{
+			Store:     store,
+			Notifiers: notifiers,
+			ReviewURL: gw.cfg.Approval.ReviewURL,
+			Logger:    gw.logger,
+		}
 	}
 	gw.Plans = store
 	totp, err := gw.totp()
@@ -100,27 +114,13 @@ func (gw *Gateway) setupState(ctx context.Context) error {
 	return nil
 }
 
-// totp loads reviewers' TOTP secrets; used codes are shared through Redis
-// when replicas share one.
+// totp checks users' enrolled TOTP keys (always required); used codes are
+// shared through Redis when replicas share one.
 func (gw *Gateway) totp() (*approval.TOTP, error) {
-	t := &approval.TOTP{Secrets: map[string][]byte{}, Require: gw.cfg.Approval.RequireTOTP, Replay: &approval.MemoryReplay{}}
-	for _, r := range gw.cfg.Reviewers {
-		if r.TOTPSecret.IsZero() {
-			continue
-		}
-		text, err := r.TOTPSecret.Reveal()
-		if err != nil {
-			return nil, err
-		}
-		key, err := approval.DecodeTOTPSecret(text)
-		if err != nil {
-			return nil, fmt.Errorf("reviewer %q: %w", r.Subject, err)
-		}
-		t.Secrets[r.Subject] = key
-	}
-	if len(t.Secrets) == 0 && !t.Require {
+	if gw.Accounts == nil {
 		return nil, nil
 	}
+	t := &approval.TOTP{Lookup: gw.Accounts.TOTPKey, Replay: &approval.MemoryReplay{}}
 	if gw.Redis != nil {
 		t.Replay = approval.RedisReplay{Client: gw.Redis, Prefix: redisPrefix}
 	}
@@ -161,7 +161,8 @@ func (gw *Gateway) setupRedis(ctx context.Context) error {
 	return nil
 }
 
-// setupLark resolves the app credentials and the open_id → reviewer map.
+// setupLark resolves the app credentials; card clicks act as the user
+// whose profile holds the clicking open_id.
 func (gw *Gateway) setupLark(l *controlplane.Lark) error {
 	base, err := approval.LarkBaseURL(l.Domain)
 	if err != nil {
@@ -176,12 +177,21 @@ func (gw *Gateway) setupLark(l *controlplane.Lark) error {
 		return err
 	}
 	gw.larkApp = approval.LarkApp{BaseURL: base, AppID: id, AppSecret: secret}
-	reviewers := map[string]approval.Reviewer{}
-	for _, r := range gw.cfg.Reviewers {
-		if r.LarkOpenID != "" {
-			reviewers[r.LarkOpenID] = approval.Reviewer{Subject: r.Subject, Roles: r.Roles}
-		}
+	gw.lark = &approval.Lark{
+		API:           approval.NewLarkAPI(gw.larkApp),
+		ReceiveIDType: l.ReceiveIDType,
+		ReceiveID:     l.ReceiveID,
+		Lookup: func(ctx context.Context, openID string) (approval.Reviewer, bool) {
+			if gw.Accounts == nil {
+				return approval.Reviewer{}, false
+			}
+			u, err := gw.Accounts.ByLarkOpenID(ctx, openID)
+			if err != nil || u.Disabled {
+				return approval.Reviewer{}, false
+			}
+			return approval.Reviewer{Subject: u.Username, Roles: u.Roles}, true
+		},
+		Logger: gw.logger,
 	}
-	gw.lark = &approval.Lark{API: approval.NewLarkAPI(gw.larkApp), ReceiveIDType: l.ReceiveIDType, ReceiveID: l.ReceiveID, Reviewers: reviewers, Logger: gw.logger}
 	return nil
 }

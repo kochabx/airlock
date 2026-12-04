@@ -12,13 +12,13 @@ import (
 	"time"
 )
 
-type RiskLevel string
+type AccessLevel string
 
 const (
-	RiskUnknown     RiskLevel = "unknown"
-	RiskRead        RiskLevel = "read"
-	RiskWrite       RiskLevel = "write"
-	RiskDestructive RiskLevel = "destructive"
+	AccessDeny        AccessLevel = "deny"
+	AccessRead        AccessLevel = "read"
+	AccessWrite       AccessLevel = "write"
+	AccessDestructive AccessLevel = "destructive"
 )
 
 type DecisionKind string
@@ -43,6 +43,10 @@ const ExecutePlanTool = "gateway.execute_plan"
 // state and redacted result summary.
 const PlanStatusTool = "gateway.plan_status"
 
+// PlanIDArg is the argument both plan tools take, and the key a planned
+// call's result reports the new plan under.
+const PlanIDArg = "plan_id"
+
 // Principal is resolved by ingress from trusted credentials, never from model input.
 type Principal struct {
 	Subject     string
@@ -51,7 +55,10 @@ type Principal struct {
 	Environment string
 	Roles       []string
 	AllowedEnvs []string
-	SessionID   string
+	// AllowedNamespaces limits namespace-scoped tools to these namespaces;
+	// empty, or containing "*", places no limit.
+	AllowedNamespaces []string
+	SessionID         string
 	// EphemeralSession: SessionID lives for one request only (stateless HTTP
 	// without a session header), so it cannot carry per-session counters.
 	EphemeralSession bool
@@ -95,7 +102,7 @@ type BindingMeta struct {
 	Kind        string // "tool" | "resource" | "prompt"
 	Name        string
 	Description string
-	Risk        RiskLevel
+	Access      AccessLevel
 	Scope       string
 	Impact      string
 	Approval    bool
@@ -196,7 +203,12 @@ func (m BindingMeta) DownstreamArgs(args map[string]any) map[string]any {
 
 // Exposed returns the descriptor clients see for a binding.
 func (m BindingMeta) Exposed() Descriptor {
-	return Descriptor{Name: m.Name, Description: m.Description, Annotations: map[string]any{"readOnlyHint": m.Risk == RiskRead}, InputSchema: m.InputSchema}
+	return Descriptor{
+		Name:        m.Name,
+		Description: m.Description,
+		Annotations: map[string]any{"readOnlyHint": m.Access == AccessRead},
+		InputSchema: m.InputSchema,
+	}
 }
 
 // CanonicalSpec says which argument holds a command and how to parse it.
@@ -227,7 +239,7 @@ type Call struct {
 	Args      map[string]any
 	Facts     map[string]any
 	Binding   BindingMeta
-	Risk      RiskLevel
+	Access    AccessLevel
 	Decision  Decision
 
 	// Injection holds prompt-injection signals egress found in the output.

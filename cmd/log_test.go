@@ -55,7 +55,7 @@ func TestLogFormatSelection(t *testing.T) {
 		if strings.Contains(out, "\x1b[") != c.color {
 			t.Errorf("%s: color=%v: %q", name, !c.color, out)
 		}
-		if !c.json && !(strings.Contains(out, "INF") && strings.Contains(out, " hello ")) {
+		if !c.json && (!strings.Contains(out, "INF") || !strings.Contains(out, " hello ")) {
 			t.Errorf("%s: text layout: %q", name, out)
 		}
 	}

@@ -1,0 +1,170 @@
+package secrets
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"time"
+)
+
+// OAuth token-exchange grant (RFC 8693) and its token types.
+const (
+	GrantTokenExchange    = "urn:ietf:params:oauth:grant-type:token-exchange"
+	GrantClientCredential = "client_credentials"
+	TokenTypeJWT          = "urn:ietf:params:oauth:token-type:jwt"
+	tokenTypeAccess       = "urn:ietf:params:oauth:token-type:access_token"
+)
+
+// expirySkew renews a cached token this long before the issuer's expiry, so
+// a token never runs out in the middle of a call.
+const expirySkew = 30 * time.Second
+
+// OAuth mints a narrowly scoped access token for one downstream, referenced
+// as oauth:<name>. With SubjectTokenFile it performs an RFC 8693 token
+// exchange: the gateway's own workload token (a projected service-account
+// token, say) is traded for a token bound to Audience and Scope. Without it,
+// it uses the client-credentials grant. The agent's own token never leaves
+// the gateway.
+//
+// Tokens are issued to the gateway, not to the calling principal, and are
+// cached until shortly before they expire; the audit trail ties each use to
+// the principal. Use an exec helper when the downstream must see the caller.
+type OAuth struct {
+	TokenURL         string
+	ClientID         string
+	ClientSecret     string
+	SubjectTokenFile string
+	SubjectTokenType string
+	Audience         string
+	Resource         string
+	Scope            []string
+	Client           *http.Client
+
+	mu      sync.Mutex
+	token   string
+	expires time.Time
+}
+
+// NewOAuthClient returns an HTTP client for a token endpoint, trusting
+// caFile when it is set.
+func NewOAuthClient(caFile string) (*http.Client, error) {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	if caFile != "" {
+		raw, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, err
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(raw) {
+			return nil, errors.New("invalid token endpoint CA file")
+		}
+		transport.TLSClientConfig.RootCAs = pool
+	}
+	return &http.Client{Transport: transport, Timeout: requestTimeout}, nil
+}
+
+func (o *OAuth) read(ctx context.Context, lease *Lease) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.token == "" || !time.Now().Before(o.expires.Add(-expirySkew)) {
+		token, expires, err := o.fetch(ctx)
+		if err != nil {
+			return err
+		}
+		o.token, o.expires = token, expires
+	}
+	lease.Values["value"] = o.token
+	lease.Expires = o.expires
+	return nil
+}
+
+func (o *OAuth) fetch(ctx context.Context) (string, time.Time, error) {
+	form := url.Values{}
+	if o.SubjectTokenFile != "" {
+		// Read on every exchange: projected tokens rotate on disk.
+		raw, err := os.ReadFile(o.SubjectTokenFile)
+		if err != nil {
+			return "", time.Time{}, fmt.Errorf("subject token: %w", err)
+		}
+		defer wipe(raw)
+		form.Set("grant_type", GrantTokenExchange)
+		form.Set("subject_token", strings.TrimSpace(string(raw)))
+		form.Set("subject_token_type", cmpOrString(o.SubjectTokenType, TokenTypeJWT))
+		form.Set("requested_token_type", tokenTypeAccess)
+	} else {
+		form.Set("grant_type", GrantClientCredential)
+	}
+	if o.Audience != "" {
+		form.Set("audience", o.Audience)
+	}
+	if o.Resource != "" {
+		form.Set("resource", o.Resource)
+	}
+	if len(o.Scope) > 0 {
+		form.Set("scope", strings.Join(o.Scope, " "))
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.TokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	if o.ClientID != "" {
+		req.SetBasicAuth(url.QueryEscape(o.ClientID), url.QueryEscape(o.ClientSecret))
+	}
+	client := o.Client
+	if client == nil {
+		client = &http.Client{Timeout: requestTimeout}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("token endpoint: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	defer wipe(raw)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	var out struct {
+		AccessToken string `json:"access_token"`
+		TokenType   string `json:"token_type"`
+		ExpiresIn   int64  `json:"expires_in"`
+		Error       string `json:"error"`
+	}
+	// Only the error code is reported: descriptions may echo the request.
+	if err := json.Unmarshal(raw, &out); err != nil || resp.StatusCode != http.StatusOK {
+		if out.Error != "" {
+			return "", time.Time{}, fmt.Errorf("token endpoint returned HTTP %d (%s)", resp.StatusCode, out.Error)
+		}
+		return "", time.Time{}, fmt.Errorf("token endpoint returned HTTP %d", resp.StatusCode)
+	}
+	if out.AccessToken == "" {
+		return "", time.Time{}, errors.New("token endpoint returned no access_token")
+	}
+	if out.TokenType != "" && !strings.EqualFold(out.TokenType, "bearer") && !strings.EqualFold(out.TokenType, "N_A") {
+		return "", time.Time{}, fmt.Errorf("token endpoint returned unsupported token_type %q", out.TokenType)
+	}
+	lifetime := time.Duration(out.ExpiresIn) * time.Second
+	if out.ExpiresIn <= 0 {
+		lifetime = defaultLeaseTTL // no expiry given: keep it briefly
+	}
+	return out.AccessToken, time.Now().Add(lifetime), nil
+}
+
+func cmpOrString(v, def string) string {
+	if v != "" {
+		return v
+	}
+	return def
+}

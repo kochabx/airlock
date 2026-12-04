@@ -1,20 +1,20 @@
 package approval
 
 import (
+	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha1"
-	"crypto/subtle"
 	"encoding/base32"
-	"encoding/binary"
-	"errors"
+	"encoding/base64"
 	"fmt"
+	"image/png"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"airlock/internal/broker"
+	"github.com/pquerna/otp"
+	"github.com/pquerna/otp/totp"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -29,13 +29,10 @@ const (
 // TOTP checks a reviewer's second factor before an approval counts. Codes
 // are bound to the reviewer subject and usable once per time step.
 type TOTP struct {
-	// Secrets maps a reviewer subject to its decoded shared secret.
-	Secrets map[string][]byte
-	// Require rejects reviewers without a secret and requests without a
-	// code. Without it, only reviewers that have a secret must send one.
-	Require bool
-	Replay  ReplayGuard
-	Now     func() time.Time
+	// Lookup loads the enrolled key for the authenticated subject.
+	Lookup func(ctx context.Context, subject string) ([]byte, error)
+	Replay ReplayGuard
+	Now    func() time.Time
 }
 
 // ReplayGuard remembers used codes. Claim reports false when key was
@@ -44,28 +41,14 @@ type ReplayGuard interface {
 	Claim(ctx context.Context, key string, ttl time.Duration) (bool, error)
 }
 
-// DecodeTOTPSecret parses a base32 secret as authenticator apps show it:
-// case-insensitive, spaces and padding optional. At least 80 bits.
-func DecodeTOTPSecret(text string) ([]byte, error) {
-	clean := strings.ToUpper(strings.NewReplacer(" ", "", "-", "", "=", "").Replace(strings.TrimSpace(text)))
-	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(clean)
-	if err != nil {
-		return nil, errors.New("TOTP secret is not base32")
-	}
-	if len(key) < 10 {
-		return nil, errors.New("TOTP secret is shorter than 80 bits")
-	}
-	return key, nil
-}
+var totpEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
 
-// TOTPCode is the RFC 6238 code (HMAC-SHA1, 6 digits) for a time step.
 func TOTPCode(key []byte, step int64) string {
-	mac := hmac.New(sha1.New, key)
-	_ = binary.Write(mac, binary.BigEndian, step)
-	sum := mac.Sum(nil)
-	offset := sum[len(sum)-1] & 0x0f
-	value := binary.BigEndian.Uint32(sum[offset:offset+4]) & 0x7fffffff
-	return fmt.Sprintf("%0*d", totpDigits, value%1_000_000)
+	code, err := totp.GenerateCode(totpEncoding.EncodeToString(key), time.Unix(step*30, 0))
+	if err != nil {
+		return ""
+	}
+	return code
 }
 
 // Verify checks code for subject. It returns nil when no code is needed,
@@ -74,13 +57,19 @@ func (t *TOTP) Verify(ctx context.Context, subject, code string) error {
 	if t == nil {
 		return nil
 	}
-	key, ok := t.Secrets[subject]
-	if !ok {
-		if t.Require {
-			return fmt.Errorf("%w: reviewer has no TOTP secret", broker.ErrTOTPInvalid)
-		}
-		return nil
+	if t.Lookup == nil {
+		return fmt.Errorf("%w: TOTP secret unavailable", broker.ErrTOTPInvalid)
 	}
+	key, err := t.Lookup(ctx, subject)
+	if err != nil || len(key) == 0 {
+		return fmt.Errorf("%w: TOTP secret unavailable", broker.ErrTOTPInvalid)
+	}
+	return t.VerifyKey(ctx, subject, key, code)
+}
+
+// VerifyKey checks code against key for subject, with the same clock skew
+// and single use as Verify (console login and TOTP enrollment).
+func (t *TOTP) VerifyKey(ctx context.Context, subject string, key []byte, code string) error {
 	code = strings.TrimSpace(code)
 	if len(code) != totpDigits || strings.Trim(code, "0123456789") != "" {
 		return fmt.Errorf("%w: a %d-digit TOTP code is required", broker.ErrTOTPInvalid, totpDigits)
@@ -90,8 +79,11 @@ func (t *TOTP) Verify(ctx context.Context, subject, code string) error {
 		now = t.Now
 	}
 	current := now().Unix() / int64(totpStep/time.Second)
+	secret := totpEncoding.EncodeToString(key)
+	opts := totp.ValidateOpts{Period: 30, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1}
 	for step := current - totpSkew; step <= current+totpSkew; step++ {
-		if subtle.ConstantTimeCompare([]byte(TOTPCode(key, step)), []byte(code)) != 1 {
+		valid, err := totp.ValidateCustom(code, secret, time.Unix(step*30, 0), opts)
+		if err != nil || !valid {
 			continue
 		}
 		if t.Replay == nil {
@@ -142,4 +134,25 @@ type RedisReplay struct {
 
 func (r RedisReplay) Claim(ctx context.Context, key string, ttl time.Duration) (bool, error) {
 	return r.Client.SetNX(ctx, r.Prefix+"totp:"+key, 1, ttl).Result()
+}
+
+// NewTOTPEnrollment generates the secret and its authenticator setup QR code.
+func NewTOTPEnrollment(account string) (key []byte, uri, qr string, err error) {
+	setup, err := totp.Generate(totp.GenerateOpts{Issuer: "airlock", AccountName: account})
+	if err != nil {
+		return nil, "", "", err
+	}
+	key, err = totpEncoding.DecodeString(setup.Secret())
+	if err != nil {
+		return nil, "", "", err
+	}
+	image, err := setup.Image(176, 176)
+	if err != nil {
+		return nil, "", "", err
+	}
+	var payload bytes.Buffer
+	if err := png.Encode(&payload, image); err != nil {
+		return nil, "", "", err
+	}
+	return key, setup.URL(), "data:image/png;base64," + base64.StdEncoding.EncodeToString(payload.Bytes()), nil
 }

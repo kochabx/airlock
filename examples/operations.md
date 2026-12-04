@@ -7,7 +7,7 @@ airlock check -c airlock.yaml [--json]                                 # 上线�
 airlock status --url https://airlock.example                           # 健康、熔断、漂移暂停、锁文件、stdio stderr 尾部（AIRLOCK_ADMIN_TOKEN）
 airlock serve -c airlock.yaml --ui                                     # 开启内嵌管理控制台 /ui（仅 HTTP 模式）
 
-airlock exports sync -c airlock.yaml [--write | --diff]                # 锁定下游描述
+airlock exports sync -c airlock.yaml [--write | --diff] [--strict]     # 锁定下游描述
 airlock exports pin -c airlock.yaml                                    # 查看下游描述指纹
 
 airlock policy test internal/policy examples/production/policy        # Rego 测试（CI 门禁）

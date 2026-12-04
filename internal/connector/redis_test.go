@@ -37,7 +37,7 @@ func TestQuotaMiddlewareDimensions(t *testing.T) {
 	limiter := RedisLimiter{Client: redis.NewClient(&redis.Options{Addr: server.Addr()})}
 	defer limiter.Client.Close()
 	terminal := func(context.Context, *broker.Call) (*broker.Result, error) { return &broker.Result{}, nil }
-	p := broker.NewPipeline(terminal, QuotaMiddleware(limiter, Quotas{PerTenant: 3, PerTool: func(string) int { return 100 }}))
+	p := broker.NewPipeline(terminal, QuotaMiddleware(limiter, Quotas{PerTenant: 3, PerTool: func(context.Context, string) int { return 100 }}))
 	call := func(tenant string) error {
 		_, err := p.Execute(t.Context(), &broker.Call{Principal: broker.Principal{Subject: "u-" + tenant, Tenant: tenant}, Binding: broker.BindingMeta{Name: "k8s.list"}})
 		return err

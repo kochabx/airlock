@@ -84,7 +84,7 @@ func (s *MCP) verify(ctx context.Context, session *mcp.ClientSession, force bool
 		return nil
 	}
 	_, err, _ := s.checks.Do("verify", func() (any, error) {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), controlTimeout)
 		defer cancel()
 		if _, err := s.schemaHashes(ctx, session); err != nil {
 			return nil, err
@@ -112,7 +112,7 @@ func (s *MCP) sweep() {
 			if len(s.currentPins()) == 0 {
 				continue
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 			if session, err := s.connect(ctx); err == nil {
 				_ = s.verify(ctx, session, true)
 			}
@@ -163,7 +163,10 @@ func (s *MCP) schemaHashes(ctx context.Context, session *mcp.ClientSession) (map
 					s.OnDrift(tool, expected, hashes[tool])
 				}
 				if s.Drift != nil {
-					_ = s.Drift.Report(ctx, DriftMark{Upstream: s.Name, Tool: tool, Expected: expected, Actual: hashes[tool]})
+					_ = s.Drift.Report(
+						ctx,
+						DriftMark{Upstream: s.Name, Tool: tool, Expected: expected, Actual: hashes[tool]},
+					)
 				}
 			}
 		}
@@ -174,7 +177,12 @@ func (s *MCP) schemaHashes(ctx context.Context, session *mcp.ClientSession) (map
 // Describe converts a downstream MCP tool into a capability descriptor.
 func Describe(tool *mcp.Tool) (broker.Descriptor, error) {
 	d := broker.Descriptor{Name: tool.Name, Description: tool.Description}
-	for target, source := range map[*map[string]any]any{&d.Annotations: tool.Annotations, &d.InputSchema: tool.InputSchema, &d.OutputSchema: tool.OutputSchema} {
+	fields := map[*map[string]any]any{
+		&d.Annotations:  tool.Annotations,
+		&d.InputSchema:  tool.InputSchema,
+		&d.OutputSchema: tool.OutputSchema,
+	}
+	for target, source := range fields {
 		if source == nil || reflect.ValueOf(source).IsZero() {
 			continue
 		}

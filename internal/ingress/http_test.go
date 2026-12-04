@@ -28,8 +28,8 @@ func catalog(t *testing.T) *exports.Catalog {
 	c, err := exports.Compile(exports.Spec{
 		Upstreams: map[string]bool{"k8s": true},
 		Tools: []exports.Tool{
-			{Name: "k8s.read", Description: "Read.", Upstream: "k8s", Tool: "read", Risk: "read", InputSchema: schema},
-			{Name: "k8s.admin", Description: "Admin only.", Upstream: "k8s", Tool: "admin", Risk: "read", InputSchema: schema, Roles: []string{"sre"}},
+			{Name: "k8s.read", Description: "Read.", Upstream: "k8s", Tool: "read", Access: "read", InputSchema: schema},
+			{Name: "k8s.admin", Description: "Admin only.", Upstream: "k8s", Tool: "admin", Access: "read", InputSchema: schema, Roles: []string{"sre"}},
 		},
 	})
 	if err != nil {
@@ -43,7 +43,7 @@ func echoPipeline(c *exports.Catalog) *broker.Pipeline {
 	terminal := func(_ context.Context, call *broker.Call) (*broker.Result, error) {
 		return &broker.Result{Data: map[string]any{"subject": call.Principal.Subject, "tenant": call.Principal.Tenant}, Trusted: true}, nil
 	}
-	return broker.NewPipeline(terminal, exports.Middleware(func() exports.View { return c }))
+	return broker.NewPipeline(terminal, exports.Middleware(func(context.Context) exports.View { return c }))
 }
 
 func connect(t *testing.T, handler http.Handler, token string) *mcp.ClientSession {
@@ -172,7 +172,8 @@ func TestOIDCAndCertificates(t *testing.T) {
 		}}})
 	}))
 	defer jwks.Close()
-	o := &OIDC{Issuer: "https://idp.example", Audience: "airlock", JWKSURL: jwks.URL}
+	o := &OIDC{Issuer: "https://idp.example", Audience: "airlock", JWKSURL: jwks.URL,
+		Groups: map[string]GroupGrant{"ops": {Roles: []string{"sre"}, Tenant: "orders", Environments: []string{"staging"}}}}
 	sign := func(claims jwt.MapClaims, k *rsa.PrivateKey) string {
 		token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 		token.Header["kid"] = "k1"
@@ -182,7 +183,7 @@ func TestOIDCAndCertificates(t *testing.T) {
 		}
 		return raw
 	}
-	good := jwt.MapClaims{"iss": "https://idp.example", "aud": "airlock", "sub": "u1", "azp": "ide", "tenant": "orders", "roles": []any{"sre"}, "environments": []any{"staging"}, "exp": time.Now().Add(time.Hour).Unix()}
+	good := jwt.MapClaims{"iss": "https://idp.example", "aud": "airlock", "sub": "u1", "azp": "ide", "groups": []any{"ops"}, "exp": time.Now().Add(time.Hour).Unix()}
 	p, err := o.Authenticate(t.Context(), sign(good, key), nil)
 	if err != nil || p.Subject != "u1" || p.Tenant != "orders" || !slices.Equal(p.Roles, []string{"sre"}) || p.Environment != "staging" {
 		t.Fatalf("claims not mapped: %+v %v", p, err)
@@ -206,5 +207,72 @@ func TestOIDCAndCertificates(t *testing.T) {
 	}
 	if _, err := certs.Authenticate(t.Context(), "", map[string]string{"tls_common_name": "intruder"}); err == nil {
 		t.Fatal("unknown certificate accepted")
+	}
+}
+
+// TestToolSearch: with search on, tools/list carries only the always-listed
+// tools and the meta tools; search finds only tools the caller may use, and
+// call_tool runs them through the pipeline like a direct call.
+func TestToolSearch(t *testing.T) {
+	c := catalog(t)
+	server := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
+	server.Search = &ToolSearch{AlwaysList: []string{"k8s.re*"}}
+	server.Sync(nil)
+	tokens := Tokens{
+		"dev-token": {Subject: "dev", Tenant: "orders"},
+		"sre-token": {Subject: "oncall", Tenant: "infra", Roles: []string{"sre"}},
+	}
+	handler := HTTP{Agent: tokens, Server: server.MCP}.Handler()
+	dev, sre := connect(t, handler, "dev-token"), connect(t, handler, "sre-token")
+	list, err := sre.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range list.Tools {
+		names = append(names, tool.Name)
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{CallToolTool, SearchToolsTool, "k8s.read"}) {
+		t.Fatalf("listed %v", names)
+	}
+	search := func(s *mcp.ClientSession, query string) []string {
+		t.Helper()
+		r, err := s.CallTool(t.Context(), &mcp.CallToolParams{Name: SearchToolsTool, Arguments: map[string]any{"query": query}})
+		if err != nil || r.IsError {
+			t.Fatalf("search: %+v %v", r, err)
+		}
+		var out []string
+		for _, hit := range r.StructuredContent.(map[string]any)["tools"].([]any) {
+			out = append(out, hit.(map[string]any)["name"].(string))
+		}
+		return out
+	}
+	if got := search(sre, "admin"); !slices.Equal(got, []string{"k8s.admin"}) {
+		t.Fatalf("sre search: %v", got)
+	}
+	if got := search(dev, "admin"); len(got) != 0 {
+		t.Fatalf("search leaked a hidden tool: %v", got)
+	}
+	call := func(s *mcp.ClientSession, args map[string]any) *mcp.CallToolResult {
+		t.Helper()
+		r, err := s.CallTool(t.Context(), &mcp.CallToolParams{Name: CallToolTool, Arguments: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if r := call(sre, map[string]any{"name": "k8s.admin", "arguments": map[string]any{}}); r.IsError || r.StructuredContent.(map[string]any)["tenant"] != "infra" {
+		t.Fatalf("proxied call: %+v", r)
+	}
+	if r := call(dev, map[string]any{"name": "k8s.admin"}); !r.IsError {
+		t.Fatal("call_tool bypassed role filtering")
+	}
+	if r := call(sre, map[string]any{"name": CallToolTool, "arguments": map[string]any{"name": "k8s.read"}}); !r.IsError {
+		t.Fatal("nested gateway call accepted")
+	}
+	// Unlisted tools still answer direct calls.
+	if r, err := sre.CallTool(t.Context(), &mcp.CallToolParams{Name: "k8s.admin", Arguments: map[string]any{}}); err != nil || r.IsError {
+		t.Fatalf("direct call: %+v %v", r, err)
 	}
 }

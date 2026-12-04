@@ -20,9 +20,10 @@ func TestCatalogValidatesArguments(t *testing.T) {
 	spec := Spec{
 		Upstreams: map[string]bool{"k8s": true, "awx": true},
 		Tools: []Tool{
-			{Name: "k8s.list_pods", Description: "List.", Upstream: "k8s", Tool: "pods", Risk: "read", InputSchema: closed(map[string]any{"namespace": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer"}}, "namespace")},
-			{Name: "awx.deploy", Description: "Deploy.", Upstream: "awx", Tool: "launch", Risk: "write", Impact: "deploy", InputSchema: closed(map[string]any{"release": map[string]any{"type": "string"}}, "release")},
+			{Name: "k8s.list_pods", Description: "List.", Upstream: "k8s", Tool: "pods", Access: "read", InputSchema: closed(map[string]any{"namespace": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer"}}, "namespace")},
+			{Name: "awx.deploy", Description: "Deploy.", Upstream: "awx", Tool: "launch", Access: "write", Impact: "deploy", InputSchema: closed(map[string]any{"release": map[string]any{"type": "string"}}, "release")},
 			{Name: "k8s.hidden", Description: "Unrated.", Upstream: "k8s", Tool: "x", InputSchema: closed(nil)},
+			{Name: "k8s.withheld", Description: "Denied.", Upstream: "k8s", Tool: "y", Access: "deny", InputSchema: closed(nil)},
 		},
 	}
 	catalog, err := Compile(spec)
@@ -30,7 +31,7 @@ func TestCatalogValidatesArguments(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := len(catalog.All(KindTool)); got != 2 {
-		t.Fatalf("unrated tool exposed: %d bindings", got)
+		t.Fatalf("unrated or access: deny tool exposed: %d bindings", got)
 	}
 	pods, _ := catalog.Lookup(KindTool, "k8s.list_pods")
 	if _, err := pods.Arguments([]byte(`{"namespace":"orders","limit":10}`)); err != nil {
@@ -53,19 +54,19 @@ func TestWriteBindingRules(t *testing.T) {
 	spec := Spec{Upstreams: map[string]bool{"k8s": true}}
 	schema := closed(nil)
 	for name, tool := range map[string]Tool{
-		"open schema":  {Name: "k8s.scale", Upstream: "k8s", Tool: "scale", Risk: "write", Impact: "x", InputSchema: map[string]any{"type": "object"}},
-		"retries":      {Name: "k8s.scale", Upstream: "k8s", Tool: "scale", Risk: "write", Impact: "x", Limits: Limits{Retries: 1}, InputSchema: schema},
-		"no impact":    {Name: "k8s.scale", Upstream: "k8s", Tool: "scale", Risk: "write", InputSchema: schema},
-		"destructive":  {Name: "k8s.drop", Upstream: "k8s", Tool: "drop", Risk: "destructive", Impact: "x", InputSchema: schema},
-		"reserved":     {Name: "gateway.x", Upstream: "k8s", Tool: "x", Risk: "read", InputSchema: schema},
-		"missing host": {Name: "db.x", Upstream: "db", Tool: "x", Risk: "read", InputSchema: schema},
+		"open schema":  {Name: "k8s.scale", Upstream: "k8s", Tool: "scale", Access: "write", Impact: "x", InputSchema: map[string]any{"type": "object"}},
+		"retries":      {Name: "k8s.scale", Upstream: "k8s", Tool: "scale", Access: "write", Impact: "x", Limits: Limits{Retries: 1}, InputSchema: schema},
+		"no impact":    {Name: "k8s.scale", Upstream: "k8s", Tool: "scale", Access: "write", InputSchema: schema},
+		"destructive":  {Name: "k8s.drop", Upstream: "k8s", Tool: "drop", Access: "destructive", Impact: "x", InputSchema: schema},
+		"reserved":     {Name: "gateway.x", Upstream: "k8s", Tool: "x", Access: "read", InputSchema: schema},
+		"missing host": {Name: "db.x", Upstream: "db", Tool: "x", Access: "read", InputSchema: schema},
 	} {
 		spec.Tools = []Tool{tool}
 		if _, err := Compile(spec); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	spec.Tools = []Tool{{Name: "k8s.scale", Upstream: "k8s", Tool: "scale", Risk: "write", Impact: "scale", InputSchema: schema}}
+	spec.Tools = []Tool{{Name: "k8s.scale", Upstream: "k8s", Tool: "scale", Access: "write", Impact: "scale", InputSchema: schema}}
 	if _, err := Compile(spec); err != nil {
 		t.Fatal(err)
 	}
@@ -75,8 +76,8 @@ func TestViewsResourcesAndPrompts(t *testing.T) {
 	catalog, err := Compile(Spec{
 		Upstreams: map[string]bool{"k8s": true},
 		Tools: []Tool{
-			{Name: "k8s.read", Description: "Read.", Upstream: "k8s", Tool: "r", Risk: "read", InputSchema: closed(nil)},
-			{Name: "k8s.admin", Description: "Admin.", Upstream: "k8s", Tool: "a", Risk: "read", Roles: []string{"sre"}, Tenants: []string{"infra"}, InputSchema: closed(nil)},
+			{Name: "k8s.read", Description: "Read.", Upstream: "k8s", Tool: "r", Access: "read", InputSchema: closed(nil)},
+			{Name: "k8s.admin", Description: "Admin.", Upstream: "k8s", Tool: "a", Access: "read", Roles: []string{"sre"}, Tenants: []string{"infra"}, InputSchema: closed(nil)},
 		},
 		Resources: []Resource{{Name: "pod", Description: "Pod.", Upstream: "k8s", URITemplate: "k8s://pods/{name}", Allow: []string{"k8s://pods/[a-z0-9-]+"}}},
 		Prompts:   []Prompt{{Name: "triage", Description: "Triage.", Upstream: "k8s", Prompt: "triage"}},
@@ -127,7 +128,7 @@ func TestFingerprintCoversDescriptionAndAnnotations(t *testing.T) {
 func lockedSpec(mode string) Spec {
 	return Spec{
 		Upstreams: map[string]bool{"k8s": true},
-		Tools: []Tool{{Name: "k8s.pods_list", Description: "List.", Upstream: "k8s", Tool: "pods_list", Risk: "read",
+		Tools: []Tool{{Name: "k8s.pods_list", Description: "List.", Upstream: "k8s", Tool: "pods_list", Access: "read",
 			InputSchema: closed(map[string]any{"namespace": map[string]any{"type": "string", "default": "default"}, "limit": map[string]any{"type": "integer"}}, "namespace"),
 			ParamLocks:  map[string]any{"namespace": "production"}, ParamLockMode: mode}},
 	}
@@ -182,7 +183,7 @@ func TestParamLocksEnforcedBeforePolicy(t *testing.T) {
 		pipeline := broker.NewPipeline(func(_ context.Context, c *broker.Call) (*broker.Result, error) {
 			seen = c.Args
 			return &broker.Result{}, nil
-		}, Middleware(func() View { return catalog }))
+		}, Middleware(func(context.Context) View { return catalog }))
 		run := func(raw string) error {
 			seen = nil
 			_, err := pipeline.Execute(t.Context(), &broker.Call{Kind: KindTool, Name: "k8s.pods_list", RawArgs: []byte(raw), Principal: broker.Principal{Subject: "dev"}})

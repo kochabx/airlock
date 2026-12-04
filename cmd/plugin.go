@@ -17,7 +17,11 @@ import (
 
 func pluginCommand(path *string, logger *slog.Logger) *cobra.Command {
 	root := &cobra.Command{Use: "plugin", Short: "Install and inspect gateway plugins"}
-	root.AddCommand(pluginInstallCommand(path, "install", false), pluginInstallCommand(path, "upgrade", true), pluginUninstallCommand(path))
+	root.AddCommand(
+		pluginInstallCommand(path, "install", false),
+		pluginInstallCommand(path, "upgrade", true),
+		pluginUninstallCommand(path),
+	)
 	root.AddCommand(pluginListCommand(path), pluginKeygenCommand(), pluginSignCommand())
 	for _, action := range []string{"validate", "status"} {
 		root.AddCommand(&cobra.Command{
@@ -68,7 +72,12 @@ func pluginInstallCommand(path *string, action string, upgrade bool) *cobra.Comm
 			if err != nil {
 				return err
 			}
-			source, cleanup, err := plugin.Resolve(cmd.Context(), args[0], verify != nil, plugin.FetchOptions{SHA256: sha})
+			source, cleanup, err := plugin.Resolve(
+				cmd.Context(),
+				args[0],
+				verify != nil,
+				plugin.FetchOptions{SHA256: sha},
+			)
 			if err != nil {
 				return err
 			}
@@ -82,14 +91,20 @@ func pluginInstallCommand(path *string, action string, upgrade bool) *cobra.Comm
 				return err
 			}
 			if upgrade {
-				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s. Reload or restart the gateway to load the new version.\n", verb, name)
+				_, err = fmt.Fprintf(
+					cmd.OutOrStdout(),
+					"%s %s. Reload or restart the gateway to load the new version.\n",
+					verb,
+					name,
+				)
 			} else {
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s. Configure plugins.enabled, grant, and exports.yaml before use.\n", verb, name)
 			}
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&sha, "sha256", "", "Expected SHA-256 of the archive (required for remote sources without plugins.publicKeyFile)")
+	cmd.Flags().
+		StringVar(&sha, "sha256", "", "Expected SHA-256 of the archive (required for remote sources without plugins.publicKeyFile)")
 	return cmd
 }
 
@@ -170,7 +185,12 @@ func pluginKeygenCommand() *cobra.Command {
 			if err := os.WriteFile(base+".key", []byte(private), 0o600); err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "wrote %s.pub (set plugins.publicKeyFile) and %s.key (keep offline)\n", base, base)
+			_, err = fmt.Fprintf(
+				cmd.OutOrStdout(),
+				"wrote %s.pub (set plugins.publicKeyFile) and %s.key (keep offline)\n",
+				base,
+				base,
+			)
 			return err
 		},
 	}

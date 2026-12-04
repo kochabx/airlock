@@ -27,7 +27,7 @@ func writeConfig(t *testing.T, tools string) (string, string) {
 	t.Setenv("AIRLOCK_TEST_CHILD_MARKER", filepath.Join(dir, "closed"))
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	files := map[string]string{
-		"airlock.yaml":   "principal: sre-bot\nagent: test\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\nassetsFile: assets.yaml\nnamespaces: [orders]\nauditStderr: false\nauditFile: audit.jsonl\naudit:\n  hashChain: true\n",
+		"airlock.yaml":   "principal: sre-bot\nagent: test\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\nassetsFile: assets.yaml\naudit:\n  file: audit.jsonl\n  hashChain: true\n",
 		"upstreams.yaml": "upstreams:\n  ops:\n    transport: stdio\n    command: " + executable + "\n    args: [\"-test.run=^TestMCPChild$\"]\n    passEnv: [AIRLOCK_TEST_CHILD_MARKER, GORACE, AIRLOCK_TEST_DESCRIPTION]\n",
 		"assets.yaml":    "assets:\n  web-prod: {environment: prod, ownerTeam: sre, criticality: P1}\n  web-stg: {environment: staging, ownerTeam: sre, criticality: P3}\n",
 		"exports.yaml":   tools,
@@ -45,7 +45,7 @@ const opsTools = `tools:
     description: Run a diagnostic command on a host.
     upstream: ops
     tool: run_command
-    risk: read
+    access: read
     scope: upstream
     canonical: {kind: shell, arg: command, assetArg: host}
     inputSchema:
@@ -100,7 +100,7 @@ func startWith(t *testing.T, path string, options *mcp.ClientOptions) (*Gateway,
 		closeAudit()
 	})
 	return gw, session, func() string {
-		raw, _ := os.ReadFile(cfg.AuditFile)
+		raw, _ := os.ReadFile(cfg.Audit.File)
 		return string(raw)
 	}
 }
@@ -187,7 +187,7 @@ func TestResourcesPromptsAndReload(t *testing.T) {
     description: Same tool, second name.
     upstream: ops
     tool: run_command
-    risk: read
+    access: read
     scope: upstream
     canonical: {kind: shell, arg: command, assetArg: host}
     inputSchema:

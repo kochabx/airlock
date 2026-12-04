@@ -37,7 +37,7 @@ func (l *LocalLimiter) Allow(_ context.Context, key string, perSecond int) (bool
 // Quotas are cluster-wide limits per second on four dimensions. Zero
 // disables a dimension; per-tool limits come from each binding.
 type Quotas struct {
-	PerTool      func(name string) int
+	PerTool      func(ctx context.Context, name string) int
 	PerPrincipal int
 	PerTenant    int
 	Global       int
@@ -59,7 +59,7 @@ func QuotaMiddleware(limiter Limiter, quotas Quotas) broker.Middleware {
 				checks = append(checks, struct {
 					key   string
 					limit int
-				}{"tool:" + call.Binding.Name, quotas.PerTool(call.Binding.Name)})
+				}{"tool:" + call.Binding.Name, quotas.PerTool(ctx, call.Binding.Name)})
 			}
 			for _, check := range checks {
 				if check.limit <= 0 {
@@ -67,10 +67,19 @@ func QuotaMiddleware(limiter Limiter, quotas Quotas) broker.Middleware {
 				}
 				ok, err := limiter.Allow(ctx, check.key, check.limit)
 				if err != nil {
-					return nil, &broker.Rejection{Outcome: "rate_limited", Reason: "limiter_unavailable", Message: "rate limiter unavailable", Err: err}
+					return nil, &broker.Rejection{
+						Outcome: broker.OutcomeRateLimited,
+						Reason:  "limiter_unavailable",
+						Message: "rate limiter unavailable",
+						Err:     err,
+					}
 				}
 				if !ok {
-					return nil, broker.Deny("rate_limited", "quota_"+check.key, "rate limit exceeded")
+					return nil, broker.Deny(
+						broker.OutcomeRateLimited,
+						broker.ReasonQuotaPrefix+check.key,
+						"rate limit exceeded",
+					)
 				}
 			}
 			return next(ctx, call)

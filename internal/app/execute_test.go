@@ -31,7 +31,7 @@ func TestAutoExecuteAfterApproval(t *testing.T) {
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	cfg.Upstreams["k8s"] = controlplane.Upstream{Command: executable, Args: []string{"-test.run=^TestMCPChild$"}, PassEnv: []string{"AIRLOCK_TEST_CHILD_MARKER", "GORACE"}}
 	cfg.Tools = append(cfg.Tools, controlplane.Tool{
-		Name: "k8s.scale", Description: "Scale a deployment.", Upstream: "k8s", Tool: "scale_deployment", Risk: "write", Impact: "Changes replica count.", Approval: true,
+		Name: "k8s.scale", Description: "Scale a deployment.", Upstream: "k8s", Tool: "scale_deployment", Access: "write", Impact: "Changes replica count.", Approval: true,
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"namespace": map[string]any{"type": "string"}}, "additionalProperties": false},
 	})
 	cfg.Approval.AutoExecute = true
@@ -100,5 +100,37 @@ func TestBackgroundExecutionAbortsWithoutRequester(t *testing.T) {
 	got, err := gw.Plans.Get(plan.ID)
 	if err != nil || got.State != approval.Failed || approval.Summary(got.Result) == "" {
 		t.Fatalf("plan %+v %v", got, err)
+	}
+}
+
+// TestBackgroundExecutionKeepsPlanOnTransientRejection: a rate limit (or
+// any other retryable refusal) before the claim leaves the approved plan
+// executable instead of failing it for good.
+func TestBackgroundExecutionKeepsPlanOnTransientRejection(t *testing.T) {
+	_, path := writeConfig(t, opsTools)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("limits:\n  perPrincipal: 1\n"); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	gw, _, _ := start(t, path)
+	requester := gw.Principal
+	plan, err := gw.Plans.Create(approval.Plan{Owner: requester.Subject, Tool: "ops.run", NeedsApproval: true, Expires: time.Now().Add(time.Hour), Requester: &requester})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gw.Plans.Approve(plan.ID, approval.Reviewer{Subject: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	// Spend the principal's only token for this second.
+	_, _ = gw.Pipeline.Execute(t.Context(), &broker.Call{Kind: "tool", Name: broker.PlanStatusTool, RawArgs: []byte(`{"plan_id":"` + plan.ID + `"}`), Timestamp: time.Now(), Principal: requester})
+	if err := gw.executePlan(t.Context(), plan.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := gw.Plans.Get(plan.ID); err != nil || got.State != approval.Approved {
+		t.Fatalf("rate-limited plan should stay approved: %v %v", got.State, err)
 	}
 }

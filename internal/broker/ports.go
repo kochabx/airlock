@@ -138,11 +138,10 @@ var (
 	ErrTOTPInvalid = errors.New("TOTP verification failed")
 )
 
-// GrantRequest asks for a time-boxed write window: per-call approval is
-// waived for Subject's writes in Environment within the listed namespaces
-// and upstreams, while forensics recording is forced.
+// GrantRequest asks for a time-boxed write window for the requester itself:
+// per-call approval is waived for its writes in Environment within the
+// listed namespaces and upstreams, while forensics recording is forced.
 type GrantRequest struct {
-	Subject     string
 	Environment string
 	Namespaces  []string
 	Upstreams   []string
@@ -153,10 +152,30 @@ type GrantRequest struct {
 // GrantDesk issues, lists and revokes access windows. Issuing needs a
 // second reviewer (with TOTP when configured).
 type GrantDesk interface {
+	// GrantOptions lists what requester may ask for, derived from the
+	// configuration and the requester's own limits.
+	GrantOptions(ctx context.Context, requester Principal) (GrantOptions, error)
+	// RequestGrant opens a pending window whose subject is the requester.
 	RequestGrant(ctx context.Context, request GrantRequest, requester Principal) (string, error)
 	ApproveGrant(ctx context.Context, id string, reviewer Principal, totp string) error
 	RevokeGrant(ctx context.Context, id string, reviewer Principal) error
+	// WithdrawGrant ends one of the requester's own pending or active windows.
+	WithdrawGrant(ctx context.Context, id string, requester Principal) error
 	ListGrants(ctx context.Context) ([]any, error)
+	// MyGrants lists the requester's own windows.
+	MyGrants(ctx context.Context, requester Principal) ([]any, error)
+}
+
+// GrantOptions are the values a requester may choose for a window.
+// NamespacesOpen means the requester has no namespace limit: Namespaces are
+// then only suggestions and any valid namespace name is accepted.
+type GrantOptions struct {
+	Subject        string   `json:"subject"`
+	Environments   []string `json:"environments"`
+	Upstreams      []string `json:"upstreams"`
+	Namespaces     []string `json:"namespaces"`
+	NamespacesOpen bool     `json:"namespacesOpen"`
+	MaxTTLSeconds  int      `json:"maxTtlSeconds"`
 }
 
 // PlanQuery filters a review queue. Empty fields match everything.

@@ -34,9 +34,9 @@ func names(tools []Tool) []string {
 
 func TestExpandRules(t *testing.T) {
 	rules := []Rule{
-		{Upstream: "k8s-ro", Match: []string{"*"}, Exclude: []string{"*secret*"}, Risk: "read", Scope: "upstream", Roles: []string{"dev"}},
-		{Upstream: "k8s-rw", Match: []string{"pods_delete"}, Risk: "unknown"},
-		{Upstream: "k8s-rw", Match: []string{"*"}, Risk: "write", Approval: true, Roles: []string{"sre"}},
+		{Upstream: "k8s-ro", Match: []string{"*"}, Exclude: []string{"*secret*"}, Access: "read", Scope: "upstream", Roles: []string{"dev"}},
+		{Upstream: "k8s-rw", Match: []string{"pods_delete"}, Access: "deny"},
+		{Upstream: "k8s-rw", Match: []string{"*"}, Access: "write", Approval: true, Roles: []string{"sre"}},
 	}
 	tools, err := ExpandRules(rules, testLock(), map[string]bool{"k8s-ro.events_list": true})
 	if err != nil {
@@ -49,11 +49,11 @@ func TestExpandRules(t *testing.T) {
 		if tool.InputSchema["additionalProperties"] != false || tool.SchemaSHA256 == "" {
 			t.Errorf("%s: schema not closed or not pinned", tool.Name)
 		}
-		if tool.Risk == "write" && (!tool.Approval || !strings.Contains(tool.Impact, "resources_scale")) {
+		if tool.Access == "write" && (!tool.Approval || !strings.Contains(tool.Impact, "resources_scale")) {
 			t.Errorf("write rule attributes lost: %+v", tool)
 		}
 	}
-	if _, err := ExpandRules([]Rule{{Upstream: "db", Match: []string{"*"}, Risk: "read"}}, testLock(), nil); err == nil {
+	if _, err := ExpandRules([]Rule{{Upstream: "db", Match: []string{"*"}, Access: "read"}}, testLock(), nil); err == nil {
 		t.Fatal("rule for an unsynced backend accepted")
 	}
 }
@@ -94,9 +94,9 @@ func TestLoadWithRules(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("airlock.yaml", "principal: p\nagent: a\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\nnamespaces: [orders]\nauditStderr: true\n")
+	write("airlock.yaml", "principal: p\nagent: a\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\naudit: {stderr: true}\n")
 	write("upstreams.yaml", "upstreams:\n  k8s-ro: {transport: http, endpoint: http://k8s-ro.mcp.svc:8080/mcp}\n  k8s-rw: {transport: http, endpoint: http://k8s-rw.mcp.svc:8080/mcp}\n")
-	write("exports.yaml", "rules:\n  - {upstream: k8s-ro, match: ['*'], exclude: ['*secret*'], risk: read, scope: upstream}\n  - {upstream: k8s-rw, match: ['*'], risk: write, scope: upstream, approval: true}\n")
+	write("exports.yaml", "rules:\n  - {upstream: k8s-ro, match: ['*'], exclude: ['*secret*'], access: read, scope: upstream}\n  - {upstream: k8s-rw, match: ['*'], access: write, scope: upstream, approval: true}\n")
 	if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil || !strings.Contains(err.Error(), "lock") {
 		t.Fatalf("missing lock not reported: %v", err)
 	}
@@ -125,7 +125,7 @@ func TestRouteByArgExpansion(t *testing.T) {
 		"dev":  {Upstream: "k8s-ro", Environment: "dev"},
 		"prod": {Upstream: "k8s-prod", Environment: "production", SecretRef: "exec:prod-ro"},
 	}}
-	rule := Rule{RouteByArg: route, Prefix: "k8s.", Match: []string{"pods_*"}, Risk: "read"}
+	rule := Rule{RouteByArg: route, Prefix: "k8s.", Match: []string{"pods_*"}, Access: "read"}
 	tools, err := ExpandRules([]Rule{rule}, lock, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -153,9 +153,9 @@ func TestRouteByArgExpansion(t *testing.T) {
 	}
 
 	for name, bad := range map[string]Rule{
-		"no prefix":         {RouteByArg: route, Match: []string{"*"}, Risk: "read"},
-		"rule-level secret": {RouteByArg: route, Prefix: "k8s.", SecretRef: "env:x", Match: []string{"*"}, Risk: "read"},
-		"odd argument":      {RouteByArg: &RouteByArg{Arg: "a.b", Targets: route.Targets}, Prefix: "k8s.", Match: []string{"*"}, Risk: "read"},
+		"no prefix":         {RouteByArg: route, Match: []string{"*"}, Access: "read"},
+		"rule-level secret": {RouteByArg: route, Prefix: "k8s.", SecretRef: "env:x", Match: []string{"*"}, Access: "read"},
+		"odd argument":      {RouteByArg: &RouteByArg{Arg: "a.b", Targets: route.Targets}, Prefix: "k8s.", Match: []string{"*"}, Access: "read"},
 	} {
 		if bad.checkRoute() == nil {
 			t.Errorf("%s: accepted", name)
@@ -167,7 +167,7 @@ func TestRouteByArgExpansion(t *testing.T) {
 }
 
 func TestRuleParamLocksExpand(t *testing.T) {
-	rules := []Rule{{Upstream: "k8s-ro", Match: []string{"pods_*"}, Risk: "read", ParamLocks: map[string]any{"namespace": "production"}, ParamLockMode: "override"}}
+	rules := []Rule{{Upstream: "k8s-ro", Match: []string{"pods_*"}, Access: "read", ParamLocks: map[string]any{"namespace": "production"}, ParamLockMode: "override"}}
 	tools, err := ExpandRules(rules, testLock(), nil)
 	if err != nil || len(tools) == 0 {
 		t.Fatal(tools, err)

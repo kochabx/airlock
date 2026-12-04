@@ -11,5 +11,5 @@ rules:
         prod: {upstream: k8s-prod, environment: production, secretRef: exec:k8s-prod-ro}
     match: ["*_get", "*_list", "*_log*", "events_*"]
     exclude: ["*secret*"]
-    risk: read
+    access: read
     scope: upstream

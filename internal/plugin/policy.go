@@ -35,7 +35,12 @@ func CompilePolicies(ctx context.Context, plugins []Loaded) ([]Guard, error) {
 		capabilities.Builtins = slices.DeleteFunc(capabilities.Builtins, func(b *ast.Builtin) bool {
 			return b.Name == "http.send" || b.Name == "net.lookup_ip_addr" || b.Name == "opa.runtime"
 		})
-		query, err := rego.New(rego.Query(path+".allow"), rego.ParsedModule(module), rego.Capabilities(capabilities), rego.StrictBuiltinErrors(true)).PrepareForEval(ctx)
+		query, err := rego.New(
+			rego.Query(path+".allow"),
+			rego.ParsedModule(module),
+			rego.Capabilities(capabilities),
+			rego.StrictBuiltinErrors(true),
+		).PrepareForEval(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("plugin %s policy: %w", name, err)
 		}

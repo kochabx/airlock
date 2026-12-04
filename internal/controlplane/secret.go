@@ -29,7 +29,9 @@ var secretReference = regexp.MustCompile(`^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$`)
 
 // ErrPlaintextSecret rejects credential values that are not ${VAR}
 // references, so secrets never get committed with the configuration.
-var ErrPlaintextSecret = errors.New("credentials must be a ${VAR} environment reference; plaintext values are not accepted")
+var ErrPlaintextSecret = errors.New(
+	"credentials must be a ${VAR} environment reference; plaintext values are not accepted",
+)
 
 // SecretString is a credential in configuration: a reference to the
 // environment variable that holds it. The value is read only through

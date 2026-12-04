@@ -1,19 +1,8 @@
 package controlplane
 
-import (
-	"bytes"
-	"errors"
-	"fmt"
-	"maps"
-	"net"
-	"net/http"
-	"net/url"
-	"path/filepath"
-	"slices"
-	"strings"
-
-	"github.com/go-playground/validator/v10"
-)
+// Configuration model: the types airlock.yaml, upstreams.yaml and
+// exports.yaml decode into. Loading lives in load.go, cross-field checks in
+// validate.go.
 
 type Plugins struct {
 	Directory string                 `json:"directory"`
@@ -40,39 +29,36 @@ type Config struct {
 	// AdminListen moves the review, admin and console routes (/approvals,
 	// /grants, /admin, /ui) to their own listener; listen then serves only
 	// /mcp and the health probes. Empty keeps one shared port (development).
-	AdminListen   string       `json:"adminListen" validate:"omitempty,hostname_port"`
-	ApproverToken SecretString `json:"approverToken"`
-	AuthToken     SecretString `json:"authToken"`
-	Principal     string       `json:"principal" validate:"required"`
-	Agent         string       `json:"agent" validate:"required"`
-	Environment   string       `json:"environment" validate:"required"`
+	AdminListen string `json:"adminListen" validate:"omitempty,hostname_port"`
+	// Principal and Agent identify the single local caller in stdio mode
+	// (no listen); over HTTP every caller authenticates as itself.
+	Principal   string `json:"principal" validate:"required_without=Listen"`
+	Agent       string `json:"agent" validate:"required_without=Listen"`
+	Environment string `json:"environment" validate:"required"`
 	// Servers and capabilities come from upstreamsFile / exportsFile, or are
 	// written inline below in this file; each pair is one or the other.
-	UpstreamsFile   string              `json:"upstreamsFile"`
-	ExportsFile     string              `json:"exportsFile"`
-	ExportsLockFile string              `json:"exportsLockFile"`
-	AuditFile       string              `json:"auditFile"`
-	AuditStderr     bool                `json:"auditStderr"`
-	LogFile         string              `json:"logFile"`
-	AuditFailure    string              `json:"auditFailure" validate:"oneof=block warn"`
-	Namespaces      []string            `json:"namespaces" validate:"required,min=1,dive,required"`
-	AssetsFile      string              `json:"assetsFile"`
-	AdminToken      SecretString        `json:"adminToken"`
-	Identities      []Identity          `json:"identities" validate:"dive"`
-	Reviewers       []Identity          `json:"reviewers" validate:"dive"`
-	OIDC            *OIDC               `json:"oidc"`
-	TLS             *TLS                `json:"tls"`
-	Policy          Policy              `json:"policy"`
-	Approval        Approval            `json:"approval"`
-	Redis           *Redis              `json:"redis"`
-	Limits          Limits              `json:"limits"`
-	Egress          Egress              `json:"egress"`
-	Secrets         Secrets             `json:"secrets"`
-	Audit           Audit               `json:"audit"`
-	Upstreams       map[string]Upstream `json:"upstreams" validate:"dive"`
-	Tools           []Tool              `json:"tools" validate:"dive"`
-	Resources       []Resource          `json:"resources" validate:"dive"`
-	Prompts         []Prompt            `json:"prompts" validate:"dive"`
+	UpstreamsFile   string `json:"upstreamsFile"`
+	ExportsFile     string `json:"exportsFile"`
+	ExportsLockFile string `json:"exportsLockFile"`
+	LogFile         string `json:"logFile"`
+	AssetsFile      string `json:"assetsFile"`
+	// Users, their roles, TOTP and API tokens live in the account store
+	// (the approval database), managed in the console; OIDC adds SSO.
+	OIDC       *OIDC               `json:"oidc"`
+	Console    Console             `json:"console"`
+	TLS        *TLS                `json:"tls"`
+	Policy     Policy              `json:"policy"`
+	Approval   Approval            `json:"approval"`
+	Redis      *Redis              `json:"redis"`
+	Limits     Limits              `json:"limits"`
+	ToolSearch *ToolSearch         `json:"toolSearch"`
+	Egress     Egress              `json:"egress"`
+	Secrets    Secrets             `json:"secrets"`
+	Audit      Audit               `json:"audit"`
+	Upstreams  map[string]Upstream `json:"upstreams" validate:"dive"`
+	Tools      []Tool              `json:"tools" validate:"dive"`
+	Resources  []Resource          `json:"resources" validate:"dive"`
+	Prompts    []Prompt            `json:"prompts" validate:"dive"`
 	// Rules are the batch exposure rules; Lock is the pinned descriptor set
 	// they expand from. Expanded tools are already in Tools.
 	Rules []Rule `json:"rules" validate:"dive"`
@@ -81,21 +67,12 @@ type Config struct {
 	Path string `json:"-"`
 }
 
-// Identity maps one credential to a principal. Token identities reference
-// the token as ${VAR}; mTLS identities name the certificate subject common
-// name.
-type Identity struct {
-	Token        SecretString `json:"token"`
-	CommonName   string       `json:"commonName"`
-	Subject      string       `json:"subject" validate:"required"`
-	Agent        string       `json:"agent"`
-	Tenant       string       `json:"tenant"`
-	Roles        []string     `json:"roles"`
-	Environments []string     `json:"environments"`
-	// Reviewers only: the base32 TOTP secret, and the Feishu/Lark open_id
-	// whose card clicks act as this reviewer.
-	TOTPSecret SecretString `json:"totpSecret"`
-	LarkOpenID string       `json:"larkOpenId"`
+// Console configures the `serve --ui` management console.
+type Console struct {
+	// SessionKey is a 32-byte AES-256-GCM key (base64 or hex) for console
+	// session cookies; required with several replicas, random per process
+	// otherwise.
+	SessionKey SecretString `json:"sessionKey"`
 }
 
 type Metrics struct {
@@ -104,24 +81,44 @@ type Metrics struct {
 }
 
 type OIDC struct {
-	Issuer            string `json:"issuer" validate:"required,url"`
-	Audience          string `json:"audience" validate:"required"`
-	JWKSURL           string `json:"jwksUrl" validate:"required,url"`
-	SubjectClaim      string `json:"subjectClaim"`
-	AgentClaim        string `json:"agentClaim"`
-	TenantClaim       string `json:"tenantClaim"`
-	RolesClaim        string `json:"rolesClaim"`
-	EnvironmentsClaim string `json:"environmentsClaim"`
-	// UI* enable SSO for the `serve --ui` console: a backend-for-frontend
-	// Authorization Code + PKCE login whose session lives in an encrypted
-	// HttpOnly cookie. Access tokens must be JWTs for audience above.
-	UIClientID     string       `json:"uiClientId"`
-	UIClientSecret SecretString `json:"uiClientSecret"`
-	UIRedirectURL  string       `json:"uiRedirectUrl" validate:"required_with=UIClientID,omitempty,url"`
-	UIScopes       []string     `json:"uiScopes" validate:"dive,required,max=128"`
-	// UISessionKey is a 32-byte AES-256-GCM key (base64 or hex) for the
-	// cookies; required with several replicas, random per process otherwise.
-	UISessionKey SecretString `json:"uiSessionKey"`
+	Issuer       string `json:"issuer" validate:"required,url"`
+	Audience     string `json:"audience" validate:"required"`
+	JWKSURL      string `json:"jwksUrl" validate:"required,url"`
+	SubjectClaim string `json:"subjectClaim"`
+	AgentClaim   string `json:"agentClaim"`
+	// GroupsClaim (default "groups") lists the caller's IdP groups or roles;
+	// it may be a dotted path into nested claims, such as
+	// realm_access.roles. Groups grants roles, a tenant, environments and
+	// namespaces per group name; grants of several matching groups are
+	// merged, and a token that matches no group is refused.
+	GroupsClaim string                `json:"groupsClaim"`
+	Groups      map[string]GroupGrant `json:"groups" validate:"required,min=1,dive"`
+	// Resource is the public URL of /mcp (https://airlock.example/mcp).
+	// When set, the gateway publishes RFC 9728 protected resource metadata
+	// naming Issuer as the authorization server, and 401s on /mcp point
+	// MCP clients at it. Audience should usually equal it.
+	Resource string `json:"resource" validate:"omitempty,url"`
+	// UI enables SSO for the `serve --ui` console.
+	UI *ConsoleSSO `json:"ui"`
+}
+
+// ConsoleSSO is a backend-for-frontend Authorization Code + PKCE login.
+// Access tokens must be JWTs for the OIDC audience; the console session
+// itself is airlock's own (console.sessionKey) and needs TOTP as well.
+type ConsoleSSO struct {
+	ClientID     string       `json:"clientId" validate:"required"`
+	ClientSecret SecretString `json:"clientSecret"`
+	RedirectURL  string       `json:"redirectUrl" validate:"required,url"`
+	Scopes       []string     `json:"scopes" validate:"dive,required,max=128"`
+}
+
+// GroupGrant is what membership of one IdP group grants.
+type GroupGrant struct {
+	Roles        []string `json:"roles" validate:"dive,required"`
+	Tenant       string   `json:"tenant"`
+	Environments []string `json:"environments" validate:"dive,required"`
+	// Namespaces for namespace-scoped tools; "*" means all.
+	Namespaces []string `json:"namespaces" validate:"dive,required"`
 }
 
 // TLS is the inbound listener certificate (reloaded when the files change)
@@ -147,6 +144,13 @@ type Policy struct {
 	ShadowDir          string `json:"shadowDirectory"`
 }
 
+// Approval store kinds (approval.store).
+const (
+	StoreMemory   = "memory"
+	StoreSQLite   = "sqlite"
+	StorePostgres = "postgres"
+)
+
 type Approval struct {
 	Store            string       `json:"store" validate:"omitempty,oneof=memory sqlite postgres"`
 	Path             string       `json:"path"`
@@ -162,17 +166,14 @@ type Approval struct {
 	// JITMaxSeconds caps access windows (default 14400, at most 86400).
 	JITMaxSeconds int `json:"jitMaxSeconds" validate:"min=0,max=86400"`
 	// EncryptionKey is a 32-byte key (base64 or hex) that encrypts plan
-	// documents in sqlite/postgres stores.
-	// RequireEncryption refuses to start without it and refuses plaintext
-	// documents.
+	// documents and users' TOTP keys in sqlite/postgres stores.
+	// A configured key requires sealed documents. RequireEncryption also
+	// refuses to start without a key.
 	EncryptionKey     SecretString `json:"encryptionKey"`
 	RequireEncryption bool         `json:"requireEncryption"`
 	// AutoExecute runs a plan in the background as soon as it is approved;
 	// the agent polls gateway.plan_status instead of calling execute_plan.
 	AutoExecute bool `json:"autoExecute"`
-	// RequireTOTP makes every approve and break-glass carry a valid TOTP
-	// code of a reviewer that has totpSecret.
-	RequireTOTP bool `json:"requireTotp"`
 }
 
 // Lark is a self-built Feishu/Lark app. Domain is feishu (open.feishu.cn),
@@ -242,6 +243,33 @@ type Secrets struct {
 	Env map[string]string `json:"env"`
 	// Exec maps a secret reference to a credential helper command that prints {"value": ..., "expires": ...}.
 	Exec map[string][]string `json:"exec"`
+	// OAuth maps a secret reference (oauth:<name>) to a token endpoint that
+	// mints a downstream-scoped token: RFC 8693 token exchange when
+	// subjectTokenFile is set, else the client-credentials grant.
+	OAuth map[string]OAuthCredential `json:"oauth" validate:"dive"`
+}
+
+// ToolSearch lists only the AlwaysList tools (name globs) and lets agents
+// find the rest with gateway.search_tools and run them via gateway.call_tool,
+// which keeps large catalogs out of the model's context.
+type ToolSearch struct {
+	Enabled    bool     `json:"enabled"`
+	AlwaysList []string `json:"alwaysList" validate:"dive,required"`
+	MaxResults int      `json:"maxResults" validate:"min=0,max=25"`
+}
+
+type OAuthCredential struct {
+	TokenURL     string       `json:"tokenUrl" validate:"required,url"`
+	ClientID     string       `json:"clientId"`
+	ClientSecret SecretString `json:"clientSecret"`
+	// SubjectTokenFile is the gateway's workload token, re-read on every
+	// exchange (a projected service-account token, say).
+	SubjectTokenFile string   `json:"subjectTokenFile"`
+	SubjectTokenType string   `json:"subjectTokenType"`
+	Audience         string   `json:"audience"`
+	Resource         string   `json:"resource"`
+	Scope            []string `json:"scope"`
+	CAFile           string   `json:"caFile"`
 }
 
 type Vault struct {
@@ -251,6 +279,11 @@ type Vault struct {
 }
 
 type Audit struct {
+	// File is a JSONL audit log; Stderr also writes events to stderr.
+	File   string `json:"file"`
+	Stderr bool   `json:"stderr"`
+	// Failure is what a failed audit write does to the call: block or warn.
+	Failure       string `json:"failure" validate:"oneof=block warn"`
 	HashChain     bool   `json:"hashChain"`
 	ForensicsFile string `json:"forensicsFile"`
 	// ForensicsPublicKeyFile holds the base64 HPKE public key that seals
@@ -318,21 +351,25 @@ type Sandbox struct {
 }
 
 type Tool struct {
-	SchemaSHA256 string         `json:"schemaSha256" validate:"omitempty,len=64,hexadecimal"`
-	Approval     bool           `json:"approval"`
-	Impact       string         `json:"impact" validate:"required_if=Risk write"`
+	SchemaSHA256 string `json:"schemaSha256" validate:"omitempty,len=64,hexadecimal"`
+	Approval     bool   `json:"approval"`
+	Impact       string `json:"impact" validate:"required_if=Access write"`
+	// Scope namespace makes the call subject to the caller's namespace
+	// limits (account namespaces or oidc.groups.*.namespaces); upstream,
+	// the default, leaves resource limits to the downstream credential.
 	Scope        string         `json:"scope" validate:"omitempty,oneof=namespace upstream"`
 	Name         string         `json:"name" validate:"required"`
 	Description  string         `json:"description" validate:"required"`
 	Upstream     string         `json:"upstream" validate:"required"`
 	Tool         string         `json:"tool" validate:"required"`
-	Risk         string         `json:"risk" validate:"omitempty,oneof=read write destructive unknown"`
+	Access       string         `json:"access" validate:"omitempty,oneof=deny read write destructive"`
 	Timeout      int            `json:"timeoutSeconds" validate:"min=0,max=300"`
 	Retries      int            `json:"retries" validate:"min=0,max=3"`
 	Concurrency  int            `json:"concurrency" validate:"min=0,max=128"`
 	Rate         int            `json:"ratePerSecond" validate:"min=0,max=1000"`
 	MaxBytes     int            `json:"maxBytes" validate:"min=0,max=1048576"`
 	MaxLines     int            `json:"maxLines" validate:"min=0,max=10000"`
+	CacheSeconds int            `json:"cacheSeconds" validate:"min=0,max=300"`
 	MaxTokens    int            `json:"maxTokens" validate:"min=0,max=1000000"`
 	RedactFields []string       `json:"redactFields"`
 	InputSchema  map[string]any `json:"inputSchema" validate:"required"`
@@ -393,319 +430,4 @@ type Prompt struct {
 	Prompt      string   `json:"prompt" validate:"required"`
 	Roles       []string `json:"roles"`
 	Tenants     []string `json:"tenants"`
-}
-
-// LoadOptions adjusts Load for tooling.
-type LoadOptions struct {
-	// SkipLock loads rules without expanding them, for `capability sync`.
-	SkipLock bool `json:"skipLock"`
-}
-
-// Load reads, validates and assembles the gateway configuration.
-func Load(path string) (Config, error) { return LoadWith(path, LoadOptions{}) }
-
-func LoadWith(path string, opts LoadOptions) (Config, error) {
-	var cfg Config
-	main := newViper(false)
-	main.SetDefault("auditFailure", "block")
-	for key, env := range envBindings {
-		if err := main.BindEnv(key, env); err != nil {
-			return cfg, err
-		}
-	}
-	raw, err := readRooted(path)
-	if err != nil {
-		return cfg, err
-	}
-	if err := main.ReadConfig(bytes.NewReader(raw)); err != nil {
-		return cfg, fmt.Errorf("%s: %w", path, err)
-	}
-	if err := main.UnmarshalExact(&cfg, decoderOptions); err != nil {
-		return cfg, fmt.Errorf("%s: %w", path, err)
-	}
-	validate := validator.New(validator.WithRequiredStructEnabled())
-	if err := validate.Struct(cfg); err != nil {
-		return cfg, err
-	}
-	if cfg.AuditFile == "" && !cfg.AuditStderr && cfg.Audit.ClickHouse == nil && cfg.Audit.Syslog == "" {
-		return cfg, fmt.Errorf("configure an audit sink")
-	}
-	base := filepath.Dir(path)
-	if cfg.Plugins.Directory == "" {
-		cfg.Plugins.Directory = "plugins"
-	}
-	cfg.Plugins.Directory = relative(base, cfg.Plugins.Directory)
-	if cfg.Plugins.PublicKeyFile != "" {
-		cfg.Plugins.PublicKeyFile = relative(base, cfg.Plugins.PublicKeyFile)
-	} else if cfg.Plugins.RequireSignature {
-		return cfg, errors.New("plugins.requireSignature needs plugins.publicKeyFile")
-	}
-	if cfg.AuditFile != "" {
-		cfg.AuditFile = relative(base, cfg.AuditFile)
-	}
-
-	inlineServers := len(cfg.Upstreams) > 0
-	inlineTools := len(cfg.Tools)+len(cfg.Rules)+len(cfg.Resources)+len(cfg.Prompts) > 0
-	switch {
-	case cfg.UpstreamsFile != "" && inlineServers:
-		return cfg, errors.New("set either upstreamsFile or inline upstreams, not both")
-	case cfg.UpstreamsFile == "" && !inlineServers:
-		return cfg, errors.New("configure upstreamsFile or inline upstreams")
-	case cfg.ExportsFile != "" && inlineTools:
-		return cfg, errors.New("set either exportsFile or inline tools/rules/resources/prompts, not both")
-	case cfg.ExportsFile == "" && !inlineTools:
-		return cfg, errors.New("configure exportsFile or inline tools, rules, resources or prompts")
-	}
-	if cfg.UpstreamsFile != "" {
-		cfg.UpstreamsFile = relative(base, cfg.UpstreamsFile)
-		var sources struct {
-			Upstreams map[string]Upstream `json:"upstreams" validate:"required,dive"`
-		}
-		if err := DecodeFile(cfg.UpstreamsFile, &sources); err != nil {
-			return cfg, err
-		}
-		if err := validate.Struct(sources); err != nil {
-			return cfg, err
-		}
-		cfg.Upstreams = sources.Upstreams
-	}
-	for _, name := range slices.Sorted(maps.Keys(cfg.Upstreams)) {
-		source := cfg.Upstreams[name]
-		if err := checkUpstream(base, name, &source, cfg.TLS); err != nil {
-			return cfg, err
-		}
-		cfg.Upstreams[name] = source
-	}
-	if cfg.ExportsFile != "" {
-		cfg.ExportsFile = relative(base, cfg.ExportsFile)
-		var exposure struct {
-			Tools     []Tool     `json:"tools" validate:"dive"`
-			Rules     []Rule     `json:"rules" validate:"dive"`
-			Resources []Resource `json:"resources" validate:"dive"`
-			Prompts   []Prompt   `json:"prompts" validate:"dive"`
-		}
-		if err := DecodeFile(cfg.ExportsFile, &exposure); err != nil {
-			return cfg, err
-		}
-		if err := validate.Struct(exposure); err != nil {
-			return cfg, err
-		}
-		if len(exposure.Tools)+len(exposure.Rules)+len(exposure.Resources)+len(exposure.Prompts) == 0 {
-			return cfg, fmt.Errorf("capabilities file declares no tools, rules, resources or prompts")
-		}
-		cfg.Tools, cfg.Rules, cfg.Resources, cfg.Prompts = exposure.Tools, exposure.Rules, exposure.Resources, exposure.Prompts
-	}
-	cfg.Path = path
-	switch {
-	case cfg.ExportsLockFile != "":
-		cfg.ExportsLockFile = relative(base, cfg.ExportsLockFile)
-	case cfg.ExportsFile != "":
-		cfg.ExportsLockFile = LockPath(cfg.ExportsFile)
-	default:
-		cfg.ExportsLockFile = LockPath(path)
-	}
-	for i, rule := range cfg.Rules {
-		for _, server := range rule.Upstreams() {
-			if _, ok := cfg.Upstreams[server]; !ok {
-				return cfg, fmt.Errorf("rule %d references unknown upstream %q", i+1, server)
-			}
-		}
-		if err := rule.checkRoute(); err != nil {
-			return cfg, fmt.Errorf("rule %d: %w", i+1, err)
-		}
-	}
-	if len(cfg.Rules) > 0 && !opts.SkipLock {
-		if cfg.Lock, err = ReadLock(cfg.ExportsLockFile); err != nil {
-			return cfg, fmt.Errorf("tools lock: %w", err)
-		}
-		explicit := map[string]bool{}
-		for _, t := range cfg.Tools {
-			explicit[t.Name] = true
-		}
-		expanded, err := ExpandRules(cfg.Rules, cfg.Lock, explicit)
-		if err != nil {
-			return cfg, err
-		}
-		cfg.Tools = append(cfg.Tools, expanded...)
-	}
-	if cfg.Audit.FlightRecorder != nil {
-		cfg.Audit.FlightRecorder.Directory = relative(base, cfg.Audit.FlightRecorder.Directory)
-	}
-	for _, field := range []*string{&cfg.AssetsFile, &cfg.Policy.Directory, &cfg.Policy.PublicKeyFile, &cfg.Policy.MLDSAPublicKeyFile, &cfg.Policy.ShadowDir, &cfg.Approval.Path, &cfg.LogFile, &cfg.Audit.ForensicsFile, &cfg.Audit.ForensicsPublicKeyFile} {
-		if *field != "" {
-			*field = relative(base, *field)
-		}
-	}
-	if cfg.TLS != nil {
-		for _, field := range []*string{&cfg.TLS.CertFile, &cfg.TLS.KeyFile, &cfg.TLS.ClientCAFile} {
-			if *field != "" {
-				*field = relative(base, *field)
-			}
-		}
-	}
-	for _, id := range cfg.Identities {
-		if !id.TOTPSecret.IsZero() || id.LarkOpenID != "" {
-			return cfg, fmt.Errorf("identity %q: totpSecret and larkOpenId belong to reviewers", id.Subject)
-		}
-	}
-	if cfg.Approval.RequireTOTP && !slices.ContainsFunc(cfg.Reviewers, func(r Identity) bool { return !r.TOTPSecret.IsZero() }) {
-		return cfg, fmt.Errorf("approval.requireTotp needs at least one reviewer with totpSecret")
-	}
-	if r := cfg.Approval.ReviewURL; r != "" {
-		if u, err := url.Parse(r); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
-			return cfg, fmt.Errorf("approval.reviewUrl must be an http(s) URL such as https://airlock.example/ui/")
-		}
-	}
-	if cfg.AdminListen != "" {
-		if cfg.Listen == "" {
-			return cfg, fmt.Errorf("adminListen needs listen (HTTP mode)")
-		}
-		if SameSocket(cfg.AdminListen, cfg.Listen) {
-			return cfg, fmt.Errorf("adminListen %q must differ from listen %q", cfg.AdminListen, cfg.Listen)
-		}
-		if cfg.Metrics != nil && SameSocket(cfg.AdminListen, cfg.Metrics.Listen) {
-			return cfg, fmt.Errorf("adminListen %q must differ from metrics.listen %q", cfg.AdminListen, cfg.Metrics.Listen)
-		}
-	}
-	if o := cfg.OIDC; o != nil && o.UIClientID == "" && (!o.UIClientSecret.IsZero() || o.UIRedirectURL != "" || len(o.UIScopes) > 0 || !o.UISessionKey.IsZero()) {
-		return cfg, fmt.Errorf("oidc.ui* settings need oidc.uiClientId")
-	}
-	if o := cfg.OIDC; o != nil && o.UIClientID != "" {
-		u, err := url.Parse(o.UIRedirectURL)
-		if err != nil || (u.Scheme != "https" && !(u.Scheme == "http" && Loopback(u.Hostname()))) || u.Path != "/ui/auth/callback" || u.RawQuery != "" || u.Fragment != "" {
-			return cfg, fmt.Errorf("oidc.uiRedirectUrl must be https://<gateway>/ui/auth/callback (http only for localhost)")
-		}
-	}
-	if cfg.Approval.RequireEncryption && cfg.Approval.EncryptionKey.IsZero() {
-		return cfg, fmt.Errorf("approval.requireEncryption needs approval.encryptionKey")
-	}
-	if l := cfg.Approval.Lark; l != nil {
-		if l.AppID.IsZero() || l.AppSecret.IsZero() {
-			return cfg, fmt.Errorf("approval.lark needs appId and appSecret")
-		}
-		if u, err := url.Parse(l.Domain); l.Domain != "" && l.Domain != "feishu" && l.Domain != "lark" && (err != nil || u.Scheme != "https" || u.Host == "") {
-			return cfg, fmt.Errorf("approval.lark.domain must be feishu, lark or an https URL")
-		}
-		if !slices.ContainsFunc(cfg.Reviewers, func(r Identity) bool { return r.LarkOpenID != "" }) {
-			return cfg, fmt.Errorf("approval.lark needs at least one reviewer with larkOpenId")
-		}
-	}
-	for i, n := range cfg.Approval.Notify {
-		if n.URL.IsZero() {
-			return cfg, fmt.Errorf("approval.notify[%d]: url is required", i)
-		}
-		if !n.Secret.IsZero() && (n.Type == "slack" || n.Type == "wecom") {
-			return cfg, fmt.Errorf("approval.notify[%d]: %s webhooks have no request signing; remove secret", i, n.Type)
-		}
-	}
-	if v := cfg.Secrets.Vault; v != nil && v.Token.IsZero() {
-		return cfg, fmt.Errorf("secrets.vault.token is required")
-	}
-	if r := cfg.Redis; r != nil {
-		if (r.CertFile == "") != (r.KeyFile == "") {
-			return cfg, fmt.Errorf("redis certFile and keyFile must be set together")
-		}
-		if !r.TLS && r.CAFile+r.CertFile != "" {
-			return cfg, fmt.Errorf("redis caFile and certFile require tls: true")
-		}
-		for _, field := range []*string{&r.CAFile, &r.CertFile, &r.KeyFile} {
-			if *field != "" {
-				*field = relative(base, *field)
-			}
-		}
-	}
-	if cfg.Approval.Store == "sqlite" && cfg.Approval.Path == "" || cfg.Approval.Store == "postgres" && cfg.Approval.DSN.IsZero() {
-		return cfg, fmt.Errorf("approval store %q needs a path or dsn", cfg.Approval.Store)
-	}
-	if cfg.Audit.ForensicsFile != "" && cfg.Audit.ForensicsPublicKeyFile == "" {
-		return cfg, fmt.Errorf("forensicsFile requires forensicsPublicKeyFile")
-	}
-	return cfg, nil
-}
-
-// checkUpstream validates transport-specific endpoint rules, the inbound
-// TLS section's downstream requirements, and resolves paths.
-func checkUpstream(base, name string, source *Upstream, inbound *TLS) error {
-	if source.Transport == "stdio" {
-		if !source.Secret.IsZero() {
-			return fmt.Errorf("upstream %q: secret is for http upstreams; stdio servers get credentials through passEnv", name)
-		}
-		if !filepath.IsAbs(source.Command) {
-			return fmt.Errorf("upstream %q command must be absolute", name)
-		}
-		return nil
-	}
-	if (source.CertFile == "") != (source.KeyFile == "") {
-		return fmt.Errorf("upstream %q certFile and keyFile must be set together", name)
-	}
-	for _, field := range []*string{&source.CAFile, &source.CertFile, &source.KeyFile} {
-		if *field != "" {
-			*field = relative(base, *field)
-		}
-	}
-	endpoint, err := url.Parse(source.Endpoint)
-	if err != nil || endpoint.User != nil || endpoint.Fragment != "" {
-		return fmt.Errorf("invalid endpoint for upstream %q", name)
-	}
-	credential := !source.Secret.IsZero() || source.SecretRef != ""
-	if endpoint.Hostname() == "" || (endpoint.Scheme != "https" && (endpoint.Scheme != "http" || credential || source.CAFile != "" || source.CertFile != "")) {
-		return fmt.Errorf("invalid endpoint for upstream %q", name)
-	}
-	if inbound != nil && !Loopback(endpoint.Hostname()) {
-		if inbound.RequireDownstreamTLS && endpoint.Scheme != "https" {
-			return fmt.Errorf("upstream %q uses plaintext http but tls.requireDownstreamTls is set", name)
-		}
-		if inbound.RequireDownstreamMTLS && (endpoint.Scheme != "https" || source.CertFile == "") {
-			return fmt.Errorf("upstream %q has no client certificate but tls.requireDownstreamMtls is set", name)
-		}
-	}
-	if source.Header != "" && (!credential || http.CanonicalHeaderKey(source.Header) != source.Header || source.Header == "Host" || source.Header == "Cookie") {
-		return fmt.Errorf("invalid auth header for upstream %q", name)
-	}
-	return nil
-}
-
-// SameSocket reports whether two host:port addresses would collide: the
-// same port on the same host, or on any host when either is a wildcard.
-func SameSocket(a, b string) bool {
-	ha, pa, errA := net.SplitHostPort(a)
-	hb, pb, errB := net.SplitHostPort(b)
-	if errA != nil || errB != nil || pa != pb {
-		return false
-	}
-	wildcard := func(h string) bool { ip := net.ParseIP(h); return h == "" || ip != nil && ip.IsUnspecified() }
-	return wildcard(ha) || wildcard(hb) || strings.EqualFold(ha, hb) || Loopback(ha) && Loopback(hb)
-}
-
-// Loopback reports whether host is this machine (localhost or a loopback IP).
-func Loopback(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
-
-func relative(base, path string) string {
-	if filepath.IsAbs(path) {
-		return path
-	}
-	return filepath.Join(base, path)
-}
-
-// Files lists every file the configuration was assembled from.
-func (c Config) Files() []string {
-	files := []string{c.Path}
-	for _, f := range []string{c.UpstreamsFile, c.ExportsFile} {
-		if f != "" {
-			files = append(files, f)
-		}
-	}
-	if len(c.Rules) > 0 {
-		files = append(files, c.ExportsLockFile)
-	}
-	if c.AssetsFile != "" {
-		files = append(files, c.AssetsFile)
-	}
-	return files
 }

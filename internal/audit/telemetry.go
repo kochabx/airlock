@@ -89,12 +89,35 @@ type securityMetrics struct {
 
 var security = sync.OnceValue(func() securityMetrics {
 	meter := otel.Meter("airlock")
-	events, _ := meter.Int64Counter("airlock.audit.events", metric.WithDescription("Audit events by result and decision"))
-	breakGlass, _ := meter.Int64Counter("airlock.approval.break_glass", metric.WithDescription("Break-glass approvals attempted"))
-	failures, _ := meter.Int64Counter("airlock.audit.write_failures", metric.WithDescription("Audit events that could not be written"))
-	injection, _ := meter.Int64Counter("airlock.egress.injection_suspected", metric.WithDescription("Tool outputs that look like prompt injection, by tool and result (flagged or withheld)"))
-	tokens, _ := meter.Int64Counter("airlock.egress.estimated_tokens", metric.WithDescription("Estimated tokens of tool output returned to models, by tool"))
-	return securityMetrics{events: events, breakGlass: breakGlass, writeFailures: failures, injection: injection, tokens: tokens}
+	events, _ := meter.Int64Counter(
+		"airlock.audit.events",
+		metric.WithDescription("Audit events by result and decision"),
+	)
+	breakGlass, _ := meter.Int64Counter(
+		"airlock.approval.break_glass",
+		metric.WithDescription("Break-glass approvals attempted"),
+	)
+	failures, _ := meter.Int64Counter(
+		"airlock.audit.write_failures",
+		metric.WithDescription("Audit events that could not be written"),
+	)
+	injection, _ := meter.Int64Counter(
+		"airlock.egress.injection_suspected",
+		metric.WithDescription(
+			"Tool outputs that look like prompt injection, by tool and result (flagged or withheld)",
+		),
+	)
+	tokens, _ := meter.Int64Counter(
+		"airlock.egress.estimated_tokens",
+		metric.WithDescription("Estimated tokens of tool output returned to models, by tool"),
+	)
+	return securityMetrics{
+		events:        events,
+		breakGlass:    breakGlass,
+		writeFailures: failures,
+		injection:     injection,
+		tokens:        tokens,
+	}
 })
 
 // MetricsSink counts every audit event it passes through, so denials,
@@ -107,7 +130,11 @@ func (m MetricsSink) Write(ctx context.Context, event Event) error {
 	if err != nil {
 		s.writeFailures.Add(ctx, 1)
 	}
-	s.events.Add(ctx, 1, metric.WithAttributes(attribute.String("result", event.Result), attribute.String("decision", event.Decision)))
+	s.events.Add(
+		ctx,
+		1,
+		metric.WithAttributes(attribute.String("result", event.Result), attribute.String("decision", event.Decision)),
+	)
 	if event.Tool == "break_glass_plan" {
 		s.breakGlass.Add(ctx, 1)
 	}
@@ -115,7 +142,11 @@ func (m MetricsSink) Write(ctx context.Context, event Event) error {
 		s.tokens.Add(ctx, int64(event.EstimatedTokens), metric.WithAttributes(attribute.String("tool", event.Tool)))
 	}
 	if len(event.Injection) > 0 {
-		s.injection.Add(ctx, 1, metric.WithAttributes(attribute.String("tool", event.Tool), attribute.String("result", event.Result)))
+		s.injection.Add(
+			ctx,
+			1,
+			metric.WithAttributes(attribute.String("tool", event.Tool), attribute.String("result", event.Result)),
+		)
 	}
 	return err
 }
@@ -143,7 +174,11 @@ func (c Calls) Begin(ctx context.Context) (context.Context, func(string, string,
 	ctx, span := c.tracer.Start(ctx, "mcp.call_tool")
 	start := time.Now()
 	return ctx, func(tool, decision, result string) {
-		attrs := []attribute.KeyValue{attribute.String("tool", tool), attribute.String("decision", decision), attribute.String("result", result)}
+		attrs := []attribute.KeyValue{
+			attribute.String("tool", tool),
+			attribute.String("decision", decision),
+			attribute.String("result", result),
+		}
 		span.SetAttributes(attrs...)
 		span.End()
 		c.count.Add(ctx, 1, metric.WithAttributes(attrs...))

@@ -13,25 +13,25 @@ import (
 
 func TestSecretReferencesParse(t *testing.T) {
 	t.Setenv("AIRLOCK_TEST_AGENT", "agent-secret-value")
-	main := mainFile + "authToken: ${AIRLOCK_TEST_AGENT}\n" +
-		"identities:\n  - {token: '${_ID_TOKEN2}', subject: bot}\n" +
+	main := mainFile + "console: {sessionKey: '${AIRLOCK_TEST_AGENT}'}\n" +
+		"metrics: {listen: '127.0.0.1:9464', token: '${_ID_TOKEN2}'}\n" +
 		"approval:\n  notify:\n    - type: webhook\n      url: \"${HOOK_URL}\"\n      secret: ${HOOK_SECRET}\n"
 	dir := writeFiles(t, map[string]string{"airlock.yaml": main, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 	cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.AuthToken.Env() != "AIRLOCK_TEST_AGENT" || cfg.Identities[0].Token.Env() != "_ID_TOKEN2" || cfg.Approval.Notify[0].URL.Env() != "HOOK_URL" || cfg.Approval.Notify[0].Secret.Env() != "HOOK_SECRET" {
-		t.Fatalf("references: %q %q %q %q", cfg.AuthToken.Env(), cfg.Identities[0].Token.Env(), cfg.Approval.Notify[0].URL.Env(), cfg.Approval.Notify[0].Secret.Env())
+	if cfg.Console.SessionKey.Env() != "AIRLOCK_TEST_AGENT" || cfg.Metrics.Token.Env() != "_ID_TOKEN2" || cfg.Approval.Notify[0].URL.Env() != "HOOK_URL" || cfg.Approval.Notify[0].Secret.Env() != "HOOK_SECRET" {
+		t.Fatalf("references: %q %q %q %q", cfg.Console.SessionKey.Env(), cfg.Metrics.Token.Env(), cfg.Approval.Notify[0].URL.Env(), cfg.Approval.Notify[0].Secret.Env())
 	}
 	// Upstreams take the case-sensitive (JSON) decoding path.
 	if got := cfg.Upstreams["Grafana-Prod"].Secret.Env(); got != "TOKEN" {
 		t.Fatalf("upstream secret: %q", got)
 	}
-	if value, err := cfg.AuthToken.Reveal(); err != nil || value != "agent-secret-value" {
+	if value, err := cfg.Console.SessionKey.Reveal(); err != nil || value != "agent-secret-value" {
 		t.Fatalf("reveal: %q %v", value, err)
 	}
-	if _, err := cfg.Identities[0].Token.Reveal(); err == nil {
+	if _, err := cfg.Metrics.Token.Reveal(); err == nil {
 		t.Fatal("unset variable revealed")
 	}
 	if _, err := (SecretString{}).Reveal(); err == nil {
@@ -41,14 +41,14 @@ func TestSecretReferencesParse(t *testing.T) {
 
 func TestPlaintextSecretsRejected(t *testing.T) {
 	for name, c := range map[string]struct{ main, upstreams string }{
-		"plain agent token":     {mainFile + "authToken: hunter2\n", upstreamsFile},
-		"bare variable name":    {mainFile + "adminToken: AIRLOCK_ADMIN_TOKEN\n", upstreamsFile},
-		"embedded reference":    {mainFile + "authToken: Bearer ${TOKEN}\n", upstreamsFile},
-		"dollar without braces": {mainFile + "authToken: $TOKEN\n", upstreamsFile},
-		"bad variable name":     {mainFile + "authToken: ${1TOKEN}\n", upstreamsFile},
-		"default syntax":        {mainFile + "authToken: ${TOKEN:-x}\n", upstreamsFile},
+		"plain agent token":     {mainFile + "console:\n  sessionKey: hunter2\n", upstreamsFile},
+		"bare variable name":    {mainFile + "console:\n  sessionKey: AIRLOCK_ADMIN_TOKEN\n", upstreamsFile},
+		"embedded reference":    {mainFile + "console:\n  sessionKey: Bearer ${TOKEN}\n", upstreamsFile},
+		"dollar without braces": {mainFile + "console:\n  sessionKey: $TOKEN\n", upstreamsFile},
+		"bad variable name":     {mainFile + "console:\n  sessionKey: ${1TOKEN}\n", upstreamsFile},
+		"default syntax":        {mainFile + "console:\n  sessionKey: ${TOKEN:-x}\n", upstreamsFile},
 		"number":                {mainFile + "redis: {address: 'r:6379', password: 1234}\n", upstreamsFile},
-		"plain identity token":  {mainFile + "identities:\n  - {token: s3cret, subject: bot}\n", upstreamsFile},
+		"plain metrics token":   {mainFile + "metrics: {listen: '127.0.0.1:9464', token: s3cret}\n", upstreamsFile},
 		"plain upstream secret": {mainFile, strings.Replace(upstreamsFile, "'${TOKEN}'", "glsa_abc123", 1)},
 		"plain dsn":             {mainFile + "approval: {store: postgres, dsn: 'postgres://u:p@db/plans'}\n", upstreamsFile},
 	} {
@@ -121,7 +121,7 @@ func TestOtherStringsNotExpanded(t *testing.T) {
 func TestSecretStringNeverPrints(t *testing.T) {
 	t.Setenv("LEAK_ME", "super-secret-value")
 	s := SecretFromEnv("LEAK_ME")
-	cfg := Config{AuthToken: s, Redis: &Redis{Address: "r:1", Password: s}}
+	cfg := Config{Console: Console{SessionKey: s}, Redis: &Redis{Address: "r:1", Password: s}}
 	var logs bytes.Buffer
 	slog.New(slog.NewJSONHandler(&logs, nil)).Info("cfg", "token", s, "config", cfg)
 	slog.New(slog.NewTextHandler(&logs, nil)).Info("cfg", "token", s)

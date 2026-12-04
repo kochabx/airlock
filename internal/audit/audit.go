@@ -67,7 +67,9 @@ func newEvent(call *broker.Call, requested, outcome, reason string) Event {
 	return Event{
 		Time: call.Timestamp, TraceID: call.TraceID, Principal: call.Principal.Subject, Agent: call.Principal.Agent,
 		Tool: ToolName(call, requested), PolicyVersion: call.Decision.PolicyVersion, ArgumentCount: len(call.Args),
-		Decision: DecisionName(call), Reason: reason, Result: outcome, PlanID: call.PlanID, ExecutionID: call.ExecutionID,
+		Decision: DecisionName(
+			call,
+		), Reason: reason, Result: outcome, PlanID: call.PlanID, ExecutionID: call.ExecutionID,
 		Approved: call.Approved, DownstreamMS: call.DownstreamMS, Injection: call.Injection, EstimatedTokens: call.EstimatedTokens,
 		JITGrant: call.JITGrant,
 	}
@@ -92,7 +94,7 @@ func Middleware(sink Sink, failure string, logger *slog.Logger) broker.Middlewar
 			if writeErr := sink.Write(ctx, event); writeErr != nil {
 				logger.Warn("audit write failed", "trace_id", event.TraceID)
 				if failure == "block" {
-					return nil, broker.Reject("audit_failed", "audit unavailable")
+					return nil, broker.Reject(broker.OutcomeAuditFailed, "audit unavailable")
 				}
 			}
 			return result, err

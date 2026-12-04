@@ -40,13 +40,25 @@ var (
 	githubRepo = regexp.MustCompile(`^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/([A-Za-z0-9._-]{1,100})$`)
 	githubTag  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
 	// floatingRefs are names that move; an install must name one release.
-	floatingRefs = map[string]bool{"latest": true, "main": true, "master": true, "head": true, "trunk": true, "develop": true, "dev": true, "nightly": true, "edge": true, "stable": true}
-	hexDigest    = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	floatingRefs = map[string]bool{
+		"latest":  true,
+		"main":    true,
+		"master":  true,
+		"head":    true,
+		"trunk":   true,
+		"develop": true,
+		"dev":     true,
+		"nightly": true,
+		"edge":    true,
+		"stable":  true,
+	}
+	hexDigest = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 )
 
 // IsRemote reports whether source names a remote artifact.
 func IsRemote(source string) bool {
-	return strings.HasPrefix(source, "https://") || strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "github:")
+	return strings.HasPrefix(source, "https://") || strings.HasPrefix(source, "http://") ||
+		strings.HasPrefix(source, "github:")
 }
 
 // ResolveRemote turns a remote source into the HTTPS URL to download.
@@ -57,7 +69,7 @@ func ResolveRemote(source, githubBase string) (string, error) {
 		repo, tag, found := strings.Cut(spec, "@")
 		m := githubRepo.FindStringSubmatch(repo)
 		switch {
-		case m == nil || strings.Contains(m[2], ".."):
+		case len(m) < 3 || strings.Contains(m[2], ".."):
 			return "", fmt.Errorf("github source must be github:<owner>/<repo>@<tag>")
 		case !found || tag == "":
 			return "", fmt.Errorf("github source %q needs a pinned release tag (@v1.2.3)", source)
@@ -91,7 +103,9 @@ func Fetch(ctx context.Context, source string, verified bool, opts FetchOptions)
 		return "", noop, errors.New("--sha256 must be 64 hex characters")
 	}
 	if !verified && opts.SHA256 == "" {
-		return "", noop, errors.New("remote plugins need plugins.publicKeyFile (signature) or --sha256; refusing an unverified download")
+		return "", noop, errors.New(
+			"remote plugins need plugins.publicKeyFile (signature) or --sha256; refusing an unverified download",
+		)
 	}
 	target, err := ResolveRemote(source, opts.GitHubBase)
 	if err != nil {

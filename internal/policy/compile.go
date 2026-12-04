@@ -52,15 +52,20 @@ const layerQuery = `x := {
 func restricted() *ast.Capabilities {
 	capabilities := ast.CapabilitiesForThisVersion()
 	capabilities.Builtins = slices.DeleteFunc(capabilities.Builtins, func(b *ast.Builtin) bool {
-		return b.Name == "http.send" || b.Name == "net.lookup_ip_addr" || b.Name == "opa.runtime" || b.Name == "rego.parse_module"
+		return b.Name == "http.send" || b.Name == "net.lookup_ip_addr" || b.Name == "opa.runtime" ||
+			b.Name == "rego.parse_module"
 	})
 	return capabilities
 }
 
 // Compile prepares the embedded layers plus src. tools and namespaces are the
 // gateway-owned allow-list data and cannot be overridden by src.
-func Compile(ctx context.Context, tools, namespaces []string, src Source) (*Compiled, error) {
-	options := []func(*rego.Rego){rego.Query(layerQuery), rego.Capabilities(restricted()), rego.StrictBuiltinErrors(true)}
+func Compile(ctx context.Context, tools []string, src Source) (*Compiled, error) {
+	options := []func(*rego.Rego){
+		rego.Query(layerQuery),
+		rego.Capabilities(restricted()),
+		rego.StrictBuiltinErrors(true),
+	}
 	sum := sha256.New()
 	for _, name := range []string{"platform.rego", "environment.rego", "read.rego"} {
 		raw, err := embedded.ReadFile(name)
@@ -97,7 +102,7 @@ func Compile(ctx context.Context, tools, namespaces []string, src Source) (*Comp
 	if err := json.Unmarshal(raw, &store); err != nil {
 		return nil, err
 	}
-	store["airlock"] = map[string]any{"allowedTools": toAny(tools), "namespaces": toAny(namespaces)}
+	store["airlock"] = map[string]any{"allowedTools": toAny(tools)}
 	options = append(options, rego.Store(inmem.NewFromObject(store)))
 	query, err := rego.New(options...).PrepareForEval(ctx)
 	if err != nil {

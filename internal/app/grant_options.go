@@ -1,0 +1,87 @@
+package app
+
+import (
+	"slices"
+	"strings"
+
+	"airlock/internal/approval"
+	"airlock/internal/broker"
+	"airlock/internal/ingress"
+)
+
+// grantOptions derives what principal may ask for in a JIT window from the
+// configuration alone, so the console and gateway.request_access offer
+// choices instead of free text and the desk can refuse anything else:
+//
+//   - environments: the gateway environment, routing targets and asset
+//     environments, narrowed to the principal's allowed environments;
+//   - upstreams: those behind the write tools the principal can see;
+//   - namespaces: the principal's namespace limit, or, without one, any
+//     valid name with namespaces pinned by paramLocks as suggestions.
+func (gw *Gateway) grantOptions(p broker.Principal) broker.GrantOptions {
+	opts := broker.GrantOptions{Subject: p.Subject}
+	envs := []string{gw.cfg.Environment}
+	envs = append(envs, gw.assetEnvs...)
+	var upstreams, suggested []string
+	for _, b := range gw.rt().catalog.VisibleFor(p, broker.KindTool) {
+		if b.Meta.Access != broker.AccessWrite {
+			continue
+		}
+		upstreams = append(upstreams, b.Upstreams()...)
+		if r := b.Meta.Route; r != nil {
+			for _, target := range r.Targets {
+				envs = append(envs, target.Environment)
+			}
+		}
+		if ns, ok := b.Meta.ParamLocks["namespace"].(string); ok {
+			suggested = append(suggested, ns)
+		}
+	}
+	for _, env := range unique(envs) {
+		if len(p.AllowedEnvs) == 0 || slices.ContainsFunc(p.AllowedEnvs, func(a string) bool { return strings.EqualFold(a, env) }) {
+			opts.Environments = append(opts.Environments, env)
+		}
+	}
+	opts.Upstreams = unique(upstreams)
+	if len(p.AllowedNamespaces) == 0 || slices.Contains(p.AllowedNamespaces, "*") {
+		opts.NamespacesOpen, opts.Namespaces = true, unique(suggested)
+	} else {
+		opts.Namespaces = unique(p.AllowedNamespaces)
+	}
+	return opts
+}
+
+// unique returns the non-empty values sorted and without duplicates.
+func unique(values []string) []string {
+	out := slices.DeleteFunc(slices.Clone(values), func(v string) bool { return v == "" })
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// userOptions are the choices the console's user editor offers: the
+// built-in roles and every role, environment and namespace the
+// configuration mentions (exports, routes, assets, paramLocks, OIDC groups).
+func (gw *Gateway) userOptions() ingress.UserOptions {
+	roles := []string{ingress.RoleAdmin, ingress.RoleApprover, approval.BreakGlassRole, approval.JITApproverRole}
+	envs := append([]string{gw.cfg.Environment}, gw.assetEnvs...)
+	var namespaces []string
+	for _, b := range gw.rt().catalog.All(broker.KindTool) {
+		roles = append(roles, b.Roles...)
+		if r := b.Route; r != nil {
+			for _, target := range r.Targets {
+				envs = append(envs, target.Environment)
+			}
+		}
+		if ns, ok := b.ParamLocks["namespace"].(string); ok {
+			namespaces = append(namespaces, ns)
+		}
+	}
+	if o := gw.cfg.OIDC; o != nil {
+		for _, g := range o.Groups {
+			roles = append(roles, g.Roles...)
+			envs = append(envs, g.Environments...)
+			namespaces = append(namespaces, g.Namespaces...)
+		}
+	}
+	return ingress.UserOptions{Roles: unique(roles), Environments: unique(envs), Namespaces: unique(append(namespaces, "*"))}
+}

@@ -27,12 +27,12 @@ func BenchmarkPipelineOverhead(b *testing.B) {
 	schema := map[string]any{"type": "object", "properties": map[string]any{"command": map[string]any{"type": "string"}, "host": map[string]any{"type": "string"}}, "additionalProperties": false}
 	catalog, err := exports.Compile(exports.Spec{
 		Upstreams: map[string]bool{"ops": true},
-		Tools:     []exports.Tool{{Name: "ops.run", Description: "Run.", Upstream: "ops", Tool: "run", Risk: "read", Scope: "upstream", InputSchema: schema, Canonical: &broker.CanonicalSpec{Kind: "shell", Arg: "command"}}},
+		Tools:     []exports.Tool{{Name: "ops.run", Description: "Run.", Upstream: "ops", Tool: "run", Access: "read", Scope: "upstream", InputSchema: schema, Canonical: &broker.CanonicalSpec{Kind: "shell", Arg: "command"}}},
 	})
 	if err != nil {
 		b.Fatal(err)
 	}
-	compiled, err := policy.Compile(context.Background(), []string{"ops.run"}, []string{"orders"}, policy.Source{})
+	compiled, err := policy.Compile(context.Background(), []string{"ops.run"}, policy.Source{})
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -46,13 +46,13 @@ func BenchmarkPipelineOverhead(b *testing.B) {
 	p := broker.NewPipeline(terminal,
 		audit.Middleware(sink, "block", slog.New(slog.DiscardHandler)),
 		approval.Load(approval.NewMemory()),
-		exports.Middleware(func() exports.View { return catalog }),
+		exports.Middleware(func(context.Context) exports.View { return catalog }),
 		canonicalizer.Middleware(canonicalizer.Canonicalizer{}),
 		policy.Middleware(engine, nil),
 		connector.QuotaMiddleware(&connector.LocalLimiter{}, connector.Quotas{}),
 		approval.Gate(approval.NewMemory(), audit.Intent(sink), nil),
 		egress.Middleware(egress.Processor{}),
-		connector.ResilienceMiddleware(func(string) *connector.Control { return control }),
+		connector.ResilienceMiddleware(func(context.Context, string) *connector.Control { return control }),
 	)
 	raw := []byte(`{"command":"journalctl -u orders --since -10m | grep -i error","host":"web-1"}`)
 	b.ReportAllocs()

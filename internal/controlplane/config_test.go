@@ -1,8 +1,12 @@
 package controlplane
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
 func TestExampleConfigsLoad(t *testing.T) {
@@ -14,6 +18,37 @@ func TestExampleConfigsLoad(t *testing.T) {
 			}
 			if len(cfg.Tools) == 0 || len(cfg.Files()) < 3 {
 				t.Fatalf("incomplete config %+v", cfg.Files())
+			}
+		})
+	}
+}
+
+func TestDeploymentConfigsLoad(t *testing.T) {
+	for _, path := range []string{"kubernetes.example.yaml", "helm/airlock/values.yaml"} {
+		t.Run(path, func(t *testing.T) {
+			file, err := os.Open(filepath.Join("..", "..", "deploy", path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			var document struct {
+				Config map[string]string `yaml:"config"`
+				Data   map[string]string `yaml:"data"`
+			}
+			if err := yaml.NewDecoder(file).Decode(&document); err != nil {
+				t.Fatal(err)
+			}
+			files := document.Config
+			if files == nil {
+				files = document.Data
+			}
+			dir := writeFiles(t, files)
+			cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Approval.Store != StorePostgres || cfg.Approval.EncryptionKey.IsZero() || cfg.Console.SessionKey.IsZero() {
+				t.Fatal("deployment must configure persistent accounts, TOTP encryption and console sessions")
 			}
 		})
 	}
@@ -88,16 +123,30 @@ func TestRedisTLSRules(t *testing.T) {
 	}
 }
 
-func TestReviewerOnlyFields(t *testing.T) {
+func TestRemovedIdentityKeys(t *testing.T) {
+	for _, extra := range []string{
+		"identities:\n  - {token: '${T}', subject: bot}\n",
+		"reviewers:\n  - {subject: alice, roles: [sre], totpSecret: '${ALICE_TOTP}', larkOpenId: ou_1}\n",
+		"adminToken: '${A}'\n",
+		"approval: {requireTotp: true}\n",
+		oidcGroups + "  rolesClaim: realm_access.roles\n",
+		oidcGroups + "  tenantClaim: tenant\n",
+		oidcGroups + "  ui:\n    clientId: console\n    redirectUrl: https://gw.example/ui/auth/callback\n    sessionKey: '${K}'\n",
+	} {
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil || !strings.Contains(err.Error(), "was removed") {
+			t.Errorf("%q: %v", extra, err)
+		}
+	}
+}
+
+func TestNotifySigning(t *testing.T) {
 	for name, c := range map[string]struct {
 		extra string
 		ok    bool
 	}{
-		"reviewer totp":              {"reviewers:\n  - {subject: alice, roles: [sre], totpSecret: '${ALICE_TOTP}', larkOpenId: ou_1}\napproval: {requireTotp: true}\n", true},
-		"agent identity with totp":   {"identities:\n  - {token: '${T}', subject: bot, totpSecret: '${X}'}\n", false},
-		"requireTotp without secret": {"reviewers:\n  - {token: '${R}', subject: alice}\napproval: {requireTotp: true}\n", false},
-		"signed slack":               {"approval:\n  notify: [{type: slack, url: '${U}', secret: '${S}'}]\n", false},
-		"signed feishu":              {"approval:\n  notify: [{type: feishu, url: '${U}', secret: '${S}'}]\n", true},
+		"signed slack":  {"approval:\n  notify: [{type: slack, url: '${U}', secret: '${S}'}]\n", false},
+		"signed feishu": {"approval:\n  notify: [{type: feishu, url: '${U}', secret: '${S}'}]\n", true},
 	} {
 		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != c.ok {
@@ -106,22 +155,32 @@ func TestReviewerOnlyFields(t *testing.T) {
 	}
 }
 
+// oidcGroups is the smallest valid oidc block.
+const oidcGroups = "oidc:\n  issuer: https://idp.example\n  audience: airlock\n  jwksUrl: https://idp.example/jwks\n" +
+	"  groups:\n    ops: {roles: [sre]}\n"
+
+// sqliteStore satisfies HTTP mode's persistent account store.
+const sqliteStore = "approval: {store: sqlite, path: plans.db}\n"
+
 func TestConsoleSSOSettings(t *testing.T) {
-	const base = "oidc:\n  issuer: https://idp.example\n  audience: airlock\n  jwksUrl: https://idp.example/jwks\n"
+	const base = oidcGroups
 	for name, c := range map[string]struct {
 		extra string
 		ok    bool
 	}{
-		"no sso":              {"", true},
-		"https callback":      {"  uiClientId: console\n  uiRedirectUrl: https://gw.example/ui/auth/callback\n  uiScopes: [profile]\n  uiSessionKey: '${K}'\n", true},
-		"loopback http":       {"  uiClientId: console\n  uiRedirectUrl: http://127.0.0.1:8080/ui/auth/callback\n", true},
-		"remote http":         {"  uiClientId: console\n  uiRedirectUrl: http://gw.example/ui/auth/callback\n", false},
-		"wrong path":          {"  uiClientId: console\n  uiRedirectUrl: https://gw.example/callback\n", false},
-		"query in callback":   {"  uiClientId: console\n  uiRedirectUrl: https://gw.example/ui/auth/callback?x=1\n", false},
-		"missing redirect":    {"  uiClientId: console\n", false},
-		"settings without id": {"  uiSessionKey: '${K}'\n", false},
-		"redirect without id": {"  uiRedirectUrl: https://gw.example/ui/auth/callback\n", false},
-		"empty scope":         {"  uiClientId: console\n  uiRedirectUrl: https://gw.example/ui/auth/callback\n  uiScopes: ['']\n", false},
+		"no sso":               {"", true},
+		"https callback":       {"  ui:\n    clientId: console\n    redirectUrl: https://gw.example/ui/auth/callback\n    scopes: [profile]\n", true},
+		"loopback http":        {"  ui:\n    clientId: console\n    redirectUrl: http://127.0.0.1:8080/ui/auth/callback\n", true},
+		"remote http":          {"  ui:\n    clientId: console\n    redirectUrl: http://gw.example/ui/auth/callback\n", false},
+		"wrong path":           {"  ui:\n    clientId: console\n    redirectUrl: https://gw.example/callback\n", false},
+		"query in callback":    {"  ui:\n    clientId: console\n    redirectUrl: https://gw.example/ui/auth/callback?x=1\n", false},
+		"missing redirect":     {"  ui:\n    clientId: console\n", false},
+		"settings without id":  {"  ui:\n    scopes: [profile]\n", false},
+		"redirect without id":  {"  ui:\n    redirectUrl: https://gw.example/ui/auth/callback\n", false},
+		"empty scope":          {"  ui:\n    clientId: console\n    redirectUrl: https://gw.example/ui/auth/callback\n    scopes: ['']\n", false},
+		"mcp resource":         {"  resource: https://gw.example/mcp\n", true},
+		"remote http resource": {"  resource: http://gw.example/mcp\n", false},
+		"resource with query":  {"  resource: https://gw.example/mcp?x=1\n", false},
 	} {
 		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + base + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != c.ok {
@@ -146,12 +205,12 @@ func TestAdminListen(t *testing.T) {
 		"needs listen":           {"adminListen: 127.0.0.1:8081\n", false},
 		"not host:port":          {"listen: 127.0.0.1:8080\nadminListen: admin\n", false},
 	} {
-		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + sqliteStore + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}
-	dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + "listen: 127.0.0.1:8080\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+	dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + sqliteStore + "listen: 127.0.0.1:8080\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 	t.Setenv("AIRLOCK_ADMIN_LISTEN", "127.0.0.1:8081")
 	if cfg, err := Load(filepath.Join(dir, "airlock.yaml")); err != nil || cfg.AdminListen != "127.0.0.1:8081" {
 		t.Fatalf("AIRLOCK_ADMIN_LISTEN: %v %q", err, cfg.AdminListen)
@@ -166,6 +225,47 @@ func TestReviewURL(t *testing.T) {
 		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + "approval: {reviewUrl: '" + value + "'}\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != ok {
 			t.Errorf("%s: err = %v", value, err)
+		}
+	}
+}
+
+func TestOAuthCredentialRules(t *testing.T) {
+	for name, c := range map[string]struct {
+		oauth string
+		ok    bool
+	}{
+		"token exchange":         {"{tokenUrl: 'https://idp.example/token', subjectTokenFile: sa-token, audience: k8s-mcp}", true},
+		"client credentials":     {"{tokenUrl: 'https://idp.example/token', clientId: airlock, clientSecret: '${OAUTH_SECRET}', scope: [read]}", true},
+		"loopback http":          {"{tokenUrl: 'http://127.0.0.1:8080/token', clientId: airlock}", true},
+		"plaintext remote":       {"{tokenUrl: 'http://idp.example/token', clientId: airlock}", false},
+		"no client or subject":   {"{tokenUrl: 'https://idp.example/token'}", false},
+		"secret without client":  {"{tokenUrl: 'https://idp.example/token', subjectTokenFile: t, clientSecret: '${OAUTH_SECRET}'}", false},
+		"missing token endpoint": {"{clientId: airlock}", false},
+	} {
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + "secrets:\n  oauth:\n    k8s: " + c.oauth + "\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
+		if (err == nil) != c.ok {
+			t.Errorf("%s: err = %v", name, err)
+		}
+		if f := cfg.Secrets.OAuth["k8s"].SubjectTokenFile; err == nil && f != "" && f != filepath.Join(dir, "sa-token") {
+			t.Errorf("%s: subjectTokenFile not resolved: %s", name, f)
+		}
+	}
+}
+
+func TestToolSearchSettings(t *testing.T) {
+	for name, c := range map[string]struct {
+		extra string
+		ok    bool
+	}{
+		"search on":   {"toolSearch: {enabled: true, alwaysList: ['k8s.pods_*'], maxResults: 10}\n", true},
+		"bad glob":    {"toolSearch: {enabled: true, alwaysList: ['k8s.[']}\n", false},
+		"too many":    {"toolSearch: {enabled: true, maxResults: 100}\n", false},
+		"search none": {"", true},
+	} {
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != c.ok {
+			t.Errorf("%s: err = %v", name, err)
 		}
 	}
 }

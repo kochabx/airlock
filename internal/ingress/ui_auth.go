@@ -5,80 +5,105 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
-	"fmt"
-	"io"
-	"maps"
+	"log/slog"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
 
 	"airlock/internal/broker"
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v5"
 )
 
-// Backend-for-frontend SSO for the --ui console. The browser never sees a
-// token: airlock runs the Authorization Code + PKCE flow, verifies the
-// tokens itself and keeps the access token in an AES-256-GCM encrypted
-// HttpOnly cookie. Every API request with that cookie is authenticated by
-// the same reviewer/admin chains (OIDC signature, expiry, roles) as a
-// bearer token, so the cookie never grants more than the token would.
+// Console sign-in. There are two first factors, a local password and OIDC
+// SSO, and every user then proves their TOTP code (enrolling it on first
+// login). Only then does the console session open. The session is an
+// AES-256-GCM encrypted HttpOnly cookie naming the user and their session
+// generation; every request reloads the user, so disabling them, changing
+// their password or resetting their TOTP ends existing sessions at once.
 
 const (
 	// UISessionCookie holds the encrypted session; UITransactionCookie the
-	// short-lived login transaction (state, nonce, PKCE verifier).
+	// short-lived SSO transaction (state, nonce, PKCE verifier).
 	UISessionCookie     = "airlock_ui_session"
 	UITransactionCookie = "airlock_ui_login"
 	uiTransactionTTL    = 10 * time.Minute
 	maxCookieBytes      = 4000
+	// pendingTTL bounds the second-factor step; sessionTTL a signed-in session.
+	pendingTTL = 10 * time.Minute
+	sessionTTL = 8 * time.Hour
 )
 
-// UIAuth configures console SSO. It is used only with --ui and a client ID.
+// Session stages and first-factor methods.
+const (
+	stagePending   = "pending"
+	stageActive    = "active"
+	methodPassword = "password"
+	methodSSO      = "sso"
+)
+
+// Next steps a pending session reports to the console.
+const (
+	nextPassword = "change_password"
+	nextEnroll   = "enroll_totp"
+	nextTOTP     = "totp"
+)
+
+// TOTPChecker verifies codes with replay protection (approval.TOTP).
+type TOTPChecker interface {
+	Verify(ctx context.Context, subject, code string) error
+	VerifyKey(ctx context.Context, subject string, key []byte, code string) error
+}
+
+// TOTPOffer is a TOTP key offered during enrollment.
+type TOTPOffer struct {
+	Key     []byte
+	URI, QR string
+}
+
+// UIAuth is the console's sign-in. It is used only with --ui.
 type UIAuth struct {
-	OIDC         *OIDC
-	ClientID     string
-	ClientSecret string
-	RedirectURL  string
-	Scopes       []string
-	// SessionKey is the 32-byte AES-256-GCM key for both cookies.
+	Accounts broker.AccountStore
+	TOTP     TOTPChecker
+	Audit    broker.AuditSink
+	// SSO adds OIDC sign-in (oidc.ui); nil offers the password only.
+	SSO *SSO
+	// SessionKey is the 32-byte AES-256-GCM key for the cookies.
 	SessionKey []byte
+	// SetupToken lets the first administrator be created while the account
+	// store is empty; the gateway logs it at startup.
+	SetupToken string
+	// NewTOTP makes a TOTP key for an enrolling user, with the otpauth://
+	// URI and its QR code (a data: URI) authenticator apps scan.
+	NewTOTP func(account string) (TOTPOffer, error)
 	// Now is the clock (tests).
-	Now func() time.Time
+	Now    func() time.Time
+	Logger *slog.Logger
 
 	once     sync.Once
 	aead     cipher.AEAD
 	aeadErr  error
-	mu       sync.Mutex
-	metadata *providerMetadata
-	fetched  time.Time
-}
-
-type providerMetadata struct {
-	Issuer                string `json:"issuer"`
-	AuthorizationEndpoint string `json:"authorization_endpoint"`
-	TokenEndpoint         string `json:"token_endpoint"`
-}
-
-type uiTransaction struct {
-	State    string    `json:"s"`
-	Nonce    string    `json:"n"`
-	Verifier string    `json:"v"`
-	Expires  time.Time `json:"e"`
+	limiter  loginLimiter
+	setupMu  sync.Mutex
+	setupOff bool
 }
 
 type uiSession struct {
-	AccessToken string    `json:"t"`
-	Expires     time.Time `json:"e"`
+	User    string    `json:"u"`
+	Gen     int64     `json:"g"`
+	Stage   string    `json:"s"`
+	Method  string    `json:"m"`
+	Expires time.Time `json:"e"`
+	// Enroll is the TOTP key offered during enrollment, kept here (sealed)
+	// until the user confirms a code with it.
+	Enroll []byte `json:"k,omitempty"`
 }
 
-// ErrUISession means the session cookie is missing, tampered or expired.
+// ErrUISession means the session cookie is missing, tampered, expired or
+// no longer matches the user.
 var ErrUISession = errors.New("no valid console session")
 
 func (a *UIAuth) now() time.Time {
@@ -86,6 +111,13 @@ func (a *UIAuth) now() time.Time {
 		return a.Now()
 	}
 	return time.Now()
+}
+
+func (a *UIAuth) logger() *slog.Logger {
+	if a.Logger != nil {
+		return a.Logger
+	}
+	return slog.New(slog.DiscardHandler)
 }
 
 func (a *UIAuth) cipher() (cipher.AEAD, error) {
@@ -121,7 +153,7 @@ func (a *UIAuth) seal(name string, v any) (string, error) {
 	}
 	sealed := base64.RawURLEncoding.EncodeToString(aead.Seal(nonce, nonce, plain, []byte(name)))
 	if len(sealed) > maxCookieBytes {
-		return "", errors.New("console session does not fit in a cookie; use shorter access tokens")
+		return "", errors.New("console session does not fit in a cookie")
 	}
 	return sealed, nil
 }
@@ -145,57 +177,6 @@ func (a *UIAuth) open(name, value string, v any) error {
 	return nil
 }
 
-// SessionToken returns the access token of a valid session cookie.
-func (a *UIAuth) SessionToken(r *http.Request) (string, error) {
-	cookie, err := r.Cookie(UISessionCookie)
-	if err != nil {
-		return "", ErrUISession
-	}
-	var s uiSession
-	if err := a.open(UISessionCookie, cookie.Value, &s); err != nil {
-		return "", err
-	}
-	if !a.now().Before(s.Expires) || s.AccessToken == "" {
-		return "", ErrUISession
-	}
-	return s.AccessToken, nil
-}
-
-func (a *UIAuth) provider(ctx context.Context) (*providerMetadata, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.metadata != nil && time.Since(a.fetched) < time.Hour {
-		return a.metadata, nil
-	}
-	issuer := strings.TrimSuffix(a.OIDC.Issuer, "/")
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, issuer+"/.well-known/openid-configuration", nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := a.OIDC.client().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("OIDC discovery: %s", resp.Status)
-	}
-	var m providerMetadata
-	if err := json.UnmarshalRead(io.LimitReader(resp.Body, 1<<20), &m); err != nil {
-		return nil, fmt.Errorf("OIDC discovery: %w", err)
-	}
-	if strings.TrimSuffix(m.Issuer, "/") != issuer {
-		return nil, errors.New("OIDC discovery issuer does not match oidc.issuer")
-	}
-	for _, endpoint := range []string{m.AuthorizationEndpoint, m.TokenEndpoint} {
-		if u, err := url.Parse(endpoint); err != nil || u.Scheme != "https" || u.Host == "" {
-			return nil, errors.New("OIDC discovery endpoints must be https")
-		}
-	}
-	a.metadata, a.fetched = &m, time.Now()
-	return a.metadata, nil
-}
-
 func randomToken() string {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
@@ -203,241 +184,166 @@ func randomToken() string {
 }
 
 func (a *UIAuth) secure(r *http.Request) bool {
-	return r.TLS != nil || strings.HasPrefix(a.RedirectURL, "https://")
+	return r.TLS != nil || a.SSO != nil && strings.HasPrefix(a.SSO.RedirectURL, "https://") ||
+		r.Header.Get("X-Forwarded-Proto") == "https"
 }
 
 func (a *UIAuth) setCookie(c *gin.Context, name, value, path string, maxAge int, sameSite http.SameSite) {
-	http.SetCookie(c.Writer, &http.Cookie{Name: name, Value: value, Path: path, MaxAge: maxAge, HttpOnly: true, Secure: a.secure(c.Request), SameSite: sameSite})
+	http.SetCookie(
+		c.Writer,
+		&http.Cookie{
+			Name:     name,
+			Value:    value,
+			Path:     path,
+			MaxAge:   maxAge,
+			HttpOnly: true,
+			Secure:   a.secure(c.Request),
+			SameSite: sameSite,
+		},
+	)
 }
 
-// login starts the flow: PKCE S256, state and nonce in a short-lived
-// encrypted cookie, then a redirect to the IdP.
-func (a *UIAuth) login(c *gin.Context) {
-	m, err := a.provider(c.Request.Context())
-	if err != nil {
-		problem(c, http.StatusBadGateway, "sso_unavailable", "identity provider unavailable")
-		return
+// issue writes a session cookie for u.
+func (a *UIAuth) issue(c *gin.Context, u broker.Account, method, stage string, enroll []byte) error {
+	ttl := pendingTTL
+	if stage == stageActive {
+		ttl = sessionTTL
 	}
-	tx := uiTransaction{State: randomToken(), Nonce: randomToken(), Verifier: randomToken() + randomToken(), Expires: a.now().Add(uiTransactionTTL)}
-	sealed, err := a.seal(UITransactionCookie, tx)
-	if err != nil {
-		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
-		return
-	}
-	// Lax: the IdP's redirect back is a cross-site top-level navigation.
-	a.setCookie(c, UITransactionCookie, sealed, "/ui/auth/", int(uiTransactionTTL.Seconds()), http.SameSiteLaxMode)
-	challenge := sha256.Sum256([]byte(tx.Verifier))
-	scopes := a.Scopes
-	if len(scopes) == 0 {
-		scopes = []string{"openid", "profile"}
-	} else if !strings.Contains(" "+strings.Join(scopes, " ")+" ", " openid ") {
-		scopes = append([]string{"openid"}, scopes...)
-	}
-	query := url.Values{
-		"response_type": {"code"}, "client_id": {a.ClientID}, "redirect_uri": {a.RedirectURL},
-		"scope": {strings.Join(scopes, " ")}, "state": {tx.State}, "nonce": {tx.Nonce},
-		"code_challenge": {base64.RawURLEncoding.EncodeToString(challenge[:])}, "code_challenge_method": {"S256"},
-	}
-	target, _ := url.Parse(m.AuthorizationEndpoint)
-	existing := target.Query()
-	maps.Copy(existing, query)
-	target.RawQuery = existing.Encode()
-	c.Header("Cache-Control", "no-store")
-	c.Redirect(http.StatusFound, target.String())
-}
-
-// callback finishes the flow: it checks state, redeems the code with the
-// PKCE verifier, verifies the ID token's nonce and the access token, and
-// issues the session cookie (never longer than the token's exp).
-func (a *UIAuth) callback(c *gin.Context) {
-	fail := func(reason string) {
-		a.setCookie(c, UITransactionCookie, "", "/ui/auth/", -1, http.SameSiteLaxMode)
-		problem(c, http.StatusUnauthorized, "sso_failed", reason)
-	}
-	cookie, err := c.Request.Cookie(UITransactionCookie)
-	if err != nil {
-		fail("login transaction missing; start again from /ui/auth/login")
-		return
-	}
-	var tx uiTransaction
-	if a.open(UITransactionCookie, cookie.Value, &tx) != nil || !a.now().Before(tx.Expires) {
-		fail("login transaction invalid or expired")
-		return
-	}
-	query := c.Request.URL.Query()
-	if subtle.ConstantTimeCompare([]byte(query.Get("state")), []byte(tx.State)) != 1 {
-		fail("state mismatch")
-		return
-	}
-	if query.Get("error") != "" || query.Get("code") == "" {
-		fail("identity provider did not return a code")
-		return
-	}
-	ctx := c.Request.Context()
-	m, err := a.provider(ctx)
-	if err != nil {
-		fail("identity provider unavailable")
-		return
-	}
-	tokens, err := a.redeem(ctx, m, query.Get("code"), tx.Verifier)
-	if err != nil {
-		fail("code exchange failed")
-		return
-	}
-	if err := a.checkIDToken(ctx, tokens.IDToken, tx.Nonce); err != nil {
-		fail("ID token rejected")
-		return
-	}
-	if _, err := a.OIDC.Authenticate(ctx, tokens.AccessToken, nil); err != nil {
-		fail("access token rejected; it must be a JWT for oidc.audience")
-		return
-	}
-	expires, err := tokenExpiry(tokens.AccessToken)
-	if err != nil || !a.now().Before(expires) {
-		fail("access token has no usable expiry")
-		return
-	}
-	sealed, err := a.seal(UISessionCookie, uiSession{AccessToken: tokens.AccessToken, Expires: expires})
-	if err != nil {
-		fail("session could not be issued")
-		return
-	}
-	a.setCookie(c, UITransactionCookie, "", "/ui/auth/", -1, http.SameSiteLaxMode)
-	a.setCookie(c, UISessionCookie, sealed, "/", max(1, int(expires.Sub(a.now()).Seconds())), http.SameSiteStrictMode)
-	c.Header("Cache-Control", "no-store")
-	c.Redirect(http.StatusFound, "/ui/")
-}
-
-type tokenResponse struct {
-	AccessToken string `json:"access_token"`
-	IDToken     string `json:"id_token"`
-	TokenType   string `json:"token_type"`
-}
-
-func (a *UIAuth) redeem(ctx context.Context, m *providerMetadata, code, verifier string) (tokenResponse, error) {
-	form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {a.RedirectURL}, "code_verifier": {verifier}, "client_id": {a.ClientID}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.TokenEndpoint, strings.NewReader(form.Encode()))
-	if err != nil {
-		return tokenResponse{}, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-	if a.ClientSecret != "" {
-		req.SetBasicAuth(url.QueryEscape(a.ClientID), url.QueryEscape(a.ClientSecret))
-	}
-	client := *a.OIDC.client()
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := client.Do(req)
-	if err != nil {
-		return tokenResponse{}, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return tokenResponse{}, fmt.Errorf("token endpoint: %s", resp.Status)
-	}
-	var out tokenResponse
-	if err := json.UnmarshalRead(io.LimitReader(resp.Body, 1<<20), &out); err != nil {
-		return tokenResponse{}, err
-	}
-	if out.AccessToken == "" || out.IDToken == "" || !strings.EqualFold(out.TokenType, "bearer") {
-		return tokenResponse{}, errors.New("token endpoint returned no bearer access token and ID token")
-	}
-	return out, nil
-}
-
-// checkIDToken verifies the ID token's signature (issuer JWKS), audience
-// (the console client), expiry and nonce.
-func (a *UIAuth) checkIDToken(ctx context.Context, raw, nonce string) error {
-	claims := jwt.MapClaims{}
-	_, err := jwt.ParseWithClaims(raw, claims, func(token *jwt.Token) (any, error) {
-		kid, _ := token.Header["kid"].(string)
-		return a.OIDC.key(ctx, kid)
-	}, jwt.WithIssuer(a.OIDC.Issuer), jwt.WithAudience(a.ClientID), jwt.WithExpirationRequired(), jwt.WithLeeway(30*time.Second),
-		jwt.WithValidMethods([]string{"RS256", "RS384", "RS512", "ES256", "ES384", "PS256"}))
+	s := uiSession{User: u.Username, Gen: u.Generation, Stage: stage, Method: method, Enroll: enroll,
+		Expires: a.now().Add(ttl)}
+	sealed, err := a.seal(UISessionCookie, s)
 	if err != nil {
 		return err
 	}
-	got, _ := claims["nonce"].(string)
-	if subtle.ConstantTimeCompare([]byte(got), []byte(nonce)) != 1 {
-		return errors.New("nonce mismatch")
-	}
+	a.setCookie(c, UISessionCookie, sealed, "/", int(ttl.Seconds()), http.SameSiteStrictMode)
 	return nil
 }
 
-// tokenExpiry reads exp from an already verified JWT.
-func tokenExpiry(raw string) (time.Time, error) {
-	claims := jwt.MapClaims{}
-	if _, _, err := jwt.NewParser().ParseUnverified(raw, claims); err != nil {
-		return time.Time{}, err
-	}
-	exp, err := claims.GetExpirationTime()
-	if err != nil || exp == nil {
-		return time.Time{}, errors.New("no exp")
-	}
-	return exp.Time, nil
+func (a *UIAuth) clear(c *gin.Context) {
+	a.setCookie(c, UISessionCookie, "", "/", -1, http.SameSiteStrictMode)
 }
 
-// me reports who is signed in: subject and roles only, never the token.
+// session opens the cookie and reloads its user; the user must still be
+// enabled and on the same session generation.
+func (a *UIAuth) session(ctx context.Context, r *http.Request) (uiSession, broker.Account, error) {
+	cookie, err := r.Cookie(UISessionCookie)
+	if err != nil {
+		return uiSession{}, broker.Account{}, ErrUISession
+	}
+	var s uiSession
+	if err := a.open(UISessionCookie, cookie.Value, &s); err != nil {
+		return uiSession{}, broker.Account{}, err
+	}
+	if !a.now().Before(s.Expires) || s.User == "" {
+		return uiSession{}, broker.Account{}, ErrUISession
+	}
+	u, err := a.Accounts.Get(ctx, s.User)
+	if err != nil || u.Disabled || u.Generation != s.Gen {
+		return uiSession{}, broker.Account{}, ErrUISession
+	}
+	return s, u, nil
+}
+
+// next is what a pending session still has to do.
+func next(s uiSession, u broker.Account) string {
+	switch {
+	case s.Method == methodPassword && u.MustChangePassword:
+		return nextPassword
+	case !u.TOTPEnrolled:
+		return nextEnroll
+	default:
+		return nextTOTP
+	}
+}
+
+// planeRoles is the role a console session needs on each plane.
+var planeRoles = map[string]string{planeReviewer: RoleApprover, planeAdmin: RoleAdmin}
+
+// principalFromCookie authenticates a signed-in console session for a
+// plane: the user needs that plane's role (none for self-service).
+func (a *UIAuth) principalFromCookie(ctx context.Context, r *http.Request, plane string) (broker.Principal, error) {
+	s, u, err := a.session(ctx, r)
+	if err != nil || s.Stage != stageActive {
+		return broker.Principal{}, ErrUISession
+	}
+	if role := planeRoles[plane]; role != "" && !u.HasRole(role) {
+		return broker.Principal{}, ErrUnauthenticated
+	}
+	return u.Principal("console"), nil
+}
+
+// methods tells the sign-in page what to offer.
+func (a *UIAuth) methods(c *gin.Context) {
+	setup := false
+	if a.setupOpen() {
+		need, err := a.Accounts.NeedsSetup(c.Request.Context())
+		setup = err == nil && need
+	}
+	c.JSON(http.StatusOK, gin.H{"password": true, "sso": a.SSO != nil, "setup": setup})
+}
+
+// me reports the session: who, which roles, and for a pending session the
+// step still missing. It never returns secrets.
 func (a *UIAuth) me(c *gin.Context) {
-	token, err := a.SessionToken(c.Request)
+	s, u, err := a.session(c.Request.Context(), c.Request)
 	if err != nil {
 		problem(c, http.StatusUnauthorized, "unauthorized", "not signed in")
 		return
 	}
-	p, err := a.OIDC.Authenticate(c.Request.Context(), token, nil)
-	if err != nil {
-		a.setCookie(c, UISessionCookie, "", "/", -1, http.SameSiteStrictMode)
-		problem(c, http.StatusUnauthorized, "unauthorized", "session expired")
-		return
+	out := gin.H{"username": u.Username, "subject": u.Username, "source": u.Source, "method": s.Method, "stage": s.Stage}
+	if s.Stage == stageActive {
+		out["roles"] = u.Roles
+	} else {
+		out["next"] = next(s, u)
 	}
-	roles := p.Roles
-	if roles == nil {
-		roles = []string{}
-	}
-	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, gin.H{"subject": p.Subject, "roles": roles})
+	c.JSON(http.StatusOK, out)
 }
 
 func (a *UIAuth) logout(c *gin.Context) {
-	a.setCookie(c, UISessionCookie, "", "/", -1, http.SameSiteStrictMode)
-	c.Header("Cache-Control", "no-store")
+	a.clear(c)
 	c.Status(http.StatusNoContent)
 }
 
-// serveAuth dispatches /ui/auth/*; it returns false for other paths.
-func (a *UIAuth) serveAuth(c *gin.Context, name string, protect *http.CrossOriginProtection) bool {
+// serveAuth dispatches /ui/auth/*; it returns false for other paths. The
+// /ui group already rejects cross-origin requests.
+func (a *UIAuth) serveAuth(c *gin.Context, name string) bool {
 	action, ok := strings.CutPrefix(name, "auth/")
 	if !ok {
 		return false
 	}
-	switch {
-	case a == nil:
+	c.Header("Cache-Control", "no-store")
+	type route struct{ method, action string }
+	handlers := map[route]gin.HandlerFunc{
+		{http.MethodGet, "methods"}:          a.methods,
+		{http.MethodGet, "me"}:               a.me,
+		{http.MethodPost, "logout"}:          a.logout,
+		{http.MethodPost, "setup"}:           a.setup,
+		{http.MethodPost, "password"}:        a.password,
+		{http.MethodPost, "password/change"}: a.changePassword,
+		{http.MethodPost, "totp/enroll"}:     a.enroll,
+		{http.MethodPost, "totp"}:            a.verifyTOTP,
+	}
+	if a != nil && a.SSO != nil {
+		handlers[route{http.MethodGet, "login"}] = a.login
+		handlers[route{http.MethodGet, "callback"}] = a.callback
+	}
+	if a == nil {
 		problem(c, http.StatusNotFound, "not_found", "not found")
-	case c.Request.Method == http.MethodGet && action == "login":
-		a.login(c)
-	case c.Request.Method == http.MethodGet && action == "callback":
-		a.callback(c)
-	case c.Request.Method == http.MethodGet && action == "me":
-		a.me(c)
-	case c.Request.Method == http.MethodPost && action == "logout":
-		if err := protect.Check(c.Request); err != nil {
-			problem(c, http.StatusForbidden, "cross_origin_rejected", "cross-origin request rejected")
+		return true
+	}
+	if h, ok := handlers[route{c.Request.Method, action}]; ok {
+		h(c)
+		return true
+	}
+	for r := range handlers {
+		if r.action == action {
+			problem(c, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 			return true
 		}
-		a.logout(c)
-	case action == "login" || action == "callback" || action == "me" || action == "logout":
-		problem(c, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
-	default:
-		problem(c, http.StatusNotFound, "not_found", "not found")
 	}
+	problem(c, http.StatusNotFound, "not_found", "not found")
 	return true
 }
 
-// principalFromCookie authenticates a console session through chain.
-func (a *UIAuth) principalFromCookie(ctx context.Context, r *http.Request, chain broker.AuthN) (broker.Principal, error) {
-	token, err := a.SessionToken(r)
-	if err != nil {
-		return broker.Principal{}, err
-	}
-	return chain.Authenticate(ctx, token, metadata(r))
-}
+// NewSetupToken is a random one-time token for the first-run setup.
+func NewSetupToken() string { return randomToken() }

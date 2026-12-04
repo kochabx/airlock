@@ -28,8 +28,7 @@ func (q Query) match(e Event) bool {
 // with each matching event and its raw JSON, in file order. Lines that are
 // not audit events are skipped. It does not verify the chain; use Verify.
 func Search(r io.Reader, q Query, emit func(Event, jsontext.Value) error) (matched int, err error) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 1<<20), 16<<20)
+	scanner := NewLineScanner(r)
 	for scanner.Scan() {
 		raw := bytes.TrimSpace(scanner.Bytes())
 		if len(raw) == 0 || raw[0] != '{' {
@@ -62,4 +61,14 @@ func Search(r io.Reader, q Query, emit func(Event, jsontext.Value) error) (match
 		}
 	}
 	return matched, scanner.Err()
+}
+
+// MaxLineBytes bounds one JSONL record (audit event or decision log line).
+const MaxLineBytes = 16 << 20
+
+// NewLineScanner reads JSONL records of up to MaxLineBytes.
+func NewLineScanner(r io.Reader) *bufio.Scanner {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 1<<20), MaxLineBytes)
+	return scanner
 }

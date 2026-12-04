@@ -53,18 +53,21 @@ type ShellFacts struct {
 // Programs that run another program given as an argument.
 var wrappers = map[string]bool{
 	"sudo": true, "doas": true, "env": true, "command": true, "nohup": true, "nice": true, "ionice": true,
-	"timeout": true, "xargs": true, "busybox": true, "stdbuf": true, "time": true, "setsid": true, "chrt": true, "taskset": true, "watch": true,
+	"timeout": true, "xargs": true, "busybox": true, "stdbuf": true, "time": true, "setsid": true,
+	"chrt": true, "taskset": true, "watch": true,
 }
 
 // Programs that interpret code passed on stdin or as an argument.
 var interpreters = map[string]bool{
 	"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "fish": true, "csh": true, "tcsh": true,
-	"python": true, "python2": true, "python3": true, "perl": true, "ruby": true, "node": true, "php": true, "lua": true, "awk": true, "gawk": true,
+	"python": true, "python2": true, "python3": true, "perl": true, "ruby": true, "node": true,
+	"php": true, "lua": true, "awk": true, "gawk": true,
 }
 
 // Builtins that evaluate strings as code or change the shell itself.
 var forbiddenBuiltins = map[string]bool{
-	"eval": true, "exec": true, "source": true, ".": true, "alias": true, "trap": true, "builtin": true, "enable": true, "declare": true, "typeset": true, "export": true, "set": true, "unset": true, "shopt": true,
+	"eval": true, "exec": true, "source": true, ".": true, "alias": true, "trap": true, "builtin": true,
+	"enable": true, "declare": true, "typeset": true, "export": true, "set": true, "unset": true, "shopt": true,
 }
 
 // Shell parses a POSIX/Bash command line into facts.
@@ -199,7 +202,16 @@ func (f *ShellFacts) command(words []string, fromPipe, background bool, wrappedB
 	if forbiddenBuiltins[program] || forbiddenBuiltins[words[0]] {
 		return illegal("builtin %q is not allowed", words[0])
 	}
-	cmd := Command{Program: program, Path: words[0], Flags: []string{}, LongFlags: []string{}, Args: []string{}, WrappedBy: wrappedBy, FromPipe: fromPipe, Background: background}
+	cmd := Command{
+		Program:    program,
+		Path:       words[0],
+		Flags:      []string{},
+		LongFlags:  []string{},
+		Args:       []string{},
+		WrappedBy:  wrappedBy,
+		FromPipe:   fromPipe,
+		Background: background,
+	}
 	rest := words[1:]
 	endOfFlags := false
 	for _, arg := range rest {
@@ -246,8 +258,10 @@ func innerCommand(wrapper string, args []string) []string {
 			// Wrapper options that take a separate value.
 			if (wrapper == "sudo" && slices.Contains([]string{"-u", "-g", "-C", "-D", "-r", "-t"}, arg)) ||
 				(wrapper == "timeout" && slices.Contains([]string{"-s", "-k", "--signal", "--kill-after"}, arg)) ||
-				(wrapper == "nice" && arg == "-n") || (wrapper == "xargs" && slices.Contains([]string{"-I", "-n", "-P", "-d", "-L", "-s", "-E"}, arg)) ||
-				(wrapper == "watch" && slices.Contains([]string{"-n", "-d"}, arg)) || (wrapper == "taskset" && arg == "-c") || (wrapper == "chrt" && arg == "-p") {
+				(wrapper == "nice" && arg == "-n") ||
+				(wrapper == "xargs" && slices.Contains([]string{"-I", "-n", "-P", "-d", "-L", "-s", "-E"}, arg)) ||
+				(wrapper == "watch" && slices.Contains([]string{"-n", "-d"}, arg)) ||
+				(wrapper == "taskset" && arg == "-c") || (wrapper == "chrt" && arg == "-p") {
 				i++
 			}
 		case wrapper == "env" && strings.Contains(arg, "="):

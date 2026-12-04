@@ -41,13 +41,19 @@ func (s *MCP) connect(ctx context.Context) (*mcp.ClientSession, error) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "airlock", Version: "0.2.0"}, &mcp.ClientOptions{
 		ProgressNotificationHandler: func(_ context.Context, req *mcp.ProgressNotificationClientRequest) {
 			if report, ok := s.progress.Load(fmt.Sprint(req.Params.ProgressToken)); ok {
-				report.(func(broker.Progress))(broker.Progress{Progress: req.Params.Progress, Total: req.Params.Total, Message: req.Params.Message})
+				report.(func(broker.Progress))(
+					broker.Progress{
+						Progress: req.Params.Progress,
+						Total:    req.Params.Total,
+						Message:  req.Params.Message,
+					},
+				)
 			}
 		},
 		ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) {
 			s.verified.Store(0)
 			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 				defer cancel()
 				if session, err := s.connect(ctx); err == nil {
 					_ = s.verify(ctx, session, true)
@@ -73,7 +79,7 @@ func (s *MCP) connect(ctx context.Context) (*mcp.ClientSession, error) {
 
 func (s *MCP) delay() {
 	s.failures = min(s.failures+1, 6)
-	s.nextStart = time.Now().Add(100 * time.Millisecond << (s.failures - 1))
+	s.nextStart = time.Now().Add(backoffBase << (s.failures - 1))
 }
 
 func (s *MCP) Stop() error {

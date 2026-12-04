@@ -29,7 +29,7 @@ env := lower(input.env)
 
 now_ns := time.parse_rfc3339_ns(input.time)
 
-writes if input.risk == "write"
+writes if input.access == "write"
 
 deny_reasons contains "change_freeze" if {
 	writes
@@ -43,6 +43,40 @@ deny_reasons contains "night_write_block" if {
 	writes
 	night
 }
+
+# Namespace isolation: a principal limited to some namespaces (oidc.groups
+# or identities[].namespaces) may use a namespace-scoped tool only on those.
+# The target comes from the canonicalized K8s call, then the manifest, then
+# the namespace argument; a call naming no namespace is refused.
+deny_reasons contains "namespace_not_allowed" if {
+	input.scope == "namespace"
+	namespace_limited
+	some ns in target_namespaces
+	not ns in input.allowedNamespaces
+}
+
+deny_reasons contains "namespace_not_allowed" if {
+	input.scope == "namespace"
+	namespace_limited
+	count(target_namespaces) == 0
+}
+
+namespace_limited if {
+	count(object.get(input, "allowedNamespaces", [])) > 0
+	not "*" in input.allowedNamespaces
+}
+
+target_namespaces := {ns} if {
+	ns := input.facts.k8s.namespace
+	is_string(ns)
+	ns != ""
+} else := {ns | some ns in input.facts.k8s_manifest.namespaces} if {
+	count(object.get(object.get(input.facts, "k8s_manifest", {}), "namespaces", [])) > 0
+} else := {ns} if {
+	ns := input.args.namespace
+	is_string(ns)
+	ns != ""
+} else := set()
 
 night if {
 	block := settings.nightWriteBlock

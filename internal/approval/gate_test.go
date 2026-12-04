@@ -11,10 +11,10 @@ import (
 
 // pipeline builds Load -> fixed policy -> Gate -> terminal, mirroring the gateway order.
 func pipeline(store Store, decision *broker.Decision, intent func(context.Context, *broker.Call) error, launches *int) *broker.Pipeline {
-	binding := broker.BindingMeta{Name: "awx.deploy", Risk: broker.RiskWrite, Impact: "deploy", Fingerprint: "fp"}
+	binding := broker.BindingMeta{Name: "awx.deploy", Access: broker.AccessWrite, Impact: "deploy", Fingerprint: "fp"}
 	resolve := func(next broker.Handler) broker.Handler {
 		return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
-			call.Binding, call.Risk, call.Decision = binding, binding.Risk, *decision
+			call.Binding, call.Access, call.Decision = binding, binding.Access, *decision
 			return next(ctx, call)
 		}
 	}
@@ -99,10 +99,10 @@ func TestQuorumAndDryRun(t *testing.T) {
 	store := NewMemory()
 	decision := broker.Decision{Kind: broker.DecisionAllow, PolicyVersion: "v1", Obligations: broker.Obligations{ApprovalQuorum: 2, ApproverRoles: []string{"sre"}, DryRunFirst: true}}
 	launches := 0
-	binding := broker.BindingMeta{Name: "k8s.scale", Risk: broker.RiskWrite, Impact: "scale", Fingerprint: "fp"}
+	binding := broker.BindingMeta{Name: "k8s.scale", Access: broker.AccessWrite, Impact: "scale", Fingerprint: "fp"}
 	resolve := func(next broker.Handler) broker.Handler {
 		return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
-			call.Binding, call.Risk, call.Decision = binding, binding.Risk, decision
+			call.Binding, call.Access, call.Decision = binding, binding.Access, decision
 			return next(ctx, call)
 		}
 	}
@@ -147,5 +147,47 @@ func TestQuorumAndDryRun(t *testing.T) {
 	}
 	if err := exec(); err != nil || launches != 1 {
 		t.Fatalf("approved plan did not run: %v", err)
+	}
+}
+
+// TestBreakGlassSatisfiesQuorum: a break-glass approval stands in for the
+// quorum the policy demands, but only for the exact plan that was approved.
+func TestBreakGlassSatisfiesQuorum(t *testing.T) {
+	store := NewMemory()
+	decision := broker.Decision{Kind: broker.DecisionRequireApproval, PolicyVersion: "v1", Obligations: broker.Obligations{ApprovalQuorum: 2}}
+	intent := func(context.Context, *broker.Call) error { return nil }
+	launches := 0
+	p := pipeline(store, &decision, intent, &launches)
+	plan := func() string {
+		planned, err := p.Execute(t.Context(), call("awx.deploy", `{"release":"v1"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return planned.Data.(map[string]any)["plan_id"].(string)
+	}
+	execute := func(id string) error {
+		_, err := p.Execute(t.Context(), call(broker.ExecutePlanTool, `{"plan_id":"`+id+`"}`))
+		return err
+	}
+
+	single := plan()
+	if _, err := store.Approve(single, Reviewer{Subject: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := execute(single); !errors.Is(err, broker.ErrAwaitingApproval) || launches != 0 {
+		t.Fatalf("one approval met a quorum of two: %v", err)
+	}
+
+	urgent := plan()
+	if _, err := store.BreakGlass(urgent, Reviewer{Subject: "oncall"}, "SEV1"); err != nil {
+		t.Fatal(err)
+	}
+	drifted := decision
+	drifted.PolicyVersion = "v2"
+	if _, err := pipeline(store, &drifted, intent, &launches).Execute(t.Context(), call(broker.ExecutePlanTool, `{"plan_id":"`+urgent+`"}`)); err == nil || errors.Is(err, broker.ErrAwaitingApproval) || launches != 0 {
+		t.Fatal("break-glass plan ran after it drifted")
+	}
+	if err := execute(urgent); err != nil || launches != 1 {
+		t.Fatalf("break-glass plan did not run: %v (launches %d)", err, launches)
 	}
 }

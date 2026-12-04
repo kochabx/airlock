@@ -21,6 +21,15 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+const (
+	// bundleTimeout bounds one policy bundle download.
+	bundleTimeout = 30 * time.Second
+	// maxBundleBytes caps a policy bundle; maxSignatureBytes its detached
+	// ML-DSA signature.
+	maxBundleBytes    = 32 << 20
+	maxSignatureBytes = 64 << 10
+)
+
 // LoadDirectory reads every non-test *.rego module and merges data.json and
 // data.yaml documents from dir.
 func LoadDirectory(dir string) (Source, error) { return LoadDirectoryWith(dir, nil) }
@@ -103,7 +112,8 @@ func ReadBundle(r io.Reader, publicKeyPEM string) (Source, error) {
 		return Source{}, errors.New("policy bundles must be signed; configure a public key")
 	}
 	keys := map[string]*bundle.KeyConfig{"airlock": {Key: publicKeyPEM, Algorithm: "RS256"}}
-	reader := bundle.NewCustomReader(bundle.NewTarballLoader(r)).WithBundleVerificationConfig(bundle.NewVerificationConfig(keys, "airlock", "", nil))
+	reader := bundle.NewCustomReader(bundle.NewTarballLoader(r)).
+		WithBundleVerificationConfig(bundle.NewVerificationConfig(keys, "airlock", "", nil))
 	b, err := reader.Read()
 	if err != nil {
 		return Source{}, fmt.Errorf("read policy bundle: %w", err)
@@ -129,7 +139,10 @@ func BuildBundle(w io.Writer, dir, privateKeyPEM, revision string, decode DataDe
 		b.Data = map[string]any{}
 	}
 	for _, name := range slices.Sorted(maps.Keys(src.Modules)) {
-		b.Modules = append(b.Modules, bundle.ModuleFile{URL: "/" + name, Path: "/" + name, Raw: []byte(src.Modules[name])})
+		b.Modules = append(
+			b.Modules,
+			bundle.ModuleFile{URL: "/" + name, Path: "/" + name, Raw: []byte(src.Modules[name])},
+		)
 	}
 	b.Manifest.Init()
 	if err := b.GenerateSignature(bundle.NewSigningConfig(privateKeyPEM, "RS256", ""), "airlock", false); err != nil {
@@ -143,7 +156,6 @@ func BuildBundle(w io.Writer, dir, privateKeyPEM, revision string, decode DataDe
 type Loader struct {
 	Engine       *Engine
 	Tools        func() []string
-	Namespaces   []string
 	Directory    string
 	BundleURL    string
 	PublicKeyPEM string
@@ -186,7 +198,7 @@ func (l *Loader) Load(ctx context.Context) error {
 		}
 	}
 	tools := l.Tools()
-	compiled, err := Compile(ctx, tools, l.Namespaces, src)
+	compiled, err := Compile(ctx, tools, src)
 	if err != nil {
 		return err
 	}
@@ -208,7 +220,7 @@ func (l *Loader) loadShadow(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	compiled, err := Compile(ctx, l.Tools(), l.Namespaces, src)
+	compiled, err := Compile(ctx, l.Tools(), src)
 	if err != nil {
 		return err
 	}
@@ -226,7 +238,7 @@ func (l *Loader) fetch(ctx context.Context) (Source, bool, error) {
 	}
 	client := l.Client
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = &http.Client{Timeout: bundleTimeout}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -239,7 +251,7 @@ func (l *Loader) fetch(ctx context.Context) (Source, bool, error) {
 	if resp.StatusCode != http.StatusOK {
 		return Source{}, false, fmt.Errorf("policy bundle returned HTTP %d", resp.StatusCode)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBundleBytes))
 	if err != nil {
 		return Source{}, false, err
 	}
@@ -273,7 +285,7 @@ func (l *Loader) get(ctx context.Context, client *http.Client, url string) ([]by
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	return io.ReadAll(io.LimitReader(resp.Body, maxSignatureBytes))
 }
 
 // Run reloads on every poll interval until ctx ends.

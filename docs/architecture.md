@@ -4,7 +4,7 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 
 ## 设计原则
 
-1. **默认拒绝、最小权限**：未注册、未分级（`risk: unknown`）或未通过策略的能力一律不可见、不可调。身份、租户、环境由网关从凭据和资产库解析，不采信模型传入的 `env`、`owner`、`role`。
+1. **默认拒绝、最小权限**：未注册、未声明 `access`、标记 `access: deny` 或未通过策略的能力一律不可见、不可调。身份、租户、环境由网关从凭据和资产库解析，不采信模型传入的 `env`、`owner`、`role`。
 2. **凭据零透传**：下游凭据只在调用期间以租约注入，不进入 Prompt、参数、审计或结果。
 3. **先规范化再决策**：命令和查询先解析成结构化事实，再交给 OPA，不对原始字符串做正则放行。
 4. **策略单调收紧**：下层策略和插件只能收紧；未知的必填义务 Fail-Closed。
@@ -17,29 +17,31 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 | 顺序 | 中间件 | 包 | 职责 |
 |---|---|---|---|
 | 1 | 观测 | audit | Span、指标；审计 `trace_id` 与 OTel trace 关联；可选 FlightRecorder |
-| 2 | Fail-Closed 审计 | audit | 每个调用一条事件；`auditFailure: block` 时写入失败即扣留结果 |
+| 2 | Fail-Closed 审计 | audit | 每个调用一条事件；`audit.failure: block` 时写入失败即扣留结果 |
 | 3 | 粗粒度配额 | connector | 全局、租户、主体三个维度，在任何解析、策略和数据库操作之前拒绝超额请求 |
 | 4 | 计划装载 | approval | 把 `gateway.execute_plan` 还原为计划中的工具调用 |
 | 5 | 能力解析 | exports | 按调用者的租户和角色视图解析工具、资源、提示词；按 `paramLocks` 拒绝或覆写锁定参数后校验参数 Schema；`routeByArg` 工具解析目标 upstream、凭据和可信环境 |
 | 6 | 工具配额 | connector | 按工具限流（需要先解析出绑定） |
 | 7 | 规范化 | canonicalizer | Shell、MySQL、K8s Manifest/Patch、PromQL/LogQL、Redis 命令和 K8s GVR 转为结构化事实；从资产库补全环境与等级 |
-| 8 | 策略决策 | policy | 四层 OPA 单调合并；执行 Obligations（强制参数；与静态 `paramLocks` 冲突或未知必填义务均 Fail-Closed） |
+| 8 | 策略决策 | policy | 先附上本会话近期调用摘要（`facts.history`，不含参数值），再做四层 OPA 单调合并；执行 Obligations（强制参数；与静态 `paramLocks` 冲突或未知必填义务均 Fail-Closed） |
 | 9 | 取证 | audit | 策略要求时，先把原始参数用 HPKE 封装写入取证库 |
 | 10 | 风险闸门 | approval | 写操作生成带 `plan_hash` 的计划（可附 Dry-Run 差异）；执行时校验哈希、会签、写意图审计、CAS 领取 |
 | 11 | 出口治理 | egress | 结构化脱敏（含多文档 YAML）、DLP、会话假名化、控制符清洗、提示词注入检测（打标或按义务扣留）与信封、首尾预算截断，以及 `post_call` Hook；进度消息经同一套脱敏后才转发 |
-| 12 | 执行控制 | connector | 超时、读重试、并发 |
+| 12 | 读调用合并 | connector | 相同主体、凭据、参数的只读调用共享一次下游请求；`cacheSeconds` 内复用结果 |
+| 13 | 执行控制 | connector | 超时、读重试、并发 |
 | 终端 | 连接器 | connector | 按调用即时申请凭据租约，调用下游，结束后释放；HTTP MCP 后端把租约凭据放进当次请求头 |
 
 ## 包与依赖
 
-`internal/` 共 13 个包：
+`internal/` 共 15 个包：
 
 | 包 | 职责 |
 |---|---|
 | app | 组装根：装配网关、运行时快照与热重载、指纹与锁同步、`check` 体检、策略 Shadow 与 Bundle 服务 |
-| broker | 领域模型、Ports 接口（含 `CapabilityCatalog`、`PlanDesk`）、Pipeline、描述指纹；只依赖标准库 |
+| broker | 领域模型、Ports 接口（含 `CapabilityCatalog`、`PlanDesk`、`AccountStore`）、Pipeline、描述指纹；只依赖标准库 |
 | exports | 工具、资源、提示词目录；租户视图；Schema 校验 |
-| ingress | stdio / Streamable HTTP；多 Token、OIDC JWT、mTLS 认证；按主体过滤列表；审批 HTTP 接口 |
+| ingress | stdio / Streamable HTTP；API Token、OIDC JWT、mTLS 认证；按主体过滤列表；审批、账号与控制台登录（密码 / SSO + TOTP）HTTP 接口 |
+| accounts | 账号库（与审批库同库）：用户、bcrypt 密码、TOTP 密钥（落盘加密）、API Token（只存 SHA-256）、首次初始化 |
 | canonicalizer | `mvdan.cc/sh` Shell 语法树、TiDB parser（MySQL 8.0）、K8s Manifest/Patch 逃逸信号、Prometheus PromQL 解析与 LogQL 选择器、Redis 命令分类、YAML 资产库 |
 | policy | 平台红线、环境资产、租户 RBAC、自定义与插件四层；签名 Bundle、热切换、Shadow 对比、Rego 测试 |
 | approval | 状态机；内存 / SQLite / PostgreSQL 存储；会签、审批角色、紧急破窗（`Desk`）；通知；Reconciler 对账 |
@@ -49,14 +51,15 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 | audit | Fail-Closed 审计、Hash 链、加密取证库、ClickHouse、Syslog（SIEM）、OTel 追踪与指标 |
 | plugin | 插件发现与授权、签名验签（Ed25519 / ML-DSA-65）、Pack 约束、插件 Rego、进程外 gRPC Hook |
 | controlplane | 配置加载与校验、版本化原子快照、SIGHUP / 文件变更 / 管理 API 热加载 |
+| qrcode | TOTP 绑定用的二维码（字节模式、纠错级别 M、版本 1–10，输出 SVG） |
 
 `internal/app` 是组装根：把 `controlplane` 的配置翻译成各适配器自己的设置类型，启动下游与插件，构建管道和控制面。`cmd` 包只保留 Cobra 子命令、参数绑定和退出处理，仓库根目录的 `main.go` 调用 `cmd.NewRoot`，`go build .` 即可构建。
 
-依赖方向：`broker` 只依赖标准库；`app` 可以导入任何包，但没有包导入 `app`；其余 11 个包只依赖 `broker`，彼此之间没有导入。跨包协作都通过 `broker` 中的接口，由组装根注入实现。`internal/broker/architecture_test.go` 在测试中校验目录清单和这条规则。下游一律是 MCP server，新增一类运维对象就是接入一个新的 MCP Server，网关代码不需要改。
+依赖方向：`broker` 只依赖标准库；`app` 可以导入任何包，但没有包导入 `app`；其余 13 个包只依赖 `broker`，彼此之间没有导入。跨包协作都通过 `broker` 中的接口，由组装根注入实现。`internal/broker/architecture_test.go` 在测试中校验目录清单和这条规则。下游一律是 MCP server，新增一类运维对象就是接入一个新的 MCP Server，网关代码不需要改。
 
 ## 能力暴露：规则与锁文件
 
-`exports.yaml` 中的 `rules` 按后端用通配符批量暴露下游工具，工具说明和 Schema 来自 `exports.yaml` 旁边的锁文件（`*.lock.yaml`）。锁文件由 `airlock exports sync --write` 生成，记录每个工具的完整描述及其 SHA-256。`controlplane.Load` 读取锁文件时会重新计算指纹，手动改过的锁文件会被拒绝。随后把规则展开为普通工具，展开结果带固定指纹，并改为拒绝 Schema 之外的参数。合并顺序：显式 `tools:` 优先，其次按规则先后，`risk: unknown` 表示永不暴露，未命中任何规则的工具一律隐藏。连接器在启动时和每次调用前比对下游实际描述与固定指纹，不一致时拒绝启动或暂停该 server。锁文件同时纳入热加载监视。
+`exports.yaml` 中的 `rules` 按后端用通配符批量暴露下游工具，工具说明和 Schema 来自 `exports.yaml` 旁边的锁文件（`*.lock.yaml`）。锁文件由 `airlock exports sync --write` 生成，记录每个工具的完整描述及其 SHA-256。`controlplane.Load` 读取锁文件时会重新计算指纹，手动改过的锁文件会被拒绝。随后把规则展开为普通工具，展开结果带固定指纹，并改为拒绝 Schema 之外的参数。合并顺序：显式 `tools:` 优先，其次按规则先后，`access: deny` 表示永不暴露，未命中任何规则的工具一律隐藏。连接器在启动时和每次调用前比对下游实际描述与固定指纹，不一致时拒绝启动或暂停该 server。锁文件同时纳入热加载监视。
 
 规则可以用 `routeByArg` 把一个暴露工具路由到多个 upstream（如多集群）。展开时要求同名工具在每个目标 upstream 上的锁定描述完全一致，并把路由参数作为必填枚举注入暴露的 Schema。调用时，能力解析阶段按参数值把绑定改写为目标 upstream 和目标凭据，并把目标环境记入 `facts.route`；策略输入的 `env` 优先采用它。`strip: true` 的路由参数在转发前去掉。
 
@@ -68,7 +71,7 @@ YAML 配置、返回给 Agent 的结果信封、OPA `input`（含全部 `facts`�
 
 1. **平台红线**（`internal/policy/platform.rego`）：生产环境破坏性命令、管道送入解释器、无 WHERE 的 UPDATE / DELETE、生产 DDL、只读工具里的写 SQL、读取 K8s Secret。
 2. **环境与资产**（`environment.rego`，数据来自 `data.settings.environment`）：封网窗口、夜间禁写、P0 资产会签。
-3. **租户 RBAC**（`read.rego`）：默认拒绝的工具与命名空间白名单、主体环境限制。
+3. **租户 RBAC**（`read.rego`）：默认拒绝的工具白名单、主体环境限制；`scope: namespace` 工具的按主体命名空间隔离在环境层（`environment.rego`）。
 4. **自定义与插件**：`package airlock.custom.<name>` 模块，以及插件 Rego。示例 `examples/production/policy/command_grants.rego` 用模板授权 Shell 命令：按角色、环境、资产通配符、程序、子命令、参数模式和允许的 flag 匹配；只接受单条简单命令（不允许链式、管道、重定向、子 Shell、通配符或环境变量覆盖）。
 
 合并规则：取最严格的决策；输出上限取最小，会签人数取最大，脱敏级别取最严格，冲突的强制参数直接拒绝；未知的 Obligation 字段视为策略错误并拒绝。策略可来自目录或签名 Bundle（必须验签），失败时保留旧策略。Shadow 策略只记录差异，不影响结果。环境以资产库为准，不采信模型传入的 `env`。
@@ -88,9 +91,11 @@ YAML 配置、返回给 Agent 的结果信封、OPA `input`（含全部 `facts`�
 
 ## 已知边界
 
-- PostgreSQL 存储使用与 SQLite 相同的 SQL 和 CAS 逻辑，自动化测试只在 SQLite 上执行（含双连接并发领取）。接入生产库前请做一次集成验证。
+- PostgreSQL 存储使用与 SQLite 相同的 SQL 和 CAS 逻辑。`make test-pg` 在 Docker 中起一个临时 PostgreSQL，对审批、JIT 和加密存储跑同一套用例（含双连接并发领取）；默认的 `make test` 不依赖它，只跑 SQLite。
+- 不转发下游的 elicitation（向用户追问）。`/mcp` 是无状态 Streamable HTTP，无法向 Agent 发起请求；网关与下游之间是共享会话，SDK 收到的追问无法对应到具体调用，转发可能把一个主体的追问交给另一个主体。网关不声明 elicitation 能力，下游会收到不支持的答复，应改用工具参数传入所需信息。
 - Vault、OIDC、ClickHouse 和飞书等外部系统用协议级的假服务测试，没有连接真实服务。
-- KMS / STS 通过凭据助手命令接入（`secrets.exec`），没有内置云厂商 SDK。
+- KMS / STS 通过凭据助手命令（`secrets.exec`）或标准 OAuth Token Exchange（`secrets.oauth`）接入，没有内置云厂商 SDK。
+- 会话链路历史（`input.facts.history`）只保存在各副本内存中，请求分散到多个副本时，每个副本只按自己见过的调用判断。
 - 流式重叠窗口用于网关内的文本分块处理。下游 MCP 结果目前是整块返回的，所以还没有 SSE 透传场景。
 
 ## HTTP 接入层
@@ -99,7 +104,7 @@ HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的�
 
 - `/healthz`、`/readyz`：探针。
 - `/mcp`：Agent 认证，1 MB 请求体上限，剥离原始 `Authorization` 头，再交给 SDK 的 Streamable HTTP 处理器。
-- `/approvals`、`/grants`、`/admin`：独立认证，`http.NewCrossOriginProtection` 跨站防护，按主体分别限流，`Cache-Control: no-store`。
+- `/approvals`、`/grants`、`/access`、`/admin`：独立认证，`http.NewCrossOriginProtection` 跨站防护，按主体分别限流，`Cache-Control: no-store`。
 
 参数统一用 `ShouldBindUri` / `ShouldBindWith` / `ShouldBindQuery` 校验。JSON 绑定器基于 `encoding/json/v2` 并拒绝未知字段，校验失败返回脱敏的 `{"error","message"}`。
 
@@ -161,6 +166,7 @@ HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的�
 make fix-check   # go fix -diff ./... 无差异
 make build       # CGO_ENABLED=0 全量编译
 make vet
+make lint        # golangci-lint（.golangci.yml）零告警
 make test        # go test -race ./...
 make policy-test # Rego 测试（internal/policy 与 examples/production/policy）
 helm lint deploy/helm/airlock

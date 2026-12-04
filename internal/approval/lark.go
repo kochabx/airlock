@@ -31,7 +31,8 @@ func LarkBaseURL(domain string) (string, error) {
 		return lark.LarkBaseUrl, nil
 	}
 	u, err := url.Parse(domain)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" {
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") ||
+		u.RawQuery != "" {
 		return "", fmt.Errorf("lark domain must be feishu, lark or an https base URL")
 	}
 	return strings.TrimRight(domain, "/"), nil
@@ -50,14 +51,23 @@ type LarkApp struct {
 
 // NewLarkAPI talks to the Open Platform with the app's tenant token.
 func NewLarkAPI(app LarkApp) LarkAPI {
-	return larkSDK{client: lark.NewClient(app.AppID, app.AppSecret, lark.WithOpenBaseUrl(app.BaseURL), lark.WithLogLevel(larkcore.LogLevelError), lark.WithReqTimeout(10*time.Second))}
+	return larkSDK{
+		client: lark.NewClient(
+			app.AppID,
+			app.AppSecret,
+			lark.WithOpenBaseUrl(app.BaseURL),
+			lark.WithLogLevel(larkcore.LogLevelError),
+			lark.WithReqTimeout(webhookTimeout),
+		),
+	}
 }
 
 type larkSDK struct{ client *lark.Client }
 
 func (l larkSDK) Send(ctx context.Context, receiveIDType, receiveID, key, card string) (string, error) {
 	req := larkim.NewCreateMessageReqBuilder().ReceiveIdType(receiveIDType).
-		Body(larkim.NewCreateMessageReqBodyBuilder().ReceiveId(receiveID).MsgType("interactive").Content(card).Uuid(key).Build()).Build()
+		Body(larkim.NewCreateMessageReqBodyBuilder().ReceiveId(receiveID).MsgType("interactive").Content(card).Uuid(key).Build()).
+		Build()
 	resp, err := l.client.Im.V1.Message.Create(ctx, req)
 	if err != nil {
 		return "", err
@@ -69,7 +79,10 @@ func (l larkSDK) Send(ctx context.Context, receiveIDType, receiveID, key, card s
 }
 
 func (l larkSDK) Patch(ctx context.Context, messageID, card string) error {
-	req := larkim.NewPatchMessageReqBuilder().MessageId(messageID).Body(larkim.NewPatchMessageReqBodyBuilder().Content(card).Build()).Build()
+	req := larkim.NewPatchMessageReqBuilder().
+		MessageId(messageID).
+		Body(larkim.NewPatchMessageReqBodyBuilder().Content(card).Build()).
+		Build()
 	resp, err := l.client.Im.V1.Message.Patch(ctx, req)
 	if err != nil {
 		return err
@@ -89,10 +102,10 @@ type Lark struct {
 	ReceiveIDType, ReceiveID string
 	Store                    Store
 	Desk                     Desk
-	// Reviewers maps a Lark open_id to the reviewer it acts as.
-	Reviewers map[string]Reviewer
-	Audit     broker.AuditSink
-	Logger    *slog.Logger
+	// Lookup resolves a Lark open_id to an account reviewer.
+	Lookup func(ctx context.Context, openID string) (Reviewer, bool)
+	Audit  broker.AuditSink
+	Logger *slog.Logger
 }
 
 // Notify sends the approval card for a new plan and updates it on every
@@ -139,8 +152,17 @@ func (l *Lark) current(n Notice) (Plan, bool) {
 	if plan, err := l.Store.Get(n.PlanID); err == nil {
 		return plan, true
 	}
-	return Plan{ID: n.PlanID, State: State(n.State), Tool: n.Tool, Impact: n.Impact, Owner: n.Owner, Quorum: n.Quorum, Expires: n.Expires,
-		BreakGlass: n.Event == EventBreakGlass, LarkMessageID: n.LarkMessageID}, false
+	return Plan{
+		ID:            n.PlanID,
+		State:         State(n.State),
+		Tool:          n.Tool,
+		Impact:        n.Impact,
+		Owner:         n.Owner,
+		Quorum:        n.Quorum,
+		Expires:       n.Expires,
+		BreakGlass:    n.Event == EventBreakGlass,
+		LarkMessageID: n.LarkMessageID,
+	}, false
 }
 
 // Card colors by state.
@@ -219,7 +241,10 @@ func larkEscape(s string) string {
 // must be a registered reviewer; approving needs their TOTP code from the
 // card form when TOTP applies. The response replaces the card with its new
 // state, so the form disappears once the plan is decided.
-func (l *Lark) HandleCardAction(ctx context.Context, event *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
+func (l *Lark) HandleCardAction(
+	ctx context.Context,
+	event *callback.CardActionTriggerEvent,
+) (*callback.CardActionTriggerResponse, error) {
 	toast := func(kind, text string) *callback.CardActionTriggerResponse {
 		return &callback.CardActionTriggerResponse{Toast: &callback.Toast{Type: kind, Content: text}}
 	}
@@ -231,7 +256,10 @@ func (l *Lark) HandleCardAction(ctx context.Context, event *callback.CardActionT
 	if _, err := uuid.Parse(planID); err != nil || (action != "approve" && action != "reject") {
 		return toast("error", "Unknown card action."), nil
 	}
-	reviewer, ok := l.Reviewers[event.Event.Operator.OpenID]
+	if l.Lookup == nil {
+		return toast("error", "Reviewer lookup is unavailable."), nil
+	}
+	reviewer, ok := l.Lookup(ctx, event.Event.Operator.OpenID)
 	if !ok {
 		l.audit(ctx, "unknown", action, planID, string(broker.DecisionDeny), "reviewer_unregistered")
 		return toast("error", "You are not a registered reviewer."), nil
@@ -241,7 +269,7 @@ func (l *Lark) HandleCardAction(ctx context.Context, event *callback.CardActionT
 	if action == "reject" {
 		decision = string(broker.DecisionDeny)
 	}
-	if !l.audit(ctx, reviewer.Subject, action, planID, decision, "review_intent") {
+	if !l.audit(ctx, reviewer.Subject, action, planID, decision, broker.OutcomeReviewIntent) {
 		return toast("error", "Audit trail unavailable; nothing was changed."), nil
 	}
 	var err error
@@ -273,7 +301,16 @@ func (l *Lark) audit(ctx context.Context, subject, action, planID, decision, res
 	if l.Audit == nil {
 		return true
 	}
-	event := broker.AuditEvent{Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: subject, Agent: "reviewer:lark", Tool: action + "_plan", PlanID: planID, Decision: decision, Result: result}
+	event := broker.AuditEvent{
+		Time:      time.Now().UTC(),
+		TraceID:   uuid.NewV7().String(),
+		Principal: subject,
+		Agent:     "reviewer:lark",
+		Tool:      action + "_plan",
+		PlanID:    planID,
+		Decision:  decision,
+		Result:    result,
+	}
 	if err := l.Audit.Write(ctx, event); err != nil {
 		if l.Logger != nil {
 			l.Logger.Error("lark review audit failed", "plan_id", planID, "error", err)
@@ -287,6 +324,12 @@ func (l *Lark) audit(ctx context.Context, subject, action, planID, decision, res
 // dispatches card clicks until ctx ends. No inbound port is opened.
 func (l *Lark) Listen(ctx context.Context, app LarkApp) error {
 	handler := dispatcher.NewEventDispatcher("", "").OnP2CardActionTrigger(l.HandleCardAction)
-	client := larkws.NewClient(app.AppID, app.AppSecret, larkws.WithEventHandler(handler), larkws.WithDomain(app.BaseURL), larkws.WithLogLevel(larkcore.LogLevelError))
+	client := larkws.NewClient(
+		app.AppID,
+		app.AppSecret,
+		larkws.WithEventHandler(handler),
+		larkws.WithDomain(app.BaseURL),
+		larkws.WithLogLevel(larkcore.LogLevelError),
+	)
 	return client.Start(ctx)
 }

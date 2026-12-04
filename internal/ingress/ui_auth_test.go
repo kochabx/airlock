@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"airlock/internal/accounts"
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/broker"
@@ -32,7 +33,7 @@ type mockIdP struct {
 	key   *rsa.PrivateKey
 	mu    sync.Mutex
 	codes map[string]pendingCode
-	// Overrides for negative tests.
+	// Overrides for negative tests. roles are the IdP groups in the token.
 	idNonce  string
 	roles    []any
 	tokenTTL time.Duration
@@ -80,7 +81,7 @@ func newMockIdP(t *testing.T) *mockIdP {
 		exp := time.Now().Add(idp.tokenTTL).Unix()
 		_ = json.MarshalWrite(w, map[string]any{
 			"token_type":   "Bearer",
-			"access_token": idp.sign(jwt.MapClaims{"iss": idp.URL, "aud": "airlock", "sub": "alice", "roles": idp.roles, "exp": exp}),
+			"access_token": idp.sign(jwt.MapClaims{"iss": idp.URL, "aud": "airlock", "sub": "alice", "groups": idp.roles, "exp": exp}),
 			"id_token":     idp.sign(jwt.MapClaims{"iss": idp.URL, "aud": "console", "sub": "alice", "nonce": nonce, "exp": exp}),
 		})
 	})
@@ -116,6 +117,7 @@ func (idp *mockIdP) authorize(t *testing.T, location string) url.Values {
 type ssoFixture struct {
 	idp     *mockIdP
 	auth    *UIAuth
+	store   *accounts.Store
 	handler http.Handler
 	now     time.Time
 }
@@ -123,18 +125,25 @@ type ssoFixture struct {
 func newSSO(t *testing.T) *ssoFixture {
 	idp := newMockIdP(t)
 	f := &ssoFixture{idp: idp, now: time.Now()}
-	oidc := &OIDC{Issuer: idp.URL, Audience: "airlock", JWKSURL: idp.URL + "/jwks", Client: idp.Client()}
+	oidc := &OIDC{Issuer: idp.URL, Audience: "airlock", JWKSURL: idp.URL + "/jwks", Client: idp.Client(),
+		Groups: map[string]GroupGrant{"approver": {Roles: []string{"approver"}}, "admin": {Roles: []string{"admin"}}}}
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
-	f.auth = &UIAuth{OIDC: oidc, ClientID: "console", RedirectURL: "https://gw.example/ui/auth/callback", SessionKey: key, Now: func() time.Time { return f.now }}
+	f.store = newAccounts(t)
+	f.auth = &UIAuth{
+		Accounts: f.store, TOTP: &approval.TOTP{Lookup: f.store.TOTPKey, Replay: &approval.MemoryReplay{}},
+		SSO:        &SSO{OIDC: oidc, ClientID: "console", RedirectURL: "https://gw.example/ui/auth/callback"},
+		SessionKey: key, Now: func() time.Time { return f.now }, NewTOTP: testNewTOTP,
+	}
 	role := func(r string) broker.AuthN { return roleOnly{oidc, r} }
 	f.handler = HTTP{
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
 		Reviewer:  Chain{Tokens{"rev-token": {Subject: "bob"}}, role("approver")},
 		AdminAuth: Chain{Tokens{"admin-token": {Subject: "admin"}}, role("admin")},
+		Requester: Chain{Tokens{"rev-token": {Subject: "bob"}}, oidc},
 		Admin:     fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: approval.NewMemory()}, Audit: &audit.JSONL{Writer: io.Discard},
-		ReviewRate: 1000, AdminRate: 1000, UI: true, UIAuth: f.auth,
+		ReviewRate: 1000, AdminRate: 1000, UI: true, UIAuth: f.auth, Accounts: f.store,
 	}.Handler()
 	return f
 }
@@ -154,7 +163,14 @@ func (r roleOnly) Authenticate(ctx context.Context, token string, md map[string]
 }
 
 func (f *ssoFixture) do(method, target string, cookies []*http.Cookie, headers ...string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, target, nil)
+	return f.send(method, target, "", cookies, headers...)
+}
+
+func (f *ssoFixture) send(method, target, body string, cookies []*http.Cookie, headers ...string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, target, strings.NewReader(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	for _, c := range cookies {
 		req.AddCookie(c)
 	}
@@ -204,18 +220,32 @@ func TestSSOLoginFlow(t *testing.T) {
 	if w.Code != http.StatusFound || w.Header().Get("Location") != "/ui/" {
 		t.Fatalf("callback: %d %s", w.Code, w.Body)
 	}
-	session := cookie(w, UISessionCookie)
-	if session == nil || !session.HttpOnly || !session.Secure || session.SameSite != http.SameSiteStrictMode || session.Path != "/" {
-		t.Fatalf("session cookie: %+v", session)
+	pending := cookie(w, UISessionCookie)
+	if pending == nil || !pending.HttpOnly || !pending.Secure || pending.SameSite != http.SameSiteStrictMode || pending.Path != "/" {
+		t.Fatalf("session cookie: %+v", pending)
 	}
-	if session.MaxAge <= 0 || session.MaxAge > int(time.Hour.Seconds())+1 {
-		t.Fatalf("session outlives the token: max-age %d", session.MaxAge)
+	if pending.MaxAge <= 0 || pending.MaxAge > int(pendingTTL.Seconds()) {
+		t.Fatalf("pending session lives too long: max-age %d", pending.MaxAge)
 	}
-	if strings.Contains(session.Value, ".") || strings.Contains(session.Value, "eyJ") {
+	if strings.Contains(pending.Value, ".") || strings.Contains(pending.Value, "eyJ") {
 		t.Fatal("session cookie carries a readable JWT")
 	}
 	if c := cookie(w, UITransactionCookie); c == nil || c.MaxAge >= 0 {
 		t.Fatalf("transaction cookie not cleared: %+v", c)
+	}
+	// SSO alone is a first factor: nothing opens before the TOTP step.
+	for _, path := range []string{"/approvals", "/admin/status", "/account"} {
+		if w := f.do("GET", path, []*http.Cookie{pending}); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s with a pending session: %d", path, w.Code)
+		}
+	}
+	u, err := f.store.Get(t.Context(), "alice")
+	if err != nil || u.Source != accounts.SourceOIDC || !u.HasRole("admin") || !u.HasRole("approver") {
+		t.Fatalf("SSO user not recorded with group grants: %+v %v", u, err)
+	}
+	session := f.completeTOTP(t, pending)
+	if session.MaxAge <= int(pendingTTL.Seconds()) || session.MaxAge > int(sessionTTL.Seconds()) {
+		t.Fatalf("signed-in session max-age %d", session.MaxAge)
 	}
 	cookies := []*http.Cookie{session}
 
@@ -230,8 +260,8 @@ func TestSSOLoginFlow(t *testing.T) {
 	if strings.Contains(me.Body.String(), "eyJ") || strings.Contains(me.Body.String(), "token") {
 		t.Fatalf("me leaks a token: %s", me.Body)
 	}
-	// The cookie authenticates the review and admin APIs through the same
-	// role-filtered chains as a bearer token.
+	// The cookie authenticates the review and admin APIs for a user who
+	// holds their roles.
 	for _, path := range []string{"/approvals?state=planned", "/admin/status", "/admin/snapshot"} {
 		if w := f.do("GET", path, cookies); w.Code != http.StatusOK {
 			t.Errorf("%s with session: %d %s", path, w.Code, w.Body)
@@ -268,11 +298,7 @@ func TestSSOLoginFlow(t *testing.T) {
 func TestSSORoleIsolation(t *testing.T) {
 	f := newSSO(t)
 	f.idp.roles = []any{"approver"}
-	session := cookie(f.callback(f.login(t)), UISessionCookie)
-	if session == nil {
-		t.Fatal("no session")
-	}
-	cookies := []*http.Cookie{session}
+	cookies := []*http.Cookie{f.signIn(t)}
 	if w := f.do("GET", "/approvals", cookies); w.Code != http.StatusOK {
 		t.Errorf("approver on review route: %d", w.Code)
 	}
@@ -290,7 +316,7 @@ func TestSSORejectsForgedFlows(t *testing.T) {
 		t.Errorf("state mismatch: %d", w.Code)
 	}
 
-	tx, q = f.login(t)
+	_, q = f.login(t)
 	if w := f.callback(nil, q); w.Code != http.StatusUnauthorized {
 		t.Errorf("missing transaction cookie: %d", w.Code)
 	}
@@ -333,8 +359,16 @@ func TestSSORejectsForgedFlows(t *testing.T) {
 	}
 	f.now = time.Now()
 
+	// A token whose groups match nothing in oidc.groups never signs in.
+	f.idp.roles = []any{"elsewhere"}
+	tx, q = f.login(t)
+	if w := f.callback(tx, q); w.Code != http.StatusUnauthorized || cookie(w, UISessionCookie) != nil {
+		t.Errorf("unmapped groups: %d", w.Code)
+	}
+	f.idp.roles = []any{"approver", "admin"}
+
 	// Tampered session cookie.
-	session := cookie(f.callback(f.login(t)), UISessionCookie)
+	session := f.signIn(t)
 	broken := *session
 	raw = []byte(broken.Value)
 	raw[5] ^= 1
@@ -343,8 +377,9 @@ func TestSSORejectsForgedFlows(t *testing.T) {
 		t.Errorf("tampered session: %d", w.Code)
 	}
 	// A session from another key (another deployment) is rejected.
-	other := &UIAuth{OIDC: f.auth.OIDC, ClientID: "console", RedirectURL: f.auth.RedirectURL, SessionKey: make([]byte, 32), Now: f.auth.Now}
-	foreign, _ := other.seal(UISessionCookie, uiSession{AccessToken: "x", Expires: time.Now().Add(time.Hour)})
+	other := &UIAuth{SessionKey: make([]byte, 32)}
+	u, _ := f.store.Get(t.Context(), "alice")
+	foreign, _ := other.seal(UISessionCookie, uiSession{User: "alice", Gen: u.Generation, Stage: stageActive, Expires: time.Now().Add(time.Hour)})
 	if w := f.do("GET", "/admin/status", []*http.Cookie{{Name: UISessionCookie, Value: foreign}}); w.Code != http.StatusUnauthorized {
 		t.Errorf("foreign-key session: %d", w.Code)
 	}
@@ -357,8 +392,8 @@ func TestSSORejectsForgedFlows(t *testing.T) {
 		t.Errorf("cross-origin approve: %d", w.Code)
 	}
 
-	// Expiry: the session ends with the token.
-	f.now = f.now.Add(2 * time.Hour)
+	// Expiry: a signed-in session lasts sessionTTL.
+	f.now = f.now.Add(sessionTTL + time.Minute)
 	if w := f.do("GET", "/ui/auth/me", []*http.Cookie{session}); w.Code != http.StatusUnauthorized {
 		t.Errorf("expired session /me: %d", w.Code)
 	}
@@ -367,19 +402,10 @@ func TestSSORejectsForgedFlows(t *testing.T) {
 	}
 }
 
-func TestSSOShortTokenCapsSession(t *testing.T) {
-	f := newSSO(t)
-	f.idp.tokenTTL = 5 * time.Minute
-	session := cookie(f.callback(f.login(t)), UISessionCookie)
-	if session == nil || session.MaxAge > 301 {
-		t.Fatalf("session longer than token: %+v", session)
-	}
-}
-
 func TestSSODisabledAndCSPUnchanged(t *testing.T) {
 	for name, h := range map[string]http.Handler{
-		"no ui":  HTTP{Agent: Tokens{"a": {Subject: "a"}}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil), UIAuth: &UIAuth{}}.Handler(),
-		"no sso": consoleHandler(true, nil),
+		"no ui":      HTTP{Agent: Tokens{"a": {Subject: "a"}}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil), UIAuth: &UIAuth{}}.Handler(),
+		"no sign-in": consoleHandler(t, true, nil),
 	} {
 		for _, path := range []string{"/ui/auth/login", "/ui/auth/callback?code=x&state=y", "/ui/auth/me"} {
 			if w := send(h, "", "GET", path, ""); w.Code != http.StatusNotFound {
@@ -399,5 +425,13 @@ func TestSSODisabledAndCSPUnchanged(t *testing.T) {
 	}
 	if w := f.do("GET", "/ui/auth/logout", nil); w.Code != http.StatusMethodNotAllowed {
 		t.Errorf("GET logout: %d", w.Code)
+	}
+	// Without oidc.ui the SSO routes do not exist; the password does.
+	f.auth.SSO = nil
+	if w := f.do("GET", "/ui/auth/login", nil); w.Code != http.StatusNotFound {
+		t.Errorf("login without SSO: %d", w.Code)
+	}
+	if w := f.do("GET", "/ui/auth/methods", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"sso":false`) {
+		t.Errorf("methods without SSO: %d %s", w.Code, w.Body)
 	}
 }

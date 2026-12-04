@@ -23,11 +23,17 @@ import (
 // and each MCP server's circuit breaker (0 closed, 1 half-open, 2 open).
 func (gw *Gateway) registerGauges() error {
 	meter := otel.Meter("airlock")
-	unknown, err := meter.Int64ObservableGauge("airlock.plans.unknown", metric.WithDescription("Plans whose execution outcome is unknown"))
+	unknown, err := meter.Int64ObservableGauge(
+		"airlock.plans.unknown",
+		metric.WithDescription("Plans whose execution outcome is unknown"),
+	)
 	if err != nil {
 		return err
 	}
-	circuit, err := meter.Int64ObservableGauge("airlock.upstream.circuit_state", metric.WithDescription("0 closed, 1 half-open, 2 open"))
+	circuit, err := meter.Int64ObservableGauge(
+		"airlock.upstream.circuit_state",
+		metric.WithDescription("0 closed, 1 half-open, 2 open"),
+	)
 	if err != nil {
 		return err
 	}
@@ -36,7 +42,8 @@ func (gw *Gateway) registerGauges() error {
 			o.ObserveInt64(unknown, int64(len(plans)))
 		}
 		for name, source := range gw.rt().downstreams {
-			value := map[connector.BreakerState]int64{connector.Closed: 0, connector.HalfOpen: 1, connector.Open: 2}[source.Breaker().State()]
+			states := map[connector.BreakerState]int64{connector.Closed: 0, connector.HalfOpen: 1, connector.Open: 2}
+			value := states[source.Breaker().State()]
 			o.ObserveInt64(circuit, value, metric.WithAttributes(attribute.String("upstream", name)))
 		}
 		return nil
@@ -63,7 +70,7 @@ func (gw *Gateway) setupPolicy(ctx context.Context, plugins []plugin.Loaded) err
 		}
 		return names
 	}
-	initial, err := policy.Compile(ctx, tools(), gw.cfg.Namespaces, policy.Source{})
+	initial, err := policy.Compile(ctx, tools(), policy.Source{})
 	if err != nil {
 		return err
 	}
@@ -89,8 +96,9 @@ func (gw *Gateway) setupPolicy(ctx context.Context, plugins []plugin.Loaded) err
 		mldsaKey = string(raw)
 	}
 	gw.loader = &policy.Loader{
-		Engine: gw.Policy, Tools: tools, Namespaces: gw.cfg.Namespaces, Directory: gw.cfg.Policy.Directory,
-		BundleURL: gw.cfg.Policy.BundleURL, PublicKeyPEM: publicKey, MLDSAPublicKey: mldsaKey, ShadowDir: gw.cfg.Policy.ShadowDir, DecodeData: controlplane.Decode,
+		Engine: gw.Policy, Tools: tools, Directory: gw.cfg.Policy.Directory,
+		BundleURL: gw.cfg.Policy.BundleURL, PublicKeyPEM: publicKey, MLDSAPublicKey: mldsaKey,
+		ShadowDir: gw.cfg.Policy.ShadowDir, DecodeData: controlplane.Decode,
 		Poll: time.Duration(gw.cfg.Policy.PollSeconds) * time.Second, Logger: gw.logger,
 	}
 	return gw.loader.Load(ctx)

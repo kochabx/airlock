@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"airlock/internal/broker"
+	"airlock/internal/connector"
 	"airlock/internal/controlplane"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -45,7 +47,7 @@ func toolNames(t *testing.T, session *mcp.ClientSession) []string {
 // take effect through reload, without a restart, and a lock that does not
 // match the live downstream is refused.
 func TestReloadPinsAndBackends(t *testing.T) {
-	dir, path := writeConfig(t, "rules:\n  - {upstream: ops, match: [\"events_*\"], risk: read, scope: upstream}\n")
+	dir, path := writeConfig(t, "rules:\n  - {upstream: ops, match: [\"events_*\"], access: read, scope: upstream}\n")
 	syncAndWrite(t, path)
 	gw, session, _ := start(t, path)
 	before := gw.rt().downstreams["ops"]
@@ -59,7 +61,7 @@ func TestReloadPinsAndBackends(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("exports.yaml", "rules:\n  - {upstream: ops, match: [\"events_*\", \"pods_*\"], risk: read, scope: upstream}\n")
+	write("exports.yaml", "rules:\n  - {upstream: ops, match: [\"events_*\", \"pods_*\"], access: read, scope: upstream}\n")
 	syncAndWrite(t, path)
 	if _, err := gw.Plane.Reload(t.Context()); err != nil {
 		t.Fatalf("reload with new pins: %v", err)
@@ -99,7 +101,7 @@ func TestReloadPinsAndBackends(t *testing.T) {
 	// Add a second backend at runtime.
 	raw, _ := os.ReadFile(filepath.Join(dir, "upstreams.yaml"))
 	write("upstreams.yaml", string(raw)+strings.Replace(strings.SplitN(string(raw), "\n", 2)[1], "  ops:", "  ops2:", 1))
-	write("exports.yaml", "rules:\n  - {upstream: ops, match: [\"events_*\", \"pods_*\"], risk: read, scope: upstream}\n  - {upstream: ops2, match: [\"hidden\"], risk: read, scope: upstream}\n")
+	write("exports.yaml", "rules:\n  - {upstream: ops, match: [\"events_*\", \"pods_*\"], access: read, scope: upstream}\n  - {upstream: ops2, match: [\"hidden\"], access: read, scope: upstream}\n")
 	syncAndWrite(t, path)
 	if _, err := gw.Plane.Reload(t.Context()); err != nil {
 		t.Fatalf("reload with a new upstream: %v", err)
@@ -112,7 +114,7 @@ func TestReloadPinsAndBackends(t *testing.T) {
 	}
 
 	// The hot path resolves execution controls without allocating.
-	if allocs := testing.AllocsPerRun(1000, func() { _ = gw.control("ops.pods_get") }); allocs != 0 {
+	if allocs := testing.AllocsPerRun(1000, func() { _ = gw.callControl(context.Background(), "ops.pods_get") }); allocs != 0 {
 		t.Fatalf("control() allocates %.0f times per call", allocs)
 	}
 }
@@ -132,5 +134,32 @@ func TestCoarseQuotaRunsFirst(t *testing.T) {
 	log := auditLog()
 	if strings.Count(log, `"reason":"canonicalize_rejected"`) != 2 || !strings.Contains(log, `"reason":"quota_principal:sre-bot"`) {
 		t.Fatalf("over-quota request reached the canonicalizer:\n%s", log)
+	}
+}
+
+func TestCallKeepsRuntimeAcrossReload(t *testing.T) {
+	const tool = "ops.pods_get"
+	executionControl := connector.NewControl(0, 0, 0, 0)
+	initial := &runtime{controls: map[string]*control{tool: {Control: executionControl}}}
+	next := &runtime{}
+	plane := controlplane.New(&controlplane.Snapshot[*runtime]{Value: initial})
+	plane.Build = func(context.Context) (*controlplane.Snapshot[*runtime], error) {
+		return &controlplane.Snapshot[*runtime]{Value: next}, nil
+	}
+	gateway := &Gateway{Plane: plane}
+	call := gateway.pinRuntime(func(ctx context.Context, _ *broker.Call) (*broker.Result, error) {
+		if _, err := plane.Reload(ctx); err != nil {
+			return nil, err
+		}
+		if gateway.callRuntime(ctx) != initial || gateway.callControl(ctx, tool) != executionControl {
+			t.Fatal("in-flight call switched to the new runtime")
+		}
+		return nil, nil
+	})
+	if _, err := call(t.Context(), &broker.Call{}); err != nil {
+		t.Fatal(err)
+	}
+	if gateway.callRuntime(t.Context()) != next {
+		t.Fatal("new call did not see the new runtime")
 	}
 }

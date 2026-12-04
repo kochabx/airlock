@@ -1,5 +1,8 @@
 package plugin
 
+// Overlay merges what enabled plugins contribute (upstreams and pack schema
+// constraints) into the tools exposed by exports.yaml.
+
 import (
 	"fmt"
 	"maps"
@@ -9,26 +12,11 @@ import (
 	"strings"
 )
 
-// Settings selects and authorizes plugins.
-type Settings struct {
-	Directory string
-	Enabled   []string
-	Grant     map[string]Grant
-	// Decode reads plugin.yaml; nil uses the strict built-in decoder.
-	Decode Decoder
-}
-
-// Grant is what an operator allows one plugin.
-type Grant struct {
-	Capabilities []string
-	Credentials  map[string]string
-}
-
 // ToolRef is the part of an exposed tool that plugins may constrain.
 type ToolRef struct {
-	Name, Upstream, Risk, SchemaSHA256 string
-	InputSchema                        map[string]any
-	RedactFields                       []string
+	Name, Upstream, Access, SchemaSHA256 string
+	InputSchema                          map[string]any
+	RedactFields                         []string
 }
 
 // Overlay checks plugin contributions against the exposed tools. It returns
@@ -48,8 +36,9 @@ func Overlay(existing map[string]bool, tools []ToolRef, plugins []Loaded) (map[s
 			}
 			backends[id] = *source
 			for _, tool := range tools {
-				if tool.Upstream == id && tool.Risk != "" && tool.Risk != "unknown" && (!strings.HasPrefix(tool.Name, id+".") || tool.SchemaSHA256 == "") {
-					return nil, nil, fmt.Errorf("plugin tool %q requires namespace %q and schema_sha256", tool.Name, id)
+				if tool.Upstream == id && tool.Access != "" && tool.Access != "deny" &&
+					(!strings.HasPrefix(tool.Name, id+".") || tool.SchemaSHA256 == "") {
+					return nil, nil, fmt.Errorf("plugin tool %q requires namespace %q and schemaSha256", tool.Name, id)
 				}
 			}
 		}
@@ -100,7 +89,10 @@ func validateUpstream(source *Upstream) error {
 		}
 	case "http":
 		endpoint, err := url.Parse(source.Endpoint)
-		if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.Fragment != "" || source.Command != "" || len(source.Args) != 0 || (endpoint.Scheme != "https" && (endpoint.Scheme != "http" || source.Credential != "")) {
+		if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.Fragment != "" ||
+			source.Command != "" ||
+			len(source.Args) != 0 ||
+			(endpoint.Scheme != "https" && (endpoint.Scheme != "http" || source.Credential != "")) {
 			return fmt.Errorf("invalid HTTP server")
 		}
 	default:

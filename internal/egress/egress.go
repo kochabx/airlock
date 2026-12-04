@@ -44,7 +44,7 @@ type Limits struct {
 
 // Processor is the egress enforcement point. It implements broker.EgressProcessor.
 type Processor struct {
-	Limits func(kind, name string) Limits
+	Limits func(ctx context.Context, kind, name string) Limits
 	Hooks  []PostCallHook
 	Salts  SaltStore
 	// Tuning adds operator rules and allowKeys (nil: built-ins only).
@@ -64,12 +64,16 @@ func (p Processor) scrubber(ctx context.Context, call *broker.Call, limits Limit
 	o := call.Decision.Obligations
 	level, ok := profileLevels[o.RedactProfile]
 	if !ok {
-		return nil, broker.Deny("rejected", "redact_profile_unknown", "response withheld by egress policy")
+		return nil, broker.Deny(broker.OutcomeRejected, "redact_profile_unknown", "response withheld by egress policy")
 	}
 	s := &scrubber{level: level, fields: limits.Fields, tuning: p.Tuning}
 	if o.Pseudonymize {
 		if p.Salts == nil {
-			return nil, broker.Deny("rejected", "pseudonymize_unavailable", "response withheld by egress policy")
+			return nil, broker.Deny(
+				broker.OutcomeRejected,
+				"pseudonymize_unavailable",
+				"response withheld by egress policy",
+			)
 		}
 		session := call.Principal.SessionID
 		if session == "" {
@@ -77,7 +81,11 @@ func (p Processor) scrubber(ctx context.Context, call *broker.Call, limits Limit
 		}
 		salt, err := p.Salts.Salt(ctx, session)
 		if err != nil {
-			return nil, broker.Deny("rejected", "pseudonymize_unavailable", "response withheld by egress policy")
+			return nil, broker.Deny(
+				broker.OutcomeRejected,
+				"pseudonymize_unavailable",
+				"response withheld by egress policy",
+			)
 		}
 		s.pseudonyms = &pseudonymizer{salt: salt, count: &s.count}
 	}
@@ -102,7 +110,7 @@ func (p Processor) ScrubProgress(ctx context.Context, call *broker.Call, message
 	}
 	var limits Limits
 	if p.Limits != nil {
-		limits = p.Limits(call.Kind, call.Binding.Name)
+		limits = p.Limits(ctx, call.Kind, call.Binding.Name)
 	}
 	s, err := p.scrubber(ctx, call, limits)
 	if err != nil {
@@ -122,7 +130,7 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 	}
 	var limits Limits
 	if p.Limits != nil {
-		limits = p.Limits(call.Kind, call.Binding.Name)
+		limits = p.Limits(ctx, call.Kind, call.Binding.Name)
 	}
 	s, err := p.scrubber(ctx, call, limits)
 	if err != nil {
@@ -170,7 +178,11 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 	if len(signals) > 0 {
 		call.Injection = signals
 		if o.BlockPromptInjection {
-			return nil, &broker.Rejection{Outcome: "injection_withheld", Reason: "prompt_injection", Message: "response withheld: it looks like instructions to the model"}
+			return nil, &broker.Rejection{
+				Outcome: broker.OutcomeInjectionWithheld,
+				Reason:  "prompt_injection",
+				Message: "response withheld: it looks like instructions to the model",
+			}
 		}
 	}
 	data, truncated := budget(data, maxBytes, maxLines)
@@ -179,7 +191,12 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 	// only when they say something; token estimates and injection signal
 	// names go to the audit trail instead.
 	call.EstimatedTokens = (len(data) + bytesPerToken - 1) / bytesPerToken
-	envelope := map[string]any{"kind": "untrusted_tool_output", "tool": call.Binding.Name, "traceId": call.TraceID, "data": data}
+	envelope := map[string]any{
+		"kind":    "untrusted_tool_output",
+		"tool":    call.Binding.Name,
+		"traceId": call.TraceID,
+		"data":    data,
+	}
 	if s.count > 0 {
 		envelope["redactionsApplied"] = s.count
 	}
@@ -191,11 +208,19 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 	}
 	for _, hook := range p.Hooks {
 		if err := hook.PostCall(ctx, call.Binding.Name, envelope); err != nil {
-			return nil, broker.Reject("hook_rejected", "plugin withheld tool response")
+			return nil, broker.Reject(broker.OutcomeHookRejected, "plugin withheld tool response")
 		}
 	}
 	text, _ := jsonMarshal(envelope)
-	return &broker.Result{Data: envelope, Text: text, Content: []string{text}, Truncated: truncated, RedactionsApplied: s.count, Outcome: raw.Outcome, Trusted: true}, nil
+	return &broker.Result{
+		Data:              envelope,
+		Text:              text,
+		Content:           []string{text},
+		Truncated:         truncated,
+		RedactionsApplied: s.count,
+		Outcome:           raw.Outcome,
+		Trusted:           true,
+	}, nil
 }
 
 const (
@@ -230,7 +255,9 @@ func headTail(text string, window int) (string, bool) {
 	default:
 		tail = ""
 	}
-	return head + "\n... [" + strconv.Itoa(len(text)-len(head)-len(tail)) + " bytes omitted before redaction] ...\n" + tail, true
+	return head + "\n... [" + strconv.Itoa(
+		len(text)-len(head)-len(tail),
+	) + " bytes omitted before redaction] ...\n" + tail, true
 }
 
 // structured reports whether text is a whole JSON or YAML document, which is

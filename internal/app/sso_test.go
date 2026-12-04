@@ -6,9 +6,13 @@ import (
 	"encoding/hex"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"airlock/internal/accounts"
+	"airlock/internal/approval"
+	"airlock/internal/audit"
 	"airlock/internal/controlplane"
 )
 
@@ -26,36 +30,49 @@ func TestSessionKey(t *testing.T) {
 	}
 }
 
-func TestConsoleSSO(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	oidc := &controlplane.OIDC{Issuer: "https://idp.example", Audience: "airlock", JWKSURL: "https://idp.example/jwks"}
-	if auth, err := consoleSSO(controlplane.Config{OIDC: oidc}, logger); auth != nil || err != nil {
-		t.Fatalf("SSO without uiClientId: %v %v", auth, err)
+func TestConsoleAuth(t *testing.T) {
+	db, err := approval.OpenSQL(t.Context(), approval.DriverSQLite, filepath.Join(t.TempDir(), "plans.db"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if auth, err := consoleSSO(controlplane.Config{}, logger); auth != nil || err != nil {
-		t.Fatalf("SSO without oidc: %v %v", auth, err)
+	defer db.Close()
+	users, err := accounts.Open(t.Context(), db.DB(), db.Dialect(), nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	sso := *oidc
-	sso.UIClientID, sso.UIRedirectURL, sso.UIScopes = "console", "https://gw.example/ui/auth/callback", []string{"profile"}
-	sso.UIClientSecret, sso.UISessionKey = controlplane.SecretFromEnv("SSO_TEST_SECRET"), controlplane.SecretFromEnv("SSO_TEST_KEY")
-	t.Setenv("SSO_TEST_SECRET", "s3cret")
-	t.Setenv("SSO_TEST_KEY", hex.EncodeToString(bytes.Repeat([]byte{9}, 32)))
-	auth, err := consoleSSO(controlplane.Config{OIDC: &sso}, logger)
-	if err != nil || auth.ClientID != "console" || auth.ClientSecret != "s3cret" || auth.RedirectURL != sso.UIRedirectURL || auth.SessionKey[0] != 9 || auth.OIDC.Audience != "airlock" {
-		t.Fatalf("consoleSSO: %v %+v", err, auth)
-	}
-
-	t.Setenv("SSO_TEST_KEY", "not-a-key")
-	if _, err := consoleSSO(controlplane.Config{OIDC: &sso}, logger); err == nil || !strings.Contains(err.Error(), "uiSessionKey") {
-		t.Fatalf("bad key accepted: %v", err)
-	}
+	gw := &Gateway{Accounts: users}
+	sink := &audit.JSONL{Writer: io.Discard}
 
 	var logs bytes.Buffer
-	random := sso
-	random.UIClientSecret, random.UISessionKey = controlplane.SecretString{}, controlplane.SecretString{}
-	auth, err = consoleSSO(controlplane.Config{OIDC: &random}, slog.New(slog.NewTextHandler(&logs, nil)))
-	if err != nil || len(auth.SessionKey) != 32 || !strings.Contains(logs.String(), "random per-process session key") {
-		t.Fatalf("random key: %v %s", err, logs.String())
+	auth, err := consoleAuth(t.Context(), controlplane.Config{}, gw, sink, slog.New(slog.NewTextHandler(&logs, nil)))
+	if err != nil || auth.SSO != nil || len(auth.SessionKey) != 32 || auth.SetupToken == "" {
+		t.Fatalf("password-only console: %v %+v", err, auth)
+	}
+	for _, want := range []string{"random per-process key", "setupToken=" + auth.SetupToken} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("log lacks %q: %s", want, logs.String())
+		}
+	}
+
+	oidc := &controlplane.OIDC{Issuer: "https://idp.example", Audience: "airlock", JWKSURL: "https://idp.example/jwks",
+		Groups: map[string]controlplane.GroupGrant{"ops": {Roles: []string{"sre"}}},
+		UI: &controlplane.ConsoleSSO{
+			ClientID: "console", RedirectURL: "https://gw.example/ui/auth/callback", Scopes: []string{"profile"},
+			ClientSecret: controlplane.SecretFromEnv("SSO_TEST_SECRET"),
+		}}
+	cfg := controlplane.Config{OIDC: oidc, Console: controlplane.Console{SessionKey: controlplane.SecretFromEnv("SSO_TEST_KEY")}}
+	t.Setenv("SSO_TEST_SECRET", "s3cret")
+	t.Setenv("SSO_TEST_KEY", hex.EncodeToString(bytes.Repeat([]byte{9}, 32)))
+	if _, err := users.Bootstrap(t.Context(), "root", "correct horse battery"); err != nil {
+		t.Fatal(err)
+	}
+	auth, err = consoleAuth(t.Context(), cfg, gw, sink, slog.New(slog.DiscardHandler))
+	if err != nil || auth.SSO == nil || auth.SSO.ClientSecret != "s3cret" || auth.SSO.OIDC.Groups["ops"].Roles[0] != "sre" ||
+		auth.SessionKey[0] != 9 || auth.SetupToken != "" {
+		t.Fatalf("SSO console: %v %+v", err, auth)
+	}
+	t.Setenv("SSO_TEST_KEY", "not-a-key")
+	if _, err := consoleAuth(t.Context(), cfg, gw, sink, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "console.sessionKey") {
+		t.Fatalf("bad key accepted: %v", err)
 	}
 }

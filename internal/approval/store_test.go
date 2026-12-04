@@ -61,7 +61,11 @@ func stores(t *testing.T) map[string][2]Store {
 		sealed[i] = s
 	}
 	memory := NewMemory()
-	return map[string][2]Store{"memory": {memory, memory}, "sqlite": {a, b}, "sqlite-encrypted": sealed}
+	out := map[string][2]Store{"memory": {memory, memory}, "sqlite": {a, b}, "sqlite-encrypted": sealed}
+	if pg, ok := postgresPair(t); ok {
+		out["postgres"] = [2]Store{pg[0], pg[1]}
+	}
+	return out
 }
 
 func TestStoresApprovalAndOnlyOneClaim(t *testing.T) {
@@ -211,4 +215,66 @@ func TestNotificationsAndReconciler(t *testing.T) {
 	if got, _ := store.Get(plan.ID); got.State != Failed {
 		t.Fatalf("reconciler did not settle plan: %s", got.State)
 	}
+}
+
+// TestListKeepsNewestPlans: once a store holds more plans than the limit,
+// listings return the newest ones (oldest first), so review queues never
+// lose fresh plans behind history.
+func TestListKeepsNewestPlans(t *testing.T) {
+	for name, pair := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			store := pair[0]
+			var ids []string
+			for i := range 205 {
+				p, err := store.Create(Plan{Owner: "agent", Tool: "t", Hash: "h", Expires: time.Now().Add(time.Hour), NeedsApproval: true, Quorum: 1, Args: map[string]any{"i": i}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ids = append(ids, p.ID)
+			}
+			plans, err := store.List(Filter{Limit: 200})
+			if err != nil || len(plans) != 200 {
+				t.Fatalf("list: %d %v", len(plans), err)
+			}
+			if plans[0].ID != ids[5] || plans[199].ID != ids[204] {
+				t.Fatalf("got %s..%s, want the newest 200 oldest first", plans[0].ID, plans[199].ID)
+			}
+		})
+	}
+}
+
+// TestMemoryStoreRecyclesFinishedPlans: executed plans leave the memory
+// store a day after expiry, so a long-running gateway never fills it up;
+// plans still awaiting reconciliation stay.
+func TestMemoryStoreRecyclesFinishedPlans(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := NewMemory()
+		var unknown string
+		for i := range capacity {
+			p, err := store.Create(Plan{Owner: "agent", Hash: "h", Expires: time.Now().Add(10 * time.Minute)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Claim(p.ID, "agent", "h"); err != nil {
+				t.Fatal(err)
+			}
+			state := Succeeded
+			if i == 0 {
+				state, unknown = Unknown, p.ID
+			}
+			if err := store.Complete(p.ID, state, "", nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := store.Create(Plan{Owner: "agent", Hash: "h", Expires: time.Now().Add(10 * time.Minute)}); err == nil {
+			t.Fatal("store grew past its capacity")
+		}
+		time.Sleep(25 * time.Hour)
+		if _, err := store.Create(Plan{Owner: "agent", Hash: "h", Expires: time.Now().Add(10 * time.Minute)}); err != nil {
+			t.Fatalf("finished plans were not recycled: %v", err)
+		}
+		if p, err := store.Get(unknown); err != nil || p.State != Unknown {
+			t.Fatalf("unreconciled plan dropped: %v %v", p.State, err)
+		}
+	})
 }

@@ -82,18 +82,23 @@ func (c Chain) Authenticate(ctx context.Context, rawToken string, md map[string]
 	return broker.Principal{}, ErrUnauthenticated
 }
 
-// OIDC validates JWT access tokens against an issuer's JWKS and maps claims
-// to a principal. Only asymmetric algorithms are accepted.
+// OIDC validates JWT access tokens against an issuer's JWKS and maps them
+// to a principal. Only asymmetric algorithms are accepted. Every grant
+// (roles, tenant, environments, namespaces) comes from Groups: the token
+// only says who the caller is and which groups they are in, so a role
+// string the IdP emits is never trusted on its own.
 type OIDC struct {
-	Issuer            string
-	Audience          string
-	JWKSURL           string
-	SubjectClaim      string
-	AgentClaim        string
-	TenantClaim       string
-	RolesClaim        string
-	EnvironmentsClaim string
-	Client            *http.Client
+	Issuer       string
+	Audience     string
+	JWKSURL      string
+	SubjectClaim string
+	AgentClaim   string
+	// GroupsClaim names the IdP groups claim (default "groups"), possibly a
+	// dotted path such as realm_access.roles; Groups maps its values to
+	// grants. A token matching no group is refused.
+	GroupsClaim string
+	Groups      map[string]GroupGrant
+	Client      *http.Client
 
 	mu      sync.Mutex
 	keys    map[string]any
@@ -108,37 +113,19 @@ func (o *OIDC) Authenticate(ctx context.Context, rawToken string, _ map[string]s
 	_, err := jwt.ParseWithClaims(rawToken, claims, func(token *jwt.Token) (any, error) {
 		kid, _ := token.Header["kid"].(string)
 		return o.key(ctx, kid)
-	}, jwt.WithIssuer(o.Issuer), jwt.WithAudience(o.Audience), jwt.WithExpirationRequired(), jwt.WithLeeway(30*time.Second),
+	}, jwt.WithIssuer(o.Issuer), jwt.WithAudience(o.Audience), jwt.WithExpirationRequired(), jwt.WithLeeway(clockSkew),
 		jwt.WithValidMethods([]string{"RS256", "RS384", "RS512", "ES256", "ES384", "PS256"}))
 	if err != nil {
 		return broker.Principal{}, ErrUnauthenticated
 	}
 	claim := func(name, fallback string) string {
-		if name == "" {
-			name = fallback
-		}
-		value, _ := claims[name].(string)
+		value, _ := claimPath(claims, cmp(name, fallback)).(string)
 		return value
 	}
-	list := func(name string) []string {
-		var out []string
-		switch v := claims[name].(type) {
-		case []any:
-			for _, item := range v {
-				if s, ok := item.(string); ok {
-					out = append(out, s)
-				}
-			}
-		case string:
-			out = strings.Fields(v)
-		}
-		return out
-	}
-	p := broker.Principal{Subject: claim(o.SubjectClaim, "sub"), Agent: claim(o.AgentClaim, "azp"), Tenant: claim(o.TenantClaim, "tenant"),
-		Roles:       list(cmp(o.RolesClaim, "roles")),
-		AllowedEnvs: list(cmp(o.EnvironmentsClaim, "environments"))}
-	if p.Subject == "" {
-		return broker.Principal{}, ErrUnauthenticated
+	list := func(name, fallback string) []string { return stringList(claimPath(claims, cmp(name, fallback))) }
+	p := broker.Principal{Subject: claim(o.SubjectClaim, "sub"), Agent: claim(o.AgentClaim, "azp")}
+	if p.Subject == "" || !applyGroups(&p, list(o.GroupsClaim, "groups"), o.Groups) {
+		return broker.Principal{}, ErrUnauthenticated // fail closed: no matching group, no access
 	}
 	if p.Agent == "" {
 		p.Agent = p.Subject
@@ -147,6 +134,83 @@ func (o *OIDC) Authenticate(ctx context.Context, rawToken string, _ map[string]s
 		p.Environment = p.AllowedEnvs[0]
 	}
 	return p, nil
+}
+
+// GroupGrant is what membership of one IdP group grants.
+type GroupGrant struct {
+	Roles, Environments, Namespaces []string
+	Tenant                          string
+}
+
+// applyGroups merges the grants of every configured group the caller is in:
+// roles, environments and namespaces are unions (a "*" namespace means all),
+// and the tenant is that of the first matching group with one, in token
+// order. It reports whether any group matched.
+func applyGroups(p *broker.Principal, groups []string, grants map[string]GroupGrant) bool {
+	matched := false
+	for _, name := range groups {
+		g, ok := grants[name]
+		if !ok {
+			continue
+		}
+		matched = true
+		p.Roles = union(p.Roles, g.Roles)
+		p.AllowedEnvs = union(p.AllowedEnvs, g.Environments)
+		p.AllowedNamespaces = union(p.AllowedNamespaces, g.Namespaces)
+		if p.Tenant == "" {
+			p.Tenant = g.Tenant
+		}
+	}
+	if slices.Contains(p.AllowedNamespaces, "*") {
+		p.AllowedNamespaces = []string{"*"}
+	}
+	return matched
+}
+
+// union appends the values of add not already in base, keeping order.
+func union(base, add []string) []string {
+	for _, v := range add {
+		if !slices.Contains(base, v) {
+			base = append(base, v)
+		}
+	}
+	return base
+}
+
+// claimPath resolves a dotted path such as realm_access.roles inside the
+// token's claims. A claim whose own name contains dots is matched first.
+func claimPath(claims map[string]any, path string) any {
+	if v, ok := claims[path]; ok {
+		return v
+	}
+	var current any = claims
+	for part := range strings.SplitSeq(path, ".") {
+		m, ok := current.(map[string]any)
+		if !ok {
+			return nil
+		}
+		if current, ok = m[part]; !ok {
+			return nil
+		}
+	}
+	return current
+}
+
+// stringList reads a claim that is a JSON string array or a space-separated
+// string (the OAuth scope style).
+func stringList(v any) []string {
+	var out []string
+	switch v := v.(type) {
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok && s != "" {
+				out = append(out, s)
+			}
+		}
+	case string:
+		out = strings.Fields(v)
+	}
+	return out
 }
 
 func cmp(value, fallback string) string {
@@ -161,7 +225,7 @@ func cmp(value, fallback string) string {
 func (o *OIDC) key(ctx context.Context, kid string) (any, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	stale := time.Since(o.fetched) > 10*time.Minute
+	stale := time.Since(o.fetched) > jwksMaxAge
 	if key, ok := o.keys[kid]; ok && !stale {
 		return key, nil
 	}
@@ -186,7 +250,7 @@ func (o *OIDC) client() *http.Client {
 	if o.Client != nil {
 		return o.Client
 	}
-	return &http.Client{Timeout: 10 * time.Second}
+	return &http.Client{Timeout: idpTimeout}
 }
 
 func fetchJWKS(ctx context.Context, client *http.Client, url string) (map[string]any, error) {
@@ -215,7 +279,7 @@ func fetchJWKS(ctx context.Context, client *http.Client, url string) (map[string
 			X5c []string `json:"x5c"`
 		} `json:"keys"`
 	}
-	if err := json.UnmarshalRead(http.MaxBytesReader(nil, resp.Body, 1<<20), &set); err != nil {
+	if err := json.UnmarshalRead(http.MaxBytesReader(nil, resp.Body, maxIdPResponseBytes), &set); err != nil {
 		return nil, err
 	}
 	keys := map[string]any{}
@@ -236,7 +300,9 @@ func fetchJWKS(ctx context.Context, client *http.Client, url string) (map[string
 			if curve == nil {
 				continue
 			}
-			uncompressed := append(append([]byte{4}, leftPad(decode(k.X), (curve.Params().BitSize+7)/8)...), leftPad(decode(k.Y), (curve.Params().BitSize+7)/8)...)
+			uncompressed := append(
+				append([]byte{4}, leftPad(decode(k.X), (curve.Params().BitSize+7)/8)...),
+				leftPad(decode(k.Y), (curve.Params().BitSize+7)/8)...)
 			key, err := ecdsa.ParseUncompressedPublicKey(curve, uncompressed)
 			if err != nil {
 				continue

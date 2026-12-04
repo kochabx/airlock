@@ -21,7 +21,17 @@ func statusCommand() *cobra.Command {
 	c := &cobra.Command{
 		Use: "status", Short: "Show downstream health, circuit breakers, drift pauses and lock version of a running gateway", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			raw, err := apiClient{base: base, tokenEnv: tokenEnv, caFile: caFile, role: "admin"}.call(cmd, http.MethodGet, "/admin/status", nil)
+			raw, err := apiClient{
+				base:     base,
+				tokenEnv: tokenEnv,
+				caFile:   caFile,
+				role:     "admin",
+			}.call(
+				cmd,
+				http.MethodGet,
+				"/admin/status",
+				nil,
+			)
 			if err != nil {
 				return err
 			}
@@ -34,7 +44,13 @@ func statusCommand() *cobra.Command {
 				return err
 			}
 			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "config  %s (loaded %s)\npolicy  %s\n", status.ConfigVersion, status.Loaded.Local().Format(time.DateTime), status.PolicyVersion)
+			fmt.Fprintf(
+				out,
+				"config  %s (loaded %s)\npolicy  %s\n",
+				status.ConfigVersion,
+				status.Loaded.Local().Format(time.DateTime),
+				status.PolicyVersion,
+			)
 			if status.LockFile != "" {
 				fmt.Fprintf(out, "lock    %s sha256:%.12s\n", status.LockFile, status.LockSHA256)
 			}
@@ -59,7 +75,15 @@ func statusCommand() *cobra.Command {
 					continue
 				}
 				lines := s.Stderr.Lines[max(0, len(s.Stderr.Lines)-tail):]
-				fmt.Fprintf(out, "\nstderr %s (last %d of %d kept lines, %d dropped, %d truncated)\n", s.Name, len(lines), len(s.Stderr.Lines), s.Stderr.Dropped, s.Stderr.Truncated)
+				fmt.Fprintf(
+					out,
+					"\nstderr %s (last %d of %d kept lines, %d dropped, %d truncated)\n",
+					s.Name,
+					len(lines),
+					len(s.Stderr.Lines),
+					s.Stderr.Dropped,
+					s.Stderr.Truncated,
+				)
 				for _, l := range lines {
 					fmt.Fprintf(out, "  %s  %s\n", l.Time.Local().Format(time.TimeOnly), l.Line)
 				}
@@ -67,7 +91,8 @@ func statusCommand() *cobra.Command {
 			return nil
 		},
 	}
-	c.Flags().StringVar(&base, "url", os.Getenv("AIRLOCK_URL"), "Gateway management base URL: the adminListen address when set (or AIRLOCK_URL)")
+	c.Flags().
+		StringVar(&base, "url", os.Getenv("AIRLOCK_URL"), "Gateway management base URL: the adminListen address when set (or AIRLOCK_URL)")
 	c.Flags().StringVar(&tokenEnv, "token-env", "AIRLOCK_ADMIN_TOKEN", "Environment variable holding the admin token")
 	c.Flags().StringVar(&caFile, "ca-file", "", "CA bundle for the gateway's TLS certificate")
 	c.Flags().BoolVar(&asJSON, "json", false, "Print the raw JSON response")

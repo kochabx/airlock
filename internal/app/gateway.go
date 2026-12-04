@@ -12,6 +12,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"airlock/internal/accounts"
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/broker"
@@ -33,13 +34,30 @@ const (
 	redisPrefix    = "airlock:"
 	// planExpirySweep is how often plans past their expiry are announced.
 	planExpirySweep = 30 * time.Second
+	// shortTimeout bounds small housekeeping I/O: an alert write, a
+	// metrics server shutdown, a retry pause.
+	shortTimeout = 5 * time.Second
+	// shutdownGrace lets telemetry and stores flush when the gateway stops.
+	shutdownGrace = 10 * time.Second
+	// configPoll is how often configuration files are checked for changes.
+	configPoll = 10 * time.Second
+	// drainSlack is added to a retired upstream's call timeout before it is
+	// stopped; drainMin is the shortest drain.
+	drainSlack = 5 * time.Second
+	drainMin   = 30 * time.Second
+	// checkLeaseTimeout bounds issuing one credential in `airlock check`.
+	checkLeaseTimeout = 20 * time.Second
+	// checkStoreTimeout bounds the state store probes in `airlock check`.
+	checkStoreTimeout = 10 * time.Second
 )
 
 type Gateway struct {
 	Plane  *controlplane.Plane[*runtime]
 	Policy *policy.Engine
 	Plans  approval.Store
-	// TOTP checks reviewers' second factor (nil when no reviewer has one).
+	// Accounts are the users (HTTP mode; nil with the memory store).
+	Accounts *accounts.Store
+	// TOTP checks users' second factor (nil without the account store).
 	TOTP *approval.TOTP
 	// Grants are the JIT access windows (kept in the plan store).
 	Grants approval.GrantStore
@@ -53,7 +71,9 @@ type Gateway struct {
 	Redis     *redis.Client
 	drift     connector.DriftStore
 
-	cfg        controlplane.Config
+	cfg controlplane.Config
+	// assetEnvs are the environments named in the asset inventory.
+	assetEnvs  []string
 	plugins    []plugin.Loaded
 	loader     *policy.Loader
 	hooks      []*plugin.Hook
@@ -105,7 +125,9 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	if err != nil {
 		return nil, err
 	}
-	gw.Plane = controlplane.New(&controlplane.Snapshot[*runtime]{Value: initial, Version: initial.catalog.Version(), Loaded: time.Now()})
+	gw.Plane = controlplane.New(
+		&controlplane.Snapshot[*runtime]{Value: initial, Version: initial.catalog.Version(), Loaded: time.Now()},
+	)
 	gw.Plane.Logger = logger
 	gw.Plane.Build = gw.rebuild
 	gw.Plane.OnDiscard = func(s *controlplane.Snapshot[*runtime]) { gw.discard(s.Value) }
@@ -117,6 +139,9 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 		return nil, err
 	}
 	gw.Secrets = &secrets.Broker{Env: cfg.Secrets.Env, Exec: cfg.Secrets.Exec}
+	if gw.Secrets.OAuth, err = oauthCredentials(cfg.Secrets.OAuth, controlplane.SecretString.Reveal); err != nil {
+		return nil, err
+	}
 	if v := cfg.Secrets.Vault; v != nil {
 		token, err := v.Token.Reveal()
 		if err != nil {
@@ -130,6 +155,7 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	if err != nil {
 		return nil, err
 	}
+	gw.assetEnvs = inventory.Environments()
 
 	sinks := audit.Sinks{sink}
 	var postCall []egress.PostCallHook
@@ -166,7 +192,7 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 		limiter = connector.RedisLimiter{Client: gw.Redis, Prefix: redisPrefix}
 		counter = connector.RedisCounter{Client: gw.Redis, Prefix: redisPrefix}
 	}
-	view := func() exports.View { return gw.rt().catalog }
+	view := func(ctx context.Context) exports.View { return gw.callRuntime(ctx).catalog }
 	var custom []egress.CustomRule
 	for _, r := range cfg.Egress.CustomRules {
 		custom = append(custom, egress.CustomRule{Name: r.Name, Pattern: r.Pattern, Profile: r.Profile})
@@ -176,7 +202,7 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 		return nil, err
 	}
 	gw.egress = egress.Processor{Limits: gw.limits, Hooks: postCall, Salts: gw.Salts, Tuning: tuning}
-	middlewares := []broker.Middleware{audit.TelemetryMiddleware(calls)}
+	middlewares := []broker.Middleware{gw.pinRuntime, audit.TelemetryMiddleware(calls)}
 	if fr := cfg.Audit.FlightRecorder; fr != nil {
 		recorder, err := audit.StartFlightRecorder(fr.Directory, time.Duration(fr.LatencyMS)*time.Millisecond, logger)
 		if err != nil {
@@ -185,25 +211,45 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 		gw.stops = append(gw.stops, recorder.Stop)
 		middlewares = append(middlewares, recorder.Middleware())
 	}
-	gw.Pipeline = broker.NewPipeline(gw.terminal, append(middlewares,
-		audit.Middleware(sink, cfg.AuditFailure, logger),
+	gw.Pipeline = broker.NewPipeline(gw.terminal, append(
+		middlewares,
+		audit.Middleware(sink, cfg.Audit.Failure, logger),
 		// Coarse quotas run before any parsing, policy or database work, so a
 		// flood of requests cannot amplify into AST, OPA or plan-store load.
-		connector.QuotaMiddleware(limiter, connector.Quotas{PerPrincipal: cfg.Limits.PerPrincipal, PerTenant: cfg.Limits.PerTenant, Global: cfg.Limits.Global}),
+		connector.QuotaMiddleware(
+			limiter,
+			connector.Quotas{
+				PerPrincipal: cfg.Limits.PerPrincipal,
+				PerTenant:    cfg.Limits.PerTenant,
+				Global:       cfg.Limits.Global,
+			},
+		),
 		approval.Load(gw.Plans),
 		exports.Middleware(view),
 		// Per-tool quotas need the resolved binding.
 		connector.QuotaMiddleware(limiter, connector.Quotas{PerTool: gw.toolRate}),
 		// Loop protection keys on the tool and its arguments.
-		connector.LoopGuard(counter, connector.LoopLimits{MaxCallsPerSession: cfg.Limits.MaxCallsPerSession, RepeatFailureLimit: cfg.Limits.RepeatFailureLimit}),
+		connector.LoopGuard(
+			counter,
+			connector.LoopLimits{
+				MaxCallsPerSession: cfg.Limits.MaxCallsPerSession,
+				RepeatFailureLimit: cfg.Limits.RepeatFailureLimit,
+			},
+		),
 		canonicalizer.Middleware(canonicalizer.Canonicalizer{Inventory: inventory}),
+		// Policy sees the session's recent calls (input.facts.history), so
+		// it can stop toxic flows such as a write after a secret was read.
+		(&policy.History{}).Middleware(),
 		policy.Middleware(gw.Policy, gw.revalidate),
 		// An active access window waives single approvals and forces forensics.
 		approval.JIT(gw.Grants),
 		audit.ForensicsMiddleware(forensics),
 		approval.Gate(gw.Plans, audit.Intent(sink), gw.dryRun),
 		egress.Middleware(gw.egress),
-		connector.ResilienceMiddleware(gw.control),
+		// Identical in-flight reads share one downstream request; with
+		// cacheSeconds the raw result is reused. Egress still runs per call.
+		gw.cacheReads,
+		connector.ResilienceMiddleware(gw.callControl),
 	)...)
 	gw.Plane.OnSwap = append(gw.Plane.OnSwap, func(ctx context.Context, next *controlplane.Snapshot[*runtime]) error {
 		if err := gw.loader.Load(ctx); err != nil {
@@ -273,7 +319,16 @@ func (gw *Gateway) Close() error {
 // Server exposes the gateway to MCP clients.
 func (gw *Gateway) Server(logger *slog.Logger) *ingress.Server {
 	hasWrites := gw.rt().catalog.HasWrites()
-	s := ingress.NewServer(gw.Pipeline, func() broker.CapabilityCatalog { return gw.rt().catalog }, gw.Principal, hasWrites, logger)
+	s := ingress.NewServer(
+		gw.Pipeline,
+		func() broker.CapabilityCatalog { return gw.rt().catalog },
+		gw.Principal,
+		hasWrites,
+		logger,
+	)
+	if t := gw.cfg.ToolSearch; t != nil && t.Enabled {
+		s.Search = &ingress.ToolSearch{AlwaysList: t.AlwaysList, MaxResults: t.MaxResults}
+	}
 	s.Sync(gw.promptArguments)
 	s.OnSessionEnd = func(session string) { _ = gw.Salts.Forget(context.Background(), session) }
 	gw.servers = append(gw.servers, s)
@@ -281,7 +336,13 @@ func (gw *Gateway) Server(logger *slog.Logger) *ingress.Server {
 }
 
 // Run serves one MCP client over transport, typically stdio.
-func Run(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *slog.Logger, transport mcp.Transport) (err error) {
+func Run(
+	ctx context.Context,
+	cfg controlplane.Config,
+	sink audit.Sink,
+	logger *slog.Logger,
+	transport mcp.Transport,
+) (err error) {
 	gw, err := New(ctx, cfg, sink, logger)
 	if err != nil {
 		return err
@@ -297,4 +358,37 @@ func CheckPlugins(ctx context.Context, cfg controlplane.Config, sink audit.Sink,
 		return err
 	}
 	return gw.Close()
+}
+
+// oauthCredentials builds the oauth:<name> token sources; reveal resolves
+// client secrets (strictly when serving, leniently for `airlock check`).
+func oauthCredentials(
+	configured map[string]controlplane.OAuthCredential,
+	reveal func(controlplane.SecretString) (string, error),
+) (map[string]*secrets.OAuth, error) {
+	out := map[string]*secrets.OAuth{}
+	for name, o := range configured {
+		client, err := secrets.NewOAuthClient(o.CAFile)
+		if err != nil {
+			return nil, fmt.Errorf("secrets.oauth.%s: %w", name, err)
+		}
+		secret := ""
+		if !o.ClientSecret.IsZero() {
+			if secret, err = reveal(o.ClientSecret); err != nil {
+				return nil, fmt.Errorf("secrets.oauth.%s.clientSecret: %w", name, err)
+			}
+		}
+		out[name] = &secrets.OAuth{
+			TokenURL:         o.TokenURL,
+			ClientID:         o.ClientID,
+			ClientSecret:     secret,
+			SubjectTokenFile: o.SubjectTokenFile,
+			SubjectTokenType: o.SubjectTokenType,
+			Audience:         o.Audience,
+			Resource:         o.Resource,
+			Scope:            o.Scope,
+			Client:           client,
+		}
+	}
+	return out, nil
 }

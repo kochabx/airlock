@@ -35,7 +35,9 @@ func auditCommand() *cobra.Command {
 	root.AddCommand(auditQueryCommand())
 	var privateKeyFile string
 	decrypt := &cobra.Command{
-		Use: "decrypt <forensics.jsonl> [trace-id]", Short: "Decrypt forensic records with the offline private key", Args: cobra.RangeArgs(1, 2),
+		Use:   "decrypt <forensics.jsonl> [trace-id]",
+		Short: "Decrypt forensic records with the offline private key",
+		Args:  cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			key, err := os.ReadFile(privateKeyFile)
 			if err != nil {
@@ -72,7 +74,10 @@ func auditCommand() *cobra.Command {
 			if err := os.WriteFile(filepath.Join(outDir, "forensics.key"), []byte(private+"\n"), 0o600); err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "wrote forensics.pub (configure audit.forensics_public_key_file) and forensics.key (keep offline)\n")
+			_, err = fmt.Fprintf(
+				cmd.OutOrStdout(),
+				"wrote forensics.pub (configure audit.forensics_public_key_file) and forensics.key (keep offline)\n",
+			)
 			return err
 		},
 	}
@@ -114,7 +119,18 @@ func auditQueryCommand() *cobra.Command {
 					_, err := fmt.Fprintf(out, "%s\n", raw)
 					return err
 				}
-				_, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", e.Time.Local().Format(time.DateTime), e.TraceID, e.Principal, e.Tool, e.Decision, e.Reason, e.Result, e.PlanID)
+				_, err := fmt.Fprintf(
+					w,
+					"%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+					e.Time.Local().Format(time.DateTime),
+					e.TraceID,
+					e.Principal,
+					e.Tool,
+					e.Decision,
+					e.Reason,
+					e.Result,
+					e.PlanID,
+				)
 				return err
 			})
 			if err != nil {

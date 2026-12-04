@@ -10,6 +10,59 @@
 <script src="/ui/app.js" defer></script>
 </head>
 <body>
+<div id="auth" class="auth" hidden>
+  <div class="auth-card">
+    <div class="auth-brand">
+      <div class="logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2.5 4 5.5v6.2c0 4.7 3.3 8.6 8 9.8 4.7-1.2 8-5.1 8-9.8V5.5l-8-3Z"/><path class="logo-check" d="m8.5 12 2.5 2.5 4.5-5"/></svg></div>
+      <span>airlock</span>
+    </div>
+    <h1 id="auth-title">登录</h1>
+    <p id="auth-sub" class="hint"></p>
+    <p id="auth-error" class="auth-error" role="alert" hidden></p>
+
+    <form id="auth-setup" class="form-stack" hidden>
+      <label class="field">初始化令牌 <input id="setup-token" autocomplete="off" spellcheck="false" placeholder="见网关启动日志 setupToken" required></label>
+      <label class="field">管理员用户名 <input id="setup-user" autocomplete="username" maxlength="128" required></label>
+      <label class="field">密码 <input id="setup-password" type="password" autocomplete="new-password" minlength="10" maxlength="72" required></label>
+      <label class="field">确认密码 <input id="setup-confirm" type="password" autocomplete="new-password" minlength="10" maxlength="72" required></label>
+      <button type="submit" class="lg">创建管理员</button>
+    </form>
+
+    <form id="auth-login" class="form-stack" hidden>
+      <label class="field">用户名 <input id="login-user" autocomplete="username" maxlength="128" required></label>
+      <label class="field">密码 <input id="login-password" type="password" autocomplete="current-password" maxlength="256" required></label>
+      <button type="submit" class="lg">登录</button>
+      <div id="auth-sso" class="auth-sso" hidden>
+        <span class="auth-or">或</span>
+        <a class="button secondary lg" href="/ui/auth/login">使用 SSO 登录</a>
+      </div>
+    </form>
+
+    <form id="auth-change" class="form-stack" hidden>
+      <label class="field">新密码 <input id="change-password" type="password" autocomplete="new-password" minlength="10" maxlength="72" required></label>
+      <label class="field">确认新密码 <input id="change-confirm" type="password" autocomplete="new-password" minlength="10" maxlength="72" required></label>
+      <button type="submit" class="lg">设置密码</button>
+    </form>
+
+    <div id="auth-enroll" class="form-stack" hidden>
+      <div class="enroll">
+        <img id="enroll-qr" alt="TOTP 二维码" width="176" height="176">
+        <div class="enroll-text">
+          <p class="hint">用 Google Authenticator、1Password 等验证器扫描二维码；无法扫描时手动输入密钥：</p>
+          <code id="enroll-secret" class="enroll-secret"></code>
+          <p class="hint">账户 <b id="enroll-account"></b></p>
+        </div>
+      </div>
+    </div>
+
+    <form id="auth-totp" class="form-stack" hidden>
+      <label class="field">6 位验证码 <input id="totp-code" class="otp auth-otp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></label>
+      <button type="submit" class="lg">验证</button>
+    </form>
+
+    <button id="auth-restart" type="button" class="ghost auth-restart" hidden>换一个账号登录</button>
+  </div>
+</div>
 <aside class="sidebar">
   <div class="brand">
     <div class="logo" aria-hidden="true">
@@ -19,7 +72,7 @@
   </div>
   <nav id="tabs" aria-label="控制台">
     <span id="nav-indicator" class="nav-indicator" aria-hidden="true"></span>
-    <button data-tab="approvals" class="active">
+    <button data-tab="approvals" data-role="approver" class="active">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg>
       <span>审批中心</span><span id="pending-count" class="nav-count" hidden></span>
     </button>
@@ -27,15 +80,15 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
       <span>JIT 窗口</span>
     </button>
-    <button data-tab="status" class="group-start">
+    <button data-tab="status" data-role="admin" class="group-start">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
       <span>运行观测</span>
     </button>
-    <button data-tab="audit">
+    <button data-tab="audit" data-role="admin">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
       <span>审计检索</span>
     </button>
-    <button data-tab="config" class="group-start">
+    <button data-tab="config" data-role="admin" class="group-start">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
       <span>配置与插件</span>
     </button>
@@ -43,11 +96,19 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 6-6 6 6 6M16 6l6 6-6 6"/></svg>
       <span>YAML 生成</span>
     </button>
+    <button data-tab="account" class="group-start">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>
+      <span>我的账号</span>
+    </button>
+    <button data-tab="users" data-role="admin">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c1.2-3.4 3.7-5 6.5-5s5.3 1.6 6.5 5M16 4.5a3.5 3.5 0 0 1 0 7M18 15c1.8.6 3 2.2 3.5 5"/></svg>
+      <span>用户</span>
+    </button>
   </nav>
   <button id="gw-card" class="gw-card" type="button" title="查看运行观测">
     <span class="gw-top"><span>网关状态</span><span id="gw-live" class="live unknown"><i></i><span id="gw-state">未连接</span></span></span>
     <span id="gw-bars" class="gw-bars" aria-hidden="true"></span>
-    <span class="gw-meta"><span id="gw-health">需 Admin 令牌</span><span id="gw-version" class="mono"></span></span>
+    <span class="gw-meta"><span id="gw-health">需要 admin 角色</span><span id="gw-version" class="mono"></span></span>
   </button>
 </aside>
 
@@ -60,27 +121,10 @@
       <kbd id="search-key">⌘K</kbd>
     </label>
     <div class="topbar-actions">
-      <div id="sso" hidden>
-        <span id="sso-user" class="user-chip"><span id="sso-avatar" class="avatar"></span><span class="user-text"><b id="sso-name"></b><small id="sso-roles"></small></span></span>
-        <a id="sso-login" class="button" href="/ui/auth/login" hidden>SSO 登录</a>
-        <button id="sso-logout" class="ghost" hidden>退出</button>
+      <div id="me" hidden>
+        <span class="user-chip"><span id="me-avatar" class="avatar"></span><span class="user-text"><b id="me-name"></b><small id="me-roles"></small></span></span>
+        <button id="logout" class="ghost">退出</button>
       </div>
-      <details id="tokens" class="popover">
-        <summary class="button secondary">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3"/></svg>
-          <span>令牌</span>
-        </summary>
-        <div class="popover-panel">
-          <h3>API 令牌</h3>
-          <label class="field">Reviewer Token <input id="reviewer-token" type="password" autocomplete="off" placeholder="审批人令牌"></label>
-          <label class="field">Admin Token <input id="admin-token" type="password" autocomplete="off" placeholder="管理员令牌"></label>
-          <div class="row-actions">
-            <button id="clear-tokens" class="ghost">清除</button>
-            <button id="save-tokens">保存到本标签页</button>
-          </div>
-          <p class="hint">令牌只保存在本标签页的 sessionStorage 中，关闭标签页即失效。已通过 SSO 登录时无需填写：会话保存在浏览器无法读取的加密 HttpOnly Cookie 中。</p>
-        </div>
-      </details>
     </div>
   </header>
 
@@ -146,27 +190,44 @@
       <div class="page-head">
         <div>
           <h1>JIT 窗口</h1>
-          <p>限时访问窗口：申请后需另一名审批人批准，到期自动收回。</p>
+          <p>为自己申请限时写窗口：另一名审批人批准后生效，到期自动收回。</p>
         </div>
         <div class="toolbar">
-          <input id="grant-totp" class="otp small" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="审批 TOTP" aria-label="审批 TOTP">
           <button id="load-grants" class="secondary">刷新</button>
         </div>
       </div>
-      <div class="card table-card">
-        <table><thead><tr><th>窗口</th><th>主体</th><th>环境</th><th>范围</th><th>状态</th><th>操作</th></tr></thead><tbody id="grant-list"></tbody></table>
-      </div>
       <div class="card">
-        <div class="card-head"><h2>申请窗口</h2></div>
-        <div class="form-grid">
-          <label class="field">主体 <input id="grant-subject" maxlength="128" placeholder="sre-agent"></label>
-          <label class="field">环境 <input id="grant-env" maxlength="64" placeholder="production"></label>
-          <label class="field">时长（秒） <input id="grant-ttl" type="number" min="60" max="86400" value="3600"></label>
-          <label class="field">命名空间（逗号分隔） <input id="grant-namespaces" placeholder="orders, payments"></label>
-          <label class="field">Upstream（逗号分隔） <input id="grant-upstreams" placeholder="k8s-prod"></label>
-          <label class="field">理由 <input id="grant-reason" maxlength="500" placeholder="INC-1234 排障"></label>
+        <div class="card-head">
+          <h2>申请窗口</h2>
+          <span class="hint">申请人 <b id="grant-me" class="mono">—</b></span>
         </div>
-        <div class="card-foot"><button id="request-grant">提交申请</button></div>
+        <p id="grant-signin" class="hint">窗口只能为自己申请；Agent 用你签发的 API Token 调用 MCP 工具 <code>gateway.request_access</code>，同样以你的身份申请。</p>
+        <div id="grant-form" hidden>
+          <div class="form-grid">
+            <label class="field">环境 <select id="grant-env" data-dynamic></select></label>
+            <label class="field">时长 <select id="grant-ttl" data-dynamic></select></label>
+            <label class="field">理由 <input id="grant-reason" maxlength="500" placeholder="INC-1234 排障"></label>
+          </div>
+          <div class="field choice-field">Upstream <div id="grant-upstreams" class="choices" role="group" aria-label="Upstream"></div></div>
+          <div class="field choice-field">命名空间
+            <div id="grant-namespaces" class="choices" role="group" aria-label="命名空间"></div>
+            <input id="grant-ns-input" list="grant-ns-list" placeholder="orders, payments" hidden>
+            <datalist id="grant-ns-list"></datalist>
+            <span id="grant-ns-hint" class="hint"></span>
+          </div>
+          <div class="card-foot"><span id="grant-empty" class="hint" role="status"></span><button id="request-grant" disabled>提交申请</button></div>
+        </div>
+      </div>
+      <div class="card table-card">
+        <div class="card-head"><h2>我的窗口</h2></div>
+        <table><thead><tr><th>窗口</th><th>环境</th><th>范围</th><th>状态</th><th>到期</th><th>操作</th></tr></thead><tbody id="my-grant-list"></tbody></table>
+      </div>
+      <div id="grant-review" class="card table-card" hidden>
+        <div class="card-head">
+          <h2>审批</h2>
+          <input id="grant-totp" class="otp small" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="审批 TOTP" aria-label="审批 TOTP">
+        </div>
+        <table><thead><tr><th>窗口</th><th>主体</th><th>环境</th><th>范围</th><th>状态</th><th>操作</th></tr></thead><tbody id="grant-list"></tbody></table>
       </div>
     </section>
 
@@ -177,9 +238,10 @@
           <p id="status-meta">上游健康、熔断、描述漂移暂停与 stdio 脱敏 stderr。</p>
         </div>
         <div class="toolbar">
-          <button id="status-live" class="live-toggle on" type="button" aria-pressed="true" title="每 5 秒自动刷新"><i aria-hidden="true"></i><span>实时</span></button>
-          <span id="status-updated" class="hint"></span>
-          <button id="load-status" class="secondary">刷新</button>
+          <div class="live-group">
+            <button id="status-live" class="live-toggle on" type="button" aria-pressed="true" title="每 5 秒自动刷新，点击暂停"><i aria-hidden="true"></i><span id="status-live-label">实时</span><span id="status-updated"></span></button>
+            <button id="load-status" class="ghost icon-button" type="button" title="立即刷新" aria-label="立即刷新"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>
+          </div>
         </div>
       </div>
       <div class="card table-card">
@@ -261,7 +323,7 @@
             </div>
             <label class="field">match（逗号分隔） <input id="gen-rule-match" value="pods_get, pods_list"></label>
             <div class="form-pair">
-              <label class="field">risk <select id="gen-rule-risk"><option>read</option><option>write</option><option>unknown</option></select></label>
+              <label class="field">access <select id="gen-rule-access"><option>read</option><option>write</option><option>deny</option></select></label>
               <label class="field">scope <select id="gen-rule-scope"><option>namespace</option><option>upstream</option></select></label>
             </div>
             <label class="field">roles（逗号分隔） <input id="gen-rule-roles" value="sre, dev"></label>
@@ -282,6 +344,90 @@
             <pre id="gen-exports" class="code"></pre>
           </div>
         </div>
+      </div>
+    </section>
+    <section id="account" class="tab" data-title="我的账号" hidden>
+      <div class="page-head">
+        <div>
+          <h1>我的账号</h1>
+          <p>API Token 以你的身份调用 <code>/mcp</code> 和管理 API，继承你的角色、环境和命名空间；JIT 窗口对它同样生效。</p>
+        </div>
+      </div>
+      <div class="columns account-columns">
+        <div class="card">
+          <div class="card-head"><h2>资料</h2><span id="acct-source" class="badge badge-neutral"></span></div>
+          <dl id="acct-profile" class="kv"></dl>
+          <div id="acct-password" hidden>
+            <div class="card-head spaced"><h2>修改密码</h2></div>
+            <form id="password-form" class="form-stack">
+              <label class="field">当前密码 <input id="pw-current" type="password" autocomplete="current-password" required></label>
+              <label class="field">新密码 <input id="pw-new" type="password" autocomplete="new-password" minlength="10" maxlength="72" required></label>
+              <label class="field">确认新密码 <input id="pw-confirm" type="password" autocomplete="new-password" minlength="10" maxlength="72" required></label>
+              <p class="hint">至少 10 个字符。修改后其他已登录的会话会退出。</p>
+              <div class="row-actions"><button type="submit">修改密码</button></div>
+            </form>
+          </div>
+          <p id="acct-sso-hint" class="hint spaced-hint" hidden>SSO 账号的密码在身份提供方修改；角色和环境按 <code>oidc.groups</code> 在每次登录时更新。</p>
+        </div>
+        <div class="output-stack">
+          <div class="card">
+            <div class="card-head"><h2>签发 API Token</h2></div>
+            <form id="token-form" class="token-form">
+              <label class="field">名称 <input id="token-name" maxlength="64" placeholder="ci-agent" required></label>
+              <label class="field">有效期 <select id="token-ttl"><option value="30">30 天</option><option value="90" selected>90 天</option><option value="180">180 天</option><option value="366">1 年</option><option value="0">不过期</option></select></label>
+              <button type="submit">签发</button>
+            </form>
+            <p class="hint">名称会作为 Agent 名记入审计，建议用调用方的名字。</p>
+            <div id="token-secret" class="secret" hidden>
+              <div class="secret-head"><b>新令牌</b><span class="hint">只显示这一次，请立即保存</span></div>
+              <div class="secret-row"><code id="token-secret-value"></code><button id="token-copy" type="button" class="secondary">复制</button></div>
+            </div>
+          </div>
+          <div class="card table-card">
+            <div class="card-head"><h2>我的令牌</h2></div>
+            <table><thead><tr><th>名称</th><th>创建</th><th>到期</th><th>最近使用</th><th>状态</th><th></th></tr></thead><tbody id="my-tokens"></tbody></table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="users" class="tab" data-title="用户" hidden>
+      <div class="page-head">
+        <div>
+          <h1>用户</h1>
+          <p>创建本地用户并分配角色、环境和命名空间；重置密码会生成临时密码，对方下次登录时必须修改。SSO 用户的授权来自 <code>oidc.groups</code>，此处只读。</p>
+        </div>
+        <div class="toolbar"><button id="load-users" class="secondary">刷新</button><button id="new-user">新建用户</button></div>
+      </div>
+      <div id="user-editor" class="card" hidden>
+        <div class="card-head"><h2 id="user-editor-title">新建用户</h2><button id="user-cancel" type="button" class="ghost">取消</button></div>
+        <form id="user-form">
+          <div class="form-grid">
+            <label class="field">用户名 <input id="user-name" maxlength="128" autocomplete="off" required></label>
+            <label class="field">租户 <input id="user-tenant" maxlength="128" placeholder="可选"></label>
+            <label class="field">飞书 open_id <input id="user-lark" maxlength="128" placeholder="ou_…（接收审批卡片）"></label>
+          </div>
+          <div class="field choice-field">角色 <div id="user-roles" class="choices" role="group" aria-label="角色"></div></div>
+          <div class="field choice-field">环境 <div id="user-envs" class="choices" role="group" aria-label="环境"></div></div>
+          <div class="field choice-field">命名空间 <div id="user-namespaces" class="choices" role="group" aria-label="命名空间"></div><span class="hint">不选或选 * 表示不限制命名空间。</span></div>
+          <div class="form-grid choice-field">
+            <label class="field wide">mTLS 证书 CN（逗号分隔） <input id="user-certs" placeholder="sre-agent.prod"></label>
+            <label class="choice toggle"><input id="user-disabled" type="checkbox"><span>禁用</span></label>
+          </div>
+          <p id="user-oidc-hint" class="hint" hidden>SSO 用户：角色、租户、环境和命名空间来自 oidc.groups，只能修改证书 CN、飞书 open_id 和禁用状态。</p>
+          <div class="card-foot"><button id="user-save" type="submit">保存</button></div>
+        </form>
+      </div>
+      <div id="user-secret" class="card secret" hidden>
+        <div class="secret-head"><b id="user-secret-title">临时密码</b><span class="hint">只显示这一次；对方用它登录后必须修改密码并绑定 TOTP</span></div>
+        <div class="secret-row"><code id="user-secret-value"></code><button id="user-secret-copy" type="button" class="secondary">复制</button></div>
+      </div>
+      <div class="card table-card">
+        <table><thead><tr><th>用户</th><th>来源</th><th>角色</th><th>环境</th><th>TOTP</th><th>状态</th><th>操作</th></tr></thead><tbody id="user-list"></tbody></table>
+      </div>
+      <div class="card table-card">
+        <div class="card-head"><h2>全部 API Token</h2></div>
+        <table><thead><tr><th>属主</th><th>名称</th><th>创建</th><th>到期</th><th>最近使用</th><th>状态</th><th></th></tr></thead><tbody id="all-tokens"></tbody></table>
       </div>
     </section>
   </main>

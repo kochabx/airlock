@@ -21,7 +21,7 @@ func TestProgressRelay(t *testing.T) {
     description: A long job.
     upstream: ops
     tool: slow_job
-    risk: read
+    access: read
     scope: upstream
     inputSchema: {type: object, additionalProperties: false}
 `)
@@ -60,7 +60,7 @@ func TestProgressRelay(t *testing.T) {
 		if u.ProgressToken != "client-token-7" || u.Total != 3 {
 			t.Errorf("update %d not addressed to the caller's token: %+v", i, u)
 		}
-		for _, bad := range []string{"hunter2", "\x1b", "‮", "\n"} {
+		for _, bad := range []string{"hunter2", "\x1b", "\u202e", "\n"} {
 			if strings.Contains(u.Message, bad) {
 				t.Errorf("update %d leaked %q: %q", i, bad, u.Message)
 			}

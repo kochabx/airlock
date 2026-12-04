@@ -13,7 +13,7 @@ import (
 func jitCall(subject, env, namespace string) *broker.Call {
 	return &broker.Call{
 		Principal: broker.Principal{Subject: subject, Environment: env},
-		Binding:   broker.BindingMeta{Name: "k8s.scale", Risk: broker.RiskWrite, Connector: "k8s-prod"},
+		Binding:   broker.BindingMeta{Name: "k8s.scale", Access: broker.AccessWrite, Connector: "k8s-prod"},
 		Facts:     map[string]any{"k8s": map[string]any{"namespace": namespace}},
 		Decision:  broker.Decision{Kind: broker.DecisionRequireApproval, Obligations: broker.Obligations{ApproverRoles: []string{"sre"}}},
 	}
@@ -25,28 +25,39 @@ func grantStores(t *testing.T) map[string]GrantStore {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { sqlite.Close() })
-	return map[string]GrantStore{"memory": NewMemory(), "sqlite": sqlite}
+	out := map[string]GrantStore{"memory": NewMemory(), "sqlite": sqlite}
+	if pg, ok := postgresPair(t); ok {
+		out["postgres"] = pg[0]
+	}
+	return out
 }
 
 func TestJITWindowLifecycle(t *testing.T) {
 	for name, store := range grantStores(t) {
 		t.Run(name, func(t *testing.T) {
 			key := []byte("12345678901234567890")
-			desk := GrantDesk{Store: store, TOTP: &TOTP{Secrets: map[string][]byte{"bob": key}, Require: true, Replay: &MemoryReplay{}}}
+			desk := GrantDesk{
+				Store: store, TOTP: &TOTP{Lookup: func(_ context.Context, subject string) ([]byte, error) {
+					return map[string][]byte{"bob": key}[subject], nil
+				}, Replay: &MemoryReplay{}},
+				Options: openOptions,
+			}
 			alice := broker.Principal{Subject: "alice", Roles: []string{"sre"}}
 			bob := broker.Principal{Subject: "bob", Roles: []string{"sre", JITApproverRole}}
-			request := broker.GrantRequest{Subject: "sre-bot", Environment: "production", Namespaces: []string{"orders"}, TTLSeconds: 3600, Reason: "INC-42"}
+			bot := broker.Principal{Subject: "sre-bot"}
+			request := broker.GrantRequest{Environment: "production", Namespaces: []string{"orders"}, TTLSeconds: 3600, Reason: "INC-42"}
 
 			for name, bad := range map[string]broker.GrantRequest{
-				"no scope":  {Subject: "sre-bot", Environment: "production", TTLSeconds: 3600, Reason: "x"},
-				"no reason": {Subject: "sre-bot", Environment: "production", Namespaces: []string{"orders"}, TTLSeconds: 3600},
-				"ttl long":  {Subject: "sre-bot", Environment: "production", Namespaces: []string{"orders"}, TTLSeconds: 5 * 3600, Reason: "x"},
+				"no scope":  {Environment: "production", TTLSeconds: 3600, Reason: "x"},
+				"no reason": {Environment: "production", Namespaces: []string{"orders"}, TTLSeconds: 3600},
+				"ttl long":  {Environment: "production", Namespaces: []string{"orders"}, TTLSeconds: 5 * 3600, Reason: "x"},
 			} {
-				if _, err := desk.RequestGrant(t.Context(), bad, alice); err == nil {
+				if _, err := desk.RequestGrant(t.Context(), bad, bot); err == nil {
 					t.Errorf("%s accepted", name)
 				}
 			}
-			id, err := desk.RequestGrant(t.Context(), request, alice)
+			// The window is the requester's own, whoever asks.
+			id, err := desk.RequestGrant(t.Context(), request, bot)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -69,6 +80,9 @@ func TestJITWindowLifecycle(t *testing.T) {
 				t.Fatalf("wrong TOTP: %v", err)
 			}
 			self, _ := desk.RequestGrant(t.Context(), request, bob)
+			if mine, _ := desk.MyGrants(t.Context(), bob); len(mine) != 1 || mine[0].(Grant).Subject != "bob" {
+				t.Fatalf("own windows: %+v", mine)
+			}
 			if err := desk.ApproveGrant(t.Context(), self, bob, TOTPCode(key, time.Now().Unix()/30-1)); !errors.Is(err, broker.ErrReviewDenied) {
 				t.Fatalf("requester approved own window: %v", err)
 			}
@@ -110,9 +124,16 @@ func TestJITWindowLifecycle(t *testing.T) {
 			if err := desk.RevokeGrant(t.Context(), id, alice); !errors.Is(err, broker.ErrPlanConflict) {
 				t.Fatalf("double revoke: %v", err)
 			}
+			// A requester withdraws only its own windows.
+			if err := desk.WithdrawGrant(t.Context(), self, bot); !errors.Is(err, broker.ErrPlanNotFound) {
+				t.Fatalf("withdrew someone else's window: %v", err)
+			}
+			if err := desk.WithdrawGrant(t.Context(), self, bob); err != nil {
+				t.Fatalf("withdraw own window: %v", err)
+			}
 			// An expired window ends by itself.
 			g, _ := store.UpdateGrant(self, func(g *Grant) error { g.State, g.Expires = GrantActive, time.Now().Add(-time.Second); return nil })
-			if g.Covers(jitCall("sre-bot", "production", "orders"), time.Now()) {
+			if g.Covers(jitCall("bob", "production", "orders"), time.Now()) {
 				t.Fatal("expired window covers calls")
 			}
 		})
@@ -128,5 +149,50 @@ func TestJITServerScope(t *testing.T) {
 	call.Facts["route"] = map[string]any{"upstream": "k8s-dev", "environment": "production"}
 	if g.Covers(call, time.Now()) {
 		t.Fatal("routed call to another server matched")
+	}
+}
+
+// openOptions offers production and staging, the k8s-prod upstream and any
+// namespace.
+func openOptions(broker.Principal) broker.GrantOptions {
+	return broker.GrantOptions{
+		Environments: []string{"production", "staging"}, Upstreams: []string{"k8s-prod"},
+		Namespaces: []string{"orders"}, NamespacesOpen: true, MaxTTLSeconds: 14400,
+	}
+}
+
+func TestJITRequestStaysWithinOptions(t *testing.T) {
+	limited := func(broker.Principal) broker.GrantOptions {
+		return broker.GrantOptions{Environments: []string{"staging"}, Upstreams: []string{"k8s-prod"}, Namespaces: []string{"orders"}}
+	}
+	ok := broker.GrantRequest{Environment: "staging", Namespaces: []string{"orders"}, Upstreams: []string{"k8s-prod"}, TTLSeconds: 600, Reason: "x"}
+	dev := broker.Principal{Subject: "dev"}
+	for name, c := range map[string]struct {
+		options func(broker.Principal) broker.GrantOptions
+		change  func(*broker.GrantRequest)
+		ok      bool
+	}{
+		"within options":       {limited, func(*broker.GrantRequest) {}, true},
+		"other environment":    {limited, func(r *broker.GrantRequest) { r.Environment = "production" }, false},
+		"other upstream":       {limited, func(r *broker.GrantRequest) { r.Upstreams = []string{"db"} }, false},
+		"other namespace":      {limited, func(r *broker.GrantRequest) { r.Namespaces = []string{"payments"} }, false},
+		"open namespace":       {openOptions, func(r *broker.GrantRequest) { r.Namespaces = []string{"payments"} }, true},
+		"invalid namespace":    {openOptions, func(r *broker.GrantRequest) { r.Namespaces = []string{"Kube_System"} }, false},
+		"no options":           {nil, func(*broker.GrantRequest) {}, false},
+		"ttl over the options": {openOptions, func(r *broker.GrantRequest) { r.Environment, r.TTLSeconds = "production", 20000 }, false},
+	} {
+		desk := GrantDesk{Store: NewMemory(), Options: c.options}
+		request := ok
+		c.change(&request)
+		id, err := desk.RequestGrant(t.Context(), request, dev)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: err = %v", name, err)
+			continue
+		}
+		if err == nil {
+			if g, _ := desk.Store.GetGrant(id); g.Subject != "dev" || g.RequestedBy != "dev" {
+				t.Errorf("%s: window not bound to the requester: %+v", name, g)
+			}
+		}
 	}
 }

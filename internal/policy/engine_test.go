@@ -30,37 +30,38 @@ func TestRegoSuites(t *testing.T) {
 
 func compile(t *testing.T, src Source) *Compiled {
 	t.Helper()
-	c, err := Compile(t.Context(), []string{"k8s.list", "ops.exec", "awx.deploy"}, []string{"orders"}, src)
+	c, err := Compile(t.Context(), []string{"k8s.list", "ops.exec", "awx.deploy"}, src)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return c
 }
 
-func call(tool string, risk broker.RiskLevel, args map[string]any, facts map[string]any) *broker.Call {
+func call(tool string, access broker.AccessLevel, args map[string]any, facts map[string]any) *broker.Call {
 	return &broker.Call{
 		Timestamp: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC),
-		Principal: broker.Principal{Subject: "observer", Agent: "agent", Environment: "staging"},
-		Binding:   broker.BindingMeta{Name: tool, Risk: risk, Scope: "namespace", Impact: "change"},
-		Risk:      risk, Args: args, Facts: facts,
+		Principal: broker.Principal{Subject: "observer", Agent: "agent", Environment: "staging", AllowedNamespaces: []string{"orders"}},
+		Binding:   broker.BindingMeta{Name: tool, Access: access, Scope: "namespace", Impact: "change"},
+		Access:    access, Args: args, Facts: facts,
 	}
 }
 
 func TestLayersMergeMonotonically(t *testing.T) {
 	engine := NewEngine(compile(t, Source{}))
-	read := call("k8s.list", broker.RiskRead, map[string]any{"namespace": "orders"}, nil)
+	read := call("k8s.list", broker.AccessRead, map[string]any{"namespace": "orders"}, nil)
 	if d, err := engine.Evaluate(t.Context(), read); err != nil || d.Kind != broker.DecisionAllow {
 		t.Fatalf("expected allow: %v %v", d, err)
 	}
 	// Platform guardrail beats the tenant allow-list; the asset decides the environment.
-	shell := call("k8s.list", broker.RiskRead, map[string]any{"namespace": "orders", "env": "dev"}, map[string]any{
+	shell := call("k8s.list", broker.AccessRead, map[string]any{"namespace": "orders", "env": "dev"}, map[string]any{
 		"asset": map[string]any{"environment": "prod"}, "shell": map[string]any{"programs": []any{"rm"}},
 	})
 	if d, _ := engine.Evaluate(t.Context(), shell); d.Kind != broker.DecisionDeny || d.Reason() != "prod_destructive_command" {
 		t.Fatalf("guardrail ignored: %v", d)
 	}
 	// Environment layer raises approval for P0 assets even outside production.
-	write := call("awx.deploy", broker.RiskWrite, map[string]any{}, map[string]any{"asset": map[string]any{"environment": "staging", "criticality": "P0"}})
+	write := call("awx.deploy", broker.AccessWrite, map[string]any{}, map[string]any{"asset": map[string]any{"environment": "staging", "criticality": "P0"}})
+	write.Binding.Scope = "upstream" // AWX has no namespaces
 	if d, _ := engine.Evaluate(t.Context(), write); d.Kind != broker.DecisionRequireApproval || d.Obligations.ApprovalQuorum != 2 {
 		t.Fatalf("P0 quorum missing: %+v", d)
 	}
@@ -71,18 +72,18 @@ func TestCustomLayerCannotRelax(t *testing.T) {
 import rego.v1
 decision := {"decision": "allow", "reasons": ["anything goes"], "obligations": {"maxOutputLines": 5}}`}}
 	engine := NewEngine(compile(t, permissive))
-	if d, _ := engine.Evaluate(t.Context(), call("k8s.list", broker.RiskRead, map[string]any{"namespace": "kube-system"}, nil)); d.Kind != broker.DecisionDeny {
+	if d, _ := engine.Evaluate(t.Context(), call("k8s.list", broker.AccessRead, map[string]any{"namespace": "kube-system"}, nil)); d.Kind != broker.DecisionDeny {
 		t.Fatalf("custom layer relaxed the tenant layer: %v", d)
 	}
-	d, _ := engine.Evaluate(t.Context(), call("k8s.list", broker.RiskRead, map[string]any{"namespace": "orders"}, nil))
+	d, _ := engine.Evaluate(t.Context(), call("k8s.list", broker.AccessRead, map[string]any{"namespace": "orders"}, nil))
 	if d.Kind != broker.DecisionAllow || d.Obligations.MaxOutputLines != 5 {
 		t.Fatalf("custom obligation not merged: %+v", d)
 	}
 	hijack := Source{Modules: map[string]string{"x.rego": "package airlock.platform\nimport rego.v1\ndecision := {}"}}
-	if _, err := Compile(t.Context(), nil, nil, hijack); err == nil {
+	if _, err := Compile(t.Context(), nil, hijack); err == nil {
 		t.Fatal("custom source replaced the platform layer")
 	}
-	if _, err := Compile(t.Context(), nil, nil, Source{Data: map[string]any{"airlock": map[string]any{"allowedTools": []any{"x"}}}}); err == nil {
+	if _, err := Compile(t.Context(), nil, Source{Data: map[string]any{"airlock": map[string]any{"allowedTools": []any{"x"}}}}); err == nil {
 		t.Fatal("custom data overrode the allow-list")
 	}
 }
@@ -94,7 +95,7 @@ func TestOldObligationKeysFailClosed(t *testing.T) {
 import rego.v1
 decision := {"decision": "allow", "reasons": [], "obligations": {"max_output_lines": 5}}`}}
 	engine := NewEngine(compile(t, old))
-	d, _ := engine.Evaluate(t.Context(), call("k8s.list", broker.RiskRead, map[string]any{"namespace": "orders"}, nil))
+	d, _ := engine.Evaluate(t.Context(), call("k8s.list", broker.AccessRead, map[string]any{"namespace": "orders"}, nil))
 	if d.Kind != broker.DecisionDeny || d.Reason() != "policy_error" {
 		t.Fatalf("snake_case obligation accepted: %+v", d)
 	}
@@ -125,7 +126,7 @@ func (v vetoFunc) Check(_ context.Context, tool string, _ map[string]any) error 
 func TestPluginVeto(t *testing.T) {
 	engine := NewEngine(compile(t, Source{}))
 	engine.Vetoes = []Veto{vetoFunc(func(string) error { return errors.New("no") })}
-	if d, _ := engine.Evaluate(t.Context(), call("k8s.list", broker.RiskRead, map[string]any{"namespace": "orders"}, nil)); d.Kind != broker.DecisionDeny || d.Reason() != "plugin_policy_denied" {
+	if d, _ := engine.Evaluate(t.Context(), call("k8s.list", broker.AccessRead, map[string]any{"namespace": "orders"}, nil)); d.Kind != broker.DecisionDeny || d.Reason() != "plugin_policy_denied" {
 		t.Fatalf("veto ignored: %v", d)
 	}
 }
@@ -140,7 +141,7 @@ decision := {"decision": "deny", "reasons": ["lockdown"], "obligations": {}}`}})
 	engine.OnShadowDiff = func(context.Context, *broker.Call, broker.Decision, broker.Decision) { mu.Lock(); diffs++; mu.Unlock() }
 	engine.SetShadow(strict)
 	read := func() broker.Decision {
-		d, _ := engine.Evaluate(t.Context(), call("k8s.list", broker.RiskRead, map[string]any{"namespace": "orders"}, nil))
+		d, _ := engine.Evaluate(t.Context(), call("k8s.list", broker.AccessRead, map[string]any{"namespace": "orders"}, nil))
 		return d
 	}
 	if read().Kind != broker.DecisionAllow || diffs != 1 {
@@ -175,15 +176,15 @@ func TestMiddlewareObligations(t *testing.T) {
 		return &broker.Result{}, nil
 	}
 	unknown := broker.NewPipeline(terminal, Middleware(fixedEngine{Kind: broker.DecisionAllow, Obligations: broker.Obligations{RequiredUnknowns: []string{"x"}}}, nil))
-	if _, err := unknown.Execute(t.Context(), call("k8s.list", broker.RiskRead, map[string]any{}, nil)); err == nil {
+	if _, err := unknown.Execute(t.Context(), call("k8s.list", broker.AccessRead, map[string]any{}, nil)); err == nil {
 		t.Fatal("unknown required obligation was not enforced")
 	}
 	forced := broker.NewPipeline(terminal, Middleware(fixedEngine{Kind: broker.DecisionAllow, Obligations: broker.Obligations{ForcedArgs: map[string]any{"limit": 100.0}}}, nil))
-	if _, err := forced.Execute(t.Context(), call("k8s.list", broker.RiskRead, map[string]any{"limit": 9999.0}, nil)); err != nil || seen["limit"] != 100.0 {
+	if _, err := forced.Execute(t.Context(), call("k8s.list", broker.AccessRead, map[string]any{"limit": 9999.0}, nil)); err != nil || seen["limit"] != 100.0 {
 		t.Fatalf("forced argument not applied: %v %v", seen, err)
 	}
-	invalid := broker.NewPipeline(terminal, Middleware(fixedEngine{Kind: broker.DecisionAllow, Obligations: broker.Obligations{ForcedArgs: map[string]any{"limit": 100.0}}}, func(*broker.Call) error { return errors.New("bad") }))
-	if _, err := invalid.Execute(t.Context(), call("k8s.list", broker.RiskRead, map[string]any{}, nil)); err == nil {
+	invalid := broker.NewPipeline(terminal, Middleware(fixedEngine{Kind: broker.DecisionAllow, Obligations: broker.Obligations{ForcedArgs: map[string]any{"limit": 100.0}}}, func(context.Context, *broker.Call) error { return errors.New("bad") }))
+	if _, err := invalid.Execute(t.Context(), call("k8s.list", broker.AccessRead, map[string]any{}, nil)); err == nil {
 		t.Fatal("forced arguments that break the schema were accepted")
 	}
 }
@@ -211,11 +212,11 @@ func TestSignedBundleLoader(t *testing.T) {
 	}))
 	defer server.Close()
 	engine := NewEngine(compile(t, Source{}))
-	loader := &Loader{Engine: engine, Tools: func() []string { return []string{"k8s.list"} }, Namespaces: []string{"orders"}, BundleURL: server.URL, PublicKeyPEM: public, Logger: engine.Logger}
+	loader := &Loader{Engine: engine, Tools: func() []string { return []string{"k8s.list"} }, BundleURL: server.URL, PublicKeyPEM: public, Logger: engine.Logger}
 	if err := loader.Load(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if d, _ := engine.Evaluate(t.Context(), call("k8s.list", broker.RiskRead, map[string]any{"namespace": "orders"}, nil)); d.Reason() != "bundle_lock" {
+	if d, _ := engine.Evaluate(t.Context(), call("k8s.list", broker.AccessRead, map[string]any{"namespace": "orders"}, nil)); d.Reason() != "bundle_lock" {
 		t.Fatalf("bundle policy not active: %v", d)
 	}
 	tampered := bytes.Clone(served)
@@ -265,7 +266,7 @@ func TestMLDSABundleSignature(t *testing.T) {
 	}
 	load := func(server *httptest.Server) (*Engine, error) {
 		engine := NewEngine(compile(t, Source{}))
-		loader := &Loader{Engine: engine, Tools: func() []string { return []string{"k8s.list"} }, Namespaces: []string{"orders"}, BundleURL: server.URL + "/b.tar.gz", PublicKeyPEM: public, MLDSAPublicKey: pqPublic, Logger: engine.Logger}
+		loader := &Loader{Engine: engine, Tools: func() []string { return []string{"k8s.list"} }, BundleURL: server.URL + "/b.tar.gz", PublicKeyPEM: public, MLDSAPublicKey: pqPublic, Logger: engine.Logger}
 		return engine, loader.Load(t.Context())
 	}
 	good := serve(signature)
@@ -274,7 +275,7 @@ func TestMLDSABundleSignature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d, _ := engine.Evaluate(t.Context(), call("k8s.list", broker.RiskRead, map[string]any{"namespace": "orders"}, nil)); d.Reason() != "pq_lock" {
+	if d, _ := engine.Evaluate(t.Context(), call("k8s.list", broker.AccessRead, map[string]any{"namespace": "orders"}, nil)); d.Reason() != "pq_lock" {
 		t.Fatalf("bundle with valid ML-DSA signature not active: %v", d)
 	}
 	otherPublic, otherPrivate, _ := GenerateMLDSAKey()
@@ -298,7 +299,7 @@ func TestForcedArgsConflictWithParamLock(t *testing.T) {
 		return &broker.Result{}, nil
 	}
 	locked := func(args map[string]any) *broker.Call {
-		c := call("k8s.list", broker.RiskRead, args, nil)
+		c := call("k8s.list", broker.AccessRead, args, nil)
 		c.Binding.ParamLocks = map[string]any{"namespace": "production", "limit": 10}
 		return c
 	}

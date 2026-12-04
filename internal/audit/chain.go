@@ -1,7 +1,6 @@
 package audit
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/hpke"
@@ -22,6 +21,9 @@ import (
 	"sync"
 	"time"
 )
+
+// clickHouseTimeout bounds one ClickHouse insert.
+const clickHouseTimeout = 5 * time.Second
 
 // Chained writes JSONL records that each carry the hash of the previous
 // record, so deleting, reordering or editing any line breaks the chain from
@@ -117,8 +119,7 @@ func (e *ChainError) Error() string { return fmt.Sprintf("line %d: %s", e.Line, 
 // Verify checks every record of a chained audit log.
 func Verify(r io.Reader) (VerifyReport, error) {
 	report := VerifyReport{LastHash: genesis}
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 1<<20), 16<<20)
+	scanner := NewLineScanner(r)
 	line := 0
 	for scanner.Scan() {
 		line++
@@ -131,10 +132,20 @@ func Verify(r io.Reader) (VerifyReport, error) {
 			return report, &ChainError{Line: line, Reason: "record is not valid JSON"}
 		}
 		if record.Seq != report.Records+1 {
-			return report, &ChainError{Line: line, Reason: fmt.Sprintf("sequence %d follows %d (records missing or reordered)", record.Seq, report.Records)}
+			return report, &ChainError{
+				Line: line,
+				Reason: fmt.Sprintf(
+					"sequence %d follows %d (records missing or reordered)",
+					record.Seq,
+					report.Records,
+				),
+			}
 		}
 		if record.Prev != report.LastHash {
-			return report, &ChainError{Line: line, Reason: "previous hash does not match (a record was removed or altered)"}
+			return report, &ChainError{
+				Line:   line,
+				Reason: "previous hash does not match (a record was removed or altered)",
+			}
 		}
 		expected, err := chainHash(record.Seq, record.Prev, record.Event)
 		if err != nil || expected != record.Hash {
@@ -173,7 +184,11 @@ func GenerateForensicsKey() (public, private string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	return base64.StdEncoding.EncodeToString(key.PublicKey().Bytes()), base64.StdEncoding.EncodeToString(privateBytes), nil
+	return base64.StdEncoding.EncodeToString(
+			key.PublicKey().Bytes(),
+		), base64.StdEncoding.EncodeToString(
+			privateBytes,
+		), nil
 }
 
 // NewForensics seals records to a base64-encoded public key.
@@ -199,7 +214,14 @@ func (f *Forensics) Record(traceID string, payload any) error {
 	if err != nil {
 		return err
 	}
-	line, err := json.Marshal(map[string]string{"trace_id": traceID, "time": time.Now().UTC().Format(time.RFC3339Nano), "alg": forensicsAlg, "sealed": base64.StdEncoding.EncodeToString(sealed)})
+	line, err := json.Marshal(
+		map[string]string{
+			"trace_id": traceID,
+			"time":     time.Now().UTC().Format(time.RFC3339Nano),
+			"alg":      forensicsAlg,
+			"sealed":   base64.StdEncoding.EncodeToString(sealed),
+		},
+	)
 	if err != nil {
 		return err
 	}
@@ -248,7 +270,12 @@ func (c ClickHouse) Write(ctx context.Context, event Event) error {
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL+"/?query="+urlQuery("INSERT INTO "+c.Table+" FORMAT JSONEachRow"), bytes.NewReader(row))
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		c.URL+"/?query="+urlQuery("INSERT INTO "+c.Table+" FORMAT JSONEachRow"),
+		bytes.NewReader(row),
+	)
 	if err != nil {
 		return err
 	}
@@ -257,7 +284,7 @@ func (c ClickHouse) Write(ctx context.Context, event Event) error {
 	}
 	client := c.Client
 	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
+		client = &http.Client{Timeout: clickHouseTimeout}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -321,11 +348,26 @@ func ForensicsMiddleware(f *Forensics) broker.Middleware {
 				return next(ctx, call)
 			}
 			if f == nil {
-				return nil, broker.Deny("rejected", "forensics_unavailable", "request requires forensic recording, which is not configured")
+				return nil, broker.Deny(
+					broker.OutcomeRejected,
+					"forensics_unavailable",
+					"request requires forensic recording, which is not configured",
+				)
 			}
-			record := map[string]any{"principal": call.Principal, "tool": call.Binding.Name, "args": call.Args, "facts": call.Facts, "plan_id": call.PlanID, "policy_version": call.Decision.PolicyVersion}
+			record := map[string]any{
+				"principal":      call.Principal,
+				"tool":           call.Binding.Name,
+				"args":           call.Args,
+				"facts":          call.Facts,
+				"plan_id":        call.PlanID,
+				"policy_version": call.Decision.PolicyVersion,
+			}
 			if err := f.Record(call.TraceID, record); err != nil {
-				return nil, broker.Deny("rejected", "forensics_unavailable", "request requires forensic recording, which failed")
+				return nil, broker.Deny(
+					broker.OutcomeRejected,
+					"forensics_unavailable",
+					"request requires forensic recording, which failed",
+				)
 			}
 			return next(ctx, call)
 		}

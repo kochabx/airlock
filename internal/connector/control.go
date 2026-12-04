@@ -26,7 +26,12 @@ func NewControl(timeout, retries, concurrency, perSecond int) *Control {
 	if perSecond == 0 {
 		perSecond = 10
 	}
-	return &Control{timeout: time.Duration(timeout) * time.Second, attempts: retries + 1, slots: make(chan struct{}, concurrency), limiter: rate.NewLimiter(rate.Limit(perSecond), perSecond)}
+	return &Control{
+		timeout:  time.Duration(timeout) * time.Second,
+		attempts: retries + 1,
+		slots:    make(chan struct{}, concurrency),
+		limiter:  rate.NewLimiter(rate.Limit(perSecond), perSecond),
+	}
 }
 
 func (c *Control) Run(ctx context.Context, call func(context.Context) (*broker.Result, error)) (*broker.Result, error) {
@@ -55,7 +60,7 @@ func (c *Control) Run(ctx context.Context, call func(context.Context) (*broker.R
 			return nil, err
 		}
 		if attempt+1 < c.attempts {
-			timer := time.NewTimer(100 * time.Millisecond << attempt)
+			timer := time.NewTimer(backoffBase << attempt)
 			select {
 			case <-timer.C:
 			case <-ctx.Done():
@@ -70,20 +75,24 @@ func (c *Control) Run(ctx context.Context, call func(context.Context) (*broker.R
 // retryable excludes failures that a repeat cannot fix, such as a paused tool.
 func retryable(err error) bool {
 	var rejection *broker.Rejection
-	return !errors.As(err, &rejection) || (rejection.Outcome != "schema_paused" && rejection.Outcome != "circuit_open")
+	return !errors.As(err, &rejection) ||
+		(rejection.Outcome != broker.OutcomeSchemaPaused && rejection.Outcome != broker.OutcomeCircuitOpen)
 }
 
 // Middleware runs the rest of the pipeline under the named capability's
 // control and records how long the downstream took.
-func ResilienceMiddleware(controls func(name string) *Control) broker.Middleware {
+func ResilienceMiddleware(controls func(ctx context.Context, name string) *Control) broker.Middleware {
 	return func(next broker.Handler) broker.Handler {
 		return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
-			control := controls(call.Binding.Name)
+			control := controls(ctx, call.Binding.Name)
 			if control == nil {
-				return nil, broker.Reject("rejected", "tool is not exposed")
+				return nil, broker.Reject(broker.OutcomeRejected, "tool is not exposed")
 			}
 			start := time.Now()
-			result, err := control.Run(ctx, func(ctx context.Context) (*broker.Result, error) { return next(ctx, call) })
+			result, err := control.Run(
+				ctx,
+				func(ctx context.Context) (*broker.Result, error) { return next(ctx, call) },
+			)
 			call.DownstreamMS = time.Since(start).Milliseconds()
 			return result, err
 		}

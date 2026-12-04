@@ -13,9 +13,22 @@ import (
 
 // grantAudit records a JIT window action before it is applied; failing to
 // record it refuses the action.
-func (h HTTP) grantAudit(c *gin.Context, reviewer broker.Principal, action, id, decision, result, reason string) bool {
-	event := broker.AuditEvent{Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: reviewer.Subject, Agent: "reviewer",
-		Tool: "jit_" + action, JITGrant: id, Decision: decision, Reason: reason, Result: result}
+func (h HTTP) grantAudit(c *gin.Context, actor broker.Principal, action, id, decision, result, reason string) bool {
+	plane := planeReviewer
+	if action == "request" || action == "withdraw" {
+		plane = planeRequest
+	}
+	event := broker.AuditEvent{
+		Time:      time.Now().UTC(),
+		TraceID:   uuid.NewV7().String(),
+		Principal: actor.Subject,
+		Agent:     plane,
+		Tool:      "jit_" + action,
+		JITGrant:  id,
+		Decision:  decision,
+		Reason:    reason,
+		Result:    result,
+	}
 	if err := h.Audit.Write(c.Request.Context(), event); err != nil {
 		problem(c, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
 		return false
@@ -25,6 +38,15 @@ func (h HTTP) grantAudit(c *gin.Context, reviewer broker.Principal, action, id, 
 
 func (h HTTP) listGrants(c *gin.Context) {
 	grants, err := h.Grants.ListGrants(c.Request.Context())
+	h.writeGrants(c, grants, err)
+}
+
+func (h HTTP) myGrants(c *gin.Context) {
+	grants, err := h.Grants.MyGrants(c.Request.Context(), c.MustGet(principalCtxKeyName).(broker.Principal))
+	h.writeGrants(c, grants, err)
+}
+
+func (h HTTP) writeGrants(c *gin.Context, grants []any, err error) {
 	if err != nil {
 		h.logger().Error("list grants failed", "error", err)
 		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
@@ -38,6 +60,17 @@ func (h HTTP) listGrants(c *gin.Context) {
 	_ = json.MarshalWrite(c.Writer, map[string]any{"grants": grants})
 }
 
+// grantOptions lists the environments, upstreams and namespaces the caller
+// may request, so the console offers choices instead of free text.
+func (h HTTP) grantOptions(c *gin.Context) {
+	opts, err := h.Grants.GrantOptions(c.Request.Context(), c.MustGet(principalCtxKeyName).(broker.Principal))
+	if err != nil {
+		grantProblem(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, opts)
+}
+
 func (h HTTP) requestGrant(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8192)
 	var body GrantCreateRequest
@@ -45,12 +78,16 @@ func (h HTTP) requestGrant(c *gin.Context) {
 		problem(c, http.StatusBadRequest, "invalid_request", "request body does not match the grant contract")
 		return
 	}
-	reviewer := c.MustGet(principalCtxKeyName).(broker.Principal)
-	if !h.grantAudit(c, reviewer, "request", "", string(broker.DecisionAllow), "grant_intent", body.Reason) {
+	requester := c.MustGet(principalCtxKeyName).(broker.Principal)
+	if !h.grantAudit(c, requester, "request", "", string(broker.DecisionAllow), "grant_intent", body.Reason) {
 		return
 	}
-	id, err := h.Grants.RequestGrant(c.Request.Context(), broker.GrantRequest{Subject: body.Subject, Environment: body.Environment,
-		Namespaces: body.Namespaces, Upstreams: body.Upstreams, TTLSeconds: body.TTLSeconds, Reason: body.Reason}, reviewer)
+	id, err := h.Grants.RequestGrant(
+		c.Request.Context(),
+		broker.GrantRequest{Environment: body.Environment, Namespaces: body.Namespaces,
+			Upstreams: body.Upstreams, TTLSeconds: body.TTLSeconds, Reason: body.Reason},
+		requester,
+	)
 	if err != nil {
 		grantProblem(c, err)
 		return
@@ -77,9 +114,12 @@ func (h HTTP) grantAction(action string) gin.HandlerFunc {
 			return
 		}
 		var err error
-		if action == "approve" {
+		switch action {
+		case "approve":
 			err = h.Grants.ApproveGrant(ctx, uri.ID, reviewer, body.TOTP)
-		} else {
+		case "withdraw":
+			err = h.Grants.WithdrawGrant(ctx, uri.ID, reviewer)
+		default:
 			err = h.Grants.RevokeGrant(ctx, uri.ID, reviewer)
 		}
 		if errors.Is(err, broker.ErrTOTPInvalid) {

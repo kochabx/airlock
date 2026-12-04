@@ -18,7 +18,7 @@ import (
 const SandboxHelper = "sandbox-exec"
 
 // SandboxSelf is the executable that contains the helper; tests override it.
-var SandboxSelf = func() (string, error) { return os.Executable() }
+var SandboxSelf = os.Executable
 
 // Command returns an exec.Cmd that runs command under cfg. With a nil
 // config it runs the command directly.

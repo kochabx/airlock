@@ -10,23 +10,21 @@ replicaCount: 2
 # Gateway configuration files, mounted at /etc/airlock.
 config:
   airlock.yaml: |
-    principal: platform-default
-    agent: platform-default
     environment: production
     listen: 0.0.0.0:8080
     adminListen: 0.0.0.0:8081
-    identities:
-      - {token: "${AIRLOCK_AGENT_TOKEN}", subject: sre-agent, agent: sre-agent, tenant: platform, roles: [sre], environments: [production]}
-    reviewers:
-      - {token: "${AIRLOCK_REVIEWER_TOKEN}", subject: oncall-reviewer, roles: [sre, break-glass]}
-    adminToken: "${AIRLOCK_ADMIN_TOKEN}"
+    console:
+      sessionKey: "${AIRLOCK_CONSOLE_SESSION_KEY}"
     upstreamsFile: upstreams.yaml
     exportsFile: exports.yaml
-    namespaces: [orders]
-    auditStderr: true
-    auditFailure: block
+    audit: {stderr: true, failure: block}
     telemetry: true
-    approval: {store: postgres, dsn: "${AIRLOCK_PLANS_DSN}", reconcileSeconds: 60}
+    approval:
+      store: postgres
+      dsn: "${AIRLOCK_PLANS_DSN}"
+      encryptionKey: "${AIRLOCK_PLANS_KEY}"
+      requireEncryption: true
+      reconcileSeconds: 60
     redis: {address: "airlock-redis:6379", password: "${AIRLOCK_REDIS_PASSWORD}"}
     limits: {perPrincipal: 20, perTenant: 100, global: 500}
     policy: {bundleUrl: "http://airlock-control-plane:8181/bundles/airlock.tar.gz", publicKeyFile: /etc/airlock-keys/bundle.pub, pollSeconds: 30}
@@ -42,11 +40,13 @@ config:
         description: List the data sources visible to the Grafana read-only identity.
         upstream: grafana
         tool: list_datasources
-        risk: read
+        access: read
         scope: upstream
         inputSchema: {type: object, additionalProperties: false}
 
-# Existing Secret whose keys become environment variables (tokens, DSNs).
+# Existing Secret with AIRLOCK_PLANS_DSN, AIRLOCK_PLANS_KEY,
+# AIRLOCK_CONSOLE_SESSION_KEY, AIRLOCK_REDIS_PASSWORD and GRAFANA_MCP_TOKEN.
+# Bootstrap the first administrator at /ui/ on the admin listener.
 existingSecret: airlock
 # Existing Secret holding bundle.pub for policy bundle verification.
 bundleKeySecret: airlock-bundle-key

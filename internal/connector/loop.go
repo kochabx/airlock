@@ -36,7 +36,7 @@ type LoopLimits struct {
 // Loop guard outcome and reasons (audit) — the agent sees the codes in
 // broker.Explain.
 const (
-	loopOutcome       = "loop_blocked"
+	loopOutcome       = broker.OutcomeLoopBlocked
 	reasonBudget      = "session_call_budget_exceeded"
 	reasonRepeatedErr = "repeated_failure"
 )
@@ -52,7 +52,12 @@ func LoopGuard(counter Counter, limits LoopLimits) broker.Middleware {
 		limits.FailureWindow = 15 * time.Minute
 	}
 	unavailable := func(err error) error {
-		return &broker.Rejection{Outcome: loopOutcome, Reason: "loop_guard_unavailable", Message: "loop guard unavailable", Err: err}
+		return &broker.Rejection{
+			Outcome: loopOutcome,
+			Reason:  "loop_guard_unavailable",
+			Message: "loop guard unavailable",
+			Err:     err,
+		}
 	}
 	return func(next broker.Handler) broker.Handler {
 		return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {

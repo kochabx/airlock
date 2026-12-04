@@ -74,7 +74,7 @@ airlock plugin uninstall grafana_ext --force -c airlock.yaml
 
 ## 工具暴露与策略
 
-在全局 `exports.yaml` 显式声明工具，例如 `name: grafana_ext.list_datasources`、`upstream: grafana_ext`、`tool: list_datasources`、`risk: read` 及本地输入 Schema。Upstream 插件的工具还需提供 `schemaSha256`，它是下游工具完整描述（`name`、`description`、`annotations`、`inputSchema`、`outputSchema`）确定性 JSON 编码的 SHA-256，可以发现借描述或注解实施的工具投毒。首次对账可填 64 位零运行 `plugin status`，从 stderr 查看实际哈希，审核 Schema 后再固定哈希。未分级或 `unknown` 的工具不注册。启动对账失败时整个网关退出；运行时发现变化会暂停工具并写告警和审计，审核后更新哈希并重启。
+在全局 `exports.yaml` 显式声明工具，例如 `name: grafana_ext.list_datasources`、`upstream: grafana_ext`、`tool: list_datasources`、`access: read` 及本地输入 Schema。Upstream 插件的工具还需提供 `schemaSha256`，它是下游工具完整描述（`name`、`description`、`annotations`、`inputSchema`、`outputSchema`）确定性 JSON 编码的 SHA-256，可以发现借描述或注解实施的工具投毒。首次对账可填 64 位零运行 `plugin status`，从 stderr 查看实际哈希，审核 Schema 后再固定哈希。未声明 `access` 或 `access: deny` 的工具不注册。启动对账失败时整个网关退出；运行时发现变化会暂停工具并写告警和审计，审核后更新哈希并重启。
 
 Pack 清单示例。
 

@@ -1,8 +1,6 @@
-# Production gateway: per-agent identities, OIDC, mTLS, layered policy from a
+# Production gateway: console users with API tokens, OIDC, mTLS, layered policy from a
 # signed bundle, PostgreSQL plans, Redis-shared quotas, Vault credentials and
 # a hash-chained audit trail. Secrets are always referenced by env var name.
-principal: platform-default
-agent: platform-default
 environment: production
 listen: 0.0.0.0:8443
 # Review, admin and console routes on their own TLS port: agents reach only
@@ -16,31 +14,38 @@ tls:
   # when cert-manager rotates them. requireDownstreamMtls additionally needs
   # certFile/keyFile on each server (see deploy/mtls-sidecar).
   requireDownstreamTls: true
-identities:
-  - {token: "${AIRLOCK_SRE_AGENT_TOKEN}", subject: sre-agent, agent: sre-agent, tenant: platform, roles: [sre], environments: [production, staging]}
-  - {commonName: orders-agent.agents.internal, subject: orders-agent, agent: orders-agent, tenant: orders, roles: [dev], environments: [staging]}
-reviewers:
-  - {token: "${AIRLOCK_ONCALL_TOKEN}", subject: oncall, roles: [sre, break-glass], totpSecret: "${AIRLOCK_ONCALL_TOTP}", larkOpenId: ou_example_oncall}
-  # An OIDC reviewer: no token, only the TOTP secret and Feishu identity.
-  - {subject: alice, roles: [sre], totpSecret: "${AIRLOCK_ALICE_TOTP}", larkOpenId: ou_example_alice}
+# Users, roles, TOTP, Feishu open_ids, client certificate CNs and API
+# tokens live in the plan database and are managed in the console. Agents
+# call /mcp with their owner's API token, an OIDC token, or a client
+# certificate whose CN a user registered (e.g. orders-agent.agents.internal).
 oidc:
   issuer: https://idp.example.invalid/realms/ops
   audience: airlock
   jwksUrl: https://idp.example.invalid/realms/ops/protocol/openid-connect/certs
-  tenantClaim: tenant
-  rolesClaim: roles
-  # serve --ui SSO (Authorization Code + PKCE, HttpOnly encrypted cookie):
-  # uiClientId: airlock-console
-  # uiRedirectUrl: https://airlock.example.invalid/ui/auth/callback
-  # uiSessionKey: "${AIRLOCK_UI_SESSION_KEY}"
-adminToken: "${AIRLOCK_ADMIN_TOKEN}"
+  # The only source of grants for OIDC callers: IdP groups (or roles, with
+  # a dotted path such as realm_access.roles) -> roles, tenant,
+  # environments and namespaces. Matching groups are merged; a token that
+  # matches none is refused.
+  groupsClaim: groups
+  groups:
+    orders-dev: {roles: [dev], tenant: orders, environments: [staging], namespaces: [orders]}
+    payments-dev: {roles: [dev], tenant: payments, environments: [staging], namespaces: [payments]}
+    platform-sre: {roles: [sre], tenant: platform, environments: [production, staging], namespaces: ["*"]}
+    sre-oncall: {roles: [sre, approver, break-glass], tenant: platform, environments: [production, staging], namespaces: ["*"]}
+  # serve --ui SSO (Authorization Code + PKCE); SSO users enroll TOTP at
+  # their first console login like local users.
+  # ui:
+  #   clientId: airlock-console
+  #   redirectUrl: https://airlock.example.invalid/ui/auth/callback
+console:
+  # Console session cookies; replicas must share the key.
+  sessionKey: "${AIRLOCK_CONSOLE_SESSION_KEY}"
 upstreamsFile: upstreams.yaml
 exportsFile: exports.yaml
 assetsFile: assets.yaml
-namespaces: [orders, payments]
-auditFile: /var/lib/airlock/audit.jsonl
-auditFailure: block
 audit:
+  file: /var/lib/airlock/audit.jsonl
+  failure: block
   hashChain: true
   forensicsFile: /var/lib/airlock/forensics.jsonl
   forensicsPublicKeyFile: /etc/airlock/forensics.pub
@@ -56,12 +61,11 @@ approval:
   reconcileSeconds: 60
   # Deep link in every notice: https://...:9443/ui/?plan=<id> (serve --ui).
   reviewUrl: https://airlock.example.invalid:9443/ui/
-  # Every approval needs the reviewer's TOTP code; approved plans run in
-  # the background and agents poll gateway.plan_status.
-  requireTotp: true
+  # Approved plans run in the background; agents poll gateway.plan_status.
+  # Every approval needs the reviewer's TOTP code (enrolled at first login).
   autoExecute: true
-  # Plan documents (pending write arguments, result summaries) are encrypted
-  # at rest: HKDF per record + AES-256-GCM bound to the plan ID.
+  # Plan documents (pending write arguments, result summaries) and users'
+  # TOTP keys are encrypted at rest: HKDF per record + AES-256-GCM.
   encryptionKey: "${AIRLOCK_PLANS_KEY}"
   requireEncryption: true
   # Card 2.0 approval cards with a TOTP form, over the app's WebSocket

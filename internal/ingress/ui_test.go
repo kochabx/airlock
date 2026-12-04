@@ -24,9 +24,16 @@ func (fakeGrants) RequestGrant(context.Context, broker.GrantRequest, broker.Prin
 func (fakeGrants) ApproveGrant(context.Context, string, broker.Principal, string) error { return nil }
 func (fakeGrants) RevokeGrant(context.Context, string, broker.Principal) error          { return nil }
 func (fakeGrants) ListGrants(context.Context) ([]any, error)                            { return nil, nil }
+func (fakeGrants) WithdrawGrant(context.Context, string, broker.Principal) error        { return nil }
+func (fakeGrants) MyGrants(context.Context, broker.Principal) ([]any, error)            { return nil, nil }
+func (fakeGrants) GrantOptions(_ context.Context, p broker.Principal) (broker.GrantOptions, error) {
+	return broker.GrantOptions{Subject: p.Subject, Environments: []string{"staging"}}, nil
+}
 
-func consoleHandler(ui bool, search func(context.Context, AuditQuery) ([]any, error)) http.Handler {
+func consoleHandler(t *testing.T, ui bool, search func(context.Context, AuditQuery) ([]any, error)) http.Handler {
 	return HTTP{
+		Accounts:  newAccounts(t),
+		Requester: Tokens{"alice": {Subject: "alice"}},
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
 		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre"}}},
 		AdminAuth: Tokens{"admin-token": {Subject: "admin"}},
@@ -37,7 +44,7 @@ func consoleHandler(ui bool, search func(context.Context, AuditQuery) ([]any, er
 }
 
 func TestUIDisabledByDefault(t *testing.T) {
-	h := consoleHandler(false, nil)
+	h := consoleHandler(t, false, nil)
 	for _, path := range []string{"/ui", "/ui/", "/ui/app.js"} {
 		if w := send(h, "", "GET", path, ""); w.Code != http.StatusNotFound {
 			t.Errorf("%s without --ui: %d", path, w.Code)
@@ -49,7 +56,7 @@ func TestUIDisabledByDefault(t *testing.T) {
 }
 
 func TestUIServesWithStrictHeaders(t *testing.T) {
-	h := consoleHandler(true, nil)
+	h := consoleHandler(t, true, nil)
 	if w := send(h, "", "GET", "/ui", ""); w.Code != http.StatusMovedPermanently || w.Header().Get("Location") != "/ui/" {
 		t.Fatalf("/ui redirect: %d %q", w.Code, w.Header().Get("Location"))
 	}
@@ -124,7 +131,7 @@ func TestUIAssetsSelfContained(t *testing.T) {
 // TestUICallsOnlyAuthenticatedRoutes: every API path the console uses
 // exists and rejects calls without a token.
 func TestUICallsOnlyAuthenticatedRoutes(t *testing.T) {
-	h := consoleHandler(true, func(context.Context, AuditQuery) ([]any, error) { return nil, nil })
+	h := consoleHandler(t, true, func(context.Context, AuditQuery) ([]any, error) { return nil, nil })
 	raw, _ := fs.ReadFile(uiFiles, "ui/app.js")
 	paths := regexp.MustCompile(`"(/(?:approvals|grants|admin)[^"?]*)`).FindAllStringSubmatch(string(raw), -1)
 	if len(paths) < 6 {
@@ -148,7 +155,7 @@ func TestUICallsOnlyAuthenticatedRoutes(t *testing.T) {
 
 func TestAdminAuditSearch(t *testing.T) {
 	var seen AuditQuery
-	h := consoleHandler(true, func(_ context.Context, q AuditQuery) ([]any, error) {
+	h := consoleHandler(t, true, func(_ context.Context, q AuditQuery) ([]any, error) {
 		seen = q
 		return []any{map[string]any{"trace_id": "t-1", "tool": "k8s.scale"}}, nil
 	})
@@ -171,7 +178,7 @@ func TestAdminAuditSearch(t *testing.T) {
 	if seen != (AuditQuery{TraceID: "t-1", Tool: "k8s.scale", Subject: "sre-bot", Outcome: "denied", Limit: 100}) {
 		t.Fatalf("query not bound: %+v", seen)
 	}
-	unsearchable := consoleHandler(true, func(context.Context, AuditQuery) ([]any, error) { return nil, ErrAuditUnsearchable })
+	unsearchable := consoleHandler(t, true, func(context.Context, AuditQuery) ([]any, error) { return nil, ErrAuditUnsearchable })
 	if w := send(unsearchable, "admin-token", "GET", "/admin/audit", ""); w.Code != http.StatusNotImplemented {
 		t.Fatalf("unsearchable audit: %d", w.Code)
 	}

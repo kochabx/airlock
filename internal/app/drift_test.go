@@ -24,7 +24,7 @@ func TestDriftPausesEveryReplica(t *testing.T) {
     description: Get a pod.
     upstream: ops
     tool: pods_get
-    risk: read
+    access: read
     scope: upstream
     schemaSha256: "` + pin + `"
     inputSchema: {type: object, additionalProperties: false}
@@ -32,7 +32,7 @@ func TestDriftPausesEveryReplica(t *testing.T) {
     description: Change the downstream.
     upstream: ops
     tool: mutate
-    risk: read
+    access: read
     scope: upstream
     inputSchema: {type: object, additionalProperties: false}
 `

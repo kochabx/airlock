@@ -1,0 +1,225 @@
+package accounts
+
+import (
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"airlock/internal/approval"
+	"golang.org/x/crypto/bcrypt"
+)
+
+func newStore(t *testing.T, sealer *approval.Sealer) *Store {
+	t.Helper()
+	sqlStore, err := approval.OpenSQL(t.Context(), approval.DriverSQLite, filepath.Join(t.TempDir(), "plans.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlStore.Close() })
+	s, err := Open(t.Context(), sqlStore.DB(), sqlStore.Dialect(), sealer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.cost = bcrypt.MinCost
+	return s
+}
+
+func TestBootstrapOnce(t *testing.T) {
+	s := newStore(t, nil)
+	if need, err := s.NeedsSetup(t.Context()); err != nil || !need {
+		t.Fatalf("fresh store needs setup: %v %v", need, err)
+	}
+	if _, err := s.Bootstrap(t.Context(), "root", "short"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("short password: %v", err)
+	}
+	admin, err := s.Bootstrap(t.Context(), "root", "correct horse battery")
+	if err != nil || !admin.HasRole(RoleAdmin) || !admin.HasRole(RoleApprover) || admin.MustChangePassword {
+		t.Fatalf("bootstrap: %+v %v", admin, err)
+	}
+	if _, err := s.Bootstrap(t.Context(), "mallory", "another long password"); !errors.Is(err, ErrSetupDone) {
+		t.Fatalf("second bootstrap: %v", err)
+	}
+	if need, _ := s.NeedsSetup(t.Context()); need {
+		t.Fatal("setup still needed")
+	}
+}
+
+func TestPasswordLifecycle(t *testing.T) {
+	s := newStore(t, nil)
+	u, temp, err := s.Create(t.Context(), "alice", Profile{Roles: []string{"sre", "sre"}, Environments: []string{"staging"}, Namespaces: []string{"orders"}})
+	if err != nil || !u.MustChangePassword || len(temp) != 20 || len(u.Roles) != 1 {
+		t.Fatalf("create: %+v %q %v", u, temp, err)
+	}
+	if _, _, err := s.Create(t.Context(), "alice", Profile{}); !errors.Is(err, ErrExists) {
+		t.Fatalf("duplicate: %v", err)
+	}
+	if _, _, err := s.Create(t.Context(), "bad name", Profile{}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("bad name: %v", err)
+	}
+	if _, err := s.CheckPassword(t.Context(), "alice", temp); err != nil {
+		t.Fatalf("temporary password: %v", err)
+	}
+	for _, c := range [][2]string{{"alice", "wrong password"}, {"nobody", temp}} {
+		if _, err := s.CheckPassword(t.Context(), c[0], c[1]); !errors.Is(err, ErrBadCredentials) {
+			t.Fatalf("%v: %v", c, err)
+		}
+	}
+	gen := u.Generation
+	u, err = s.SetPassword(t.Context(), "alice", "a much better password", false)
+	if err != nil || u.MustChangePassword || u.Generation == gen {
+		t.Fatalf("set password: %+v %v", u, err)
+	}
+	if _, err := s.CheckPassword(t.Context(), "alice", temp); !errors.Is(err, ErrBadCredentials) {
+		t.Fatal("old password still works")
+	}
+	if _, err := s.Update(t.Context(), "alice", u.AccountProfile, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CheckPassword(t.Context(), "alice", "a much better password"); !errors.Is(err, ErrBadCredentials) {
+		t.Fatal("disabled user signed in")
+	}
+	p := u.Principal("")
+	if p.Subject != "alice" || p.Agent != "alice" || p.Environment != "staging" || p.AllowedNamespaces[0] != "orders" {
+		t.Fatalf("principal: %+v", p)
+	}
+}
+
+func TestTOTPEnrollment(t *testing.T) {
+	sealer, err := approval.ParseEncryptionKey(strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newStore(t, sealer)
+	if _, _, err := s.Create(t.Context(), "bob", Profile{}); err != nil {
+		t.Fatal(err)
+	}
+	if key, err := s.TOTPKey(t.Context(), "bob"); key != nil || err != nil {
+		t.Fatalf("no key yet: %v %v", key, err)
+	}
+	key := []byte("12345678901234567890")
+	if err := s.EnrollTOTP(t.Context(), "bob", key); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnrollTOTP(t.Context(), "bob", []byte("09876543210987654321")); !errors.Is(err, ErrEnrolled) {
+		t.Fatalf("re-enroll over a key: %v", err)
+	}
+	got, err := s.TOTPKey(t.Context(), "bob")
+	if err != nil || string(got) != string(key) {
+		t.Fatalf("key round trip: %v", err)
+	}
+	var stored string
+	_ = s.db.QueryRow(`SELECT totp_secret FROM airlock_users WHERE username = 'bob'`).Scan(&stored)
+	if !approval.IsSealed(stored) {
+		t.Fatalf("TOTP key stored in clear: %q", stored)
+	}
+	if _, err := s.db.Exec("UPDATE airlock_users SET totp_secret = ? WHERE username = 'bob'", "GEZDGNBVGY3TQOJQ"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.TOTPKey(t.Context(), "bob"); err == nil {
+		t.Fatal("unencrypted TOTP key accepted")
+	}
+	before, _ := s.Get(t.Context(), "bob")
+	if err := s.ResetTOTP(t.Context(), "bob"); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := s.Get(t.Context(), "bob")
+	if after.TOTPEnrolled || after.Generation == before.Generation {
+		t.Fatalf("reset: %+v", after)
+	}
+}
+
+func TestAPITokens(t *testing.T) {
+	s := newStore(t, nil)
+	now := time.Now()
+	s.Now = func() time.Time { return now }
+	if _, _, err := s.Create(t.Context(), "carol", Profile{Roles: []string{"sre"}}); err != nil {
+		t.Fatal(err)
+	}
+	tok, secret, err := s.IssueToken(t.Context(), "carol", "ci-agent", time.Hour)
+	if err != nil || !strings.HasPrefix(secret, TokenPrefix) || tok.Expires == nil {
+		t.Fatalf("issue: %+v %v", tok, err)
+	}
+	var stored int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM airlock_api_tokens WHERE hash = ?`, secret).Scan(&stored)
+	if stored != 0 {
+		t.Fatal("token stored in clear")
+	}
+	p, err := TokenAuth{s}.Authenticate(t.Context(), secret, nil)
+	if err != nil || p.Subject != "carol" || p.Agent != "ci-agent" || p.Roles[0] != "sre" {
+		t.Fatalf("authenticate: %+v %v", p, err)
+	}
+	if _, err := (TokenAuth{s}).Authenticate(t.Context(), secret+"x", nil); err == nil {
+		t.Fatal("wrong token accepted")
+	}
+	if _, err := s.RevokeToken(t.Context(), tok.ID, "mallory"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("revoke someone else's token: %v", err)
+	}
+	now = now.Add(2 * time.Hour)
+	if _, _, err := s.Authenticate(t.Context(), secret); !errors.Is(err, ErrTokenInvalid) {
+		t.Fatalf("expired token: %v", err)
+	}
+	now = time.Now()
+	_, live, _ := s.IssueToken(t.Context(), "carol", "forever", 0)
+	if _, err := s.RevokeToken(t.Context(), mustTokens(t, s)[0].ID, "carol"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Authenticate(t.Context(), live); !errors.Is(err, ErrTokenInvalid) {
+		t.Fatalf("revoked token: %v", err)
+	}
+	_, other, _ := s.IssueToken(t.Context(), "carol", "other", 0)
+	u, _ := s.Get(t.Context(), "carol")
+	if _, err := s.Update(t.Context(), "carol", u.AccountProfile, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Authenticate(t.Context(), other); !errors.Is(err, ErrTokenInvalid) {
+		t.Fatalf("token of a disabled user: %v", err)
+	}
+}
+
+func mustTokens(t *testing.T, s *Store) []Token {
+	t.Helper()
+	tokens, err := s.Tokens(t.Context(), "carol")
+	if err != nil || len(tokens) == 0 {
+		t.Fatalf("tokens: %v %v", tokens, err)
+	}
+	return tokens
+}
+
+func TestUniqueBindingsAndOIDC(t *testing.T) {
+	s := newStore(t, nil)
+	if _, _, err := s.Create(t.Context(), "dave", Profile{CertCNs: []string{"agent-1"}, LarkOpenID: "ou_dave"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Create(t.Context(), "erin", Profile{CertCNs: []string{"agent-1"}}); !errors.Is(err, ErrInUse) {
+		t.Fatalf("shared certificate: %v", err)
+	}
+	if u, err := (CertAuth{s}).Authenticate(t.Context(), "", map[string]string{"tls_common_name": "agent-1"}); err != nil || u.Subject != "dave" {
+		t.Fatalf("cert: %+v %v", u, err)
+	}
+	if u, err := s.ByLarkOpenID(t.Context(), "ou_dave"); err != nil || u.Username != "dave" {
+		t.Fatalf("lark: %+v %v", u, err)
+	}
+	if _, err := s.UpsertOIDC(t.Context(), "dave", Profile{}); !errors.Is(err, ErrSourceConflict) {
+		t.Fatalf("SSO took over a local user: %v", err)
+	}
+	u, err := s.UpsertOIDC(t.Context(), "frank", Profile{Roles: []string{"dev"}, Environments: []string{"staging"}})
+	if err != nil || u.Source != SourceOIDC || u.Roles[0] != "dev" {
+		t.Fatalf("oidc create: %+v %v", u, err)
+	}
+	if _, err := s.Update(t.Context(), "frank", Profile{Roles: []string{"admin"}, LarkOpenID: "ou_frank"}, false); err != nil {
+		t.Fatal(err)
+	}
+	u, _ = s.Get(t.Context(), "frank")
+	if u.HasRole("admin") || u.LarkOpenID != "ou_frank" {
+		t.Fatalf("OIDC grants are not editable: %+v", u)
+	}
+	u, _ = s.UpsertOIDC(t.Context(), "frank", Profile{Roles: []string{"sre"}})
+	if !u.HasRole("sre") || u.HasRole("dev") || u.LarkOpenID != "ou_frank" {
+		t.Fatalf("oidc refresh: %+v", u)
+	}
+	if _, err := s.SetPassword(t.Context(), "frank", "some long password", false); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("password for an OIDC user: %v", err)
+	}
+}

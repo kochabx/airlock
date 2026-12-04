@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -13,9 +14,10 @@ import (
 	"airlock/internal/broker"
 )
 
-// JIT access windows. A reviewer requests a window for a subject; a second
-// reviewer with the break-glass or jit-approver role approves it (with TOTP
-// when configured). While the window is active, the subject's write calls in
+// JIT access windows. A caller requests a window for itself (from the
+// console or the gateway.request_access tool), choosing only values its
+// GrantOptions allow; a reviewer with the break-glass or jit-approver role
+// approves it (with TOTP when configured). While the window is active, the subject's write calls in
 // its environment and scope skip per-call approval, and every such call is
 // recorded for forensics. Revocation or expiry restores per-call approval
 // at once, including for plans created inside the window.
@@ -115,7 +117,9 @@ func JIT(grants GrantStore) broker.Middleware {
 	return func(next broker.Handler) broker.Handler {
 		return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
 			o := call.Decision.Obligations
-			if grants == nil || call.Binding.Risk != broker.RiskWrite || call.Decision.Kind != broker.DecisionRequireApproval || o.ApprovalQuorum > 1 {
+			if grants == nil || call.Binding.Access != broker.AccessWrite ||
+				call.Decision.Kind != broker.DecisionRequireApproval ||
+				o.ApprovalQuorum > 1 {
 				return next(ctx, call)
 			}
 			list, err := grants.Grants(call.Principal.Subject)
@@ -143,6 +147,9 @@ type GrantDesk struct {
 	TOTP  *TOTP
 	// MaxTTL caps a window (default 4 hours).
 	MaxTTL time.Duration
+	// Options derives what a requester may ask for from the configuration;
+	// nil offers nothing, so every request is refused.
+	Options func(broker.Principal) broker.GrantOptions
 }
 
 var _ broker.GrantDesk = GrantDesk{}
@@ -151,24 +158,81 @@ func (d GrantDesk) maxTTL() time.Duration {
 	if d.MaxTTL > 0 {
 		return d.MaxTTL
 	}
-	return 4 * time.Hour
+	return defaultGrantMaxTTL
 }
 
-func (d GrantDesk) RequestGrant(_ context.Context, r broker.GrantRequest, requester broker.Principal) (string, error) {
+// defaultGrantMaxTTL caps an access window when GrantDesk.MaxTTL is unset.
+const defaultGrantMaxTTL = 4 * time.Hour
+
+// GrantOptions implements broker.GrantDesk.
+func (d GrantDesk) GrantOptions(_ context.Context, requester broker.Principal) (broker.GrantOptions, error) {
+	var opts broker.GrantOptions
+	if d.Options != nil {
+		opts = d.Options(requester)
+	}
+	opts.Subject = requester.Subject
+	if opts.MaxTTLSeconds <= 0 || opts.MaxTTLSeconds > int(d.maxTTL()/time.Second) {
+		opts.MaxTTLSeconds = int(d.maxTTL() / time.Second)
+	}
+	for _, list := range []*[]string{&opts.Environments, &opts.Upstreams, &opts.Namespaces} {
+		if *list == nil {
+			*list = []string{}
+		}
+	}
+	return opts, nil
+}
+
+// namespaceName is a Kubernetes namespace name (RFC 1123 label).
+var namespaceName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
+
+// RequestGrant opens a pending window for the requester. Every value must
+// come from the requester's GrantOptions; the server never trusts the form.
+func (d GrantDesk) RequestGrant(ctx context.Context, r broker.GrantRequest, requester broker.Principal) (string, error) {
+	opts, err := d.GrantOptions(ctx, requester)
+	if err != nil {
+		return "", err
+	}
 	ttl := time.Duration(r.TTLSeconds) * time.Second
+	conflict := func(format string, args ...any) error {
+		return fmt.Errorf("%w: "+format, append([]any{broker.ErrPlanConflict}, args...)...)
+	}
 	switch {
-	case r.Subject == "" || r.Environment == "" || strings.TrimSpace(r.Reason) == "":
-		return "", fmt.Errorf("%w: subject, environment and reason are required", broker.ErrPlanConflict)
+	case requester.Subject == "":
+		return "", conflict("the requester has no subject")
+	case r.Environment == "" || strings.TrimSpace(r.Reason) == "":
+		return "", conflict("environment and reason are required")
+	case !slices.Contains(opts.Environments, r.Environment):
+		return "", conflict("environment %q is not available to %s", r.Environment, requester.Subject)
+	case len(opts.Upstreams) == 0:
+		return "", conflict("no upstream with available write tools")
 	case len(r.Namespaces) == 0 && len(r.Upstreams) == 0:
-		return "", fmt.Errorf("%w: a window must name namespaces or servers", broker.ErrPlanConflict)
-	case ttl < time.Minute || ttl > d.maxTTL():
-		return "", fmt.Errorf("%w: ttl must be between 60 s and %s", broker.ErrPlanConflict, d.maxTTL())
+		return "", conflict("a window must name namespaces or upstreams")
+	case ttl < time.Minute || ttl > time.Duration(opts.MaxTTLSeconds)*time.Second:
+		return "", conflict("ttl must be between 60 s and %d s", opts.MaxTTLSeconds)
+	}
+	if len(r.Upstreams) == 0 {
+		r.Upstreams = opts.Upstreams
+	}
+	for _, u := range r.Upstreams {
+		if !slices.Contains(opts.Upstreams, u) {
+			return "", conflict("upstream %q is not available to %s", u, requester.Subject)
+		}
+	}
+	for _, ns := range r.Namespaces {
+		if opts.NamespacesOpen && !namespaceName.MatchString(ns) {
+			return "", conflict("%q is not a valid namespace name", ns)
+		}
+		if !opts.NamespacesOpen && !slices.Contains(opts.Namespaces, ns) {
+			return "", conflict("namespace %q is not available to %s", ns, requester.Subject)
+		}
 	}
 	now := time.Now()
 	g, err := d.Store.CreateGrant(Grant{
-		ID: uuid.NewV7().String(), State: GrantPending, Subject: r.Subject, Environment: r.Environment,
-		Namespaces: slices.Compact(slices.Sorted(slices.Values(r.Namespaces))), Upstreams: slices.Compact(slices.Sorted(slices.Values(r.Upstreams))),
-		TTLSeconds: r.TTLSeconds, Reason: r.Reason, RequestedBy: requester.Subject, Created: now, Expires: now.Add(pendingGrantTTL),
+		ID: uuid.NewV7().String(), State: GrantPending, Subject: requester.Subject, Environment: r.Environment,
+		Namespaces: slices.Compact(slices.Sorted(slices.Values(r.Namespaces))),
+		Upstreams:  slices.Compact(slices.Sorted(slices.Values(r.Upstreams))),
+		TTLSeconds: r.TTLSeconds, Reason: r.Reason, RequestedBy: requester.Subject,
+		Created: now, Expires: now.Add(pendingGrantTTL),
 	})
 	return g.ID, err
 }
@@ -177,16 +241,29 @@ func (d GrantDesk) ApproveGrant(ctx context.Context, id string, p broker.Princip
 	if !slices.Contains(p.Roles, BreakGlassRole) && !slices.Contains(p.Roles, JITApproverRole) {
 		return fmt.Errorf("%w: break-glass or jit-approver role required", broker.ErrReviewDenied)
 	}
-	if err := d.TOTP.Verify(ctx, p.Subject, totp); err != nil {
-		return err
-	}
-	_, err := d.Store.UpdateGrant(id, func(g *Grant) error {
-		now := time.Now()
+	check := func(g Grant, now time.Time) error {
 		switch {
 		case g.effective(now) != GrantPending:
 			return fmt.Errorf("%w: window is not pending", broker.ErrPlanConflict)
 		case p.Subject == g.RequestedBy || p.Subject == g.Subject:
 			return fmt.Errorf("%w: requester and subject cannot approve their own window", broker.ErrReviewDenied)
+		}
+		return nil
+	}
+	pending, err := d.Store.GetGrant(id)
+	if err != nil {
+		return err
+	}
+	if err := check(pending, time.Now()); err != nil {
+		return err
+	}
+	if err := d.TOTP.Verify(ctx, p.Subject, totp); err != nil {
+		return err
+	}
+	_, err = d.Store.UpdateGrant(id, func(g *Grant) error {
+		now := time.Now()
+		if err := check(*g, now); err != nil {
+			return err
 		}
 		g.State, g.ApprovedBy, g.Expires = GrantActive, p.Subject, now.Add(time.Duration(g.TTLSeconds)*time.Second)
 		return nil
@@ -195,7 +272,19 @@ func (d GrantDesk) ApproveGrant(ctx context.Context, id string, p broker.Princip
 }
 
 func (d GrantDesk) RevokeGrant(_ context.Context, id string, p broker.Principal) error {
+	return d.end(id, p, false)
+}
+
+// WithdrawGrant lets a requester end its own window early.
+func (d GrantDesk) WithdrawGrant(_ context.Context, id string, p broker.Principal) error {
+	return d.end(id, p, true)
+}
+
+func (d GrantDesk) end(id string, p broker.Principal, ownOnly bool) error {
 	_, err := d.Store.UpdateGrant(id, func(g *Grant) error {
+		if ownOnly && (p.Subject == "" || g.Subject != p.Subject) {
+			return fmt.Errorf("%w: %w", broker.ErrPlanNotFound, ErrGrantUnavailable)
+		}
 		if state := g.effective(time.Now()); state != GrantPending && state != GrantActive {
 			return fmt.Errorf("%w: window already ended", broker.ErrPlanConflict)
 		}
@@ -205,8 +294,20 @@ func (d GrantDesk) RevokeGrant(_ context.Context, id string, p broker.Principal)
 	return err
 }
 
+// MyGrants lists the requester's own windows, newest first.
+func (d GrantDesk) MyGrants(_ context.Context, p broker.Principal) ([]any, error) {
+	if p.Subject == "" {
+		return []any{}, nil
+	}
+	return d.list(p.Subject)
+}
+
 func (d GrantDesk) ListGrants(context.Context) ([]any, error) {
-	grants, err := d.Store.Grants("")
+	return d.list("")
+}
+
+func (d GrantDesk) list(subject string) ([]any, error) {
+	grants, err := d.Store.Grants(subject)
 	if err != nil {
 		return nil, err
 	}
@@ -231,7 +332,7 @@ func (m *grantMemory) CreateGrant(g Grant) (Grant, error) {
 	if m.grants == nil {
 		m.grants = map[string]Grant{}
 	}
-	cutoff := time.Now().Add(-24 * time.Hour)
+	cutoff := time.Now().Add(-retention)
 	for id, old := range m.grants {
 		if old.Expires.Before(cutoff) {
 			delete(m.grants, id)

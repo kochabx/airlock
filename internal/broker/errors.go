@@ -2,6 +2,26 @@ package broker
 
 import "errors"
 
+// Audit outcomes: the result column of every audit event. They are part of
+// the audit contract (queries, alerts, the console), so they never change.
+const (
+	OutcomeSuccess           = "success"
+	OutcomeError             = "error"
+	OutcomeRejected          = "rejected"
+	OutcomeRateLimited       = "rate_limited"
+	OutcomeLoopBlocked       = "loop_blocked"
+	OutcomePlanned           = "planned"
+	OutcomeAlreadySubmitted  = "already_submitted"
+	OutcomeLaunchUnknown     = "launch_failed_or_unknown"
+	OutcomeDownstreamError   = "downstream_error"
+	OutcomeSchemaPaused      = "schema_paused"
+	OutcomeCircuitOpen       = "circuit_open"
+	OutcomeInjectionWithheld = "injection_withheld"
+	OutcomeHookRejected      = "hook_rejected"
+	OutcomeAuditFailed       = "audit_failed"
+	OutcomeReviewIntent      = "review_intent"
+)
+
 // Rejection stops a call. Message is safe to return to the agent; Outcome and
 // Reason are recorded in the audit trail.
 type Rejection struct {
@@ -31,12 +51,12 @@ func Outcome(result *Result, err error) string {
 		if errors.As(err, &rejection) && rejection.Outcome != "" {
 			return rejection.Outcome
 		}
-		return "error"
+		return OutcomeError
 	}
 	if result != nil && result.Outcome != "" {
 		return result.Outcome
 	}
-	return "success"
+	return OutcomeSuccess
 }
 
 // PublicMessage returns the error text that may be shown to the agent.

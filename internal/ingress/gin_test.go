@@ -155,7 +155,7 @@ func TestSessionHeaderScopesPseudonymSessions(t *testing.T) {
 		seen <- call.Principal.SessionID
 		return &broker.Result{Data: map[string]any{}, Trusted: true}, nil
 	}
-	pipeline := broker.NewPipeline(terminal, exports.Middleware(func() exports.View { return c }))
+	pipeline := broker.NewPipeline(terminal, exports.Middleware(func(context.Context) exports.View { return c }))
 	server := NewServer(pipeline, func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
 	h := HTTP{Agent: Tokens{"t": {Subject: "dev"}}, Server: server.MCP}.Handler()
 	call := func(session string) string {
@@ -211,5 +211,37 @@ func TestListPlansQuery(t *testing.T) {
 	}
 	if w := send(h, "agent-token", "GET", "/approvals", ""); w.Code != http.StatusUnauthorized {
 		t.Fatalf("agent listed the review queue: %d", w.Code)
+	}
+}
+
+// TestProtectedResourceMetadata: with a resource configured, /mcp 401s
+// point at RFC 9728 metadata naming the authorization server.
+func TestProtectedResourceMetadata(t *testing.T) {
+	resource := &ProtectedResource{Resource: "https://airlock.example/mcp", AuthorizationServers: []string{"https://idp.example"}, BearerMethods: []string{"header"}}
+	h := HTTP{Agent: Tokens{"t": {Subject: "dev"}}, Resource: resource}.Handler()
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("{}")))
+	if got := w.Header().Get("WWW-Authenticate"); w.Code != http.StatusUnauthorized || got != `Bearer resource_metadata="https://airlock.example/.well-known/oauth-protected-resource/mcp"` {
+		t.Fatalf("challenge %d %q", w.Code, got)
+	}
+	for _, path := range []string{"/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource"} {
+		w = httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		var got map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || got["resource"] != "https://airlock.example/mcp" || got["authorization_servers"].([]any)[0] != "https://idp.example" {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+	}
+	// Without a resource nothing is published and the challenge stays bare.
+	h = HTTP{Agent: Tokens{"t": {Subject: "dev"}}}.Handler()
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-protected-resource", nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("metadata without resource: %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("{}")))
+	if got := w.Header().Get("WWW-Authenticate"); got != "Bearer" {
+		t.Fatalf("bare challenge: %q", got)
 	}
 }

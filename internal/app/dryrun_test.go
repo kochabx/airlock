@@ -18,7 +18,7 @@ func TestMCPDryRunAndStatus(t *testing.T) {
 	dir, path := writeConfig(t, `rules:
   - upstream: ops
     match: ["patch_app"]
-    risk: write
+    access: write
     scope: upstream
     dryRunArgs: {dryRun: All}
     statusTool: op_status
@@ -29,7 +29,7 @@ func TestMCPDryRunAndStatus(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "policy", "preview.rego"), []byte(`package airlock.custom.preview
 import rego.v1
 default decision := {"decision": "allow", "reasons": [], "obligations": {}}
-decision := {"decision": "allow", "reasons": [], "obligations": {"dryRunFirst": true}} if input.risk == "write"
+decision := {"decision": "allow", "reasons": [], "obligations": {"dryRunFirst": true}} if input.access == "write"
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}

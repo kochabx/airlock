@@ -13,6 +13,13 @@ import (
 	"airlock/internal/broker"
 )
 
+const (
+	// flightWindow is how much recent execution trace a snapshot keeps;
+	// flightMaxBytes caps the in-memory trace.
+	flightWindow   = 10 * time.Second
+	flightMaxBytes = 16 << 20
+)
+
 // FlightRecorder keeps the last few seconds of execution trace in memory
 // and writes a snapshot when a call is unusually slow or ends abnormally,
 // so latency spikes and incidents can be diagnosed after the fact.
@@ -27,7 +34,12 @@ type FlightRecorder struct {
 }
 
 // abnormal outcomes always trigger a snapshot.
-var abnormal = map[string]bool{"error": true, "schema_paused": true, "launch_failed_or_unknown": true, "audit_failed": true}
+var abnormal = map[string]bool{
+	broker.OutcomeError:         true,
+	broker.OutcomeSchemaPaused:  true,
+	broker.OutcomeLaunchUnknown: true,
+	broker.OutcomeAuditFailed:   true,
+}
 
 // StartFlightRecorder starts recording. Snapshots go to dir as
 // airlock-<time>-<trace>.trace, at most one per cooldown.
@@ -35,11 +47,17 @@ func StartFlightRecorder(dir string, threshold time.Duration, logger *slog.Logge
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	recorder := trace.NewFlightRecorder(trace.FlightRecorderConfig{MinAge: 10 * time.Second, MaxBytes: 16 << 20})
+	recorder := trace.NewFlightRecorder(trace.FlightRecorderConfig{MinAge: flightWindow, MaxBytes: flightMaxBytes})
 	if err := recorder.Start(); err != nil {
 		return nil, err
 	}
-	return &FlightRecorder{recorder: recorder, dir: dir, threshold: threshold, cooldown: time.Minute, logger: logger}, nil
+	return &FlightRecorder{
+		recorder:  recorder,
+		dir:       dir,
+		threshold: threshold,
+		cooldown:  time.Minute,
+		logger:    logger,
+	}, nil
 }
 
 func (f *FlightRecorder) Stop() { f.recorder.Stop() }

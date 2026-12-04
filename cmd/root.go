@@ -32,16 +32,30 @@ writes, redacted on the way out and recorded in a tamper-evident audit log.
 Run without a command to start the gateway (same as "airlock serve").`,
 		Args: cobra.NoArgs, SilenceUsage: true, SilenceErrors: true, RunE: runGateway,
 	}
-	root.PersistentFlags().StringVarP(&path, "config", "c", os.Getenv("AIRLOCK_CONFIG"), "airlock YAML configuration (airlock.yaml)")
+	root.PersistentFlags().
+		StringVarP(&path, "config", "c", os.Getenv("AIRLOCK_CONFIG"), "airlock YAML configuration (airlock.yaml)")
 	var logFormat string
-	root.PersistentFlags().StringVar(&logFormat, "log-format", "", "Log format on stderr: auto (colored text on a terminal, JSON otherwise), text or json; default $AIRLOCK_LOG_FORMAT or auto")
+	root.PersistentFlags().
+		StringVar(&logFormat, "log-format", "", "Log format on stderr: auto (colored text on a terminal, JSON otherwise), text or json; default $AIRLOCK_LOG_FORMAT or auto")
 	root.PersistentPreRunE = func(*cobra.Command, []string) error { return configureLogger(logger, logFormat) }
 	root.CompletionOptions.DisableDefaultCmd = true
 	cobra.EnableCommandSorting = false // list commands in the order they are added
 	serve := &cobra.Command{Use: "serve", Short: "Start the MCP gateway", Args: cobra.NoArgs, RunE: runGateway}
-	serve.Flags().BoolVar(&opts.UI, "ui", false, "Mount the embedded management console at /ui (HTTP mode; off by default)")
-	root.AddCommand(serve, checkCommand(&path), statusCommand(),
-		exportsCommand(&path, logger), policyCommand(&path, logger), approvalCommand(), auditCommand(), pluginCommand(&path, logger))
+	serve.Flags().
+		BoolVar(&opts.UI, "ui", false, "Mount the embedded management console at /ui (HTTP mode; off by default)")
+	root.AddCommand(
+		serve,
+		checkCommand(&path),
+		statusCommand(),
+		exportsCommand(
+			&path,
+			logger,
+		),
+		policyCommand(&path, logger),
+		approvalCommand(),
+		auditCommand(),
+		pluginCommand(&path, logger),
+	)
 	root.AddCommand(sandboxCommand())
 	return root
 }

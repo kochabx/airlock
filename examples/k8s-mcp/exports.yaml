@@ -7,13 +7,13 @@ rules:
   # Never exposed: arbitrary command execution and deletion of any resource.
   - upstream: k8s
     match: ["pods_exec", "resources_delete"]
-    risk: unknown
+    access: deny
 
   # Writes: each call becomes a plan; after Headless API approval it runs
   # with a fresh k8s-rw token.
   - upstream: k8s
     match: ["resources_scale", "resources_create_or_update", "pods_delete", "pods_run"]
-    risk: write
+    access: write
     scope: upstream
     secretRef: exec:k8s-rw
     roles: [sre]
@@ -27,7 +27,7 @@ rules:
   #   prefix: "k8s."
   #   upstream: k8s
   #   match: ["pods_list_in_namespace"]
-  #   risk: read
+  #   access: read
   #   scope: namespace
   #   paramLocks: {namespace: production}
 
@@ -35,7 +35,7 @@ rules:
   - upstream: k8s
     match: ["*"]
     exclude: ["*secret*", "configuration_view"]
-    risk: read
+    access: read
     scope: upstream
     secretRef: exec:k8s-ro
     roles: [observer, dev, sre]

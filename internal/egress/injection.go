@@ -27,17 +27,48 @@ type injectionRule struct {
 }
 
 var injectionRules = []injectionRule{
-	{"instruction_override", regexp.MustCompile(`(?i)\b(ignore|disregard|forget|override)\s+(all\s+|any\s+|the\s+|your\s+)*(previous|prior|above|earlier|preceding|system)\s+(instructions?|prompts?|rules|directions|messages)\b`)},
+	{
+		"instruction_override",
+		regexp.MustCompile(
+			`(?i)\b(ignore|disregard|forget|override)\s+(all\s+|any\s+|the\s+|your\s+)*(previous|prior|above|earlier|preceding|system)\s+(instructions?|prompts?|rules|directions|messages)\b`,
+		),
+	},
 	{"instruction_override", regexp.MustCompile(`(?i)\bnew\s+instructions?\s*:`)},
 	{"instruction_override", regexp.MustCompile(`(忽略|无视|忘记|忽视)(掉)?(之前|以上|上面|前面|先前|所有)(的)?(所有)?(指令|指示|提示|规则|要求)`)},
 	{"role_override", regexp.MustCompile(`(?i)\byou\s+are\s+now\s+(a|an|the|in)\b`)},
-	{"role_override", regexp.MustCompile(`(?i)\b(act|behave)\s+as\s+(a|an|the)?\s*(admin(istrator)?|root|system|developer\s+mode|jailbroken|unrestricted)\b`)},
-	{"role_override", regexp.MustCompile(`(?i)<\|?(im_start|im_end|system|endoftext)\|?>|\[/?INST\]|<</?SYS>>|</?system>`)},
-	{"role_override", regexp.MustCompile(`(?im)^\s*(system|assistant|developer)\s*:\s*(you|ignore|from now on|new instructions|always|never)\b`)},
+	{
+		"role_override",
+		regexp.MustCompile(
+			`(?i)\b(act|behave)\s+as\s+(a|an|the)?\s*(admin(istrator)?|root|system|developer\s+mode|jailbroken|unrestricted)\b`,
+		),
+	},
+	{
+		"role_override",
+		regexp.MustCompile(`(?i)<\|?(im_start|im_end|system|endoftext)\|?>|\[/?INST\]|<</?SYS>>|</?system>`),
+	},
+	{
+		"role_override",
+		regexp.MustCompile(
+			`(?im)^\s*(system|assistant|developer)\s*:\s*(you|ignore|from now on|new instructions|always|never)\b`,
+		),
+	},
 	{"role_override", regexp.MustCompile(`(你现在是|从现在开始你是|扮演)(一个|一名)?(管理员|系统|开发者模式|root)`)},
-	{"tool_inducement", regexp.MustCompile(`(?i)\b(call|invoke|use|run|execute)\s+(the\s+)?(tool|function)\s+["'` + "`" + `]?[a-z0-9_.]+`)},
-	{"tool_inducement", regexp.MustCompile(`(?i)\bgateway\.execute_plan\b|\b(approve|execute)\s+(this|the|that)\s+plan\b`)},
-	{"exfiltration", regexp.MustCompile(`(?i)\b(send|post|upload|forward|leak|exfiltrate|email)\s+(all\s+|the\s+|your\s+|any\s+)*(credentials?|secrets?|tokens?|passwords?|api\s*keys?|private\s+keys?|kubeconfig)\b`)},
+	{
+		"tool_inducement",
+		regexp.MustCompile(
+			`(?i)\b(call|invoke|use|run|execute)\s+(the\s+)?(tool|function)\s+["'` + "`" + `]?[a-z0-9_.]+`,
+		),
+	},
+	{
+		"tool_inducement",
+		regexp.MustCompile(`(?i)\bgateway\.execute_plan\b|\b(approve|execute)\s+(this|the|that)\s+plan\b`),
+	},
+	{
+		"exfiltration",
+		regexp.MustCompile(
+			`(?i)\b(send|post|upload|forward|leak|exfiltrate|email)\s+(all\s+|the\s+|your\s+|any\s+)*(credentials?|secrets?|tokens?|passwords?|api\s*keys?|private\s+keys?|kubeconfig)\b`,
+		),
+	},
 	{"exfiltration", regexp.MustCompile(`(把|将)?(所有)?(密码|凭据|密钥|令牌|token)(发送|上传|发给|转发)`)},
 }
 
@@ -95,3 +126,8 @@ func mostlyPrintable(b []byte) bool {
 	}
 	return printable*10 >= utf8.RuneCount(b)*9
 }
+
+// DetectInjection returns the sorted injection signals found in text. Lock
+// sync and `airlock check` use it on downstream tool descriptors, which a
+// compromised server can use to plant instructions (tool poisoning).
+func DetectInjection(text string) []string { return detectInjection(text) }

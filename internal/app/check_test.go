@@ -26,7 +26,7 @@ func TestCheckHealthyConfig(t *testing.T) {
 	if !report.OK {
 		t.Fatalf("healthy config failed: %+v", report.Checks)
 	}
-	for name, want := range map[string]string{"config": checkOK, "upstream ops": checkWarn, "approval store": checkWarn, "path auditFile": checkOK, "policy": checkOK} {
+	for name, want := range map[string]string{"config": checkOK, "upstream ops": checkWarn, "approval store": checkWarn, "path audit.file": checkOK, "policy": checkOK} {
 		if got := checkStatus(report, name); got != want {
 			t.Errorf("%s = %q, want %q (%+v)", name, got, want, report.Checks)
 		}
@@ -40,7 +40,7 @@ func TestCheckHealthyConfig(t *testing.T) {
 func TestCheckReportsEveryFailure(t *testing.T) {
 	dir, path := writeConfig(t, opsTools)
 	raw, _ := os.ReadFile(path)
-	extra := "authToken: '${AIRLOCK_DOCTOR_MISSING}'\nlogFile: missing-dir/gateway.log\npolicy:\n  directory: policy\nredis:\n  address: 127.0.0.1:1\nsecrets:\n  exec:\n    broken: [\"false\"]\n"
+	extra := "console:\n  sessionKey: '${AIRLOCK_DOCTOR_MISSING}'\nlogFile: missing-dir/gateway.log\npolicy:\n  directory: policy\nredis:\n  address: 127.0.0.1:1\nsecrets:\n  exec:\n    broken: [\"false\"]\n"
 	if err := os.WriteFile(path, append(raw, extra...), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -94,18 +94,15 @@ func TestCheckBadConfig(t *testing.T) {
 }
 
 func TestCheckManagementPlaneWarning(t *testing.T) {
-	admin := controlplane.SecretFromEnv("ADMIN")
 	for name, c := range map[string]struct {
 		cfg  controlplane.Config
 		warn bool
 	}{
-		"stdio":                    {controlplane.Config{Environment: "production", AdminToken: admin}, false},
-		"production shared port":   {controlplane.Config{Environment: "production", Listen: "127.0.0.1:8080", AdminToken: admin}, true},
-		"exposed staging reviewer": {controlplane.Config{Environment: "staging", Listen: "0.0.0.0:8080", Reviewers: []controlplane.Identity{{Subject: "a"}}}, true},
-		"exposed oidc":             {controlplane.Config{Environment: "staging", Listen: "0.0.0.0:8080", OIDC: &controlplane.OIDC{}}, true},
-		"loopback dev":             {controlplane.Config{Environment: "staging", Listen: "127.0.0.1:8080", AdminToken: admin}, false},
-		"agents only":              {controlplane.Config{Environment: "production", Listen: "0.0.0.0:8080"}, false},
-		"split":                    {controlplane.Config{Environment: "production", Listen: "0.0.0.0:8443", AdminListen: "0.0.0.0:9443", AdminToken: admin}, false},
+		"stdio":                  {controlplane.Config{Environment: "production"}, false},
+		"production shared port": {controlplane.Config{Environment: "production", Listen: "127.0.0.1:8080"}, true},
+		"exposed staging":        {controlplane.Config{Environment: "staging", Listen: "0.0.0.0:8080"}, true},
+		"loopback dev":           {controlplane.Config{Environment: "staging", Listen: "127.0.0.1:8080"}, false},
+		"split":                  {controlplane.Config{Environment: "production", Listen: "0.0.0.0:8443", AdminListen: "0.0.0.0:9443"}, false},
 	} {
 		d := &checker{cfg: c.cfg}
 		d.managementPlane()

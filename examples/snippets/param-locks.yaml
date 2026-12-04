@@ -5,7 +5,7 @@ rules:
     prefix: "k8s."
     upstream: k8s-prod
     match: ["pods_get", "pods_list"]
-    risk: read
+    access: read
     scope: namespace
     paramLockMode: reject          # reject（默认，传入其他值即拒绝）| override（强制覆写）
     paramLocks:

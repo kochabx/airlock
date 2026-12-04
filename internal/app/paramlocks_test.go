@@ -16,7 +16,7 @@ func TestParamLocksEndToEnd(t *testing.T) {
     description: Locked, reject.
     upstream: ops
     tool: run_command
-    risk: read
+    access: read
     scope: namespace
     paramLocks: {namespace: orders}
     inputSchema:
@@ -29,7 +29,7 @@ func TestParamLocksEndToEnd(t *testing.T) {
     description: Locked, override.
     upstream: ops
     tool: run_command
-    risk: read
+    access: read
     scope: namespace
     paramLockMode: override
     paramLocks: {namespace: orders}

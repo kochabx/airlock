@@ -3,7 +3,6 @@ agent: multica-observer
 environment: staging
 upstreamsFile: upstreams.yaml
 exportsFile: exports.yaml
-namespaces: [orders]
-auditFile: audit.jsonl
-auditFailure: block
-auditStderr: false
+audit:
+  file: audit.jsonl
+  failure: block

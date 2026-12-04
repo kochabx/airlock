@@ -62,7 +62,7 @@ reasons contains "prod_ddl" if {
 }
 
 reasons contains "read_tool_mutates" if {
-	input.risk == "read"
+	input.access == "read"
 	input.facts.sql
 	not input.facts.sql.readOnly
 }
@@ -135,6 +135,6 @@ reasons contains "redis_admin_command" if redis.isAdmin
 reasons contains "redis_blocking_command" if redis.isBlocking
 
 reasons contains "read_tool_mutates" if {
-	input.risk == "read"
+	input.access == "read"
 	redis.isWrite
 }

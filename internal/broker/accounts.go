@@ -1,0 +1,135 @@
+package broker
+
+import (
+	"context"
+	"errors"
+	"regexp"
+	"slices"
+	"time"
+)
+
+// Accounts are the people who use the gateway: console users with a local
+// password or an OIDC identity, their TOTP second factor, and the API
+// tokens they issue for themselves and their agents. internal/accounts
+// stores them; ingress serves sign-in and administration through
+// AccountStore.
+
+// Account sources.
+const (
+	AccountLocal = "local" // username and password, managed in the console
+	AccountOIDC  = "oidc"  // created at first SSO login; grants come from oidc.groups
+)
+
+// MinPassword and MaxPassword bound local passwords (bcrypt reads 72 bytes).
+const (
+	MinPassword = 10
+	MaxPassword = 72
+)
+
+// Account errors callers branch on.
+var (
+	ErrAccountNotFound   = errors.New("user not found")
+	ErrAccountExists     = errors.New("user already exists")
+	ErrBadCredentials    = errors.New("invalid username or password")
+	ErrSetupDone         = errors.New("airlock is already initialized")
+	ErrAccountInvalid    = errors.New("invalid account data")
+	ErrTOTPEnrolled      = errors.New("TOTP is already enrolled")
+	ErrAccountSource     = errors.New("a local user with this name exists")
+	ErrAPITokenInvalid   = errors.New("API token invalid, expired or revoked")
+	ErrAccountValueInUse = errors.New("value is already used by another user")
+)
+
+// AccountProfile is what a user may do: the same fields an OIDC group grants.
+type AccountProfile struct {
+	Roles        []string `json:"roles"`
+	Tenant       string   `json:"tenant"`
+	Environments []string `json:"environments"`
+	// Namespaces limits namespace-scoped tools; empty or "*" places no limit.
+	Namespaces []string `json:"namespaces"`
+	// CertCNs are verified client certificate common names that
+	// authenticate as this user on /mcp (mTLS agents).
+	CertCNs []string `json:"certCns"`
+	// LarkOpenID is the Feishu/Lark open_id whose card clicks act as this user.
+	LarkOpenID string `json:"larkOpenId"`
+}
+
+// Account is one user. Secrets (password hash, TOTP key) never leave the
+// store through this type.
+type Account struct {
+	Username string `json:"username"`
+	Source   string `json:"source"`
+	AccountProfile
+	Disabled           bool      `json:"disabled"`
+	MustChangePassword bool      `json:"mustChangePassword"`
+	TOTPEnrolled       bool      `json:"totpEnrolled"`
+	Created            time.Time `json:"created"`
+	Updated            time.Time `json:"updated"`
+	// Generation changes whenever existing sessions must end: password
+	// change, TOTP reset, disabling.
+	Generation int64 `json:"-"`
+}
+
+// Principal is the identity a user's sessions and tokens act as.
+func (u Account) Principal(agent string) Principal {
+	p := Principal{
+		Subject: u.Username, Agent: agent, Tenant: u.Tenant,
+		Roles:       slices.Clone(u.Roles),
+		AllowedEnvs: slices.Clone(u.Environments), AllowedNamespaces: slices.Clone(u.Namespaces),
+	}
+	if p.Agent == "" {
+		p.Agent = u.Username
+	}
+	if len(p.AllowedEnvs) == 1 {
+		p.Environment = p.AllowedEnvs[0]
+	}
+	return p
+}
+
+// HasRole reports whether the user holds role.
+func (u Account) HasRole(role string) bool { return slices.Contains(u.Roles, role) }
+
+// APIToken is an API token's metadata; the secret is shown once at issue.
+type APIToken struct {
+	ID       string     `json:"id"`
+	Owner    string     `json:"owner"`
+	Name     string     `json:"name"`
+	Expires  *time.Time `json:"expires,omitempty"`
+	LastUsed *time.Time `json:"lastUsed,omitempty"`
+	Revoked  *time.Time `json:"revoked,omitempty"`
+	Created  time.Time  `json:"created"`
+}
+
+// Active reports whether the token still authenticates at now.
+func (t APIToken) Active(now time.Time) bool {
+	return t.Revoked == nil && (t.Expires == nil || now.Before(*t.Expires))
+}
+
+var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$`)
+
+// ValidUsername reports whether name can be a username (and subject).
+func ValidUsername(name string) bool { return usernamePattern.MatchString(name) }
+
+// AccountStore keeps users, their TOTP keys and API tokens.
+type AccountStore interface {
+	Get(ctx context.Context, username string) (Account, error)
+	List(ctx context.Context) ([]Account, error)
+	// NeedsSetup reports whether the first administrator does not exist;
+	// Bootstrap creates it, once per store.
+	NeedsSetup(ctx context.Context) (bool, error)
+	Bootstrap(ctx context.Context, username, password string) (Account, error)
+	// Create adds a local user and returns their temporary password.
+	Create(ctx context.Context, username string, p AccountProfile) (Account, string, error)
+	Update(ctx context.Context, username string, p AccountProfile, disabled bool) (Account, error)
+	CheckPassword(ctx context.Context, username, password string) (Account, error)
+	SetPassword(ctx context.Context, username, password string, mustChange bool) (Account, error)
+	ResetPassword(ctx context.Context, username string) (string, error)
+	EnrollTOTP(ctx context.Context, username string, key []byte) error
+	ResetTOTP(ctx context.Context, username string) error
+	// UpsertOIDC records an SSO user with the grants their groups give.
+	UpsertOIDC(ctx context.Context, username string, grants AccountProfile) (Account, error)
+	IssueToken(ctx context.Context, owner, name string, ttl time.Duration) (APIToken, string, error)
+	// Tokens lists owner's tokens, or everyone's for an empty owner;
+	// RevokeToken likewise matches only owner's tokens unless owner is empty.
+	Tokens(ctx context.Context, owner string) ([]APIToken, error)
+	RevokeToken(ctx context.Context, id, owner string) (APIToken, error)
+}

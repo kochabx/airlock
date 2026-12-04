@@ -1,6 +1,6 @@
 # airlock
 
-airlock 是面向运维场景的通用 MCP 安全网关（Go 1.27）。任何标准 MCP 客户端都可以通过 stdio 或 Streamable HTTP 接入。网关对每个请求依次做身份认证、按角色和租户裁剪能力、参数校验、运维语言规范化（Shell、MySQL、K8s Manifest/Patch、PromQL/LogQL、Redis）、四层 OPA 决策、写操作两阶段审批、出口脱敏，并写入防篡改审计。
+airlock 是面向运维场景的通用 MCP 安全网关。任何标准 MCP 客户端都可以通过 stdio 或 Streamable HTTP 接入。网关对每个请求依次做身份认证、按角色和租户裁剪能力、参数校验、运维语言规范化（Shell、MySQL、K8s Manifest/Patch、PromQL/LogQL、Redis）、四层 OPA 决策、写操作两阶段审批、出口脱敏，并写入防篡改审计。
 
 **网关只接 MCP Server**（stdio 或 Streamable HTTP），不内置原生驱动。Kubernetes、SSH、数据库、云 API、作业平台都通过各自的 MCP Server 接入，资源级权限由下游自己的最小权限身份兜底。网关只负责下游管不到的部分：Agent 和角色到下游的路由、写操作人工审批、OPA 运维红线与变更窗口、出口脱敏与提示词注入检测、统一审计。
 
@@ -30,9 +30,9 @@ airlock 是面向运维场景的通用 MCP 安全网关（Go 1.27）。任何标
 
    ```yaml
    rules:
-     - {upstream: k8s, match: ["pods_exec", "resources_delete"], risk: unknown}   # 永不暴露
-     - {upstream: k8s, match: ["resources_scale", "pods_delete"], risk: write, scope: upstream, secretRef: "exec:k8s-rw", roles: [sre], approval: true}
-     - {upstream: k8s, match: ["*"], exclude: ["*secret*"], risk: read, scope: upstream, secretRef: "exec:k8s-ro", roles: [observer, dev, sre]}
+     - {upstream: k8s, match: ["pods_exec", "resources_delete"], access: deny}   # 永不暴露
+     - {upstream: k8s, match: ["resources_scale", "pods_delete"], access: write, scope: upstream, secretRef: "exec:k8s-rw", roles: [sre], approval: true}
+     - {upstream: k8s, match: ["*"], exclude: ["*secret*"], access: read, scope: upstream, secretRef: "exec:k8s-ro", roles: [observer, dev, sre]}
    ```
 
 3. **锁定下游描述**，审查后写入 `exports.lock.yaml`；网关只暴露锁文件里的工具，下游描述一变就暂停：
@@ -56,6 +56,7 @@ GOWORK=off go build -buildvcs=false -o ./bin/airlock .
 ```sh
 make fix-check build vet test policy-test
 make bench
+make test-pg   # 需要 Docker：审批存储对真实 PostgreSQL 再跑一遍
 ```
 
 `make test` 带 `-race`，集成测试用假 stdio MCP 子进程驱动网关，无需 Kubernetes。`examples/` 下的完整配置都由测试加载并编译成工具目录。

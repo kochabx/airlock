@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 
 	"airlock/internal/app"
 	"airlock/internal/controlplane"
@@ -35,7 +36,7 @@ func exportsCommand(path *string, logger *slog.Logger) *cobra.Command {
 			return err
 		},
 	})
-	var write, diffOnly bool
+	var write, diffOnly, strict bool
 	sync := &cobra.Command{
 		Use: "sync", Short: "Discover downstream tools matched by rules and update exports.lock.yaml", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -53,6 +54,19 @@ func exportsCommand(path *string, logger *slog.Logger) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			poisoned := app.ScanLock(next)
+			for _, p := range poisoned {
+				fmt.Fprintf(
+					cmd.ErrOrStderr(),
+					"warning: %s/%s description reads like model instructions (%s); review it before locking\n",
+					p.Upstream,
+					p.Tool,
+					strings.Join(p.Signals, ","),
+				)
+			}
+			if strict && len(poisoned) > 0 {
+				return fmt.Errorf("%d tool descriptors look poisoned; lock not written", len(poisoned))
+			}
 			previous, err := controlplane.ReadLock(cfg.ExportsLockFile)
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				fmt.Fprintf(cmd.ErrOrStderr(), "existing lock ignored: %v\n", err)
@@ -67,7 +81,12 @@ func exportsCommand(path *string, logger *slog.Logger) *cobra.Command {
 				return nil
 			}
 			if diffOnly || !write {
-				fmt.Fprintf(cmd.OutOrStdout(), "%d changes; review them and rerun with --write to update %s\n", len(changes), cfg.ExportsLockFile)
+				fmt.Fprintf(
+					cmd.OutOrStdout(),
+					"%d changes; review them and rerun with --write to update %s\n",
+					len(changes),
+					cfg.ExportsLockFile,
+				)
 				if diffOnly {
 					return fmt.Errorf("tools lock is out of date")
 				}
@@ -81,7 +100,10 @@ func exportsCommand(path *string, logger *slog.Logger) *cobra.Command {
 		},
 	}
 	sync.Flags().BoolVar(&write, "write", false, "Write the new lock file")
-	sync.Flags().BoolVar(&diffOnly, "diff", false, "Only report changes; exit non-zero when the lock is out of date (CI)")
+	sync.Flags().
+		BoolVar(&diffOnly, "diff", false, "Only report changes; exit non-zero when the lock is out of date (CI)")
+	sync.Flags().
+		BoolVar(&strict, "strict", false, "Fail when a downstream tool description looks like prompt injection")
 	root.AddCommand(sync)
 	return root
 }

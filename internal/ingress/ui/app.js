@@ -116,7 +116,7 @@ function avatar(name) {
 
 // hasCredentials reports whether a role can call the API right now.
 function hasCredentials(role) {
-  return Boolean(store.getItem(role + "-token") || sso);
+  return Boolean(sso && (role !== "admin" || sso.roles?.includes("admin")));
 }
 
 function list(value) {
@@ -134,12 +134,7 @@ function fmtTime(value) {
 let sso = null;
 
 async function api(role, method, path, body) {
-  const token = store.getItem(role + "-token");
-  if (!token && !sso) throw new Error("请先 SSO 登录，或在“令牌”中填写 " + (role === "admin" ? "Admin" : "Reviewer") + " Token");
-  // A typed token wins; otherwise the HttpOnly session cookie goes along
-  // (same origin only).
-  const headers = token ? { Authorization: "Bearer " + token } : {};
-  const init = { method, headers, credentials: "same-origin", cache: "no-store" };
+  const init = { method, headers: {}, credentials: "same-origin", cache: "no-store" };
   if (body !== undefined) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(body);
@@ -149,12 +144,12 @@ async function api(role, method, path, body) {
   const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch (_) { data = null; }
-  if (res.status === 401 && !token && sso) {
+  if (res.status === 401 && role && sso) {
     await refreshSSO();
   }
   if (!res.ok) {
     const detail = data && (data.message || data.error) ? data.message || data.error : res.statusText;
-    throw new Error(res.status + " " + detail);
+    throw Object.assign(new Error(res.status + " " + detail), { status: res.status });
   }
   return data;
 }
@@ -170,46 +165,108 @@ function guard(fn) {
   };
 }
 
-// SSO session (backend-for-frontend; the page never sees a token).
+function authError(error) {
+  $("auth").hidden = false;
+  $("auth-error").textContent = error.message;
+  $("auth-error").hidden = false;
+}
+
 async function refreshSSO() {
-  let res;
-  try {
-    res = await fetch("/ui/auth/me", { credentials: "same-origin", cache: "no-store" });
-  } catch (_) {
-    return;
-  }
-  const box = $("sso");
-  if (res.status === 404) {
-    sso = false;
-    box.hidden = true;
-    return;
-  }
-  box.hidden = false;
-  if (res.ok) {
-    const me = await res.json();
-    sso = me;
+  const me = await api(null, "GET", "/ui/auth/me").catch(error => {
+    if (error.status === 401) return null;
+    throw error;
+  });
+  sso = me?.stage === "active" ? me : null;
+  $("me").hidden = !sso;
+  document.querySelector('[data-tab="users"]').hidden = !sso?.roles?.includes("admin");
+  if (sso) {
     const av = avatar(me.subject);
-    $("sso-avatar").className = av.className;
-    $("sso-avatar").textContent = av.textContent;
-    $("sso-name").textContent = me.subject;
-    $("sso-roles").textContent = (me.roles || []).join(" · ");
-    $("sso-user").hidden = false;
-    $("sso-login").hidden = true;
-    $("sso-logout").hidden = false;
-  } else {
-    sso = false;
-    $("sso-user").hidden = true;
-    $("sso-login").hidden = false;
-    $("sso-logout").hidden = true;
+    $("me-avatar").className = av.className;
+    $("me-avatar").textContent = av.textContent;
+    $("me-name").textContent = me.subject;
+    $("me-roles").textContent = (me.roles || []).join(" · ");
+    $("enroll-qr").removeAttribute("src");
+    $("enroll-secret").textContent = "";
+    $("auth").hidden = true;
+    return;
+  }
+  const methods = me?.next ? null : await api(null, "GET", "/ui/auth/methods");
+  const step = me?.next || (methods.setup ? "setup" : "login");
+  const screens = {
+    setup: ["setup", "初始化管理员"],
+    login: ["login", "登录"],
+    change_password: ["change", "修改密码"],
+    enroll_totp: ["enroll", "绑定验证器"],
+    totp: ["totp", "验证身份"]
+  };
+  const [panel, title] = screens[step];
+  for (const [id] of Object.values(screens)) $("auth-" + id).hidden = id !== panel;
+  $("auth-title").textContent = title;
+  $("auth-restart").hidden = !me?.next;
+  $("auth-sso").hidden = !methods?.sso;
+  $("auth").hidden = false;
+  if (step === "enroll_totp") {
+    $("auth-totp").hidden = false;
+    const offer = await api(null, "POST", "/ui/auth/totp/enroll");
+    $("enroll-qr").src = offer.qr;
+    $("enroll-secret").textContent = offer.secret;
+    $("enroll-account").textContent = offer.account;
   }
 }
 
-const logout = guard(async () => {
-  const res = await fetch("/ui/auth/logout", { method: "POST", credentials: "same-origin", cache: "no-store" });
-  if (!res.ok && res.status !== 204) throw new Error("退出失败：" + res.status);
-  await refreshSSO();
-  notify("已退出");
-});
+function bindAuth() {
+  function submit(id, endpoint, body) {
+    $(id).addEventListener("submit", async event => {
+      event.preventDefault();
+      const button = event.submitter;
+      if (button) button.disabled = true;
+      $("auth-error").hidden = true;
+      try {
+        await api(null, "POST", "/ui/auth/" + endpoint, body());
+        event.target.reset();
+        await refreshSSO();
+        if (sso) {
+          refreshGateway();
+          if (store.getItem(pendingPlanKey)) await openPendingPlan();
+          else showTab("approvals", true);
+        }
+      } catch (error) {
+        authError(error);
+      } finally {
+        if (button) button.disabled = false;
+      }
+    });
+  }
+  function password(id, confirmation) {
+    const value = $(id).value;
+    if (value !== $(confirmation).value) throw new Error("两次密码不一致");
+    return value;
+  }
+  submit("auth-setup", "setup", () => ({
+    token: $("setup-token").value.trim(),
+    username: $("setup-user").value.trim(),
+    password: password("setup-password", "setup-confirm")
+  }));
+  submit("auth-login", "password", () => ({
+    username: $("login-user").value.trim(),
+    password: $("login-password").value
+  }));
+  submit("auth-change", "password/change", () => ({
+    password: password("change-password", "change-confirm")
+  }));
+  submit("auth-totp", "totp", () => ({ code: $("totp-code").value }));
+  const logout = async () => {
+    try {
+      await api(null, "POST", "/ui/auth/logout");
+      location.reload();
+    } catch (error) {
+      if (error.status === 401) location.reload();
+      else authError(error);
+    }
+  };
+  $("logout").addEventListener("click", logout);
+  $("auth-restart").addEventListener("click", logout);
+}
 
 // Dropdowns. Native <select> popups cannot be styled, so each select is
 // paired with a button and a listbox; the hidden select stays the source
@@ -322,6 +379,8 @@ function moveIndicator() {
 }
 
 function showTab(name, load) {
+  if (name !== "account") showAccountSecret("token");
+  if (name !== "users") showAccountSecret("user");
   for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("active", b.dataset.tab === name);
   for (const s of document.querySelectorAll("section.tab")) s.hidden = s.id !== name;
   $("page-title").textContent = $(name).dataset.title || name;
@@ -329,31 +388,9 @@ function showTab(name, load) {
   if (name !== "approvals") closePlan();
   if (name === "status") scheduleStatus(); else clearTimeout(statusTimer);
   if (!load) return;
-  const loaders = { approvals: [loadPlans, "reviewer"], grants: [loadGrants, "reviewer"], status: [loadStatus, "admin"], config: [loadConfig, "admin"] };
+  const loaders = { approvals: [loadPlans, "reviewer"], grants: [loadGrants, "requester"], status: [loadStatus, "admin"], config: [loadConfig, "admin"], account: [loadAccount, "requester"], users: [loadUsers, "admin"] };
   const [loader, role] = loaders[name] || [];
   if (loader && hasCredentials(role)) loader();
-}
-
-function initTokens() {
-  $("reviewer-token").value = store.getItem("reviewer-token") || "";
-  $("admin-token").value = store.getItem("admin-token") || "";
-  $("save-tokens").addEventListener("click", () => {
-    for (const role of ["reviewer", "admin"]) {
-      const v = $(role + "-token").value.trim();
-      if (v) store.setItem(role + "-token", v); else store.removeItem(role + "-token");
-    }
-    notify("令牌已保存到本标签页");
-    $("tokens").open = false;
-    refreshGateway(true);
-    if (store.getItem(pendingPlanKey)) openPendingPlan(); else showTab(document.querySelector("#tabs button.active").dataset.tab, true);
-  });
-  $("clear-tokens").addEventListener("click", () => {
-    store.clear();
-    $("reviewer-token").value = "";
-    $("admin-token").value = "";
-    renderGateway(null);
-    notify("令牌已清除");
-  });
 }
 
 // Approvals. One list call (all states, newest 200) feeds the stat cards,
@@ -820,7 +857,7 @@ async function openPendingPlan() {
   try {
     plan = await showPlan(id);
   } catch (err) {
-    if (!store.getItem("reviewer-token") && !sso) {
+    if (!sso) {
       notify("打开计划 " + id + " 需要先 SSO 登录，或在“令牌”中填写 Reviewer Token", true);
       return; // keep it pending until the reviewer signs in
     }
@@ -915,24 +952,119 @@ async function refreshGateway(force) {
   }
 }
 
-// JIT grants.
+// JIT grants. Anyone signed in with SSO requests windows for themselves,
+// choosing only what /access/options offers; reviewers approve below.
+let grantOptions = null;
+
 const loadGrants = guard(async () => {
-  const data = await api("reviewer", "GET", "/grants");
+  const signedIn = Boolean(sso);
+  $("grant-signin").hidden = signedIn;
+  $("grant-form").hidden = !signedIn;
+  $("grant-me").textContent = signedIn ? sso.subject : "—";
+  const mine = $("my-grant-list");
+  mine.replaceChildren();
+  if (signedIn) {
+    const [opts, data] = await Promise.all([api("requester", "GET", "/access/options"), api("requester", "GET", "/access")]);
+    renderGrantOptions(opts);
+    for (const g of data.grants || []) {
+      const actions = el("span", null, "actions");
+      if (g.state === "pending" || g.state === "active") actions.append(grantButton(g.id, "withdraw", "撤回"));
+      mine.append(row([el("span", shortID(g.id), "mono"), g.environment, grantScope(g), badge(g.state), fmtTime(g.expires), actions]));
+    }
+  }
+  if (!mine.children.length) emptyRow(mine, signedIn ? "还没有申请过窗口" : "登录后查看自己的窗口");
+
+  const reviewer = sso?.roles?.includes("approver");
+  $("grant-review").hidden = !reviewer;
+  if (!reviewer) return;
+  const all = await api("reviewer", "GET", "/grants");
   const body = $("grant-list");
   body.replaceChildren();
-  for (const g of data.grants || []) {
+  for (const g of all.grants || []) {
     const actions = el("span", null, "actions");
     if (g.state === "pending") actions.append(grantButton(g.id, "approve", "批准"));
     if (g.state === "pending" || g.state === "active") actions.append(grantButton(g.id, "revoke", "吊销"));
-    const scope = tags([...(g.namespaces || []), ...(g.upstreams || [])]);
-    body.append(row([el("span", shortID(g.id), "mono"), g.subject, g.environment, scope, badge(g.state), actions]));
+    body.append(row([el("span", shortID(g.id), "mono"), g.subject, g.environment, grantScope(g), badge(g.state), actions]));
   }
   if (!body.children.length) emptyRow(body, "暂无 JIT 窗口");
 });
 
+function grantScope(g) {
+  return tags([...(g.namespaces || []), ...(g.upstreams || [])]);
+}
+
+// fillSelect replaces a select's options and rebuilds its dropdown.
+function fillSelect(select, items) {
+  const previous = select.value;
+  select.replaceChildren(...items.map(([value, label]) => {
+    const o = el("option", label);
+    o.value = value;
+    return o;
+  }));
+  if (items.some(([value]) => value === previous)) select.value = previous;
+  const wrap = select.nextElementSibling;
+  if (wrap && wrap.classList.contains("select")) {
+    wrap.remove();
+    dropdowns.splice(dropdowns.findIndex((d) => d.wrap === wrap), 1);
+  }
+  enhanceSelect(select);
+}
+
+// choices renders values as toggle chips; checked ones are kept.
+function choices(box, values, name) {
+  const keep = new Set([...box.querySelectorAll("input:checked")].map((i) => i.value));
+  box.replaceChildren();
+  for (const v of values) {
+    const input = el("input");
+    input.type = "checkbox";
+    input.name = name;
+    input.value = v;
+    input.checked = keep.has(v) || values.length === 1;
+    const chip = el("label", null, "choice");
+    chip.append(input, el("span", v));
+    box.append(chip);
+  }
+}
+
+function renderGrantOptions(opts) {
+  grantOptions = opts;
+  fillSelect($("grant-env"), (opts.environments || []).map((e) => [e, e]));
+  const max = opts.maxTtlSeconds || 14400;
+  const ttl = [[900, "15 分钟"], [3600, "1 小时"], [7200, "2 小时"], [14400, "4 小时"], [28800, "8 小时"], [86400, "24 小时"]]
+    .filter(([v]) => v <= max).map(([v, label]) => [String(v), label]);
+  fillSelect($("grant-ttl"), ttl);
+  choices($("grant-upstreams"), opts.upstreams || [], "grant-upstream");
+  const open = Boolean(opts.namespacesOpen);
+  $("grant-namespaces").hidden = open;
+  $("grant-ns-input").hidden = !open;
+  if (open) {
+    $("grant-ns-list").replaceChildren(...(opts.namespaces || []).map((n) => { const o = el("option"); o.value = n; return o; }));
+    $("grant-ns-hint").textContent = "不受命名空间限制：可填任意合法名称，逗号分隔；不填则按 upstream 划定范围。";
+  } else {
+    choices($("grant-namespaces"), opts.namespaces || [], "grant-namespace");
+    $("grant-ns-hint").textContent = "只能选择你被授权的命名空间。";
+  }
+  const noWriteTools = !opts.upstreams?.length;
+  const noEnvironment = !opts.environments?.length;
+  $("grant-empty").textContent = noWriteTools
+    ? "当前账号没有可申请 JIT 的写工具。只读查询无需申请。"
+    : noEnvironment ? "当前账号没有可申请 JIT 的环境。" : "";
+  $("request-grant").disabled = noWriteTools || noEnvironment;
+}
+
+function checked(box) {
+  return [...box.querySelectorAll("input:checked")].map((i) => i.value);
+}
+
 function grantButton(id, action, label) {
-  const b = el("button", label, action === "revoke" ? "danger-outline" : "success");
+  const b = el("button", label, action === "approve" ? "success" : "danger-outline");
   b.addEventListener("click", guard(async () => {
+    if (action === "withdraw") {
+      await api("requester", "POST", "/access/" + encodeURIComponent(id) + "/revoke");
+      notify("窗口已撤回");
+      await loadGrants();
+      return;
+    }
     const totp = $("grant-totp").value.trim();
     const body = {};
     if (totp) {
@@ -948,16 +1080,19 @@ function grantButton(id, action, label) {
 }
 
 const requestGrant = guard(async () => {
+  const open = grantOptions && grantOptions.namespacesOpen;
   const body = {
-    subject: $("grant-subject").value.trim(),
-    environment: $("grant-env").value.trim(),
-    namespaces: list($("grant-namespaces").value),
-    upstreams: list($("grant-upstreams").value),
+    environment: $("grant-env").value,
+    namespaces: open ? list($("grant-ns-input").value) : checked($("grant-namespaces")),
+    upstreams: checked($("grant-upstreams")),
     ttlSeconds: Number($("grant-ttl").value),
     reason: $("grant-reason").value.trim(),
   };
-  await api("reviewer", "POST", "/grants", body);
-  notify("申请已提交，需另一名审批人批准");
+  if (!body.namespaces.length && !body.upstreams.length) throw new Error("至少选择一个 upstream 或命名空间");
+  if (!body.reason) throw new Error("请填写理由");
+  await api("requester", "POST", "/access", body);
+  $("grant-reason").value = "";
+  notify("申请已提交，等待另一名审批人批准");
   await loadGrants();
 });
 
@@ -1011,7 +1146,11 @@ function renderStderr(upstreams) {
   const names = new Set(upstreams.map((u) => u.name));
   for (const name of stderrSeen.keys()) if (!names.has(name)) stderrSeen.delete(name);
   for (const name of stderrHue.keys()) if (!names.has(name)) stderrHue.delete(name);
-  const byTime = (a, b) => String(a.time).localeCompare(String(b.time));
+  // Compare instants, not strings: RFC 3339 times omit trailing zero
+  // fractions, so "…05Z" sorts after "…05.5Z" as text. Same-source ties keep
+  // seq order; the sort is stable, so a gap marker stays before its lines.
+  const ms = (t) => { const v = Date.parse(t); return Number.isNaN(v) ? 0 : v; };
+  const byTime = (a, b) => ms(a.time) - ms(b.time) || (a.src === b.src && !a.gap && !b.gap ? (a.seq || 0) - (b.seq || 0) : 0);
   let added = [];
   if (!all.every((l) => typeof l.seq === "number")) {
     pre.replaceChildren(...all.sort(byTime).map((l) => logLine(l, false))); // gateway without seq: redraw
@@ -1047,6 +1186,7 @@ function renderStderr(upstreams) {
 async function fetchStatus() {
   const s = await api("admin", "GET", "/admin/status");
   statusAt = Date.now();
+  pulseLive();
   renderGateway(s);
   $("status-meta").textContent = "配置 " + (s.configVersion || "—") + " · 策略 " + (s.policyVersion || "—") +
     (s.lockSha256 ? " · 锁文件 " + s.lockSha256.slice(0, 12) : "") + (s.loaded ? " · 加载于 " + fmtTime(s.loaded) : "");
@@ -1080,7 +1220,16 @@ const loadStatus = guard(fetchStatus);
 function updatedLabel() {
   if (!statusAt) { $("status-updated").textContent = ""; return; }
   const s = Math.round((Date.now() - statusAt) / 1000);
-  $("status-updated").textContent = s < 2 ? "刚刚更新" : s + " 秒前更新";
+  $("status-updated").textContent = " · " + (s < 2 ? "刚刚" : s + " 秒前");
+}
+
+// pulseLive rings the live dot once per fresh snapshot instead of forever.
+function pulseLive() {
+  const b = $("status-live");
+  if (!b.classList.contains("on")) return;
+  b.classList.remove("pulse");
+  void b.offsetWidth; // restart the animation
+  b.classList.add("pulse");
 }
 setInterval(updatedLabel, 1000);
 
@@ -1107,7 +1256,8 @@ function setLive(on) {
   const b = $("status-live");
   b.classList.toggle("on", on);
   b.setAttribute("aria-pressed", String(on));
-  b.lastChild.textContent = on ? "实时" : "已暂停";
+  b.classList.remove("pulse");
+  $("status-live-label").textContent = on ? "实时" : "已暂停";
   if (on) loadStatus().then(scheduleStatus); else clearTimeout(statusTimer);
 }
 
@@ -1148,7 +1298,7 @@ const loadConfig = guard(async () => {
   tools.replaceChildren();
   for (const t of s.exports || []) {
     const locks = t.paramLocks ? Object.entries(t.paramLocks).map(([k, v]) => k + "=" + JSON.stringify(v)).join(", ") + " (" + t.paramLockMode + ")" : "";
-    tools.append(row([el("span", t.name, "mono"), t.upstream, badge(t.risk), tags(t.roles), locks ? el("span", locks, "mono") : el("span", "—", "dim")]));
+    tools.append(row([el("span", t.name, "mono"), t.upstream, badge(t.access), tags(t.roles), locks ? el("span", locks, "mono") : el("span", "—", "dim")]));
   }
   if (!tools.children.length) emptyRow(tools, "没有导出工具");
   const plugins = $("cfg-plugins");
@@ -1197,7 +1347,7 @@ function generate() {
   if (prefix) rule.push("    prefix: " + yamlScalar(prefix));
   rule.push("    upstream: " + yamlScalar(name));
   rule.push("    match: " + yamlList(list($("gen-rule-match").value)));
-  rule.push("    risk: " + $("gen-rule-risk").value);
+  rule.push("    access: " + $("gen-rule-access").value);
   rule.push("    scope: " + $("gen-rule-scope").value);
   const locks = list($("gen-rule-locks").value).map((pair) => pair.split("=")).filter((kv) => kv.length === 2 && kv[0].trim());
   if (locks.length) {
@@ -1207,7 +1357,7 @@ function generate() {
   }
   const roles = list($("gen-rule-roles").value);
   if (roles.length) rule.push("    roles: " + yamlList(roles));
-  if ($("gen-rule-risk").value === "write") rule.push("    approval: true");
+  if ($("gen-rule-access").value === "write") rule.push("    approval: true");
   $("gen-exports").textContent = rule.join("\n") + "\n";
 }
 
@@ -1220,10 +1370,182 @@ function download(id, filename) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
+function accountButton(label, action) {
+  const button = el("button", label, "secondary");
+  button.type = "button";
+  button.addEventListener("click", guard(async () => {
+    button.disabled = true;
+    try { await action(); }
+    finally { button.disabled = false; }
+  }));
+  return button;
+}
+
+function showAccountSecret(prefix, secret = "") {
+  $(prefix + "-secret-value").textContent = secret;
+  $(prefix + "-secret").hidden = !secret;
+}
+
+function renderTokens(id, tokens, admin) {
+  const body = $(id);
+  body.replaceChildren();
+  for (const token of tokens || []) {
+    const row = el("tr");
+    const expired = token.expires && Date.parse(token.expires) <= Date.now();
+    const values = [token.name, fmtTime(token.created), fmtTime(token.expires) || "不过期",
+      fmtTime(token.lastUsed) || "—", token.revoked ? "已吊销" : expired ? "已过期" : "有效"];
+    if (admin) values.unshift(token.owner);
+    row.append(...values.map(value => el("td", value)));
+    const action = el("td");
+    if (!token.revoked && !expired) {
+      action.append(accountButton("吊销", async () => {
+        if (!confirm("吊销令牌「" + token.name + "」？")) return;
+        const base = admin ? "/admin/tokens" : "/account/tokens";
+        await api(admin ? "admin" : "requester", "POST", base + "/" + encodeURIComponent(token.id) + "/revoke");
+        showAccountSecret("token");
+        await (admin ? loadUsers() : loadAccount());
+      }));
+    }
+    row.append(action);
+    body.append(row);
+  }
+  if (!body.childElementCount) emptyRow(body, "暂无 API Token");
+}
+
+const loadAccount = guard(async () => {
+  const account = await api("requester", "GET", "/account");
+  const profile = $("acct-profile");
+  profile.replaceChildren();
+  for (const [label, value] of [["用户名", account.username], ["角色", (account.roles || []).join(" · ")],
+    ["环境", (account.environments || []).join(", ")], ["命名空间", (account.namespaces || []).join(", ")]]) {
+    profile.append(el("dt", label), el("dd", value || "—"));
+  }
+  $("acct-source").textContent = account.source === "oidc" ? "SSO" : "本地";
+  $("acct-password").hidden = account.source !== "local";
+  $("acct-sso-hint").hidden = account.source !== "oidc";
+  const result = await api("requester", "GET", "/account/tokens");
+  renderTokens("my-tokens", result.tokens, false);
+});
+
+let editedUser = null;
+const userFields = [["user-roles", "roles"], ["user-envs", "environments"], ["user-namespaces", "namespaces"]];
+
+async function editUser(user = null) {
+  const options = await api("admin", "GET", "/admin/users/options");
+  editedUser = user;
+  const oidc = user?.source === "oidc";
+  $("user-editor-title").textContent = user ? "编辑用户" : "新建用户";
+  $("user-name").value = user?.username || "";
+  $("user-name").readOnly = Boolean(user);
+  $("user-tenant").value = user?.tenant || "";
+  $("user-tenant").readOnly = oidc;
+  $("user-lark").value = user?.larkOpenId || "";
+  $("user-certs").value = (user?.certCns || []).join(", ");
+  $("user-disabled").checked = Boolean(user?.disabled);
+  $("user-disabled").disabled = !user;
+  $("user-oidc-hint").hidden = !oidc;
+  for (const [id, field] of userFields) {
+    const box = $(id);
+    const selected = user?.[field] || [];
+    box.replaceChildren();
+    choices(box, [...new Set([...(options[field] || []), ...selected])], id);
+    for (const input of box.querySelectorAll("input")) {
+      input.checked = selected.includes(input.value);
+      input.disabled = oidc;
+    }
+  }
+  $("user-editor").hidden = false;
+  $("user-name").focus();
+}
+
+const loadUsers = guard(async () => {
+  const result = await api("admin", "GET", "/admin/users");
+  const body = $("user-list");
+  body.replaceChildren();
+  for (const user of result.users || []) {
+    const row = el("tr");
+    row.append(...[user.username, user.source, (user.roles || []).join(" · "), (user.environments || []).join(", "),
+      user.totpEnrolled ? "已绑定" : "未绑定", user.disabled ? "已禁用" : "启用"].map(value => el("td", value || "—")));
+    const action = el("td");
+    const path = "/admin/users/" + encodeURIComponent(user.username);
+    action.append(accountButton("编辑", () => editUser(user)));
+    if (user.source === "local") action.append(accountButton("重置密码", async () => {
+      if (!confirm("重置「" + user.username + "」的密码？")) return;
+      const result = await api("admin", "POST", path + "/reset-password");
+      showAccountSecret("user", result.password);
+    }));
+    if (user.totpEnrolled) action.append(accountButton("重置 TOTP", async () => {
+      if (!confirm("重置「" + user.username + "」的 TOTP？")) return;
+      await api("admin", "POST", path + "/reset-totp");
+      await loadUsers();
+      notify("TOTP 已重置");
+    }));
+    row.append(action);
+    body.append(row);
+  }
+  if (!body.childElementCount) emptyRow(body, "暂无用户");
+  const tokens = await api("admin", "GET", "/admin/tokens");
+  renderTokens("all-tokens", tokens.tokens, true);
+});
+
+function bindAccounts() {
+  function submit(id, action) {
+    $(id).addEventListener("submit", event => {
+      event.preventDefault();
+      const button = event.submitter;
+      if (button?.disabled) return;
+      if (button) button.disabled = true;
+      guard(action)().finally(() => { if (button) button.disabled = false; });
+    });
+  }
+  submit("token-form", async () => {
+    showAccountSecret("token");
+    const issued = await api("requester", "POST", "/account/tokens", {
+      name: $("token-name").value.trim(), ttlDays: Number($("token-ttl").value)
+    });
+    $("token-name").value = "";
+    showAccountSecret("token", issued.secret);
+    await loadAccount();
+    notify("令牌已签发");
+  });
+  submit("password-form", async () => {
+    const password = $("pw-new").value;
+    if (password !== $("pw-confirm").value) throw new Error("两次密码不一致");
+    await api("requester", "POST", "/ui/auth/password/change", { current: $("pw-current").value, password });
+    $("password-form").reset();
+    notify("密码已修改");
+  });
+  $("new-user").addEventListener("click", guard(() => editUser()));
+  $("load-users").addEventListener("click", loadUsers);
+  $("user-cancel").addEventListener("click", () => { $("user-editor").hidden = true; });
+  submit("user-form", async () => {
+    const user = editedUser;
+    const body = {
+      username: $("user-name").value.trim(), tenant: $("user-tenant").value.trim(),
+      larkOpenId: $("user-lark").value.trim(), certCns: list($("user-certs").value),
+      disabled: $("user-disabled").checked
+    };
+    for (const [id, key] of userFields) body[key] = checked($(id));
+    const path = "/admin/users" + (user ? "/" + encodeURIComponent(user.username) : "");
+    showAccountSecret("user");
+    const result = await api("admin", user ? "PUT" : "POST", path, body);
+    $("user-editor").hidden = true;
+    if (result.password) showAccountSecret("user", result.password);
+    await loadUsers();
+    notify(user ? "用户已保存" : "用户已创建");
+  });
+  for (const [button, prefix] of [["token-copy", "token"], ["user-secret-copy", "user"]]) {
+    $(button).addEventListener("click", guard(async () => {
+      await navigator.clipboard.writeText($(prefix + "-secret-value").textContent);
+      notify("已复制");
+    }));
+  }
+}
+
 document.addEventListener("DOMContentLoaded", () => {
-  for (const select of document.querySelectorAll("select")) enhanceSelect(select);
-  initTokens();
-  $("sso-logout").addEventListener("click", logout);
+  for (const select of document.querySelectorAll("select:not([data-dynamic])")) enhanceSelect(select);
+  bindAuth();
+  bindAccounts();
   const linked = planFromSearch(window.location.search);
   if (linked) {
     store.setItem(pendingPlanKey, linked);
@@ -1235,7 +1557,7 @@ document.addEventListener("DOMContentLoaded", () => {
     refreshGateway();
     if (store.getItem(pendingPlanKey)) return openPendingPlan();
     if (hasCredentials("reviewer")) loadPlans();
-  });
+  }).catch(authError);
   setInterval(() => {
     if (document.hidden) return;
     if (hasCredentials("reviewer") && loadedOnce) loadPlans();

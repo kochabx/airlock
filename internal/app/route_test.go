@@ -26,7 +26,7 @@ func TestRouteByArg(t *testing.T) {
         dev2: {upstream: ops-prod, environment: staging}
         prod: {upstream: ops-prod, environment: production}
     match: ["run_command"]
-    risk: read
+    access: read
     scope: upstream
 `)
 	executable, err := os.Executable()

@@ -18,7 +18,12 @@ import (
 // adapter's own settings, so adapters depend only on broker.
 
 func PluginSettings(p controlplane.Plugins) plugin.Settings {
-	s := plugin.Settings{Directory: p.Directory, Enabled: p.Enabled, Grant: map[string]plugin.Grant{}, Decode: controlplane.Decode}
+	s := plugin.Settings{
+		Directory: p.Directory,
+		Enabled:   p.Enabled,
+		Grant:     map[string]plugin.Grant{},
+		Decode:    controlplane.Decode,
+	}
 	for name, g := range p.Grant {
 		s.Grant[name] = plugin.Grant{Capabilities: g.Capabilities, Credentials: g.Credentials}
 	}
@@ -45,10 +50,10 @@ func PluginVerifier(p controlplane.Plugins) (plugin.Verifier, error) {
 // ApplyPlugins discovers enabled plugins and returns a copy of cfg with their
 // backends, schema constraints and redaction rules applied.
 func ApplyPlugins(cfg controlplane.Config) (controlplane.Config, []plugin.Loaded, error) {
-	reserved := map[string]bool{cfg.AuthToken.Env(): true, cfg.ApproverToken.Env(): true, cfg.AdminToken.Env(): true}
-	for _, id := range append(append([]controlplane.Identity{}, cfg.Identities...), cfg.Reviewers...) {
-		reserved[id.Token.Env()] = true
+	reserved := map[string]bool{
+		cfg.Console.SessionKey.Env(): true, cfg.Approval.EncryptionKey.Env(): true, cfg.Approval.DSN.Env(): true,
 	}
+	delete(reserved, "")
 	for _, grant := range cfg.Plugins.Grant {
 		for _, source := range grant.Credentials {
 			if source != "" && reserved[source] {
@@ -70,7 +75,14 @@ func ApplyPlugins(cfg controlplane.Config) (controlplane.Config, []plugin.Loaded
 	}
 	refs := make([]plugin.ToolRef, len(cfg.Tools))
 	for i, t := range cfg.Tools {
-		refs[i] = plugin.ToolRef{Name: t.Name, Upstream: t.Upstream, Risk: t.Risk, SchemaSHA256: t.SchemaSHA256, InputSchema: t.InputSchema, RedactFields: t.RedactFields}
+		refs[i] = plugin.ToolRef{
+			Name:         t.Name,
+			Upstream:     t.Upstream,
+			Access:       t.Access,
+			SchemaSHA256: t.SchemaSHA256,
+			InputSchema:  t.InputSchema,
+			RedactFields: t.RedactFields,
+		}
 	}
 	backends, refs, err := plugin.Overlay(existing, refs, plugins)
 	if err != nil {
@@ -78,7 +90,13 @@ func ApplyPlugins(cfg controlplane.Config) (controlplane.Config, []plugin.Loaded
 	}
 	cfg.Upstreams = maps.Clone(cfg.Upstreams)
 	for name, b := range backends {
-		cfg.Upstreams[name] = controlplane.Upstream{Transport: b.Transport, Command: b.Command, Args: b.Args, Endpoint: b.Endpoint, Secret: controlplane.SecretFromEnv(b.Credential)}
+		cfg.Upstreams[name] = controlplane.Upstream{
+			Transport: b.Transport,
+			Command:   b.Command,
+			Args:      b.Args,
+			Endpoint:  b.Endpoint,
+			Secret:    controlplane.SecretFromEnv(b.Credential),
+		}
 	}
 	tools := make([]controlplane.Tool, len(cfg.Tools))
 	for i, t := range cfg.Tools {
@@ -96,45 +114,107 @@ func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
 	}
 	for _, t := range cfg.Tools {
 		tool := exports.Tool{
-			Name: t.Name, Description: t.Description, Upstream: t.Upstream, Tool: t.Tool, Risk: t.Risk, Scope: t.Scope, Impact: t.Impact,
+			Name: t.Name, Description: t.Description, Upstream: t.Upstream, Tool: t.Tool,
+			Access: t.Access, Scope: t.Scope, Impact: t.Impact,
 			Approval: t.Approval, SchemaSHA256: t.SchemaSHA256, SecretRef: t.SecretRef,
 			Roles: t.Roles, Tenants: t.Tenants, InputSchema: t.InputSchema,
 			DryRunTool: t.DryRunTool, DryRunArgs: t.DryRunArgs, StatusTool: t.StatusTool,
 			ParamLocks: t.ParamLocks, ParamLockMode: t.ParamLockMode,
-			Limits: exports.Limits{Timeout: t.Timeout, Retries: t.Retries, Concurrency: t.Concurrency, Rate: t.Rate, MaxBytes: t.MaxBytes, MaxLines: t.MaxLines, MaxTokens: t.MaxTokens, RedactFields: t.RedactFields},
+			Limits: exports.Limits{
+				Timeout:      t.Timeout,
+				Retries:      t.Retries,
+				Concurrency:  t.Concurrency,
+				Rate:         t.Rate,
+				MaxBytes:     t.MaxBytes,
+				MaxLines:     t.MaxLines,
+				CacheSeconds: t.CacheSeconds,
+				MaxTokens:    t.MaxTokens,
+				RedactFields: t.RedactFields,
+			},
 		}
 		if r := t.Route; r != nil {
 			route := &broker.Route{Arg: r.Arg, Strip: r.Strip, Targets: map[string]broker.RouteTarget{}}
 			for key, target := range r.Targets {
-				route.Targets[key] = broker.RouteTarget{Upstream: target.Upstream, Environment: target.Environment, SecretRef: target.SecretRef}
+				route.Targets[key] = broker.RouteTarget{
+					Upstream:    target.Upstream,
+					Environment: target.Environment,
+					SecretRef:   target.SecretRef,
+				}
 			}
 			tool.Route = route
 		}
 		if c := t.Canonical; c != nil {
-			tool.Canonical = &broker.CanonicalSpec{Kind: c.Kind, Arg: c.Arg, AssetArg: c.AssetArg, NamespaceArg: c.NamespaceArg, NameArg: c.NameArg, Group: c.Group, Version: c.Version, Resource: c.Resource, Verb: c.Verb, Dialect: c.Dialect, RequiredLabels: c.RequiredLabels}
+			tool.Canonical = &broker.CanonicalSpec{
+				Kind:           c.Kind,
+				Arg:            c.Arg,
+				AssetArg:       c.AssetArg,
+				NamespaceArg:   c.NamespaceArg,
+				NameArg:        c.NameArg,
+				Group:          c.Group,
+				Version:        c.Version,
+				Resource:       c.Resource,
+				Verb:           c.Verb,
+				Dialect:        c.Dialect,
+				RequiredLabels: c.RequiredLabels,
+			}
 		}
 		spec.Tools = append(spec.Tools, tool)
 	}
 	for _, r := range cfg.Resources {
-		spec.Resources = append(spec.Resources, exports.Resource{Name: r.Name, Description: r.Description, Upstream: r.Upstream, URITemplate: r.URITemplate, Allow: r.Allow, MaxBytes: r.MaxBytes, Roles: r.Roles, Tenants: r.Tenants})
+		spec.Resources = append(
+			spec.Resources,
+			exports.Resource{
+				Name:        r.Name,
+				Description: r.Description,
+				Upstream:    r.Upstream,
+				URITemplate: r.URITemplate,
+				Allow:       r.Allow,
+				MaxBytes:    r.MaxBytes,
+				Roles:       r.Roles,
+				Tenants:     r.Tenants,
+			},
+		)
 	}
 	for _, p := range cfg.Prompts {
-		spec.Prompts = append(spec.Prompts, exports.Prompt{Name: p.Name, Description: p.Description, Upstream: p.Upstream, Prompt: p.Prompt, Roles: p.Roles, Tenants: p.Tenants})
+		spec.Prompts = append(
+			spec.Prompts,
+			exports.Prompt{
+				Name:        p.Name,
+				Description: p.Description,
+				Upstream:    p.Upstream,
+				Prompt:      p.Prompt,
+				Roles:       p.Roles,
+				Tenants:     p.Tenants,
+			},
+		)
 	}
 	return exports.Compile(spec)
 }
 
 func upstreamSettings(b controlplane.Upstream) connector.Upstream {
 	out := connector.Upstream{
-		CAFile: b.CAFile, CertFile: b.CertFile, KeyFile: b.KeyFile, Timeout: b.Timeout, Transport: b.Transport, Endpoint: b.Endpoint, SecretEnv: b.Secret.Env(), Header: b.Header,
+		CAFile: b.CAFile, CertFile: b.CertFile, KeyFile: b.KeyFile, Timeout: b.Timeout,
+		Transport: b.Transport, Endpoint: b.Endpoint, SecretEnv: b.Secret.Env(), Header: b.Header,
 		Command: b.Command, Args: b.Args, PassEnv: b.PassEnv,
 		MaxConcurrency: b.MaxConcurrency, SchemaCheckSeconds: b.SchemaCheckSeconds, MaxResponseBytes: b.MaxResponseBytes,
 	}
 	if s := b.Sandbox; s != nil {
-		out.Sandbox = &connector.Sandbox{Namespaces: s.Namespaces, Network: s.Network, Wrapper: s.Wrapper, MaxMemoryMB: s.MaxMemoryMB, MaxProcesses: s.MaxProcesses, MaxOpenFiles: s.MaxOpenFiles, WorkDir: s.WorkDir}
+		out.Sandbox = &connector.Sandbox{
+			Namespaces:   s.Namespaces,
+			Network:      s.Network,
+			Wrapper:      s.Wrapper,
+			MaxMemoryMB:  s.MaxMemoryMB,
+			MaxProcesses: s.MaxProcesses,
+			MaxOpenFiles: s.MaxOpenFiles,
+			WorkDir:      s.WorkDir,
+		}
 	}
 	if c := b.CircuitBreaker; c != nil {
-		out.CircuitBreaker = &connector.BreakerSettings{FailureThreshold: c.FailureThreshold, OpenSeconds: c.OpenSeconds, HalfOpenMaxCalls: c.HalfOpenMaxCalls}
+		out.CircuitBreaker = &connector.BreakerSettings{
+			FailureThreshold: c.FailureThreshold,
+			OpenSeconds:      c.OpenSeconds,
+			HalfOpenMaxCalls: c.HalfOpenMaxCalls,
+		}
 	}
 	return out
 }
@@ -160,7 +240,12 @@ func loadInventory(path string) (*canonicalizer.FileInventory, error) {
 	}
 	assets := make(map[string]canonicalizer.Asset, len(document.Assets))
 	for id, a := range document.Assets {
-		assets[id] = canonicalizer.Asset{Environment: a.Environment, OwnerTeam: a.OwnerTeam, Criticality: a.Criticality, Labels: a.Labels}
+		assets[id] = canonicalizer.Asset{
+			Environment: a.Environment,
+			OwnerTeam:   a.OwnerTeam,
+			Criticality: a.Criticality,
+			Labels:      a.Labels,
+		}
 	}
 	return canonicalizer.NewInventory(assets)
 }

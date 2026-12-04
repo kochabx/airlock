@@ -33,7 +33,7 @@ func TestStructuredAndDLPRedaction(t *testing.T) {
 			"export API_SIGNATURE=Zx9Qm2Lp7Vt4Rw8Ny3Kb6Hd1Jf5Gs0Ac",
 		},
 	}
-	p := Processor{Limits: func(string, string) Limits { return Limits{Fields: []string{"customer"}} }}
+	p := Processor{Limits: func(context.Context, string, string) Limits { return Limits{Fields: []string{"customer"}} }}
 	result := process(t, p, &broker.Call{Binding: broker.BindingMeta{Name: "logs"}}, raw)
 	out := data(result)
 	for _, secret := range []string{"hidden-pem", "private-contact", "13800138000", "secret-value", "AKIAIOSFODNN7EXAMPLE", "LTAI5tQ9xYzAbCdEfGhIjK", "hunter2", "letmein", "eyJzdWIi", "MIIabc", "4111111111111111", "11010519491231002X", "Zx9Qm2Lp7Vt4Rw8Ny3Kb6Hd1Jf5Gs0Ac"} {
@@ -103,7 +103,7 @@ func TestHeadTailBudget(t *testing.T) {
 		lines = append(lines, "line "+string(rune('a'+i%26)))
 	}
 	lines = append(lines, "panic: final error")
-	p := Processor{Limits: func(string, string) Limits { return Limits{MaxLines: 10} }}
+	p := Processor{Limits: func(context.Context, string, string) Limits { return Limits{MaxLines: 10} }}
 	result := process(t, p, &broker.Call{}, &broker.Result{Content: []string{strings.Join(lines, "\n")}})
 	out := data(result)
 	if !result.Truncated || !strings.Contains(out, "panic: final error") || !strings.HasPrefix(out, "line a") || !strings.Contains(out, "lines omitted") {
@@ -194,12 +194,12 @@ func TestBudgetKeepsErrorLinesAndTokenLimit(t *testing.T) {
 			lines = append(lines, "panic: nil map assignment")
 		}
 	}
-	p := Processor{Limits: func(string, string) Limits { return Limits{MaxLines: 20} }}
+	p := Processor{Limits: func(context.Context, string, string) Limits { return Limits{MaxLines: 20} }}
 	out := data(process(t, p, &broker.Call{}, &broker.Result{Content: []string{strings.Join(lines, "\n")}}))
 	if !strings.Contains(out, "ERROR db connection refused") || !strings.Contains(out, "panic: nil map") || !strings.Contains(out, "2 error lines kept") || !strings.Contains(out, "info step 299") {
 		t.Fatalf("error lines from the middle dropped:\n%s", out)
 	}
-	tokens := Processor{Limits: func(string, string) Limits { return Limits{MaxTokens: 25} }}
+	tokens := Processor{Limits: func(context.Context, string, string) Limits { return Limits{MaxTokens: 25} }}
 	call := &broker.Call{}
 	result := process(t, tokens, call, &broker.Result{Content: []string{strings.Repeat("word ", 400)}})
 	if len(data(result)) > 100 || call.EstimatedTokens > 25 || call.EstimatedTokens == 0 {

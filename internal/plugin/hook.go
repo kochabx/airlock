@@ -29,6 +29,15 @@ type Hook struct {
 	conn   *grpc.ClientConn
 }
 
+const (
+	// hookStartTimeout bounds the handshake with a plugin hook process.
+	hookStartTimeout = 5 * time.Second
+	// hookCallTimeout bounds one hook call; hooks sit on every tool call.
+	hookCallTimeout = 2 * time.Second
+	// maxHookMessage caps a hook's reply.
+	maxHookMessage = 64 << 10
+)
+
 func StartHook(ctx context.Context, p Loaded) (*Hook, error) {
 	dir, err := os.MkdirTemp("", "mcp-hook-")
 	if err != nil {
@@ -36,7 +45,13 @@ func StartHook(ctx context.Context, p Loaded) (*Hook, error) {
 	}
 	socket := filepath.Join(dir, "hook.sock")
 	settings := p.Spec.Hooks
-	h := &Hook{name: p.Metadata.Name, points: settings.Points, dir: dir, cmd: exec.Command(settings.Command, settings.Args...), done: make(chan struct{})}
+	h := &Hook{
+		name:   p.Metadata.Name,
+		points: settings.Points,
+		dir:    dir,
+		cmd:    exec.Command(settings.Command, settings.Args...),
+		done:   make(chan struct{}),
+	}
 	h.cmd.Env = []string{"AIRLOCK_HOOK_SOCKET=" + socket}
 	for alias, value := range p.Secrets {
 		h.cmd.Env = append(h.cmd.Env, alias+"="+value)
@@ -46,12 +61,16 @@ func StartHook(ctx context.Context, p Loaded) (*Hook, error) {
 		return nil, err
 	}
 	go func() { _ = h.cmd.Wait(); close(h.done) }()
-	h.conn, err = grpc.NewClient("unix://"+socket, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(64<<10)))
+	h.conn, err = grpc.NewClient(
+		"unix://"+socket,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxHookMessage)),
+	)
 	if err != nil {
 		h.Close()
 		return nil, err
 	}
-	context, cancel := context.WithTimeout(ctx, 5*time.Second)
+	context, cancel := context.WithTimeout(ctx, hookStartTimeout)
 	defer cancel()
 	var info structpb.Struct
 	if err := h.conn.Invoke(context, service+"Describe", &emptypb.Empty{}, &info, grpc.WaitForReady(true)); err != nil {
@@ -63,7 +82,10 @@ func StartHook(ctx context.Context, p Loaded) (*Hook, error) {
 		return nil, errors.New("unsupported hook protocol version")
 	}
 	for _, point := range settings.Points {
-		if !slices.ContainsFunc(info.Fields["points"].GetListValue().GetValues(), func(value *structpb.Value) bool { return value.GetStringValue() == point }) {
+		if !slices.ContainsFunc(
+			info.Fields["points"].GetListValue().GetValues(),
+			func(value *structpb.Value) bool { return value.GetStringValue() == point },
+		) {
 			h.Close()
 			return nil, fmt.Errorf("hook %s did not advertise %s", h.name, point)
 		}
@@ -88,7 +110,7 @@ func (h *Hook) PostCall(ctx context.Context, tool string, filtered map[string]an
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, hookCallTimeout)
 	defer cancel()
 	var result structpb.Struct
 	if err := h.conn.Invoke(ctx, service+"PostCall", payload, &result); err != nil {
@@ -116,7 +138,7 @@ func (h *Hook) Write(ctx context.Context, event broker.AuditEvent) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hookCallTimeout)
 	defer cancel()
 	if err := h.conn.Invoke(ctx, service+"AuditSink", payload, &emptypb.Empty{}); err != nil {
 		return fmt.Errorf("audit_sink hook %s failed", h.name)

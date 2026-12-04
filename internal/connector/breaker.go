@@ -46,7 +46,12 @@ func NewBreaker(s BreakerSettings) *Breaker {
 	if s.FailureThreshold < 0 {
 		return nil
 	}
-	b := &Breaker{threshold: s.FailureThreshold, open: time.Duration(s.OpenSeconds) * time.Second, trials: s.HalfOpenMaxCalls, state: Closed}
+	b := &Breaker{
+		threshold: s.FailureThreshold,
+		open:      time.Duration(s.OpenSeconds) * time.Second,
+		trials:    s.HalfOpenMaxCalls,
+		state:     Closed,
+	}
 	if b.threshold == 0 {
 		b.threshold = 5
 	}

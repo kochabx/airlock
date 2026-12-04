@@ -46,7 +46,13 @@ const (
 // a YAML or JSON string (multi-document YAML allowed), an object (manifest,
 // JSON merge patch or strategic merge patch) or a JSON Patch operation list.
 func Manifest(value any) (ManifestFacts, error) {
-	facts := ManifestFacts{Kinds: []string{}, Namespaces: []string{}, ModifiedPaths: []string{}, AddedCapabilities: []string{}, HostPaths: []string{}}
+	facts := ManifestFacts{
+		Kinds:             []string{},
+		Namespaces:        []string{},
+		ModifiedPaths:     []string{},
+		AddedCapabilities: []string{},
+		HostPaths:         []string{},
+	}
 	docs, err := manifestDocuments(value)
 	if err != nil {
 		return facts, err
@@ -259,7 +265,10 @@ func (f *ManifestFacts) signal(key string, value any) {
 			added, _ := caps["add"].([]any)
 			for _, c := range added {
 				if name, ok := c.(string); ok {
-					f.AddedCapabilities = appendUnique(f.AddedCapabilities, strings.TrimPrefix(strings.ToUpper(name), "CAP_"))
+					f.AddedCapabilities = appendUnique(
+						f.AddedCapabilities,
+						strings.TrimPrefix(strings.ToUpper(name), "CAP_"),
+					)
 				}
 			}
 		}

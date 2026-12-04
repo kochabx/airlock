@@ -47,7 +47,10 @@ func ListInstalled(cfg Settings) ([]Installed, error) {
 		if err != nil {
 			return nil, fmt.Errorf("plugin %s: %w", name, err)
 		}
-		installed = append(installed, Installed{Name: name, Kind: manifest.Metadata.Kind, Enabled: slices.Contains(cfg.Enabled, name)})
+		installed = append(
+			installed,
+			Installed{Name: name, Kind: manifest.Metadata.Kind, Enabled: slices.Contains(cfg.Enabled, name)},
+		)
 	}
 	return installed, nil
 }

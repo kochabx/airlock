@@ -18,6 +18,13 @@ import (
 	"time"
 )
 
+const (
+	// webhookTimeout bounds one webhook or Lark API request; notifyTimeout
+	// one notifier's delivery of one event, which runs in the background.
+	webhookTimeout = 10 * time.Second
+	notifyTimeout  = 15 * time.Second
+)
+
 // Plan lifecycle events a notifier can subscribe to.
 const (
 	EventApprovalRequested = "approval_requested"
@@ -31,7 +38,16 @@ const (
 )
 
 // Events lists every event, in lifecycle order.
-var Events = []string{EventApprovalRequested, EventBreakGlass, EventApproved, EventRejected, EventExpired, EventSucceeded, EventFailed, EventUnknown}
+var Events = []string{
+	EventApprovalRequested,
+	EventBreakGlass,
+	EventApproved,
+	EventRejected,
+	EventExpired,
+	EventSucceeded,
+	EventFailed,
+	EventUnknown,
+}
 
 // DefaultEvents are sent to a channel that does not choose: the ones a
 // reviewer must act on.
@@ -75,7 +91,14 @@ func (n Notice) title() string {
 }
 
 func (n Notice) body() string {
-	lines := []string{n.title(), "Plan: " + n.PlanID, "Impact: " + n.Impact, "Requested by: " + n.Owner, fmt.Sprintf("Approvals needed: %d", max(1, n.Quorum)), "Expires: " + n.Expires.UTC().Format(time.RFC3339)}
+	lines := []string{
+		n.title(),
+		"Plan: " + n.PlanID,
+		"Impact: " + n.Impact,
+		"Requested by: " + n.Owner,
+		fmt.Sprintf("Approvals needed: %d", max(1, n.Quorum)),
+		"Expires: " + n.Expires.UTC().Format(time.RFC3339),
+	}
 	if n.Reason != "" {
 		lines = append(lines, "Reason: "+n.Reason)
 	}
@@ -116,14 +139,23 @@ func (w Webhook) payload(n Notice) any {
 	text := n.body()
 	switch w.Kind {
 	case "slack":
-		return map[string]any{"text": text, "blocks": []any{map[string]any{"type": "section", "text": map[string]any{"type": "mrkdwn", "text": text}}}}
+		return map[string]any{
+			"text":   text,
+			"blocks": []any{map[string]any{"type": "section", "text": map[string]any{"type": "mrkdwn", "text": text}}},
+		}
 	case "feishu":
 		return map[string]any{"msg_type": "interactive", "card": map[string]any{
-			"header":   map[string]any{"title": map[string]any{"tag": "plain_text", "content": n.title()}, "template": template(n.Event)},
+			"header": map[string]any{
+				"title":    map[string]any{"tag": "plain_text", "content": n.title()},
+				"template": template(n.Event),
+			},
 			"elements": []any{map[string]any{"tag": "div", "text": map[string]any{"tag": "lark_md", "content": text}}},
 		}}
 	case "dingtalk":
-		return map[string]any{"msgtype": "markdown", "markdown": map[string]any{"title": n.title(), "text": strings.ReplaceAll(text, "\n", "\n\n")}}
+		return map[string]any{
+			"msgtype":  "markdown",
+			"markdown": map[string]any{"title": n.title(), "text": strings.ReplaceAll(text, "\n", "\n\n")},
+		}
 	case "wecom":
 		return map[string]any{"msgtype": "markdown", "markdown": map[string]any{"content": text}}
 	}
@@ -216,7 +248,7 @@ func (w Webhook) Notify(ctx context.Context, n Notice) error {
 	}
 	client := w.Client
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = &http.Client{Timeout: webhookTimeout}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -259,7 +291,18 @@ type Notifying struct {
 type subscriber interface{ Wants(event string) bool }
 
 func (n Notifying) send(plan Plan, event string) {
-	notice := Notice{Event: event, State: string(plan.State), PlanID: plan.ID, Tool: plan.Tool, Impact: plan.Impact, Owner: plan.Owner, Quorum: plan.Quorum, Reason: plan.BreakGlassReason, Expires: plan.Expires, LarkMessageID: plan.LarkMessageID}
+	notice := Notice{
+		Event:         event,
+		State:         string(plan.State),
+		PlanID:        plan.ID,
+		Tool:          plan.Tool,
+		Impact:        plan.Impact,
+		Owner:         plan.Owner,
+		Quorum:        plan.Quorum,
+		Reason:        plan.BreakGlassReason,
+		Expires:       plan.Expires,
+		LarkMessageID: plan.LarkMessageID,
+	}
 	if n.ReviewURL != "" {
 		notice.ReviewURL = ReviewLink(n.ReviewURL, plan.ID)
 	}
@@ -268,7 +311,7 @@ func (n Notifying) send(plan Plan, event string) {
 			continue
 		}
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), notifyTimeout)
 			defer cancel()
 			if err := notifier.Notify(ctx, notice); err != nil && n.Logger != nil {
 				n.Logger.Warn("approval notification failed", "plan_id", plan.ID, "error", err)

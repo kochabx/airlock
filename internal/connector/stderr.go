@@ -59,7 +59,13 @@ type StderrLog struct {
 
 // NewStderrLog builds a capture for one upstream.
 func NewStderrLog(upstream string, logger *slog.Logger, scrub func(string) string) *StderrLog {
-	return &StderrLog{Upstream: upstream, Logger: logger, Scrub: scrub, limiter: rate.NewLimiter(stderrRate, stderrBurst), now: time.Now}
+	return &StderrLog{
+		Upstream: upstream,
+		Logger:   logger,
+		Scrub:    scrub,
+		limiter:  rate.NewLimiter(stderrRate, stderrBurst),
+		now:      time.Now,
+	}
 }
 
 func (l *StderrLog) Write(p []byte) (int, error) {
