@@ -127,7 +127,170 @@ upstreams:
 
 endpoint 对应上面的 Service 名、命名空间、端口和 MCP 路径；修改服务名时同步修改 DNS、证书 SAN 与网络规则。`caFile` 是 Airlock 容器内的路径，由 [Airlock Helm values](../../examples/production/helm/airlock-values.yaml) 将 `airlock-trust` ConfigMap 挂载到 `/etc/airlock-trust/`。
 
-认证分三段：Agent → Airlock 使用 Agent 自己的 API Token；Airlock → MCP 按该 MCP 的要求配置；MCP → 实际后端使用后端凭据。本例 Kubernetes MCP 使用自身的 kubeconfig 和 ServiceAccount 访问集群，入口由 TLS 和 NetworkPolicy 保护；Prometheus MCP 入口由 TLS 和 NetworkPolicy 保护，其访问 Prometheus 的凭据配置在 `prometheus-mcp-backend` Secret，不能用来替代 Airlock 的 API Token。
+#### HTTPS 如何实现
+
+Service 本身不做 HTTPS：ClusterIP Service 只在四层转发 TCP，不解密、不持有证书。TLS 在两端的容器里完成：
+
+1. **服务端：MCP 进程自己用 TLS 监听。** 安装时的 `tls.enabled=true` + `tls.secretName=kubernetes-mcp-tls` 让 chart 把证书 Secret 挂进 Pod，`kubernetes-mcp-server` 用它在 8080 提供 HTTPS；Prometheus MCP 的 `prometheus-mcp-tls` 挂在 `/etc/listener-tls/`。Service 为 `ClusterIP:8080`，`ingress.enabled=false`，中间没有任何 TLS 终止点。
+2. **证书：自己用 CA 签发，存成 Secret。** 按 [生产指南](../../examples/production/README.md) 用 `kubectl -n mcp-system create secret tls <name>-tls --cert=... --key=...` 创建。证书 SAN 必须覆盖 Service 的集群内域名：
+
+   | Secret | 必须包含的 SAN |
+   |---|---|
+   | `kubernetes-mcp-tls` | `kubernetes-mcp.mcp-system.svc.cluster.local` |
+   | `prometheus-mcp-tls` | `prometheus-mcp.mcp-system.svc.cluster.local` |
+
+   upstream `endpoint` 的主机名必须与 SAN 完全一致，否则握手失败；改服务名时 DNS、证书 SAN 和 NetworkPolicy 要一起改。
+3. **客户端：Airlock 用 CA 校验服务端证书。** 签发 CA 放进 `airlock-trust` ConfigMap，由 Helm values 挂到 Airlock 容器的 `/etc/airlock-trust/`，upstream 的 `caFile: /etc/airlock-trust/ca.crt` 指向它。Airlock 不提供跳过校验的选项。
+
+整条链路：Airlock（用 CA 校验）→ Service（四层透传）→ MCP Pod（出示自己的证书）。这是单向 TLS：链路加密、服务端身份可信，但 MCP 不验证调用方是不是 Airlock，见下一节。
+
+#### 认证
+
+一次调用经过三段，各段凭据互不替代：
+
+| 段 | 谁证明身份 | 配在哪 |
+|---|---|---|
+| Agent → Airlock | Agent 的 API Token（控制台「用户」页为服务账户签发） | Agent 客户端的 `Authorization: Bearer` |
+| Airlock → MCP | Airlock 自己 | 本文件 upstream 的 `secret` / `certFile`+`keyFile` |
+| MCP → 后端 | MCP 自己（Kubernetes ServiceAccount、Prometheus 凭据） | MCP 自身的部署（见上文） |
+
+**上面的模板在 Airlock → MCP 这一段不做身份认证**：`caFile` 只让 Airlock 校验 MCP 的服务端证书（单向 TLS），MCP 并不知道调用方是谁。此时唯一的访问控制是 NetworkPolicy：只放行 Airlock Pod 访问 `mcp-system` 的 8080 端口。凡能绕过该策略到达 MCP 的进程，都可以绕开 Airlock 的鉴权、审批和审计直接调用工具。生产环境建议再加下面两种方式之一（推荐 mTLS），并保留 NetworkPolicy。
+
+**方式一：Bearer Token**（MCP 入口必须配置为校验同一个 Token，否则只是发送而无人验证）
+
+1. `secret` 与 `endpoint`、`caFile` 同级，写在对应 upstream 下，值只能是整值环境变量引用，写明文会加载失败：
+
+   ```yaml
+   upstreams:
+     k8s:
+       transport: http
+       endpoint: https://kubernetes-mcp.mcp-system.svc.cluster.local:8080/mcp
+       caFile: /etc/airlock-trust/ca.crt
+       secret: "${K8S_MCP_TOKEN}"
+       # header: X-Api-Key   # 可选：MCP 要求其他 header 时填写，值按原样发送
+       ...
+     prometheus:
+       ...
+       secret: "${PROM_MCP_TOKEN}"
+   ```
+
+   不写 `header` 时，Airlock 发送 `Authorization: Bearer <值>`（值本身含空格时原样发送，例如 `Basic ...`）。`header` 不能是 `Host` 或 `Cookie`。
+
+2. 把变量写进网关运行 Secret 的来源文件 `.local/production/runtime.env`（每行 `KEY=value`，不要输出到终端或日志）：
+
+   ```
+   K8S_MCP_TOKEN=...
+   PROM_MCP_TOKEN=...
+   ```
+
+3. 更新 Secret 并滚动重启 Airlock（`airlock-runtime` 由 Helm 的 `existingSecret` 注入为环境变量，变量改动需要重启才生效）：
+
+   ```bash
+   kubectl -n airlock create secret generic airlock-runtime \
+     --from-env-file=.local/production/runtime.env --dry-run=client -o yaml | kubectl apply -f -
+   ```
+
+   ```bash
+   kubectl -n airlock rollout restart deploy/airlock
+   ```
+
+4. 在 MCP 一侧配置同一个 Token 作为入口校验（具体参数见该 MCP 的文档）。Kubernetes MCP 和 Prometheus MCP 的 Token 应各自独立，轮换时先让 MCP 同时接受新旧值，再更新 Airlock。
+
+**方式二：双向 TLS（mTLS，推荐）**
+
+在单向 TLS 的基础上，再让 Airlock 出示客户端证书，MCP 侧校验它的 CA 和身份（`CN=airlock`），不是 Airlock 的连接在握手阶段就被拒绝。完整步骤如下（命令从仓库根目录执行，私钥只放在 `.local/production/`，不要输出到终端或提交）。
+
+1. **准备客户端 CA**。可以复用签发服务端证书的 CA；更推荐单独建一个只用于签客户端证书的 CA，这样服务端证书泄露也无法冒充 Airlock：
+
+   ```bash
+   umask 077
+   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
+     -subj "/CN=airlock-client-ca" \
+     -keyout .local/production/client-ca.key -out .local/production/client-ca.crt
+   ```
+
+2. **签发 Airlock 的客户端证书**。`CN` 必须是 `airlock`（sidecar 按它放行），用途必须含 `clientAuth`：
+
+   ```bash
+   openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+     -subj "/CN=airlock" \
+     -keyout .local/production/airlock-client.key -out .local/production/airlock-client.csr
+   openssl x509 -req -days 90 -in .local/production/airlock-client.csr \
+     -CA .local/production/client-ca.crt -CAkey .local/production/client-ca.key -CAcreateserial \
+     -extfile <(printf "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=clientAuth\n") \
+     -out .local/production/airlock-client.crt
+   openssl verify -CAfile .local/production/client-ca.crt .local/production/airlock-client.crt
+   ```
+
+   已使用 cert-manager 时，改为用同一 Issuer 签一个 `Certificate`（`commonName: airlock`、`usages: [client auth]`、`secretName: airlock-mcp-client`），并跳过下一步的手工创建。
+
+3. **把证书交给两端**：客户端证书和私钥进 Airlock 命名空间，客户端 CA（只要公钥证书）进 MCP 命名空间：
+
+   ```bash
+   kubectl -n airlock create secret tls airlock-mcp-client \
+     --cert=.local/production/airlock-client.crt --key=.local/production/airlock-client.key \
+     --dry-run=client -o yaml | kubectl apply -f -
+   kubectl -n mcp-system create secret generic airlock-client-ca \
+     --from-file=ca.crt=.local/production/client-ca.crt --dry-run=client -o yaml | kubectl apply -f -
+   ```
+
+4. **挂载到 Airlock 容器**。在 `.local/production/airlock-values.yaml` 的 `extraVolumes` / `extraVolumeMounts` 中追加（保留已有的 `listener-tls`、`trust`）：
+
+   ```yaml
+   extraVolumes:
+     - name: mcp-client
+       secret: {secretName: airlock-mcp-client}
+   extraVolumeMounts:
+     - {name: mcp-client, mountPath: /etc/airlock-client, readOnly: true}
+   ```
+
+5. **在 upstream 中引用**，与 `caFile` 并列：
+
+   ```yaml
+   upstreams:
+     k8s:
+       transport: http
+       endpoint: https://kubernetes-mcp.mcp-system.svc.cluster.local:8443/mcp
+       caFile: /etc/airlock-trust/ca.crt
+       certFile: /etc/airlock-client/tls.crt
+       keyFile: /etc/airlock-client/tls.key
+       ...
+     prometheus:
+       ...
+       certFile: /etc/airlock-client/tls.crt
+       keyFile: /etc/airlock-client/tls.key
+   ```
+
+   并在主配置 `airlock.yaml` 中打开强制检查，之后任何漏配客户端证书的非本机 upstream 都会加载失败：
+
+   ```yaml
+   tls:
+     requireDownstreamMtls: true
+   ```
+
+6. **让 MCP 侧要求并校验客户端证书**。MCP 服务本身支持客户端证书校验时，把 `airlock-client-ca` 配成它的客户端 CA 并打开强制校验即可，端口保持 8080。不支持时（多数社区 MCP 如此），按 [mTLS sidecar](../mtls-sidecar/README.md) 在同一个 Pod 里放一个 nginx：
+   - MCP 进程关闭自身 TLS，只监听 `127.0.0.1:8080`；
+   - sidecar 监听 `:8443`，服务端证书挂 `kubernetes-mcp-tls`（SAN 不变），客户端 CA 挂 `airlock-client-ca`，`ssl_verify_client on`，并只放行 `CN=airlock`；
+   - Service 的端口改指 sidecar 的 8443，upstream `endpoint` 同步改为 `:8443`（上面第 5 步示例即此情形）；
+   - [NetworkPolicy](kubernetes/networkpolicy.yaml) 的放行端口从 8080 改为 8443。
+
+   Prometheus MCP 同样处理。
+
+7. **部署并验证**：用 [生产指南](../../examples/production/README.md) 中的 `helm upgrade --install airlock ./charts ...` 命令重新部署（`--set-file` 会带上更新后的 `airlock.yaml` 和 `upstreams.yaml`），然后：
+
+   - 正向：`kubectl -n airlock rollout status deploy/airlock` 完成，Airlock 日志中没有 upstream 的 TLS / 连接错误，Agent 调 `k8s.pods_list_in_namespace` 成功。
+   - 反向：确认不带 Airlock 证书的客户端连不上。NetworkPolicy 会先拦住其他 Pod，因此临时在策略中放行一个测试 Pod，验证后立即恢复：
+
+     ```bash
+     kubectl -n mcp-system run mtls-check --rm -it --restart=Never --image=curlimages/curl -- \
+       curl -sk -o /dev/null -w '%{http_code}\n' https://kubernetes-mcp.mcp-system.svc.cluster.local:8443/mcp
+     ```
+
+     预期是握手失败（curl 报 SSL 错误、无状态码）；若用其他 CN 的证书访问，预期返回 `403`。
+
+8. **轮换**：Airlock 在每次新握手时重新读取 `certFile` / `keyFile`，更新 `airlock-mcp-client` Secret 后等待 kubelet 同步挂载（约一分钟）即可，无需重启；cert-manager 会自动续签。轮换客户端 CA 时，先让 MCP 侧的 `airlock-client-ca` 同时包含新旧 CA，换完 Airlock 证书后再移除旧 CA。sidecar 的 nginx 需 `nginx -s reload` 或重启 Pod 才会加载新的服务端证书。
+
+**不要混用的凭据**：`prometheus-mcp-backend` 中的凭据是 MCP 访问 Prometheus 用的，Kubernetes MCP 的 kubeconfig/ServiceAccount 是访问集群用的，二者都不要写进 Airlock 的 upstream；Agent 的 API Token 也不会转发给 MCP。需要按调用、按读写区分下游凭据时，改用导出规则上的 `secretRef`（`env:` / `exec:` / `vault:` / `oauth:`，见 [配置说明](../../docs/configuration.md)）。
 
 ### 2. 配置工具导出与权限
 
