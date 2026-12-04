@@ -10,6 +10,7 @@ import { closePlan, loadPlans, loadedOnce, moveThumb, openPendingPlan, pendingPl
 import { searchAudit } from "./audit.js";
 import { loadConfig } from "./config.js";
 import { $, notify, store } from "./core.js";
+import { approveSelected, discoverExports, loadExports, pruneExports, selectAllExports } from "./exports.js";
 import { refreshGateway } from "./gateway.js";
 import { download, generate } from "./generator.js";
 import { loadGrants, requestGrant } from "./grants.js";
@@ -31,11 +32,11 @@ document.addEventListener("DOMContentLoaded", () => {
   refreshSSO().then(() => {
     refreshGateway();
     if (store.getItem(pendingPlanKey)) return openPendingPlan();
-    if (hasCredentials("reviewer")) loadPlans();
+    if (hasCredentials("reviewer")) { loadPlans(); loadExports(); }
   }).catch(authError);
   setInterval(() => {
     if (document.hidden) return;
-    if (hasCredentials("reviewer") && loadedOnce) loadPlans();
+    if (hasCredentials("reviewer") && loadedOnce) { loadPlans(); loadExports(); }
     refreshGateway();
   }, 30000);
   $("gw-card").addEventListener("click", () => showTab("status", true));
@@ -58,6 +59,12 @@ document.addEventListener("DOMContentLoaded", () => {
   $("approve-plan").addEventListener("click", reviewPlan("approve"));
   $("reject-plan").addEventListener("click", reviewPlan("reject"));
   $("load-grants").addEventListener("click", loadGrants);
+  $("load-exports").addEventListener("click", loadExports);
+  $("discover-exports").addEventListener("click", discoverExports);
+  $("export-state").addEventListener("change", loadExports);
+  $("export-select-all").addEventListener("change", selectAllExports);
+  $("approve-selected").addEventListener("click", approveSelected);
+  $("prune-exports").addEventListener("click", pruneExports);
   $("request-grant").addEventListener("click", requestGrant);
   $("load-status").addEventListener("click", loadStatus);
   $("status-live").addEventListener("click", () => setLive(!$("status-live").classList.contains("on")));

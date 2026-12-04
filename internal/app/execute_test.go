@@ -31,6 +31,7 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.Approval.Store = controlplane.StoreMemory // development mode: no enrolled TOTP
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

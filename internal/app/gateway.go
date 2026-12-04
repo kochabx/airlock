@@ -72,6 +72,11 @@ type Gateway struct {
 	drift     connector.DriftStore
 
 	cfg controlplane.Config
+	// sql is the approval database (nil with the memory store).
+	sql *approval.SQL
+	// ToolReviews holds console-reviewed tool descriptors (LockConsole mode).
+	ToolReviews *exports.ReviewStore
+	exports     exportsState
 	// assetEnvs are the environments named in the asset inventory.
 	assetEnvs  []string
 	plugins    []plugin.Loaded
@@ -111,6 +116,15 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 			err = errors.Join(err, gw.Close())
 		}
 	}()
+	if w := cfg.SharedStoreWarning(); w != "" {
+		logger.Warn(w)
+	}
+	// Rules expand from the approved descriptors before plugins apply and
+	// the first runtime is built.
+	if err := gw.setupExportLocks(ctx, &cfg); err != nil {
+		return nil, err
+	}
+	gw.cfg = cfg
 	applied, plugins, err := ApplyPlugins(cfg)
 	if err != nil {
 		return nil, err

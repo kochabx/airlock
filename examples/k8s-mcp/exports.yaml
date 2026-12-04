@@ -1,7 +1,8 @@
 # One in-cluster kubernetes-mcp-server, two credentials. Every call carries a
 # short-lived token minted for that call: k8s-ro for reads, k8s-rw only when
-# an approved plan executes. Descriptions and schemas come from
-# exports.lock.yaml (`airlock exports sync --write`).
+# an approved plan executes. Descriptions and schemas come from the
+# downstream, once an approver accepted them (console 工具审核, or
+# `airlock exports approve`).
 # Earlier rules win, so the withheld and write tools are listed first.
 rules:
   # Never exposed: arbitrary command execution and deletion of any resource.

@@ -37,11 +37,10 @@ type Config struct {
 	Environment string `json:"environment" validate:"required"`
 	// Servers and capabilities come from upstreamsFile / exportsFile, or are
 	// written inline below in this file; each pair is one or the other.
-	UpstreamsFile   string `json:"upstreamsFile"`
-	ExportsFile     string `json:"exportsFile"`
-	ExportsLockFile string `json:"exportsLockFile"`
-	LogFile         string `json:"logFile"`
-	AssetsFile      string `json:"assetsFile"`
+	UpstreamsFile string `json:"upstreamsFile"`
+	ExportsFile   string `json:"exportsFile"`
+	LogFile       string `json:"logFile"`
+	AssetsFile    string `json:"assetsFile"`
 	// Users, their roles, TOTP and API tokens live in the account store
 	// (the approval database), managed in the console; OIDC adds SSO.
 	OIDC       *OIDC               `json:"oidc"`
@@ -59,10 +58,13 @@ type Config struct {
 	Tools      []Tool              `json:"tools" validate:"dive"`
 	Resources  []Resource          `json:"resources" validate:"dive"`
 	Prompts    []Prompt            `json:"prompts" validate:"dive"`
-	// Rules are the batch exposure rules; Lock is the pinned descriptor set
-	// they expand from. Expanded tools are already in Tools.
+	// Rules are the batch exposure rules (policy). The downstream
+	// descriptors they expose come from review records in the approval
+	// database, which the gateway expands them from (ExpandFromStore).
 	Rules []Rule `json:"rules" validate:"dive"`
-	Lock  *Lock  `json:"-"`
+	// ExportsDiscoverSeconds is how often the gateway looks for new or
+	// changed downstream tools that rules match (default 600).
+	ExportsDiscoverSeconds int `json:"exportsDiscoverSeconds" validate:"min=0,max=86400"`
 	// Path is the file the configuration was loaded from, for reloads.
 	Path string `json:"-"`
 }

@@ -3,7 +3,8 @@ image:
   tag: "0.2.0"
   pullPolicy: IfNotPresent
 
-# Stateless replicas need shared state: set approval.store=postgres and redis
+# More than one replica requires approval.store: postgres (the chart refuses
+# to render otherwise) and redis
 # in the gateway configuration before raising this above 1.
 replicaCount: 2
 

@@ -4,24 +4,17 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/go-playground/validator/v10"
 )
 
-// LoadOptions adjusts Load for tooling.
-type LoadOptions struct {
-	// SkipLock loads rules without expanding them, for `capability sync`.
-	SkipLock bool `json:"skipLock"`
-}
-
-// Load reads, validates and assembles the gateway configuration.
-func Load(path string) (Config, error) { return LoadWith(path, LoadOptions{}) }
-
-// LoadWith runs the loading steps in order: read the main file, load the
-// upstreams and exports files, resolve relative paths, check cross-field
-// rules, then expand exposure rules from the lock file.
-func LoadWith(path string, opts LoadOptions) (Config, error) {
+// Load runs the loading steps in order: read the main file, load the
+// upstreams and exports files, resolve relative paths and check cross-field
+// rules. Exposure rules stay unexpanded: the gateway expands them from the
+// descriptors approved in the console (ExpandFromStore).
+func Load(path string) (Config, error) {
 	cfg, err := readMain(path)
 	if err != nil {
 		return cfg, err
@@ -44,11 +37,6 @@ func LoadWith(path string, opts LoadOptions) (Config, error) {
 	if err := checkConfig(&cfg); err != nil {
 		return cfg, err
 	}
-	if !opts.SkipLock {
-		if err := expandRules(&cfg); err != nil {
-			return cfg, err
-		}
-	}
 	return cfg, nil
 }
 
@@ -62,6 +50,7 @@ var removedKeys = []struct{ key, hint string }{
 	{"oidc.environmentsClaim", "grant environments in oidc.groups"},
 	{"oidc.tenantClaim", "grant the tenant in oidc.groups"},
 	{"oidc.ui.sessionKey", "moved to console.sessionKey"},
+	{"exportsLockFile", "downstream tools are reviewed in the console (or `airlock exports approve`) and kept in the approval database"},
 }
 
 // readMain decodes the main file with defaults and environment overrides;
@@ -70,6 +59,8 @@ func readMain(path string) (Config, error) {
 	var cfg Config
 	main := newViper(false)
 	main.SetDefault("audit.failure", "block")
+	// SQLite is the default store; memory is for development only.
+	main.SetDefault("approval.store", StoreSQLite)
 	for key, env := range envBindings {
 		if err := main.BindEnv(key, env); err != nil {
 			return cfg, err
@@ -97,8 +88,7 @@ func readMain(path string) (Config, error) {
 }
 
 // loadSources fills upstreams and capabilities from their files, or keeps
-// the inline ones; each pair is one or the other. It also picks the lock
-// file path.
+// the inline ones; each pair is one or the other.
 func loadSources(cfg *Config, base string, validate *validator.Validate) error {
 	inlineServers := len(cfg.Upstreams) > 0
 	inlineTools := len(cfg.Tools)+len(cfg.Rules)+len(cfg.Resources)+len(cfg.Prompts) > 0
@@ -144,20 +134,15 @@ func loadSources(cfg *Config, base string, validate *validator.Validate) error {
 		}
 		cfg.Tools, cfg.Rules, cfg.Resources, cfg.Prompts = exposure.Tools, exposure.Rules, exposure.Resources, exposure.Prompts
 	}
-	switch {
-	case cfg.ExportsLockFile != "":
-		cfg.ExportsLockFile = relative(base, cfg.ExportsLockFile)
-	case cfg.ExportsFile != "":
-		cfg.ExportsLockFile = LockPath(cfg.ExportsFile)
-	default:
-		cfg.ExportsLockFile = LockPath(cfg.Path)
-	}
 	return nil
 }
 
 // resolvePaths makes every file setting absolute against the directory of
 // the main file.
 func resolvePaths(cfg *Config, base string) {
+	if cfg.Approval.Store == StoreSQLite && cfg.Approval.Path == "" {
+		cfg.Approval.Path = DefaultStatePath()
+	}
 	fields := []*string{
 		&cfg.Plugins.Directory, &cfg.Plugins.PublicKeyFile, &cfg.Audit.File,
 		&cfg.AssetsFile, &cfg.Policy.Directory, &cfg.Policy.PublicKeyFile, &cfg.Policy.MLDSAPublicKeyFile,
@@ -187,29 +172,6 @@ func resolvePaths(cfg *Config, base string) {
 	}
 }
 
-// expandRules reads the lock file and turns exposure rules into tools;
-// explicitly declared tools win over rule-expanded ones.
-func expandRules(cfg *Config) error {
-	if len(cfg.Rules) == 0 {
-		return nil
-	}
-	lock, err := ReadLock(cfg.ExportsLockFile)
-	if err != nil {
-		return fmt.Errorf("tools lock: %w", err)
-	}
-	cfg.Lock = lock
-	explicit := map[string]bool{}
-	for _, t := range cfg.Tools {
-		explicit[t.Name] = true
-	}
-	expanded, err := ExpandRules(cfg.Rules, cfg.Lock, explicit)
-	if err != nil {
-		return err
-	}
-	cfg.Tools = append(cfg.Tools, expanded...)
-	return nil
-}
-
 func relative(base, path string) string {
 	if filepath.IsAbs(path) {
 		return path
@@ -225,11 +187,48 @@ func (c Config) Files() []string {
 			files = append(files, f)
 		}
 	}
-	if len(c.Rules) > 0 {
-		files = append(files, c.ExportsLockFile)
-	}
 	if c.AssetsFile != "" {
 		files = append(files, c.AssetsFile)
 	}
 	return files
+}
+
+// ExpandFromStore expands rules from descriptors approved in the console.
+// It returns what it had to withhold.
+func ExpandFromStore(cfg *Config, reviewed *ReviewedSet) ([]string, error) {
+	explicit := map[string]bool{}
+	for _, t := range cfg.Tools {
+		explicit[t.Name] = true
+	}
+	expanded, skipped, err := ExpandRules(cfg.Rules, reviewed, explicit)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Tools = append(cfg.Tools, expanded...)
+	return skipped, nil
+}
+
+// DefaultStatePath is the SQLite database used when approval.path is not
+// set: $XDG_STATE_HOME/airlock/airlock.db, else ~/.local/state/airlock/airlock.db.
+func DefaultStatePath() string {
+	dir := os.Getenv("XDG_STATE_HOME")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			home = "."
+		}
+		dir = filepath.Join(home, ".local", "state")
+	}
+	return filepath.Join(dir, "airlock", "airlock.db")
+}
+
+// SharedStoreWarning explains why replicas need PostgreSQL when the
+// configuration looks replicated (redis is set) but keeps plans, users and
+// tool reviews in a local store. Empty when nothing looks wrong.
+func (c Config) SharedStoreWarning() string {
+	if c.Redis == nil || c.Approval.Store == StorePostgres {
+		return ""
+	}
+	return "redis is set, so replicas are expected, but approval.store is " + c.Approval.Store +
+		": every replica would keep its own users, plans and tool reviews; use postgres for more than one replica"
 }

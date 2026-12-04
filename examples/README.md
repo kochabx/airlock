@@ -6,7 +6,7 @@
 |---|---|---|
 | [local-stdio](local-stdio/) | 最小用法：stdio 拉起本地 Kubernetes MCP，只暴露 Pod 列表、Pod 详情和事件 | 3 |
 | [http-grafana](http-grafana/) | Streamable HTTP 模式，独立的 Agent、审批人和 Grafana 凭据 | 2 |
-| [k8s-mcp](k8s-mcp/) | 集群内单实例 `kubernetes-mcp-server`，通配符规则批量暴露，按调用签发只读 / 写短期 Token；锁文件由 v0.1.3 实际生成 | 18 |
+| [k8s-mcp](k8s-mcp/) | 集群内单实例 `kubernetes-mcp-server`，通配符规则批量暴露，按调用签发只读 / 写短期 Token；工具在控制台审核后暴露 | 审核后决定 |
 | [production](production/) | 全部能力：端口隔离、mTLS、OIDC、TOTP、Postgres 审批库、Redis、Vault、签名策略 Bundle、取证加密、飞书卡片；`policy/` 为自定义 Rego 与策略数据 | 5 |
 
 片段与操作：
@@ -30,9 +30,10 @@ GOWORK=off go build -buildvcs=false -o ./bin/airlock .
 ## 锁定下游描述（k8s-mcp）
 
 ```sh
-airlock exports sync -c examples/k8s-mcp/airlock.yaml           # 查看新增、变更、移除
-airlock exports sync -c examples/k8s-mcp/airlock.yaml --write   # 审查后写入 exports.lock.yaml
-airlock exports sync -c examples/k8s-mcp/airlock.yaml --diff    # CI：锁文件过期时非零退出
+airlock exports sync -c examples/k8s-mcp/airlock.yaml           # 发现新增、变更，记为待审核
+airlock exports review -c examples/k8s-mcp/airlock.yaml         # 列出待审核
+airlock exports approve -c examples/k8s-mcp/airlock.yaml <id>   # 批准（也可在控制台「工具审核」）
+airlock exports sync -c examples/k8s-mcp/airlock.yaml --check   # CI：有待审核时非零退出
 ```
 
 换 `kubernetes-mcp-server` 版本后重新执行 `sync`。集群侧部署清单见 [deploy/kubernetes-mcp](../deploy/kubernetes-mcp/README.md)。

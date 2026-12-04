@@ -99,6 +99,10 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
       <span>配置</span>
     </button>
+    <button data-tab="exports" data-role="approver">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg>
+      <span>工具</span><span id="export-count" class="nav-count" hidden></span>
+    </button>
     <button data-tab="users" data-role="admin">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c1.2-3.4 3.7-5 6.5-5s5.3 1.6 6.5 5M16 4.5a3.5 3.5 0 0 1 0 7M18 15c1.8.6 3 2.2 3.5 5"/></svg>
       <span>用户</span>
@@ -140,6 +144,7 @@
 
   <main>
     <!-- include views/approvals.html -->
+    <!-- include views/exports.html -->
     <!-- include views/grants.html -->
     <!-- include views/status.html -->
     <!-- include views/audit.html -->

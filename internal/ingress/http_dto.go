@@ -93,3 +93,15 @@ func (b strictJSON) BindBody(body []byte, obj any) error {
 	}
 	return binding.Validator.ValidateStruct(obj)
 }
+
+// ExportsQuery filters GET /exports (pending, approved, rejected,
+// superseded; empty lists every state).
+type ExportsQuery struct {
+	State string `form:"state" binding:"omitempty,oneof=pending approved rejected superseded"`
+}
+
+// BulkReviewRequest approves several tool reviews with one TOTP code.
+type BulkReviewRequest struct {
+	IDs  []string `json:"ids" binding:"required,min=1,max=500,dive,uuid"`
+	TOTP string   `json:"totp" binding:"required,len=6,numeric"`
+}

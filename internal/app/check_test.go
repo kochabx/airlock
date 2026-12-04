@@ -26,7 +26,7 @@ func TestCheckHealthyConfig(t *testing.T) {
 	if !report.OK {
 		t.Fatalf("healthy config failed: %+v", report.Checks)
 	}
-	for name, want := range map[string]string{"config": checkOK, "upstream ops": checkWarn, "approval store": checkWarn, "path audit.file": checkOK, "policy": checkOK} {
+	for name, want := range map[string]string{"config": checkOK, "upstream ops": checkWarn, "approval store": checkOK, "path audit.file": checkOK, "policy": checkOK} {
 		if got := checkStatus(report, name); got != want {
 			t.Errorf("%s = %q, want %q (%+v)", name, got, want, report.Checks)
 		}

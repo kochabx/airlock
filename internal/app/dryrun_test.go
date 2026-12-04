@@ -35,7 +35,7 @@ decision := {"decision": "allow", "reasons": [], "obligations": {"dryRunFirst": 
 	}
 	raw, _ := os.ReadFile(path)
 	_ = os.WriteFile(path, append(raw, []byte("policy: {directory: policy}\n")...), 0o600)
-	syncAndWrite(t, path)
+	approveAll(t, path)
 	gw, session, _ := start(t, path)
 
 	planned, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ops.patch_app", Arguments: map[string]any{}})

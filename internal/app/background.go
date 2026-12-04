@@ -76,6 +76,9 @@ func (gw *Gateway) startBackground(ctx context.Context) {
 	}
 	run(reconciler.Run)
 	run(gw.watchDrift)
+	if gw.ToolReviews != nil {
+		run(gw.watchExports)
+	}
 	if gw.Accounts != nil {
 		run(gw.resumeServicePlans)
 	}

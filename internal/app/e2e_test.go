@@ -26,6 +26,7 @@ func writeConfig(t *testing.T, tools string) (string, string) {
 	}
 	t.Setenv("AIRLOCK_TEST_CHILD_MARKER", filepath.Join(dir, "closed"))
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	t.Setenv("XDG_STATE_HOME", dir) // default sqlite store, one per test
 	files := map[string]string{
 		"airlock.yaml":   "principal: sre-bot\nagent: test\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\nassetsFile: assets.yaml\naudit:\n  file: audit.jsonl\n  hashChain: true\n",
 		"upstreams.yaml": "upstreams:\n  ops:\n    transport: stdio\n    command: " + executable + "\n    args: [\"-test.run=^TestMCPChild$\"]\n    passEnv: [AIRLOCK_TEST_CHILD_MARKER, GORACE, AIRLOCK_TEST_DESCRIPTION]\n",

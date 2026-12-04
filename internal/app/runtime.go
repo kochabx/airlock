@@ -196,7 +196,7 @@ func (gw *Gateway) reuse(ctx context.Context, rt, prev *runtime, name string, bi
 		for tool, pin := range want {
 			if current[tool] != pin {
 				return fmt.Errorf(
-					"pin for %s does not match the live downstream descriptor; run `airlock exports sync`",
+					"pin for %s does not match the live downstream descriptor; run `airlock exports sync` and review the change",
 					tool,
 				)
 			}
@@ -240,24 +240,18 @@ func (gw *Gateway) startMCP(
 	rt.started = append(rt.started, name)
 	tools, err := source.ListTools(startup)
 	if err == nil && len(source.SchemaPins) > 0 {
+		// A descriptor that no longer matches its pin pauses the upstream
+		// (schemaHashes alerts and shares the drift mark) instead of failing
+		// startup: the gateway stays up, so the console can review the new
+		// version, and approving it resumes the upstream on reload.
 		var hashes map[string]string
 		if hashes, err = source.SchemaHashes(startup); err == nil {
-			for tool, expected := range source.SchemaPins {
+			for tool := range source.SchemaPins {
 				gw.logger.Info("downstream descriptor recorded", "upstream", name, "tool", tool, "sha256", hashes[tool])
-				if hashes[tool] != expected {
-					gw.logger.Warn(
-						"downstream tool descriptor changed",
-						"upstream",
-						name,
-						"tool",
-						tool,
-						"expected",
-						expected,
-						"actual",
-						hashes[tool],
-					)
-					err = connector.ErrSchemaDrift
-				}
+			}
+			if source.Paused() {
+				gw.logger.Warn("upstream paused at startup: a downstream descriptor differs from the approved one",
+					"upstream", name)
 			}
 		}
 	}
@@ -266,6 +260,9 @@ func (gw *Gateway) startMCP(
 	}
 	for _, b := range bindings {
 		if slices.Contains(b.Upstreams(), name) && b.Meta.Kind == exports.KindTool && !tools[b.DownstreamID] {
+			if source.Paused() {
+				continue // a pinned tool that disappeared is drift too: paused above
+			}
 			return fmt.Errorf("downstream tool %q missing", b.DownstreamID)
 		}
 	}

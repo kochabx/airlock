@@ -21,14 +21,14 @@ export function row(cells) {
 // label is localized where one exists and the raw value is kept as title.
 export const tones = {
   planned: "warning", approved: "info", executing: "violet", unknown: "neutral", succeeded: "success",
-  failed: "danger", rejected: "danger", expired: "neutral", pending: "warning", active: "success", revoked: "neutral",
+  failed: "danger", rejected: "danger", expired: "neutral", pending: "warning", active: "success", revoked: "neutral", superseded: "neutral",
   read: "success", write: "warning", closed: "success", open: "danger", half_open: "warning",
   allow: "success", allowed: "success", deny: "danger", denied: "danger", ok: "success", success: "success",
   error: "danger", blocked: "danger", approval_required: "warning", planned_for_approval: "warning",
 };
 export const labels = {
   planned: "待审批", approved: "已批准", executing: "执行中", unknown: "待对账", succeeded: "已成功", failed: "已失败",
-  rejected: "已拒绝", expired: "已过期", pending: "待批准", active: "生效中", revoked: "已吊销",
+  rejected: "已拒绝", expired: "已过期", pending: "待批准", superseded: "已被替代", active: "生效中", revoked: "已吊销",
   closed: "闭合", open: "打开", half_open: "半开",
 };
 

@@ -8,7 +8,7 @@ airlock 是面向运维场景的通用 MCP 安全网关。任何标准 MCP 客�
 
 | 文档 | 内容 |
 |---|---|
-| [docs/configuration.md](docs/configuration.md) | 配置与运行规范：upstream、能力暴露与锁文件、身份、策略、审批、出口、审计、控制台、运维命令、部署 |
+| [docs/configuration.md](docs/configuration.md) | 配置与运行规范：upstream、能力暴露与工具审核、身份、策略、审批、出口、审计、控制台、运维命令、部署 |
 | [docs/architecture.md](docs/architecture.md) | 设计原则、数据面管道、包与依赖、信任边界、已知边界 |
 | [docs/plugins.md](docs/plugins.md) | 插件安装、签名、升级与卸载 |
 | [docs/benchmark.md](docs/benchmark.md) | 性能基线 |
@@ -35,10 +35,12 @@ airlock 是面向运维场景的通用 MCP 安全网关。任何标准 MCP 客�
      - {upstream: k8s, match: ["*"], exclude: ["*secret*"], access: read, scope: upstream, secretRef: "exec:k8s-ro", roles: [observer, dev, sre]}
    ```
 
-3. **锁定下游描述**，审查后写入 `exports.lock.yaml`；网关只暴露锁文件里的工具，下游描述一变就暂停：
+3. **审核下游描述**：网关自动发现规则匹配的下游工具，新增或描述变化的先进入待审核；在控制台「工具审核」（或命令行）批准后才暴露，下游描述一变就暂停：
 
    ```sh
-   airlock exports sync -c examples/k8s-mcp/airlock.yaml --write
+   airlock exports sync -c examples/k8s-mcp/airlock.yaml      # 发现并记录待审核
+   airlock exports review -c examples/k8s-mcp/airlock.yaml    # 列出待审核
+   airlock exports approve -c examples/k8s-mcp/airlock.yaml <id>...
    ```
 
 ## 构建与运行

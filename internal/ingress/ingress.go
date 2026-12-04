@@ -78,6 +78,9 @@ func (s *Server) Sync(arguments PromptArguments) {
 	for _, b := range view.All(broker.KindTool) {
 		d := b.Exposed()
 		seen[d.Name] = true
+		// Write tools can arrive with a reload (a newly approved rule tool):
+		// the plan tools follow them and then stay for plans already made.
+		s.plans = s.plans || b.Access == broker.AccessWrite
 		s.MCP.AddTool(
 			&mcp.Tool{
 				Name:        d.Name,
@@ -113,7 +116,7 @@ func (s *Server) Sync(arguments PromptArguments) {
 		seen[SearchToolsTool], seen[CallToolTool] = true, true
 		s.registerSearch()
 	}
-	if s.Access != nil {
+	if s.Access != nil && s.plans {
 		seen[RequestAccessTool], seen[AccessOptionsTool] = true, true
 		s.registerAccess()
 	}

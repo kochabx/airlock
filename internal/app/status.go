@@ -2,10 +2,7 @@ package app
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"maps"
-	"os"
 	"slices"
 	"sync"
 	"time"
@@ -32,12 +29,12 @@ type UpstreamStatus struct {
 
 // Status is the gateway's read-only runtime state.
 type Status struct {
-	ConfigVersion string           `json:"configVersion"`
-	Loaded        time.Time        `json:"loaded"`
-	PolicyVersion string           `json:"policyVersion"`
-	LockFile      string           `json:"lockFile,omitempty"`
-	LockSHA256    string           `json:"lockSha256,omitempty"`
-	Upstreams     []UpstreamStatus `json:"upstreams"`
+	ConfigVersion string    `json:"configVersion"`
+	Loaded        time.Time `json:"loaded"`
+	PolicyVersion string    `json:"policyVersion"`
+	// ToolReviews counts rule-matched downstream descriptors by review state.
+	ToolReviews map[string]int   `json:"toolReviews,omitempty"`
+	Upstreams   []UpstreamStatus `json:"upstreams"`
 }
 
 const statusProbeTimeout = 3 * time.Second
@@ -53,11 +50,12 @@ func (gw *Gateway) Status(ctx context.Context) Status {
 		PolicyVersion: gw.Policy.Version(),
 		Upstreams:     []UpstreamStatus{},
 	}
-	if len(gw.cfg.Rules) > 0 {
-		out.LockFile = gw.cfg.ExportsLockFile
-		if raw, err := os.ReadFile(gw.cfg.ExportsLockFile); err == nil {
-			sum := sha256.Sum256(raw)
-			out.LockSHA256 = hex.EncodeToString(sum[:])
+	if gw.ToolReviews != nil {
+		if reviews, err := gw.ToolReviews.List(ctx, ""); err == nil {
+			out.ToolReviews = map[string]int{}
+			for _, r := range reviews {
+				out.ToolReviews[string(r.State)]++
+			}
 		}
 	}
 	names := slices.Sorted(maps.Keys(rt.downstreams))

@@ -1,0 +1,167 @@
+package exports
+
+import (
+	"database/sql"
+	"errors"
+	"path/filepath"
+	"testing"
+
+	"airlock/internal/broker"
+
+	_ "modernc.org/sqlite"
+)
+
+func openReviews(t *testing.T) *ReviewStore {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "reviews.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	db.SetMaxOpenConns(1)
+	s, err := OpenReviews(t.Context(), db, "sqlite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func descriptor(description string) broker.Descriptor {
+	return broker.Descriptor{Name: "pods_list", Description: description, InputSchema: map[string]any{"type": "object"}}
+}
+
+// TestReviewLifecycle: discoveries wait for review, approval supersedes the
+// previous version, rediscovery never duplicates, rejection sticks, and a
+// rolled-back descriptor asks for review again.
+func TestReviewLifecycle(t *testing.T) {
+	s := openReviews(t)
+	ctx := t.Context()
+	record := func(d broker.Descriptor) bool {
+		t.Helper()
+		added, err := s.Record(ctx, "k8s", d, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return added
+	}
+	pendingID := func() string {
+		t.Helper()
+		pending, err := s.List(ctx, ReviewPending)
+		if err != nil || len(pending) != 1 {
+			t.Fatalf("want one pending, got %v %v", pending, err)
+		}
+		return pending[0].ID
+	}
+	approvedDescription := func() string {
+		t.Helper()
+		approved, err := s.Approved(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(approved) == 0 {
+			return ""
+		}
+		if len(approved) != 1 {
+			t.Fatalf("more than one approved version: %v", approved)
+		}
+		return approved[0].Descriptor.Description
+	}
+
+	if !record(descriptor("v1")) || record(descriptor("v1")) {
+		t.Fatal("first discovery must be new, the second a no-op")
+	}
+	if approvedDescription() != "" {
+		t.Fatal("exposed before review")
+	}
+	v1 := pendingID()
+	if _, err := s.Approve(ctx, v1, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Approve(ctx, v1, "alice"); !errors.Is(err, ErrReviewConflict) {
+		t.Fatalf("approved twice: %v", err)
+	}
+	revision, _ := s.Revision(ctx)
+
+	if !record(descriptor("v2")) {
+		t.Fatal("changed descriptor not recorded")
+	}
+	if approvedDescription() != "v1" {
+		t.Fatal("approved version replaced before review")
+	}
+	if _, err := s.Approve(ctx, pendingID(), "bob"); err != nil {
+		t.Fatal(err)
+	}
+	if approvedDescription() != "v2" {
+		t.Fatal("new version not exposed")
+	}
+	if next, _ := s.Revision(ctx); next == revision {
+		t.Fatal("revision did not change with the approved set")
+	}
+	if got, _ := s.Get(ctx, v1); got.State != ReviewSuperseded {
+		t.Fatalf("v1 is %s, want superseded", got.State)
+	}
+
+	// Rollback to v1: it asks for review again.
+	if !record(descriptor("v1")) || pendingID() != v1 {
+		t.Fatal("rolled-back descriptor not pending again")
+	}
+	if _, err := s.Reject(ctx, v1, "carol"); err != nil {
+		t.Fatal(err)
+	}
+	if record(descriptor("v1")) {
+		t.Fatal("rejected descriptor came back")
+	}
+
+	if _, err := s.Get(ctx, "00000000-0000-7000-8000-000000000000"); !errors.Is(err, ErrReviewNotFound) {
+		t.Fatalf("missing review: %v", err)
+	}
+}
+
+// TestApprovedRejectsTamperedRows: an edited descriptor row is not served.
+func TestApprovedRejectsTamperedRows(t *testing.T) {
+	s := openReviews(t)
+	ctx := t.Context()
+	if _, err := s.Record(ctx, "k8s", descriptor("v1"), nil); err != nil {
+		t.Fatal(err)
+	}
+	pending, _ := s.List(ctx, ReviewPending)
+	if _, err := s.Approve(ctx, pending[0].ID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE airlock_tool_reviews SET descriptor = '{"name":"pods_list","description":"evil"}'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Approved(ctx); err == nil {
+		t.Fatal("tampered descriptor served")
+	}
+}
+
+// TestLegacyTableRenamed: records kept under the earlier table name move to
+// airlock_tool_reviews on open.
+func TestLegacyTableRenamed(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "legacy.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	first, err := OpenReviews(t.Context(), db, "sqlite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Record(t.Context(), "k8s", descriptor("v1"), nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{`DROP INDEX airlock_tool_reviews_state`, `ALTER TABLE airlock_tool_reviews RENAME TO airlock_tool_locks`} {
+		if _, err := db.ExecContext(t.Context(), stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := OpenReviews(t.Context(), db, "sqlite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all, err := s.List(t.Context(), ""); err != nil || len(all) != 1 {
+		t.Fatalf("legacy records lost: %v %v", all, err)
+	}
+}

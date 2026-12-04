@@ -1,6 +1,7 @@
 import { loadAccount, loadUsers, showAccountSecret } from "./accounts.js";
 import { closePlan, loadPlans } from "./approvals.js";
 import { loadConfig } from "./config.js";
+import { loadExports } from "./exports.js";
 import { $ } from "./core.js";
 import { loadGrants } from "./grants.js";
 import { hasCredentials } from "./auth.js";
@@ -45,7 +46,7 @@ export function showTab(name, load) {
   if (name !== "approvals") closePlan();
   if (name === "status") scheduleStatus(); else clearTimeout(statusTimer);
   if (!load) return;
-  const loaders = { approvals: [loadPlans, "reviewer"], grants: [loadGrants, "requester"], status: [loadStatus, "admin"], config: [loadConfig, "admin"], account: [loadAccount, "requester"], users: [loadUsers, "admin"] };
+  const loaders = { approvals: [loadPlans, "reviewer"], exports: [loadExports, "reviewer"], grants: [loadGrants, "requester"], status: [loadStatus, "admin"], config: [loadConfig, "admin"], account: [loadAccount, "requester"], users: [loadUsers, "admin"] };
   const [loader, role] = loaders[name] || [];
   if (loader && hasCredentials(role)) loader();
 }

@@ -42,6 +42,20 @@ type AdminAPI interface {
 	ResumeUpstream(ctx context.Context, server string) error
 }
 
+// ExportReview is the tool review desk behind /exports. Approvals need the
+// reviewer's TOTP.
+type ExportReview interface {
+	ListExports(ctx context.Context, state string) ([]broker.ToolReview, error)
+	DiscoverExports(ctx context.Context) (any, error)
+	ApproveExport(ctx context.Context, id string, p broker.Principal, totp string) (broker.ToolReview, error)
+	ApproveExports(ctx context.Context, ids []string, p broker.Principal, totp string) (broker.ReviewBatch, error)
+	// PruneExports deletes records no exposure rule matches any more.
+	PruneExports(ctx context.Context) (int, error)
+	// ExportSnapshot returns the approved descriptors as a review snapshot.
+	ExportSnapshot(ctx context.Context) (any, error)
+	RejectExport(ctx context.Context, id string, p broker.Principal) (broker.ToolReview, error)
+}
+
 // HTTP serves Streamable HTTP for agents (the data plane) and the Headless
 // review, JIT, admin and console routes (the management plane), on one
 // port or, with AdminListen, on two.
@@ -61,10 +75,13 @@ type HTTP struct {
 	Server      *mcp.Server
 	Plans       broker.PlanDesk
 	Grants      broker.GrantDesk // nil disables the JIT window routes
-	Audit       broker.AuditSink
-	Ready       func(context.Context) error
-	TLS         *TLSFiles
-	Logger      *slog.Logger
+	// Exports reviews the downstream tools exposure rules match; nil
+	// disables /exports.
+	Exports ExportReview
+	Audit   broker.AuditSink
+	Ready   func(context.Context) error
+	TLS     *TLSFiles
+	Logger  *slog.Logger
 	// Limits are the per-principal request rates; zero fields take defaults.
 	Limits RateLimits
 	// UI mounts the embedded management console at /ui (`serve --ui`).

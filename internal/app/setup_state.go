@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -30,12 +32,11 @@ func (gw *Gateway) setupState(ctx context.Context) error {
 			return fmt.Errorf("approval.encryptionKey: %w", err)
 		}
 	}
-	open := func(driver, dsn string) (approval.Store, error) {
-		s, err := approval.OpenSQL(ctx, driver, dsn)
+	open := func() (approval.Store, error) {
+		s, err := gw.openSQL(ctx)
 		if err != nil {
 			return nil, err
 		}
-		gw.closers = append(gw.closers, s)
 		// Users, TOTP keys and API tokens share the plan database.
 		var seal accounts.Sealer
 		if sealer != nil {
@@ -50,18 +51,8 @@ func (gw *Gateway) setupState(ctx context.Context) error {
 	switch gw.cfg.Approval.Store {
 	case "", controlplane.StoreMemory:
 		store = approval.NewMemory()
-	case controlplane.StoreSQLite:
-		s, err := open(approval.DriverSQLite, gw.cfg.Approval.Path)
-		if err != nil {
-			return err
-		}
-		store = s
-	case controlplane.StorePostgres:
-		dsn, err := gw.cfg.Approval.DSN.Reveal()
-		if err != nil {
-			return err
-		}
-		s, err := open(approval.DriverPostgres, dsn)
+	case controlplane.StoreSQLite, controlplane.StorePostgres:
+		s, err := open()
 		if err != nil {
 			return err
 		}
@@ -112,6 +103,37 @@ func (gw *Gateway) setupState(ctx context.Context) error {
 		gw.Salts = &egress.MemorySalts{TTL: ttl}
 	}
 	return nil
+}
+
+// openSQL opens the sqlite or postgres approval database once; plans,
+// accounts and reviewed tool descriptors share it.
+func (gw *Gateway) openSQL(ctx context.Context) (*approval.SQL, error) {
+	if gw.sql != nil {
+		return gw.sql, nil
+	}
+	var driver, dsn string
+	switch gw.cfg.Approval.Store {
+	case controlplane.StoreSQLite:
+		driver, dsn = approval.DriverSQLite, gw.cfg.Approval.Path
+		if err := os.MkdirAll(filepath.Dir(dsn), 0o700); err != nil {
+			return nil, err
+		}
+	case controlplane.StorePostgres:
+		revealed, err := gw.cfg.Approval.DSN.Reveal()
+		if err != nil {
+			return nil, err
+		}
+		driver, dsn = approval.DriverPostgres, revealed
+	default:
+		return nil, fmt.Errorf("approval store %q is not a database", gw.cfg.Approval.Store)
+	}
+	s, err := approval.OpenSQL(ctx, driver, dsn)
+	if err != nil {
+		return nil, err
+	}
+	gw.closers = append(gw.closers, s)
+	gw.sql = s
+	return s, nil
 }
 
 // totp checks users' enrolled TOTP keys (always required); used codes are

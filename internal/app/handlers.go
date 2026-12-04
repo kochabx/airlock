@@ -44,6 +44,15 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 		next.Approval.ReviewURL != gw.cfg.Approval.ReviewURL || next.Approval.AutoExecute != gw.cfg.Approval.AutoExecute {
 		return nil, errors.New("approval workflow changes require a restart")
 	}
+	if len(next.Rules) > 0 {
+		if gw.ToolReviews == nil {
+			return nil, errors.New("adding exposure rules to a memory-store gateway requires a restart")
+		}
+		if err := gw.expandFromStore(ctx, &next); err != nil {
+			return nil, err
+		}
+	}
+	gw.exports.config.Store(&next)
 	applied, _, err := ApplyPlugins(next)
 	if err != nil {
 		return nil, err

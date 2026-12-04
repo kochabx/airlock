@@ -8,9 +8,9 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 2. **凭据零透传**：下游凭据只在调用期间以租约注入，不进入 Prompt、参数、审计或结果。
 3. **先规范化再决策**：命令和查询先解析成结构化事实，再交给 OPA，不对原始字符串做正则放行。
 4. **策略单调收紧**：下层策略和插件只能收紧；未知的必填义务 Fail-Closed。
-5. **控制面与数据面解耦**：单二进制（内存 / SQLite + 本地 YAML）与多副本集群（Postgres + Redis + 签名 Bundle + Vault）共用同一套领域接口。
+5. **控制面与数据面解耦**：单二进制（SQLite + 本地 YAML；内存仅开发）与多副本集群（Postgres + Redis + 签名 Bundle + Vault）共用同一套领域接口。
 6. **MCP-First**：上游接任意标准 MCP 客户端，下游只接 MCP Server；新增一类运维对象就是接入一个新的 MCP Server，网关代码不改。
-7. **配置走 GitOps**：控制台和 API 只读配置，不在线写入；改动经 Git 评审、`exports sync` 和热加载生效。
+7. **配置走 GitOps**：控制台和 API 只读配置，不在线写入；改动经 Git 评审和热加载生效；规则匹配的下游工具描述是唯一在控制台审批的内容，因为它来自下游而不是配置。
 
 ## 数据面管道
 
@@ -37,14 +37,14 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 
 | 包 | 职责 |
 |---|---|
-| app | 组装根：装配网关、运行时快照与热重载、指纹与锁同步、`check` 体检、策略 Shadow 与 Bundle 服务 |
+| app | 组装根：装配网关、运行时快照与热重载、工具发现、指纹与审核、`check` 体检、策略 Shadow 与 Bundle 服务 |
 | broker | 领域模型、Ports 接口（含 `CapabilityCatalog`、`PlanDesk`、`AccountStore`）、Pipeline、描述指纹；只依赖标准库 |
-| exports | 工具、资源、提示词目录；租户视图；Schema 校验 |
+| exports | 工具、资源、提示词目录；租户视图；Schema 校验；下游工具描述审核库（`ReviewStore`） |
 | ingress | stdio / Streamable HTTP；API Token、OIDC JWT、mTLS 认证；按主体过滤列表；审批、账号与控制台登录（密码 / SSO + TOTP）HTTP 接口 |
 | accounts | 账号库（与审批库同库）：用户、bcrypt 密码、TOTP 密钥（落盘加密）、API Token（只存 SHA-256）、首次初始化 |
 | canonicalizer | `mvdan.cc/sh` Shell 语法树、TiDB parser（MySQL 8.0）、K8s Manifest/Patch 逃逸信号、Prometheus PromQL 解析与 LogQL 选择器、Redis 命令分类、YAML 资产库 |
 | policy | 平台红线、环境资产、租户 RBAC、自定义与插件四层；签名 Bundle、热切换、Shadow 对比、Rego 测试 |
-| approval | 状态机；内存 / SQLite / PostgreSQL 存储；会签、审批角色、紧急破窗（`Desk`）；通知；Reconciler 对账 |
+| approval | 状态机；SQLite（默认）/ PostgreSQL（多副本）/ 内存（开发）存储；会签、审批角色、紧急破窗（`Desk`）；通知；Reconciler 对账 |
 | egress | 五阶段出口管道；会话盐（内存或 Redis）；流式重叠窗口 |
 | connector | MCP（stdio / HTTP，含资源与提示词、进度转发）；指纹漂移共享（内存或 Redis）；stdio 沙箱（命名空间、rlimit、no_new_privs、seccomp-BPF）；超时、重试、并发和四维配额（本地或 Redis） |
 | secrets | 即时凭据：环境变量、凭据助手（KMS / STS / TokenRequest）、Vault KV 与动态租约 |
@@ -57,9 +57,9 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 
 依赖方向：`broker` 只依赖标准库；`app` 可以导入任何包，但没有包导入 `app`；其余 13 个包只依赖 `broker`，彼此之间没有导入。跨包协作都通过 `broker` 中的接口，由组装根注入实现。`internal/broker/architecture_test.go` 在测试中校验目录清单和这条规则。下游一律是 MCP server，新增一类运维对象就是接入一个新的 MCP Server，网关代码不需要改。
 
-## 能力暴露：规则与锁文件
+## 能力暴露：规则与工具审核
 
-`exports.yaml` 中的 `rules` 按后端用通配符批量暴露下游工具，工具说明和 Schema 来自 `exports.yaml` 旁边的锁文件（`*.lock.yaml`）。锁文件由 `airlock exports sync --write` 生成，记录每个工具的完整描述及其 SHA-256。`controlplane.Load` 读取锁文件时会重新计算指纹，手动改过的锁文件会被拒绝。随后把规则展开为普通工具，展开结果带固定指纹，并改为拒绝 Schema 之外的参数。合并顺序：显式 `tools:` 优先，其次按规则先后，`access: deny` 表示永不暴露，未命中任何规则的工具一律隐藏。连接器在启动时和每次调用前比对下游实际描述与固定指纹，不一致时拒绝启动或暂停该 server。锁文件同时纳入热加载监视。
+`exports.yaml` 中的 `rules` 按后端用通配符批量暴露下游工具，工具说明和 Schema 来自审批人批准过的下游描述。`exports.ReviewStore`（审批库中的 `airlock_tool_reviews` 表）记录每个描述及其 SHA-256 和审核状态（待审核、已批准、已拒绝、已被替代）；网关后台定期发现下游工具，新的或变化的描述进入待审核，从不自动批准（`memory` 开发模式除外）。`controlplane.Load` 不展开规则；网关在构建运行时前从已批准集合组装 `controlplane.ReviewedSet`（重新计算指纹，手改的记录被拒绝），再由 `controlplane.ExpandRules` 展开为普通工具，展开结果带固定指纹，并改为拒绝 Schema 之外的参数。没有批准记录的 upstream 不暴露任何工具，各目标批准版本不一致的路由工具暂不暴露。规则是暴露策略（配置，走 Git），审核记录是下游契约的信任状态（存审批库，可用快照在环境间迁移），两者独立变更、同时满足才暴露。合并顺序：显式 `tools:` 优先，其次按规则先后，`access: deny` 表示永不暴露，未命中任何规则的工具一律隐藏。连接器在启动时和每次调用前比对下游实际描述与固定指纹，不一致时暂停该 server（启动时也一样：网关照常启动，便于在控制台审核新版本），批准新版本并重载后恢复。审核结果变化时本副本立即重载，其他副本按审核修订号轮询后重载。
 
 规则可以用 `routeByArg` 把一个暴露工具路由到多个 upstream（如多集群）。展开时要求同名工具在每个目标 upstream 上的锁定描述完全一致，并把路由参数作为必填枚举注入暴露的 Schema。调用时，能力解析阶段按参数值把绑定改写为目标 upstream 和目标凭据，并把目标环境记入 `facts.route`；策略输入的 `env` 优先采用它。`strip: true` 的路由参数在转发前去掉。
 
@@ -86,7 +86,7 @@ YAML 配置、返回给 Agent 的结果信封、OPA `input`（含全部 `facts`�
 - 下游凭据只在调用期间以租约形式存在，不进入参数、审计或结果。Vault 动态租约在调用结束时撤销。
 - 下游返回内容一律视为不可信数据，以 `untrusted_tool_output` 信封返回（`kind`、`tool`、`traceId`、`data`，必要时附 `redactionsApplied`、`truncated`、`injectionSuspected`）。
 - 本地 MCP 子进程环境变量清空，可置于独立命名空间（无网络）并受 seccomp 限制。文件系统视图由 `wrapper`（bwrap）或容器运行时提供。
-- 热加载可以更新工具、资源、提示词、资产、策略、锁指纹和后端。新的锁指纹会先和下游实际描述比对，不一致则拒绝重载。新增或修改的后端在切换前建好连接；被替换的旧连接留出宽限期（至少 30 秒），让在途请求完成后再关闭。只有插件变更仍需重启，因为 Hook 是独立进程。
+- 热加载可以更新工具、资源、提示词、资产、策略、批准的指纹和后端。新批准的指纹会先和下游实际描述比对，不一致则拒绝重载。新增或修改的后端在切换前建好连接；被替换的旧连接留出宽限期（至少 30 秒），让在途请求完成后再关闭。只有插件变更仍需重启，因为 Hook 是独立进程。
 - 运行时快照（`internal/app/runtime.go`）一起持有目录、连接器、执行控制和提示词，随 `atomic.Pointer` 整体切换。热路径只读 map，取执行控制时没有内存分配。
 
 ## 已知边界
@@ -113,7 +113,7 @@ HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的�
 ## MCP 连接器
 
 - **指纹校验缓存**：一次校验在 `schemaCheckSeconds`（默认 30 秒）内有效，并发调用通过 `singleflight` 共用同一次 `tools/list`。收到下游的 `tools/list_changed` 通知时立即重新校验；后台也会低频巡检。设为 `-1` 则每次调用都校验。
-- **漂移暂停与多副本同步**：发现漂移后暂停整个 upstream（该 upstream 的所有工具调用都返回 `tool_paused`），并通过 `DriftStore` 广播：配置 Redis 时写入 `airlock:drift:upstream:<upstream>` 并在 `airlock:drift` 频道发布，其他副本收到后立即暂停同一 server；新启动的副本也会读取现有标记。标记记录它针对的锁定指纹，锁文件更新后旧标记自动作废并清除；管理员复核后可调用 `POST /admin/upstreams/{upstream}/resume` 清除标记，仍在漂移的工具会在下次校验时再次暂停。
+- **漂移暂停与多副本同步**：发现漂移后暂停整个 upstream（该 upstream 的所有工具调用都返回 `tool_paused`），并通过 `DriftStore` 广播：配置 Redis 时写入 `airlock:drift:upstream:<upstream>` 并在 `airlock:drift` 频道发布，其他副本收到后立即暂停同一 server；新启动的副本也会读取现有标记。标记记录它针对的批准指纹，批准新版本后旧标记自动作废并清除；管理员复核后可调用 `POST /admin/upstreams/{upstream}/resume` 清除标记，仍在漂移的工具会在下次校验时再次暂停。
 - **进度转发**：Agent 请求带 `progressToken` 时，连接器给下游发一个网关生成的 token，并把下游的 `notifications/progress` 经出口脱敏后转发给 Agent。SDK 会先交付响应、后处理排在它前面的通知，所以 token 在调用结束后再保留 2 秒，以免丢掉最后几条进度。
 - **并发与会话**：并发槽位由 `maxConcurrency` 配置（默认 32）。下游返回的 JSON-RPC 错误、单个 HTTP 请求超时都不会关闭共享会话；只有连接真正断开，或 stdio 子进程在超时后被强制结束时，才会重建会话。
 - **按调用注入凭据**：HTTP MCP 后端把当次调用的 `SecretLease` 放进该请求的认证头，覆盖静态 `secret`。规则可以设置 `secretRef`，让同一个下游的读规则用只读 Token、写规则用写 Token。写凭据只在审批通过、进入执行时才申请。
@@ -172,4 +172,4 @@ make policy-test # Rego 测试（internal/policy 与 examples/production/policy�
 helm lint deploy/helm/airlock
 ```
 
-专项回归覆盖：命令注入与绕过（引号拆分、命令替换、管道、重定向、环境变量覆盖、编码混淆）、Tool Poisoning / Rug-Pull（下游篡改描述后立即暂停）、DLP 跨块与控制符清洗、审批并发领取与 `plan_hash` 防篡改、`testing/synctest` 确定性并发测试与 goroutine 零泄漏断言、规则通配与锁文件防漂移，以及控制台静态资源的 CSP 与无内联代码约束。
+专项回归覆盖：命令注入与绕过（引号拆分、命令替换、管道、重定向、环境变量覆盖、编码混淆）、Tool Poisoning / Rug-Pull（下游篡改描述后立即暂停）、DLP 跨块与控制符清洗、审批并发领取与 `plan_hash` 防篡改、`testing/synctest` 确定性并发测试与 goroutine 零泄漏断言、规则通配与已审核描述的防漂移检查，以及控制台静态资源的 CSP 与无内联代码约束。

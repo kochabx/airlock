@@ -76,9 +76,6 @@ func Check(ctx context.Context, path string) Report {
 	cfg, err := controlplane.Load(path)
 	if err != nil {
 		hint := "Fix the configuration; keys are camelCase and unknown keys are rejected."
-		if errors.Is(err, os.ErrNotExist) && strings.Contains(err.Error(), "lock") {
-			hint = "Run `airlock exports sync --write` to create the tools lock file."
-		}
 		d.add("config", checkFail, err.Error(), hint)
 		return d.report()
 	}
@@ -91,7 +88,6 @@ func Check(ctx context.Context, path string) Report {
 	)
 	d.environment()
 	d.files()
-	d.descriptors()
 	d.transport()
 	d.credentials(ctx)
 	d.policy(ctx)
@@ -220,9 +216,13 @@ func (d *checker) files() {
 	}
 	for _, key := range slices.Sorted(maps.Keys(write)) {
 		if p := write[key]; p != "" {
+			dir := filepath.Dir(p)
+			if key == "approval.path" {
+				dir = existingAncestor(dir) // the gateway creates the state directory
+			}
 			d.result(
 				"path "+key,
-				writableDir(filepath.Dir(p)),
+				writableDir(dir),
 				p,
 				"Create the directory and give the gateway user write access.",
 			)
@@ -237,34 +237,6 @@ func (d *checker) files() {
 			"Create the directory and give the gateway user write access.",
 		)
 	}
-}
-
-// descriptors scans the locked tool descriptors for planted instructions.
-// The lock already pins them, so a hit means a reviewer approved it once:
-// it warns rather than fails.
-func (d *checker) descriptors() {
-	if len(d.cfg.Rules) == 0 || d.cfg.ExportsLockFile == "" {
-		return
-	}
-	lock, err := controlplane.ReadLock(d.cfg.ExportsLockFile)
-	if err != nil {
-		return // config loading already reported a missing or broken lock
-	}
-	poisoned := ScanLock(lock)
-	if len(poisoned) == 0 {
-		d.add("tool descriptors", checkOK, "no instruction-like text in locked descriptions", "")
-		return
-	}
-	var names []string
-	for _, p := range poisoned {
-		names = append(names, fmt.Sprintf("%s/%s (%s)", p.Upstream, p.Tool, strings.Join(p.Signals, ",")))
-	}
-	d.add(
-		"tool descriptors",
-		checkWarn,
-		"instruction-like text in: "+strings.Join(names, "; "),
-		"Review these descriptions; withhold the tools with a `access: deny` rule until the server is fixed.",
-	)
 }
 
 // transport warns about plaintext HTTP to servers on other hosts: tool
@@ -329,6 +301,16 @@ func writableDir(dir string) error {
 	name := f.Name()
 	f.Close()
 	return os.Remove(name)
+}
+
+// existingAncestor is dir, or its nearest parent that exists.
+func existingAncestor(dir string) string {
+	for {
+		if _, err := os.Stat(dir); err == nil || filepath.Dir(dir) == dir {
+			return dir
+		}
+		dir = filepath.Dir(dir)
+	}
 }
 
 // credentials issues and releases every secret reference once.
@@ -525,14 +507,14 @@ func (d *checker) servers(ctx context.Context) {
 				"upstream "+name,
 				checkFail,
 				"descriptor changed: "+strings.Join(changed, ", "),
-				"Review the change with `airlock exports pin`, then update schemaSha256 or run `airlock exports sync --write`.",
+				"Review the change with `airlock exports pin` and update schemaSha256, or `airlock exports sync` and review it (console or `airlock exports review`).",
 			)
 		case len(unpinned) > 0:
 			d.add(
 				"upstream "+name,
 				checkWarn,
 				fmt.Sprintf("connected; %d tools not pinned: %s", len(unpinned), strings.Join(unpinned, ", ")),
-				"Pin descriptors with schemaSha256 or rules plus a tools lock file.",
+				"Pin descriptors with schemaSha256, or expose them with rules and review them.",
 			)
 		default:
 			d.add("upstream "+name, checkOK, fmt.Sprintf("connected; %d tool fingerprints match", len(got)), "")
@@ -602,14 +584,16 @@ func (d *checker) state(ctx context.Context) {
 	defer cancel()
 	switch cfg.Approval.Store {
 	case "", controlplane.StoreMemory:
-		d.add(
-			"approval store",
-			checkWarn,
-			"in-memory: plans are lost on restart",
-			"Use sqlite or postgres in production.",
-		)
+		detail := "in-memory development mode: plans are lost on restart"
+		if len(cfg.Rules) > 0 {
+			detail += "; rule tools are exposed without review"
+		}
+		d.add("approval store", checkWarn, detail, "Use sqlite (the default) or postgres outside development.")
 	case controlplane.StoreSQLite, controlplane.StorePostgres:
 		driver, dsn := approval.DriverSQLite, cfg.Approval.Path
+		if cfg.Approval.Store == controlplane.StoreSQLite && dsn != "" {
+			_ = os.MkdirAll(filepath.Dir(dsn), 0o700)
+		}
 		if cfg.Approval.Store == controlplane.StorePostgres {
 			driver, dsn = approval.DriverPostgres, cfg.Approval.DSN.RevealOrEmpty()
 		}
@@ -630,14 +614,48 @@ func (d *checker) state(ctx context.Context) {
 			if cfg.Listen != "" {
 				d.accounts(sctx, s)
 			}
+			if len(cfg.Rules) > 0 {
+				d.reviews(sctx, s)
+			}
 			_ = s.Close()
 		}
+	}
+	if w := cfg.SharedStoreWarning(); w != "" {
+		d.add("replicas", checkWarn, w, "Set approval.store: postgres before running more than one replica.")
 	}
 	if r := cfg.Redis; r != nil {
 		client := redis.NewClient(&redis.Options{Addr: r.Address, Password: r.Password.RevealOrEmpty(), DB: r.DB})
 		err := client.Ping(sctx).Err()
 		client.Close()
 		d.result("redis", err, r.Address+" reachable", "Check redis.address, redis.password and network access.")
+	}
+}
+
+// reviews reports how many rule-matched tools are approved and waiting.
+func (d *checker) reviews(ctx context.Context, s *approval.SQL) {
+	store, err := exports.OpenReviews(ctx, s.DB(), s.Dialect())
+	if err != nil {
+		d.add("tool review", checkFail, err.Error(), "Check that the approval database accepts schema changes.")
+		return
+	}
+	all, err := store.List(ctx, "")
+	if err != nil {
+		d.add("tool review", checkFail, err.Error(), "")
+		return
+	}
+	count := map[exports.ReviewState]int{}
+	for _, r := range all {
+		count[r.State]++
+	}
+	detail := fmt.Sprintf("%d approved, %d pending", count[exports.ReviewApproved], count[exports.ReviewPending])
+	switch {
+	case count[exports.ReviewApproved] == 0:
+		d.add("tool review", checkWarn, detail+": rules expose nothing yet",
+			"Run `airlock exports sync`, then approve in the console or with `airlock exports approve`.")
+	case count[exports.ReviewPending] > 0:
+		d.add("tool review", checkWarn, detail, "Review pending tools in the console or with `airlock exports review`.")
+	default:
+		d.add("tool review", checkOK, detail, "")
 	}
 }
 

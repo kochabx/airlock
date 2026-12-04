@@ -32,6 +32,6 @@ airlock 按 `exports.yaml` 规则中的 `secretRef` 为每次调用申请对应�
 kubectl apply -f deploy/kubernetes-mcp/
 ```
 
-对应的 airlock 配置见 [examples/k8s-mcp](../../examples/k8s-mcp/)（含锁文件）。镜像标签请固定到你审查过工具清单的版本；升级后先运行 `airlock exports sync --diff` 审查变化，确认后再 `--write`。
+对应的 airlock 配置见 [examples/k8s-mcp](../../examples/k8s-mcp/)。镜像标签请固定到你审核过工具清单的版本；升级后网关会自动发现描述变化并放进控制台「工具审核」，批准新版本后才对外暴露。
 
 NetworkPolicy 只允许 airlock 访问这个服务。万一有人绕过 airlock 直接访问它，由于服务本身不带任何凭据，也无法访问集群。

@@ -112,7 +112,9 @@ func TestRedisTLSRules(t *testing.T) {
 		"files without tls":   {"redis:\n  address: r.internal:6379\n  caFile: ca.pem\n", false},
 		"plain redis allowed": {"redis:\n  address: r.internal:6379\n", true},
 	} {
-		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.redis, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		t.Setenv("AIRLOCK_TEST_DSN", "postgres://db/airlock")
+		pg := "approval: {store: postgres, dsn: '${AIRLOCK_TEST_DSN}'}\n"
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + pg + c.redis, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 		cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
 		if (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", name, err)

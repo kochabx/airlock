@@ -4,8 +4,8 @@
 
 ## 配置文件
 
-- 入口是 `airlock.yaml`（`-c` / `--config` 或环境变量 `AIRLOCK_CONFIG`），通过 `upstreamsFile`、`exportsFile`、`assetsFile` 引用同目录的其他文件；`exports.yaml` 的锁文件固定为同名的 `*.lock.yaml`。
-- 所有文件经 Viper 加载，键名一律小驼峰；未知键、旧的 snake_case 键、旧的 `*Env` 键和多文档 YAML 都会在加载时报错。已移除、不做兼容的旧键：`risk`（改为 `access`）、`authToken` / `approverToken`（改用账户签发的 API Token）、顶层 `auditFile` / `auditStderr` / `auditFailure`（改为 `audit.file` / `audit.stderr` / `audit.failure`）、`oidc.uiClientId` 等 `ui*` 平铺字段（改为 `oidc.ui.clientId` / `clientSecret` / `redirectUrl` / `scopes` / `sessionKey`）。
+- 入口是 `airlock.yaml`（`-c` / `--config` 或环境变量 `AIRLOCK_CONFIG`），通过 `upstreamsFile`、`exportsFile`、`assetsFile` 引用同目录的其他文件。
+- 所有文件经 Viper 加载，键名一律小驼峰；未知键、旧的 snake_case 键、旧的 `*Env` 键和多文档 YAML 都会在加载时报错。已移除、不做兼容的旧键：`exportsLockFile`（工具描述改在审批库中审核，见「工具审核」）、`risk`（改为 `access`）、`authToken` / `approverToken`（改用账户签发的 API Token）、顶层 `auditFile` / `auditStderr` / `auditFailure`（改为 `audit.file` / `audit.stderr` / `audit.failure`）、`oidc.uiClientId` 等 `ui*` 平铺字段（改为 `oidc.ui.clientId` / `clientSecret` / `redirectUrl` / `scopes` / `sessionKey`）。
 - `principal`、`agent` 只在 stdio 模式（未配置 `listen`）下必填；HTTP 模式下每个调用方以自己的凭据认证。没有顶层 `namespaces`：命名空间只是 Kubernetes 一类下游的概念，按工具（`scope: namespace`）和按主体（账户资料中的命名空间、`oidc.groups.*.namespaces`）声明；stdio 模式需要固定命名空间时用 `paramLocks`（如 `{namespace: orders}`）。
 - **凭据只接受整值 `"${ENV_NAME}"` 引用**：`oidc.ui.clientSecret` / `sessionKey`、`approval.dsn` / `encryptionKey`、`approval.lark.appId` / `appSecret`、`approval.notify[].url` / `secret`、`redis.password`、`secrets.vault.token`、`audit.clickhouse.password`、`upstreams.*.secret`、`metrics.token`。写明文、`$VAR`、`Bearer ${VAR}` 都会报错。只有这些字段解析 `${...}`，其他字段里的 `$1`、`${foo}` 原样保留。凭据在内存中是 `SecretString`，日志、`%+v`、JSON 和配置快照里一律显示 `[REDACTED]`。YAML 流式写法（`{token: ...}`）中必须加引号。
 - `upstreams[].passEnv` 是 stdio 子进程的环境变量透传白名单，不是凭据。
@@ -22,7 +22,7 @@
 
 ## 能力暴露
 
-- `exports.yaml` 的 `rules` 用通配符（`match` / `exclude`）按 upstream 批量暴露下游工具，说明和 Schema 来自锁文件。暴露名为 `<upstream>.<下游工具名>`，可用 `prefix` 改。
+- `exports.yaml` 的 `rules` 用通配符（`match` / `exclude`）按 upstream 批量暴露下游工具，说明和 Schema 来自审核通过的下游描述。暴露名为 `<upstream>.<下游工具名>`，可用 `prefix` 改。
 - 合并顺序：同名的显式 `tools:` 条目优先；多条规则命中同一工具时排在前面的生效（所以永不暴露和写工具的规则写在前面）；`access: deny` 表示永不暴露；未命中任何规则的工具一律隐藏。规则暴露的工具拒绝 Schema 之外的参数。
 - `secretRef` 写在规则上，让同一下游的读规则用只读凭据、写规则用写凭据；支持 `env:`、`exec:`（KMS / STS 助手，如 `kubectl create token`）、`vault:`（含动态租约撤销）、`oauth:`（见下），按调用作为 Bearer 发给 HTTP 下游。写凭据只在审批通过、进入执行时才申请。
 - `secrets.oauth.<name>` 定义 `oauth:<name>`：配置 `subjectTokenFile` 时做 RFC 8693 Token Exchange，用网关自己的工作负载 Token（如投射的 ServiceAccount Token，每次交换时重新读取）换取只对该下游有效的 Token（`audience` / `resource` / `scope`）；不配则用 client credentials。`tokenUrl` 必须是 https（仅 localhost 可用 http），`clientSecret` 写成 `${ENV}`，`caFile` 可选。Token 签发给网关而非调用者，缓存到过期前 30 秒；Agent 的 Token 从不转发给下游。需要下游看到调用者身份时改用 `exec:`。
@@ -30,9 +30,27 @@
 - `access: write` 工具必须声明 `impact`、使用封闭参数 Schema，且不重试；可声明 `dryRunTool` / `dryRunArgs`（策略要求 `dryRunFirst` 时必需）和 `statusTool`（Reconciler 查询终态）。下游返回的 `executionId`（或 `jobId`、`operationId`、`id`）记为审计的 `execution_id`。
 - `canonical: {kind, arg}` 声明哪个参数是命令或查询，`canonical.assetArg` 指向资产库（`assetsFile`）中的资产，环境和等级以资产库为准，不采信调用方传入的 `env`。
 
-### 锁文件
+### 工具审核
 
-`airlock exports sync` 调用下游的 `tools/list`，按规则筛选，把每个工具的完整描述（名称、说明、注解、输入输出 Schema）及其 SHA-256 写入锁文件；`--write` 写入，`--diff` 在锁文件过期时非零退出（用于 CI）。网关只暴露锁文件里记录的工具；手改过的锁文件因指纹不符被拒绝。同步时还会对每个工具的说明、注解和 Schema 里的文字做提示词注入检测（与出口检测同一套规则），命中时在 stderr 告警，加 `--strict` 则拒绝写入；`airlock check` 对已锁定的描述做同样的检查并给出警告。启动时或运行时发现下游描述与锁文件不一致，就拒绝启动或暂停该 upstream。
+先分清两样东西：
+
+| | 暴露策略 | 下游契约审核记录 |
+|---|---|---|
+| 在哪 | `exports.yaml` 的 `rules` | 审批库 `airlock_tool_reviews` 表 |
+| 回答什么 | 哪些下游工具**可以**暴露、以什么权限、要不要审批 | 下游给出的哪个描述版本（说明 + Schema 的 SHA-256）**值得信任** |
+| 谁来改 | Git 评审 + 热加载 | 审批人在控制台或命令行批准 / 拒绝 |
+| 性质 | 配置（Policy） | 信任状态（Trust State），不是配置文件 |
+
+一个工具要同时满足两边才会暴露：有规则命中、且命中的那个描述版本已批准。改规则不会改审核记录，反之亦然；控制台「工具审核」每条记录旁边都显示当前命中的规则（编号、名称、`access`、是否需审批、暴露名），已经没有规则命中的记录标为「未命中规则」，它们不会暴露，可用「清理未命中」（`POST /exports/prune`、`airlock exports prune`）删除，以后规则再次命中时会重新进入待审核。
+
+审核记录的生命周期：
+
+- **发现**：网关启动时和每隔 `exportsDiscoverSeconds`（默认 600）秒调用下游的 `tools/list`，按规则筛选，记录每个工具的完整描述（名称、说明、注解、输入输出 Schema）及其 SHA-256。第一次出现或描述有变化的版本进入「待审核」；已经批准、拒绝过的同一版本不会重复记录。下游回滚到被替代的旧版本时重新进入待审核。控制台「立即发现」、`POST /exports/discover` 和 `airlock exports sync` 可手动触发。
+- **注入检测**：每个描述的说明、注解和 Schema 文字都过一遍提示词注入检测（与出口检测同一套规则），命中的在控制台标红，批准前需再次确认。
+- **审核**：审批人在控制台「工具审核」对比新旧描述后批准或拒绝，批准需要 TOTP；可勾选多条（或表头全选）一次批准，一个 TOTP 覆盖整批（`POST /exports/approve`，`{"ids": [...], "totp": "123456"}`），命中注入检测的条目会再次列出确认；也可用 `airlock exports review` / `show` / `approve` / `reject` 在命令行审核（直接写审批库，适用于 stdio 部署、CI 和网关起不来的情况）。批准新版本会替代该工具的旧版本；已批准的版本也可以撤回。**使用持久化审批库时，发现工具不会自动批准任何版本。**
+- **生效**：批准或拒绝后本副本立即重载；其他副本每 15 秒检查一次审核变更并重载。描述变化后旧的批准版本继续生效；网关在启动时和调用前比对指纹，发现漂移就暂停该 upstream（启动时不会因此失败，控制台照常可用），直到新版本被批准。网关读取审核记录时会重新计算指纹，手改过的记录会被拒绝。
+- **开发模式**：`approval.store: memory` 时审核记录只在进程内，发现的工具立即生效、不经审核，仅用于本地开发。
+- **快照（冷启动、多环境、灾备）**：`airlock exports snapshot export -o reviews.json`（或控制台「导出快照」、`GET /exports/snapshot`）导出全部已批准的描述及批准人；在目标环境先 `airlock exports snapshot import reviews.json` 查看变化（`new` / `replace` / `unchanged` / `rejected` / `no-rule`），复核后用 `--approve` 直接批准，或 `--pending` 只记为待审核、再到控制台逐条审批。导入前会校验所有条目的描述与指纹是否一致。指纹用于校验内容一致性，无法证明快照来源。只对来源可信且已复核的快照使用 `--approve`。目标环境没有规则命中的条目会跳过，新写入的描述会重新做注入检测。快照用于迁移和恢复审核记录。
 
 ### 多集群路由（`routeByArg`）
 
@@ -41,7 +59,7 @@
 - 路由参数作为必填枚举注入暴露的 `inputSchema`，非法值在 Schema 校验阶段被拒绝。
 - OPA 的 `input.env` 取自命中目标的 `environment`，路由信息记录在 `input.facts.route`。
 - `strip: true` 时转发前去掉路由参数。
-- `exports sync` 为每个目标分别锁定指纹；同名工具在各目标上的描述必须完全一致，否则加载失败。
+- 每个目标分别审核；同名工具在各目标上批准的描述必须完全一致，否则该工具暂不暴露（网关日志说明原因）。
 - 路由规则必须设置 `prefix`；凭据写在各目标的 `secretRef` 上。
 
 ### 参数锁（`paramLocks`）
@@ -113,7 +131,7 @@
 
 ### 存储
 
-默认内存存储随进程重启清空，只适合单副本，已执行完的计划在过期 24 小时后回收；`approval.store: sqlite` 单机持久化，`postgres` 支持多副本 CAS 领取。`approval.encryptionKey`（32 字节，base64 或 hex，可用 `openssl rand -base64 32` 生成）开启落盘加密：每条记录独立盐经 HKDF-SHA256 派生子密钥，AES-256-GCM 加密，计划 ID 作附加认证数据；配置密钥后，只读取加密的计划文档。`approval.requireEncryption: true` 时无密钥不能启动。TOTP 绑定始终需要配置密钥，已有明文 TOTP 密钥需由管理员重置后重新绑定。JIT 窗口与计划存在同一个库。
+`approval.store` 默认是 `sqlite`，未设置 `approval.path` 时数据库在 `$XDG_STATE_HOME/airlock/airlock.db`（默认 `~/.local/state/airlock/airlock.db`），单机持久化；**多副本必须用 `postgres`**（CAS 领取、共享用户与工具审核），配置了 `redis` 却不是 `postgres` 时网关启动告警、`airlock check` 给出警告，Helm Chart 在副本数大于 1 时直接拒绝。`memory` 是开发模式：随进程重启清空，规则工具不经审核直接暴露。已执行完的计划在过期 24 小时后回收。`approval.encryptionKey`（32 字节，base64 或 hex，可用 `openssl rand -base64 32` 生成）开启落盘加密：每条记录独立盐经 HKDF-SHA256 派生子密钥，AES-256-GCM 加密，计划 ID 作附加认证数据；配置密钥后，只读取加密的计划文档。`approval.requireEncryption: true` 时无密钥不能启动。TOTP 绑定始终需要配置密钥，已有明文 TOTP 密钥需由管理员重置后重新绑定。JIT 窗口与计划存在同一个库。
 
 ## 出口
 
@@ -131,7 +149,7 @@
 
 ## 共享状态
 
-`redis`（支持 `tls`、`caFile`、`certFile`、`keyFile`）承载四维限流、会话假名盐、TOTP 已用记录、死循环计数和描述漂移标记。任一副本发现漂移，所有副本立即暂停该 upstream；更新锁文件并重载后恢复，或复核后调用 `POST /admin/upstreams/{upstream}/resume`。
+`redis`（支持 `tls`、`caFile`、`certFile`、`keyFile`）承载四维限流、会话假名盐、TOTP 已用记录、死循环计数和描述漂移标记。任一副本发现漂移，所有副本立即暂停该 upstream；批准新版本后恢复，或复核后调用 `POST /admin/upstreams/{upstream}/resume`。
 
 ## 共享 Agent 审批
 
@@ -156,7 +174,7 @@ approval:
 - **JIT 窗口**：为自己申请（环境、upstream、命名空间只能从可选项中选）、查看与撤回自己的窗口；审批人批准或吊销。
 - **运行观测**：各 upstream 的健康、熔断、漂移暂停（可一键解除）；所有 stdio upstream 的脱敏 stderr 按时间合并在一个面板，没有输出的 upstream 不显示，全部为空时面板隐藏。默认每 5 秒实时刷新（同一时刻只有一个请求），按 `seq` 只追加新行，最多保留 500 行。
 - **审计检索**：`GET /admin/audit?traceId=&tool=&subject=&outcome=&limit=`，读取 `audit.file`，默认 100 条、最多 500 条；未配置本地审计文件时返回 501。
-- **配置与插件**：只读查看 upstream、导出工具（含参数锁）和插件；YAML 生成器只在浏览器本地生成片段供下载，**不写入网关**，改动仍走 Git 评审和 `exports sync`。
+- **配置与插件**：只读查看 upstream、导出工具（含参数锁）和插件；YAML 生成器只在浏览器本地生成片段供下载，**不写入网关**，改动仍走 Git 评审；规则匹配的下游工具在「工具审核」中审批。
 
 安全约束：
 
@@ -172,10 +190,10 @@ Upstream 插件、Pack 和进程外 gRPC Hook 的安装、签名与 CLI 见 [plu
 
 命令清单见 [examples/operations.md](../examples/operations.md)。
 
-- `check`：一次检查配置、环境变量、凭据签发、锁定工具描述中的注入文字、策略编译与 `*_test.rego`、下游连通性与锁文件指纹、SQLite / Postgres / Redis，以及审计、日志和取证路径是否可写；每个失败项附修复建议，有失败时非零退出，`--json` 供 CI 使用。
-- `status`：调用 `GET /admin/status`，并行探测每个下游（MCP ping，3 秒超时），列出健康、熔断状态（`closed` / `open` / `half_open`）、漂移暂停、已锁定工具数、配置 / 策略版本、锁文件 SHA-256 和 stdio stderr 尾部。
+- `check`：一次检查配置、环境变量、凭据签发、策略编译与 `*_test.rego`、下游连通性与固定指纹、SQLite / Postgres / Redis、工具审核（已批准与待审核数量）、多副本是否用了 Postgres，以及审计、日志和取证路径是否可写；每个失败项附修复建议，有失败时非零退出，`--json` 供 CI 使用。
+- `status`：调用 `GET /admin/status`，并行探测每个下游（MCP ping，3 秒超时），列出健康、熔断状态（`closed` / `open` / `half_open`）、漂移暂停、已锁定工具数、配置 / 策略版本、工具审核计数和 stdio stderr 尾部。
 - `audit query`：按 `--trace`、`--tool`、`--subject`、`--outcome`、`--plan`、`--since` / `--until` 筛选，普通和 Hash 链格式都能读；只读不校验链（校验用 `audit verify`）。
-- **热加载**：`kill -HUP`、修改配置文件（10 秒内生效）或 `POST /admin/reload`。工具、策略、锁文件和下游都可热加载，旧连接留出宽限期后关闭；只有插件变更需要重启。
+- **热加载**：`kill -HUP`、修改配置文件（10 秒内生效）或 `POST /admin/reload`。工具、策略、工具审核结果和下游都可热加载，旧连接留出宽限期后关闭；只有插件变更需要重启。
 
 ## 部署
 

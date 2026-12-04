@@ -6,8 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"airlock/internal/broker"
 )
 
 func writeFiles(t *testing.T, files map[string]string) string {
@@ -108,7 +106,7 @@ func TestHTTPModeNeedsNoStdioIdentity(t *testing.T) {
 	if _, err := Load(filepath.Join(dir, "airlock.yaml")); err != nil {
 		t.Fatalf("http+oidc without principal/agent/namespaces: %v", err)
 	}
-	memory := strings.Replace(httpMain, "approval: {store: sqlite, path: plans.db}\n", "", 1)
+	memory := strings.Replace(httpMain, "approval: {store: sqlite, path: plans.db}\n", "approval: {store: memory}\n", 1)
 	dir = writeFiles(t, map[string]string{"airlock.yaml": memory, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 	if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil || !strings.Contains(err.Error(), "sqlite or postgres") {
 		t.Fatalf("HTTP mode with the memory store: %v", err)
@@ -138,28 +136,6 @@ func TestEnvironmentOverrides(t *testing.T) {
 	}
 }
 
-func TestLockKeepsCamelCaseAndFingerprints(t *testing.T) {
-	tool := LockedTool{Name: "pods_list", Description: "List.", Annotations: map[string]any{"readOnlyHint": true}, InputSchema: map[string]any{"type": "object", "properties": map[string]any{"labelSelector": map[string]any{"type": "string"}}, "additionalProperties": false}}
-	tool.SHA256, _ = broker.Fingerprint(tool.Descriptor())
-	file := filepath.Join(t.TempDir(), "exports.lock.yaml")
-	if err := WriteLock(file, &Lock{Version: LockVersion, Upstreams: map[string]LockedUpstream{"K8s": {Tools: []LockedTool{tool}}}}); err != nil {
-		t.Fatal(err)
-	}
-	raw, _ := os.ReadFile(file)
-	for _, want := range []string{"inputSchema:", "labelSelector:", "readOnlyHint:", "additionalProperties:", "sha256:", "K8s:"} {
-		if !strings.Contains(string(raw), want) {
-			t.Errorf("lock file lacks %q:\n%s", want, raw)
-		}
-	}
-	lock, err := ReadLock(file)
-	if err != nil {
-		t.Fatalf("lock with camelCase schema failed its own fingerprint check: %v", err)
-	}
-	if lock.Upstreams["K8s"].Tools[0].SHA256 != tool.SHA256 {
-		t.Fatal("fingerprint changed in a round trip")
-	}
-}
-
 func TestInlineConfiguration(t *testing.T) {
 	inline := "principal: p\nagent: a\nenvironment: staging\naudit: {stderr: true}\n" + upstreamsFile + exportsFile
 	dir := writeFiles(t, map[string]string{"airlock.yaml": inline})
@@ -172,9 +148,6 @@ func TestInlineConfiguration(t *testing.T) {
 	}
 	if files := cfg.Files(); !slices.Equal(files, []string{filepath.Join(dir, "airlock.yaml")}) {
 		t.Fatalf("inline config watches %v", files)
-	}
-	if cfg.ExportsLockFile != filepath.Join(dir, "airlock.lock.yaml") {
-		t.Fatalf("inline lock path %q", cfg.ExportsLockFile)
 	}
 	for name, body := range map[string]string{
 		"both backends": inline + "upstreamsFile: upstreams.yaml\n",

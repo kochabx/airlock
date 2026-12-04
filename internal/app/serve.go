@@ -229,11 +229,15 @@ func RunHTTP(
 	} else if need, err := gw.Accounts.NeedsSetup(ctx); err == nil && need {
 		logger.Warn("no administrator yet: restart with serve --ui and create one at /ui/")
 	}
+	if gw.ToolReviews != nil {
+		h.Exports = exportDesk{gw}
+	}
 	if gw.Grants != nil {
 		h.Grants = gw.GrantDesk()
 		// Agents request windows for themselves over MCP; reviewers approve
-		// them in the console, so the tools exist only in HTTP mode.
-		if gw.rt().catalog.HasWrites() && h.Reviewer != nil {
+		// them in the console, so the tools exist only in HTTP mode, and
+		// only while write tools are exposed (Sync decides).
+		if h.Reviewer != nil {
 			server.Access = &ingress.Access{Desk: h.Grants, Audit: sink}
 			server.Sync(gw.promptArguments)
 		}
@@ -485,4 +489,15 @@ func Serve(ctx context.Context, path string, logger *slog.Logger, opts ServeOpti
 		return RunHTTP(ctx, cfg, sink, logger, opts)
 	}
 	return Run(ctx, cfg, sink, logger, &mcp.StdioTransport{})
+}
+
+// exportDesk adapts the gateway's tool review to ingress.ExportReview.
+type exportDesk struct{ *Gateway }
+
+func (d exportDesk) DiscoverExports(ctx context.Context) (any, error) {
+	return d.Gateway.DiscoverExports(ctx)
+}
+
+func (d exportDesk) ExportSnapshot(ctx context.Context) (any, error) {
+	return d.Gateway.ExportSnapshot(ctx)
 }

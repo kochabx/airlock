@@ -24,7 +24,7 @@ type statusAdmin struct{}
 
 func (statusAdmin) Snapshot(context.Context) map[string]any { return nil }
 func (statusAdmin) Status(context.Context) any {
-	return app.Status{ConfigVersion: "v7", PolicyVersion: "p3", LockFile: "/etc/airlock/exports.lock.yaml", LockSHA256: strings.Repeat("ab", 32),
+	return app.Status{ConfigVersion: "v7", PolicyVersion: "p3", ToolReviews: map[string]int{"approved": 12, "pending": 2},
 		Upstreams: []app.UpstreamStatus{{Name: "k8s", Transport: "http", Healthy: true, Circuit: "closed", Pins: 12}, {Name: "ssh", Transport: "http", Error: "timeout", Circuit: "open", DriftPaused: true},
 			{Name: "local", Transport: "stdio", Error: "unreachable", Circuit: "open", Stderr: &connector.StderrSnapshot{Lines: []connector.StderrLine{{Time: time.Now(), Line: "npm ERR! token=[REDACTED]"}}, Dropped: 7}}}}
 }
@@ -50,7 +50,7 @@ func TestStatusCLI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"v7", "p3", "sha256:abababababab", "k8s", "ok", "DOWN (timeout)", "open", "PAUSED", "stderr local", "7 dropped", "npm ERR! token=[REDACTED]"} {
+	for _, want := range []string{"v7", "p3", "12 approved, 2 pending review", "k8s", "ok", "DOWN (timeout)", "open", "PAUSED", "stderr local", "7 dropped", "npm ERR! token=[REDACTED]"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status lacks %q:\n%s", want, out)
 		}

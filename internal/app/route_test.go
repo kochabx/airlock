@@ -53,19 +53,22 @@ func TestRouteByArg(t *testing.T) {
 	}
 	t.Setenv("AIRLOCK_TEST_ID_DEV", "dev-server")
 	t.Setenv("AIRLOCK_TEST_ID_PROD", "prod-server")
-	cfg, err := controlplane.LoadWith(path, controlplane.LoadOptions{SkipLock: true})
+	approveAll(t, path)
+	cfg, err := controlplane.Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	lock, err := SyncLock(t.Context(), cfg)
+	store, closeStore, err := OpenReviews(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := approvedSet(t.Context(), store)
+	closeStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(lock.Upstreams["ops"].Tools) != 1 || len(lock.Upstreams["ops-prod"].Tools) != 1 {
-		t.Fatalf("lock does not cover every target: %+v", lock.Upstreams)
-	}
-	if err := controlplane.WriteLock(cfg.ExportsLockFile, lock); err != nil {
-		t.Fatal(err)
+		t.Fatalf("approvals do not cover every target: %+v", lock.Upstreams)
 	}
 	_, session, auditLog := start(t, path)
 

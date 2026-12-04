@@ -51,8 +51,8 @@ func statusCommand() *cobra.Command {
 				status.Loaded.Local().Format(time.DateTime),
 				status.PolicyVersion,
 			)
-			if status.LockFile != "" {
-				fmt.Fprintf(out, "lock    %s sha256:%.12s\n", status.LockFile, status.LockSHA256)
+			if r := status.ToolReviews; r != nil {
+				fmt.Fprintf(out, "tools   %d approved, %d pending review\n", r["approved"], r["pending"])
 			}
 			fmt.Fprintln(out)
 			w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)

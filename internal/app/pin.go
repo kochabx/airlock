@@ -1,7 +1,6 @@
 package app
 
 import (
-	"airlock/internal/broker"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"airlock/internal/broker"
 	"airlock/internal/connector"
 	"airlock/internal/controlplane"
 	"airlock/internal/egress"
@@ -74,84 +74,85 @@ func Fingerprints(ctx context.Context, cfg controlplane.Config) ([]Pin, error) {
 	return pins, errors.Join(errs...)
 }
 
-// SyncLock connects to every backend that rules reference and builds a lock
-// of the downstream tools the rules match, with fresh fingerprints.
-func SyncLock(ctx context.Context, cfg controlplane.Config) (*controlplane.Lock, error) {
-	lock := &controlplane.Lock{Version: controlplane.LockVersion, Upstreams: map[string]controlplane.LockedUpstream{}}
-	byBackend := map[string][]controlplane.Rule{}
-	for _, r := range cfg.Rules {
+// rulesByUpstream groups exposure rules by every upstream they target.
+func rulesByUpstream(rules []controlplane.Rule) map[string][]controlplane.Rule {
+	out := map[string][]controlplane.Rule{}
+	for _, r := range rules {
 		for _, server := range r.Upstreams() {
-			byBackend[server] = append(byBackend[server], r)
+			out[server] = append(out[server], r)
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(byBackend)) {
-		settings := cfg.Upstreams[name]
-		source := connector.NewMCP(upstreamSettings(settings))
-		start, cancel := context.WithTimeout(ctx, startupTimeout)
-		descriptors, err := func() ([]broker.Descriptor, error) {
-			if err := source.Start(start); err != nil {
-				return nil, err
-			}
-			return source.Descriptors(start)
-		}()
-		cancel()
-		_ = source.Stop()
-		if err != nil {
-			return nil, fmt.Errorf("upstream %q: %w", name, err)
-		}
-		var tools []controlplane.LockedTool
-		for _, d := range descriptors {
-			if !slices.ContainsFunc(byBackend[name], func(r controlplane.Rule) bool { return r.Matches(d.Name) }) {
-				continue
-			}
-			sum, err := broker.Fingerprint(d)
-			if err != nil {
-				return nil, err
-			}
-			tools = append(
-				tools,
-				controlplane.LockedTool{
-					Name:         d.Name,
-					Description:  d.Description,
-					Annotations:  d.Annotations,
-					InputSchema:  d.InputSchema,
-					OutputSchema: d.OutputSchema,
-					SHA256:       sum,
-				},
-			)
-		}
-		lock.Upstreams[name] = controlplane.LockedUpstream{Tools: tools}
-	}
-	return lock, nil
+	return out
 }
 
-// Poisoned names a locked tool whose descriptor reads like instructions to
+// discoverUpstream starts a short-lived connection to one downstream and
+// returns the fingerprinted descriptors its rules match.
+func discoverUpstream(ctx context.Context, settings controlplane.Upstream, rules []controlplane.Rule) ([]controlplane.ReviewedTool, error) {
+	source := connector.NewMCP(upstreamSettings(settings))
+	start, cancel := context.WithTimeout(ctx, startupTimeout)
+	descriptors, err := func() ([]broker.Descriptor, error) {
+		if err := source.Start(start); err != nil {
+			return nil, err
+		}
+		return source.Descriptors(start)
+	}()
+	cancel()
+	_ = source.Stop()
+	if err != nil {
+		return nil, err
+	}
+	var tools []controlplane.ReviewedTool
+	for _, d := range descriptors {
+		if !slices.ContainsFunc(rules, func(r controlplane.Rule) bool { return r.Matches(d.Name) }) {
+			continue
+		}
+		sum, err := broker.Fingerprint(d)
+		if err != nil {
+			return nil, err
+		}
+		tools = append(tools, controlplane.ReviewedTool{
+			Name:         d.Name,
+			Description:  d.Description,
+			Annotations:  d.Annotations,
+			InputSchema:  d.InputSchema,
+			OutputSchema: d.OutputSchema,
+			SHA256:       sum,
+		})
+	}
+	return tools, nil
+}
+
+// Poisoned names a reviewed tool whose descriptor reads like instructions to
 // the model rather than documentation.
 type Poisoned struct {
 	Upstream, Tool string
 	Signals        []string
 }
 
-// ScanLock runs the prompt-injection detector over every locked descriptor:
+// ScanDescriptors runs the prompt-injection detector over every descriptor:
 // the description plus every string inside annotations and schemas. The
-// lock pins a descriptor's shape; this looks at what it says.
-func ScanLock(lock *controlplane.Lock) []Poisoned {
-	if lock == nil {
+// fingerprint pins a descriptor's shape; this looks at what it says.
+func ScanDescriptors(set *controlplane.ReviewedSet) []Poisoned {
+	if set == nil {
 		return nil
 	}
 	var out []Poisoned
-	for _, name := range slices.Sorted(maps.Keys(lock.Upstreams)) {
-		for _, t := range lock.Upstreams[name].Tools {
-			texts := []string{t.Description}
-			for _, v := range []any{t.Annotations, t.InputSchema, t.OutputSchema} {
-				texts = collectStrings(v, texts)
-			}
-			if signals := egress.DetectInjection(strings.Join(texts, "\n")); len(signals) > 0 {
+	for _, name := range slices.Sorted(maps.Keys(set.Upstreams)) {
+		for _, t := range set.Upstreams[name].Tools {
+			if signals := descriptorSignals(t.Descriptor()); len(signals) > 0 {
 				out = append(out, Poisoned{Upstream: name, Tool: t.Name, Signals: signals})
 			}
 		}
 	}
 	return out
+}
+
+func descriptorSignals(d broker.Descriptor) []string {
+	texts := []string{d.Description}
+	for _, v := range []any{d.Annotations, d.InputSchema, d.OutputSchema} {
+		texts = collectStrings(v, texts)
+	}
+	return egress.DetectInjection(strings.Join(texts, "\n"))
 }
 
 func collectStrings(v any, out []string) []string {

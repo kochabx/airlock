@@ -8,7 +8,7 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: A downstream tool descriptor changed and the tool was paused
-          description: Possible tool poisoning or an unreviewed upgrade. Review the change with `airlock exports sync --diff` before re-pinning.
+          description: Possible tool poisoning or an unreviewed upgrade. Run `airlock exports sync` and review the changed descriptor in the console (工具审核) or with `airlock exports review` before approving it.
       - alert: AirlockBreakGlassUsed
         expr: increase(airlock_approval_break_glass_total[5m]) > 0
         labels: {severity: critical}

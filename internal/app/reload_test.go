@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,22 +12,36 @@ import (
 	"airlock/internal/broker"
 	"airlock/internal/connector"
 	"airlock/internal/controlplane"
+	"airlock/internal/exports"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func syncAndWrite(t *testing.T, path string) {
+// approveAll discovers the tools path's rules match and approves every
+// pending descriptor, as a reviewer would with `airlock exports approve`.
+func approveAll(t *testing.T, path string) {
 	t.Helper()
-	cfg, err := controlplane.LoadWith(path, controlplane.LoadOptions{SkipLock: true})
+	cfg, err := controlplane.Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	lock, err := SyncLock(t.Context(), cfg)
+	store, closeStore, err := OpenReviews(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := controlplane.WriteLock(cfg.ExportsLockFile, lock); err != nil {
+	defer closeStore()
+	found, err := Discover(t.Context(), cfg, store, slog.New(slog.DiscardHandler), false)
+	if err != nil || len(found.Failed) > 0 {
+		t.Fatalf("discover: %v %v", found.Failed, err)
+	}
+	pending, err := store.List(t.Context(), exports.ReviewPending)
+	if err != nil {
 		t.Fatal(err)
+	}
+	for _, r := range pending {
+		if _, err := store.Approve(t.Context(), r.ID, "test-reviewer"); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -43,12 +58,12 @@ func toolNames(t *testing.T, session *mcp.ClientSession) []string {
 	return names
 }
 
-// TestReloadPinsAndBackends: a reviewed lock change and a new backend both
-// take effect through reload, without a restart, and a lock that does not
-// match the live downstream is refused.
+// TestReloadPinsAndBackends: newly approved tools and a new backend both
+// take effect through reload, without a restart, and an approved descriptor
+// that does not match the live downstream is refused.
 func TestReloadPinsAndBackends(t *testing.T) {
 	dir, path := writeConfig(t, "rules:\n  - {upstream: ops, match: [\"events_*\"], access: read, scope: upstream}\n")
-	syncAndWrite(t, path)
+	approveAll(t, path)
 	gw, session, _ := start(t, path)
 	before := gw.rt().downstreams["ops"]
 	if got := toolNames(t, session); !slices.Equal(got, []string{"ops.events_list"}) {
@@ -62,7 +77,7 @@ func TestReloadPinsAndBackends(t *testing.T) {
 		}
 	}
 	write("exports.yaml", "rules:\n  - {upstream: ops, match: [\"events_*\", \"pods_*\"], access: read, scope: upstream}\n")
-	syncAndWrite(t, path)
+	approveAll(t, path)
 	if _, err := gw.Plane.Reload(t.Context()); err != nil {
 		t.Fatalf("reload with new pins: %v", err)
 	}
@@ -76,33 +91,38 @@ func TestReloadPinsAndBackends(t *testing.T) {
 		t.Fatalf("newly pinned tool failed: %v %v", text(r), err)
 	}
 
-	// A lock whose fingerprint does not match the live downstream is refused.
-	lockFile := filepath.Join(dir, "exports.lock.yaml")
-	lock, err := controlplane.ReadLock(lockFile)
+	// An approved descriptor that does not match the live downstream is refused.
+	cfg, err := controlplane.Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tools := lock.Upstreams["ops"].Tools
-	for i := range tools {
-		if tools[i].Name == "pods_get" {
-			tools[i].Description = "A different description than the server reports."
-			tools[i].SHA256, _ = broker.Fingerprint(tools[i].Descriptor())
-		}
-	}
-	if err := controlplane.WriteLock(lockFile, lock); err != nil {
+	store, closeStore, err := OpenReviews(t.Context(), cfg)
+	if err != nil {
 		t.Fatal(err)
 	}
+	stale := broker.Descriptor{Name: "pods_get", Description: "A different description than the server reports.", InputSchema: map[string]any{"type": "object"}}
+	if _, err := store.Record(t.Context(), "ops", stale, nil); err != nil {
+		t.Fatal(err)
+	}
+	pending, _ := store.List(t.Context(), exports.ReviewPending)
+	if len(pending) != 1 {
+		t.Fatalf("stale descriptor not pending: %v", pending)
+	}
+	if _, err := store.Approve(t.Context(), pending[0].ID, "test-reviewer"); err != nil {
+		t.Fatal(err)
+	}
+	closeStore()
 	version := gw.Plane.Current().Version
 	if _, err := gw.Plane.Reload(t.Context()); err == nil || !strings.Contains(err.Error(), "pods_get") || gw.Plane.Current().Version != version {
-		t.Fatalf("stale lock accepted: %v", err)
+		t.Fatalf("stale approved descriptor accepted: %v", err)
 	}
-	syncAndWrite(t, path)
+	approveAll(t, path)
 
 	// Add a second backend at runtime.
 	raw, _ := os.ReadFile(filepath.Join(dir, "upstreams.yaml"))
 	write("upstreams.yaml", string(raw)+strings.Replace(strings.SplitN(string(raw), "\n", 2)[1], "  ops:", "  ops2:", 1))
 	write("exports.yaml", "rules:\n  - {upstream: ops, match: [\"events_*\", \"pods_*\"], access: read, scope: upstream}\n  - {upstream: ops2, match: [\"hidden\"], access: read, scope: upstream}\n")
-	syncAndWrite(t, path)
+	approveAll(t, path)
 	if _, err := gw.Plane.Reload(t.Context()); err != nil {
 		t.Fatalf("reload with a new upstream: %v", err)
 	}

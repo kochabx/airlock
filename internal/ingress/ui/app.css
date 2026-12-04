@@ -643,4 +643,8 @@ body.signed-out > :not(#auth):not(#notice) { visibility: hidden; }
 }
 .action-dialog::backdrop { background: rgb(15 23 42 / 50%); }
 .action-dialog h2 { margin: 0; overflow-wrap: anywhere; }
-.action-dialog p { margin: 10px 0 0; overflow-wrap: anywhere; }
+.action-dialog p { margin: 10px 0 0; overflow-wrap: anywhere; white-space: pre-line; max-height: 50vh; overflow: auto; }
+.link { padding: 0; height: auto; border: 0; background: none; box-shadow: none; color: var(--accent, var(--text)); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.link:hover { background: none; color: var(--text); }
+th.check-col, td:has(> input[type="checkbox"]:only-child) { width: 36px; padding-right: 0; }
+.rule-cell { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
