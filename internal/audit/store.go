@@ -52,7 +52,7 @@ func (s *Store) placeholders(query string) string {
 	for _, r := range query {
 		if r == '?' {
 			n++
-			b.WriteString("$" + strconv.Itoa(n))
+			b.WriteString("$");b.WriteString(strconv.Itoa(n))
 			continue
 		}
 		b.WriteRune(r)
