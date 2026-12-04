@@ -36,6 +36,15 @@ const (
 	KindPrompt   = "prompt"
 )
 
+// Downstream MCP transports.
+const (
+	TransportStdio = "stdio"
+	TransportHTTP  = "http"
+)
+
+// ScopeUpstream describes tools whose target is the entire upstream.
+const ScopeUpstream = "upstream"
+
 // ExecutePlanTool is the gateway-owned tool that runs an authorized plan.
 const ExecutePlanTool = "gateway.execute_plan"
 

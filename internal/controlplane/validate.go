@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"airlock/internal/broker"
 )
 
 // checkConfig runs the cross-field rules struct tags cannot express. Each
@@ -210,7 +212,7 @@ func secureURL(u *url.URL) bool {
 // checkUpstream validates transport-specific endpoint rules, the inbound
 // TLS section's downstream requirements, and resolves paths.
 func checkUpstream(base, name string, source *Upstream, inbound *TLS) error {
-	if source.Transport == "stdio" {
+	if source.Transport == broker.TransportStdio {
 		if !source.Secret.IsZero() {
 			return fmt.Errorf(
 				"upstream %q: secret is for http upstreams; stdio servers get credentials through passEnv",

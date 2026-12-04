@@ -313,7 +313,7 @@ func resultText(response *mcp.CallToolResult) string {
 
 // CheckBinding reports whether this server can serve binding.
 func (s *MCP) CheckBinding(binding broker.BindingMeta) error {
-	if binding.SecretRef != "" && s.Settings.Transport != "http" {
+	if binding.SecretRef != "" && s.Settings.Transport != broker.TransportHTTP {
 		return fmt.Errorf(
 			"%s: secretRef needs an HTTP MCP server; stdio servers get credentials only at start",
 			binding.Name,
@@ -324,9 +324,9 @@ func (s *MCP) CheckBinding(binding broker.BindingMeta) error {
 
 func (s *MCP) forward(ctx context.Context, call *broker.Call) (*broker.Result, error) {
 	switch call.Kind {
-	case "resource":
+	case broker.KindResource:
 		return s.readResource(ctx, call)
-	case "prompt":
+	case broker.KindPrompt:
 		return s.getPrompt(ctx, call)
 	}
 	response, err := s.Call(ctx, call.Binding.Downstream, call.Binding.DownstreamArgs(call.Args))

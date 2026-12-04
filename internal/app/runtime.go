@@ -220,7 +220,7 @@ func (gw *Gateway) startMCP(
 	source.Logger, source.Scrub = gw.logger, func(line string) string { return gw.egress.ScrubLine(line) }
 	if p, ok := pluginBackends[name]; ok {
 		source.Secrets = p.Secrets
-		if settings.Transport == "stdio" {
+		if settings.Transport == broker.TransportStdio {
 			source.PluginEnv = p.Secrets
 		}
 	}

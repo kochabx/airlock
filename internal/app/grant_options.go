@@ -4,7 +4,6 @@ import (
 	"slices"
 	"strings"
 
-	"airlock/internal/approval"
 	"airlock/internal/broker"
 	"airlock/internal/ingress"
 )
@@ -62,7 +61,7 @@ func unique(values []string) []string {
 // built-in roles and every role, environment and namespace the
 // configuration mentions (exports, routes, assets, paramLocks, OIDC groups).
 func (gw *Gateway) userOptions() ingress.UserOptions {
-	roles := []string{ingress.RoleAdmin, ingress.RoleApprover, approval.BreakGlassRole, approval.JITApproverRole}
+	roles := []string{broker.RoleAdmin, broker.RoleApprover, broker.RoleBreakGlass, broker.RoleJITApprover}
 	envs := append([]string{gw.cfg.Environment}, gw.assetEnvs...)
 	var namespaces []string
 	for _, b := range gw.rt().catalog.All(broker.KindTool) {

@@ -12,14 +12,6 @@ import (
 	"airlock/internal/broker"
 )
 
-// Built-in roles. RoleAdmin manages users and the gateway; RoleApprover
-// opens the review routes (plans and JIT windows). Other roles are free
-// text that exports and approval rules refer to.
-const (
-	RoleAdmin    = "admin"
-	RoleApprover = "approver"
-)
-
 // The account types and errors are the broker's (see broker/accounts.go).
 type (
 	User    = broker.Account

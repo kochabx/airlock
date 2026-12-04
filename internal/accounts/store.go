@@ -49,7 +49,7 @@ const (
 )
 
 // Open migrates the account tables in db (a database/sql handle of the
-// "sqlite" or "pgx" driver). A nil sealer stores TOTP keys unencrypted.
+// "sqlite" or "pgx" driver). A nil sealer disables TOTP enrollment.
 func Open(ctx context.Context, db *sql.DB, dialect string, sealer Sealer) (*Store, error) {
 	s := &Store{db: db, dialect: dialect, sealer: sealer, cost: bcryptCost}
 	for _, stmt := range []string{
@@ -262,7 +262,7 @@ func (s *Store) Bootstrap(ctx context.Context, username, password string) (User,
 		username, now.UnixNano()); err != nil {
 		return User{}, ErrSetupDone
 	}
-	profile := Profile{Roles: []string{RoleAdmin, RoleApprover}}
+	profile := Profile{Roles: []string{broker.RoleAdmin, broker.RoleApprover}}
 	if err := s.insert(ctx, tx, username, SourceLocal, string(hash), profile, false, now); err != nil {
 		return User{}, err
 	}

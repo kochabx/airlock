@@ -16,13 +16,6 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// OIDC roles that open the management plane: RoleApprover for the review
-// and JIT routes, RoleAdmin for /admin.
-const (
-	RoleApprover = "approver"
-	RoleAdmin    = "admin"
-)
-
 // Planes name who a credential chain authenticates, for challenges, logs
 // and rate limits.
 const (

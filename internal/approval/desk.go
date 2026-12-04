@@ -9,9 +9,6 @@ import (
 	"airlock/internal/broker"
 )
 
-// BreakGlassRole is required to approve a plan without its quorum.
-const BreakGlassRole = "break-glass"
-
 // Desk implements broker.PlanDesk for human reviewers.
 type Desk struct {
 	Store Store
@@ -80,7 +77,7 @@ func (d Desk) Reject(_ context.Context, id string, p broker.Principal) error {
 }
 
 func (d Desk) BreakGlass(ctx context.Context, id string, p broker.Principal, reason, totp string) error {
-	if !slices.Contains(p.Roles, BreakGlassRole) {
+	if !slices.Contains(p.Roles, broker.RoleBreakGlass) {
 		return fmt.Errorf("%w: break-glass role required", broker.ErrReviewDenied)
 	}
 	if err := d.TOTP.Verify(ctx, p.Subject, totp); err != nil {

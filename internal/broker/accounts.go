@@ -14,6 +14,14 @@ import (
 // stores them; ingress serves sign-in and administration through
 // AccountStore.
 
+// Built-in management roles understood by the gateway.
+const (
+	RoleAdmin       = "admin"
+	RoleApprover    = "approver"
+	RoleBreakGlass  = "break-glass"
+	RoleJITApprover = "jit-approver"
+)
+
 // Account sources.
 const (
 	AccountLocal = "local" // username and password, managed in the console

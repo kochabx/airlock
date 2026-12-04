@@ -20,8 +20,9 @@ import (
 
 // RFC 6238 parameters every authenticator app uses by default.
 const (
-	totpStep   = 30 * time.Second
-	totpDigits = 6
+	totpPeriodSeconds = 30
+	totpStep          = totpPeriodSeconds * time.Second
+	totpDigits        = otp.DigitsSix
 	// totpSkew accepts the previous and next step for clock drift.
 	totpSkew = 1
 )
@@ -44,7 +45,7 @@ type ReplayGuard interface {
 var totpEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
 
 func TOTPCode(key []byte, step int64) string {
-	code, err := totp.GenerateCode(totpEncoding.EncodeToString(key), time.Unix(step*30, 0))
+	code, err := totp.GenerateCode(totpEncoding.EncodeToString(key), time.Unix(step*totpPeriodSeconds, 0))
 	if err != nil {
 		return ""
 	}
@@ -71,18 +72,18 @@ func (t *TOTP) Verify(ctx context.Context, subject, code string) error {
 // and single use as Verify (console login and TOTP enrollment).
 func (t *TOTP) VerifyKey(ctx context.Context, subject string, key []byte, code string) error {
 	code = strings.TrimSpace(code)
-	if len(code) != totpDigits || strings.Trim(code, "0123456789") != "" {
-		return fmt.Errorf("%w: a %d-digit TOTP code is required", broker.ErrTOTPInvalid, totpDigits)
+	if len(code) != totpDigits.Length() || strings.Trim(code, "0123456789") != "" {
+		return fmt.Errorf("%w: a %d-digit TOTP code is required", broker.ErrTOTPInvalid, totpDigits.Length())
 	}
 	now := time.Now
 	if t.Now != nil {
 		now = t.Now
 	}
-	current := now().Unix() / int64(totpStep/time.Second)
+	current := now().Unix() / totpPeriodSeconds
 	secret := totpEncoding.EncodeToString(key)
-	opts := totp.ValidateOpts{Period: 30, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1}
+	opts := totp.ValidateOpts{Period: totpPeriodSeconds, Digits: totpDigits, Algorithm: otp.AlgorithmSHA1}
 	for step := current - totpSkew; step <= current+totpSkew; step++ {
-		valid, err := totp.ValidateCustom(code, secret, time.Unix(step*30, 0), opts)
+		valid, err := totp.ValidateCustom(code, secret, time.Unix(step*totpPeriodSeconds, 0), opts)
 		if err != nil || !valid {
 			continue
 		}
@@ -138,7 +139,7 @@ func (r RedisReplay) Claim(ctx context.Context, key string, ttl time.Duration) (
 
 // NewTOTPEnrollment generates the secret and its authenticator setup QR code.
 func NewTOTPEnrollment(account string) (key []byte, uri, qr string, err error) {
-	setup, err := totp.Generate(totp.GenerateOpts{Issuer: "airlock", AccountName: account})
+	setup, err := totp.Generate(totp.GenerateOpts{Issuer: "airlock", AccountName: account, Period: totpPeriodSeconds, Digits: totpDigits})
 	if err != nil {
 		return nil, "", "", err
 	}

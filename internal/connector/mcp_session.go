@@ -123,7 +123,7 @@ func (s *MCP) broken(err error) bool {
 	case errors.As(err, &answered), errors.Is(err, context.Canceled):
 		return false
 	case errors.Is(err, context.DeadlineExceeded):
-		return s.Settings.Transport != "http"
+		return s.Settings.Transport != broker.TransportHTTP
 	}
 	return true
 }

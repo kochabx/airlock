@@ -191,8 +191,8 @@ func Authenticators(cfg controlplane.Config, users *accounts.Store) Planes {
 	}
 	return Planes{
 		Agent:     agent,
-		Reviewer:  roleFilter{people, ingress.RoleApprover},
-		Admin:     roleFilter{people, ingress.RoleAdmin},
+		Reviewer:  roleFilter{people, broker.RoleApprover},
+		Admin:     roleFilter{people, broker.RoleAdmin},
 		Requester: people,
 	}
 }
@@ -368,7 +368,7 @@ func (a adminAPI) Snapshot(context.Context) map[string]any {
 	for _, name := range slices.Sorted(maps.Keys(s.Value.upstreams)) {
 		u := s.Value.upstreams[name]
 		item := map[string]any{"name": name, "transport": u.Transport}
-		if u.Transport == "stdio" {
+		if u.Transport == broker.TransportStdio {
 			item["command"] = u.Command
 		} else {
 			item["endpoint"] = u.Endpoint

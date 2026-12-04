@@ -353,7 +353,7 @@ func ExpandRules(rules []Rule, lock *Lock, explicit map[string]bool) ([]Tool, er
 				continue
 			}
 			taken[name] = true
-			if rule.Access == "deny" {
+			if broker.AccessLevel(rule.Access) == broker.AccessDeny {
 				continue // explicitly withheld
 			}
 			// A routed tool must be the same tool on every target, so one
@@ -391,7 +391,7 @@ func ExpandRules(rules []Rule, lock *Lock, explicit map[string]bool) ([]Tool, er
 				description = downstream.Name
 			}
 			impact := rule.Impact
-			if rule.Access == "write" && impact == "" {
+			if broker.AccessLevel(rule.Access) == broker.AccessWrite && impact == "" {
 				first, _, _ := strings.Cut(description, "\n")
 				impact = fmt.Sprintf("Runs %s on %s: %s", downstream.Name, rule.Upstream, truncate(first, 200))
 			}

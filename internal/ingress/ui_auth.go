@@ -257,7 +257,7 @@ func next(s uiSession, u broker.Account) string {
 }
 
 // planeRoles is the role a console session needs on each plane.
-var planeRoles = map[string]string{planeReviewer: RoleApprover, planeAdmin: RoleAdmin}
+var planeRoles = map[string]string{planeReviewer: broker.RoleApprover, planeAdmin: broker.RoleAdmin}
 
 // principalFromCookie authenticates a signed-in console session for a
 // plane: the user needs that plane's role (none for self-service).

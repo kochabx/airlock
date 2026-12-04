@@ -22,9 +22,6 @@ import (
 // recorded for forensics. Revocation or expiry restores per-call approval
 // at once, including for plans created inside the window.
 
-// JITApproverRole may approve access windows, like BreakGlassRole.
-const JITApproverRole = "jit-approver"
-
 type GrantState string
 
 const (
@@ -238,7 +235,7 @@ func (d GrantDesk) RequestGrant(ctx context.Context, r broker.GrantRequest, requ
 }
 
 func (d GrantDesk) ApproveGrant(ctx context.Context, id string, p broker.Principal, totp string) error {
-	if !slices.Contains(p.Roles, BreakGlassRole) && !slices.Contains(p.Roles, JITApproverRole) {
+	if !slices.Contains(p.Roles, broker.RoleBreakGlass) && !slices.Contains(p.Roles, broker.RoleJITApprover) {
 		return fmt.Errorf("%w: break-glass or jit-approver role required", broker.ErrReviewDenied)
 	}
 	check := func(g Grant, now time.Time) error {

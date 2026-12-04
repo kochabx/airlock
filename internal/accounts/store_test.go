@@ -9,6 +9,8 @@ import (
 
 	"airlock/internal/approval"
 	"golang.org/x/crypto/bcrypt"
+
+	"airlock/internal/broker"
 )
 
 func newStore(t *testing.T, sealer *approval.Sealer) *Store {
@@ -35,7 +37,7 @@ func TestBootstrapOnce(t *testing.T) {
 		t.Fatalf("short password: %v", err)
 	}
 	admin, err := s.Bootstrap(t.Context(), "root", "correct horse battery")
-	if err != nil || !admin.HasRole(RoleAdmin) || !admin.HasRole(RoleApprover) || admin.MustChangePassword {
+	if err != nil || !admin.HasRole(broker.RoleAdmin) || !admin.HasRole(broker.RoleApprover) || admin.MustChangePassword {
 		t.Fatalf("bootstrap: %+v %v", admin, err)
 	}
 	if _, err := s.Bootstrap(t.Context(), "mallory", "another long password"); !errors.Is(err, ErrSetupDone) {

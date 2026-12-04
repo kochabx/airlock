@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"airlock/internal/broker"
 )
 
 // ToolRef is the part of an exposed tool that plugins may constrain.
@@ -36,7 +38,7 @@ func Overlay(existing map[string]bool, tools []ToolRef, plugins []Loaded) (map[s
 			}
 			backends[id] = *source
 			for _, tool := range tools {
-				if tool.Upstream == id && tool.Access != "" && tool.Access != "deny" &&
+				if tool.Upstream == id && tool.Access != "" && broker.AccessLevel(tool.Access) != broker.AccessDeny &&
 					(!strings.HasPrefix(tool.Name, id+".") || tool.SchemaSHA256 == "") {
 					return nil, nil, fmt.Errorf("plugin tool %q requires namespace %q and schemaSha256", tool.Name, id)
 				}

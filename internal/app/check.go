@@ -273,7 +273,7 @@ func (d *checker) descriptors() {
 func (d *checker) transport() {
 	for _, name := range slices.Sorted(maps.Keys(d.cfg.Upstreams)) {
 		s := d.cfg.Upstreams[name]
-		if s.Transport != "http" {
+		if s.Transport != broker.TransportHTTP {
 			continue
 		}
 		endpoint, err := url.Parse(s.Endpoint)

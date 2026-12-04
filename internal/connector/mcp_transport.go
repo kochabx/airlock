@@ -18,7 +18,7 @@ import (
 // static headers, per-call credential leases and response size limits.
 
 func (s *MCP) transport() (mcp.Transport, error) {
-	if s.Settings.Transport == "http" {
+	if s.Settings.Transport == broker.TransportHTTP {
 		client, err := HTTPClient(s.Settings, s.Secrets)
 		if err != nil {
 			return nil, err
@@ -152,7 +152,7 @@ func (s *MCP) withLease(ctx context.Context, lease broker.SecretLease) (context.
 	if token == "" {
 		return ctx, nil
 	}
-	if s.Settings.Transport != "http" {
+	if s.Settings.Transport != broker.TransportHTTP {
 		return nil, &broker.Rejection{
 			Outcome: broker.OutcomeRejected,
 			Reason:  "lease_unsupported",

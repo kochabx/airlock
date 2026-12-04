@@ -176,7 +176,7 @@ func Compile(cfg Spec) (*Catalog, error) {
 			return nil, err
 		}
 		meta := broker.BindingMeta{
-			Kind: KindTool, Name: tool.Name, Description: tool.Description, Access: access, Scope: cmp.Or(tool.Scope, "upstream"),
+			Kind: KindTool, Name: tool.Name, Description: tool.Description, Access: access, Scope: cmp.Or(tool.Scope, broker.ScopeUpstream),
 			Impact: tool.Impact, Approval: tool.Approval, Connector: tool.Upstream, Downstream: tool.Tool,
 			SecretRef: tool.SecretRef, Roles: tool.Roles, Tenants: tool.Tenants, InputSchema: tool.InputSchema,
 			DryRunTool: tool.DryRunTool, DryRunArgs: tool.DryRunArgs, StatusTool: tool.StatusTool,
@@ -375,7 +375,7 @@ func (c *Catalog) compileResources(cfg Spec) error {
 				Name:        r.Name,
 				Description: r.Description,
 				Access:      broker.AccessRead,
-				Scope:       "upstream",
+				Scope:       broker.ScopeUpstream,
 				Connector:   r.Upstream,
 				Downstream:  r.URITemplate,
 				Roles:       r.Roles,
@@ -410,7 +410,7 @@ func (c *Catalog) compilePrompts(cfg Spec) error {
 				Name:        p.Name,
 				Description: p.Description,
 				Access:      broker.AccessRead,
-				Scope:       "upstream",
+				Scope:       broker.ScopeUpstream,
 				Connector:   p.Upstream,
 				Downstream:  p.Prompt,
 				Roles:       p.Roles,

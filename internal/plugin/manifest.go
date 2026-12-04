@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+
+	"airlock/internal/broker"
 )
 
 const APIVersion = "airlock/v1"
@@ -193,7 +195,7 @@ func loadManifest(root *os.Root, name string, grant *Grant, verify Verifier, dec
 		if err := require("upstream"); err != nil {
 			return out, err
 		}
-		if spec.Upstream.Transport == "stdio" {
+		if spec.Upstream.Transport == broker.TransportStdio {
 			spec.Upstream.Command, err = resolveCommand(root, spec.Upstream.Command)
 			if err != nil {
 				return out, err

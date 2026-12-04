@@ -125,7 +125,7 @@ func newConsole(t *testing.T) *ssoFixture {
 		TOTP: &approval.TOTP{Lookup: f.store.TOTPKey, Replay: &approval.MemoryReplay{}, Now: func() time.Time { return f.now }},
 	}
 	f.handler = HTTP{
-		Agent: tokens, Reviewer: roleOnly{tokens, RoleApprover}, AdminAuth: roleOnly{tokens, RoleAdmin}, Requester: tokens,
+		Agent: tokens, Reviewer: roleOnly{tokens, broker.RoleApprover}, AdminAuth: roleOnly{tokens, broker.RoleAdmin}, Requester: tokens,
 		Admin: fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: approval.NewMemory()}, Audit: &audit.JSONL{Writer: io.Discard},
 		ReviewRate: 1000, AdminRate: 1000, UI: true, UIAuth: f.auth, Accounts: f.store,

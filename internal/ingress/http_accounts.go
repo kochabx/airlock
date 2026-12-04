@@ -255,7 +255,7 @@ func (h HTTP) updateUser(c *gin.Context) {
 		problem(c, http.StatusBadRequest, "invalid_request", "users cannot be renamed")
 		return
 	}
-	if uri.Name == actor(c).Subject && (body.Disabled || !slices.Contains(body.Roles, RoleAdmin)) {
+	if uri.Name == actor(c).Subject && (body.Disabled || !slices.Contains(body.Roles, broker.RoleAdmin)) {
 		problem(c, http.StatusConflict, "conflict", "you cannot disable yourself or remove your own admin role")
 		return
 	}
