@@ -292,7 +292,15 @@ func (a *UIAuth) me(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// logout ends the session server-side too: the cookie is stateless, so a
+// copy of it would stay valid until expiry unless the generation moves on.
+// This signs the user out of every browser.
 func (a *UIAuth) logout(c *gin.Context) {
+	if _, u, err := a.session(c.Request.Context(), c.Request); err == nil {
+		if err := a.Accounts.EndSessions(c.Request.Context(), u.Username); err != nil {
+			a.logger().Error("ending console sessions failed", "user", u.Username, "error", err)
+		}
+	}
 	a.clear(c)
 	c.Status(http.StatusNoContent)
 }

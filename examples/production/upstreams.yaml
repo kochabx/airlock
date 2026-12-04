@@ -6,14 +6,9 @@ upstreams:
     transport: http
     endpoint: https://grafana-mcp.example.invalid/mcp
     secret: "${GRAFANA_MCP_TOKEN}"
-  k8s-local:
-    transport: stdio
-    command: /opt/airlock/bin/kubernetes-mcp-server
-    args: ["--read-only"]
-    sandbox: {namespaces: true, network: host, maxMemoryMb: 512, maxProcesses: 64, maxOpenFiles: 256, wrapper: [/usr/bin/bwrap, --ro-bind, /, /, --tmpfs, /tmp, --dev, /dev, --die-with-parent]}
   k8s:
     # kubernetes-mcp-server in passthrough mode; the gateway sends a short-lived
-    # ServiceAccount token per call (see deploy/kubernetes-mcp).
+    # ServiceAccount token per call (see deploy/mcp-servers).
     transport: http
     endpoint: https://k8s-mcp.example.invalid/mcp
     caFile: /etc/airlock/k8s-mcp-ca.crt

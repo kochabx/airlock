@@ -25,11 +25,18 @@ export const tones = {
   read: "success", write: "warning", closed: "success", open: "danger", half_open: "warning",
   allow: "success", allowed: "success", deny: "danger", denied: "danger", ok: "success", success: "success",
   error: "danger", blocked: "danger", approval_required: "warning", planned_for_approval: "warning",
+  require_approval: "warning", rate_limited: "warning", loop_blocked: "danger", already_submitted: "neutral",
+  launch_failed_or_unknown: "warning", downstream_error: "danger", schema_paused: "warning", circuit_open: "warning",
+  injection_withheld: "danger", hook_rejected: "danger", audit_failed: "danger", review_intent: "info",
 };
 export const labels = {
   planned: "待审批", approved: "已批准", executing: "执行中", unknown: "待对账", succeeded: "已成功", failed: "已失败",
   rejected: "已拒绝", expired: "已过期", pending: "待批准", superseded: "已被替代", active: "生效中", revoked: "已吊销",
   closed: "闭合", open: "打开", half_open: "半开",
+  read: "只读", write: "写", allow: "允许", deny: "拒绝", require_approval: "需审批", success: "成功", error: "错误",
+  rate_limited: "限流", loop_blocked: "循环拦截", already_submitted: "已提交", launch_failed_or_unknown: "结果未知",
+  downstream_error: "下游错误", schema_paused: "描述漂移暂停", circuit_open: "熔断中", injection_withheld: "注入拦截",
+  hook_rejected: "钩子拒绝", audit_failed: "审计失败", review_intent: "审核操作",
 };
 
 export function badge(value, tone) {

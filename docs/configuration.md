@@ -81,6 +81,7 @@
 - **授权发现（RFC 9728）**：配置 `oidc.resource`（`/mcp` 对外的 https URL，如 `https://airlock.example/mcp`）后，网关在 `/.well-known/oauth-protected-resource/mcp`（及不带路径的 `/.well-known/oauth-protected-resource`）发布受保护资源元数据，授权服务器为 `oidc.issuer`；`/mcp` 返回 401 时 `WWW-Authenticate` 带 `resource_metadata`，按 MCP 授权规范实现的客户端可以自动发现登录入口。网关只做资源服务器；JWT 仍按 `oidc.audience` 校验，通常把它设为与 `resource` 相同。
 - **按需发现工具**：`toolSearch: {enabled: true, alwaysList: ["k8s.pods_list*"], maxResults: 8}` 时，`tools/list` 只列出 `alwaysList` 匹配的工具和网关元工具，其余工具由 Agent 用 `gateway.search_tools`（按关键词检索，只返回调用者可用的工具及其 Schema）查找，再用 `gateway.call_tool {name, arguments}` 调用。代理调用以真实工具名走完整管道，鉴权、策略、审批和审计与直接调用相同；未列出的工具仍可直接按名调用。适合可见工具很多、需要节省上下文的场景；修改后需重启。
 - **端口隔离**：`adminListen`（或 `AIRLOCK_ADMIN_LISTEN`）把管理面（`/approvals`、`/grants`、`/access`、`/admin`、`/ui`）挪到独立监听，`listen` 只剩 `/mcp`、`/healthz`、`/readyz`；两边互访对方路由返回 404。两个端口共用 `tls` 证书，一起启停。`adminListen` 不能与 `listen`、`metrics.listen` 冲突。不配置时共用一个端口；生产环境或非本机监听时，启用了账户存储或 OIDC 而未配 `adminListen`，`airlock check` 告警。建议：开发 `127.0.0.1:8080` + `127.0.0.1:8081`，生产 `0.0.0.0:8443` + `0.0.0.0:9443`，指标 `9464`。
+- **反向代理（`trustedProxies`）**：可信反向代理的地址或 CIDR 列表。只有来自这些地址的请求，网关才采信 `X-Forwarded-For` 作为客户端地址（用于登录、初始化的按地址限流）；默认为空，即不信任任何代理，按 TCP 对端地址计算，防止客户端伪造来源绕过限流。部署在 Ingress、负载均衡后面时填上它们的网段，如 `[10.0.0.0/8]`。
 - **假名会话**：无状态 HTTP 模式下，`/mcp` 请求可带 `X-Airlock-Session: <8 到 128 位，[A-Za-z0-9._-]>` 让多次请求的假名保持一致；会话按调用主体隔离，不带时每个请求独立。
 
 ## 策略
@@ -117,11 +118,13 @@
 
 审批人从账户完成 TOTP 绑定后，批准和破窗请求必须带 `totp`。RFC 6238（HMAC-SHA1、6 位、30 秒），允许前后各偏一步。同一审批人同一时间步的验证码只能用一次，多副本经 Redis 共享。失败返回 `403 totp_invalid`，审计记 `totp_rejected`（不记验证码）。
 
+**管理员恢复**：唯一的管理员忘记密码或丢失 TOTP 设备时，在能读取网关配置和审批库的机器上执行 `airlock account reset-password <用户名>`（打印临时密码，下次登录必须修改）或 `airlock account reset-totp <用户名>`（下次登录重新绑定）。两者都直接写审批库、立即结束该用户所有会话，并先写审计（`account_reset_password` / `account_reset_totp`，主体 `cli:$USER`），审计写入失败则不做任何修改。信任前提与 `setupToken` 相同：能访问服务器配置和数据库的人。SSO 用户的密码在身份提供方修改，服务账户不登录控制台。
+
 ### 限时提权窗口（JIT）
 
 窗口只能为自己申请，主体就是认证后的申请人。入口有两个：控制台 JIT 页（任何 SSO 登录的 OIDC 用户，不需要 `approver` 角色，对应 `GET /access/options`、`POST /access`），以及 MCP 元工具 `gateway.access_options` / `gateway.request_access`（HTTP 模式下有写工具时出现，Token、证书、OIDC 身份的 Agent 都能为自己申请）。审批人不能再替别人开窗口。
 
-可选值全部从现有配置推出，不新增配置项，服务端对每个请求重新校验：环境取 `environment`、路由目标和资产库中的环境，再与主体的可用环境取交集；upstream 取主体可见的写工具所在的 upstream；命名空间在主体受限时只能从 账户允许的命名空间或 `oidc.groups.*.namespaces` 中选，不受限（为空或含 `"*"`）时可填任意合法名称（RFC 1123），`paramLocks` 固定的命名空间作为候选；时长 60 秒到 `approval.jitMaxSeconds`（默认 4 小时）。至少要选一个命名空间或 upstream。
+可选值全部从现有配置推出，不新增配置项，服务端对每个请求重新校验：环境取 `environment`、路由目标和资产库中的环境，再与主体的可用环境取交集；upstream 取主体可见的写工具所在的 upstream；命名空间是 Kubernetes 概念，只在主体可见的写工具中有 `scope: namespace` 的工具时出现在选项的 `kubernetes` 字段下（否则窗口只按 upstream 划定范围，带命名空间的申请被拒绝），主体受限时只能从 账户允许的命名空间或 `oidc.groups.*.namespaces` 中选，不受限（为空或含 `"*"`）时可填任意合法名称（RFC 1123），`paramLocks` 固定的命名空间作为候选；时长 60 秒到 `approval.jitMaxSeconds`（默认 4 小时）。至少要选一个命名空间或 upstream。
 
 另一名持 `break-glass` 或 `jit-approver` 角色的审批人批准（TOTP 规则同上），申请人自己不能批准，待批准申请 10 分钟失效；申请人可随时撤回自己的窗口（`POST /access/{id}/revoke`），审批人可吊销任何窗口。窗口内命中范围的写调用跳过逐条审批，但强制 `recordForensics`（未配置或写入失败即拒绝），审计带 `jit_grant`。窗口不放行策略拒绝，也不绕过两人以上会签。吊销或到期后立即恢复逐条审批，窗口内创建但未执行的计划需重新审批。
 
@@ -199,4 +202,4 @@ Upstream 插件、Pack 和进程外 gRPC Hook 的安装、签名与 CLI 见 [plu
 
 - 容器：`Dockerfile` 构建单网关镜像。Kubernetes 示例与 Helm chart 使用 PostgreSQL 保存账户和审批状态。部署前在 `airlock` Secret 中注入 `AIRLOCK_PLANS_DSN`、`AIRLOCK_PLANS_KEY`、`AIRLOCK_CONSOLE_SESSION_KEY` 和 `GRAFANA_MCP_TOKEN`，Helm 示例还需要 `AIRLOCK_REDIS_PASSWORD`。首次安装时，端口转发到一个网关 Pod 的管理端口 8081，用同一 Pod 日志里的 `setupToken` 初始化管理员，随后从账户签发 MCP 调用所需的 API Token。 [Kubernetes 示例](../deploy/kubernetes.example.yaml) · [Helm 默认值](../deploy/helm/airlock/values.yaml)
 - Helm：[deploy/helm/airlock](../deploy/helm/airlock/)（网关 + 签名 Bundle 控制面、HPA、PDB、NetworkPolicy、可选 gVisor RuntimeClass）。默认开启 `8081` 管理端口，NetworkPolicy 分别用 `ingressNamespaces`（数据面）和 `adminNamespaces`（管理面）放行。
-- 下游：[deploy/kubernetes-mcp](../deploy/kubernetes-mcp/README.md)（单实例 `kubernetes-mcp-server` + 按调用签发的只读 / 写 Token）、[deploy/mtls-sidecar](../deploy/mtls-sidecar/README.md)、[deploy/otel-collector.yaml](../deploy/otel-collector.yaml)。
+- 下游：[deploy/mcp-servers](../deploy/mcp-servers/README.md)（单实例 `kubernetes-mcp-server` + 按调用签发的只读 / 写 Token）、[deploy/mtls-sidecar](../deploy/mtls-sidecar/README.md)、[deploy/otel-collector.yaml](../deploy/otel-collector.yaml)。

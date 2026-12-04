@@ -54,6 +54,7 @@ Run without a command to start the gateway (same as "airlock serve").`,
 		policyCommand(&path, logger),
 		approvalCommand(),
 		auditCommand(),
+		accountCommand(&path),
 		pluginCommand(&path, logger),
 	)
 	root.AddCommand(sandboxCommand())

@@ -15,8 +15,9 @@ import (
 //   - environments: the gateway environment, routing targets and asset
 //     environments, narrowed to the principal's allowed environments;
 //   - upstreams: those behind the write tools the principal can see;
-//   - namespaces: the principal's namespace limit, or, without one, any
-//     valid name with namespaces pinned by paramLocks as suggestions.
+//   - kubernetes: only when a visible write tool is namespace-scoped, the
+//     principal's namespace limit, or, without one, any valid name with
+//     namespaces pinned by paramLocks as suggestions.
 func (gw *Gateway) grantOptions(p broker.Principal) broker.GrantOptions {
 	opts := broker.GrantOptions{Subject: p.Subject}
 	if p.AccountKind == broker.AccountKindService || slices.Contains(gw.cfg.Approval.AlwaysReviewSubjects, p.Subject) {
@@ -25,11 +26,13 @@ func (gw *Gateway) grantOptions(p broker.Principal) broker.GrantOptions {
 	envs := []string{gw.cfg.Environment}
 	envs = append(envs, gw.assetEnvs...)
 	var upstreams, suggested []string
+	namespaced := false
 	for _, b := range gw.rt().catalog.VisibleFor(p, broker.KindTool) {
 		if b.Meta.Access != broker.AccessWrite {
 			continue
 		}
 		upstreams = append(upstreams, b.Upstreams()...)
+		namespaced = namespaced || b.Meta.Scope == broker.ScopeNamespace
 		if r := b.Meta.Route; r != nil {
 			for _, target := range r.Targets {
 				envs = append(envs, target.Environment)
@@ -45,10 +48,12 @@ func (gw *Gateway) grantOptions(p broker.Principal) broker.GrantOptions {
 		}
 	}
 	opts.Upstreams = unique(upstreams)
-	if len(p.AllowedNamespaces) == 0 || slices.Contains(p.AllowedNamespaces, "*") {
-		opts.NamespacesOpen, opts.Namespaces = true, unique(suggested)
-	} else {
-		opts.Namespaces = unique(p.AllowedNamespaces)
+	switch {
+	case !namespaced:
+	case len(p.AllowedNamespaces) == 0 || slices.Contains(p.AllowedNamespaces, "*"):
+		opts.Kubernetes = &broker.KubernetesGrantOptions{Namespaces: unique(suggested), Open: true}
+	default:
+		opts.Kubernetes = &broker.KubernetesGrantOptions{Namespaces: unique(p.AllowedNamespaces)}
 	}
 	return opts
 }

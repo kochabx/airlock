@@ -170,15 +170,22 @@ type GrantDesk interface {
 }
 
 // GrantOptions are the values a requester may choose for a window.
-// NamespacesOpen means the requester has no namespace limit: Namespaces are
-// then only suggestions and any valid namespace name is accepted.
 type GrantOptions struct {
-	Subject        string   `json:"subject"`
-	Environments   []string `json:"environments"`
-	Upstreams      []string `json:"upstreams"`
-	Namespaces     []string `json:"namespaces"`
-	NamespacesOpen bool     `json:"namespacesOpen"`
-	MaxTTLSeconds  int      `json:"maxTtlSeconds"`
+	Subject      string   `json:"subject"`
+	Environments []string `json:"environments"`
+	Upstreams    []string `json:"upstreams"`
+	// Kubernetes is set only when a visible write tool is namespace-scoped
+	// (scope: namespace); without it a window is bounded by upstreams alone.
+	Kubernetes    *KubernetesGrantOptions `json:"kubernetes,omitempty"`
+	MaxTTLSeconds int                     `json:"maxTtlSeconds"`
+}
+
+// KubernetesGrantOptions are the namespace choices for a window. Open means
+// the requester has no namespace limit: Namespaces are then only
+// suggestions and any valid namespace name is accepted.
+type KubernetesGrantOptions struct {
+	Namespaces []string `json:"namespaces"`
+	Open       bool     `json:"open"`
 }
 
 // PlanQuery filters a review queue. Empty fields match everything.

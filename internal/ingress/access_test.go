@@ -14,7 +14,7 @@ import (
 )
 
 func accessOptions(p broker.Principal) broker.GrantOptions {
-	return broker.GrantOptions{Environments: []string{"staging"}, Upstreams: []string{"k8s"}, Namespaces: []string{"orders"}}
+	return broker.GrantOptions{Environments: []string{"staging"}, Upstreams: []string{"k8s"}, Kubernetes: &broker.KubernetesGrantOptions{Namespaces: []string{"orders"}}}
 }
 
 // TestAccessIsSelfService: any signed-in requester sees its own options and

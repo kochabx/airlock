@@ -219,7 +219,7 @@ func RunHTTP(
 		Agent: agent, Reviewer: management, AdminAuth: management, Requester: management,
 		Accounts: gw.Accounts, UserOptions: gw.userOptions,
 		Admin: adminAPI{gw}, Server: server.MCP, Plans: gw.Desk(), Audit: sink, Ready: gw.Ready, Logger: logger,
-		UI: opts.UI, AuditSearch: AuditSearcher(cfg.Audit.File),
+		UI: opts.UI, AuditSearch: AuditSearcher(cfg.Audit.File), TrustedProxies: cfg.TrustedProxies,
 	}
 	if opts.UI {
 		logger.Info("management console enabled", "path", "/ui")

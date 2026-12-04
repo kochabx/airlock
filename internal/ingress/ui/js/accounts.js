@@ -1,5 +1,5 @@
 import { $, badge, confirmAction, el, emptyRow, fmtTime, list, notify, row } from "./core.js";
-import { checked, choices } from "./select.js";
+import { checked, choices, syncSelects } from "./select.js";
 import { api, guard } from "./api.js";
 import { sso } from "./auth.js";
 
@@ -59,13 +59,26 @@ export function renderTokens(id, tokens, admin) {
   if (!body.childElementCount) emptyRow(body, "暂无 API Token");
 }
 
+// scopeText shows an environment or namespace limit; an empty list (or
+// "*") places no limit, which reads as 不限 rather than a missing value.
+function scopeText(list) {
+  if (!list?.length || list.includes("*")) {
+    const node = el("span", "不限", "dim");
+    node.title = "未限制，可用全部";
+    return node;
+  }
+  return el("span", list.join(", "));
+}
+
 export const loadAccount = guard(async () => {
   const account = await api("requester", "GET", "/account");
   const profile = $("acct-profile");
   profile.replaceChildren();
   for (const [label, value] of [["用户名", account.username], ["角色", (account.roles || []).join(" · ")],
-    ["环境", (account.environments || []).join(", ")], ["命名空间", (account.namespaces || []).join(", ")]]) {
-    profile.append(el("dt", label), el("dd", value || "—"));
+    ["环境", scopeText(account.environments)], ["命名空间", scopeText(account.namespaces)]]) {
+    const dd = el("dd");
+    dd.append(value || "—");
+    profile.append(el("dt", label), dd);
   }
   $("acct-source").textContent = account.source === "oidc" ? "SSO" : "本地";
   $("acct-password").hidden = account.source !== "local";
@@ -139,8 +152,10 @@ export const loadUsers = guard(async () => {
     const name = el("td", user.username);
     if (self) name.append(el("span", "当前账户", "tag self-tag"));
     const badge = (text, kind) => { const td = el("td"); td.append(el("span", text, "badge badge-" + kind)); return td; };
-    row.append(name, ...[user.source, (user.roles || []).join(" · "), (user.environments || []).join(", ")].map(value => el("td", value || "—")),
-      service ? el("td", "—") : badge(user.totpEnrolled ? "已绑定" : "未绑定", user.totpEnrolled ? "success" : "warning"),
+    const envs = el("td");
+    envs.append(scopeText(user.environments));
+    row.append(name, ...[user.source, (user.roles || []).join(" · ")].map(value => el("td", value || "—")), envs,
+      service ? (() => { const td = el("td"); const na = el("span", "不适用", "dim"); na.title = "服务账户只用 API Token 调用 MCP，不登录控制台，无需 TOTP"; td.append(na); return td; })() : badge(user.totpEnrolled ? "已绑定" : "未绑定", user.totpEnrolled ? "success" : "warning"),
       badge(user.disabled ? "已禁用" : "启用", user.disabled ? "danger" : "success"));
     const cell = el("td");
     const action = el("div", "", "actions");
@@ -151,6 +166,7 @@ export const loadUsers = guard(async () => {
       serviceTokenOwner = user.username;
       $("service-token-title").textContent = "为 " + user.username + " 签发令牌";
       $("service-token-form").reset();
+      syncSelects();
       showAccountSecret("service-token");
       $("service-token-editor").hidden = false;
       $("service-token-name").focus();

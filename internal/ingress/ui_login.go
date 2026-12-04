@@ -45,20 +45,43 @@ type loginLimiter struct {
 	swept   time.Time
 }
 
+const (
+	loginBurst      = 5
+	loginEvery      = 12 * time.Second
+	loginMaxBuckets = 10000
+)
+
+// allow spends one attempt from every key's bucket. Only buckets that have
+// refilled completely are ever dropped, so flooding the table with fresh
+// keys cannot reset the budget of a key under attack; when the table stays
+// full, attempts for new keys are refused (fail closed).
 func (l *loginLimiter) allow(keys ...string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.buckets == nil || len(l.buckets) > 10000 || time.Since(l.swept) > time.Hour {
-		l.buckets, l.swept = map[string]*rate.Limiter{}, time.Now()
+	now := time.Now()
+	if l.buckets == nil {
+		l.buckets, l.swept = map[string]*rate.Limiter{}, now
+	}
+	if len(l.buckets)+len(keys) > loginMaxBuckets || now.Sub(l.swept) > time.Hour {
+		for key, b := range l.buckets {
+			if b.TokensAt(now) >= loginBurst {
+				delete(l.buckets, key)
+			}
+		}
+		l.swept = now
 	}
 	ok := true
 	for _, key := range keys {
 		b, found := l.buckets[key]
 		if !found {
-			b = rate.NewLimiter(rate.Every(12*time.Second), 5)
+			if len(l.buckets) >= loginMaxBuckets {
+				ok = false
+				continue
+			}
+			b = rate.NewLimiter(rate.Every(loginEvery), loginBurst)
 			l.buckets[key] = b
 		}
-		ok = b.Allow() && ok
+		ok = b.AllowN(now, 1) && ok
 	}
 	return ok
 }

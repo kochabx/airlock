@@ -114,7 +114,7 @@ func TestGrantCLI(t *testing.T) {
 	var trail bytes.Buffer
 	alice := broker.Principal{Subject: "alice", Roles: []string{"sre", broker.RoleApprover}}
 	options := func(broker.Principal) broker.GrantOptions {
-		return broker.GrantOptions{Environments: []string{"production"}, Upstreams: []string{"k8s"}, NamespacesOpen: true}
+		return broker.GrantOptions{Environments: []string{"production"}, Upstreams: []string{"k8s"}, Kubernetes: &broker.KubernetesGrantOptions{Open: true}}
 	}
 	server := httptest.NewServer(ingress.HTTP{
 		Reviewer:  ingress.Tokens{"alice-token": alice, "bob-token": {Subject: "bob", Roles: []string{"break-glass", broker.RoleApprover}}},

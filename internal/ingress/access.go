@@ -31,7 +31,8 @@ func (s *Server) registerAccess() {
 		&mcp.Tool{
 			Name: AccessOptionsTool,
 			Description: "List the environments, upstreams and namespaces you may request a JIT write window for, " +
-				"and your own windows with their state. Call this before " + RequestAccessTool + ".",
+				"and your own windows with their state. Namespace choices appear under kubernetes only when a " +
+				"namespace-scoped write tool exists; otherwise name upstreams. Call this before " + RequestAccessTool + ".",
 			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 			InputSchema: map[string]any{"type": "object", "additionalProperties": false},
 		},

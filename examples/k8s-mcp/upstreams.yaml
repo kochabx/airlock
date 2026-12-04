@@ -1,9 +1,9 @@
-# A single kubernetes-mcp-server in the target cluster (deploy/kubernetes-mcp/),
+# A single kubernetes-mcp-server in the target cluster (deploy/mcp-servers/),
 # reachable only from airlock through a NetworkPolicy. It holds no credentials:
 # airlock sends the per-call ServiceAccount token as the Authorization header.
 upstreams:
   k8s:
     transport: http
-    endpoint: http://k8s-mcp.mcp-system.svc.cluster.local:8080/mcp
+    endpoint: http://kubernetes-mcp.mcp-system.svc.cluster.local:8080/mcp
     timeoutSeconds: 60
     maxConcurrency: 64

@@ -100,9 +100,11 @@ type OIDC struct {
 	Groups      map[string]GroupGrant
 	Client      *http.Client
 
-	mu      sync.Mutex
+	mu      sync.Mutex // guards keys and fetched
 	keys    map[string]any
 	fetched time.Time
+	// refreshing serialises JWKS fetches without blocking cached lookups.
+	refreshing sync.Mutex
 }
 
 func (o *OIDC) Authenticate(ctx context.Context, rawToken string, _ map[string]string) (broker.Principal, error) {
@@ -221,26 +223,49 @@ func cmp(value, fallback string) string {
 }
 
 // key returns the verification key for kid, refreshing the JWKS at most
-// once a minute for unknown key IDs and every ten minutes otherwise.
+// once a minute for unknown key IDs and every ten minutes otherwise. The
+// network fetch runs outside mu, so verifying tokens with cached keys never
+// waits on a slow identity provider; while one refresh is in flight, a
+// caller whose key is cached (even if stale) uses it instead of queueing.
 func (o *OIDC) key(ctx context.Context, kid string) (any, error) {
 	o.mu.Lock()
-	defer o.mu.Unlock()
-	stale := time.Since(o.fetched) > jwksMaxAge
-	if key, ok := o.keys[kid]; ok && !stale {
-		return key, nil
+	cached, ok := o.keys[kid]
+	fetched := o.fetched
+	o.mu.Unlock()
+	stale := time.Since(fetched) > jwksMaxAge
+	if ok && !stale {
+		return cached, nil
 	}
-	if !stale && time.Since(o.fetched) < time.Minute {
+	if !stale && time.Since(fetched) < time.Minute {
 		return nil, fmt.Errorf("unknown key id %q", kid)
 	}
+	if ok && !o.refreshing.TryLock() {
+		return cached, nil
+	} else if !ok {
+		o.refreshing.Lock()
+	}
+	defer o.refreshing.Unlock()
+	o.mu.Lock()
+	if o.fetched.After(fetched) { // another caller refreshed while we waited
+		key, found := o.keys[kid]
+		o.mu.Unlock()
+		if found {
+			return key, nil
+		}
+		return nil, fmt.Errorf("unknown key id %q", kid)
+	}
+	o.mu.Unlock()
 	keys, err := fetchJWKS(ctx, o.client(), o.JWKSURL)
 	if err != nil {
-		if key, ok := o.keys[kid]; ok {
-			return key, nil
+		if ok {
+			return cached, nil
 		}
 		return nil, err
 	}
+	o.mu.Lock()
 	o.keys, o.fetched = keys, time.Now()
-	if key, ok := keys[kid]; ok {
+	o.mu.Unlock()
+	if key, found := keys[kid]; found {
 		return key, nil
 	}
 	return nil, fmt.Errorf("unknown key id %q", kid)
@@ -312,7 +337,7 @@ func fetchJWKS(ctx context.Context, client *http.Client, url string) (map[string
 			if len(k.X5c) > 0 {
 				der, err := base64.StdEncoding.DecodeString(k.X5c[0])
 				if err == nil {
-					if cert, err := x509.ParseCertificate(der); err == nil {
+					if cert, err := x509.ParseCertificate(der); err == nil && strongKey(cert.PublicKey) {
 						keys[k.Kid] = cert.PublicKey
 					}
 				}
@@ -323,6 +348,18 @@ func fetchJWKS(ctx context.Context, client *http.Client, url string) (map[string
 		return nil, errors.New("JWKS has no usable signing keys")
 	}
 	return keys, nil
+}
+
+// strongKey holds certificate keys (x5c) to the bar of the JWK branches:
+// RSA of at least 2048 bits or ECDSA on P-256 / P-384.
+func strongKey(key any) bool {
+	switch k := key.(type) {
+	case *rsa.PublicKey:
+		return k.N.BitLen() >= 2048
+	case *ecdsa.PublicKey:
+		return k.Curve == elliptic.P256() || k.Curve == elliptic.P384()
+	}
+	return false
 }
 
 func leftPad(b []byte, size int) []byte {

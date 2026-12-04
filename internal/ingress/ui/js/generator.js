@@ -54,11 +54,7 @@ export function generate() {
   $("gen-exports").textContent = rule.join("\n") + "\n";
 }
 
-export function download(id, filename) {
-  const blob = new Blob([$(id).textContent], { type: "application/yaml" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = filename;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+// copyYAML puts a generated snippet on the clipboard.
+export async function copyYAML(id) {
+  await navigator.clipboard.writeText($(id).textContent);
 }

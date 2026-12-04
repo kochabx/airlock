@@ -169,13 +169,16 @@ func TestJITServerScope(t *testing.T) {
 func openOptions(broker.Principal) broker.GrantOptions {
 	return broker.GrantOptions{
 		Environments: []string{"production", "staging"}, Upstreams: []string{"k8s-prod"},
-		Namespaces: []string{"orders"}, NamespacesOpen: true, MaxTTLSeconds: 14400,
+		Kubernetes: &broker.KubernetesGrantOptions{Namespaces: []string{"orders"}, Open: true}, MaxTTLSeconds: 14400,
 	}
 }
 
 func TestJITRequestStaysWithinOptions(t *testing.T) {
 	limited := func(broker.Principal) broker.GrantOptions {
-		return broker.GrantOptions{Environments: []string{"staging"}, Upstreams: []string{"k8s-prod"}, Namespaces: []string{"orders"}}
+		return broker.GrantOptions{Environments: []string{"staging"}, Upstreams: []string{"k8s-prod"}, Kubernetes: &broker.KubernetesGrantOptions{Namespaces: []string{"orders"}}}
+	}
+	upstreamOnly := func(broker.Principal) broker.GrantOptions {
+		return broker.GrantOptions{Environments: []string{"staging"}, Upstreams: []string{"k8s-prod"}}
 	}
 	ok := broker.GrantRequest{Environment: "staging", Namespaces: []string{"orders"}, Upstreams: []string{"k8s-prod"}, TTLSeconds: 600, Reason: "x"}
 	dev := broker.Principal{Subject: "dev"}
@@ -191,6 +194,8 @@ func TestJITRequestStaysWithinOptions(t *testing.T) {
 		"open namespace":       {openOptions, func(r *broker.GrantRequest) { r.Namespaces = []string{"payments"} }, true},
 		"invalid namespace":    {openOptions, func(r *broker.GrantRequest) { r.Namespaces = []string{"Kube_System"} }, false},
 		"no options":           {nil, func(*broker.GrantRequest) {}, false},
+		"no namespace tools":   {upstreamOnly, func(*broker.GrantRequest) {}, false},
+		"upstreams only":       {upstreamOnly, func(r *broker.GrantRequest) { r.Namespaces = nil }, true},
 		"ttl over the options": {openOptions, func(r *broker.GrantRequest) { r.Environment, r.TTLSeconds = "production", 20000 }, false},
 	} {
 		desk := GrantDesk{Store: NewMemory(), Options: c.options}

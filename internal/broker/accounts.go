@@ -153,6 +153,8 @@ type AccountStore interface {
 	CanEnrollTOTP() bool
 	EnrollTOTP(ctx context.Context, username string, key []byte) error
 	ResetTOTP(ctx context.Context, username string) error
+	// EndSessions revokes every console session of a user (sign-out).
+	EndSessions(ctx context.Context, username string) error
 	// UpsertOIDC records an SSO user with the grants their groups give.
 	UpsertOIDC(ctx context.Context, username string, grants AccountProfile) (Account, error)
 	IssueToken(ctx context.Context, owner, name string, ttl time.Duration) (APIToken, string, error)

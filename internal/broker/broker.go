@@ -45,6 +45,10 @@ const (
 // ScopeUpstream describes tools whose target is the entire upstream.
 const ScopeUpstream = "upstream"
 
+// ScopeNamespace describes tools whose target is one Kubernetes namespace,
+// subject to the caller's namespace limit.
+const ScopeNamespace = "namespace"
+
 // ExecutePlanTool is the gateway-owned tool that runs an authorized plan.
 const ExecutePlanTool = "gateway.execute_plan"
 

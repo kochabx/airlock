@@ -20,8 +20,8 @@
         <label class="field">时长 <select id="grant-ttl" data-dynamic></select></label>
         <label class="field">理由 <input id="grant-reason" maxlength="500" placeholder="INC-1234 排障"></label>
       </div>
-      <div class="field choice-field">Upstream <div id="grant-upstreams" class="choices" role="group" aria-label="Upstream"></div></div>
-      <div class="field choice-field">命名空间
+      <div id="grant-up-field" class="field choice-field">Upstream <div id="grant-upstreams" class="choices" role="group" aria-label="Upstream"></div></div>
+      <div id="grant-ns-field" class="field choice-field">命名空间
         <div id="grant-namespaces" class="choices" role="group" aria-label="命名空间"></div>
         <input id="grant-ns-input" list="grant-ns-list" placeholder="orders, payments" hidden>
         <datalist id="grant-ns-list"></datalist>

@@ -30,6 +30,10 @@ type Config struct {
 	// /grants, /admin, /ui) to their own listener; listen then serves only
 	// /mcp and the health probes. Empty keeps one shared port (development).
 	AdminListen string `json:"adminListen" validate:"omitempty,hostname_port"`
+	// TrustedProxies are the addresses or CIDRs of reverse proxies whose
+	// X-Forwarded-For is believed when deriving a client address (sign-in
+	// rate limits). Empty trusts none: the TCP peer address is used.
+	TrustedProxies []string `json:"trustedProxies" validate:"dive,cidr|ip"`
 	// Principal and Agent identify the single local caller in stdio mode
 	// (no listen); over HTTP every caller authenticates as itself.
 	Principal   string `json:"principal" validate:"required_without=Listen"`

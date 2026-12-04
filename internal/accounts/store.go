@@ -626,6 +626,19 @@ func (s *Store) ResetTOTP(ctx context.Context, username string) error {
 	return err
 }
 
+// EndSessions ends every console session of a user (sign-out): sessions
+// are stateless cookies, so only a new generation revokes a copied one.
+func (s *Store) EndSessions(ctx context.Context, username string) error {
+	_, err := s.mutate(ctx, username, func(r *row) error {
+		if r.Kind != broker.AccountKindUser {
+			return broker.ErrAccountInvalid
+		}
+		r.Generation++
+		return nil
+	})
+	return err
+}
+
 // TOTPKey returns a user's TOTP key, or nil when none is enrolled.
 func (s *Store) TOTPKey(ctx context.Context, username string) ([]byte, error) {
 	ctx, cancel := ctxTimeout(ctx)

@@ -53,17 +53,23 @@ export function renderGrantOptions(opts) {
     .filter(([v]) => v <= max).map(([v, label]) => [String(v), label]);
   fillSelect($("grant-ttl"), ttl);
   choices($("grant-upstreams"), opts.upstreams || [], "grant-upstream");
-  const open = Boolean(opts.namespacesOpen);
+  // Namespaces only matter for namespace-scoped (Kubernetes) write tools.
+  const k8s = opts.kubernetes;
+  const noWriteTools = !opts.upstreams?.length;
+  $("grant-up-field").hidden = noWriteTools;
+  $("grant-ns-field").hidden = noWriteTools || !k8s;
+  const open = Boolean(k8s?.open);
   $("grant-namespaces").hidden = open;
   $("grant-ns-input").hidden = !open;
-  if (open) {
-    $("grant-ns-list").replaceChildren(...(opts.namespaces || []).map((n) => { const o = el("option"); o.value = n; return o; }));
+  if (!k8s) {
+    choices($("grant-namespaces"), [], "grant-namespace");
+  } else if (open) {
+    $("grant-ns-list").replaceChildren(...(k8s.namespaces || []).map((n) => { const o = el("option"); o.value = n; return o; }));
     $("grant-ns-hint").textContent = "不受命名空间限制：可填任意合法名称，逗号分隔；不填则按 upstream 划定范围。";
   } else {
-    choices($("grant-namespaces"), opts.namespaces || [], "grant-namespace");
+    choices($("grant-namespaces"), k8s.namespaces || [], "grant-namespace");
     $("grant-ns-hint").textContent = "只能选择你被授权的命名空间。";
   }
-  const noWriteTools = !opts.upstreams?.length;
   const noEnvironment = !opts.environments?.length;
   $("grant-empty").textContent = noWriteTools
     ? "当前账号没有可申请 JIT 的写工具。只读查询无需申请。"
@@ -96,15 +102,15 @@ export function grantButton(id, action, label) {
 }
 
 export const requestGrant = guard(async () => {
-  const open = grantOptions && grantOptions.namespacesOpen;
+  const k8s = grantOptions?.kubernetes;
   const body = {
     environment: $("grant-env").value,
-    namespaces: open ? list($("grant-ns-input").value) : checked($("grant-namespaces")),
+    namespaces: !k8s ? [] : k8s.open ? list($("grant-ns-input").value) : checked($("grant-namespaces")),
     upstreams: checked($("grant-upstreams")),
     ttlSeconds: Number($("grant-ttl").value),
     reason: $("grant-reason").value.trim(),
   };
-  if (!body.namespaces.length && !body.upstreams.length) throw new Error("至少选择一个 upstream 或命名空间");
+  if (!body.namespaces.length && !body.upstreams.length) throw new Error(k8s ? "至少选择一个 upstream 或命名空间" : "至少选择一个 upstream");
   if (!body.reason) throw new Error("请填写理由");
   await api("requester", "POST", "/access", body);
   $("grant-reason").value = "";

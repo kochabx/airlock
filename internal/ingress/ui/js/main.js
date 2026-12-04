@@ -6,13 +6,14 @@
 // (tabs), select and otp (widgets), and one module per page: approvals,
 // grants, status (with gateway), audit, config, generator, accounts.
 import { bindAccounts } from "./accounts.js";
+import { guard } from "./api.js";
 import { closePlan, loadPlans, loadedOnce, moveThumb, openPendingPlan, pendingPlanKey, renderPlans, reviewPlan, setFilter } from "./approvals.js";
 import { searchAudit } from "./audit.js";
 import { loadConfig } from "./config.js";
 import { $, notify, store } from "./core.js";
 import { approveSelected, discoverExports, loadExports, pruneExports, selectAllExports } from "./exports.js";
 import { refreshGateway } from "./gateway.js";
-import { download, generate } from "./generator.js";
+import { copyYAML, generate } from "./generator.js";
 import { loadGrants, requestGrant } from "./grants.js";
 import { moveIndicator, showTab } from "./nav.js";
 import { enhanceSelect, openDropdown } from "./select.js";
@@ -75,7 +76,7 @@ document.addEventListener("DOMContentLoaded", () => {
   for (const field of document.querySelectorAll("#generator input, #generator select")) {
     field.addEventListener(field.tagName === "SELECT" ? "change" : "input", generate);
   }
-  $("download-upstreams").addEventListener("click", () => download("gen-upstreams", "upstreams.yaml"));
-  $("download-exports").addEventListener("click", () => download("gen-exports", "exports.yaml"));
+  $("copy-upstreams").addEventListener("click", guard(async () => { await copyYAML("gen-upstreams"); notify("已复制 upstreams.yaml 片段"); }));
+  $("copy-exports").addEventListener("click", guard(async () => { await copyYAML("gen-exports"); notify("已复制 exports.yaml 片段"); }));
   generate();
 });

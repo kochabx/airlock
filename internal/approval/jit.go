@@ -179,7 +179,11 @@ func (d GrantDesk) GrantOptions(ctx context.Context, requester broker.Principal)
 	if opts.MaxTTLSeconds <= 0 || opts.MaxTTLSeconds > int(d.maxTTL()/time.Second) {
 		opts.MaxTTLSeconds = int(d.maxTTL() / time.Second)
 	}
-	for _, list := range []*[]string{&opts.Environments, &opts.Upstreams, &opts.Namespaces} {
+	lists := []*[]string{&opts.Environments, &opts.Upstreams}
+	if opts.Kubernetes != nil {
+		lists = append(lists, &opts.Kubernetes.Namespaces)
+	}
+	for _, list := range lists {
 		if *list == nil {
 			*list = []string{}
 		}
@@ -212,6 +216,8 @@ func (d GrantDesk) RequestGrant(ctx context.Context, r broker.GrantRequest, requ
 		return "", conflict("no upstream with available write tools")
 	case len(r.Namespaces) == 0 && len(r.Upstreams) == 0:
 		return "", conflict("a window must name namespaces or upstreams")
+	case len(r.Namespaces) > 0 && opts.Kubernetes == nil:
+		return "", conflict("no namespace-scoped write tools: name upstreams instead")
 	case ttl < time.Minute || ttl > time.Duration(opts.MaxTTLSeconds)*time.Second:
 		return "", conflict("ttl must be between 60 s and %d s", opts.MaxTTLSeconds)
 	}
@@ -224,10 +230,11 @@ func (d GrantDesk) RequestGrant(ctx context.Context, r broker.GrantRequest, requ
 		}
 	}
 	for _, ns := range r.Namespaces {
-		if opts.NamespacesOpen && !namespaceName.MatchString(ns) {
+		k8s := opts.Kubernetes
+		if k8s.Open && !namespaceName.MatchString(ns) {
 			return "", conflict("%q is not a valid namespace name", ns)
 		}
-		if !opts.NamespacesOpen && !slices.Contains(opts.Namespaces, ns) {
+		if !k8s.Open && !slices.Contains(k8s.Namespaces, ns) {
 			return "", conflict("namespace %q is not available to %s", ns, requester.Subject)
 		}
 	}

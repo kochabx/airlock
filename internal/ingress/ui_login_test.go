@@ -3,6 +3,7 @@ package ingress
 import (
 	"encoding/base32"
 	"encoding/json/v2"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -249,6 +250,44 @@ func TestPasswordGuessingIsLimited(t *testing.T) {
 	}
 	if !limited {
 		t.Fatal("no rate limit on password guesses")
+	}
+}
+
+// TestSpoofedForwardedForIsIgnored: without trusted proxies the client
+// cannot pick a fresh address per guess to dodge the per-address limit.
+func TestSpoofedForwardedForIsIgnored(t *testing.T) {
+	f := newConsole(t)
+	f.setupAdmin(t)
+	limited := false
+	for i := range 8 {
+		body := fmt.Sprintf(`{"username":"user%d","password":"wrong password!"}`, i)
+		w := f.send("POST", "/ui/auth/password", body, nil, "X-Forwarded-For", fmt.Sprintf("203.0.113.%d", i+1))
+		if w.Code == http.StatusTooManyRequests {
+			limited = true
+		}
+	}
+	if !limited {
+		t.Fatal("X-Forwarded-For reset the per-address limit")
+	}
+}
+
+// TestLoginLimiterSurvivesKeyFlood: filling the table with fresh keys must
+// not reset the budget of a key that is being guessed.
+func TestLoginLimiterSurvivesKeyFlood(t *testing.T) {
+	var l loginLimiter
+	for range loginBurst {
+		if !l.allow("user:root") {
+			t.Fatal("burst refused")
+		}
+	}
+	for i := range loginMaxBuckets + 1 {
+		l.allow(fmt.Sprintf("user:flood%d", i))
+	}
+	if l.allow("user:root") {
+		t.Fatal("key flood reset the drained bucket")
+	}
+	if len(l.buckets) > loginMaxBuckets {
+		t.Fatalf("table grew past its bound: %d", len(l.buckets))
 	}
 }
 

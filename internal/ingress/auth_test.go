@@ -127,3 +127,12 @@ func TestOIDCGroupsEndToEnd(t *testing.T) {
 		t.Fatalf("realm roles: %+v %v", p, err)
 	}
 }
+
+// TestStrongKey: certificate keys meet the same bar as JWK keys.
+func TestStrongKey(t *testing.T) {
+	weak, _ := rsa.GenerateKey(rand.Reader, 1024)
+	strong, _ := rsa.GenerateKey(rand.Reader, 2048)
+	if strongKey(&weak.PublicKey) || !strongKey(&strong.PublicKey) || strongKey("ed25519") {
+		t.Fatal("strongKey accepted a weak key or refused a strong one")
+	}
+}

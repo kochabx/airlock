@@ -7,6 +7,7 @@ import { api, guard } from "./api.js";
 let reviews = [];
 let approved = new Map(); // "upstream/tool" -> approved review
 const selected = new Set(); // ids picked for batch approval
+let detailID = null; // review shown in the detail panel
 const approvable = (r) => r.state === "pending" || r.state === "rejected";
 
 const key = (r) => r.upstream + "/" + r.tool;
@@ -21,6 +22,7 @@ export const loadExports = guard(async () => {
   const present = new Set(reviews.filter(approvable).map((r) => r.id));
   for (const id of [...selected]) if (!present.has(id)) selected.delete(id);
   approved = new Map((live.reviews || []).map((r) => [key(r), r]));
+  if (detailID && !reviews.some((r) => r.id === detailID)) { detailID = null; $("export-detail").hidden = true; }
   render();
   const pending = state === "pending" ? reviews.length : null;
   if (pending !== null) {
@@ -59,6 +61,10 @@ function render() {
   syncSelection();
 }
 
+// accessLabel localizes a rule's access level for the list and detail.
+const accessLabels = { deny: ["永不暴露", "danger"], read: ["只读", "success"], write: ["写", "warning"] };
+const accessLabel = (a) => accessLabels[a] || [a, "neutral"];
+
 // ruleCell shows the policy side: which exposure rule matches the tool now
 // and what it exposes. A record no rule matches is history (prunable).
 function ruleCell(r) {
@@ -71,7 +77,7 @@ function ruleCell(r) {
   }
   const label = "#" + r.rule.index + (r.rule.name ? " " + r.rule.name : "");
   box.append(el("span", label, "mono"), " ");
-  const access = { deny: ["永不暴露", "danger"], read: ["只读", "success"], write: ["写", "warning"] }[r.rule.access] || [r.rule.access, "neutral"];
+  const access = accessLabel(r.rule.access);
   box.append(badge(access[0], access[1]));
   if (r.rule.approval) box.append(" ", badge("需审批", "violet"));
   if (r.rule.access !== "deny" && r.rule.exposed !== key(r).replace("/", ".")) box.title = "暴露为 " + r.rule.exposed;
@@ -182,11 +188,12 @@ function diffLines(a, b) {
 }
 
 function showDetail(r) {
+  detailID = r.id;
   const current = approved.get(key(r));
   const compare = current && current.id !== r.id ? current : null;
   $("export-detail-title").textContent = key(r);
   const policy = r.rule
-    ? "规则 #" + r.rule.index + (r.rule.name ? "（" + r.rule.name + "）" : "") + " · " + r.rule.access + (r.rule.approval ? " · 需审批" : "") + " · 暴露为 " + r.rule.exposed + " · "
+    ? "规则 #" + r.rule.index + (r.rule.name ? "（" + r.rule.name + "）" : "") + " · " + accessLabel(r.rule.access)[0] + (r.rule.approval ? " · 需审批" : "") + " · 暴露为 " + r.rule.exposed + " · "
     : "未命中任何规则 · ";
   $("export-detail-hint").textContent = policy + (compare
     ? "对比当前批准版本 " + compare.sha256.slice(0, 12) + " → " + r.sha256.slice(0, 12)

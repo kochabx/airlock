@@ -277,6 +277,10 @@ func TestSSOLoginFlow(t *testing.T) {
 	if c := cookie(out, UISessionCookie); out.Code != http.StatusNoContent || c == nil || c.MaxAge >= 0 {
 		t.Fatalf("logout: %d %+v", out.Code, c)
 	}
+	// A copy of the signed-out cookie no longer works.
+	if w := f.do("GET", "/ui/auth/me", cookies); w.Code != http.StatusUnauthorized {
+		t.Fatalf("copied cookie after logout: %d", w.Code)
+	}
 	if w := f.do("GET", "/ui/auth/login", nil); w.Code != http.StatusFound {
 		t.Fatalf("second login: %d", w.Code)
 	}

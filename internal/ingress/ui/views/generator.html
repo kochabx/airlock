@@ -2,7 +2,7 @@
   <div class="page-head">
     <div>
       <h1>YAML 生成</h1>
-      <p>在浏览器本地生成片段，不会写入网关。下载后提交到配置仓库，再执行 <code>airlock exports sync</code>。</p>
+      <p>在浏览器本地生成片段，不会写入网关。复制到配置仓库对应文件后提交，再执行 <code>airlock exports sync</code>。</p>
     </div>
     <div class="toolbar"><div class="segmented account-switch config-switch" role="tablist" aria-label="配置"><button type="button" role="tab" data-sub="config">配置概览</button><button type="button" role="tab" data-sub="generator">YAML 生成</button></div></div>
   </div>
@@ -39,11 +39,11 @@
     </div>
     <div class="output-stack">
       <div class="card">
-        <div class="card-head"><h2 class="mono">upstreams.yaml</h2><button id="download-upstreams" class="ghost">下载</button></div>
+        <div class="card-head"><h2 class="mono">upstreams.yaml</h2><button id="copy-upstreams" class="ghost">复制</button></div>
         <pre id="gen-upstreams" class="code"></pre>
       </div>
       <div class="card">
-        <div class="card-head"><h2 class="mono">exports.yaml</h2><button id="download-exports" class="ghost">下载</button></div>
+        <div class="card-head"><h2 class="mono">exports.yaml</h2><button id="copy-exports" class="ghost">复制</button></div>
         <pre id="gen-exports" class="code"></pre>
       </div>
     </div>

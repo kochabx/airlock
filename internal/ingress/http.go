@@ -91,6 +91,10 @@ type HTTP struct {
 	UIAuth *UIAuth
 	// AuditSearch backs GET /admin/audit; nil disables the route.
 	AuditSearch func(ctx context.Context, q AuditQuery) ([]any, error)
+	// TrustedProxies are the reverse proxies (addresses or CIDRs) whose
+	// X-Forwarded-For names the client; nil trusts none, so a client
+	// cannot pick its own address to dodge per-address rate limits.
+	TrustedProxies []string
 	// AdminListen, when set, serves the management plane on its own
 	// listener and leaves only /mcp and the probes on the main address.
 	AdminListen string
@@ -178,6 +182,10 @@ func (h HTTP) engine() *gin.Engine {
 	engine := gin.New()
 	engine.ContextWithFallback = true
 	engine.HandleMethodNotAllowed = true
+	if err := engine.SetTrustedProxies(h.TrustedProxies); err != nil {
+		logger.Error("invalid trusted proxies; trusting none", "error", err)
+		_ = engine.SetTrustedProxies(nil)
+	}
 	engine.Use(gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, recovered any) {
 		logger.Error("http handler panic", "path", c.FullPath(), "panic", recovered)
 		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
