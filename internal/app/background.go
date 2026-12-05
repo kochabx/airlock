@@ -79,8 +79,8 @@ func (gw *Gateway) startBackground(ctx context.Context) {
 	if gw.ToolReviews != nil {
 		run(gw.watchExports)
 	}
-	if gw.Accounts != nil {
-		run(gw.resumeServicePlans)
+	if gw.Accounts != nil || gw.cfg.Approval.AutoExecute {
+		run(gw.resumeApprovedPlans)
 	}
 	run(approval.Expirer{Store: gw.Plans, Interval: planExpirySweep, Logger: gw.logger}.Run)
 	if gw.AuditLog != nil {

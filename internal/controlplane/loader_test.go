@@ -100,15 +100,15 @@ const oidcBase = "oidc:\n  issuer: https://idp.example\n  audience: airlock\n  j
 // the gateway-wide namespaces are optional.
 func TestHTTPModeNeedsNoStdioIdentity(t *testing.T) {
 	const httpMain = "environment: production\nlisten: 127.0.0.1:8080\naudit: {stderr: true}\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\n" +
-		"approval: {store: sqlite, path: plans.db}\n" + oidcBase +
+		"storage: {mode: sqlite, path: plans.db}\n" + oidcBase +
 		"  groups:\n    sre: {roles: [sre], namespaces: ['*']}\n"
 	dir := writeFiles(t, map[string]string{"airlock.yaml": httpMain, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 	if _, err := Load(filepath.Join(dir, "airlock.yaml")); err != nil {
 		t.Fatalf("http+oidc without principal/agent/namespaces: %v", err)
 	}
-	memory := strings.Replace(httpMain, "approval: {store: sqlite, path: plans.db}\n", "approval: {store: memory}\n", 1)
+	memory := strings.Replace(httpMain, "storage: {mode: sqlite, path: plans.db}\n", "storage: {mode: memory}\n", 1)
 	dir = writeFiles(t, map[string]string{"airlock.yaml": memory, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
-	if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil || !strings.Contains(err.Error(), "sqlite or postgres") {
+	if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil || !strings.Contains(err.Error(), "storage.mode") {
 		t.Fatalf("HTTP mode with the memory store: %v", err)
 	}
 	noGroups := strings.Replace(httpMain, "  groups:\n    sre: {roles: [sre], namespaces: ['*']}\n", "", 1)

@@ -34,6 +34,9 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 	if err != nil {
 		return nil, err
 	}
+	if next.AgentOptimization.Enabled != gw.cfg.AgentOptimization.Enabled {
+		return nil, errors.New("agentOptimization.enabled changes require a restart")
+	}
 	if !reflect.DeepEqual(next.Plugins, gw.cfg.Plugins) {
 		return nil, errors.New("plugin changes require a restart")
 	}
@@ -87,6 +90,9 @@ func (gw *Gateway) pinRuntime(next broker.Handler) broker.Handler {
 
 func (gw *Gateway) cacheReads(next broker.Handler) broker.Handler {
 	return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
+		if result, ok := broker.ReadResult(ctx, call); ok {
+			return result, nil
+		}
 		return gw.callRuntime(ctx).readCache.Middleware()(next)(ctx, call)
 	}
 }

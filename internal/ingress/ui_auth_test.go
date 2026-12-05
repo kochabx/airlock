@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/accounts"
+	"airlock/internal/storage/accounts"
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/broker"

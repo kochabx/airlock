@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/accounts"
+	"airlock/internal/storage/accounts"
 	"airlock/internal/broker"
 	"airlock/internal/controlplane"
 	"airlock/internal/exports"
@@ -105,7 +105,7 @@ func TestRulesReviewAndDrift(t *testing.T) {
 func TestDevelopmentModeAcceptsOnDiscovery(t *testing.T) {
 	_, path := writeConfig(t, "rules:\n  - {upstream: ops, match: [\"events_*\"], access: read, scope: upstream}\n")
 	raw, _ := os.ReadFile(path)
-	if err := os.WriteFile(path, append(raw, "approval: {store: memory}\n"...), 0o600); err != nil {
+	if err := os.WriteFile(path, append(raw, "storage: {mode: memory}\n"...), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("AIRLOCK_TEST_DESCRIPTION", "Fixture tool.")
@@ -282,7 +282,7 @@ func TestReviewRulesPruneAndSnapshot(t *testing.T) {
 
 	// Another environment: plan, then approve the snapshot.
 	cfg, _ := controlplane.Load(path)
-	cfg.Approval.Path = filepath.Join(t.TempDir(), "other.db")
+	cfg.Storage.Path = filepath.Join(t.TempDir(), "other.db")
 	cfg.Rules = append(cfg.Rules, controlplane.Rule{Upstream: "ops", Match: []string{"pods_*"}, Access: "read"})
 	store, closeStore, err := OpenReviews(t.Context(), cfg)
 	if err != nil {

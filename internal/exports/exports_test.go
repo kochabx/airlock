@@ -236,3 +236,56 @@ func TestParamLocksReferencedElsewhereRejected(t *testing.T) {
 		t.Fatalf("unrelated anyOf rejected: %v", err)
 	}
 }
+
+func TestContextArgumentsAreHiddenAndInjected(t *testing.T) {
+	schema := closed(map[string]any{"tenant": map[string]any{"type": "string"}, "user": map[string]any{"type": "string"}}, "tenant", "user")
+	catalog, err := Compile(Spec{Upstreams: map[string]bool{"test": true}, Tools: []Tool{{
+		Name: "test.read", Description: "Read", Upstream: "test", Tool: "read", Access: "read", InputSchema: schema,
+		ContextArgs: map[string]string{"tenant": "tenant", "user": "subject"},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, _ := catalog.Lookup(KindTool, "test.read")
+	properties := binding.Meta.InputSchema["properties"].(map[string]any)
+	if len(properties) != 0 {
+		t.Fatalf("context arguments exposed: %v", properties)
+	}
+	middleware := Middleware(func(context.Context) View { return catalog })
+	handler := middleware(func(_ context.Context, call *broker.Call) (*broker.Result, error) {
+		if call.Args["tenant"] != "team" || call.Args["user"] != "alice" {
+			t.Fatalf("incorrect injected arguments: %v", call.Args)
+		}
+		return &broker.Result{}, nil
+	})
+	call := &broker.Call{Kind: KindTool, Name: "test.read", RawArgs: []byte("{}"), Principal: broker.Principal{Subject: "alice", Tenant: "team"}}
+	if _, err := handler(t.Context(), call); err != nil {
+		t.Fatal(err)
+	}
+	call.RawArgs = []byte(`{"tenant":"other"}`)
+	if _, err := handler(t.Context(), call); err == nil {
+		t.Fatal("accepted caller context override")
+	}
+	if len(schema["properties"].(map[string]any)) != 2 {
+		t.Fatal("mutated original schema")
+	}
+}
+
+func TestContextArgumentsRejectRootComposition(t *testing.T) {
+	for _, keyword := range []string{"$ref", "allOf", "dependentRequired"} {
+		schema := closed(map[string]any{"tenant": map[string]any{"type": "string"}}, "tenant")
+		schema["$defs"] = map[string]any{"base": map[string]any{"type": "object"}}
+		switch keyword {
+		case "$ref":
+			schema[keyword] = "#/$defs/base"
+		case "allOf":
+			schema[keyword] = []any{map[string]any{"type": "object"}}
+		case "dependentRequired":
+			schema[keyword] = map[string]any{"other": []any{"tenant"}}
+		}
+		_, err := Compile(Spec{Upstreams: map[string]bool{"mock": true}, Tools: []Tool{{Name: "mock.read", Upstream: "mock", Tool: "read", Access: "read", InputSchema: schema, ContextArgs: map[string]string{"tenant": "tenant"}}}})
+		if err == nil || !strings.Contains(err.Error(), "contextArgs") {
+			t.Fatalf("%s: unsupported root constraint accepted: %v", keyword, err)
+		}
+	}
+}

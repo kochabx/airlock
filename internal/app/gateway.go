@@ -1,6 +1,7 @@
 package app
 
 import (
+	"airlock/internal/storage"
 	"context"
 	"errors"
 	"fmt"
@@ -10,9 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/redis/go-redis/v9"
-
-	"airlock/internal/accounts"
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/broker"
@@ -25,13 +23,13 @@ import (
 	"airlock/internal/plugin"
 	"airlock/internal/policy"
 	"airlock/internal/secrets"
+	"airlock/internal/storage/accounts"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const (
 	startupTimeout = 15 * time.Second
-	redisPrefix    = "airlock:"
 	// planExpirySweep is how often plans past their expiry are announced.
 	planExpirySweep = 30 * time.Second
 	// auditPruneSweep is how often audit events past retention are deleted.
@@ -70,20 +68,19 @@ type Gateway struct {
 	Principal broker.Principal
 	Secrets   *secrets.Broker
 	Salts     egress.SaltStore
-	Redis     *redis.Client
 	drift     connector.DriftStore
 
 	cfg controlplane.Config
-	// sql is the approval database (nil with the memory store).
-	sql *approval.SQL
+	// store is the opened storage backend.
+	store *storage.Stores
 	// Audit receives events raised outside the call pipeline (console
 	// actions, alerts); it includes AuditLog.
 	Audit audit.Sink
 	// AuditLog keeps audit events in the approval database for console
 	// search (nil with the memory store).
-	AuditLog *audit.Store
+	AuditLog *storage.AuditStore
 	// ToolReviews holds console-reviewed tool descriptors (LockConsole mode).
-	ToolReviews *exports.ReviewStore
+	ToolReviews *storage.ReviewStore
 	exports     exportsState
 	// assetEnvs are the environments named in the asset inventory.
 	assetEnvs  []string
@@ -124,8 +121,8 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 			err = errors.Join(err, gw.Close())
 		}
 	}()
-	if w := cfg.SharedStoreWarning(); w != "" {
-		logger.Warn(w)
+	if err := gw.openStorage(ctx, cfg); err != nil {
+		return nil, err
 	}
 	// Rules expand from the approved descriptors before plugins apply and
 	// the first runtime is built.
@@ -138,11 +135,6 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 		return nil, err
 	}
 	gw.plugins = plugins
-	// Redis comes first: connectors share drift marks through it from the
-	// moment they start.
-	if err := gw.setupRedis(ctx); err != nil {
-		return nil, err
-	}
 	initial, err := gw.build(ctx, applied, plugins, nil)
 	if err != nil {
 		return nil, err
@@ -158,18 +150,13 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	if err := gw.setupPolicy(ctx, plugins); err != nil {
 		return nil, err
 	}
-	if err := gw.setupState(ctx); err != nil {
+	if err := gw.setupState(); err != nil {
 		return nil, err
 	}
+	gw.AuditLog = gw.store.Audit
+	sink = audit.Sinks{sink, gw.AuditLog}
 	gw.Audit = sink
-	if gw.sql != nil {
-		if gw.AuditLog, err = audit.OpenStore(ctx, gw.sql.DB(), gw.sql.Dialect()); err != nil {
-			return nil, err
-		}
-		sink = audit.Sinks{sink, gw.AuditLog}
-		gw.Audit = sink
-		gw.alerts.Store(alertSink{sink})
-	}
+	gw.alerts.Store(alertSink{sink})
 	if err := gw.setupSecrets(); err != nil {
 		return nil, err
 	}
@@ -195,6 +182,7 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 		gw.activate(next.Value)
 		gw.published(next.Value)
 		for _, s := range gw.servers {
+			gw.configureOptimization(s, next.Value.config)
 			s.Sync(gw.promptArguments)
 		}
 		return nil
@@ -264,11 +252,12 @@ func (gw *Gateway) buildPipeline(cfg controlplane.Config, sink audit.Sink, postC
 	if err != nil {
 		return err
 	}
-	var limiter connector.Limiter = &connector.LocalLimiter{}
-	var counter connector.Counter = &connector.MemoryCounter{}
-	if gw.Redis != nil {
-		limiter = connector.RedisLimiter{Client: gw.Redis, Prefix: redisPrefix}
-		counter = connector.RedisCounter{Client: gw.Redis, Prefix: redisPrefix}
+	limiter, counter := gw.store.Limiter, gw.store.Counter
+	loopMiddleware := broker.Middleware(func(next broker.Handler) broker.Handler { return next })
+	repeatLimit := cfg.Limits.RepeatFailureLimit
+	if cfg.AgentOptimization.Enabled {
+		loopMiddleware = (&connector.AgentLoop{Traces: gw.store.LoopTraces, Limit: repeatLimit}).Middleware()
+		repeatLimit = 0
 	}
 	view := func(ctx context.Context) exports.View { return gw.callRuntime(ctx).catalog }
 	var custom []egress.CustomRule
@@ -279,7 +268,7 @@ func (gw *Gateway) buildPipeline(cfg controlplane.Config, sink audit.Sink, postC
 	if err != nil {
 		return err
 	}
-	gw.egress = egress.Processor{Limits: gw.limits, Hooks: postCall, Salts: gw.Salts, Tuning: tuning}
+	gw.egress = egress.Processor{Observe: cfg.AgentOptimization.Enabled, Limits: gw.limits, Hooks: postCall, Salts: gw.Salts, Tuning: tuning}
 	middlewares := []broker.Middleware{gw.pinRuntime, audit.TelemetryMiddleware(calls)}
 	if fr := cfg.Audit.FlightRecorder; fr != nil {
 		recorder, err := audit.StartFlightRecorder(fr.Directory, time.Duration(fr.LatencyMS)*time.Millisecond, logger)
@@ -302,8 +291,10 @@ func (gw *Gateway) buildPipeline(cfg controlplane.Config, sink audit.Sink, postC
 				Global:       cfg.Limits.Global,
 			},
 		),
-		approval.Load(gw.Plans),
+		approval.Load(gw.Plans, gw.autoExecutes),
+		loopMiddleware,
 		exports.Middleware(view),
+		broker.ReadOnlyExecutionGuard,
 		// Per-tool quotas need the resolved binding.
 		connector.QuotaMiddleware(limiter, connector.Quotas{PerTool: gw.toolRate}),
 		// Loop protection keys on the tool and its arguments.
@@ -311,7 +302,7 @@ func (gw *Gateway) buildPipeline(cfg controlplane.Config, sink audit.Sink, postC
 			counter,
 			connector.LoopLimits{
 				MaxCallsPerSession: cfg.Limits.MaxCallsPerSession,
-				RepeatFailureLimit: cfg.Limits.RepeatFailureLimit,
+				RepeatFailureLimit: repeatLimit,
 			},
 		),
 		canonicalizer.Middleware(canonicalizer.Canonicalizer{Inventory: inventory}),
@@ -323,7 +314,7 @@ func (gw *Gateway) buildPipeline(cfg controlplane.Config, sink audit.Sink, postC
 		// An active access window waives single approvals and forces forensics.
 		approval.JIT(gw.Grants, cfg.Approval.AlwaysReviewSubjects),
 		audit.ForensicsMiddleware(forensics),
-		approval.Gate(gw.Plans, audit.Intent(sink), gw.dryRun, cfg.Approval.ReviewURL, gw.logger),
+		approval.Gate(gw.Plans, audit.Intent(sink), gw.dryRun, cfg.Approval.ReviewURL, gw.logger, gw.autoExecutes),
 		egress.Middleware(gw.egress),
 		// Identical in-flight reads share one downstream request; with
 		// cacheSeconds the raw result is reused. Egress still runs per call.
@@ -340,10 +331,7 @@ func (gw *Gateway) Ready(ctx context.Context) error {
 			return err
 		}
 	}
-	if gw.Redis != nil {
-		return gw.Redis.Ping(ctx).Err()
-	}
-	return nil
+	return gw.store.Ping(ctx)
 }
 
 // Close stops background work, downstreams, hooks and stores.
@@ -389,9 +377,27 @@ func (gw *Gateway) Server(logger *slog.Logger) *ingress.Server {
 		hasWrites,
 		logger,
 	)
-	if t := gw.cfg.ToolSearch; t != nil && t.Enabled {
-		s.Search = &ingress.ToolSearch{AlwaysList: t.AlwaysList, MaxResults: t.MaxResults}
+	search := gw.cfg.ToolSearch
+	if search == nil && gw.cfg.AgentOptimization.Enabled {
+		search = &controlplane.ToolSearch{Enabled: true}
 	}
+	if t := search; t != nil && t.Enabled {
+		s.Search = &ingress.ToolSearch{AlwaysList: t.AlwaysList, MaxResults: t.MaxResults, Optimized: gw.cfg.AgentOptimization.Enabled}
+	}
+	gw.configureOptimization(s, &gw.cfg)
+	s.ArtifactAuthorize = func(ctx context.Context, call *broker.Call) error {
+		ctx = broker.WithReadOnlyExecution(ctx)
+		ctx = broker.WithReadResult(ctx, call.Name, &broker.Result{Data: map[string]any{}})
+		_, err := gw.Pipeline.Execute(ctx, call)
+		return err
+	}
+	s.CompositeEgress = gw.egress.Process
+	s.AuditMeta = func(ctx context.Context, call *broker.Call, result *broker.Result) (*broker.Result, error) {
+		handler := audit.Middleware(gw.alerts.Load().(alertSink).Sink, gw.cfg.Audit.Failure, gw.logger)(func(context.Context, *broker.Call) (*broker.Result, error) { return result, nil })
+		return handler(ctx, call)
+	}
+	s.SecurityVersion = func() string { return gw.Policy.Version() }
+	s.Sessions = gw.store.Sessions
 	s.Sync(gw.promptArguments)
 	s.OnSessionEnd = func(session string) { _ = gw.Salts.Forget(context.Background(), session) }
 	gw.servers = append(gw.servers, s)
@@ -454,4 +460,16 @@ func oauthCredentials(
 		}
 	}
 	return out, nil
+}
+
+func (gw *Gateway) configureOptimization(s *ingress.Server, cfg *controlplane.Config) {
+	if cfg == nil {
+		return
+	}
+	settings := ingress.OptimizationSettings{Enabled: cfg.AgentOptimization.Enabled, Composites: cfg.AgentOptimization.Composites, Projection: map[string][]string{}, MaxItems: map[string]int{}}
+	for _, tool := range cfg.Tools {
+		settings.Projection[tool.Name] = tool.Projection
+		settings.MaxItems[tool.Name] = tool.MaxItems
+	}
+	s.ConfigureOptimization(settings)
 }

@@ -28,7 +28,7 @@ func pipeline(store Store, decision *broker.Decision, intent func(context.Contex
 		call.ExecutionID = "42"
 		return &broker.Result{Data: map[string]any{"job_id": 42}, Trusted: true, Outcome: "submitted"}, nil
 	}
-	return broker.NewPipeline(terminal, Load(store), resolve, Gate(store, intent, nil, "", nil))
+	return broker.NewPipeline(terminal, Load(store, nil), resolve, Gate(store, intent, nil, "", nil, nil))
 }
 
 func call(name, raw string) *broker.Call {
@@ -46,7 +46,12 @@ func TestPlanApprovalExecutionAndAudit(t *testing.T) {
 	if err != nil || planned.Outcome != "planned" {
 		t.Fatalf("plan not created: %v %v", planned, err)
 	}
-	id := planned.Data.(map[string]any)["plan_id"].(string)
+	data := planned.Data.(map[string]any)
+	if data["next_action"] != "wait_for_approval" || data["execution_mode"] != "manual" ||
+		!strings.Contains(planned.Text, broker.ExecutePlanTool) || strings.Contains(planned.Text, broker.PlanStatusTool) {
+		t.Fatalf("manual approval guidance: %v %s", data, planned.Text)
+	}
+	id := data["plan_id"].(string)
 	execute := func(p *broker.Pipeline) (*broker.Result, error) {
 		return p.Execute(t.Context(), call(broker.ExecutePlanTool, `{"plan_id":"`+id+`"}`))
 	}
@@ -113,12 +118,12 @@ func TestQuorumAndDryRun(t *testing.T) {
 		return &broker.Result{Data: map[string]any{"ok": true}, Trusted: true}, nil
 	}
 	intent := func(context.Context, *broker.Call) error { return nil }
-	noPreview := broker.NewPipeline(terminal, Load(store), resolve, Gate(store, intent, nil, "", nil))
+	noPreview := broker.NewPipeline(terminal, Load(store, nil), resolve, Gate(store, intent, nil, "", nil, nil))
 	if _, err := noPreview.Execute(t.Context(), call("k8s.scale", `{}`)); err == nil {
 		t.Fatal("dryRunFirst accepted without a dry run")
 	}
 	preview := func(context.Context, *broker.Call) (string, error) { return "replicas: 2 -> 5", nil }
-	p := broker.NewPipeline(terminal, Load(store), resolve, Gate(store, intent, preview, "", nil))
+	p := broker.NewPipeline(terminal, Load(store, nil), resolve, Gate(store, intent, preview, "", nil, nil))
 	planned, err := p.Execute(t.Context(), call("k8s.scale", `{}`))
 	if err != nil {
 		t.Fatal(err)
@@ -255,8 +260,8 @@ func TestFailedExecutionKeepsCauseAndStatusIsAllowed(t *testing.T) {
 			return result, err
 		}
 	}
-	p := broker.NewPipeline(terminal, record, Load(store), resolve,
-		Gate(store, func(context.Context, *broker.Call) error { return nil }, nil, "", slog.New(slog.DiscardHandler)))
+	p := broker.NewPipeline(terminal, record, Load(store, nil), resolve,
+		Gate(store, func(context.Context, *broker.Call) error { return nil }, nil, "", slog.New(slog.DiscardHandler), nil))
 	planned, err := p.Execute(t.Context(), call("awx.deploy", `{"release":"v1"}`))
 	if err != nil {
 		t.Fatal(err)

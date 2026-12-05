@@ -1,8 +1,10 @@
 package app
 
 import (
+	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"github.com/google/jsonschema-go/jsonschema"
 	"maps"
 	"os"
 
@@ -51,7 +53,13 @@ func PluginVerifier(p controlplane.Plugins) (plugin.Verifier, error) {
 // backends, schema constraints and redaction rules applied.
 func ApplyPlugins(cfg controlplane.Config) (controlplane.Config, []plugin.Loaded, error) {
 	reserved := map[string]bool{
-		cfg.Console.SessionKey.Env(): true, cfg.Approval.EncryptionKey.Env(): true, cfg.Approval.DSN.Env(): true,
+		cfg.Console.SessionKey.Env(): true, cfg.Approval.EncryptionKey.Env(): true,
+	}
+	if pg := cfg.Storage.Postgres; pg != nil {
+		reserved[pg.DSN.Env()] = true
+	}
+	if r := cfg.Storage.Redis; r != nil {
+		reserved[r.Password.Env()] = true
 	}
 	delete(reserved, "")
 	for _, grant := range cfg.Plugins.Grant {
@@ -108,6 +116,28 @@ func ApplyPlugins(cfg controlplane.Config) (controlplane.Config, []plugin.Loaded
 }
 
 func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
+	if cfg.AgentOptimization.Enabled {
+		for _, plan := range cfg.AgentOptimization.Composites {
+			raw, err := json.Marshal(plan.InputSchema)
+			if err != nil {
+				return nil, fmt.Errorf("composite %q: invalid schema", plan.Name)
+			}
+			var schema jsonschema.Schema
+			if err := json.Unmarshal(raw, &schema); err != nil {
+				return nil, fmt.Errorf("composite %q: %w", plan.Name, err)
+			}
+			if _, err := schema.Resolve(nil); err != nil {
+				return nil, fmt.Errorf("composite %q: %w", plan.Name, err)
+			}
+		}
+		tools := map[string]broker.AccessLevel{}
+		for _, tool := range cfg.Tools {
+			tools[tool.Name] = broker.AccessLevel(tool.Access)
+		}
+		if err := broker.ValidateComposites(cfg.AgentOptimization.Composites, tools); err != nil {
+			return nil, err
+		}
+	}
 	spec := exports.Spec{Upstreams: map[string]bool{}}
 	for name := range cfg.Upstreams {
 		spec.Upstreams[name] = true
@@ -131,6 +161,10 @@ func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
 				MaxTokens:    t.MaxTokens,
 				RedactFields: t.RedactFields,
 			},
+		}
+		if cfg.AgentOptimization.Enabled {
+			tool.Optimized = true
+			tool.Aliases, tool.Keywords, tool.ContextArgs = t.Aliases, t.Keywords, t.ContextArgs
 		}
 		if r := t.Route; r != nil {
 			route := &broker.Route{Arg: r.Arg, Strip: r.Strip, Targets: map[string]broker.RouteTarget{}}

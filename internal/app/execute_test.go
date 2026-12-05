@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/accounts"
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/broker"
 	"airlock/internal/controlplane"
+	"airlock/internal/storage/accounts"
 )
 
 // TestAutoExecuteAfterApproval: with approval.autoExecute the reviewer's
@@ -22,6 +22,7 @@ import (
 func TestAutoExecuteAfterApproval(t *testing.T) {
 	t.Run("user", func(t *testing.T) { testAutoExecuteAfterApproval(t, false, false) })
 	t.Run("service", func(t *testing.T) { testAutoExecuteAfterApproval(t, true, false) })
+	t.Run("user recovery", func(t *testing.T) { testAutoExecuteAfterApproval(t, false, true) })
 	t.Run("service recovery", func(t *testing.T) { testAutoExecuteAfterApproval(t, true, true) })
 }
 
@@ -31,7 +32,7 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Approval.Store = controlplane.StoreMemory // development mode: no enrolled TOTP
+	cfg.Storage = controlplane.Storage{Mode: controlplane.StorageMemory} // development mode: no enrolled TOTP
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +46,7 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 	})
 	cfg.Approval.AutoExecute = !service
 	if service {
-		cfg.Approval.Store, cfg.Approval.Path = controlplane.StoreSQLite, filepath.Join(t.TempDir(), "plans.db")
+		cfg.Storage = controlplane.Storage{Mode: controlplane.StorageSQLite, Path: filepath.Join(t.TempDir(), "plans.db")}
 		t.Setenv("AIRLOCK_TEST_PLANS_KEY", strings.Repeat("ab", 32))
 		cfg.Approval.EncryptionKey = controlplane.SecretFromEnv("AIRLOCK_TEST_PLANS_KEY")
 		cfg.Tools[len(cfg.Tools)-1].Roles = []string{"deployer"}
@@ -98,6 +99,9 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 	}
 	data := planned.Data.(map[string]any)
 	id := data[broker.PlanIDArg].(string)
+	if data["next_action"] != "wait_for_approval" || data["execution_mode"] != "automatic" || strings.Contains(planned.Text, broker.ExecutePlanTool) {
+		t.Fatalf("automatic approval guidance: %v %s", data, planned.Text)
+	}
 	if got, want := data["review_url"], cfg.Approval.ReviewURL+"?plan="+id; got != want {
 		t.Fatalf("review link = %v, want %s", got, want)
 	}
@@ -138,7 +142,14 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 		t.Fatal(err)
 	}
 	if recoverApproved {
-		gw.runApprovedServicePlans(t.Context())
+		if s := status(); s["next_action"] != "wait_for_result" {
+			t.Fatalf("approved plan guidance: %v", s)
+		}
+		if service {
+			gw.runApprovedServicePlans(t.Context())
+		} else {
+			gw.runApprovedPlans(t.Context(), approval.Filter{State: approval.Approved, WithRequester: true})
+		}
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for status()["state"] != "succeeded" {
@@ -147,7 +158,7 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if s := status(); !strings.Contains(s["summary"].(string), "fixture result") || s["approvals"] != 1 {
+	if s := status(); !strings.Contains(s["summary"].(string), "fixture result") || s["approvals"] != 1 || s["next_action"] != "done" {
 		t.Fatalf("status after execution: %v", s)
 	}
 	again, err := run(broker.ExecutePlanTool, `{"plan_id":"`+id+`"}`)

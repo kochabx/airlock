@@ -3,6 +3,7 @@ package controlplane
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -35,10 +36,10 @@ func TestProductionProfileBoundaries(t *testing.T) {
 			if cfg.Environment != "production" || cfg.TLS == nil || !cfg.TLS.RequireDownstreamTLS || cfg.Listen == cfg.AdminListen {
 				t.Fatal("profile must isolate management and require TLS")
 			}
-			if cfg.Approval.Store != StorePostgres || !cfg.Approval.RequireEncryption || cfg.Approval.EncryptionKey.IsZero() || cfg.Console.SessionKey.IsZero() {
+			if cfg.Storage.Mode != StoragePostgres || cfg.Storage.Postgres == nil || !cfg.Approval.RequireEncryption || cfg.Approval.EncryptionKey.IsZero() || cfg.Console.SessionKey.IsZero() {
 				t.Fatal("profile must persist and encrypt shared identity/approval state")
 			}
-			if cfg.Redis == nil || !cfg.Redis.TLS || cfg.Redis.Password.IsZero() {
+			if r := cfg.Storage.Redis; r == nil || !r.TLS || r.Password.IsZero() {
 				t.Fatal("profile must use authenticated TLS Redis")
 			}
 			for _, rule := range cfg.Rules {
@@ -82,7 +83,7 @@ func TestDeploymentConfigsLoad(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.Approval.Store != StorePostgres || cfg.Approval.EncryptionKey.IsZero() || cfg.Console.SessionKey.IsZero() {
+			if cfg.Storage.Mode != StoragePostgres || cfg.Approval.EncryptionKey.IsZero() || cfg.Console.SessionKey.IsZero() {
 				t.Fatal("deployment must configure persistent accounts, TOTP encryption and console sessions")
 			}
 		})
@@ -142,20 +143,20 @@ func TestRedisTLSRules(t *testing.T) {
 		redis string
 		ok    bool
 	}{
-		"tls with mtls":       {"redis:\n  address: r.internal:6379\n  tls: true\n  caFile: ca.pem\n  certFile: c.pem\n  keyFile: k.pem\n", true},
-		"cert without key":    {"redis:\n  address: r.internal:6379\n  tls: true\n  certFile: c.pem\n", false},
-		"files without tls":   {"redis:\n  address: r.internal:6379\n  caFile: ca.pem\n", false},
-		"plain redis allowed": {"redis:\n  address: r.internal:6379\n", true},
+		"tls with mtls":       {"  redis:\n    address: r.internal:6379\n    tls: true\n    caFile: ca.pem\n    certFile: c.pem\n    keyFile: k.pem\n", true},
+		"cert without key":    {"  redis:\n    address: r.internal:6379\n    tls: true\n    certFile: c.pem\n", false},
+		"files without tls":   {"  redis:\n    address: r.internal:6379\n    caFile: ca.pem\n", false},
+		"plain redis allowed": {"  redis:\n    address: r.internal:6379\n", true},
 	} {
 		t.Setenv("AIRLOCK_TEST_DSN", "postgres://db/airlock")
-		pg := "approval: {store: postgres, dsn: '${AIRLOCK_TEST_DSN}'}\n"
+		pg := "storage:\n  mode: postgres\n  postgres: {dsn: '${AIRLOCK_TEST_DSN}'}\n"
 		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + pg + c.redis, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 		cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
 		if (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", name, err)
 		}
-		if err == nil && cfg.Redis.CAFile != "" && cfg.Redis.CAFile != filepath.Join(dir, "ca.pem") {
-			t.Errorf("%s: caFile not resolved: %s", name, cfg.Redis.CAFile)
+		if err == nil && cfg.Storage.Redis.CAFile != "" && cfg.Storage.Redis.CAFile != filepath.Join(dir, "ca.pem") {
+			t.Errorf("%s: caFile not resolved: %s", name, cfg.Storage.Redis.CAFile)
 		}
 	}
 }
@@ -197,7 +198,7 @@ const oidcGroups = "oidc:\n  issuer: https://idp.example\n  audience: airlock\n 
 	"  groups:\n    ops: {roles: [sre]}\n"
 
 // sqliteStore satisfies HTTP mode's persistent account store.
-const sqliteStore = "approval: {store: sqlite, path: plans.db}\n"
+const sqliteStore = "storage: {mode: sqlite, path: plans.db}\n"
 
 func TestConsoleSSOSettings(t *testing.T) {
 	const base = oidcGroups
@@ -304,5 +305,32 @@ func TestToolSearchSettings(t *testing.T) {
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", name, err)
 		}
+	}
+}
+
+func TestProductionSharedReadLimits(t *testing.T) {
+	cfg, err := Load(filepath.Join("..", "..", "examples", "production", "airlock.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string]struct {
+		scope             string
+		concurrency, rate int
+	}{"k8s": {"namespace", 8, 5}, "prometheus": {"upstream", 4, 2}}
+	seen := map[string]bool{}
+	for _, rule := range cfg.Rules {
+		want, ok := expected[rule.Upstream]
+		if !ok {
+			continue
+		}
+		seen[rule.Upstream] = true
+		if rule.Timeout != 20 || rule.Retries != 1 || rule.MaxBytes != 262144 || rule.MaxLines != 300 ||
+			rule.Access != "read" || !slices.Equal(rule.Roles, []string{"observer", "sre"}) ||
+			rule.Scope != want.scope || rule.Concurrency != want.concurrency || rule.Rate != want.rate {
+			t.Errorf("unexpected %s rule: %+v", rule.Upstream, rule)
+		}
+	}
+	if len(seen) != len(expected) {
+		t.Fatalf("missing rules: %v", seen)
 	}
 }

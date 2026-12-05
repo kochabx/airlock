@@ -1,8 +1,9 @@
 package app
 
 import (
+	"airlock/internal/storage"
+	"airlock/internal/storage/sqldb"
 	"context"
-	"database/sql"
 	"io"
 	"log/slog"
 	"net/http"
@@ -11,7 +12,6 @@ import (
 	"time"
 
 	"airlock/internal/controlplane"
-	"airlock/internal/exports"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -35,13 +35,12 @@ func slowUpstream(t *testing.T, delay time.Duration) string {
 // discoverTime runs one discovery over n slow upstreams and returns how long
 // it took and how many descriptors it recorded.
 func discoverTime(t *testing.T, n int) (time.Duration, int) {
-	db, err := sql.Open("sqlite", ":memory:")
+	db, err := sqldb.OpenSQLite(t.Context(), ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	db.SetMaxOpenConns(1)
-	store, err := exports.OpenReviews(t.Context(), db, "sqlite")
+	store, err := storage.OpenReviews(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}

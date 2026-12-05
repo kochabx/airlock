@@ -1,10 +1,11 @@
-package connector
+package storage
 
 import (
 	"context"
 	"encoding/json/v2"
 	"errors"
 
+	"airlock/internal/connector"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -19,7 +20,7 @@ type RedisDrift struct {
 func (r RedisDrift) key(server string) string { return r.Prefix + "drift:upstream:" + server }
 func (r RedisDrift) channel() string          { return r.Prefix + "drift" }
 
-func (r RedisDrift) Report(ctx context.Context, mark DriftMark) error {
+func (r RedisDrift) Report(ctx context.Context, mark connector.DriftMark) error {
 	raw, err := json.Marshal(mark)
 	if err != nil {
 		return err
@@ -31,14 +32,14 @@ func (r RedisDrift) Report(ctx context.Context, mark DriftMark) error {
 	return err
 }
 
-func (r RedisDrift) Marks(ctx context.Context, server string) ([]DriftMark, error) {
+func (r RedisDrift) Marks(ctx context.Context, server string) ([]connector.DriftMark, error) {
 	values, err := r.Client.HGetAll(ctx, r.key(server)).Result()
 	if err != nil {
 		return nil, err
 	}
-	var out []DriftMark
+	var out []connector.DriftMark
 	for _, raw := range values {
-		var mark DriftMark
+		var mark connector.DriftMark
 		if err := json.Unmarshal([]byte(raw), &mark); err != nil {
 			return nil, err
 		}
@@ -51,7 +52,7 @@ func (r RedisDrift) Clear(ctx context.Context, server string) error {
 	return r.Client.Del(ctx, r.key(server)).Err()
 }
 
-func (r RedisDrift) Watch(ctx context.Context, f func(DriftMark)) error {
+func (r RedisDrift) Watch(ctx context.Context, f func(connector.DriftMark)) error {
 	sub := r.Client.Subscribe(ctx, r.channel())
 	defer sub.Close()
 	if _, err := sub.Receive(ctx); err != nil {
@@ -69,7 +70,7 @@ func (r RedisDrift) Watch(ctx context.Context, f func(DriftMark)) error {
 			if !ok {
 				return nil
 			}
-			var mark DriftMark
+			var mark connector.DriftMark
 			if json.Unmarshal([]byte(msg.Payload), &mark) == nil {
 				f(mark)
 			}

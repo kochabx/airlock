@@ -15,16 +15,17 @@ import (
 func (gw *Gateway) Desk() approval.Desk {
 	desk := approval.Desk{Store: gw.Plans, TOTP: gw.TOTP}
 	desk.OnApproved = func(ctx context.Context, id string) {
-		if gw.cfg.Approval.AutoExecute {
-			gw.ExecuteApproved(id)
-			return
-		}
 		plan, err := gw.Plans.Get(ctx, id)
-		if err == nil && plan.Requester != nil && plan.Requester.AccountKind == broker.AccountKindService {
+		if err == nil && gw.autoExecutes(plan) {
 			gw.ExecuteApproved(id)
 		}
 	}
 	return desk
+}
+
+func (gw *Gateway) autoExecutes(plan approval.Plan) bool {
+	return plan.Requester != nil && (gw.cfg.Approval.AutoExecute ||
+		plan.Requester.AccountKind == broker.AccountKindService)
 }
 
 // GrantDesk issues and revokes JIT access windows.
@@ -107,7 +108,7 @@ func (gw *Gateway) executePlan(ctx context.Context, planID string) error {
 		// A failure after the claim already left the plan Unknown (the
 		// downstream may have acted). Before the claim nothing ran: a
 		// transient refusal (rate limit, change window, backend down) keeps
-		// the plan approved so the agent can execute it later; anything else
+		// the plan approved for the recovery worker; anything else
 		// fails it with the agent-facing explanation.
 		if broker.Outcome(nil, err) == broker.OutcomeLaunchUnknown {
 			return nil // claimed and left Unknown; the gate logged the cause
@@ -124,15 +125,19 @@ func (gw *Gateway) executePlan(ctx context.Context, planID string) error {
 	return nil
 }
 
-const servicePlanPollInterval = 15 * time.Second
+const approvedPlanPollInterval = 15 * time.Second
 
-// resumeServicePlans recovers approved plans after a restart. The plan store's
+// resumeApprovedPlans recovers approved plans after a restart. The plan store's
 // atomic claim also coordinates this worker with callbacks and other replicas.
-func (gw *Gateway) resumeServicePlans(ctx context.Context) {
-	ticker := time.NewTicker(servicePlanPollInterval)
+func (gw *Gateway) resumeApprovedPlans(ctx context.Context) {
+	ticker := time.NewTicker(approvedPlanPollInterval)
 	defer ticker.Stop()
 	for {
-		gw.runApprovedServicePlans(ctx)
+		if gw.cfg.Approval.AutoExecute {
+			gw.runApprovedPlans(ctx, approval.Filter{State: approval.Approved, WithRequester: true, Limit: 200})
+		} else {
+			gw.runApprovedServicePlans(ctx)
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -154,17 +159,23 @@ func (gw *Gateway) runApprovedServicePlans(ctx context.Context) {
 		if user.Kind != broker.AccountKindService {
 			continue
 		}
-		plans, err := gw.Plans.List(ctx, approval.Filter{State: approval.Approved, Owner: user.Username, Limit: 200})
-		if err != nil {
-			gw.logger.Warn("approved service plan scan failed", "subject", user.Username, "error", err)
-			continue
+		gw.runApprovedPlans(ctx, approval.Filter{State: approval.Approved, Owner: user.Username, Limit: 200})
+	}
+}
+
+func (gw *Gateway) runApprovedPlans(ctx context.Context, filter approval.Filter) {
+	plans, err := gw.Plans.List(ctx, filter)
+	if err != nil {
+		gw.logger.Warn("approved plan scan failed", "subject", filter.Owner, "error", err)
+		return
+	}
+	for _, plan := range plans {
+		if ctx.Err() != nil {
+			return
 		}
-		for _, plan := range plans {
-			if ctx.Err() != nil {
-				return
-			}
+		if gw.autoExecutes(plan) {
 			if err := gw.executePlan(ctx, plan.ID); err != nil {
-				gw.logger.Warn("approved service plan execution failed", "plan_id", plan.ID, "error", err)
+				gw.logger.Warn("approved plan execution failed", "plan_id", plan.ID, "error", err)
 			}
 		}
 	}

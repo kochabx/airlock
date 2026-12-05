@@ -51,18 +51,20 @@ config:
       stderr: true
       failure: block
       hashChain: true
+    storage:
+      mode: postgres
+      postgres:
+        dsn: "${AIRLOCK_PLANS_DSN}"
+      redis:
+        address: redis.airlock-data.svc.cluster.local:6379
+        password: "${AIRLOCK_REDIS_PASSWORD}"
+        tls: true
+        caFile: /etc/airlock-trust/ca.crt
     approval:
-      store: postgres
-      dsn: "${AIRLOCK_PLANS_DSN}"
       encryptionKey: "${AIRLOCK_PLANS_KEY}"
       requireEncryption: true
       reconcileSeconds: 60
       autoExecute: false
-    redis:
-      address: redis.airlock-data.svc.cluster.local:6379
-      password: "${AIRLOCK_REDIS_PASSWORD}"
-      tls: true
-      caFile: /etc/airlock-trust/ca.crt
     limits:
       perPrincipal: 10
       perTenant: 30

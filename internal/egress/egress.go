@@ -7,6 +7,9 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 	"strconv"
 	"strings"
 	"unicode"
@@ -44,10 +47,13 @@ type Limits struct {
 }
 
 // Processor is the egress enforcement point. It implements broker.EgressProcessor.
+var responseBytes, _ = otel.Meter("airlock/egress").Int64Histogram("airlock.egress.response.bytes")
+
 type Processor struct {
-	Limits func(ctx context.Context, kind, name string) Limits
-	Hooks  []PostCallHook
-	Salts  SaltStore
+	Observe bool
+	Limits  func(ctx context.Context, kind, name string) Limits
+	Hooks   []PostCallHook
+	Salts   SaltStore
 	// Tuning adds operator rules and allowKeys (nil: built-ins only).
 	Tuning *Tuning
 }
@@ -132,6 +138,17 @@ func (p Processor) ScrubProgress(ctx context.Context, call *broker.Call, message
 }
 
 func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.Result) (*broker.Result, error) {
+	if p.Observe {
+		bytes := 0
+		for _, part := range raw.Content {
+			bytes += len(part)
+		}
+		if raw.Data != nil {
+			encoded, _ := jsonMarshal(raw.Data)
+			bytes += len(encoded)
+		}
+		responseBytes.Record(ctx, int64(bytes), metric.WithAttributes(attribute.String("phase", "raw")))
+	}
 	if raw.Trusted {
 		return raw, nil
 	}
@@ -219,6 +236,9 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 		}
 	}
 	text, _ := jsonMarshal(envelope)
+	if p.Observe {
+		responseBytes.Record(ctx, int64(len(text)), metric.WithAttributes(attribute.String("phase", "returned")))
+	}
 	return &broker.Result{
 		Data:              envelope,
 		Text:              text,

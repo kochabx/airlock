@@ -24,7 +24,7 @@ func TestJITWindowEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Approval.Store = controlplane.StoreMemory // development mode: no enrolled TOTP
+	cfg.Storage = controlplane.Storage{Mode: controlplane.StorageMemory} // development mode: no enrolled TOTP
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

@@ -1,0 +1,243 @@
+package ingress
+
+import (
+	"context"
+	"encoding/json/v2"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+
+	"airlock/internal/broker"
+	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func pointer(root any, path string) (any, error) {
+	if path == "" {
+		return root, nil
+	}
+	if !strings.HasPrefix(path, "/") {
+		return nil, fmt.Errorf("JSON pointer must start with /")
+	}
+	for _, part := range strings.Split(path[1:], "/") {
+		part = strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")
+		switch value := root.(type) {
+		case map[string]any:
+			var ok bool
+			root, ok = value[part]
+			if !ok {
+				return nil, fmt.Errorf("pointer field unavailable")
+			}
+		case []any:
+			i, err := strconv.Atoi(part)
+			if err != nil || i < 0 || i >= len(value) {
+				return nil, fmt.Errorf("pointer index unavailable")
+			}
+			root = value[i]
+		default:
+			return nil, fmt.Errorf("pointer traverses scalar")
+		}
+	}
+	return root, nil
+}
+
+// A reference is an object containing only $ref, addressed under /input or /steps.
+func render(value any, root map[string]any) (any, error) {
+	switch value := value.(type) {
+	case map[string]any:
+		if ref, ok := value["$ref"].(string); ok && len(value) == 1 {
+			return pointer(root, ref)
+		}
+		out := map[string]any{}
+		for key, item := range value {
+			v, err := render(item, root)
+			if err != nil {
+				return nil, err
+			}
+			out[key] = v
+		}
+		return out, nil
+	case []any:
+		out := make([]any, len(value))
+		for i, item := range value {
+			v, err := render(item, root)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = v
+		}
+		return out, nil
+	default:
+		return value, nil
+	}
+}
+
+func (s *Server) compositeVisible(ctx context.Context, p broker.Principal, plan broker.Composite) bool {
+	for _, step := range plan.Steps {
+		binding, err := s.current().Resolve(ctx, p, broker.KindTool, step.Tool)
+		if err != nil || binding.Access != broker.AccessRead {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) executeComposite(ctx context.Context, request *mcp.CallToolRequest, plan broker.Composite) *mcp.CallToolResult {
+	if !s.compositeVisible(ctx, s.principal(request), plan) {
+		return toolError("composite unavailable for this caller")
+	}
+	var input map[string]any
+	rawInput := request.Params.Arguments
+	if len(rawInput) == 0 {
+		rawInput = []byte("{}")
+	}
+	if json.Unmarshal(rawInput, &input) != nil || input == nil {
+		return toolError("arguments must be an object")
+	}
+	raw, _ := json.Marshal(plan.InputSchema)
+	var schema jsonschema.Schema
+	if json.Unmarshal(raw, &schema) != nil {
+		return toolError("invalid composite schema")
+	}
+	resolved, err := schema.Resolve(nil)
+	if err != nil || resolved.Validate(input) != nil {
+		return toolError("arguments must match the composite input schema")
+	}
+	ctx = broker.WithReadOnlyExecution(context.WithValue(ctx, compositeParentKey{}, plan.Name))
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	results := map[string]any{}
+	signals := map[string]chan struct{}{}
+	for _, step := range plan.Steps {
+		signals[step.ID] = make(chan struct{})
+	}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	failures := map[string]any{}
+	semaphore := make(chan struct{}, 4)
+	for _, step := range plan.Steps {
+		wg.Go(func() {
+			defer close(signals[step.ID])
+			for _, dep := range step.DependsOn {
+				signal, ok := signals[dep]
+				if !ok {
+					mu.Lock()
+					failures[step.ID] = "unknown dependency"
+					mu.Unlock()
+					cancel()
+					return
+				}
+				select {
+				case <-signal:
+				case <-ctx.Done():
+					return
+				}
+			}
+			select {
+			case semaphore <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-semaphore }()
+			if ctx.Err() != nil {
+				return
+			}
+			mu.Lock()
+			template := step.Arguments
+			if template == nil {
+				template = map[string]any{}
+			}
+			args, renderErr := render(template, map[string]any{"input": input, "steps": results})
+			mu.Unlock()
+			if renderErr != nil {
+				mu.Lock()
+				failures[step.ID] = "invalid step reference"
+				mu.Unlock()
+				cancel()
+				return
+			}
+			encoded, marshalErr := json.Marshal(args)
+			if marshalErr != nil {
+				mu.Lock()
+				failures[step.ID] = "invalid step arguments"
+				mu.Unlock()
+				cancel()
+				return
+			}
+			child := *request
+			params := *request.Params
+			params.Name = step.Tool
+			params.Arguments = encoded
+			child.Params = &params
+			result, callErr := s.callTool(ctx, &child)
+			mu.Lock()
+			defer mu.Unlock()
+			if callErr != nil || result == nil || result.IsError {
+				failure := any("step failed; inspect arguments and tool permissions")
+				if result != nil && result.StructuredContent != nil {
+					failure = result.StructuredContent
+				}
+				failures[step.ID] = failure
+				cancel()
+				return
+			}
+			var data any = result.StructuredContent
+			if data == nil {
+				data = result.Content
+			}
+			encoded, _ = json.Marshal(data)
+			_ = json.Unmarshal(encoded, &data)
+			if envelope, ok := data.(map[string]any); ok && envelope["kind"] == "untrusted_tool_output" {
+				if text, ok := envelope["data"].(string); ok {
+					var parsed any
+					if json.Unmarshal([]byte(text), &parsed) == nil {
+						copied := map[string]any{}
+						for key, value := range envelope {
+							copied[key] = value
+						}
+						copied["data"] = parsed
+						data = copied
+					}
+				}
+			}
+			results[step.ID] = data
+		})
+	}
+	wg.Wait()
+	if len(failures) > 0 {
+		return jsonToolResult(map[string]any{"error": "composite_step_failed", "steps": failures}, true)
+	}
+	if ctx.Err() != nil {
+		return toolError("composite canceled")
+	}
+
+	output := any(results)
+	if plan.Output != nil {
+		output, err = render(plan.Output, map[string]any{"input": input, "steps": results})
+		if err != nil {
+			return toolError("composite output reference unavailable")
+		}
+	}
+	if s.CompositeEgress != nil {
+		call := s.newCall(request, "", broker.KindTool, plan.Name, nil)
+		call.Binding = broker.BindingMeta{Name: plan.Name, Access: broker.AccessRead}
+		call.Decision.Obligations.RedactProfile = "strict"
+		result, err := s.CompositeEgress(ctx, call, &broker.Result{Data: map[string]any{"result": output}})
+		if err != nil {
+			return explainedError(broker.Explain(call, err))
+		}
+		return toolResult(result)
+	}
+	encoded, _ := json.Marshal(output)
+	if len(encoded) > 65536 {
+		return toolError("composite output exceeds budget; narrow the inputs")
+	}
+	return jsonToolResult(map[string]any{"result": output}, false)
+}
+
+func jsonToolResult(data map[string]any, failed bool) *mcp.CallToolResult {
+	raw, _ := json.Marshal(data)
+	return &mcp.CallToolResult{IsError: failed, StructuredContent: data, Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}
+}

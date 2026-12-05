@@ -1,20 +1,20 @@
 package approval
 
 import (
-	"database/sql"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"airlock/internal/storage/sqldb"
 )
 
 func sealedStore(t *testing.T, driver, dsn, key string, require bool) *SQL {
 	t.Helper()
-	s, err := OpenSQL(t.Context(), driver, dsn)
+	s, err := openTestSQL(t, driver, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { s.Close() })
 	var sealer *Sealer
 	if key != "" {
 		if sealer, err = ParseEncryptionKey(key); err != nil {
@@ -27,10 +27,10 @@ func sealedStore(t *testing.T, driver, dsn, key string, require bool) *SQL {
 	return s
 }
 
-func rawDocument(t *testing.T, db *sql.DB, q func(string) string, id string) string {
+func rawDocument(t *testing.T, db *sqldb.DB, id string) string {
 	t.Helper()
 	var doc string
-	if err := db.QueryRow(q(`SELECT document FROM airlock_plans WHERE id = $1`), id).Scan(&doc); err != nil {
+	if err := db.QueryRow(db.Rebind(`SELECT document FROM airlock_plans WHERE id = $1`), id).Scan(&doc); err != nil {
 		t.Fatal(err)
 	}
 	return doc
@@ -38,7 +38,7 @@ func rawDocument(t *testing.T, db *sql.DB, q func(string) string, id string) str
 
 func setDocument(t *testing.T, s *SQL, id, doc string) {
 	t.Helper()
-	if _, err := s.db.Exec(s.q(`UPDATE airlock_plans SET document = $1 WHERE id = $2`), doc, id); err != nil {
+	if _, err := s.db.Exec(s.db.Rebind(`UPDATE airlock_plans SET document = $1 WHERE id = $2`), doc, id); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -60,7 +60,7 @@ func testEncryptedDocuments(t *testing.T, driver, dsn string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	docA := rawDocument(t, s.db, s.q, a.ID)
+	docA := rawDocument(t, s.db, a.ID)
 	if !strings.HasPrefix(docA, sealPrefix) || strings.Contains(docA, "hunter2") || strings.Contains(docA, "db.migrate") || strings.Contains(docA, "agent") {
 		t.Fatalf("document not encrypted at rest: %.80s", docA)
 	}
@@ -80,7 +80,7 @@ func testEncryptedDocuments(t *testing.T, driver, dsn string) {
 		t.Fatal("tampered document opened")
 	}
 	// Moving plan B's document onto plan A fails the plan-ID binding (AAD).
-	setDocument(t, s, a.ID, rawDocument(t, s.db, s.q, b.ID))
+	setDocument(t, s, a.ID, rawDocument(t, s.db, b.ID))
 	if _, err := s.Get(t.Context(), a.ID); err == nil {
 		t.Fatal("document moved to another plan opened")
 	}
@@ -122,7 +122,7 @@ func TestPlaintextDocumentsAndRequireEncryption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc := rawDocument(t, plain.db, plain.q, old.ID); !strings.HasPrefix(doc, "{") {
+	if doc := rawDocument(t, plain.db, old.ID); !strings.HasPrefix(doc, "{") {
 		t.Fatalf("development store should keep JSON: %.40s", doc)
 	}
 	// A configured key requires sealed documents regardless of requireEncryption.
@@ -134,7 +134,7 @@ func TestPlaintextDocumentsAndRequireEncryption(t *testing.T) {
 		t.Fatal("plan without NeedsApproval was approved")
 	}
 	fresh, _ := keyed.Create(t.Context(), Plan{Owner: "agent", Expires: time.Now().Add(time.Hour)})
-	if doc := rawDocument(t, keyed.db, keyed.q, fresh.ID); !strings.HasPrefix(doc, sealPrefix) {
+	if doc := rawDocument(t, keyed.db, fresh.ID); !strings.HasPrefix(doc, sealPrefix) {
 		t.Fatal("new document not encrypted once a key is set")
 	}
 	// requireEncryption refuses plaintext documents and a missing key.
@@ -142,11 +142,10 @@ func TestPlaintextDocumentsAndRequireEncryption(t *testing.T) {
 	if _, err := strict.Get(t.Context(), old.ID); err == nil {
 		t.Fatal("plaintext document accepted under requireEncryption")
 	}
-	s, err := OpenSQL(t.Context(), "sqlite", path)
+	s, err := openTestSQL(t, "sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
 	if err := s.Encrypt(nil, true); err == nil {
 		t.Fatal("requireEncryption without a key accepted")
 	}

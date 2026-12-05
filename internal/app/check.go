@@ -1,9 +1,9 @@
 package app
 
 import (
+	"airlock/internal/storage"
 	"context"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -16,7 +16,6 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"airlock/internal/accounts"
 	"airlock/internal/approval"
 	"airlock/internal/broker"
 	"airlock/internal/connector"
@@ -25,8 +24,8 @@ import (
 	"airlock/internal/exports"
 	"airlock/internal/policy"
 	"airlock/internal/secrets"
-
-	"github.com/redis/go-redis/v9"
+	"airlock/internal/storage/accounts"
+	"airlock/internal/storage/sqldb"
 )
 
 // Check statuses. Only fail makes check exit non-zero.
@@ -111,13 +110,15 @@ func (d *checker) environment() {
 	cfg := d.cfg
 	vars := map[string]string{
 		cfg.Console.SessionKey.Env(): "console.sessionKey",
-		cfg.Approval.DSN.Env():       "approval.dsn",
+	}
+	if pg := cfg.Storage.Postgres; pg != nil {
+		vars[pg.DSN.Env()] = "storage.postgres.dsn"
 	}
 	if cfg.Metrics != nil {
 		vars[cfg.Metrics.Token.Env()] = "metrics.token"
 	}
-	if cfg.Redis != nil {
-		vars[cfg.Redis.Password.Env()] = "redis.password"
+	if r := cfg.Storage.Redis; r != nil {
+		vars[r.Password.Env()] = "storage.redis.password"
 	}
 	if cfg.Audit.ClickHouse != nil {
 		vars[cfg.Audit.ClickHouse.Password.Env()] = "audit.clickhouse.password"
@@ -140,9 +141,6 @@ func (d *checker) environment() {
 		vars[name] = "secrets.env." + alias
 	}
 	delete(vars, "")
-	if cfg.Approval.Store != controlplane.StorePostgres {
-		delete(vars, cfg.Approval.DSN.Env())
-	}
 	if len(vars) == 0 {
 		d.add("env", checkSkip, "no environment variables referenced", "")
 		return
@@ -187,8 +185,8 @@ func (d *checker) files() {
 		prefix := "upstreams." + name
 		read[prefix+".caFile"], read[prefix+".certFile"], read[prefix+".keyFile"] = b.CAFile, b.CertFile, b.KeyFile
 	}
-	if r := cfg.Redis; r != nil {
-		read["redis.caFile"], read["redis.certFile"], read["redis.keyFile"] = r.CAFile, r.CertFile, r.KeyFile
+	if r := cfg.Storage.Redis; r != nil {
+		read["storage.redis.caFile"], read["storage.redis.certFile"], read["storage.redis.keyFile"] = r.CAFile, r.CertFile, r.KeyFile
 	}
 	for _, key := range slices.Sorted(maps.Keys(read)) {
 		p := resolve(read[key])
@@ -211,13 +209,13 @@ func (d *checker) files() {
 		"logFile":             resolve(cfg.LogFile),
 		"audit.forensicsFile": resolve(cfg.Audit.ForensicsFile),
 	}
-	if cfg.Approval.Store == controlplane.StoreSQLite {
-		write["approval.path"] = resolve(cfg.Approval.Path)
+	if cfg.Storage.Mode == controlplane.StorageSQLite {
+		write["storage.path"] = resolve(cfg.Storage.Path)
 	}
 	for _, key := range slices.Sorted(maps.Keys(write)) {
 		if p := write[key]; p != "" {
 			dir := filepath.Dir(p)
-			if key == "approval.path" {
+			if key == "storage.path" {
 				dir = existingAncestor(dir) // the gateway creates the state directory
 			}
 			d.result(
@@ -260,13 +258,13 @@ func (d *checker) transport() {
 		)
 	}
 	d.managementPlane()
-	if r := d.cfg.Redis; r != nil && !r.TLS {
+	if r := d.cfg.Storage.Redis; r != nil && !r.TLS {
 		if host, _, _ := net.SplitHostPort(r.Address); !controlplane.Loopback(host) {
 			d.add(
 				"transport redis",
 				checkWarn,
 				"plaintext connection to "+r.Address,
-				"Set redis.tls (and caFile/certFile/keyFile for mTLS).",
+				"Set storage.redis.tls (and caFile/certFile/keyFile for mTLS).",
 			)
 		}
 	}
@@ -546,8 +544,8 @@ func connectOnly(ctx context.Context, settings controlplane.Upstream) error {
 
 // accounts reports whether the first administrator exists and whether
 // TOTP keys are encrypted at rest.
-func (d *checker) accounts(ctx context.Context, db *approval.SQL) {
-	store, err := accounts.Open(ctx, db.DB(), db.Dialect(), nil)
+func (d *checker) accounts(ctx context.Context, db *sqldb.DB) {
+	store, err := accounts.Open(ctx, db, nil)
 	if err != nil {
 		d.add("accounts", checkFail, err.Error(), "Check that the database user may create tables.")
 		return
@@ -555,7 +553,7 @@ func (d *checker) accounts(ctx context.Context, db *approval.SQL) {
 	need, err := store.NeedsSetup(ctx)
 	switch {
 	case err != nil:
-		d.add("accounts", checkFail, err.Error(), "Check the approval database.")
+		d.add("accounts", checkFail, err.Error(), "Check the storage database.")
 	case need:
 		d.add(
 			"accounts",
@@ -577,65 +575,59 @@ func (d *checker) accounts(ctx context.Context, db *approval.SQL) {
 	}
 }
 
-// state checks the plan store and Redis.
+// state checks the storage database and Redis.
 func (d *checker) state(ctx context.Context) {
 	cfg := d.cfg
 	sctx, cancel := context.WithTimeout(ctx, checkStoreTimeout)
 	defer cancel()
-	switch cfg.Approval.Store {
-	case "", controlplane.StoreMemory:
-		detail := "in-memory development mode: plans are lost on restart"
+	st := cfg.Storage
+	if st.Mode == controlplane.StorageMemory {
+		detail := "in-memory development mode: plans are lost on restart and there are no user accounts"
 		if len(cfg.Rules) > 0 {
 			detail += "; rule tools are exposed without review"
 		}
-		d.add("approval store", checkWarn, detail, "Use sqlite (the default) or postgres outside development.")
-	case controlplane.StoreSQLite, controlplane.StorePostgres:
-		driver, dsn := approval.DriverSQLite, cfg.Approval.Path
-		if cfg.Approval.Store == controlplane.StoreSQLite && dsn != "" {
-			_ = os.MkdirAll(filepath.Dir(dsn), 0o700)
+		d.add("storage", checkWarn, detail, "Use storage.mode sqlite (one replica) or postgres (several) outside development.")
+		return
+	}
+	db, err := storage.OpenDB(sctx, st)
+	if err == nil {
+		if _, err = approval.OpenSQL(sctx, db); err != nil {
+			db.Close()
 		}
-		if cfg.Approval.Store == controlplane.StorePostgres {
-			driver, dsn = approval.DriverPostgres, cfg.Approval.DSN.RevealOrEmpty()
+	}
+	what := "sqlite " + st.Path
+	if st.Mode == controlplane.StoragePostgres {
+		what = "postgres"
+	}
+	d.result(
+		"storage",
+		err,
+		what+" reachable and migrated",
+		"Check storage.path / storage.postgres.dsn and that the database accepts connections.",
+	)
+	if err == nil {
+		if cfg.Listen != "" {
+			d.accounts(sctx, db)
 		}
-		var err error
-		var s *approval.SQL
-		if dsn == "" {
-			err = errors.New("no DSN")
-		} else {
-			s, err = approval.OpenSQL(sctx, driver, dsn)
+		if len(cfg.Rules) > 0 {
+			d.reviews(sctx, db)
 		}
-		d.result(
-			"approval store",
-			err,
-			cfg.Approval.Store+" reachable and migrated",
-			"Check approval.path / approval.dsn and that the database accepts connections.",
-		)
+		_ = db.Close()
+	}
+	if r := st.Redis; r != nil {
+		client, err := storage.ConnectRedis(sctx, r, checkStoreTimeout)
 		if err == nil {
-			if cfg.Listen != "" {
-				d.accounts(sctx, s)
-			}
-			if len(cfg.Rules) > 0 {
-				d.reviews(sctx, s)
-			}
-			_ = s.Close()
+			client.Close()
 		}
-	}
-	if w := cfg.SharedStoreWarning(); w != "" {
-		d.add("replicas", checkWarn, w, "Set approval.store: postgres before running more than one replica.")
-	}
-	if r := cfg.Redis; r != nil {
-		client := redis.NewClient(&redis.Options{Addr: r.Address, Password: r.Password.RevealOrEmpty(), DB: r.DB})
-		err := client.Ping(sctx).Err()
-		client.Close()
-		d.result("redis", err, r.Address+" reachable", "Check redis.address, redis.password and network access.")
+		d.result("redis", err, r.Address+" reachable", "Check storage.redis address, password, TLS and network access.")
 	}
 }
 
 // reviews reports how many rule-matched tools are approved and waiting.
-func (d *checker) reviews(ctx context.Context, s *approval.SQL) {
-	store, err := exports.OpenReviews(ctx, s.DB(), s.Dialect())
+func (d *checker) reviews(ctx context.Context, db *sqldb.DB) {
+	store, err := storage.OpenReviews(ctx, db)
 	if err != nil {
-		d.add("tool review", checkFail, err.Error(), "Check that the approval database accepts schema changes.")
+		d.add("tool review", checkFail, err.Error(), "Check that the storage database accepts schema changes.")
 		return
 	}
 	all, err := store.List(ctx, "")

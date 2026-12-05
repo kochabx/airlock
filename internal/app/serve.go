@@ -1,6 +1,7 @@
 package app
 
 import (
+	"airlock/internal/storage"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -17,13 +18,13 @@ import (
 	"slices"
 	"strings"
 
-	"airlock/internal/accounts"
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/broker"
 	"airlock/internal/controlplane"
 	"airlock/internal/ingress"
 	"airlock/internal/plugin"
+	"airlock/internal/storage/accounts"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -394,7 +395,7 @@ func (a adminAPI) Snapshot(context.Context) map[string]any {
 // AuditSearcher backs GET /admin/audit, returning the newest matches
 // (oldest first) from the database audit log, or else from the local JSONL
 // audit file. With neither it reports the log as unsearchable.
-func AuditSearcher(store *audit.Store, file string) func(context.Context, ingress.AuditQuery) ([]any, error) {
+func AuditSearcher(store *storage.AuditStore, file string) func(context.Context, ingress.AuditQuery) ([]any, error) {
 	return func(ctx context.Context, q ingress.AuditQuery) ([]any, error) {
 		query := audit.Query{
 			TraceID: q.TraceID, Tool: q.Tool, Subject: q.Subject, Outcome: q.Outcome, PlanID: q.PlanID,

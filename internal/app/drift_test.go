@@ -1,6 +1,8 @@
 package app
 
 import (
+	"airlock/internal/storage"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +10,7 @@ import (
 	"time"
 
 	"airlock/internal/controlplane"
+	"airlock/internal/storage/sqldb"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -41,7 +44,7 @@ func TestDriftPausesEveryReplica(t *testing.T) {
 	gateway, _ := os.ReadFile(path)
 	// Replicas share the audit file here, so it cannot be one hash chain.
 	gateway = []byte(strings.Replace(string(gateway), "hashChain: true", "hashChain: false", 1))
-	gateway = append(gateway, "redis: {address: \""+redis.Addr()+"\"}\n"...)
+	sharedStorage(t, &controlplane.Redis{Address: redis.Addr()})
 	if err := os.WriteFile(path, gateway, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -111,4 +114,23 @@ func TestDriftPausesEveryReplica(t *testing.T) {
 	if r := call(b, "ops.pods_get"); r.IsError {
 		t.Fatalf("resume did not lift the pause on a healthy downstream: %s", text(r))
 	}
+}
+
+// sharedStorage makes the gateways this test starts share one database and
+// the given Redis, as replicas with storage.mode postgres do (SQLite stands in
+// for PostgreSQL).
+func sharedStorage(t *testing.T, r *controlplane.Redis) {
+	t.Helper()
+	db, err := sqldb.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "shared.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	prev := openBackend
+	openBackend = func(ctx context.Context, st controlplane.Storage, opts storage.Options) (*storage.Stores, error) {
+		st.Mode, st.Path, st.Redis = controlplane.StoragePostgres, "", r
+		opts.DB = db
+		return prev(ctx, st, opts)
+	}
+	t.Cleanup(func() { openBackend = prev })
 }

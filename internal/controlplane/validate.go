@@ -19,7 +19,7 @@ import (
 func checkConfig(cfg *Config) error {
 	for _, step := range []func(*Config) error{
 		checkAudit, checkPlugins, checkUpstreams, checkRules, checkAccounts,
-		checkListeners, checkOIDC, checkToolSearch, checkApproval, checkSecrets, checkRedis,
+		checkListeners, checkOIDC, checkToolSearch, checkApproval, checkSecrets, checkStorage,
 	} {
 		if err := step(cfg); err != nil {
 			return err
@@ -75,9 +75,9 @@ func checkRules(cfg *Config) error {
 // checkAccounts: over HTTP every caller is a user in the account store,
 // which lives in the approval database and must survive restarts.
 func checkAccounts(cfg *Config) error {
-	if cfg.Listen != "" && (cfg.Approval.Store == "" || cfg.Approval.Store == StoreMemory) {
+	if cfg.Listen != "" && !cfg.Storage.Durable() {
 		return errors.New(
-			"HTTP mode keeps users and API tokens in the approval database: set approval.store to sqlite or postgres",
+			"HTTP mode keeps users and API tokens in the database: set storage.mode to sqlite or postgres",
 		)
 	}
 	return nil
@@ -162,9 +162,6 @@ func checkApproval(cfg *Config) error {
 			return fmt.Errorf("approval.notify[%d]: %s webhooks have no request signing; remove secret", i, n.Type)
 		}
 	}
-	if a.Store == StoreSQLite && a.Path == "" || a.Store == StorePostgres && a.DSN.IsZero() {
-		return fmt.Errorf("approval store %q needs a path or dsn", a.Store)
-	}
 	return nil
 }
 
@@ -190,16 +187,30 @@ func checkSecrets(cfg *Config) error {
 	return nil
 }
 
-func checkRedis(cfg *Config) error {
-	r := cfg.Redis
+// checkStorage: shared needs both PostgreSQL and Redis, and the other
+// modes take neither, so a replicated setup can never half-share state.
+func checkStorage(cfg *Config) error {
+	s := cfg.Storage
+	shared := s.Mode == StoragePostgres
+	switch {
+	case shared && (s.Postgres == nil || s.Postgres.DSN.IsZero()):
+		return errors.New("storage.mode postgres needs storage.postgres.dsn")
+	case shared && s.Redis == nil:
+		return errors.New("storage.mode postgres needs storage.redis")
+	case !shared && (s.Postgres != nil || s.Redis != nil):
+		return fmt.Errorf("storage.postgres and storage.redis need storage.mode: postgres (mode is %q)", s.Mode)
+	case shared && s.Path != "":
+		return errors.New("storage.path is the local SQLite file; remove it with storage.mode: postgres")
+	}
+	r := s.Redis
 	if r == nil {
 		return nil
 	}
 	if (r.CertFile == "") != (r.KeyFile == "") {
-		return fmt.Errorf("redis certFile and keyFile must be set together")
+		return fmt.Errorf("storage.redis certFile and keyFile must be set together")
 	}
 	if !r.TLS && r.CAFile+r.CertFile != "" {
-		return fmt.Errorf("redis caFile and certFile require tls: true")
+		return fmt.Errorf("storage.redis caFile and certFile require tls: true")
 	}
 	return nil
 }

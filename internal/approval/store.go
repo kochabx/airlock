@@ -107,15 +107,16 @@ var (
 
 // Filter selects plans for review queues and reconciliation.
 type Filter struct {
-	State State
-	Owner string
-	Tool  string
-	Limit int // default 100, at most 200
+	State         State
+	Owner         string
+	Tool          string
+	WithRequester bool
+	Limit         int // default 100, at most 200
 }
 
 func (f Filter) match(p Plan) bool {
 	return (f.State == "" || p.State == f.State) && (f.Owner == "" || p.Owner == f.Owner) &&
-		(f.Tool == "" || p.Tool == f.Tool)
+		(f.Tool == "" || p.Tool == f.Tool) && (!f.WithRequester || p.Requester != nil)
 }
 
 func (f Filter) limit() int {

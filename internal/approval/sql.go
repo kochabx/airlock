@@ -6,86 +6,54 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"time"
 	"uuid"
 
 	"airlock/internal/broker"
-	_ "github.com/jackc/pgx/v5/stdlib" // registers "pgx"
-	_ "modernc.org/sqlite"             // registers "sqlite"
+	"airlock/internal/storage/sqldb"
 )
 
 // SQL stores plans in SQLite (single node) or PostgreSQL (replicated
 // gateways). Every transition is a compare-and-swap on a version column, so
 // concurrent replicas can never claim one plan twice.
 type SQL struct {
-	db      *sql.DB
-	dialect string
+	db *sqldb.DB
 	// sealer encrypts plan documents (nil: stored as JSON).
 	sealer *Sealer
 	// Clock decides expiry and stamps decisions (nil: time.Now).
 	Clock Clock
 }
 
-// database/sql driver names OpenSQL accepts.
-const (
-	DriverSQLite   = "sqlite"
-	DriverPostgres = "pgx"
-)
-
-// OpenSQL opens and migrates a plan store. driver is DriverSQLite or DriverPostgres.
-func OpenSQL(ctx context.Context, driver, dsn string) (*SQL, error) {
-	db, err := sql.Open(driver, dsn)
-	if err != nil {
-		return nil, err
-	}
-	s := &SQL{db: db, dialect: driver}
-	if driver == DriverSQLite {
-		db.SetMaxOpenConns(1)
-		if _, err := db.ExecContext(ctx, "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000"); err != nil {
-			db.Close()
+// OpenSQL migrates the plan and grant tables in db. The caller owns db.
+func OpenSQL(ctx context.Context, db *sqldb.DB) (*SQL, error) {
+	for _, stmt := range []string{
+		`CREATE TABLE IF NOT EXISTS airlock_plans (
+			id TEXT PRIMARY KEY,
+			idempotency_key TEXT NOT NULL UNIQUE,
+			state TEXT NOT NULL,
+			owner TEXT NOT NULL,
+			expires_unix BIGINT NOT NULL,
+			created_unix BIGINT NOT NULL,
+			version BIGINT NOT NULL,
+			document TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS airlock_plans_state ON airlock_plans (state, created_unix)`,
+		`CREATE TABLE IF NOT EXISTS airlock_grants (
+			id TEXT PRIMARY KEY,
+			subject TEXT NOT NULL,
+			expires_unix BIGINT NOT NULL,
+			created_unix BIGINT NOT NULL,
+			version BIGINT NOT NULL,
+			document TEXT NOT NULL
+		)`,
+	} {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			return nil, err
 		}
 	}
-	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS airlock_plans (
-		id TEXT PRIMARY KEY,
-		idempotency_key TEXT NOT NULL UNIQUE,
-		state TEXT NOT NULL,
-		owner TEXT NOT NULL,
-		expires_unix BIGINT NOT NULL,
-		created_unix BIGINT NOT NULL,
-		version BIGINT NOT NULL,
-		document TEXT NOT NULL
-	)`); err != nil {
-		db.Close()
-		return nil, err
-	}
-	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS airlock_plans_state ON airlock_plans (state, created_unix)`); err != nil {
-		db.Close()
-		return nil, err
-	}
-	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS airlock_grants (
-		id TEXT PRIMARY KEY,
-		subject TEXT NOT NULL,
-		expires_unix BIGINT NOT NULL,
-		created_unix BIGINT NOT NULL,
-		version BIGINT NOT NULL,
-		document TEXT NOT NULL
-	)`); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return s, nil
+	return &SQL{db: db}, nil
 }
-
-func (s *SQL) Close() error { return s.db.Close() }
-
-// DB and Dialect let other stores (console accounts) share the connection
-// and its migrations run beside the plan tables.
-func (s *SQL) DB() *sql.DB { return s.db }
-
-func (s *SQL) Dialect() string { return s.dialect }
 
 // marshal encodes a plan for storage (encrypted when a key is set).
 func (s *SQL) marshal(plan Plan) (string, error) {
@@ -96,20 +64,11 @@ func (s *SQL) marshal(plan Plan) (string, error) {
 	return s.encode(plan.ID, raw)
 }
 
-var placeholder = regexp.MustCompile(`\$[0-9]+`)
-
-func (s *SQL) q(query string) string {
-	if s.dialect == DriverSQLite {
-		return placeholder.ReplaceAllString(query, "?")
-	}
-	return query
-}
-
 func (s *SQL) Create(ctx context.Context, plan Plan) (Plan, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	now := s.Clock.Now()
-	if _, err := s.db.ExecContext(ctx, s.q(`DELETE FROM airlock_plans WHERE expires_unix < $1 AND state IN ('planned','approved','rejected','expired')`), now.Add(-retention).UnixNano()); err != nil {
+	if _, err := s.db.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_plans WHERE expires_unix < $1 AND state IN ('planned','approved','rejected','expired')`), now.Add(-retention).UnixNano()); err != nil {
 		return Plan{}, err
 	}
 	plan.ID, plan.State, plan.Created = uuid.NewV7().String(), Planned, now
@@ -119,7 +78,7 @@ func (s *SQL) Create(ctx context.Context, plan Plan) (Plan, error) {
 	}
 	_, err = s.db.ExecContext(
 		ctx,
-		s.q(
+		s.db.Rebind(
 			`INSERT INTO airlock_plans (id, idempotency_key, state, owner, expires_unix, created_unix, version, document) VALUES ($1, $2, $3, $4, $5, $6, 1, $7)`,
 		),
 		plan.ID,
@@ -136,7 +95,7 @@ func (s *SQL) Create(ctx context.Context, plan Plan) (Plan, error) {
 func (s *SQL) load(ctx context.Context, id string) (Plan, int64, error) {
 	var doc string
 	var version int64
-	err := s.db.QueryRowContext(ctx, s.q(`SELECT document, version FROM airlock_plans WHERE id = $1`), id).
+	err := s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT document, version FROM airlock_plans WHERE id = $1`), id).
 		Scan(&doc, &version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Plan{}, 0, ErrUnavailable
@@ -190,7 +149,7 @@ func (s *SQL) update(ctx context.Context, id string, live bool, apply func(*Plan
 		}
 		result, err := s.db.ExecContext(
 			ctx,
-			s.q(
+			s.db.Rebind(
 				`UPDATE airlock_plans SET document = $1, state = $2, version = version + 1 WHERE id = $3 AND version = $4`,
 			),
 			string(doc),
@@ -256,7 +215,7 @@ func (s *SQL) Claim(ctx context.Context, id, owner, hash string) (Plan, error) {
 	}
 	result, err := s.db.ExecContext(
 		ctx,
-		s.q(
+		s.db.Rebind(
 			`UPDATE airlock_plans SET document = $1, state = 'executing', version = version + 1 WHERE id = $2 AND version = $3 AND state = $4`,
 		),
 		string(doc),
@@ -318,7 +277,7 @@ func (s *SQL) Expire(ctx context.Context, now time.Time) ([]Plan, error) {
 	defer cancel()
 	rows, err := s.db.QueryContext(
 		ctx,
-		s.q(
+		s.db.Rebind(
 			`SELECT id FROM airlock_plans WHERE state IN ('planned','approved') AND expires_unix <= $1 ORDER BY created_unix LIMIT 500`,
 		),
 		now.UnixNano(),
@@ -353,7 +312,7 @@ func (s *SQL) Expire(ctx context.Context, now time.Time) ([]Plan, error) {
 		}
 		result, err := s.db.ExecContext(
 			ctx,
-			s.q(
+			s.db.Rebind(
 				`UPDATE airlock_plans SET document = $1, state = 'expired', version = version + 1 WHERE id = $2 AND version = $3 AND state = $4`,
 			),
 			string(doc),
@@ -376,7 +335,7 @@ func (s *SQL) List(ctx context.Context, filter Filter) ([]Plan, error) {
 	defer cancel()
 	rows, err := s.db.QueryContext(
 		ctx,
-		s.q(
+		s.db.Rebind(
 			`SELECT id, document FROM airlock_plans WHERE ($1 = '' OR state = $2) AND ($3 = '' OR owner = $4) ORDER BY created_unix DESC`,
 		),
 		string(filter.State),
@@ -418,7 +377,7 @@ func (s *SQL) List(ctx context.Context, filter Filter) ([]Plan, error) {
 func (s *SQL) CreateGrant(ctx context.Context, g Grant) (Grant, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	if _, err := s.db.ExecContext(ctx, s.q(`DELETE FROM airlock_grants WHERE expires_unix < $1`), s.Clock.Now().Add(-retention).UnixNano()); err != nil {
+	if _, err := s.db.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_grants WHERE expires_unix < $1`), s.Clock.Now().Add(-retention).UnixNano()); err != nil {
 		return Grant{}, err
 	}
 	doc, err := json.Marshal(g)
@@ -427,7 +386,7 @@ func (s *SQL) CreateGrant(ctx context.Context, g Grant) (Grant, error) {
 	}
 	_, err = s.db.ExecContext(
 		ctx,
-		s.q(
+		s.db.Rebind(
 			`INSERT INTO airlock_grants (id, subject, expires_unix, created_unix, version, document) VALUES ($1, $2, $3, $4, 1, $5)`,
 		),
 		g.ID,
@@ -442,7 +401,7 @@ func (s *SQL) CreateGrant(ctx context.Context, g Grant) (Grant, error) {
 func (s *SQL) loadGrant(ctx context.Context, id string) (Grant, int64, error) {
 	var doc string
 	var version int64
-	err := s.db.QueryRowContext(ctx, s.q(`SELECT document, version FROM airlock_grants WHERE id = $1`), id).
+	err := s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT document, version FROM airlock_grants WHERE id = $1`), id).
 		Scan(&doc, &version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Grant{}, 0, ErrGrantUnavailable
@@ -484,7 +443,7 @@ func (s *SQL) UpdateGrant(ctx context.Context, id string, apply func(*Grant) err
 		}
 		result, err := s.db.ExecContext(
 			ctx,
-			s.q(
+			s.db.Rebind(
 				`UPDATE airlock_grants SET document = $1, expires_unix = $2, version = version + 1 WHERE id = $3 AND version = $4`,
 			),
 			string(doc),
@@ -507,7 +466,7 @@ func (s *SQL) Grants(ctx context.Context, subject string) ([]Grant, error) {
 	defer cancel()
 	rows, err := s.db.QueryContext(
 		ctx,
-		s.q(`SELECT document FROM airlock_grants WHERE ($1 = '' OR subject = $2) ORDER BY created_unix DESC LIMIT 200`),
+		s.db.Rebind(`SELECT document FROM airlock_grants WHERE ($1 = '' OR subject = $2) ORDER BY created_unix DESC LIMIT 200`),
 		subject,
 		subject,
 	)

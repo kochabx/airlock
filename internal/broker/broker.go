@@ -117,21 +117,24 @@ func (d Decision) Reason() string {
 
 // BindingMeta is the policy-relevant description of an exposed capability.
 type BindingMeta struct {
-	Kind        string // "tool" | "resource" | "prompt"
-	Name        string
-	Description string
-	Access      AccessLevel
-	Scope       string
-	Impact      string
-	Approval    bool
-	Connector   string // backend that serves the capability
-	Downstream  string // downstream tool name, resource URI template or prompt name
-	Fingerprint string // hash of everything the binding exposes and targets
-	SecretRef   string // credential the connector receives per call
-	Roles       []string
-	Tenants     []string
-	Canonical   CanonicalSpec
-	InputSchema map[string]any // schema exposed to clients (tools and prompts)
+	Optimized         bool
+	Aliases, Keywords []string
+	ContextArgs       map[string]string
+	Kind              string // "tool" | "resource" | "prompt"
+	Name              string
+	Description       string
+	Access            AccessLevel
+	Scope             string
+	Impact            string
+	Approval          bool
+	Connector         string // backend that serves the capability
+	Downstream        string // downstream tool name, resource URI template or prompt name
+	Fingerprint       string // hash of everything the binding exposes and targets
+	SecretRef         string // credential the connector receives per call
+	Roles             []string
+	Tenants           []string
+	Canonical         CanonicalSpec
+	InputSchema       map[string]any // schema exposed to clients (tools and prompts)
 	// MCP write tools: how to preview a change and check its outcome.
 	DryRunTool string
 	DryRunArgs map[string]any

@@ -1,4 +1,4 @@
-package exports
+package storage
 
 // Tool review: reviewed downstream descriptors live in the approval
 // database. The gateway discovers the tools exposure rules match, records
@@ -13,12 +13,12 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"time"
 	"uuid"
 
 	"airlock/internal/broker"
+	"airlock/internal/storage/sqldb"
 )
 
 // The review types live in broker, so ingress can serve them.
@@ -41,17 +41,16 @@ var (
 
 // ReviewStore is the airlock_tool_reviews table.
 type ReviewStore struct {
-	db      *sql.DB
-	dialect string
+	db *sqldb.DB
 	// Clock stamps discoveries and decisions (nil: time.Now).
 	Clock func() time.Time
 }
 
 const queryTimeout = 5 * time.Second
 
-// Open migrates the table in the approval database.
-func OpenReviews(ctx context.Context, db *sql.DB, dialect string) (*ReviewStore, error) {
-	s := &ReviewStore{db: db, dialect: dialect}
+// OpenReviews migrates the review tables in the shared database.
+func OpenReviews(ctx context.Context, db *sqldb.DB) (*ReviewStore, error) {
+	s := &ReviewStore{db: db}
 	for _, stmt := range []string{
 		`CREATE TABLE IF NOT EXISTS airlock_tool_reviews (
 			id TEXT PRIMARY KEY,
@@ -85,15 +84,6 @@ func (s *ReviewStore) now() time.Time {
 	return time.Now()
 }
 
-var placeholder = regexp.MustCompile(`\$[0-9]+`)
-
-func (s *ReviewStore) q(query string) string {
-	if s.dialect == "sqlite" {
-		return placeholder.ReplaceAllString(query, "?")
-	}
-	return query
-}
-
 // Record stores a discovered descriptor. A descriptor seen for the first
 // time is pending; one already known keeps its state, except that a
 // superseded descriptor that reappears (a downstream rollback) is pending
@@ -108,11 +98,11 @@ func (s *ReviewStore) Record(ctx context.Context, upstream string, tool broker.D
 	}
 	defer tx.Rollback()
 	// Offline imports can seed an unscanned upstream, but cannot replace a live observation.
-	if _, err = tx.ExecContext(ctx, s.q(`INSERT INTO airlock_discovery (upstream,issued,committed) VALUES ($1,0,0) ON CONFLICT(upstream) DO UPDATE SET issued=airlock_discovery.issued`), upstream); err != nil {
+	if _, err = tx.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_discovery (upstream,issued,committed) VALUES ($1,0,0) ON CONFLICT(upstream) DO UPDATE SET issued=airlock_discovery.issued`), upstream); err != nil {
 		return false, err
 	}
 	var committed int64
-	if err = tx.QueryRowContext(ctx, s.q(`SELECT committed FROM airlock_discovery WHERE upstream=$1`), upstream).Scan(&committed); err != nil {
+	if err = tx.QueryRowContext(ctx, s.db.Rebind(`SELECT committed FROM airlock_discovery WHERE upstream=$1`), upstream).Scan(&committed); err != nil {
 		return false, err
 	}
 	added, err := s.record(ctx, tx, upstream, tool, signals, committed == 0)
@@ -128,7 +118,7 @@ func (s *ReviewStore) record(ctx context.Context, tx *sql.Tx, upstream string, t
 		return false, err
 	}
 	if current {
-		_, err = tx.ExecContext(ctx, s.q(`INSERT INTO airlock_current_tools (upstream,tool,sha256) VALUES ($1,$2,$3) ON CONFLICT(upstream,tool) DO UPDATE SET sha256=excluded.sha256`), upstream, tool.Name, sum)
+		_, err = tx.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_current_tools (upstream,tool,sha256) VALUES ($1,$2,$3) ON CONFLICT(upstream,tool) DO UPDATE SET sha256=excluded.sha256`), upstream, tool.Name, sum)
 		if err != nil {
 			return false, err
 		}
@@ -144,7 +134,7 @@ func (s *ReviewStore) record(ctx context.Context, tx *sql.Tx, upstream string, t
 	if err != nil {
 		return false, err
 	}
-	res, err := tx.ExecContext(ctx, s.q(`INSERT INTO airlock_tool_reviews
+	res, err := tx.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_tool_reviews
 		(id, upstream, tool, sha256, state, discovered_unix, decided_unix, decided_by, signals, descriptor, version)
 		VALUES ($1, $2, $3, $4, $5, $6, 0, '', $7, $8, 1)
 		ON CONFLICT (upstream, tool, sha256) DO NOTHING`),
@@ -155,7 +145,7 @@ func (s *ReviewStore) record(ctx context.Context, tx *sql.Tx, upstream string, t
 	if n, _ := res.RowsAffected(); n == 1 {
 		return true, nil
 	}
-	res, err = tx.ExecContext(ctx, s.q(`UPDATE airlock_tool_reviews
+	res, err = tx.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_tool_reviews
 		SET state = $1, discovered_unix = $2, decided_unix = 0, decided_by = '', version = version + 1
 		WHERE upstream = $3 AND tool = $4 AND sha256 = $5 AND state = $6`),
 		string(ReviewPending), s.now().UnixNano(), upstream, tool.Name, sum, string(ReviewSuperseded))
@@ -203,7 +193,7 @@ func (s *ReviewStore) List(ctx context.Context, state ReviewState) ([]Review, er
 	if state == ReviewPending {
 		query += ` AND EXISTS (SELECT 1 FROM airlock_current_tools c WHERE c.upstream=airlock_tool_reviews.upstream AND c.tool=airlock_tool_reviews.tool AND c.sha256=airlock_tool_reviews.sha256)`
 	}
-	rows, err := s.db.QueryContext(ctx, s.q(query+` ORDER BY upstream, tool, discovered_unix DESC`), args...)
+	rows, err := s.db.QueryContext(ctx, s.db.Rebind(query+` ORDER BY upstream, tool, discovered_unix DESC`), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +213,7 @@ func (s *ReviewStore) List(ctx context.Context, state ReviewState) ([]Review, er
 func (s *ReviewStore) Get(ctx context.Context, id string) (Review, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	e, err := scan(s.db.QueryRowContext(ctx, s.q(`SELECT `+columns+` FROM airlock_tool_reviews WHERE id = $1`), id))
+	e, err := scan(s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT `+columns+` FROM airlock_tool_reviews WHERE id = $1`), id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Review{}, ErrReviewNotFound
 	}
@@ -257,7 +247,7 @@ func (s *ReviewStore) decide(ctx context.Context, id, reviewer string, next Revi
 }
 
 func (s *ReviewStore) decideTx(ctx context.Context, tx *sql.Tx, id, reviewer string, next ReviewState, from ...ReviewState) (Review, error) {
-	e, err := scan(tx.QueryRowContext(ctx, s.q(`SELECT `+columns+` FROM airlock_tool_reviews WHERE id = $1`), id))
+	e, err := scan(tx.QueryRowContext(ctx, s.db.Rebind(`SELECT `+columns+` FROM airlock_tool_reviews WHERE id = $1`), id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Review{}, ErrReviewNotFound
 	}
@@ -270,7 +260,7 @@ func (s *ReviewStore) decideTx(ctx context.Context, tx *sql.Tx, id, reviewer str
 	now := s.now()
 	if next == ReviewApproved {
 		// Serialize this decision with snapshot replacement on every replica.
-		res, err := tx.ExecContext(ctx, s.q(`UPDATE airlock_discovery SET committed=committed WHERE upstream=$1`), e.Upstream)
+		res, err := tx.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_discovery SET committed=committed WHERE upstream=$1`), e.Upstream)
 		if err != nil {
 			return Review{}, err
 		}
@@ -278,7 +268,7 @@ func (s *ReviewStore) decideTx(ctx context.Context, tx *sql.Tx, id, reviewer str
 			return Review{}, ErrReviewConflict
 		}
 		var sum string
-		err = tx.QueryRowContext(ctx, s.q(`SELECT sha256 FROM airlock_current_tools WHERE upstream=$1 AND tool=$2`), e.Upstream, e.Tool).Scan(&sum)
+		err = tx.QueryRowContext(ctx, s.db.Rebind(`SELECT sha256 FROM airlock_current_tools WHERE upstream=$1 AND tool=$2`), e.Upstream, e.Tool).Scan(&sum)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && sum != e.SHA256) {
 			return Review{}, ErrReviewConflict
 		}
@@ -286,13 +276,13 @@ func (s *ReviewStore) decideTx(ctx context.Context, tx *sql.Tx, id, reviewer str
 			return Review{}, err
 		}
 
-		if _, err := tx.ExecContext(ctx, s.q(`UPDATE airlock_tool_reviews SET state = $1, version = version + 1
+		if _, err := tx.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_tool_reviews SET state = $1, version = version + 1
 			WHERE upstream = $2 AND tool = $3 AND state = $4`),
 			string(ReviewSuperseded), e.Upstream, e.Tool, string(ReviewApproved)); err != nil {
 			return Review{}, err
 		}
 	}
-	res, err := tx.ExecContext(ctx, s.q(`UPDATE airlock_tool_reviews
+	res, err := tx.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_tool_reviews
 		SET state = $1, decided_unix = $2, decided_by = $3, version = version + 1
 		WHERE id = $4 AND version = $5`),
 		string(next), now.UnixNano(), reviewer, id, e.Version)
@@ -332,7 +322,7 @@ func (s *ReviewStore) Revision(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	var approved, last int64
-	err := s.db.QueryRowContext(ctx, s.q(`SELECT
+	err := s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT
 		COALESCE(SUM(CASE WHEN state = $1 THEN 1 ELSE 0 END), 0),
 		COALESCE(MAX(decided_unix), 0)
 		FROM airlock_tool_reviews`), string(ReviewApproved)).Scan(&approved, &last)
@@ -345,7 +335,7 @@ func (s *ReviewStore) Delete(ctx context.Context, ids []string) (int, error) {
 	defer cancel()
 	removed := 0
 	for _, id := range ids {
-		res, err := s.db.ExecContext(ctx, s.q(`DELETE FROM airlock_tool_reviews WHERE id = $1`), id)
+		res, err := s.db.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_tool_reviews WHERE id = $1`), id)
 		if err != nil {
 			return removed, err
 		}
@@ -359,7 +349,7 @@ func (s *ReviewStore) Delete(ctx context.Context, ids []string) (int, error) {
 func (s *ReviewStore) Find(ctx context.Context, upstream, tool, sha256 string) (Review, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	e, err := scan(s.db.QueryRowContext(ctx, s.q(`SELECT `+columns+` FROM airlock_tool_reviews
+	e, err := scan(s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT `+columns+` FROM airlock_tool_reviews
 		WHERE upstream = $1 AND tool = $2 AND sha256 = $3`), upstream, tool, sha256))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Review{}, ErrReviewNotFound

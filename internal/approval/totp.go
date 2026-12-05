@@ -15,7 +15,6 @@ import (
 	"airlock/internal/broker"
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
-	"github.com/redis/go-redis/v9"
 )
 
 // RFC 6238 parameters every authenticator app uses by default.
@@ -125,16 +124,6 @@ func (m *MemoryReplay) Claim(_ context.Context, key string, ttl time.Duration) (
 	}
 	m.used[key] = now.Add(ttl)
 	return true, nil
-}
-
-// RedisReplay shares used codes between replicas.
-type RedisReplay struct {
-	Client *redis.Client
-	Prefix string
-}
-
-func (r RedisReplay) Claim(ctx context.Context, key string, ttl time.Duration) (bool, error) {
-	return r.Client.SetNX(ctx, r.Prefix+"totp:"+key, 1, ttl).Result()
 }
 
 // NewTOTPEnrollment generates the secret and its authenticator setup QR code.

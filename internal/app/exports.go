@@ -1,8 +1,8 @@
 package app
 
 import (
+	"airlock/internal/storage"
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"airlock/internal/approval"
 	"airlock/internal/broker"
 	"airlock/internal/connector"
 	"airlock/internal/controlplane"
@@ -51,31 +50,9 @@ type exportsState struct {
 // setupExportLocks opens the review table and expands rules from what is
 // already approved, before the first runtime is built.
 func (gw *Gateway) setupExportLocks(ctx context.Context, cfg *controlplane.Config) error {
-	var db *sql.DB
-	dialect := approval.DriverSQLite
-	if cfg.Approval.Store == controlplane.StoreMemory || cfg.Approval.Store == "" {
-		if len(cfg.Rules) == 0 {
-			gw.exports.config.Store(cfg)
-			return nil
-		}
-		var err error
-		if db, err = sql.Open(approval.DriverSQLite, ":memory:"); err != nil {
-			return err
-		}
-		db.SetMaxOpenConns(1) // one connection keeps the one in-memory database
-		gw.closers = append(gw.closers, db)
+	if cfg.Storage.Mode == controlplane.StorageMemory && len(cfg.Rules) > 0 {
 		gw.exports.autoApprove = true
-		gw.logger.Warn("development mode (memory store): downstream tools matched by rules are exposed without review")
-	} else {
-		s, err := gw.openSQL(ctx)
-		if err != nil {
-			return err
-		}
-		db, dialect = s.DB(), s.Dialect()
-	}
-	var err error
-	if gw.ToolReviews, err = exports.OpenReviews(ctx, db, dialect); err != nil {
-		return fmt.Errorf("tool review store: %w", err)
+		gw.logger.Warn("development mode (memory storage): downstream tools matched by rules are exposed without review")
 	}
 	gw.exports.config.Store(cfg)
 	if len(cfg.Rules) == 0 {
@@ -233,7 +210,7 @@ func (gw *Gateway) DiscoverExports(ctx context.Context) (Discovery, error) {
 // descriptor. Unreachable upstreams are reported and skipped; what they had
 // approved stays exposed. autoApprove (development mode) accepts new
 // descriptors at once.
-func Discover(ctx context.Context, cfg controlplane.Config, store *exports.ReviewStore, logger *slog.Logger, autoApprove bool) (Discovery, error) {
+func Discover(ctx context.Context, cfg controlplane.Config, store *storage.ReviewStore, logger *slog.Logger, autoApprove bool) (Discovery, error) {
 	out := Discovery{Failed: map[string]string{}}
 	pruned, err := pruneReviews(ctx, cfg.Rules, store)
 	if err != nil {
@@ -322,7 +299,7 @@ func AnnotateRules(rules []controlplane.Rule, reviews []exports.Review) {
 // pruneReviews deletes the review records no exposure rule matches any more.
 // They are never exposed, so nothing reloads; if a rule matches the tool
 // again, its descriptor is recorded anew and waits for review.
-func pruneReviews(ctx context.Context, rules []controlplane.Rule, store *exports.ReviewStore) (int, error) {
+func pruneReviews(ctx context.Context, rules []controlplane.Rule, store *storage.ReviewStore) (int, error) {
 	all, err := store.List(ctx, "")
 	if err != nil {
 		return 0, err
@@ -419,26 +396,25 @@ func (gw *Gateway) reloadExports(ctx context.Context) error {
 // OpenReviews opens the tool review table of cfg's approval database for
 // the CLI. The memory store has none: development mode accepts tools on
 // discovery inside the gateway.
-func OpenReviews(ctx context.Context, cfg controlplane.Config) (*exports.ReviewStore, func() error, error) {
-	if cfg.Approval.Store == controlplane.StoreMemory || cfg.Approval.Store == "" {
-		return nil, nil, errors.New("the memory store keeps no tool reviews (development mode exposes rule tools without review)")
+func OpenReviews(ctx context.Context, cfg controlplane.Config) (*storage.ReviewStore, func() error, error) {
+	if cfg.Storage.Mode == controlplane.StorageMemory {
+		return nil, nil, errors.New("memory storage keeps no tool reviews (development mode exposes rule tools without review)")
 	}
-	gw := &Gateway{cfg: cfg}
-	s, err := gw.openSQL(ctx)
+	db, err := storage.OpenDB(ctx, cfg.Storage)
 	if err != nil {
 		return nil, nil, err
 	}
-	store, err := exports.OpenReviews(ctx, s.DB(), s.Dialect())
+	store, err := storage.OpenReviews(ctx, db)
 	if err != nil {
-		s.Close()
+		db.Close()
 		return nil, nil, err
 	}
-	return store, s.Close, nil
+	return store, db.Close, nil
 }
 
 // approvedSet assembles the approved descriptors into the set rules
 // expand from.
-func approvedSet(ctx context.Context, store *exports.ReviewStore) (*controlplane.ReviewedSet, error) {
+func approvedSet(ctx context.Context, store *storage.ReviewStore) (*controlplane.ReviewedSet, error) {
 	approved, err := store.Approved(ctx)
 	if err != nil {
 		return nil, err

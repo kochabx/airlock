@@ -11,6 +11,7 @@ import (
 	"airlock/internal/app"
 	"airlock/internal/controlplane"
 	"airlock/internal/exports"
+	"airlock/internal/storage"
 
 	"github.com/spf13/cobra"
 )
@@ -45,7 +46,7 @@ func exportsCommand(path *string, logger *slog.Logger) *cobra.Command {
 // reviewCommands discover downstream tools into the approval database and
 // review them without the console (stdio setups, CI, break-glass).
 func reviewCommands(path *string, logger *slog.Logger) []*cobra.Command {
-	open := func(cmd *cobra.Command) (controlplane.Config, *exports.ReviewStore, func() error, error) {
+	open := func(cmd *cobra.Command) (controlplane.Config, *storage.ReviewStore, func() error, error) {
 		cfg, err := loadConfig(path)
 		if err != nil {
 			return cfg, nil, nil, err
@@ -200,7 +201,7 @@ func reviewCommands(path *string, logger *slog.Logger) []*cobra.Command {
 
 // snapshotCommand moves approved descriptors between environments: export
 // here, review the file, import there.
-func snapshotCommand(open func(*cobra.Command) (controlplane.Config, *exports.ReviewStore, func() error, error)) *cobra.Command {
+func snapshotCommand(open func(*cobra.Command) (controlplane.Config, *storage.ReviewStore, func() error, error)) *cobra.Command {
 	root := &cobra.Command{Use: "snapshot", Short: "Export or import approved tool descriptors (review records, not configuration)"}
 	var output string
 	export := &cobra.Command{

@@ -5,9 +5,9 @@
 ## 配置文件
 
 - 入口是 `airlock.yaml`（`-c` / `--config` 或环境变量 `AIRLOCK_CONFIG`），通过 `upstreamsFile`、`exportsFile`、`assetsFile` 引用同目录的其他文件。
-- 所有文件经 Viper 加载，键名一律小驼峰；未知键、旧的 snake_case 键、旧的 `*Env` 键和多文档 YAML 都会在加载时报错。已移除、不做兼容的旧键：`exportsDiscoverSeconds`（发现改为事件触发，另有每小时兜底）、`exportsLockFile`（工具描述改在审批库中审核，见「工具审核」）、`risk`（改为 `access`）、`authToken` / `approverToken`（改用账户签发的 API Token）、顶层 `auditFile` / `auditStderr` / `auditFailure`（改为 `audit.file` / `audit.stderr` / `audit.failure`）、`oidc.uiClientId` 等 `ui*` 平铺字段（改为 `oidc.ui.clientId` / `clientSecret` / `redirectUrl` / `scopes` / `sessionKey`）。
+- 所有文件经 Viper 加载，键名一律小驼峰；未知键、旧的 snake_case 键、旧的 `*Env` 键和多文档 YAML 都会在加载时报错。已移除、不做兼容的旧键：`exportsDiscoverSeconds`（发现改为事件触发，另有每小时兜底）、`exportsLockFile`（工具描述改在审批库中审核，见「工具审核」）、`risk`（改为 `access`）、`authToken` / `approverToken`（改用账户签发的 API Token）、顶层 `auditFile` / `auditStderr` / `auditFailure`（改为 `audit.file` / `audit.stderr` / `audit.failure`）、`oidc.uiClientId` 等 `ui*` 平铺字段（改为 `oidc.ui.clientId` / `clientSecret` / `redirectUrl` / `scopes` / `sessionKey`）、`approval.store` / `approval.path` / `approval.dsn` 和顶层 `redis`（统一改为 `storage` 块，见「存储」）。
 - `principal`、`agent` 只在 stdio 模式（未配置 `listen`）下必填；HTTP 模式下每个调用方以自己的凭据认证。没有顶层 `namespaces`：命名空间只是 Kubernetes 一类下游的概念，按工具（`scope: namespace`）和按主体（账户资料中的命名空间、`oidc.groups.*.namespaces`）声明；stdio 模式需要固定命名空间时用 `paramLocks`（如 `{namespace: orders}`）。
-- **凭据只接受整值 `"${ENV_NAME}"` 引用**：`oidc.ui.clientSecret` / `sessionKey`、`approval.dsn` / `encryptionKey`、`approval.lark.appId` / `appSecret`、`approval.notify[].url` / `secret`、`redis.password`、`secrets.vault.token`、`audit.clickhouse.password`、`upstreams.*.secret`、`metrics.token`。写明文、`$VAR`、`Bearer ${VAR}` 都会报错。只有这些字段解析 `${...}`，其他字段里的 `$1`、`${foo}` 原样保留。凭据在内存中是 `SecretString`，日志、`%+v`、JSON 和配置快照里一律显示 `[REDACTED]`。YAML 流式写法（`{token: ...}`）中必须加引号。
+- **凭据只接受整值 `"${ENV_NAME}"` 引用**：`oidc.ui.clientSecret` / `sessionKey`、`storage.postgres.dsn`、`approval.encryptionKey`、`approval.lark.appId` / `appSecret`、`approval.notify[].url` / `secret`、`storage.redis.password`、`secrets.vault.token`、`audit.clickhouse.password`、`upstreams.*.secret`、`metrics.token`。写明文、`$VAR`、`Bearer ${VAR}` 都会报错。只有这些字段解析 `${...}`，其他字段里的 `$1`、`${foo}` 原样保留。凭据在内存中是 `SecretString`，日志、`%+v`、JSON 和配置快照里一律显示 `[REDACTED]`。YAML 流式写法（`{token: ...}`）中必须加引号。
 - `upstreams[].passEnv` 是 stdio 子进程的环境变量透传白名单，不是凭据。
 
 ## Upstream
@@ -49,7 +49,7 @@
 - **注入检测**：每个描述的说明、注解和 Schema 文字都过一遍提示词注入检测（与出口检测同一套规则），命中的在控制台标红，批准前需再次确认。
 - **审核**：审批人在控制台「工具审核」对比新旧描述后批准或拒绝，批准需要 TOTP；可勾选多条（或表头全选）一次批准，一个 TOTP 覆盖整批（`POST /exports/approve`，`{"ids": [...], "totp": "123456"}`），命中注入检测的条目会再次列出确认；也可用 `airlock exports review` / `show` / `approve` / `reject` 在命令行审核（直接写审批库，适用于 stdio 部署、CI 和网关起不来的情况）。批准新版本会替代该工具的旧版本；已批准的版本也可以撤回。**使用持久化审批库时，发现工具不会自动批准任何版本。**
 - **生效**：批准或拒绝后本副本立即重载；其他副本每 15 秒检查一次审核变更并重载。描述变化后旧的批准版本继续生效；网关在启动时和调用前比对指纹，发现漂移就暂停该 upstream（启动时不会因此失败，控制台照常可用），直到新版本被批准。网关读取审核记录时会重新计算指纹，手改过的记录会被拒绝。
-- **开发模式**：`approval.store: memory` 时审核记录只在进程内，发现的工具立即生效、不经审核，仅用于本地开发。
+- **开发模式**：`storage.mode: memory` 时审核记录只在进程内，发现的工具立即生效、不经审核，仅用于本地开发。
 - **快照（冷启动、多环境、灾备）**：`airlock exports snapshot export -o reviews.json` 导出全部已批准的描述及批准人；在目标环境先 `airlock exports snapshot import reviews.json` 查看变化（`new` / `replace` / `unchanged` / `rejected` / `no-rule`），复核后用 `--approve` 直接批准，或 `--pending` 只记为待审核、再到控制台逐条审批。导入前会校验所有条目的描述与指纹是否一致。指纹用于校验内容一致性，无法证明快照来源。只对来源可信且已复核的快照使用 `--approve`。目标环境没有规则命中的条目会跳过，新写入的描述会重新做注入检测。快照用于迁移和恢复审核记录。
 
 ### 多集群路由（`routeByArg`）
@@ -95,7 +95,7 @@
   - `promql` / `logql`：拒绝匹配全部序列的选择器；时间窗超过 `maxQueryRangeSeconds`（默认 7 天）、子查询嵌套超过 `maxSubqueryDepth`（默认 1）、或不带 `requiredLabels`（默认 `namespace`/`service`/`job`/`app`）且时间窗超过 1 小时的查询被拒绝。
   - `redis`：规范化命令名、空白和引号；拒绝 `KEYS`、`FLUSHALL`、`FLUSHDB`、`CONFIG SET`、`EVAL`、`DEBUG`、`SHUTDOWN`、`REPLICAOF`、`MODULE`、`MONITOR` 等及读工具里的写命令。
 - **会话链路**：策略输入带 `input.facts.history`：本会话（同一主体、同一会话 ID）最近 32 次调用的工具、风险、结果，以及出口是否脱敏过（`redacted`）、是否检测到注入（`injection`），不含参数和结果内容。两个同名汇总标志在会话内一旦置位就保持，1 小时无调用后清空。没有持续会话的调用方（stdio，或不带 `X-Airlock-Session` 的无状态 HTTP）按主体共用一份历史，所以不发会话头也甩不掉之前的记录；记录只在本副本内存中。示例 [session_taint.rego](../examples/production/policy/session_taint.rego)：会话里出现过注入就禁止写操作，出现过脱敏数据则写操作一律转人工审批，只读调用不受影响。
-- **死循环熔断**：`limits.maxCallsPerSession` 限制单个 MCP 会话的调用总数（1 小时无调用清零；stdio 进程算一个会话）。`limits.repeatFailureLimit` 在同一会话里同一工具、同一组参数连续失败达到阈值后直接拒绝（`repeated_failure`），成功一次清零，15 分钟无新失败过期。审计结果为 `loop_blocked`。配置 `redis` 时计数跨副本共享，计数器不可用时拒绝调用。
+- **死循环熔断**：`limits.maxCallsPerSession` 限制单个 MCP 会话的调用总数（1 小时无调用清零；stdio 进程算一个会话）。`limits.repeatFailureLimit` 在同一会话里同一工具、同一组参数连续失败达到阈值后直接拒绝（`repeated_failure`），成功一次清零，15 分钟无新失败过期。审计结果为 `loop_blocked`。`storage.mode: postgres` 时计数经 Redis 跨副本共享，计数器不可用时拒绝调用。
 
 ## 审批
 
@@ -103,9 +103,9 @@
 
 1. 调用写工具生成计划（有效期 10 分钟）。生产写操作和显式要求审批的操作都需要审批。
 2. 具有 `approver` 角色的本地或 OIDC 用户查看并批准或拒绝。请求人不能审批自己的计划；策略要求会签时需要多名不同审批人；持 `break-glass` 角色可凭理由紧急放行（一人即可，替代会签人数），所有通知渠道收到复核提醒。
-3. Agent 调用 `gateway.execute_plan`。网关重新校验参数、策略与审批，并校验 `plan_hash`（工具、规范化参数、目标指纹、策略版本），任一变化即作废；随后写审计意图、CAS 领取并执行。已提交的计划返回原结果，状态不明的进入 `unknown`，不自动重试。
+3. 手动模式下，用户确认批准后，Agent 直接调用 `gateway.execute_plan`。网关重新校验参数、策略、审批和 `plan_hash`，随后写审计意图、通过 CAS 领取并执行。已提交的计划返回原结果，状态不明的计划进入 `unknown`，交由现有对账流程处理。
 
-`approval.autoExecute: true` 时，达到会签（或破窗）后网关在后台以发起人身份执行，同样走策略、哈希、审计意图和 CAS，一个计划只执行一次。领取前被限流、封网窗口、下游不可用等可重试原因拦下时，计划保持 `approved`，Agent 稍后仍可执行；其他原因拦下则记为 `failed`，摘要里是拒因码。Agent 用 `gateway.plan_status`（参数 `plan_id`）查询自己计划的状态、已批准人数和脱敏结果摘要（最多 1 KB）。
+`approval.autoExecute: true` 或发起人为服务账户时，网关在计划获批后以发起人身份执行，通过相同的校验和 CAS。恢复任务定期扫描获批计划，重试领取前因限流、封网窗口或下游不可用而暂缓的执行。建计划时的 `execution_mode` 指明 `manual` 或 `automatic`。建计划与 `gateway.plan_status` 均返回 `next_action`，取值为 `wait_for_approval`、`wait_for_result`、`execute_plan` 或 `done`。后台执行时，Agent 在任务需要结果时可用 `plan_id` 查询状态和脱敏摘要。若结果仍在等待，等用户继续任务或收到完成信息后再查询。
 
 ### 审批入口
 
@@ -134,7 +134,29 @@
 
 ### 存储
 
-`approval.store` 默认是 `sqlite`，未设置 `approval.path` 时数据库在 `$XDG_STATE_HOME/airlock/airlock.db`（默认 `~/.local/state/airlock/airlock.db`），单机持久化；**多副本必须用 `postgres`**（CAS 领取、共享用户与工具审核），配置了 `redis` 却不是 `postgres` 时网关启动告警、`airlock check` 给出警告，Helm Chart 在副本数大于 1 时直接拒绝。`memory` 是开发模式：随进程重启清空，规则工具不经审核直接暴露。已执行完的计划在过期 24 小时后回收。`approval.encryptionKey`（32 字节，base64 或 hex，可用 `openssl rand -base64 32` 生成）开启落盘加密：每条记录独立盐经 HKDF-SHA256 派生子密钥，AES-256-GCM 加密，计划 ID 作附加认证数据；配置密钥后，只读取加密的计划文档。`approval.requireEncryption: true` 时无密钥不能启动。TOTP 绑定始终需要配置密钥，已有明文 TOTP 密钥需由管理员重置后重新绑定。JIT 窗口与计划存在同一个库。
+所有状态由一个 `storage` 块决定，三种模式：
+
+| `storage.mode` | 持久数据（计划与 JIT 窗口、用户与 API Token、工具审核、审计事件） | 共享计数（限流、调用计数、漂移标记、TOTP 防重放、假名盐、死循环记录、按需激活的工具、临时查询结果） | 副本数 |
+|---|---|---|---|
+| `sqlite`（默认） | SQLite 文件 `storage.path`，默认 `$XDG_STATE_HOME/airlock/airlock.db`（即 `~/.local/state/airlock/airlock.db`） | 进程内存 | 1 |
+| `postgres` | PostgreSQL（`storage.postgres.dsn`） | Redis（`storage.redis`） | 任意 |
+| `memory` | 进程内存，重启清空；没有用户账号（不能用 HTTP 模式），规则工具不经审核直接暴露 | 进程内存 | 1，仅开发 |
+
+```yaml
+storage:
+  mode: postgres
+  postgres:
+    dsn: "${AIRLOCK_PLANS_DSN}"
+  redis:
+    address: redis.airlock-data.svc.cluster.local:6379
+    password: "${AIRLOCK_REDIS_PASSWORD}"
+    tls: true                       # 另有 caFile / certFile / keyFile（mTLS）
+    caFile: /etc/airlock-trust/ca.crt
+```
+
+`postgres` 必须同时配置 `postgres` 和 `redis`；`sqlite` / `memory` 不允许出现二者，`postgres` 不允许 `path`，避免「以为共享其实各存一份」。Helm Chart 在副本数大于 1 或开启 HPA 时要求 `mode: postgres`。
+
+已执行完的计划在过期 24 小时后回收。`approval.encryptionKey`（32 字节，base64 或 hex，可用 `openssl rand -base64 32` 生成）开启落盘加密：每条记录独立盐经 HKDF-SHA256 派生子密钥，AES-256-GCM 加密，计划 ID 作附加认证数据；配置密钥后，只读取加密的计划文档。`approval.requireEncryption: true` 时无密钥不能启动。TOTP 绑定始终需要配置密钥，已有明文 TOTP 密钥需由管理员重置后重新绑定。
 
 ## 出口
 
@@ -152,7 +174,7 @@
 
 ## 共享状态
 
-`redis`（支持 `tls`、`caFile`、`certFile`、`keyFile`）承载四维限流、会话假名盐、TOTP 已用记录、死循环计数和描述漂移标记。任一副本发现漂移，所有副本立即暂停该 upstream；批准新版本后恢复，或复核后调用 `POST /admin/upstreams/{upstream}/resume`。
+`storage.mode: postgres` 时，Redis 承载四维限流、会话假名盐、TOTP 已用记录、死循环计数、按需激活的工具、临时查询结果和描述漂移标记；`sqlite` 时这些都在进程内存。任一副本发现漂移，所有副本立即暂停该 upstream；批准新版本后恢复，或复核后调用 `POST /admin/upstreams/{upstream}/resume`。
 
 ## 共享 Agent 审批
 
@@ -176,7 +198,7 @@ approval:
 - **审批中心**：计划统计、按状态筛选与搜索，详情抽屉含影响、会签进度、Dry-Run 差异、时间线和 6 位 TOTP 表单；`?plan=<id>` 深链直接打开计划。
 - **JIT 窗口**：为自己申请（环境、upstream、命名空间只能从可选项中选）、查看与撤回自己的窗口；审批人批准或吊销。
 - **运行观测**：各 upstream 的健康、熔断、漂移暂停（可一键解除）；所有 stdio upstream 的脱敏 stderr 按时间合并在一个面板，没有输出的 upstream 不显示，全部为空时面板隐藏。默认每 5 秒实时刷新（同一时刻只有一个请求），按 `seq` 只追加新行，最多保留 500 行。
-- **审计检索**：`GET /admin/audit?traceId=&tool=&subject=&outcome=&limit=`，返回最新的匹配事件（默认 100 条、最多 500 条）。`approval.store` 为 sqlite / postgres 时，审计事件同时写入审批库的 `airlock_audit` 表并从中检索，多副本共用 PostgreSQL 时任一副本都能查到全部事件；保留 `audit.retentionDays` 天（默认 90），每小时清理一次。内存存储时改读 `audit.file`；两者都没有时返回 501。
+- **审计检索**：`GET /admin/audit?traceId=&tool=&subject=&outcome=&limit=`，返回最新的匹配事件（默认 100 条、最多 500 条）。审计事件同时写入存储库的 `airlock_audit` 表并从中检索，多副本共用 PostgreSQL 时任一副本都能查到全部事件；保留 `audit.retentionDays` 天（默认 90），每小时清理一次（`memory` 模式下随进程清空）。
 - **配置与插件**：只读查看 upstream、导出工具（含参数锁）和插件；YAML 生成器只在浏览器本地生成片段供下载，**不写入网关**，改动仍走 Git 评审；规则匹配的下游工具在「工具审核」中审批。
 
 安全约束：
@@ -193,7 +215,7 @@ Upstream 插件、Pack 和进程外 gRPC Hook 的安装、签名与 CLI 见 [plu
 
 命令清单见 [examples/operations.md](../examples/operations.md)。
 
-- `check`：一次检查配置、环境变量、凭据签发、策略编译与 `*_test.rego`、下游连通性与固定指纹、SQLite / Postgres / Redis、工具审核（已批准与待审核数量）、多副本是否用了 Postgres，以及审计、日志和取证路径是否可写；每个失败项附修复建议，有失败时非零退出，`--json` 供 CI 使用。
+- `check`：一次检查配置、环境变量、凭据签发、策略编译与 `*_test.rego`、下游连通性与固定指纹、存储（SQLite / PostgreSQL 可连且已迁移、Redis 可达）、工具审核（已批准与待审核数量），以及审计、日志和取证路径是否可写；每个失败项附修复建议，有失败时非零退出，`--json` 供 CI 使用。
 - `status`：调用 `GET /admin/status`，并行探测每个下游（MCP ping，3 秒超时），列出健康、熔断状态（`closed` / `open` / `half_open`）、漂移暂停、已锁定工具数、配置 / 策略版本、工具审核计数和 stdio stderr 尾部。
 - `audit query`：按 `--trace`、`--tool`、`--subject`、`--outcome`、`--plan`、`--since` / `--until` 筛选，普通和 Hash 链格式都能读；只读不校验链（校验用 `audit verify`）。
 - **热加载**：`kill -HUP`、修改配置文件（10 秒内生效）或 `POST /admin/reload`。工具、策略、工具审核结果和下游都可热加载，旧连接留出宽限期后关闭；只有插件变更需要重启。
@@ -210,3 +232,159 @@ Upstream 插件、Pack 和进程外 gRPC Hook 的安装、签名与 CLI 见 [plu
 - [airlock Chart](../charts/) 是配置载体，部署必须提供环境实际 values；[MCP 部署说明](../deploy/mcp-servers/README.md) 提供第三方 MCP 上游 Chart 的直接安装命令，本仓库 `charts/` 只维护 airlock。
 
 其他集成参考 [mTLS sidecar](../deploy/mtls-sidecar/README.md)、[OpenTelemetry Collector](../deploy/otel-collector.yaml)。它们按需接入，不是快速生产基线的隐式依赖。
+
+### Agent 调用优化
+
+新增能力统一由 `agentOptimization.enabled` 控制，默认关闭。
+开关变更需要重启；工具、复合步骤、投影和数组限制随现有配置热加载自动更新。
+工具目录保持自动同步。
+
+```yaml
+agentOptimization: {enabled: true}
+```
+
+省略 `toolSearch` 时，网关自动启用按需发现。初始列表提供网关元工具，搜索默认返回 8 条结果，命中工具随后出现在稳定会话的列表中。已有配置如果开启了 Agent 优化并省略了 `toolSearch`，升级重启后也采用这个列表行为。需要完整工具列表时，显式设置 `toolSearch: {enabled: false}`。
+
+常驻工具按需配置：
+
+```yaml
+toolSearch: {enabled: true, alwaysList: ["k8s.pods_list"]}
+```
+
+最小只读导出规则写入 `exports.yaml`：
+
+```yaml
+rules:
+  - upstream: k8s
+    match: [pods_get]
+    access: read
+```
+
+需要合并多步调用时，在 `agentOptimization` 中声明复合工具。
+
+```yaml
+# airlock.yaml，合并到现有配置
+agentOptimization:
+  enabled: true
+  composites:
+    - name: gateway.composite.pod_diagnosis
+      description: 获取 Pod 状态、事件和日志
+      inputSchema:
+        type: object
+        properties:
+          namespace: {type: string}
+          pod: {type: string}
+        required: [namespace, pod]
+        additionalProperties: false
+      steps:
+        - id: pod
+          tool: k8s.pod_get
+          arguments:
+            namespace: {$ref: /input/namespace}
+            name: {$ref: /input/pod}
+        - id: events
+          tool: k8s.events_list
+          dependsOn: [pod]
+          arguments:
+            namespace: {$ref: /input/namespace}
+            pod: {$ref: /input/pod}
+        - id: logs
+          tool: k8s.pods_log
+          dependsOn: [pod]
+          arguments:
+            namespace: {$ref: /input/namespace}
+            name: {$ref: /input/pod}
+      output:
+        pod: {$ref: /steps/pod/data}
+        events: {$ref: /steps/events/data}
+        logs: {$ref: /steps/logs/data}
+```
+
+步骤工具名和参数必须对应已批准的下游 Schema。
+复合工具必须以 `gateway.composite.` 开头，最多 32 个只读步骤。
+模板使用仅含 `$ref` 的对象表示引用，支持 `/input` 和已声明依赖的
+`/steps/<id>` JSON Pointer。步骤的出口信封保留元数据，JSON 类型的
+`data` 会解析为对象或数组，便于后续步骤引用。
+独立步骤最多四个并行，依赖完成即可调度；失败会取消剩余步骤。
+每个子调用经过完整鉴权、参数校验、策略、审计和出口治理。
+聚合结果再次进行出口治理；各步骤没有事务回滚需求，因为只允许读操作。
+
+搜索别名和关键词可加到单个工具或导出规则中。
+
+```yaml
+aliases: ["Pod 日志", "容器日志"]
+keywords: ["container logs", "排查"]
+```
+
+`aliases` 和 `keywords` 用于中英文词项召回，精确工具名和别名优先。
+搜索先计算候选排名，再对候选鉴权，收满 Top-K 后停止。
+命中工具在稳定会话内激活，后续列表按当前权限过滤后分页。
+激活最多保留 128 个工具，30 分钟过期。
+只对公开 Schema 移除示例并把描述限制为 512 个 Unicode 字符，校验约束继续保留。
+
+当上游 Schema 声明了对应字段时，可以从可信调用者上下文注入参数。
+
+```yaml
+contextArgs:
+  tenant_id: tenant
+  user_id: subject
+```
+
+`contextArgs` 支持可信 `tenant` 和 `subject`。
+目标字段必须由原始 Schema 声明，不能与参数锁和路由字段冲突。
+上下文隐藏支持顶层对象字段；带根级引用、组合或依赖约束的 Schema 会在加载时被拒绝，
+以确保公开 Schema 与注入后的校验契约一致。
+网关从公开 Schema 隐藏它们，在完整参数校验前注入。
+调用者显式传入隐藏字段时会收到纠错提示。
+凭据继续通过连接器租约注入。
+
+按工具或规则限制返回字段及数组条数。
+
+```yaml
+projection: [items, summary, nextCursor]
+maxItems: 20
+```
+
+`projection` 是已脱敏 JSON 对象的顶层字段白名单。
+`maxItems` 限制顶层数组条数，响应附带 `totalItems` 和 `truncated`。
+超出 6 KiB 的安全结果返回有界预览、总量和临时 `artifact_id`。
+总量对应数组条数、字符串字符数或对象字段数。
+存储内容受已有出口预算、脱敏和 Hook 约束，超出原有预算的部分不会恢复。
+字符串结果支持按字符分页，数组结果支持按条目分页。
+通过以下工具读取临时结果：
+
+```json
+{"name":"gateway.query_artifact","arguments":{"artifact_id":"返回的 ID","pointer":"/items","offset":0,"limit":10}}
+```
+
+临时结果有效期为 5 分钟，单条最多 1 MiB。
+读取时重新检查调用者、会话、策略与目录版本，并用原工具参数走当前完整策略管道；
+授权检查使用占位结果，避免再次调用下游。
+查询返回预算为 6 KiB，超出时提示缩小 Pointer 或分页数量。
+`storage.mode: sqlite` 时使用有界内存，`postgres` 时存入 Redis；
+Redis 每个会话最多保留八份临时结果。
+HTTP 客户端须在跨请求保持有效的 `X-Airlock-Session` 头，
+没有稳定会话时返回裁剪预览；stdio 使用连接会话。
+会话结束或结果过期后均可重新执行原查询。
+
+优化模式默认在连续两次相同失败后拦截第三次调用；
+显式的 `limits.repeatFailureLimit` 优先。
+连续失败的 A/B/A/B 震荡会在再次调用 A 时拦截。
+成功调用重置失败序列，改参和过期允许恢复，取消与限流不计入失败。
+只读工具可按需设置缓存时间，单位为秒。
+
+```yaml
+cacheSeconds: 5
+```
+
+缓存继续沿用 `cacheSeconds` 和原有隔离键，等待者取消仅结束自己的等待。
+
+指标包括 `airlock.agent.requests`、`airlock.agent.duration`、
+`airlock.read_cache.requests`、`airlock.loop.blocked` 和 `airlock.response.bytes`。
+Agent 请求和复合步骤使用 `source` 区分；缓存事件使用 `outcome` 区分。
+响应字节的 `original` 阶段为既有出口治理后的数据，
+`returned` 为新增投影和预览后的数据。
+日志记录哈希会话标识、工具名、结果和耗时，不记录参数或响应内容。
+
+原始下游响应与既有出口预算处理后的字节对照由
+`airlock.egress.response.bytes` 的 `raw` 和 `returned` 阶段记录。

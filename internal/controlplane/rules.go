@@ -19,6 +19,11 @@ import (
 // the reviewed descriptor (see internal/exports ReviewStore). Explicit tools with the same exposed name take precedence;
 // earlier rules win over later ones; unmatched tools stay hidden.
 type Rule struct {
+	MaxItems    int               `json:"maxItems" validate:"min=0,max=10000"`
+	Projection  []string          `json:"projection"`
+	Aliases     []string          `json:"aliases"`
+	Keywords    []string          `json:"keywords"`
+	ContextArgs map[string]string `json:"contextArgs"`
 	// Name labels the rule in errors and logs.
 	Name        string      `json:"name"`
 	Upstream    string      `json:"upstream" validate:"required_without=RouteByArg,excluded_with=RouteByArg"`
@@ -280,6 +285,7 @@ func ExpandRules(rules []Rule, reviewed *ReviewedSet, explicit map[string]bool) 
 				MaxBytes: rule.MaxBytes, MaxLines: rule.MaxLines, CacheSeconds: rule.CacheSeconds, MaxTokens: rule.MaxTokens,
 				RedactFields: rule.RedactFields, Canonical: rule.Canonical, SecretRef: rule.SecretRef,
 				DryRunTool: rule.DryRunTool, DryRunArgs: rule.DryRunArgs, StatusTool: rule.StatusTool,
+				MaxItems: rule.MaxItems, Projection: rule.Projection, Aliases: rule.Aliases, Keywords: rule.Keywords, ContextArgs: rule.ContextArgs,
 				ParamLocks: rule.ParamLocks, ParamLockMode: rule.ParamLockMode,
 				InputSchema: schema, SchemaSHA256: downstream.SHA256,
 			})

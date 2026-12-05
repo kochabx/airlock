@@ -10,6 +10,9 @@ import (
 	"time"
 
 	"airlock/internal/broker"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -21,6 +24,7 @@ import (
 // plan executions and failures are never shared beyond the calls already
 // in flight, and never cached.
 type ReadCache struct {
+	Observe bool
 	// TTL returns the tool's cacheSeconds; 0 only coalesces in-flight calls.
 	TTL func(name string) int
 	// MaxEntries bounds the cache (default 1024).
@@ -30,6 +34,8 @@ type ReadCache struct {
 	mu      sync.Mutex
 	entries map[string]cached
 }
+
+var readCacheRequests, _ = otel.Meter("airlock/connector").Int64Counter("airlock.read_cache.requests")
 
 type cached struct {
 	result  *broker.Result
@@ -42,14 +48,21 @@ func (c *ReadCache) Middleware() broker.Middleware {
 			if call.Kind != broker.KindTool || call.Binding.Access != broker.AccessRead || call.Executing {
 				return next(ctx, call)
 			}
+			record := func(outcome string) {
+				if c.Observe {
+					readCacheRequests.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", outcome)))
+				}
+			}
 			key, ok := readKey(call)
 			if !ok {
 				return next(ctx, call)
 			}
 			now := time.Now()
 			if r, ok := c.get(key, now); ok {
+				record("hit")
 				return r, nil
 			}
+			record("miss")
 			ttl := 0
 			if c.TTL != nil {
 				ttl = c.TTL(call.Binding.Name)
@@ -58,6 +71,7 @@ func (c *ReadCache) Middleware() broker.Middleware {
 			// context; the tool's Control still bounds it with its timeout.
 			shared := context.WithoutCancel(ctx)
 			ch := c.flight.DoChan(key, func() (any, error) {
+				record("downstream")
 				leader := *call
 				r, err := next(shared, &leader)
 				if err == nil && r != nil && ttl > 0 {
@@ -67,8 +81,12 @@ func (c *ReadCache) Middleware() broker.Middleware {
 			})
 			select {
 			case <-ctx.Done():
+				record("canceled")
 				return nil, ctx.Err()
 			case res := <-ch:
+				if res.Shared {
+					record("shared")
+				}
 				if res.Err != nil {
 					return nil, res.Err
 				}

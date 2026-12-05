@@ -25,26 +25,33 @@ export const tones = {
   read: "success", write: "warning", closed: "success", open: "danger", half_open: "warning",
   allow: "success", allowed: "success", deny: "danger", denied: "danger", ok: "success", success: "success",
   error: "danger", blocked: "danger", approval_required: "warning", planned_for_approval: "warning",
-  require_approval: "warning", rate_limited: "warning", loop_blocked: "danger", already_submitted: "neutral",
+  require_approval: "warning", rate_limited: "warning", loop_blocked: "danger", submitted: "success", already_submitted: "neutral",
   launch_failed_or_unknown: "warning", downstream_error: "danger", schema_paused: "warning", circuit_open: "warning",
   injection_withheld: "danger", hook_rejected: "danger", audit_failed: "danger", review_intent: "info",
-  totp_rejected: "danger",
+  totp_rejected: "danger", first_factor_ok: "info", signed_in: "success", totp_enrolled: "success",
+  password_rejected: "danger", setup_token_rejected: "danger", sso_rejected: "danger", account_disabled: "danger",
 };
 export const labels = {
   planned: "待审批", approved: "已批准", executing: "执行中", unknown: "待对账", succeeded: "已成功", failed: "已失败",
   rejected: "已拒绝", expired: "已过期", pending: "待批准", superseded: "已被替代", active: "生效中", revoked: "已吊销",
   closed: "闭合", open: "打开", half_open: "半开",
   read: "只读", write: "写", allow: "允许", deny: "拒绝", require_approval: "需审批", success: "成功", error: "错误",
-  rate_limited: "限流", loop_blocked: "循环拦截", already_submitted: "已提交", launch_failed_or_unknown: "结果未知",
+  rate_limited: "限流", loop_blocked: "循环拦截", submitted: "已下发", already_submitted: "重复提交", launch_failed_or_unknown: "结果未知",
   downstream_error: "下游错误", schema_paused: "描述漂移暂停", circuit_open: "熔断中", injection_withheld: "注入拦截",
   hook_rejected: "钩子拒绝", audit_failed: "审计失败", review_intent: "审核操作",
   dispatch_intent: "执行意图", account_intent: "账户操作", grant_intent: "申请窗口", password_change_intent: "修改密码",
   recovery_intent: "账户恢复", setup_intent: "初始化", totp_rejected: "TOTP 未通过",
+  first_factor_ok: "密码通过", signed_in: "已登录", totp_enrolled: "已绑定 TOTP", password_rejected: "密码错误",
+  setup_token_rejected: "初始化令牌错误", sso_rejected: "SSO 拒绝", account_disabled: "账户已禁用",
 };
 
 // label names a value for display; audit intents not listed above still
 // read as an operation record rather than a raw code.
-function label(text) {
+export function isIntent(text) {
+  return /_intent$/.test(text || "");
+}
+
+export function label(text) {
   if (labels[text]) return labels[text];
   if (/^grant_\w+_intent$/.test(text)) return "窗口审批";
   if (/_intent$/.test(text)) return "操作意图";

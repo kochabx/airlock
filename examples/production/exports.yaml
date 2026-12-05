@@ -6,21 +6,19 @@ rules:
     scope: namespace
     roles: [observer, sre]
     paramLocks: {namespace: orders}
-    timeoutSeconds: 20
-    retries: 1
+    <<: &readLimits
+      timeoutSeconds: 20
+      retries: 1
+      maxBytes: 262144
+      maxLines: 300
     concurrency: 8
     ratePerSecond: 5
-    maxBytes: 262144
-    maxLines: 300
   - upstream: prometheus
     match: [query, range_query]
     access: read
     scope: upstream
     roles: [observer, sre]
     canonical: {kind: promql, arg: query}
-    timeoutSeconds: 20
-    retries: 1
+    <<: *readLimits
     concurrency: 4
     ratePerSecond: 2
-    maxBytes: 262144
-    maxLines: 300

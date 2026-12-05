@@ -8,12 +8,12 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"airlock/internal/broker"
+	"airlock/internal/storage/sqldb"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -23,16 +23,11 @@ type Sealer interface {
 	Open(id, stored string) ([]byte, error)
 }
 
-// DialectSQLite is the database/sql driver name of SQLite; any other
-// dialect uses PostgreSQL placeholders.
-const DialectSQLite = "sqlite"
-
 var _ broker.AccountStore = (*Store)(nil)
 
 // Store keeps users, TOTP keys and API tokens in the plan database.
 type Store struct {
-	db      *sql.DB
-	dialect string
+	db *sqldb.DB
 	// sealer encrypts TOTP keys at rest. Enrollment requires a key.
 	sealer Sealer
 	// Now is the clock (tests).
@@ -48,10 +43,10 @@ const (
 	lastUsedEvery = time.Minute
 )
 
-// Open creates the account tables in db (a database/sql handle of the
-// "sqlite" or "pgx" driver). A nil sealer disables TOTP enrollment.
-func Open(ctx context.Context, db *sql.DB, dialect string, sealer Sealer) (*Store, error) {
-	s := &Store{db: db, dialect: dialect, sealer: sealer, cost: bcryptCost}
+// Open creates the account tables in db. A nil sealer disables TOTP
+// enrollment.
+func Open(ctx context.Context, db *sqldb.DB, sealer Sealer) (*Store, error) {
+	s := &Store{db: db, sealer: sealer, cost: bcryptCost}
 	for _, stmt := range []string{
 		`CREATE TABLE IF NOT EXISTS airlock_users (
 			username TEXT PRIMARY KEY,
@@ -101,15 +96,6 @@ func Open(ctx context.Context, db *sql.DB, dialect string, sealer Sealer) (*Stor
 		return nil, fmt.Errorf("accounts schema requires account kind and deletion columns: %w", err)
 	}
 	return s, nil
-}
-
-var placeholder = regexp.MustCompile(`\$[0-9]+`)
-
-func (s *Store) q(query string) string {
-	if s.dialect == DialectSQLite {
-		return placeholder.ReplaceAllString(query, "?")
-	}
-	return query
 }
 
 func (s *Store) now() time.Time {
@@ -178,7 +164,7 @@ func (s *Store) load(ctx context.Context, q rowQuerier, where string, arg any) (
 // loadAny reads one account even if deleted. Only the name check on insert
 // uses it: a deleted account's name stays reserved for its historical plans.
 func (s *Store) loadAny(ctx context.Context, q rowQuerier, where string, arg any) (row, error) {
-	r, err := scanUser(q.QueryRowContext(ctx, s.q(`SELECT `+accountColumns+` FROM airlock_users WHERE `+where), arg))
+	r, err := scanUser(q.QueryRowContext(ctx, s.db.Rebind(`SELECT `+accountColumns+` FROM airlock_users WHERE `+where), arg))
 	if errors.Is(err, sql.ErrNoRows) {
 		return row{}, broker.ErrAccountNotFound
 	}
@@ -212,7 +198,7 @@ func (s *Store) ByCertCN(ctx context.Context, cn string) (User, error) {
 	ctx, cancel := ctxTimeout(ctx)
 	defer cancel()
 	var name string
-	err := s.db.QueryRowContext(ctx, s.q(`SELECT username FROM airlock_user_certs WHERE common_name = $1`), cn).
+	err := s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT username FROM airlock_user_certs WHERE common_name = $1`), cn).
 		Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, broker.ErrAccountNotFound
@@ -280,7 +266,7 @@ func (s *Store) Bootstrap(ctx context.Context, username, password string) (User,
 	if n > 0 {
 		return User{}, broker.ErrSetupDone
 	}
-	if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO airlock_setup (id, username, done_unix) VALUES (1, $1, $2)`),
+	if _, err := tx.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_setup (id, username, done_unix) VALUES (1, $1, $2)`),
 		username, now.UnixNano()); err != nil {
 		return User{}, broker.ErrSetupDone
 	}
@@ -310,7 +296,7 @@ func (s *Store) insert(ctx context.Context, tx *sql.Tx, username, source, hash s
 	if err := s.checkUnique(ctx, tx, username, p); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, s.q(`INSERT INTO airlock_users (`+userColumns+`, lark_open_id)
+	_, err = tx.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_users (`+userColumns+`, lark_open_id)
 		VALUES ($1, $2, $3, $4, '', $5, 0, $6, 1, $7, $8, $9)`),
 		username, source, kind, hash, string(doc), bit(mustChange), now.UnixNano(), now.UnixNano(), p.LarkOpenID)
 	if err != nil {
@@ -329,7 +315,7 @@ func (s *Store) checkUnique(ctx context.Context, tx *sql.Tx, username string, p 
 	}
 	for _, cn := range p.CertCNs {
 		var owner string
-		err := tx.QueryRowContext(ctx, s.q(`SELECT username FROM airlock_user_certs WHERE common_name = $1`), cn).
+		err := tx.QueryRowContext(ctx, s.db.Rebind(`SELECT username FROM airlock_user_certs WHERE common_name = $1`), cn).
 			Scan(&owner)
 		if err == nil && owner != username {
 			return fmt.Errorf("%w: certificate %s", broker.ErrAccountValueInUse, cn)
@@ -339,11 +325,11 @@ func (s *Store) checkUnique(ctx context.Context, tx *sql.Tx, username string, p 
 }
 
 func (s *Store) writeCerts(ctx context.Context, tx *sql.Tx, username string, cns []string) error {
-	if _, err := tx.ExecContext(ctx, s.q(`DELETE FROM airlock_user_certs WHERE username = $1`), username); err != nil {
+	if _, err := tx.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_user_certs WHERE username = $1`), username); err != nil {
 		return err
 	}
 	for _, cn := range cns {
-		if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO airlock_user_certs (common_name, username) VALUES ($1, $2)`),
+		if _, err := tx.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_user_certs (common_name, username) VALUES ($1, $2)`),
 			cn, username); err != nil {
 			return fmt.Errorf("%w: certificate %s", broker.ErrAccountValueInUse, cn)
 		}
@@ -418,7 +404,7 @@ func (s *Store) CreateService(ctx context.Context, username string, p Profile, d
 		return User{}, err
 	}
 	if disabled {
-		if _, err := tx.ExecContext(ctx, s.q("UPDATE airlock_users SET disabled = 1 WHERE username = $1"), username); err != nil {
+		if _, err := tx.ExecContext(ctx, s.db.Rebind("UPDATE airlock_users SET disabled = 1 WHERE username = $1"), username); err != nil {
 			return User{}, err
 		}
 	}
@@ -461,7 +447,7 @@ func (s *Store) Delete(ctx context.Context, username string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	result, err := tx.ExecContext(ctx, s.q(`UPDATE airlock_users SET deleted = 1, disabled = 1,
+	result, err := tx.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_users SET deleted = 1, disabled = 1,
 		password_hash = '', totp_secret = '', profile = '{}', lark_open_id = '', must_change = 0,
 		generation = generation + 1, updated_unix = $1 WHERE username = $2 AND deleted = 0`), s.now().UnixNano(), username)
 	if err != nil {
@@ -474,10 +460,10 @@ func (s *Store) Delete(ctx context.Context, username string) error {
 	if n == 0 {
 		return broker.ErrAccountNotFound
 	}
-	if _, err := tx.ExecContext(ctx, s.q("DELETE FROM airlock_user_certs WHERE username = $1"), username); err != nil {
+	if _, err := tx.ExecContext(ctx, s.db.Rebind("DELETE FROM airlock_user_certs WHERE username = $1"), username); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, s.q("DELETE FROM airlock_api_tokens WHERE owner = $1"), username); err != nil {
+	if _, err := tx.ExecContext(ctx, s.db.Rebind("DELETE FROM airlock_api_tokens WHERE owner = $1"), username); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -493,7 +479,7 @@ func (s *Store) mutate(ctx context.Context, username string, change func(*row) e
 	}
 	defer func() { _ = tx.Rollback() }()
 	where := `username = $1`
-	if s.dialect != DialectSQLite {
+	if s.db.Postgres() {
 		where += " FOR UPDATE"
 	}
 	r, err := s.load(ctx, tx, where, username)
@@ -511,7 +497,7 @@ func (s *Store) mutate(ctx context.Context, username string, change func(*row) e
 	if err != nil {
 		return User{}, err
 	}
-	_, err = tx.ExecContext(ctx, s.q(`UPDATE airlock_users SET password_hash = $1, totp_secret = $2, profile = $3,
+	_, err = tx.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_users SET password_hash = $1, totp_secret = $2, profile = $3,
 		lark_open_id = $4, disabled = $5, must_change = $6, generation = $7, updated_unix = $8 WHERE username = $9`),
 		r.hash, r.totp, string(doc), r.LarkOpenID, bit(r.Disabled), bit(r.MustChangePassword), r.Generation,
 		s.now().UnixNano(), username)

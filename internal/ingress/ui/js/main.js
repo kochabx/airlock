@@ -69,6 +69,7 @@ document.addEventListener("DOMContentLoaded", () => {
   $("status-live").addEventListener("click", () => setLive(!$("status-live").classList.contains("on")));
   document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("status").hidden) loadStatus().then(scheduleStatus); });
   $("search-audit").addEventListener("click", searchAudit);
+  $("audit-hide-intents").addEventListener("change", searchAudit);
   $("load-config").addEventListener("click", loadConfig);
   $("generate").addEventListener("click", generate);
   for (const field of document.querySelectorAll("#generator input, #generator select")) {

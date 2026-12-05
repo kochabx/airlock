@@ -20,11 +20,10 @@ func jitCall(subject, env, namespace string) *broker.Call {
 }
 
 func grantStores(t *testing.T) map[string]GrantStore {
-	sqlite, err := OpenSQL(t.Context(), "sqlite", filepath.Join(t.TempDir(), "plans.db"))
+	sqlite, err := openTestSQL(t, "sqlite", filepath.Join(t.TempDir(), "plans.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { sqlite.Close() })
 	out := map[string]GrantStore{"memory": NewMemory(), "sqlite": sqlite}
 	if pg, ok := postgresPair(t); ok {
 		out["postgres"] = pg[0]

@@ -33,33 +33,34 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 
 ## 包与依赖
 
-`internal/` 共 15 个包：
+`internal/` 共 16 个包：
 
 | 包 | 职责 |
 |---|---|
 | app | 组装根：装配网关、运行时快照与热重载、工具发现、指纹与审核、`check` 体检、策略 Shadow 与 Bundle 服务 |
 | broker | 领域模型、Ports 接口（含 `CapabilityCatalog`、`PlanDesk`、`AccountStore`）、Pipeline、描述指纹；只依赖标准库 |
-| exports | 工具、资源、提示词目录；租户视图；Schema 校验；下游工具描述审核库（`ReviewStore`） |
+| exports | 工具、资源、提示词目录；租户视图；Schema 校验 |
 | ingress | stdio / Streamable HTTP；API Token、OIDC JWT、mTLS 认证；按主体过滤列表；审批、账号与控制台登录（密码 / SSO + TOTP）HTTP 接口 |
-| accounts | 账号库（与审批库同库）：用户、bcrypt 密码、TOTP 密钥（落盘加密）、API Token（只存 SHA-256）、首次初始化 |
+| storage/accounts | 账号库（与审批库同库）：用户、bcrypt 密码、TOTP 密钥（落盘加密）、API Token（只存 SHA-256）、首次初始化 |
 | canonicalizer | `mvdan.cc/sh` Shell 语法树、TiDB parser（MySQL 8.0）、K8s Manifest/Patch 逃逸信号、Prometheus PromQL 解析与 LogQL 选择器、Redis 命令分类、YAML 资产库 |
 | policy | 平台红线、环境资产、租户 RBAC、自定义与插件四层；签名 Bundle、热切换、Shadow 对比、Rego 测试 |
-| approval | 状态机；SQLite（默认）/ PostgreSQL（多副本）/ 内存（开发）存储；会签、审批角色、紧急破窗（`Desk`）；通知；Reconciler 对账 |
+| approval | 状态机；SQL（SQLite / PostgreSQL，经 `sqldb`）与内存（开发）存储；会签、审批角色、紧急破窗（`Desk`）；通知；Reconciler 对账 |
 | egress | 五阶段出口管道；会话盐（内存或 Redis）；流式重叠窗口 |
 | connector | MCP（stdio / HTTP，含资源与提示词、进度转发）；指纹漂移共享（内存或 Redis）；stdio 沙箱（命名空间、rlimit、no_new_privs、seccomp-BPF）；超时、重试、并发和四维配额（本地或 Redis） |
 | secrets | 即时凭据：环境变量、凭据助手（KMS / STS / TokenRequest）、Vault KV 与动态租约 |
 | audit | Fail-Closed 审计、Hash 链、加密取证库、ClickHouse、Syslog（SIEM）、OTel 追踪与指标 |
 | plugin | 插件发现与授权、签名验签（Ed25519 / ML-DSA-65）、Pack 约束、插件 Rego、进程外 gRPC Hook |
+| storage/sqldb | 持久库连接：SQLite 文件或 PostgreSQL，统一 `$n` 占位符（`Rebind`）；计划、账号、工具审核、审计共用 |
 | controlplane | 配置加载与校验、版本化原子快照、SIGHUP / 文件变更 / 管理 API 热加载 |
 | qrcode | TOTP 绑定用的二维码（字节模式、纠错级别 M、版本 1–10，输出 SVG） |
 
-`internal/app` 是组装根：把 `controlplane` 的配置翻译成各适配器自己的设置类型，启动下游与插件，构建管道和控制面。`cmd` 包只保留 Cobra 子命令、参数绑定和退出处理，仓库根目录的 `main.go` 调用 `cmd.NewRoot`，`go build .` 即可构建。
+`internal/app` 是组装根：把 `controlplane` 的配置翻译成各适配器自己的设置类型，启动下游与插件，构建管道和控制面。存储模块按 `storage.mode` 一处选定（`internal/storage/storage.go`）：sqlite 为 SQLite 文件 + 进程内存，postgres 为 PostgreSQL + Redis，memory 仅用于开发；其余代码只拿到各存储接口。`cmd` 包只保留 Cobra 子命令、参数绑定和退出处理，仓库根目录的 `main.go` 调用 `cmd.NewRoot`，`go build .` 即可构建。
 
-依赖方向：`broker` 只依赖标准库；`app` 可以导入任何包，但没有包导入 `app`；其余 13 个包只依赖 `broker`，彼此之间没有导入。跨包协作都通过 `broker` 中的接口，由组装根注入实现。`internal/broker/architecture_test.go` 在测试中校验目录清单和这条规则。下游一律是 MCP server，新增一类运维对象就是接入一个新的 MCP Server，网关代码不需要改。
+依赖方向：`broker` 只依赖标准库；`app` 可以导入任何包，但没有包导入 `app`；`sqldb` 不导入任何内部包；`storage` 负责后端装配，并依赖各业务接口及仍位于业务包中的存储实现。其他业务包可依赖 `broker` 和底层 `storage/sqldb`。`ingress` 也可使用 `storage/session` 的会话存储。跨包协作都通过 `broker` 中的接口，由组装根注入实现。`internal/broker/architecture_test.go` 在测试中校验目录清单和这条规则。下游一律是 MCP server，新增一类运维对象就是接入一个新的 MCP Server，网关代码不需要改。
 
 ## 能力暴露：规则与工具审核
 
-`exports.yaml` 中的 `rules` 按后端用通配符批量暴露下游工具，工具说明和 Schema 来自审批人批准过的下游描述。`exports.ReviewStore`（审批库中的 `airlock_tool_reviews` 表）记录每个描述及其 SHA-256 和审核状态（待审核、已批准、已拒绝、已被替代）；网关在运行配置发布、会话重连和收到工具列表变更通知时发现下游工具，空闲时不扫描。多副本在读取前领取序号，完整快照按已提交序号更新；批准时核对当前指纹。上游静默变更会等到下一次发现事件，新的或变化的描述进入待审核，从不自动批准（`memory` 开发模式除外）。`controlplane.Load` 不展开规则；网关在构建运行时前从已批准集合组装 `controlplane.ReviewedSet`（重新计算指纹，手改的记录被拒绝），再由 `controlplane.ExpandRules` 展开为普通工具，展开结果带固定指纹，并改为拒绝 Schema 之外的参数。没有批准记录的 upstream 不暴露任何工具，各目标批准版本不一致的路由工具暂不暴露。规则是暴露策略（配置，走 Git），审核记录是下游契约的信任状态（存审批库，可用快照在环境间迁移），两者独立变更、同时满足才暴露。合并顺序：显式 `tools:` 优先，其次按规则先后，`access: deny` 表示永不暴露，未命中任何规则的工具一律隐藏。连接器在启动时和每次调用前比对下游实际描述与固定指纹，不一致时暂停该 server（启动时也一样：网关照常启动，便于在控制台审核新版本），批准新版本并重载后恢复。审核结果变化时本副本立即重载，其他副本按审核修订号轮询后重载。
+`exports.yaml` 中的 `rules` 按后端用通配符批量暴露下游工具，工具说明和 Schema 来自审批人批准过的下游描述。`storage.ReviewStore`（审批库中的 `airlock_tool_reviews` 表）记录每个描述及其 SHA-256 和审核状态（待审核、已批准、已拒绝、已被替代）；网关在运行配置发布、会话重连和收到工具列表变更通知时发现下游工具，空闲时不扫描。多副本在读取前领取序号，完整快照按已提交序号更新；批准时核对当前指纹。上游静默变更会等到下一次发现事件，新的或变化的描述进入待审核，从不自动批准（`memory` 开发模式除外）。`controlplane.Load` 不展开规则；网关在构建运行时前从已批准集合组装 `controlplane.ReviewedSet`（重新计算指纹，手改的记录被拒绝），再由 `controlplane.ExpandRules` 展开为普通工具，展开结果带固定指纹，并改为拒绝 Schema 之外的参数。没有批准记录的 upstream 不暴露任何工具，各目标批准版本不一致的路由工具暂不暴露。规则是暴露策略（配置，走 Git），审核记录是下游契约的信任状态（存审批库，可用快照在环境间迁移），两者独立变更、同时满足才暴露。合并顺序：显式 `tools:` 优先，其次按规则先后，`access: deny` 表示永不暴露，未命中任何规则的工具一律隐藏。连接器在启动时和每次调用前比对下游实际描述与固定指纹，不一致时暂停该 server（启动时也一样：网关照常启动，便于在控制台审核新版本），批准新版本并重载后恢复。审核结果变化时本副本立即重载，其他副本按审核修订号轮询后重载。
 
 规则可以用 `routeByArg` 把一个暴露工具路由到多个 upstream（如多集群）。展开时要求同名工具在每个目标 upstream 上的锁定描述完全一致，并把路由参数作为必填枚举注入暴露的 Schema。调用时，能力解析阶段按参数值把绑定改写为目标 upstream 和目标凭据，并把目标环境记入 `facts.route`；策略输入的 `env` 优先采用它。`strip: true` 的路由参数在转发前去掉。
 

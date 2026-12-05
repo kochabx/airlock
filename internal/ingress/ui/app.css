@@ -356,6 +356,8 @@ select { padding-right: 30px; appearance: none; background-image: linear-gradien
 .filters { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
 .filters .field { flex: 1 1 160px; }
 .filters .field.narrow { flex: 0 0 96px; }
+.filters .choice { align-self: center; margin-top: 18px; }
+.intent-note { color: var(--muted); white-space: nowrap; }
 .row-actions { display: flex; gap: 8px; align-items: center; }
 
 /* Dropdown (replaces the unstylable native select popup) */

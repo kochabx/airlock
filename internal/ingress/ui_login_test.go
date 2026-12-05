@@ -12,16 +12,18 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/accounts"
+	"airlock/internal/storage/accounts"
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/broker"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"airlock/internal/storage/sqldb"
 )
 
 func newAccounts(t *testing.T) *accounts.Store {
 	t.Helper()
-	db, err := approval.OpenSQL(t.Context(), approval.DriverSQLite, filepath.Join(t.TempDir(), "plans.db"))
+	db, err := sqldb.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "plans.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +32,7 @@ func newAccounts(t *testing.T) *accounts.Store {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := accounts.Open(t.Context(), db.DB(), db.Dialect(), sealer)
+	s, err := accounts.Open(t.Context(), db, sealer)
 	if err != nil {
 		t.Fatal(err)
 	}

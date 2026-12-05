@@ -47,10 +47,10 @@ func TestPlaintextSecretsRejected(t *testing.T) {
 		"dollar without braces": {mainFile + "console:\n  sessionKey: $TOKEN\n", upstreamsFile},
 		"bad variable name":     {mainFile + "console:\n  sessionKey: ${1TOKEN}\n", upstreamsFile},
 		"default syntax":        {mainFile + "console:\n  sessionKey: ${TOKEN:-x}\n", upstreamsFile},
-		"number":                {mainFile + "redis: {address: 'r:6379', password: 1234}\n", upstreamsFile},
+		"number":                {mainFile + "storage: {mode: postgres, postgres: {dsn: '${D}'}, redis: {address: 'r:6379', password: 1234}}\n", upstreamsFile},
 		"plain metrics token":   {mainFile + "metrics: {listen: '127.0.0.1:9464', token: s3cret}\n", upstreamsFile},
 		"plain upstream secret": {mainFile, strings.Replace(upstreamsFile, "'${TOKEN}'", "glsa_abc123", 1)},
-		"plain dsn":             {mainFile + "approval: {store: postgres, dsn: 'postgres://u:p@db/plans'}\n", upstreamsFile},
+		"plain dsn":             {mainFile + "storage: {mode: postgres, postgres: {dsn: 'postgres://u:p@db/plans'}, redis: {address: 'r:6379'}}\n", upstreamsFile},
 	} {
 		dir := writeFiles(t, map[string]string{"airlock.yaml": c.main, "upstreams.yaml": c.upstreams, "exports.yaml": exportsFile})
 		_, err := Load(filepath.Join(dir, "airlock.yaml"))
@@ -70,11 +70,11 @@ func TestOldEnvKeysRejected(t *testing.T) {
 		"metrics: {listen: '127.0.0.1:9464', tokenEnv: T}\n",
 		"oidc: {issuer: 'https://i.example', audience: a, jwksUrl: 'https://i.example/k', uiClientSecretEnv: T}\n",
 		"oidc: {issuer: 'https://i.example', audience: a, jwksUrl: 'https://i.example/k', uiSessionKeyEnv: T}\n",
-		"approval: {dsnEnv: T}\n", "approval: {encryptionKeyEnv: T}\n",
+		"storage: {postgres: {dsnEnv: T}}\n", "approval: {encryptionKeyEnv: T}\n",
 		"approval:\n  lark: {appIdEnv: A, appSecretEnv: B, receiveIdType: chat_id, receiveId: oc}\n",
 		"approval:\n  notify: [{type: webhook, urlEnv: U}]\n",
 		"approval:\n  notify: [{type: webhook, url: '${U}', secretEnv: S}]\n",
-		"redis: {address: 'r:6379', passwordEnv: T}\n",
+		"storage: {redis: {address: 'r:6379', passwordEnv: T}}\n",
 		"secrets: {vault: {address: 'https://v.example', tokenEnv: T}}\n",
 		"audit: {clickhouse: {url: 'https://c.example', table: t, passwordEnv: T}}\n",
 	} {
@@ -121,7 +121,7 @@ func TestOtherStringsNotExpanded(t *testing.T) {
 func TestSecretStringNeverPrints(t *testing.T) {
 	t.Setenv("LEAK_ME", "super-secret-value")
 	s := SecretFromEnv("LEAK_ME")
-	cfg := Config{Console: Console{SessionKey: s}, Redis: &Redis{Address: "r:1", Password: s}}
+	cfg := Config{Console: Console{SessionKey: s}, Storage: Storage{Redis: &Redis{Address: "r:1", Password: s}}}
 	var logs bytes.Buffer
 	slog.New(slog.NewJSONHandler(&logs, nil)).Info("cfg", "token", s, "config", cfg)
 	slog.New(slog.NewTextHandler(&logs, nil)).Info("cfg", "token", s)

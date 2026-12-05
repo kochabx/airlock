@@ -48,3 +48,27 @@ go test ./internal/app/ -run '^$' -bench BenchmarkPipelineOverhead -benchtime 3s
 go test ./internal/app/ -run TestStdioRoundTripLatency -v -count=1
 go test ./internal/broker/ ./internal/canonicalizer/ ./internal/policy/ ./internal/egress/ -run '^$' -bench . -benchtime 2s
 ```
+
+## Agent 优化检索基线
+
+2026-12-05，在同一主机上用 1,000 个只读工具、每个 Schema 含冗余示例，
+查询前八个候选。未包含模型推理或真实远端 MCP 服务。
+
+| 模式 | 单次搜索 | 响应大小 |
+|---|---:|---:|
+| 原有检索 | 1.136 ms | 7,517 字节 |
+| 优化检索 | 0.072 ms | 1,055 字节 |
+
+本次运行约减少 93.6% 搜索耗时和 86.0% 响应字节。
+字节数也可作为上下文体积对照；具体 Token 数取决于模型分词器。
+搜索结果直接包含可调用 Schema，后续可以按已知名称调用；
+复合工具把声明的多步只读流程合成一个 Agent 请求，下游执行次数由 DAG、缓存和合并共同决定。
+
+复现：
+
+```sh
+go test ./internal/ingress -run '^$' -bench BenchmarkToolDiscovery -benchtime 300ms -count=1
+```
+
+基准报告 `response-bytes`。完整流程的 p50/p95 需要用实际模型和下游任务轨迹测量，
+该基线未把本地搜索耗时当作模型端到端延迟。

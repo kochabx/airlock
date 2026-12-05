@@ -50,6 +50,10 @@ var removedKeys = []struct{ key, hint string }{
 	{"oidc.environmentsClaim", "grant environments in oidc.groups"},
 	{"oidc.tenantClaim", "grant the tenant in oidc.groups"},
 	{"oidc.ui.sessionKey", "moved to console.sessionKey"},
+	{"approval.store", "moved to storage.mode: sqlite, postgres (with Redis) or memory"},
+	{"approval.path", "moved to storage.path"},
+	{"approval.dsn", "moved to storage.postgres.dsn"},
+	{"redis", "moved to storage.redis (with storage.mode: postgres)"},
 	{"exportsLockFile", "downstream tools are reviewed in the console (or `airlock exports approve`) and kept in the approval database"},
 }
 
@@ -59,8 +63,8 @@ func readMain(path string) (Config, error) {
 	var cfg Config
 	main := newViper(false)
 	main.SetDefault("audit.failure", "block")
-	// SQLite is the default store; memory is for development only.
-	main.SetDefault("approval.store", StoreSQLite)
+	// A local SQLite file is the default; memory is for development only.
+	main.SetDefault("storage.mode", StorageSQLite)
 	for key, env := range envBindings {
 		if err := main.BindEnv(key, env); err != nil {
 			return cfg, err
@@ -140,13 +144,13 @@ func loadSources(cfg *Config, base string, validate *validator.Validate) error {
 // resolvePaths makes every file setting absolute against the directory of
 // the main file.
 func resolvePaths(cfg *Config, base string) {
-	if cfg.Approval.Store == StoreSQLite && cfg.Approval.Path == "" {
-		cfg.Approval.Path = DefaultStatePath()
+	if cfg.Storage.Mode == StorageSQLite && cfg.Storage.Path == "" {
+		cfg.Storage.Path = DefaultStatePath()
 	}
 	fields := []*string{
 		&cfg.Plugins.Directory, &cfg.Plugins.PublicKeyFile, &cfg.Audit.File,
 		&cfg.AssetsFile, &cfg.Policy.Directory, &cfg.Policy.PublicKeyFile, &cfg.Policy.MLDSAPublicKeyFile,
-		&cfg.Policy.ShadowDir, &cfg.Approval.Path, &cfg.LogFile, &cfg.Audit.ForensicsFile, &cfg.Audit.ForensicsPublicKeyFile,
+		&cfg.Policy.ShadowDir, &cfg.Storage.Path, &cfg.LogFile, &cfg.Audit.ForensicsFile, &cfg.Audit.ForensicsPublicKeyFile,
 	}
 	if cfg.Audit.FlightRecorder != nil {
 		fields = append(fields, &cfg.Audit.FlightRecorder.Directory)
@@ -154,7 +158,7 @@ func resolvePaths(cfg *Config, base string) {
 	if t := cfg.TLS; t != nil {
 		fields = append(fields, &t.CertFile, &t.KeyFile, &t.ClientCAFile)
 	}
-	if r := cfg.Redis; r != nil {
+	if r := cfg.Storage.Redis; r != nil {
 		fields = append(fields, &r.CAFile, &r.CertFile, &r.KeyFile)
 	}
 	for _, field := range fields {
@@ -208,7 +212,7 @@ func ExpandFromStore(cfg *Config, reviewed *ReviewedSet) ([]string, error) {
 	return skipped, nil
 }
 
-// DefaultStatePath is the SQLite database used when approval.path is not
+// DefaultStatePath is the SQLite database used when storage.path is not
 // set: $XDG_STATE_HOME/airlock/airlock.db, else ~/.local/state/airlock/airlock.db.
 func DefaultStatePath() string {
 	dir := os.Getenv("XDG_STATE_HOME")
@@ -220,15 +224,4 @@ func DefaultStatePath() string {
 		dir = filepath.Join(home, ".local", "state")
 	}
 	return filepath.Join(dir, "airlock", "airlock.db")
-}
-
-// SharedStoreWarning explains why replicas need PostgreSQL when the
-// configuration looks replicated (redis is set) but keeps plans, users and
-// tool reviews in a local store. Empty when nothing looks wrong.
-func (c Config) SharedStoreWarning() string {
-	if c.Redis == nil || c.Approval.Store == StorePostgres {
-		return ""
-	}
-	return "redis is set, so replicas are expected, but approval.store is " + c.Approval.Store +
-		": every replica would keep its own users, plans and tool reviews; use postgres for more than one replica"
 }

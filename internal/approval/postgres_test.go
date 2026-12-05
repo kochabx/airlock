@@ -7,6 +7,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"airlock/internal/storage/sqldb"
 )
 
 // PostgresDSNEnv names a PostgreSQL DSN for the integration tests, such as
@@ -22,7 +24,7 @@ func postgresDSN(t *testing.T) string {
 	if base == "" {
 		return ""
 	}
-	db, err := sql.Open(DriverPostgres, base)
+	db, err := sql.Open(sqldb.Postgres, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,11 +52,10 @@ func postgresPair(t *testing.T) ([2]*SQL, bool) {
 	}
 	var pair [2]*SQL
 	for i := range pair {
-		s, err := OpenSQL(t.Context(), DriverPostgres, dsn)
+		s, err := openTestSQL(t, sqldb.Postgres, dsn)
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { s.Close() })
 		pair[i] = s
 	}
 	return pair, true

@@ -1,25 +1,23 @@
-package exports
+package storage
 
 import (
-	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
 
 	"airlock/internal/broker"
 
-	_ "modernc.org/sqlite"
+	"airlock/internal/storage/sqldb"
 )
 
 func openReviews(t *testing.T) *ReviewStore {
 	t.Helper()
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "reviews.db"))
+	db, err := sqldb.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "reviews.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	db.SetMaxOpenConns(1)
-	s, err := OpenReviews(t.Context(), db, "sqlite")
+	s, err := OpenReviews(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,12 +143,12 @@ func TestDiscoveryAcrossReplicas(t *testing.T) {
 	if err := first.db.QueryRow("PRAGMA database_list").Scan(&index, &name, &path); err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite", path)
+	db, err := sqldb.OpenSQLite(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	second, err := OpenReviews(t.Context(), db, "sqlite")
+	second, err := OpenReviews(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}

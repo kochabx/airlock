@@ -79,7 +79,7 @@ func (e Engine) Complete(ctx context.Context, planID string, c broker.Completion
 
 // Load turns a gateway.execute_plan call into a call for the planned tool, so
 // the rest of the pipeline re-resolves, re-validates and re-authorizes it.
-func Load(store Store) broker.Middleware {
+func Load(store Store, auto ExecutionAdvice) broker.Middleware {
 	return func(next broker.Handler) broker.Handler {
 		return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
 			if call.Name != broker.ExecutePlanTool && call.Name != broker.PlanStatusTool {
@@ -102,7 +102,9 @@ func Load(store Store) broker.Middleware {
 				// The owner reading its own plan needs no policy decision.
 				call.PlanID = plan.ID
 				call.Decision = broker.Decision{Kind: broker.DecisionAllow, Reasons: []string{"plan_owner"}}
-				return &broker.Result{Data: Status(plan), Trusted: true}, nil
+				data := Status(plan)
+				data["next_action"] = auto.nextAction(plan)
+				return &broker.Result{Data: data, Trusted: true}, nil
 			}
 			call.PlanID, call.Executing, call.Approved = plan.ID, true, plan.State == Approved ||
 				len(plan.Approvals) > 0
@@ -119,7 +121,7 @@ type DryRun func(ctx context.Context, call *broker.Call) (string, error)
 // Gate turns authorized write calls into plans and runs claimed plans exactly
 // once. intent is written to the audit trail before a plan is claimed.
 func Gate(
-	store Store, intent func(context.Context, *broker.Call) error, dryRun DryRun, reviewURL string, logger *slog.Logger,
+	store Store, intent func(context.Context, *broker.Call) error, dryRun DryRun, reviewURL string, logger *slog.Logger, auto ExecutionAdvice,
 ) broker.Middleware {
 	if logger == nil {
 		logger = slog.Default()
@@ -167,8 +169,13 @@ func Gate(
 				"requires_approval":  plan.NeedsApproval,
 				"approvals_required": plan.Quorum,
 				"expires":            plan.Expires,
+				"next_action":        auto.nextAction(plan),
+				"execution_mode":     "manual",
 			}
 			if plan.NeedsApproval {
+				if auto.background(plan) {
+					data["execution_mode"] = "automatic"
+				}
 				base := reviewURL
 				if base == "" {
 					base = call.Principal.ConsoleURL
@@ -299,7 +306,11 @@ func planText(data map[string]any) string {
 		b.WriteString("> 🔗 请在 Airlock 控制台的审批中心批准\n>\n")
 	}
 	b.WriteString("> 批准后回复我，我会确认结果并继续。\n\n")
-	fmt.Fprintf(&b, "用户确认批准后，用 %s 查询结果；尚未执行时调用 %s。计划字段：\n%s",
-		broker.PlanStatusTool, broker.ExecutePlanTool, raw)
+	if data["execution_mode"] == "automatic" {
+		fmt.Fprintf(&b, "批准后由网关执行。任务需要结果时用 %s 查询一次，仍待处理时等待。\n", broker.PlanStatusTool)
+	} else {
+		fmt.Fprintf(&b, "用户确认批准后，直接用 %s 执行计划。\n", broker.ExecutePlanTool)
+	}
+	b.Write(raw)
 	return b.String()
 }

@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"airlock/internal/accounts"
-	"airlock/internal/approval"
+	"airlock/internal/storage/accounts"
 	"airlock/internal/audit"
 	"airlock/internal/controlplane"
+	"airlock/internal/storage/sqldb"
 )
 
 func TestSessionKey(t *testing.T) {
@@ -31,12 +31,12 @@ func TestSessionKey(t *testing.T) {
 }
 
 func TestConsoleAuth(t *testing.T) {
-	db, err := approval.OpenSQL(t.Context(), approval.DriverSQLite, filepath.Join(t.TempDir(), "plans.db"))
+	db, err := sqldb.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "plans.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	users, err := accounts.Open(t.Context(), db.DB(), db.Dialect(), nil)
+	users, err := accounts.Open(t.Context(), db, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

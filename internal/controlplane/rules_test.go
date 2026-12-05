@@ -65,7 +65,7 @@ func TestLoadKeepsRulesForTheGateway(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("airlock.yaml", "principal: p\nagent: a\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\naudit: {stderr: true}\napproval: {store: sqlite, path: plans.db}\n")
+	write("airlock.yaml", "principal: p\nagent: a\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\naudit: {stderr: true}\nstorage: {path: plans.db}\n")
 	write("upstreams.yaml", "upstreams:\n  k8s-ro: {transport: http, endpoint: http://k8s-ro.mcp.svc:8080/mcp}\n  k8s-rw: {transport: http, endpoint: http://k8s-rw.mcp.svc:8080/mcp}\n")
 	write("exports.yaml", "rules:\n  - {upstream: k8s-ro, match: ['*'], exclude: ['*secret*'], access: read, scope: upstream}\n  - {upstream: k8s-rw, match: ['*'], access: write, scope: upstream, approval: true}\n")
 	cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
@@ -91,14 +91,32 @@ func TestDefaultStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Approval.Store != StoreSQLite || cfg.Approval.Path != filepath.Join(os.Getenv("XDG_STATE_HOME"), "airlock", "airlock.db") {
-		t.Fatalf("default store: %q %q", cfg.Approval.Store, cfg.Approval.Path)
+	if cfg.Storage.Mode != StorageSQLite || cfg.Storage.Path != filepath.Join(os.Getenv("XDG_STATE_HOME"), "airlock", "airlock.db") {
+		t.Fatalf("default storage: %q %q", cfg.Storage.Mode, cfg.Storage.Path)
 	}
-	replicated := "principal: p\nagent: a\nenvironment: staging\naudit: {stderr: true}\nredis: {address: 'r:6379'}\n" + upstreamsFile + exportsFile
-	dir = writeFiles(t, map[string]string{"airlock.yaml": replicated})
-	cfg, err = Load(filepath.Join(dir, "airlock.yaml"))
-	if err != nil || !strings.Contains(cfg.SharedStoreWarning(), "postgres") {
-		t.Fatalf("sqlite with replicas not flagged: %v", err)
+	const base = "principal: p\nagent: a\nenvironment: staging\naudit: {stderr: true}\n"
+	t.Setenv("AIRLOCK_TEST_DSN", "postgres://db/airlock")
+	for extra, want := range map[string]string{
+		"storage: {redis: {address: 'r:6379'}}\n":                                                                     "mode: postgres",
+		"storage: {mode: postgres, redis: {address: 'r:6379'}}\n":                                                     "postgres.dsn",
+		"storage: {mode: postgres, postgres: {dsn: '${AIRLOCK_TEST_DSN}'}}\n":                                         "storage.redis",
+		"storage: {mode: postgres, path: x.db, postgres: {dsn: '${AIRLOCK_TEST_DSN}'}, redis: {address: 'r:6379'}}\n": "storage.path",
+		"storage: {mode: local}\n":                                                                                    "Mode",
+		"storage: {mode: shared}\n":                                                                                   "Mode",
+		"approval: {store: sqlite}\n":                                                                                 "storage.mode",
+		"redis: {address: 'r:6379'}\n":                                                                                "storage.redis",
+		"":                                                                                                            "",
+		"storage: {mode: postgres, postgres: {dsn: '${AIRLOCK_TEST_DSN}'}, redis: {address: 'r:6379'}}\n": "",
+	} {
+		dir = writeFiles(t, map[string]string{"airlock.yaml": base + extra + upstreamsFile + exportsFile})
+		_, err = Load(filepath.Join(dir, "airlock.yaml"))
+		if want == "" {
+			if err != nil {
+				t.Errorf("%q: %v", extra, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: want error containing %q, got %v", extra, want, err)
+		}
 	}
 }
 

@@ -45,12 +45,12 @@ func BenchmarkPipelineOverhead(b *testing.B) {
 	}
 	p := broker.NewPipeline(terminal,
 		audit.Middleware(sink, "block", slog.New(slog.DiscardHandler)),
-		approval.Load(approval.NewMemory()),
+		approval.Load(approval.NewMemory(), nil),
 		exports.Middleware(func(context.Context) exports.View { return catalog }),
 		canonicalizer.Middleware(canonicalizer.Canonicalizer{}),
 		policy.Middleware(engine, nil),
 		connector.QuotaMiddleware(&connector.LocalLimiter{}, connector.Quotas{}),
-		approval.Gate(approval.NewMemory(), audit.Intent(sink), nil, "", nil),
+		approval.Gate(approval.NewMemory(), audit.Intent(sink), nil, "", nil, nil),
 		egress.Middleware(egress.Processor{}),
 		connector.ResilienceMiddleware(func(context.Context, string) *connector.Control { return control }),
 	)

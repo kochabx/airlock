@@ -35,29 +35,27 @@ func TestPlanExpiryVirtualClock(t *testing.T) {
 // standing in for two gateway replicas.
 func stores(t *testing.T) map[string][2]Store {
 	path := filepath.Join(t.TempDir(), "plans.db")
-	a, err := OpenSQL(t.Context(), "sqlite", path)
+	a, err := openTestSQL(t, "sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := OpenSQL(t.Context(), "sqlite", path)
+	b, err := openTestSQL(t, "sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { a.Close(); b.Close() })
 	// The same tests run against an encrypted store; both replicas share
 	// the key.
 	sealedPath := filepath.Join(t.TempDir(), "sealed.db")
 	key, _ := ParseEncryptionKey(strings.Repeat("ab", 32))
 	sealed := [2]Store{}
 	for i := range sealed {
-		s, err := OpenSQL(t.Context(), "sqlite", sealedPath)
+		s, err := openTestSQL(t, "sqlite", sealedPath)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err := s.Encrypt(key, true); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { s.Close() })
 		sealed[i] = s
 	}
 	memory := NewMemory()

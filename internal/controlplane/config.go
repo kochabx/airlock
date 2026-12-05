@@ -1,5 +1,7 @@
 package controlplane
 
+import "airlock/internal/broker"
+
 // Configuration model: the types airlock.yaml, upstreams.yaml and
 // exports.yaml decode into. Loading lives in load.go, cross-field checks in
 // validate.go.
@@ -18,8 +20,14 @@ type PluginGrant struct {
 	Credentials  map[string]string `json:"credentials"`
 }
 
+type AgentOptimization struct {
+	Composites []broker.Composite `json:"composites"`
+	Enabled    bool               `json:"enabled"`
+}
+
 type Config struct {
-	Plugins Plugins `json:"plugins"`
+	AgentOptimization AgentOptimization `json:"agentOptimization"`
+	Plugins           Plugins           `json:"plugins"`
 
 	Telemetry bool `json:"telemetry"`
 	// Metrics serves Prometheus /metrics on its own listener, meant for an
@@ -52,7 +60,7 @@ type Config struct {
 	TLS        *TLS                `json:"tls"`
 	Policy     Policy              `json:"policy"`
 	Approval   Approval            `json:"approval"`
-	Redis      *Redis              `json:"redis"`
+	Storage    Storage             `json:"storage"`
 	Limits     Limits              `json:"limits"`
 	ToolSearch *ToolSearch         `json:"toolSearch"`
 	Egress     Egress              `json:"egress"`
@@ -147,19 +155,41 @@ type Policy struct {
 	ShadowDir          string `json:"shadowDirectory"`
 }
 
-// Approval store kinds (approval.store).
+// Storage modes (storage.mode).
 const (
-	StoreMemory   = "memory"
-	StoreSQLite   = "sqlite"
-	StorePostgres = "postgres"
+	// StorageSQLite keeps durable records in a SQLite file and shared
+	// counters in process memory: one replica.
+	StorageSQLite = "sqlite"
+	// StoragePostgres keeps durable records in PostgreSQL and shared counters
+	// in Redis: any number of replicas.
+	StoragePostgres = "postgres"
+	// StorageMemory keeps everything in memory and has no user accounts:
+	// development only (stdio).
+	StorageMemory = "memory"
 )
 
+// Storage is where the gateway keeps state. Durable records are plans and
+// JIT windows, users and API tokens, tool reviews and the audit log; shared
+// counters are rate limits, drift marks, TOTP replay, pseudonym salts, loop
+// history and session tool activation.
+type Storage struct {
+	Mode string `json:"mode" validate:"omitempty,oneof=sqlite postgres memory"`
+	// Path is the SQLite file (local; default under $XDG_STATE_HOME).
+	Path     string    `json:"path"`
+	Postgres *Postgres `json:"postgres"`
+	Redis    *Redis    `json:"redis"`
+}
+
+// Durable reports whether records survive a restart (not memory).
+func (s Storage) Durable() bool { return s.Mode != StorageMemory }
+
+type Postgres struct {
+	DSN SecretString `json:"dsn"`
+}
+
 type Approval struct {
-	Store            string       `json:"store" validate:"omitempty,oneof=memory sqlite postgres"`
-	Path             string       `json:"path"`
-	DSN              SecretString `json:"dsn"`
-	ReconcileSeconds int          `json:"reconcileSeconds" validate:"min=0,max=3600"`
-	Notify           []Notify     `json:"notify" validate:"dive"`
+	ReconcileSeconds int      `json:"reconcileSeconds" validate:"min=0,max=3600"`
+	Notify           []Notify `json:"notify" validate:"dive"`
 	// ReviewURL is the page notifications link to, with ?plan=<id> added:
 	// normally the console, https://<adminListen host>/ui/.
 	ReviewURL string `json:"reviewUrl" validate:"omitempty,url"`
@@ -359,9 +389,14 @@ type Sandbox struct {
 }
 
 type Tool struct {
-	SchemaSHA256 string `json:"schemaSha256" validate:"omitempty,len=64,hexadecimal"`
-	Approval     bool   `json:"approval"`
-	Impact       string `json:"impact" validate:"required_if=Access write"`
+	MaxItems     int               `json:"maxItems" validate:"min=0,max=10000"`
+	Projection   []string          `json:"projection"`
+	Aliases      []string          `json:"aliases"`
+	Keywords     []string          `json:"keywords"`
+	ContextArgs  map[string]string `json:"contextArgs"`
+	SchemaSHA256 string            `json:"schemaSha256" validate:"omitempty,len=64,hexadecimal"`
+	Approval     bool              `json:"approval"`
+	Impact       string            `json:"impact" validate:"required_if=Access write"`
 	// Scope namespace makes the call subject to the caller's namespace
 	// limits (account namespaces or oidc.groups.*.namespaces); upstream,
 	// the default, leaves resource limits to the downstream credential.

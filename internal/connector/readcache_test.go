@@ -3,6 +3,7 @@ package connector
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -101,4 +102,58 @@ func TestReadCacheTTLAndKeys(t *testing.T) {
 			t.Fatalf("failure cached: %d", calls.Load())
 		}
 	})
+}
+
+// Cancellation belongs to a waiter, while the shared execution remains alive.
+func TestReadCacheWaiterCancellationIsolation(t *testing.T) {
+	for _, cancelLeader := range []bool{true, false} {
+		t.Run(fmt.Sprint("leader=", cancelLeader), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var calls atomic.Int32
+				release := make(chan struct{})
+				cache := &ReadCache{}
+				h := cache.Middleware()(func(ctx context.Context, _ *broker.Call) (*broker.Result, error) {
+					calls.Add(1)
+					select {
+					case <-release:
+						return &broker.Result{Content: []string{"ok"}}, nil
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				})
+				first, cancelFirst := context.WithCancel(t.Context())
+				defer cancelFirst()
+				second, cancelSecond := context.WithCancel(t.Context())
+				defer cancelSecond()
+				errorsOut := []chan error{make(chan error, 1), make(chan error, 1)}
+				for i, ctx := range []context.Context{first, second} {
+					go func() {
+						result, err := h(ctx, readCall("bot", "read", broker.AccessRead, nil))
+						if err == nil && (result == nil || result.Content[0] != "ok") {
+							err = errors.New("incorrect shared result")
+						}
+						errorsOut[i] <- err
+					}()
+					synctest.Wait()
+				}
+				canceled, surviving := 1, 0
+				if cancelLeader {
+					canceled, surviving = 0, 1
+					cancelFirst()
+				} else {
+					cancelSecond()
+				}
+				if err := <-errorsOut[canceled]; !errors.Is(err, context.Canceled) {
+					t.Fatalf("canceled waiter: %v", err)
+				}
+				close(release)
+				if err := <-errorsOut[surviving]; err != nil {
+					t.Fatalf("surviving waiter: %v", err)
+				}
+				if calls.Load() != 1 {
+					t.Fatalf("downstream calls = %d", calls.Load())
+				}
+			})
+		})
+	}
 }

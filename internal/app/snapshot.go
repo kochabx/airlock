@@ -1,6 +1,7 @@
 package app
 
 import (
+	"airlock/internal/storage"
 	"context"
 	"errors"
 	"fmt"
@@ -39,7 +40,7 @@ type SnapshotEntry struct {
 }
 
 // ExportSnapshot captures every approved descriptor.
-func ExportSnapshot(ctx context.Context, store *exports.ReviewStore) (Snapshot, error) {
+func ExportSnapshot(ctx context.Context, store *storage.ReviewStore) (Snapshot, error) {
 	approved, err := store.Approved(ctx)
 	if err != nil {
 		return Snapshot{}, err
@@ -76,7 +77,7 @@ type ImportLine struct {
 
 // ImportSnapshot applies a snapshot to store. Every descriptor's
 // fingerprint is checked before any writes.
-func ImportSnapshot(ctx context.Context, store *exports.ReviewStore, snap Snapshot, rules []controlplane.Rule,
+func ImportSnapshot(ctx context.Context, store *storage.ReviewStore, snap Snapshot, rules []controlplane.Rule,
 	mode ImportMode, reviewer string,
 ) ([]ImportLine, error) {
 	if snap.Kind != SnapshotKind || snap.Version != 1 {

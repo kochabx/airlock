@@ -8,6 +8,31 @@ import (
 // maxSummaryBytes bounds the result summary plan_status returns.
 const maxSummaryBytes = 1024
 
+// ExecutionAdvice describes the next action the requester can take.
+type ExecutionAdvice func(Plan) bool
+
+func (auto ExecutionAdvice) background(p Plan) bool {
+	return auto != nil && auto(p)
+}
+
+func (auto ExecutionAdvice) nextAction(p Plan) string {
+	switch p.State {
+	case Planned:
+		if p.NeedsApproval {
+			return "wait_for_approval"
+		}
+	case Approved:
+		if auto.background(p) {
+			return "wait_for_result"
+		}
+	case Executing:
+		return "wait_for_result"
+	default:
+		return "done"
+	}
+	return "execute_plan"
+}
+
 // Status is what gateway.plan_status returns: the plan's state and a short
 // summary of its stored result. The result was filtered by egress before it
 // was stored, so the summary carries no secrets; arguments are not included.

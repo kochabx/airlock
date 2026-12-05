@@ -33,6 +33,9 @@ func Fingerprint(d Descriptor) (string, error) { return broker.Fingerprint(d) }
 
 // Tool is the administrator's declaration of one exposed tool.
 type Tool struct {
+	Optimized                                                bool
+	Aliases, Keywords                                        []string
+	ContextArgs                                              map[string]string
 	Name, Description, Upstream, Tool, Access, Scope, Impact string
 	Approval                                                 bool
 	SchemaSHA256, SecretRef                                  string
@@ -179,16 +182,47 @@ func Compile(cfg Spec) (*Catalog, error) {
 			return nil, err
 		}
 		meta := broker.BindingMeta{
+			Optimized: tool.Optimized, Aliases: tool.Aliases, Keywords: tool.Keywords, ContextArgs: maps.Clone(tool.ContextArgs),
 			Kind: KindTool, Name: tool.Name, Description: tool.Description, Access: access, Scope: cmp.Or(tool.Scope, broker.ScopeUpstream),
 			Impact: tool.Impact, Approval: tool.Approval, Connector: tool.Upstream, Downstream: tool.Tool,
 			SecretRef: tool.SecretRef, Roles: tool.Roles, Tenants: tool.Tenants, InputSchema: tool.InputSchema,
 			DryRunTool: tool.DryRunTool, DryRunArgs: tool.DryRunArgs, StatusTool: tool.StatusTool,
 		}
+		if len(tool.ContextArgs) > 0 {
+			// Root composition can reintroduce hidden required properties through
+			// references. Keep the public and validation contracts consistent.
+			for _, keyword := range append([]string{"$ref"}, lockReferenceKeywords...) {
+				if _, present := tool.InputSchema[keyword]; present {
+					return nil, fmt.Errorf("tool %q: contextArgs cannot hide fields in a schema using %s", tool.Name, keyword)
+				}
+			}
+			hidden := map[string]any{}
+			properties, _ := tool.InputSchema["properties"].(map[string]any)
+			for key, source := range tool.ContextArgs {
+				if source != "tenant" && source != "subject" {
+					return nil, fmt.Errorf("tool %q: invalid context source %q", tool.Name, source)
+				}
+				if _, ok := properties[key]; !ok {
+					return nil, fmt.Errorf("tool %q: unknown context argument %q", tool.Name, key)
+				}
+				if _, ok := tool.ParamLocks[key]; ok {
+					return nil, fmt.Errorf("tool %q: context argument conflicts with lock", tool.Name)
+				}
+				if tool.Route != nil && tool.Route.Arg == key {
+					return nil, fmt.Errorf("tool %q: context argument conflicts with route", tool.Name)
+				}
+				hidden[key] = nil
+			}
+			if err := checkHideable(tool.Name, tool.InputSchema, hidden); err != nil {
+				return nil, err
+			}
+			meta.InputSchema = hideLocked(meta.InputSchema, hidden)
+		}
 		if len(tool.ParamLocks) > 0 {
 			// Calls are validated against the locked schema (resolved above);
 			// agents see it without the locked arguments, which the gateway
 			// fills in.
-			meta.InputSchema = hideLocked(tool.InputSchema, tool.ParamLocks)
+			meta.InputSchema = hideLocked(meta.InputSchema, tool.ParamLocks)
 			meta.ParamLocks, meta.ParamLockMode = maps.Clone(tool.ParamLocks), tool.ParamLockMode
 			if meta.ParamLockMode == "" {
 				meta.ParamLockMode = broker.ParamLockReject
@@ -289,12 +323,16 @@ func bindingFingerprint(b Binding) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	raw, err := json.Marshal(map[string]any{
+	facts := map[string]any{
 		"exposed": exposed, "connector": b.ConnectorID, "downstream": b.DownstreamID, "pin": b.PinnedSHA256,
 		"canonical": b.Meta.Canonical, "secret": b.Meta.SecretRef, "roles": b.Meta.Roles, "tenants": b.Meta.Tenants,
 		"dryRunTool": b.Meta.DryRunTool, "dryRunArgs": b.Meta.DryRunArgs, "statusTool": b.Meta.StatusTool,
 		"route": b.Meta.Route, "paramLocks": b.Meta.ParamLocks, "paramLockMode": b.Meta.ParamLockMode,
-	}, json.Deterministic(true))
+	}
+	if len(b.Meta.ContextArgs) > 0 {
+		facts["contextArgs"] = b.Meta.ContextArgs
+	}
+	raw, err := json.Marshal(facts, json.Deterministic(true))
 	if err != nil {
 		return "", err
 	}
@@ -514,6 +552,15 @@ func Middleware(current func(context.Context) View) broker.Middleware {
 				call.Args = args
 				return next(ctx, call)
 			case call.Executing:
+				for key, source := range binding.Meta.ContextArgs {
+					expected := call.Principal.Subject
+					if source == "tenant" {
+						expected = call.Principal.Tenant
+					}
+					if expected == "" || !broker.SameValue(call.Args[key], expected) {
+						return nil, broker.Deny(broker.OutcomeRejected, "invalid_plan", "caller context changed; create a new plan")
+					}
+				}
 				if err := binding.Validate(call.Args); err != nil {
 					return nil, broker.Deny(
 						broker.OutcomeRejected,
@@ -525,6 +572,22 @@ func Middleware(current func(context.Context) View) broker.Middleware {
 				args, err := binding.decode(call.RawArgs)
 				if err != nil {
 					return nil, broker.Deny(broker.OutcomeRejected, "invalid_arguments", err.Error())
+				}
+				for key, source := range binding.Meta.ContextArgs {
+					if _, supplied := args[key]; supplied {
+						return nil, broker.Deny(broker.OutcomeRejected, "invalid_arguments", "omit context argument "+key)
+					}
+					value := call.Principal.Subject
+					if source == "tenant" {
+						value = call.Principal.Tenant
+					}
+					if value == "" {
+						return nil, broker.Deny(broker.OutcomeRejected, "invalid_arguments", "required caller context unavailable")
+					}
+					if args == nil {
+						args = map[string]any{}
+					}
+					args[key] = value
 				}
 				// Locks apply before schema validation, canonicalization and
 				// policy, so OPA and the audit log see the effective values.

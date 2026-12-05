@@ -26,7 +26,7 @@ func TestCheckHealthyConfig(t *testing.T) {
 	if !report.OK {
 		t.Fatalf("healthy config failed: %+v", report.Checks)
 	}
-	for name, want := range map[string]string{"config": checkOK, "upstream ops": checkWarn, "approval store": checkOK, "path audit.file": checkOK, "policy": checkOK} {
+	for name, want := range map[string]string{"config": checkOK, "upstream ops": checkWarn, "storage": checkOK, "path audit.file": checkOK, "policy": checkOK} {
 		if got := checkStatus(report, name); got != want {
 			t.Errorf("%s = %q, want %q (%+v)", name, got, want, report.Checks)
 		}
@@ -39,8 +39,9 @@ func TestCheckHealthyConfig(t *testing.T) {
 
 func TestCheckReportsEveryFailure(t *testing.T) {
 	dir, path := writeConfig(t, opsTools)
+	t.Setenv("AIRLOCK_DOCTOR_DSN", "postgres://airlock@127.0.0.1:1/airlock?connect_timeout=1")
 	raw, _ := os.ReadFile(path)
-	extra := "console:\n  sessionKey: '${AIRLOCK_DOCTOR_MISSING}'\nlogFile: missing-dir/gateway.log\npolicy:\n  directory: policy\nredis:\n  address: 127.0.0.1:1\nsecrets:\n  exec:\n    broken: [\"false\"]\n"
+	extra := "console:\n  sessionKey: '${AIRLOCK_DOCTOR_MISSING}'\nlogFile: missing-dir/gateway.log\npolicy:\n  directory: policy\nstorage:\n  mode: postgres\n  postgres: {dsn: '${AIRLOCK_DOCTOR_DSN}'}\n  redis:\n    address: 127.0.0.1:1\nsecrets:\n  exec:\n    broken: [\"false\"]\n"
 	if err := os.WriteFile(path, append(raw, extra...), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +68,7 @@ func TestCheckReportsEveryFailure(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
 		t.Fatalf("invalid JSON: %v\n%s", err, out.String())
 	}
-	for _, name := range []string{"env", "path logFile", "redis", "upstream db", "credentials exec:broken", "policy tests"} {
+	for _, name := range []string{"env", "path logFile", "storage", "redis", "upstream db", "credentials exec:broken", "policy tests"} {
 		if got := checkStatus(report, name); got != checkFail {
 			t.Errorf("%s = %q, want fail", name, got)
 		}

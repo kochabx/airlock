@@ -1,15 +1,16 @@
 package app
 
 import (
+	"airlock/internal/storage"
 	"context"
 	"errors"
 	"fmt"
 	"time"
 	"uuid"
 
-	"airlock/internal/accounts"
 	"airlock/internal/broker"
 	"airlock/internal/controlplane"
+	"airlock/internal/storage/accounts"
 )
 
 // Local account recovery for the CLI (airlock account …). It works on the
@@ -27,20 +28,19 @@ const (
 // recovery action needs the TOTP encryption key: a password reset writes a
 // bcrypt hash and a TOTP reset clears the key.
 func OpenAccounts(ctx context.Context, cfg controlplane.Config) (*accounts.Store, func() error, error) {
-	if cfg.Approval.Store == controlplane.StoreMemory || cfg.Approval.Store == "" {
-		return nil, nil, errors.New("the memory store keeps no accounts: nothing to recover")
+	if cfg.Storage.Mode == controlplane.StorageMemory {
+		return nil, nil, errors.New("memory storage keeps no accounts: nothing to recover")
 	}
-	gw := &Gateway{cfg: cfg}
-	s, err := gw.openSQL(ctx)
+	db, err := storage.OpenDB(ctx, cfg.Storage)
 	if err != nil {
 		return nil, nil, err
 	}
-	store, err := accounts.Open(ctx, s.DB(), s.Dialect(), nil)
+	store, err := accounts.Open(ctx, db, nil)
 	if err != nil {
-		s.Close()
+		db.Close()
 		return nil, nil, err
 	}
-	return store, s.Close, nil
+	return store, db.Close, nil
 }
 
 // RecoverAccount resets a local user's password (returning the temporary

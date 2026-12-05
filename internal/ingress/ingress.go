@@ -4,6 +4,7 @@
 package ingress
 
 import (
+	"airlock/internal/storage/session"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -25,14 +26,27 @@ const principalKey = "airlock.principal"
 // Server exposes capability views as MCP tools, resource templates and
 // prompts and runs every request, including unknown names, through the pipeline.
 type Server struct {
-	MCP      *mcp.Server
-	pipeline *broker.Pipeline
-	current  func() broker.CapabilityCatalog
-	fallback broker.Principal
-	plans    bool
+	stdioSessionID string
+	logger         *slog.Logger
+	MCP            *mcp.Server
+	pipeline       *broker.Pipeline
+	current        func() broker.CapabilityCatalog
+	fallback       broker.Principal
+	plans          bool
 	// Search, when set before Sync, lists only some tools and adds the
 	// gateway.search_tools and gateway.call_tool meta tools.
-	Search *ToolSearch
+	optimization      optimizationState
+	index             searchIndex
+	ArtifactAuthorize func(context.Context, *broker.Call) error
+	AuditMeta         func(context.Context, *broker.Call, *broker.Result) (*broker.Result, error)
+	CompositeEgress   func(context.Context, *broker.Call, *broker.Result) (*broker.Result, error)
+	SecurityVersion   func() string
+	Optimized         bool
+	Projection        map[string][]string
+	Composites        []broker.Composite
+	// Sessions keeps activated tools and artifacts (memory by default).
+	Sessions SessionStore
+	Search   *ToolSearch
 	// Access, when set before Sync, adds the JIT self-service tools.
 	Access *Access
 
@@ -53,13 +67,14 @@ func NewServer(
 	executePlans bool,
 	logger *slog.Logger,
 ) *Server {
-	s := &Server{
+	s := &Server{logger: logger, stdioSessionID: uuid.NewV7().String(),
 		MCP: mcp.NewServer(
 			&mcp.Implementation{Name: "airlock", Version: Version},
 			&mcp.ServerOptions{Logger: logger},
 		),
 		pipeline: pipeline, current: current, fallback: fallback, plans: executePlans,
 		tools: map[string]bool{}, resources: map[string]bool{}, prompts: map[string]bool{},
+		Sessions: &session.MemorySessions{},
 	}
 	s.Sync(nil)
 	s.MCP.AddReceivingMiddleware(s.middleware)
@@ -74,9 +89,14 @@ func (s *Server) Sync(arguments PromptArguments) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	view := s.current()
+	s.rebuildIndex(view.All(broker.KindTool))
 	seen := map[string]bool{}
 	for _, b := range view.All(broker.KindTool) {
 		d := b.Exposed()
+		if s.optimizationEnabled() || s.Search != nil && s.Search.Optimized {
+			d.InputSchema = compactSchema(d.InputSchema).(map[string]any)
+			d.Description = shortDescription(d.Description)
+		}
 		seen[d.Name] = true
 		// Write tools can arrive with a reload (a newly approved rule tool):
 		// the plan tools follow them and then stay for plans already made.
@@ -119,6 +139,14 @@ func (s *Server) Sync(arguments PromptArguments) {
 	if s.Access != nil && s.plans {
 		seen[RequestAccessTool], seen[AccessOptionsTool] = true, true
 		s.registerAccess()
+	}
+	if s.optimizationEnabled() {
+		seen[QueryArtifactTool] = true
+		s.MCP.AddTool(&mcp.Tool{Name: QueryArtifactTool, Description: "Read a temporary tool result by artifact_id, JSON pointer and array offset/limit.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}, InputSchema: map[string]any{"type": "object", "properties": map[string]any{"artifact_id": map[string]any{"type": "string"}, "pointer": map[string]any{"type": "string"}, "offset": map[string]any{"type": "integer", "minimum": 0}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}}, "required": []string{"artifact_id"}, "additionalProperties": false}}, s.callTool)
+	}
+	for _, plan := range s.compositePlans() {
+		seen[plan.Name] = true
+		s.MCP.AddTool(&mcp.Tool{Name: plan.Name, Description: plan.Description, InputSchema: plan.InputSchema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, s.callTool)
 	}
 	s.tools = removeStale(s.tools, seen, func(names ...string) { s.MCP.RemoveTools(names...) })
 
@@ -172,6 +200,11 @@ func (s *Server) principal(req any) broker.Principal {
 func (s *Server) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		principal := s.principal(req)
+		if principal.SessionID == "" {
+			if r, ok := req.(*mcp.ListToolsRequest); ok && r.Session != nil {
+				principal.SessionID = r.Session.ID()
+			}
+		}
 		if request, ok := req.(*mcp.CallToolRequest); ok && request.Params != nil {
 			s.mu.Lock()
 			known := s.tools[request.Params.Name]
@@ -181,21 +214,38 @@ func (s *Server) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 				return s.callTool(ctx, request)
 			}
 		}
+		if request, ok := req.(*mcp.ListToolsRequest); ok && s.Search != nil && s.Search.Optimized {
+			return s.optimizedList(ctx, request, next)
+		}
 		result, err := next(ctx, method, req)
 		if err != nil {
 			return result, err
 		}
 		view := s.current()
+		var active map[string]bool
+		if s.Search != nil && s.Search.Optimized {
+			active = s.activated(ctx, principal)
+		}
 		visible := func(kind, name string) bool {
 			if principal.AccountKind == broker.AccountKindService && (name == RequestAccessTool || name == AccessOptionsTool) {
 				return false
+			}
+			if kind == broker.KindTool && s.Optimized {
+				if name == QueryArtifactTool {
+					return true
+				}
+				for _, plan := range s.compositePlans() {
+					if name == plan.Name {
+						return s.compositeVisible(ctx, principal, plan)
+					}
+				}
 			}
 			if kind == broker.KindTool &&
 				(name == broker.ExecutePlanTool || name == broker.PlanStatusTool || name == SearchToolsTool || name == CallToolTool ||
 					name == RequestAccessTool || name == AccessOptionsTool) {
 				return true
 			}
-			if kind == broker.KindTool && s.Search != nil && !s.Search.listed(name) {
+			if kind == broker.KindTool && s.Search != nil && !s.Search.listed(name) && !active[name] {
 				return false // found through gateway.search_tools instead
 			}
 			_, err := view.Resolve(ctx, principal, kind, name)
@@ -217,6 +267,9 @@ func (s *Server) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 
 func (s *Server) newCall(req any, sessionID, kind, name string, raw []byte) *broker.Call {
 	principal := s.principal(req)
+	if s.optimizationEnabled() {
+		principal = s.sessionPrincipal(req)
+	}
 	// HTTP ingress already scoped the session to the caller; the SDK's
 	// per-request ID only identifies stdio and stateful sessions.
 	if principal.SessionID == "" && sessionID != "" {
@@ -232,7 +285,7 @@ func (s *Server) newCall(req any, sessionID, kind, name string, raw []byte) *bro
 	}
 }
 
-func (s *Server) callTool(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func (s *Server) callToolInner(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	id := ""
 	if request.Session != nil {
 		id = request.Session.ID()
@@ -241,6 +294,14 @@ func (s *Server) callTool(ctx context.Context, request *mcp.CallToolRequest) (*m
 		return result, nil
 	}
 	name, raw := request.Params.Name, []byte(request.Params.Arguments)
+	if s.optimizationEnabled() && name == QueryArtifactTool {
+		return s.queryArtifact(ctx, request), nil
+	}
+	for _, plan := range s.compositePlans() {
+		if name == plan.Name {
+			return s.executeComposite(ctx, request, plan), nil
+		}
+	}
 	if s.Search != nil {
 		switch name {
 		case SearchToolsTool:
@@ -276,7 +337,7 @@ func (s *Server) callTool(ctx context.Context, request *mcp.CallToolRequest) (*m
 	if err != nil {
 		return explainedError(broker.Explain(call, err)), nil
 	}
-	return toolResult(result), nil
+	return s.shapeResult(ctx, request, name, result), nil
 }
 
 func (s *Server) readResource(ctx context.Context, request *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {

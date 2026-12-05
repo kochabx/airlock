@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/accounts"
+	"airlock/internal/storage/accounts"
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/broker"
@@ -31,7 +31,7 @@ func TestAPITokenActsAsItsOwner(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("AIRLOCK_TEST_CHILD_MARKER", filepath.Join(dir, "closed"))
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
-	cfg.Approval.Store, cfg.Approval.Path = controlplane.StoreSQLite, filepath.Join(dir, "plans.db")
+	cfg.Storage = controlplane.Storage{Mode: controlplane.StorageSQLite, Path: filepath.Join(dir, "plans.db")}
 	t.Setenv("AIRLOCK_TEST_ENCRYPTION_KEY", strings.Repeat("ab", 32))
 	cfg.Approval.EncryptionKey = controlplane.SecretFromEnv("AIRLOCK_TEST_ENCRYPTION_KEY")
 	public, _, err := audit.GenerateForensicsKey()

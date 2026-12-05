@@ -11,16 +11,18 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"airlock/internal/broker"
+
+	"airlock/internal/storage/sqldb"
 )
 
 func newStore(t *testing.T, sealer *approval.Sealer) *Store {
 	t.Helper()
-	sqlStore, err := approval.OpenSQL(t.Context(), approval.DriverSQLite, filepath.Join(t.TempDir(), "plans.db"))
+	db, err := sqldb.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "plans.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = sqlStore.Close() })
-	s, err := Open(t.Context(), sqlStore.DB(), sqlStore.Dialect(), sealer)
+	t.Cleanup(func() { _ = db.Close() })
+	s, err := Open(t.Context(), db, sealer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,15 +229,15 @@ func TestUniqueBindingsAndOIDC(t *testing.T) {
 }
 
 func TestOpenRejectsDatabaseWithoutAccountKind(t *testing.T) {
-	db, err := approval.OpenSQL(t.Context(), approval.DriverSQLite, filepath.Join(t.TempDir(), "old.db"))
+	db, err := sqldb.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "old.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.DB().ExecContext(t.Context(), "CREATE TABLE airlock_users (username TEXT PRIMARY KEY, lark_open_id TEXT NOT NULL)"); err != nil {
+	if _, err := db.ExecContext(t.Context(), "CREATE TABLE airlock_users (username TEXT PRIMARY KEY, lark_open_id TEXT NOT NULL)"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(t.Context(), db.DB(), db.Dialect(), nil); err == nil || !strings.Contains(err.Error(), "account kind") {
+	if _, err := Open(t.Context(), db, nil); err == nil || !strings.Contains(err.Error(), "account kind") {
 		t.Fatalf("existing schema should be rejected: %v", err)
 	}
 }

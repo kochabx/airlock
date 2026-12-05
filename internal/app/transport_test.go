@@ -65,18 +65,15 @@ func TestRedisMutualTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer server.Close()
-	base, _ := os.ReadFile(path)
 	for name, c := range map[string]struct {
-		redis string
+		redis controlplane.Redis
 		ok    bool
 	}{
-		"mutual tls":       {"redis: {address: \"" + server.Addr() + "\", tls: true, caFile: " + serverCert + ", certFile: " + clientCert + ", keyFile: " + clientKey + "}\n", true},
-		"untrusted server": {"redis: {address: \"" + server.Addr() + "\", tls: true, certFile: " + clientCert + ", keyFile: " + clientKey + "}\n", false},
+		"mutual tls":       {controlplane.Redis{Address: server.Addr(), TLS: true, CAFile: serverCert, CertFile: clientCert, KeyFile: clientKey}, true},
+		"untrusted server": {controlplane.Redis{Address: server.Addr(), TLS: true, CertFile: clientCert, KeyFile: clientKey}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := os.WriteFile(path, append(append([]byte{}, base...), c.redis...), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			sharedStorage(t, &c.redis)
 			cfg, err := controlplane.Load(path)
 			if err != nil {
 				t.Fatal(err)
