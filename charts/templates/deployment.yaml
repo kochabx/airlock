@@ -1,5 +1,9 @@
 {{- $replicated := or .Values.autoscaling.enabled (gt (int .Values.replicaCount) 1) }}
-{{- if and $replicated (not (regexMatch "\\bmode:\\s*[\"']?postgres" (index .Values.config "airlock.yaml" | default ""))) }}
+{{- $cfg := fromYaml (index .Values.config "airlock.yaml" | default "") }}
+{{- if hasKey $cfg "Error" }}
+{{- fail (printf "invalid config.airlock.yaml: %s" (get $cfg "Error")) }}
+{{- end }}
+{{- if and $replicated (ne (dig "storage" "mode" "" $cfg | toString) "postgres") }}
 {{- fail "more than one replica (replicaCount > 1 or autoscaling.enabled) needs storage.mode: postgres (postgres + redis) in config.airlock.yaml: local storage keeps users, plans and tool reviews per pod" }}
 {{- end }}
 apiVersion: apps/v1

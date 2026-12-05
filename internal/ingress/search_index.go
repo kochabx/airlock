@@ -20,7 +20,16 @@ type searchIndex struct{ current atomic.Pointer[toolIndex] }
 func (s *Server) rebuildIndex(bindings []broker.BindingMeta) {
 	index := &toolIndex{}
 	for _, binding := range bindings {
-		index.entries = append(index.entries, indexedTool{binding: binding, name: strings.ToLower(binding.Name), description: strings.ToLower(binding.Description), aliases: strings.ToLower(strings.Join(binding.Aliases, " ")), keywords: strings.ToLower(strings.Join(binding.Keywords, " "))})
+		index.entries = append(
+			index.entries,
+			indexedTool{
+				binding:     binding,
+				name:        strings.ToLower(binding.Name),
+				description: strings.ToLower(binding.Description),
+				aliases:     strings.ToLower(strings.Join(binding.Aliases, " ")),
+				keywords:    strings.ToLower(strings.Join(binding.Keywords, " ")),
+			},
+		)
 	}
 	s.index.current.Store(index)
 }
@@ -101,7 +110,16 @@ func (s *Server) indexedSearch(ctx context.Context, p broker.Principal, query st
 			continue
 		}
 		d := b.Exposed()
-		hits = append(hits, searchHit{Name: d.Name, Description: shortDescription(d.Description), InputSchema: compactSchema(d.InputSchema).(map[string]any), ReadOnly: b.Access == broker.AccessRead, score: candidate.score})
+		hits = append(
+			hits,
+			searchHit{
+				Name:        d.Name,
+				Description: shortDescription(d.Description),
+				InputSchema: compactSchema(d.InputSchema).(map[string]any),
+				ReadOnly:    b.Access == broker.AccessRead,
+				score:       candidate.score,
+			},
+		)
 		if len(hits) == limit {
 			break
 		}

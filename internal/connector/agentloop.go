@@ -95,7 +95,9 @@ func (g *MemoryLoopTraces) Update(_ context.Context, key, signature, operation, 
 		count++
 	}
 	n := len(trace.Calls)
-	alternating := n >= 4 && trace.Calls[n-1] == trace.Calls[n-3] && trace.Calls[n-2] == trace.Calls[n-4] && trace.Calls[n-1] != trace.Calls[n-2] && signature == trace.Calls[n-2]
+	alternating := n >= 4 && trace.Calls[n-1] == trace.Calls[n-3] && trace.Calls[n-2] == trace.Calls[n-4] &&
+		trace.Calls[n-1] != trace.Calls[n-2] &&
+		signature == trace.Calls[n-2]
 	return count >= limit || alternating, nil
 }
 
@@ -125,7 +127,11 @@ func (g *AgentLoop) Middleware() broker.Middleware {
 			}
 			if blocked {
 				loopBlocks.Add(ctx, 1, metric.WithAttributes())
-				return nil, broker.Deny(broker.OutcomeLoopBlocked, "repeated_failure", "repeated or alternating calls failed; change the arguments or choose another tool")
+				return nil, broker.Deny(
+					broker.OutcomeLoopBlocked,
+					"repeated_failure",
+					"repeated or alternating calls failed; change the arguments or choose another tool",
+				)
 			}
 			result, err := next(ctx, call)
 			if ctx.Err() != nil || broker.Outcome(result, err) == broker.OutcomeRateLimited {

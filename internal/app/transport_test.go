@@ -82,7 +82,7 @@ func TestRedisMutualTLS(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer closeAudit()
+			defer func() { _ = closeAudit() }()
 			gw, err := New(t.Context(), cfg, sink, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			if (err == nil) != c.ok {
 				t.Fatalf("err = %v", err)

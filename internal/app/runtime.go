@@ -307,7 +307,13 @@ func (gw *Gateway) newMCP(name string, settings controlplane.Upstream, pluginBac
 
 // watchMCP connects to a server that only rules reference, for review. A
 // server that cannot be reached is retried by the discovery worker.
-func (gw *Gateway) watchMCP(ctx context.Context, rt *runtime, name string, settings controlplane.Upstream, pluginBackends map[string]plugin.Loaded) {
+func (gw *Gateway) watchMCP(
+	ctx context.Context,
+	rt *runtime,
+	name string,
+	settings controlplane.Upstream,
+	pluginBackends map[string]plugin.Loaded,
+) {
 	source := gw.newMCP(name, settings, pluginBackends)
 	startup, cancel := context.WithTimeout(ctx, startupTimeout)
 	defer cancel()

@@ -40,7 +40,10 @@ func (s *Server) artifactVersion() string {
 	if s.SecurityVersion != nil {
 		version = s.SecurityVersion()
 	}
-	raw, _ := json.Marshal([]any{version, s.optimization.current.Load(), s.current().All(broker.KindTool)}, json.Deterministic(true))
+	raw, _ := json.Marshal(
+		[]any{version, s.optimization.current.Load(), s.current().All(broker.KindTool)},
+		json.Deterministic(true),
+	)
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 func (s *Server) saveArtifact(ctx context.Context, p broker.Principal, tool string, arguments []byte, data any) (string, bool) {
@@ -48,7 +51,14 @@ func (s *Server) saveArtifact(ctx context.Context, p broker.Principal, tool stri
 		return "", false
 	}
 	id := uuid.NewV7().String()
-	a := artifact{Arguments: arguments, Owner: artifactOwner(p), Version: s.artifactVersion(), Tool: tool, Data: data, Expires: time.Now().Add(session.ArtifactTTL)}
+	a := artifact{
+		Arguments: arguments,
+		Owner:     artifactOwner(p),
+		Version:   s.artifactVersion(),
+		Tool:      tool,
+		Data:      data,
+		Expires:   time.Now().Add(session.ArtifactTTL),
+	}
 	raw, err := json.Marshal(a)
 	if err != nil || len(raw) > 1<<20 {
 		return "", false
@@ -66,7 +76,9 @@ func (s *Server) queryArtifact(ctx context.Context, request *mcp.CallToolRequest
 		Offset  int    `json:"offset"`
 		Limit   int    `json:"limit"`
 	}
-	if json.Unmarshal(request.Params.Arguments, &in) != nil || len(in.ID) > 64 || in.ID == "" || in.Offset < 0 || in.Limit < 0 || in.Limit > 100 || len(in.Pointer) > 512 {
+	if json.Unmarshal(request.Params.Arguments, &in) != nil || len(in.ID) > 64 || in.ID == "" || in.Offset < 0 || in.Limit < 0 ||
+		in.Limit > 100 ||
+		len(in.Pointer) > 512 {
 		return toolError("invalid artifact query")
 	}
 	p := s.sessionPrincipal(request)
@@ -121,7 +133,12 @@ func (s *Server) queryArtifact(ctx context.Context, request *mcp.CallToolRequest
 }
 
 // shapeResult sees only results that already passed the full egress pipeline.
-func (s *Server) shapeResult(ctx context.Context, request *mcp.CallToolRequest, name string, result *broker.Result) *mcp.CallToolResult {
+func (s *Server) shapeResult(
+	ctx context.Context,
+	request *mcp.CallToolRequest,
+	name string,
+	result *broker.Result,
+) *mcp.CallToolResult {
 	if !s.optimizationEnabled() || result == nil || result.Data == nil {
 		return toolResult(result)
 	}
@@ -162,9 +179,7 @@ func (s *Server) shapeResult(ctx context.Context, request *mcp.CallToolRequest, 
 		return toolResult(result)
 	}
 	out := map[string]any{}
-	for key, value := range envelope {
-		out[key] = value
-	}
+	maps.Copy(out, envelope)
 	if trimArray && len(encoded) <= 6<<10 {
 		out["totalItems"] = len(rows)
 		out["truncated"] = true

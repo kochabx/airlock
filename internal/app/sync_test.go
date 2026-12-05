@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/storage/accounts"
 	"airlock/internal/broker"
 	"airlock/internal/controlplane"
 	"airlock/internal/exports"
+	"airlock/internal/storage/accounts"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -288,7 +288,7 @@ func TestReviewRulesPruneAndSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer closeStore()
+	defer func() { _ = closeStore() }()
 	plan, err := ImportSnapshot(t.Context(), store, snap, cfg.Rules, ImportPlan, "")
 	if err != nil || len(plan) != len(snap.Reviews) || plan[0].Action != "new" {
 		t.Fatalf("plan: %+v %v", plan, err)

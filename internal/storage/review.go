@@ -96,13 +96,14 @@ func (s *ReviewStore) Record(ctx context.Context, upstream string, tool broker.D
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	// Offline imports can seed an unscanned upstream, but cannot replace a live observation.
 	if _, err = tx.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_discovery (upstream,issued,committed) VALUES ($1,0,0) ON CONFLICT(upstream) DO UPDATE SET issued=airlock_discovery.issued`), upstream); err != nil {
 		return false, err
 	}
 	var committed int64
-	if err = tx.QueryRowContext(ctx, s.db.Rebind(`SELECT committed FROM airlock_discovery WHERE upstream=$1`), upstream).Scan(&committed); err != nil {
+	row := tx.QueryRowContext(ctx, s.db.Rebind(`SELECT committed FROM airlock_discovery WHERE upstream=$1`), upstream)
+	if err := row.Scan(&committed); err != nil {
 		return false, err
 	}
 	added, err := s.record(ctx, tx, upstream, tool, signals, committed == 0)
@@ -112,13 +113,28 @@ func (s *ReviewStore) Record(ctx context.Context, upstream string, tool broker.D
 	return added, tx.Commit()
 }
 
-func (s *ReviewStore) record(ctx context.Context, tx *sql.Tx, upstream string, tool broker.Descriptor, signals []string, current bool) (bool, error) {
+func (s *ReviewStore) record(
+	ctx context.Context,
+	tx *sql.Tx,
+	upstream string,
+	tool broker.Descriptor,
+	signals []string,
+	current bool,
+) (bool, error) {
 	sum, err := broker.Fingerprint(tool)
 	if err != nil {
 		return false, err
 	}
 	if current {
-		_, err = tx.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_current_tools (upstream,tool,sha256) VALUES ($1,$2,$3) ON CONFLICT(upstream,tool) DO UPDATE SET sha256=excluded.sha256`), upstream, tool.Name, sum)
+		_, err = tx.ExecContext(
+			ctx,
+			s.db.Rebind(
+				`INSERT INTO airlock_current_tools (upstream,tool,sha256) VALUES ($1,$2,$3) ON CONFLICT(upstream,tool) DO UPDATE SET sha256=excluded.sha256`,
+			),
+			upstream,
+			tool.Name,
+			sum,
+		)
 		if err != nil {
 			return false, err
 		}
@@ -164,7 +180,8 @@ func scan(row scanner) (Review, error) {
 	var e Review
 	var state, signals, doc string
 	var discovered, decided int64
-	if err := row.Scan(&e.ID, &e.Upstream, &e.Tool, &e.SHA256, &state, &discovered, &decided, &e.DecidedBy, &signals, &doc, &e.Version); err != nil {
+	err := row.Scan(&e.ID, &e.Upstream, &e.Tool, &e.SHA256, &state, &discovered, &decided, &e.DecidedBy, &signals, &doc, &e.Version)
+	if err != nil {
 		return Review{}, err
 	}
 	e.State, e.Discovered = ReviewState(state), time.Unix(0, discovered).UTC()
@@ -238,7 +255,7 @@ func (s *ReviewStore) decide(ctx context.Context, id, reviewer string, next Revi
 	if err != nil {
 		return Review{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	e, err := s.decideTx(ctx, tx, id, reviewer, next, from...)
 	if err != nil {
 		return Review{}, err
@@ -246,7 +263,13 @@ func (s *ReviewStore) decide(ctx context.Context, id, reviewer string, next Revi
 	return e, tx.Commit()
 }
 
-func (s *ReviewStore) decideTx(ctx context.Context, tx *sql.Tx, id, reviewer string, next ReviewState, from ...ReviewState) (Review, error) {
+func (s *ReviewStore) decideTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	id, reviewer string,
+	next ReviewState,
+	from ...ReviewState,
+) (Review, error) {
 	e, err := scan(tx.QueryRowContext(ctx, s.db.Rebind(`SELECT `+columns+` FROM airlock_tool_reviews WHERE id = $1`), id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Review{}, ErrReviewNotFound
@@ -260,7 +283,11 @@ func (s *ReviewStore) decideTx(ctx context.Context, tx *sql.Tx, id, reviewer str
 	now := s.now()
 	if next == ReviewApproved {
 		// Serialize this decision with snapshot replacement on every replica.
-		res, err := tx.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_discovery SET committed=committed WHERE upstream=$1`), e.Upstream)
+		res, err := tx.ExecContext(
+			ctx,
+			s.db.Rebind(`UPDATE airlock_discovery SET committed=committed WHERE upstream=$1`),
+			e.Upstream,
+		)
 		if err != nil {
 			return Review{}, err
 		}
@@ -268,7 +295,8 @@ func (s *ReviewStore) decideTx(ctx context.Context, tx *sql.Tx, id, reviewer str
 			return Review{}, ErrReviewConflict
 		}
 		var sum string
-		err = tx.QueryRowContext(ctx, s.db.Rebind(`SELECT sha256 FROM airlock_current_tools WHERE upstream=$1 AND tool=$2`), e.Upstream, e.Tool).Scan(&sum)
+		err = tx.QueryRowContext(ctx, s.db.Rebind(`SELECT sha256 FROM airlock_current_tools WHERE upstream=$1 AND tool=$2`), e.Upstream, e.Tool).
+			Scan(&sum)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && sum != e.SHA256) {
 			return Review{}, ErrReviewConflict
 		}

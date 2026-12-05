@@ -315,3 +315,80 @@ func TestForcedArgsConflictWithParamLock(t *testing.T) {
 		t.Fatalf("agreeing forcedArgs rejected: %v", err)
 	}
 }
+
+// TestLocalChangeAppliesDespiteBundle304: a 304 from the bundle server must
+// not mask a local policy change, and a broken local policy keeps the last
+// good one installed.
+func TestLocalChangeAppliesDespiteBundle304(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	publicDER, _ := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	public := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: publicDER}))
+	bundleDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bundleDir, "remote.rego"), []byte("package airlock.custom.remote\nimport rego.v1\ndecision := {\"decision\": \"allow\", \"reasons\": [], \"obligations\": {}}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var signed bytes.Buffer
+	if err := BuildBundle(&signed, bundleDir, private, "r1", nil); err != nil {
+		t.Fatal(err)
+	}
+	var notModified int
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-None-Match") == `"r1"` {
+			mu.Lock()
+			notModified++
+			mu.Unlock()
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"r1"`)
+		_, _ = w.Write(signed.Bytes())
+	}))
+	defer server.Close()
+
+	localDir := t.TempDir()
+	local := filepath.Join(localDir, "local.rego")
+	writeLocal := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(local, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeLocal("package airlock.custom.local\nimport rego.v1\ndecision := {\"decision\": \"allow\", \"reasons\": [], \"obligations\": {}}\n")
+	engine := NewEngine(compile(t, Source{}))
+	loader := &Loader{Engine: engine, Tools: func() []string { return []string{"k8s.list"} }, Directory: localDir, BundleURL: server.URL, PublicKeyPEM: public, Logger: engine.Logger}
+	read := func() broker.Decision {
+		d, _ := engine.Evaluate(t.Context(), call("k8s.list", broker.AccessRead, map[string]any{"namespace": "orders"}, nil))
+		return d
+	}
+	if err := loader.Load(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if d := read(); d.Kind != broker.DecisionAllow {
+		t.Fatalf("initial policy denied: %v", d)
+	}
+
+	writeLocal("package airlock.custom.local\nimport rego.v1\ndecision := {\"decision\": \"deny\", \"reasons\": [\"local_lock\"], \"obligations\": {}}\n")
+	if err := loader.Load(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if notModified != 1 {
+		t.Fatalf("second fetch was not a 304 (count=%d)", notModified)
+	}
+	if d := read(); d.Kind != broker.DecisionDeny || d.Reason() != "local_lock" {
+		t.Fatalf("local deny ignored after bundle 304: %v", d)
+	}
+	version := engine.Version()
+
+	writeLocal("package airlock.custom.local\nthis is not rego\n")
+	if err := loader.Load(t.Context()); err == nil {
+		t.Fatal("invalid local policy accepted")
+	}
+	if d := read(); d.Reason() != "local_lock" || engine.Version() != version {
+		t.Fatalf("invalid local policy replaced the last good one: %v", d)
+	}
+}

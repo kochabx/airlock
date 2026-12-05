@@ -45,33 +45,27 @@ func (s *Server) registerSearch() {
 	if s.Search.Optimized {
 		description = "Find tools by name, aliases or keywords and activate them for this session. Search when the tool or its schema is unknown. Reuse returned names and schemas for later calls through " + CallToolTool + " without repeating discovery."
 	}
-	s.MCP.AddTool(
-		&mcp.Tool{
-			Name:        SearchToolsTool,
-			Description: description,
-			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-			InputSchema: map[string]any{
-				"type": "object", "properties": map[string]any{
-					"query": map[string]any{"type": "string", "minLength": 1, "maxLength": 200},
-					"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 25},
-				}, "required": []string{"query"}, "additionalProperties": false,
-			},
+	s.addTool(&mcp.Tool{
+		Name:        SearchToolsTool,
+		Description: description,
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+		InputSchema: map[string]any{
+			"type": "object", "properties": map[string]any{
+				"query": map[string]any{"type": "string", "minLength": 1, "maxLength": 200},
+				"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 25},
+			}, "required": []string{"query"}, "additionalProperties": false,
 		},
-		s.callTool,
-	)
-	s.MCP.AddTool(
-		&mcp.Tool{
-			Name:        CallToolTool,
-			Description: "Run a gateway tool by exact name with arguments matching its schema. Call directly if you know both. Use " + SearchToolsTool + " when the name or schema is unknown.",
-			InputSchema: map[string]any{
-				"type": "object", "properties": map[string]any{
-					"name":      map[string]any{"type": "string", "minLength": 1, "maxLength": 200},
-					"arguments": map[string]any{"type": "object"},
-				}, "required": []string{"name"}, "additionalProperties": false,
-			},
+	})
+	s.addTool(&mcp.Tool{
+		Name:        CallToolTool,
+		Description: "Run a gateway tool by exact name with arguments matching its schema. Call directly if you know both. Use " + SearchToolsTool + " when the name or schema is unknown.",
+		InputSchema: map[string]any{
+			"type": "object", "properties": map[string]any{
+				"name":      map[string]any{"type": "string", "minLength": 1, "maxLength": 200},
+				"arguments": map[string]any{"type": "object"},
+			}, "required": []string{"name"}, "additionalProperties": false,
 		},
-		s.callTool,
-	)
+	})
 }
 
 // unwrapCall turns a gateway.call_tool request into the inner tool's name

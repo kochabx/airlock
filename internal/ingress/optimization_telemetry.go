@@ -61,6 +61,19 @@ func (s *Server) callTool(ctx context.Context, request *mcp.CallToolRequest) (*m
 	if logger == nil {
 		logger = slog.Default()
 	}
-	logger.InfoContext(ctx, "gateway tool completed", "tool", request.Params.Name, "session", activationKey(principal), "source", source, "outcome", outcome, "duration_ms", elapsed)
+	logger.InfoContext(
+		ctx,
+		"gateway tool completed",
+		"tool",
+		request.Params.Name,
+		"session",
+		activationKey(principal),
+		"source",
+		source,
+		"outcome",
+		outcome,
+		"duration_ms",
+		elapsed,
+	)
 	return result, err
 }

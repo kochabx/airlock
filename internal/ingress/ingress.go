@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 	"uuid"
 
@@ -50,8 +51,12 @@ type Server struct {
 	// Access, when set before Sync, adds the JIT self-service tools.
 	Access *Access
 
-	mu        sync.Mutex
-	tools     map[string]bool
+	mu    sync.Mutex
+	tools map[string]bool
+	// registry collects the tools registered by the Sync in progress;
+	// listing is the immutable sorted snapshot the last Sync published.
+	registry  map[string]*mcp.Tool
+	listing   atomic.Pointer[toolListing]
 	resources map[string]bool
 	prompts   map[string]bool
 	// OnSessionEnd is called with a session ID when a stdio client disconnects.
@@ -90,6 +95,7 @@ func (s *Server) Sync(arguments PromptArguments) {
 	defer s.mu.Unlock()
 	view := s.current()
 	s.rebuildIndex(view.All(broker.KindTool))
+	s.registry = map[string]*mcp.Tool{}
 	seen := map[string]bool{}
 	for _, b := range view.All(broker.KindTool) {
 		d := b.Exposed()
@@ -101,36 +107,27 @@ func (s *Server) Sync(arguments PromptArguments) {
 		// Write tools can arrive with a reload (a newly approved rule tool):
 		// the plan tools follow them and then stay for plans already made.
 		s.plans = s.plans || b.Access == broker.AccessWrite
-		s.MCP.AddTool(
-			&mcp.Tool{
-				Name:        d.Name,
-				Description: d.Description,
-				InputSchema: d.InputSchema,
-				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: b.Access == broker.AccessRead},
-			},
-			s.callTool,
-		)
+		s.addTool(&mcp.Tool{
+			Name:        d.Name,
+			Description: d.Description,
+			InputSchema: d.InputSchema,
+			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: b.Access == broker.AccessRead},
+		})
 	}
 	if s.plans {
 		seen[broker.ExecutePlanTool] = true
-		s.MCP.AddTool(
-			&mcp.Tool{
-				Name:        broker.ExecutePlanTool,
-				Description: "Execute a previously authorized plan by ID.",
-				InputSchema: planIDSchema(),
-			},
-			s.callTool,
-		)
+		s.addTool(&mcp.Tool{
+			Name:        broker.ExecutePlanTool,
+			Description: "Execute a previously authorized plan by ID.",
+			InputSchema: planIDSchema(),
+		})
 		seen[broker.PlanStatusTool] = true
-		s.MCP.AddTool(
-			&mcp.Tool{
-				Name:        broker.PlanStatusTool,
-				Description: "Read a plan's state (planned, approved, executing, succeeded, failed, unknown, ...) and its redacted result summary.",
-				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-				InputSchema: planIDSchema(),
-			},
-			s.callTool,
-		)
+		s.addTool(&mcp.Tool{
+			Name:        broker.PlanStatusTool,
+			Description: "Read a plan's state (planned, approved, executing, succeeded, failed, unknown, ...) and its redacted result summary.",
+			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+			InputSchema: planIDSchema(),
+		})
 	}
 	if s.Search != nil {
 		seen[SearchToolsTool], seen[CallToolTool] = true, true
@@ -142,13 +139,38 @@ func (s *Server) Sync(arguments PromptArguments) {
 	}
 	if s.optimizationEnabled() {
 		seen[QueryArtifactTool] = true
-		s.MCP.AddTool(&mcp.Tool{Name: QueryArtifactTool, Description: "Read a temporary tool result by artifact_id, JSON pointer and array offset/limit.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}, InputSchema: map[string]any{"type": "object", "properties": map[string]any{"artifact_id": map[string]any{"type": "string"}, "pointer": map[string]any{"type": "string"}, "offset": map[string]any{"type": "integer", "minimum": 0}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}}, "required": []string{"artifact_id"}, "additionalProperties": false}}, s.callTool)
+		s.addTool(
+			&mcp.Tool{
+				Name:        QueryArtifactTool,
+				Description: "Read a temporary tool result by artifact_id, JSON pointer and array offset/limit.",
+				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"artifact_id": map[string]any{"type": "string"},
+						"pointer":     map[string]any{"type": "string"},
+						"offset":      map[string]any{"type": "integer", "minimum": 0},
+						"limit":       map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
+					},
+					"required":             []string{"artifact_id"},
+					"additionalProperties": false,
+				},
+			},
+		)
 	}
 	for _, plan := range s.compositePlans() {
 		seen[plan.Name] = true
-		s.MCP.AddTool(&mcp.Tool{Name: plan.Name, Description: plan.Description, InputSchema: plan.InputSchema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, s.callTool)
+		s.addTool(
+			&mcp.Tool{
+				Name:        plan.Name,
+				Description: plan.Description,
+				InputSchema: plan.InputSchema,
+				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+			},
+		)
 	}
 	s.tools = removeStale(s.tools, seen, func(names ...string) { s.MCP.RemoveTools(names...) })
+	s.publishListing()
 
 	seen = map[string]bool{}
 	for _, b := range view.All(broker.KindResource) {
@@ -215,7 +237,7 @@ func (s *Server) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 			}
 		}
 		if request, ok := req.(*mcp.ListToolsRequest); ok && s.Search != nil && s.Search.Optimized {
-			return s.optimizedList(ctx, request, next)
+			return s.optimizedList(ctx, request)
 		}
 		result, err := next(ctx, method, req)
 		if err != nil {
@@ -226,27 +248,13 @@ func (s *Server) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 		if s.Search != nil && s.Search.Optimized {
 			active = s.activated(ctx, principal)
 		}
+		var plans map[string]broker.Composite
+		if _, ok := result.(*mcp.ListToolsResult); ok {
+			plans = s.compositeIndex()
+		}
 		visible := func(kind, name string) bool {
-			if principal.AccountKind == broker.AccountKindService && (name == RequestAccessTool || name == AccessOptionsTool) {
-				return false
-			}
-			if kind == broker.KindTool && s.Optimized {
-				if name == QueryArtifactTool {
-					return true
-				}
-				for _, plan := range s.compositePlans() {
-					if name == plan.Name {
-						return s.compositeVisible(ctx, principal, plan)
-					}
-				}
-			}
-			if kind == broker.KindTool &&
-				(name == broker.ExecutePlanTool || name == broker.PlanStatusTool || name == SearchToolsTool || name == CallToolTool ||
-					name == RequestAccessTool || name == AccessOptionsTool) {
-				return true
-			}
-			if kind == broker.KindTool && s.Search != nil && !s.Search.listed(name) && !active[name] {
-				return false // found through gateway.search_tools instead
+			if kind == broker.KindTool {
+				return s.toolVisible(ctx, principal, name, active, plans)
 			}
 			_, err := view.Resolve(ctx, principal, kind, name)
 			return err == nil

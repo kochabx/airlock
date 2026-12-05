@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"reflect"
 	"time"
 
@@ -39,8 +40,9 @@ func (s *MCP) PauseUpstream() { s.upstreamPaused.Store(true) }
 func (s *MCP) Paused() bool { return s.upstreamPaused.Load() }
 
 // AdoptDrift applies the shared drift marks for this upstream: a mark raised
-// against a current pin pauses the server; marks raised against older pins
-// (the lock has moved on since) are stale and cleared.
+// against a current pin pauses the server. Marks raised against other pins
+// are ignored but kept, since replicas on a different lock (a rolling
+// upgrade) may still need them; only an explicit resume clears the store.
 func (s *MCP) AdoptDrift(ctx context.Context) error {
 	if s.Drift == nil {
 		return nil
@@ -50,16 +52,11 @@ func (s *MCP) AdoptDrift(ctx context.Context) error {
 		return err
 	}
 	pins := s.currentPins()
-	stale := len(marks) > 0
 	for _, mark := range marks {
-		if pins[mark.Tool] != "" && pins[mark.Tool] == mark.Expected {
+		if expected := pins[mark.Tool]; expected != "" && expected == mark.Expected {
 			s.paused.Store(mark.Tool, true)
 			s.PauseUpstream()
-			stale = false
 		}
-	}
-	if stale {
-		return s.Drift.Clear(ctx, s.Name)
 	}
 	return nil
 }
@@ -87,6 +84,11 @@ func (s *MCP) verify(ctx context.Context, session *mcp.ClientSession, force bool
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), controlTimeout)
 		defer cancel()
 		if _, err := s.schemaHashes(ctx, session); err != nil {
+			if errors.Is(err, errDriftReport) && s.scanCtx != nil {
+				// Calls stop verifying once the upstream is paused, so hand
+				// the retry of the shared mark to the scan loop.
+				s.Rescan()
+			}
 			return nil, err
 		}
 		s.verified.Store(time.Now().UnixNano())
@@ -96,6 +98,10 @@ func (s *MCP) verify(ctx context.Context, session *mcp.ClientSession, force bool
 }
 
 var ErrSchemaDrift = errors.New("downstream tool schema changed")
+
+// errDriftReport marks a scan that saw drift but could not publish it to
+// the shared store; the scan loop retries it with backoff.
+var errDriftReport = errors.New("report drift")
 
 // SchemaHashes returns the full-descriptor fingerprint of every pinned tool.
 func (s *MCP) SchemaHashes(ctx context.Context) (map[string]string, error) {
@@ -142,21 +148,27 @@ func (s *MCP) readTools(ctx context.Context, session *mcp.ClientSession, collect
 			all = append(all, descriptor)
 		}
 	}
+	// The local pause and the operator alert happen once per tool; the shared
+	// mark is published on every scan that still sees the drift, so a failed
+	// publish is retried (with the scan backoff) instead of being lost.
+	var reportErrs []error
 	for tool, expected := range pins {
-		if hashes[tool] != expected {
-			s.PauseUpstream()
-			if _, already := s.paused.LoadOrStore(tool, true); !already {
-				if s.OnDrift != nil {
-					s.OnDrift(tool, expected, hashes[tool])
-				}
-				if s.Drift != nil {
-					_ = s.Drift.Report(
-						ctx,
-						DriftMark{Upstream: s.Name, Tool: tool, Expected: expected, Actual: hashes[tool]},
-					)
-				}
+		if hashes[tool] == expected {
+			continue
+		}
+		s.PauseUpstream()
+		if _, already := s.paused.LoadOrStore(tool, true); !already && s.OnDrift != nil {
+			s.OnDrift(tool, expected, hashes[tool])
+		}
+		if s.Drift != nil {
+			mark := DriftMark{Upstream: s.Name, Tool: tool, Expected: expected, Actual: hashes[tool]}
+			if err := s.Drift.Report(ctx, mark); err != nil {
+				reportErrs = append(reportErrs, fmt.Errorf("%w for %s: %w", errDriftReport, tool, err))
 			}
 		}
+	}
+	if err := errors.Join(reportErrs...); err != nil {
+		return nil, nil, err
 	}
 	return hashes, all, nil
 }

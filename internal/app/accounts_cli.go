@@ -61,7 +61,7 @@ func RecoverAccount(ctx context.Context, cfg controlplane.Config, store *account
 	if err != nil {
 		return "", fmt.Errorf("audit: %w", err)
 	}
-	defer closeAudit()
+	defer func() { _ = closeAudit() }()
 	if err := sink.Write(ctx, broker.AuditEvent{
 		Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: actor, Agent: "cli",
 		Tool: "account_" + action, Decision: string(broker.DecisionAllow), Reason: "user " + username,

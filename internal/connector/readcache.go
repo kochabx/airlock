@@ -37,6 +37,12 @@ type ReadCache struct {
 
 var readCacheRequests, _ = otel.Meter("airlock/connector").Int64Counter("airlock.read_cache.requests")
 
+// readOutcome is what one shared downstream read hands every waiter.
+type readOutcome struct {
+	result       *broker.Result
+	downstreamMS int64
+}
+
 type cached struct {
 	result  *broker.Result
 	expires time.Time
@@ -70,14 +76,17 @@ func (c *ReadCache) Middleware() broker.Middleware {
 			// The shared request must not die with the first caller's
 			// context; the tool's Control still bounds it with its timeout.
 			shared := context.WithoutCancel(ctx)
+			// The leader works on its own copy, taken before the shared
+			// request starts, so the downstream time it records travels
+			// back to every waiter instead of staying on the copy.
+			leader := *call
 			ch := c.flight.DoChan(key, func() (any, error) {
 				record("downstream")
-				leader := *call
 				r, err := next(shared, &leader)
 				if err == nil && r != nil && ttl > 0 {
 					c.put(key, r, time.Now().Add(time.Duration(ttl)*time.Second))
 				}
-				return r, err
+				return readOutcome{result: r, downstreamMS: leader.DownstreamMS}, err
 			})
 			select {
 			case <-ctx.Done():
@@ -87,11 +96,12 @@ func (c *ReadCache) Middleware() broker.Middleware {
 				if res.Shared {
 					record("shared")
 				}
+				out, _ := res.Val.(readOutcome)
+				call.DownstreamMS = out.downstreamMS
 				if res.Err != nil {
 					return nil, res.Err
 				}
-				r, _ := res.Val.(*broker.Result)
-				return clone(r), nil
+				return clone(out.result), nil
 			}
 		}
 	}

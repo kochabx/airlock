@@ -29,7 +29,7 @@ func approveAll(t *testing.T, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer closeStore()
+	defer func() { _ = closeStore() }()
 	found, err := Discover(t.Context(), cfg, store, slog.New(slog.DiscardHandler), false)
 	if err != nil || len(found.Failed) > 0 {
 		t.Fatalf("discover: %v %v", found.Failed, err)

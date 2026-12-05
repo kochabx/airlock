@@ -107,7 +107,14 @@ func NewMCP(settings Upstream) *MCP {
 		breaker = NewBreaker(*settings.CircuitBreaker)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &MCP{dirty: make(chan struct{}, 1), scanCtx: ctx, stopScan: cancel, Settings: settings, slots: make(chan struct{}, slots), breaker: breaker}
+	return &MCP{
+		dirty:    make(chan struct{}, 1),
+		scanCtx:  ctx,
+		stopScan: cancel,
+		Settings: settings,
+		slots:    make(chan struct{}, slots),
+		breaker:  breaker,
+	}
 }
 
 // Breaker exposes the backend's circuit breaker (nil when disabled).
@@ -165,6 +172,9 @@ func (s *MCP) Call(ctx context.Context, name string, args map[string]any) (_ *mc
 			return nil, ErrSchemaDrift
 		}
 		if err := s.verify(ctx, session, false); err != nil {
+			if s.upstreamPaused.Load() {
+				return nil, ErrSchemaDrift
+			}
 			return nil, err
 		}
 		if _, paused := s.paused.Load(name); paused {

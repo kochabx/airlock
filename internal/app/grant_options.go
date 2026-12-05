@@ -43,7 +43,8 @@ func (gw *Gateway) grantOptions(p broker.Principal) broker.GrantOptions {
 		}
 	}
 	for _, env := range unique(envs) {
-		if len(p.AllowedEnvs) == 0 || slices.ContainsFunc(p.AllowedEnvs, func(a string) bool { return strings.EqualFold(a, env) }) {
+		if len(p.AllowedEnvs) == 0 ||
+			slices.ContainsFunc(p.AllowedEnvs, func(a string) bool { return strings.EqualFold(a, env) }) {
 			opts.Environments = append(opts.Environments, env)
 		}
 	}
@@ -90,5 +91,10 @@ func (gw *Gateway) userOptions() ingress.UserOptions {
 			namespaces = append(namespaces, g.Namespaces...)
 		}
 	}
-	return ingress.UserOptions{Roles: unique(roles), StaffRoles: broker.StaffRoles, Environments: unique(envs), Namespaces: unique(slices.DeleteFunc(namespaces, func(v string) bool { return v == "*" }))}
+	return ingress.UserOptions{
+		Roles:        unique(roles),
+		StaffRoles:   broker.StaffRoles,
+		Environments: unique(envs),
+		Namespaces:   unique(slices.DeleteFunc(namespaces, func(v string) bool { return v == "*" })),
+	}
 }

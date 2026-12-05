@@ -53,7 +53,7 @@ func TestArtifactRoundTripAndScope(t *testing.T) {
 	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", SessionID: "stable"}, false, nil)
 	s.Optimized = true
 	rows := []any{}
-	for i := 0; i < 100; i++ {
+	for range 100 {
 		rows = append(rows, map[string]any{"message": strings.Repeat("x", 100)})
 	}
 	raw, _ := json.Marshal(rows)

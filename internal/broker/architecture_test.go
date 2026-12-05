@@ -53,7 +53,7 @@ func TestDependencyRule(t *testing.T) {
 					t.Errorf("%s imports %s", file, path)
 				case pkg == "sqldb" && ok:
 					t.Errorf("%s imports %s; sqldb is a leaf", file, path)
-				case ok && internal != "broker" && internal != "storage/sqldb" && !(pkg == "ingress" && internal == "storage/session"):
+				case ok && internal != "broker" && internal != "storage/sqldb" && (pkg != "ingress" || internal != "storage/session"):
 					t.Errorf("%s imports %s; adapters may depend only on broker and sqldb", file, path)
 				}
 			}

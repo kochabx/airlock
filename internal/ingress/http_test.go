@@ -46,7 +46,7 @@ func echoPipeline(c *exports.Catalog) *broker.Pipeline {
 	return broker.NewPipeline(terminal, exports.Middleware(func(context.Context) exports.View { return c }))
 }
 
-func connect(t *testing.T, handler http.Handler, token string) *mcp.ClientSession {
+func connect(t testing.TB, handler http.Handler, token string) *mcp.ClientSession {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)

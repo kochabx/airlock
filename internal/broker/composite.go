@@ -27,7 +27,9 @@ var compositeStepName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,63}$`)
 func ValidateComposites(plans []Composite, tools map[string]AccessLevel) error {
 	names := map[string]bool{}
 	for _, plan := range plans {
-		if !compositeName.MatchString(plan.Name) || len(plan.Name) > 64 || names[plan.Name] || len(plan.Steps) == 0 || len(plan.Steps) > 32 || plan.InputSchema["type"] != "object" {
+		if !compositeName.MatchString(plan.Name) || len(plan.Name) > 64 || names[plan.Name] || len(plan.Steps) == 0 ||
+			len(plan.Steps) > 32 ||
+			plan.InputSchema["type"] != "object" {
 			return fmt.Errorf("invalid composite %q", plan.Name)
 		}
 		names[plan.Name] = true

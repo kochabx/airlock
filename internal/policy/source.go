@@ -185,9 +185,8 @@ func (l *Loader) Load(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if !changed && l.lastSignature != "" && l.lastTools == strings.Join(l.Tools(), "\n") {
-			return l.loadShadow(ctx)
-		}
+		// A 304 only means the remote bundle is unchanged; the local directory
+		// may still have changed, so always recompile with the cached bundle.
 		if !changed {
 			remote = l.lastRemote
 		}

@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/storage/accounts"
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/broker"
 	"airlock/internal/controlplane"
+	"airlock/internal/storage/accounts"
 )
 
 // TestAPITokenActsAsItsOwner: an API token authenticates on every plane as

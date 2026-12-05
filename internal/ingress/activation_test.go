@@ -16,7 +16,7 @@ func TestActivationIsolationAndRedisSharing(t *testing.T) {
 		if shared {
 			server := miniredis.RunT(t)
 			client := redis.NewClient(&redis.Options{Addr: server.Addr()})
-			defer client.Close()
+			t.Cleanup(func() { _ = client.Close() })
 			store = session.RedisSessions{Client: client}
 		}
 		// Two servers (replicas) over the same store.

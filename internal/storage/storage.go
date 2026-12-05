@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -228,8 +229,8 @@ func (b *Stores) Ping(ctx context.Context) error {
 // Close closes the database and Redis.
 func (b *Stores) Close() error {
 	var errs []error
-	for i := len(b.closers) - 1; i >= 0; i-- {
-		errs = append(errs, b.closers[i].Close())
+	for _, v := range slices.Backward(b.closers) {
+		errs = append(errs, v.Close())
 	}
 	b.closers = nil
 	return errors.Join(errs...)

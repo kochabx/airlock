@@ -14,7 +14,7 @@ func TestAgentLoopRepeatedAndAlternatingFailures(t *testing.T) {
 		if shared {
 			server := miniredis.RunT(t)
 			client := redis.NewClient(&redis.Options{Addr: server.Addr()})
-			defer client.Close()
+			t.Cleanup(func() { _ = client.Close() })
 			guard.Traces = redisstore.RedisLoopTraces{Client: client}
 		}
 		ctx := context.Background()

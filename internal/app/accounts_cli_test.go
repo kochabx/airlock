@@ -22,7 +22,7 @@ func TestRecoverAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer closeStore()
+	defer func() { _ = closeStore() }()
 	before, err := store.Bootstrap(ctx, "root", "first password!")
 	if err != nil {
 		t.Fatal(err)

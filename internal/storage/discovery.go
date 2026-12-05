@@ -15,13 +15,27 @@ func (s *ReviewStore) BeginScan(ctx context.Context, upstream string) (int64, er
 }
 
 // CommitScan publishes a complete, rule-filtered snapshot and its review records atomically.
-func (s *ReviewStore) CommitScan(ctx context.Context, upstream string, seq int64, tools []broker.Descriptor, signals func(broker.Descriptor) []string, autoApprove bool) (int, error) {
+func (s *ReviewStore) CommitScan(
+	ctx context.Context,
+	upstream string,
+	seq int64,
+	tools []broker.Descriptor,
+	signals func(broker.Descriptor) []string,
+	autoApprove bool,
+) (int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_discovery SET committed=$1 WHERE upstream=$2 AND committed<$3 AND issued >= $4`), seq, upstream, seq, seq)
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(
+		ctx,
+		s.db.Rebind(`UPDATE airlock_discovery SET committed=$1 WHERE upstream=$2 AND committed<$3 AND issued >= $4`),
+		seq,
+		upstream,
+		seq,
+		seq,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -44,7 +58,8 @@ func (s *ReviewStore) CommitScan(ctx context.Context, upstream string, seq int64
 		count++
 		if autoApprove {
 			var id string
-			err = tx.QueryRowContext(ctx, s.db.Rebind(`SELECT r.id FROM airlock_tool_reviews r JOIN airlock_current_tools c ON r.upstream=c.upstream AND r.tool=c.tool AND r.sha256=c.sha256 WHERE c.upstream=$1 AND c.tool=$2`), upstream, d.Name).Scan(&id)
+			err = tx.QueryRowContext(ctx, s.db.Rebind(`SELECT r.id FROM airlock_tool_reviews r JOIN airlock_current_tools c ON r.upstream=c.upstream AND r.tool=c.tool AND r.sha256=c.sha256 WHERE c.upstream=$1 AND c.tool=$2`), upstream, d.Name).
+				Scan(&id)
 			if err != nil {
 				return 0, err
 			}
@@ -53,7 +68,7 @@ func (s *ReviewStore) CommitScan(ctx context.Context, upstream string, seq int64
 			}
 		}
 	}
-	if err = tx.Commit(); err != nil {
+	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
 	return count, nil

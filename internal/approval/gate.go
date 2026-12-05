@@ -121,7 +121,12 @@ type DryRun func(ctx context.Context, call *broker.Call) (string, error)
 // Gate turns authorized write calls into plans and runs claimed plans exactly
 // once. intent is written to the audit trail before a plan is claimed.
 func Gate(
-	store Store, intent func(context.Context, *broker.Call) error, dryRun DryRun, reviewURL string, logger *slog.Logger, auto ExecutionAdvice,
+	store Store,
+	intent func(context.Context, *broker.Call) error,
+	dryRun DryRun,
+	reviewURL string,
+	logger *slog.Logger,
+	auto ExecutionAdvice,
 ) broker.Middleware {
 	if logger == nil {
 		logger = slog.Default()

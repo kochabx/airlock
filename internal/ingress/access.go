@@ -27,44 +27,38 @@ type Access struct {
 }
 
 func (s *Server) registerAccess() {
-	s.MCP.AddTool(
-		&mcp.Tool{
-			Name: AccessOptionsTool,
-			Description: "List the environments, upstreams and namespaces you may request a JIT write window for, " +
-				"and your own windows with their state. Namespace choices appear under kubernetes only when a " +
-				"namespace-scoped write tool exists; otherwise name upstreams. Call this before " + RequestAccessTool + ".",
-			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-			InputSchema: map[string]any{"type": "object", "additionalProperties": false},
-		},
-		s.callTool,
-	)
+	s.addTool(&mcp.Tool{
+		Name: AccessOptionsTool,
+		Description: "List the environments, upstreams and namespaces you may request a JIT write window for, " +
+			"and your own windows with their state. Namespace choices appear under kubernetes only when a " +
+			"namespace-scoped write tool exists; otherwise name upstreams. Call this before " + RequestAccessTool + ".",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+		InputSchema: map[string]any{"type": "object", "additionalProperties": false},
+	})
 	list := func(maxLength int) map[string]any {
 		return map[string]any{
 			"type": "array", "maxItems": 32, "uniqueItems": true,
 			"items": map[string]any{"type": "string", "minLength": 1, "maxLength": maxLength},
 		}
 	}
-	s.MCP.AddTool(
-		&mcp.Tool{
-			Name: RequestAccessTool,
-			Description: "Request a time-boxed JIT window for your own write calls: while a reviewer-approved window " +
-				"is active, writes in its environment and scope skip per-call approval (they are still policy-checked " +
-				"and recorded). Pick values from " + AccessOptionsTool + "; name namespaces, upstreams or both.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"environment": map[string]any{"type": "string", "minLength": 1, "maxLength": 64},
-					"namespaces":  list(253),
-					"upstreams":   list(64),
-					"ttlSeconds":  map[string]any{"type": "integer", "minimum": 60, "maximum": 86400},
-					"reason":      map[string]any{"type": "string", "minLength": 1, "maxLength": 500},
-				},
-				"required":             []string{"environment", "ttlSeconds", "reason"},
-				"additionalProperties": false,
+	s.addTool(&mcp.Tool{
+		Name: RequestAccessTool,
+		Description: "Request a time-boxed JIT window for your own write calls: while a reviewer-approved window " +
+			"is active, writes in its environment and scope skip per-call approval (they are still policy-checked " +
+			"and recorded). Pick values from " + AccessOptionsTool + "; name namespaces, upstreams or both.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"environment": map[string]any{"type": "string", "minLength": 1, "maxLength": 64},
+				"namespaces":  list(253),
+				"upstreams":   list(64),
+				"ttlSeconds":  map[string]any{"type": "integer", "minimum": 60, "maximum": 86400},
+				"reason":      map[string]any{"type": "string", "minLength": 1, "maxLength": 500},
 			},
+			"required":             []string{"environment", "ttlSeconds", "reason"},
+			"additionalProperties": false,
 		},
-		s.callTool,
-	)
+	})
 }
 
 // callAccess serves the self-service tools; ok is false for other names.

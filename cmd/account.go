@@ -27,7 +27,7 @@ func accountCommand(path *string) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				defer closeStore()
+				defer func() { _ = closeStore() }()
 				temp, err := app.RecoverAccount(cmd.Context(), cfg, store, name, args[0], actor)
 				if err != nil {
 					return err

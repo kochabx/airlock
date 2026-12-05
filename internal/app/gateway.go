@@ -242,7 +242,12 @@ func (gw *Gateway) startHooks(ctx context.Context, sink audit.Sink) (audit.Sink,
 
 // buildPipeline assembles the call pipeline; the order of the middlewares
 // is the order every call passes through.
-func (gw *Gateway) buildPipeline(cfg controlplane.Config, sink audit.Sink, postCall []egress.PostCallHook, inventory canonicalizer.Inventory) error {
+func (gw *Gateway) buildPipeline(
+	cfg controlplane.Config,
+	sink audit.Sink,
+	postCall []egress.PostCallHook,
+	inventory canonicalizer.Inventory,
+) error {
 	logger := gw.logger
 	forensics, err := openForensics(cfg, gw)
 	if err != nil {
@@ -268,7 +273,13 @@ func (gw *Gateway) buildPipeline(cfg controlplane.Config, sink audit.Sink, postC
 	if err != nil {
 		return err
 	}
-	gw.egress = egress.Processor{Observe: cfg.AgentOptimization.Enabled, Limits: gw.limits, Hooks: postCall, Salts: gw.Salts, Tuning: tuning}
+	gw.egress = egress.Processor{
+		Observe: cfg.AgentOptimization.Enabled,
+		Limits:  gw.limits,
+		Hooks:   postCall,
+		Salts:   gw.Salts,
+		Tuning:  tuning,
+	}
 	middlewares := []broker.Middleware{gw.pinRuntime, audit.TelemetryMiddleware(calls)}
 	if fr := cfg.Audit.FlightRecorder; fr != nil {
 		recorder, err := audit.StartFlightRecorder(fr.Directory, time.Duration(fr.LatencyMS)*time.Millisecond, logger)
@@ -382,7 +393,11 @@ func (gw *Gateway) Server(logger *slog.Logger) *ingress.Server {
 		search = &controlplane.ToolSearch{Enabled: true}
 	}
 	if t := search; t != nil && t.Enabled {
-		s.Search = &ingress.ToolSearch{AlwaysList: t.AlwaysList, MaxResults: t.MaxResults, Optimized: gw.cfg.AgentOptimization.Enabled}
+		s.Search = &ingress.ToolSearch{
+			AlwaysList: t.AlwaysList,
+			MaxResults: t.MaxResults,
+			Optimized:  gw.cfg.AgentOptimization.Enabled,
+		}
 	}
 	gw.configureOptimization(s, &gw.cfg)
 	s.ArtifactAuthorize = func(ctx context.Context, call *broker.Call) error {
@@ -393,7 +408,13 @@ func (gw *Gateway) Server(logger *slog.Logger) *ingress.Server {
 	}
 	s.CompositeEgress = gw.egress.Process
 	s.AuditMeta = func(ctx context.Context, call *broker.Call, result *broker.Result) (*broker.Result, error) {
-		handler := audit.Middleware(gw.alerts.Load().(alertSink).Sink, gw.cfg.Audit.Failure, gw.logger)(func(context.Context, *broker.Call) (*broker.Result, error) { return result, nil })
+		handler := audit.Middleware(
+			gw.alerts.Load().(alertSink).Sink,
+			gw.cfg.Audit.Failure,
+			gw.logger,
+		)(
+			func(context.Context, *broker.Call) (*broker.Result, error) { return result, nil },
+		)
 		return handler(ctx, call)
 	}
 	s.SecurityVersion = func() string { return gw.Policy.Version() }
@@ -466,7 +487,12 @@ func (gw *Gateway) configureOptimization(s *ingress.Server, cfg *controlplane.Co
 	if cfg == nil {
 		return
 	}
-	settings := ingress.OptimizationSettings{Enabled: cfg.AgentOptimization.Enabled, Composites: cfg.AgentOptimization.Composites, Projection: map[string][]string{}, MaxItems: map[string]int{}}
+	settings := ingress.OptimizationSettings{
+		Enabled:    cfg.AgentOptimization.Enabled,
+		Composites: cfg.AgentOptimization.Composites,
+		Projection: map[string][]string{},
+		MaxItems:   map[string]int{},
+	}
 	for _, tool := range cfg.Tools {
 		settings.Projection[tool.Name] = tool.Projection
 		settings.MaxItems[tool.Name] = tool.MaxItems

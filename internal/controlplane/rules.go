@@ -254,7 +254,16 @@ func ExpandRules(rules []Rule, reviewed *ReviewedSet, explicit map[string]bool) 
 			for j, server := range servers[1:] {
 				other, ok := indexes[j+1][downstream.Name]
 				if !ok || other.SHA256 != downstream.SHA256 {
-					skipped = append(skipped, fmt.Sprintf("rule %d: %s is not approved identically on %s and %s", i+1, downstream.Name, servers[0], server))
+					skipped = append(
+						skipped,
+						fmt.Sprintf(
+							"rule %d: %s is not approved identically on %s and %s",
+							i+1,
+							downstream.Name,
+							servers[0],
+							server,
+						),
+					)
 					withheld = true
 					break
 				}
@@ -285,8 +294,9 @@ func ExpandRules(rules []Rule, reviewed *ReviewedSet, explicit map[string]bool) 
 				MaxBytes: rule.MaxBytes, MaxLines: rule.MaxLines, CacheSeconds: rule.CacheSeconds, MaxTokens: rule.MaxTokens,
 				RedactFields: rule.RedactFields, Canonical: rule.Canonical, SecretRef: rule.SecretRef,
 				DryRunTool: rule.DryRunTool, DryRunArgs: rule.DryRunArgs, StatusTool: rule.StatusTool,
-				MaxItems: rule.MaxItems, Projection: rule.Projection, Aliases: rule.Aliases, Keywords: rule.Keywords, ContextArgs: rule.ContextArgs,
-				ParamLocks: rule.ParamLocks, ParamLockMode: rule.ParamLockMode,
+				MaxItems: rule.MaxItems, Projection: rule.Projection, Aliases: rule.Aliases, Keywords: rule.Keywords,
+				ContextArgs: rule.ContextArgs,
+				ParamLocks:  rule.ParamLocks, ParamLockMode: rule.ParamLockMode,
 				InputSchema: schema, SchemaSHA256: downstream.SHA256,
 			})
 		}

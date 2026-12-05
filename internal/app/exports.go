@@ -112,7 +112,10 @@ func (gw *Gateway) watchExports(ctx context.Context) {
 }
 
 // scanTools publishes observations only from connectors in the serving runtime.
-func (gw *Gateway) scanTools(name string, source *connector.MCP) func(context.Context, func() ([]broker.Descriptor, error)) error {
+func (gw *Gateway) scanTools(
+	name string,
+	source *connector.MCP,
+) func(context.Context, func() ([]broker.Descriptor, error)) error {
 	return func(ctx context.Context, read func() ([]broker.Descriptor, error)) error {
 		rt := gw.exports.live.Load()
 		if rt == nil || rt.downstreams[name] != source {
@@ -210,7 +213,13 @@ func (gw *Gateway) DiscoverExports(ctx context.Context) (Discovery, error) {
 // descriptor. Unreachable upstreams are reported and skipped; what they had
 // approved stays exposed. autoApprove (development mode) accepts new
 // descriptors at once.
-func Discover(ctx context.Context, cfg controlplane.Config, store *storage.ReviewStore, logger *slog.Logger, autoApprove bool) (Discovery, error) {
+func Discover(
+	ctx context.Context,
+	cfg controlplane.Config,
+	store *storage.ReviewStore,
+	logger *slog.Logger,
+	autoApprove bool,
+) (Discovery, error) {
 	out := Discovery{Failed: map[string]string{}}
 	pruned, err := pruneReviews(ctx, cfg.Rules, store)
 	if err != nil {
@@ -339,7 +348,12 @@ func (gw *Gateway) ApproveExport(ctx context.Context, id string, p broker.Princi
 // is single-use, so a batch checks it once) and reloads once. Entries that
 // are gone or no longer pending are reported in Failed; the rest are
 // approved in the order given.
-func (gw *Gateway) ApproveExports(ctx context.Context, ids []string, p broker.Principal, totp string) (broker.ReviewBatch, error) {
+func (gw *Gateway) ApproveExports(
+	ctx context.Context,
+	ids []string,
+	p broker.Principal,
+	totp string,
+) (broker.ReviewBatch, error) {
 	out := broker.ReviewBatch{Approved: []broker.ToolReview{}, Failed: map[string]string{}}
 	if gw.ToolReviews == nil {
 		return out, errors.New("tool review needs rules and an approval store")

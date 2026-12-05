@@ -28,7 +28,8 @@ func compactSchema(value any) any {
 				}
 			}
 			switch key {
-			case "items", "prefixItems", "additionalProperties", "allOf", "anyOf", "oneOf", "not", "if", "then", "else", "contains", "unevaluatedProperties", "unevaluatedItems":
+			case "items", "prefixItems", "additionalProperties", "allOf", "anyOf", "oneOf", "not",
+				"if", "then", "else", "contains", "unevaluatedProperties", "unevaluatedItems":
 				out[key] = compactSchema(item)
 			default:
 				out[key] = item

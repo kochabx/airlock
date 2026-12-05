@@ -157,3 +157,50 @@ func TestReadCacheWaiterCancellationIsolation(t *testing.T) {
 		})
 	}
 }
+
+// TestReadCacheKeepsDownstreamTime: the leader's downstream time reaches
+// every caller that shared the request, errors included; a cache hit made
+// no downstream request and reports none.
+func TestReadCacheKeepsDownstreamTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		fail := false
+		cache := &ReadCache{TTL: func(string) int { return 60 }}
+		h := cache.Middleware()(func(_ context.Context, call *broker.Call) (*broker.Result, error) {
+			<-release
+			call.DownstreamMS = 42
+			if fail {
+				return nil, errors.New("downstream failed")
+			}
+			return &broker.Result{Outcome: "success"}, nil
+		})
+		args := map[string]any{"name": "a"}
+		calls := make([]*broker.Call, 3)
+		var group sync.WaitGroup
+		for i := range calls {
+			calls[i] = readCall("bot", "k8s.pods_log", broker.AccessRead, args)
+			group.Go(func() {
+				if _, err := h(t.Context(), calls[i]); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		synctest.Wait()
+		close(release)
+		group.Wait()
+		for i, call := range calls {
+			if call.DownstreamMS != 42 {
+				t.Fatalf("caller %d downstream time %d, want 42", i, call.DownstreamMS)
+			}
+		}
+		hit := readCall("bot", "k8s.pods_log", broker.AccessRead, args)
+		if _, err := h(t.Context(), hit); err != nil || hit.DownstreamMS != 0 {
+			t.Fatalf("cache hit downstream time %d, err %v", hit.DownstreamMS, err)
+		}
+		fail = true
+		failed := readCall("bot", "k8s.pods_log", broker.AccessRead, map[string]any{"name": "b"})
+		if _, err := h(t.Context(), failed); err == nil || failed.DownstreamMS != 42 {
+			t.Fatalf("failed read downstream time %d, err %v", failed.DownstreamMS, err)
+		}
+	})
+}

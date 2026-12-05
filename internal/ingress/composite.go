@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,7 +21,7 @@ func pointer(root any, path string) (any, error) {
 	if !strings.HasPrefix(path, "/") {
 		return nil, fmt.Errorf("JSON pointer must start with /")
 	}
-	for _, part := range strings.Split(path[1:], "/") {
+	for part := range strings.SplitSeq(path[1:], "/") {
 		part = strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")
 		switch value := root.(type) {
 		case map[string]any:
@@ -183,7 +184,7 @@ func (s *Server) executeComposite(ctx context.Context, request *mcp.CallToolRequ
 				cancel()
 				return
 			}
-			var data any = result.StructuredContent
+			data := result.StructuredContent
 			if data == nil {
 				data = result.Content
 			}
@@ -194,9 +195,7 @@ func (s *Server) executeComposite(ctx context.Context, request *mcp.CallToolRequ
 					var parsed any
 					if json.Unmarshal([]byte(text), &parsed) == nil {
 						copied := map[string]any{}
-						for key, value := range envelope {
-							copied[key] = value
-						}
+						maps.Copy(copied, envelope)
 						copied["data"] = parsed
 						data = copied
 					}

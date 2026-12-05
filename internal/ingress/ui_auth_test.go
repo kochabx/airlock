@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/storage/accounts"
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/broker"
+	"airlock/internal/storage/accounts"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )

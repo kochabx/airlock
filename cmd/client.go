@@ -75,10 +75,14 @@ func (a apiClient) call(cmd *cobra.Command, method, path string, body any) ([]by
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponse))
+	// Read one byte past the cap so an oversized reply is refused instead of
+	// being returned silently truncated.
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponse+1))
 	if err != nil {
 		return nil, err
 	}
+	oversized := len(raw) > maxAPIResponse
+	raw = raw[:min(len(raw), maxAPIResponse)]
 	if resp.StatusCode >= 300 {
 		var problem struct {
 			Error   string `json:"error"`
@@ -88,6 +92,9 @@ func (a apiClient) call(cmd *cobra.Command, method, path string, body any) ([]by
 			return nil, fmt.Errorf("%s: %s (HTTP %d)", problem.Error, problem.Message, resp.StatusCode)
 		}
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	if oversized {
+		return nil, fmt.Errorf("gateway response exceeds %d bytes", maxAPIResponse)
 	}
 	return raw, nil
 }

@@ -4,97 +4,196 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 
 	"airlock/internal/broker"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// optimizedList filters the complete catalog before applying pagination.
-func (s *Server) optimizedList(ctx context.Context, request *mcp.ListToolsRequest, next mcp.MethodHandler) (mcp.Result, error) {
-	principal := s.sessionPrincipal(request)
-	if principal.SessionID == "" && request.Session != nil {
-		principal.SessionID = request.Session.ID()
+// optimizedListPageSize is the number of tools returned per tools/list page.
+const optimizedListPageSize = 100
+
+// gatewayMetaTools are always listed (subject to the service-account rule in toolVisible).
+var gatewayMetaTools = map[string]bool{
+	SearchToolsTool:        true,
+	CallToolTool:           true,
+	broker.ExecutePlanTool: true,
+	broker.PlanStatusTool:  true,
+	RequestAccessTool:      true,
+	AccessOptionsTool:      true,
+}
+
+// compositeIndex maps composite plan names to plans for O(1) lookup.
+func (s *Server) compositeIndex() map[string]broker.Composite {
+	plans := s.compositePlans()
+	index := make(map[string]broker.Composite, len(plans))
+	for _, plan := range plans {
+		index[plan.Name] = plan
 	}
-	active := s.activated(ctx, principal)
-	original := ""
-	if request.Params != nil {
-		original = request.Params.Cursor
+	return index
+}
+
+// toolVisible decides whether a tool appears in tools/list for a principal.
+// Both the optimized and the plain tools/list paths use it so they cannot drift.
+func (s *Server) toolVisible(
+	ctx context.Context,
+	p broker.Principal,
+	name string,
+	active map[string]bool,
+	plans map[string]broker.Composite,
+) bool {
+	if p.AccountKind == broker.AccountKindService && (name == RequestAccessTool || name == AccessOptionsTool) {
+		return false
 	}
-	copied := *request
-	params := mcp.ListToolsParams{}
-	if request.Params != nil {
-		params = *request.Params
+	if gatewayMetaTools[name] {
+		return true
 	}
-	params.Cursor = ""
-	copied.Params = &params
-	tools := []*mcp.Tool{}
-	seen := map[string]bool{}
-	for {
-		result, err := next(ctx, "tools/list", &copied)
-		if err != nil {
-			return nil, err
-		}
-		page, ok := result.(*mcp.ListToolsResult)
-		if !ok {
-			return nil, fmt.Errorf("invalid tools/list result")
-		}
-		for _, tool := range page.Tools {
-			name := tool.Name
-			meta := name == QueryArtifactTool || name == SearchToolsTool || name == CallToolTool || name == broker.ExecutePlanTool || name == broker.PlanStatusTool || name == RequestAccessTool || name == AccessOptionsTool
-			if principal.AccountKind == broker.AccountKindService && (name == RequestAccessTool || name == AccessOptionsTool) {
-				continue
-			}
-			for _, plan := range s.compositePlans() {
-				if name == plan.Name && s.compositeVisible(ctx, principal, plan) {
-					meta = true
-				}
-			}
-			if !meta {
-				if !s.Search.listed(name) && !active[name] {
-					continue
-				}
-				if _, err := s.current().Resolve(ctx, principal, broker.KindTool, name); err != nil {
-					continue
-				}
-			}
-			tools = append(tools, tool)
-		}
-		if page.NextCursor == "" {
-			break
-		}
-		if seen[page.NextCursor] {
-			return nil, fmt.Errorf("repeated tools/list cursor")
-		}
-		seen[page.NextCursor] = true
-		params.Cursor = page.NextCursor
+	if name == QueryArtifactTool && s.optimizationEnabled() {
+		return true
+	}
+	if plan, ok := plans[name]; ok {
+		return s.compositeVisible(ctx, p, plan)
+	}
+	if s.Search != nil && !s.Search.listed(name) && !active[name] {
+		return false // found through gateway.search_tools instead
+	}
+	_, err := s.current().Resolve(ctx, p, broker.KindTool, name)
+	return err == nil
+}
+
+func invalidCursor(message string) error {
+	return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: message}
+}
+
+// toolListing is the immutable, name-sorted tool snapshot published by Sync.
+// version fingerprints every descriptor, so it changes with the catalog and
+// is the same on every replica serving the same catalog.
+type toolListing struct {
+	tools   []*mcp.Tool
+	version string
+}
+
+// addTool registers a tool with the SDK and records it for the snapshot that
+// Sync publishes. Callers hold s.mu.
+func (s *Server) addTool(tool *mcp.Tool) {
+	s.MCP.AddTool(tool, s.callTool)
+	s.registry[tool.Name] = tool
+}
+
+// publishListing stores the sorted snapshot of the tools the current Sync
+// registered. Callers hold s.mu.
+func (s *Server) publishListing() {
+	tools := make([]*mcp.Tool, 0, len(s.registry))
+	for _, tool := range s.registry {
+		tools = append(tools, tool)
 	}
 	slices.SortFunc(tools, func(a, b *mcp.Tool) int { return strings.Compare(a.Name, b.Name) })
-	raw, _ := json.Marshal(tools, json.Deterministic(true))
-	version := fmt.Sprintf("%x", sha256.Sum256(raw))
-	offset := 0
-	if original != "" {
-		decoded, err := base64.RawURLEncoding.DecodeString(original)
+	hash := sha256.New()
+	for _, tool := range tools {
+		raw, err := json.Marshal(tool, json.Deterministic(true))
 		if err != nil {
-			return nil, fmt.Errorf("invalid tools cursor")
+			// Unserializable descriptors cannot be listed either; fall back
+			// to the name so the version still moves with the catalog.
+			raw = []byte(tool.Name)
 		}
-		parts := strings.Split(string(decoded), ":")
-		if len(parts) != 2 || parts[0] != version {
-			return nil, fmt.Errorf("tool catalog changed; restart tools/list")
-		}
-		offset, err = strconv.Atoi(parts[1])
-		if err != nil || offset < 0 || offset > len(tools) {
-			return nil, fmt.Errorf("invalid tools cursor")
+		hash.Write(raw)
+		hash.Write([]byte{0})
+	}
+	s.listing.Store(&toolListing{tools: tools, version: hex.EncodeToString(hash.Sum(nil))})
+}
+
+// viewVersion identifies what one caller sees of a listing: the catalog
+// snapshot, the principal's permission-relevant attributes and the tools the
+// session activated. A cursor from another view is refused, so a client
+// never stitches pages of two different views together.
+func viewVersion(listing *toolListing, p broker.Principal, active map[string]bool) (string, error) {
+	activeNames := slices.Sorted(maps.Keys(active))
+	raw, err := json.Marshal(struct {
+		Catalog           string   `json:"catalog"`
+		Subject           string   `json:"subject"`
+		AccountKind       string   `json:"accountKind"`
+		Agent             string   `json:"agent"`
+		Tenant            string   `json:"tenant"`
+		Environment       string   `json:"environment"`
+		Roles             []string `json:"roles"`
+		AllowedEnvs       []string `json:"allowedEnvs"`
+		AllowedNamespaces []string `json:"allowedNamespaces"`
+		Active            []string `json:"active"`
+	}{
+		listing.version, p.Subject, string(p.AccountKind), p.Agent, p.Tenant, p.Environment,
+		p.Roles, p.AllowedEnvs, p.AllowedNamespaces, activeNames,
+	}, json.Deterministic(true))
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func encodeCursor(version string, index int) string {
+	return base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, "%s:%d", version, index))
+}
+
+// decodeCursor returns the snapshot index a cursor resumes at.
+func decodeCursor(cursor, version string, size int) (int, error) {
+	decoded, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return 0, invalidCursor("invalid tools cursor")
+	}
+	cursorVersion, position, ok := strings.Cut(string(decoded), ":")
+	if !ok {
+		return 0, invalidCursor("invalid tools cursor")
+	}
+	if cursorVersion != version {
+		return 0, invalidCursor("tool catalog changed; restart tools/list")
+	}
+	index, err := strconv.Atoi(position)
+	if err != nil || index < 0 || index >= size {
+		return 0, invalidCursor("invalid tools cursor")
+	}
+	return index, nil
+}
+
+// optimizedList pages through the sorted snapshot published by Sync. The
+// cursor carries the view version and the next snapshot index, so each page
+// checks visibility only from that index until the page is full: a complete
+// listing resolves each tool about once instead of once per page.
+func (s *Server) optimizedList(ctx context.Context, request *mcp.ListToolsRequest) (mcp.Result, error) {
+	listing := s.listing.Load()
+	principal := s.sessionPrincipal(request)
+	active := s.activated(ctx, principal)
+	version, err := viewVersion(listing, principal, active)
+	if err != nil {
+		return nil, fmt.Errorf("tool view version: %w", err)
+	}
+	offset := 0
+	if request.Params != nil && request.Params.Cursor != "" {
+		if offset, err = decodeCursor(request.Params.Cursor, version, len(listing.tools)); err != nil {
+			return nil, err
 		}
 	}
-	end := min(offset+100, len(tools))
-	result := &mcp.ListToolsResult{Tools: tools[offset:end]}
-	if end < len(tools) {
-		result.NextCursor = base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%s:%d", version, end)))
+	plans := s.compositeIndex()
+	page := &mcp.ListToolsResult{Tools: []*mcp.Tool{}}
+	for i := offset; i < len(listing.tools); i++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		tool := listing.tools[i]
+		if !s.toolVisible(ctx, principal, tool.Name, active, plans) {
+			continue
+		}
+		if len(page.Tools) == optimizedListPageSize {
+			page.NextCursor = encodeCursor(version, i)
+			break
+		}
+		page.Tools = append(page.Tools, tool)
 	}
-	return result, nil
+	return page, nil
 }

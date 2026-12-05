@@ -64,7 +64,7 @@ func reviewCommands(path *string, logger *slog.Logger) []*cobra.Command {
 			if err != nil {
 				return err
 			}
-			defer closeStore()
+			defer func() { _ = closeStore() }()
 			if len(cfg.Rules) == 0 {
 				return fmt.Errorf("exports file has no rules to sync")
 			}
@@ -79,7 +79,13 @@ func reviewCommands(path *string, logger *slog.Logger) []*cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%d new, %d pending review, %d removed (no rule matches)\n", found.Pending, len(pending), found.Pruned)
+			fmt.Fprintf(
+				cmd.OutOrStdout(),
+				"%d new, %d pending review, %d removed (no rule matches)\n",
+				found.Pending,
+				len(pending),
+				found.Pruned,
+			)
 			if check && (len(pending) > 0 || len(found.Failed) > 0) {
 				return fmt.Errorf("tools wait for review or upstreams are unreachable")
 			}
@@ -98,7 +104,7 @@ func reviewCommands(path *string, logger *slog.Logger) []*cobra.Command {
 			if err != nil {
 				return err
 			}
-			defer closeStore()
+			defer func() { _ = closeStore() }()
 			state := exports.ReviewPending
 			if all {
 				state = ""
@@ -143,7 +149,7 @@ func reviewCommands(path *string, logger *slog.Logger) []*cobra.Command {
 			if err != nil {
 				return err
 			}
-			defer closeStore()
+			defer func() { _ = closeStore() }()
 			r, err := store.Get(cmd.Context(), args[0])
 			if err != nil {
 				return err
@@ -168,7 +174,7 @@ func reviewCommands(path *string, logger *slog.Logger) []*cobra.Command {
 				if err != nil {
 					return err
 				}
-				defer closeStore()
+				defer func() { _ = closeStore() }()
 				reviewer := by
 				if reviewer == "" {
 					reviewer = "cli:" + os.Getenv("USER")
@@ -202,7 +208,10 @@ func reviewCommands(path *string, logger *slog.Logger) []*cobra.Command {
 // snapshotCommand moves approved descriptors between environments: export
 // here, review the file, import there.
 func snapshotCommand(open func(*cobra.Command) (controlplane.Config, *storage.ReviewStore, func() error, error)) *cobra.Command {
-	root := &cobra.Command{Use: "snapshot", Short: "Export or import approved tool descriptors (review records, not configuration)"}
+	root := &cobra.Command{
+		Use:   "snapshot",
+		Short: "Export or import approved tool descriptors (review records, not configuration)",
+	}
 	var output string
 	export := &cobra.Command{
 		Use:   "export",
@@ -213,7 +222,7 @@ func snapshotCommand(open func(*cobra.Command) (controlplane.Config, *storage.Re
 			if err != nil {
 				return err
 			}
-			defer closeStore()
+			defer func() { _ = closeStore() }()
 			snap, err := app.ExportSnapshot(cmd.Context(), store)
 			if err != nil {
 				return err
@@ -258,7 +267,7 @@ func snapshotCommand(open func(*cobra.Command) (controlplane.Config, *storage.Re
 			if err != nil {
 				return err
 			}
-			defer closeStore()
+			defer func() { _ = closeStore() }()
 			mode, reviewer := app.ImportPlan, by
 			switch {
 			case pending:
