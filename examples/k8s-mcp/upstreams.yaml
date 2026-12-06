@@ -1,9 +1,0 @@
-# Fixed service names and certificate SANs; override in your site copy if needed.
-upstreams:
-  k8s:
-    transport: http
-    endpoint: https://kubernetes-mcp.mcp-system.svc.cluster.local:8080/mcp
-    timeoutSeconds: 30
-    maxConcurrency: 16
-    maxResponseBytes: 2097152
-    circuitBreaker: {failureThreshold: 5, openSeconds: 30, halfOpenMaxCalls: 1}

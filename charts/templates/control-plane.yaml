@@ -7,27 +7,56 @@ metadata:
 spec:
   replicas: 1
   selector:
-    matchLabels: {app.kubernetes.io/component: control-plane, app.kubernetes.io/instance: {{ .Release.Name }}}
+    matchLabels:
+      app.kubernetes.io/component: control-plane
+      app.kubernetes.io/instance: {{ .Release.Name }}
   template:
     metadata:
-      labels: {app.kubernetes.io/component: control-plane, app.kubernetes.io/instance: {{ .Release.Name }}}
+      labels:
+        app.kubernetes.io/component: control-plane
+        app.kubernetes.io/instance: {{ .Release.Name }}
     spec:
       automountServiceAccountToken: false
-      securityContext: {runAsNonRoot: true, runAsUser: 65532, seccompProfile: {type: RuntimeDefault}}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: bundles
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
-          args: ["policy", "serve", "--dir", "/policy", "--signing-key", "/keys/signing.pem", "--listen", "0.0.0.0:8181"]
-          ports: [{name: bundles, containerPort: 8181}]
-          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          args:
+            - "policy"
+            - "serve"
+            - "--dir"
+            - "/policy"
+            - "--signing-key"
+            - "/keys/signing.pem"
+            - "--listen"
+            - "0.0.0.0:8181"
+          ports:
+            - name: bundles
+              containerPort: 8181
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
           volumeMounts:
-            - {name: policy, mountPath: /policy, readOnly: true}
-            - {name: keys, mountPath: /keys, readOnly: true}
+            - name: policy
+              mountPath: /policy
+              readOnly: true
+            - name: keys
+              mountPath: /keys
+              readOnly: true
       volumes:
         - name: policy
-          configMap: {name: {{ .Values.controlPlane.policyConfigMap }}}
+          configMap:
+            name: {{ .Values.controlPlane.policyConfigMap }}
         - name: keys
-          secret: {secretName: {{ .Values.controlPlane.signingKeySecret }}}
+          secret:
+            secretName: {{ .Values.controlPlane.signingKeySecret }}
 ---
 apiVersion: v1
 kind: Service
@@ -35,6 +64,11 @@ metadata:
   name: {{ .Release.Name }}-control-plane
   labels: {{- include "airlock.labels" . | nindent 4 }}
 spec:
-  selector: {app.kubernetes.io/component: control-plane, app.kubernetes.io/instance: {{ .Release.Name }}}
-  ports: [{name: bundles, port: 8181, targetPort: bundles}]
+  selector:
+    app.kubernetes.io/component: control-plane
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: bundles
+      port: 8181
+      targetPort: bundles
 {{- end }}

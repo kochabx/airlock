@@ -9,8 +9,17 @@ oidc:
     clientId: airlock-console                       # IdP 中的 Web 客户端
     clientSecret: "${AIRLOCK_UI_CLIENT_SECRET}"     # 可选；公共客户端可省略
     redirectUrl: https://console.airlock.example/ui/auth/callback   # 代理上控制台的 HTTPS 地址
-    scopes: [profile]                               # 自动追加 openid
+    scopes:  # 自动追加 openid
+      - profile
   groups:                                           # 必填：IdP 组 → 角色等授权
-    sre-oncall: {roles: [sre, approver], tenant: platform, environments: [production], namespaces: [orders]}
+    sre-oncall:
+      roles:
+        - sre
+        - approver
+      tenant: platform
+      environments:
+        - production
+      namespaces:
+        - orders
 console:
   sessionKey: "${AIRLOCK_CONSOLE_SESSION_KEY}"      # 32 字节 hex/base64；多副本必须共享

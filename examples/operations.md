@@ -1,6 +1,6 @@
 # 运维命令示例
 
-生产部署、数据库备份和升级顺序见 [生产指南](production/README.md)。管理 CLI 使用管理端 HTTPS URL，令牌从环境变量读取，不使用管理员 kubeconfig。下方带方括号或选择符的命令是语法说明，需要替换为实际参数。
+生产部署、数据库备份和升级顺序见 [生产指南](kubernetes/README.md)。管理 CLI 使用管理端 HTTPS URL，令牌从环境变量读取，不使用管理员 kubeconfig。下方带方括号或选择符的命令是语法说明，需要替换为实际参数。
 
 命令语义见 [docs/configuration.md](../docs/configuration.md#运维命令)。
 
@@ -17,7 +17,7 @@ airlock exports snapshot export -c airlock.yaml -o reviews.json        # 导出�
 airlock exports snapshot import -c airlock.yaml reviews.json [--pending | --approve]  # 先看变化，再导入
 airlock exports pin -c airlock.yaml                                    # 查看下游描述指纹
 
-airlock policy test internal/policy examples/production/policy        # Rego 测试（CI 门禁）
+airlock policy test internal/policy examples/kubernetes/policy        # Rego 测试（CI 门禁）
 airlock policy build --dir policy --signing-key key.pem --out b.tar.gz # 签名 Bundle
 airlock policy serve --dir policy --signing-key key.pem                # 签名 Bundle 服务
 airlock policy shadow -c airlock.yaml --candidate next/ --input inputs.jsonl

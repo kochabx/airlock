@@ -12,9 +12,20 @@ tools:
     approval: true
     impact: Changes one Deployment replica count in orders to between 0 and 20.
     scope: namespace
-    roles: [sre]   # write role; give an SRE both observer (reads) and sre
-    paramLocks: {namespace: orders, apiVersion: apps/v1, kind: Deployment}
-    canonical: {kind: k8s, group: apps, version: v1, resource: deployments, verb: scale, namespaceArg: namespace, nameArg: name}
+    roles:  # write role; give an SRE both observer (reads) and sre
+      - sre
+    paramLocks:
+      namespace: orders
+      apiVersion: apps/v1
+      kind: Deployment
+    canonical:
+      kind: k8s
+      group: apps
+      version: v1
+      resource: deployments
+      verb: scale
+      namespaceArg: namespace
+      nameArg: name
     timeoutSeconds: 30
     concurrency: 1
     ratePerSecond: 1
@@ -22,9 +33,28 @@ tools:
       type: object
       additionalProperties: false
       properties:
-        namespace: {type: string, enum: [orders]}
-        apiVersion: {type: string, enum: [apps/v1]}
-        kind: {type: string, enum: [Deployment]}
-        name: {type: string, minLength: 1}
-        scale: {type: integer, minimum: 0, maximum: 20}
-      required: [namespace, apiVersion, kind, name, scale]
+        namespace:
+          type: string
+          enum:
+            - orders
+        apiVersion:
+          type: string
+          enum:
+            - apps/v1
+        kind:
+          type: string
+          enum:
+            - Deployment
+        name:
+          type: string
+          minLength: 1
+        scale:
+          type: integer
+          minimum: 0
+          maximum: 20
+      required:
+        - namespace
+        - apiVersion
+        - kind
+        - name
+        - scale

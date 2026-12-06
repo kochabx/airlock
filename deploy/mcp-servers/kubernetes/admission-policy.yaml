@@ -2,19 +2,32 @@
 # API server even if every layer above it is bypassed (Kubernetes 1.30+).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
-metadata: {name: k8s-rw-limits}
+metadata:
+  name: k8s-rw-limits
 spec:
   failurePolicy: Fail
   matchConstraints:
     resourceRules:
-      - apiGroups: [apps]
-        apiVersions: [v1]
-        operations: [CREATE, UPDATE]
-        resources: [deployments, statefulsets, deployments/scale, statefulsets/scale]
-      - apiGroups: [""]
-        apiVersions: [v1]
-        operations: [CREATE]
-        resources: [pods]
+      - apiGroups:
+          - apps
+        apiVersions:
+          - v1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - deployments
+          - statefulsets
+          - deployments/scale
+          - statefulsets/scale
+      - apiGroups:
+          - ""
+        apiVersions:
+          - v1
+        operations:
+          - CREATE
+        resources:
+          - pods
   matchConditions:
     - name: k8s-rw-identity
       expression: request.userInfo.username == "system:serviceaccount:mcp-system:k8s-rw"
@@ -31,7 +44,9 @@ spec:
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
-metadata: {name: k8s-rw-limits}
+metadata:
+  name: k8s-rw-limits
 spec:
   policyName: k8s-rw-limits
-  validationActions: [Deny]
+  validationActions:
+    - Deny

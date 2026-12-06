@@ -73,7 +73,7 @@ YAML 配置、返回给 Agent 的结果信封、OPA `input`（含全部 `facts`�
 1. **平台红线**（`internal/policy/platform.rego`）：生产环境破坏性命令、管道送入解释器、无 WHERE 的 UPDATE / DELETE、生产 DDL、只读工具里的写 SQL、读取 K8s Secret。
 2. **环境与资产**（`environment.rego`，数据来自 `data.settings.environment`）：封网窗口、夜间禁写、P0 资产会签。
 3. **租户 RBAC**（`read.rego`）：默认拒绝的工具白名单、主体环境限制；`scope: namespace` 工具的按主体命名空间隔离在环境层（`environment.rego`）。
-4. **自定义与插件**：`package airlock.custom.<name>` 模块，以及插件 Rego。示例 `examples/production/policy/command_grants.rego` 用模板授权 Shell 命令：按角色、环境、资产通配符、程序、子命令、参数模式和允许的 flag 匹配；只接受单条简单命令（不允许链式、管道、重定向、子 Shell、通配符或环境变量覆盖）。
+4. **自定义与插件**：`package airlock.custom.<name>` 模块，以及插件 Rego。示例 `examples/kubernetes/policy/command_grants.rego` 用模板授权 Shell 命令：按角色、环境、资产通配符、程序、子命令、参数模式和允许的 flag 匹配；只接受单条简单命令（不允许链式、管道、重定向、子 Shell、通配符或环境变量覆盖）。
 
 合并规则：取最严格的决策；输出上限取最小，会签人数取最大，脱敏级别取最严格，冲突的强制参数直接拒绝；未知的 Obligation 字段视为策略错误并拒绝。策略可来自目录或签名 Bundle（必须验签），失败时保留旧策略。Shadow 策略只记录差异，不影响结果。环境以资产库为准，不采信模型传入的 `env`。
 
@@ -137,7 +137,7 @@ HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的�
 
 `airlock check` 在上线前检查配置、凭据、策略、下游、状态存储和可写路径，失败时退出码非零，可用 `--json` 接入 CI。
 
-`metrics.listen` 在独立端口提供 Prometheus `/metrics`（可用 Bearer 保护），包括工具调用、审计事件、break-glass、审计写入失败、`unknown` 计划数和各后端熔断状态。告警规则模板在 `deploy/alerts.prometheus.yaml`。
+`metrics.listen` 在独立端口提供 Prometheus `/metrics`（可用 Bearer 保护），包括工具调用、审计事件、break-glass、审计写入失败、`unknown` 计划数和各后端熔断状态。告警规则模板在 `deploy/monitoring/alerts.prometheus.yaml`。
 
 `audit.flightRecorder` 启用 `runtime/trace.FlightRecorder`，在内存中保留最近约 10 秒的运行轨迹。调用超过 `latencyMs`，或以 `error`、`schema_paused`、`launch_failed_or_unknown`、`audit_failed` 结束时，把轨迹快照写入目录（每分钟最多一次），可用 `go tool trace` 分析。
 
@@ -169,7 +169,7 @@ make build       # CGO_ENABLED=0 全量编译
 make vet
 make lint        # golangci-lint（.golangci.yml）零告警
 make test        # go test -race ./...
-make policy-test # Rego 测试（internal/policy 与 examples/production/policy）
+make policy-test # Rego 测试（internal/policy 与 examples/kubernetes/policy）
 helm lint charts
 ```
 

@@ -20,30 +20,38 @@ airlock 是面向运维场景的通用 MCP 安全网关。任何标准 MCP 客�
 
 ## 生产部署
 
-使用 [生产快速部署指南](examples/production/README.md)。默认部署 airlock、Kubernetes MCP 和 Grafana MCP，采用 TLS、两副本网关、PostgreSQL、Redis、受限工作负载身份和按调用签发的只读 Token。Kubernetes MCP 本身不持有集群凭据。
+使用 [生产快速部署指南](examples/kubernetes/README.md)。默认部署 airlock、Kubernetes MCP 和 Grafana MCP，采用两副本网关、PostgreSQL、Redis。所有 MCP 都放在一个 mTLS Gateway（Envoy Gateway）后面，只有持有 Airlock 客户端证书的连接能进入；Kubernetes MCP 使用只读的 ServiceAccount。
 
 准备私有配置、镜像、数据库连接与证书后，按指南直接执行 `helm upgrade --install airlock ./charts --set ...`。第三方 MCP 的安装命令在 [MCP 安装 README](deploy/mcp-servers/README.md)，直接使用上游 Chart 和 `--set` 参数，本仓库只维护 airlock 的 Chart。
 
 默认只开放只读的 Pod、事件、日志查询和 PromQL 查询，可见的命名空间由每个账户的授权决定。初始化管理员、绑定 TOTP 并审核下游工具描述后，才能接入 Agent。写操作需单独启用，不能将未分类的新工具自动视为只读。
 
-生产配置中的 Kubernetes 接入：
+生产配置中的 Kubernetes 接入（`tls` 是访问 Gateway 的 mTLS 证书，所有 `https://` 上游共用）：
 
 ```yaml
+tls:
+  caFile: /etc/airlock-trust/ca.crt
+  certFile: /etc/airlock-client/tls.crt
+  keyFile: /etc/airlock-client/tls.key
 upstreams:
   k8s:
     transport: http
-    endpoint: https://kubernetes-mcp.mcp-system.svc.cluster.local:8080/mcp
-    caFile: /etc/airlock-trust/ca.crt
+    endpoint: https://mcp.mcp-gateway.svc.cluster.local/k8s/mcp
 ```
 
 ```yaml
 rules:
   - upstream: k8s
-    match: [pods_list_in_namespace, pods_get, events_list]
+    match:
+      - pods_list_in_namespace
+      - pods_get
+      - events_list
     access: read
     scope: namespace
-    roles: [observer]
-    paramLocks: {namespace: orders}
+    roles:
+      - observer
+    paramLocks:
+      namespace: orders
 ```
 
 其他场景见 [示例索引](examples/README.md)：Kubernetes-only、已有 Grafana MCP、受控单机 stdio；均使用明确的只读权限范围。EKS MCP 仅在需要 AWS 服务层面的能力时增加。
@@ -55,7 +63,7 @@ GOWORK=off go build -buildvcs=false -o ./bin/airlock .
 docker build -t YOUR_REGISTRY/airlock:YOUR_FIXED_BUILD_TAG .
 ```
 
-生产 TokenRequest 扩展镜像、证书与 Secret 的准备步骤见生产指南。`serve --ui` 开启管理控制台，管理端与 Agent 端口分开。
+镜像、证书与 Secret 的准备步骤见生产指南。`serve --ui` 开启管理控制台，管理端与 Agent 端口分开。
 
 ## 验证
 

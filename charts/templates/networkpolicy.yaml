@@ -7,22 +7,25 @@ metadata:
 spec:
   podSelector:
     matchLabels: {{- include "airlock.selector" . | nindent 6 }}
-  policyTypes: [Ingress]
+  policyTypes:
+    - Ingress
   ingress:
     - from:
         {{- range .Values.networkPolicy.ingressNamespaces }}
         - namespaceSelector:
-            matchLabels: {kubernetes.io/metadata.name: {{ . }}}
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
         {{- end }}
       ports:
-        - {port: 8080}
+        - port: 8080
     - from:
         {{- range .Values.networkPolicy.adminNamespaces }}
         - namespaceSelector:
-            matchLabels: {kubernetes.io/metadata.name: {{ . }}}
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
         {{- end }}
       ports:
-        - {port: 8081}
+        - port: 8081
 {{- range $store := list "postgresql" "redis" }}
 {{- if (index $.Values $store).enabled }}
 ---
@@ -35,13 +38,14 @@ metadata:
 spec:
   podSelector:
     matchLabels: {{- include (printf "airlock.%s.selector" $store) $ | nindent 6 }}
-  policyTypes: [Ingress]
+  policyTypes:
+    - Ingress
   ingress:
     - from:
         - podSelector:
             matchLabels: {{- include "airlock.selector" $ | nindent 14 }}
       ports:
-        - {port: {{ ternary 5432 6379 (eq $store "postgresql") }}}
+        - port: {{ ternary 5432 6379 (eq $store "postgresql") }}
 {{- end }}
 {{- end }}
 {{- end }}

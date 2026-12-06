@@ -2,30 +2,49 @@
 replicaCount: 2
 existingSecret: airlock-runtime
 bundleKeySecret: ""
-serviceAccount: {name: airlock}
-autoscaling: {enabled: false}
-podDisruptionBudget: {minAvailable: 1}
-controlPlane: {enabled: false}
-ingress: {enabled: false}
+serviceAccount:
+  name: airlock
+autoscaling:
+  enabled: false
+podDisruptionBudget:
+  minAvailable: 1
+controlPlane:
+  enabled: false
+ingress:
+  enabled: false
 resources:
-  requests: {cpu: 250m, memory: 256Mi}
-  limits: {cpu: "1", memory: 512Mi}
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
 networkPolicy:
   enabled: true
-  ingressNamespaces: [agents]
-  adminNamespaces: [ops]
+  ingressNamespaces:
+    - agents
+  adminNamespaces:
+    - ops
 topologySpreadConstraints:
   - maxSkew: 1
     topologyKey: kubernetes.io/hostname
     whenUnsatisfiable: DoNotSchedule
     labelSelector:
-      matchLabels: {app.kubernetes.io/name: airlock, app.kubernetes.io/instance: airlock}
+      matchLabels:
+        app.kubernetes.io/name: airlock
+        app.kubernetes.io/instance: airlock
 extraVolumes:
   - name: trust
-    secret: {secretName: airlock-trust}
-  # Client certificate for the mTLS MCP Gateway (deploy/mcp-servers/certs.sh).
+    secret:
+      secretName: airlock-trust
+  # Client certificate for the mTLS MCP Gateway (deploy/mcp-servers/gateway/certs.sh).
   - name: mcp-client
-    secret: {secretName: airlock-mcp-client}
+    secret:
+      secretName: airlock-mcp-client
 extraVolumeMounts:
-  - {name: trust, mountPath: /etc/airlock-trust, readOnly: true}
-  - {name: mcp-client, mountPath: /etc/airlock-client, readOnly: true}
+  - name: trust
+    mountPath: /etc/airlock-trust
+    readOnly: true
+  - name: mcp-client
+    mountPath: /etc/airlock-client
+    readOnly: true

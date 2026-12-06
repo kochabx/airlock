@@ -14,7 +14,7 @@ Airlock ──mTLS(客户端证书 /etc/airlock/mcp)──▶ 被管集群 Gatew
 | `Caddyfile` | 两个站点：Agent 入口只开放 `/mcp`；控制台只允许 `CONSOLE_ALLOWED_RANGES` 里的网段访问 |
 | `airlock.yaml` | 只监听本机，使用 SQLite；`tls` 是访问 Gateway 的 mTLS 证书（`/etc/airlock/mcp`），所有上游共用 |
 | `upstreams.yaml` | 通过 Gateway 访问 k8s 和 Grafana MCP，证书沿用 `airlock.yaml` 的 `tls` |
-| `exports.yaml` | 和 [examples/production/exports.yaml](../../examples/production/exports.yaml) 完全一致，由测试保证 |
+| `exports.yaml` | 和 [examples/kubernetes/exports.yaml](../../examples/kubernetes/exports.yaml) 完全一致，由测试保证 |
 | `airlock.env.example`、`caddy.env.example` | 密钥和域名模板。复制后的 `.env` 文件已加入 git 忽略 |
 
 主机上有两类证书，互不相关：
@@ -33,17 +33,17 @@ source .local/production/site.env
 ```
 
 ```bash
-AIRLOCK_NAMESPACE=none deploy/mcp-servers/certs.sh all
+AIRLOCK_NAMESPACE=none deploy/mcp-servers/gateway/certs.sh all
 ```
 
 ```bash
-deploy/mcp-servers/certs.sh export
+deploy/mcp-servers/gateway/certs.sh export
 ```
 
 - `all` 只在被管集群里创建 Gateway 的服务端证书和客户端 CA。
 - `export` 把 Airlock 侧的 `ca.crt`、`tls.crt`、`tls.key` 写到 `.local/production/airlock-host/`。
 
-然后安装 Gateway、路由和 MCP（见 [MCP README](../mcp-servers/README.md) 第 2、3 节）。最后让 Gateway 能被这台主机访问：分配内网地址、只允许本机 IP 访问，具体见 [Gateway 对集群外暴露](../../docs/deployment.md#gateway-对集群外暴露)。
+然后安装 Gateway、路由和 MCP（见 [MCP 部署指南](../mcp-servers/README.md#2-部署顺序)）。最后让 Gateway 能被这台主机访问：分配内网地址、只允许本机 IP 访问，具体见 [Gateway 对集群外暴露](../../docs/deployment.md#gateway-对集群外暴露)。
 
 ## 2. 主机：证书、配置、状态目录
 
@@ -105,7 +105,7 @@ docker compose logs -f airlock
 
 ## 4. 运维
 
-- **客户端证书续签**：证书 90 天到期。在仓库里运行 `deploy/mcp-servers/certs.sh client`，再运行 `certs.sh export`，然后替换 `/etc/airlock/mcp/` 下的文件。Airlock 在下一次握手时会自动读取新证书，不用重启。
+- **客户端证书续签**：证书 90 天到期。在仓库里运行 `deploy/mcp-servers/gateway/certs.sh client`，再运行 `certs.sh export`，然后替换 `/etc/airlock/mcp/` 下的文件。Airlock 在下一次握手时会自动读取新证书，不用重启。
 - **备份**：`/var/lib/airlock/airlock.db` 里有账户、审批计划、工具审核记录和审计链，要定期备份。备份时先停 Airlock，或者用 `sqlite3 .backup`。
 - **改配置**：修改 `exports.yaml` 或 `upstreams.yaml` 后，Airlock 会自动热加载。这台主机和这几个文件就是 Airlock 的权限边界，只给审批负责人登录权限。
 - **扩容**：SQLite 只支持一个实例。需要多副本时，改用 PostgreSQL + Redis，并换成[方式 C](../../docs/deployment.md#c-独立管理集群)。

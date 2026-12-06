@@ -87,14 +87,14 @@
 ## 策略
 
 - 四层 OPA 单调合并：平台红线、环境与资产、租户 RBAC、自定义与插件（`package airlock.custom.<name>`）。取最严格的决策，输出上限取最小，会签人数取最大，脱敏级别取最严格，冲突的强制参数和未知的义务字段均拒绝。
-- `policy.directory` 放自定义 Rego 和 `data.json`（封网窗口、夜间禁写、P0 会签、命令授权，示例见 [examples/production/policy](../examples/production/policy/)）；`policy.bundleUrl` 拉取签名 Bundle 并热切换，失败保留旧策略；`policy.mldsaPublicKeyFile` 额外要求 ML-DSA-65 分离签名；`policy.shadowDirectory` 只记录差异。
+- `policy.directory` 放自定义 Rego 和 `data.json`（封网窗口、夜间禁写、P0 会签、命令授权，示例见 [examples/kubernetes/policy](../examples/kubernetes/policy/)）；`policy.bundleUrl` 拉取签名 Bundle 并热切换，失败保留旧策略；`policy.mldsaPublicKeyFile` 额外要求 ML-DSA-65 分离签名；`policy.shadowDirectory` 只记录差异。
 - 运维语言规范化（在请求到达下游前拦截）：
   - `shell`：Shell 语法树（破坏性命令、管道到解释器、敏感重定向等）。
   - `sql`：MySQL 8.0 语法（TiDB parser），只允许单条语句；无 `WHERE` 的写、生产 DDL、读工具执行写语句被拒绝。`dialect` 默认 `mysql`。
   - `k8s_manifest`：YAML / JSON、合并补丁和 JSON Patch；拒绝 `privileged`、`hostNetwork` / `hostPID` / `hostIPC`、敏感 `hostPath` 和危险 capability。
   - `promql` / `logql`：拒绝匹配全部序列的选择器；时间窗超过 `maxQueryRangeSeconds`（默认 7 天）、子查询嵌套超过 `maxSubqueryDepth`（默认 1）、或不带 `requiredLabels`（默认 `namespace`/`service`/`job`/`app`）且时间窗超过 1 小时的查询被拒绝。
   - `redis`：规范化命令名、空白和引号；拒绝 `KEYS`、`FLUSHALL`、`FLUSHDB`、`CONFIG SET`、`EVAL`、`DEBUG`、`SHUTDOWN`、`REPLICAOF`、`MODULE`、`MONITOR` 等及读工具里的写命令。
-- **会话链路**：策略输入带 `input.facts.history`：本会话（同一主体、同一会话 ID）最近 32 次调用的工具、风险、结果，以及出口是否脱敏过（`redacted`）、是否检测到注入（`injection`），不含参数和结果内容。两个同名汇总标志在会话内一旦置位就保持，1 小时无调用后清空。没有持续会话的调用方（stdio，或不带 `X-Airlock-Session` 的无状态 HTTP）按主体共用一份历史，所以不发会话头也甩不掉之前的记录；记录只在本副本内存中。示例 [session_taint.rego](../examples/production/policy/session_taint.rego)：会话里出现过注入就禁止写操作，出现过脱敏数据则写操作一律转人工审批，只读调用不受影响。
+- **会话链路**：策略输入带 `input.facts.history`：本会话（同一主体、同一会话 ID）最近 32 次调用的工具、风险、结果，以及出口是否脱敏过（`redacted`）、是否检测到注入（`injection`），不含参数和结果内容。两个同名汇总标志在会话内一旦置位就保持，1 小时无调用后清空。没有持续会话的调用方（stdio，或不带 `X-Airlock-Session` 的无状态 HTTP）按主体共用一份历史，所以不发会话头也甩不掉之前的记录；记录只在本副本内存中。示例 [session_taint.rego](../examples/kubernetes/policy/session_taint.rego)：会话里出现过注入就禁止写操作，出现过脱敏数据则写操作一律转人工审批，只读调用不受影响。
 - **死循环熔断**：`limits.maxCallsPerSession` 限制单个 MCP 会话的调用总数（1 小时无调用清零；stdio 进程算一个会话）。`limits.repeatFailureLimit` 在同一会话里同一工具、同一组参数连续失败达到阈值后直接拒绝（`repeated_failure`），成功一次清零，15 分钟无新失败过期。审计结果为 `loop_blocked`。`storage.mode: postgres` 时计数经 Redis 跨副本共享，计数器不可用时拒绝调用。
 
 ## 审批
@@ -170,7 +170,7 @@ storage:
 - JSONL 默认写入配置目录下的 `audit.jsonl`，可启用 `audit.stderr`。事件记录参数数量和状态，不记原始参数和结果。默认写入失败即扣留结果；`audit.failure: warn` 改为放行并告警。
 - `audit.hashChain` 防篡改链；`forensicsFile` + `forensicsPublicKeyFile` 用 HPKE（ML-KEM-768 + X25519）加密取证，网关只持公钥；ClickHouse、Syslog 外送；`logFile` 让日志同时写 stderr 和文件；`audit.flightRecorder` 在慢调用或异常结束时落盘运行轨迹。
 - 日志只写 stderr：终端上默认彩色文本（`NO_COLOR` 去色），非终端自动 JSON；`--log-format=auto|text|json` 或 `AIRLOCK_LOG_FORMAT` 强制格式，`logFile` 始终 JSON。
-- `telemetry: true` 启用 OTLP HTTP 指标和追踪（按 OpenTelemetry 环境变量配置）。`metrics: {listen, token}` 在独立端口提供 Prometheus `/metrics`；告警规则模板见 [deploy/alerts.prometheus.yaml](../deploy/alerts.prometheus.yaml)。
+- `telemetry: true` 启用 OTLP HTTP 指标和追踪（按 OpenTelemetry 环境变量配置）。`metrics: {listen, token}` 在独立端口提供 Prometheus `/metrics`；告警规则模板见 [deploy/monitoring/alerts.prometheus.yaml](../deploy/monitoring/alerts.prometheus.yaml)。
 - 用 `GOEXPERIMENT=runtimesecret` 构建时，凭据签发在 `runtime/secret.Do` 中执行，返回后擦除用过的栈和寄存器。
 
 ## 共享状态
@@ -221,7 +221,7 @@ Upstream 插件、Pack 和进程外 gRPC Hook 的安装、签名与 CLI 见 [plu
 
 ## 部署
 
-推荐按 [生产快速部署](../examples/production/README.md) 安装，配置文件、Helm values、Secret 创建与身份投射均有完整示例。默认部署 airlock、Kubernetes MCP 和 Grafana MCP，不依赖 Vault、OIDC、飞书或签名 Bundle 服务。
+推荐按 [生产快速部署](../examples/kubernetes/README.md) 安装，配置文件、Helm values、Secret 创建与身份投射均有完整示例。默认部署 airlock、Kubernetes MCP 和 Grafana MCP，不依赖 Vault、OIDC、飞书或签名 Bundle 服务。
 
 - 网关两副本必须共享 PostgreSQL 和 Redis，账户/工具审核/审批记录使用 PostgreSQL；配置共享的 `AIRLOCK_PLANS_KEY` 和 `AIRLOCK_CONSOLE_SESSION_KEY`。默认不开 HPA；数据库、Redis 的高可用、备份恢复与 TLS 由现有平台提供。
 - 网关只监听明文 HTTP，Agent 和控制台的 HTTPS 由 Ingress（`ingress.tlsSecret`）或集群外的 Caddy 提供；8080/8081 只对代理和受控网络开放，由 NetworkPolicy 限制。到 MCP、PostgreSQL、Redis 的连接使用 TLS，证书和 trust bundle 通过 Secret 挂载。
@@ -259,7 +259,11 @@ agent:
 
 ```yaml
 agent:
-  discovery: {mode: search, alwaysList: ["k8s.pods_list*", "k8s.pods_get"]}
+  discovery:
+    mode: search
+    alwaysList:
+      - "k8s.pods_list*"
+      - "k8s.pods_get"
 ```
 
 最小只读导出规则写入 `exports.yaml`：
@@ -267,7 +271,8 @@ agent:
 ```yaml
 rules:
   - upstream: k8s
-    match: [pods_get]
+    match:
+      - pods_get
     access: read
 ```
 
@@ -283,32 +288,47 @@ agent:
         inputSchema:
           type: object
           properties:
-            namespace: {type: string}
-            pod: {type: string}
-          required: [namespace, pod]
+            namespace:
+              type: string
+            pod:
+              type: string
+          required:
+            - namespace
+            - pod
           additionalProperties: false
         steps:
           - id: pod
             tool: k8s.pod_get
             arguments:
-              namespace: {$ref: /input/namespace}
-              name: {$ref: /input/pod}
+              namespace:
+                $ref: /input/namespace
+              name:
+                $ref: /input/pod
           - id: events
             tool: k8s.events_list
-            dependsOn: [pod]
+            dependsOn:
+              - pod
             arguments:
-              namespace: {$ref: /input/namespace}
-              pod: {$ref: /input/pod}
+              namespace:
+                $ref: /input/namespace
+              pod:
+                $ref: /input/pod
           - id: logs
             tool: k8s.pods_log
-            dependsOn: [pod]
+            dependsOn:
+              - pod
             arguments:
-              namespace: {$ref: /input/namespace}
-              name: {$ref: /input/pod}
+              namespace:
+                $ref: /input/namespace
+              name:
+                $ref: /input/pod
         output:
-          pod: {$ref: /steps/pod/data}
-          events: {$ref: /steps/events/data}
-          logs: {$ref: /steps/logs/data}
+          pod:
+            $ref: /steps/pod/data
+          events:
+            $ref: /steps/events/data
+          logs:
+            $ref: /steps/logs/data
 ```
 
 步骤工具名和参数必须对应已批准的下游 Schema。
@@ -323,8 +343,12 @@ agent:
 搜索别名和关键词可加到单个工具或导出规则中。
 
 ```yaml
-aliases: ["Pod 日志", "容器日志"]
-keywords: ["container logs", "排查"]
+aliases:
+  - "Pod 日志"
+  - "容器日志"
+keywords:
+  - "container logs"
+  - "排查"
 ```
 
 `aliases` 和 `keywords` 用于中英文词项召回，精确工具名和别名优先。
@@ -352,7 +376,10 @@ contextArgs:
 按工具或规则限制返回字段及数组条数。
 
 ```yaml
-projection: [items, summary, nextCursor]
+projection:
+  - items
+  - summary
+  - nextCursor
 maxItems: 20
 ```
 

@@ -1,36 +1,32 @@
-# Routes on the mcp Gateway. Each MCP gets a path prefix that is rewritten to
-# /mcp before it reaches the plain-HTTP Service:
-#
-#   https://${MCP_GATEWAY_HOST}/k8s/mcp      -> mcp-system/kubernetes-mcp:8080/mcp
-#   https://${MCP_GATEWAY_HOST}/grafana/mcp  -> mcp-system/grafana-mcp:8000/mcp
-#
-# Render with: envsubst '$MCP_GATEWAY_HOST' < deploy/mcp-servers/gateway/routes.yaml | kubectl apply -f -
+# https://${MCP_GATEWAY_HOST}/k8s/mcp -> mcp-system/kubernetes-mcp:8080/mcp on the mcp Gateway.
+# Render with: envsubst '$MCP_GATEWAY_HOST' < deploy/mcp-servers/kubernetes/httproute.yaml | kubectl apply -f -
 # The request timeout covers Streamable HTTP (SSE) responses; keep it above
 # the upstream timeoutSeconds in Airlock.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
-metadata: {name: kubernetes-mcp, namespace: mcp-system}
+metadata:
+  name: kubernetes-mcp
+  namespace: mcp-system
 spec:
-  parentRefs: [{name: mcp, namespace: mcp-gateway, sectionName: mcp-https}]
-  hostnames: ["${MCP_GATEWAY_HOST}"]
+  parentRefs:
+    - name: mcp
+      namespace: mcp-gateway
+      sectionName: mcp-https
+  hostnames:
+    - "${MCP_GATEWAY_HOST}"
   rules:
-    - matches: [{path: {type: PathPrefix, value: /k8s/mcp}}]
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /k8s/mcp
       filters:
         - type: URLRewrite
-          urlRewrite: {path: {type: ReplacePrefixMatch, replacePrefixMatch: /mcp}}
-      backendRefs: [{name: kubernetes-mcp, port: 8080}]
-      timeouts: {request: 300s}
----
-apiVersion: gateway.networking.k8s.io/v1
-kind: HTTPRoute
-metadata: {name: grafana-mcp, namespace: mcp-system}
-spec:
-  parentRefs: [{name: mcp, namespace: mcp-gateway, sectionName: mcp-https}]
-  hostnames: ["${MCP_GATEWAY_HOST}"]
-  rules:
-    - matches: [{path: {type: PathPrefix, value: /grafana/mcp}}]
-      filters:
-        - type: URLRewrite
-          urlRewrite: {path: {type: ReplacePrefixMatch, replacePrefixMatch: /mcp}}
-      backendRefs: [{name: grafana-mcp, port: 8000}]
-      timeouts: {request: 300s}
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /mcp
+      backendRefs:
+        - name: kubernetes-mcp
+          port: 8080
+      timeouts:
+        request: 300s

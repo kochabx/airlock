@@ -6,7 +6,7 @@
 
 审批方用独立的审批人凭据（Bearer、mTLS 或带 `approver` 角色的 OIDC）调用：
 
-先按 [生产指南](production/README.md) 端口转发到管理端，准备可信 CA 和独立审批账号。令牌通过密码管理器注入 `REVIEWER_TOKEN`，TOTP 使用当前真实值：
+先按 [生产指南](kubernetes/README.md) 端口转发到管理端，准备可信 CA 和独立审批账号。令牌通过密码管理器注入 `REVIEWER_TOKEN`，TOTP 使用当前真实值：
 
 ```bash
 export ADMIN_URL=https://localhost:8081

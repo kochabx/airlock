@@ -2,4 +2,6 @@ upstreams:
   k8s:
     transport: stdio
     command: /opt/airlock/bin/kubernetes-mcp-server
-    args: ["--config", "/etc/airlock/kubernetes-mcp.toml"]
+    args:
+      - "--config"
+      - "/etc/airlock/kubernetes-mcp.toml"

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Issue and install the certificates for mTLS between Airlock and the mcp
-# Gateway. Run from the repository root. See deploy/mcp-servers/README.md.
+# Gateway. Run from the repository root. See deploy/mcp-servers/gateway/README.md.
 set -euo pipefail
 
 usage() {
   cat <<'EOF'
-用法: deploy/mcp-servers/certs.sh <命令>
+用法: deploy/mcp-servers/gateway/certs.sh <命令>
 
 命令:
   request  为 Gateway 生成私钥和 CSR（SAN 为 $MCP_GATEWAY_HOST），交给内部 CA 签发

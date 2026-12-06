@@ -1,25 +1,31 @@
-# 生产示例
+# 示例
 
-默认从 [production/README.md](production/README.md) 开始：准备环境参数与 Secret、构建镜像、渲染检查，再用 `helm upgrade --install` 安装三项服务。默认只读，写权限单独启用。
+从 [kubernetes](kubernetes/README.md) 开始：这是推荐的生产部署方式。
 
-| 目录 | 用途 | 运行边界 |
+| 示例 | 适用场景 | 需要的组件 |
 |---|---|---|
-| [production](production/README.md) | 推荐生产基线：airlock + Kubernetes MCP + Grafana MCP | 两副本、TLS、PostgreSQL、Redis、投射身份、短期 Token、明确工具白名单和工具审核 |
-| [k8s-mcp](k8s-mcp/README.md) | 同一基线的 Kubernetes-only 配置 | 复用生产 Helm、Secret 和权限，只移除 Grafana upstream 与规则 |
-| [http-grafana](http-grafana/README.md) | 接入已有 Grafana MCP | TLS、PostgreSQL、Redis；只读后端凭据和 list_datasources 审核规则 |
-| [local-stdio](local-stdio/README.md) | 受控单机上由客户端启动专用网关进程 | 固定主体、只读 namespace 参数锁、受限 kubeconfig、无公网监听 |
+| [kubernetes](kubernetes/README.md) | 在 Kubernetes 上部署 Airlock，接入 Kubernetes MCP 和 Grafana MCP（也可以只接其中一个） | Airlock（Helm，两副本）、PostgreSQL、Redis、Envoy Gateway、MCP Server |
+| [local-stdio](local-stdio/README.md) | 在一台受控主机上，由一个固定身份通过 stdio 使用 Airlock，不提供共享服务 | Airlock 二进制、MCP Server 二进制、受限 kubeconfig |
 
-四套配置默认均不开放写操作。基于规则的示例在完成真实下游工具描述审核前不会暴露工具；`local-stdio` 使用三个明确声明的读工具，需要与审核过的下游版本核对 Schema。配置测试验证能加载，不代表外部资源已存在。
+两套示例默认都只开放只读工具：
 
-`production/policy/` 是可选 Rego 模板及测试，默认不自动启用业务命令授权。只加入需要且已审核的策略，避免为启动网关同时配置不需要的 Vault、飞书、ClickHouse、OIDC 等依赖。
+- `kubernetes` 用规则匹配工具，工具在控制台审核通过后才对 Agent 可见。
+- `local-stdio` 显式声明了三个读工具，上线前要和实际使用的 MCP 版本核对 Schema。
 
-## 可选片段
+配置测试只保证这些文件能被加载，不代表你环境里的数据库、证书和集群已经就绪。
 
-片段不是独立可运行配置，按对应文件的合并方式使用：
+## 片段
 
-- [snippets/k8s-write.yaml](snippets/k8s-write.yaml)：显式审批的 Deployment 伸缩，需配套写 RBAC 与 admission policy。
-- [snippets/route-by-arg.yaml](snippets/route-by-arg.yaml)：明确读工具白名单的多集群路由，每个目标独立凭据。
-- [snippets/param-locks.yaml](snippets/param-locks.yaml)：锁定命名空间，不允许模型任意指定。
-- [snippets/oidc-console.yaml](snippets/oidc-console.yaml)：可选控制台 SSO，显式限制环境与命名空间；合并进生产配置使用。
+片段不能单独运行，按说明合并到对应文件：
 
-[配置规范](../docs/configuration.md) · [运维命令](operations.md) · [审批 API](approval-api.md) · [MCP 部署说明](../deploy/mcp-servers/README.md)
+| 片段 | 用途 | 合并到 |
+|---|---|---|
+| [k8s-write.yaml](snippets/k8s-write.yaml) | 需要审批的 Deployment 伸缩（写操作），配套写 RBAC 和 admission policy | `exports.yaml` 的 `tools`，并新增一个写实例上游 `k8s-write` |
+| [route-by-arg.yaml](snippets/route-by-arg.yaml) | 按参数把同一个工具路由到多个集群，每个集群用独立凭据 | `exports.yaml` 的 `rules` |
+| [param-locks.yaml](snippets/param-locks.yaml) | 锁定命名空间等参数，模型不能自行指定 | `exports.yaml` 的 `rules` |
+| [oidc-console.yaml](snippets/oidc-console.yaml) | 控制台 SSO 登录，并限制可访问的环境和命名空间 | `airlock.yaml` |
+
+## 相关文档
+
+- [运维命令](operations.md) · [审批 API](approval-api.md)
+- [配置说明](../docs/configuration.md) · [部署方式](../docs/deployment.md) · [MCP 部署指南](../deploy/mcp-servers/README.md)

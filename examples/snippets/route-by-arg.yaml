@@ -7,10 +7,19 @@ rules:
       arg: cluster                 # 作为必填枚举 [dev, prod] 注入暴露的 inputSchema
       strip: true                  # 转发前去掉 cluster，下游无需认识它
       targets:
-        dev:  {upstream: k8s-dev,  environment: dev}
-        prod: {upstream: k8s-prod, environment: production}
-    match: [pods_get, pods_list_in_namespace, events_list]
+        dev:
+          upstream: k8s-dev
+          environment: dev
+        prod:
+          upstream: k8s-prod
+          environment: production
+    match:
+      - pods_get
+      - pods_list_in_namespace
+      - events_list
     access: read
     scope: namespace
-    roles: [sre]
-    paramLocks: {namespace: orders}
+    roles:
+      - sre
+    paramLocks:
+      namespace: orders

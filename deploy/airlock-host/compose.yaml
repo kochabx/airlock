@@ -5,14 +5,21 @@
 services:
   airlock:
     image: ghcr.io/kochabx/airlock:${AIRLOCK_IMAGE_TAG:?set AIRLOCK_IMAGE_TAG}
-    command: ["serve", "--ui", "--config", "/etc/airlock/airlock.yaml"]
+    command:
+      - "serve"
+      - "--ui"
+      - "--config"
+      - "/etc/airlock/airlock.yaml"
     network_mode: host
     restart: unless-stopped
     env_file: airlock.env
     read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    tmpfs: [/tmp]
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    tmpfs:
+      - /tmp
     volumes:
       - ./airlock.yaml:/etc/airlock/airlock.yaml:ro
       - ./upstreams.yaml:/etc/airlock/upstreams.yaml:ro

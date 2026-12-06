@@ -52,23 +52,33 @@ spec:
         runAsUser: 65532
         runAsGroup: 65532
         fsGroup: 65532
-        seccompProfile: {type: RuntimeDefault}
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: gateway
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          args: ["serve", "--ui", "--config", "/etc/airlock/airlock.yaml"]
+          args:
+            - "serve"
+            - "--ui"
+            - "--config"
+            - "/etc/airlock/airlock.yaml"
           ports:
-            - {name: http, containerPort: 8080}
-            - {name: admin, containerPort: 8081}
+            - name: http
+              containerPort: 8080
+            - name: admin
+              containerPort: 8081
           envFrom:
-            - secretRef: {name: {{ .Values.existingSecret }}}
+            - secretRef:
+                name: {{ .Values.existingSecret }}
           {{- if or .Values.env .Values.postgresql.enabled .Values.redis.enabled }}
           env:
             {{- if .Values.postgresql.enabled }}
             - name: AIRLOCK_POSTGRES_PASSWORD
               valueFrom:
-                secretKeyRef: {name: {{ include "airlock.postgresql.secret" . }}, key: password}
+                secretKeyRef:
+                  name: {{ include "airlock.postgresql.secret" . }}
+                  key: password
             # Overrides any AIRLOCK_PLANS_DSN in existingSecret.
             - name: AIRLOCK_PLANS_DSN
               value: {{ printf "postgres://%s:$(AIRLOCK_POSTGRES_PASSWORD)@%s:5432/%s?sslmode=verify-full&sslrootcert=%s" .Values.postgresql.username (include "airlock.postgresql.host" .) .Values.postgresql.database .Values.postgresql.caFile | quote }}
@@ -76,45 +86,67 @@ spec:
             {{- if .Values.redis.enabled }}
             - name: AIRLOCK_REDIS_PASSWORD
               valueFrom:
-                secretKeyRef: {name: {{ include "airlock.redis.secret" . }}, key: password}
+                secretKeyRef:
+                  name: {{ include "airlock.redis.secret" . }}
+                  key: password
             {{- end }}
             {{- with .Values.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
           {{- end }}
           readinessProbe:
-            httpGet: {path: /readyz, port: http, scheme: HTTP}
+            httpGet:
+              path: /readyz
+              port: http
+              scheme: HTTP
             periodSeconds: 10
           startupProbe:
-            httpGet: {path: /healthz, port: http, scheme: HTTP}
+            httpGet:
+              path: /healthz
+              port: http
+              scheme: HTTP
             failureThreshold: 60
             periodSeconds: 2
           livenessProbe:
-            httpGet: {path: /healthz, port: http, scheme: HTTP}
+            httpGet:
+              path: /healthz
+              port: http
+              scheme: HTTP
             periodSeconds: 20
           resources: {{- toYaml .Values.resources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
-            capabilities: {drop: [ALL]}
+            capabilities:
+              drop:
+                - ALL
           volumeMounts:
-            - {name: config, mountPath: /etc/airlock, readOnly: true}
+            - name: config
+              mountPath: /etc/airlock
+              readOnly: true
             {{- if .Values.bundleKeySecret }}
-            - {name: bundle-key, mountPath: /etc/airlock-keys, readOnly: true}
+            - name: bundle-key
+              mountPath: /etc/airlock-keys
+              readOnly: true
             {{- end }}
-            - {name: tmp, mountPath: /tmp}
+            - name: tmp
+              mountPath: /tmp
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
       volumes:
         - name: config
-          configMap: {name: {{ .Release.Name }}-config}
+          configMap:
+            name: {{ .Release.Name }}-config
         {{- if .Values.bundleKeySecret }}
         - name: bundle-key
-          secret: {secretName: {{ .Values.bundleKeySecret }}}
+          secret:
+            secretName: {{ .Values.bundleKeySecret }}
         {{- end }}
         - name: tmp
-          emptyDir: {medium: Memory, sizeLimit: 64Mi}
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

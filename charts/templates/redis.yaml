@@ -20,7 +20,9 @@ metadata:
 spec:
   selector: {{- include "airlock.redis.selector" . | nindent 4 }}
   ports:
-    - {name: redis, port: 6379, targetPort: redis}
+    - name: redis
+      port: 6379
+      targetPort: redis
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -29,7 +31,8 @@ metadata:
   labels: {{- include "airlock.redis.selector" . | nindent 4 }}
 spec:
   replicas: 1
-  strategy: {type: Recreate}
+  strategy:
+    type: Recreate
   selector:
     matchLabels: {{- include "airlock.redis.selector" . | nindent 6 }}
   template:
@@ -45,14 +48,17 @@ spec:
         runAsUser: 999
         runAsGroup: 1000
         fsGroup: 1000
-        seccompProfile: {type: RuntimeDefault}
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: redis
           image: "{{ $rd.image.repository }}:{{ $rd.image.tag }}"
           imagePullPolicy: {{ $rd.image.pullPolicy }}
           # TLS only (port 0 closes plaintext), password required. Airlock keeps
           # only shared counters here, so nothing is persisted.
-          command: [sh, -c]
+          command:
+            - sh
+            - -c
           args:
             - >-
               exec redis-server --port 0 --tls-port 6379
@@ -62,27 +68,40 @@ spec:
           env:
             - name: REDIS_PASSWORD
               valueFrom:
-                secretKeyRef: {name: {{ include "airlock.redis.secret" . }}, key: password}
+                secretKeyRef:
+                  name: {{ include "airlock.redis.secret" . }}
+                  key: password
           ports:
-            - {name: redis, containerPort: 6379}
+            - name: redis
+              containerPort: 6379
           readinessProbe:
-            tcpSocket: {port: redis}
+            tcpSocket:
+              port: redis
             periodSeconds: 10
           livenessProbe:
-            tcpSocket: {port: redis}
+            tcpSocket:
+              port: redis
             initialDelaySeconds: 15
             periodSeconds: 20
           resources: {{- toYaml $rd.resources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
-            capabilities: {drop: [ALL]}
+            capabilities:
+              drop:
+                - ALL
           volumeMounts:
-            - {name: tls, mountPath: /etc/redis-tls, readOnly: true}
-            - {name: data, mountPath: /data}
+            - name: tls
+              mountPath: /etc/redis-tls
+              readOnly: true
+            - name: data
+              mountPath: /data
       volumes:
         - name: tls
-          secret: {secretName: {{ include "airlock.redis.tlsSecret" . }}, defaultMode: 0440}
+          secret:
+            secretName: {{ include "airlock.redis.tlsSecret" . }}
+            defaultMode: 0440
         - name: data
-          emptyDir: {sizeLimit: 256Mi}
+          emptyDir:
+            sizeLimit: 256Mi
 {{- end }}

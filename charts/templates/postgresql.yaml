@@ -35,7 +35,9 @@ metadata:
 spec:
   selector: {{- include "airlock.postgresql.selector" . | nindent 4 }}
   ports:
-    - {name: postgresql, port: 5432, targetPort: postgresql}
+    - name: postgresql
+      port: 5432
+      targetPort: postgresql
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -60,7 +62,8 @@ spec:
         runAsUser: 70
         runAsGroup: 70
         fsGroup: 70
-        seccompProfile: {type: RuntimeDefault}
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: postgresql
           image: "{{ $pg.image.repository }}:{{ $pg.image.tag }}"
@@ -77,51 +80,87 @@ spec:
             - -c
             - hba_file=/etc/postgresql-hba/pg_hba.conf
           env:
-            - {name: POSTGRES_DB, value: {{ $pg.database | quote }}}
-            - {name: POSTGRES_USER, value: {{ $pg.username | quote }}}
+            - name: POSTGRES_DB
+              value: {{ $pg.database | quote }}
+            - name: POSTGRES_USER
+              value: {{ $pg.username | quote }}
             - name: POSTGRES_PASSWORD
               valueFrom:
-                secretKeyRef: {name: {{ include "airlock.postgresql.secret" . }}, key: password}
+                secretKeyRef:
+                  name: {{ include "airlock.postgresql.secret" . }}
+                  key: password
           ports:
-            - {name: postgresql, containerPort: 5432}
+            - name: postgresql
+              containerPort: 5432
           readinessProbe:
             exec:
-              command: [pg_isready, -h, /var/run/postgresql, -U, {{ $pg.username | quote }}, -d, {{ $pg.database | quote }}]
+              command:
+                - pg_isready
+                - -h
+                - /var/run/postgresql
+                - -U
+                - {{ $pg.username | quote }}
+                - -d
+                - {{ $pg.database | quote }}
             periodSeconds: 10
           livenessProbe:
             exec:
-              command: [pg_isready, -h, /var/run/postgresql, -U, {{ $pg.username | quote }}, -d, {{ $pg.database | quote }}]
+              command:
+                - pg_isready
+                - -h
+                - /var/run/postgresql
+                - -U
+                - {{ $pg.username | quote }}
+                - -d
+                - {{ $pg.database | quote }}
             initialDelaySeconds: 30
             periodSeconds: 20
           resources: {{- toYaml $pg.resources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
-            capabilities: {drop: [ALL]}
+            capabilities:
+              drop:
+                - ALL
           volumeMounts:
-            - {name: data, mountPath: /var/lib/postgresql}
-            - {name: tls, mountPath: /etc/postgresql-tls, readOnly: true}
-            - {name: hba, mountPath: /etc/postgresql-hba, readOnly: true}
-            - {name: run, mountPath: /var/run/postgresql}
-            - {name: tmp, mountPath: /tmp}
+            - name: data
+              mountPath: /var/lib/postgresql
+            - name: tls
+              mountPath: /etc/postgresql-tls
+              readOnly: true
+            - name: hba
+              mountPath: /etc/postgresql-hba
+              readOnly: true
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
       volumes:
         # Root-owned, group fsGroup, 0440: what PostgreSQL accepts for a key.
         - name: tls
-          secret: {secretName: {{ include "airlock.postgresql.tlsSecret" . }}, defaultMode: 0440}
+          secret:
+            secretName: {{ include "airlock.postgresql.tlsSecret" . }}
+            defaultMode: 0440
         - name: hba
-          configMap: {name: {{ $name }}-hba}
+          configMap:
+            name: {{ $name }}-hba
         - name: run
-          emptyDir: {medium: Memory, sizeLimit: 16Mi}
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
         - name: tmp
-          emptyDir: {sizeLimit: 256Mi}
+          emptyDir:
+            sizeLimit: 256Mi
   volumeClaimTemplates:
     - metadata:
         name: data
       spec:
-        accessModes: [ReadWriteOnce]
+        accessModes:
+          - ReadWriteOnce
         {{- with $pg.persistence.storageClass }}
         storageClassName: {{ . }}
         {{- end }}
         resources:
-          requests: {storage: {{ $pg.persistence.size }}}
+          requests:
+            storage: {{ $pg.persistence.size }}
 {{- end }}

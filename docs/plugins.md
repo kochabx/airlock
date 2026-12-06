@@ -5,16 +5,26 @@
 ```yaml
 plugins:
   directory: plugins
-  enabled: [grafana_ext, hardening, observer]
+  enabled:
+    - grafana_ext
+    - hardening
+    - observer
   grant:
     grafana_ext:
-      capabilities: [upstream, "secret:GRAFANA_TOKEN"]
+      capabilities:
+        - upstream
+        - "secret:GRAFANA_TOKEN"
       credentials:
         GRAFANA_TOKEN: GRAFANA_PLUGIN_TOKEN
     hardening:
-      capabilities: [tools, policy, redact]
+      capabilities:
+        - tools
+        - policy
+        - redact
     observer:
-      capabilities: ["hook:post_call", "hook:audit_sink"]
+      capabilities:
+        - "hook:post_call"
+        - "hook:audit_sink"
 ```
 
 Upstream 插件清单示例。
@@ -29,7 +39,9 @@ spec:
     transport: http
     endpoint: https://grafana.example.invalid/mcp
     credential: GRAFANA_TOKEN
-  requires: [upstream, "secret:GRAFANA_TOKEN"]
+  requires:
+    - upstream
+    - "secret:GRAFANA_TOKEN"
 ```
 
 stdio Upstream 插件使用 `transport: stdio`、绝对路径 `command` 和可选 `args`。HTTP credential 以 Bearer Token 注入，要求 HTTPS。stdio 将获授别名作为环境变量注入。
@@ -88,11 +100,16 @@ spec:
     - name: hardening.query
       inputSchema:
         properties:
-          namespace: {const: orders}
+          namespace:
+            const: orders
   policy: policy.rego
   redact:
-    hardening.query: [customer_id]
-  requires: [tools, policy, redact]
+    hardening.query:
+      - customer_id
+  requires:
+    - tools
+    - policy
+    - redact
 ```
 
 Pack 中声明的名字必须已出现在全局工具目录，且使用 Pack 自己的命名空间。Rego 文件在插件目录内，包名必须为 `airlock.plugin.hardening`，提供布尔 `allow`。基线始终先判定，插件只可拒绝基线准许或要求审批的请求。Pack 的输入 Schema 用 allOf 叠加到全局工具 Schema，额外脱敏字段也与基线规则合并。
@@ -107,8 +124,12 @@ metadata:
 spec:
   hooks:
     command: /opt/plugins/observer
-    points: [post_call, audit_sink]
-  requires: ["hook:post_call", "hook:audit_sink"]
+    points:
+      - post_call
+      - audit_sink
+  requires:
+    - "hook:post_call"
+    - "hook:audit_sink"
 ```
 
 网关启动 Hook 进程，并通过 `AIRLOCK_HOOK_SOCKET` 告知私有 Unix socket 的路径。Hook 实现 [v1 proto](../api/hooks.proto)，先响应 Describe。post_call 接收已脱敏和截断的查询结果，可放行或扣留结果。audit_sink 接收结构化审计事件，沿用网关的审计故障处理。两种调用均有超时。无需继承宿主环境，Hook 只收到协议变量和明确授予的凭据。进程仍以网关的 OS 身份启动。部署者若运行不受信任的可执行文件，须通过受限的执行环境隔离宿主文件、网络和进程访问。

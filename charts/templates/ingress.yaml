@@ -10,12 +10,19 @@ metadata:
 spec:
   ingressClassName: {{ .Values.ingress.className }}
   tls:
-    - hosts: [{{ .Values.ingress.host }}]
+    - hosts:
+        - {{ .Values.ingress.host }}
       secretName: {{ .Values.ingress.tlsSecret }}
   rules:
     - host: {{ .Values.ingress.host }}
       http:
         paths:
-          - {path: /mcp, pathType: Exact, backend: {service: {name: {{ .Release.Name }}, port: {name: http}}}}
+          - path: /mcp
+            pathType: Exact
+            backend:
+              service:
+                name: {{ .Release.Name }}
+                port:
+                  name: http
           # Management routes stay on the private admin Service port.
 {{- end }}

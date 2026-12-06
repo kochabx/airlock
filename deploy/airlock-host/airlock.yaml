@@ -6,7 +6,8 @@ environment: production
 listen: 127.0.0.1:8080
 adminListen: 127.0.0.1:8081
 # Caddy on the same host: trust its X-Forwarded-For for per-address limits.
-trustedProxies: [127.0.0.1]
+trustedProxies:
+  - 127.0.0.1
 # mTLS towards the MCP Gateway (files from certs.sh export). Caddy
 # terminates the web HTTPS; Airlock itself only listens in plaintext.
 tls:

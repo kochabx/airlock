@@ -21,14 +21,14 @@ Airlock 有三种部署位置。三种方式下，MCP Server 都留在被管集�
 
 ## 三种方式都要做的
 
-1. **签发证书**：运行 [certs.sh](../deploy/mcp-servers/certs.sh)，安装 Gateway 和路由（[MCP README 第 2 节](../deploy/mcp-servers/README.md#2-证书与-gateway)）。Gateway 的服务端证书和 Airlock 的客户端证书都是内部 CA 签发的 mTLS 证书，**和给用户访问的 Web 证书没有关系**，不会放进 Ingress 或 Caddy。
+1. **签发证书**：运行 [certs.sh](../deploy/mcp-servers/gateway/certs.sh)，安装 Gateway 和路由（[Gateway README](../deploy/mcp-servers/gateway/README.md)）。Gateway 的服务端证书和 Airlock 的客户端证书都是内部 CA 签发的 mTLS 证书，**和给用户访问的 Web 证书没有关系**，不会放进 Ingress 或 Caddy。
 2. **配置访问 MCP 的 TLS**：在 `airlock.yaml` 的 `tls` 里写上 `caFile`、`certFile`、`keyFile`，所有 `https://` 上游默认都用这套证书走 mTLS。个别上游自己写了证书文件时，以上游为准。Airlock 自己只监听明文 HTTP，`tls` 与 Web 的 HTTPS 无关。
 3. **配置 `trustedProxies`**：填入入口代理的地址，登录限流才能按真实客户端 IP 计算。
 4. **隔离控制台**：控制台（`adminListen`）只开放给办公网或 VPN；Agent 入口只开放 `/mcp`。
 
 ## A. 同集群、独立命名空间
 
-按 [生产快速部署](../examples/production/README.md) 用 Helm 安装到 `airlock` 命名空间。不要和业务应用放在同一个命名空间：这个命名空间的 Secret 和 ConfigMap 就是 Airlock 的密钥和权限配置，RBAC 只授权给审批负责人。
+按 [生产快速部署](../examples/kubernetes/README.md) 用 Helm 安装到 `airlock` 命名空间。不要和业务应用放在同一个命名空间：这个命名空间的 Secret 和 ConfigMap 就是 Airlock 的密钥和权限配置，RBAC 只授权给审批负责人。
 
 - **入口**：在集群的 Ingress 或 Gateway 上终止 Web TLS，`/mcp` 指向 Service 的 8080 端口，控制台指向 8081 端口。`trustedProxies` 填入口控制器 Pod 的网段。没有 Ingress 时，集群内的 Agent 直接访问 Service 的 8080 端口（明文，由 NetworkPolicy 限制来源）。
 - **存储**：用外部 PostgreSQL 和 Redis，或者打开 Chart 的 `postgresql.enabled` / `redis.enabled` 安装内置的一套（官方镜像，只允许 TLS 连接，只有 Airlock 能访问），见 [Airlock 依赖](../deploy/airlock-deps/README.md)。使用外部数据库时，给 Airlock 单独建库和账户，不和业务共用。
@@ -50,7 +50,7 @@ Airlock 有三种部署位置。三种方式下，MCP Server 都留在被管集�
 - **证书**：
 
   ```bash
-  EXPECTED_CONTEXT=<被管集群> AIRLOCK_CONTEXT=<管理集群> deploy/mcp-servers/certs.sh apply
+  EXPECTED_CONTEXT=<被管集群> AIRLOCK_CONTEXT=<管理集群> deploy/mcp-servers/gateway/certs.sh apply
   ```
 
   Gateway 的证书写入被管集群，Airlock 的客户端证书和信任包写入管理集群。
@@ -63,6 +63,6 @@ Airlock 有三种部署位置。三种方式下，MCP Server 都留在被管集�
 
 方式 B 和 C 都要让 Gateway 能从集群外访问：
 
-1. **分配地址**：Gateway 的 Service（Envoy Gateway 默认是 `envoy-gateway-system/envoy-<namespace>-<name>-*`）需要拿到内网 LoadBalancer 地址，或者改用 NodePort。在 k3s 上，如果 Traefik 已经占用了节点的 443 端口，ServiceLB 会一直显示 `<pending>`。这时可以换一个节点 IP，或者把 Gateway listener 改到其他端口（`endpoint` 里同时写上端口）。
+1. **分配地址**：Gateway 的 Service 是 `envoy-gateway-system/mcp-gateway`，默认 `ClusterIP`。在 [envoy-gateway.yaml](../deploy/mcp-servers/gateway/envoy-gateway.yaml) 的 EnvoyProxy 里把 `envoyService.type` 改成 `LoadBalancer`（加云厂商的内网 LB 注解，EKS 为 `service.beta.kubernetes.io/aws-load-balancer-scheme: internal`）或 `NodePort`。在 k3s 上，如果 Traefik 已经占用了节点的 443 端口，ServiceLB 会一直显示 `<pending>`。这时可以换一个节点 IP，或者把 Gateway listener 改到其他端口（`endpoint` 里同时写上端口）。
 2. **配置 DNS**：在 Airlock 所在的地方，把 `MCP_GATEWAY_HOST` 解析到这个地址。这个域名必须和 Gateway 证书的 SAN 一致。
-3. **限制来源**：在防火墙、安全组，或 Gateway 数据面 Pod 的 NetworkPolicy（`ipBlock`）上，只允许 Airlock 的出口 IP 访问。即使不做这一步，mTLS 也能挡住没有客户端证书的连接；限制来源是再加一层防护。
+3. **限制来源**：用 EnvoyProxy 的 `envoyService.loadBalancerSourceRanges`、防火墙、安全组，或 Gateway 数据面 Pod 的 NetworkPolicy（`ipBlock`）上，只允许 Airlock 的出口 IP 访问。即使不做这一步，mTLS 也能挡住没有客户端证书的连接；限制来源是再加一层防护。

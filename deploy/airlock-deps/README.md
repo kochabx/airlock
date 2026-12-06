@@ -34,11 +34,11 @@ source .local/production/site.env
 ```
 
 ```bash
-deploy/mcp-servers/certs.sh sign
+deploy/mcp-servers/gateway/certs.sh sign
 ```
 
 ```bash
-AIRLOCK_RELEASE=airlock AIRLOCK_NAMESPACE=airlock deploy/mcp-servers/certs.sh data
+AIRLOCK_RELEASE=airlock AIRLOCK_NAMESPACE=airlock deploy/mcp-servers/gateway/certs.sh data
 ```
 
 - `sign`：创建 `mcp-ca`，并把它加入 `ca.crt`。已经跑过 `certs.sh all` 的话可以跳过这一步。
@@ -49,7 +49,9 @@ AIRLOCK_RELEASE=airlock AIRLOCK_NAMESPACE=airlock deploy/mcp-servers/certs.sh da
 ```yaml
 postgresql:
   enabled: true
-  persistence: {size: 10Gi, storageClass: ""}
+  persistence:
+    size: 10Gi
+    storageClass: ""
 redis:
   enabled: true
 config:

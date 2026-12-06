@@ -13,9 +13,19 @@ tools:
       for the latest output of an existing pod.
     access: read
     scope: namespace
-    roles: [observer]
-    aliases: ["Pod 日志", "console 日志", "容器日志", "kubectl logs"]
-    keywords: ["logs", "stdout", "stderr", "最新日志", "报错"]
+    roles:
+      - observer
+    aliases:
+      - "Pod 日志"
+      - "console 日志"
+      - "容器日志"
+      - "kubectl logs"
+    keywords:
+      - "logs"
+      - "stdout"
+      - "stderr"
+      - "最新日志"
+      - "报错"
     timeoutSeconds: 20
     retries: 1
     concurrency: 8
@@ -26,20 +36,42 @@ tools:
       type: object
       additionalProperties: false
       properties:
-        namespace: {type: string, minLength: 1}
-        name: {type: string, minLength: 1, description: Pod 名称}
-        container: {type: string, minLength: 1, description: 容器名；Pod 有多个容器时填写}
-        tail: {type: integer, minimum: 1, maximum: 500, description: 从末尾读取的行数，默认 100}
-        previous: {type: boolean, description: 读取上一次已退出容器的日志}
-      required: [namespace, name]
+        namespace:
+          type: string
+          minLength: 1
+        name:
+          type: string
+          minLength: 1
+          description: Pod 名称
+        container:
+          type: string
+          minLength: 1
+          description: 容器名；Pod 有多个容器时填写
+        tail:
+          type: integer
+          minimum: 1
+          maximum: 500
+          description: 从末尾读取的行数，默认 100
+        previous:
+          type: boolean
+          description: 读取上一次已退出容器的日志
+      required:
+        - namespace
+        - name
 rules:
   # All namespaces: scope namespace still applies each account's namespace
   # grants ("*" or none means all), so one account can be narrowed later.
   - upstream: k8s
-    match: [namespaces_list, pods_list, pods_list_in_namespace, pods_get, events_list]
+    match:
+      - namespaces_list
+      - pods_list
+      - pods_list_in_namespace
+      - pods_get
+      - events_list
     access: read
     scope: namespace
-    roles: [observer]
+    roles:
+      - observer
     <<: &readLimits
       timeoutSeconds: 20
       retries: 1
@@ -48,10 +80,12 @@ rules:
     concurrency: 8
     ratePerSecond: 5
   - upstream: grafana
-    match: [list_datasources]
+    match:
+      - list_datasources
     access: read
     scope: upstream
-    roles: [observer]
+    roles:
+      - observer
     timeoutSeconds: 20
     retries: 1
     concurrency: 4
@@ -59,11 +93,15 @@ rules:
     maxBytes: 262144
     maxLines: 300
   - upstream: grafana
-    match: [query_prometheus]
+    match:
+      - query_prometheus
     access: read
     scope: upstream
-    roles: [observer]
-    canonical: {kind: promql, arg: expr}
+    roles:
+      - observer
+    canonical:
+      kind: promql
+      arg: expr
     <<: *readLimits
     concurrency: 4
     ratePerSecond: 2

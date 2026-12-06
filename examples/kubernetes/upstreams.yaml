@@ -9,7 +9,10 @@ upstreams:
     timeoutSeconds: 30
     maxConcurrency: 16
     maxResponseBytes: 2097152
-    circuitBreaker: {failureThreshold: 5, openSeconds: 30, halfOpenMaxCalls: 1}
+    circuitBreaker:
+      failureThreshold: 5
+      openSeconds: 30
+      halfOpenMaxCalls: 1
   grafana:
     transport: http
     endpoint: https://mcp.internal.example/grafana/mcp
@@ -17,4 +20,7 @@ upstreams:
     timeoutSeconds: 30
     maxConcurrency: 8
     maxResponseBytes: 2097152
-    circuitBreaker: {failureThreshold: 5, openSeconds: 30, halfOpenMaxCalls: 1}
+    circuitBreaker:
+      failureThreshold: 5
+      openSeconds: 30
+      halfOpenMaxCalls: 1

@@ -1,16 +1,27 @@
-# Only the mcp Gateway's data plane may reach the MCP servers; the hop from
-# the Gateway is plain HTTP inside the cluster, so nothing else may connect.
-# The data-plane pods run in mcp-gateway for most implementations; change the
-# namespace if yours runs them elsewhere (Envoy Gateway: envoy-gateway-system
-# by default). Cilium's Gateway traffic needs a CiliumNetworkPolicy with
-# fromEntities: [ingress] instead.
+# Only the mcp Gateway's Envoy proxy pods may reach the Kubernetes MCP (:8080);
+# the hop from the Gateway is plain HTTP inside the cluster. Other pods in
+# envoy-gateway-system, including the controller, are not admitted
+# (deploy/mcp-servers/gateway/README.md).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: {name: only-mcp-gateway, namespace: mcp-system}
+metadata:
+  name: kubernetes-mcp-only-mcp-gateway
+  namespace: mcp-system
 spec:
-  podSelector: {}
-  policyTypes: [Ingress]
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: kubernetes-mcp
+  policyTypes:
+    - Ingress
   ingress:
     - from:
-        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: mcp-gateway}}
-      ports: [{port: 8080}, {port: 8000}]
+        # Same entry, so both must match: the mcp Gateway's Envoy proxy pods only.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: envoy-gateway-system
+          podSelector:
+            matchLabels:
+              gateway.envoyproxy.io/owning-gateway-name: mcp
+              gateway.envoyproxy.io/owning-gateway-namespace: mcp-gateway
+      ports:
+        - port: 8080

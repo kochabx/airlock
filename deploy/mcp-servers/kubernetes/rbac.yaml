@@ -3,26 +3,49 @@
 # Role/RoleBinding when the MCP should see fewer namespaces.
 apiVersion: v1
 kind: ServiceAccount
-metadata: {name: k8s-ro, namespace: mcp-system}
+metadata:
+  name: k8s-ro
+  namespace: mcp-system
 automountServiceAccountToken: false
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
-metadata: {name: mcp-readonly}
+metadata:
+  name: mcp-readonly
 rules:
-  - apiGroups: [""]
-    resources: [pods, events]
-    verbs: [get, list, watch]
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+      - events
+    verbs:
+      - get
+      - list
+      - watch
   # Console logs for k8s.pods_log (kubectl logs).
-  - apiGroups: [""]
-    resources: [pods/log]
-    verbs: [get]
-  - apiGroups: [""]
-    resources: [namespaces]
-    verbs: [get, list]
+  - apiGroups:
+      - ""
+    resources:
+      - pods/log
+    verbs:
+      - get
+  - apiGroups:
+      - ""
+    resources:
+      - namespaces
+    verbs:
+      - get
+      - list
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
-metadata: {name: mcp-readonly}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: mcp-readonly}
-subjects: [{kind: ServiceAccount, name: k8s-ro, namespace: mcp-system}]
+metadata:
+  name: mcp-readonly
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mcp-readonly
+subjects:
+  - kind: ServiceAccount
+    name: k8s-ro
+    namespace: mcp-system

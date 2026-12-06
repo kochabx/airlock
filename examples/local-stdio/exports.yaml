@@ -6,13 +6,20 @@ tools:
     access: read
     scope: namespace
     # stdio has one fixed caller: pin the namespace instead of trusting the model.
-    paramLocks: {namespace: orders}
+    paramLocks:
+      namespace: orders
     inputSchema:
       type: object
       properties:
-        namespace: {type: string, minLength: 1}
-        limit: {type: integer, minimum: 1, maximum: 100}
-      required: [namespace]
+        namespace:
+          type: string
+          minLength: 1
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+      required:
+        - namespace
       additionalProperties: false
   - name: k8s.get_pod
     description: Get a named pod in an authorized namespace.
@@ -20,13 +27,20 @@ tools:
     tool: pods_get
     access: read
     scope: namespace
-    paramLocks: {namespace: orders}
+    paramLocks:
+      namespace: orders
     inputSchema:
       type: object
       properties:
-        namespace: {type: string, minLength: 1}
-        name: {type: string, minLength: 1}
-      required: [namespace, name]
+        namespace:
+          type: string
+          minLength: 1
+        name:
+          type: string
+          minLength: 1
+      required:
+        - namespace
+        - name
       additionalProperties: false
   - name: k8s.list_events
     description: List events in an authorized namespace.
@@ -34,11 +48,18 @@ tools:
     tool: events_list
     access: read
     scope: namespace
-    paramLocks: {namespace: orders}
+    paramLocks:
+      namespace: orders
     inputSchema:
       type: object
       properties:
-        namespace: {type: string, minLength: 1}
-        limit: {type: integer, minimum: 1, maximum: 100}
-      required: [namespace]
+        namespace:
+          type: string
+          minLength: 1
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+      required:
+        - namespace
       additionalProperties: false

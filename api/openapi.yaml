@@ -28,31 +28,65 @@ components:
       name: id
       in: path
       required: true
-      schema: {type: string, format: uuid}
+      schema:
+        type: string
+        format: uuid
   responses:
     Invalid:
       description: Request body does not match the contract (unknown member, missing or too long field, invalid enum)
-      content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Problem"
     Limited:
       description: Too many requests from this principal
-      content: {application/json: {schema: {$ref: "#/components/schemas/Problem"}}}
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Problem"
   schemas:
     Grant:
       type: object
       properties:
-        id: {type: string, format: uuid}
-        state: {type: string, enum: [pending, active, revoked, expired]}
-        subject: {type: string}
-        environment: {type: string}
-        namespaces: {type: array, items: {type: string}}
-        upstreams: {type: array, items: {type: string}}
-        ttlSeconds: {type: integer}
-        reason: {type: string}
-        requestedBy: {type: string}
-        approvedBy: {type: string}
-        revokedBy: {type: string}
-        created: {type: string, format: date-time}
-        expires: {type: string, format: date-time, description: Request deadline while pending; window end once active}
+        id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum:
+            - pending
+            - active
+            - revoked
+            - expired
+        subject:
+          type: string
+        environment:
+          type: string
+        namespaces:
+          type: array
+          items:
+            type: string
+        upstreams:
+          type: array
+          items:
+            type: string
+        ttlSeconds:
+          type: integer
+        reason:
+          type: string
+        requestedBy:
+          type: string
+        approvedBy:
+          type: string
+        revokedBy:
+          type: string
+        created:
+          type: string
+          format: date-time
+        expires:
+          type: string
+          format: date-time
+          description: Request deadline while pending; window end once active
     TOTPCode:
       type: string
       pattern: "^[0-9]{6}$"
@@ -60,30 +94,87 @@ components:
     Problem:
       type: object
       properties:
-        error: {type: string, enum: [invalid_request, unauthorized, forbidden, totp_invalid, cross_origin_rejected, not_found, conflict, rate_limited, reload_rejected, audit_unavailable, internal_error]}
-        message: {type: string}
+        error:
+          type: string
+          enum:
+            - invalid_request
+            - unauthorized
+            - forbidden
+            - totp_invalid
+            - cross_origin_rejected
+            - not_found
+            - conflict
+            - rate_limited
+            - reload_rejected
+            - audit_unavailable
+            - internal_error
+        message:
+          type: string
     Plan:
       type: object
       properties:
-        ID: {type: string, format: uuid}
-        TraceID: {type: string}
-        Owner: {type: string}
-        Tool: {type: string}
-        Impact: {type: string}
-        Args: {type: object}
-        Hash: {type: string, description: "SHA-256 of tool, canonical arguments, target fingerprint and policy version"}
-        PolicyVersion: {type: string}
-        Created: {type: string, format: date-time}
-        Expires: {type: string, format: date-time}
-        NeedsApproval: {type: boolean}
-        Quorum: {type: integer}
-        ApproverRoles: {type: array, items: {type: string}}
-        DryRun: {type: string, description: "Preview of the change when policy demanded dryRunFirst"}
-        State: {type: string, enum: [planned, approved, rejected, expired, executing, succeeded, failed, unknown]}
-        Approvals: {type: array, items: {type: object, properties: {subject: {type: string}, at: {type: string, format: date-time}}}}
-        BreakGlass: {type: boolean}
-        BreakGlassReason: {type: string}
-        ExecutionID: {type: string}
+        ID:
+          type: string
+          format: uuid
+        TraceID:
+          type: string
+        Owner:
+          type: string
+        Tool:
+          type: string
+        Impact:
+          type: string
+        Args:
+          type: object
+        Hash:
+          type: string
+          description: "SHA-256 of tool, canonical arguments, target fingerprint and policy version"
+        PolicyVersion:
+          type: string
+        Created:
+          type: string
+          format: date-time
+        Expires:
+          type: string
+          format: date-time
+        NeedsApproval:
+          type: boolean
+        Quorum:
+          type: integer
+        ApproverRoles:
+          type: array
+          items:
+            type: string
+        DryRun:
+          type: string
+          description: "Preview of the change when policy demanded dryRunFirst"
+        State:
+          type: string
+          enum:
+            - planned
+            - approved
+            - rejected
+            - expired
+            - executing
+            - succeeded
+            - failed
+            - unknown
+        Approvals:
+          type: array
+          items:
+            type: object
+            properties:
+              subject:
+                type: string
+              at:
+                type: string
+                format: date-time
+        BreakGlass:
+          type: boolean
+        BreakGlassReason:
+          type: string
+        ExecutionID:
+          type: string
     ToolError:
       type: object
       description: |
@@ -92,108 +183,259 @@ components:
       properties:
         error:
           type: string
-          enum: [denied, unknown_tool, schema_validation_failed, plan_unavailable, plan_invalidated, command_rejected,
-            change_window_closed, namespace_not_allowed, not_authorized, plugin_denied, command_not_granted,
-            dry_run_unavailable, credentials_unavailable, backend_misconfigured, forensics_unavailable, policy_error,
-            platform_guardrail, requires_approval, rate_limited, backend_unavailable, downstream_error, tool_paused,
-            audit_unavailable, response_withheld, execution_status_unknown, query_too_expensive,
-            repeated_failure, session_budget_exceeded, loop_guard_unavailable, param_locked]
-        message: {type: string}
-        hint: {type: string}
-        retryable: {type: boolean, description: "Whether the same call may succeed later"}
+          enum:
+            - denied
+            - unknown_tool
+            - schema_validation_failed
+            - plan_unavailable
+            - plan_invalidated
+            - command_rejected
+            - change_window_closed
+            - namespace_not_allowed
+            - not_authorized
+            - plugin_denied
+            - command_not_granted
+            - dry_run_unavailable
+            - credentials_unavailable
+            - backend_misconfigured
+            - forensics_unavailable
+            - policy_error
+            - platform_guardrail
+            - requires_approval
+            - rate_limited
+            - backend_unavailable
+            - downstream_error
+            - tool_paused
+            - audit_unavailable
+            - response_withheld
+            - execution_status_unknown
+            - query_too_expensive
+            - repeated_failure
+            - session_budget_exceeded
+            - loop_guard_unavailable
+            - param_locked
+        message:
+          type: string
+        hint:
+          type: string
+        retryable:
+          type: boolean
+          description: "Whether the same call may succeed later"
 paths:
   /approvals:
     get:
       summary: List plans (approval and reconciliation queues)
       parameters:
-        - {name: state, in: query, schema: {type: string, enum: [planned, approved, rejected, expired, executing, succeeded, failed, unknown]}}
-        - {name: owner, in: query, schema: {type: string, maxLength: 128}}
-        - {name: tool, in: query, schema: {type: string, maxLength: 128}}
-        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 100}}
+        - name: state
+          in: query
+          schema:
+            type: string
+            enum:
+              - planned
+              - approved
+              - rejected
+              - expired
+              - executing
+              - succeeded
+              - failed
+              - unknown
+        - name: owner
+          in: query
+          schema:
+            type: string
+            maxLength: 128
+        - name: tool
+          in: query
+          schema:
+            type: string
+            maxLength: 128
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 100
       responses:
         "200":
           description: Newest matching plans (up to limit), oldest first
-          content: {application/json: {schema: {type: object, properties: {plans: {type: array, items: {$ref: "#/components/schemas/Plan"}}}}}}
-        "400": {$ref: "#/components/responses/Invalid"}
-        "401": {description: Not a reviewer}
-        "429": {$ref: "#/components/responses/Limited"}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  plans:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Plan"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "401":
+          description: Not a reviewer
+        "429":
+          $ref: "#/components/responses/Limited"
   /approvals/{id}:
-    parameters: [{$ref: "#/components/parameters/PlanID"}]
+    parameters:
+      - $ref: "#/components/parameters/PlanID"
     get:
       summary: Inspect a plan
       responses:
-        "200": {description: The plan, content: {application/json: {schema: {$ref: "#/components/schemas/Plan"}}}}
-        "401": {description: Not a reviewer}
-        "404": {description: Plan missing or expired}
+        "200":
+          description: The plan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Plan"
+        "401":
+          description: Not a reviewer
+        "404":
+          description: Plan missing or expired
     post:
       summary: Approve a plan (one vote toward its quorum)
       description: The requester cannot approve. When the plan names approver roles the reviewer must hold one.
       requestBody:
         required: false
-        content: {application/json: {schema: {type: object, additionalProperties: false, properties: {reason: {type: string, maxLength: 500}, totp: {$ref: "#/components/schemas/TOTPCode"}}}}}
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                reason:
+                  type: string
+                  maxLength: 500
+                totp:
+                  $ref: "#/components/schemas/TOTPCode"
       responses:
-        "400": {$ref: "#/components/responses/Invalid"}
-        "429": {$ref: "#/components/responses/Limited"}
-        "204": {description: Approval recorded}
-        "403": {description: "Self-review, missing approver role, or `totp_invalid` (TOTP code missing, wrong, expired or already used)"}
-        "409": {description: Plan is not awaiting approval, or reviewer already approved}
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "429":
+          $ref: "#/components/responses/Limited"
+        "204":
+          description: Approval recorded
+        "403":
+          description: "Self-review, missing approver role, or `totp_invalid` (TOTP code missing, wrong, expired or already used)"
+        "409":
+          description: Plan is not awaiting approval
+          or reviewer already approved:
   /approvals/{id}/reject:
-    parameters: [{$ref: "#/components/parameters/PlanID"}]
+    parameters:
+      - $ref: "#/components/parameters/PlanID"
     post:
       summary: Reject a plan
       responses:
-        "204": {description: Rejected}
-        "409": {description: Plan is not awaiting approval}
+        "204":
+          description: Rejected
+        "409":
+          description: Plan is not awaiting approval
   /approvals/{id}/break-glass:
-    parameters: [{$ref: "#/components/parameters/PlanID"}]
+    parameters:
+      - $ref: "#/components/parameters/PlanID"
     post:
       summary: Emergency approval without quorum (requires the break-glass role)
       description: Notifies all review channels and flags the plan for compliance review.
       requestBody:
         required: true
-        content: {application/json: {schema: {type: object, additionalProperties: false, required: [reason], properties: {reason: {type: string, minLength: 1, maxLength: 500}, totp: {$ref: "#/components/schemas/TOTPCode"}}}}}
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - reason
+              properties:
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+                totp:
+                  $ref: "#/components/schemas/TOTPCode"
       responses:
-        "204": {description: Approved under break-glass}
-        "403": {description: "Missing break-glass role, self-review, or `totp_invalid`"}
+        "204":
+          description: Approved under break-glass
+        "403":
+          description: "Missing break-glass role, self-review, or `totp_invalid`"
   /approvals/{id}/resolve:
-    parameters: [{$ref: "#/components/parameters/PlanID"}]
+    parameters:
+      - $ref: "#/components/parameters/PlanID"
     post:
       summary: Settle a plan whose execution outcome is unknown
       requestBody:
         required: true
-        content: {application/json: {schema: {type: object, additionalProperties: false, required: [state], properties: {state: {type: string, enum: [succeeded, failed]}, execution_id: {type: string, maxLength: 128}}}}}
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - state
+              properties:
+                state:
+                  type: string
+                  enum:
+                    - succeeded
+                    - failed
+                execution_id:
+                  type: string
+                  maxLength: 128
       responses:
-        "204": {description: Resolved}
-        "409": {description: Plan is not in the unknown state}
+        "204":
+          description: Resolved
+        "409":
+          description: Plan is not in the unknown state
   /grants:
     get:
       summary: List JIT access windows, newest first (reviewer)
       responses:
         "200":
           description: Windows with their effective state (pending, active, revoked, expired)
-          content: {application/json: {schema: {type: object, properties: {grants: {type: array, items: {$ref: "#/components/schemas/Grant"}}}}}}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  grants:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Grant"
   /grants/{id}/approve:
-    parameters: [{$ref: "#/components/parameters/PlanID"}]
+    parameters:
+      - $ref: "#/components/parameters/PlanID"
     post:
       summary: Activate a pending window (break-glass or jit-approver role; not the requester or subject)
       requestBody:
-        content: {application/json: {schema: {type: object, additionalProperties: false, properties: {totp: {$ref: "#/components/schemas/TOTPCode"}}}}}
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                totp:
+                  $ref: "#/components/schemas/TOTPCode"
       responses:
-        "204": {description: Window active until now + ttlSeconds}
-        "403": {description: "Missing role, own request, or `totp_invalid`"}
-        "409": {description: Window is not pending}
+        "204":
+          description: Window active until now + ttlSeconds
+        "403":
+          description: "Missing role, own request, or `totp_invalid`"
+        "409":
+          description: Window is not pending
   /grants/{id}/revoke:
-    parameters: [{$ref: "#/components/parameters/PlanID"}]
+    parameters:
+      - $ref: "#/components/parameters/PlanID"
     post:
       summary: End a pending or active window now (reviewer)
       responses:
-        "204": {description: Revoked}
-        "409": {description: Window already ended}
+        "204":
+          description: Revoked
+        "409":
+          description: Window already ended
   /access/options:
     get:
       summary: What the caller may request in a JIT window, derived from configuration and its own limits
       description: Any OIDC user (bearer or console session); no reviewer role needed.
-      security: [{bearer: []}, {consoleSession: []}]
+      security:
+        - bearer: []
+        - consoleSession: []
       responses:
         "200":
           description: Choices for the request form
@@ -202,23 +444,51 @@ paths:
               schema:
                 type: object
                 properties:
-                  subject: {type: string, description: The caller; windows are always for it}
-                  environments: {type: array, items: {type: string}}
-                  upstreams: {type: array, items: {type: string}, description: Upstreams behind write tools the caller can see}
-                  namespaces: {type: array, items: {type: string}, description: "Allowed namespaces, or suggestions when namespacesOpen"}
-                  namespacesOpen: {type: boolean, description: "No namespace limit: any RFC 1123 label is accepted"}
-                  maxTtlSeconds: {type: integer}
+                  subject:
+                    type: string
+                    description: The caller; windows are always for it
+                  environments:
+                    type: array
+                    items:
+                      type: string
+                  upstreams:
+                    type: array
+                    items:
+                      type: string
+                    description: Upstreams behind write tools the caller can see
+                  namespaces:
+                    type: array
+                    items:
+                      type: string
+                    description: "Allowed namespaces, or suggestions when namespacesOpen"
+                  namespacesOpen:
+                    type: boolean
+                    description: "No namespace limit: any RFC 1123 label is accepted"
+                  maxTtlSeconds:
+                    type: integer
   /access:
     get:
       summary: The caller's own JIT windows, newest first
-      security: [{bearer: []}, {consoleSession: []}]
+      security:
+        - bearer: []
+        - consoleSession: []
       responses:
         "200":
           description: Windows with their effective state
-          content: {application/json: {schema: {type: object, properties: {grants: {type: array, items: {$ref: "#/components/schemas/Grant"}}}}}}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  grants:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Grant"
     post:
       summary: Request a time-boxed write window for the caller itself; another reviewer must approve it
-      security: [{bearer: []}, {consoleSession: []}]
+      security:
+        - bearer: []
+        - consoleSession: []
       requestBody:
         required: true
         content:
@@ -226,77 +496,182 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [environment, ttlSeconds, reason]
+              required:
+                - environment
+                - ttlSeconds
+                - reason
               properties:
-                environment: {type: string, maxLength: 64, description: One of /access/options environments}
-                namespaces: {type: array, maxItems: 32, items: {type: string, maxLength: 253}}
-                upstreams: {type: array, maxItems: 32, items: {type: string, maxLength: 64}}
-                ttlSeconds: {type: integer, minimum: 60, maximum: 86400, description: "At most maxTtlSeconds (approval.jitMaxSeconds, default 14400)"}
-                reason: {type: string, minLength: 1, maxLength: 500}
+                environment:
+                  type: string
+                  maxLength: 64
+                  description: One of /access/options environments
+                namespaces:
+                  type: array
+                  maxItems: 32
+                  items:
+                    type: string
+                    maxLength: 253
+                upstreams:
+                  type: array
+                  maxItems: 32
+                  items:
+                    type: string
+                    maxLength: 64
+                ttlSeconds:
+                  type: integer
+                  minimum: 60
+                  maximum: 86400
+                  description: "At most maxTtlSeconds (approval.jitMaxSeconds, default 14400)"
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
       responses:
-        "201": {description: Requested, content: {application/json: {schema: {type: object, properties: {id: {type: string, format: uuid}}}}}}
-        "400": {description: "Body does not match the contract (including a `subject` field)"}
-        "409": {description: "A value outside /access/options, no namespaces or upstreams, missing reason, or ttl out of range"}
+        "201":
+          description: Requested
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+        "400":
+          description: "Body does not match the contract (including a `subject` field)"
+        "409":
+          description: "A value outside /access/options, no namespaces or upstreams, missing reason, or ttl out of range"
   /access/{id}/revoke:
-    parameters: [{$ref: "#/components/parameters/PlanID"}]
+    parameters:
+      - $ref: "#/components/parameters/PlanID"
     post:
       summary: Withdraw one of the caller's own pending or active windows
-      security: [{bearer: []}, {consoleSession: []}]
+      security:
+        - bearer: []
+        - consoleSession: []
       responses:
-        "204": {description: Withdrawn}
-        "404": {description: No such window of the caller}
-        "409": {description: Window already ended}
+        "204":
+          description: Withdrawn
+        "404":
+          description: No such window of the caller
+        "409":
+          description: Window already ended
   /admin/snapshot:
     get:
       summary: Current configuration snapshot
       responses:
         "200":
           description: Snapshot summary
-          content: {application/json: {schema: {type: object, properties: {version: {type: string}, loaded: {type: string, format: date-time}, tools: {type: array, items: {type: string}}, policy_version: {type: string}}}}}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version:
+                    type: string
+                  loaded:
+                    type: string
+                    format: date-time
+                  tools:
+                    type: array
+                    items:
+                      type: string
+                  policy_version:
+                    type: string
   /ui/auth/login:
     get:
       summary: Start console SSO (serve --ui with oidc.ui; 404 otherwise)
       responses:
-        "302": {description: "Redirect to the IdP authorization_endpoint with PKCE S256, state and nonce; sets the encrypted airlock_ui_login transaction cookie (10 min, SameSite=Lax)"}
-        "404": {description: Console or SSO not enabled}
+        "302":
+          description: "Redirect to the IdP authorization_endpoint with PKCE S256, state and nonce; sets the encrypted airlock_ui_login transaction cookie (10 min, SameSite=Lax)"
+        "404":
+          description: Console or SSO not enabled
   /ui/auth/callback:
     get:
       summary: OIDC redirect target; redeems the code server-side
       parameters:
-        - {name: code, in: query, required: true, schema: {type: string}}
-        - {name: state, in: query, required: true, schema: {type: string}}
+        - name: code
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
       responses:
-        "302": {description: "Redirect to /ui/ with the airlock_ui_session cookie (HttpOnly, SameSite=Strict, Secure on HTTPS, expires with the access token)"}
-        "401": {description: Missing or tampered transaction, state or nonce mismatch, failed token exchange or validation}
+        "302":
+          description: "Redirect to /ui/ with the airlock_ui_session cookie (HttpOnly, SameSite=Strict, Secure on HTTPS, expires with the access token)"
+        "401":
+          description: Missing or tampered transaction
+          state or nonce mismatch:
+          failed token exchange or validation:
   /ui/auth/me:
     get:
       summary: Current console session (never returns the token)
-      security: [{consoleSession: []}]
+      security:
+        - consoleSession: []
       responses:
-        "200": {description: "{subject, roles}"}
-        "401": {description: No valid session}
+        "200":
+          description: "{subject, roles}"
+        "401":
+          description: No valid session
   /ui/auth/logout:
     post:
       summary: Clear the console session (cross-origin requests are refused)
       responses:
-        "204": {description: Session cookie cleared}
-        "403": {description: Cross-origin request}
+        "204":
+          description: Session cookie cleared
+        "403":
+          description: Cross-origin request
   /admin/audit:
     get:
       summary: Search the local audit file (read-only; used by the --ui console)
-      security: [{bearer: []}]
+      security:
+        - bearer: []
       parameters:
-        - {name: traceId, in: query, schema: {type: string, maxLength: 128}}
-        - {name: tool, in: query, schema: {type: string, maxLength: 128}}
-        - {name: subject, in: query, schema: {type: string, maxLength: 128}}
-        - {name: outcome, in: query, schema: {type: string, maxLength: 64}}
-        - {name: planId, in: query, schema: {type: string, maxLength: 64}}
-        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 100}}
+        - name: traceId
+          in: query
+          schema:
+            type: string
+            maxLength: 128
+        - name: tool
+          in: query
+          schema:
+            type: string
+            maxLength: 128
+        - name: subject
+          in: query
+          schema:
+            type: string
+            maxLength: 128
+        - name: outcome
+          in: query
+          schema:
+            type: string
+            maxLength: 64
+        - name: planId
+          in: query
+          schema:
+            type: string
+            maxLength: 64
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
       responses:
-        "200": {description: "Newest matching events, oldest first: {events: [...]}"}
-        "400": {description: Query does not match the contract}
-        "401": {description: Missing or invalid admin token}
-        "501": {description: No local audit.file is configured}
+        "200":
+          description: "Newest matching events, oldest first: {events: [...]}"
+        "400":
+          description: Query does not match the contract
+        "401":
+          description: Missing or invalid admin token
+        "501":
+          description: No local audit.file is configured
   /admin/status:
     get:
       summary: Upstream health, circuit breakers, drift pauses, lock version and scrubbed stdio stderr tails (airlock status)
@@ -308,39 +683,91 @@ paths:
               schema:
                 type: object
                 properties:
-                  configVersion: {type: string}
-                  loaded: {type: string, format: date-time}
-                  policyVersion: {type: string}
-                  lockFile: {type: string}
-                  lockSha256: {type: string}
+                  configVersion:
+                    type: string
+                  loaded:
+                    type: string
+                    format: date-time
+                  policyVersion:
+                    type: string
+                  lockFile:
+                    type: string
+                  lockSha256:
+                    type: string
                   upstreams:
                     type: array
                     items:
                       type: object
                       properties:
-                        name: {type: string}
-                        transport: {type: string, enum: [stdio, http]}
-                        healthy: {type: boolean}
-                        error: {type: string, enum: [unreachable, timeout]}
-                        circuit: {type: string, enum: [closed, open, half_open]}
-                        driftPaused: {type: boolean}
-                        pins: {type: integer}
+                        name:
+                          type: string
+                        transport:
+                          type: string
+                          enum:
+                            - stdio
+                            - http
+                        healthy:
+                          type: boolean
+                        error:
+                          type: string
+                          enum:
+                            - unreachable
+                            - timeout
+                        circuit:
+                          type: string
+                          enum:
+                            - closed
+                            - open
+                            - half_open
+                        driftPaused:
+                          type: boolean
+                        pins:
+                          type: integer
   /admin/upstreams/{server}/resume:
-    parameters: [{name: server, in: path, required: true, schema: {type: string, maxLength: 64}}]
+    parameters:
+      - name: server
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 64
     post:
       summary: Resume a server paused after descriptor drift
       description: Clears the drift marks shared between replicas and re-verifies the server's pins on next use; tools that still drift pause again.
       responses:
-        "204": {description: Resumed}
-        "404": {description: Unknown server or drift marks unavailable}
+        "204":
+          description: Resumed
+        "404":
+          description: Unknown server or drift marks unavailable
   /admin/reload:
     post:
       summary: Reload tools, resources, prompts and policy without a restart
       description: Tools, policy, lock pins and backends reload in place; plugin changes are refused. A failed reload keeps the current snapshot and returns a sanitized error; details go to the gateway log.
       responses:
-        "200": {description: Reloaded, content: {application/json: {schema: {type: object, properties: {version: {type: string}}}}}}
-        "422": {description: Reload rejected}
+        "200":
+          description: Reloaded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version:
+                    type: string
+        "422":
+          description: Reload rejected
   /healthz:
-    get: {security: [], summary: Liveness, responses: {"200": {description: Alive}}}
+    get:
+      security: []
+      summary: Liveness
+      responses:
+        "200":
+          description: Alive
   /readyz:
-    get: {security: [], summary: Readiness (downstreams and Redis), responses: {"200": {description: Ready}, "503": {description: Not ready}}}
+    get:
+      security: []
+      summary: Readiness (downstreams and Redis)
+      responses:
+        "200":
+          description: Ready
+        "503":
+          description: Not ready

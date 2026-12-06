@@ -12,7 +12,7 @@ import (
 )
 
 func TestExampleConfigsLoad(t *testing.T) {
-	for _, name := range []string{"local-stdio", "http-grafana", "k8s-mcp", "production"} {
+	for _, name := range []string{"local-stdio", "kubernetes"} {
 		t.Run(name, func(t *testing.T) {
 			cfg, err := Load(filepath.Join("..", "..", "examples", name, "airlock.yaml"))
 			if err != nil {
@@ -28,7 +28,7 @@ func TestExampleConfigsLoad(t *testing.T) {
 // These are security invariants of the shipped production profiles, not just
 // parsing checks: no future tool can silently become a read operation.
 func TestProductionProfileBoundaries(t *testing.T) {
-	for _, name := range []string{"http-grafana", "k8s-mcp", "production"} {
+	for _, name := range []string{"kubernetes"} {
 		t.Run(name, func(t *testing.T) {
 			cfg, err := Load(filepath.Join("..", "..", "examples", name, "airlock.yaml"))
 			if err != nil {
@@ -386,7 +386,7 @@ func TestStdioIdentity(t *testing.T) {
 }
 
 func TestProductionSharedReadLimits(t *testing.T) {
-	cfg, err := Load(filepath.Join("..", "..", "examples", "production", "airlock.yaml"))
+	cfg, err := Load(filepath.Join("..", "..", "examples", "kubernetes", "airlock.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -421,7 +421,7 @@ func TestTLSBlock(t *testing.T) {
 	}
 	files := map[string]string{}
 	for _, name := range []string{"airlock.yaml", "upstreams.yaml", "exports.yaml"} {
-		body, err := os.ReadFile(filepath.Join("..", "..", "examples", "production", name))
+		body, err := os.ReadFile(filepath.Join("..", "..", "examples", "kubernetes", name))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -493,11 +493,11 @@ func TestHostBundle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	theirs, err := os.ReadFile(filepath.Join("..", "..", "examples", "production", "exports.yaml"))
+	theirs, err := os.ReadFile(filepath.Join("..", "..", "examples", "kubernetes", "exports.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(ours) != string(theirs) {
-		t.Fatal("deploy/airlock-host/exports.yaml drifted from examples/production/exports.yaml")
+		t.Fatal("deploy/airlock-host/exports.yaml drifted from examples/kubernetes/exports.yaml")
 	}
 }
