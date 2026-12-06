@@ -4,7 +4,7 @@
 # Caddyfile sites.
 services:
   airlock:
-    image: airlock:${AIRLOCK_IMAGE_TAG:?set AIRLOCK_IMAGE_TAG}
+    image: ghcr.io/kochabx/airlock:${AIRLOCK_IMAGE_TAG:?set AIRLOCK_IMAGE_TAG}
     command: ["serve", "--ui", "--config", "/etc/airlock/airlock.yaml"]
     network_mode: host
     restart: unless-stopped

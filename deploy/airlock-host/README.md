@@ -81,11 +81,13 @@ deploy/mcp-servers/certs.sh export
 
 ## 3. 启动
 
-镜像用仓库根目录的 `Dockerfile` 构建。
+镜像来自私有的 `ghcr.io/kochabx/airlock`。用运行 `docker compose` 的同一个用户，拿只勾选 `read:packages` 的 GitHub classic PAT 登录一次（凭据保存在该用户的 `~/.docker/config.json`，密码提示时粘贴 PAT）：
 
 ```bash
-docker build -t airlock:<tag> ../..
+docker login ghcr.io -u kochabx
 ```
+
+`<tag>` 写版本号（如 `1.2.3`）或 `sha-<短 commit>`。
 
 ```bash
 AIRLOCK_IMAGE_TAG=<tag> docker compose up -d
@@ -94,6 +96,8 @@ AIRLOCK_IMAGE_TAG=<tag> docker compose up -d
 ```bash
 docker compose logs -f airlock
 ```
+
+改过代码要自己构建时，用 `docker build -t ghcr.io/kochabx/airlock:<tag> ../..` 构建出同名镜像即可。
 
 首次启动时，日志里会打印一次性 setup token。打开 `https://<AIRLOCK_CONSOLE_HOST>/ui/` 创建管理员并绑定 TOTP，然后到「工具」页审批导出。
 

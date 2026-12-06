@@ -2,7 +2,7 @@
 # PostgreSQL/Redis credentials before installing.
 # Start with examples/production/README.md for direct Helm commands.
 image:
-  repository: registry.example.invalid/airlock
+  repository: ghcr.io/kochabx/airlock
   tag: 0.2.0
   pullPolicy: IfNotPresent
 imagePullSecrets: []

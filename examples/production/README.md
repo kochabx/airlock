@@ -42,7 +42,11 @@ cp examples/production/site.env.example .local/production/site.env
 
 `charts/` 仅包含本项目的 airlock Chart。Kubernetes MCP 和 Grafana MCP 的固定版本及 Helm 安装命令见 [MCP 部署指南](../../deploy/mcp-servers/README.md)。
 
-## 2. 构建 airlock 镜像
+## 2. airlock 镜像
+
+CI 会把镜像推送到私有的 `ghcr.io/kochabx/airlock`，只构建 linux/amd64，拉取需要凭据（第 3 节创建 `ghcr-pull`）：`main` 分支的每次提交推送 `:main` 和 `:sha-<短 commit>`（其他分支不构建）；打 tag `v1.2.3` 时推送 `:1.2.3`。`site.env` 中的 `AIRLOCK_IMAGE_TAG` 写版本号或 `sha-…`，不要写 `main` 或 `latest`。
+
+需要自己构建时（比如改过代码）：
 
 ```bash
 set -euo pipefail
@@ -50,8 +54,6 @@ source .local/production/site.env
 docker build -t "$AIRLOCK_IMAGE_REPOSITORY:$AIRLOCK_IMAGE_TAG" .
 docker push "$AIRLOCK_IMAGE_REPOSITORY:$AIRLOCK_IMAGE_TAG"
 ```
-
-Kubernetes MCP 使用自己的 kubeconfig 或工作负载身份访问目标集群。Airlock 镜像直接使用仓库 Dockerfile 构建。
 
 ## 3. 准备 Secret 和信任配置
 
@@ -70,6 +72,14 @@ AIRLOCK_PLANS_DSN=postgres://airlock:URL_ENCODED_PASSWORD@YOUR_POSTGRES_HOST:543
 AIRLOCK_PLANS_KEY=YOUR_32_BYTE_HEX_OR_BASE64_KEY
 AIRLOCK_CONSOLE_SESSION_KEY=YOUR_OTHER_32_BYTE_HEX_OR_BASE64_KEY
 AIRLOCK_REDIS_PASSWORD=YOUR_REDIS_PASSWORD
+```
+
+拉取私有镜像的凭据：在 GitHub 创建只勾选 `read:packages` 的 classic PAT，写入 `GHCR_PULL_TOKEN`（只放在当前 shell，不写进文件或历史），然后：
+
+```bash
+kubectl -n airlock create secret docker-registry ghcr-pull \
+  --docker-server=ghcr.io --docker-username=kochabx --docker-password="$GHCR_PULL_TOKEN" \
+  --dry-run=client -o yaml | kubectl apply -f -
 ```
 
 两个加密密钥分别用 `openssl rand -hex 32` 生成并安全备份，所有副本共用。数据库账号仅授予专用数据库/Schema 的建表、迁移和读写权限，不授予数据库超级用户；部署前创建数据库并检查 TLS 主机名。更换加密密钥前必须评估已有记录解密，不可每次安装重新生成。
@@ -104,6 +114,7 @@ helm upgrade --install airlock ./charts \
   -f "$SITE_DIR/airlock-values.yaml" \
   --set-string image.repository="$AIRLOCK_IMAGE_REPOSITORY" \
   --set-string image.tag="$AIRLOCK_IMAGE_TAG" \
+  --set-string "imagePullSecrets[0].name=ghcr-pull" \
   --set replicaCount=2 \
   --set autoscaling.enabled=false --set ingress.enabled=false \
   --set controlPlane.enabled=false \
