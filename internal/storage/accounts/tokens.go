@@ -203,16 +203,3 @@ func (a TokenAuth) Authenticate(ctx context.Context, raw string, _ map[string]st
 	}
 	return u.Principal(t.Name), nil
 }
-
-// CertAuth maps a verified client certificate common name to the user
-// that registered it (mTLS agents).
-type CertAuth struct{ Store *Store }
-
-func (a CertAuth) Authenticate(ctx context.Context, _ string, md map[string]string) (broker.Principal, error) {
-	cn := md["tls_common_name"]
-	u, err := a.Store.ByCertCN(ctx, cn)
-	if err != nil || u.Disabled {
-		return broker.Principal{}, broker.ErrAPITokenInvalid
-	}
-	return u.Principal(cn), nil
-}

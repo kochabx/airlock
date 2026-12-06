@@ -1,6 +1,6 @@
 # 生产快速部署：airlock + Kubernetes MCP + Grafana MCP
 
-这是默认生产入口。部署三个 Helm release：`airlock`、`kubernetes-mcp`、`grafana-mcp`。默认仅查询 `orders` 命名空间的 Pod/事件与一个 Prometheus 后端，不开放执行命令、Secret、写资源或 Prometheus 管理接口。工具描述审核通过后才对 Agent 可见。
+这是默认生产入口。部署三个 Helm release：`airlock`、`kubernetes-mcp`、`grafana-mcp`。默认只读查询全部命名空间的 Pod、事件和 Pod 日志，以及一个 Prometheus 后端，不开放执行命令、Secret、写资源或 Prometheus 管理接口。工具描述审核通过后才对 Agent 可见。
 
 配置使用 Kubernetes Service DNS 和挂载路径，Kubernetes MCP 自行管理集群身份。你只需提供自己环境的镜像版本、数据库连接、后端 URL、CA 和证书。示例不附带任何可用凭据，也没有预设你的集群地址。所有命令从仓库根目录执行。
 
@@ -13,22 +13,22 @@
 需要：
 
 - Kubernetes 及支持 NetworkPolicy 的 CNI；两台可调度节点供 airlock 分散部署。部署机安装支持 OCI 的 Helm 3、kubectl、Docker 和 openssl。
-- 可用的生产 PostgreSQL 和启用 TLS、认证的 Redis。使用托管服务或已有运维体系提供备份、恢复与监控。本例不把无备份的单 Pod 数据库当作生产依赖。
+- 可用的生产 PostgreSQL 和启用 TLS、认证的 Redis。使用托管服务或已有运维体系提供备份、恢复与监控。本例不把无备份的单 Pod 数据库当作生产依赖；验收或小规模环境可以打开 Chart 的 `postgresql.enabled` / `redis.enabled`，见 [Airlock 依赖](../../deploy/airlock-deps/README.md)。
 - 一个已配置 Prometheus 数据源的 Grafana 实例及只读服务账户；默认使用 HTTPS，地址在 `site.env` 的 `GRAFANA_URL` 修改。
-- Airlock 入口的 TLS 证书及 CA trust bundle；可使用企业 PKI 或 cert-manager，私钥不得提交 Git。MCP 侧的 Gateway 证书和 Airlock 客户端证书由 [certs.sh](../../deploy/mcp-servers/certs.sh) 签发。
+- CA trust bundle；Airlock 只监听明文 HTTP，需要从集群外访问时由 Ingress 提供 HTTPS（`ingress.tlsSecret`，可使用企业 PKI 或 cert-manager，私钥不得提交 Git）。MCP 侧的 Gateway 证书和 Airlock 客户端证书由 [certs.sh](../../deploy/mcp-servers/certs.sh) 签发。
 - Gateway API v1.6+ 的 CRD，以及支持客户端证书校验的 Gateway 实现。所有 MCP 都经由一个 mTLS Gateway 访问，见 [MCP 部署指南](../../deploy/mcp-servers/README.md#2-证书与-gateway)。
 - 部署管理员拥有创建命名空间、RBAC 和相关资源的权限。运行中的 airlock 通过 MCP 访问工具，集群权限授予 MCP 的身份。
 
-固定命名空间为 `airlock`、`mcp-system`、`orders`；修改时必须同步更改 RBAC、DNS、NetworkPolicy 和参数锁，不能只改 `helm -n`。
+固定命名空间为 `airlock`、`mcp-system`、`mcp-gateway`；修改时必须同步更改 RBAC、DNS、NetworkPolicy 和 HTTPRoute，不能只改 `helm -n`。Kubernetes MCP 默认可读全部命名空间，要收窄时见 [MCP 部署指南](../../deploy/mcp-servers/README.md#42-配置工具导出)。
 
 证书 SAN：
 
 | Secret / 命名空间 | 必须覆盖的 DNS |
 |---|---|
-| `airlock-tls` / `airlock` | `airlock.airlock.svc.cluster.local`；端口转发管理时还需 `localhost` |
+| `airlock-tls` / `airlock`（仅 `ingress.enabled` 时） | `ingress.host` |
 | `mcp-gateway-tls` / `mcp-gateway` | `site.env` 中的 `MCP_GATEWAY_HOST`（由 `certs.sh` 签发） |
 
-CA bundle 应包含 Airlock 入口、MCP Gateway、Redis 和 PostgreSQL 的签发 CA。证书链应包含所需中间 CA，不使用跳过校验选项。
+CA bundle 应包含 MCP Gateway、Redis 和 PostgreSQL 的签发 CA。证书链应包含所需中间 CA，不使用跳过校验选项。
 
 ```bash
 umask 077
@@ -58,7 +58,7 @@ Kubernetes MCP 使用自己的 kubeconfig 或工作负载身份访问目标集�
 先确认 `kubectl config current-context` 与预期一致，再创建命名空间：
 
 ```bash
-for ns in airlock mcp-system orders; do
+for ns in airlock mcp-system; do
   kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f -
 done
 ```
@@ -74,14 +74,11 @@ AIRLOCK_REDIS_PASSWORD=YOUR_REDIS_PASSWORD
 
 两个加密密钥分别用 `openssl rand -hex 32` 生成并安全备份，所有副本共用。数据库账号仅授予专用数据库/Schema 的建表、迁移和读写权限，不授予数据库超级用户；部署前创建数据库并检查 TLS 主机名。更换加密密钥前必须评估已有记录解密，不可每次安装重新生成。
 
-将 Airlock 入口证书放到私有目录的 `airlock.crt/key`，CA bundle 放到 `ca.crt`。MCP Gateway 证书、Airlock 客户端证书和 `airlock-trust` 由 [certs.sh](../../deploy/mcp-servers/certs.sh) 创建（它会把签发 Gateway 证书的 CA 追加进 `ca.crt`）：
+CA bundle 放到私有目录的 `ca.crt`。启用 Ingress 时，把 `ingress.host` 的 Web 证书放到 `airlock.crt/key` 并创建 `airlock-tls`。MCP Gateway 证书、Airlock 客户端证书和 `airlock-trust` 由 [certs.sh](../../deploy/mcp-servers/certs.sh) 创建（它会把签发 Gateway 证书的 CA 追加进 `ca.crt`）：
 
 ```bash
 kubectl -n airlock create secret generic airlock-runtime \
   --from-env-file=.local/production/runtime.env --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n airlock create secret tls airlock-tls \
-  --cert=.local/production/airlock.crt --key=.local/production/airlock.key \
-  --dry-run=client -o yaml | kubectl apply -f -
 deploy/mcp-servers/certs.sh all
 kubectl -n mcp-system create secret generic grafana-mcp-backend \
   --from-file=token=.local/production/grafana-viewer-token \
@@ -107,7 +104,7 @@ helm upgrade --install airlock ./charts \
   -f "$SITE_DIR/airlock-values.yaml" \
   --set-string image.repository="$AIRLOCK_IMAGE_REPOSITORY" \
   --set-string image.tag="$AIRLOCK_IMAGE_TAG" \
-  --set replicaCount=2 --set serverTls.enabled=true \
+  --set replicaCount=2 \
   --set autoscaling.enabled=false --set ingress.enabled=false \
   --set controlPlane.enabled=false \
   --set-string existingSecret=airlock-runtime \
@@ -133,7 +130,7 @@ export AIRLOCK_SETUP_POD="$(kubectl -n airlock get pod -l app.kubernetes.io/name
 kubectl -n airlock port-forward "pod/$AIRLOCK_SETUP_POD" 8081:8081
 ```
 
-通过受控终端在 `$AIRLOCK_SETUP_POD` 同一 Pod 的日志中取得一次性 setup token（不要分享日志），浏览器访问 `https://localhost:8081/ui/`，信任企业 CA，建立管理员并绑定 TOTP。创建独立的 `observer` / `sre` Agent 账号，设置租户、环境 `production`、命名空间 `orders` 后签发各自的 API Token；不要给 Agent 管理员或审批人身份。控制台“工具审核”逐项检查真实名称、描述、Schema，批准后才启用 Agent。首次 `check` 对尚未建立管理员或待审核项可能有提示，初始化后再执行一次。
+通过受控终端在 `$AIRLOCK_SETUP_POD` 同一 Pod 的日志中取得一次性 setup token（不要分享日志），浏览器访问 `https://localhost:8081/ui/`，信任企业 CA，建立管理员并绑定 TOTP。为每个 Agent 创建独立账号，授予 `observer` 角色，设置租户、环境 `production`、命名空间 `*`（全部，或按需列出）后签发各自的 API Token；不要给 Agent 管理员或审批人身份。控制台“工具审核”逐项检查真实名称、描述、Schema，批准后才启用 Agent。首次 `check` 对尚未建立管理员或待审核项可能有提示，初始化后再执行一次。
 
 也可在 Pod 内同步描述并由管理员审核指定 ID：
 
@@ -145,7 +142,7 @@ kubectl -n airlock exec deployment/airlock -- airlock exports review -c /etc/air
 
 Agent 使用 `https://airlock.airlock.svc.cluster.local:8080/mcp` 和自己的 API Token；客户端信任 CA。集群外接入需另建受控 TLS 入口，管理面与 Agent 入口分开，不能直接将整个 8081 公开。Chart 的可选 Ingress 仅路由 `/mcp`，须按控制器配置后端 HTTPS 与证书校验，并使 NetworkPolicy 放行实际 ingress controller 命名空间；OIDC 自动发现还需增加对应数据面 metadata 路由。不要只开 Ingress 而遗漏这些配套配置。
 
-上线前实际验证：orders Pod 查询成功，其他命名空间查询失败，Secret/exec/写工具不可见；PromQL 查询 `up{job="你的实际job"}` 成功；重启一个网关副本后用户、工具审核和共享限额仍有效。Prometheus 后端凭据应只看到允许的数据；PromQL 校验与 namespace 参数锁不是 Prometheus 多租户隔离措施。
+上线前实际验证：各命名空间的 Pod 列表和日志查询成功，Secret/exec/写工具不可见；PromQL 查询 `up{job="你的实际job"}` 成功；重启一个网关副本后用户、工具审核和共享限额仍有效。Prometheus 后端凭据应只看到允许的数据；PromQL 校验不是 Prometheus 多租户隔离措施。
 
 ## 6. 升级与写操作
 

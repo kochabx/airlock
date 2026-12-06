@@ -83,7 +83,7 @@ YAML 配置、返回给 Agent 的结果信封、OPA `input`（含全部 `facts`�
 
 ## 信任边界
 
-- 身份来自凭据（Token、OIDC、客户端证书），每个 HTTP 请求单独解析；stdio 使用配置的固定身份。
+- 身份来自凭据（API Token、OIDC），每个 HTTP 请求单独解析；stdio 使用配置的固定身份。
 - 下游凭据只在调用期间以租约形式存在，不进入参数、审计或结果。Vault 动态租约在调用结束时撤销。
 - 下游返回内容一律视为不可信数据，以 `untrusted_tool_output` 信封返回（`kind`、`tool`、`traceId`、`data`，必要时附 `redactionsApplied`、`truncated`、`injectionSuspected`）。
 - 本地 MCP 子进程环境变量清空，可置于独立命名空间（无网络）并受 seccomp 限制。文件系统视图由 `wrapper`（bwrap）或容器运行时提供。

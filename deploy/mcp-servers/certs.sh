@@ -12,31 +12,43 @@ usage() {
   sign     用本地 CA 签发 Gateway 服务端证书；首次运行创建 mcp-ca 并加入 ca.crt。
            证书缺失、30 天内到期或 SAN 与 $MCP_GATEWAY_HOST 不符时（重新）签发，沿用原私钥
   client   用专用客户端 CA 签发 Airlock 客户端证书（CN=airlock，clientAuth）
-  apply    校验全部证书，然后创建：
+  apply    校验全部证书，然后在 MCP 所在集群（当前 kubectl 上下文）创建：
              mcp-gateway/mcp-gateway-tls      Gateway 服务端证书（Secret）
              mcp-gateway/airlock-client-ca    客户端 CA（ConfigMap，键 ca.crt）
-             airlock/airlock-mcp-client       Airlock 客户端证书（Secret）
-             airlock/airlock-trust            Airlock 信任包 ca.crt（Secret）
+           Airlock 在 k8s 里时（AIRLOCK_NAMESPACE 不为 none），再在 AIRLOCK_CONTEXT 创建：
+             <ns>/airlock-mcp-client          Airlock 客户端证书（Secret）
+             <ns>/airlock-trust               Airlock 信任包 ca.crt（Secret）
+  export   Airlock 不在 k8s 里时：把 Airlock 侧的 ca.crt、tls.crt、tls.key 写到
+           $CERT_DIR/airlock-host/，再拷到 Airlock 主机（如 /etc/airlock/mcp/）
+  data     Chart 内置数据库（postgresql.enabled / redis.enabled）时：用 mcp-ca 签发
+           <release>-postgresql、<release>-redis 的服务端证书，并在 Airlock 所在命名空间
+           创建 Secret <release>-postgresql-tls、<release>-redis-tls（mcp-ca 已在 ca.crt 中）
   status   显示各证书的主题、SAN 和到期时间
   all      request + sign + client + apply（没有内部 CA 时一次完成）
 
 环境变量（site.env 中定义）:
-  MCP_GATEWAY_HOST  Airlock 访问 Gateway 用的域名，也是服务端证书的 SAN（必填）
-  EXPECTED_CONTEXT  设置后，apply 先确认 kubectl 当前上下文一致
-  CERT_DIR          证书目录，默认 .local/production
-  CERT_DAYS         服务端证书有效天数，默认 365
-  CLIENT_DAYS       客户端证书有效天数，默认 90
-  RENEW=1           sign/client 忽略到期检查，强制重新签发
+  MCP_GATEWAY_HOST   Airlock 访问 Gateway 用的域名，也是服务端证书的 SAN（必填）
+  EXPECTED_CONTEXT   设置后，apply 先确认 kubectl 当前上下文一致
+  AIRLOCK_NAMESPACE  Airlock 所在命名空间，默认 airlock；Airlock 在集群外时设为 none
+  AIRLOCK_CONTEXT    Airlock 所在集群的 kubectl 上下文，默认当前上下文（独立管理集群时设置）
+  AIRLOCK_RELEASE    Airlock 的 Helm release 名，默认 airlock（data 用它确定服务名）
+  CERT_DIR           证书目录，默认 .local/production
+  CERT_DAYS          服务端证书有效天数，默认 365
+  CLIENT_DAYS        客户端证书有效天数，默认 90
+  RENEW=1            sign/client 忽略到期检查，强制重新签发
 
 使用内部 CA:  certs.sh request → 把 mcp-gateway.csr 交给 CA → 保存为 mcp-gateway.crt，CA 合并进 ca.crt
               → certs.sh client → certs.sh apply
 没有内部 CA:  certs.sh all
+Airlock 在集群外主机:  AIRLOCK_NAMESPACE=none certs.sh all，再 certs.sh export
 EOF
 }
 
 CERT_DIR=${CERT_DIR:-.local/production}
 CERT_DAYS=${CERT_DAYS:-365}
 CLIENT_DAYS=${CLIENT_DAYS:-90}
+AIRLOCK_NAMESPACE=${AIRLOCK_NAMESPACE:-airlock}
+AIRLOCK_RELEASE=${AIRLOCK_RELEASE:-airlock}
 
 log() { printf '==> %s\n' "$*"; }
 die() { printf '%s\n' "$*" >&2; exit 1; }
@@ -113,14 +125,9 @@ client() {
   log "已签发 airlock-client.crt（CN=airlock，$CLIENT_DAYS 天）"
 }
 
-apply() {
-  host
-  command -v kubectl >/dev/null || die "需要 kubectl"
-  if [[ -n ${EXPECTED_CONTEXT:-} ]]; then
-    local current
-    current=$(kubectl config current-context)
-    [[ $current == "$EXPECTED_CONTEXT" ]] || die "kubectl 上下文是 $current，不是 $EXPECTED_CONTEXT"
-  fi
+# verify: the Gateway certificate matches the host and chains to ca.crt; the
+# client certificate chains to client-ca.
+verify() {
   local file
   for file in ca.crt mcp-gateway.crt mcp-gateway.key client-ca.crt airlock-client.crt airlock-client.key; do
     [[ -s $file ]] || die "缺少 $CERT_DIR/$file"
@@ -129,20 +136,84 @@ apply() {
     -untrusted mcp-gateway.crt mcp-gateway.crt >/dev/null
   openssl verify -purpose sslclient -CAfile client-ca.crt airlock-client.crt >/dev/null
   log "证书校验通过：Gateway 证书匹配 $MCP_GATEWAY_HOST 且由 ca.crt 信任，客户端证书由 client-ca 签发"
+}
 
-  local ns
-  for ns in mcp-gateway airlock; do
-    kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-  done
+apply() {
+  host
+  command -v kubectl >/dev/null || die "需要 kubectl"
+  if [[ -n ${EXPECTED_CONTEXT:-} ]]; then
+    local current
+    current=$(kubectl config current-context)
+    [[ $current == "$EXPECTED_CONTEXT" ]] || die "kubectl 上下文是 $current，不是 $EXPECTED_CONTEXT"
+  fi
+  verify
+
+  kubectl create namespace mcp-gateway --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   kubectl -n mcp-gateway create secret tls mcp-gateway-tls --cert=mcp-gateway.crt --key=mcp-gateway.key \
     --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   kubectl -n mcp-gateway create configmap airlock-client-ca --from-file=ca.crt=client-ca.crt \
     --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-  kubectl -n airlock create secret tls airlock-mcp-client --cert=airlock-client.crt --key=airlock-client.key \
-    --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-  kubectl -n airlock create secret generic airlock-trust --from-file=ca.crt=ca.crt \
-    --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-  log "已更新 mcp-gateway/mcp-gateway-tls、mcp-gateway/airlock-client-ca、airlock/airlock-mcp-client、airlock/airlock-trust"
+  log "已更新 mcp-gateway/mcp-gateway-tls、mcp-gateway/airlock-client-ca"
+
+  if [[ $AIRLOCK_NAMESPACE == none ]]; then
+    log "AIRLOCK_NAMESPACE=none：Airlock 不在 k8s 里，运行 certs.sh export 取得 Airlock 侧证书"
+    return
+  fi
+  local ns=$AIRLOCK_NAMESPACE
+  local -a ctx=()
+  [[ -n ${AIRLOCK_CONTEXT:-} ]] && ctx=(--context "$AIRLOCK_CONTEXT")
+  kubectl "${ctx[@]}" create namespace "$ns" --dry-run=client -o yaml | kubectl "${ctx[@]}" apply -f - >/dev/null
+  kubectl "${ctx[@]}" -n "$ns" create secret tls airlock-mcp-client --cert=airlock-client.crt --key=airlock-client.key \
+    --dry-run=client -o yaml | kubectl "${ctx[@]}" apply -f - >/dev/null
+  kubectl "${ctx[@]}" -n "$ns" create secret generic airlock-trust --from-file=ca.crt=ca.crt \
+    --dry-run=client -o yaml | kubectl "${ctx[@]}" apply -f - >/dev/null
+  log "已更新 ${AIRLOCK_CONTEXT:+$AIRLOCK_CONTEXT:}$ns/airlock-mcp-client、$ns/airlock-trust"
+}
+
+# data issues server certificates for the chart's built-in PostgreSQL and
+# Redis, signed by mcp-ca (already in the ca.crt trust bundle Airlock mounts),
+# and stores them next to Airlock. Re-signs on expiry or a SAN change.
+data() {
+  [[ $AIRLOCK_NAMESPACE != none ]] || die "AIRLOCK_NAMESPACE=none：集群外主机用 SQLite，不需要内置数据库"
+  command -v kubectl >/dev/null || die "需要 kubectl"
+  [[ -s mcp-ca.key ]] || die "缺少 $CERT_DIR/mcp-ca.key：先运行 certs.sh sign（或 all）"
+  in_bundle mcp-ca.crt ca.crt || die "ca.crt 中没有 mcp-ca：先运行 certs.sh sign"
+  local ns=$AIRLOCK_NAMESPACE store name fqdn
+  local -a ctx=()
+  [[ -n ${AIRLOCK_CONTEXT:-} ]] && ctx=(--context "$AIRLOCK_CONTEXT")
+  kubectl "${ctx[@]}" create namespace "$ns" --dry-run=client -o yaml | kubectl "${ctx[@]}" apply -f - >/dev/null
+  for store in postgresql redis; do
+    name=$AIRLOCK_RELEASE-$store
+    fqdn=$name.$ns.svc.cluster.local
+    if expiring "data-$store.crt" || ! openssl x509 -noout -checkhost "$fqdn" -in "data-$store.crt" | grep -q 'does match'; then
+      [[ -s data-$store.key ]] || openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "data-$store.key"
+      openssl req -new -key "data-$store.key" -subj "/CN=$fqdn" -out "data-$store.csr"
+      openssl x509 -req -days "$CERT_DAYS" -in "data-$store.csr" -CA mcp-ca.crt -CAkey mcp-ca.key \
+        -CAcreateserial -out "data-$store.crt" 2>/dev/null -extfile <(printf '%s\n' \
+          "basicConstraints=CA:FALSE" "keyUsage=digitalSignature,keyEncipherment" "extendedKeyUsage=serverAuth" \
+          "subjectAltName=DNS:$fqdn,DNS:$name.$ns.svc,DNS:$name.$ns,DNS:$name")
+      log "已签发 data-$store.crt（SAN $fqdn，$CERT_DAYS 天）"
+    fi
+    openssl verify -purpose sslserver -verify_hostname "$fqdn" -CAfile ca.crt "data-$store.crt" >/dev/null
+    kubectl "${ctx[@]}" -n "$ns" create secret tls "$name-tls" --cert="data-$store.crt" --key="data-$store.key" \
+      --dry-run=client -o yaml | kubectl "${ctx[@]}" apply -f - >/dev/null
+  done
+  log "已更新 ${AIRLOCK_CONTEXT:+$AIRLOCK_CONTEXT:}$ns/$AIRLOCK_RELEASE-postgresql-tls、$ns/$AIRLOCK_RELEASE-redis-tls"
+}
+
+# export writes Airlock's side for a host outside Kubernetes. The file names
+# match the Kubernetes mounts (tls.crt, tls.key, ca.crt), so upstreams.yaml
+# only changes its directory.
+export_host() {
+  host
+  verify
+  mkdir -p airlock-host
+  cp ca.crt airlock-host/ca.crt
+  cp airlock-client.crt airlock-host/tls.crt
+  cp airlock-client.key airlock-host/tls.key
+  log "已写入 $CERT_DIR/airlock-host/{ca.crt,tls.crt,tls.key}；拷到 Airlock 主机，例如:"
+  printf '    sudo install -d -o 65532 -g 65532 -m 700 /etc/airlock/mcp\n'
+  printf '    sudo install -o 65532 -g 65532 -m 600 %s/airlock-host/* /etc/airlock/mcp/\n' "$CERT_DIR"
 }
 
 status() {
@@ -178,6 +249,8 @@ main() {
     sign) sign ;;
     client) client ;;
     apply) apply ;;
+    export) export_host ;;
+    data) data ;;
     status) status ;;
     all) request && sign && client && apply ;;
     *) usage; exit 1 ;;

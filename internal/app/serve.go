@@ -182,7 +182,7 @@ func (a accountOIDC) Authenticate(ctx context.Context, token string, md map[stri
 // Authenticators resolves identities on the MCP and management planes.
 func Authenticators(cfg controlplane.Config, users *accounts.Store) (agent, management broker.AuthN) {
 	tokens := accounts.TokenAuth{Store: users}
-	agents := ingress.Chain{tokens, accounts.CertAuth{Store: users}}
+	agents := ingress.Chain{tokens}
 	people := ingress.Chain{tokens}
 	if o := cfg.OIDC; o != nil {
 		oidc := accountOIDC{inner: newOIDC(o), users: users}
@@ -223,6 +223,9 @@ func RunHTTP(
 		Admin: adminAPI{gw}, Server: server.MCP, Plans: gw.Desk(), Audit: sink, Ready: gw.Ready, Logger: logger,
 		UI: opts.UI, AuditSearch: AuditSearcher(gw.AuditLog, cfg.Audit.File), TrustedProxies: cfg.TrustedProxies,
 	}
+	if gw.TOTP != nil {
+		h.TOTP = gw.TOTP
+	}
 	if opts.UI {
 		logger.Info("management console enabled", "path", "/ui")
 		if h.UIAuth, err = consoleAuth(ctx, cfg, gw, sink, logger); err != nil {
@@ -250,13 +253,6 @@ func RunHTTP(
 			AuthorizationServers: []string{o.Issuer},
 			BearerMethods:        []string{"header"},
 			ResourceName:         "airlock",
-		}
-	}
-	if cfg.TLS != nil {
-		h.TLS = &ingress.TLSFiles{
-			CertFile:     cfg.TLS.CertFile,
-			KeyFile:      cfg.TLS.KeyFile,
-			ClientCAFile: cfg.TLS.ClientCAFile,
 		}
 	}
 	if h.AdminListen = cfg.AdminListen; h.AdminListen != "" {

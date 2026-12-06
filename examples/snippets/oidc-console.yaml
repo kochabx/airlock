@@ -1,6 +1,6 @@
 # airlock.yaml 片段：管理控制台 SSO 登录（serve --ui）。
 # 规则见 docs/configuration.md「管理控制台」。
-adminListen: 0.0.0.0:9443
+adminListen: 0.0.0.0:8081                          # 明文；HTTPS 由反向代理提供
 oidc:
   issuer: https://idp.example/realms/ops
   audience: airlock
@@ -8,7 +8,7 @@ oidc:
   ui:
     clientId: airlock-console                       # IdP 中的 Web 客户端
     clientSecret: "${AIRLOCK_UI_CLIENT_SECRET}"     # 可选；公共客户端可省略
-    redirectUrl: https://airlock.example:9443/ui/auth/callback   # 配了 adminListen 时指向管理端口
+    redirectUrl: https://console.airlock.example/ui/auth/callback   # 代理上控制台的 HTTPS 地址
     scopes: [profile]                               # 自动追加 openid
   groups:                                           # 必填：IdP 组 → 角色等授权
     sre-oncall: {roles: [sre, approver], tenant: platform, environments: [production], namespaces: [orders]}

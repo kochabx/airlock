@@ -3,7 +3,6 @@ upstreams:
   k8s:
     transport: http
     endpoint: https://kubernetes-mcp.mcp-system.svc.cluster.local:8080/mcp
-    caFile: /etc/airlock-trust/ca.crt
     timeoutSeconds: 30
     maxConcurrency: 16
     maxResponseBytes: 2097152

@@ -201,13 +201,6 @@ func TestOIDCAndCertificates(t *testing.T) {
 	if _, err := o.Authenticate(t.Context(), raw, nil); err == nil {
 		t.Fatal("alg=none accepted")
 	}
-	certs := Certificates{"agent-01": {Subject: "agent-01"}}
-	if p, err := (Chain{Tokens{}, certs}).Authenticate(t.Context(), "", map[string]string{"tls_common_name": "agent-01"}); err != nil || p.Subject != "agent-01" {
-		t.Fatalf("certificate identity rejected: %v", err)
-	}
-	if _, err := certs.Authenticate(t.Context(), "", map[string]string{"tls_common_name": "intruder"}); err == nil {
-		t.Fatal("unknown certificate accepted")
-	}
 }
 
 // TestToolSearch: with search on, tools/list carries only the always-listed

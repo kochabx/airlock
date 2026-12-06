@@ -27,10 +27,12 @@ Airlock ──mTLS──▶ Gateway（终止 TLS、校验 Airlock 客户端证�
 
 | 服务 | Chart 来源 | Service | Gateway 路径 | 默认权限 |
 |---|---|---|---|---|
-| Kubernetes MCP | `oci://ghcr.io/containers/charts/kubernetes-mcp-server`（项目官方） | `mcp-system/kubernetes-mcp:8080` | `/k8s/mcp` | MCP 自持 ServiceAccount 凭据，只读 orders 命名空间的 Pod 和事件 |
+| Kubernetes MCP | `oci://ghcr.io/containers/charts/kubernetes-mcp-server`（项目官方） | `mcp-system/kubernetes-mcp:8080` | `/k8s/mcp` | MCP 自持 ServiceAccount 凭据，只读全部命名空间的 Pod、事件、Pod 日志和命名空间列表 |
 | Grafana MCP | `grafana-community/grafana-mcp` 0.41.0 | `mcp-system/grafana-mcp:8000` | `/grafana/mcp` | 入口 Bearer 认证，只读指标查询 |
 | Acorn（可选） | [`kochabx/acorn` 仓库的 `charts/`](https://github.com/kochabx/acorn/tree/main/charts) | `acorn/acorn-acorn:8080` | `/acorn/mcp` | 入口 Bearer 认证，只读日志检索，结果脱敏 |
 | airlock | 本仓库 `charts/` | `airlock/airlock:8080` | — | 管理端隔离、两副本、加密 PostgreSQL、TLS Redis、工具审核 |
+
+上表的 airlock 一行是同集群部署。Airlock 也可以放在集群外主机（Caddy）或独立管理集群，三种方式的差别和 `certs.sh` 参数见 [部署方式](../../docs/deployment.md)。
 
 本仓库 `charts/` 只包含 Airlock 自己的 Chart。第三方 Chart 都从上游安装，本仓库不复制、封装或维护。
 
@@ -88,6 +90,8 @@ test "$(kubectl config current-context)" = "$EXPECTED_CONTEXT"
 | Airlock 客户端 CA | ConfigMap `mcp-gateway/airlock-client-ca`（键 `ca.crt`） | Gateway 用它校验调用方，只给 Airlock 签证书 |
 | Airlock 客户端证书 | Secret `airlock/airlock-mcp-client` | `CN=airlock`、用途 `clientAuth`，挂载到 `/etc/airlock-client/` |
 | 信任包 | Secret `airlock/airlock-trust` | `ca.crt`，包含签发 Gateway 证书的 CA，挂载到 `/etc/airlock-trust/` |
+
+后两行的 `airlock` 是 Airlock 所在的命名空间，用 `AIRLOCK_NAMESPACE` 修改。Airlock 在另一个集群时，用 `AIRLOCK_CONTEXT` 指定那个集群的 kubectl 上下文；Airlock 在集群外主机上时，设 `AIRLOCK_NAMESPACE=none`，再用 `certs.sh export` 导出这两份文件（见 [部署方式](../../docs/deployment.md)）。
 
 [certs.sh](certs.sh) 负责生成、签发、校验，并创建上表中的全部对象。它在 `.local/production/`（`CERT_DIR`）中工作，私钥只保存在这里，不输出到终端。运行前先确保 `ca.crt` 中已有 Redis、PostgreSQL 等 CA，脚本只会向其中追加，不会删除。
 
@@ -282,7 +286,7 @@ MCP 安装完成后，还要在 Airlock 中配置连接、声明允许导出的�
 
 - `.local/production/` 私有配置目录
 - 运行 Secret `airlock-runtime`
-- Airlock 自己的 TLS 证书和信任包
+- Airlock 的信任包 `airlock-trust`
 - PostgreSQL 和 Redis
 - 网关镜像
 
@@ -295,9 +299,6 @@ upstreams:
   k8s:
     transport: http
     endpoint: https://mcp.internal.example/k8s/mcp
-    caFile: /etc/airlock-trust/ca.crt
-    certFile: /etc/airlock-client/tls.crt
-    keyFile: /etc/airlock-client/tls.key
     timeoutSeconds: 30
     maxConcurrency: 16
     maxResponseBytes: 2097152
@@ -306,9 +307,6 @@ upstreams:
     transport: http
     endpoint: https://mcp.internal.example/grafana/mcp
     secret: "${GRAFANA_MCP_TOKEN}"
-    caFile: /etc/airlock-trust/ca.crt
-    certFile: /etc/airlock-client/tls.crt
-    keyFile: /etc/airlock-client/tls.key
     timeoutSeconds: 30
     maxConcurrency: 8
     maxResponseBytes: 2097152
@@ -322,9 +320,6 @@ upstreams:
     transport: http
     endpoint: https://mcp.internal.example/acorn/mcp
     secret: "${ACORN_MCP_TOKEN}"
-    caFile: /etc/airlock-trust/ca.crt
-    certFile: /etc/airlock-client/tls.crt
-    keyFile: /etc/airlock-client/tls.key
     timeoutSeconds: 30
     maxConcurrency: 8
     maxResponseBytes: 2097152
@@ -332,8 +327,7 @@ upstreams:
 ```
 
 - `endpoint` 的路径对应 [routes.yaml](gateway/routes.yaml) 和 [acorn/httproute.yaml](acorn/httproute.yaml) 中的前缀。主机名必须与 Gateway 证书的 SAN 一致。
-- `caFile` 校验 Gateway 证书，`certFile` 和 `keyFile` 是出示给 Gateway 的客户端证书。[Airlock Helm values](../../examples/production/helm/airlock-values.yaml) 已把 `airlock-trust` 挂到 `/etc/airlock-trust/`，把 `airlock-mcp-client` 挂到 `/etc/airlock-client/`。
-- [生产主配置](../../examples/production/airlock.yaml) 打开了 `tls.requireDownstreamMtls: true`，任何非本机 upstream 漏配客户端证书都会导致加载失败。
+- 上游里不写证书文件：它们来自 [生产主配置](../../examples/production/airlock.yaml) 的 `tls`（`caFile` 校验 Gateway 证书，`certFile`/`keyFile` 是出示给 Gateway 的客户端证书），所有 `https://` 上游默认共用。某个上游需要别的证书时，在它下面单独写 `caFile`/`certFile`/`keyFile`。[Airlock Helm values](../../examples/production/helm/airlock-values.yaml) 已把 `airlock-trust` 挂到 `/etc/airlock-trust/`，把 `airlock-mcp-client` 挂到 `/etc/airlock-client/`。
 - `secret` 是 MCP 自己的入口令牌，与 mTLS 互不替代，见 [5.3](#53-bearer-令牌)。
 
 ### 4.2 配置工具导出
@@ -342,24 +336,59 @@ upstreams:
 
 ```yaml
 # Only explicitly named tools enter review. New tools are never implicitly read-only.
-rules:
-  - upstream: k8s
-    match: [pods_list_in_namespace, pods_get, events_list]
+# Explicit tools take precedence over rules with the same exposed name; use
+# them when the description must tell the agent which tool to pick.
+tools:
+  - name: k8s.pods_log
+    upstream: k8s
+    tool: pods_log
+    description: >-
+      读取 Pod 容器的 console 日志（stdout/stderr，等同 kubectl logs）。查看某个现存 Pod
+      的最新日志、报错或启动输出时首选此工具；容器重启过、要看上一次退出前的日志时设
+      previous=true。Pod 已删除、需要按时间范围或关键字检索历史日志文件时改用
+      acorn.search_content。Read a pod container's console logs (kubectl logs); first choice
+      for the latest output of an existing pod.
     access: read
     scope: namespace
-    roles: [observer, sre]
-    paramLocks: {namespace: orders}
+    roles: [observer]
+    aliases: ["Pod 日志", "console 日志", "容器日志", "kubectl logs"]
+    keywords: ["logs", "stdout", "stderr", "最新日志", "报错"]
     timeoutSeconds: 20
     retries: 1
     concurrency: 8
     ratePerSecond: 5
     maxBytes: 262144
-    maxLines: 300
+    maxLines: 500
+    inputSchema:
+      type: object
+      additionalProperties: false
+      properties:
+        namespace: {type: string, minLength: 1}
+        name: {type: string, minLength: 1, description: Pod 名称}
+        container: {type: string, minLength: 1, description: 容器名；Pod 有多个容器时填写}
+        tail: {type: integer, minimum: 1, maximum: 500, description: 从末尾读取的行数，默认 100}
+        previous: {type: boolean, description: 读取上一次已退出容器的日志}
+      required: [namespace, name]
+rules:
+  # All namespaces: scope namespace still applies each account's namespace
+  # grants ("*" or none means all), so one account can be narrowed later.
+  - upstream: k8s
+    match: [namespaces_list, pods_list, pods_list_in_namespace, pods_get, events_list]
+    access: read
+    scope: namespace
+    roles: [observer]
+    <<: &readLimits
+      timeoutSeconds: 20
+      retries: 1
+      maxBytes: 262144
+      maxLines: 300
+    concurrency: 8
+    ratePerSecond: 5
   - upstream: grafana
     match: [list_datasources]
     access: read
     scope: upstream
-    roles: [observer, sre]
+    roles: [observer]
     timeoutSeconds: 20
     retries: 1
     concurrency: 4
@@ -370,14 +399,11 @@ rules:
     match: [query_prometheus]
     access: read
     scope: upstream
-    roles: [observer, sre]
+    roles: [observer]
     canonical: {kind: promql, arg: expr}
-    timeoutSeconds: 20
-    retries: 1
+    <<: *readLimits
     concurrency: 4
     ratePerSecond: 2
-    maxBytes: 262144
-    maxLines: 300
 ```
 
 部署了 Acorn 时，在 `rules:` 下追加只读检索工具。`match` 以所部署版本 `tools/list` 实际返回的工具名为准：
@@ -387,7 +413,9 @@ rules:
     match: [search_content]
     access: read
     scope: upstream
-    roles: [observer, sre]
+    roles: [observer]
+    aliases: ["日志检索", "历史日志", "归档日志"]
+    keywords: ["log files", "archive", "按时间查日志", "关键字搜索"]
     timeoutSeconds: 20
     retries: 1
     concurrency: 4
@@ -396,9 +424,22 @@ rules:
     maxLines: 300
 ```
 
+**让 Agent 选对日志工具。** 模型按工具描述选工具，所以要在描述里写清两个日志工具的分工：
+
+| 需求 | 工具 | 原因 |
+|---|---|---|
+| 某个现存 Pod 的最新日志、报错、启动输出 | `k8s.pods_log` | 直接读容器的 stdout/stderr，等同 `kubectl logs` |
+| 容器重启过，要看上次退出前的日志 | `k8s.pods_log`，`previous=true` | Kubernetes 只保留上一次容器的日志 |
+| Pod 已删除、按时间范围或关键字查历史、跨节点搜索 | `acorn.search_content` | 检索节点上的日志文件和 S3 归档 |
+
+- 规则导出的工具沿用上游描述，不能改写。`k8s.pods_log` 因此用显式 `tools:` 声明，自定义 `description` 写明"查现存 Pod 最新日志时首选"，以及什么时候改用 Acorn。显式声明要自带 `inputSchema`，和规则同名时显式声明优先。
+- `aliases` 和 `keywords` 只在 `agent.discovery.mode: search` 时用于 `gateway.search_tools` 的中英文召回；`full` 模式下模型直接读描述，可以不配。
+- `pods_log` 需要 RBAC 中的 `pods/log` 读权限，[kubernetes/rbac.yaml](kubernetes/rbac.yaml) 已包含。日志内容同样经过 Airlock 的出口治理（脱敏、注入检测、`maxLines` 截断）。
+- 默认放开全部命名空间：RBAC 是集群级只读，导出规则不锁命名空间。`scope: namespace` 仍按账户的命名空间授权过滤，账户授权为 `*`（或不设）时可访问全部命名空间；只给某个账户授权部分命名空间时，它只能查这些命名空间，且不能调用不带命名空间的 `pods_list`、`namespaces_list`。
+
 - `upstream` 必须对应 upstream 配置中的键。没有被任何规则匹配的工具不会暴露。
-- 审核通过后，工具的默认名称为 `<upstream>.<工具名>`，例如 `k8s.pods_get`、`grafana.query_prometheus`、`acorn.search_content`。
-- `roles` 限定调用方角色。`paramLocks` 把 Kubernetes 命名空间固定为 `orders`。
+- 规则导出的工具审核通过后，默认名称为 `<upstream>.<工具名>`，例如 `k8s.pods_get`、`grafana.query_prometheus`、`acorn.search_content`；显式声明的工具使用 `name` 字段。
+- `roles` 限定调用方角色。要把某个工具固定在一个命名空间，可以在规则上加 `paramLocks: {namespace: <名称>}`，并把 RBAC 收窄为对应命名空间的 Role。
 - PromQL 校验不提供后端数据的租户隔离，数据范围仍需由 Prometheus 后端保证。Acorn 的来源范围由 `API_TOKEN_AI` 的 `allowedSources` 决定，脱敏由 Acorn 的 `query.redact` 完成。
 
 ### 4.3 主配置引用
@@ -407,7 +448,9 @@ rules:
 
 ```yaml
 tls:
-  requireDownstreamMtls: true
+  caFile: /etc/airlock-trust/ca.crt
+  certFile: /etc/airlock-client/tls.crt
+  keyFile: /etc/airlock-client/tls.key
 upstreamsFile: upstreams.yaml
 exportsFile: exports.yaml
 ```
@@ -431,7 +474,7 @@ helm upgrade --install airlock ./charts \
   --values "$SITE_DIR/airlock-values.yaml" \
   --set-string image.repository="$AIRLOCK_IMAGE_REPOSITORY" \
   --set-string image.tag="$AIRLOCK_IMAGE_TAG" \
-  --set replicaCount=2 --set serverTls.enabled=true \
+  --set replicaCount=2 \
   --set autoscaling.enabled=false --set ingress.enabled=false \
   --set controlPlane.enabled=false \
   --set-string existingSecret=airlock-runtime \
@@ -459,14 +502,15 @@ kubectl -n airlock exec deployment/airlock -- \
 
 1. **初始化**：首次安装时，按 [初始化步骤](../../examples/production/README.md#5-首次初始化与验收) 建立管理员并绑定 TOTP。首次执行 `check` 时，可能提示尚未初始化或有待审核项；完成初始化和审核后再检查一次。
 2. **审核工具**：在控制台的「工具审核」中检查名称、描述和 Schema 后批准；也可以在网关 Pod 内逐项执行 `airlock exports approve -c /etc/airlock/airlock.yaml <工具ID>`。生产环境使用持久审批库，规则匹配不等于已获准暴露。
-3. **签发 Agent 凭据**：为 Agent 创建独立账户，授予 `observer` 或 `sre` 角色，以及 `production` 环境和 `orders` 命名空间的权限，然后签发它的 API Token。
+3. **签发 Agent 凭据**：为 Agent 创建独立账户，授予 `observer` 或 `sre` 角色、`production` 环境，命名空间设为 `*`（全部）或按需列出，然后签发它的 API Token。
 4. **连接**：客户端使用 Streamable HTTP 地址 `https://airlock.airlock.svc.cluster.local:8080/mcp`，请求头为 `Authorization: Bearer <该账户的 API Token>`，并信任入口 CA。集群外的客户端需要配置实际可达、受控的 TLS 入口。
 5. **验收**：从 Agent 实际调用以下工具：
-   - `k8s.pods_list_in_namespace`
+   - `k8s.pods_list`，例如"看下现在有哪些 Pod"
+   - `k8s.pods_log`，例如"看下某个 Pod 的最新日志"，确认 Agent 直接选了这个工具
    - `grafana.query_prometheus`，例如 `up{job="你的实际job"}`
    - 部署了 Acorn 时，调用 `acorn.search_content`
 
-   确认以下三点：允许范围内的调用成功；访问其他命名空间被拒绝；Secret、exec 和写工具不可见。
+   确认以下几点：各命名空间的查询都能成功；Secret、exec 和写工具不可见；如果某个账户只授权了部分命名空间，它访问其他命名空间会被拒绝。
 6. **验证 mTLS 拒绝陌生调用方**：在集群内用一个不带客户端证书的 Pod 访问 Gateway，预期 TLS 握手失败（curl 报 SSL 错误，没有状态码）；再直接访问 MCP 的 Service，预期被 NetworkPolicy 拦截而超时：
 
    ```bash
@@ -552,7 +596,7 @@ Grafana MCP 和 Acorn 自己还会校验入口令牌，这和 Gateway 的 mTLS �
 
 **RBAC**
 
-- [kubernetes/rbac.yaml](kubernetes/rbac.yaml) 为 Kubernetes MCP 使用的 `mcp-system:k8s-ro` 授予 orders 命名空间中 Pod 和事件的读取权限。MCP 挂载会自动轮换的 ServiceAccount Token，并通过 kubeconfig 的 tokenFile 读取。
+- [kubernetes/rbac.yaml](kubernetes/rbac.yaml) 为 Kubernetes MCP 使用的 `mcp-system:k8s-ro` 授予集群级只读权限：Pod、事件、Pod 日志（`pods/log`）和命名空间列表，不含 Secret、exec 和写操作。MCP 挂载会自动轮换的 ServiceAccount Token，并通过 kubeconfig 的 tokenFile 读取。
 - Airlock 使用独立的身份，没有任何集群权限。
 - 写操作需要独立的 MCP 实例和写身份，并单独配置 upstream、审批和工具规则。
 

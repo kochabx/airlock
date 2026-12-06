@@ -11,6 +11,8 @@ airlock 是面向运维场景的通用 MCP 安全网关。任何标准 MCP 客�
 | [docs/configuration.md](docs/configuration.md) | 配置与运行规范：upstream、能力暴露与工具审核、身份、策略、审批、出口、审计、控制台、运维命令、部署 |
 | [docs/architecture.md](docs/architecture.md) | 设计原则、数据面管道、包与依赖、信任边界、已知边界 |
 | [docs/plugins.md](docs/plugins.md) | 插件安装、签名、升级与卸载 |
+| [docs/deployment.md](docs/deployment.md) | 三种部署方式：同集群独立命名空间、集群外主机 + Caddy（[deploy/airlock-host](deploy/airlock-host/README.md)）、独立管理集群 |
+| [deploy/airlock-deps/README.md](deploy/airlock-deps/README.md) | PostgreSQL 与 Redis：Chart 内置开关（官方镜像、只允许 TLS 连接）或外部数据库 |
 | [deploy/mcp-servers/README.md](deploy/mcp-servers/README.md) | Kubernetes、Grafana MCP 的 Helm 部署与可选 EKS MCP 接入 |
 | [docs/benchmark.md](docs/benchmark.md) | 性能基线 |
 | [api/openapi.yaml](api/openapi.yaml) | 审批、JIT 与管理接口 |
@@ -22,7 +24,7 @@ airlock 是面向运维场景的通用 MCP 安全网关。任何标准 MCP 客�
 
 准备私有配置、镜像、数据库连接与证书后，按指南直接执行 `helm upgrade --install airlock ./charts --set ...`。第三方 MCP 的安装命令在 [MCP 安装 README](deploy/mcp-servers/README.md)，直接使用上游 Chart 和 `--set` 参数，本仓库只维护 airlock 的 Chart。
 
-默认只允许 orders 命名空间的 Pod/事件查询与 PromQL 查询。初始化管理员、绑定 TOTP 并审核下游工具描述后，才能接入 Agent。写操作需单独启用，不能将未分类的新工具自动视为只读。
+默认只开放只读的 Pod、事件、日志查询和 PromQL 查询，可见的命名空间由每个账户的授权决定。初始化管理员、绑定 TOTP 并审核下游工具描述后，才能接入 Agent。写操作需单独启用，不能将未分类的新工具自动视为只读。
 
 生产配置中的 Kubernetes 接入：
 
@@ -40,7 +42,7 @@ rules:
     match: [pods_list_in_namespace, pods_get, events_list]
     access: read
     scope: namespace
-    roles: [observer, sre]
+    roles: [observer]
     paramLocks: {namespace: orders}
 ```
 

@@ -64,10 +64,6 @@ func Open(ctx context.Context, db *sqldb.DB, sealer Sealer) (*Store, error) {
 			updated_unix BIGINT NOT NULL
 		)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS airlock_users_lark ON airlock_users (lark_open_id) WHERE lark_open_id <> ''`,
-		`CREATE TABLE IF NOT EXISTS airlock_user_certs (
-			common_name TEXT PRIMARY KEY,
-			username TEXT NOT NULL
-		)`,
 		`CREATE TABLE IF NOT EXISTS airlock_api_tokens (
 			id TEXT PRIMARY KEY,
 			owner TEXT NOT NULL,
@@ -190,26 +186,6 @@ func (s *Store) ByLarkOpenID(ctx context.Context, openID string) (User, error) {
 	return r.User, err
 }
 
-// ByCertCN returns the user a verified client certificate maps to.
-func (s *Store) ByCertCN(ctx context.Context, cn string) (User, error) {
-	if cn == "" {
-		return User{}, broker.ErrAccountNotFound
-	}
-	ctx, cancel := ctxTimeout(ctx)
-	defer cancel()
-	var name string
-	err := s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT username FROM airlock_user_certs WHERE common_name = $1`), cn).
-		Scan(&name)
-	if errors.Is(err, sql.ErrNoRows) {
-		return User{}, broker.ErrAccountNotFound
-	}
-	if err != nil {
-		return User{}, err
-	}
-	r, err := s.load(ctx, s.db, `username = $1`, name)
-	return r.User, err
-}
-
 // List returns every user, sorted by name.
 func (s *Store) List(ctx context.Context) ([]User, error) {
 	ctx, cancel := ctxTimeout(ctx)
@@ -299,39 +275,15 @@ func (s *Store) insert(ctx context.Context, tx *sql.Tx, username, source, hash s
 	_, err = tx.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_users (`+userColumns+`, lark_open_id)
 		VALUES ($1, $2, $3, $4, '', $5, 0, $6, 1, $7, $8, $9)`),
 		username, source, kind, hash, string(doc), bit(mustChange), now.UnixNano(), now.UnixNano(), p.LarkOpenID)
-	if err != nil {
-		return err
-	}
-	return s.writeCerts(ctx, tx, username, p.CertCNs)
+	return err
 }
 
-// checkUnique refuses a Lark open_id or certificate CN another user holds.
+// checkUnique refuses a Lark open_id another user holds.
 func (s *Store) checkUnique(ctx context.Context, tx *sql.Tx, username string, p Profile) error {
 	if p.LarkOpenID != "" {
 		other, err := s.load(ctx, tx, `lark_open_id = $1`, p.LarkOpenID)
 		if err == nil && other.Username != username {
 			return fmt.Errorf("%w: larkOpenId", broker.ErrAccountValueInUse)
-		}
-	}
-	for _, cn := range p.CertCNs {
-		var owner string
-		err := tx.QueryRowContext(ctx, s.db.Rebind(`SELECT username FROM airlock_user_certs WHERE common_name = $1`), cn).
-			Scan(&owner)
-		if err == nil && owner != username {
-			return fmt.Errorf("%w: certificate %s", broker.ErrAccountValueInUse, cn)
-		}
-	}
-	return nil
-}
-
-func (s *Store) writeCerts(ctx context.Context, tx *sql.Tx, username string, cns []string) error {
-	if _, err := tx.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_user_certs WHERE username = $1`), username); err != nil {
-		return err
-	}
-	for _, cn := range cns {
-		if _, err := tx.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_user_certs (common_name, username) VALUES ($1, $2)`),
-			cn, username); err != nil {
-			return fmt.Errorf("%w: certificate %s", broker.ErrAccountValueInUse, cn)
 		}
 	}
 	return nil
@@ -375,8 +327,8 @@ func checkServiceProfile(p Profile) error {
 		return fmt.Errorf("%w: a service account needs at least one tool role (declared by roles: on export rules)", broker.ErrAccountInvalid)
 	case len(p.Environments) == 0:
 		return fmt.Errorf("%w: a service account needs at least one environment", broker.ErrAccountInvalid)
-	case len(p.CertCNs) != 0 || p.LarkOpenID != "":
-		return fmt.Errorf("%w: service accounts take no certificate CNs or Lark open_id", broker.ErrAccountInvalid)
+	case p.LarkOpenID != "":
+		return fmt.Errorf("%w: service accounts take no Lark open_id", broker.ErrAccountInvalid)
 	}
 	for _, role := range p.Roles {
 		if broker.IsStaffRole(role) {
@@ -416,7 +368,7 @@ func (s *Store) CreateService(ctx context.Context, username string, p Profile, d
 
 // Update replaces a user's profile and disabled flag. For OIDC users the
 // grants (roles, tenant, environments, namespaces) come from oidc.groups at
-// each login, so only certificates, the Lark open_id and disabled change.
+// each login, so only the Lark open_id and disabled change.
 func (s *Store) Update(ctx context.Context, username string, p Profile, disabled bool) (User, error) {
 	if !validProfile(p) {
 		return User{}, broker.ErrAccountInvalid
@@ -460,9 +412,6 @@ func (s *Store) Delete(ctx context.Context, username string) error {
 	if n == 0 {
 		return broker.ErrAccountNotFound
 	}
-	if _, err := tx.ExecContext(ctx, s.db.Rebind("DELETE FROM airlock_user_certs WHERE username = $1"), username); err != nil {
-		return err
-	}
 	if _, err := tx.ExecContext(ctx, s.db.Rebind("DELETE FROM airlock_api_tokens WHERE owner = $1"), username); err != nil {
 		return err
 	}
@@ -486,7 +435,6 @@ func (s *Store) mutate(ctx context.Context, username string, change func(*row) e
 	if err != nil {
 		return User{}, err
 	}
-	certs := strings.Join(r.CertCNs, "\x00")
 	if err := change(&r); err != nil {
 		return User{}, err
 	}
@@ -503,11 +451,6 @@ func (s *Store) mutate(ctx context.Context, username string, change func(*row) e
 		s.now().UnixNano(), username)
 	if err != nil {
 		return User{}, err
-	}
-	if strings.Join(r.CertCNs, "\x00") != certs {
-		if err := s.writeCerts(ctx, tx, username, r.CertCNs); err != nil {
-			return User{}, err
-		}
 	}
 	if err := tx.Commit(); err != nil {
 		return User{}, err
@@ -685,7 +628,7 @@ func (s *Store) UpsertOIDC(ctx context.Context, username string, grants Profile)
 		return User{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	grants.CertCNs, grants.LarkOpenID = nil, ""
+	grants.LarkOpenID = ""
 	if err := s.insert(ctx, tx, username, SourceOIDC, "", broker.AccountKindUser, grants, false, s.now()); err != nil {
 		return User{}, err
 	}

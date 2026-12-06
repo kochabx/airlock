@@ -54,19 +54,6 @@ func (t Tokens) Authenticate(_ context.Context, rawToken string, _ map[string]st
 	return found, nil
 }
 
-// Certificates maps verified client certificate common names to principals.
-// The TLS layer has already verified the chain against the client CA.
-type Certificates map[string]broker.Principal
-
-func (c Certificates) Authenticate(_ context.Context, _ string, md map[string]string) (broker.Principal, error) {
-	cn := md["tls_common_name"]
-	principal, ok := c[cn]
-	if cn == "" || !ok {
-		return broker.Principal{}, ErrUnauthenticated
-	}
-	return principal, nil
-}
-
 // Chain tries each authenticator in order.
 type Chain []broker.AuthN
 

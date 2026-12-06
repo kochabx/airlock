@@ -13,7 +13,7 @@
 ## Upstream
 
 - 只有两种下游：`transport: stdio`（网关拉起子进程）和 `transport: http`（Streamable HTTP）。网关不内置原生驱动，Kubernetes、SSH、数据库、云 API、作业平台（如 AWX）都通过各自的 MCP Server 接入，资源级权限由下游自己的最小权限身份兜底。
-- 远程 MCP 支持 HTTPS、Bearer、指定认证 header、附加 CA 和出站 mTLS（`caFile`、`certFile`、`keyFile`）。证书文件变化后在下一次握手自动重载。`tls.requireDownstreamTls` 让非本机的 `http://` 下游成为加载错误，`tls.requireDownstreamMtls` 还要求非本机下游配客户端证书；`127.0.0.1`、`localhost` 不受约束。不支持 mTLS 的社区 MCP Server 可套 [deploy/mtls-sidecar](../deploy/mtls-sidecar/README.md)。
+- 远程 MCP 支持 HTTPS、Bearer、指定认证 header、附加 CA 和出站 mTLS（`caFile`、`certFile`、`keyFile`）。证书文件变化后在下一次握手自动重载。`airlock.yaml` 的 `tls`（`caFile`、`certFile`、`keyFile`）是访问 MCP 的默认 TLS：`https://` 上游如果三项都没写，就整体沿用它；写了任何一项则只用自己的，不与默认值混用；`http://` 和 stdio 上游不受影响。配了就加密，没配就按 `endpoint` 走，没有强制开关。`tls.caFile` 也是 `storage.redis`（`tls: true` 且没写 `caFile` 时）的默认 CA；客户端证书不会用于 Redis。`tls` 与网关自己的 HTTPS 无关：网关只监听明文 HTTP，HTTPS 由 Ingress 或 Caddy 等反向代理提供，见 [部署方式](deployment.md)。不支持 mTLS 的 MCP Server 统一放在 [mTLS Gateway](../deploy/mcp-servers/README.md) 后面，由 Gateway 终止 mTLS。
 - 读调用合并：同一主体、租户、凭据、参数完全相同的只读调用若同时进行，只向下游发一次请求；规则或工具上设 `cacheSeconds`（仅读工具，最大 300）后，结果在这段时间内复用。合并发生在出口之后，每次调用仍单独脱敏、裁剪和审计；写操作、计划执行和失败结果不缓存。
 - 执行控制：`timeoutSeconds`、`retries`（仅读工具）、`concurrency`、`ratePerSecond`、`maxResponseBytes`（默认 16 MiB）、`circuitBreaker`（默认 5 次失败 / 打开 30 秒 / 半开 1 次试探）。崩溃或超时使当前会话失效，按退避重连；超时会终止本地子进程。
 - stdio 子进程环境变量清空，可配 `sandbox`（命名空间、rlimit、seccomp、`wrapper` 如 bwrap）。
@@ -73,14 +73,14 @@
 ## 身份与接入
 
 - **stdio**：使用配置中的固定身份，适合同机开发或由 MCP 客户端启动的专用进程。stdout 专用于 MCP 协议。
-- **HTTP**：`/mcp` 走 Streamable HTTP，接受账户签发的 API Token、`oidc` JWT，或经 `tls.clientCaFile` 验证且 CN 已绑定到账户的客户端证书。`tools/list` 只返回调用者可见的工具。`GET /healthz` 检查进程，`GET /readyz` 探测已连接的下游。
+- **HTTP**：`/mcp` 走 Streamable HTTP，接受账户签发的 API Token 或 `oidc` JWT。`tools/list` 只返回调用者可见的工具。`GET /healthz` 检查进程，`GET /readyz` 探测已连接的下游。
 - **OIDC 声明映射**：`subjectClaim`、`agentClaim`、`tenantClaim`、`rolesClaim`、`environmentsClaim`、`groupsClaim` 都可写点分路径读取嵌套 Claim（如 `realm_access.roles`、`resource_access.airlock.roles`），取值可以是字符串数组或空格分隔的字符串，无需改造 IdP。
 - **群组授权（`oidc.groups`）**：`groupsClaim`（默认 `groups`）给出调用方所在的 IdP 群组，`groups` 以群组名为键声明 `{roles, tenant, environments, namespaces}`。命中多个群组时 `roles`、`environments`、`namespaces` 去重取并集（任一组含 `"*"` 即不限命名空间），`tenant` 优先取 Token 自身的租户 Claim，否则取按 Token 中群组顺序首个命中的非空值。配置了 `groups` 时，未命中任何群组且 Token 本身不带角色的调用方按未认证拒绝（401，Fail-Closed，零工具可见）；不按空角色放行，因为未设 `roles` 的工具对任何已认证主体可见。
 - **`scope`**：工具或规则上的 `scope` 默认 `upstream`，表示资源范围由下游凭据兜底，Grafana、数据库、作业平台等没有命名空间的下游无需配置；只有参数里带命名空间的工具（如 Kubernetes）才写 `scope: namespace`。
 - **命名空间隔离**：调用方的 `allowedNamespaces`（来自账户资料或 `oidc.groups`）进入 `broker.Principal` 与 OPA `input.allowedNamespaces`。对 `scope: namespace` 的工具，名单非空且不含 `"*"` 时（为空或含 `"*"` 表示不限），内置策略要求目标命名空间（优先取规范化结果，否则取 `args.namespace`）在名单内，否则拒绝（`namespace_not_allowed`）。不同业务组可共用同一个工具名（如 `k8s.pods_log`），无需按组复制工具或手写 Rego。
 - **授权发现（RFC 9728）**：配置 `oidc.resource`（`/mcp` 对外的 https URL，如 `https://airlock.example/mcp`）后，网关在 `/.well-known/oauth-protected-resource/mcp`（及不带路径的 `/.well-known/oauth-protected-resource`）发布受保护资源元数据，授权服务器为 `oidc.issuer`；`/mcp` 返回 401 时 `WWW-Authenticate` 带 `resource_metadata`，按 MCP 授权规范实现的客户端可以自动发现登录入口。网关只做资源服务器；JWT 仍按 `oidc.audience` 校验，通常把它设为与 `resource` 相同。
 - **按需发现工具**：`agent.discovery.mode: search` 时，`tools/list` 只列出 `alwaysList` 匹配的工具和网关元工具，其余工具由 Agent 用 `gateway.search_tools`（按名称、别名和关键词检索，只返回调用者可用的工具及其 Schema，命中的工具随后出现在该会话的列表中）查找，再用 `gateway.call_tool {name, arguments}` 调用。代理调用以真实工具名走完整管道，鉴权、策略、审批和审计与直接调用相同；未列出的工具仍可直接按名调用。默认 `mode: full` 直接列出全部可见工具；只有可见工具很多、需要节省上下文时才用 search，它会让每个新工具多一轮模型推理。详见下文 [Agent 调用设置](#agent-调用设置)。
-- **端口隔离**：`adminListen`（或 `AIRLOCK_ADMIN_LISTEN`）把管理面（`/approvals`、`/grants`、`/access`、`/admin`、`/ui`）挪到独立监听，`listen` 只剩 `/mcp`、`/healthz`、`/readyz`；两边互访对方路由返回 404。两个端口共用 `tls` 证书，一起启停。`adminListen` 不能与 `listen`、`metrics.listen` 冲突。不配置时共用一个端口；生产环境或非本机监听时，启用了账户存储或 OIDC 而未配 `adminListen`，`airlock check` 告警。建议：开发 `127.0.0.1:8080` + `127.0.0.1:8081`，生产 `0.0.0.0:8443` + `0.0.0.0:9443`，指标 `9464`。
+- **端口隔离**：`adminListen`（或 `AIRLOCK_ADMIN_LISTEN`）把管理面（`/approvals`、`/grants`、`/access`、`/admin`、`/ui`）挪到独立监听，`listen` 只剩 `/mcp`、`/healthz`、`/readyz`；两边互访对方路由返回 404，两个端口一起启停。`adminListen` 不能与 `listen`、`metrics.listen` 冲突。不配置时共用一个端口；生产环境或非本机监听时，启用了账户存储或 OIDC 而未配 `adminListen`，`airlock check` 告警。建议：开发 `127.0.0.1:8080` + `127.0.0.1:8081`，生产 `0.0.0.0:8080` + `0.0.0.0:8081`（只对反向代理和受控网络开放，HTTPS 由代理提供），指标 `9464`。
 - **反向代理（`trustedProxies`）**：可信反向代理的地址或 CIDR 列表。只有来自这些地址的请求，网关才采信 `X-Forwarded-For` 作为客户端地址（用于登录、初始化的按地址限流）；默认为空，即不信任任何代理，按 TCP 对端地址计算，防止客户端伪造来源绕过限流。部署在 Ingress、负载均衡后面时填上它们的网段，如 `[10.0.0.0/8]`。
 - **假名会话**：无状态 HTTP 模式下，`/mcp` 请求可带 `X-Airlock-Session: <8 到 128 位，[A-Za-z0-9._-]>` 让多次请求的假名保持一致；会话按调用主体隔离，不带时每个请求独立。
 
@@ -118,6 +118,8 @@
 
 审批人从账户完成 TOTP 绑定后，批准和破窗请求必须带 `totp`。RFC 6238（HMAC-SHA1、6 位、30 秒），允许前后各偏一步。同一审批人同一时间步的验证码只能用一次，多副本经 Redis 共享。失败返回 `403 totp_invalid`，审计记 `totp_rejected`（不记验证码）。
 
+**重置他人账户**：管理员在控制台「用户」页可以重置其他用户的密码或 TOTP，每次都要输入**管理员自己**当前的 TOTP 验证码（`POST /admin/users/<用户名>/reset-password` 与 `reset-totp`，请求体 `{"totp":"123456"}`；验证码一次有效）。验证码缺失或错误返回 403 `totp_invalid`，并记一条拒绝审计（`totp_rejected`）。这样仅凭泄露的会话 Cookie 或 API Token 无法重置审批人、接管其账户。这两个接口拒绝重置当前登录的账户（409）：管理员在「账户」页用旧密码修改自己的密码，丢失 TOTP 时用下面的 CLI 恢复。
+
 **管理员恢复**：唯一的管理员忘记密码或丢失 TOTP 设备时，在能读取网关配置和审批库的机器上执行 `airlock account reset-password <用户名>`（打印临时密码，下次登录必须修改）或 `airlock account reset-totp <用户名>`（下次登录重新绑定）。两者都直接写审批库、立即结束该用户所有会话，并先写审计（`account_reset_password` / `account_reset_totp`，主体 `cli:$USER`），审计写入失败则不做任何修改。信任前提与 `setupToken` 相同：能访问服务器配置和数据库的人。SSO 用户的密码在身份提供方修改，服务账户不登录控制台。
 
 ### 限时提权窗口（JIT）
@@ -150,8 +152,7 @@ storage:
   redis:
     address: redis.airlock-data.svc.cluster.local:6379
     password: "${AIRLOCK_REDIS_PASSWORD}"
-    tls: true                       # 另有 caFile / certFile / keyFile（mTLS）
-    caFile: /etc/airlock-trust/ca.crt
+    tls: true                       # caFile 默认沿用顶层 tls.caFile；另可配 certFile / keyFile（mTLS）
 ```
 
 `postgres` 必须同时配置 `postgres` 和 `redis`；`sqlite` / `memory` 不允许出现二者，`postgres` 不允许 `path`，避免「以为共享其实各存一份」。Helm Chart 在副本数大于 1 或开启 HPA 时要求 `mode: postgres`。
@@ -189,7 +190,6 @@ approval:
 
 审批人登录 Airlock 后打开链接，按计划的环境、角色及会签要求输入自己的 TOTP。获批的服务账户计划自动执行，网关定期拾取仍处于已批准状态的计划。Agent 用 `gateway.plan_status` 查看结果。普通用户继续遵循原有 `autoExecute` 和 `alwaysReviewSubjects` 设置。
 
-
 ## 管理控制台（`serve --ui`）
 
 默认不提供 Web 界面。`--ui` 在 HTTP 模式下挂载 `/ui`：编译进二进制的原生 HTML/CSS/JS，无构建步骤、无外部资源；不开启时 `/ui` 返回 404。
@@ -224,13 +224,11 @@ Upstream 插件、Pack 和进程外 gRPC Hook 的安装、签名与 CLI 见 [plu
 推荐按 [生产快速部署](../examples/production/README.md) 安装，配置文件、Helm values、Secret 创建与身份投射均有完整示例。默认部署 airlock、Kubernetes MCP 和 Grafana MCP，不依赖 Vault、OIDC、飞书或签名 Bundle 服务。
 
 - 网关两副本必须共享 PostgreSQL 和 Redis，账户/工具审核/审批记录使用 PostgreSQL；配置共享的 `AIRLOCK_PLANS_KEY` 和 `AIRLOCK_CONSOLE_SESSION_KEY`。默认不开 HPA；数据库、Redis 的高可用、备份恢复与 TLS 由现有平台提供。
-- 所有监听与下游启用 TLS，证书和 trust bundle 通过 Secret / ConfigMap 挂载。Chart 的 `serverTls.enabled` 只控制探针协议，必须与 `config.airlock.yaml` 的 `tls` 配置和实际证书挂载一致。
-- Kubernetes 读取身份限制在 orders 命名空间；网关通过专用 ServiceAccount 的投射 Token 调用 TokenRequest，MCP Pod 不挂载任何集群凭据。写权限通过独立清单和配置显式启用。
+- 网关只监听明文 HTTP，Agent 和控制台的 HTTPS 由 Ingress（`ingress.tlsSecret`）或集群外的 Caddy 提供；8080/8081 只对代理和受控网络开放，由 NetworkPolicy 限制。到 MCP、PostgreSQL、Redis 的连接使用 TLS，证书和 trust bundle 通过 Secret 挂载。
+- Kubernetes MCP 使用专用 ServiceAccount `mcp-system:k8s-ro`，只有 Pod、事件、Pod 日志和命名空间的只读权限，Token 自动轮换；可见的命名空间由 `exports.yaml` 的规则再收窄。写权限通过独立清单和配置显式启用。
 - 管理端口 8081 仅允许受控运维网络，Agent 端口 8080 仅允许接入命名空间；不要将两者同时公开。初始化时选择一个具体 Pod，使用同一 Pod 日志里的 setup token 并端口转发到该 Pod，避免多副本令牌不一致。
 - 日志通过 stderr 接入持久采集系统，Hash 链按进程而非跨副本建立。不要依赖容器临时文件保存审计或取证记录。
 - [airlock Chart](../charts/) 是配置载体，部署必须提供环境实际 values；[MCP 部署说明](../deploy/mcp-servers/README.md) 提供第三方 MCP 上游 Chart 的直接安装命令，本仓库 `charts/` 只维护 airlock。
-
-其他集成参考 [mTLS sidecar](../deploy/mtls-sidecar/README.md)、[OpenTelemetry Collector](../deploy/otel-collector.yaml)。它们按需接入，不是快速生产基线的隐式依赖。
 
 ### Agent 调用设置
 

@@ -6,6 +6,17 @@
 {{- if and $replicated (ne (dig "storage" "mode" "" $cfg | toString) "postgres") }}
 {{- fail "more than one replica (replicaCount > 1 or autoscaling.enabled) needs storage.mode: postgres (postgres + redis) in config.airlock.yaml: local storage keeps users, plans and tool reviews per pod" }}
 {{- end }}
+{{- if .Values.postgresql.enabled }}
+{{- if or (ne (dig "storage" "mode" "" $cfg | toString) "postgres") (ne (dig "storage" "postgres" "dsn" "" $cfg | toString) "${AIRLOCK_PLANS_DSN}") }}
+{{- fail "postgresql.enabled: set storage.mode: postgres and storage.postgres.dsn: \"${AIRLOCK_PLANS_DSN}\" in config.airlock.yaml; the chart injects the DSN" }}
+{{- end }}
+{{- end }}
+{{- if .Values.redis.enabled }}
+{{- $want := printf "%s:6379" (include "airlock.redis.host" .) }}
+{{- if or (ne (dig "storage" "redis" "address" "" $cfg | toString) $want) (ne (dig "storage" "redis" "password" "" $cfg | toString) "${AIRLOCK_REDIS_PASSWORD}") (not (dig "storage" "redis" "tls" false $cfg)) }}
+{{- fail (printf "redis.enabled: set storage.redis to address: %s, password: \"${AIRLOCK_REDIS_PASSWORD}\", tls: true in config.airlock.yaml (caFile defaults to tls.caFile)" $want) }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -52,18 +63,34 @@ spec:
             - {name: admin, containerPort: 8081}
           envFrom:
             - secretRef: {name: {{ .Values.existingSecret }}}
-          {{- with .Values.env }}
-          env: {{- toYaml . | nindent 12 }}
+          {{- if or .Values.env .Values.postgresql.enabled .Values.redis.enabled }}
+          env:
+            {{- if .Values.postgresql.enabled }}
+            - name: AIRLOCK_POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: {{ include "airlock.postgresql.secret" . }}, key: password}
+            # Overrides any AIRLOCK_PLANS_DSN in existingSecret.
+            - name: AIRLOCK_PLANS_DSN
+              value: {{ printf "postgres://%s:$(AIRLOCK_POSTGRES_PASSWORD)@%s:5432/%s?sslmode=verify-full&sslrootcert=%s" .Values.postgresql.username (include "airlock.postgresql.host" .) .Values.postgresql.database .Values.postgresql.caFile | quote }}
+            {{- end }}
+            {{- if .Values.redis.enabled }}
+            - name: AIRLOCK_REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: {{ include "airlock.redis.secret" . }}, key: password}
+            {{- end }}
+            {{- with .Values.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           {{- end }}
           readinessProbe:
-            httpGet: {path: /readyz, port: http, scheme: {{ ternary "HTTPS" "HTTP" .Values.serverTls.enabled }}}
+            httpGet: {path: /readyz, port: http, scheme: HTTP}
             periodSeconds: 10
           startupProbe:
-            httpGet: {path: /healthz, port: http, scheme: {{ ternary "HTTPS" "HTTP" .Values.serverTls.enabled }}}
+            httpGet: {path: /healthz, port: http, scheme: HTTP}
             failureThreshold: 60
             periodSeconds: 2
           livenessProbe:
-            httpGet: {path: /healthz, port: http, scheme: {{ ternary "HTTPS" "HTTP" .Values.serverTls.enabled }}}
+            httpGet: {path: /healthz, port: http, scheme: HTTP}
             periodSeconds: 20
           resources: {{- toYaml .Values.resources | nindent 12 }}
           securityContext:

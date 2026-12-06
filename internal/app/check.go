@@ -176,7 +176,7 @@ func (d *checker) files() {
 	read := map[string]string{"assetsFile": cfg.AssetsFile, "policy.publicKeyFile": cfg.Policy.PublicKeyFile,
 		"policy.mldsaPublicKeyFile": cfg.Policy.MLDSAPublicKeyFile, "audit.forensicsPublicKeyFile": cfg.Audit.ForensicsPublicKeyFile}
 	if cfg.TLS != nil {
-		read["tls.certFile"], read["tls.keyFile"], read["tls.clientCaFile"] = cfg.TLS.CertFile, cfg.TLS.KeyFile, cfg.TLS.ClientCAFile
+		read["tls.caFile"], read["tls.certFile"], read["tls.keyFile"] = cfg.TLS.CAFile, cfg.TLS.CertFile, cfg.TLS.KeyFile
 	}
 	if cfg.Secrets.Vault != nil {
 		read["secrets.vault.caFile"] = cfg.Secrets.Vault.CAFile
@@ -254,7 +254,7 @@ func (d *checker) transport() {
 			"transport "+name,
 			checkWarn,
 			"plaintext http to "+endpoint.Host,
-			"Use https (with certFile/keyFile for mTLS), or front the server with the mTLS sidecar in deploy/mtls-sidecar; tls.requireDownstreamTls turns this into a load error.",
+			"Use https (tls in airlock.yaml, or caFile/certFile/keyFile on the upstream, for mTLS), or put the server behind the mTLS Gateway in deploy/mcp-servers.",
 		)
 	}
 	d.managementPlane()

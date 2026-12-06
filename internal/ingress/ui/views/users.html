@@ -24,7 +24,6 @@
       <div class="field choice-field">环境 <div id="user-envs" class="choices" role="group" aria-label="环境"></div></div>
       <div class="field choice-field">命名空间（不选即不限） <div id="user-namespaces" class="choices" role="group" aria-label="命名空间"></div></div>
       <div class="form-grid choice-field">
-        <label id="user-certs-field" class="field wide">mTLS 证书 CN（逗号分隔） <input id="user-certs" placeholder="sre-agent.prod"></label>
         <label class="choice toggle"><input id="user-disabled" type="checkbox"><span>禁用</span></label>
       </div>
       <div id="service-no-roles" class="callout warn" hidden>
@@ -36,7 +35,7 @@ match: [pods_list, pods_get]
 access: read
 roles: [sre]   # 只有持有 sre 的主体能看到这些工具</pre>
       </div>
-      <p id="user-oidc-hint" class="callout" hidden>SSO 用户：角色、租户、环境和命名空间来自 oidc.groups，只能修改证书 CN、飞书 open_id 和禁用状态。</p>
+      <p id="user-oidc-hint" class="callout" hidden>SSO 用户：角色、租户、环境和命名空间来自 oidc.groups，只能修改飞书 open_id 和禁用状态。</p>
       <div class="card-foot"><button id="user-save" type="submit">保存</button></div>
     </form>
   </div>

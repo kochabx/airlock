@@ -224,6 +224,11 @@ func checkStorage(cfg *Config) error {
 	if !r.TLS && r.CAFile+r.CertFile != "" {
 		return fmt.Errorf("storage.redis caFile and certFile require tls: true")
 	}
+	// Only the CA is shared: the tls client certificate is Airlock's identity
+	// towards MCP servers, not towards Redis.
+	if r.TLS && r.CAFile == "" && cfg.TLS != nil {
+		r.CAFile = cfg.TLS.CAFile
+	}
 	return nil
 }
 
@@ -232,9 +237,10 @@ func secureURL(u *url.URL) bool {
 	return u.Scheme == "https" || u.Scheme == "http" && Loopback(u.Hostname())
 }
 
-// checkUpstream validates transport-specific endpoint rules, the inbound
-// TLS section's downstream requirements, and resolves paths.
-func checkUpstream(base, name string, source *Upstream, inbound *TLS) error {
+// checkUpstream validates transport-specific endpoint rules, gives an https
+// upstream that sets no TLS files of its own the shared tls defaults, and
+// resolves paths.
+func checkUpstream(base, name string, source *Upstream, defaults *TLS) error {
 	if source.Transport == broker.TransportStdio {
 		if !source.Secret.IsZero() {
 			return fmt.Errorf(
@@ -264,13 +270,10 @@ func checkUpstream(base, name string, source *Upstream, inbound *TLS) error {
 	if endpoint.Hostname() == "" || (endpoint.Scheme != "https" && !plainAllowed) {
 		return fmt.Errorf("invalid endpoint for upstream %q", name)
 	}
-	if inbound != nil && !Loopback(endpoint.Hostname()) {
-		if inbound.RequireDownstreamTLS && endpoint.Scheme != "https" {
-			return fmt.Errorf("upstream %q uses plaintext http but tls.requireDownstreamTls is set", name)
-		}
-		if inbound.RequireDownstreamMTLS && (endpoint.Scheme != "https" || source.CertFile == "") {
-			return fmt.Errorf("upstream %q has no client certificate but tls.requireDownstreamMtls is set", name)
-		}
+	// The shared defaults apply as a whole, so an upstream's own CA is never
+	// combined with another server's client certificate.
+	if defaults != nil && endpoint.Scheme == "https" && source.CAFile+source.CertFile+source.KeyFile == "" {
+		source.CAFile, source.CertFile, source.KeyFile = defaults.CAFile, defaults.CertFile, defaults.KeyFile
 	}
 	reserved := source.Header == "Host" || source.Header == "Cookie"
 	if source.Header != "" && (!credential || http.CanonicalHeaderKey(source.Header) != source.Header || reserved) {

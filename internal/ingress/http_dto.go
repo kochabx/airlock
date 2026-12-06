@@ -34,6 +34,12 @@ type GrantCreateRequest struct {
 	Reason      string   `json:"reason" binding:"required,min=1,max=500"`
 }
 
+// ResetRequest is the body of a password or TOTP reset: the
+// administrator's own current TOTP code.
+type ResetRequest struct {
+	TOTP string `json:"totp" binding:"required,len=6,numeric"`
+}
+
 // GrantActionRequest is the optional body of approve and revoke.
 type GrantActionRequest struct {
 	TOTP string `json:"totp" binding:"omitempty,len=6,numeric"`

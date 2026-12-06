@@ -1,11 +1,45 @@
 # Only explicitly named tools enter review. New tools are never implicitly read-only.
-rules:
-  - upstream: k8s
-    match: [pods_list_in_namespace, pods_get, events_list]
+# Explicit tools take precedence over rules with the same exposed name; use
+# them when the description must tell the agent which tool to pick.
+tools:
+  - name: k8s.pods_log
+    upstream: k8s
+    tool: pods_log
+    description: >-
+      读取 Pod 容器的 console 日志（stdout/stderr，等同 kubectl logs）。查看某个现存 Pod
+      的最新日志、报错或启动输出时首选此工具；容器重启过、要看上一次退出前的日志时设
+      previous=true。Pod 已删除、需要按时间范围或关键字检索历史日志文件时改用
+      acorn.search_content。Read a pod container's console logs (kubectl logs); first choice
+      for the latest output of an existing pod.
     access: read
     scope: namespace
-    roles: [observer, sre]
-    paramLocks: {namespace: orders}
+    roles: [observer]
+    aliases: ["Pod 日志", "console 日志", "容器日志", "kubectl logs"]
+    keywords: ["logs", "stdout", "stderr", "最新日志", "报错"]
+    timeoutSeconds: 20
+    retries: 1
+    concurrency: 8
+    ratePerSecond: 5
+    maxBytes: 262144
+    maxLines: 500
+    inputSchema:
+      type: object
+      additionalProperties: false
+      properties:
+        namespace: {type: string, minLength: 1}
+        name: {type: string, minLength: 1, description: Pod 名称}
+        container: {type: string, minLength: 1, description: 容器名；Pod 有多个容器时填写}
+        tail: {type: integer, minimum: 1, maximum: 500, description: 从末尾读取的行数，默认 100}
+        previous: {type: boolean, description: 读取上一次已退出容器的日志}
+      required: [namespace, name]
+rules:
+  # All namespaces: scope namespace still applies each account's namespace
+  # grants ("*" or none means all), so one account can be narrowed later.
+  - upstream: k8s
+    match: [namespaces_list, pods_list, pods_list_in_namespace, pods_get, events_list]
+    access: read
+    scope: namespace
+    roles: [observer]
     <<: &readLimits
       timeoutSeconds: 20
       retries: 1
@@ -17,7 +51,7 @@ rules:
     match: [list_datasources]
     access: read
     scope: upstream
-    roles: [observer, sre]
+    roles: [observer]
     timeoutSeconds: 20
     retries: 1
     concurrency: 4
@@ -28,7 +62,7 @@ rules:
     match: [query_prometheus]
     access: read
     scope: upstream
-    roles: [observer, sre]
+    roles: [observer]
     canonical: {kind: promql, arg: expr}
     <<: *readLimits
     concurrency: 4

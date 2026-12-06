@@ -193,14 +193,11 @@ func mustTokens(t *testing.T, s *Store) []Token {
 
 func TestUniqueBindingsAndOIDC(t *testing.T) {
 	s := newStore(t, nil)
-	if _, _, err := s.Create(t.Context(), "dave", Profile{CertCNs: []string{"agent-1"}, LarkOpenID: "ou_dave"}); err != nil {
+	if _, _, err := s.Create(t.Context(), "dave", Profile{LarkOpenID: "ou_dave"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Create(t.Context(), "erin", Profile{CertCNs: []string{"agent-1"}}); !errors.Is(err, broker.ErrAccountValueInUse) {
-		t.Fatalf("shared certificate: %v", err)
-	}
-	if u, err := (CertAuth{s}).Authenticate(t.Context(), "", map[string]string{"tls_common_name": "agent-1"}); err != nil || u.Subject != "dave" {
-		t.Fatalf("cert: %+v %v", u, err)
+	if _, _, err := s.Create(t.Context(), "erin", Profile{LarkOpenID: "ou_dave"}); !errors.Is(err, broker.ErrAccountValueInUse) {
+		t.Fatalf("shared Lark open_id: %v", err)
 	}
 	if u, err := s.ByLarkOpenID(t.Context(), "ou_dave"); err != nil || u.Username != "dave" {
 		t.Fatalf("lark: %+v %v", u, err)

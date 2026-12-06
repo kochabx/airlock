@@ -20,6 +20,6 @@
 - [snippets/k8s-write.yaml](snippets/k8s-write.yaml)：显式审批的 Deployment 伸缩，需配套写 RBAC 与 admission policy。
 - [snippets/route-by-arg.yaml](snippets/route-by-arg.yaml)：明确读工具白名单的多集群路由，每个目标独立凭据。
 - [snippets/param-locks.yaml](snippets/param-locks.yaml)：锁定命名空间，不允许模型任意指定。
-- [snippets/oidc-console.yaml](snippets/oidc-console.yaml)：可选控制台 SSO，显式限制环境与命名空间；与生产配置合并，不关闭 TLS。
+- [snippets/oidc-console.yaml](snippets/oidc-console.yaml)：可选控制台 SSO，显式限制环境与命名空间；合并进生产配置使用。
 
 [配置规范](../docs/configuration.md) · [运维命令](operations.md) · [审批 API](approval-api.md) · [MCP 部署说明](../deploy/mcp-servers/README.md)

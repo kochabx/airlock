@@ -3,7 +3,6 @@ replicaCount: 2
 existingSecret: airlock-runtime
 bundleKeySecret: ""
 serviceAccount: {name: ""}
-serverTls: {enabled: true}
 autoscaling: {enabled: false}
 podDisruptionBudget: {minAvailable: 1}
 controlPlane: {enabled: false}
@@ -22,10 +21,7 @@ topologySpreadConstraints:
     labelSelector:
       matchLabels: {app.kubernetes.io/name: airlock, app.kubernetes.io/instance: airlock}
 extraVolumes:
-  - name: listener-tls
-    secret: {secretName: airlock-tls}
   - name: trust
     secret: {secretName: airlock-trust}
 extraVolumeMounts:
-  - {name: listener-tls, mountPath: /etc/airlock-tls, readOnly: true}
   - {name: trust, mountPath: /etc/airlock-trust, readOnly: true}

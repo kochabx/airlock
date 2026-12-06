@@ -38,7 +38,7 @@ var valuePattern = regexp.MustCompile(`^[A-Za-z0-9*][A-Za-z0-9._:@/*-]{0,127}$`)
 func validPassword(p string) bool { return len(p) >= MinPassword && len(p) <= MaxPassword }
 
 func validProfile(p Profile) bool {
-	for _, list := range [][]string{p.Roles, p.Environments, p.Namespaces, p.CertCNs} {
+	for _, list := range [][]string{p.Roles, p.Environments, p.Namespaces} {
 		if len(list) > 64 {
 			return false
 		}
@@ -64,7 +64,7 @@ func normalized(p Profile) Profile {
 		return out
 	}
 	p.Roles, p.Environments = clean(p.Roles), clean(p.Environments)
-	p.Namespaces, p.CertCNs = clean(p.Namespaces), clean(p.CertCNs)
+	p.Namespaces = clean(p.Namespaces)
 	if slices.Contains(p.Namespaces, "*") {
 		p.Namespaces = []string{"*"}
 	}

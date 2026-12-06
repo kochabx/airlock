@@ -1,0 +1,28 @@
+# Web TLS for people and agents. Caddy obtains and renews these
+# certificates; the MCP mTLS certificates never appear here.
+{
+	email {$ACME_EMAIL}
+}
+
+# Agents: Streamable HTTP on /mcp only.
+{$AIRLOCK_HOST} {
+	handle /mcp* {
+		reverse_proxy 127.0.0.1:8080 {
+			flush_interval -1
+		}
+	}
+	handle /healthz {
+		reverse_proxy 127.0.0.1:8080
+	}
+	respond 404
+}
+
+# Console and review API: office / VPN ranges only.
+{$AIRLOCK_CONSOLE_HOST} {
+	@allowed remote_ip {$CONSOLE_ALLOWED_RANGES}
+	handle @allowed {
+		redir / /ui/
+		reverse_proxy 127.0.0.1:8081
+	}
+	respond 403
+}

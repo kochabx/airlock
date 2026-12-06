@@ -198,16 +198,17 @@ type GroupGrant struct {
 	Namespaces []string `json:"namespaces" validate:"dive,required"`
 }
 
-// TLS is the inbound listener certificate (reloaded when the files change)
-// plus the requirements every non-loopback HTTP server must meet.
+// TLS is the client TLS Airlock uses towards https MCP servers. Every https
+// upstream that sets none of caFile/certFile/keyFile takes these: caFile
+// verifies the server, certFile/keyFile present a client certificate (mTLS).
+// Omitted, https upstreams use the system roots and no client certificate;
+// http and stdio upstreams are unaffected. caFile is also the default CA of
+// storage.redis with tls: true. Airlock itself listens in
+// plaintext: a reverse proxy (Caddy, an Ingress) terminates HTTPS.
 type TLS struct {
-	CertFile     string `json:"certFile" validate:"required"`
-	KeyFile      string `json:"keyFile" validate:"required"`
-	ClientCAFile string `json:"clientCaFile"`
-	// RequireDownstreamTLS rejects http:// servers; RequireDownstreamMTLS
-	// also requires certFile/keyFile on them. Loopback servers are exempt.
-	RequireDownstreamTLS  bool `json:"requireDownstreamTls"`
-	RequireDownstreamMTLS bool `json:"requireDownstreamMtls"`
+	CAFile   string `json:"caFile"`
+	CertFile string `json:"certFile" validate:"required_with=KeyFile"`
+	KeyFile  string `json:"keyFile" validate:"required_with=CertFile"`
 }
 
 // Policy configures layered OPA policy sources beyond the embedded platform layers.
@@ -301,8 +302,9 @@ type Redis struct {
 	Address  string       `json:"address" validate:"required,hostname_port"`
 	Password SecretString `json:"password"`
 	DB       int          `json:"db" validate:"min=0,max=15"`
-	// TLS connects with TLS; caFile adds roots, certFile/keyFile present a
-	// client certificate (mTLS) that is reloaded when the files change.
+	// TLS connects with TLS; caFile adds roots (default: tls.caFile),
+	// certFile/keyFile present a client certificate (mTLS) that is reloaded
+	// when the files change.
 	TLS      bool   `json:"tls"`
 	CAFile   string `json:"caFile"`
 	CertFile string `json:"certFile"`

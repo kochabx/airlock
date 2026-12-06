@@ -1,0 +1,21 @@
+# The MCP servers stay in the cluster behind the mTLS Gateway
+# (deploy/mcp-servers/gateway). Replace mcp.internal.example with
+# MCP_GATEWAY_HOST: it must resolve from this host to the Gateway's external
+# address and match the Gateway certificate's SAN. Add :<port> when the
+# Gateway is not on 443. The client certificate comes from tls in airlock.yaml.
+upstreams:
+  k8s:
+    transport: http
+    endpoint: https://mcp.internal.example/k8s/mcp
+    timeoutSeconds: 30
+    maxConcurrency: 16
+    maxResponseBytes: 2097152
+    circuitBreaker: {failureThreshold: 5, openSeconds: 30, halfOpenMaxCalls: 1}
+  grafana:
+    transport: http
+    endpoint: https://mcp.internal.example/grafana/mcp
+    secret: "${GRAFANA_MCP_TOKEN}"
+    timeoutSeconds: 30
+    maxConcurrency: 8
+    maxResponseBytes: 2097152
+    circuitBreaker: {failureThreshold: 5, openSeconds: 30, halfOpenMaxCalls: 1}

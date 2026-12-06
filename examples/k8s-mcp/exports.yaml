@@ -4,7 +4,7 @@ rules:
     match: [pods_list_in_namespace, pods_get, events_list]
     access: read
     scope: namespace
-    roles: [observer, sre]
+    roles: [observer]
     paramLocks: {namespace: orders}
     timeoutSeconds: 20
     retries: 1

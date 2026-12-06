@@ -12,7 +12,7 @@ tools:
     approval: true
     impact: Changes one Deployment replica count in orders to between 0 and 20.
     scope: namespace
-    roles: [sre]
+    roles: [sre]   # write role; give an SRE both observer (reads) and sre
     paramLocks: {namespace: orders, apiVersion: apps/v1, kind: Deployment}
     canonical: {kind: k8s, group: apps, version: v1, resource: deployments, verb: scale, namespaceArg: namespace, nameArg: name}
     timeoutSeconds: 30

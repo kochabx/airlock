@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -33,14 +34,27 @@ func TestProductionProfileBoundaries(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.Environment != "production" || cfg.TLS == nil || !cfg.TLS.RequireDownstreamTLS || cfg.Listen == cfg.AdminListen {
-				t.Fatal("profile must isolate management and require TLS")
+			if cfg.Environment != "production" || cfg.Listen == cfg.AdminListen {
+				t.Fatal("profile must isolate management")
+			}
+			for name, u := range cfg.Upstreams {
+				if !strings.HasPrefix(u.Endpoint, "https://") || u.CAFile == "" {
+					t.Fatalf("upstream %s must use https with a pinned CA", name)
+				}
 			}
 			if cfg.Storage.Mode != StoragePostgres || cfg.Storage.Postgres == nil || !cfg.Approval.RequireEncryption || cfg.Approval.EncryptionKey.IsZero() || cfg.Console.SessionKey.IsZero() {
 				t.Fatal("profile must persist and encrypt shared identity/approval state")
 			}
 			if r := cfg.Storage.Redis; r == nil || !r.TLS || r.Password.IsZero() {
 				t.Fatal("profile must use authenticated TLS Redis")
+			}
+			for _, tool := range cfg.Tools {
+				if tool.Access != "read" || len(tool.Roles) == 0 {
+					t.Fatalf("explicit tool %s must be an authorized read tool", tool.Name)
+				}
+				if tool.Upstream == "k8s" && tool.Scope != "namespace" {
+					t.Fatalf("Kubernetes tool %s must be namespace-scoped", tool.Name)
+				}
 			}
 			for _, rule := range cfg.Rules {
 				if rule.Access != "read" || len(rule.Roles) == 0 {
@@ -51,8 +65,10 @@ func TestProductionProfileBoundaries(t *testing.T) {
 						t.Fatalf("tool whitelist contains wildcard %q", match)
 					}
 				}
-				if rule.Upstream == "k8s" && (rule.Scope != "namespace" || rule.ParamLocks["namespace"] != "orders" || rule.SecretRef != "") {
-					t.Fatal("Kubernetes baseline must lock namespace and leave cluster credentials to MCP")
+				// Namespace scope applies each account's namespace grants; a
+				// profile may also pin one namespace with paramLocks.
+				if rule.Upstream == "k8s" && (rule.Scope != "namespace" || rule.SecretRef != "") {
+					t.Fatal("Kubernetes baseline must be namespace-scoped and leave cluster credentials to MCP")
 				}
 			}
 		})
@@ -106,35 +122,59 @@ func TestServerRules(t *testing.T) {
 	}
 }
 
-func TestDownstreamTLSRequirements(t *testing.T) {
-	plain := Upstream{Transport: "http", Endpoint: "http://mcp.internal:8080/mcp"}
-	tlsOnly := Upstream{Transport: "http", Endpoint: "https://mcp.internal/mcp"}
-	mutual := Upstream{Transport: "http", Endpoint: "https://mcp.internal/mcp", CertFile: "c.pem", KeyFile: "k.pem"}
-	loopback := Upstream{Transport: "http", Endpoint: "http://127.0.0.1:8080/mcp"}
-	stdio := Upstream{Transport: "stdio", Command: "/bin/true"}
+// tls in airlock.yaml is the default client TLS for https upstreams: one
+// that sets none of caFile/certFile/keyFile takes all three; one that sets
+// any keeps only its own; http and stdio upstreams never get them.
+func TestUpstreamTLSDefaults(t *testing.T) {
+	defaults := &TLS{CAFile: "/etc/mcp/ca.crt", CertFile: "/etc/mcp/tls.crt", KeyFile: "/etc/mcp/tls.key"}
 	for _, c := range []struct {
-		name    string
-		inbound *TLS
-		server  Upstream
-		ok      bool
+		name          string
+		server        Upstream
+		defaults      *TLS
+		ca, cert, key string
 	}{
-		{"no requirement allows plaintext", &TLS{}, plain, true},
-		{"tls rejects plaintext", &TLS{RequireDownstreamTLS: true}, plain, false},
-		{"tls accepts https", &TLS{RequireDownstreamTLS: true}, tlsOnly, true},
-		{"mtls rejects https without cert", &TLS{RequireDownstreamMTLS: true}, tlsOnly, false},
-		{"mtls rejects plaintext", &TLS{RequireDownstreamMTLS: true}, plain, false},
-		{"mtls accepts client cert", &TLS{RequireDownstreamMTLS: true}, mutual, true},
-		{"loopback exempt", &TLS{RequireDownstreamTLS: true, RequireDownstreamMTLS: true}, loopback, true},
-		{"stdio exempt", &TLS{RequireDownstreamMTLS: true}, stdio, true},
+		{"https inherits all", Upstream{Transport: "http", Endpoint: "https://mcp.internal/mcp"}, defaults,
+			"/etc/mcp/ca.crt", "/etc/mcp/tls.crt", "/etc/mcp/tls.key"},
+		{"own CA wins whole", Upstream{Transport: "http", Endpoint: "https://other/mcp", CAFile: "/etc/other/ca.crt"}, defaults,
+			"/etc/other/ca.crt", "", ""},
+		{"own client cert wins whole", Upstream{Transport: "http", Endpoint: "https://other/mcp", CertFile: "c.pem", KeyFile: "k.pem"}, defaults,
+			"", "/etc/c.pem", "/etc/k.pem"},
+		{"http stays plaintext", Upstream{Transport: "http", Endpoint: "http://127.0.0.1:8080/mcp"}, defaults, "", "", ""},
+		{"stdio untouched", Upstream{Transport: "stdio", Command: "/bin/true"}, defaults, "", "", ""},
+		{"no tls block", Upstream{Transport: "http", Endpoint: "https://mcp.internal/mcp"}, nil, "", "", ""},
 	} {
 		s := c.server
-		if err := checkUpstream("/etc", "s", &s, c.inbound); (err == nil) != c.ok {
-			t.Errorf("%s: err = %v", c.name, err)
+		if err := checkUpstream("/etc", "s", &s, c.defaults); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if s.CAFile != c.ca || s.CertFile != c.cert || s.KeyFile != c.key {
+			t.Errorf("%s: got %q %q %q", c.name, s.CAFile, s.CertFile, s.KeyFile)
 		}
 	}
-	s := mutual
-	if err := checkUpstream("/etc/airlock", "s", &s, nil); err != nil || s.CertFile != "/etc/airlock/c.pem" || s.KeyFile != "/etc/airlock/k.pem" {
-		t.Fatalf("paths not resolved: %v %+v", err, s)
+}
+
+func TestRedisCADefault(t *testing.T) {
+	tls := &TLS{CAFile: "/etc/mcp/ca.crt", CertFile: "/etc/mcp/tls.crt", KeyFile: "/etc/mcp/tls.key"}
+	for _, c := range []struct {
+		name  string
+		redis Redis
+		tls   *TLS
+		ca    string
+	}{
+		{"inherits tls.caFile", Redis{Address: "r:6379", TLS: true}, tls, "/etc/mcp/ca.crt"},
+		{"own caFile wins", Redis{Address: "r:6379", TLS: true, CAFile: "/etc/redis/ca.crt"}, tls, "/etc/redis/ca.crt"},
+		{"plaintext stays plaintext", Redis{Address: "r:6379"}, tls, ""},
+		{"no tls block", Redis{Address: "r:6379", TLS: true}, nil, ""},
+	} {
+		r := c.redis
+		cfg := &Config{TLS: c.tls, Storage: Storage{Mode: StoragePostgres, Postgres: &Postgres{DSN: SecretFromEnv("AIRLOCK_TEST_DSN")}, Redis: &r}}
+		if err := checkStorage(cfg); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if r.CAFile != c.ca || r.CertFile != "" {
+			t.Errorf("%s: got ca %q cert %q", c.name, r.CAFile, r.CertFile)
+		}
 	}
 }
 
@@ -362,12 +402,102 @@ func TestProductionSharedReadLimits(t *testing.T) {
 		}
 		seen[rule.Upstream] = true
 		if rule.Timeout != 20 || rule.Retries != 1 || rule.MaxBytes != 262144 || rule.MaxLines != 300 ||
-			rule.Access != "read" || !slices.Equal(rule.Roles, []string{"observer", "sre"}) ||
+			rule.Access != "read" || !slices.Equal(rule.Roles, []string{"observer"}) ||
 			rule.Scope != want.scope || rule.Concurrency != want.concurrency || rule.Rate != want.rate {
 			t.Errorf("unexpected %s rule: %+v", rule.Upstream, rule)
 		}
 	}
 	if len(seen) != len(expected) {
 		t.Fatalf("missing rules: %v", seen)
+	}
+}
+
+// The tls block is loaded with the rest of the config: paths resolve, the
+// production upstreams inherit the client certificate, and a certificate
+// without its key is refused.
+func TestTLSBlock(t *testing.T) {
+	for _, v := range []string{"AIRLOCK_CONSOLE_SESSION_KEY", "AIRLOCK_PLANS_DSN", "AIRLOCK_PLANS_KEY", "AIRLOCK_REDIS_PASSWORD", "GRAFANA_MCP_TOKEN"} {
+		t.Setenv(v, "x")
+	}
+	files := map[string]string{}
+	for _, name := range []string{"airlock.yaml", "upstreams.yaml", "exports.yaml"} {
+		body, err := os.ReadFile(filepath.Join("..", "..", "examples", "production", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = string(body)
+	}
+	base := files["airlock.yaml"]
+	start, end := strings.Index(base, "tls:\n"), strings.Index(base, "console:\n")
+	if start < 0 || end < start {
+		t.Fatal("production example has no tls section before console")
+	}
+	for name, c := range map[string]struct {
+		tls  string
+		ok   bool
+		cert string
+	}{
+		"relative paths":   {tls: "tls:\n  caFile: ca.crt\n  certFile: tls.crt\n  keyFile: tls.key\n", ok: true, cert: "tls.crt"},
+		"no tls block":     {tls: "", ok: true},
+		"cert without key": {tls: "tls:\n  certFile: tls.crt\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			set := maps.Clone(files)
+			set["airlock.yaml"] = base[:start] + c.tls + base[end:]
+			dir := writeFiles(t, set)
+			cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
+			if (err == nil) != c.ok {
+				t.Fatalf("err = %v", err)
+			}
+			if err != nil {
+				return
+			}
+			want := ""
+			if c.cert != "" {
+				want = filepath.Join(dir, c.cert)
+			}
+			if got := cfg.Upstreams["k8s"].CertFile; got != want {
+				t.Fatalf("k8s certFile = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// The host bundle (Airlock outside Kubernetes, behind Caddy) must load, keep
+// Airlock off public interfaces, reach the Gateway with mTLS, and expose the
+// same tools as the production example.
+func TestHostBundle(t *testing.T) {
+	for _, v := range []string{"AIRLOCK_CONSOLE_SESSION_KEY", "AIRLOCK_PLANS_KEY", "GRAFANA_MCP_TOKEN"} {
+		t.Setenv(v, "x")
+	}
+	dir := filepath.Join("..", "..", "deploy", "airlock-host")
+	cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, addr := range []string{cfg.Listen, cfg.AdminListen} {
+		host, _, _ := strings.Cut(addr, ":")
+		if !Loopback(host) {
+			t.Fatalf("%s must listen on loopback behind Caddy", addr)
+		}
+	}
+	for name, u := range cfg.Upstreams {
+		if !strings.HasPrefix(u.Endpoint, "https://") || u.CAFile == "" || u.CertFile == "" {
+			t.Fatalf("upstream %s must reach the Gateway with mTLS", name)
+		}
+	}
+	if cfg.Storage.Mode != StorageSQLite || !cfg.Approval.RequireEncryption || cfg.Console.SessionKey.IsZero() {
+		t.Fatal("host bundle must persist and encrypt approval state")
+	}
+	ours, err := os.ReadFile(filepath.Join(dir, "exports.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs, err := os.ReadFile(filepath.Join("..", "..", "examples", "production", "exports.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(ours) != string(theirs) {
+		t.Fatal("deploy/airlock-host/exports.yaml drifted from examples/production/exports.yaml")
 	}
 }

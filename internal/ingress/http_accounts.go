@@ -30,14 +30,13 @@ type UserRequest struct {
 	Tenant       string             `json:"tenant" binding:"max=128"`
 	Environments []string           `json:"environments" binding:"max=64,dive,required,max=128"`
 	Namespaces   []string           `json:"namespaces" binding:"max=64,dive,required,max=128"`
-	CertCNs      []string           `json:"certCns" binding:"max=64,dive,required,max=128"`
 	LarkOpenID   string             `json:"larkOpenId" binding:"max=128"`
 	Disabled     bool               `json:"disabled"`
 }
 
 func (r UserRequest) profile() broker.AccountProfile {
 	return broker.AccountProfile{Roles: r.Roles, Tenant: r.Tenant, Environments: r.Environments,
-		Namespaces: r.Namespaces, CertCNs: r.CertCNs, LarkOpenID: r.LarkOpenID}
+		Namespaces: r.Namespaces, LarkOpenID: r.LarkOpenID}
 }
 
 // TokenCreateRequest issues an API token; ttlDays 0 never expires.
@@ -79,8 +78,8 @@ func (h HTTP) mountAccounts(engine *gin.Engine, guards func(broker.AuthN, string
 		users.PUT("/:name", limitBody(16<<10), h.updateUser)
 		users.DELETE("/:name", h.deleteUser)
 		users.POST("/:name/tokens", limitBody(maxSmallJSONBody), h.issueServiceToken)
-		users.POST("/:name/reset-password", h.resetPassword)
-		users.POST("/:name/reset-totp", h.resetTOTP)
+		users.POST("/:name/reset-password", limitBody(maxSmallJSONBody), h.resetPassword)
+		users.POST("/:name/reset-totp", limitBody(maxSmallJSONBody), h.resetTOTP)
 		tokens := engine.Group("/admin/tokens", guards(h.AdminAuth, planeAdmin)...)
 		tokens.GET("", h.listTokens(true))
 		tokens.POST("/:id/revoke", h.revokeToken(true))
@@ -359,15 +358,11 @@ func (h HTTP) updateUser(c *gin.Context) {
 }
 
 func (h HTTP) resetPassword(c *gin.Context) {
-	var uri UserURI
-	if err := c.ShouldBindUri(&uri); err != nil {
-		problem(c, http.StatusNotFound, "not_found", "user not found")
+	name, ok := h.confirmReset(c, "user_reset_password")
+	if !ok {
 		return
 	}
-	if !h.accountAudit(c, "user_reset_password", uri.Name) {
-		return
-	}
-	temp, err := h.Accounts.ResetPassword(c.Request.Context(), uri.Name)
+	temp, err := h.Accounts.ResetPassword(c.Request.Context(), name)
 	if err != nil {
 		h.accountProblem(c, err)
 		return
@@ -376,17 +371,55 @@ func (h HTTP) resetPassword(c *gin.Context) {
 }
 
 func (h HTTP) resetTOTP(c *gin.Context) {
-	var uri UserURI
-	if err := c.ShouldBindUri(&uri); err != nil {
-		problem(c, http.StatusNotFound, "not_found", "user not found")
+	name, ok := h.confirmReset(c, "user_reset_totp")
+	if !ok {
 		return
 	}
-	if !h.accountAudit(c, "user_reset_totp", uri.Name) {
-		return
-	}
-	if err := h.Accounts.ResetTOTP(c.Request.Context(), uri.Name); err != nil {
+	if err := h.Accounts.ResetTOTP(c.Request.Context(), name); err != nil {
 		h.accountProblem(c, err)
 		return
 	}
 	c.Status(http.StatusNoContent)
+}
+
+// confirmReset guards a password or TOTP reset, which hands control of an
+// account to whoever holds the result: the target must be someone else
+// (administrators change their own password with the current one, and
+// recover a lost TOTP with the CLI), and the administrator proves their own
+// TOTP, so a stolen session cookie or API token cannot take over approvers.
+// The intent is audited first; a rejected code is audited as denied.
+func (h HTTP) confirmReset(c *gin.Context, action string) (string, bool) {
+	var uri UserURI
+	if err := c.ShouldBindUri(&uri); err != nil {
+		problem(c, http.StatusNotFound, "not_found", "user not found")
+		return "", false
+	}
+	self := actor(c)
+	if uri.Name == self.Subject {
+		problem(c, http.StatusConflict, "conflict",
+			"you cannot reset your own account: change your password in your account settings, or recover a lost TOTP with the airlock CLI")
+		return "", false
+	}
+	var body ResetRequest
+	if err := c.ShouldBindJSON(&body); err != nil {
+		problemTOTPInvalid(c, http.StatusForbidden)
+		return "", false
+	}
+	if !h.accountAudit(c, action, uri.Name) {
+		return "", false
+	}
+	err := broker.ErrTOTPInvalid
+	if h.TOTP != nil {
+		err = h.TOTP.Verify(c.Request.Context(), self.Subject, body.TOTP)
+	}
+	if err != nil {
+		event := broker.AuditEvent{
+			Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: self.Subject, Agent: "console",
+			Tool: action, Decision: string(broker.DecisionDeny), Reason: uri.Name, Result: "totp_rejected",
+		}
+		_ = h.Audit.Write(c.Request.Context(), event)
+		problemTOTPInvalid(c, http.StatusForbidden)
+		return "", false
+	}
+	return uri.Name, true
 }

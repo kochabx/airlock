@@ -4,7 +4,7 @@ rules:
     match: [list_datasources]
     access: read
     scope: upstream
-    roles: [observer, sre]
+    roles: [observer]
     timeoutSeconds: 15
     retries: 1
     concurrency: 4

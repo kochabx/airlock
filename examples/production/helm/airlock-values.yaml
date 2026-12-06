@@ -3,7 +3,6 @@ replicaCount: 2
 existingSecret: airlock-runtime
 bundleKeySecret: ""
 serviceAccount: {name: airlock}
-serverTls: {enabled: true}
 autoscaling: {enabled: false}
 podDisruptionBudget: {minAvailable: 1}
 controlPlane: {enabled: false}
@@ -22,14 +21,11 @@ topologySpreadConstraints:
     labelSelector:
       matchLabels: {app.kubernetes.io/name: airlock, app.kubernetes.io/instance: airlock}
 extraVolumes:
-  - name: listener-tls
-    secret: {secretName: airlock-tls}
   - name: trust
     secret: {secretName: airlock-trust}
   # Client certificate for the mTLS MCP Gateway (deploy/mcp-servers/certs.sh).
   - name: mcp-client
     secret: {secretName: airlock-mcp-client}
 extraVolumeMounts:
-  - {name: listener-tls, mountPath: /etc/airlock-tls, readOnly: true}
   - {name: trust, mountPath: /etc/airlock-trust, readOnly: true}
   - {name: mcp-client, mountPath: /etc/airlock-client, readOnly: true}

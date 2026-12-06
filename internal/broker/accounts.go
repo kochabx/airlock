@@ -68,9 +68,6 @@ type AccountProfile struct {
 	Environments []string `json:"environments"`
 	// Namespaces limits namespace-scoped tools; empty or "*" places no limit.
 	Namespaces []string `json:"namespaces"`
-	// CertCNs are verified client certificate common names that
-	// authenticate as this user on /mcp (mTLS agents).
-	CertCNs []string `json:"certCns"`
 	// LarkOpenID is the Feishu/Lark open_id whose card clicks act as this user.
 	LarkOpenID string `json:"larkOpenId"`
 }

@@ -1,0 +1,34 @@
+# Airlock + Caddy on one host. Both use the host network so Airlock can stay
+# on 127.0.0.1 and Caddy is the only thing listening publicly (80/443).
+# A host that already runs Caddy only needs the airlock service and the
+# Caddyfile sites.
+services:
+  airlock:
+    image: airlock:${AIRLOCK_IMAGE_TAG:?set AIRLOCK_IMAGE_TAG}
+    command: ["serve", "--ui", "--config", "/etc/airlock/airlock.yaml"]
+    network_mode: host
+    restart: unless-stopped
+    env_file: airlock.env
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    volumes:
+      - ./airlock.yaml:/etc/airlock/airlock.yaml:ro
+      - ./upstreams.yaml:/etc/airlock/upstreams.yaml:ro
+      - ./exports.yaml:/etc/airlock/exports.yaml:ro
+      - /etc/airlock/mcp:/etc/airlock/mcp:ro
+      # SQLite: accounts, plans, reviews and the audit chain. Back it up.
+      - /var/lib/airlock:/var/lib/airlock
+  caddy:
+    image: caddy:2.10.2
+    network_mode: host
+    restart: unless-stopped
+    env_file: caddy.env
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+volumes:
+  caddy-data:
+  caddy-config:

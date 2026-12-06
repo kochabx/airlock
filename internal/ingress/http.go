@@ -63,6 +63,9 @@ type HTTP struct {
 	Requester broker.AuthN
 	// Accounts backs /account and /admin/users; nil disables them.
 	Accounts broker.AccountStore
+	// TOTP checks the administrator's own code before a password or TOTP
+	// reset of another user; nil refuses those resets.
+	TOTP TOTPChecker
 	// UserOptions lists the roles, environments and namespaces the
 	// configuration mentions, for the user editor.
 	UserOptions func() UserOptions
@@ -75,7 +78,6 @@ type HTTP struct {
 	Exports ExportReview
 	Audit   broker.AuditSink
 	Ready   func(context.Context) error
-	TLS     *TLSFiles
 	Logger  *slog.Logger
 	// Limits are the per-principal request rates; zero fields take defaults.
 	Limits RateLimits
@@ -108,15 +110,6 @@ type principalCtxKey struct{}
 func bearer(r *http.Request) string {
 	value, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	return value
-}
-
-// metadata exposes the verified client certificate to authenticators.
-func metadata(r *http.Request) map[string]string {
-	md := map[string]string{}
-	if r.TLS != nil && len(r.TLS.VerifiedChains) > 0 {
-		md["tls_common_name"] = r.TLS.VerifiedChains[0][0].Subject.CommonName
-	}
-	return md
 }
 
 func problem(c *gin.Context, status int, code, message string) {
@@ -218,7 +211,7 @@ func (h HTTP) authenticate(a broker.AuthN, plane string) gin.HandlerFunc {
 		if token == "" && plane != planeAgent && h.UI && h.UIAuth != nil {
 			principal, err = h.UIAuth.principalFromCookie(c.Request.Context(), c.Request)
 		} else {
-			principal, err = a.Authenticate(c.Request.Context(), token, metadata(c.Request))
+			principal, err = a.Authenticate(c.Request.Context(), token, nil)
 		}
 		if err != nil ||
 			(plane != planeAgent && principal.AccountKind == broker.AccountKindService) ||

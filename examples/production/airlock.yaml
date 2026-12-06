@@ -2,12 +2,13 @@
 environment: production
 listen: 0.0.0.0:8080
 adminListen: 0.0.0.0:8081
+# mTLS towards the MCP Gateway: every https upstream without its own
+# caFile/certFile/keyFile uses these, and Redis uses caFile. Airlock itself
+# listens in plaintext; the Ingress (or Caddy) terminates HTTPS.
 tls:
-  certFile: /etc/airlock-tls/tls.crt
-  keyFile: /etc/airlock-tls/tls.key
-  requireDownstreamTls: true
-  # MCP servers sit behind the mTLS Gateway; an upstream without a client certificate fails to load.
-  requireDownstreamMtls: true
+  caFile: /etc/airlock-trust/ca.crt
+  certFile: /etc/airlock-client/tls.crt
+  keyFile: /etc/airlock-client/tls.key
 console:
   sessionKey: "${AIRLOCK_CONSOLE_SESSION_KEY}"
 upstreamsFile: upstreams.yaml
@@ -24,7 +25,6 @@ storage:
     address: redis.airlock-data.svc.cluster.local:6379
     password: "${AIRLOCK_REDIS_PASSWORD}"
     tls: true
-    caFile: /etc/airlock-trust/ca.crt
 approval:
   encryptionKey: "${AIRLOCK_PLANS_KEY}"
   requireEncryption: true

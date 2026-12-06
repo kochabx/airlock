@@ -3,7 +3,6 @@ upstreams:
   grafana:
     transport: http
     endpoint: https://grafana-mcp.mcp-system.svc.cluster.local:8000/mcp
-    caFile: /etc/airlock-trust/ca.crt
     secret: "${GRAFANA_MCP_TOKEN}"
     timeoutSeconds: 20
     maxConcurrency: 8

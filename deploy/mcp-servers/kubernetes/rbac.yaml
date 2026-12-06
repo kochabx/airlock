@@ -1,19 +1,28 @@
-# Default: orders namespace reads only; no Secret, exec, node proxy or writes.
+# Default: cluster-wide reads of pods, pod logs, events and namespaces only;
+# no Secret, exec, node proxy or writes. Narrow it back to a namespaced
+# Role/RoleBinding when the MCP should see fewer namespaces.
 apiVersion: v1
 kind: ServiceAccount
 metadata: {name: k8s-ro, namespace: mcp-system}
 automountServiceAccountToken: false
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata: {name: mcp-readonly, namespace: orders}
+kind: ClusterRole
+metadata: {name: mcp-readonly}
 rules:
   - apiGroups: [""]
     resources: [pods, events]
     verbs: [get, list, watch]
+  # Console logs for k8s.pods_log (kubectl logs).
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata: {name: mcp-readonly, namespace: orders}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: mcp-readonly}
+kind: ClusterRoleBinding
+metadata: {name: mcp-readonly}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: mcp-readonly}
 subjects: [{kind: ServiceAccount, name: k8s-ro, namespace: mcp-system}]

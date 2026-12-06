@@ -128,7 +128,7 @@ func newConsole(t *testing.T) *ssoFixture {
 		Agent: tokens, Reviewer: tokens, AdminAuth: tokens, Requester: tokens,
 		Admin: fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: approval.NewMemory()}, Audit: &audit.JSONL{Writer: io.Discard},
-		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: true, UIAuth: f.auth, Accounts: f.store,
+		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: true, UIAuth: f.auth, Accounts: f.store, TOTP: f.auth.TOTP,
 		UserOptions: func() UserOptions { return UserOptions{Roles: []string{"admin", "approver", "sre"}} },
 	}.Handler()
 	return f
@@ -306,8 +306,22 @@ func TestResetTOTPForcesEnrollment(t *testing.T) {
 	if w := f.do("GET", "/approvals", session); w.Code != http.StatusOK {
 		t.Fatalf("approver: %d", w.Code)
 	}
-	if w := f.send("POST", "/admin/users/bob/reset-totp", "", admin); w.Code != http.StatusNoContent {
+	// A reset needs the administrator's own current TOTP.
+	for _, body := range []string{"", `{}`, `{"totp":"000000"}`} {
+		if w := f.send("POST", "/admin/users/bob/reset-totp", body, admin); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "totp_invalid") {
+			t.Fatalf("reset with %q: %d %s", body, w.Code, w.Body)
+		}
+	}
+	if w := f.do("GET", "/approvals", session); w.Code != http.StatusOK {
+		t.Fatalf("a refused reset ended the session: %d", w.Code)
+	}
+	code := `{"totp":"` + f.code(f.totpKeys["root"]) + `"}`
+	if w := f.send("POST", "/admin/users/bob/reset-totp", code, admin); w.Code != http.StatusNoContent {
 		t.Fatalf("reset: %d %s", w.Code, w.Body)
+	}
+	// A code is single-use.
+	if w := f.send("POST", "/admin/users/bob/reset-password", code, admin); w.Code != http.StatusForbidden {
+		t.Fatalf("replayed code: %d %s", w.Code, w.Body)
 	}
 	if w := f.do("GET", "/approvals", session); w.Code != http.StatusUnauthorized {
 		t.Fatalf("session survived a TOTP reset: %d", w.Code)
@@ -316,11 +330,34 @@ func TestResetTOTPForcesEnrollment(t *testing.T) {
 	if !strings.Contains(w.Body.String(), nextEnroll) {
 		t.Fatalf("after reset: %s", w.Body)
 	}
-	w = f.send("POST", "/admin/users/bob/reset-password", "", admin)
+	if w := f.send("POST", "/admin/users/bob/reset-password", `{"totp":"000000"}`, admin); w.Code != http.StatusForbidden {
+		t.Fatalf("reset password with a wrong code: %d %s", w.Code, w.Body)
+	}
+	w = f.send("POST", "/admin/users/bob/reset-password", `{"totp":"`+f.code(f.totpKeys["root"])+`"}`, admin)
 	if w.Code != http.StatusOK || len(decodeJSON[struct {
 		Password string `json:"password"`
 	}](t, w).Password) != 20 {
 		t.Fatalf("reset password: %d %s", w.Code, w.Body)
+	}
+}
+
+// TestAdminCannotResetThemselves: an administrator changes their own
+// password with the current one; the reset routes refuse the caller's own
+// account even with a valid code.
+func TestAdminCannotResetThemselves(t *testing.T) {
+	f := newConsole(t)
+	admin := []*http.Cookie{f.setupAdmin(t)}
+	for _, route := range []string{"reset-password", "reset-totp"} {
+		code := `{"totp":"` + f.code(f.totpKeys["root"]) + `"}`
+		if w := f.send("POST", "/admin/users/root/"+route, code, admin); w.Code != http.StatusConflict {
+			t.Fatalf("%s on self: %d %s", route, w.Code, w.Body)
+		}
+	}
+	if u, _ := f.store.Get(t.Context(), "root"); !u.TOTPEnrolled {
+		t.Fatal("self reset cleared the TOTP")
+	}
+	if w := f.do("GET", "/admin/users", admin); w.Code != http.StatusOK {
+		t.Fatalf("session ended by a refused self reset: %d", w.Code)
 	}
 }
 

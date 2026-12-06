@@ -1,0 +1,107 @@
+# Airlock 主机部署（集群外 + Caddy）
+
+Airlock 跑在被管集群外的一台独立主机上，用 docker compose 启动。另外两种部署方式的对比见 [docs/deployment.md](../../docs/deployment.md)。
+
+```
+用户 / Agent ──HTTPS(Web 证书)──▶ Caddy :443 ──▶ Airlock 127.0.0.1:8080 (/mcp)
+                                              ──▶ Airlock 127.0.0.1:8081 (控制台，限办公网)
+Airlock ──mTLS(客户端证书 /etc/airlock/mcp)──▶ 被管集群 Gateway ──▶ MCP
+```
+
+| 文件 | 作用 |
+|---|---|
+| `compose.yaml` | Airlock 和 Caddy，都用主机网络；Airlock 只读运行，去掉了全部 capabilities |
+| `Caddyfile` | 两个站点：Agent 入口只开放 `/mcp`；控制台只允许 `CONSOLE_ALLOWED_RANGES` 里的网段访问 |
+| `airlock.yaml` | 只监听本机，使用 SQLite；`tls` 是访问 Gateway 的 mTLS 证书（`/etc/airlock/mcp`），所有上游共用 |
+| `upstreams.yaml` | 通过 Gateway 访问 k8s 和 Grafana MCP，证书沿用 `airlock.yaml` 的 `tls` |
+| `exports.yaml` | 和 [examples/production/exports.yaml](../../examples/production/exports.yaml) 完全一致，由测试保证 |
+| `airlock.env.example`、`caddy.env.example` | 密钥和域名模板。复制后的 `.env` 文件已加入 git 忽略 |
+
+主机上有两类证书，互不相关：
+
+| 证书 | 用途 | 来源 |
+|---|---|---|
+| **Web 证书** | 用户和 Agent 访问 Airlock | 只在 Caddy 里，Caddy 自动申请和续期 |
+| **mTLS 证书** | Airlock 访问 Gateway | 只在 `/etc/airlock/mcp`，由 `certs.sh` 签发，`airlock.yaml` 的 `tls` 引用 |
+
+## 1. 被管集群：Gateway 和证书
+
+在能访问被管集群的机器上，于仓库根目录执行：
+
+```bash
+source .local/production/site.env
+```
+
+```bash
+AIRLOCK_NAMESPACE=none deploy/mcp-servers/certs.sh all
+```
+
+```bash
+deploy/mcp-servers/certs.sh export
+```
+
+- `all` 只在被管集群里创建 Gateway 的服务端证书和客户端 CA。
+- `export` 把 Airlock 侧的 `ca.crt`、`tls.crt`、`tls.key` 写到 `.local/production/airlock-host/`。
+
+然后安装 Gateway、路由和 MCP（见 [MCP README](../mcp-servers/README.md) 第 2、3 节）。最后让 Gateway 能被这台主机访问：分配内网地址、只允许本机 IP 访问，具体见 [Gateway 对集群外暴露](../../docs/deployment.md#gateway-对集群外暴露)。
+
+## 2. 主机：证书、配置、状态目录
+
+1. 把 `export` 导出的三个文件拷到主机。容器以 UID 65532 运行，文件只允许它读取：
+
+   ```bash
+   sudo install -d -o 65532 -g 65532 -m 700 /etc/airlock/mcp /var/lib/airlock
+   ```
+
+   ```bash
+   sudo install -o 65532 -g 65532 -m 600 airlock-host/ca.crt airlock-host/tls.crt airlock-host/tls.key /etc/airlock/mcp/
+   ```
+
+2. 让主机能解析 Gateway 域名：DNS 或 `/etc/hosts` 里把 `MCP_GATEWAY_HOST` 指向 Gateway 的对外地址。确认握手能通过：
+
+   ```bash
+   sudo curl --cacert /etc/airlock/mcp/ca.crt --cert /etc/airlock/mcp/tls.crt --key /etc/airlock/mcp/tls.key -so /dev/null -w '%{http_code}\n' "https://$MCP_GATEWAY_HOST/k8s/mcp"
+   ```
+
+   返回任意 HTTP 状态码（比如 405 或 406）就说明 mTLS 握手成功了。如果报 TLS 错误，检查域名解析、SAN 和客户端 CA。
+
+3. 准备配置：
+   - 在 `upstreams.yaml` 里把 `mcp.internal.example` 改成 `MCP_GATEWAY_HOST`。
+   - 按模板写好 `airlock.env` 和 `caddy.env`：
+
+   ```bash
+   cp airlock.env.example airlock.env && chmod 600 airlock.env
+   ```
+
+   ```bash
+   cp caddy.env.example caddy.env
+   ```
+
+   `airlock.env` 里的两个密钥用 `openssl rand -base64 32` 生成。
+
+## 3. 启动
+
+镜像用仓库根目录的 `Dockerfile` 构建。
+
+```bash
+docker build -t airlock:<tag> ../..
+```
+
+```bash
+AIRLOCK_IMAGE_TAG=<tag> docker compose up -d
+```
+
+```bash
+docker compose logs -f airlock
+```
+
+首次启动时，日志里会打印一次性 setup token。打开 `https://<AIRLOCK_CONSOLE_HOST>/ui/` 创建管理员并绑定 TOTP，然后到「工具」页审批导出。
+
+主机上已经有 Caddy 的话，只需要启动 `airlock` 服务（`docker compose up -d airlock`），再把 `Caddyfile` 里的两个站点合并进现有配置。
+
+## 4. 运维
+
+- **客户端证书续签**：证书 90 天到期。在仓库里运行 `deploy/mcp-servers/certs.sh client`，再运行 `certs.sh export`，然后替换 `/etc/airlock/mcp/` 下的文件。Airlock 在下一次握手时会自动读取新证书，不用重启。
+- **备份**：`/var/lib/airlock/airlock.db` 里有账户、审批计划、工具审核记录和审计链，要定期备份。备份时先停 Airlock，或者用 `sqlite3 .backup`。
+- **改配置**：修改 `exports.yaml` 或 `upstreams.yaml` 后，Airlock 会自动热加载。这台主机和这几个文件就是 Airlock 的权限边界，只给审批负责人登录权限。
+- **扩容**：SQLite 只支持一个实例。需要多副本时，改用 PostgreSQL + Redis，并换成[方式 C](../../docs/deployment.md#c-独立管理集群)。

@@ -112,8 +112,8 @@ func TestCheckWarnsAboutPlaintextServers(t *testing.T) {
 		t.Fatalf("loopback plaintext flagged: %q", got)
 	}
 	for _, c := range report.Checks {
-		if c.Name == "transport remote" && !strings.Contains(c.Hint, "requireDownstreamTls") {
-			t.Fatalf("hint does not name the strict switch: %q", c.Hint)
+		if c.Name == "transport remote" && !strings.Contains(c.Hint, "tls in airlock.yaml") {
+			t.Fatalf("hint does not say how to turn on TLS: %q", c.Hint)
 		}
 	}
 }

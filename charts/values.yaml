@@ -9,19 +9,13 @@ imagePullSecrets: []
 replicaCount: 2
 serviceAccount:
   name: airlock
-serverTls:
-  enabled: true
+# Airlock listens in plaintext; HTTPS for agents and the console is the
+# Ingress's job (ingress.tlsSecret) or a reverse proxy's.
 extraVolumes:
-- name: listener-tls
-  secret:
-    secretName: airlock-tls
 - name: trust
   secret:
     secretName: airlock-trust
 extraVolumeMounts:
-- name: listener-tls
-  mountPath: /etc/airlock-tls
-  readOnly: true
 - name: trust
   mountPath: /etc/airlock-trust
   readOnly: true
@@ -39,10 +33,10 @@ config:
     environment: production
     listen: 0.0.0.0:8080
     adminListen: 0.0.0.0:8081
+    # TLS towards https MCP servers (each upstream may override it); caFile
+    # is also the Redis CA.
     tls:
-      certFile: /etc/airlock-tls/tls.crt
-      keyFile: /etc/airlock-tls/tls.key
-      requireDownstreamTls: true
+      caFile: /etc/airlock-trust/ca.crt
     console:
       sessionKey: "${AIRLOCK_CONSOLE_SESSION_KEY}"
     upstreamsFile: upstreams.yaml
@@ -63,7 +57,6 @@ config:
         address: redis.airlock-data.svc.cluster.local:6379
         password: "${AIRLOCK_REDIS_PASSWORD}"
         tls: true
-        caFile: /etc/airlock-trust/ca.crt
     approval:
       encryptionKey: "${AIRLOCK_PLANS_KEY}"
       requireEncryption: true
@@ -82,7 +75,6 @@ config:
       k8s:
         transport: http
         endpoint: https://kubernetes-mcp.mcp-system.svc.cluster.local:8080/mcp
-        caFile: /etc/airlock-trust/ca.crt
         timeoutSeconds: 30
         maxConcurrency: 16
         maxResponseBytes: 2097152
@@ -91,7 +83,6 @@ config:
         transport: http
         endpoint: https://grafana-mcp.mcp-system.svc.cluster.local:8000/mcp
         secret: "${GRAFANA_MCP_TOKEN}"
-        caFile: /etc/airlock-trust/ca.crt
         timeoutSeconds: 30
         maxConcurrency: 8
         maxResponseBytes: 2097152
@@ -103,7 +94,7 @@ config:
         match: [pods_list_in_namespace, pods_get, events_list]
         access: read
         scope: namespace
-        roles: [observer, sre]
+        roles: [observer]
         paramLocks: {namespace: orders}
         timeoutSeconds: 20
         retries: 1
@@ -115,7 +106,7 @@ config:
         match: [list_datasources]
         access: read
         scope: upstream
-        roles: [observer, sre]
+        roles: [observer]
         timeoutSeconds: 20
         retries: 1
         concurrency: 4
@@ -126,7 +117,7 @@ config:
         match: [query_prometheus]
         access: read
         scope: upstream
-        roles: [observer, sre]
+        roles: [observer]
         canonical: {kind: promql, arg: expr}
         timeoutSeconds: 20
         retries: 1
@@ -156,15 +147,64 @@ ingress:
   enabled: false
   className: nginx
   host: airlock.example.invalid
+  # Web certificate for ingress.host; the Ingress terminates HTTPS and
+  # forwards plaintext to Airlock.
   tlsSecret: airlock-tls
-  annotations:
-    nginx.ingress.kubernetes.io/backend-protocol: HTTPS
+  annotations: {}
 networkPolicy:
   enabled: true
   ingressNamespaces:
   - agents
   adminNamespaces:
   - ops
+# Built-in data stores from the official postgres and redis images, for
+# acceptance and small single-cluster installs. Both are off: production
+# should use operated PostgreSQL and Redis with backups. Turning one on
+# injects its credentials (AIRLOCK_PLANS_DSN / AIRLOCK_REDIS_PASSWORD) and
+# requires config.airlock.yaml to point at it. Server certificates come from
+# deploy/mcp-servers/certs.sh data. See deploy/airlock-deps/README.md.
+postgresql:
+  enabled: false
+  image:
+    repository: postgres
+    tag: 18.6-alpine
+    pullPolicy: IfNotPresent
+  database: airlock
+  username: airlock
+  # Secret with key "password"; empty creates <release>-postgresql once with
+  # a random password and keeps it across upgrades and uninstall.
+  existingSecret: ''
+  # Secret with tls.crt/tls.key for <release>-postgresql.<namespace>.svc,
+  # issued by a CA in the airlock trust bundle; empty means <release>-postgresql-tls.
+  tlsSecret: ''
+  # Trust bundle path inside the Airlock pod (sslrootcert of the DSN).
+  caFile: /etc/airlock-trust/ca.crt
+  persistence:
+    size: 10Gi
+    storageClass: ''
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+redis:
+  enabled: false
+  image:
+    repository: redis
+    tag: 8.10.0-alpine
+    pullPolicy: IfNotPresent
+  # Secret with key "password"; empty creates <release>-redis with a random one.
+  existingSecret: ''
+  # Secret with tls.crt/tls.key for <release>-redis.<namespace>.svc; empty
+  # means <release>-redis-tls.
+  tlsSecret: ''
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
 controlPlane:
   enabled: false
   signingKeySecret: airlock-bundle-signing

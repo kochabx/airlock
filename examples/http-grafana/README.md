@@ -1,6 +1,6 @@
 # Grafana MCP 的生产接入
 
-在 Kubernetes 上先按 [Grafana MCP Helm 安装步骤](../../deploy/mcp-servers/README.md#grafana-mcp) 安装服务，再连接网关。
+在 Kubernetes 上先按 [Grafana MCP Helm 安装步骤](../../deploy/mcp-servers/README.md#32-grafana-mcp) 安装服务，再连接网关。
 
 与 [生产基线](../production/README.md) 使用相同的网关 TLS、PostgreSQL、Redis、共享加密密钥和管理面网络隔离。替换本目录的 Grafana MCP DNS 和 CA 路径为实际服务配置，将只读 Grafana MCP Token 作为 `GRAFANA_MCP_TOKEN` 写入网关 runtime Secret。
 

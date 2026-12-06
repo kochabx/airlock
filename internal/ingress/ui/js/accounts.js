@@ -1,6 +1,7 @@
-import { $, badge, confirmAction, el, emptyRow, fmtTime, list, notify, row } from "./core.js";
+import { $, badge, confirmAction, el, emptyRow, fmtTime, notify, row } from "./core.js";
 import { checked, choices, syncSelects } from "./select.js";
 import { api, guard } from "./api.js";
+import { askTOTP } from "./otp.js";
 import { sso } from "./auth.js";
 
 export function accountButton(label, action, cls = "secondary") {
@@ -106,13 +107,11 @@ export async function editUser(user = null, kind = user?.kind || "user") {
     $(id).setAttribute("aria-checked", String(kind === value));
   }
   $("user-lark-field").hidden = service;
-  $("user-certs-field").hidden = service;
   $("user-name").value = user?.username || "";
   $("user-name").readOnly = Boolean(user);
   $("user-tenant").value = user?.tenant || "";
   $("user-tenant").readOnly = oidc;
   $("user-lark").value = user?.larkOpenId || "";
-  $("user-certs").value = (user?.certCns || []).join(", ");
   $("user-disabled").checked = Boolean(user?.disabled);
   $("user-disabled").disabled = !user;
   $("user-oidc-hint").hidden = !oidc;
@@ -171,14 +170,20 @@ export const loadUsers = guard(async () => {
       $("service-token-editor").hidden = false;
       $("service-token-name").focus();
     }));
-    if (!service && user.source === "local") action.append(accountButton("重置密码", async () => {
-      if (!await confirmAction("重置密码", "为「" + user.username + "」生成临时密码，现有登录会话将失效。", "重置密码")) return;
-      const result = await api("admin", "POST", path + "/reset-password");
-      showAccountSecret("user", result.password);
+    // Resets need the administrator's own TOTP, and never apply to the
+    // signed-in account: change your own password under 账户, and recover
+    // a lost TOTP with the airlock CLI.
+    if (!self && !service && user.source === "local") action.append(accountButton("重置密码", async () => {
+      const result = await askTOTP("重置「" + user.username + "」的密码",
+        "输入你自己的 TOTP 验证码确认。将生成临时密码，对方现有登录会话立即失效。",
+        (totp) => api("admin", "POST", path + "/reset-password", { totp }), "重置密码");
+      if (result?.password) showAccountSecret("user", result.password);
     }));
-    if (user.totpEnrolled) action.append(accountButton("重置 TOTP", async () => {
-      if (!await confirmAction("重置 TOTP", "「" + user.username + "」下次登录时需要重新绑定 TOTP。", "重置 TOTP")) return;
-      await api("admin", "POST", path + "/reset-totp");
+    if (!self && user.totpEnrolled) action.append(accountButton("重置 TOTP", async () => {
+      const done = await askTOTP("重置「" + user.username + "」的 TOTP",
+        "输入你自己的 TOTP 验证码确认。对方现有登录会话立即失效，下次登录时需要重新绑定 TOTP。",
+        (totp) => api("admin", "POST", path + "/reset-totp", { totp }), "重置 TOTP");
+      if (!done) return;
       await loadUsers();
       notify("TOTP 已重置");
     }));
@@ -269,7 +274,7 @@ export function bindAccounts() {
     const user = editedUser;
     const body = {
       kind: editedKind, username: $("user-name").value.trim(), tenant: $("user-tenant").value.trim(),
-      larkOpenId: $("user-lark").value.trim(), certCns: list($("user-certs").value),
+      larkOpenId: $("user-lark").value.trim(),
       disabled: $("user-disabled").checked
     };
     for (const [id, key] of userFields) body[key] = checked($(id));

@@ -156,7 +156,7 @@ func resolvePaths(cfg *Config, base string) {
 		fields = append(fields, &cfg.Audit.FlightRecorder.Directory)
 	}
 	if t := cfg.TLS; t != nil {
-		fields = append(fields, &t.CertFile, &t.KeyFile, &t.ClientCAFile)
+		fields = append(fields, &t.CAFile, &t.CertFile, &t.KeyFile)
 	}
 	if r := cfg.Storage.Redis; r != nil {
 		fields = append(fields, &r.CAFile, &r.CertFile, &r.KeyFile)
