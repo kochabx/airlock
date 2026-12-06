@@ -111,7 +111,7 @@ func (gw *Gateway) rt() *runtime { return gw.Plane.Current().Value }
 func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *slog.Logger) (_ *Gateway, err error) {
 	gw := &Gateway{
 		cfg: cfg, logger: logger,
-		Principal: broker.Principal{Subject: cfg.Principal, Agent: cfg.Agent, Environment: cfg.Environment},
+		Principal: broker.Principal{Subject: cfg.Stdio.Principal, Agent: cfg.Stdio.Agent, Environment: cfg.Environment},
 	}
 	gw.alerts.Store(alertSink{sink})
 	// gw is a local, not the named result, so `return nil, err` cannot hide
@@ -260,7 +260,7 @@ func (gw *Gateway) buildPipeline(
 	limiter, counter := gw.store.Limiter, gw.store.Counter
 	loopMiddleware := broker.Middleware(func(next broker.Handler) broker.Handler { return next })
 	repeatLimit := cfg.Limits.RepeatFailureLimit
-	if cfg.AgentOptimization.Enabled {
+	if cfg.Agent.Calls.LoopGuard {
 		loopMiddleware = (&connector.AgentLoop{Traces: gw.store.LoopTraces, Limit: repeatLimit}).Middleware()
 		repeatLimit = 0
 	}
@@ -274,7 +274,7 @@ func (gw *Gateway) buildPipeline(
 		return err
 	}
 	gw.egress = egress.Processor{
-		Observe: cfg.AgentOptimization.Enabled,
+		Observe: observeResponses(cfg),
 		Limits:  gw.limits,
 		Hooks:   postCall,
 		Salts:   gw.Salts,
@@ -388,16 +388,8 @@ func (gw *Gateway) Server(logger *slog.Logger) *ingress.Server {
 		hasWrites,
 		logger,
 	)
-	search := gw.cfg.ToolSearch
-	if search == nil && gw.cfg.AgentOptimization.Enabled {
-		search = &controlplane.ToolSearch{Enabled: true}
-	}
-	if t := search; t != nil && t.Enabled {
-		s.Search = &ingress.ToolSearch{
-			AlwaysList: t.AlwaysList,
-			MaxResults: t.MaxResults,
-			Optimized:  gw.cfg.AgentOptimization.Enabled,
-		}
+	if d := gw.cfg.Agent.Discovery; d.Search() {
+		s.Search = &ingress.ToolSearch{AlwaysList: d.AlwaysList, MaxResults: d.MaxResults}
 	}
 	gw.configureOptimization(s, &gw.cfg)
 	s.ArtifactAuthorize = func(ctx context.Context, call *broker.Call) error {
@@ -488,14 +480,22 @@ func (gw *Gateway) configureOptimization(s *ingress.Server, cfg *controlplane.Co
 		return
 	}
 	settings := ingress.OptimizationSettings{
-		Enabled:    cfg.AgentOptimization.Enabled,
-		Composites: cfg.AgentOptimization.Composites,
-		Projection: map[string][]string{},
-		MaxItems:   map[string]int{},
+		CompactDescriptions: cfg.Agent.Discovery.CompactDescriptions,
+		Artifacts:           cfg.Agent.Responses.LargeResults.Artifacts(),
+		ArtifactThreshold:   cfg.Agent.Responses.LargeResults.Threshold(),
+		Composites:          cfg.Agent.Calls.Composites,
+		Projection:          map[string][]string{},
+		MaxItems:            map[string]int{},
 	}
 	for _, tool := range cfg.Tools {
 		settings.Projection[tool.Name] = tool.Projection
 		settings.MaxItems[tool.Name] = tool.MaxItems
 	}
 	s.ConfigureOptimization(settings)
+}
+
+// observeResponses records response-size and read-cache metrics when the
+// gateway exports telemetry.
+func observeResponses(cfg controlplane.Config) bool {
+	return cfg.Telemetry || cfg.Metrics != nil
 }

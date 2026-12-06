@@ -43,9 +43,6 @@ func (b Binding) Validate(args map[string]any) error {
 		return nil
 	}
 	if err := b.schema.Validate(args); err != nil {
-		if !b.Meta.Optimized {
-			return fmt.Errorf("tool arguments failed schema validation")
-		}
 		properties, _ := b.InputSchema["properties"].(map[string]any)
 		missing := []string{}
 		switch required := b.InputSchema["required"].(type) {

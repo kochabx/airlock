@@ -1,6 +1,6 @@
-# 生产快速部署：airlock + Kubernetes MCP + Prometheus MCP
+# 生产快速部署：airlock + Kubernetes MCP + Grafana MCP
 
-这是默认生产入口。部署三个 Helm release：`airlock`、`kubernetes-mcp`、`prometheus-mcp`。默认仅查询 `orders` 命名空间的 Pod/事件与一个 Prometheus 后端，不开放执行命令、Secret、写资源或 Prometheus 管理接口。工具描述审核通过后才对 Agent 可见。
+这是默认生产入口。部署三个 Helm release：`airlock`、`kubernetes-mcp`、`grafana-mcp`。默认仅查询 `orders` 命名空间的 Pod/事件与一个 Prometheus 后端，不开放执行命令、Secret、写资源或 Prometheus 管理接口。工具描述审核通过后才对 Agent 可见。
 
 配置使用 Kubernetes Service DNS 和挂载路径，Kubernetes MCP 自行管理集群身份。你只需提供自己环境的镜像版本、数据库连接、后端 URL、CA 和证书。示例不附带任何可用凭据，也没有预设你的集群地址。所有命令从仓库根目录执行。
 
@@ -14,8 +14,9 @@
 
 - Kubernetes 及支持 NetworkPolicy 的 CNI；两台可调度节点供 airlock 分散部署。部署机安装支持 OCI 的 Helm 3、kubectl、Docker 和 openssl。
 - 可用的生产 PostgreSQL 和启用 TLS、认证的 Redis。使用托管服务或已有运维体系提供备份、恢复与监控。本例不把无备份的单 Pod 数据库当作生产依赖。
-- 一个 Prometheus HTTP API；默认使用 HTTPS，地址在 `site.env` 的 `PROMETHEUS_URL` 修改。
-- 由可信 CA 签发的三组 TLS 证书及 CA trust bundle；可使用企业 PKI 或 cert-manager，私钥不得提交 Git。
+- 一个已配置 Prometheus 数据源的 Grafana 实例及只读服务账户；默认使用 HTTPS，地址在 `site.env` 的 `GRAFANA_URL` 修改。
+- Airlock 入口的 TLS 证书及 CA trust bundle；可使用企业 PKI 或 cert-manager，私钥不得提交 Git。MCP 侧的 Gateway 证书和 Airlock 客户端证书由 [certs.sh](../../deploy/mcp-servers/certs.sh) 签发。
+- Gateway API v1.6+ 的 CRD，以及支持客户端证书校验的 Gateway 实现。所有 MCP 都经由一个 mTLS Gateway 访问，见 [MCP 部署指南](../../deploy/mcp-servers/README.md#2-证书与-gateway)。
 - 部署管理员拥有创建命名空间、RBAC 和相关资源的权限。运行中的 airlock 通过 MCP 访问工具，集群权限授予 MCP 的身份。
 
 固定命名空间为 `airlock`、`mcp-system`、`orders`；修改时必须同步更改 RBAC、DNS、NetworkPolicy 和参数锁，不能只改 `helm -n`。
@@ -25,10 +26,9 @@
 | Secret / 命名空间 | 必须覆盖的 DNS |
 |---|---|
 | `airlock-tls` / `airlock` | `airlock.airlock.svc.cluster.local`；端口转发管理时还需 `localhost` |
-| `kubernetes-mcp-tls` / `mcp-system` | `kubernetes-mcp.mcp-system.svc.cluster.local` |
-| `prometheus-mcp-tls` / `mcp-system` | `prometheus-mcp.mcp-system.svc.cluster.local` |
+| `mcp-gateway-tls` / `mcp-gateway` | `site.env` 中的 `MCP_GATEWAY_HOST`（由 `certs.sh` 签发） |
 
-CA bundle 应包含以上服务、Redis 和 PostgreSQL 的签发 CA；Prometheus 后端的 CA 单独放入 backend Secret。证书链应包含所需中间 CA，不使用跳过校验选项。
+CA bundle 应包含 Airlock 入口、MCP Gateway、Redis 和 PostgreSQL 的签发 CA。证书链应包含所需中间 CA，不使用跳过校验选项。
 
 ```bash
 umask 077
@@ -38,9 +38,9 @@ cp examples/production/helm/airlock-values.yaml .local/production/
 cp examples/production/site.env.example .local/production/site.env
 ```
 
-编辑私有目录中的 `site.env`、`airlock.yaml` 中的 Redis 地址及 `site.env` 中的 `PROMETHEUS_URL`。`site.env` 中全部 `YOUR_...` 必须替换成真实值，镜像和 Chart 不使用 `latest`。配置目录已被 Git 忽略。
+编辑私有目录中的 `site.env`、`airlock.yaml` 中的 Redis 地址及 `site.env` 中的 `GRAFANA_URL`。`site.env` 中全部 `YOUR_...` 必须替换成真实值，镜像和 Chart 不使用 `latest`。配置目录已被 Git 忽略。
 
-`charts/` 仅包含本项目的 airlock Chart。Kubernetes MCP 和 Prometheus MCP 从上游 OCI 安装，完整 `helm upgrade --install --set ...` 命令见 [MCP 安装 README](../../deploy/mcp-servers/README.md)。已拉取核对 Kubernetes Chart `0.1.3` 与 Prometheus Chart `0.18.0`；版本升级前重新审核参数与镜像。Prometheus 使用同一项目迁移前的正式版发行渠道，不能将旧 Chart 直接配新版本镜像。
+`charts/` 仅包含本项目的 airlock Chart。Kubernetes MCP 和 Grafana MCP 的固定版本及 Helm 安装命令见 [MCP 部署指南](../../deploy/mcp-servers/README.md)。
 
 ## 2. 构建 airlock 镜像
 
@@ -74,7 +74,7 @@ AIRLOCK_REDIS_PASSWORD=YOUR_REDIS_PASSWORD
 
 两个加密密钥分别用 `openssl rand -hex 32` 生成并安全备份，所有副本共用。数据库账号仅授予专用数据库/Schema 的建表、迁移和读写权限，不授予数据库超级用户；部署前创建数据库并检查 TLS 主机名。更换加密密钥前必须评估已有记录解密，不可每次安装重新生成。
 
-将实际证书放到私有目录的 `airlock.crt/key`、`kubernetes-mcp.crt/key`、`prometheus-mcp.crt/key`；CA bundle 放到 `ca.crt`，Prometheus 后端 CA 放到 `prometheus-ca.crt`：
+将 Airlock 入口证书放到私有目录的 `airlock.crt/key`，CA bundle 放到 `ca.crt`。MCP Gateway 证书、Airlock 客户端证书和 `airlock-trust` 由 [certs.sh](../../deploy/mcp-servers/certs.sh) 创建（它会把签发 Gateway 证书的 CA 追加进 `ca.crt`）：
 
 ```bash
 kubectl -n airlock create secret generic airlock-runtime \
@@ -82,31 +82,19 @@ kubectl -n airlock create secret generic airlock-runtime \
 kubectl -n airlock create secret tls airlock-tls \
   --cert=.local/production/airlock.crt --key=.local/production/airlock.key \
   --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n airlock create configmap airlock-trust \
-  --from-file=ca.crt=.local/production/ca.crt --dry-run=client -o yaml | kubectl apply -f -
-for name in kubernetes-mcp prometheus-mcp; do
-  kubectl -n mcp-system create secret tls "$name-tls" \
-    --cert=".local/production/$name.crt" --key=".local/production/$name.key" \
-    --dry-run=client -o yaml | kubectl apply -f -
-done
-cp examples/production/helm/prometheus-http-config.yaml .local/production/
-```
-
-如果后端有认证，编辑私有 `prometheus-http-config.yaml`，加入只读后端凭据，例如 `authorization: {type: Bearer, credentials_file: /etc/prometheus-mcp-server/token}`，再在下面创建 Secret 的命令中添加 `--from-file=token=你的私有Token文件`。不要把认证信息写到 Helm `--set` 中。若使用无需认证的集群内后端，应通过 NetworkPolicy 限制访问，并清楚这是后端的认证边界。
-
-```bash
-kubectl -n mcp-system create secret generic prometheus-mcp-backend \
-  --from-file=http-config.yaml=.local/production/prometheus-http-config.yaml \
-  --from-file=web-config.yaml=examples/production/helm/prometheus-web-config.yaml \
-  --from-file=ca.crt=.local/production/prometheus-ca.crt \
+deploy/mcp-servers/certs.sh all
+kubectl -n mcp-system create secret generic grafana-mcp-backend \
+  --from-file=token=.local/production/grafana-viewer-token \
   --dry-run=client -o yaml | kubectl apply -f -
 ```
+
+执行前将只读 Grafana 服务账户令牌保存到上述私有 token 文件。安装 Grafana MCP 后，将其入口 Secret `grafana-mcp` 的 `server-token` 解码后作为 `GRAFANA_MCP_TOKEN` 加入私有 runtime.env，再重跑上方 airlock-runtime Secret 命令。
 
 生产使用 Secret 管理系统或受控流水线维护这些对象，启用 Kubernetes Secret 静态加密并限制读取权限。不要将上述输出导出到公开构建日志。
 
 ## 4. 直接使用 Helm 安装
 
-先按 [MCP 安装 README](../../deploy/mcp-servers/README.md#helm-直接安装) 的完整 `helm upgrade --install --set ...` 命令安装 Kubernetes MCP 与 Prometheus MCP，并创建其中的 RBAC、NetworkPolicy 和连接 ConfigMap。第三方服务不使用本地 Chart、values 文件或封装脚本。
+先按 [MCP 部署指南](../../deploy/mcp-servers/README.md#2-证书与-gateway) 安装 Gateway 和路由，再按 [第 3 节](../../deploy/mcp-servers/README.md#3-安装-mcp-server) 的完整 `helm upgrade --install --set ...` 命令安装 Kubernetes MCP 与 Grafana MCP，并创建其中的 RBAC、NetworkPolicy 和连接 ConfigMap。Grafana MCP 使用仓库中的 Helm values 覆盖上游默认值。
 
 再安装本项目网关。`--set-file` 用于完整配置文本，普通参数使用 `--set` / `--set-string`，不将凭据写入 Helm 参数：
 
@@ -133,7 +121,7 @@ helm upgrade --install airlock ./charts \
 
 airlock 两副本共享 PostgreSQL 和 Redis；审计 JSONL 通过 stderr 交给现有日志采集器，采集端必须持久化、限制访问并设置保留策略。Hash 链按进程记录，不能把多副本混合日志视作一条全局链，也不能替代外部不可变存储。默认不开 HPA、公开 Ingress、Vault、OIDC、飞书或额外策略服务，避免引入未配置的依赖。Redis TLS 不关闭；使用 Redis ACL 时需确认当前客户端所需命令权限。
 
-NetworkPolicy 限制 MCP 入口仅允许 airlock Pod，网关数据面仅允许 `agents` 命名空间，管理面仅允许 `ops` 命名空间。对这些命名空间的创建、标签和部署权限也必须受控。按实际网络规划补充出口策略：DNS、Kubernetes API、MCP、PostgreSQL、Redis、监控后端，不能凭示例猜测你的外部 CIDR。
+NetworkPolicy 限制 MCP 仅允许 mTLS Gateway 的数据面访问（Gateway 只接受 Airlock 的客户端证书），网关数据面仅允许 `agents` 命名空间，管理面仅允许 `ops` 命名空间。对这些命名空间的创建、标签和部署权限也必须受控。按实际网络规划补充出口策略：DNS、Kubernetes API、MCP、PostgreSQL、Redis、监控后端，不能凭示例猜测你的外部 CIDR。
 
 ## 5. 首次初始化与验收
 
@@ -161,11 +149,11 @@ Agent 使用 `https://airlock.airlock.svc.cluster.local:8080/mcp` 和自己的 A
 
 ## 6. 升级与写操作
 
-修改固定镜像或 Chart 版本后，使用完整 Helm 命令 dry-run、审核并重新安装，再同步下游描述。Secret 环境变量变更后滚动重启 airlock；修改 Prometheus backend Secret 后重启 Prometheus MCP，确认认证生效。回滚分别使用 `helm history` / `helm rollback`，数据库迁移和加密密钥的回滚兼容性需单独核对。
+修改固定镜像或 Chart 版本后，使用完整 Helm 命令 dry-run、审核并重新安装，再同步下游描述。Secret 环境变量变更后滚动重启 airlock；修改 Grafana backend Secret 后重启 Grafana MCP，确认认证生效。回滚分别使用 `helm history` / `helm rollback`，数据库迁移和加密密钥的回滚兼容性需单独核对。
 
 写操作需要部署独立的 Kubernetes MCP 写实例，为其配置经过审核的最小写权限，再增加独立 upstream 与审批规则。只读 MCP 使用 `k8s-ro` 身份，写实例使用独立的 `k8s-rw` 身份。可参考 [write-rbac.yaml](../../deploy/mcp-servers/kubernetes/write-rbac.yaml) 中的伸缩 Role 和 RoleBinding，以及 [admission-policy.yaml](../../deploy/mcp-servers/kubernetes/admission-policy.yaml) 的限制，并核对写实例实际使用的身份。
 
-`policy/` 保留可选的 Rego 模板与测试；本基线使用内置策略，不自动加载这些业务授权样例。需要时通过审核后的签名 Bundle 启用。EKS MCP 与 Grafana 接入属于额外配置，不是本基线依赖，参见 [MCP 部署指南](../../deploy/mcp-servers/README.md) 与 [HTTP Grafana 配置](../http-grafana/)。
+`policy/` 保留可选的 Rego 模板与测试；本基线使用内置策略，不自动加载这些业务授权样例。需要时通过审核后的签名 Bundle 启用。EKS MCP 属于额外配置，不是本基线依赖，参见 [MCP 部署指南](../../deploy/mcp-servers/README.md) 与 [HTTP Grafana 配置](../http-grafana/)。
 
 本示例的自动检查覆盖配置加载、Chart 渲染和相关测试；没有你环境的数据库、证书、集群和镜像仓库，无法替代上述实际部署验收。
 

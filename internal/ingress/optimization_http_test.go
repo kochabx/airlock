@@ -14,8 +14,8 @@ import (
 func TestOptimizedDiscoveryActivationOverMCP(t *testing.T) {
 	c := catalog(t)
 	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
-	s.Optimized = true
-	s.Search = &ToolSearch{Optimized: true}
+	s.ConfigureOptimization(OptimizationSettings{CompactDescriptions: true, Artifacts: true})
+	s.Search = &ToolSearch{}
 	s.Sync(nil)
 	handler := HTTP{Agent: Tokens{"token": {Subject: "reader"}}, Server: s.MCP}.Handler()
 	wrapped := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -61,7 +61,6 @@ func TestCompositeThreeReadsOverMCP(t *testing.T) {
 		return &broker.Result{Data: map[string]any{"ok": true}, Trusted: true}, nil
 	}, exports.Middleware(func(context.Context) exports.View { return c }))
 	s := NewServer(pipeline, func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
-	s.Optimized = true
 	plan := broker.Composite{
 		Name: "gateway.composite.pod_diagnosis", Description: "Fetch pod status, events and logs.",
 		InputSchema: map[string]any{"type": "object"},
@@ -71,7 +70,7 @@ func TestCompositeThreeReadsOverMCP(t *testing.T) {
 			{ID: "logs", Tool: "k8s.read", DependsOn: []string{"pod"}},
 		},
 	}
-	s.Composites = []broker.Composite{plan}
+	s.ConfigureOptimization(OptimizationSettings{Composites: []broker.Composite{plan}})
 	s.Sync(nil)
 	client := connect(t, HTTP{Agent: Tokens{"token": {Subject: "reader"}}, Server: s.MCP}.Handler(), "token")
 	result, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: plan.Name, Arguments: map[string]any{}})

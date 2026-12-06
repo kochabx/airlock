@@ -16,8 +16,8 @@ extraVolumes:
   secret:
     secretName: airlock-tls
 - name: trust
-  configMap:
-    name: airlock-trust
+  secret:
+    secretName: airlock-trust
 extraVolumeMounts:
 - name: listener-tls
   mountPath: /etc/airlock-tls
@@ -47,6 +47,10 @@ config:
       sessionKey: "${AIRLOCK_CONSOLE_SESSION_KEY}"
     upstreamsFile: upstreams.yaml
     exportsFile: exports.yaml
+    # Few exported tools: list them all so agents call them directly
+    # (mode: search adds a model round per new tool).
+    agent:
+      discovery: {mode: full}
     audit:
       stderr: true
       failure: block
@@ -83,9 +87,10 @@ config:
         maxConcurrency: 16
         maxResponseBytes: 2097152
         circuitBreaker: {failureThreshold: 5, openSeconds: 30, halfOpenMaxCalls: 1}
-      prometheus:
+      grafana:
         transport: http
-        endpoint: https://prometheus-mcp.mcp-system.svc.cluster.local:8080/mcp
+        endpoint: https://grafana-mcp.mcp-system.svc.cluster.local:8000/mcp
+        secret: "${GRAFANA_MCP_TOKEN}"
         caFile: /etc/airlock-trust/ca.crt
         timeoutSeconds: 30
         maxConcurrency: 8
@@ -106,12 +111,23 @@ config:
         ratePerSecond: 5
         maxBytes: 262144
         maxLines: 300
-      - upstream: prometheus
-        match: [query, range_query]
+      - upstream: grafana
+        match: [list_datasources]
         access: read
         scope: upstream
         roles: [observer, sre]
-        canonical: {kind: promql, arg: query}
+        timeoutSeconds: 20
+        retries: 1
+        concurrency: 4
+        ratePerSecond: 2
+        maxBytes: 262144
+        maxLines: 300
+      - upstream: grafana
+        match: [query_prometheus]
+        access: read
+        scope: upstream
+        roles: [observer, sre]
+        canonical: {kind: promql, arg: expr}
         timeoutSeconds: 20
         retries: 1
         concurrency: 4

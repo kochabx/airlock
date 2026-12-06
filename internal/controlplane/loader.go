@@ -16,7 +16,7 @@ import (
 // Every configuration file goes through Viper with one convention:
 //
 //   - struct fields carry a single camelCase `json` tag (the decoder's TagName);
-//   - unknown keys, including old snake_case ones, are errors (UnmarshalExact);
+//   - unknown keys are errors (UnmarshalExact);
 //   - a file holds exactly one YAML document.
 //
 // Viper lowercases every map key it stores, which would corrupt JSON Schema
@@ -173,6 +173,6 @@ func DecodeFile(path string, target any) error {
 
 // envBindings map camelCase keys to the AIRLOCK_* variables that override them.
 var envBindings = map[string]string{
-	"principal": "AIRLOCK_PRINCIPAL", "agent": "AIRLOCK_AGENT", "environment": "AIRLOCK_ENVIRONMENT",
+	"stdio.principal": "AIRLOCK_PRINCIPAL", "stdio.agent": "AIRLOCK_AGENT", "environment": "AIRLOCK_ENVIRONMENT",
 	"audit.file": "AIRLOCK_AUDIT_FILE", "listen": "AIRLOCK_LISTEN", "adminListen": "AIRLOCK_ADMIN_LISTEN",
 }

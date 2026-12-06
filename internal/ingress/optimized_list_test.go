@@ -71,9 +71,8 @@ func newOptimizedListFixtureWith(t testing.TB, catalog *exports.Catalog, alwaysL
 	f.catalog.Store(catalog)
 	view := func() broker.CapabilityCatalog { return countingCatalog{f.catalog.Load(), &f.resolves} }
 	f.server = NewServer(echoPipeline(f.catalog.Load()), view, broker.Principal{}, false, nil)
-	f.server.Optimized = true
-	f.server.Composites = composites
-	f.server.Search = &ToolSearch{Optimized: true, AlwaysList: alwaysList}
+	f.server.ConfigureOptimization(OptimizationSettings{CompactDescriptions: true, Artifacts: true, Composites: composites})
+	f.server.Search = &ToolSearch{AlwaysList: alwaysList}
 	f.server.Sync(nil)
 	handler := HTTP{Agent: f.tokens, Server: f.server.MCP}.Handler()
 	wrapped := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

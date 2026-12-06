@@ -19,7 +19,7 @@ import (
 func checkConfig(cfg *Config) error {
 	for _, step := range []func(*Config) error{
 		checkAudit, checkPlugins, checkUpstreams, checkRules, checkAccounts,
-		checkListeners, checkOIDC, checkToolSearch, checkApproval, checkSecrets, checkStorage,
+		checkListeners, checkStdio, checkOIDC, checkAgent, checkApproval, checkSecrets, checkStorage,
 	} {
 		if err := step(cfg); err != nil {
 			return err
@@ -123,13 +123,25 @@ func checkOIDC(cfg *Config) error {
 	return nil
 }
 
-func checkToolSearch(cfg *Config) error {
-	if t := cfg.ToolSearch; t != nil {
-		for _, glob := range t.AlwaysList {
-			if _, err := filepath.Match(glob, ""); err != nil {
-				return fmt.Errorf("toolSearch.alwaysList: bad pattern %q", glob)
-			}
+func checkStdio(cfg *Config) error {
+	if cfg.Listen == "" && (cfg.Stdio.Principal == "" || cfg.Stdio.Agent == "") {
+		return errors.New("stdio mode (no listen) needs stdio.principal and stdio.agent")
+	}
+	return nil
+}
+
+func checkAgent(cfg *Config) error {
+	d := cfg.Agent.Discovery
+	if !d.Search() && (len(d.AlwaysList) > 0 || d.MaxResults > 0) {
+		return errors.New("agent.discovery: alwaysList and maxResults need mode: search")
+	}
+	for _, glob := range d.AlwaysList {
+		if _, err := filepath.Match(glob, ""); err != nil {
+			return fmt.Errorf("agent.discovery.alwaysList: bad pattern %q", glob)
 		}
+	}
+	if l := cfg.Agent.Responses.LargeResults; !l.Artifacts() && l.ThresholdBytes > 0 {
+		return errors.New("agent.responses.largeResults: thresholdBytes needs mode: artifact")
 	}
 	return nil
 }

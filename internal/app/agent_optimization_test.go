@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json/v2"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,28 +35,32 @@ func TestAgentOptimizationWithDownstreamMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = file.WriteString(`
-agentOptimization:
-  enabled: true
-  composites:
-    - name: gateway.composite.diagnostic
-      description: Read three diagnostics in one request.
-      inputSchema: {type: object}
-      steps:
-        - id: first
-          tool: ops.read
-          arguments: {payload: first}
-        - id: second
-          tool: ops.read
-          dependsOn: [first]
-          arguments: {payload: second}
-        - id: third
-          tool: ops.read
-          dependsOn: [first]
-          arguments: {payload: third}
-      output:
-        first: {$ref: /steps/first/data}
-        second: {$ref: /steps/second/data}
-        third: {$ref: /steps/third/data}
+agent:
+  discovery: {mode: search, compactDescriptions: true}
+  responses:
+    largeResults: {mode: artifact}
+  calls:
+    loopGuard: true
+    composites:
+      - name: gateway.composite.diagnostic
+        description: Read three diagnostics in one request.
+        inputSchema: {type: object}
+        steps:
+          - id: first
+            tool: ops.read
+            arguments: {payload: first}
+          - id: second
+            tool: ops.read
+            dependsOn: [first]
+            arguments: {payload: second}
+          - id: third
+            tool: ops.read
+            dependsOn: [first]
+            arguments: {payload: third}
+        output:
+          first: {$ref: /steps/first/data}
+          second: {$ref: /steps/second/data}
+          third: {$ref: /steps/third/data}
 `)
 	closeErr := file.Close()
 	if err != nil || closeErr != nil {
@@ -115,13 +120,14 @@ agentOptimization:
 	}
 }
 
-func TestToolSearchConfiguration(t *testing.T) {
+func TestDiscoveryModeConfiguration(t *testing.T) {
 	for _, tc := range []struct {
 		name, config string
 		wantSearch   bool
 	}{
-		{"explicit opt-out", "agentOptimization: {enabled: true}\ntoolSearch: {enabled: false}\n", false},
-		{"legacy search", "toolSearch: {enabled: true}\n", true},
+		{"full", "agent: {discovery: {mode: full}}\n", false},
+		{"search", "agent: {discovery: {mode: search}}\n", true},
+		{"other features keep full listing", "agent: {responses: {largeResults: {mode: artifact}}, calls: {loopGuard: true}}\n", false},
 		{"omitted", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -147,5 +153,40 @@ func TestToolSearchConfiguration(t *testing.T) {
 				t.Fatalf("search listed=%t, ops.run listed=%t", search, read)
 			}
 		})
+	}
+}
+
+// TestAgentSettingsReload: composites reload in place; every other agent
+// setting shapes the server built at start and needs a restart.
+func TestAgentSettingsReload(t *testing.T) {
+	_, path := writeConfig(t, opsTools)
+	base, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw, _, _ := start(t, path)
+	write := func(extra string) {
+		t.Helper()
+		if err := os.WriteFile(path, append(slices.Clone(base), extra...), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`agent:
+  calls:
+    composites:
+      - name: gateway.composite.ops
+        description: Run one diagnostic.
+        inputSchema: {type: object}
+        steps:
+          - id: run
+            tool: ops.run
+            arguments: {command: uptime, host: web-stg}
+`)
+	if _, err := gw.Plane.Reload(t.Context()); err != nil {
+		t.Fatalf("composite change did not reload: %v", err)
+	}
+	write("agent: {discovery: {mode: search}}\n")
+	if _, err := gw.Plane.Reload(t.Context()); err == nil || !strings.Contains(err.Error(), "restart") {
+		t.Fatalf("discovery change reloaded without a restart: %v", err)
 	}
 }

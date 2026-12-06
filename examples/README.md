@@ -4,8 +4,8 @@
 
 | 目录 | 用途 | 运行边界 |
 |---|---|---|
-| [production](production/README.md) | 推荐生产基线：airlock + Kubernetes MCP + Prometheus MCP | 两副本、TLS、PostgreSQL、Redis、投射身份、短期 Token、明确工具白名单和工具审核 |
-| [k8s-mcp](k8s-mcp/README.md) | 同一基线的 Kubernetes-only 配置 | 复用生产 Helm、Secret 和权限，只移除 Prometheus upstream 与规则 |
+| [production](production/README.md) | 推荐生产基线：airlock + Kubernetes MCP + Grafana MCP | 两副本、TLS、PostgreSQL、Redis、投射身份、短期 Token、明确工具白名单和工具审核 |
+| [k8s-mcp](k8s-mcp/README.md) | 同一基线的 Kubernetes-only 配置 | 复用生产 Helm、Secret 和权限，只移除 Grafana upstream 与规则 |
 | [http-grafana](http-grafana/README.md) | 接入已有 Grafana MCP | TLS、PostgreSQL、Redis；只读后端凭据和 list_datasources 审核规则 |
 | [local-stdio](local-stdio/README.md) | 受控单机上由客户端启动专用网关进程 | 固定主体、只读 namespace 参数锁、受限 kubeconfig、无公网监听 |
 

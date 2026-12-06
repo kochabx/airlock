@@ -25,7 +25,7 @@ extraVolumes:
   - name: listener-tls
     secret: {secretName: airlock-tls}
   - name: trust
-    configMap: {name: airlock-trust}
+    secret: {secretName: airlock-trust}
 extraVolumeMounts:
   - {name: listener-tls, mountPath: /etc/airlock-tls, readOnly: true}
   - {name: trust, mountPath: /etc/airlock-trust, readOnly: true}

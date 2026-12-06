@@ -13,12 +13,23 @@ rules:
       maxLines: 300
     concurrency: 8
     ratePerSecond: 5
-  - upstream: prometheus
-    match: [query, range_query]
+  - upstream: grafana
+    match: [list_datasources]
     access: read
     scope: upstream
     roles: [observer, sre]
-    canonical: {kind: promql, arg: query}
+    timeoutSeconds: 20
+    retries: 1
+    concurrency: 4
+    ratePerSecond: 2
+    maxBytes: 262144
+    maxLines: 300
+  - upstream: grafana
+    match: [query_prometheus]
+    access: read
+    scope: upstream
+    roles: [observer, sre]
+    canonical: {kind: promql, arg: expr}
     <<: *readLimits
     concurrency: 4
     ratePerSecond: 2

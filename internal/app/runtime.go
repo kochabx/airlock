@@ -99,7 +99,7 @@ func (gw *Gateway) build(
 		prompts:     map[string]*mcp.Prompt{},
 		pins:        map[string]map[string]string{}, previous: prev,
 	}
-	rt.readCache.Observe = cfg.AgentOptimization.Enabled
+	rt.readCache.Observe = observeResponses(cfg)
 	rt.readCache.TTL = func(name string) int {
 		b, _ := rt.lookup(exports.KindTool, name)
 		return b.Limits.CacheSeconds

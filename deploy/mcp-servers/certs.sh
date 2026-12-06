@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+# Issue and install the certificates for mTLS between Airlock and the mcp
+# Gateway. Run from the repository root. See deploy/mcp-servers/README.md.
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+用法: deploy/mcp-servers/certs.sh <命令>
+
+命令:
+  request  为 Gateway 生成私钥和 CSR（SAN 为 $MCP_GATEWAY_HOST），交给内部 CA 签发
+  sign     用本地 CA 签发 Gateway 服务端证书；首次运行创建 mcp-ca 并加入 ca.crt。
+           证书缺失、30 天内到期或 SAN 与 $MCP_GATEWAY_HOST 不符时（重新）签发，沿用原私钥
+  client   用专用客户端 CA 签发 Airlock 客户端证书（CN=airlock，clientAuth）
+  apply    校验全部证书，然后创建：
+             mcp-gateway/mcp-gateway-tls      Gateway 服务端证书（Secret）
+             mcp-gateway/airlock-client-ca    客户端 CA（ConfigMap，键 ca.crt）
+             airlock/airlock-mcp-client       Airlock 客户端证书（Secret）
+             airlock/airlock-trust            Airlock 信任包 ca.crt（Secret）
+  status   显示各证书的主题、SAN 和到期时间
+  all      request + sign + client + apply（没有内部 CA 时一次完成）
+
+环境变量（site.env 中定义）:
+  MCP_GATEWAY_HOST  Airlock 访问 Gateway 用的域名，也是服务端证书的 SAN（必填）
+  EXPECTED_CONTEXT  设置后，apply 先确认 kubectl 当前上下文一致
+  CERT_DIR          证书目录，默认 .local/production
+  CERT_DAYS         服务端证书有效天数，默认 365
+  CLIENT_DAYS       客户端证书有效天数，默认 90
+  RENEW=1           sign/client 忽略到期检查，强制重新签发
+
+使用内部 CA:  certs.sh request → 把 mcp-gateway.csr 交给 CA → 保存为 mcp-gateway.crt，CA 合并进 ca.crt
+              → certs.sh client → certs.sh apply
+没有内部 CA:  certs.sh all
+EOF
+}
+
+CERT_DIR=${CERT_DIR:-.local/production}
+CERT_DAYS=${CERT_DAYS:-365}
+CLIENT_DAYS=${CLIENT_DAYS:-90}
+
+log() { printf '==> %s\n' "$*"; }
+die() { printf '%s\n' "$*" >&2; exit 1; }
+
+host() { [[ -n ${MCP_GATEWAY_HOST:-} ]] || die "请设置 MCP_GATEWAY_HOST（source .local/production/site.env）"; }
+
+# expiring <cert>: true when the file is missing, expires within 30 days, or RENEW=1.
+expiring() {
+  [[ ${RENEW:-} == 1 || ! -s $1 ]] || ! openssl x509 -checkend $((30 * 86400)) -noout -in "$1" >/dev/null
+}
+
+# in_bundle <cert> <bundle>: true when the PEM bundle already holds the certificate.
+in_bundle() {
+  local fingerprint part
+  fingerprint=$(openssl x509 -noout -fingerprint -sha256 -in "$1")
+  rm -f "$tmp"/part-*
+  awk -v dir="$tmp" '/-----BEGIN CERTIFICATE-----/ { n++ } n { print > (dir "/part-" n) }' "$2"
+  for part in "$tmp"/part-*; do
+    [[ -e $part ]] || continue
+    [[ $(openssl x509 -noout -fingerprint -sha256 -in "$part" 2>/dev/null) == "$fingerprint" ]] && return 0
+  done
+  return 1
+}
+
+new_ca() { # new_ca <name> <CN>
+  [[ -s $1.key ]] && return
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
+    -subj "/CN=$2" -keyout "$1.key" -out "$1.crt" 2>/dev/null
+  log "已创建 CA $1.crt（有效 10 年，$1.key 只保存在 $CERT_DIR）"
+}
+
+request() {
+  host
+  if [[ -e mcp-gateway.key ]]; then
+    log "mcp-gateway.key 已存在，跳过"
+    return
+  fi
+  openssl req -new -newkey rsa:3072 -nodes -keyout mcp-gateway.key -out mcp-gateway.csr \
+    -subj "/CN=$MCP_GATEWAY_HOST" -addext "subjectAltName=DNS:$MCP_GATEWAY_HOST" 2>/dev/null
+  log "已生成 mcp-gateway.key 和 mcp-gateway.csr（SAN $MCP_GATEWAY_HOST）"
+}
+
+sign() {
+  host
+  new_ca mcp-ca airlock-mcp-ca
+  if [[ ! -s ca.crt ]] || ! in_bundle mcp-ca.crt ca.crt; then
+    cat mcp-ca.crt >>ca.crt
+    log "已把 mcp-ca.crt 追加到 ca.crt（保留其中已有的 Redis/PostgreSQL 等 CA）"
+  fi
+  [[ -s mcp-gateway.key ]] || request
+  if ! expiring mcp-gateway.crt && openssl x509 -noout -checkhost "$MCP_GATEWAY_HOST" -in mcp-gateway.crt | grep -q 'does match'; then
+    log "mcp-gateway.crt 有效期超过 30 天，跳过（RENEW=1 强制重签）"
+    return
+  fi
+  openssl req -new -key mcp-gateway.key -subj "/CN=$MCP_GATEWAY_HOST" -out mcp-gateway.csr
+  openssl x509 -req -days "$CERT_DAYS" -in mcp-gateway.csr -CA mcp-ca.crt -CAkey mcp-ca.key \
+    -CAcreateserial -out mcp-gateway.crt 2>/dev/null -extfile <(printf '%s\n' \
+      "basicConstraints=CA:FALSE" "keyUsage=digitalSignature,keyEncipherment" \
+      "extendedKeyUsage=serverAuth" "subjectAltName=DNS:$MCP_GATEWAY_HOST")
+  log "已签发 mcp-gateway.crt（SAN $MCP_GATEWAY_HOST，$CERT_DAYS 天）"
+}
+
+client() {
+  new_ca client-ca airlock-client-ca
+  if ! expiring airlock-client.crt; then
+    log "airlock-client.crt 有效期超过 30 天，跳过（RENEW=1 强制重签）"
+    return
+  fi
+  [[ -s airlock-client.key ]] || openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out airlock-client.key
+  openssl req -new -key airlock-client.key -subj "/CN=airlock" -out airlock-client.csr
+  openssl x509 -req -days "$CLIENT_DAYS" -in airlock-client.csr -CA client-ca.crt -CAkey client-ca.key \
+    -CAcreateserial -out airlock-client.crt 2>/dev/null -extfile <(printf '%s\n' \
+      "basicConstraints=CA:FALSE" "keyUsage=digitalSignature" "extendedKeyUsage=clientAuth")
+  log "已签发 airlock-client.crt（CN=airlock，$CLIENT_DAYS 天）"
+}
+
+apply() {
+  host
+  command -v kubectl >/dev/null || die "需要 kubectl"
+  if [[ -n ${EXPECTED_CONTEXT:-} ]]; then
+    local current
+    current=$(kubectl config current-context)
+    [[ $current == "$EXPECTED_CONTEXT" ]] || die "kubectl 上下文是 $current，不是 $EXPECTED_CONTEXT"
+  fi
+  local file
+  for file in ca.crt mcp-gateway.crt mcp-gateway.key client-ca.crt airlock-client.crt airlock-client.key; do
+    [[ -s $file ]] || die "缺少 $CERT_DIR/$file"
+  done
+  openssl verify -purpose sslserver -verify_hostname "$MCP_GATEWAY_HOST" -CAfile ca.crt \
+    -untrusted mcp-gateway.crt mcp-gateway.crt >/dev/null
+  openssl verify -purpose sslclient -CAfile client-ca.crt airlock-client.crt >/dev/null
+  log "证书校验通过：Gateway 证书匹配 $MCP_GATEWAY_HOST 且由 ca.crt 信任，客户端证书由 client-ca 签发"
+
+  local ns
+  for ns in mcp-gateway airlock; do
+    kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  done
+  kubectl -n mcp-gateway create secret tls mcp-gateway-tls --cert=mcp-gateway.crt --key=mcp-gateway.key \
+    --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl -n mcp-gateway create configmap airlock-client-ca --from-file=ca.crt=client-ca.crt \
+    --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl -n airlock create secret tls airlock-mcp-client --cert=airlock-client.crt --key=airlock-client.key \
+    --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl -n airlock create secret generic airlock-trust --from-file=ca.crt=ca.crt \
+    --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  log "已更新 mcp-gateway/mcp-gateway-tls、mcp-gateway/airlock-client-ca、airlock/airlock-mcp-client、airlock/airlock-trust"
+}
+
+status() {
+  local label file
+  for label in gateway:mcp-gateway.crt client:airlock-client.crt client-ca:client-ca.crt mcp-ca:mcp-ca.crt; do
+    file=${label#*:}
+    if [[ ! -s $file ]]; then
+      printf '%-10s 未签发\n' "${label%%:*}"
+      continue
+    fi
+    printf '%-10s %s | %s | 到期 %s\n' "${label%%:*}" \
+      "$(openssl x509 -noout -subject -nameopt oneline -in "$file" | sed 's/^subject= *//')" \
+      "$(openssl x509 -noout -ext subjectAltName -in "$file" 2>/dev/null | tail -n +2 | xargs)" \
+      "$(openssl x509 -noout -enddate -in "$file" | cut -d= -f2)"
+  done
+}
+
+main() {
+  local command=${1:-}
+  [[ -n $command ]] || { usage; exit 1; }
+  [[ $# -le 1 ]] || die "命令不接受其他参数: ${*:2}"
+  case $command in -h | --help | help) usage; return ;; esac
+
+  command -v openssl >/dev/null || die "需要 openssl"
+  umask 077
+  mkdir -p "$CERT_DIR"
+  cd "$CERT_DIR"
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+
+  case $command in
+    request) request ;;
+    sign) sign ;;
+    client) client ;;
+    apply) apply ;;
+    status) status ;;
+    all) request && sign && client && apply ;;
+    *) usage; exit 1 ;;
+  esac
+}
+
+main "$@"

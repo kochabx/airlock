@@ -65,7 +65,7 @@ func TestLoadKeepsRulesForTheGateway(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("airlock.yaml", "principal: p\nagent: a\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\naudit: {stderr: true}\nstorage: {path: plans.db}\n")
+	write("airlock.yaml", "stdio: {principal: p, agent: a}\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\naudit: {stderr: true}\nstorage: {path: plans.db}\n")
 	write("upstreams.yaml", "upstreams:\n  k8s-ro: {transport: http, endpoint: http://k8s-ro.mcp.svc:8080/mcp}\n  k8s-rw: {transport: http, endpoint: http://k8s-rw.mcp.svc:8080/mcp}\n")
 	write("exports.yaml", "rules:\n  - {upstream: k8s-ro, match: ['*'], exclude: ['*secret*'], access: read, scope: upstream}\n  - {upstream: k8s-rw, match: ['*'], access: write, scope: upstream, approval: true}\n")
 	cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
@@ -78,7 +78,7 @@ func TestLoadKeepsRulesForTheGateway(t *testing.T) {
 	if got := names(cfg.Tools); !slices.Equal(got, []string{"k8s-ro.events_list", "k8s-ro.pods_list", "k8s-rw.pods_delete", "k8s-rw.resources_scale"}) {
 		t.Fatalf("expanded %v", got)
 	}
-	write("airlock.yaml", "principal: p\nagent: a\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\nexportsLockFile: x.yaml\naudit: {stderr: true}\n")
+	write("airlock.yaml", "stdio: {principal: p, agent: a}\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\nexportsLockFile: x.yaml\naudit: {stderr: true}\n")
 	if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil || !strings.Contains(err.Error(), "exportsLockFile was removed") {
 		t.Fatalf("removed exportsLockFile not explained: %v", err)
 	}
@@ -86,7 +86,7 @@ func TestLoadKeepsRulesForTheGateway(t *testing.T) {
 
 func TestDefaultStore(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	dir := writeFiles(t, map[string]string{"airlock.yaml": "principal: p\nagent: a\nenvironment: staging\naudit: {stderr: true}\n" + upstreamsFile + exportsFile})
+	dir := writeFiles(t, map[string]string{"airlock.yaml": "stdio: {principal: p, agent: a}\nenvironment: staging\naudit: {stderr: true}\n" + upstreamsFile + exportsFile})
 	cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +94,7 @@ func TestDefaultStore(t *testing.T) {
 	if cfg.Storage.Mode != StorageSQLite || cfg.Storage.Path != filepath.Join(os.Getenv("XDG_STATE_HOME"), "airlock", "airlock.db") {
 		t.Fatalf("default storage: %q %q", cfg.Storage.Mode, cfg.Storage.Path)
 	}
-	const base = "principal: p\nagent: a\nenvironment: staging\naudit: {stderr: true}\n"
+	const base = "stdio: {principal: p, agent: a}\nenvironment: staging\naudit: {stderr: true}\n"
 	t.Setenv("AIRLOCK_TEST_DSN", "postgres://db/airlock")
 	for extra, want := range map[string]string{
 		"storage: {redis: {address: 'r:6379'}}\n":                                                                     "mode: postgres",

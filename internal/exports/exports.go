@@ -33,7 +33,6 @@ func Fingerprint(d Descriptor) (string, error) { return broker.Fingerprint(d) }
 
 // Tool is the administrator's declaration of one exposed tool.
 type Tool struct {
-	Optimized                                                bool
 	Aliases, Keywords                                        []string
 	ContextArgs                                              map[string]string
 	Name, Description, Upstream, Tool, Access, Scope, Impact string
@@ -182,7 +181,7 @@ func Compile(cfg Spec) (*Catalog, error) {
 			return nil, err
 		}
 		meta := broker.BindingMeta{
-			Optimized: tool.Optimized, Aliases: tool.Aliases, Keywords: tool.Keywords, ContextArgs: maps.Clone(tool.ContextArgs),
+			Aliases: tool.Aliases, Keywords: tool.Keywords, ContextArgs: maps.Clone(tool.ContextArgs),
 			Kind: KindTool, Name: tool.Name, Description: tool.Description, Access: access, Scope: cmp.Or(tool.Scope, broker.ScopeUpstream),
 			Impact: tool.Impact, Approval: tool.Approval, Connector: tool.Upstream, Downstream: tool.Tool,
 			SecretRef: tool.SecretRef, Roles: tool.Roles, Tenants: tool.Tenants, InputSchema: tool.InputSchema,

@@ -291,17 +291,54 @@ func TestOAuthCredentialRules(t *testing.T) {
 	}
 }
 
-func TestToolSearchSettings(t *testing.T) {
+func TestAgentSettings(t *testing.T) {
 	for name, c := range map[string]struct {
 		extra string
 		ok    bool
 	}{
-		"search on":   {"toolSearch: {enabled: true, alwaysList: ['k8s.pods_*'], maxResults: 10}\n", true},
-		"bad glob":    {"toolSearch: {enabled: true, alwaysList: ['k8s.[']}\n", false},
-		"too many":    {"toolSearch: {enabled: true, maxResults: 100}\n", false},
-		"search none": {"", true},
+		"omitted":             {"", true},
+		"search":              {"agent: {discovery: {mode: search, alwaysList: ['k8s.pods_*'], maxResults: 10}}\n", true},
+		"full":                {"agent: {discovery: {mode: full, compactDescriptions: true}}\n", true},
+		"artifact":            {"agent: {responses: {largeResults: {mode: artifact, thresholdBytes: 8192}}}\n", true},
+		"loop guard":          {"agent: {calls: {loopGuard: true}}\n", true},
+		"unknown mode":        {"agent: {discovery: {mode: lazy}}\n", false},
+		"alwaysList in full":  {"agent: {discovery: {alwaysList: ['k8s.*']}}\n", false},
+		"maxResults in full":  {"agent: {discovery: {mode: full, maxResults: 5}}\n", false},
+		"bad glob":            {"agent: {discovery: {mode: search, alwaysList: ['k8s.[']}}\n", false},
+		"too many results":    {"agent: {discovery: {mode: search, maxResults: 100}}\n", false},
+		"threshold inline":    {"agent: {responses: {largeResults: {thresholdBytes: 8192}}}\n", false},
+		"threshold too small": {"agent: {responses: {largeResults: {mode: artifact, thresholdBytes: 100}}}\n", false},
+		"threshold too big":   {"agent: {responses: {largeResults: {mode: artifact, thresholdBytes: 2097152}}}\n", false},
 	} {
 		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != c.ok {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+func TestAgentDefaults(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+	cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := cfg.Agent
+	if a.Discovery.Search() || a.Discovery.CompactDescriptions || a.Responses.LargeResults.Artifacts() ||
+		a.Responses.LargeResults.Threshold() != DefaultLargeResultBytes || a.Calls.LoopGuard || len(a.Calls.Composites) != 0 {
+		t.Fatalf("omitted agent section is not all off: %+v", a)
+	}
+}
+
+func TestStdioIdentity(t *testing.T) {
+	for name, c := range map[string]struct {
+		file string
+		ok   bool
+	}{
+		"nested":        {mainFile, true},
+		"missing agent": {strings.Replace(mainFile, ", agent: a", "", 1), false},
+	} {
+		dir := writeFiles(t, map[string]string{"airlock.yaml": c.file, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", name, err)
 		}
@@ -316,7 +353,7 @@ func TestProductionSharedReadLimits(t *testing.T) {
 	expected := map[string]struct {
 		scope             string
 		concurrency, rate int
-	}{"k8s": {"namespace", 8, 5}, "prometheus": {"upstream", 4, 2}}
+	}{"k8s": {"namespace", 8, 5}, "grafana": {"upstream", 4, 2}}
 	seen := map[string]bool{}
 	for _, rule := range cfg.Rules {
 		want, ok := expected[rule.Upstream]

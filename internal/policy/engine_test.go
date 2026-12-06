@@ -88,13 +88,13 @@ decision := {"decision": "allow", "reasons": ["anything goes"], "obligations": {
 	}
 }
 
-// TestOldObligationKeysFailClosed: obligation keys are camelCase; a policy
-// still emitting a snake_case key is not silently ignored.
-func TestOldObligationKeysFailClosed(t *testing.T) {
-	old := Source{Modules: map[string]string{"old.rego": `package airlock.custom.old
+// TestNonCamelCaseObligationKeysFailClosed: obligation keys are camelCase;
+// a policy emitting any other spelling is not silently ignored.
+func TestNonCamelCaseObligationKeysFailClosed(t *testing.T) {
+	snake := Source{Modules: map[string]string{"snake.rego": `package airlock.custom.snake
 import rego.v1
 decision := {"decision": "allow", "reasons": [], "obligations": {"max_output_lines": 5}}`}}
-	engine := NewEngine(compile(t, old))
+	engine := NewEngine(compile(t, snake))
 	d, _ := engine.Evaluate(t.Context(), call("k8s.list", broker.AccessRead, map[string]any{"namespace": "orders"}, nil))
 	if d.Kind != broker.DecisionDeny || d.Reason() != "policy_error" {
 		t.Fatalf("snake_case obligation accepted: %+v", d)

@@ -347,7 +347,7 @@ func (d *checker) credentials(ctx context.Context) {
 		b.Vault = vault
 	}
 	who := broker.Principal{
-		Subject: cfg.Principal, Agent: cfg.Agent, Environment: cfg.Environment, AllowedEnvs: []string{cfg.Environment},
+		Subject: cfg.Stdio.Principal, Agent: cfg.Stdio.Agent, Environment: cfg.Environment, AllowedEnvs: []string{cfg.Environment},
 	}
 	for _, ref := range slices.Sorted(maps.Keys(refs)) {
 		lctx, cancel := context.WithTimeout(ctx, checkLeaseTimeout)

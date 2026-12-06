@@ -53,7 +53,7 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 	}
 	cfg.Approval.ReviewURL = "https://airlock.example/ui/"
 	if !service {
-		cfg.Approval.AlwaysReviewSubjects = []string{cfg.Principal}
+		cfg.Approval.AlwaysReviewSubjects = []string{cfg.Stdio.Principal}
 	}
 	gw, err := New(t.Context(), cfg, &audit.JSONL{Writer: io.Discard}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {

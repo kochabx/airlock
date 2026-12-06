@@ -5,11 +5,9 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"path"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
-	"airlock/internal/broker"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -27,8 +25,7 @@ const (
 // same as a direct call; search only returns tools the caller may use.
 type ToolSearch struct {
 	AlwaysList []string // tool name globs that stay in tools/list
-	Optimized  bool
-	MaxResults int // default 8, at most 25
+	MaxResults int      // default 8, at most 25
 }
 
 func (t *ToolSearch) listed(name string) bool {
@@ -41,10 +38,7 @@ func (t *ToolSearch) listed(name string) bool {
 }
 
 func (s *Server) registerSearch() {
-	description := "Find gateway tools by keywords (for example \"pod logs\" or \"deployment scale\"). Returns names, descriptions and argument schemas of matching tools you may use; run one with " + CallToolTool + "."
-	if s.Search.Optimized {
-		description = "Find tools by name, aliases or keywords and activate them for this session. Search when the tool or its schema is unknown. Reuse returned names and schemas for later calls through " + CallToolTool + " without repeating discovery."
-	}
+	description := "Find tools by name, aliases or keywords and activate them for this session. Search when the tool or its schema is unknown. Reuse returned names and schemas for later calls through " + CallToolTool + " without repeating discovery."
 	s.addTool(&mcp.Tool{
 		Name:        SearchToolsTool,
 		Description: description,
@@ -103,7 +97,7 @@ func (s *Server) searchTools(ctx context.Context, request *mcp.CallToolRequest) 
 		Limit int    `json:"limit"`
 	}
 	if err := json.Unmarshal(request.Params.Arguments, &in); err != nil || strings.TrimSpace(in.Query) == "" ||
-		(s.Search.Optimized && utf8.RuneCountInString(in.Query) > 200 || !s.Search.Optimized && len(in.Query) > 200) {
+		utf8.RuneCountInString(in.Query) > 200 {
 		return toolError("gateway.search_tools needs a non-empty query")
 	}
 	limit := s.Search.MaxResults
@@ -113,68 +107,20 @@ func (s *Server) searchTools(ctx context.Context, request *mcp.CallToolRequest) 
 	if in.Limit > 0 {
 		limit = min(in.Limit, 25)
 	}
-	terms := strings.Fields(strings.ToLower(strings.NewReplacer("_", " ", ".", " ", "-", " ").Replace(in.Query)))
 	principal := s.sessionPrincipal(request)
 	if principal.SessionID == "" && request.Session != nil {
 		principal.SessionID = request.Session.ID()
 	}
-	view := s.current()
-	var hits []searchHit
-	var legacyBindings []broker.BindingMeta
-	if !s.Search.Optimized {
-		legacyBindings = view.All(broker.KindTool)
+	hits := s.indexedSearch(ctx, principal, in.Query, limit)
+	names := make([]string, 0, len(hits))
+	for _, hit := range hits {
+		names = append(names, hit.Name)
 	}
-	for _, b := range legacyBindings {
-		if _, err := view.Resolve(ctx, principal, broker.KindTool, b.Name); err != nil {
-			continue
-		}
-		name, description := strings.ToLower(b.Name), strings.ToLower(b.Description)
-		score := 0
-		for _, term := range terms {
-			if strings.Contains(name, term) {
-				score += 3
-			}
-			if strings.Contains(description, term) {
-				score++
-			}
-		}
-		if score > 0 {
-			d := b.Exposed()
-			hits = append(
-				hits,
-				searchHit{
-					Name:        d.Name,
-					Description: d.Description,
-					ReadOnly:    b.Access == broker.AccessRead,
-					InputSchema: d.InputSchema,
-					score:       score,
-				},
-			)
-		}
-	}
-	slices.SortFunc(hits, func(a, b searchHit) int {
-		if a.score != b.score {
-			return b.score - a.score
-		}
-		return strings.Compare(a.Name, b.Name)
-	})
-	if len(hits) > limit {
-		hits = hits[:limit]
-	}
-	if s.Search.Optimized {
-		hits = s.indexedSearch(ctx, principal, in.Query, limit)
-		names := make([]string, 0, len(hits))
-		for _, hit := range hits {
-			names = append(names, hit.Name)
-		}
-		s.activate(ctx, principal, names)
-	}
+	s.activate(ctx, principal, names)
 	data := map[string]any{
 		"tools": hits,
-		"hint":  "Run a tool with " + CallToolTool + " {\"name\": ..., \"arguments\": {...}}.",
-	}
-	if s.Search.Optimized {
-		data["hint"] = "Reuse these names and schemas for later calls through " + CallToolTool + "; search again only when you need another tool or a schema changed."
+		"hint": "Reuse these names and schemas for later calls through " + CallToolTool +
+			"; search again only when you need another tool or a schema changed.",
 	}
 	if len(hits) == 0 {
 		data["hint"] = "No matching tools you may use; try other keywords."

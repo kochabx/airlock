@@ -34,8 +34,11 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 	if err != nil {
 		return nil, err
 	}
-	if next.AgentOptimization.Enabled != gw.cfg.AgentOptimization.Enabled {
-		return nil, errors.New("agentOptimization.enabled changes require a restart")
+	// Composites reload; every other agent setting shapes the server built at start.
+	nextAgent, currentAgent := next.Agent, gw.cfg.Agent
+	nextAgent.Calls.Composites, currentAgent.Calls.Composites = nil, nil
+	if !reflect.DeepEqual(nextAgent, currentAgent) {
+		return nil, errors.New("agent settings other than calls.composites require a restart")
 	}
 	if !reflect.DeepEqual(next.Plugins, gw.cfg.Plugins) {
 		return nil, errors.New("plugin changes require a restart")

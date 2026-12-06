@@ -51,7 +51,7 @@ func TestCompositeParallelAndFailure(t *testing.T) {
 func TestArtifactRoundTripAndScope(t *testing.T) {
 	c := catalog(t)
 	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", SessionID: "stable"}, false, nil)
-	s.Optimized = true
+	s.ConfigureOptimization(OptimizationSettings{Artifacts: true})
 	rows := []any{}
 	for range 100 {
 		rows = append(rows, map[string]any{"message": strings.Repeat("x", 100)})
@@ -87,7 +87,7 @@ func TestArtifactRoundTripAndScope(t *testing.T) {
 func TestProjectionAndArrayLimit(t *testing.T) {
 	c := catalog(t)
 	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
-	s.ConfigureOptimization(OptimizationSettings{Enabled: true, Projection: map[string][]string{"k8s.read": {"keep"}}, MaxItems: map[string]int{"rows": 1}})
+	s.ConfigureOptimization(OptimizationSettings{Projection: map[string][]string{"k8s.read": {"keep"}}, MaxItems: map[string]int{"rows": 1}})
 	request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "k8s.read", Arguments: []byte("{}")}}
 	result := s.shapeResult(t.Context(), request, "k8s.read", &broker.Result{Data: map[string]any{"kind": "untrusted_tool_output", "data": `{"keep":1,"omit":"private"}`}})
 	raw := result.StructuredContent.(map[string]any)["data"].(string)

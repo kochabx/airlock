@@ -1,5 +1,6 @@
-principal: orders-observer
-agent: orders-local-agent
+stdio:
+  principal: orders-observer
+  agent: orders-local-agent
 environment: production
 upstreamsFile: upstreams.yaml
 exportsFile: exports.yaml

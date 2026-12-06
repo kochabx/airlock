@@ -1,12 +1,16 @@
-# Only the gateway may reach the MCP servers.
+# Only the mcp Gateway's data plane may reach the MCP servers; the hop from
+# the Gateway is plain HTTP inside the cluster, so nothing else may connect.
+# The data-plane pods run in mcp-gateway for most implementations; change the
+# namespace if yours runs them elsewhere (Envoy Gateway: envoy-gateway-system
+# by default). Cilium's Gateway traffic needs a CiliumNetworkPolicy with
+# fromEntities: [ingress] instead.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: {name: only-airlock, namespace: mcp-system}
+metadata: {name: only-mcp-gateway, namespace: mcp-system}
 spec:
   podSelector: {}
   policyTypes: [Ingress]
   ingress:
     - from:
-        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: airlock}}
-          podSelector: {matchLabels: {app.kubernetes.io/name: airlock}}
-      ports: [{port: 8080}]
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: mcp-gateway}}
+      ports: [{port: 8080}, {port: 8000}]

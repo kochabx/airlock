@@ -16,7 +16,7 @@ func TestOptimizedSearchAliasesAndPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
-	s.Search = &ToolSearch{Optimized: true}
+	s.Search = &ToolSearch{}
 	s.Sync(nil)
 	client := connect(t, HTTP{Agent: Tokens{"token": {Subject: "reader"}}, Server: s.MCP}.Handler(), "token")
 	for _, query := range []string{"Pod 日志", "容器 logs", "pods.logs"} {

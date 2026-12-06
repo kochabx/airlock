@@ -1,0 +1,25 @@
+# Site values for the Acorn chart (github.com/kochabx/acorn, charts/).
+# Copy to .local/production/acorn-values.yaml and set the database host,
+# S3 region and log directory. Helm merges maps and replaces lists, so only
+# the keys below differ from the chart defaults. Credentials stay in the
+# `acorn` Secret; the image tag comes from ACORN_IMAGE_TAG in site.env.
+existingSecret: acorn
+service: {type: ClusterIP, port: 8080}
+networkPolicy: {enabled: true}
+agent:
+  # Node directory scanned by the DaemonSet; must match sources[].path below.
+  hostPath: /data/log
+  mountPath: /data/files
+  config:
+    database: {host: postgres.database.svc.cluster.local}
+    storage: {s3: {region: ap-southeast-1}}
+server:
+  replicaCount: 2
+  # Plain HTTP on 8080: the mcp Gateway terminates mTLS and NetworkPolicy
+  # admits only its data plane, so server.tls.secretName stays unset.
+  config:
+    database: {host: postgres.database.svc.cluster.local}
+    storage: {s3: {region: ap-southeast-1}}
+    server:
+      # Airlock reaches /mcp with API_TOKEN_AI: MCP scope only, files source only.
+      mcp: {enabled: true, concurrency: 4}

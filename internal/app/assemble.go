@@ -116,8 +116,8 @@ func ApplyPlugins(cfg controlplane.Config) (controlplane.Config, []plugin.Loaded
 }
 
 func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
-	if cfg.AgentOptimization.Enabled {
-		for _, plan := range cfg.AgentOptimization.Composites {
+	if composites := cfg.Agent.Calls.Composites; len(composites) > 0 {
+		for _, plan := range composites {
 			raw, err := json.Marshal(plan.InputSchema)
 			if err != nil {
 				return nil, fmt.Errorf("composite %q: invalid schema", plan.Name)
@@ -134,7 +134,7 @@ func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
 		for _, tool := range cfg.Tools {
 			tools[tool.Name] = broker.AccessLevel(tool.Access)
 		}
-		if err := broker.ValidateComposites(cfg.AgentOptimization.Composites, tools); err != nil {
+		if err := broker.ValidateComposites(composites, tools); err != nil {
 			return nil, err
 		}
 	}
@@ -162,10 +162,7 @@ func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
 				RedactFields: t.RedactFields,
 			},
 		}
-		if cfg.AgentOptimization.Enabled {
-			tool.Optimized = true
-			tool.Aliases, tool.Keywords, tool.ContextArgs = t.Aliases, t.Keywords, t.ContextArgs
-		}
+		tool.Aliases, tool.Keywords, tool.ContextArgs = t.Aliases, t.Keywords, t.ContextArgs
 		if r := t.Route; r != nil {
 			route := &broker.Route{Arg: r.Arg, Strip: r.Strip, Targets: map[string]broker.RouteTarget{}}
 			for key, target := range r.Targets {

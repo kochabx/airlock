@@ -117,7 +117,6 @@ func (d Decision) Reason() string {
 
 // BindingMeta is the policy-relevant description of an exposed capability.
 type BindingMeta struct {
-	Optimized         bool
 	Aliases, Keywords []string
 	ContextArgs       map[string]string
 	Kind              string // "tool" | "resource" | "prompt"

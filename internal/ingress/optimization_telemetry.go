@@ -18,9 +18,6 @@ var agentCalls, _ = otel.Meter("airlock/ingress").Int64Counter("airlock.agent.re
 var agentDuration, _ = otel.Meter("airlock/ingress").Float64Histogram("airlock.agent.duration", metric.WithUnit("ms"))
 
 func (s *Server) callTool(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	if !s.optimizationEnabled() {
-		return s.callToolInner(ctx, request)
-	}
 	ctx, span := otel.Tracer("airlock/ingress").Start(ctx, "mcp.gateway")
 	defer span.End()
 	started := time.Now()
@@ -61,7 +58,7 @@ func (s *Server) callTool(ctx context.Context, request *mcp.CallToolRequest) (*m
 	if logger == nil {
 		logger = slog.Default()
 	}
-	logger.InfoContext(
+	logger.DebugContext(
 		ctx,
 		"gateway tool completed",
 		"tool",

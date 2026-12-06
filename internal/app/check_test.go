@@ -85,7 +85,7 @@ func TestCheckReportsEveryFailure(t *testing.T) {
 
 func TestCheckBadConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "airlock.yaml")
-	if err := os.WriteFile(path, []byte("principal: x\naudit_file: a.jsonl\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("stdio: {principal: x}\naudit_file: a.jsonl\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	report := Check(t.Context(), path)

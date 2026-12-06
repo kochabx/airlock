@@ -20,6 +20,9 @@ import (
 
 const QueryArtifactTool = "gateway.query_artifact"
 
+// queryBudgetBytes caps one gateway.query_artifact read.
+const queryBudgetBytes = 6 << 10
+
 type artifact struct {
 	Arguments []byte    `json:"arguments"`
 	Owner     string    `json:"owner"`
@@ -126,7 +129,7 @@ func (s *Server) queryArtifact(ctx context.Context, request *mcp.CallToolRequest
 		data = rows[start:min(start+limit, total)]
 	}
 	raw, _ := json.Marshal(data)
-	if len(raw) > 6<<10 {
+	if len(raw) > queryBudgetBytes {
 		return toolError("result exceeds query budget; select a narrower pointer or smaller limit")
 	}
 	return jsonToolResult(map[string]any{"data": data, "total": total, "offset": in.Offset}, false)
@@ -139,7 +142,7 @@ func (s *Server) shapeResult(
 	name string,
 	result *broker.Result,
 ) *mcp.CallToolResult {
-	if !s.optimizationEnabled() || result == nil || result.Data == nil {
+	if result == nil || result.Data == nil {
 		return toolResult(result)
 	}
 	envelope, ok := result.Data.(map[string]any)
@@ -174,18 +177,19 @@ func (s *Server) shapeResult(
 	limit := s.arrayLimit(name)
 	rows, isArray := data.([]any)
 	trimArray := isArray && limit > 0 && len(rows) > limit
-	if len(encoded) <= 6<<10 && len(fields) == 0 && !trimArray {
+	spill := s.artifactsEnabled() && len(encoded) > s.artifactThreshold()
+	if !spill && len(fields) == 0 && !trimArray {
 		outputBytes.Record(ctx, int64(len(encoded)), metric.WithAttributes(attribute.String("phase", "returned")))
 		return toolResult(result)
 	}
 	out := map[string]any{}
 	maps.Copy(out, envelope)
-	if trimArray && len(encoded) <= 6<<10 {
+	if trimArray && !spill {
 		out["totalItems"] = len(rows)
 		out["truncated"] = true
 		encoded, _ = json.Marshal(rows[:limit])
 	}
-	if len(encoded) > 6<<10 {
+	if spill {
 		p := s.sessionPrincipal(request)
 		if p.SessionID == "" && request.Session != nil {
 			p.SessionID = request.Session.ID()

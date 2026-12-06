@@ -42,9 +42,6 @@ type Server struct {
 	AuditMeta         func(context.Context, *broker.Call, *broker.Result) (*broker.Result, error)
 	CompositeEgress   func(context.Context, *broker.Call, *broker.Result) (*broker.Result, error)
 	SecurityVersion   func() string
-	Optimized         bool
-	Projection        map[string][]string
-	Composites        []broker.Composite
 	// Sessions keeps activated tools and artifacts (memory by default).
 	Sessions SessionStore
 	Search   *ToolSearch
@@ -99,7 +96,7 @@ func (s *Server) Sync(arguments PromptArguments) {
 	seen := map[string]bool{}
 	for _, b := range view.All(broker.KindTool) {
 		d := b.Exposed()
-		if s.optimizationEnabled() || s.Search != nil && s.Search.Optimized {
+		if s.compactDescriptions() {
 			d.InputSchema = compactSchema(d.InputSchema).(map[string]any)
 			d.Description = shortDescription(d.Description)
 		}
@@ -137,7 +134,7 @@ func (s *Server) Sync(arguments PromptArguments) {
 		seen[RequestAccessTool], seen[AccessOptionsTool] = true, true
 		s.registerAccess()
 	}
-	if s.optimizationEnabled() {
+	if s.artifactsEnabled() {
 		seen[QueryArtifactTool] = true
 		s.addTool(
 			&mcp.Tool{
@@ -236,7 +233,7 @@ func (s *Server) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 				return s.callTool(ctx, request)
 			}
 		}
-		if request, ok := req.(*mcp.ListToolsRequest); ok && s.Search != nil && s.Search.Optimized {
+		if request, ok := req.(*mcp.ListToolsRequest); ok && s.Search != nil {
 			return s.optimizedList(ctx, request)
 		}
 		result, err := next(ctx, method, req)
@@ -245,7 +242,7 @@ func (s *Server) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 		}
 		view := s.current()
 		var active map[string]bool
-		if s.Search != nil && s.Search.Optimized {
+		if s.Search != nil {
 			active = s.activated(ctx, principal)
 		}
 		var plans map[string]broker.Composite
@@ -275,7 +272,7 @@ func (s *Server) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 
 func (s *Server) newCall(req any, sessionID, kind, name string, raw []byte) *broker.Call {
 	principal := s.principal(req)
-	if s.optimizationEnabled() {
+	if s.sessionScoped() {
 		principal = s.sessionPrincipal(req)
 	}
 	// HTTP ingress already scoped the session to the caller; the SDK's
@@ -302,7 +299,7 @@ func (s *Server) callToolInner(ctx context.Context, request *mcp.CallToolRequest
 		return result, nil
 	}
 	name, raw := request.Params.Name, []byte(request.Params.Arguments)
-	if s.optimizationEnabled() && name == QueryArtifactTool {
+	if s.artifactsEnabled() && name == QueryArtifactTool {
 		return s.queryArtifact(ctx, request), nil
 	}
 	for _, plan := range s.compositePlans() {

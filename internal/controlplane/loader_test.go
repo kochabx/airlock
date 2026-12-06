@@ -19,7 +19,7 @@ func writeFiles(t *testing.T, files map[string]string) string {
 	return dir
 }
 
-const mainFile = "principal: p\nagent: a\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\naudit: {stderr: true}\n"
+const mainFile = "stdio: {principal: p, agent: a}\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\naudit: {stderr: true}\n"
 
 const upstreamsFile = "upstreams:\n  Grafana-Prod: {transport: http, endpoint: https://grafana.example/mcp, secret: '${TOKEN}'}\n"
 
@@ -131,13 +131,13 @@ func TestEnvironmentOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Principal != "from-env" || cfg.Audit.File != filepath.Join(dir, "env-audit.jsonl") {
-		t.Fatalf("env overrides not applied: %q %q", cfg.Principal, cfg.Audit.File)
+	if cfg.Stdio.Principal != "from-env" || cfg.Audit.File != filepath.Join(dir, "env-audit.jsonl") {
+		t.Fatalf("env overrides not applied: %q %q", cfg.Stdio.Principal, cfg.Audit.File)
 	}
 }
 
 func TestInlineConfiguration(t *testing.T) {
-	inline := "principal: p\nagent: a\nenvironment: staging\naudit: {stderr: true}\n" + upstreamsFile + exportsFile
+	inline := "stdio: {principal: p, agent: a}\nenvironment: staging\naudit: {stderr: true}\n" + upstreamsFile + exportsFile
 	dir := writeFiles(t, map[string]string{"airlock.yaml": inline})
 	cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
 	if err != nil {
@@ -152,8 +152,8 @@ func TestInlineConfiguration(t *testing.T) {
 	for name, body := range map[string]string{
 		"both backends": inline + "upstreamsFile: upstreams.yaml\n",
 		"both tools":    inline + "exportsFile: exports.yaml\n",
-		"no backends":   "principal: p\nagent: a\nenvironment: staging\naudit: {stderr: true}\n" + exportsFile,
-		"no tools":      "principal: p\nagent: a\nenvironment: staging\naudit: {stderr: true}\n" + upstreamsFile,
+		"no backends":   "stdio: {principal: p, agent: a}\nenvironment: staging\naudit: {stderr: true}\n" + exportsFile,
+		"no tools":      "stdio: {principal: p, agent: a}\nenvironment: staging\naudit: {stderr: true}\n" + upstreamsFile,
 	} {
 		dir := writeFiles(t, map[string]string{"airlock.yaml": body, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil {

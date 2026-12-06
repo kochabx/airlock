@@ -25,7 +25,11 @@ extraVolumes:
   - name: listener-tls
     secret: {secretName: airlock-tls}
   - name: trust
-    configMap: {name: airlock-trust}
+    secret: {secretName: airlock-trust}
+  # Client certificate for the mTLS MCP Gateway (deploy/mcp-servers/certs.sh).
+  - name: mcp-client
+    secret: {secretName: airlock-mcp-client}
 extraVolumeMounts:
   - {name: listener-tls, mountPath: /etc/airlock-tls, readOnly: true}
   - {name: trust, mountPath: /etc/airlock-trust, readOnly: true}
+  - {name: mcp-client, mountPath: /etc/airlock-client, readOnly: true}

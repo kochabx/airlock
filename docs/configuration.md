@@ -5,8 +5,8 @@
 ## 配置文件
 
 - 入口是 `airlock.yaml`（`-c` / `--config` 或环境变量 `AIRLOCK_CONFIG`），通过 `upstreamsFile`、`exportsFile`、`assetsFile` 引用同目录的其他文件。
-- 所有文件经 Viper 加载，键名一律小驼峰；未知键、旧的 snake_case 键、旧的 `*Env` 键和多文档 YAML 都会在加载时报错。已移除、不做兼容的旧键：`exportsDiscoverSeconds`（发现改为事件触发，另有每小时兜底）、`exportsLockFile`（工具描述改在审批库中审核，见「工具审核」）、`risk`（改为 `access`）、`authToken` / `approverToken`（改用账户签发的 API Token）、顶层 `auditFile` / `auditStderr` / `auditFailure`（改为 `audit.file` / `audit.stderr` / `audit.failure`）、`oidc.uiClientId` 等 `ui*` 平铺字段（改为 `oidc.ui.clientId` / `clientSecret` / `redirectUrl` / `scopes` / `sessionKey`）、`approval.store` / `approval.path` / `approval.dsn` 和顶层 `redis`（统一改为 `storage` 块，见「存储」）。
-- `principal`、`agent` 只在 stdio 模式（未配置 `listen`）下必填；HTTP 模式下每个调用方以自己的凭据认证。没有顶层 `namespaces`：命名空间只是 Kubernetes 一类下游的概念，按工具（`scope: namespace`）和按主体（账户资料中的命名空间、`oidc.groups.*.namespaces`）声明；stdio 模式需要固定命名空间时用 `paramLocks`（如 `{namespace: orders}`）。
+- 所有文件经 Viper 加载，键名一律小驼峰；未知键和多文档 YAML 都会在加载时报错。
+- `stdio: {principal, agent}` 只在 stdio 模式（未配置 `listen`）下必填，是本地唯一调用方的固定身份（可用 `AIRLOCK_PRINCIPAL`、`AIRLOCK_AGENT` 覆盖）；HTTP 模式下每个调用方以自己的凭据认证。没有顶层 `namespaces`：命名空间只是 Kubernetes 一类下游的概念，按工具（`scope: namespace`）和按主体（账户资料中的命名空间、`oidc.groups.*.namespaces`）声明；stdio 模式需要固定命名空间时用 `paramLocks`（如 `{namespace: orders}`）。
 - **凭据只接受整值 `"${ENV_NAME}"` 引用**：`oidc.ui.clientSecret` / `sessionKey`、`storage.postgres.dsn`、`approval.encryptionKey`、`approval.lark.appId` / `appSecret`、`approval.notify[].url` / `secret`、`storage.redis.password`、`secrets.vault.token`、`audit.clickhouse.password`、`upstreams.*.secret`、`metrics.token`。写明文、`$VAR`、`Bearer ${VAR}` 都会报错。只有这些字段解析 `${...}`，其他字段里的 `$1`、`${foo}` 原样保留。凭据在内存中是 `SecretString`，日志、`%+v`、JSON 和配置快照里一律显示 `[REDACTED]`。YAML 流式写法（`{token: ...}`）中必须加引号。
 - `upstreams[].passEnv` 是 stdio 子进程的环境变量透传白名单，不是凭据。
 
@@ -79,7 +79,7 @@
 - **`scope`**：工具或规则上的 `scope` 默认 `upstream`，表示资源范围由下游凭据兜底，Grafana、数据库、作业平台等没有命名空间的下游无需配置；只有参数里带命名空间的工具（如 Kubernetes）才写 `scope: namespace`。
 - **命名空间隔离**：调用方的 `allowedNamespaces`（来自账户资料或 `oidc.groups`）进入 `broker.Principal` 与 OPA `input.allowedNamespaces`。对 `scope: namespace` 的工具，名单非空且不含 `"*"` 时（为空或含 `"*"` 表示不限），内置策略要求目标命名空间（优先取规范化结果，否则取 `args.namespace`）在名单内，否则拒绝（`namespace_not_allowed`）。不同业务组可共用同一个工具名（如 `k8s.pods_log`），无需按组复制工具或手写 Rego。
 - **授权发现（RFC 9728）**：配置 `oidc.resource`（`/mcp` 对外的 https URL，如 `https://airlock.example/mcp`）后，网关在 `/.well-known/oauth-protected-resource/mcp`（及不带路径的 `/.well-known/oauth-protected-resource`）发布受保护资源元数据，授权服务器为 `oidc.issuer`；`/mcp` 返回 401 时 `WWW-Authenticate` 带 `resource_metadata`，按 MCP 授权规范实现的客户端可以自动发现登录入口。网关只做资源服务器；JWT 仍按 `oidc.audience` 校验，通常把它设为与 `resource` 相同。
-- **按需发现工具**：`toolSearch: {enabled: true, alwaysList: ["k8s.pods_list*"], maxResults: 8}` 时，`tools/list` 只列出 `alwaysList` 匹配的工具和网关元工具，其余工具由 Agent 用 `gateway.search_tools`（按关键词检索，只返回调用者可用的工具及其 Schema）查找，再用 `gateway.call_tool {name, arguments}` 调用。代理调用以真实工具名走完整管道，鉴权、策略、审批和审计与直接调用相同；未列出的工具仍可直接按名调用。适合可见工具很多、需要节省上下文的场景；修改后需重启。
+- **按需发现工具**：`agent.discovery.mode: search` 时，`tools/list` 只列出 `alwaysList` 匹配的工具和网关元工具，其余工具由 Agent 用 `gateway.search_tools`（按名称、别名和关键词检索，只返回调用者可用的工具及其 Schema，命中的工具随后出现在该会话的列表中）查找，再用 `gateway.call_tool {name, arguments}` 调用。代理调用以真实工具名走完整管道，鉴权、策略、审批和审计与直接调用相同；未列出的工具仍可直接按名调用。默认 `mode: full` 直接列出全部可见工具；只有可见工具很多、需要节省上下文时才用 search，它会让每个新工具多一轮模型推理。详见下文 [Agent 调用设置](#agent-调用设置)。
 - **端口隔离**：`adminListen`（或 `AIRLOCK_ADMIN_LISTEN`）把管理面（`/approvals`、`/grants`、`/access`、`/admin`、`/ui`）挪到独立监听，`listen` 只剩 `/mcp`、`/healthz`、`/readyz`；两边互访对方路由返回 404。两个端口共用 `tls` 证书，一起启停。`adminListen` 不能与 `listen`、`metrics.listen` 冲突。不配置时共用一个端口；生产环境或非本机监听时，启用了账户存储或 OIDC 而未配 `adminListen`，`airlock check` 告警。建议：开发 `127.0.0.1:8080` + `127.0.0.1:8081`，生产 `0.0.0.0:8443` + `0.0.0.0:9443`，指标 `9464`。
 - **反向代理（`trustedProxies`）**：可信反向代理的地址或 CIDR 列表。只有来自这些地址的请求，网关才采信 `X-Forwarded-For` 作为客户端地址（用于登录、初始化的按地址限流）；默认为空，即不信任任何代理，按 TCP 对端地址计算，防止客户端伪造来源绕过限流。部署在 Ingress、负载均衡后面时填上它们的网段，如 `[10.0.0.0/8]`。
 - **假名会话**：无状态 HTTP 模式下，`/mcp` 请求可带 `X-Airlock-Session: <8 到 128 位，[A-Za-z0-9._-]>` 让多次请求的假名保持一致；会话按调用主体隔离，不带时每个请求独立。
@@ -189,7 +189,6 @@ approval:
 
 审批人登录 Airlock 后打开链接，按计划的环境、角色及会签要求输入自己的 TOTP。获批的服务账户计划自动执行，网关定期拾取仍处于已批准状态的计划。Agent 用 `gateway.plan_status` 查看结果。普通用户继续遵循原有 `autoExecute` 和 `alwaysReviewSubjects` 设置。
 
-新账户表要求 `kind` 字段。这一版本需使用新建的 SQLite 文件或 PostgreSQL 数据库，启动时不会自动迁移旧账户库。
 
 ## 管理控制台（`serve --ui`）
 
@@ -222,7 +221,7 @@ Upstream 插件、Pack 和进程外 gRPC Hook 的安装、签名与 CLI 见 [plu
 
 ## 部署
 
-推荐按 [生产快速部署](../examples/production/README.md) 安装，配置文件、Helm values、Secret 创建与身份投射均有完整示例。默认部署 airlock、Kubernetes MCP 和 Prometheus MCP，不依赖 Grafana、Vault、OIDC、飞书或签名 Bundle 服务。
+推荐按 [生产快速部署](../examples/production/README.md) 安装，配置文件、Helm values、Secret 创建与身份投射均有完整示例。默认部署 airlock、Kubernetes MCP 和 Grafana MCP，不依赖 Vault、OIDC、飞书或签名 Bundle 服务。
 
 - 网关两副本必须共享 PostgreSQL 和 Redis，账户/工具审核/审批记录使用 PostgreSQL；配置共享的 `AIRLOCK_PLANS_KEY` 和 `AIRLOCK_CONSOLE_SESSION_KEY`。默认不开 HPA；数据库、Redis 的高可用、备份恢复与 TLS 由现有平台提供。
 - 所有监听与下游启用 TLS，证书和 trust bundle 通过 Secret / ConfigMap 挂载。Chart 的 `serverTls.enabled` 只控制探针协议，必须与 `config.airlock.yaml` 的 `tls` 配置和实际证书挂载一致。
@@ -233,22 +232,36 @@ Upstream 插件、Pack 和进程外 gRPC Hook 的安装、签名与 CLI 见 [plu
 
 其他集成参考 [mTLS sidecar](../deploy/mtls-sidecar/README.md)、[OpenTelemetry Collector](../deploy/otel-collector.yaml)。它们按需接入，不是快速生产基线的隐式依赖。
 
-### Agent 调用优化
+### Agent 调用设置
 
-新增能力统一由 `agentOptimization.enabled` 控制，默认关闭。
-开关变更需要重启；工具、复合步骤、投影和数组限制随现有配置热加载自动更新。
-工具目录保持自动同步。
+`agent` 分组按调用阶段控制面向 Agent 的行为，各项独立开关，省略时全部关闭：工具全部列出、结果原样返回、循环保护使用 `limits.repeatFailureLimit` 的简单计数。
 
 ```yaml
-agentOptimization: {enabled: true}
+agent:
+  discovery:                  # 工具如何出现在 tools/list
+    mode: full                # full（默认，全部列出）| search（按需发现）
+    alwaysList: []            # 仅 search：常驻列表的工具名 glob
+    maxResults: 8             # 仅 search：搜索默认返回条数，1–25
+    compactDescriptions: false  # 精简列表中的工具描述和 Schema（去掉 examples、截断长描述）
+  responses:                  # 结果如何返回
+    largeResults:
+      mode: inline            # inline（默认，原样返回）| artifact
+      thresholdBytes: 6144    # 仅 artifact：超过即返回预览和 artifact_id，1024–1048576
+  calls:                      # 调用如何执行
+    loopGuard: false          # 另外识别 A/B 来回失败；阈值沿用 limits.repeatFailureLimit
+    composites: []            # 复合工具，见下文
 ```
 
-省略 `toolSearch` 时，网关自动启用按需发现。初始列表提供网关元工具，搜索默认返回 8 条结果，命中工具随后出现在稳定会话的列表中。已有配置如果开启了 Agent 优化并省略了 `toolSearch`，升级重启后也采用这个列表行为。需要完整工具列表时，显式设置 `toolSearch: {enabled: false}`。
+- `discovery.mode` 怎么选：可见工具少（几个到几十个）用 `full`，模型可以直接调用；工具很多时用 `search`，把常用工具放进 `alwaysList` 以省掉一轮搜索。
+- `responses.largeResults.mode: artifact` 时注册 `gateway.query_artifact`，模型按 `artifact_id`、JSON Pointer 和数组偏移分页读取临时结果。工具级的 `projection`、`maxItems`（导出规则或工具声明）在两种模式下都生效。
+- 工具级的 `aliases`、`keywords`、`contextArgs` 始终生效，不依赖任何开关。
+- `calls.composites` 随配置热加载；`agent` 下其余各项变更需要重启，热加载会提示。
 
-常驻工具按需配置：
+常驻工具示例：
 
 ```yaml
-toolSearch: {enabled: true, alwaysList: ["k8s.pods_list"]}
+agent:
+  discovery: {mode: search, alwaysList: ["k8s.pods_list*", "k8s.pods_get"]}
 ```
 
 最小只读导出规则写入 `exports.yaml`：
@@ -260,44 +273,44 @@ rules:
     access: read
 ```
 
-需要合并多步调用时，在 `agentOptimization` 中声明复合工具。
+需要合并多步调用时，在 `agent.calls.composites` 中声明复合工具。
 
 ```yaml
 # airlock.yaml，合并到现有配置
-agentOptimization:
-  enabled: true
-  composites:
-    - name: gateway.composite.pod_diagnosis
-      description: 获取 Pod 状态、事件和日志
-      inputSchema:
-        type: object
-        properties:
-          namespace: {type: string}
-          pod: {type: string}
-        required: [namespace, pod]
-        additionalProperties: false
-      steps:
-        - id: pod
-          tool: k8s.pod_get
-          arguments:
-            namespace: {$ref: /input/namespace}
-            name: {$ref: /input/pod}
-        - id: events
-          tool: k8s.events_list
-          dependsOn: [pod]
-          arguments:
-            namespace: {$ref: /input/namespace}
-            pod: {$ref: /input/pod}
-        - id: logs
-          tool: k8s.pods_log
-          dependsOn: [pod]
-          arguments:
-            namespace: {$ref: /input/namespace}
-            name: {$ref: /input/pod}
-      output:
-        pod: {$ref: /steps/pod/data}
-        events: {$ref: /steps/events/data}
-        logs: {$ref: /steps/logs/data}
+agent:
+  calls:
+    composites:
+      - name: gateway.composite.pod_diagnosis
+        description: 获取 Pod 状态、事件和日志
+        inputSchema:
+          type: object
+          properties:
+            namespace: {type: string}
+            pod: {type: string}
+          required: [namespace, pod]
+          additionalProperties: false
+        steps:
+          - id: pod
+            tool: k8s.pod_get
+            arguments:
+              namespace: {$ref: /input/namespace}
+              name: {$ref: /input/pod}
+          - id: events
+            tool: k8s.events_list
+            dependsOn: [pod]
+            arguments:
+              namespace: {$ref: /input/namespace}
+              pod: {$ref: /input/pod}
+          - id: logs
+            tool: k8s.pods_log
+            dependsOn: [pod]
+            arguments:
+              namespace: {$ref: /input/namespace}
+              name: {$ref: /input/pod}
+        output:
+          pod: {$ref: /steps/pod/data}
+          events: {$ref: /steps/events/data}
+          logs: {$ref: /steps/logs/data}
 ```
 
 步骤工具名和参数必须对应已批准的下游 Schema。

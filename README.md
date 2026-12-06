@@ -11,14 +11,14 @@ airlock 是面向运维场景的通用 MCP 安全网关。任何标准 MCP 客�
 | [docs/configuration.md](docs/configuration.md) | 配置与运行规范：upstream、能力暴露与工具审核、身份、策略、审批、出口、审计、控制台、运维命令、部署 |
 | [docs/architecture.md](docs/architecture.md) | 设计原则、数据面管道、包与依赖、信任边界、已知边界 |
 | [docs/plugins.md](docs/plugins.md) | 插件安装、签名、升级与卸载 |
-| [deploy/mcp-servers/README.md](deploy/mcp-servers/README.md) | Kubernetes、Prometheus MCP 的 Helm 部署与可选 EKS MCP 接入 |
+| [deploy/mcp-servers/README.md](deploy/mcp-servers/README.md) | Kubernetes、Grafana MCP 的 Helm 部署与可选 EKS MCP 接入 |
 | [docs/benchmark.md](docs/benchmark.md) | 性能基线 |
 | [api/openapi.yaml](api/openapi.yaml) | 审批、JIT 与管理接口 |
 | [examples/](examples/README.md) | 完整配置示例、片段、审批与运维命令 |
 
 ## 生产部署
 
-使用 [生产快速部署指南](examples/production/README.md)。默认部署 airlock、Kubernetes MCP 和 Prometheus MCP，采用 TLS、两副本网关、PostgreSQL、Redis、受限工作负载身份和按调用签发的只读 Token。Kubernetes MCP 本身不持有集群凭据。
+使用 [生产快速部署指南](examples/production/README.md)。默认部署 airlock、Kubernetes MCP 和 Grafana MCP，采用 TLS、两副本网关、PostgreSQL、Redis、受限工作负载身份和按调用签发的只读 Token。Kubernetes MCP 本身不持有集群凭据。
 
 准备私有配置、镜像、数据库连接与证书后，按指南直接执行 `helm upgrade --install airlock ./charts --set ...`。第三方 MCP 的安装命令在 [MCP 安装 README](deploy/mcp-servers/README.md)，直接使用上游 Chart 和 `--set` 参数，本仓库只维护 airlock 的 Chart。
 

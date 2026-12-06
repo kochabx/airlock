@@ -20,14 +20,82 @@ type PluginGrant struct {
 	Credentials  map[string]string `json:"credentials"`
 }
 
-type AgentOptimization struct {
+// Agent tunes how tools are shown to agents and how their calls and
+// results are shaped. Every part is off by default: all tools are listed,
+// results are returned inline and loops use the plain repeat-failure limit.
+type Agent struct {
+	Discovery AgentDiscovery `json:"discovery"`
+	Responses AgentResponses `json:"responses"`
+	Calls     AgentCalls     `json:"calls"`
+}
+
+// Discovery modes.
+const (
+	DiscoveryFull   = "full"
+	DiscoverySearch = "search"
+)
+
+// AgentDiscovery decides what tools/list shows. In search mode only the
+// AlwaysList globs and the gateway meta tools are listed; agents find the
+// rest with gateway.search_tools and run them via gateway.call_tool.
+type AgentDiscovery struct {
+	Mode       string   `json:"mode" validate:"omitempty,oneof=full search"`
+	AlwaysList []string `json:"alwaysList" validate:"dive,required"`
+	MaxResults int      `json:"maxResults" validate:"min=0,max=25"`
+	// CompactDescriptions shortens listed tool descriptions and schemas.
+	CompactDescriptions bool `json:"compactDescriptions"`
+}
+
+// Search reports whether tools are found through gateway.search_tools.
+func (d AgentDiscovery) Search() bool { return d.Mode == DiscoverySearch }
+
+type AgentResponses struct {
+	LargeResults LargeResults `json:"largeResults"`
+}
+
+// Large result modes.
+const (
+	LargeResultsInline   = "inline"
+	LargeResultsArtifact = "artifact"
+)
+
+// DefaultLargeResultBytes is the default artifact threshold.
+const DefaultLargeResultBytes = 6 << 10
+
+// LargeResults in artifact mode replaces a result above ThresholdBytes with
+// a preview and an artifact_id read through gateway.query_artifact.
+type LargeResults struct {
+	Mode           string `json:"mode" validate:"omitempty,oneof=inline artifact"`
+	ThresholdBytes int    `json:"thresholdBytes" validate:"omitempty,min=1024,max=1048576"`
+}
+
+// Artifacts reports whether large results become artifacts.
+func (l LargeResults) Artifacts() bool { return l.Mode == LargeResultsArtifact }
+
+// Threshold is ThresholdBytes or its default.
+func (l LargeResults) Threshold() int {
+	if l.ThresholdBytes > 0 {
+		return l.ThresholdBytes
+	}
+	return DefaultLargeResultBytes
+}
+
+type AgentCalls struct {
+	// LoopGuard also stops agents alternating between two failing calls;
+	// it uses limits.repeatFailureLimit.
+	LoopGuard  bool               `json:"loopGuard"`
 	Composites []broker.Composite `json:"composites"`
-	Enabled    bool               `json:"enabled"`
+}
+
+// Stdio is the fixed identity of the local caller in stdio mode.
+type Stdio struct {
+	Principal string `json:"principal"`
+	Agent     string `json:"agent"`
 }
 
 type Config struct {
-	AgentOptimization AgentOptimization `json:"agentOptimization"`
-	Plugins           Plugins           `json:"plugins"`
+	Agent   Agent   `json:"agent"`
+	Plugins Plugins `json:"plugins"`
 
 	Telemetry bool `json:"telemetry"`
 	// Metrics serves Prometheus /metrics on its own listener, meant for an
@@ -42,10 +110,9 @@ type Config struct {
 	// X-Forwarded-For is believed when deriving a client address (sign-in
 	// rate limits). Empty trusts none: the TCP peer address is used.
 	TrustedProxies []string `json:"trustedProxies" validate:"dive,cidr|ip"`
-	// Principal and Agent identify the single local caller in stdio mode
-	// (no listen); over HTTP every caller authenticates as itself.
-	Principal   string `json:"principal" validate:"required_without=Listen"`
-	Agent       string `json:"agent" validate:"required_without=Listen"`
+	// Stdio identifies the single local caller in stdio mode (no listen);
+	// over HTTP every caller authenticates as itself.
+	Stdio       Stdio  `json:"stdio"`
 	Environment string `json:"environment" validate:"required"`
 	// Servers and capabilities come from upstreamsFile / exportsFile, or are
 	// written inline below in this file; each pair is one or the other.
@@ -55,21 +122,20 @@ type Config struct {
 	AssetsFile    string `json:"assetsFile"`
 	// Users, their roles, TOTP and API tokens live in the account store
 	// (the approval database), managed in the console; OIDC adds SSO.
-	OIDC       *OIDC               `json:"oidc"`
-	Console    Console             `json:"console"`
-	TLS        *TLS                `json:"tls"`
-	Policy     Policy              `json:"policy"`
-	Approval   Approval            `json:"approval"`
-	Storage    Storage             `json:"storage"`
-	Limits     Limits              `json:"limits"`
-	ToolSearch *ToolSearch         `json:"toolSearch"`
-	Egress     Egress              `json:"egress"`
-	Secrets    Secrets             `json:"secrets"`
-	Audit      Audit               `json:"audit"`
-	Upstreams  map[string]Upstream `json:"upstreams" validate:"dive"`
-	Tools      []Tool              `json:"tools" validate:"dive"`
-	Resources  []Resource          `json:"resources" validate:"dive"`
-	Prompts    []Prompt            `json:"prompts" validate:"dive"`
+	OIDC      *OIDC               `json:"oidc"`
+	Console   Console             `json:"console"`
+	TLS       *TLS                `json:"tls"`
+	Policy    Policy              `json:"policy"`
+	Approval  Approval            `json:"approval"`
+	Storage   Storage             `json:"storage"`
+	Limits    Limits              `json:"limits"`
+	Egress    Egress              `json:"egress"`
+	Secrets   Secrets             `json:"secrets"`
+	Audit     Audit               `json:"audit"`
+	Upstreams map[string]Upstream `json:"upstreams" validate:"dive"`
+	Tools     []Tool              `json:"tools" validate:"dive"`
+	Resources []Resource          `json:"resources" validate:"dive"`
+	Prompts   []Prompt            `json:"prompts" validate:"dive"`
 	// Rules are the batch exposure rules (policy). The downstream
 	// descriptors they expose come from review records in the approval
 	// database, which the gateway expands them from (ExpandFromStore).
@@ -282,15 +348,6 @@ type Secrets struct {
 	// mints a downstream-scoped token: RFC 8693 token exchange when
 	// subjectTokenFile is set, else the client-credentials grant.
 	OAuth map[string]OAuthCredential `json:"oauth" validate:"dive"`
-}
-
-// ToolSearch lists only the AlwaysList tools (name globs) and lets agents
-// find the rest with gateway.search_tools and run them via gateway.call_tool,
-// which keeps large catalogs out of the model's context.
-type ToolSearch struct {
-	Enabled    bool     `json:"enabled"`
-	AlwaysList []string `json:"alwaysList" validate:"dive,required"`
-	MaxResults int      `json:"maxResults" validate:"min=0,max=25"`
 }
 
 type OAuthCredential struct {

@@ -55,7 +55,7 @@ func (s *Server) toolVisible(
 	if gatewayMetaTools[name] {
 		return true
 	}
-	if name == QueryArtifactTool && s.optimizationEnabled() {
+	if name == QueryArtifactTool && s.artifactsEnabled() {
 		return true
 	}
 	if plan, ok := plans[name]; ok {
