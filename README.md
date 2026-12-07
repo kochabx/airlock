@@ -14,8 +14,6 @@ airlock 是面向运维场景的通用 MCP 安全网关。任何标准 MCP 客�
 | [docs/deployment.md](docs/deployment.md) | 三种部署方式：同集群独立命名空间、集群外主机 + Caddy（[deploy/airlock-host](deploy/airlock-host/README.md)）、独立管理集群 |
 | [deploy/airlock-deps/README.md](deploy/airlock-deps/README.md) | PostgreSQL 与 Redis：Chart 内置开关（官方镜像、只允许 TLS 连接）或外部数据库 |
 | [deploy/mcp-servers/README.md](deploy/mcp-servers/README.md) | Kubernetes、Grafana MCP 的 Helm 部署与可选 EKS MCP 接入 |
-| [docs/benchmark.md](docs/benchmark.md) | 性能基线 |
-| [docs/roadmap.md](docs/roadmap.md) | 全面优化、系统重构与多协议产品演进路线图 |
 | [api/openapi.yaml](api/openapi.yaml) | 审批、JIT、工具审核、账户、管理与控制台登录接口（由测试与实际路由逐条对齐） |
 | [examples/](examples/README.md) | 完整配置示例、片段、审批与运维命令 |
 

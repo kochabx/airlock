@@ -66,7 +66,7 @@ cp examples/kubernetes/site.env.example .local/production/site.env
 
 | 文件 | 要改的内容 |
 |---|---|
-| `site.env` | 所有 `YOUR_...` 换成真实值；镜像和 Chart 版本不要用 `latest`。各变量含义见 [MCP 部署指南「准备」](../../deploy/mcp-servers/README.md#1-准备) |
+| `site.env` | 所有 `YOUR_...` 换成真实值；镜像和 Chart 版本不要用 `latest`。各变量含义见文件内注释 |
 | `airlock.yaml` | `storage.redis.address` 改成你的 Redis 地址 |
 | `upstreams.yaml` | `mcp.internal.example` 换成 `site.env` 里的 `MCP_GATEWAY_HOST` |
 

@@ -32,7 +32,7 @@ helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm \
   --wait --timeout 5m
 ```
 
-**已有（须 v1.6 及以上）**：它们归别的组件管理，只装 Envoy Gateway 自己的 CRD，主 Chart 关掉 CRD。
+**已有（须 v1.6 及以上，例如 `v1.6.3`）**：它们归别的组件管理，只装 Envoy Gateway 自己的 CRD，主 Chart 关掉 `crds.enabled`（若漏加 `--set crds.enabled=false` 会报 `conflicts with "kubectl-client-side-apply"` 冲突）：
 
 ```bash
 helm template eg-crds oci://docker.io/envoyproxy/gateway-crds-helm \
@@ -40,6 +40,24 @@ helm template eg-crds oci://docker.io/envoyproxy/gateway-crds-helm \
   --set crds.gatewayAPI.enabled=false \
   --set crds.envoyGateway.enabled=true \
   | kubectl apply --server-side -f -
+```
+
+```bash
+helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm \
+  --version "${ENVOY_GATEWAY_VERSION:-v1.10.0}" \
+  --namespace envoy-gateway-system --create-namespace \
+  --set crds.enabled=false \
+  --wait --timeout 5m
+```
+
+**已有但低于 v1.6**：`Gateway.spec.tls.frontend` 从 v1.6 起才支持，需要先强制覆盖升级 Gateway API CRD，再安装主 Chart：
+
+```bash
+helm template eg-crds oci://docker.io/envoyproxy/gateway-crds-helm \
+  --version "${ENVOY_GATEWAY_VERSION:-v1.10.0}" \
+  --set crds.gatewayAPI.enabled=true \
+  --set crds.envoyGateway.enabled=true \
+  | kubectl apply --server-side --force-conflicts -f -
 ```
 
 ```bash

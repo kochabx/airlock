@@ -126,7 +126,7 @@
   - `promql` / `logql`：拒绝匹配全部序列的选择器；时间窗超过 `maxQueryRangeSeconds`（默认 7 天）、子查询嵌套超过 `maxSubqueryDepth`（默认 1）、或不带 `requiredLabels`（默认 `namespace`/`service`/`job`/`app`）且时间窗超过 1 小时的查询被拒绝。
   - `redis`：规范化命令名、空白和引号；拒绝 `KEYS`、`FLUSHALL`、`FLUSHDB`、`CONFIG SET`、`EVAL`、`DEBUG`、`SHUTDOWN`、`REPLICAOF`、`MODULE`、`MONITOR` 等及读工具里的写命令。
 - **会话链路**：策略输入带 `input.facts.history`：本会话（同一主体、同一会话 ID）最近 32 次调用的工具、风险、结果，以及出口是否脱敏过（`redacted`）、是否检测到注入（`injection`），不含参数和结果内容。两个同名汇总标志在会话内一旦置位就保持，1 小时无调用后清空。没有持续会话的调用方（stdio，或不带 `X-Airlock-Session` 的无状态 HTTP）按主体共用一份历史，所以不发会话头也甩不掉之前的记录；记录只在本副本内存中。示例 [session_taint.rego](../examples/kubernetes/policy/session_taint.rego)：会话里出现过注入就禁止写操作，出现过脱敏数据则写操作一律转人工审批，只读调用不受影响。
-- **死循环熔断**：`limits.maxCallsPerSession` 限制单个 MCP 会话的调用总数（1 小时无调用清零；stdio 进程算一个会话）。`limits.repeatFailureLimit` 在同一会话里同一工具、同一组参数连续失败达到阈值后直接拒绝（`repeated_failure`），成功一次清零，15 分钟无新失败过期。审计结果为 `loop_blocked`。`storage.mode: postgres` 时计数经 Redis 跨副本共享，计数器不可用时拒绝调用。
+- **死循环熔断**：`limits.maxCallsPerSession` 限制单个 MCP 会话的调用总数（1 小时无调用清零；stdio 进程算一个会话）。`limits.repeatFailureLimit` 在同一会话里同一工具、同一组参数连续失败达到阈值后直接拒绝（`repeated_failure`），成功一次清零，15 分钟无新失败过期；检查位于参数校验之前，因此重复的 `invalid_arguments`、`unknown_tool`、`param_locked` 拒绝同样会计数并拦截。审计结果为 `loop_blocked`。`storage.mode: postgres` 时计数经 Redis 跨副本共享，计数器不可用时拒绝调用。
 
 ## 审批
 
@@ -246,13 +246,13 @@ approval:
 - 响应带严格 CSP（`default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'`）、`X-Frame-Options: DENY`、`nosniff`、`no-store`；编译产物里不能有内联脚本和样式，也不能引用外部来源（由 `TestUIBuildSelfContained` 保证）；`web/src` 里不能出现 `dangerouslySetInnerHTML`、`innerHTML`、`eval`、`localStorage`、`document.cookie`（由 `TestUISourceAvoidsDangerousSinks` 保证）。写接口一律经过 `http.CrossOriginProtection`。
 - **SSO 登录**（示例：[snippets/oidc-console.yaml](../examples/snippets/oidc-console.yaml)）：配置 `oidc.ui`（`clientId`、`redirectUrl`，可选 `clientSecret`、`scopes`、`sessionKey`）后启用。网关作为 BFF 走 Authorization Code + PKCE（S256，带 `state`、`nonce`），校验 `id_token` 后把 access token 放进 AES-256-GCM 加密的 `HttpOnly; SameSite=Strict` Cookie（HTTPS 时 `Secure`，不超过 Token 的 `exp`）；浏览器脚本读不到 Token，`GET /ui/auth/me` 只返回 `subject` 与 `roles`。每个请求用 Cookie 中的 Token 重新走与 Bearer 相同的验签和角色过滤；Cookie 只对 `/approvals`、`/grants`、`/exports`、`/access`、`/account`、`/admin` 生效，`/mcp` 不接受。IdP 须签发 JWT access token，`aud` 含 `oidc.audience`，审批和管理需带 `approver` / `admin` 角色（为自己申请 JIT 窗口不需要）；回调地址仅 localhost 允许 http。未设 `oidc.ui.sessionKey` 时每次启动随机生成（重启需重新登录）。
 
-## 工具目录（`GET /registry`）
+## 工具市场（`GET /registry`）
 
-工具目录是只读的：列出调用方可见的已上线工具，以及可以接入的 MCP Server 模板。任何已登录用户（控制台会话或个人 API Token，服务账户除外）都可以访问 `GET /registry`，控制台在「工具目录」页展示，可按协议（MCP HTTP / 进程 stdio / OpenAPI）、分类、风险和关键字筛选。
+工具市场是只读的：列出调用方可见的已上线工具，以及可以接入的 MCP Server 模板。任何已登录用户（控制台会话或个人 API Token，服务账户除外）都可以访问 `GET /registry`，控制台在「工具」菜单下的「工具市场」页签展示，可按协议（MCP HTTP / 进程 stdio / OpenAPI）、分类、风险和关键字筛选。
 
 - **已上线工具**：调用方角色允许的工具（`roles` 为空的工具对所有人可见），带上游、协议、读写、是否需要审批、角色、所属团队和输入 Schema；管理员还能看到保留给其他角色的工具（标记为不可调用），页面直接链接到 JIT 窗口申请。风险由能力推出：只读为低，需审批的写为高，不需审批的写为严重。
 - **接入模板**：内置 Kubernetes、Grafana、PostgreSQL、MySQL、GitLab、GitHub 和 OpenAPI 模板，各带风险等级、所需凭据、推荐的只读 / 写规则和可选的策略片段。`registryFile` 可以增加组织自己的模板（同 `id` 覆盖内置模板，`builtin: false` 去掉全部内置模板），并为运行中的上游登记团队和分类。模板的 `roles` 非空时只对这些角色（和管理员）可见。
-- **GitOps**：目录不修改线上配置。模板在页面上渲染为 `upstreams.yaml` 和 `exports.yaml` 片段，复制进合并请求；合并、重载后，发现的工具照常进入「工具版本审核」。加载配置时每个模板的片段都按 `upstreams.yaml` / `exports.yaml` 的规则解码校验，无效的目录文件让配置加载失败；`registryFile` 的修改随 `POST /admin/reload` 生效。
+- **只读预览**：市场不修改线上配置，也不写磁盘。模板在页面上支持填写远程地址并实时预览为 `upstreams.yaml` 和 `exports.yaml` 片段，复制进配置、重载后，发现的工具照常进入「工具」菜单下的「版本审核」。加载配置时每个模板的片段都按 `upstreams.yaml` / `exports.yaml` 的规则解码校验，无效的目录文件让配置加载失败；`registryFile` 的修改随 `POST /admin/reload` 生效。
 
 ```yaml
 # registry.yaml（airlock.yaml 中 registryFile: registry.yaml）
@@ -262,7 +262,7 @@ templates:
   - id: billing
     title: Billing API
     category: api
-    protocol: openapi        # http | container | stdio | openapi
+    protocol: openapi        # http | stdio | openapi
     risk: high               # low | medium | high | critical
     team: payments
     roles: [sre]
