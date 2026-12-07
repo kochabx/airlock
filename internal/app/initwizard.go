@@ -31,7 +31,7 @@ import (
 //     management port and mTLS towards the MCP servers.
 //
 // Both expose only read tools that an upstream declared read-only (when it
-// is reachable) to the observer role; writes are left as a commented
+// is reachable) to the readonly role; writes are left as a commented
 // example. Credentials are ${VAR} references listed in .env.example.
 
 // Init profiles.
@@ -113,7 +113,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		}
 		rules = append(rules, map[string]any{
 			"name": name + "-read", "upstream": name, "prefix": name + ".", "match": match,
-			"access": "read", "scope": "upstream", "roles": []string{"observer"},
+			"access": "read", "scope": "upstream", "roles": []string{"readonly"},
 		})
 	}
 	var err error

@@ -24,7 +24,7 @@ templates:
         match: [pods_list, pods_list_in_namespace, pods_get, pods_log, events_list, namespaces_list, resources_list, resources_get]
         access: read
         scope: namespace
-        roles: [observer, operator]
+        roles: [readonly, operator]
       - name: kubernetes-write
         prefix: k8s.
         match: [resources_create_or_update, resources_delete, pods_delete]
@@ -53,7 +53,7 @@ templates:
         match: [search_dashboards, get_dashboard_by_uid, list_datasources, query_prometheus, query_loki_logs, list_alert_rules]
         access: read
         scope: upstream
-        roles: [observer, operator]
+        roles: [readonly, operator]
   - id: postgres
     title: PostgreSQL
     category: database
@@ -75,7 +75,7 @@ templates:
         match: [list_schemas, list_objects, get_object_details, explain_query]
         access: read
         scope: upstream
-        roles: [observer]
+        roles: [readonly]
   - id: mysql
     title: MySQL
     category: database
@@ -95,7 +95,7 @@ templates:
         match: ["list_*", "describe_*", "show_*"]
         access: read
         scope: upstream
-        roles: [observer]
+        roles: [readonly]
   - id: gitlab
     title: GitLab
     category: source-control
@@ -114,7 +114,7 @@ templates:
         match: ["get_*", "list_*", "search_*"]
         access: read
         scope: upstream
-        roles: [observer, developer]
+        roles: [readonly, developer]
       - name: gitlab-write
         prefix: gitlab.
         match: ["create_*", "update_*", "merge_*"]
@@ -141,7 +141,7 @@ templates:
         match: ["get_*", "list_*", "search_*"]
         access: read
         scope: upstream
-        roles: [observer, developer]
+        roles: [readonly, developer]
       - name: github-write
         prefix: github.
         match: ["create_*", "update_*", "merge_pull_request"]
@@ -177,7 +177,7 @@ templates:
         match: [listItems]
         access: read
         scope: upstream
-        roles: [observer]
+        roles: [readonly]
       - name: api-write
         prefix: api.
         match: [createItem]

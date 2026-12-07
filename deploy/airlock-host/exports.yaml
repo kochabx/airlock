@@ -14,7 +14,7 @@ tools:
     access: read
     scope: namespace
     roles:
-      - observer
+      - readonly
     aliases:
       - "Pod 日志"
       - "console 日志"
@@ -71,7 +71,7 @@ rules:
     access: read
     scope: namespace
     roles:
-      - observer
+      - readonly
     <<: &readLimits
       timeoutSeconds: 20
       retries: 1
@@ -86,7 +86,7 @@ rules:
     access: read
     scope: upstream
     roles:
-      - observer
+      - readonly
     <<: *readLimits
     concurrency: 4
     ratePerSecond: 2
@@ -96,7 +96,7 @@ rules:
     access: read
     scope: upstream
     roles:
-      - observer
+      - readonly
     canonical:
       kind: promql
       arg: expr

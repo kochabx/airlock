@@ -44,7 +44,7 @@ config:
         access: read
         scope: upstream
         roles:
-          - observer
+          - readonly
         timeoutSeconds: 20
         maxBytes: 262144
         maxLines: 300

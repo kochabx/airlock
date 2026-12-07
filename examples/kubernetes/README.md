@@ -214,7 +214,7 @@ kubectl -n airlock exec deployment/airlock -- airlock exports review -c /etc/air
 # 逐项检查后运行：airlock exports approve -c /etc/airlock/airlock.yaml <工具ID>
 ```
 
-**第 4 步：给 Agent 发凭据。** 每个 Agent 一个独立账户，授予 `observer` 角色，设置租户、环境 `production`、命名空间（`*` 表示全部，或按需列出），然后签发 API Token。不要给 Agent 管理员或审批人身份。
+**第 4 步：给 Agent 发凭据。** 每个 Agent 一个独立账户，授予 `readonly` 角色，设置租户、环境 `production`、命名空间（`*` 表示全部，或按需列出），然后签发 API Token。不要给 Agent 管理员或审批人身份。
 
 Agent 连接 `http://airlock.airlock.svc.cluster.local:8080/mcp`，带上自己的 API Token。集群外的 Agent 要另建受控的 HTTPS 入口：
 

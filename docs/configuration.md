@@ -277,7 +277,7 @@ templates:
         specFile: specs/billing.yaml
         operations: [{id: listInvoices, readOnly: true}]
     rules:
-      - {name: billing-read, prefix: billing., match: [listInvoices], access: read, scope: upstream, roles: [observer]}
+      - {name: billing-read, prefix: billing., match: [listInvoices], access: read, scope: upstream, roles: [readonly]}
 ```
 
 ## 插件

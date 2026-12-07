@@ -91,7 +91,7 @@ Release 名必须是 `acorn`：Service 名 `acorn-acorn`、HTTPRoute 的 `backen
       access: read
       scope: upstream
       roles:
-        - observer
+        - readonly
       aliases:
         - "日志检索"
         - "历史日志"

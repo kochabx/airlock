@@ -88,7 +88,7 @@ config:
         access: read
         scope: namespace
         roles:
-          - observer
+          - readonly
         paramLocks:
           namespace: orders
         timeoutSeconds: 20
@@ -103,7 +103,7 @@ config:
         access: read
         scope: upstream
         roles:
-          - observer
+          - readonly
         timeoutSeconds: 20
         retries: 1
         concurrency: 4
@@ -116,7 +116,7 @@ config:
         access: read
         scope: upstream
         roles:
-          - observer
+          - readonly
         canonical:
           kind: promql
           arg: expr

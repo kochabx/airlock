@@ -70,7 +70,7 @@ rules:
     access: read
     scope: namespace
     roles:
-      - observer
+      - readonly
     paramLocks:
       namespace: orders
 ```

@@ -152,4 +152,4 @@ helm upgrade --install airlock ./charts \
    kubectl -n airlock exec deploy/airlock -- airlock exports review -c /etc/airlock/airlock.yaml
    kubectl -n airlock exec deploy/airlock -- airlock exports approve -c /etc/airlock/airlock.yaml <id>...
    ```
-4. **签发 Agent Token**：在「账户管理」为 Agent 创建 `observer` 角色的服务账户并签发 API Token，Agent 连接 `http://airlock.airlock.svc.cluster.local:8080/mcp`。
+4. **签发 Agent Token**：在「账户管理」为 Agent 创建 `readonly` 角色的服务账户并签发 API Token，Agent 连接 `http://airlock.airlock.svc.cluster.local:8080/mcp`。

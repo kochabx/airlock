@@ -35,7 +35,7 @@ resources:
 	}
 	gw, _, _ := start(t, path)
 
-	observer := broker.Principal{Subject: "ann", Roles: []string{"observer"}}
+	observer := broker.Principal{Subject: "ann", Roles: []string{"readonly"}}
 	view, err := gw.RegistryFor(t.Context(), observer)
 	if err != nil {
 		t.Fatal(err)
