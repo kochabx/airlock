@@ -4,8 +4,6 @@
 package a2a
 
 import (
-	"encoding/json/v2"
-
 	"airlock/internal/broker"
 )
 
@@ -92,16 +90,4 @@ type Part struct {
 type Artifact struct {
 	Name  string `json:"name,omitempty"`
 	Parts []Part `json:"parts"`
-}
-
-func cloneRaw(v any) any {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return v
-	}
-	var out any
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return v
-	}
-	return out
 }
