@@ -105,7 +105,7 @@ docker compose logs -f airlock
 
 ## 4. 运维
 
-- **客户端证书续签**：证书默认 10 年（可通过 `CLIENT_DAYS` 调整）。在仓库里运行 `deploy/mcp-servers/gateway/certs.sh client`，再运行 `certs.sh export`，然后替换 `/etc/airlock/mcp/` 下的文件。Airlock 在下一次握手时会自动读取新证书，不用重启。
+- **客户端证书续签**：证书默认 90 天到期（需要长期不更换时可在签发时传 `CLIENT_DAYS=3650`）。在仓库里运行 `deploy/mcp-servers/gateway/certs.sh client`，再运行 `certs.sh export`，然后替换 `/etc/airlock/mcp/` 下的文件。Airlock 在下一次握手时会自动读取新证书，不用重启。
 - **备份**：`/var/lib/airlock/airlock.db` 里有账户、审批计划、工具审核记录和审计链，要定期备份。备份时先停 Airlock，或者用 `sqlite3 .backup`。
 - **改配置**：修改 `exports.yaml` 或 `upstreams.yaml` 后，Airlock 会自动热加载。这台主机和这几个文件就是 Airlock 的权限边界，只给审批负责人登录权限。
 - **扩容**：SQLite 只支持一个实例。需要多副本时，改用 PostgreSQL + Redis，并换成[方式 C](../../docs/deployment.md#c-独立管理集群)。
