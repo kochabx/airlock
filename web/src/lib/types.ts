@@ -102,6 +102,7 @@ export interface UpstreamStatus {
   transport: string;
   healthy: boolean;
   error?: string;
+  detail?: string;
   circuit?: string;
   driftPaused?: boolean;
   pins?: number;

@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,6 +18,7 @@ type UpstreamStatus struct {
 	// Healthy: the server answered an MCP ping within the probe timeout.
 	Healthy bool   `json:"healthy"`
 	Error   string `json:"error,omitempty"`
+	Detail  string `json:"detail,omitempty"`
 	// Circuit is the breaker state: closed, open or half_open.
 	Circuit string `json:"circuit"`
 	// DriftPaused: a descriptor drift paused every tool of the server.
@@ -81,6 +83,7 @@ func (gw *Gateway) Status(ctx context.Context) Status {
 				if probe.Err() != nil {
 					out.Upstreams[i].Error = "timeout"
 				}
+				out.Upstreams[i].Detail = sanitizeStatusError(err)
 				return
 			}
 			out.Upstreams[i].Healthy = true
@@ -88,4 +91,12 @@ func (gw *Gateway) Status(ctx context.Context) Status {
 	}
 	wg.Wait()
 	return out
+}
+
+func sanitizeStatusError(err error) string {
+	s := strings.Join(strings.Fields(err.Error()), " ")
+	if len(s) > 512 {
+		return s[:512] + "…"
+	}
+	return s
 }

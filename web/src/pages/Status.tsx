@@ -32,8 +32,9 @@ const ms = (t: string) => {
 export function Status() {
   const { hasRole } = useSession();
   const isAdmin = hasRole("admin");
-  const { guard, notify, fail, confirm } = useFeedback();
+  const { guard, notify, fail, confirm, copy } = useFeedback();
   const [status, setStatus] = useState<GatewayStatus | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
   const [live, setLive] = useState(true);
   const [at, setAt] = useState(0);
   const [log, setLog] = useState<LogItem[]>([]);
@@ -114,6 +115,7 @@ export function Status() {
 
   const ago = at ? Math.round((now - at) / 1000) : 0;
   const ups = status?.upstreams ?? [];
+  const detail = ups.find((u) => u.name === selected && !u.healthy);
   return (
     <section className="tab">
       <PageHead title="运行观测">
@@ -158,8 +160,20 @@ export function Status() {
                 </td>
                 <td>{u.transport}</td>
                 <td>
-                  <Badge tone={u.healthy ? "success" : "danger"}>{u.healthy ? "正常" : "异常"}</Badge>
-                  {!u.healthy && u.error && <div className="health-error">{u.error}</div>}
+                  {u.healthy ? (
+                    <Badge tone="success">正常</Badge>
+                  ) : (
+                    <Tooltip content="点击查看详细异常原因">
+                      <button
+                        type="button"
+                        className={"health-btn" + (selected === u.name ? " active" : "")}
+                        onClick={() => setSelected(selected === u.name ? null : u.name)}
+                      >
+                        <Badge tone="danger">异常</Badge>
+                        {u.error && <span className="health-error">{u.error}</span>}
+                      </button>
+                    </Tooltip>
+                  )}
                 </td>
                 <td>
                   <Badge value={u.circuit || "closed"} />
@@ -181,6 +195,25 @@ export function Status() {
           </tbody>
         </table>
       </div>
+      {detail && (
+        <div className="card">
+          <div className="card-head">
+            <h2>
+              <span className="mono">{detail.name}</span> 异常详情
+            </h2>
+            <div className="actions">
+              {detail.error && <Badge tone="danger">{detail.error}</Badge>}
+              <button type="button" className="ghost" onClick={() => void copy(detail.detail || detail.error || "unreachable")}>
+                复制
+              </button>
+              <button type="button" className="ghost" onClick={() => setSelected(null)}>
+                关闭
+              </button>
+            </div>
+          </div>
+          <pre className="code">{detail.detail || detail.error || "unreachable"}</pre>
+        </div>
+      )}
       {log.length > 0 && <Stderr log={log} upstreams={ups} />}
     </section>
   );
