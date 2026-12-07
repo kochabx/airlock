@@ -13,6 +13,7 @@
 ## 安装
 
 ```bash
+kubectl create namespace mcp-system --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -f deploy/mcp-servers/kubernetes/rbac.yaml
 kubectl apply -f deploy/mcp-servers/kubernetes/networkpolicy.yaml
 kubectl -n mcp-system create configmap kubernetes-mcp-connection \

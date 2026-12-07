@@ -24,6 +24,7 @@ Airlock ──mTLS──▶ mcp Gateway（Envoy，校验 Airlock 客户端证书
 - Gateway API **v1.6 及以上**的 CRD（`Gateway.spec.tls.frontend` 从 v1.6 起进入 standard 通道）。没有时由 Envoy Gateway 的 Chart 一并安装。
 - CNI 支持 NetworkPolicy。EKS 的 VPC CNI 要开启 `enableNetworkPolicy`，否则策略不生效。
 - Gateway 实现用 Envoy Gateway。k3s 自带的 Traefik 3.7 不支持客户端证书校验，不要用。
+- k3s 上的 `kubectl` 读 `/etc/rancher/k3s/k3s.yaml`，`helm` 默认读 `~/.kube/config`；没有后者时 `helm` 报 `kubernetes cluster unreachable`，先 `export KUBECONFIG=/etc/rancher/k3s/k3s.yaml`。
 
 **参数：** 各子目录的命令都内置了同集群默认值（如 `MCP_GATEWAY_HOST=mcp.mcp-gateway.svc.cluster.local`、`MCP_GATEWAY_CLASS=envoy-mcp`、`ENVOY_GATEWAY_VERSION=v1.10.0`），可以直接复制执行，不需要先准备全局 `site.env`。只有在下面场景需要额外 `export` 覆盖：
 
@@ -49,7 +50,7 @@ Airlock ──mTLS──▶ mcp Gateway（Envoy，校验 Airlock 客户端证书
 Airlock 的 upstream 以 [examples/kubernetes/upstreams.yaml](../../examples/kubernetes/upstreams.yaml) 为模板，把 `mcp.internal.example` 换成 `$MCP_GATEWAY_HOST`；导出规则以 [exports.yaml](../../examples/kubernetes/exports.yaml) 为模板。
 
 - `endpoint` 的路径对应各子目录 `httproute.yaml` 的前缀，主机名必须与 Gateway 证书的 SAN 一致。
-- 上游里不写证书：所有 `https://` 上游共用主配置的 `tls`（`caFile` 校验 Gateway，`certFile`/`keyFile` 是客户端证书）。[Airlock values](../../examples/kubernetes/helm/airlock-values.yaml) 已把 `airlock-trust` 挂到 `/etc/airlock-trust/`、`airlock-mcp-client` 挂到 `/etc/airlock-client/`。
+- 上游里不写证书：所有 `https://` 上游共用主配置的 `tls`（`caFile` 校验 Gateway，`certFile`/`keyFile` 是客户端证书）。Airlock Chart（`mtls.enabled: auto`，ha 模式下开启）已把 `airlock-trust` 挂到 `/etc/airlock-trust/`、`airlock-mcp-client` 挂到 `/etc/airlock-client/`。
 - 没有被任何规则匹配的工具不会暴露；规则匹配到的工具要审核通过才对 Agent 可见，名称为 `<upstream>.<工具名>`。
 - 新增服务时把 upstream 和规则合并进已有文件，不要重复 YAML 顶层键。新服务不会继承 Kubernetes MCP 的身份和权限。
 
@@ -80,11 +81,11 @@ Grafana MCP 和 Acorn 还会校验入口令牌，它和 Gateway 的 mTLS 是两�
 
 ## 4. 验收与排错
 
-`airlock check` 应显示各 upstream `connected`。再确认陌生调用方进不来：不带客户端证书访问 Gateway，预期 TLS 握手失败（没有状态码）；直接访问 MCP 的 Service，预期被 NetworkPolicy 拦截而超时。
+`airlock check` 应显示各 upstream `connected`。再确认陌生调用方进不来：不带客户端证书访问 Gateway，预期 TLS 握手失败；直接访问 MCP 的 Service，预期被 NetworkPolicy 拦截而超时。两行都应输出 `000`（没有状态码）。
 
 ```bash
-kubectl -n default run mtls-check --rm -it --restart=Never --image=curlimages/curl -- \
-  sh -c "curl -sk -o /dev/null -w '%{http_code}\n' https://$MCP_GATEWAY_HOST/k8s/mcp; \
+kubectl -n default run mtls-check --rm -i --restart=Never --image=curlimages/curl -- \
+  sh -c "curl -sk -o /dev/null -w '%{http_code}\n' https://${MCP_GATEWAY_HOST:-mcp.mcp-gateway.svc.cluster.local}/k8s/mcp; \
          curl -s -m 5 -o /dev/null -w '%{http_code}\n' http://kubernetes-mcp.mcp-system.svc.cluster.local:8080/mcp"
 ```
 

@@ -33,18 +33,6 @@ topologySpreadConstraints:
       matchLabels:
         app.kubernetes.io/name: airlock
         app.kubernetes.io/instance: airlock
-extraVolumes:
-  - name: trust
-    secret:
-      secretName: airlock-trust
-  # Client certificate for the mTLS MCP Gateway (deploy/mcp-servers/gateway/certs.sh).
-  - name: mcp-client
-    secret:
-      secretName: airlock-mcp-client
-extraVolumeMounts:
-  - name: trust
-    mountPath: /etc/airlock-trust
-    readOnly: true
-  - name: mcp-client
-    mountPath: /etc/airlock-client
-    readOnly: true
+# mTLS towards the MCP Gateway is mounted by the chart itself (mtls.enabled: auto,
+# on for ha): airlock-trust -> /etc/airlock-trust, airlock-mcp-client -> /etc/airlock-client.
+# Do not repeat them under extraVolumes/extraVolumeMounts, or the Deployment gets duplicate entries.

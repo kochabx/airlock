@@ -23,7 +23,7 @@ Chart 只要 `replicaCount` 大于 1 或开启了 HPA，就必须用 `storage.mo
 | 密码 | 自动生成并保存在 `<release>-postgresql` Secret 里。升级时沿用原密码，卸载时也保留 | 自动生成，保存在 `<release>-redis` Secret 里 |
 | 证书 | `certs.sh data` 签发，存为 Secret `<release>-postgresql-tls` | `certs.sh data` 签发，存为 Secret `<release>-redis-tls` |
 
-Airlock 连接 PostgreSQL 用的 DSN（`sslmode=verify-full`）和两个密码，都由 Chart 以环境变量的形式注入，不用写进 `existingSecret`。
+Airlock 连接 PostgreSQL 用的 DSN（`sslmode=verify-full`）和两个密码（`AIRLOCK_POSTGRES_PASSWORD`、`AIRLOCK_REDIS_PASSWORD`），都由 Chart 以环境变量的形式注入，不用写进 `existingSecret`。
 
 ### 1.1 签发证书
 
@@ -57,13 +57,14 @@ config:
       mode: postgres
       postgres:
         dsn: "${AIRLOCK_PLANS_DSN}"           # 由 Chart 注入
+        password: "${AIRLOCK_POSTGRES_PASSWORD}"  # 由 Chart 注入，必填
       redis:
         address: airlock-redis.airlock.svc.cluster.local:6379   # <release>-redis.<namespace>.svc.cluster.local
         password: "${AIRLOCK_REDIS_PASSWORD}"  # 由 Chart 注入
         tls: true                              # CA 沿用顶层 tls.caFile（/etc/airlock-trust/ca.crt）
 ```
 
-如果 `storage` 写得和内置数据库对不上，`helm template` / `helm upgrade` 会直接失败，并给出正确的写法，不会装出一个连不上数据库的 Airlock。默认的 `extraVolumes` 会把 `airlock-trust` 挂载到 `/etc/airlock-trust`，DSN 里的 `sslrootcert` 用的就是这个路径（`postgresql.caFile`）。
+如果 `storage` 写得和内置数据库对不上，`helm template` / `helm upgrade` 会直接失败，并给出正确的写法，不会装出一个连不上数据库的 Airlock。Chart 的 `mtls`（ha 模式默认开启）会把 `airlock-trust` 挂载到 `/etc/airlock-trust`，DSN 里的 `sslrootcert` 用的就是这个路径（`postgresql.caFile`）。
 
 ### 1.3 安装与验收
 

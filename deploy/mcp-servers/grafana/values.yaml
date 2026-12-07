@@ -12,21 +12,24 @@ envValueFrom:
       key: token
       optional: true
 # Hardened pod: non-root, read-only root filesystem, no privileges.
-podSecurityContext:
+# Chart 0.41.0 keys: securityContext is the pod level, containerSecurityContext the container.
+securityContext:
   runAsNonRoot: true
   runAsUser: 65532
   runAsGroup: 65532
   fsGroup: 65532
   seccompProfile:
     type: RuntimeDefault
-securityContext:
+containerSecurityContext:
   allowPrivilegeEscalation: false
   readOnlyRootFilesystem: true
+  runAsNonRoot: true
   capabilities:
     drop:
       - ALL
 serviceAccount:
-  automount: false
+  automountServiceAccountToken: false
+automountServiceAccountToken: false
 resources:
   requests:
     cpu: 50m

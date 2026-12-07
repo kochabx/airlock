@@ -32,14 +32,17 @@ helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm \
   --wait --timeout 5m
 ```
 
-**已有（须 v1.6 及以上，例如 `v1.6.3`）**：它们归别的组件管理，只装 Envoy Gateway 自己的 CRD，主 Chart 关掉 `crds.enabled`（若漏加 `--set crds.enabled=false` 会报 `conflicts with "kubectl-client-side-apply"` 冲突）：
+**已有（须 v1.6 及以上，例如 `v1.6.3`）**：它们归别的组件管理，只装 Envoy Gateway 自己的 CRD，主 Chart 关掉 `crds.enabled`（若漏加 `--set crds.enabled=false` 会报 `conflicts with "kubectl-client-side-apply"` 冲突）。先 `helm pull` 再渲染本地包：Helm v4 直接 `helm template oci://…` 会把 `Pulled:`/`Digest:` 打到标准输出，混进 YAML 导致 `apiVersion not set`：
 
 ```bash
-helm template eg-crds oci://docker.io/envoyproxy/gateway-crds-helm \
-  --version "${ENVOY_GATEWAY_VERSION:-v1.10.0}" \
+EG_CRDS_DIR=$(mktemp -d)
+helm pull oci://docker.io/envoyproxy/gateway-crds-helm \
+  --version "${ENVOY_GATEWAY_VERSION:-v1.10.0}" -d "$EG_CRDS_DIR" >/dev/null
+helm template eg-crds "$EG_CRDS_DIR"/gateway-crds-helm-*.tgz \
   --set crds.gatewayAPI.enabled=false \
   --set crds.envoyGateway.enabled=true \
   | kubectl apply --server-side -f -
+rm -rf "$EG_CRDS_DIR"
 ```
 
 ```bash
@@ -53,11 +56,14 @@ helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm \
 **已有但低于 v1.6**：`Gateway.spec.tls.frontend` 从 v1.6 起才支持，需要先强制覆盖升级 Gateway API CRD，再安装主 Chart：
 
 ```bash
-helm template eg-crds oci://docker.io/envoyproxy/gateway-crds-helm \
-  --version "${ENVOY_GATEWAY_VERSION:-v1.10.0}" \
+EG_CRDS_DIR=$(mktemp -d)
+helm pull oci://docker.io/envoyproxy/gateway-crds-helm \
+  --version "${ENVOY_GATEWAY_VERSION:-v1.10.0}" -d "$EG_CRDS_DIR" >/dev/null
+helm template eg-crds "$EG_CRDS_DIR"/gateway-crds-helm-*.tgz \
   --set crds.gatewayAPI.enabled=true \
   --set crds.envoyGateway.enabled=true \
   | kubectl apply --server-side --force-conflicts -f -
+rm -rf "$EG_CRDS_DIR"
 ```
 
 ```bash
@@ -77,7 +83,7 @@ kubectl wait gatewayclass/envoy-mcp --for=condition=Accepted --timeout=2m
 
 代理 Service 默认是 `ClusterIP`，只在集群内可达。Airlock 在集群外（[部署方式](../../../docs/deployment.md) B、C）时，把 EnvoyProxy 的 `envoyService.type` 改成 `LoadBalancer`，加内网 LB 注解（EKS：`service.beta.kubernetes.io/aws-load-balancer-scheme: internal`），用 `loadBalancerSourceRanges` 只放行 Airlock 的出口 IP，见 [Gateway 对集群外暴露](../../../docs/deployment.md#gateway-对集群外暴露)。
 
-**检查点：** `gatewayclass/envoy-mcp` 为 `Accepted`。
+**检查点：** `gatewayclass/envoy-mcp` 为 `Accepted`。若报 `InvalidParameters`（`no matches for kind "EnvoyProxy"`），说明控制器启动时 Envoy Gateway CRD 还没装上：补装 CRD 后 `kubectl -n envoy-gateway-system rollout restart deploy/envoy-gateway`。
 
 ## 2. 签发证书
 
