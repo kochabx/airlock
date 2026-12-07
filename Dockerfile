@@ -20,12 +20,10 @@ COPY cmd ./cmd
 COPY internal ./internal
 COPY --from=ui /src/internal/ingress/ui/dist ./internal/ingress/ui/dist
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=readonly -buildvcs=false -trimpath -ldflags="-s -w" -o /out/airlock . \
-    && mkdir -p /out/tmp && chmod 1777 /out/tmp
+    GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=readonly -buildvcs=false -trimpath -ldflags="-s -w" -o /out/airlock .
 
-FROM scratch
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=build /out/tmp /tmp
 COPY --from=build /out/airlock /usr/local/bin/airlock
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/airlock"]
