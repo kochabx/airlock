@@ -98,6 +98,12 @@ kubectl wait gatewayclass/envoy-mcp --for=condition=Accepted --timeout=2m
 deploy/mcp-servers/gateway/certs.sh all
 ```
 
+如果想要长期不更换（直接签发 10 年有效期，已签发过也可重签覆盖）：
+
+```bash
+RENEW=1 CERT_DAYS=3650 CLIENT_DAYS=3650 deploy/mcp-servers/gateway/certs.sh all
+```
+
 依次执行：
 
 1. `request`：生成 Gateway 私钥和 CSR，SAN 为 `$MCP_GATEWAY_HOST`。

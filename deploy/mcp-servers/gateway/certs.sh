@@ -40,6 +40,7 @@ usage() {
 使用内部 CA:  certs.sh request → 把 mcp-gateway.csr 交给 CA → 保存为 mcp-gateway.crt，CA 合并进 ca.crt
               → certs.sh client → certs.sh apply
 没有内部 CA:  certs.sh all
+长期不更换（10 年）:  RENEW=1 CERT_DAYS=3650 CLIENT_DAYS=3650 certs.sh all
 Airlock 在集群外主机:  AIRLOCK_NAMESPACE=none certs.sh all，再 certs.sh export
 EOF
 }
