@@ -11,7 +11,7 @@ Airlock ──mTLS(客户端证书 /etc/airlock/mcp)──▶ 被管集群 Gatew
 | 文件 | 作用 |
 |---|---|
 | `compose.yaml` | Airlock 和 Caddy，都用主机网络；Airlock 只读运行，去掉了全部 capabilities |
-| `Caddyfile` | 两个站点：Agent 入口只开放 `/mcp`；控制台只允许 `CONSOLE_ALLOWED_RANGES` 里的网段访问 |
+| `Caddyfile` | 两个站点：Agent 入口开放 `/mcp`、OAuth 发现与授权（`/.well-known/oauth-*`、`/oauth/*`）及可选多协议路径（`/.well-known/agent.json`、`/a2a*`、`/v1/*`，未启用时由 Airlock 返回 404）；控制台只允许 `CONSOLE_ALLOWED_RANGES` 里的网段访问 |
 | `airlock.yaml` | 只监听本机，使用 SQLite；`tls` 是访问 Gateway 的 mTLS 证书（`/etc/airlock/mcp`），所有上游共用 |
 | `upstreams.yaml` | 通过 Gateway 访问 k8s 和 Grafana MCP，证书沿用 `airlock.yaml` 的 `tls` |
 | `exports.yaml` | 和 [examples/kubernetes/exports.yaml](../../examples/kubernetes/exports.yaml) 完全一致，由测试保证 |
