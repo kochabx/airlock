@@ -1,5 +1,74 @@
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { avatarSlot, initials, label, tone, type Tone } from "../lib/format.ts";
+import { createPortal } from "react-dom";
+import { avatarSlot, initials, label, staffRoleMeta, tone, type Tone } from "../lib/format.ts";
+
+// Tooltip renders a dark, edge-aware floating hint via a portal so it is
+// never clipped by scrollable tables or cards.
+export function Tooltip({ content, children, className }: { content?: ReactNode; children: ReactNode; className?: string }) {
+  const anchor = useRef<HTMLSpanElement>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const [pos, setPos] = useState<{ x: number; y: number; placement: "top" | "bottom" } | null>(null);
+
+  const open = () => {
+    const el = anchor.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const placement = rect.top < 64 ? "bottom" : "top";
+    const x = Math.min(Math.max(rect.left + rect.width / 2, 16), window.innerWidth - 16);
+    const y = placement === "top" ? rect.top - 8 : rect.bottom + 8;
+    setPos({ x, y, placement });
+  };
+
+  const scheduleOpen = () => {
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(open, 150);
+  };
+
+  const close = () => {
+    window.clearTimeout(timer.current);
+    setPos(null);
+  };
+
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  useEffect(() => {
+    if (!pos) return;
+    const onScroll = () => setPos(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPos(null);
+    };
+    window.addEventListener("scroll", onScroll, true);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("scroll", onScroll, true);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [pos]);
+
+  if (!content) return <>{children}</>;
+
+  return (
+    <>
+      <span
+        ref={anchor}
+        className={"tooltip-anchor" + (className ? " " + className : "")}
+        onMouseEnter={scheduleOpen}
+        onMouseLeave={close}
+        onFocus={open}
+        onBlur={close}
+      >
+        {children}
+      </span>
+      {pos &&
+        createPortal(
+          <div role="tooltip" className={"tooltip tooltip-" + pos.placement} style={{ left: pos.x, top: pos.y }}>
+            {content}
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
 
 export function Icon({ d, className }: { d: string; className?: string }) {
   return (
@@ -22,23 +91,20 @@ export const icons = {
 };
 
 // Badge shows a status value: localized where a label exists, with the raw
-// value kept as the tooltip.
+// value kept in a dark tooltip.
 export function Badge({ value, tone: forced, children }: { value?: string; tone?: Tone; children?: ReactNode }) {
   const text = value ?? "";
   const name = text ? label(text) : "";
-  return (
-    <span className={"badge badge-" + (forced ?? tone(text))} title={name ? text : undefined}>
-      {children ?? (name || text)}
-    </span>
-  );
+  const badge = <span className={"badge badge-" + (forced ?? tone(text))}>{children ?? (name || text)}</span>;
+  return name ? <Tooltip content={text}>{badge}</Tooltip> : badge;
 }
 
 export function Avatar({ name, empty }: { name: string; empty?: boolean }) {
   if (empty) return <span className="avatar empty">?</span>;
   return (
-    <span className={"avatar av-" + avatarSlot(name)} title={name}>
-      {initials(name)}
-    </span>
+    <Tooltip content={name}>
+      <span className={"avatar av-" + avatarSlot(name)}>{initials(name)}</span>
+    </Tooltip>
   );
 }
 
@@ -55,14 +121,37 @@ export function Tags({ values }: { values?: string[] }) {
   );
 }
 
+export function RoleTags({ roles }: { roles?: string[] }) {
+  if (!roles?.length) return <span className="dim">—</span>;
+  return (
+    <span className="role-tags">
+      {roles.map((r) => {
+        const meta = staffRoleMeta[r];
+        if (meta) {
+          return (
+            <Tooltip key={r} content={meta.label + " · " + meta.desc}>
+              <span className={"role-pill badge-" + meta.tone + " mono"}>{r}</span>
+            </Tooltip>
+          );
+        }
+        return (
+          <Tooltip key={r} content="工具角色（策略控制可调用的 MCP 工具）">
+            <span className="tag mono">{r}</span>
+          </Tooltip>
+        );
+      })}
+    </span>
+  );
+}
+
 // Scope shows an environment or namespace limit; an empty list (or "*")
 // places no limit.
 export function Scope({ values }: { values?: string[] }) {
   if (!values?.length || values.includes("*")) {
     return (
-      <span className="dim" title="未限制，可用全部">
-        不限
-      </span>
+      <Tooltip content="未限制，可用全部">
+        <span className="dim">不限</span>
+      </Tooltip>
     );
   }
   return <span>{values.join(", ")}</span>;

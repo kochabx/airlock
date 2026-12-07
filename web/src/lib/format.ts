@@ -34,20 +34,17 @@ const labels: Record<string, string> = {
 export interface RoleMeta {
   label: string;
   desc: string;
+  tone: Tone;
 }
 
 export const staffRoleMeta: Record<string, RoleMeta> = {
-  admin: { label: "系统管理员", desc: "配置、用户、运行观测与审计" },
-  approver: { label: "审批人", desc: "审批变更计划、工具版本与 JIT 窗口" },
-  auditor: { label: "审计员", desc: "只读查看运行观测、审计检索与配置" },
-  "break-glass": { label: "允许紧急破窗", desc: "可单人绕过会签放行变更，需填理由并记入高危审计" },
+  admin: { label: "系统管理员", desc: "配置、用户、运行观测与审计", tone: "violet" },
+  approver: { label: "审批人", desc: "审批变更计划、工具版本与 JIT 窗口", tone: "info" },
+  auditor: { label: "审计员", desc: "只读查看运行观测、审计检索与配置", tone: "neutral" },
+  "break-glass": { label: "紧急破窗", desc: "可单人绕过会签放行变更，需填理由并记入高危审计", tone: "danger" },
 };
 
 export const coreStaffRoles = ["admin", "approver", "auditor"] as const;
-
-export function roleLabel(role: string): string {
-  return staffRoleMeta[role]?.label ?? role;
-}
 
 export const isIntent = (text: string | undefined) => /_intent$/.test(text || "");
 

@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
-import { Badge, EmptyRow, PageHead } from "../components/ui.tsx";
+import { Badge, EmptyRow, PageHead, Select, Tooltip } from "../components/ui.tsx";
 import { get } from "../lib/api.ts";
 import { byNewest, fmtTime, isIntent, label } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
@@ -31,33 +31,55 @@ function Result({ result }: { result?: string }) {
       ? "调用只创建了待审批的计划（" + result + "），没有执行；实际执行见之后的 gateway.execute_plan 事件"
       : "操作执行前写入的审计记录（" + result + "）；结果见同一 traceId 的后续事件，双击该行可按 traceId 检索";
   return (
-    <span className="intent-note" title={title}>
-      {"事前记录 · " + (preLabels[result] || label(result) || result)}
-    </span>
+    <Tooltip content={title}>
+      <span className="intent-note">{"事前记录 · " + (preLabels[result] || label(result) || result)}</span>
+    </Tooltip>
   );
 }
+
+const timeWindowOptions = [
+  { value: "", label: "全部时间" },
+  { value: "15", label: "最近 15 分钟" },
+  { value: "60", label: "最近 1 小时" },
+  { value: "1440", label: "最近 24 小时" },
+  { value: "10080", label: "最近 7 天" },
+];
+
+const fmtMS = (ms?: number) => (!ms ? "—" : ms >= 1000 ? (ms / 1000).toFixed(2) + " s" : ms + " ms");
 
 export function Audit() {
   const { guard } = useFeedback();
   const [query, setQuery] = useState<Record<Field, string>>({ traceId: "", tool: "", subject: "", outcome: "", planId: "" });
+  const [windowMin, setWindowMin] = useState("");
   const [limit, setLimit] = useState("100");
   const [hidePre, setHidePre] = useState(false);
   const [events, setEvents] = useState<AuditEvent[] | null>(null);
   const [selected, setSelected] = useState<AuditEvent | null>(null);
   const [busy, run] = useBusy();
 
-  const search = (override?: Partial<Record<Field, string>>) =>
-    run(() =>
-      guard(async () => {
-        const q = { ...query, ...override };
-        const params = new URLSearchParams();
-        for (const [k, v] of Object.entries(q)) if (v.trim()) params.set(k, v.trim());
-        if (limit.trim()) params.set("limit", limit.trim());
-        const data = await get<{ events?: AuditEvent[] }>("/admin/audit?" + params.toString());
-        setEvents(byNewest(data.events ?? [], (e) => e.time));
-        setSelected(null);
-      }),
-    );
+  const search = useCallback(
+    (override?: Partial<Record<Field, string>>, overrideWindow?: string) =>
+      run(() =>
+        guard(async () => {
+          const q = { ...query, ...override };
+          const win = overrideWindow ?? windowMin;
+          const params = new URLSearchParams();
+          for (const [k, v] of Object.entries(q)) if (v.trim()) params.set(k, v.trim());
+          if (win) params.set("since", new Date(Date.now() - Number(win) * 60_000).toISOString());
+          if (limit.trim()) params.set("limit", limit.trim());
+          const data = await get<{ events?: AuditEvent[] }>("/admin/audit?" + params.toString());
+          setEvents(byNewest(data.events ?? [], (e) => e.time));
+          setSelected(null);
+        }),
+      ),
+    [run, guard, query, windowMin, limit],
+  );
+
+  useEffect(() => {
+    void search();
+    // Auto-load recent events once on mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const shown = (events ?? []).filter((e) => !hidePre || !isPreRecord(e.result));
   return (
@@ -75,13 +97,27 @@ export function Audit() {
             {text} <input placeholder={placeholder} maxLength={128} value={query[key]} onChange={(e) => setQuery({ ...query, [key]: e.target.value })} />
           </label>
         ))}
+        <label className="field">
+          时间范围{" "}
+          <Select
+            label="时间范围"
+            value={windowMin}
+            options={timeWindowOptions}
+            onChange={(v) => {
+              setWindowMin(v);
+              void search(undefined, v);
+            }}
+          />
+        </label>
         <label className="field narrow">
           条数 <input type="number" min={1} max={500} value={limit} onChange={(e) => setLimit(e.target.value)} />
         </label>
-        <label className="choice toggle" title="隐藏操作前写入的意图记录和只创建了待审批计划的调用">
-          <input type="checkbox" checked={hidePre} onChange={(e) => setHidePre(e.target.checked)} />
-          <span>隐藏事前记录</span>
-        </label>
+        <Tooltip content="隐藏操作前写入的意图记录和只创建了待审批计划的调用">
+          <label className="choice toggle">
+            <input type="checkbox" checked={hidePre} onChange={(e) => setHidePre(e.target.checked)} />
+            <span>隐藏事前记录</span>
+          </label>
+        </Tooltip>
         <button type="submit" disabled={busy}>
           检索
         </button>
@@ -96,6 +132,8 @@ export function Audit() {
               <th>工具</th>
               <th>决策</th>
               <th>结果</th>
+              <th>耗时</th>
+              <th>Token</th>
               <th>原因</th>
             </tr>
           </thead>
@@ -113,9 +151,9 @@ export function Audit() {
               >
                 <td>{fmtTime(e.time)}</td>
                 <td>
-                  <span className="mono truncate" title="点击行查看详情；双击按此 traceId 检索">
-                    {e.trace_id}
-                  </span>
+                  <Tooltip content="点击行查看详情；双击按此 traceId 检索">
+                    <span className="mono truncate">{e.trace_id}</span>
+                  </Tooltip>
                 </td>
                 <td>{e.principal}</td>
                 <td>
@@ -125,12 +163,26 @@ export function Audit() {
                 <td>
                   <Result result={e.result} />
                 </td>
+                <td className="mono">{fmtMS(e.downstream_ms)}</td>
+                <td className="mono">
+                  {e.estimated_tokens ? (
+                    e.estimated_tokens >= 10000 ? (
+                      <Tooltip content="单次返回超过 10,000 Token，建议开启 largeResults.mode: artifact 或限制查询范围">
+                        <Badge tone="warning">{e.estimated_tokens.toLocaleString()}</Badge>
+                      </Tooltip>
+                    ) : (
+                      e.estimated_tokens.toLocaleString()
+                    )
+                  ) : (
+                    <span className="dim">—</span>
+                  )}
+                </td>
                 <td>
                   <span className="truncate">{e.reason}</span>
                 </td>
               </tr>
             ))}
-            {events !== null && !shown.length && <EmptyRow cols={7} text="没有匹配的事件" />}
+            {events !== null && !shown.length && <EmptyRow cols={9} text="没有匹配的事件" />}
           </tbody>
         </table>
       </div>

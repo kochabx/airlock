@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
 import { TokenTable, ttlDayOptions } from "../components/Tokens.tsx";
-import { Choices, EmptyRow, PageHead, RefreshButton, Scope, Secret, Select } from "../components/ui.tsx";
+import { Choices, EmptyRow, PageHead, RefreshButton, RoleTags, Scope, Secret, Select, Tooltip } from "../components/ui.tsx";
 import { api, get, post } from "../lib/api.ts";
-import { coreStaffRoles, roleLabel, staffRoleMeta } from "../lib/format.ts";
+import { coreStaffRoles, staffRoleMeta } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
 import { useMe } from "../lib/session.tsx";
 import type { APIToken, User, UserOptions } from "../lib/types.ts";
@@ -154,15 +154,17 @@ export function Users() {
                     {self && <span className="tag self-tag">当前账户</span>}
                   </td>
                   <td>{u.source || "—"}</td>
-                  <td title={(u.roles ?? []).join(", ") || undefined}>{(u.roles ?? []).map(roleLabel).join(" · ") || "—"}</td>
+                  <td>
+                    <RoleTags roles={u.roles} />
+                  </td>
                   <td>
                     <Scope values={u.environments} />
                   </td>
                   <td>
                     {service ? (
-                      <span className="dim" title="服务账户只用 API Token 调用 MCP，不登录控制台，无需 TOTP">
-                        不适用
-                      </span>
+                      <Tooltip content="服务账户只用 API Token 调用 MCP，不登录控制台，无需 TOTP">
+                        <span className="dim">不适用</span>
+                      </Tooltip>
                     ) : (
                       <span className={"badge badge-" + (u.totpEnrolled ? "success" : "warning")}>{u.totpEnrolled ? "已绑定" : "未绑定"}</span>
                     )}
@@ -250,6 +252,7 @@ function UserEditor({
   const [roles, setRoles] = useState(initial("roles"));
   const [environments, setEnvironments] = useState(initial("environments"));
   const [namespaces, setNamespaces] = useState(initial("namespaces"));
+  const [nsDraft, setNsDraft] = useState("");
   const available = (field: "roles" | "environments" | "namespaces", picked: string[]) => [...new Set([...(options[field] ?? []), ...picked])];
   // Split built-in staff roles from policy-defined tool roles; service accounts hold tool roles only.
   const staffSet = new Set(options.staffRoles ?? [...coreStaffRoles, "break-glass"]);
@@ -258,9 +261,19 @@ function UserEditor({
   const selectedTool = roles.filter((r) => !staffSet.has(r));
   const noRoles = service && toolChoices.length === 0;
   const hasApprover = roles.includes("approver");
+  const permsLocked = oidc || self;
+  const showScope = service || selectedTool.length > 0 || environments.length > 0 || namespaces.length > 0;
+  const nsOptions = available("namespaces", namespaces);
+
+  const addNamespace = () => {
+    const val = nsDraft.trim();
+    if (!val || permsLocked) return;
+    if (!namespaces.includes(val)) setNamespaces([...namespaces, val]);
+    setNsDraft("");
+  };
 
   const toggleStaff = (role: string, checked: boolean) => {
-    if (self && role === "admin" && !checked) return;
+    if (permsLocked) return;
     setRoles((prev) => {
       const next = checked ? [...new Set([...prev, role])] : prev.filter((r) => r !== role);
       return role === "approver" && !checked ? next.filter((r) => r !== "break-glass") : next;
@@ -309,7 +322,7 @@ function UserEditor({
         )}
         <div className="form-grid">
           <label className="field">
-            用户名 <input maxLength={128} autoComplete="off" required readOnly={Boolean(user)} value={username} onChange={(e) => setUsername(e.target.value)} />
+            用户名 <input maxLength={128} autoComplete="off" required disabled={Boolean(user)} value={username} onChange={(e) => setUsername(e.target.value)} />
           </label>
           <label className="field">
             租户 <input maxLength={128} placeholder="可选" readOnly={oidc} value={tenant} onChange={(e) => setTenant(e.target.value)} />
@@ -326,28 +339,31 @@ function UserEditor({
             <div className="choices" role="group" aria-label="系统角色">
               {coreStaffRoles.map((r) => {
                 const meta = staffRoleMeta[r];
-                const locked = self && r === "admin";
                 return (
-                  <label key={r} className="choice" title={meta.desc + " (" + r + ")"}>
-                    <input
-                      type="checkbox"
-                      checked={roles.includes(r)}
-                      disabled={oidc || locked}
-                      onChange={(e) => toggleStaff(r, e.target.checked)}
-                    />
-                    <span>{meta.label}</span>
-                  </label>
+                  <Tooltip key={r} content={meta.label + " · " + meta.desc}>
+                    <label className="choice">
+                      <input
+                        type="checkbox"
+                        checked={roles.includes(r)}
+                        disabled={permsLocked}
+                        onChange={(e) => toggleStaff(r, e.target.checked)}
+                      />
+                      <span className="mono">{r}</span>
+                    </label>
+                  </Tooltip>
                 );
               })}
-              <label className="choice" title={staffRoleMeta["break-glass"].desc + " (break-glass)"}>
-                <input
-                  type="checkbox"
-                  checked={roles.includes("break-glass")}
-                  disabled={oidc || !hasApprover}
-                  onChange={(e) => toggleStaff("break-glass", e.target.checked)}
-                />
-                <span>{staffRoleMeta["break-glass"].label}</span>
-              </label>
+              <Tooltip content={staffRoleMeta["break-glass"].label + " · " + staffRoleMeta["break-glass"].desc + (!hasApprover ? "（需先选中 approver）" : "")}>
+                <label className="choice">
+                  <input
+                    type="checkbox"
+                    checked={roles.includes("break-glass")}
+                    disabled={permsLocked || !hasApprover}
+                    onChange={(e) => toggleStaff("break-glass", e.target.checked)}
+                  />
+                  <span className="mono">break-glass</span>
+                </label>
+              </Tooltip>
             </div>
           </div>
         )}
@@ -359,19 +375,46 @@ function UserEditor({
               options={toolChoices}
               selected={selectedTool}
               onChange={(next) => setRoles([...selectedStaff, ...next])}
-              disabled={oidc}
+              disabled={permsLocked}
             />
           ) : (
             <span className="dim">暂无已配置的工具角色</span>
           )}
         </div>
-        <div className="field choice-field">
-          环境 <Choices label="环境" options={available("environments", environments)} selected={environments} onChange={setEnvironments} disabled={oidc} />
-        </div>
-        <div className="field choice-field">
-          命名空间（不选即不限）{" "}
-          <Choices label="命名空间" options={available("namespaces", namespaces)} selected={namespaces} onChange={setNamespaces} disabled={oidc} />
-        </div>
+        {showScope ? (
+          <>
+            <div className="field choice-field">
+              环境 <Choices label="环境" options={available("environments", environments)} selected={environments} onChange={setEnvironments} disabled={permsLocked} />
+            </div>
+            <div className="field choice-field">
+              命名空间（不选即不限）{" "}
+              {nsOptions.length > 0 && (
+                <Choices label="命名空间" options={nsOptions} selected={namespaces} onChange={setNamespaces} disabled={permsLocked} />
+              )}
+              {!permsLocked && (
+                <div className="inline-add">
+                  <input
+                    maxLength={63}
+                    placeholder="输入命名空间名称后回车或点添加，如 orders"
+                    value={nsDraft}
+                    onChange={(e) => setNsDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        addNamespace();
+                      }
+                    }}
+                  />
+                  <button type="button" className="secondary" disabled={!nsDraft.trim()} onClick={addNamespace}>
+                    添加
+                  </button>
+                </div>
+              )}
+            </div>
+          </>
+        ) : (
+          <p className="dim choice-field">勾选工具角色后，可按需配置该用户的工具调用环境与命名空间。</p>
+        )}
         <div className="form-grid choice-field">
           <label className="choice toggle">
             <input type="checkbox" checked={disabled} disabled={!user || self} onChange={(e) => setDisabled(e.target.checked)} />
@@ -387,7 +430,7 @@ function UserEditor({
             <pre>{"rules:\n  - upstream: k8s\n    match: [pods_list, pods_get]\n    access: read\n    roles: [sre]   # 只有持有 sre 的主体能看到这些工具"}</pre>
           </div>
         )}
-        {self && <p className="callout">当前登录账户不可取消系统管理员角色或禁用，仍可修改飞书 open_id、租户与其他配置。</p>}
+        {self && <p className="callout">当前登录账户权限已锁定（防误锁与自我提权），仅可修改飞书 open_id 和租户；如需调整本账户权限，请使用另一名管理员账号操作。</p>}
         {oidc && <p className="callout">SSO 用户：角色、租户、环境和命名空间来自 oidc.groups，只能修改飞书 open_id 和禁用状态。</p>}
         <div className="card-foot">
           <button type="submit" disabled={noRoles || busy}>

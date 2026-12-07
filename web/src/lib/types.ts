@@ -124,6 +124,8 @@ export interface AuditEvent {
   result?: string;
   reason?: string;
   plan_id?: string;
+  downstream_ms?: number;
+  estimated_tokens?: number;
   [key: string]: unknown;
 }
 
@@ -133,12 +135,12 @@ export interface Account {
   roles?: string[];
   environments?: string[];
   namespaces?: string[];
+  larkOpenId?: string;
 }
 
 export interface User extends Account {
   kind: "user" | "service";
   tenant?: string;
-  larkOpenId?: string;
   disabled?: boolean;
   totpEnrolled?: boolean;
 }

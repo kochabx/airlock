@@ -472,7 +472,7 @@ func AuditSearcher(store *auditstore.Store, file string) func(context.Context, i
 	return func(ctx context.Context, q ingress.AuditQuery) ([]broker.AuditEvent, error) {
 		query := broker.AuditQuery{
 			TraceID: q.TraceID, Tool: q.Tool, Subject: q.Subject, Outcome: q.Outcome, PlanID: q.PlanID,
-			Limit: max(q.Limit, 1),
+			Since: q.SinceTime, Until: q.UntilTime, Limit: max(q.Limit, 1),
 		}
 		var events []broker.AuditEvent
 		switch {

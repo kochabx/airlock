@@ -120,6 +120,22 @@ func (h HTTP) searchAudit(c *gin.Context) {
 		)
 		return
 	}
+	if q.Since != "" {
+		t, err := time.Parse(time.RFC3339Nano, q.Since)
+		if err != nil {
+			problem(c, http.StatusBadRequest, "invalid_request", "invalid since timestamp")
+			return
+		}
+		q.SinceTime = t
+	}
+	if q.Until != "" {
+		t, err := time.Parse(time.RFC3339Nano, q.Until)
+		if err != nil {
+			problem(c, http.StatusBadRequest, "invalid_request", "invalid until timestamp")
+			return
+		}
+		q.UntilTime = t
+	}
 	if q.Limit == 0 {
 		q.Limit = 100
 	}

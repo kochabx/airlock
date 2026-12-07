@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { pendingPlanKey } from "../App.tsx";
 import { useFeedback } from "../components/feedback.tsx";
-import { Avatar, Badge, Icon, icons, OTPInput, useShake } from "../components/ui.tsx";
+import { Avatar, Badge, Icon, icons, OTPInput, Tooltip, useShake } from "../components/ui.tsx";
 import { get, post } from "../lib/api.ts";
 import { dryRunClass } from "../lib/diff.ts";
 import { byNewest, fmtClock, fmtDuration, fmtTime, label, shortID, tone } from "../lib/format.ts";
@@ -78,13 +78,15 @@ function Spark({ values }: { values: number[] }) {
 
 function Stat({ kind, title, value, hint, spark, icon, hot }: { kind: string; title: string; value: string; hint: string; spark: number[]; icon: string; hot?: boolean }) {
   return (
-    <div className={"stat stat-" + kind + (hot ? " hot" : "")} title={hint}>
-      <div className="stat-label">
-        <span className="stat-icon">
-          <Icon d={icon} />
-        </span>
-        {title}
-      </div>
+    <div className={"stat stat-" + kind + (hot ? " hot" : "")}>
+      <Tooltip content={hint}>
+        <div className="stat-label">
+          <span className="stat-icon">
+            <Icon d={icon} />
+          </span>
+          {title}
+        </div>
+      </Tooltip>
       <div className="stat-value">
         <span>{value}</span>
       </div>
@@ -328,8 +330,10 @@ export function Approvals({ search, onPlans }: { search: string; onPlans: (plans
               onClick={() => void guard(() => open(p.id))}
             >
               <PlanIcon plan={p} />
-              <span className="plan-main" title={(p.owner || "—") + " · " + p.id}>
-                <span className="plan-tool">{p.tool}</span>
+              <span className="plan-main">
+                <Tooltip content={(p.owner || "—") + " · " + p.id}>
+                  <span className="plan-tool">{p.tool}</span>
+                </Tooltip>
               </span>
               <span className="plan-impact">{p.impact || "—"}</span>
               <Quorum plan={p} />
@@ -387,9 +391,11 @@ function Timeline({ plan }: { plan: Plan }) {
   return (
     <ol className="timeline">
       {steps.map(([cls, text, detail], i) => (
-        <li key={i} className={cls} title={detail || undefined}>
+        <li key={i} className={cls}>
           <i />
-          {text}
+          <Tooltip content={detail || undefined}>
+            <span>{text}</span>
+          </Tooltip>
         </li>
       ))}
     </ol>
@@ -502,13 +508,15 @@ function PlanDrawer({ plan, onClose, onChanged }: { plan: Plan; onClose: () => v
             </div>
           </div>
           {ringActive && (
-            <div className={"ring " + level} title="剩余有效期">
-              <svg viewBox="0 0 58 58" aria-hidden="true">
-                <circle className="ring-track" cx="29" cy="29" r="25" />
-                <circle className="ring-arc" cx="29" cy="29" r="25" style={{ strokeDashoffset: String(157.08 * (1 - ratio)) }} />
-              </svg>
-              <b>{left > 0 ? fmtClock(left) : "过期"}</b>
-            </div>
+            <Tooltip content="剩余有效期">
+              <div className={"ring " + level}>
+                <svg viewBox="0 0 58 58" aria-hidden="true">
+                  <circle className="ring-track" cx="29" cy="29" r="25" />
+                  <circle className="ring-arc" cx="29" cy="29" r="25" style={{ strokeDashoffset: String(157.08 * (1 - ratio)) }} />
+                </svg>
+                <b>{left > 0 ? fmtClock(left) : "过期"}</b>
+              </div>
+            </Tooltip>
           )}
           <button className="ghost icon-only" type="button" aria-label="关闭" onClick={onClose}>
             <Icon d={icons.close} />

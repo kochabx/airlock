@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useFeedback } from "../components/feedback.tsx";
-import { Badge, EmptyRow, PageHead, RefreshButton, Select } from "../components/ui.tsx";
+import { Badge, EmptyRow, PageHead, RefreshButton, Select, Tooltip } from "../components/ui.tsx";
 import { get, post } from "../lib/api.ts";
 import { diffLines, pretty, summarize, type DiffLine } from "../lib/diff.ts";
 import { byNewest, fmtTime, type Tone } from "../lib/format.ts";
@@ -31,15 +31,17 @@ function RuleCell({ r }: { r: ToolReview }) {
   const [text, t] = accessLabel(r.rule.access);
   const renamed = r.rule.access !== "deny" && r.rule.exposed !== key(r).replace("/", ".");
   return (
-    <span className="rule-cell" title={renamed ? "暴露为 " + r.rule.exposed : undefined}>
-      <span className="mono">{"#" + r.rule.index + (r.rule.name ? " " + r.rule.name : "")}</span> <Badge tone={t}>{text}</Badge>
-      {r.rule.approval && (
-        <>
-          {" "}
-          <Badge tone="violet">需审批</Badge>
-        </>
-      )}
-    </span>
+    <Tooltip content={renamed ? "暴露为 " + r.rule.exposed : undefined}>
+      <span className="rule-cell">
+        <span className="mono">{"#" + r.rule.index + (r.rule.name ? " " + r.rule.name : "")}</span> <Badge tone={t}>{text}</Badge>
+        {r.rule.approval && (
+          <>
+            {" "}
+            <Badge tone="violet">需审批</Badge>
+          </>
+        )}
+      </span>
+    </Tooltip>
   );
 }
 
@@ -190,9 +192,9 @@ export function Exports({ onPending, toggle }: { onPending: (n: number) => void;
                 </td>
                 <td>
                   {r.signals?.length ? (
-                    <span title={r.signals.join(", ")}>
+                    <Tooltip content={r.signals.join(", ")}>
                       <Badge tone="danger">可疑</Badge>
-                    </span>
+                    </Tooltip>
                   ) : (
                     <span className="dim">—</span>
                   )}

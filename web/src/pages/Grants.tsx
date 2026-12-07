@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
-import { Badge, Choices, EmptyRow, PageHead, RefreshButton, Select, Tags } from "../components/ui.tsx";
+import { Badge, Choices, EmptyRow, PageHead, RefreshButton, Select, Tags, Tooltip } from "../components/ui.tsx";
 import { get, post } from "../lib/api.ts";
 import { byNewest, fmtSeconds, fmtTime, list, shortID, ttlChoices } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
@@ -180,9 +180,9 @@ export function Grants() {
             {(mine ?? []).map((g) => (
               <tr key={g.id}>
                 <td>
-                  <span className="mono" title={g.id}>
-                    {shortID(g.id)}
-                  </span>
+                  <Tooltip content={g.id}>
+                    <span className="mono">{shortID(g.id)}</span>
+                  </Tooltip>
                 </td>
                 <td>{g.environment}</td>
                 <td>
@@ -190,9 +190,9 @@ export function Grants() {
                 </td>
                 <td>{fmtSeconds(g.ttlSeconds)}</td>
                 <td>
-                  <span className="truncate" title={g.reason}>
-                    {g.reason}
-                  </span>
+                  <Tooltip content={g.reason}>
+                    <span className="truncate">{g.reason}</span>
+                  </Tooltip>
                 </td>
                 <td>
                   <Badge value={g.state} />
@@ -236,9 +236,9 @@ export function Grants() {
               {(all ?? []).map((g) => (
                 <tr key={g.id}>
                   <td>
-                    <span className="mono" title={g.id}>
-                      {shortID(g.id)}
-                    </span>
+                    <Tooltip content={g.id}>
+                      <span className="mono">{shortID(g.id)}</span>
+                    </Tooltip>
                   </td>
                   <td>{g.subject}</td>
                   <td>{g.environment}</td>
@@ -247,14 +247,18 @@ export function Grants() {
                   </td>
                   <td>{fmtSeconds(g.ttlSeconds)}</td>
                   <td>
-                    <span className="truncate" title={g.reason}>
-                      {g.reason}
-                    </span>
+                    <Tooltip content={g.reason}>
+                      <span className="truncate">{g.reason}</span>
+                    </Tooltip>
                   </td>
                   <td>
                     <Badge value={g.state} />
                   </td>
-                  <td title={g.state === "pending" ? "未批准的申请到期作废" : undefined}>{fmtTime(g.expires)}</td>
+                  <td>
+                    <Tooltip content={g.state === "pending" ? "未批准的申请到期作废" : undefined}>
+                      <span>{fmtTime(g.expires)}</span>
+                    </Tooltip>
+                  </td>
                   <td>
                     <span className="actions">
                       {g.state === "pending" && (

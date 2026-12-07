@@ -316,6 +316,7 @@ td .actions { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .badge-success { color: var(--success); background: var(--success-soft); border-color: var(--success-line); }
 .badge-warning { color: var(--warning); background: var(--warning-soft); border-color: var(--warning-line); }
 .badge-danger { color: var(--danger); background: var(--danger-soft); border-color: var(--danger-line); }
+.health-error { margin-top: 4px; font-size: 12px; color: var(--danger); font-family: var(--mono); white-space: normal; word-break: break-word; max-width: 320px; }
 .badge-info { color: var(--info); background: var(--info-soft); border-color: var(--info-line); }
 .badge-violet { color: var(--violet); background: var(--violet-soft); border-color: var(--violet-line); }
 .tag { display: inline-block; padding: 0 7px; margin: 2px 4px 2px 0; border-radius: 5px; background: var(--sunken); border: 1px solid var(--border); font-size: 12px; line-height: 20px; color: var(--text-2); }
@@ -345,8 +346,9 @@ button svg, .button svg { width: 16px; height: 16px; }
 /* Forms */
 input, select { font: inherit; font-size: 13.5px; height: 34px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); transition: border-color .15s, box-shadow .15s; min-width: 0; }
 input::placeholder { color: var(--muted); opacity: .7; }
-input:hover, select:hover { border-color: color-mix(in srgb, var(--accent) 35%, var(--border-strong)); }
-input:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: var(--ring); }
+input:hover:where(:not(:disabled):not([readonly])), select:hover:where(:not(:disabled)) { border-color: color-mix(in srgb, var(--accent) 35%, var(--border-strong)); }
+input:focus:where(:not(:disabled):not([readonly])), select:focus:where(:not(:disabled)) { outline: none; border-color: var(--accent); box-shadow: var(--ring); }
+input:disabled, input[readonly] { background: var(--sunken); color: var(--muted); border-color: var(--border); cursor: not-allowed; box-shadow: none; }
 select { padding-right: 30px; appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 16px) 15px, calc(100% - 11px) 15px; background-size: 5px 5px; background-repeat: no-repeat; }
 .field { display: grid; gap: 6px; font-size: 12.5px; font-weight: 550; color: var(--text-2); }
 .field input, .field select { width: 100%; font-weight: 400; }
@@ -494,9 +496,11 @@ button.lg { height: 40px; padding: 0 18px; }
 .choices { display: flex; flex-wrap: wrap; gap: 6px; }
 .choices:empty::before { content: "无可选项"; font-size: 12.5px; font-weight: 400; color: var(--muted); }
 .choice { position: relative; display: inline-flex; align-items: center; height: 30px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface); color: var(--text-2); font-size: 12.5px; font-weight: 450; cursor: pointer; transition: background .15s, border-color .15s, color .15s; }
-.choice:hover { border-color: color-mix(in srgb, var(--accent) 35%, var(--border-strong)); }
+.choice:hover:where(:not(:has(input:disabled))) { border-color: color-mix(in srgb, var(--accent) 35%, var(--border-strong)); }
 .choice input { position: absolute; opacity: 0; pointer-events: none; }
 .choice:has(input:checked) { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.choice:has(input:disabled) { opacity: .55; cursor: not-allowed; background: var(--sunken); color: var(--muted); border-color: var(--border); }
+.choice:has(input:checked:disabled) { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); color: var(--accent); }
 .choice:has(input:focus-visible) { box-shadow: var(--ring); }
 #grant-ns-input { margin-top: 2px; font-weight: 400; }
 #grant-form .card-foot { justify-content: space-between; align-items: center; }
@@ -675,3 +679,50 @@ nav button.active { background: linear-gradient(90deg, rgba(99, 102, 241, .24), 
 .consent-note { margin: 0; color: var(--text-2); font-size: 12.5px; line-height: 1.6; }
 .consent-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .consent-actions button.lg { margin-top: 0; }
+
+/* Dark floating tooltip */
+.tooltip-anchor { display: inline-flex; align-items: center; max-width: 100%; min-width: 0; }
+.tooltip {
+  --tip-bg: #18181b;
+  --tip-border: rgba(255, 255, 255, .1);
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--tip-bg);
+  color: #f4f4f5;
+  border: 1px solid var(--tip-border);
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, .28), 0 4px 10px -4px rgba(0, 0, 0, .18);
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 450;
+  line-height: 1.45;
+  max-width: 280px;
+  white-space: normal;
+  word-break: break-word;
+}
+.tooltip::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  width: 8px;
+  height: 8px;
+  background: var(--tip-bg);
+  transform: translateX(-50%) rotate(45deg);
+}
+.tooltip-top { transform: translate(-50%, -100%); animation: tip-in-top .12s ease-out; }
+.tooltip-top::after { bottom: -5px; border-right: 1px solid var(--tip-border); border-bottom: 1px solid var(--tip-border); }
+.tooltip-bottom { transform: translate(-50%, 0); animation: tip-in-bottom .12s ease-out; }
+.tooltip-bottom::after { top: -5px; border-left: 1px solid var(--tip-border); border-top: 1px solid var(--tip-border); }
+@keyframes tip-in-top { from { opacity: 0; transform: translate(-50%, calc(-100% + 4px)); } to { opacity: 1; transform: translate(-50%, -100%); } }
+@keyframes tip-in-bottom { from { opacity: 0; transform: translate(-50%, -4px); } to { opacity: 1; transform: translate(-50%, 0); } }
+@media (prefers-color-scheme: dark) {
+  .tooltip { --tip-bg: #27272a; --tip-border: rgba(255, 255, 255, .14); color: #fafafa; }
+}
+
+.role-tags { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.role-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; border: 1px solid; font-size: 12px; font-weight: 500; line-height: 1.4; }
+.inline-add { display: flex; gap: 8px; align-items: center; max-width: 380px; }
+.inline-add input { flex: 1; }
+.inline-add button { flex: none; }

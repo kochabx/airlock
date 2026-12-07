@@ -6,18 +6,23 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin/binding"
 )
 
 // AuditQuery is the read-only audit search contract of GET /admin/audit.
 type AuditQuery struct {
-	TraceID string `form:"traceId" binding:"omitempty,max=128"`
-	Tool    string `form:"tool" binding:"omitempty,max=128"`
-	Subject string `form:"subject" binding:"omitempty,max=128"`
-	Outcome string `form:"outcome" binding:"omitempty,max=64"`
-	PlanID  string `form:"planId" binding:"omitempty,max=64"`
-	Limit   int    `form:"limit" binding:"omitempty,min=1,max=500"`
+	TraceID   string    `form:"traceId" binding:"omitempty,max=128"`
+	Tool      string    `form:"tool" binding:"omitempty,max=128"`
+	Subject   string    `form:"subject" binding:"omitempty,max=128"`
+	Outcome   string    `form:"outcome" binding:"omitempty,max=64"`
+	PlanID    string    `form:"planId" binding:"omitempty,max=64"`
+	Since     string    `form:"since" binding:"omitempty,max=64"`
+	Until     string    `form:"until" binding:"omitempty,max=64"`
+	SinceTime time.Time `form:"-"`
+	UntilTime time.Time `form:"-"`
+	Limit     int       `form:"limit" binding:"omitempty,min=1,max=500"`
 }
 
 // ErrAuditUnsearchable means neither a database audit log nor a local

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 	"uuid"
 
@@ -39,6 +40,11 @@ func (r UserRequest) profile() broker.AccountProfile {
 		Namespaces: r.Namespaces, LarkOpenID: r.LarkOpenID}
 }
 
+// SelfProfileRequest updates the caller's own mutable profile fields.
+type SelfProfileRequest struct {
+	LarkOpenID string `json:"larkOpenId" binding:"max=128"`
+}
+
 // TokenCreateRequest issues an API token; ttlDays 0 never expires.
 type TokenCreateRequest struct {
 	Name    string `json:"name" binding:"required,max=64"`
@@ -65,6 +71,7 @@ func (h HTTP) mountAccounts(engine *gin.Engine, guards func(broker.AuthN, string
 	if h.Requester != nil {
 		self := engine.Group("/account", guards(h.Requester, planeRequest)...)
 		self.GET("", h.profile)
+		self.PUT("", limitBody(maxSmallJSONBody), h.updateProfile)
 		self.GET("/tokens", h.listTokens(false))
 		self.POST("/tokens", limitBody(maxSmallJSONBody), h.issueToken)
 		self.POST("/tokens/:id/revoke", h.revokeToken(false))
@@ -88,6 +95,21 @@ func (h HTTP) mountAccounts(engine *gin.Engine, guards func(broker.AuthN, string
 }
 
 func actor(c *gin.Context) broker.Principal { return c.MustGet(principalCtxKeyName).(broker.Principal) }
+
+func sameSet(a, b []string, wildcard bool) bool {
+	norm := func(in []string) []string {
+		out := make([]string, 0, len(in))
+		for _, v := range in {
+			if wildcard && v == "*" {
+				continue
+			}
+			out = append(out, v)
+		}
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
+	return slices.Equal(norm(a), norm(b))
+}
 
 // accountAudit records an account change before it is applied; failing to
 // record it refuses the change.
@@ -126,6 +148,31 @@ func (h HTTP) profile(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, u)
+}
+
+func (h HTTP) updateProfile(c *gin.Context) {
+	var body SelfProfileRequest
+	if err := c.ShouldBindWith(&body, strictJSON{}); err != nil {
+		problem(c, http.StatusBadRequest, "invalid_request", "request body does not match the profile contract")
+		return
+	}
+	name := actor(c).Subject
+	if !h.accountAudit(c, "account_profile", name) {
+		return
+	}
+	u, err := h.Directory.Get(c.Request.Context(), name)
+	if err != nil {
+		h.accountProblem(c, err)
+		return
+	}
+	p := u.AccountProfile
+	p.LarkOpenID = strings.TrimSpace(body.LarkOpenID)
+	updated, err := h.Directory.Update(c.Request.Context(), name, p, u.Disabled)
+	if err != nil {
+		h.accountProblem(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, updated)
 }
 
 func (h HTTP) listTokens(all bool) gin.HandlerFunc {
@@ -331,23 +378,29 @@ func (h HTTP) updateUser(c *gin.Context) {
 		problem(c, http.StatusBadRequest, "invalid_request", "users cannot be renamed")
 		return
 	}
-	if uri.Name == actor(c).Subject && (body.Disabled || !slices.Contains(body.Roles, broker.RoleAdmin)) {
-		problem(c, http.StatusConflict, "conflict", "you cannot disable yourself or remove your own admin role")
-		return
-	}
-	if !h.accountAudit(c, "user_update", uri.Name) {
-		return
-	}
-	if body.Kind != "" {
+	isSelf := uri.Name == actor(c).Subject
+	var existing broker.Account
+	if isSelf || body.Kind != "" {
 		u, err := h.Directory.Get(c.Request.Context(), uri.Name)
 		if err != nil {
 			h.accountProblem(c, err)
 			return
 		}
-		if u.Kind != body.Kind {
+		existing = u
+		if body.Kind != "" && existing.Kind != body.Kind {
 			h.accountProblem(c, broker.ErrAccountInvalid)
 			return
 		}
+	}
+	if isSelf && (body.Disabled ||
+		!sameSet(existing.Roles, body.Roles, false) ||
+		!sameSet(existing.Environments, body.Environments, true) ||
+		!sameSet(existing.Namespaces, body.Namespaces, true)) {
+		problem(c, http.StatusConflict, "conflict", "you cannot modify your own roles, scope, or disabled state")
+		return
+	}
+	if !h.accountAudit(c, "user_update", uri.Name) {
+		return
 	}
 	u, err := h.Directory.Update(c.Request.Context(), uri.Name, body.profile(), body.Disabled)
 	if err != nil {

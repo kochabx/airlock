@@ -330,7 +330,7 @@ func (s *Store) Bootstrap(ctx context.Context, username, password string) (User,
 		}
 		return User{}, err
 	}
-	profile := Profile{Roles: []string{broker.RoleAdmin, broker.RoleApprover}}
+	profile := Profile{Roles: []string{broker.RoleAdmin, broker.RoleApprover, broker.RoleBreakGlass}}
 	if err := s.insert(ctx, tx, username, SourceLocal, string(hash), broker.AccountKindUser, profile, false, now); err != nil {
 		return User{}, err
 	}

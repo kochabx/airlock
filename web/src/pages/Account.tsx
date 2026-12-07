@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
 import { TokenTable, ttlDayOptions } from "../components/Tokens.tsx";
-import { EmptyRow, PageHead, Scope, Secret, Select } from "../components/ui.tsx";
-import { ApiError, get, post } from "../lib/api.ts";
-import { byNewest, fmtTime, roleLabel } from "../lib/format.ts";
+import { EmptyRow, PageHead, RoleTags, Scope, Secret, Select, Tooltip } from "../components/ui.tsx";
+import { ApiError, api, get, post } from "../lib/api.ts";
+import { byNewest, fmtTime } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
 import type { OAuthSession } from "../lib/oauth.ts";
 import type { Account as AccountInfo, APIToken } from "../lib/types.ts";
@@ -18,6 +18,8 @@ export function Account() {
   const [secret, setSecret] = useState("");
   const [name, setName] = useState("");
   const [ttl, setTTL] = useState("90");
+  const [lark, setLark] = useState("");
+  const [savingProfile, runSaveProfile] = useBusy();
   const [current, setCurrent] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -29,6 +31,7 @@ export function Account() {
       guard(async () => {
         const [a, t] = await Promise.all([get<AccountInfo>("/account"), get<{ tokens?: APIToken[] }>("/account/tokens")]);
         setAccount(a);
+        setLark(a.larkOpenId ?? "");
         setTokens(t.tokens ?? []);
         try {
           setSessions(byNewest((await get<{ sessions?: OAuthSession[] }>("/account/oauth")).sessions ?? [], (s) => s.created));
@@ -60,6 +63,15 @@ export function Account() {
       notify("已撤销 " + (s.clientName || s.clientId) + " 的授权");
       await load();
     });
+  const saveProfile = () =>
+    runSaveProfile(() =>
+      guard(async () => {
+        const updated = await api<AccountInfo>("PUT", "/account", { larkOpenId: lark.trim() });
+        setAccount(updated);
+        setLark(updated.larkOpenId ?? "");
+        notify("飞书 open_id 已保存");
+      }),
+    );
   const change = () =>
     runChange(async () => {
       if (password !== confirm) return fail(new Error("两次密码不一致"));
@@ -86,7 +98,9 @@ export function Account() {
               <dt>用户名</dt>
               <dd>{account.username}</dd>
               <dt>角色</dt>
-              <dd title={(account.roles ?? []).join(", ") || undefined}>{(account.roles ?? []).map(roleLabel).join(" · ") || "—"}</dd>
+              <dd>
+                <RoleTags roles={account.roles} />
+              </dd>
               <dt>环境</dt>
               <dd>
                 <Scope values={account.environments} />
@@ -96,6 +110,25 @@ export function Account() {
                 <Scope values={account.namespaces} />
               </dd>
             </dl>
+          )}
+          {account && (
+            <form
+              className="form-stack spaced"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void saveProfile();
+              }}
+            >
+              <label className="field">
+                飞书 open_id{" "}
+                <div className="inline-add">
+                  <input maxLength={128} placeholder="ou_…（接收审批卡片）" value={lark} onChange={(e) => setLark(e.target.value)} />
+                  <button type="submit" className="secondary" disabled={savingProfile}>
+                    {savingProfile ? "保存中…" : "保存"}
+                  </button>
+                </div>
+              </label>
+            </form>
           )}
           {account?.source === "local" && (
             <div>
@@ -191,7 +224,11 @@ export function Account() {
                 <tbody>
                   {sessions.map((s) => (
                     <tr key={s.id}>
-                      <td title={s.clientId}>{s.clientName || s.clientId}</td>
+                      <td>
+                        <Tooltip content={s.clientId}>
+                          <span>{s.clientName || s.clientId}</span>
+                        </Tooltip>
+                      </td>
                       <td>{fmtTime(s.created)}</td>
                       <td>{fmtTime(s.lastUsed)}</td>
                       <td>{fmtTime(s.expires)}</td>

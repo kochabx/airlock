@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { go } from "../App.tsx";
 import { useFeedback } from "../components/feedback.tsx";
-import { Badge, EmptyRow, PageHead, RefreshButton, Select, Tags } from "../components/ui.tsx";
+import { Badge, EmptyRow, PageHead, RefreshButton, Select, Tags, Tooltip } from "../components/ui.tsx";
 import { get } from "../lib/api.ts";
 import { categories, emptyFilter, filterTemplates, filterTools, toolRisk, type RegistryFilter } from "../lib/registry.ts";
 import type { Tone } from "../lib/format.ts";
@@ -99,9 +99,11 @@ export function Registry({ toggle }: { toggle?: ReactNode } = {}) {
             {tools.map((t) => (
               <tr key={t.name} className={selected?.kind === "tool" && selected.tool.name === t.name ? "selected" : ""}>
                 <td>
-                  <button type="button" className="link mono" title={t.description} onClick={() => setSelected({ kind: "tool", tool: t })}>
-                    {t.name}
-                  </button>
+                  <Tooltip content={t.description}>
+                    <button type="button" className="link mono" onClick={() => setSelected({ kind: "tool", tool: t })}>
+                      {t.name}
+                    </button>
+                  </Tooltip>
                 </td>
                 <td className="mono">{t.upstream}</td>
                 <td>{protocolLabel(t.protocol)}</td>
@@ -123,11 +125,18 @@ export function Registry({ toggle }: { toggle?: ReactNode } = {}) {
                 <td>{t.team || <span className="dim">—</span>}</td>
                 <td>
                   {t.available ? (
-                    <Badge tone="success">可调用</Badge>
+                    <span className="actions">
+                      <Badge tone="success">可调用</Badge>
+                      {t.access === "write" && (
+                        <button type="button" className="ghost" onClick={() => go("grants")}>
+                          申请 JIT
+                        </button>
+                      )}
+                    </span>
                   ) : (
-                    <button type="button" className="ghost" onClick={() => go("grants")}>
-                      申请 JIT
-                    </button>
+                    <Tooltip content="当前账户未分配所需工具角色">
+                      <Badge tone="neutral">未授权</Badge>
+                    </Tooltip>
                   )}
                 </td>
               </tr>
@@ -156,9 +165,11 @@ export function Registry({ toggle }: { toggle?: ReactNode } = {}) {
             {templates.map((t) => (
               <tr key={t.id} className={selected?.kind === "template" && selected.template.id === t.id ? "selected" : ""}>
                 <td>
-                  <button type="button" className="link" title={t.description} onClick={() => setSelected({ kind: "template", template: t })}>
-                    {t.title}
-                  </button>
+                  <Tooltip content={t.description}>
+                    <button type="button" className="link" onClick={() => setSelected({ kind: "template", template: t })}>
+                      {t.title}
+                    </button>
+                  </Tooltip>
                 </td>
                 <td>{t.category || <span className="dim">—</span>}</td>
                 <td>{protocolLabel(t.protocol)}</td>

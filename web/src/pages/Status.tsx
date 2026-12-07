@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
-import { Badge, EmptyRow, Icon, icons, PageHead } from "../components/ui.tsx";
+import { Badge, EmptyRow, Icon, icons, PageHead, Tooltip } from "../components/ui.tsx";
 import { get, post } from "../lib/api.ts";
 import { clock, fmtTime } from "../lib/format.ts";
 import { useBusy, useInterval, useNow } from "../lib/hooks.ts";
@@ -118,20 +118,18 @@ export function Status() {
     <section className="tab">
       <PageHead title="运行观测">
         <div className="live-group">
-          <button
-            type="button"
-            className={"live-toggle" + (live ? " on" : "")}
-            aria-pressed={live}
-            title={live ? "每 5 秒自动刷新，点击暂停" : "点击恢复实时刷新"}
-            onClick={() => setLive(!live)}
-          >
-            <i aria-hidden="true" />
-            <span>{live ? "实时" : "已暂停"}</span>
-            {live && at > 0 && <span id="status-updated">{" · " + (ago < 2 ? "刚刚" : ago + " 秒前")}</span>}
-          </button>
-          <button type="button" className="ghost icon-button" title="立即刷新" aria-label="立即刷新" onClick={() => void guard(fetchStatus)}>
-            <Icon d={icons.refresh} />
-          </button>
+          <Tooltip content={live ? "每 5 秒自动刷新，点击暂停" : "点击恢复实时刷新"}>
+            <button type="button" className={"live-toggle" + (live ? " on" : "")} aria-pressed={live} onClick={() => setLive(!live)}>
+              <i aria-hidden="true" />
+              <span>{live ? "实时" : "已暂停"}</span>
+              {live && at > 0 && <span id="status-updated">{" · " + (ago < 2 ? "刚刚" : ago + " 秒前")}</span>}
+            </button>
+          </Tooltip>
+          <Tooltip content="立即刷新">
+            <button type="button" className="ghost icon-button" aria-label="立即刷新" onClick={() => void guard(fetchStatus)}>
+              <Icon d={icons.refresh} />
+            </button>
+          </Tooltip>
         </div>
         {isAdmin && (
           <button type="button" className="secondary" disabled={reloading} onClick={() => void reload()}>
@@ -159,8 +157,9 @@ export function Status() {
                   <span className="mono">{u.name}</span>
                 </td>
                 <td>{u.transport}</td>
-                <td title={!u.healthy ? u.error : undefined}>
+                <td>
                   <Badge tone={u.healthy ? "success" : "danger"}>{u.healthy ? "正常" : "异常"}</Badge>
+                  {!u.healthy && u.error && <div className="health-error">{u.error}</div>}
                 </td>
                 <td>
                   <Badge value={u.circuit || "closed"} />
@@ -209,10 +208,12 @@ function Stderr({ log, upstreams }: { log: LogItem[]; upstreams: UpstreamStatus[
   return (
     <div className={"card stderr-card" + (active ? " active" : "")}>
       <div className="card-head">
-        <h2 title={"已脱敏 · " + sources + " 个上游 · 保留 " + kept + " 行" + (dropped ? " · 丢弃 " + dropped : "") + (truncated ? " · 截断 " + truncated : "")}>
-          <span className="stream-dot" />
-          stderr
-        </h2>
+        <Tooltip content={"已脱敏 · " + sources + " 个上游 · 保留 " + kept + " 行" + (dropped ? " · 丢弃 " + dropped : "") + (truncated ? " · 截断 " + truncated : "")}>
+          <h2>
+            <span className="stream-dot" />
+            stderr
+          </h2>
+        </Tooltip>
       </div>
       <pre
         ref={pre}
@@ -230,9 +231,9 @@ function Stderr({ log, upstreams }: { log: LogItem[]; upstreams: UpstreamStatus[
             </span>
           ) : (
             <span key={l.key} className={"log-line" + (l.fresh ? " fresh" : "")}>
-              <span className="log-time" title={fmtTime(l.time)}>
-                {clock(l.time)}
-              </span>
+              <Tooltip content={fmtTime(l.time)}>
+                <span className="log-time">{clock(l.time)}</span>
+              </Tooltip>
               <span className={"log-src src-" + l.hue}>{l.src}</span>
               {l.line}
             </span>
