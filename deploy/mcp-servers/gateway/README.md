@@ -88,7 +88,7 @@ kubectl wait gatewayclass/envoy-mcp --for=condition=Accepted --timeout=2m
 | Airlock 客户端证书 | Secret `airlock/airlock-mcp-client` | `CN=airlock`、用途 `clientAuth`，挂载到 `/etc/airlock-client/` |
 | 信任包 | Secret `airlock/airlock-trust` | `ca.crt`，含签发 Gateway 证书的 CA，挂载到 `/etc/airlock-trust/` |
 
-- `certs.sh` 在 `.local/production/`（`CERT_DIR`）中工作，私钥只存在这里，不输出到终端。
+- `certs.sh` 在 `/etc/airlock/certs`（`CERT_DIR`）中工作，私钥只存在这里，不输出到终端。
 - 运行前确保 `ca.crt` 里已有 Redis、PostgreSQL 等 CA；脚本只追加，不删除。
 - 后两行的 `airlock` 命名空间用 `AIRLOCK_NAMESPACE` 改。Airlock 在另一个集群时用 `AIRLOCK_CONTEXT` 指定上下文；在集群外主机时设 `AIRLOCK_NAMESPACE=none`，再用 `certs.sh export` 导出（见 [部署方式](../../../docs/deployment.md)）。
 
@@ -101,8 +101,8 @@ deploy/mcp-servers/gateway/certs.sh all
 依次执行：
 
 1. `request`：生成 Gateway 私钥和 CSR，SAN 为 `$MCP_GATEWAY_HOST`。
-2. `sign`：首次运行时创建本地 CA `mcp-ca`（10 年）并追加到 `ca.crt`，签发 Gateway 证书（默认 365 天，`CERT_DAYS`）。
-3. `client`：创建专用客户端 CA `client-ca`，签发 Airlock 客户端证书（默认 90 天，`CLIENT_DAYS`）。
+2. `sign`：首次运行时创建本地 CA `mcp-ca`（10 年）并追加到 `ca.crt`，签发 Gateway 证书（默认 3650 天，`CERT_DAYS`）。
+3. `client`：创建专用客户端 CA `client-ca`，签发 Airlock 客户端证书（默认 3650 天，`CLIENT_DAYS`）。
 4. `apply`：校验证书链、用途和 SAN，创建 Secret 和 ConfigMap。
 
 **用内部 CA 签 Gateway 证书**：
