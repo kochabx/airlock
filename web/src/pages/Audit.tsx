@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
-import { Badge, EmptyRow, PageHead, Select, Tooltip } from "../components/ui.tsx";
-import { get } from "../lib/api.ts";
+import { Badge, EmptyRow, PageHead, Select, SkeletonRows, Tooltip } from "../components/ui.tsx";
+import { get, peek } from "../lib/api.ts";
 import { byNewest, fmtTime, isIntent, label } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
 import type { AuditEvent } from "../lib/types.ts";
@@ -55,7 +55,11 @@ export function Audit() {
   const [windowMin, setWindowMin] = useState("");
   const [limit, setLimit] = useState("50");
   const [hidePre, setHidePre] = useState(true);
-  const [events, setEvents] = useState<AuditEvent[] | null>(() => cachedEvents);
+  const [events, setEvents] = useState<AuditEvent[] | null>(() => {
+    if (cachedEvents) return cachedEvents;
+    const prefetched = peek<{ events?: AuditEvent[] }>("/admin/audit?limit=50");
+    return prefetched ? byNewest(prefetched.events ?? [], (e) => e.time) : null;
+  });
   const [selected, setSelected] = useState<AuditEvent | null>(null);
   const [busy, run] = useBusy();
 
@@ -186,7 +190,7 @@ export function Audit() {
                 </td>
               </tr>
             ))}
-            {events === null && busy && <EmptyRow cols={9} text="加载中…" />}
+            {events === null && busy && <SkeletonRows cols={9} rows={5} />}
             {events !== null && !shown.length && <EmptyRow cols={9} text="没有匹配的事件" />}
           </tbody>
         </table>

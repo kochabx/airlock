@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useFeedback } from "../components/feedback.tsx";
-import { Badge, EmptyRow, PageHead, RefreshButton, Tags } from "../components/ui.tsx";
-import { get } from "../lib/api.ts";
+import { Badge, EmptyRow, PageHead, RefreshButton, SkeletonRows, Tags } from "../components/ui.tsx";
+import { get, peek } from "../lib/api.ts";
 import { useBusy } from "../lib/hooks.ts";
 import type { Snapshot } from "../lib/types.ts";
 
@@ -9,7 +9,7 @@ import type { Snapshot } from "../lib/types.ts";
 // configuration files (GitOps) and a reload, never through the console.
 export function Config({ toggle }: { toggle: ReactNode }) {
   const { guard } = useFeedback();
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(() => peek<Snapshot>("/admin/snapshot"));
   const [busy, run] = useBusy();
   const load = useCallback(() => run(() => guard(async () => setSnapshot(await get<Snapshot>("/admin/snapshot")))), [run, guard]);
   useEffect(() => {
@@ -48,6 +48,7 @@ export function Config({ toggle }: { toggle: ReactNode }) {
                 </td>
               </tr>
             ))}
+            {snapshot === null && <SkeletonRows cols={3} rows={3} />}
             {snapshot && !s.upstreams?.length && <EmptyRow cols={3} text="没有 upstream" />}
           </tbody>
         </table>
@@ -89,6 +90,7 @@ export function Config({ toggle }: { toggle: ReactNode }) {
                 </tr>
               );
             })}
+            {snapshot === null && <SkeletonRows cols={5} rows={4} />}
             {snapshot && !s.exports?.length && <EmptyRow cols={5} text="没有导出工具" />}
           </tbody>
         </table>

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
 import { TokenTable, ttlDayOptions } from "../components/Tokens.tsx";
 import { EmptyRow, PageHead, RoleTags, Scope, Secret, Select, Tooltip } from "../components/ui.tsx";
-import { ApiError, get, post } from "../lib/api.ts";
+import { ApiError, get, peek, post } from "../lib/api.ts";
 import { byNewest, fmtTime } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
 import type { OAuthSession } from "../lib/oauth.ts";
@@ -12,10 +12,13 @@ import { MyGrants } from "./Grants.tsx";
 // My account: profile, password change and personal API tokens.
 export function Account() {
   const { guard, notify, copy, fail } = useFeedback();
-  const [account, setAccount] = useState<AccountInfo | null>(null);
-  const [tokens, setTokens] = useState<APIToken[] | null>(null);
+  const [account, setAccount] = useState<AccountInfo | null>(() => peek<AccountInfo>("/account"));
+  const [tokens, setTokens] = useState<APIToken[] | null>(() => peek<{ tokens?: APIToken[] }>("/account/tokens")?.tokens ?? null);
   // null: the gateway runs no built-in OAuth server.
-  const [sessions, setSessions] = useState<OAuthSession[] | null>(null);
+  const [sessions, setSessions] = useState<OAuthSession[] | null>(() => {
+    const cached = peek<{ sessions?: OAuthSession[] }>("/account/oauth");
+    return cached ? byNewest(cached.sessions ?? [], (s) => s.created) : null;
+  });
   const [secret, setSecret] = useState("");
   const [name, setName] = useState("");
   const [ttl, setTTL] = useState("90");

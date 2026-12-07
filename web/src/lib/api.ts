@@ -60,6 +60,20 @@ export function setUnauthorizedHandler(f: (() => void) | null) {
   onUnauthorized = f;
 }
 
+// In-memory GET response cache so tab switches render previous data at once
+// while refreshing in the background.
+const cache = new Map<string, unknown>();
+const inflight = new Map<string, Promise<unknown>>();
+
+export function peek<T>(path: string): T | null {
+  return (cache.get(path) as T | undefined) ?? null;
+}
+
+export function clearCache() {
+  cache.clear();
+  inflight.clear();
+}
+
 export type Method = "GET" | "POST" | "PUT" | "DELETE";
 
 export async function api<T = unknown>(method: Method, path: string, body?: unknown): Promise<T> {
@@ -79,13 +93,35 @@ export async function api<T = unknown>(method: Method, path: string, body?: unkn
   }
   if (!res.ok) {
     const problem = (data ?? null) as Problem | null;
-    if (res.status === 401 && !path.startsWith("/ui/auth/")) onUnauthorized?.();
+    if (res.status === 401 && !path.startsWith("/ui/auth/")) {
+      cache.clear();
+      onUnauthorized?.();
+    }
     throw new ApiError(describeError(res.status, problem, res.status + " " + res.statusText), res.status, problem?.error ?? "");
   }
   return data as T;
 }
 
-export const get = <T,>(path: string) => api<T>("GET", path);
+export function get<T>(path: string): Promise<T> {
+  const existing = inflight.get(path) as Promise<T> | undefined;
+  if (existing) return existing;
+  const req = api<T>("GET", path)
+    .then((data) => {
+      cache.set(path, data);
+      return data;
+    })
+    .finally(() => {
+      inflight.delete(path);
+    });
+  inflight.set(path, req);
+  return req;
+}
+
+export function prefetch(path: string) {
+  if (!cache.has(path) && !inflight.has(path)) {
+    void get(path).catch(() => undefined);
+  }
+}
 export const post = <T,>(path: string, body?: unknown) => api<T>("POST", path, body ?? {});
 
 export function errorMessage(err: unknown): string {

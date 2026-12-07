@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useFeedback } from "../components/feedback.tsx";
-import { Badge, EmptyRow, PageHead, RefreshButton, Select, Tags, Tooltip } from "../components/ui.tsx";
-import { get } from "../lib/api.ts";
+import { Badge, EmptyRow, PageHead, RefreshButton, Select, SkeletonRows, Tags, Tooltip } from "../components/ui.tsx";
+import { get, peek } from "../lib/api.ts";
 import { categories, emptyFilter, filterTemplates, type RegistryFilter } from "../lib/registry.ts";
 import type { Tone } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
@@ -34,7 +34,7 @@ function Risk({ value }: { value: string }) {
 
 export function Registry({ toggle }: { toggle?: ReactNode } = {}) {
   const { guard } = useFeedback();
-  const [view, setView] = useState<RegistryView | null>(null);
+  const [view, setView] = useState<RegistryView | null>(() => peek<RegistryView>("/registry"));
   const [filter, setFilter] = useState<RegistryFilter>(emptyFilter);
   const [selected, setSelected] = useState<RegistryTemplate | null>(null);
   const [loading, run] = useBusy();
@@ -110,6 +110,7 @@ export function Registry({ toggle }: { toggle?: ReactNode } = {}) {
                 </td>
               </tr>
             ))}
+            {view === null && <SkeletonRows cols={6} rows={4} />}
             {view !== null && !templates.length && <EmptyRow cols={6} text="没有符合条件的模板" />}
           </tbody>
         </table>

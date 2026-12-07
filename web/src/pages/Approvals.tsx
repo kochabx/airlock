@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { pendingPlanKey } from "../App.tsx";
 import { useFeedback } from "../components/feedback.tsx";
 import { Avatar, Badge, Icon, icons, OTPInput, Tooltip, useShake } from "../components/ui.tsx";
-import { get, post } from "../lib/api.ts";
+import { get, peek, post } from "../lib/api.ts";
 import { dryRunClass } from "../lib/diff.ts";
 import { byNewest, fmtClock, fmtDuration, fmtTime, label, shortID, tone } from "../lib/format.ts";
 import { useBusy, useInterval, useNow } from "../lib/hooks.ts";
@@ -220,7 +220,10 @@ function matches(p: Plan, q: string): boolean {
 export function Approvals({ search, onPlans, toggle }: { search: string; onPlans: (plans: Plan[]) => void; toggle?: ReactNode }) {
   const { guard, notify, fail } = useFeedback();
   const { state } = useSession();
-  const [plans, setPlans] = useState<Plan[] | null>(null);
+  const [plans, setPlans] = useState<Plan[] | null>(() => {
+    const cached = peek<{ plans?: Plan[] }>("/approvals?limit=200");
+    return cached ? byNewest(cached.plans ?? [], (p) => p.created) : null;
+  });
   const [filter, setFilter] = useState<Filter>("planned");
   const [selected, setSelected] = useState<Plan | null>(null);
   const [loading, setLoading] = useState(false);

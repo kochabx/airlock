@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
-import { Badge, EmptyRow, Icon, icons, PageHead, Tooltip } from "../components/ui.tsx";
-import { get, post } from "../lib/api.ts";
+import { Badge, EmptyRow, Icon, icons, PageHead, SkeletonRows, Tooltip } from "../components/ui.tsx";
+import { get, peek, post } from "../lib/api.ts";
 import { clock, fmtTime } from "../lib/format.ts";
 import { useBusy, useInterval, useNow } from "../lib/hooks.ts";
 import { useSession } from "../lib/session.tsx";
@@ -33,7 +33,7 @@ export function Status() {
   const { hasRole } = useSession();
   const isAdmin = hasRole("admin");
   const { guard, notify, fail, confirm, copy } = useFeedback();
-  const [status, setStatus] = useState<GatewayStatus | null>(null);
+  const [status, setStatus] = useState<GatewayStatus | null>(() => peek<GatewayStatus>("/admin/status"));
   const [selected, setSelected] = useState<string | null>(null);
   const [live, setLive] = useState(true);
   const [at, setAt] = useState(0);
@@ -195,6 +195,7 @@ export function Status() {
                 </td>
               </tr>
             ))}
+            {status === null && <SkeletonRows cols={7} rows={3} />}
             {status && !ups.length && <EmptyRow cols={7} text="没有配置 upstream" />}
           </tbody>
         </table>

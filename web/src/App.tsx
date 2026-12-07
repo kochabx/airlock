@@ -3,7 +3,7 @@ import { SignIn } from "./components/Auth.tsx";
 import { useFeedback } from "./components/feedback.tsx";
 import { Logo } from "./components/Logo.tsx";
 import { Avatar, Icon, icons } from "./components/ui.tsx";
-import { get, post } from "./lib/api.ts";
+import { clearCache, get, post, prefetch } from "./lib/api.ts";
 import { planFromSearch, searchWithoutPlan } from "./lib/deeplink.ts";
 import { isConsentHash } from "./lib/oauth.ts";
 import { fmtTime } from "./lib/format.ts";
@@ -74,6 +74,19 @@ const navGroups: { label: string; items: { tab: Tab; label: string; icon: ReactN
     ],
   },
 ];
+
+const navPrefetch: Partial<Record<Tab, string[]>> = {
+  approvals: ["/approvals?limit=200"],
+  status: ["/admin/status"],
+  audit: ["/admin/audit?limit=50"],
+  config: ["/admin/snapshot"],
+  registry: ["/registry"],
+  users: ["/admin/users", "/admin/tokens"],
+};
+
+function prefetchTab(tab: Tab) {
+  for (const path of navPrefetch[tab] ?? []) prefetch(path);
+}
 
 // Hash routing: #/approvals. The hash never reaches the server.
 function subscribeHash(notify: () => void) {
@@ -159,6 +172,8 @@ function Console() {
                     type="button"
                     className={item.tab === navTab ? "active" : ""}
                     aria-current={item.tab === navTab ? "page" : undefined}
+                    onMouseEnter={() => prefetchTab(item.tab)}
+                    onFocus={() => prefetchTab(item.tab)}
                     onClick={() => go(item.tab)}
                   >
                     <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -325,6 +340,7 @@ function UserMenu({ subject, roles }: { subject: string; roles: string[] }) {
   const logout = () =>
     guard(async () => {
       await post("/ui/auth/logout").catch(() => undefined);
+      clearCache();
       location.reload();
     });
   return (

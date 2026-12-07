@@ -66,7 +66,8 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html, body { min-height: 100%; }
+html { min-height: 100%; scrollbar-gutter: stable; }
+body { min-height: 100%; }
 body { margin: 0; background: var(--bg); color: var(--text); display: grid; grid-template-columns: 248px minmax(0, 1fr); }
 svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 code, .mono { font-family: var(--mono); font-size: 12.5px; }
@@ -361,7 +362,7 @@ select { padding-right: 30px; appearance: none; background-image: linear-gradien
 .filters .field.time-field { flex: 0 0 132px; }
 .filters .field.narrow { flex: 0 0 76px; }
 .filters .choice { align-self: flex-end; height: 36px; margin-top: 0; flex: none; }
-.filters button[type="submit"] { flex: none; }
+.filters button[type="submit"] { flex: none; min-width: 78px; }
 .intent-note { color: var(--muted); white-space: nowrap; }
 .row-actions { display: flex; gap: 8px; align-items: center; }
 
@@ -725,3 +726,6 @@ nav button.active { background: linear-gradient(90deg, rgba(99, 102, 241, .24), 
 .inline-add { display: flex; gap: 8px; align-items: center; max-width: 380px; }
 .inline-add input { flex: 1; }
 .inline-add button { flex: none; }
+.skel-row td { pointer-events: none; }
+.skel { display: inline-block; height: 14px; border-radius: 6px; background: var(--sunken); animation: skel-pulse 1.4s ease-in-out infinite; vertical-align: middle; }
+@keyframes skel-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }

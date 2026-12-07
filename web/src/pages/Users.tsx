@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
 import { TokenTable, ttlDayOptions } from "../components/Tokens.tsx";
-import { Choices, EmptyRow, PageHead, RefreshButton, RoleTags, Scope, Secret, Select, Tooltip } from "../components/ui.tsx";
-import { api, get, post } from "../lib/api.ts";
+import { Choices, EmptyRow, PageHead, RefreshButton, RoleTags, Scope, Secret, Select, SkeletonRows, Tooltip } from "../components/ui.tsx";
+import { api, get, peek, post } from "../lib/api.ts";
 import { coreStaffRoles, staffRoleMeta } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
 import { useMe } from "../lib/session.tsx";
@@ -22,8 +22,8 @@ interface Editing {
 export function Users() {
   const me = useMe();
   const { guard, notify, confirm, askTOTP, copy } = useFeedback();
-  const [users, setUsers] = useState<User[] | null>(null);
-  const [tokens, setTokens] = useState<APIToken[] | null>(null);
+  const [users, setUsers] = useState<User[] | null>(() => peek<{ users?: User[] }>("/admin/users")?.users ?? null);
+  const [tokens, setTokens] = useState<APIToken[] | null>(() => peek<{ tokens?: APIToken[] }>("/admin/tokens")?.tokens ?? null);
   const [kind, setKind] = useState<Kind>("user");
   const [editing, setEditing] = useState<Editing | null>(null);
   const [tempPassword, setTempPassword] = useState("");
@@ -211,6 +211,7 @@ export function Users() {
                 </tr>
               );
             })}
+            {users === null && <SkeletonRows cols={7} rows={3} />}
             {users !== null && !shown.length && <EmptyRow cols={7} text={kind === "service" ? "暂无服务账户" : "暂无用户账户"} />}
           </tbody>
         </table>
@@ -329,7 +330,7 @@ function UserEditor({
           </label>
           {!service && (
             <label className="field">
-              飞书 open_id <input maxLength={128} placeholder="ou_…（接收审批卡片）" value={lark} onChange={(e) => setLark(e.target.value)} />
+              Lark open_id <input maxLength={128} placeholder="ou_…（接收审批卡片）" value={lark} onChange={(e) => setLark(e.target.value)} />
             </label>
           )}
         </div>
@@ -448,7 +449,7 @@ function UserEditor({
             <pre>{"rules:\n  - upstream: k8s\n    match: [pods_list, pods_get]\n    access: read\n    roles: [sre]   # 只有持有 sre 的主体能看到这些工具"}</pre>
           </div>
         )}
-        {oidc && <p className="callout">SSO 用户：角色、租户、环境和命名空间来自 oidc.groups，只能修改飞书 open_id 和禁用状态。</p>}
+        {oidc && <p className="callout">SSO 用户：角色、租户、环境和命名空间来自 oidc.groups，只能修改 Lark open_id 和禁用状态。</p>}
         <div className="card-foot">
           <button type="submit" disabled={noRoles || busy}>
             保存

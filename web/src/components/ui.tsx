@@ -183,6 +183,24 @@ export function EmptyRow({ cols, text }: { cols: number; text: string }) {
   );
 }
 
+const skelWidths = ["72%", "54%", "84%", "62%", "48%"];
+
+export function SkeletonRows({ cols, rows = 4 }: { cols: number; rows?: number }) {
+  return (
+    <>
+      {Array.from({ length: rows }, (_, r) => (
+        <tr key={r} className="skel-row" aria-hidden="true">
+          {Array.from({ length: cols }, (_, c) => (
+            <td key={c}>
+              <span className="skel" style={{ width: skelWidths[(r + c) % skelWidths.length] }} />
+            </td>
+          ))}
+        </tr>
+      ))}
+    </>
+  );
+}
+
 export interface Option {
   value: string;
   label: string;

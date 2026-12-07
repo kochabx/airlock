@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useFeedback } from "../components/feedback.tsx";
-import { Badge, EmptyRow, PageHead, RefreshButton, Select, Tooltip } from "../components/ui.tsx";
-import { get, post } from "../lib/api.ts";
+import { Badge, EmptyRow, PageHead, RefreshButton, Select, SkeletonRows, Tooltip } from "../components/ui.tsx";
+import { get, peek, post } from "../lib/api.ts";
 import { diffLines, pretty, summarize, type DiffLine } from "../lib/diff.ts";
 import { byNewest, fmtTime, type Tone } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
@@ -48,7 +48,10 @@ function RuleCell({ r }: { r: ToolReview }) {
 export function Exports({ onPending, toggle }: { onPending: (n: number) => void; toggle?: ReactNode }) {
   const { guard, notify, fail, askTOTP } = useFeedback();
   const [state, setState] = useState("pending");
-  const [reviews, setReviews] = useState<ToolReview[] | null>(null);
+  const [reviews, setReviews] = useState<ToolReview[] | null>(() => {
+    const cached = peek<{ reviews?: ToolReview[] }>("/exports?state=pending");
+    return cached ? byNewest(cached.reviews ?? [], (r) => r.decided || r.discovered) : null;
+  });
   const [approved, setApproved] = useState<Map<string, ToolReview>>(new Map());
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [detail, setDetail] = useState<ToolReview | null>(null);
@@ -225,6 +228,7 @@ export function Exports({ onPending, toggle }: { onPending: (n: number) => void;
                 </td>
               </tr>
             ))}
+            {reviews === null && <SkeletonRows cols={8} rows={4} />}
             {reviews !== null && !list.length && <EmptyRow cols={8} text={state === "pending" ? "没有待审核的工具" : "暂无记录"} />}
           </tbody>
         </table>

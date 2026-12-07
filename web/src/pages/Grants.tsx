@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useFeedback } from "../components/feedback.tsx";
-import { Badge, Choices, EmptyRow, PageHead, RefreshButton, Select, Tags, Tooltip } from "../components/ui.tsx";
-import { get, post } from "../lib/api.ts";
+import { Badge, Choices, EmptyRow, PageHead, RefreshButton, Select, SkeletonRows, Tags, Tooltip } from "../components/ui.tsx";
+import { get, peek, post } from "../lib/api.ts";
 import { byNewest, fmtSeconds, fmtTime, list, shortID, ttlChoices } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
 import type { Grant, GrantOptions } from "../lib/types.ts";
@@ -13,8 +13,11 @@ const scope = (g: Grant) => [...(g.namespaces ?? []), ...(g.upstreams ?? [])];
 
 export function MyGrants() {
   const { guard, notify } = useFeedback();
-  const [options, setOptions] = useState<GrantOptions | null>(null);
-  const [mine, setMine] = useState<Grant[] | null>(null);
+  const [options, setOptions] = useState<GrantOptions | null>(() => peek<GrantOptions>("/access/options"));
+  const [mine, setMine] = useState<Grant[] | null>(() => {
+    const cached = peek<{ grants?: Grant[] }>("/access");
+    return cached ? byNewest(cached.grants ?? [], (g) => g.created) : null;
+  });
   const [loading, run] = useBusy();
   const [submitting, submitRun] = useBusy();
 
@@ -188,6 +191,7 @@ export function MyGrants() {
                 </td>
               </tr>
             ))}
+            {mine === null && <SkeletonRows cols={8} rows={3} />}
             {mine !== null && !mine.length && <EmptyRow cols={8} text="还没有申请过窗口" />}
           </tbody>
         </table>
@@ -198,7 +202,10 @@ export function MyGrants() {
 
 export function GrantReview({ toggle }: { toggle?: ReactNode }) {
   const { guard, notify, askTOTP } = useFeedback();
-  const [all, setAll] = useState<Grant[] | null>(null);
+  const [all, setAll] = useState<Grant[] | null>(() => {
+    const cached = peek<{ grants?: Grant[] }>("/grants");
+    return cached ? byNewest(cached.grants ?? [], (g) => g.created) : null;
+  });
   const [loading, run] = useBusy();
 
   const load = useCallback(
@@ -295,6 +302,7 @@ export function GrantReview({ toggle }: { toggle?: ReactNode }) {
                 </td>
               </tr>
             ))}
+            {all === null && <SkeletonRows cols={9} rows={3} />}
             {all !== null && !all.length && <EmptyRow cols={9} text="暂无 JIT 窗口" />}
           </tbody>
         </table>
