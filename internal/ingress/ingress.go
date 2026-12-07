@@ -106,6 +106,9 @@ func (s *Server) Sync(arguments PromptArguments) {
 	seen := map[string]bool{}
 	for _, b := range view.All(broker.KindTool) {
 		d := b.Exposed()
+		if d.Name == ReadArtifactTool {
+			continue
+		}
 		if s.compactDescriptions() {
 			d.InputSchema = compactSchema(d.InputSchema).(map[string]any)
 			d.Description = shortDescription(d.Description)
@@ -145,16 +148,17 @@ func (s *Server) Sync(arguments PromptArguments) {
 		s.registerAccess()
 	}
 	if s.artifactsEnabled() {
-		seen[QueryArtifactTool] = true
+		seen[ReadArtifactTool] = true
 		s.addTool(
 			&mcp.Tool{
-				Name:        QueryArtifactTool,
-				Description: "Read a temporary tool result by artifact_id, JSON pointer and array offset/limit.",
+				Name:        ReadArtifactTool,
+				Description: "Read a temporary tool result by artifact_id. Select a JSON pointer, page an array or count its elements.",
 				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"artifact_id": map[string]any{"type": "string"},
+						"count_only":  map[string]any{"type": "boolean"},
 						"pointer":     map[string]any{"type": "string"},
 						"offset":      map[string]any{"type": "integer", "minimum": 0},
 						"limit":       map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
@@ -322,7 +326,10 @@ func (s *Server) callToolInner(ctx context.Context, request *mcp.CallToolRequest
 	if result, ok := s.callAccess(ctx, request); ok {
 		return result, nil
 	}
-	if s.artifactsEnabled() && name == QueryArtifactTool {
+	if name == ReadArtifactTool {
+		if !s.artifactsEnabled() {
+			return toolError("temporary result storage is disabled"), nil
+		}
 		return s.queryArtifact(ctx, request), nil
 	}
 	if s.Search != nil {
@@ -348,6 +355,7 @@ func (s *Server) callToolInner(ctx context.Context, request *mcp.CallToolRequest
 		}
 	}
 	call := s.newCall(request, id, broker.KindTool, name, raw)
+	call.AllowDeferredJSON = name != broker.ExecutePlanTool && ctx.Value(compositeParentKey{}) == nil
 	if token := request.Params.GetProgressToken(); token != nil && request.Session != nil {
 		session := request.Session
 		// Updates can arrive just after the result (see connector), so they

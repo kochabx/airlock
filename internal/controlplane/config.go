@@ -63,7 +63,7 @@ const (
 const DefaultLargeResultBytes = 6 << 10
 
 // LargeResults in artifact mode replaces a result above ThresholdBytes with
-// a preview and an artifact_id read through gateway.query_artifact.
+// a reference readable through read_artifact.
 type LargeResults struct {
 	Mode           string `json:"mode" validate:"omitempty,oneof=inline artifact"`
 	ThresholdBytes int    `json:"thresholdBytes" validate:"omitempty,min=1024,max=1048576"`
@@ -542,8 +542,6 @@ type OpenAPIOperation struct {
 // who may call, how the call is limited, shaped, previewed and checked.
 // Rules copy it unchanged onto every tool they expand to.
 type ToolSpec struct {
-	MaxItems    int               `json:"maxItems" validate:"min=0,max=10000"`
-	Projection  []string          `json:"projection"`
 	Aliases     []string          `json:"aliases"`
 	Keywords    []string          `json:"keywords"`
 	ContextArgs map[string]string `json:"contextArgs"`

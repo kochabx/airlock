@@ -68,17 +68,17 @@ func bigResult(t *testing.T, bytes int) *broker.Result {
 }
 
 // TestLargeResultModes: inline mode returns big results unchanged and has
-// no query_artifact tool; artifact mode spills above the configured threshold.
+// no read_artifact tool; artifact mode spills above the configured threshold.
 func TestLargeResultModes(t *testing.T) {
 	c := catalog(t)
 	request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "k8s.read", Arguments: []byte("{}")}}
 	spilled := func(r *mcp.CallToolResult) bool {
-		return r.StructuredContent.(map[string]any)["truncated"] == true
+		return r.StructuredContent.(map[string]any)["delivery"] == "reference"
 	}
 
 	inline := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", SessionID: "s"}, false, nil)
-	if slices.Contains(toolNames(inline.listing.Load().tools), QueryArtifactTool) {
-		t.Fatal("query_artifact registered in inline mode")
+	if slices.Contains(toolNames(inline.listing.Load().tools), ReadArtifactTool) {
+		t.Fatal("read_artifact registered in inline mode")
 	}
 	if r := inline.shapeResult(t.Context(), request, "k8s.read", bigResult(t, 64<<10)); spilled(r) {
 		t.Fatal("inline mode replaced a large result")
@@ -87,8 +87,8 @@ func TestLargeResultModes(t *testing.T) {
 	artifact := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", SessionID: "s"}, false, nil)
 	artifact.ConfigureOptimization(OptimizationSettings{Artifacts: true, ArtifactThreshold: 2048})
 	artifact.Sync(nil)
-	if !slices.Contains(toolNames(artifact.listing.Load().tools), QueryArtifactTool) {
-		t.Fatal("query_artifact missing in artifact mode")
+	if !slices.Contains(toolNames(artifact.listing.Load().tools), ReadArtifactTool) {
+		t.Fatal("read_artifact missing in artifact mode")
 	}
 	if r := artifact.shapeResult(t.Context(), request, "k8s.read", bigResult(t, 1500)); spilled(r) {
 		t.Fatal("result under the threshold spilled")

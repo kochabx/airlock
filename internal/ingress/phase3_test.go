@@ -121,21 +121,20 @@ func TestQueryArtifactHasNoPipelineSideEffects(t *testing.T) {
 	s.ArtifactAuthorize = func(context.Context, *broker.Call) error { authorized.Add(1); return nil }
 	s.MetaGuard = func(context.Context, *broker.Call) error { guarded.Add(1); return nil }
 	first := callTool(t, s, "k8s.read", map[string]any{})
-	var summary map[string]any
-	_ = json.Unmarshal([]byte(first.StructuredContent.(map[string]any)["data"].(string)), &summary)
-	id, _ := summary["artifact_id"].(string)
+	ref := first.StructuredContent.(map[string]any)
+	id, _ := ref["artifact_id"].(string)
 	if id == "" {
-		t.Fatalf("no artifact: %v", summary)
+		t.Fatalf("no result reference: %v", ref)
 	}
 	for range 3 {
-		if r := callTool(t, s, QueryArtifactTool, map[string]any{"artifact_id": id, "limit": 2}); r.IsError {
+		if r := callTool(t, s, ReadArtifactTool, map[string]any{"artifact_id": id, "limit": 2}); r.IsError {
 			t.Fatalf("query failed: %v", r)
 		}
 	}
 	if executed.Load() != 1 || authorized.Load() != 3 || guarded.Load() != 3 {
 		t.Fatalf("executed=%d authorized=%d guarded=%d", executed.Load(), authorized.Load(), guarded.Load())
 	}
-	if !callTool(t, s, QueryArtifactTool, map[string]any{"artifact_id": id, "extra": 1}).IsError {
+	if !callTool(t, s, ReadArtifactTool, map[string]any{"artifact_id": id, "extra": 1}).IsError {
 		t.Fatal("unknown argument accepted")
 	}
 }
@@ -153,7 +152,7 @@ func TestMetaToolsAreRateLimited(t *testing.T) {
 		seen = append(seen, call.Name)
 		return broker.Deny(broker.OutcomeRateLimited, broker.ReasonQuotaPrefix+"principal:reader", "rate limit exceeded")
 	}
-	for _, name := range []string{SearchToolsTool, QueryArtifactTool} {
+	for _, name := range []string{SearchToolsTool, ReadArtifactTool} {
 		r := callTool(t, s, name, map[string]any{"query": "read", "artifact_id": "x"})
 		raw, _ := json.Marshal(r.StructuredContent)
 		if !r.IsError || !strings.Contains(string(raw), "rate") {

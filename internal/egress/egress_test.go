@@ -35,8 +35,11 @@ func TestStructuredAndDLPRedaction(t *testing.T) {
 		},
 	}
 	p := Processor{Limits: func(context.Context, string, string) Limits { return Limits{Fields: []string{"customer"}} }}
-	result := process(t, p, &broker.Call{Binding: broker.BindingMeta{Name: "logs"}}, raw)
-	out := data(result)
+	call := &broker.Call{Binding: broker.BindingMeta{Name: "logs"}}
+	structured := process(t, p, call, &broker.Result{Data: raw.Data})
+	logs := process(t, p, call, &broker.Result{Content: raw.Content})
+	out := data(structured) + "\n" + data(logs)
+	result := structured
 	for _, secret := range []string{"hidden-pem", "private-contact", "13800138000", "secret-value", "AKIAIOSFODNN7EXAMPLE", "LTAI5tQ9xYzAbCdEfGhIjK", "hunter2", "letmein", "eyJzdWIi", "MIIabc", "4111111111111111", "11010519491231002X", "Zx9Qm2Lp7Vt4Rw8Ny3Kb6Hd1Jf5Gs0Ac"} {
 		if strings.Contains(out, secret) {
 			t.Errorf("leaked %q", secret)
@@ -45,7 +48,7 @@ func TestStructuredAndDLPRedaction(t *testing.T) {
 	if !strings.Contains(out, "1234567890123") {
 		t.Error("checksum validation should keep a non-card order number")
 	}
-	if result.RedactionsApplied < 10 || result.Data.(map[string]any)["kind"] != "untrusted_tool_output" {
+	if result.RedactionsApplied+logs.RedactionsApplied < 10 || result.Data.(map[string]any)["kind"] != "untrusted_tool_output" {
 		t.Fatalf("unexpected envelope %v", result.Data)
 	}
 }
@@ -95,6 +98,24 @@ func TestInjectionHardening(t *testing.T) {
 	}
 	if !strings.Contains(out, "red") || !strings.Contains(out, "end") {
 		t.Fatalf("visible text lost: %q", out)
+	}
+}
+
+func TestJSONBudgetKeepsCompleteSanitizedPage(t *testing.T) {
+	p := Processor{Limits: func(context.Context, string, string) Limits { return Limits{MaxBytes: 256} }}
+	page := `{"items":[{"name":"` + strings.Repeat("中文", 500) + `","password":"private"}],"continue":"next","version":9007199254740993}`
+	call := &broker.Call{AllowDeferredJSON: true, Binding: broker.BindingMeta{Access: broker.AccessRead}}
+	result := process(t, p, call, &broker.Result{Content: []string{page}})
+	if result.Truncated || result.JSONBudget == nil || result.JSONBudget.MaxBytes != 256 {
+		t.Fatalf("incorrect JSON budget: %+v", result.JSONBudget)
+	}
+	out := data(result)
+	if strings.Contains(out, "private") || !strings.Contains(out, `"continue":"next"`) || !strings.Contains(out, "9007199254740993") {
+		t.Fatal("sanitization lost data or retained the password")
+	}
+	call.Decision.Obligations.MaxOutputBytes = 512
+	if _, err := p.Process(t.Context(), call, &broker.Result{Content: []string{page}}); err == nil {
+		t.Fatal("policy hard limit allowed deferred delivery")
 	}
 }
 

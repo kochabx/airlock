@@ -13,7 +13,7 @@ func (s *Server) isMetaTool(name string) bool {
 	switch name {
 	case SearchToolsTool:
 		return s.Search != nil
-	case QueryArtifactTool:
+	case ReadArtifactTool:
 		return s.artifactsEnabled()
 	case RequestAccessTool, AccessOptionsTool:
 		return s.Access != nil

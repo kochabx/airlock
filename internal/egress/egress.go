@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,7 +26,9 @@ const (
 	defaultMaxLines = 200
 )
 
-func jsonUnmarshal(text string, out *any) error { return json.Unmarshal([]byte(text), out) }
+func jsonUnmarshal(text string, out *any) error {
+	return json.Unmarshal([]byte(text), out, broker.PreserveJSONNumbers)
+}
 
 func jsonMarshal(v any) (string, error) {
 	raw, err := json.Marshal(v, json.Deterministic(true))
@@ -151,17 +154,9 @@ func mergeSignals(a, b []string) []string {
 }
 
 func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.Result) (*broker.Result, error) {
-	// Structured data that is already generic JSON (maps, slices, strings,
-	// numbers) is redacted as values; anything else is encoded and decoded
-	// once to reach that form. It is encoded at most once for the metric.
 	var encoded string
 	var encodeErr error
-	var generic any
-	isGeneric := false
-	if raw.Data != nil && !raw.Trusted {
-		generic, isGeneric = sanitizedCopy(raw.Data)
-	}
-	if raw.Data != nil && (p.Observe || (!raw.Trusted && !isGeneric)) {
+	if raw.Data != nil && (p.Observe || !raw.Trusted) {
 		encoded, encodeErr = jsonMarshal(raw.Data)
 	}
 	if p.Observe {
@@ -183,58 +178,47 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 		return nil, err
 	}
 	o := call.Decision.Obligations
-	maxBytes := tighter(limits.MaxBytes, o.MaxOutputBytes)
-	if maxBytes == 0 {
-		maxBytes = defaultMaxBytes
+	inlineBytes := limits.MaxBytes
+	if inlineBytes <= 0 {
+		inlineBytes = defaultMaxBytes
 	}
 	if limits.MaxTokens > 0 {
-		maxBytes = min(maxBytes, limits.MaxTokens*bytesPerToken)
+		inlineBytes = min(inlineBytes, limits.MaxTokens*bytesPerToken)
 	}
-	maxLines := tighter(limits.MaxLines, o.MaxOutputLines)
-	if maxLines == 0 {
-		maxLines = defaultMaxLines
+	inlineLines := limits.MaxLines
+	if inlineLines <= 0 {
+		inlineLines = defaultMaxLines
 	}
-	// Redaction work is bounded too: only a head and tail window of each
-	// part, a few times the output budget, is scanned at all.
-	window := max(4*maxBytes, minScanWindow)
-	sampled := false
-	parts := make([]string, 0, len(raw.Content)+1)
-	if raw.Data != nil {
-		// Structured data that cannot be encoded is withheld, never passed
-		// on unredacted or silently dropped.
-		if isGeneric {
-			out, err := jsonMarshal(s.value(generic))
-			if err != nil {
-				return nil, broker.Reject(broker.OutcomeDownstreamError, "tool response could not be encoded for redaction")
-			}
-			parts = append(parts, out)
-		} else {
-			if encodeErr != nil {
-				return nil, broker.Reject(broker.OutcomeDownstreamError, "tool response could not be encoded for redaction")
-			}
-			parts = append(parts, s.document(sanitize(encoded)))
+	value, structured, err := decodeResultJSON(raw, encoded, encodeErr)
+	if err != nil {
+		return nil, err
+	}
+
+	var data string
+	var signals []string
+	var truncated bool
+	var jsonBudget *broker.InlineBudget
+	if structured {
+		data, err = jsonMarshal(s.value(sanitizeJSONKeys(value)))
+		if err != nil {
+			return nil, broker.Reject(broker.OutcomeDownstreamError, "tool response could not be encoded for redaction")
 		}
-	}
-	for _, text := range raw.Content {
-		var cut bool
-		if text, cut = headTail(text, window); cut {
-			sampled = true
+		data = sanitize(data)
+		if len(data) > broker.MaxArtifactBytes ||
+			(o.MaxOutputBytes > 0 && len(data) > o.MaxOutputBytes) ||
+			(o.MaxOutputLines > 0 && strings.Count(data, "\n")+1 > o.MaxOutputLines) {
+			return nil, broker.Reject(broker.OutcomeDownstreamError, "JSON result exceeds output policy; narrow the query")
 		}
-		// Control characters go first: an ANSI sequence or zero-width
-		// character inside a secret would otherwise split it into pieces
-		// no detector matches. Each part is redacted whole, so a PEM block
-		// or a multi-line token never straddles a chunk boundary.
-		parts = append(parts, s.document(sanitize(text)))
-	}
-	data := sanitize(strings.Join(parts, "\n"))
-	// Scan before the budget cuts anything, so an instruction cannot hide
-	// in the part the caller does not see.
-	signals := detectInjection(data)
-	data, truncated := budget(data, maxBytes, maxLines)
-	if truncated {
-		// The budget may lift error lines out of a middle section the first
-		// scan skipped on very large output; scan what is actually shown.
-		signals = mergeSignals(signals, detectInjection(data))
+		canDefer := call.AllowDeferredJSON && call.Binding.Access == broker.AccessRead && !call.Executing
+		if !canDefer && len(data) > inlineBytes {
+			return nil, broker.Reject(broker.OutcomeDownstreamError, "JSON result exceeds inline budget; narrow the query")
+		}
+		signals = scanInjection(data)
+		jsonBudget = &broker.InlineBudget{MaxBytes: inlineBytes, MaxLines: inlineLines}
+	} else {
+		maxBytes := tighter(inlineBytes, o.MaxOutputBytes)
+		maxLines := tighter(inlineLines, o.MaxOutputLines)
+		data, signals, truncated = s.scrubTextResult(raw.Content, maxBytes, maxLines)
 	}
 	if len(signals) > 0 {
 		call.Injection = signals
@@ -246,7 +230,6 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 			}
 		}
 	}
-	truncated = truncated || sampled
 	// The envelope the model sees stays small: counters and flags appear
 	// only when they say something; token estimates and injection signal
 	// names go to the audit trail instead.
@@ -280,6 +263,7 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 	}
 	return &broker.Result{
 		Data:              envelope,
+		JSONBudget:        jsonBudget,
 		Text:              text,
 		Content:           []string{text},
 		Truncated:         truncated,
@@ -287,6 +271,54 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 		Outcome:           raw.Outcome,
 		Trusted:           true,
 	}, nil
+}
+
+// decodeResultJSON prefers structured MCP content over its text rendering.
+func decodeResultJSON(raw *broker.Result, encoded string, encodeErr error) (any, bool, error) {
+	var value any
+	if raw.Data != nil {
+		if encodeErr != nil || len(encoded) > broker.MaxArtifactBytes || jsonUnmarshal(encoded, &value) != nil {
+			return nil, false, broker.Reject(broker.OutcomeDownstreamError, "JSON result cannot be inspected; narrow the query")
+		}
+		return value, true, nil
+	}
+	if len(raw.Content) != 1 {
+		return nil, false, nil
+	}
+	text := strings.TrimSpace(raw.Content[0])
+	if !strings.HasPrefix(text, "{") && !strings.HasPrefix(text, "[") {
+		return nil, false, nil
+	}
+	if len(text) > broker.MaxArtifactBytes {
+		return nil, false, broker.Reject(broker.OutcomeDownstreamError, "JSON result exceeds inspection limit; narrow the query")
+	}
+	if jsonUnmarshal(text, &value) != nil {
+		return nil, false, nil
+	}
+	return value, true, nil
+}
+
+func (s *scrubber) scrubTextResult(content []string, maxBytes, maxLines int) (string, []string, bool) {
+	window := max(4*maxBytes, minScanWindow)
+	parts := make([]string, 0, len(content))
+	sampled := false
+	for _, text := range content {
+		text, cut := headTail(text, window)
+		sampled = sampled || cut
+		// Strip control characters before redacting each part as a whole,
+		// so split escape sequences and multiline credentials are detected.
+		parts = append(parts, s.document(sanitize(text)))
+	}
+
+	data := sanitize(strings.Join(parts, "\n"))
+	signals := detectInjection(data)
+	data, truncated := budget(data, maxBytes, maxLines)
+	if truncated {
+		// The budget can retain error lines from the middle of the response,
+		// outside the initial detector's scan window.
+		signals = mergeSignals(signals, detectInjection(data))
+	}
+	return data, signals, truncated || sampled
 }
 
 const (
@@ -329,34 +361,20 @@ func headTail(text string, window int) (string, bool) {
 // sanitizedCopy deep-copies generic JSON data (what a decoder produces)
 // with every key and string sanitized, so redaction can rewrite it in place
 // without touching the caller's value. ok is false for any other type.
-func sanitizedCopy(v any) (any, bool) {
-	switch v := v.(type) {
-	case nil, bool, float64, int, int64:
-		return v, true
-	case string:
-		return sanitize(v), true
+func sanitizeJSONKeys(value any) any {
+	switch v := value.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(v))
-		for key, item := range v {
-			c, ok := sanitizedCopy(item)
-			if !ok {
-				return nil, false
-			}
-			out[sanitize(key)] = c
+		for _, key := range slices.Sorted(maps.Keys(v)) {
+			out[sanitize(key)] = sanitizeJSONKeys(v[key])
 		}
-		return out, true
+		return out
 	case []any:
-		out := make([]any, len(v))
 		for i, item := range v {
-			c, ok := sanitizedCopy(item)
-			if !ok {
-				return nil, false
-			}
-			out[i] = c
+			v[i] = sanitizeJSONKeys(item)
 		}
-		return out, true
 	}
-	return nil, false
+	return value
 }
 
 // afterRune is the offset just past the rune that starts at i.

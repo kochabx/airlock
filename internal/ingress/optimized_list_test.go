@@ -156,7 +156,7 @@ func TestOptimizedListPaginatesSortedWithoutDuplicates(t *testing.T) {
 	if slices.Contains(names, "k8s.admin") {
 		t.Fatal("tool the caller cannot resolve was listed")
 	}
-	for _, meta := range []string{SearchToolsTool, CallToolTool, QueryArtifactTool} {
+	for _, meta := range []string{SearchToolsTool, CallToolTool, ReadArtifactTool} {
 		if !slices.Contains(names, meta) {
 			t.Fatalf("meta tool %s missing", meta)
 		}

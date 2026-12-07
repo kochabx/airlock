@@ -1,7 +1,6 @@
 package app
 
 import (
-	"encoding/json/v2"
 	"os"
 	"slices"
 	"strings"
@@ -103,19 +102,15 @@ agent:
 	}
 	result = call("ops.read", map[string]any{"payload": strings.Repeat("diagnostic ", 1000)})
 	envelope := result.StructuredContent.(map[string]any)
-	var summary map[string]any
-	if json.Unmarshal([]byte(envelope["data"].(string)), &summary) != nil {
-		t.Fatal("invalid artifact summary")
-	}
-	id, ok := summary["artifact_id"].(string)
+	id, ok := envelope["artifact_id"].(string)
 	if !ok {
 		t.Fatalf("missing artifact: %s", text(result))
 	}
-	page := call("gateway.query_artifact", map[string]any{"artifact_id": id, "limit": 20})
+	page := call("read_artifact", map[string]any{"artifact_id": id, "limit": 20})
 	if !strings.Contains(text(page), "ran") {
 		t.Fatalf("artifact query failed: %s", text(page))
 	}
-	if !strings.Contains(auditLog(), "gateway.composite.diagnostic") || !strings.Contains(auditLog(), "gateway.query_artifact") {
+	if !strings.Contains(auditLog(), "gateway.composite.diagnostic") || !strings.Contains(auditLog(), "read_artifact") {
 		t.Fatal("meta tool audit missing")
 	}
 }

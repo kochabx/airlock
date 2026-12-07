@@ -25,7 +25,7 @@ func (s *Server) callTool(ctx context.Context, request *mcp.CallToolRequest) (*m
 	defer span.End()
 	started := time.Now()
 	result, err := s.callToolInner(ctx, request)
-	meta := request.Params.Name == QueryArtifactTool
+	meta := request.Params.Name == ReadArtifactTool
 	for _, plan := range s.compositePlans() {
 		meta = meta || plan.Name == request.Params.Name
 	}

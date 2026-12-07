@@ -282,6 +282,9 @@ type Call struct {
 	// EstimatedTokens is egress's estimate of the output's size in tokens.
 	EstimatedTokens int
 
+	// AllowDeferredJSON lets egress hand a complete oversized value to tool delivery.
+	AllowDeferredJSON bool
+
 	// Plan execution state.
 	PlanID      string
 	Executing   bool // the call runs an authorized plan
@@ -313,7 +316,14 @@ func (c *Call) Environment() string {
 	return env
 }
 
+// InlineBudget applies to complete JSON after egress inspection.
+type InlineBudget struct {
+	MaxBytes int
+	MaxLines int
+}
+
 type Result struct {
+	JSONBudget        *InlineBudget
 	Data              any
 	Text              string
 	Content           []string // text parts returned by the downstream

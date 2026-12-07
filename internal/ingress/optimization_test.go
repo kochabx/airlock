@@ -61,13 +61,9 @@ func TestArtifactRoundTripAndScope(t *testing.T) {
 	request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "k8s.read", Arguments: []byte("{}")}}
 	result := s.shapeResult(t.Context(), request, "k8s.read", &broker.Result{Data: map[string]any{"kind": "untrusted_tool_output", "data": string(raw)}})
 	envelope := result.StructuredContent.(map[string]any)
-	var summary map[string]any
-	if json.Unmarshal([]byte(envelope["data"].(string)), &summary) != nil {
-		t.Fatal("invalid preview")
-	}
-	id, ok := summary["artifact_id"].(string)
-	if !ok {
-		t.Fatalf("missing artifact: %v", summary)
+	id, ok := envelope["artifact_id"].(string)
+	if !ok || envelope["delivery"] != "reference" {
+		t.Fatalf("missing result reference: %v", envelope)
 	}
 	args, _ := json.Marshal(map[string]any{"artifact_id": id, "offset": 10, "limit": 2})
 	request.Params.Arguments = args
@@ -85,20 +81,46 @@ func TestArtifactRoundTripAndScope(t *testing.T) {
 	}
 }
 
-func TestProjectionAndArrayLimit(t *testing.T) {
+func TestCompleteJSONDelivery(t *testing.T) {
 	c := catalog(t)
-	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
-	s.ConfigureOptimization(OptimizationSettings{Projection: map[string][]string{"k8s.read": {"keep"}}, MaxItems: map[string]int{"rows": 1}})
+	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", SessionID: "stable"}, false, nil)
+	s.ConfigureOptimization(OptimizationSettings{Artifacts: true})
 	request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "k8s.read", Arguments: []byte("{}")}}
-	result := s.shapeResult(t.Context(), request, "k8s.read", &broker.Result{Data: map[string]any{"kind": "untrusted_tool_output", "data": `{"keep":1,"omit":"private"}`}})
-	raw := result.StructuredContent.(map[string]any)["data"].(string)
-	if strings.Contains(raw, "omit") || !strings.Contains(raw, "keep") {
-		t.Fatalf("projection failed: %s", raw)
+	cursor := strings.Repeat("翻页", 150)
+	raw, _ := json.Marshal(map[string]any{"items": []string{strings.Repeat("x", 7000)}, "continue": cursor})
+	result := &broker.Result{
+		Data:       map[string]any{"kind": "untrusted_tool_output", "data": string(raw)},
+		JSONBudget: &broker.InlineBudget{MaxBytes: 1024, MaxLines: 1},
 	}
-	result = s.shapeResult(t.Context(), request, "rows", &broker.Result{Data: map[string]any{"kind": "untrusted_tool_output", "data": "[1,2,3]"}})
-	envelope := result.StructuredContent.(map[string]any)
-	if envelope["data"] != "[1]" || envelope["truncated"] != true {
-		t.Fatalf("array limit failed: %v", envelope)
+	reply := s.shapeResult(t.Context(), request, "k8s.read", result)
+	if reply.IsError {
+		t.Fatal(reply.Content)
+	}
+	ref := reply.StructuredContent.(map[string]any)
+	if ref["delivery"] != "reference" || ref["data"] != nil {
+		t.Fatalf("invalid result reference: %v", ref)
+	}
+	request.Params.Arguments, _ = json.Marshal(map[string]any{"artifact_id": ref["artifact_id"], "pointer": "/items", "count_only": true})
+	count := s.queryArtifact(t.Context(), request)
+	if count.IsError || count.StructuredContent.(map[string]any)["total"] != 1 {
+		t.Fatalf("invalid count: %v", count)
+	}
+	request.Params.Arguments, _ = json.Marshal(map[string]any{"artifact_id": ref["artifact_id"], "pointer": "/continue"})
+	next := s.queryArtifact(t.Context(), request)
+	if next.IsError || next.StructuredContent.(map[string]any)["data"] != cursor {
+		t.Fatalf("invalid cursor: %v", next)
+	}
+
+	s.ConfigureOptimization(OptimizationSettings{})
+	result.JSONBudget.MaxBytes = len(raw)
+	inline := s.shapeResult(t.Context(), request, "k8s.read", result)
+	envelope := inline.StructuredContent.(map[string]any)
+	if inline.IsError || envelope["delivery"] != "inline" || envelope["data"].(map[string]any)["continue"] != cursor {
+		t.Fatal("expected the complete inline page")
+	}
+	result.JSONBudget.MaxBytes--
+	if !s.shapeResult(t.Context(), request, "k8s.read", result).IsError {
+		t.Fatal("oversized JSON succeeded with storage disabled")
 	}
 }
 
@@ -139,7 +161,7 @@ func TestArtifactRedisSharingExpiryAndReauthorization(t *testing.T) {
 		t.Fatal("Redis artifact save failed")
 	}
 	raw, _ := json.Marshal(map[string]any{"artifact_id": id, "limit": 1})
-	request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: QueryArtifactTool, Arguments: raw}}
+	request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: ReadArtifactTool, Arguments: raw}}
 	if result := b.queryArtifact(t.Context(), request); result.IsError {
 		t.Fatalf("cross-replica query failed: %v", result)
 	}

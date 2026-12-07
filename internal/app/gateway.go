@@ -507,12 +507,6 @@ func (gw *Gateway) configureOptimization(s *ingress.Server, cfg *controlplane.Co
 		Artifacts:           cfg.Agent.Responses.LargeResults.Artifacts(),
 		ArtifactThreshold:   cfg.Agent.Responses.LargeResults.Threshold(),
 		Composites:          cfg.Agent.Calls.Composites,
-		Projection:          map[string][]string{},
-		MaxItems:            map[string]int{},
-	}
-	for _, tool := range cfg.Tools {
-		settings.Projection[tool.Name] = tool.Projection
-		settings.MaxItems[tool.Name] = tool.MaxItems
 	}
 	s.ConfigureOptimization(settings)
 }

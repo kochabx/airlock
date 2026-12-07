@@ -21,6 +21,9 @@ type searchIndex struct{ current atomic.Pointer[toolIndex] }
 func (s *Server) rebuildIndex(bindings []broker.BindingMeta) {
 	index := &toolIndex{}
 	for _, binding := range bindings {
+		if binding.Name == ReadArtifactTool {
+			continue
+		}
 		index.entries = append(
 			index.entries,
 			indexedTool{

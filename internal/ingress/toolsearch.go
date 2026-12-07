@@ -73,7 +73,7 @@ func unwrapCall(raw []byte) (string, []byte, string) {
 	if err := json.Unmarshal(raw, &in); err != nil || in.Name == "" {
 		return "", nil, "gateway.call_tool needs {\"name\": ..., \"arguments\": {...}}"
 	}
-	if strings.HasPrefix(in.Name, "gateway.") {
+	if in.Name == ReadArtifactTool || strings.HasPrefix(in.Name, "gateway.") {
 		return "", nil, "call gateway tools directly, not through gateway.call_tool"
 	}
 	args := []byte(in.Arguments)

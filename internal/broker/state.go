@@ -80,6 +80,7 @@ type ReplayGuard interface {
 // session activated through tool search, and temporary query artifacts.
 // Artifact store bounds, shared by every SessionStore implementation.
 const (
+	MaxArtifactBytes  = 1 << 20
 	MaxOwnerArtifacts = 8
 	MaxArtifacts      = 1024
 )

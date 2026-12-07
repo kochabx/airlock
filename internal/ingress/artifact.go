@@ -1,12 +1,13 @@
 package ingress
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json/v2"
 	"fmt"
 	"maps"
-	"slices"
+	"strings"
 	"time"
 	"uuid"
 
@@ -18,9 +19,9 @@ import (
 	"go.opentelemetry.io/otel/metric"
 )
 
-const QueryArtifactTool = "gateway.query_artifact"
+const ReadArtifactTool = "read_artifact"
 
-// queryBudgetBytes caps one gateway.query_artifact read.
+// queryBudgetBytes caps one read_artifact read.
 const queryBudgetBytes = 6 << 10
 
 type artifact struct {
@@ -73,7 +74,7 @@ func (s *Server) saveArtifact(ctx context.Context, p broker.Principal, tool stri
 		Expires:   time.Now().Add(broker.ArtifactTTL),
 	}
 	raw, err := json.Marshal(a)
-	if err != nil || len(raw) > 1<<20 {
+	if err != nil || len(raw) > broker.MaxArtifactBytes {
 		return "", false
 	}
 	if err := s.sessions().SaveArtifact(ctx, id, a.Owner, raw); err != nil {
@@ -84,10 +85,11 @@ func (s *Server) saveArtifact(ctx context.Context, p broker.Principal, tool stri
 
 func (s *Server) queryArtifact(ctx context.Context, request *mcp.CallToolRequest) *mcp.CallToolResult {
 	var in struct {
-		ID      string `json:"artifact_id"`
-		Pointer string `json:"pointer"`
-		Offset  int    `json:"offset"`
-		Limit   int    `json:"limit"`
+		ID        string `json:"artifact_id"`
+		Pointer   string `json:"pointer"`
+		Offset    int    `json:"offset"`
+		Limit     int    `json:"limit"`
+		CountOnly bool   `json:"count_only"`
 	}
 	if json.Unmarshal(request.Params.Arguments, &in, json.RejectUnknownMembers(true)) != nil ||
 		len(in.ID) > 64 || in.ID == "" || in.Offset < 0 || in.Limit < 0 ||
@@ -100,7 +102,7 @@ func (s *Server) queryArtifact(ctx context.Context, request *mcp.CallToolRequest
 		p.SessionID = request.Session.ID()
 	}
 	var a artifact
-	if raw, err := s.sessions().LoadArtifact(ctx, in.ID, artifactOwner(p)); err != nil || json.Unmarshal(raw, &a) != nil {
+	if raw, err := s.sessions().LoadArtifact(ctx, in.ID, artifactOwner(p)); err != nil || json.Unmarshal(raw, &a, broker.PreserveJSONNumbers) != nil {
 		return toolError("artifact expired or unavailable")
 	}
 	if p.EphemeralSession || a.Owner != artifactOwner(p) || time.Now().After(a.Expires) || a.Version != s.artifactVersion() {
@@ -119,8 +121,15 @@ func (s *Server) queryArtifact(ctx context.Context, request *mcp.CallToolRequest
 	if err != nil {
 		return toolError("artifact pointer unavailable")
 	}
+	if in.CountOnly {
+		rows, ok := data.([]any)
+		if !ok {
+			return toolError("count_only requires an array")
+		}
+		return jsonToolResult(map[string]any{"total": len(rows)}, false)
+	}
 	total := 0
-	if text, ok := data.(string); ok {
+	if text, ok := data.(string); ok && (in.Pointer == "" || in.Offset > 0 || in.Limit > 0) {
 		runes := []rune(text)
 		total = len(runes)
 		limit := in.Limit
@@ -146,78 +155,46 @@ func (s *Server) queryArtifact(ctx context.Context, request *mcp.CallToolRequest
 	return jsonToolResult(map[string]any{"data": data, "total": total, "offset": in.Offset}, false)
 }
 
-// shapeResult sees only results that already passed the full egress pipeline.
-func (s *Server) shapeResult(
-	ctx context.Context,
-	request *mcp.CallToolRequest,
-	name string,
-	result *broker.Result,
-) *mcp.CallToolResult {
-	if result == nil || result.Data == nil {
-		return toolResult(result)
+// shapeResult only receives results that passed egress inspection.
+func (s *Server) shapeResult(ctx context.Context, request *mcp.CallToolRequest, name string, result *broker.Result) *mcp.CallToolResult {
+	if result == nil {
+		return toolError("tool returned no result")
 	}
 	envelope, ok := result.Data.(map[string]any)
 	if !ok || envelope["kind"] != "untrusted_tool_output" {
 		return toolResult(result)
 	}
-	text, ok := envelope["data"].(string)
+	data, ok := envelope["data"].(string)
 	if !ok {
 		return toolResult(result)
 	}
-	var data any
-	if json.Unmarshal([]byte(text), &data) != nil {
-		data = text
-	}
-	outputBytes.Record(ctx, int64(len(text)), metric.WithAttributes(attribute.String("phase", "original")))
-	// Projection is applied to the sanitized object, preserving the egress envelope.
-	fields := s.projectionFields(name)
-	if len(fields) > 0 {
-		projected, ok := projectFields(data, fields)
-		if !ok {
-			return toolResult(result)
-		}
-		data = projected
-	}
-	encoded, _ := json.Marshal(data)
-	limit := s.arrayLimit(name)
-	rows, isArray := data.([]any)
-	trimArray := isArray && limit > 0 && len(rows) > limit
-	spill := s.artifactsEnabled() && len(encoded) > s.artifactThreshold()
-	if !spill && len(fields) == 0 && !trimArray {
-		outputBytes.Record(ctx, int64(len(encoded)), metric.WithAttributes(attribute.String("phase", "returned")))
-		return toolResult(result)
-	}
-	out := map[string]any{}
-	maps.Copy(out, envelope)
-	if trimArray && !spill {
-		out["totalItems"] = len(rows)
-		out["truncated"] = true
-		encoded, _ = json.Marshal(rows[:limit])
-	}
-	if spill {
-		encoded = s.spillArtifactSummary(ctx, request, name, data, limit)
-		out["truncated"] = true
-	}
-	out["data"] = string(encoded)
-	outputBytes.Record(ctx, int64(len(encoded)), metric.WithAttributes(attribute.String("phase", "returned")))
-	return jsonToolResult(out, false)
-}
-
-func projectFields(data any, fields []string) (any, bool) {
-	object, ok := data.(map[string]any)
-	if !ok {
-		return nil, false
-	}
-	projected := make(map[string]any, len(fields))
-	for _, field := range fields {
-		if value, ok := object[field]; ok {
-			projected[field] = value
+	out := maps.Clone(envelope)
+	out["delivery"] = "inline"
+	var value any = data
+	truncated := envelope["truncated"] == true
+	trimmed := strings.TrimSpace(data)
+	looksLikeJSON := strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")
+	if !truncated && (result.JSONBudget != nil || looksLikeJSON) {
+		var decoded any
+		if err := json.Unmarshal([]byte(data), &decoded, broker.PreserveJSONNumbers); err == nil {
+			value = decoded
+		} else if result.JSONBudget != nil {
+			return toolError("processed JSON result is invalid")
 		}
 	}
-	return projected, true
-}
+	out["data"] = value
 
-func (s *Server) spillArtifactSummary(ctx context.Context, request *mcp.CallToolRequest, name string, data any, limit int) []byte {
+	canStore := s.artifactsEnabled()
+	exceedsThreshold := canStore && !truncated && len(data) > s.artifactThreshold()
+	outputBytes.Record(ctx, int64(len(data)), metric.WithAttributes(attribute.String("phase", "original")))
+	if !exceedsThreshold && fitsInlineBudget(result.JSONBudget, value) {
+		outputBytes.Record(ctx, int64(len(data)), metric.WithAttributes(attribute.String("phase", "returned")))
+		return jsonToolResult(out, false)
+	}
+	if !canStore {
+		return toolError("JSON result exceeds inline budget; narrow the query")
+	}
+
 	p := s.sessionPrincipal(request)
 	if p.SessionID == "" && request.Session != nil {
 		p.SessionID = request.Session.ID()
@@ -226,68 +203,27 @@ func (s *Server) spillArtifactSummary(ctx context.Context, request *mcp.CallTool
 	if request.Params.Name == CallToolTool {
 		_, arguments, _ = unwrapCall(arguments)
 	}
-	id, saved := s.saveArtifact(ctx, p, name, arguments, data)
-	preview, total := buildArtifactPreview(data, limit)
-	summary := map[string]any{"preview": preview, "total": total, "truncated": true}
-	if saved {
-		summary["artifact_id"] = id
-	} else {
-		summary["hint"] = "temporary result unavailable; narrow the original query"
+	delete(out, "data")
+	out["delivery"] = "reference"
+	// Check the reference before allocating storage. UUIDv7 IDs are 36 bytes.
+	out["artifact_id"] = "00000000-0000-0000-0000-000000000000"
+	if !fitsInlineBudget(result.JSONBudget, out) {
+		return toolError("result reference exceeds inline budget; narrow the query")
 	}
-	encoded, _ := json.Marshal(summary)
-	return encoded
+	id, saved := s.saveArtifact(ctx, p, name, arguments, value)
+	if !saved {
+		return toolError("temporary result unavailable; narrow the query")
+	}
+	out["artifact_id"] = id
+	encoded, _ := json.Marshal(out)
+	outputBytes.Record(ctx, int64(len(encoded)), metric.WithAttributes(attribute.String("phase", "returned")))
+	return jsonToolResult(out, false)
 }
 
-func buildArtifactPreview(data any, limit int) (any, int) {
-	switch v := data.(type) {
-	case string:
-		runes := []rune(v)
-		return string(runes[:min(512, len(runes))]), len(runes)
-	case []any:
-		preview := previewArray(v, limit)
-		if preview == nil && len(v) > 0 {
-			if object, ok := v[0].(map[string]any); ok {
-				preview = []any{previewObject(object)}
-			}
-		}
-		return preview, len(v)
-	case map[string]any:
-		return previewObject(v), len(v)
-	default:
-		return nil, 0
+func fitsInlineBudget(limits *broker.InlineBudget, payload any) bool {
+	if limits == nil {
+		return true
 	}
-}
-
-func previewArray(rows []any, limit int) any {
-	count := min(5, len(rows))
-	if limit > 0 {
-		count = min(count, limit)
-	}
-	for count > 0 {
-		candidate, _ := json.Marshal(rows[:count])
-		if len(candidate) <= 4096 {
-			return rows[:count]
-		}
-		count--
-	}
-	return nil
-}
-
-func previewObject(object map[string]any) map[string]any {
-	out := map[string]any{}
-	for _, key := range slices.Sorted(maps.Keys(object)) {
-		if len(out) >= 5 {
-			break
-		}
-		if len(key) > 128 {
-			continue
-		}
-		value := object[key]
-		raw, err := json.Marshal(value)
-		if err != nil || len(raw) > 512 {
-			value = map[string]any{"truncated": true}
-		}
-		out[key] = value
-	}
-	return out
+	raw, err := json.Marshal(payload)
+	return err == nil && len(raw) <= limits.MaxBytes && bytes.Count(raw, []byte{'\n'})+1 <= limits.MaxLines
 }

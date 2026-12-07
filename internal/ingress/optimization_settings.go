@@ -12,7 +12,7 @@ import (
 )
 
 // DefaultArtifactThreshold is the result size above which artifact mode
-// replaces a result with a preview and an artifact_id.
+// replaces a result with a temporary result reference.
 const DefaultArtifactThreshold = 6 << 10
 
 // OptimizationSettings shape what agents see and receive. The zero value
@@ -21,13 +21,10 @@ type OptimizationSettings struct {
 	// CompactDescriptions shortens listed tool descriptions and schemas.
 	CompactDescriptions bool
 	// Artifacts replaces results larger than ArtifactThreshold bytes with a
-	// preview read further through gateway.query_artifact.
+	// reference readable through read_artifact.
 	Artifacts         bool
 	ArtifactThreshold int
 	Composites        []broker.Composite
-	// Projection and MaxItems are per-tool result shaping from the exports.
-	Projection map[string][]string
-	MaxItems   map[string]int
 
 	// Derived by ConfigureOptimization: resolved composite input schemas
 	// and a digest of the settings for artifact versions.
@@ -87,10 +84,6 @@ func (s *Server) artifactThreshold() int {
 }
 
 func (s *Server) compositePlans() []broker.Composite { return s.settings().Composites }
-
-func (s *Server) projectionFields(name string) []string { return s.settings().Projection[name] }
-
-func (s *Server) arrayLimit(name string) int { return s.settings().MaxItems[name] }
 
 // sessionScoped reports whether calls need a session principal even over
 // stdio: search activations and artifacts are kept per session.

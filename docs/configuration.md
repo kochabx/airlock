@@ -357,14 +357,14 @@ agent:
   responses:                  # 结果如何返回
     largeResults:
       mode: inline            # inline（默认，原样返回）| artifact
-      thresholdBytes: 6144    # 仅 artifact：超过即返回预览和 artifact_id，1024–1048576
+      thresholdBytes: 6144    # 仅 artifact：超过即返回 artifact_id，1024–1048576
   calls:                      # 调用如何执行
     loopGuard: false          # 另外识别 A/B 来回失败；阈值沿用 limits.repeatFailureLimit
     composites: []            # 复合工具，见下文
 ```
 
 - `discovery.mode` 怎么选：可见工具少（几个到几十个）用 `full`，模型可以直接调用；工具很多时用 `search`，把常用工具放进 `alwaysList` 以省掉一轮搜索。
-- `responses.largeResults.mode: artifact` 时注册 `gateway.query_artifact`，模型按 `artifact_id`、JSON Pointer 和数组偏移分页读取临时结果。工具级的 `projection`、`maxItems`（导出规则或工具声明）在两种模式下都生效。
+- `responses.largeResults.mode: artifact` 时注册 `read_artifact`，模型按 `artifact_id`、JSON Pointer 和数组偏移分页读取临时结果。
 - 工具级的 `aliases`、`keywords`、`contextArgs` 始终生效，不依赖任何开关。
 - `calls.composites` 随配置热加载；`agent` 下其余各项变更需要重启，热加载会提示。
 
@@ -486,36 +486,24 @@ contextArgs:
 调用者显式传入隐藏字段时会收到纠错提示。
 凭据继续通过连接器租约注入。
 
-按工具或规则限制返回字段及数组条数。
-
-```yaml
-projection:
-  - items
-  - summary
-  - nextCursor
-maxItems: 20
-```
-
-`projection` 是已脱敏 JSON 对象的顶层字段白名单。
-`maxItems` 限制顶层数组条数，响应附带 `totalItems` 和 `truncated`。
-超出 6 KiB 的安全结果返回有界预览、总量和临时 `artifact_id`。
-总量对应数组条数、字符串字符数或对象字段数。
-存储内容受已有出口预算、脱敏和 Hook 约束，超出原有预算的部分不会恢复。
-字符串结果支持按字符分页，数组结果支持按条目分页。
+完整 JSON 在内联预算内通过 `delivery: "inline"` 返回，`data` 是原生 JSON 值。
+在 artifact 模式下，超出内联预算或转存阈值的完整脱敏结果以 `delivery: "reference"` 和 `artifact_id` 返回。
+完整 JSON 超出策略硬限制、无法检查或无法交付时返回工具错误。
+读取时可按 JSON Pointer 选择字段，按条目分页，或用 `count_only: true` 返回指定数组的 `total`。
 通过以下工具读取临时结果：
 
 ```json
-{"name":"gateway.query_artifact","arguments":{"artifact_id":"返回的 ID","pointer":"/items","offset":0,"limit":10}}
+{"name":"read_artifact","arguments":{"artifact_id":"返回的 ID","pointer":"/items","offset":0,"limit":10}}
 ```
 
-临时结果有效期为 5 分钟，单条最多 1 MiB。
+临时结果有效期为 5 分钟，每条存储记录（含元数据）最多 1 MiB。
 读取时重新检查调用者、会话、策略与目录版本，并用原工具参数走当前完整策略管道；
 授权检查使用占位结果，避免再次调用下游。
 查询返回预算为 6 KiB，超出时提示缩小 Pointer 或分页数量。
 `storage.mode: sqlite` 时使用有界内存，`postgres` 时存入 Redis；
 Redis 每个会话最多保留八份临时结果。
 HTTP 客户端须在跨请求保持有效的 `X-Airlock-Session` 头，
-没有稳定会话时返回裁剪预览；stdio 使用连接会话。
+没有稳定会话且需要转存时返回工具错误；stdio 使用连接会话。
 会话结束或结果过期后均可重新执行原查询。
 
 优化模式默认在连续两次相同失败后拦截第三次调用；
@@ -534,7 +522,7 @@ cacheSeconds: 5
 `airlock.read_cache.requests`、`airlock.loop.blocked` 和 `airlock.response.bytes`。
 Agent 请求和复合步骤使用 `source` 区分；缓存事件使用 `outcome` 区分。
 响应字节的 `original` 阶段为既有出口治理后的数据，
-`returned` 为新增投影和预览后的数据。
+`returned` 为内联数据或结果引用。
 日志记录哈希会话标识、工具名、结果和耗时，不记录参数或响应内容。
 
 原始下游响应与既有出口预算处理后的字节对照由

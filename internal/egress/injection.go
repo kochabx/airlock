@@ -95,6 +95,10 @@ func detectInjection(text string) []string {
 	if len(text) > maxInjectionScan {
 		text = text[:maxInjectionScan/2] + "\n" + text[len(text)-maxInjectionScan/2:]
 	}
+	return scanInjection(text)
+}
+
+func scanInjection(text string) []string {
 	found := map[string]bool{}
 	scan := func(s string, signal func(string) string) {
 		lower := foldLower(s)
