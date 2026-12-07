@@ -151,6 +151,8 @@
 
 **重置他人账户**：管理员在控制台「用户」页可以重置其他用户的密码或 TOTP，每次都要输入**管理员自己**当前的 TOTP 验证码（`POST /admin/users/<用户名>/reset-password` 与 `reset-totp`，请求体 `{"totp":"123456"}`；验证码一次有效）。验证码缺失或错误返回 403 `totp_invalid`，并记一条拒绝审计（`totp_rejected`）。这样仅凭泄露的会话 Cookie 或 API Token 无法重置审批人、接管其账户。这两个接口拒绝重置当前登录的账户（409）：管理员在「账户」页用旧密码修改自己的密码，丢失 TOTP 时用下面的 CLI 恢复。
 
+**首个管理员的 setup token**：还没有管理员时，网关启动会生成一个 24 小时有效的一次性 token 写进日志，哈希存入审批库由所有副本共享（有效期内重启不会再生成）。打印它的副本已不在、日志已轮转或已过期时，执行 `airlock account setup-token` 生成新 token 并打印，旧 token 立即失效；先写审计（`account_setup_token`），已有管理员时拒绝执行。
+
 **管理员恢复**：唯一的管理员忘记密码或丢失 TOTP 设备时，在能读取网关配置和审批库的机器上执行 `airlock account reset-password <用户名>`（打印临时密码，下次登录必须修改）或 `airlock account reset-totp <用户名>`（下次登录重新绑定）。两者都直接写审批库、立即结束该用户所有会话，并先写审计（`account_reset_password` / `account_reset_totp`，主体 `cli:$USER`），审计写入失败则不做任何修改。信任前提与 `setupToken` 相同：能访问服务器配置和数据库的人。SSO 用户的密码在身份提供方修改，服务账户不登录控制台。
 
 ### 限时提权窗口（JIT）
@@ -337,7 +339,7 @@ Helm Chart 用 `profile` 选择两档预设：
 - 网关两副本必须共享 PostgreSQL 和 Redis，账户/工具审核/审批记录使用 PostgreSQL；配置共享的 `AIRLOCK_PLANS_KEY` 和 `AIRLOCK_CONSOLE_SESSION_KEY`。默认不开 HPA；数据库、Redis 的高可用、备份恢复与 TLS 由现有平台提供。
 - 网关只监听明文 HTTP，Agent 和控制台的 HTTPS 由 Ingress（`ingress.tlsSecret`）或集群外的 Caddy 提供；8080/8081 只对代理和受控网络开放，由 NetworkPolicy 限制。到 MCP、PostgreSQL、Redis 的连接使用 TLS，证书和 trust bundle 通过 Secret 挂载。
 - Kubernetes MCP 使用专用 ServiceAccount `mcp-system:k8s-ro`，只有 Pod、事件、Pod 日志和命名空间的只读权限，Token 自动轮换；可见的命名空间由 `exports.yaml` 的规则再收窄。写权限通过独立清单和配置显式启用。
-- 管理端口 8081 仅允许受控运维网络，Agent 端口 8080 仅允许接入命名空间；不要将两者同时公开。初始化时选择一个具体 Pod，使用同一 Pod 日志里的 setup token 并端口转发到该 Pod，避免多副本令牌不一致。
+- 管理端口 8081 仅允许受控运维网络，Agent 端口 8080 仅允许接入命名空间；不要将两者同时公开。初始化时用 `kubectl exec deploy/<release> -- airlock account setup-token` 生成 setup token（所有副本共享，端口转发到任一 Pod 都可用）。
 - 日志通过 stderr 接入持久采集系统，Hash 链按进程而非跨副本建立。不要依赖容器临时文件保存审计或取证记录。
 - [airlock Chart](../charts/) 是配置载体，部署必须提供环境实际 values；[MCP 部署说明](../deploy/mcp-servers/README.md) 提供第三方 MCP 上游 Chart 的直接安装命令，本仓库 `charts/` 只维护 airlock。
 

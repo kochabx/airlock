@@ -9,6 +9,7 @@ import (
 
 	"airlock/internal/broker"
 	"airlock/internal/controlplane"
+	"airlock/internal/ingress"
 	"airlock/internal/storage/accounts"
 )
 
@@ -75,4 +76,36 @@ func RecoverAccount(ctx context.Context, cfg controlplane.Config, store *account
 		return "", store.ResetTOTP(ctx, username)
 	}
 	return "", fmt.Errorf("unknown action %q", action)
+}
+
+// ReissueSetupToken replaces the pending first-run setup token with a new
+// one and returns it, for when the replica that logged the live token is gone
+// or its log rotated. It refuses once an administrator exists (use
+// reset-password then). The audit record is written first and a failed
+// write refuses the change.
+func ReissueSetupToken(ctx context.Context, cfg controlplane.Config, store *accounts.Store, actor string) (string, error) {
+	need, err := store.NeedsSetup(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !need {
+		return "", errors.New("an administrator exists already: the setup token is retired; use airlock account reset-password <username> to recover a sign-in")
+	}
+	sink, closeAudit, err := OpenAudit(cfg)
+	if err != nil {
+		return "", fmt.Errorf("audit: %w", err)
+	}
+	defer func() { _ = closeAudit() }()
+	if err := sink.Write(ctx, broker.AuditEvent{
+		Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: actor, Agent: "cli",
+		Tool: "account_setup_token", Decision: string(broker.DecisionAllow), Reason: "reissue setup token",
+		Result: "recovery_intent",
+	}); err != nil {
+		return "", fmt.Errorf("audit unavailable, nothing changed: %w", err)
+	}
+	token := ingress.NewSetupToken()
+	if err := store.ReplaceSetupToken(ctx, token, setupTokenTTL); err != nil {
+		return "", err
+	}
+	return token, nil
 }

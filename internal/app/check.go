@@ -649,7 +649,7 @@ func (d *checker) accounts(ctx context.Context, db *sqldb.DB) {
 			"accounts",
 			checkWarn,
 			"no administrator yet",
-			"Start `airlock serve --ui`, copy the one-time setup token from the log and open /ui/ to create one.",
+			"Run `airlock account setup-token` for a one-time setup token (the gateway also logs one at start), then open /ui/ on the admin port to create one.",
 		)
 	default:
 		users, _ := store.List(ctx)

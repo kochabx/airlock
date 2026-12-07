@@ -31,7 +31,7 @@ airlock dev --stdio "everything=npx -y @modelcontextprotocol/server-everything" 
 
 - 声明了 `readOnlyHint` 的工具会进入读规则，其余工具都要在控制台审批后才能执行。
 - `--auto-approve-read` 让读工具的描述跳过审核。它只能在本机使用：监听地址必须是回环地址，也不能配 PostgreSQL。写操作照样要审批。
-- 第一次打开控制台时，用日志里的一次性 setup token 创建管理员。
+- 第一次打开控制台时，用一次性 setup token 创建管理员：网关启动时写在日志里，也可以用 `airlock account setup-token` 随时重新生成。
 
 要生成一套正式配置，用 `airlock init`。它会写出 `airlock.yaml`、`upstreams.yaml`、`exports.yaml` 和 `.env.example`；`ha` 档还会在 `certs/` 下生成开发用的 CA 和客户端证书。生成后直接用 `airlock check` 校验：
 

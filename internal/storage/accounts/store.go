@@ -255,6 +255,28 @@ func (s *Store) IssueSetupToken(ctx context.Context, token string, ttl time.Dura
 	return true, tx.Commit()
 }
 
+// ReplaceSetupToken stores the hash of token for ttl, retiring any pending
+// one: the operator's way to a fresh token when the replica that logged the
+// live one is gone (airlock account setup-token).
+func (s *Store) ReplaceSetupToken(ctx context.Context, token string, ttl time.Duration) error {
+	ctx, cancel := ctxTimeout(ctx)
+	defer cancel()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	sum := sha256.Sum256([]byte(token))
+	if _, err := tx.ExecContext(ctx, `DELETE FROM airlock_setup_tokens WHERE id = 1`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_setup_tokens (id, token_hash, expires_unix) VALUES (1, $1, $2)`),
+		hex.EncodeToString(sum[:]), s.now().Add(ttl).UnixNano()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // CheckSetupToken compares token with the live setup token in constant time.
 func (s *Store) CheckSetupToken(ctx context.Context, token string) (bool, error) {
 	ctx, cancel := ctxTimeout(ctx)

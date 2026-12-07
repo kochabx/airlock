@@ -59,29 +59,40 @@ Airlock 的 upstream 以 [examples/kubernetes/upstreams.yaml](../../examples/kub
 Grafana MCP 和 Acorn 还会校验入口令牌，它和 Gateway 的 mTLS 是两道独立检查，都要配。
 
 1. 在 upstream 下写 `secret: "${XXX_MCP_TOKEN}"`。只能是整值的环境变量引用，写明文会加载失败。默认发送 `Authorization: Bearer <值>`；要别的 header 时设 `header`（不能是 `Host` 或 `Cookie`）。
-2. 把变量写进 `/etc/airlock/runtime.env`（每行 `KEY=value`，不要输出到终端或日志）：
+2. 把令牌追加进 Airlock 的运行时 Secret `airlock-runtime`。用 `patch` 只增改这几个键，**不要**用 `create secret ... --from-env-file | kubectl apply` 整体覆盖：那样会删掉 Secret 里已有的 `AIRLOCK_PLANS_KEY`、`AIRLOCK_CONSOLE_SESSION_KEY`，丢了 `AIRLOCK_PLANS_KEY` 已加密的审批计划就无法解密。令牌不经过终端输出、也不落盘：
 
-   ```
-   GRAFANA_MCP_TOKEN=...
-   ACORN_MCP_TOKEN=...
-   ```
+   - `GRAFANA_MCP_TOKEN`：Grafana MCP Chart 生成的 Secret `mcp-system/grafana-mcp` 中的 `server-token`。
 
-3. 更新 Secret 并滚动重启 Airlock：
+     ```bash
+     kubectl -n airlock patch secret airlock-runtime --type merge -p "{\"stringData\":{\"GRAFANA_MCP_TOKEN\":\"$(kubectl -n mcp-system get secret grafana-mcp -o jsonpath='{.data.server-token}' | base64 -d)\"}}"
+     ```
+
+   - `ACORN_MCP_TOKEN`：Acorn Secret 中的 `API_TOKEN_AI`（只读 MCP 令牌，不是 `API_TOKEN_OPS`）。只在部署了 Acorn 且 `upstreams.yaml` 里有 `acorn` 时需要。
+
+     ```bash
+     kubectl -n airlock patch secret airlock-runtime --type merge -p "{\"stringData\":{\"ACORN_MCP_TOKEN\":\"$(kubectl -n acorn get secret acorn -o jsonpath='{.data.API_TOKEN_AI}' | base64 -d)\"}}"
+     ```
+
+   检查键是否齐全（只列键名，不输出值）：
 
    ```bash
-   kubectl -n airlock create secret generic airlock-runtime \
-     --from-env-file=/etc/airlock/runtime.env --dry-run=client -o yaml | kubectl apply -f -
+   kubectl -n airlock get secret airlock-runtime -o go-template='{{range $k, $v := .data}}{{$k}}{{"\n"}}{{end}}'
    ```
+
+3. 滚动重启 Airlock，环境变量在 Pod 启动时读取，不重启不生效：
 
    ```bash
    kubectl -n airlock rollout restart deploy/airlock
+   kubectl -n airlock exec deploy/airlock -- airlock check -c /etc/airlock/airlock.yaml
    ```
+
+   `airlock check` 中 `env` 为 `OK`，对应 upstream 为 `connected`。upstream 引用了却没设置的变量会报 `missing secret environment variable`。
 
 各 MCP 的令牌相互独立；轮换时 MCP 入口和 Airlock 要协调更新。
 
 ## 4. 验收与排错
 
-`airlock check` 应显示各 upstream `connected`。再确认陌生调用方进不来：不带客户端证书访问 Gateway，预期 TLS 握手失败；直接访问 MCP 的 Service，预期被 NetworkPolicy 拦截而超时。两行都应输出 `000`（没有状态码）。
+`airlock check` 应显示各 upstream `connected`。再确认陌生调用方进不来：不带客户端证书访问 Gateway，预期 TLS 握手失败；直接访问 MCP 的 Service，预期被 NetworkPolicy 拦截而超时。两行都应输出 `000`（没有状态码）。最后显示 `pod default/mtls-check terminated (Error)` 也是正常的：第二个 curl 超时退出（退出码 28），Pod 因此标记为 Error。出现 `200`、`401`、`404` 之类的状态码才说明有调用方绕过了 mTLS 或 NetworkPolicy。
 
 ```bash
 kubectl -n default run mtls-check --rm -i --restart=Never --image=curlimages/curl -- \

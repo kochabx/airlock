@@ -42,7 +42,30 @@ func accountCommand(path *string) *cobra.Command {
 			},
 		}
 	}
+	setupToken := &cobra.Command{
+		Use:   "setup-token",
+		Short: "Issue a new one-time setup token for the first administrator (replaces the pending one)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, err := loadConfig(path)
+			if err != nil {
+				return err
+			}
+			store, closeStore, err := app.OpenAccounts(cmd.Context(), cfg)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = closeStore() }()
+			token, err := app.ReissueSetupToken(cmd.Context(), cfg, store, actor)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "setup token: %s\nEnter it at /ui/ within 24 hours; any earlier token no longer works.\n", token)
+			return err
+		},
+	}
 	root.AddCommand(
+		setupToken,
 		action("reset-password", "Give a local user a temporary password and end their sessions", app.ResetPassword),
 		action("reset-totp", "Clear a user's TOTP so they enroll again, and end their sessions", app.ResetTOTP),
 	)

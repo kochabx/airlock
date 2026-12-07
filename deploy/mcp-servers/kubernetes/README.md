@@ -63,7 +63,16 @@ MCP_GATEWAY_HOST=${MCP_GATEWAY_HOST:-mcp.mcp-gateway.svc.cluster.local} envsubst
 
 ## 写操作（可选）
 
-写操作要另装一个独立实例，使用 `mcp-system:k8s-rw` 身份，并单独配置 upstream、审批和工具规则（[snippets/k8s-write.yaml](../../../examples/snippets/k8s-write.yaml)）。
+**Airlock 仍是同一个**，写操作在它上面多配一个 upstream；要另装的是一个 **Kubernetes MCP Server 实例**（例如 Release `kubernetes-mcp-rw`）：
+
+| | 只读实例（上面已装） | 写实例 |
+|---|---|---|
+| ServiceAccount | `mcp-system:k8s-ro`（集群级只读） | `mcp-system:k8s-rw`（[write-rbac.yaml](write-rbac.yaml) 的最小写权限） |
+| MCP 配置 | `config.read_only=true` | `config.read_only=false` |
+| Airlock upstream | `k8s` | `k8s-write`（单独的 Gateway 路径和 HTTPRoute） |
+| 工具 | 规则导出，Agent 直接调用 | 显式声明，`approval: true`，要人工审批（[snippets/k8s-write.yaml](../../../examples/snippets/k8s-write.yaml)） |
+
+不在只读实例上直接打开写权限，原因是 MCP Server 的身份是整个进程共用的：一旦它的 ServiceAccount 能写，经它调用的所有工具都带着写权限。分成两个实例后，读请求永远走只读身份；写请求只能走 `k8s-write`，并且每次都要经过 Airlock 的审批，最后还有准入策略兜底。
 
 - [write-rbac.yaml](write-rbac.yaml)：伸缩用的最小 Role 和 RoleBinding，不允许创建 Pod。
 - [admission-policy.yaml](admission-policy.yaml)：上游 Chart **不包含**它，由管理员单独安装，由 API Server 执行：

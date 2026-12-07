@@ -21,7 +21,12 @@ cp examples/kubernetes/airlock.yaml examples/kubernetes/upstreams.yaml examples/
 cp examples/kubernetes/helm/airlock-values.yaml /etc/airlock/
 ```
 
-- `/etc/airlock/upstreams.yaml`：同集群部署时将 `mcp.internal.example` 替换为 `mcp.mcp-gateway.svc.cluster.local`（与 Gateway 证书 SAN 一致）。
+- `/etc/airlock/upstreams.yaml`：**必须**把 `mcp.internal.example` 换成 Gateway 地址（与 Gateway 证书 SAN 一致），否则 Airlock 启动时报 `lookup mcp.internal.example ... no such host` 并退出。同集群部署：
+
+  ```bash
+  sed -i 's/mcp\.internal\.example/mcp.mcp-gateway.svc.cluster.local/g' /etc/airlock/upstreams.yaml
+  grep endpoint /etc/airlock/upstreams.yaml
+  ```
 - `/etc/airlock/airlock.yaml`：
   - 使用 Chart **内置 PostgreSQL / Redis** 时，在 `airlock-values.yaml` 中开启 `postgresql.enabled: true`、`redis.enabled: true`，并按 [airlock-deps/README.md](../airlock-deps/README.md#12-helm-values) 配置 `storage`：`storage.postgres` 下加 `password: "${AIRLOCK_POSTGRES_PASSWORD}"`，`storage.redis.address` 改为 `airlock-redis.airlock.svc.cluster.local:6379`（缺任一项 `helm` 渲染直接失败）：
 
@@ -57,7 +62,16 @@ kubectl -n airlock create secret generic airlock-runtime \
 kubectl -n airlock get secret airlock-trust airlock-mcp-client airlock-runtime
 ```
 
-如果开启了 Chart 内置数据库（`postgresql.enabled` / `redis.enabled`），还需确认已执行 `certs.sh data` 生成 `airlock-postgresql-tls` 和 `airlock-redis-tls`。
+开启了 Chart 内置数据库（`postgresql.enabled` / `redis.enabled`）时，**安装前必须**签发数据库证书，否则 `airlock-postgresql-0` 会一直卡在 `ContainerCreating`，事件里是 `secret "airlock-postgresql-tls" not found`。release 名和命名空间要与第 4 节一致：
+
+```bash
+AIRLOCK_RELEASE=airlock AIRLOCK_NAMESPACE=airlock deploy/mcp-servers/gateway/certs.sh data
+kubectl -n airlock get secret airlock-postgresql-tls airlock-redis-tls
+```
+
+默认有效期 365 天（`CERT_DAYS`）。要 10 年不更换：`RENEW=1 CERT_DAYS=3650 AIRLOCK_RELEASE=airlock AIRLOCK_NAMESPACE=airlock deploy/mcp-servers/gateway/certs.sh data`，然后 `kubectl -n airlock rollout restart sts/airlock-postgresql deploy/airlock-redis` 让数据库加载新证书。
+
+`data` 用 `certs.sh all` 创建的 `mcp-ca` 签发，要在同一台机器、同一个 `CERT_DIR`（默认 `/etc/airlock/certs`）上执行。已经装上但卡住时，补签后 Pod 会自动重试挂载，不用重装。
 
 ## 4. 安装或升级 Airlock
 
@@ -118,7 +132,18 @@ helm upgrade --install airlock ./charts \
    kubectl -n airlock port-forward svc/airlock 8081:8081
    ```
 
-   在 Pod 日志中查看一次性 setup token（`kubectl -n airlock logs deploy/airlock`），浏览器打开 `http://localhost:8081/ui/` 创建管理员并绑定 TOTP。
+   另开一个终端生成一次性 setup token：
+
+   ```bash
+   kubectl -n airlock exec deploy/airlock -- airlock account setup-token -c /etc/airlock/airlock.yaml
+   ```
+
+   浏览器打开 `http://localhost:8081/ui/`，填入 token，设置管理员用户名、密码并绑定 TOTP。
+
+   - token 有效期 24 小时。每执行一次都会生成新的 token，之前的随即失效（包括 Pod 启动时写在日志里的那个）。
+   - 报 `an administrator exists already`：管理员已经创建过，setup token 不再可用，用下面的 `reset-password` 找回登录。
+   - 不要靠重启 Pod 换 token：token 由所有副本共享，有效期内重启不会生成新的，日志里只会出现 `use the setup token another replica logged`。
+   - 密码只保存哈希，无法查看。忘记密码：`kubectl -n airlock exec deploy/airlock -- airlock account reset-password -c /etc/airlock/airlock.yaml <用户名>`，会输出一个临时密码；TOTP 设备丢失：`airlock account reset-totp`。
 
 3. **审核上线工具**：进入控制台「工具」→「版本审核」批准已发现的下游工具，之后 Agent 即可调用。也可以用命令行：
 

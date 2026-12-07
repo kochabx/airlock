@@ -56,3 +56,52 @@ func TestRecoverAccount(t *testing.T) {
 		}
 	}
 }
+
+// TestReissueSetupToken: while no administrator exists the CLI replaces the
+// pending setup token (the old one stops working), audits first, and refuses
+// once the administrator has been created.
+func TestReissueSetupToken(t *testing.T) {
+	dir, path := writeConfig(t, opsTools)
+	cfg, err := controlplane.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	store, closeStore, err := OpenAccounts(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = closeStore() }()
+	if issued, err := store.IssueSetupToken(ctx, "logged-by-a-gone-replica", setupTokenTTL); err != nil || !issued {
+		t.Fatalf("issue: %v %v", issued, err)
+	}
+
+	token, err := ReissueSetupToken(ctx, cfg, store, "cli:ops")
+	if err != nil || token == "" {
+		t.Fatalf("reissue: %q %v", token, err)
+	}
+	if ok, _ := store.CheckSetupToken(ctx, token); !ok {
+		t.Fatal("new token rejected")
+	}
+	if ok, _ := store.CheckSetupToken(ctx, "logged-by-a-gone-replica"); ok {
+		t.Fatal("old token still accepted")
+	}
+	if issued, _ := store.IssueSetupToken(ctx, "another", setupTokenTTL); issued {
+		t.Fatal("a starting replica replaced the reissued token")
+	}
+
+	if _, err := store.Bootstrap(ctx, "root", "first password!"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReissueSetupToken(ctx, cfg, store, "cli:ops"); err == nil || !strings.Contains(err.Error(), "reset-password") {
+		t.Fatalf("reissue after setup: %v", err)
+	}
+
+	trail, err := os.ReadFile(filepath.Join(dir, "audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(trail), `"tool":"account_setup_token"`) {
+		t.Errorf("audit lacks account_setup_token: %s", trail)
+	}
+}
