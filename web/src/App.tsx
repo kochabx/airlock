@@ -120,6 +120,7 @@ function Console() {
   }, []);
 
   const navTab: Tab = tab === "grants" ? "approvals" : tab === "generator" ? "config" : tab === "exports" ? "registry" : tab;
+  const crumbGroup = navGroups.find((g) => g.items.some((i) => i.tab === navTab))?.label;
   return (
     <>
       <aside className="sidebar">
@@ -171,8 +172,12 @@ function Console() {
       <div className="shell">
         <header className="topbar">
           <div className="crumbs">
-            <span className="crumb-muted">airlock</span>
-            <span className="crumb-sep">/</span>
+            {crumbGroup && (
+              <>
+                <span className="crumb-muted">{crumbGroup}</span>
+                <span className="crumb-sep">/</span>
+              </>
+            )}
             <span>{tabs[tab].title}</span>
           </div>
           {allowed("approvals") && (
