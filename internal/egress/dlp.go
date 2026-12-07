@@ -7,8 +7,9 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // rule finds one kind of sensitive value. keep is the capture group to keep
@@ -39,13 +40,51 @@ func (r *rule) placeholder() string {
 	return redactedSecret
 }
 
+// folds caches the lower-cased views of one text that the rules share: the
+// Unicode fold the prefilters read and the ASCII fold anchored rules scan.
+// Each is computed on first use; reset after the text changes.
+type folds struct {
+	text                    string
+	unicode, ascii          string
+	hasUnicode, hasASCII    bool
+	toASCII, hasToASCIIFlag bool
+}
+
+func newFolds(text string) *folds { return &folds{text: text} }
+
+func (f *folds) reset(text string) { *f = folds{text: text} }
+
+func (f *folds) lower() string {
+	if !f.hasUnicode {
+		f.unicode, f.hasUnicode = foldLower(f.text), true
+	}
+	return f.unicode
+}
+
+func (f *folds) asciiLower() string {
+	if !f.hasASCII {
+		f.ascii, f.hasASCII = asciiLower(f.text), true
+	}
+	return f.ascii
+}
+
+func (f *folds) foldsToASCII() bool {
+	if !f.hasToASCIIFlag {
+		f.toASCII, f.hasToASCIIFlag = foldsToASCII(f.text), true
+	}
+	return f.toASCII
+}
+
 // findAll returns the match and group offsets of r in text, like
 // FindAllStringSubmatchIndex.
-func (r *rule) findAll(text string) [][]int {
-	if r.anchored == nil || foldsToASCII(text) {
+func (r *rule) findAll(text string) [][]int { return r.findAllFolded(newFolds(text)) }
+
+func (r *rule) findAllFolded(f *folds) [][]int {
+	text := f.text
+	if r.anchored == nil || f.foldsToASCII() {
 		return r.pattern.FindAllStringSubmatchIndex(text, -1)
 	}
-	lower := asciiLower(text)
+	lower := f.asciiLower()
 	var candidates []int
 	for _, start := range r.starts {
 		for off := 0; ; {
@@ -136,6 +175,11 @@ func colons(n int) func(text, lower string) bool {
 // foldLower lower-cases text the way (?i) matching folds it to ASCII: the
 // long s (U+017F) and the Kelvin sign (U+212A) fold to "s" and "k".
 func foldLower(text string) string {
+	if isASCII(text) {
+		// ASCII folds like strings.ToLower, which returns text itself when
+		// there is nothing to lower.
+		return strings.ToLower(text)
+	}
 	return strings.Map(func(r rune) rune {
 		switch r {
 		case '\u017f':
@@ -145,6 +189,15 @@ func foldLower(text string) string {
 		}
 		return unicode.ToLower(r)
 	}, text)
+}
+
+func isASCII(text string) bool {
+	for i := 0; i < len(text); i++ {
+		if text[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 // digitRun reports whether text has at least n consecutive ASCII digits.
@@ -281,6 +334,7 @@ var rules = []rule{
 const credentialKeys = `token|password|passwd|pwd|secret|api[_-]?key|access[_-]?key|secret[_-]?key|authorization|credential|` +
 	`client[_-]?key[_-]?data|(?:set-)?cookie`
 
+//nolint:gosec // G101: DLP regex pattern, not a credential
 const credentialValue = `s?\s*["']?\s*[:=]\s*)(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\s,"'}]+)`
 
 var credentialAssignment = rule{

@@ -14,17 +14,17 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"airlock/internal/broker"
-	"airlock/internal/connector"
-	"airlock/internal/controlplane"
-	"airlock/internal/egress"
-	"airlock/internal/exports"
-	"airlock/internal/policy"
-	"airlock/internal/secrets"
-	"airlock/internal/storage/accounts"
-	"airlock/internal/storage/planstore"
-	"airlock/internal/storage/reviews"
-	"airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/egress"
+	"github.com/kochabx/airlock/internal/exports"
+	"github.com/kochabx/airlock/internal/policy"
+	"github.com/kochabx/airlock/internal/secrets"
+	"github.com/kochabx/airlock/internal/storage/accounts"
+	"github.com/kochabx/airlock/internal/storage/planstore"
+	"github.com/kochabx/airlock/internal/storage/reviews"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
 // Check statuses. Only fail makes check exit non-zero.
@@ -165,6 +165,13 @@ func (d *checker) environment() {
 	for alias, name := range cfg.Secrets.Env {
 		vars[name] = "secrets.env." + alias
 	}
+	// The same enumeration ApplyPlugins reserves: any credential the
+	// configuration reads that the labels above do not name.
+	for _, name := range cfg.SecretEnvNames() {
+		if _, ok := vars[name]; !ok {
+			vars[name] = "configuration secret"
+		}
+	}
 	delete(vars, "")
 	if len(vars) == 0 {
 		d.add("env", checkSkip, "no environment variables referenced", "")
@@ -218,9 +225,10 @@ func (d *checker) files() {
 		if p == "" {
 			continue
 		}
+		//nolint:gosec // G304: operator-configured file path checked for readability
 		f, err := os.Open(p)
 		if err == nil {
-			f.Close()
+			_ = f.Close()
 		}
 		d.result(
 			"file "+key,
@@ -322,7 +330,7 @@ func writableDir(dir string) error {
 		return err
 	}
 	name := f.Name()
-	f.Close()
+	_ = f.Close()
 	return os.Remove(name)
 }
 
@@ -682,7 +690,7 @@ func (d *checker) state(ctx context.Context) {
 	db, err := OpenDB(sctx, st)
 	if err == nil {
 		if _, err = planstore.OpenSQL(sctx, db); err != nil {
-			db.Close()
+			_ = db.Close()
 		}
 	}
 	what := "sqlite " + st.Path
@@ -707,7 +715,7 @@ func (d *checker) state(ctx context.Context) {
 	if r := st.Redis; r != nil {
 		client, err := ConnectRedis(sctx, r, checkStoreTimeout)
 		if err == nil {
-			client.Close()
+			_ = client.Close()
 		}
 		d.result("redis", err, r.Address+" reachable", "Check storage.redis address, password, TLS and network access.")
 	}

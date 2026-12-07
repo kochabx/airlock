@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 func process(t *testing.T, p Processor, call *broker.Call, raw *broker.Result) *broker.Result {
@@ -118,12 +118,11 @@ func TestHeadTailBudget(t *testing.T) {
 }
 
 func TestStreamOverlapCatchesSplitSecret(t *testing.T) {
-	s := &scrubber{level: levelStandard}
-	stream := NewStream(s.document)
+	stream := testStream()
 	secret := "AKIAIOSFODNN7EXAMPLE"
 	text := strings.Repeat("log line ", 120) + secret + " tail"
 	split := strings.Index(text, secret) + 8
-	out := stream.Write(text[:split]) + stream.Write(text[split:]) + stream.Close()
+	out := stream.write(text[:split]) + stream.write(text[split:]) + stream.flush()
 	if strings.Contains(out, secret) || strings.Contains(out, "AKIAIOSF") && !strings.Contains(out, redactedPrefix) {
 		t.Fatalf("secret split across chunks leaked: %q", out[len(out)-80:])
 	}
@@ -245,7 +244,7 @@ func TestToolErrorDetailIsScrubbed(t *testing.T) {
 		t.Fatalf("empty detail: %q", got)
 	}
 	plain := errors.New("boom")
-	if _, err := Middleware(Processor{})(func(context.Context, *broker.Call) (*broker.Result, error) { return nil, plain })(t.Context(), &broker.Call{}); err != plain {
+	if _, err := Middleware(Processor{})(func(context.Context, *broker.Call) (*broker.Result, error) { return nil, plain })(t.Context(), &broker.Call{}); !errors.Is(err, plain) {
 		t.Fatalf("other errors must pass unchanged: %v", err)
 	}
 }
@@ -267,6 +266,7 @@ func TestScrubProgressCutsAtWord(t *testing.T) {
 func TestMemorySaltsBoundedAndWiped(t *testing.T) {
 	m := &MemorySalts{MaxSessions: 3}
 	first, _ := m.Salt(t.Context(), "a")
+	stored := m.salts["a"].value
 	for _, s := range []string{"b", "c", "d"} {
 		if _, err := m.Salt(t.Context(), s); err != nil {
 			t.Fatal(err)
@@ -275,12 +275,17 @@ func TestMemorySaltsBoundedAndWiped(t *testing.T) {
 	if len(m.salts) != 3 {
 		t.Fatalf("salts not bounded: %d", len(m.salts))
 	}
-	if !bytes.Equal(first, make([]byte, 32)) {
+	if !bytes.Equal(stored, make([]byte, 32)) {
 		t.Fatal("evicted salt not wiped")
 	}
+	// Callers hold copies: wiping never races with their use (P0-13).
+	if bytes.Equal(first, make([]byte, 32)) {
+		t.Fatal("caller's copy was zeroed under it")
+	}
 	d, _ := m.Salt(t.Context(), "d")
+	storedD := m.salts["d"].value
 	_ = m.Forget(t.Context(), "d")
-	if !bytes.Equal(d, make([]byte, 32)) {
-		t.Fatal("forgotten salt not wiped")
+	if !bytes.Equal(storedD, make([]byte, 32)) || bytes.Equal(d, make([]byte, 32)) {
+		t.Fatal("forgotten salt not wiped, or the caller's copy was")
 	}
 }

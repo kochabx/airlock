@@ -1,8 +1,8 @@
 package redisstore
 
 import (
-	"airlock/internal/broker"
 	"context"
+	"github.com/kochabx/airlock/internal/broker"
 	"testing"
 	"time"
 

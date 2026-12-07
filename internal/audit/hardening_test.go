@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 func TestChainFileIsLocked(t *testing.T) {

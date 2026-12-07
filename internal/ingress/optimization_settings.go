@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // DefaultArtifactThreshold is the result size above which artifact mode

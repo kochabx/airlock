@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/time/rate"
@@ -41,24 +41,29 @@ const (
 
 // oauthLimits slow registration and token guessing per client address.
 type oauthLimits struct {
-	once               sync.Once
-	register, exchange buckets
+	once                          sync.Once
+	register, exchange, authorize buckets
 }
 
 func (l *oauthLimits) init() {
 	l.once.Do(func() {
 		l.register.every, l.register.burst = rate.Limit(20.0/3600), 5
 		l.exchange.every, l.exchange.burst = rate.Limit(1), 20
+		// authorize may fetch a client metadata document: bound it too.
+		l.authorize.every, l.authorize.burst = rate.Limit(1), 30
 	})
 }
 
-func (h HTTP) limitOAuth(limits *oauthLimits, b func(*oauthLimits) *buckets, key string) gin.HandlerFunc {
+func (h *HTTP) limitOAuth(limits *oauthLimits, b func(*oauthLimits) *buckets, key string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		limits.init()
 		var ok bool
 		if h.SharedLimits != nil {
-			n, err := h.SharedLimits.Incr(c.Request.Context(), "oauth:"+key+":"+c.ClientIP(), loginWindow)
-			ok = err == nil && n <= int64(b(limits).burst)
+			// Same rate and burst as the local bucket (see sharedWindow).
+			bk := b(limits)
+			bucketKey := "oauth:" + key + ":" + c.ClientIP()
+			n, err := broker.IncrWindow(c.Request.Context(), h.SharedLimits, bucketKey, sharedWindow(bk.every, bk.burst))
+			ok = err == nil && n <= int64(bk.burst)
 		} else {
 			ok = b(limits).allow(key + ":" + c.ClientIP())
 		}
@@ -77,16 +82,16 @@ func oauthFail(c *gin.Context, err error) {
 		e = &broker.OAuthError{Code: "server_error", Description: "the authorization server failed", Status: http.StatusInternalServerError}
 	}
 	c.Header("Cache-Control", "no-store")
-	c.AbortWithStatusJSON(e.Status, e)
+	abortJSON(c, e.Status, e)
 }
 
 // mountOAuthPublic adds the public authorization server routes.
-func (h HTTP) mountOAuthPublic(engine *gin.Engine) {
+func (h *HTTP) mountOAuthPublic(engine *gin.Engine) {
 	o := h.OAuth
 	limits := &oauthLimits{}
 	engine.GET(wellKnownAuthServer, func(c *gin.Context) {
 		c.Header("Cache-Control", "public, max-age=3600")
-		c.JSON(http.StatusOK, o.Metadata())
+		writeJSON(c, http.StatusOK, o.Metadata())
 	})
 	engine.POST("/oauth/register", h.limitOAuth(limits, func(l *oauthLimits) *buckets { return &l.register }, "register"),
 		limitBody(maxOAuthBody), func(c *gin.Context) {
@@ -102,9 +107,10 @@ func (h HTTP) mountOAuthPublic(engine *gin.Engine) {
 				return
 			}
 			c.Header("Cache-Control", "no-store")
-			c.JSON(http.StatusCreated, res)
+			writeJSON(c, http.StatusCreated, res)
 		})
-	engine.GET("/oauth/authorize", h.authorizeEntry)
+	engine.GET("/oauth/authorize", h.limitOAuth(limits, func(l *oauthLimits) *buckets { return &l.authorize }, "authorize"),
+		h.authorizeEntry)
 	engine.POST("/oauth/token", h.limitOAuth(limits, func(l *oauthLimits) *buckets { return &l.exchange }, "token"),
 		limitBody(maxOAuthBody), func(c *gin.Context) {
 			var req broker.OAuthTokenRequest
@@ -119,7 +125,7 @@ func (h HTTP) mountOAuthPublic(engine *gin.Engine) {
 			}
 			c.Header("Cache-Control", "no-store")
 			c.Header("Pragma", "no-cache")
-			c.JSON(http.StatusOK, res)
+			writeJSON(c, http.StatusOK, res)
 		})
 	engine.POST("/oauth/revoke", h.limitOAuth(limits, func(l *oauthLimits) *buckets { return &l.exchange }, "revoke"),
 		limitBody(maxOAuthBody), func(c *gin.Context) {
@@ -161,7 +167,7 @@ func (formBinding) Bind(r *http.Request, obj any) error {
 
 // authorizeEntry validates the request and hands the browser to the
 // console's consent page, which signs the user in first if needed.
-func (h HTTP) authorizeEntry(c *gin.Context) {
+func (h *HTTP) authorizeEntry(c *gin.Context) {
 	var req broker.OAuthAuthorizeRequest
 	if err := c.ShouldBindQuery(&req); err != nil {
 		oauthFail(c, errAuthorizeRequest)
@@ -190,7 +196,7 @@ func consoleOnly(c *gin.Context) {
 }
 
 // mountOAuthConsole adds the consent API and the user's authorizations.
-func (h HTTP) mountOAuthConsole(engine *gin.Engine, guards func(broker.AuthN, string) []gin.HandlerFunc) {
+func (h *HTTP) mountOAuthConsole(engine *gin.Engine, guards func(broker.AuthN, string) []gin.HandlerFunc) {
 	consent := engine.Group("/oauth/consent", append([]gin.HandlerFunc{consoleOnly}, guards(h.Requester, planeRequest)...)...)
 	consent.GET("", h.consentInfo)
 	consent.POST("", limitBody(maxOAuthBody), h.consentDecision)
@@ -199,7 +205,7 @@ func (h HTTP) mountOAuthConsole(engine *gin.Engine, guards func(broker.AuthN, st
 	sessions.POST("/:id/revoke", limitBody(maxSmallJSONBody), h.revokeOAuthSession)
 }
 
-func (h HTTP) consentInfo(c *gin.Context) {
+func (h *HTTP) consentInfo(c *gin.Context) {
 	var req broker.OAuthAuthorizeRequest
 	if err := c.ShouldBindQuery(&req); err != nil {
 		problem(c, http.StatusBadRequest, "invalid_request", "malformed authorization request")
@@ -215,10 +221,10 @@ func (h HTTP) consentInfo(c *gin.Context) {
 		out["error"] = redirectable
 		out["redirectTo"] = h.OAuth.ErrorRedirect(req, redirectable)
 	}
-	c.JSON(http.StatusOK, out)
+	writeJSON(c, http.StatusOK, out)
 }
 
-func (h HTTP) consentDecision(c *gin.Context) {
+func (h *HTTP) consentDecision(c *gin.Context) {
 	var body struct {
 		Request broker.OAuthAuthorizeRequest `json:"request"`
 		Approve bool                         `json:"approve"`
@@ -239,11 +245,11 @@ func (h HTTP) consentDecision(c *gin.Context) {
 		h.logger().Error("oauth consent failed", "error", err)
 		problem(c, http.StatusServiceUnavailable, "audit_unavailable", "the authorization could not be recorded")
 	default:
-		c.JSON(http.StatusOK, gin.H{"redirectTo": to})
+		writeJSON(c, http.StatusOK, gin.H{"redirectTo": to})
 	}
 }
 
-func (h HTTP) oauthSessions(c *gin.Context) {
+func (h *HTTP) oauthSessions(c *gin.Context) {
 	principal := c.MustGet(principalCtxKeyName).(broker.Principal)
 	list, err := h.OAuth.Sessions(c.Request.Context(), principal.Subject)
 	if err != nil {
@@ -251,10 +257,10 @@ func (h HTTP) oauthSessions(c *gin.Context) {
 		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"sessions": list})
+	writeJSON(c, http.StatusOK, gin.H{"sessions": list})
 }
 
-func (h HTTP) revokeOAuthSession(c *gin.Context) {
+func (h *HTTP) revokeOAuthSession(c *gin.Context) {
 	principal := c.MustGet(principalCtxKeyName).(broker.Principal)
 	err := h.OAuth.RevokeSession(c.Request.Context(), principal.Subject, c.Param("id"))
 	switch {

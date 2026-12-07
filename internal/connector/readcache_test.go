@@ -11,7 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 func readCall(subject, tool string, access broker.AccessLevel, args map[string]any) *broker.Call {

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/controlplane"
 )
 
 func TestInitProfilesLoad(t *testing.T) {

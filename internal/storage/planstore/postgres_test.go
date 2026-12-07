@@ -3,8 +3,8 @@ package planstore
 import (
 	"testing"
 
-	"airlock/internal/storage/sqldb"
-	"airlock/internal/storage/sqldb/sqldbtest"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/storage/sqldb/sqldbtest"
 )
 
 // postgresPair opens two connections to one schema, standing in for two

@@ -9,7 +9,7 @@ import (
 	"regexp"
 	"slices"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // The account types and errors are the broker's (see broker/accounts.go).

@@ -1,16 +1,16 @@
 package planstore
 
 import (
-	"airlock/internal/broker"
-	"airlock/internal/broker/plans"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/plans"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"airlock/internal/storage/seal"
-	"airlock/internal/storage/sqldb"
-	"airlock/internal/storage/sqldb/sqldbtest"
+	"github.com/kochabx/airlock/internal/storage/seal"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/storage/sqldb/sqldbtest"
 )
 
 func sealedStore(t *testing.T, driver, dsn, key string, require bool) *SQL {

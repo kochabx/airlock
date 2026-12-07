@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // TestHistoryRecordsSessionFlows: a session's later calls see its earlier

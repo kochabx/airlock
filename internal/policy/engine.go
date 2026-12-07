@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 
 	"go.opentelemetry.io/otel"
 )
@@ -104,6 +104,9 @@ func (e *Engine) Close() {
 // flushShadow waits for the queued shadow comparisons (tests).
 func (e *Engine) flushShadow() { e.shadowPending.Wait() }
 
+// queueShadow queues job for the shadow workers. job.input is the live
+// request input: it is deep-copied only once the queue has room, so a
+// saturated shadow costs a dropped counter, not a copy per call.
 func (e *Engine) queueShadow(ctx context.Context, job shadowJob) {
 	e.shadowMu.RLock()
 	defer e.shadowMu.RUnlock()
@@ -111,6 +114,12 @@ func (e *Engine) queueShadow(ctx context.Context, job shadowJob) {
 		return
 	}
 	e.shadowOnce.Do(e.startShadow)
+	if len(e.shadowJobs) >= cap(e.shadowJobs) {
+		e.shadowDropped.Add(1)
+		shadowDroppedCounter.Add(ctx, 1)
+		return
+	}
+	job.input = cloneJSON(job.input).(map[string]any)
 	e.shadowPending.Add(1)
 	select {
 	case e.shadowJobs <- job:
@@ -238,7 +247,7 @@ func (e *Engine) Evaluate(ctx context.Context, call *broker.Call) (broker.Decisi
 	}
 	if shadow := e.shadow.Load(); shadow != nil {
 		e.queueShadow(ctx, shadowJob{
-			compiled: shadow, input: cloneJSON(input).(map[string]any), active: decision,
+			compiled: shadow, input: input, active: decision,
 			tool: call.Binding.Name, subject: call.Principal.Subject, traceID: call.TraceID,
 		})
 	}
@@ -461,6 +470,7 @@ func Merge(layers ...layerDecision) (broker.Decision, error) {
 			allowReasons = append(allowReasons, layer.Reasons...)
 		}
 		if err := tighten(&out.Obligations, layer.Obligations); err != nil {
+			//nolint:nilerr // obligation conflict fails closed as a deny decision
 			return broker.Decision{Kind: broker.DecisionDeny, Reasons: []string{"obligation_conflict"}}, nil
 		}
 	}

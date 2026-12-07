@@ -10,7 +10,7 @@ import (
 	"time"
 	"uuid"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/otel"
@@ -32,7 +32,11 @@ type artifact struct {
 	Expires   time.Time `json:"expires"`
 }
 
-var outputBytes, _ = otel.Meter("airlock/ingress").Int64Histogram("airlock.response.bytes")
+var outputBytes, _ = otel.Meter("airlock").Int64Histogram(
+	"airlock.response.bytes",
+	metric.WithUnit("By"),
+	metric.WithDescription("Tool response size before and after artifact shaping"),
+)
 
 // artifactOwner identifies who may read an artifact back: the principal
 // without the presentation-only console URL.
@@ -72,7 +76,7 @@ func (s *Server) saveArtifact(ctx context.Context, p broker.Principal, tool stri
 	if err != nil || len(raw) > 1<<20 {
 		return "", false
 	}
-	if err := s.Sessions.SaveArtifact(ctx, id, a.Owner, raw); err != nil {
+	if err := s.sessions().SaveArtifact(ctx, id, a.Owner, raw); err != nil {
 		return "", false
 	}
 	return id, true
@@ -96,7 +100,7 @@ func (s *Server) queryArtifact(ctx context.Context, request *mcp.CallToolRequest
 		p.SessionID = request.Session.ID()
 	}
 	var a artifact
-	if raw, err := s.Sessions.LoadArtifact(ctx, in.ID, artifactOwner(p)); err != nil || json.Unmarshal(raw, &a) != nil {
+	if raw, err := s.sessions().LoadArtifact(ctx, in.ID, artifactOwner(p)); err != nil || json.Unmarshal(raw, &a) != nil {
 		return toolError("artifact expired or unavailable")
 	}
 	if p.EphemeralSession || a.Owner != artifactOwner(p) || time.Now().After(a.Expires) || a.Version != s.artifactVersion() {
@@ -168,15 +172,9 @@ func (s *Server) shapeResult(
 	// Projection is applied to the sanitized object, preserving the egress envelope.
 	fields := s.projectionFields(name)
 	if len(fields) > 0 {
-		object, ok := data.(map[string]any)
+		projected, ok := projectFields(data, fields)
 		if !ok {
 			return toolResult(result)
-		}
-		projected := map[string]any{}
-		for _, field := range fields {
-			if value, ok := object[field]; ok {
-				projected[field] = value
-			}
 		}
 		data = projected
 	}
@@ -197,58 +195,82 @@ func (s *Server) shapeResult(
 		encoded, _ = json.Marshal(rows[:limit])
 	}
 	if spill {
-		p := s.sessionPrincipal(request)
-		if p.SessionID == "" && request.Session != nil {
-			p.SessionID = request.Session.ID()
-		}
-		arguments := []byte(request.Params.Arguments)
-		if request.Params.Name == CallToolTool {
-			_, arguments, _ = unwrapCall(arguments)
-		}
-		id, saved := s.saveArtifact(ctx, p, name, arguments, data)
-		preview := any(nil)
-		total := 0
-		if text, ok := data.(string); ok {
-			runes := []rune(text)
-			total = len(runes)
-			preview = string(runes[:min(512, len(runes))])
-		}
-		if rows, ok := data.([]any); ok {
-			total = len(rows)
-			count := min(5, total)
-			if limit > 0 {
-				count = min(count, limit)
-			}
-			for count > 0 {
-				candidate, _ := json.Marshal(rows[:count])
-				if len(candidate) <= 4096 {
-					preview = rows[:count]
-					break
-				}
-				count--
-			}
-		}
-		if object, ok := data.(map[string]any); ok {
-			total = len(object)
-			preview = previewObject(object)
-		}
-		if rows, ok := data.([]any); ok && preview == nil && len(rows) > 0 {
-			if object, ok := rows[0].(map[string]any); ok {
-				preview = []any{previewObject(object)}
-			}
-		}
-		summary := map[string]any{"preview": preview, "total": total, "truncated": true}
-		if saved {
-			summary["artifact_id"] = id
-		} else {
-			summary["hint"] = "temporary result unavailable; narrow the original query"
-		}
-		encoded, _ = json.Marshal(summary)
+		encoded = s.spillArtifactSummary(ctx, request, name, data, limit)
 		out["truncated"] = true
 	}
 	out["data"] = string(encoded)
 	outputBytes.Record(ctx, int64(len(encoded)), metric.WithAttributes(attribute.String("phase", "returned")))
 	return jsonToolResult(out, false)
+}
+
+func projectFields(data any, fields []string) (any, bool) {
+	object, ok := data.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	projected := make(map[string]any, len(fields))
+	for _, field := range fields {
+		if value, ok := object[field]; ok {
+			projected[field] = value
+		}
+	}
+	return projected, true
+}
+
+func (s *Server) spillArtifactSummary(ctx context.Context, request *mcp.CallToolRequest, name string, data any, limit int) []byte {
+	p := s.sessionPrincipal(request)
+	if p.SessionID == "" && request.Session != nil {
+		p.SessionID = request.Session.ID()
+	}
+	arguments := []byte(request.Params.Arguments)
+	if request.Params.Name == CallToolTool {
+		_, arguments, _ = unwrapCall(arguments)
+	}
+	id, saved := s.saveArtifact(ctx, p, name, arguments, data)
+	preview, total := buildArtifactPreview(data, limit)
+	summary := map[string]any{"preview": preview, "total": total, "truncated": true}
+	if saved {
+		summary["artifact_id"] = id
+	} else {
+		summary["hint"] = "temporary result unavailable; narrow the original query"
+	}
+	encoded, _ := json.Marshal(summary)
+	return encoded
+}
+
+func buildArtifactPreview(data any, limit int) (any, int) {
+	switch v := data.(type) {
+	case string:
+		runes := []rune(v)
+		return string(runes[:min(512, len(runes))]), len(runes)
+	case []any:
+		preview := previewArray(v, limit)
+		if preview == nil && len(v) > 0 {
+			if object, ok := v[0].(map[string]any); ok {
+				preview = []any{previewObject(object)}
+			}
+		}
+		return preview, len(v)
+	case map[string]any:
+		return previewObject(v), len(v)
+	default:
+		return nil, 0
+	}
+}
+
+func previewArray(rows []any, limit int) any {
+	count := min(5, len(rows))
+	if limit > 0 {
+		count = min(count, limit)
+	}
+	for count > 0 {
+		candidate, _ := json.Marshal(rows[:count])
+		if len(candidate) <= 4096 {
+			return rows[:count]
+		}
+		count--
+	}
+	return nil
 }
 
 func previewObject(object map[string]any) map[string]any {

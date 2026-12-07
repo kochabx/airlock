@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"airlock/internal/audit"
-	"airlock/internal/controlplane"
-	"airlock/internal/storage/accounts"
-	"airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/storage/accounts"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
 func TestSessionKey(t *testing.T) {

@@ -3,17 +3,19 @@ package cmd
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 
-	"airlock/internal/app"
-	"airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/app"
+	"github.com/kochabx/airlock/internal/controlplane"
 
 	"github.com/spf13/cobra"
 )
@@ -91,7 +93,16 @@ func devUpstreams(httpSpecs, stdioSpecs []string) (map[string]controlplane.Upstr
 	for _, spec := range stdioSpecs {
 		if err := add(spec, func(line string) (controlplane.Upstream, error) {
 			fields := strings.Fields(line)
-			return controlplane.Upstream{Transport: "stdio", Command: fields[0], Args: fields[1:]}, nil
+			if len(fields) == 0 {
+				return controlplane.Upstream{}, errors.New("--stdio needs a command")
+			}
+			// Resolve now: a typo fails here with a clear message instead of
+			// as an upstream that never starts.
+			command, err := exec.LookPath(fields[0])
+			if err != nil {
+				return controlplane.Upstream{}, fmt.Errorf("--stdio %q: %w", fields[0], err)
+			}
+			return controlplane.Upstream{Transport: "stdio", Command: command, Args: fields[1:]}, nil
 		}); err != nil {
 			return nil, err
 		}

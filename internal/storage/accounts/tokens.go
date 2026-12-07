@@ -8,11 +8,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 	"uuid"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // MaxTokenTTL caps API token lifetimes; zero means no expiry.
@@ -73,9 +74,12 @@ func (s *Store) IssueToken(ctx context.Context, owner, name string, ttl time.Dur
 	return t, secret, nil
 }
 
+//nolint:gosec // G101: SQL column list, not a credential
 const tokenColumns = `id, owner, name, expires_unix, last_used_unix, revoked_unix, created_unix`
 
 // tokenOwnerColumns reads a token and its owner's account in one row.
+//
+//nolint:gosec // G101: SQL column list, not a credential
 const tokenOwnerColumns = `t.id, t.owner, t.name, t.expires_unix, t.last_used_unix, t.revoked_unix, t.created_unix,
 	u.username, u.source, u.kind, u.password_hash, u.totp_secret, u.profile, u.disabled, u.must_change,
 	u.generation, u.created_unix, u.updated_unix, u.deleted`
@@ -123,9 +127,10 @@ func scanToken(sc scanner) (Token, error) {
 func (s *Store) Tokens(ctx context.Context, owner string) ([]Token, error) {
 	ctx, cancel := ctxTimeout(ctx)
 	defer cancel()
-	query, args := `SELECT `+tokenColumns+` FROM airlock_api_tokens ORDER BY created_unix DESC`, []any{}
+	limit := " LIMIT " + strconv.Itoa(MaxList)
+	query, args := `SELECT `+tokenColumns+` FROM airlock_api_tokens ORDER BY created_unix DESC`+limit, []any{}
 	if owner != "" {
-		query = `SELECT ` + tokenColumns + ` FROM airlock_api_tokens WHERE owner = $1 ORDER BY created_unix DESC`
+		query = `SELECT ` + tokenColumns + ` FROM airlock_api_tokens WHERE owner = $1 ORDER BY created_unix DESC` + limit
 		args = append(args, owner)
 	}
 	rows, err := s.db.QueryContext(ctx, s.db.Rebind(query), args...)

@@ -3,17 +3,18 @@ package app
 import (
 	"context"
 	"os"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
-	"airlock/internal/broker"
-	"airlock/internal/broker/plans"
-	"airlock/internal/controlplane"
-	"airlock/internal/plugin"
-	"airlock/internal/policy"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/plans"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/plugin"
+	"github.com/kochabx/airlock/internal/policy"
 )
 
 // Policy assembly: OPA bundle, plugin policies and policy metrics.
@@ -36,10 +37,22 @@ func (gw *Gateway) registerGauges() error {
 	if err != nil {
 		return err
 	}
+	var (
+		mu          sync.Mutex
+		cachedAt    time.Time
+		cachedCount int64
+	)
 	registration, err := meter.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
-		if plans, err := gw.Plans.List(ctx, plans.Filter{State: plans.Unknown, Limit: 200}); err == nil {
-			o.ObserveInt64(unknown, int64(len(plans)))
+		mu.Lock()
+		if time.Since(cachedAt) >= 5*time.Second || cachedAt.IsZero() {
+			if list, err := gw.Plans.List(ctx, plans.Filter{State: plans.Unknown, Limit: 200}); err == nil {
+				cachedCount = int64(len(list))
+				cachedAt = time.Now()
+			}
 		}
+		count := cachedCount
+		mu.Unlock()
+		o.ObserveInt64(unknown, count)
 		for name, source := range gw.rt().downstreams {
 			states := map[broker.BreakerState]int64{broker.CircuitClosed: 0, broker.CircuitHalfOpen: 1, broker.CircuitOpen: 2}
 			value := states[source.Breaker().State()]
@@ -93,5 +106,6 @@ func (gw *Gateway) setupPolicy(ctx context.Context, plugins []plugin.Loaded) err
 		ShadowDir: gw.cfg.Policy.ShadowDir, DecodeData: controlplane.Decode,
 		Poll: time.Duration(gw.cfg.Policy.PollSeconds) * time.Second, Logger: gw.logger,
 	}
+	gw.stops = append(gw.stops, gw.loader.Close)
 	return gw.loader.Load(ctx)
 }

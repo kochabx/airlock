@@ -2,14 +2,15 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"airlock/internal/audit"
-	"airlock/internal/ingress"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/ingress"
 )
 
 func TestAuditSearcherReturnsNewestMatches(t *testing.T) {
@@ -33,7 +34,7 @@ func TestAuditSearcherReturnsNewestMatches(t *testing.T) {
 	if got, _ := search(t.Context(), ingress.AuditQuery{TraceID: "other", Limit: 10}); len(got) != 1 {
 		t.Fatalf("trace lookup: %v", got)
 	}
-	if _, err := AuditSearcher(nil, "")(t.Context(), ingress.AuditQuery{}); err != ingress.ErrAuditUnsearchable {
+	if _, err := AuditSearcher(nil, "")(t.Context(), ingress.AuditQuery{}); !errors.Is(err, ingress.ErrAuditUnsearchable) {
 		t.Fatalf("no audit file: %v", err)
 	}
 }

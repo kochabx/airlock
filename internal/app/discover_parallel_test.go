@@ -1,9 +1,9 @@
 package app
 
 import (
-	"airlock/internal/storage/reviews"
-	"airlock/internal/storage/sqldb"
 	"context"
+	"github.com/kochabx/airlock/internal/storage/reviews"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
 	"io"
 	"log/slog"
 	"net/http"
@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/controlplane"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )

@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 
-	"airlock/internal/storage/seal"
-	"airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/storage/seal"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
 func newStore(t *testing.T, sealer *seal.Sealer) *Store {
@@ -314,5 +314,20 @@ func TestLastAdminProtected(t *testing.T) {
 	}
 	if err := s.Delete(t.Context(), "admin2"); !errors.Is(err, broker.ErrLastAdmin) {
 		t.Fatalf("delete remaining last admin: %v", err)
+	}
+}
+
+func TestCreateUserDisabledAtomically(t *testing.T) {
+	s := newStore(t, nil)
+	u, temp, err := s.CreateUser(t.Context(), "dora", Profile{Roles: []string{"viewer"}}, true)
+	if err != nil || temp == "" {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if !u.Disabled {
+		t.Fatal("returned user is not disabled")
+	}
+	got, err := s.Get(t.Context(), "dora")
+	if err != nil || !got.Disabled {
+		t.Fatalf("stored user disabled = %v, err %v", got.Disabled, err)
 	}
 }

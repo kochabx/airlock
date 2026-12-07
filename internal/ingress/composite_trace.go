@@ -5,7 +5,7 @@ import (
 	"slices"
 	"sync"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // isMetaTool reports the gateway's own tools that never reach the pipeline.

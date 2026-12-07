@@ -1,6 +1,6 @@
 package controlplane
 
-import "airlock/internal/broker"
+import "github.com/kochabx/airlock/internal/broker"
 
 // Configuration model: the types airlock.yaml, upstreams.yaml and
 // exports.yaml decode into. Loading lives in load.go, cross-field checks in

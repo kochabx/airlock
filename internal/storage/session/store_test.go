@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"

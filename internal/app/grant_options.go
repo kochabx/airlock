@@ -4,8 +4,8 @@ import (
 	"slices"
 	"strings"
 
-	"airlock/internal/broker"
-	"airlock/internal/ingress"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/ingress"
 )
 
 // grantOptions derives what principal may ask for in a JIT window from the

@@ -1,7 +1,6 @@
 package auditstore
 
 import (
-	"airlock/internal/broker"
 	"context"
 	"encoding/json/v2"
 	"slices"
@@ -9,8 +8,19 @@ import (
 	"strings"
 	"time"
 
-	"airlock/internal/storage/schema"
-	"airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/storage/schema"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
+)
+
+const (
+	// queryTimeout bounds one write or search.
+	queryTimeout = 10 * time.Second
+	// sweepTimeout bounds one pruning batch.
+	sweepTimeout = 30 * time.Second
+	// pruneBatch rows go per DELETE, so retention never holds a long lock
+	// or one huge transaction.
+	pruneBatch = 5000
 )
 
 // Store keeps audit events in the shared database so the console can
@@ -32,6 +42,8 @@ func (s *Store) Write(ctx context.Context, event broker.AuditEvent) error {
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
 	_, err = s.db.ExecContext(ctx, s.db.Rebind(
 		`INSERT INTO airlock_audit (time_ns, trace_id, tool, principal, result, plan_id, document)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)`),
@@ -78,6 +90,8 @@ func (s *Store) Search(ctx context.Context, q broker.AuditQuery) ([]broker.Audit
 		limit = MaxSearch
 	}
 	query += " LIMIT " + strconv.Itoa(limit)
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
 	rows, err := s.db.QueryContext(ctx, s.db.Rebind(query), args...)
 	if err != nil {
 		return nil, err
@@ -102,9 +116,32 @@ func (s *Store) Search(ctx context.Context, q broker.AuditQuery) ([]broker.Audit
 	return out, nil
 }
 
-// Prune deletes events older than before and reports how many went.
+// Prune deletes events older than before, pruneBatch rows at a time, and
+// reports how many went.
 func (s *Store) Prune(ctx context.Context, before time.Time) (int64, error) {
-	result, err := s.db.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_audit WHERE time_ns < $1`), before.UnixNano())
+	key := "rowid"
+	if s.db.Postgres() {
+		key = "id"
+	}
+	query := s.db.Rebind(`DELETE FROM airlock_audit WHERE ` + key + ` IN (SELECT ` + key +
+		` FROM airlock_audit WHERE time_ns < $1 LIMIT ` + strconv.Itoa(pruneBatch) + `)`)
+	var total int64
+	for {
+		n, err := s.pruneOnce(ctx, query, before)
+		total += n
+		if err != nil || n < pruneBatch {
+			return total, err
+		}
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+	}
+}
+
+func (s *Store) pruneOnce(ctx context.Context, query string, before time.Time) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, sweepTimeout)
+	defer cancel()
+	result, err := s.db.ExecContext(ctx, query, before.UnixNano())
 	if err != nil {
 		return 0, err
 	}

@@ -3,11 +3,11 @@ package app
 import (
 	"context"
 
-	"airlock/internal/broker"
-	"airlock/internal/canonicalizer"
-	"airlock/internal/connector"
-	"airlock/internal/controlplane"
-	"airlock/internal/egress"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/canonicalizer"
+	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/egress"
 )
 
 // callControls are the reloadable call controls of one runtime: the asset
@@ -18,6 +18,8 @@ type callControls struct {
 	egress    egress.Processor
 	quota     broker.Middleware
 	loop      broker.Middleware
+	// agentLoop is the agent loop guard (a pass-through when it is off).
+	agentLoop broker.Middleware
 	canonical broker.Middleware
 	egressMW  broker.Middleware
 }
@@ -45,8 +47,10 @@ func (gw *Gateway) newControls(cfg controlplane.Config) (*callControls, error) {
 		Tuning:  tuning,
 	}
 	repeatLimit := cfg.Limits.RepeatFailureLimit
-	if gw.cfg.Agent.Calls.LoopGuard {
+	agentLoop := broker.Middleware(func(next broker.Handler) broker.Handler { return next })
+	if cfg.Agent.Calls.LoopGuard {
 		repeatLimit = 0 // the agent loop guard counts repeated failures
+		agentLoop = (&connector.AgentLoop{Traces: gw.store.LoopTraces, Limit: cfg.Limits.RepeatFailureLimit}).Middleware()
 	}
 	return &callControls{
 		assetEnvs: inventory.Environments(),
@@ -60,6 +64,7 @@ func (gw *Gateway) newControls(cfg controlplane.Config) (*callControls, error) {
 			MaxCallsPerSession: cfg.Limits.MaxCallsPerSession,
 			RepeatFailureLimit: repeatLimit,
 		}),
+		agentLoop: agentLoop,
 		canonical: canonicalizer.Middleware(canonicalizer.Canonicalizer{Inventory: inventory}),
 		egressMW:  egress.Middleware(processor),
 	}, nil

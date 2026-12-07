@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/controlplane"
-	"airlock/internal/storage/sqldb"
 	"github.com/alicebob/miniredis/v2"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 

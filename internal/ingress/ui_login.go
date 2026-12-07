@@ -1,6 +1,7 @@
 package ingress
 
 import (
+	"bytes"
 	"context"
 	"encoding/base32"
 	"errors"
@@ -9,7 +10,7 @@ import (
 	"time"
 	"uuid"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/time/rate"
@@ -113,7 +114,7 @@ func (a *UIAuth) setup(c *gin.Context) {
 		problem(c, http.StatusForbidden, "setup_token_invalid", "setup token does not match the one in the gateway log")
 		return
 	}
-	if !broker.ValidUsername(body.Username) || len(body.Password) < broker.MinPassword {
+	if !broker.ValidUsername(body.Username) || !passwordBytesOK(body.Password) {
 		problem(c, http.StatusBadRequest, "invalid_request", "username or password does not meet the rules")
 		return
 	}
@@ -136,7 +137,7 @@ func (a *UIAuth) setup(c *gin.Context) {
 		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"next": nextEnroll})
+	writeJSON(c, http.StatusOK, gin.H{"next": nextEnroll})
 }
 
 // password is the local first factor.
@@ -170,7 +171,7 @@ func (a *UIAuth) password(c *gin.Context) {
 		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"next": next(s, u)})
+	writeJSON(c, http.StatusOK, gin.H{"next": next(s, u)})
 }
 
 // changePassword replaces a temporary password during sign-in, or the
@@ -206,8 +207,8 @@ func (a *UIAuth) changePassword(c *gin.Context) {
 		problem(c, http.StatusConflict, "conflict", "no password change is due")
 		return
 	}
-	if len(body.Password) < broker.MinPassword {
-		problem(c, http.StatusBadRequest, "invalid_request", "the password needs at least 10 characters")
+	if !passwordBytesOK(body.Password) {
+		problem(c, http.StatusBadRequest, "invalid_request", "the password needs 10 to 72 bytes")
 		return
 	}
 	if body.Password == body.Current {
@@ -232,7 +233,7 @@ func (a *UIAuth) changePassword(c *gin.Context) {
 	if s.Stage == stagePending {
 		out["next"] = next(s, u)
 	}
-	c.JSON(http.StatusOK, out)
+	writeJSON(c, http.StatusOK, out)
 }
 
 // enroll offers a new TOTP key to a pending session without one. The key
@@ -253,17 +254,22 @@ func (a *UIAuth) enroll(c *gin.Context) {
 		problemTOTPUnavailable(c)
 		return
 	}
-	offer, err := a.NewTOTP(u.Username)
+	// A repeated request (a double-rendered page, a second tab, a reload)
+	// gets the key this session was already offered, so the code the user's
+	// app shows always matches the key that will be confirmed.
+	offer, err := a.NewTOTP(u.Username, s.Enroll)
 	if err != nil {
 		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
 		return
 	}
 	key := offer.Key
-	if err := a.issue(c, u, s.Method, stagePending, key, s.NotAfter); err != nil {
-		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
-		return
+	if !bytes.Equal(key, s.Enroll) {
+		if err := a.issue(c, u, s.Method, stagePending, key, s.NotAfter); err != nil {
+			problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+			return
+		}
 	}
-	c.JSON(http.StatusOK, gin.H{
+	writeJSON(c, http.StatusOK, gin.H{
 		"secret": base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(key),
 		"uri":    offer.URI, "qr": offer.QR, "account": u.Username,
 	})
@@ -326,5 +332,14 @@ func (a *UIAuth) verifyTOTP(c *gin.Context) {
 		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"username": u.Username, "roles": u.Roles})
+	writeJSON(c, http.StatusOK, gin.H{"username": u.Username, "roles": u.Roles})
+}
+
+// maxPasswordBytes is bcrypt's input limit. The binding tag counts runes,
+// so a multi-byte password could pass it and be truncated by bcrypt.
+const maxPasswordBytes = 72
+
+// passwordBytesOK checks a new password's length in UTF-8 bytes.
+func passwordBytesOK(p string) bool {
+	return len(p) >= broker.MinPassword && len(p) <= maxPasswordBytes
 }

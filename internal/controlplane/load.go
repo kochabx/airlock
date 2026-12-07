@@ -196,7 +196,7 @@ func relative(base, path string) string {
 // Files lists every file the configuration was assembled from.
 func (c Config) Files() []string {
 	files := []string{c.Path}
-	for _, f := range []string{c.UpstreamsFile, c.ExportsFile} {
+	for _, f := range []string{c.UpstreamsFile, c.ExportsFile, c.RegistryFile} {
 		if f != "" {
 			files = append(files, f)
 		}

@@ -14,10 +14,10 @@ import (
 	"strings"
 	"testing"
 
-	"airlock/internal/a2a"
-	"airlock/internal/audit"
-	"airlock/internal/controlplane"
-	"airlock/internal/ingress"
+	"github.com/kochabx/airlock/internal/a2a"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/ingress"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -179,16 +179,14 @@ llm:
 	}
 	t.Cleanup(func() { _ = gw.Close() })
 
-	a2aGW, err := newA2AGateway(context.Background(), cfg, gw, gw.Audit, slog.New(slog.DiscardHandler))
+	protos, err := gw.startProtocols(protocolEnv{
+		ctx: context.Background(), sink: gw.Audit, logger: slog.New(slog.DiscardHandler),
+	}, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	a2aGW, llmProxy := protos.a2a, protos.llm
 	a2aGW.CheckCards(context.Background())
-
-	llmProxy, err := newLLMProxy(cfg, gw, gw.Audit, slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	tok := "alice-test-token"
 	h := ingress.HTTP{

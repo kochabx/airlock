@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/controlplane"
 )
 
 // TestRecoverAccount: the CLI recovery resets a local user's password or

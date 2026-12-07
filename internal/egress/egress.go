@@ -11,20 +11,18 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 const (
 	defaultMaxBytes = 65536
 	defaultMaxLines = 200
-	// Overlap keeps the end of each streamed chunk until the next one arrives,
-	// so a secret split across chunks is still seen whole.
-	Overlap = 512
 )
 
 func jsonUnmarshal(text string, out *any) error { return json.Unmarshal([]byte(text), out) }
@@ -153,10 +151,17 @@ func mergeSignals(a, b []string) []string {
 }
 
 func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.Result) (*broker.Result, error) {
-	// Structured data is encoded once, for the size metric and redaction.
+	// Structured data that is already generic JSON (maps, slices, strings,
+	// numbers) is redacted as values; anything else is encoded and decoded
+	// once to reach that form. It is encoded at most once for the metric.
 	var encoded string
 	var encodeErr error
-	if raw.Data != nil && (p.Observe || !raw.Trusted) {
+	var generic any
+	isGeneric := false
+	if raw.Data != nil && !raw.Trusted {
+		generic, isGeneric = sanitizedCopy(raw.Data)
+	}
+	if raw.Data != nil && (p.Observe || (!raw.Trusted && !isGeneric)) {
 		encoded, encodeErr = jsonMarshal(raw.Data)
 	}
 	if p.Observe {
@@ -197,10 +202,18 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 	if raw.Data != nil {
 		// Structured data that cannot be encoded is withheld, never passed
 		// on unredacted or silently dropped.
-		if encodeErr != nil {
-			return nil, broker.Reject(broker.OutcomeDownstreamError, "tool response could not be encoded for redaction")
+		if isGeneric {
+			out, err := jsonMarshal(s.value(generic))
+			if err != nil {
+				return nil, broker.Reject(broker.OutcomeDownstreamError, "tool response could not be encoded for redaction")
+			}
+			parts = append(parts, out)
+		} else {
+			if encodeErr != nil {
+				return nil, broker.Reject(broker.OutcomeDownstreamError, "tool response could not be encoded for redaction")
+			}
+			parts = append(parts, s.document(sanitize(encoded)))
 		}
-		parts = append(parts, s.document(sanitize(encoded)))
 	}
 	for _, text := range raw.Content {
 		var cut bool
@@ -304,7 +317,7 @@ func headTail(text string, window int) (string, bool) {
 	case i >= 0:
 		tail = tail[i+1:]
 	case j >= 0:
-		tail = tail[j+1:]
+		tail = tail[afterRune(tail, j):]
 	default:
 		tail = ""
 	}
@@ -313,48 +326,43 @@ func headTail(text string, window int) (string, bool) {
 	) + " bytes omitted before redaction] ...\n" + tail, true
 }
 
-// Stream redacts text that arrives in chunks. It holds back at least
-// Overlap bytes and cuts only at a line break (else whitespace), never
-// inside an open PEM block, so no secret is split between chunks.
-type Stream struct {
-	redact  func(string) string
-	pending string
+// sanitizedCopy deep-copies generic JSON data (what a decoder produces)
+// with every key and string sanitized, so redaction can rewrite it in place
+// without touching the caller's value. ok is false for any other type.
+func sanitizedCopy(v any) (any, bool) {
+	switch v := v.(type) {
+	case nil, bool, float64, int, int64:
+		return v, true
+	case string:
+		return sanitize(v), true
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for key, item := range v {
+			c, ok := sanitizedCopy(item)
+			if !ok {
+				return nil, false
+			}
+			out[sanitize(key)] = c
+		}
+		return out, true
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			c, ok := sanitizedCopy(item)
+			if !ok {
+				return nil, false
+			}
+			out[i] = c
+		}
+		return out, true
+	}
+	return nil, false
 }
 
-func NewStream(redact func(string) string) *Stream { return &Stream{redact: redact} }
-
-// maxStreamHold bounds how much a Stream holds back looking for a safe cut.
-const maxStreamHold = 64 * Overlap
-
-// Write returns the redacted text that is safe to emit so far.
-func (s *Stream) Write(chunk string) string {
-	s.pending += sanitize(chunk)
-	if len(s.pending) <= Overlap {
-		return ""
-	}
-	limit := len(s.pending) - Overlap
-	// Never cut inside a PEM block: when the last block that starts before
-	// the cut point ends after it (or not yet), cut before the block.
-	if begin := strings.LastIndex(s.pending[:limit], "-----BEGIN "); begin >= 0 && pemEnd(s.pending, begin) > limit {
-		limit = begin
-	}
-	cut := strings.LastIndexByte(s.pending[:limit], '\n')
-	if cut <= 0 {
-		cut = strings.LastIndexFunc(s.pending[:limit], unicode.IsSpace)
-	}
-	if cut <= 0 {
-		// No safe boundary yet; hold the data unless it grows unbounded,
-		// then redact everything held as one piece rather than split it.
-		if len(s.pending) < maxStreamHold {
-			return ""
-		}
-		out := s.redact(s.pending)
-		s.pending = ""
-		return out
-	}
-	out := s.redact(s.pending[:cut+1])
-	s.pending = s.pending[cut+1:]
-	return out
+// afterRune is the offset just past the rune that starts at i.
+func afterRune(s string, i int) int {
+	_, width := utf8.DecodeRuneInString(s[i:])
+	return i + width
 }
 
 // pemEnd returns the offset just past the END line of the PEM block that
@@ -370,16 +378,6 @@ func pemEnd(text string, begin int) int {
 		return len(text) + 1
 	}
 	return end + closing + len("-----")
-}
-
-// Close redacts and returns whatever is still held back.
-func (s *Stream) Close() string {
-	if s.pending == "" {
-		return ""
-	}
-	out := s.redact(s.pending)
-	s.pending = ""
-	return out
 }
 
 // Middleware applies egress processing to every result.

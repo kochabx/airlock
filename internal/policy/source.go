@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kochabx/airlock/internal/broker/netguard"
 	"github.com/open-policy-agent/opa/v1/bundle"
 	"go.yaml.in/yaml/v3"
 )
@@ -60,12 +61,14 @@ func LoadDirectoryWith(dir string, decode DataDecoder) (Source, error) {
 		switch {
 		case strings.HasSuffix(name, "_test.rego"):
 		case strings.HasSuffix(name, ".rego"):
+			//nolint:gosec // G304: operator-configured policy file path
 			raw, err := os.ReadFile(path)
 			if err != nil {
 				return err
 			}
 			src.Modules[filepath.ToSlash(rel)] = string(raw)
 		case name == "data.json" || name == "data.yaml" || name == "data.yml":
+			//nolint:gosec // G304: operator-configured policy file path
 			raw, err := os.ReadFile(path)
 			if err != nil {
 				return err
@@ -174,6 +177,10 @@ type Loader struct {
 	Poll       time.Duration
 	Client     *http.Client
 	Logger     *slog.Logger
+
+	// client is built once from Client, so each poll reuses its pool.
+	clientOnce sync.Once
+	client     *http.Client
 
 	// mu serializes Load: the poll loop and Plane.OnSwap both reload.
 	mu            sync.Mutex
@@ -364,10 +371,7 @@ func bundleClient(base *http.Client) *http.Client {
 	if base != nil {
 		client = *base
 	} else {
-		client = http.Client{Timeout: bundleTimeout, Transport: &http.Transport{
-			Proxy:           http.ProxyFromEnvironment,
-			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-		}}
+		client = http.Client{Timeout: bundleTimeout, Transport: netguard.NewTransport(netguard.TransportOptions{})}
 	}
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if req.URL.Scheme != "https" || len(via) >= 3 {
@@ -380,6 +384,18 @@ func bundleClient(base *http.Client) *http.Client {
 
 // fetch downloads the bundle unless the server reports it unchanged. The
 // returned ETag is recorded only when the bundle is installed.
+func (l *Loader) httpClient() *http.Client {
+	l.clientOnce.Do(func() { l.client = bundleClient(l.Client) })
+	return l.client
+}
+
+// Close releases the bundle client's idle connections.
+func (l *Loader) Close() {
+	if l.client != nil {
+		l.client.CloseIdleConnections()
+	}
+}
+
 func (l *Loader) fetch(ctx context.Context) (Source, string, bool, error) {
 	if u, err := url.Parse(l.BundleURL); err != nil || u.Scheme != "https" {
 		return Source{}, "", false, errors.New("policy bundleUrl must be an https:// URL")
@@ -391,8 +407,7 @@ func (l *Loader) fetch(ctx context.Context) (Source, string, bool, error) {
 	if l.etag != "" {
 		req.Header.Set("If-None-Match", l.etag)
 	}
-	client := bundleClient(l.Client)
-	resp, err := client.Do(req)
+	resp, err := l.httpClient().Do(req)
 	if err != nil {
 		return Source{}, "", false, err
 	}
@@ -420,7 +435,7 @@ func (l *Loader) fetch(ctx context.Context) (Source, string, bool, error) {
 		if err != nil {
 			return Source{}, "", false, err
 		}
-		signature, err := l.get(ctx, client, sigURL)
+		signature, err := l.get(ctx, l.httpClient(), sigURL)
 		if err != nil {
 			return Source{}, "", false, fmt.Errorf("fetch ML-DSA signature: %w", err)
 		}

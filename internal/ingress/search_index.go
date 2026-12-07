@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"unicode"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 type indexedTool struct {

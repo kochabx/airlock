@@ -19,7 +19,7 @@ import (
 	"regexp"
 	"strings"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 	"net/http"
 	"os"
 	"sync"
@@ -32,11 +32,30 @@ const clickHouseTimeout = 5 * time.Second
 // Chained writes JSONL records that each carry the hash of the previous
 // record, so deleting, reordering or editing any line breaks the chain from
 // that line on. A crash between records leaves at most a truncated last line.
+//
+// On a file, Write returns only once its record is on disk. Concurrent
+// writers share one fsync (group commit): the first to need a sync runs it
+// for every record written so far, the others wait for it. A failed sync
+// fails and truncates every record it covered or that followed it.
 type Chained struct {
 	Writer io.Writer
 	mu     sync.Mutex
+	synced *sync.Cond // signalled (on mu) when a sync ends
 	prev   string
 	seq    uint64
+
+	// size is the file's length including unsynced records (read once,
+	// then tracked); durable is the synced prefix: its length, chain head
+	// and seq.
+	sizeKnown         bool
+	size, durableSize int64
+	durablePrev       string
+	durableSeq        uint64
+	// written counts appended records; syncedThrough and failedThrough are
+	// the last record a sync made durable or failed.
+	written, syncedThrough, failedThrough uint64
+	syncing                               bool
+	syncErr                               error
 }
 
 type chainRecord struct {
@@ -77,21 +96,22 @@ type chainLine struct {
 // last valid record. A broken existing chain is an error: the gateway must
 // not silently continue a tampered log.
 func OpenChain(path string) (*Chained, *os.File, error) {
+	//nolint:gosec // G304: operator-configured audit log path
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0600)
 	if err != nil {
 		return nil, nil, err
 	}
 	if err := lockFile(file); err != nil {
-		file.Close()
+		_ = file.Close()
 		return nil, nil, err
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		file.Close()
+		_ = file.Close()
 		return nil, nil, err
 	}
 	report, err := Verify(file)
 	if err != nil {
-		file.Close()
+		_ = file.Close()
 		return nil, nil, fmt.Errorf("existing audit chain is invalid: %w", err)
 	}
 	return &Chained{Writer: file, prev: report.LastHash, seq: report.Records}, file, nil
@@ -116,30 +136,89 @@ func (c *Chained) Write(_ context.Context, event Event) error {
 	}
 	line = append(line, '\n')
 	file, isFile := c.Writer.(*os.File)
-	var size int64 = -1
-	if isFile {
-		if info, err := file.Stat(); err == nil {
-			size = info.Size()
+	if !isFile {
+		n, err := c.Writer.Write(line)
+		if err == nil && n != len(line) {
+			err = io.ErrShortWrite
 		}
+		if err != nil {
+			return err
+		}
+		c.prev, c.seq = hash, seq
+		return nil
 	}
-	n, err := c.Writer.Write(line)
+	if err := c.loadSize(file); err != nil {
+		return err
+	}
+	n, err := file.Write(line)
 	if err == nil && n != len(line) {
 		err = io.ErrShortWrite
 	}
-	if err == nil && isFile {
-		// The record only counts once it is on disk.
-		err = file.Sync()
-	}
 	if err != nil {
-		if isFile && size >= 0 && n > 0 {
+		if n > 0 {
 			// Cut a partial record off, so the chain stays verifiable and
 			// the next record continues from the last complete one.
-			_ = file.Truncate(size)
+			_ = file.Truncate(c.size)
 		}
 		return err
 	}
+	c.size += int64(n)
 	c.prev, c.seq = hash, seq
+	c.written++
+	return c.awaitSync(file, c.written)
+}
+
+// loadSize reads the file's length once; afterwards it is tracked in
+// memory instead of a stat per record.
+func (c *Chained) loadSize(file *os.File) error {
+	if c.synced == nil {
+		c.synced = sync.NewCond(&c.mu)
+	}
+	if c.sizeKnown {
+		return nil
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	c.sizeKnown = true
+	c.size, c.durableSize = info.Size(), info.Size()
+	c.durablePrev, c.durableSeq = c.prev, c.seq
 	return nil
+}
+
+// awaitSync returns once record mine is on disk, running the sync itself
+// when none is in progress. Called with c.mu held.
+func (c *Chained) awaitSync(file *os.File, mine uint64) error {
+	for {
+		switch {
+		case mine <= c.failedThrough:
+			return c.syncErr
+		case mine <= c.syncedThrough:
+			return nil
+		case c.syncing:
+			c.synced.Wait()
+			continue
+		}
+		c.syncing = true
+		through, size, prev, seq := c.written, c.size, c.prev, c.seq
+		c.mu.Unlock()
+		err := file.Sync()
+		c.mu.Lock()
+		c.syncing = false
+		if err != nil {
+			// Nothing after the durable prefix counts: cut it off and
+			// fail every record written since, so the chain resumes from
+			// the last record known to be on disk.
+			_ = file.Truncate(c.durableSize)
+			c.size, c.prev, c.seq = c.durableSize, c.durablePrev, c.durableSeq
+			c.failedThrough, c.syncErr = c.written, err
+		} else {
+			c.syncedThrough = through
+			c.durableSize, c.durablePrev, c.durableSeq = size, prev, seq
+		}
+		c.synced.Broadcast()
+	}
 }
 
 // VerifyReport summarizes a verified chain.
@@ -278,6 +357,7 @@ func OpenForensic(privateKey string, line []byte) (string, []byte, error) {
 	if err != nil {
 		return "", nil, errors.New("forensics private key must be base64")
 	}
+	defer clear(raw) // private key bytes, on every return path
 	private, err := forensicsKEM().NewPrivateKey(raw)
 	if err != nil {
 		return "", nil, err
@@ -294,7 +374,6 @@ func OpenForensic(privateKey string, line []byte) (string, []byte, error) {
 		return record["trace_id"], nil, err
 	}
 	plain, err := hpke.Open(private, hpke.HKDFSHA256(), hpke.AES256GCM(), forensicsInfo(record["trace_id"]), sealed)
-	clear(raw) // private key bytes
 	return record["trace_id"], plain, err
 }
 
@@ -444,7 +523,8 @@ type tcpSyslog struct {
 }
 
 func (t *tcpSyslog) dial() error {
-	conn, err := net.DialTimeout("tcp", t.address, syslogWriteTimeout)
+	dialer := net.Dialer{Timeout: syslogWriteTimeout}
+	conn, err := dialer.DialContext(context.Background(), "tcp", t.address)
 	if err != nil {
 		return err
 	}

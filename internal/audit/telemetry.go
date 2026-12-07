@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.opentelemetry.io/otel"
@@ -67,6 +67,11 @@ func StartTelemetry(ctx context.Context, opts TelemetryOptions) (func(context.Co
 	}
 	measuring := sdkmetric.NewMeterProvider(append(readers, sdkmetric.WithResource(res))...)
 	otel.SetMeterProvider(measuring)
+	// Zero-initialize unlabeled security counters so Prometheus increase()
+	// alerts do not miss the first event after process startup.
+	initSecurity := newSecurityMetrics(measuring.Meter("airlock"))
+	initSecurity.breakGlass.Add(ctx, 0)
+	initSecurity.writeFailures.Add(ctx, 0)
 	shutdowns = append(shutdowns, measuring.Shutdown)
 	return func(ctx context.Context) error {
 		var errs []error
@@ -88,7 +93,10 @@ type securityMetrics struct {
 }
 
 var security = sync.OnceValue(func() securityMetrics {
-	meter := otel.Meter("airlock")
+	return newSecurityMetrics(otel.Meter("airlock"))
+})
+
+func newSecurityMetrics(meter metric.Meter) securityMetrics {
 	events, _ := meter.Int64Counter(
 		"airlock.audit.events",
 		metric.WithDescription("Audit events by result and decision"),
@@ -118,7 +126,7 @@ var security = sync.OnceValue(func() securityMetrics {
 		injection:     injection,
 		tokens:        tokens,
 	}
-})
+}
 
 // MetricsSink counts every audit event it passes through, so denials,
 // paused tools and break-glass approvals show up as metrics.

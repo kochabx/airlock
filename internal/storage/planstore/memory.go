@@ -9,8 +9,8 @@ import (
 	"time"
 	"uuid"
 
-	"airlock/internal/broker"
-	"airlock/internal/broker/plans"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/plans"
 )
 
 type Memory struct {

@@ -12,13 +12,13 @@ import (
 // start and stop together: if either fails, both shut down.
 func (h HTTP) Listen(ctx context.Context, addr string) error {
 	if h.AdminListen == "" {
-		return serve(ctx, newServer(addr, h.Handler()))
+		return serve(ctx, h.endStreamsOnShutdown(newServer(addr, h.Handler())))
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	servers := []*http.Server{
 		newServer(addr, h.DataHandler()),
-		newServer(h.AdminListen, h.ManagementHandler()),
+		h.endStreamsOnShutdown(newServer(h.AdminListen, h.ManagementHandler())),
 	}
 	errs := make(chan error, len(servers))
 	for _, server := range servers {
@@ -33,6 +33,16 @@ func (h HTTP) Listen(ctx context.Context, addr string) error {
 		all = append(all, <-errs)
 	}
 	return errors.Join(all...)
+}
+
+// endStreamsOnShutdown ends the console's event streams when server starts
+// shutting down; they never go idle, so Shutdown would otherwise wait out
+// its whole grace period and then cut them.
+func (h *HTTP) endStreamsOnShutdown(server *http.Server) *http.Server {
+	if h.Pending != nil {
+		server.RegisterOnShutdown(h.Pending.Shutdown)
+	}
+	return server
 }
 
 func newServer(addr string, handler http.Handler) *http.Server {

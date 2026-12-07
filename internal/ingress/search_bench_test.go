@@ -1,9 +1,9 @@
 package ingress
 
 import (
-	"airlock/internal/broker"
-	"airlock/internal/exports"
 	"fmt"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/exports"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"strings"
 	"testing"

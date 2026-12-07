@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/audit"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )

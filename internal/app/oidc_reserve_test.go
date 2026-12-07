@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"airlock/internal/broker"
-	"airlock/internal/storage/accounts"
-	"airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/storage/accounts"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
 type fixedAuthN struct{ subject string }

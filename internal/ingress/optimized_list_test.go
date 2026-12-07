@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"airlock/internal/broker"
-	"airlock/internal/exports"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/exports"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )

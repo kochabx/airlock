@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/approval"
-	"airlock/internal/audit"
-	"airlock/internal/broker"
-	"airlock/internal/storage/accounts"
-	"airlock/internal/storage/planstore"
+	"github.com/kochabx/airlock/internal/approval"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/storage/accounts"
+	"github.com/kochabx/airlock/internal/storage/planstore"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -145,7 +145,7 @@ func newSSO(t *testing.T) *ssoFixture {
 		AdminAuth: Chain{Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}}, oidc},
 		Requester: Chain{Tokens{"rev-token": {Subject: "bob"}}, oidc},
 		Admin:     fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans: approval.Desk{Store: planstore.NewMemory()}, Audit: &audit.JSONL{Writer: io.Discard},
+		Plans: approval.Desk{Store: planstore.NewMemory(), TOTP: approval.InsecureAcceptAnyTOTP()}, Audit: &audit.JSONL{Writer: io.Discard},
 		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: true, UIAuth: f.auth, Directory: f.store, APITokens: f.store, Security: f.store,
 	}.Handler()
 	return f

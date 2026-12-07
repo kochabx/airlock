@@ -12,11 +12,11 @@ import (
 	"strings"
 	"testing"
 
-	"airlock/internal/approval"
-	"airlock/internal/audit"
-	"airlock/internal/broker"
-	"airlock/internal/oauth"
-	"airlock/internal/storage/planstore"
+	"github.com/kochabx/airlock/internal/approval"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/oauth"
+	"github.com/kochabx/airlock/internal/storage/planstore"
 
 	"github.com/gin-gonic/gin"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -149,29 +149,32 @@ func TestOpenAPICoversRoutes(t *testing.T) {
 		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{broker.RoleApprover}}},
 		AdminAuth: Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}},
 		Admin:     fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans: approval.Desk{Store: planstore.NewMemory()}, Grants: fakeGrants{}, Exports: fakeExports{},
+		Plans: approval.Desk{Store: planstore.NewMemory(), TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: fakeGrants{}, Exports: fakeExports{}, Pending: &broker.PendingHub{},
 		Audit: &audit.JSONL{Writer: io.Discard}, UI: true,
 		AuditSearch: func(context.Context, AuditQuery) ([]broker.AuditEvent, error) { return nil, nil },
 		Registry:    func(context.Context, broker.Principal) (RegistryView, error) { return RegistryView{}, nil },
 		OAuth:       &oauth.Server{},
 		Resource:    &ProtectedResource{Resource: "https://airlock.example/mcp", AuthorizationServers: []string{"https://idp.example"}},
+		A2A:         http.NotFoundHandler(),
+		LLM:         http.NotFoundHandler(),
 	}
 	engine, ok := handler.Handler().(*gin.Engine)
 	if !ok {
 		t.Fatal("Handler is not a gin engine")
 	}
-	param := regexp.MustCompile(`:([a-z]+)`)
+	param := regexp.MustCompile(`:([a-z]+)|\*([a-z]+)`)
 	served := map[string]bool{}
 	for _, r := range engine.Routes() {
 		switch r.Path {
 		case "/ui", "/ui/*file":
 			continue // the console bundle; its API is /ui/auth below
-		case "/mcp":
+		case "/mcp", "/a2a", "/a2a/*path":
 			if r.Method != http.MethodPost {
-				continue // Streamable HTTP answers every method; POST is the contract
+				continue // Streamable HTTP / A2A answer every method; POST is the contract
 			}
 		}
-		served[r.Method+" "+param.ReplaceAllString(r.Path, "{$1}")] = true
+		path := param.ReplaceAllString(r.Path, `{$1$2}`)
+		served[r.Method+" "+path] = true
 	}
 	for _, r := range uiAuthRoutes {
 		served[r.method+" /ui/auth/"+r.action] = true

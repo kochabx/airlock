@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 
 	"github.com/redis/go-redis/v9"
 )

@@ -1,18 +1,18 @@
 package ingress
 
 import (
-	"airlock/internal/storage/session"
 	"context"
 	"encoding/json/v2"
 	"github.com/alicebob/miniredis/v2"
+	"github.com/kochabx/airlock/internal/storage/session"
 	"github.com/redis/go-redis/v9"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"airlock/internal/broker"
-	"airlock/internal/exports"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/exports"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 

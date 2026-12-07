@@ -7,10 +7,10 @@ import (
 	"os"
 	"path/filepath"
 
-	"airlock/internal/app"
-	"airlock/internal/audit"
-	"airlock/internal/controlplane"
-	"airlock/internal/plugin"
+	"github.com/kochabx/airlock/internal/app"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/plugin"
 
 	"github.com/spf13/cobra"
 )
@@ -179,6 +179,7 @@ func pluginKeygenCommand() *cobra.Command {
 				return err
 			}
 			base := filepath.Join(dir, "plugin."+algorithm)
+			//nolint:gosec // G306: Ed25519 public key is non-secret
 			if err := os.WriteFile(base+".pub", []byte(public), 0o644); err != nil {
 				return err
 			}
@@ -204,6 +205,7 @@ func pluginSignCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "sign <plugin-directory>", Short: "Write plugin.sig for a plugin directory (sign before packaging)", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			//nolint:gosec // G304: CLI-supplied signing key file path
 			key, err := os.ReadFile(keyFile)
 			if err != nil {
 				return err

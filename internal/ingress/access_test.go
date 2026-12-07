@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"airlock/internal/approval"
-	"airlock/internal/audit"
-	"airlock/internal/broker"
-	"airlock/internal/broker/plans"
-	"airlock/internal/storage/planstore"
+	"github.com/kochabx/airlock/internal/approval"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/plans"
+	"github.com/kochabx/airlock/internal/storage/planstore"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -23,7 +23,7 @@ func accessOptions(p broker.Principal) broker.GrantOptions {
 // TestAccessIsSelfService: any signed-in requester sees its own options and
 // opens windows only for itself; reviewers no longer open windows for others.
 func TestAccessIsSelfService(t *testing.T) {
-	desk := approval.GrantDesk{Store: planstore.NewMemory(), Options: accessOptions}
+	desk := approval.GrantDesk{Store: planstore.NewMemory(), Options: accessOptions, TOTP: approval.InsecureAcceptAnyTOTP()}
 	h := HTTP{
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
 		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre", broker.RoleApprover}}},
@@ -73,7 +73,7 @@ func TestAccessIsSelfService(t *testing.T) {
 func TestAccessTools(t *testing.T) {
 	c := catalog(t)
 	server := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
-	desk := approval.GrantDesk{Store: planstore.NewMemory(), Options: accessOptions}
+	desk := approval.GrantDesk{Store: planstore.NewMemory(), Options: accessOptions, TOTP: approval.InsecureAcceptAnyTOTP()}
 	server.Access = &Access{Desk: desk, Audit: &audit.JSONL{Writer: io.Discard}}
 	server.Sync(nil)
 	handler := HTTP{Agent: Tokens{"bot-token": {Subject: "sre-bot"}}, Server: server.MCP}.Handler()

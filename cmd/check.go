@@ -3,7 +3,7 @@ package cmd
 import (
 	"fmt"
 
-	"airlock/internal/app"
+	"github.com/kochabx/airlock/internal/app"
 	"github.com/spf13/cobra"
 )
 

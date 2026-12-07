@@ -1,13 +1,13 @@
 package auditstore
 
 import (
-	"airlock/internal/audit"
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/broker"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
 func TestStoreSearchesNewestAndPrunes(t *testing.T) {

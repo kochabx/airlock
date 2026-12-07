@@ -8,12 +8,12 @@ import (
 	"fmt"
 	"time"
 
-	"airlock/internal/broker"
-	"airlock/internal/broker/plans"
-	"airlock/internal/connector"
-	"airlock/internal/controlplane"
-	"airlock/internal/egress"
-	"airlock/internal/exports"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/plans"
+	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/egress"
+	"github.com/kochabx/airlock/internal/exports"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -58,6 +58,12 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 		return nil, err
 	}
 	rt.config, rt.calls, rt.revision = &next, calls, revision
+	if env := gw.protocolEnv.Load(); env != nil {
+		if rt.protocols, err = gw.buildProtocols(*env, next, gw.protocols.Load()); err != nil {
+			gw.discard(rt)
+			return nil, err
+		}
+	}
 	return &controlplane.Snapshot[*runtime]{Value: rt, Version: rt.catalog.Version(), Loaded: time.Now()}, nil
 }
 

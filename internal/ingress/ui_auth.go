@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 
 	"github.com/gin-gonic/gin"
 )
@@ -76,9 +76,10 @@ type UIAuth struct {
 	SSO *SSO
 	// SessionKey is the 32-byte AES-256-GCM key for the cookies.
 	SessionKey []byte
-	// NewTOTP makes a TOTP key for an enrolling user, with the otpauth://
-	// URI and its QR code (a data: URI) authenticator apps scan.
-	NewTOTP func(account string) (TOTPOffer, error)
+	// NewTOTP offers a TOTP key to an enrolling user, with the otpauth://
+	// URI and its QR code (a data: URI) authenticator apps scan: key when
+	// given (the one already offered), else a new one.
+	NewTOTP func(account string, key []byte) (TOTPOffer, error)
 	// TrustedProxies may set X-Forwarded-Proto; nobody else can mark a
 	// plain-HTTP request as secure.
 	TrustedProxies ProxyTrust
@@ -196,7 +197,7 @@ func (a *UIAuth) secure(r *http.Request) bool {
 func (a *UIAuth) setCookie(c *gin.Context, name, value, path string, maxAge int, sameSite http.SameSite) {
 	http.SetCookie(
 		c.Writer,
-		&http.Cookie{
+		&http.Cookie{ //nolint:gosec // G124: Secure is set dynamically via a.secure(c.Request) for localhost dev
 			Name:     name,
 			Value:    value,
 			Path:     path,
@@ -284,7 +285,7 @@ func (a *UIAuth) methods(c *gin.Context) {
 		need, err := a.Bootstrap.NeedsSetup(c.Request.Context())
 		setup = err == nil && need
 	}
-	c.JSON(http.StatusOK, gin.H{"password": true, "sso": a.SSO != nil, "setup": setup})
+	writeJSON(c, http.StatusOK, gin.H{"password": true, "sso": a.SSO != nil, "setup": setup})
 }
 
 // me reports the session: who, which roles, and for a pending session the
@@ -301,7 +302,7 @@ func (a *UIAuth) me(c *gin.Context) {
 	} else {
 		out["next"] = next(s, u)
 	}
-	c.JSON(http.StatusOK, out)
+	writeJSON(c, http.StatusOK, out)
 }
 
 // logout ends the session server-side too: the cookie is stateless, so a
@@ -310,7 +311,12 @@ func (a *UIAuth) me(c *gin.Context) {
 func (a *UIAuth) logout(c *gin.Context) {
 	if _, u, err := a.session(c.Request.Context(), c.Request); err == nil {
 		if err := a.Accounts.EndSessions(c.Request.Context(), u.Username); err != nil {
+			// The cookie is cleared either way, but copies elsewhere stay
+			// valid: tell the user the sign-out did not reach the server.
 			a.logger().Error("ending console sessions failed", "user", u.Username, "error", err)
+			a.clear(c)
+			problem(c, http.StatusServiceUnavailable, "unavailable", "signed out here, but other sessions could not be ended")
+			return
 		}
 	}
 	a.clear(c)
@@ -336,36 +342,49 @@ var uiAuthRoutes = []struct {
 	{http.MethodGet, "callback", true, (*UIAuth).callback},
 }
 
-// serveAuth dispatches /ui/auth/*; it returns false for other paths. The
-// /ui group already rejects cross-origin requests.
-func (a *UIAuth) serveAuth(c *gin.Context, name string) bool {
+// authTable is /ui/auth/* resolved at mount: Gin cannot register these
+// next to the /ui/*file catch-all, so the catch-all dispatches here.
+type authTable struct {
+	auth     *UIAuth
+	handlers map[[2]string]gin.HandlerFunc // {method, action}
+	// actions maps each action to whether it needs SSO (checked per
+	// request: SSO can be switched off on a live server).
+	actions map[string]bool
+}
+
+// routes builds the table; without console auth it is empty (404).
+func (a *UIAuth) routes() authTable {
+	t := authTable{auth: a, handlers: map[[2]string]gin.HandlerFunc{}, actions: map[string]bool{}}
+	if a == nil {
+		return t
+	}
+	for _, r := range uiAuthRoutes {
+		handle := r.handle
+		t.handlers[[2]string{r.method, r.action}] = func(c *gin.Context) { handle(a, c) }
+		t.actions[r.action] = r.sso
+	}
+	return t
+}
+
+// serve dispatches /ui/auth/*; it returns false for other paths.
+func (t authTable) serve(c *gin.Context, name string) bool {
 	action, ok := strings.CutPrefix(name, "auth/")
 	if !ok {
 		return false
 	}
 	c.Header("Cache-Control", "no-store")
-	type route struct{ method, action string }
-	handlers := map[route]gin.HandlerFunc{}
-	for _, r := range uiAuthRoutes {
-		if !r.sso || a != nil && a.SSO != nil {
-			handlers[route{r.method, r.action}] = func(c *gin.Context) { r.handle(a, c) }
-		}
-	}
-	if a == nil {
+	sso, known := t.actions[action]
+	if !known || sso && t.auth.SSO == nil {
+		c.Set(routeKey, "/ui/auth/*")
 		problem(c, http.StatusNotFound, "not_found", "not found")
 		return true
 	}
-	if h, ok := handlers[route{c.Request.Method, action}]; ok {
+	c.Set(routeKey, "/ui/auth/"+action)
+	if h, ok := t.handlers[[2]string{c.Request.Method, action}]; ok {
 		h(c)
 		return true
 	}
-	for r := range handlers {
-		if r.action == action {
-			problem(c, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
-			return true
-		}
-	}
-	problem(c, http.StatusNotFound, "not_found", "not found")
+	problem(c, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 	return true
 }
 

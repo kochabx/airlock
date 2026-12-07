@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/controlplane"
 	"github.com/alicebob/miniredis/v2"
+	"github.com/kochabx/airlock/internal/controlplane"
 )
 
 // writeCert writes a self-signed certificate valid for 127.0.0.1 and

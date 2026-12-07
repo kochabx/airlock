@@ -6,7 +6,7 @@ package schema
 import (
 	"context"
 
-	"airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
 // Migrate brings db to the newest schema.
@@ -14,7 +14,24 @@ func Migrate(ctx context.Context, db *sqldb.DB) error {
 	return db.Migrate(ctx, migrations)
 }
 
-var migrations = []sqldb.Migration{{Version: 1, Statements: v1}}
+var migrations = []sqldb.Migration{
+	{Version: 1, Statements: v1},
+	{Version: 2, Statements: v2, Postgres: v2Postgres},
+}
+
+// v2 adds the indexes expiry sweeps and plan listings filter on.
+var v2 = []string{
+	`CREATE INDEX airlock_oauth_families_expires ON airlock_oauth_families (expires_unix)`,
+	`CREATE INDEX airlock_oauth_refresh_expires ON airlock_oauth_refresh (expires_unix)`,
+	`CREATE INDEX airlock_plans_state_expires ON airlock_plans (state, expires_unix)`,
+}
+
+// v2Postgres gives airlock_audit a primary key, which PostgreSQL logical
+// replication needs to publish deletes (retention). SQLite tables already
+// have a rowid.
+var v2Postgres = []string{
+	`ALTER TABLE airlock_audit ADD COLUMN id BIGSERIAL PRIMARY KEY`,
+}
 
 // v1 is the first schema.
 var v1 = []string{

@@ -7,9 +7,9 @@ import (
 	"log/slog"
 	"os"
 
-	"airlock/internal/app"
-	"airlock/internal/connector"
-	"airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/app"
+	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/controlplane"
 
 	"github.com/spf13/cobra"
 )

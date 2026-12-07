@@ -12,11 +12,11 @@ import (
 	"strings"
 	"testing"
 
-	"airlock/internal/approval"
-	"airlock/internal/audit"
-	"airlock/internal/broker"
-	"airlock/internal/oauth"
-	"airlock/internal/storage/planstore"
+	"github.com/kochabx/airlock/internal/approval"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/oauth"
+	"github.com/kochabx/airlock/internal/storage/planstore"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -59,7 +59,7 @@ func consoleHandler(t *testing.T, ui bool, search func(context.Context, AuditQue
 		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre", broker.RoleApprover}}},
 		AdminAuth: Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}},
 		Admin:     fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans: approval.Desk{Store: planstore.NewMemory()}, Grants: fakeGrants{}, Exports: fakeExports{}, Audit: &audit.JSONL{Writer: io.Discard},
+		Plans: approval.Desk{Store: planstore.NewMemory(), TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: fakeGrants{}, Exports: fakeExports{}, Audit: &audit.JSONL{Writer: io.Discard},
 		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: ui, AuditSearch: search, OAuth: &oauth.Server{},
 	}.Handler()
 }

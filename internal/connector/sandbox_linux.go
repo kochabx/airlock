@@ -65,6 +65,7 @@ func confineAndExec(l limits, target []string) error {
 	if err := installSeccomp(); err != nil {
 		return fmt.Errorf("seccomp: %w", err)
 	}
+	//nolint:gosec // G204: path is resolved binary path inside sandbox
 	return syscall.Exec(path, target, os.Environ())
 }
 
@@ -110,6 +111,7 @@ func filter() []unix.SockFilter {
 		stmt(bpfLD|bpfW|bpfABS, 0), // seccomp_data.nr
 	}
 	for _, nr := range denied {
+		//nolint:gosec // G115: syscall numbers fit in uint32
 		program = append(program, jump(uint32(nr), 0, 1), stmt(bpfRET|bpfK, retErrno|uint32(unix.EPERM)))
 	}
 	return append(program, stmt(bpfRET|bpfK, retAllow))
@@ -117,7 +119,12 @@ func filter() []unix.SockFilter {
 
 func installSeccomp() error {
 	program := filter()
+	if len(program) > 0xffff {
+		return fmt.Errorf("seccomp filter too large: %d", len(program))
+	}
+	//nolint:gosec // G115: seccomp BPF length bounded above
 	prog := unix.SockFprog{Len: uint16(len(program)), Filter: &program[0]}
+	//nolint:gosec // G103: unsafe.Pointer required by PR_SET_SECCOMP
 	return unix.Prctl(unix.PR_SET_SECCOMP, unix.SECCOMP_MODE_FILTER, uintptr(unsafe.Pointer(&prog)), 0, 0)
 }
 

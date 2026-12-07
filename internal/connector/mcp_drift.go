@@ -8,7 +8,7 @@ import (
 	"reflect"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )

@@ -13,7 +13,7 @@ import (
 	"slices"
 	"strings"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // checkConfig runs the cross-field rules struct tags cannot express. Each

@@ -4,8 +4,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"airlock/internal/controlplane"
-	"airlock/internal/exports"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/exports"
 )
 
 // The shipped example configurations must compile into a catalog. Rule

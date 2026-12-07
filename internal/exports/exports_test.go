@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 func closed(props map[string]any, required ...string) map[string]any {

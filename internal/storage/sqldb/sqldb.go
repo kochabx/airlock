@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib" // registers "pgx"
@@ -27,6 +28,11 @@ const (
 type DB struct {
 	*sql.DB
 	driver string
+
+	// migrateMu and migrated make Migrate run once per DB: every store
+	// calls it on open, and on PostgreSQL each call takes the advisory lock.
+	migrateMu  sync.Mutex
+	migratedTo int
 }
 
 // Open opens a database. For SQLite, dsn is a file path whose directory is
@@ -37,23 +43,43 @@ func Open(ctx context.Context, driver, dsn string) (*DB, error) {
 			return nil, err
 		}
 	}
-	db, err := sql.Open(driver, dsn)
+	open := dsn
+	if driver == SQLite {
+		open = sqliteDSN(dsn)
+	}
+	db, err := sql.Open(driver, open)
 	if err != nil {
 		return nil, err
 	}
 	if driver == SQLite {
 		// One connection: SQLite has one writer, and ":memory:" is per
-		// connection.
+		// connection. The PRAGMAs ride in the DSN, so a connection the
+		// pool re-creates gets them too.
 		db.SetMaxOpenConns(1)
-		if _, err := db.ExecContext(ctx, "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000"); err != nil {
-			db.Close()
+		if err := db.PingContext(ctx); err != nil {
+			_ = db.Close()
 			return nil, err
 		}
 	} else if err := db.PingContext(ctx); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, err
 	}
 	return &DB{DB: db, driver: driver}, nil
+}
+
+// sqliteDSN adds the connection settings to a SQLite path: WAL, a busy
+// timeout, and BEGIN IMMEDIATE so a write transaction takes the write lock
+// up front instead of failing to upgrade a read lock later.
+func sqliteDSN(path string) string {
+	params := "_pragma=busy_timeout(5000)&_txlock=immediate"
+	if path != ":memory:" {
+		params += "&_pragma=journal_mode(WAL)"
+	}
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	return path + sep + params
 }
 
 // Pool sizes a PostgreSQL connection pool; zero fields take the defaults.

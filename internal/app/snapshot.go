@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	"airlock/internal/broker"
-	"airlock/internal/controlplane"
-	"airlock/internal/storage/reviews"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/storage/reviews"
 )
 
 // Review snapshots carry approved downstream descriptors between

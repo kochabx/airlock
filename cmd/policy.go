@@ -11,9 +11,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"airlock/internal/app"
-	"airlock/internal/controlplane"
-	"airlock/internal/policy"
+	"github.com/kochabx/airlock/internal/app"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/policy"
 
 	"github.com/spf13/cobra"
 )
@@ -36,6 +36,7 @@ func policyCommand(path *string, logger *slog.Logger) *cobra.Command {
 	build := &cobra.Command{
 		Use: "build", Short: "Build a signed policy bundle", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			//nolint:gosec // G304: CLI-supplied signing key file path
 			private, err := os.ReadFile(key)
 			if err != nil {
 				return err
@@ -44,12 +45,14 @@ func policyCommand(path *string, logger *slog.Logger) *cobra.Command {
 			if err := policy.BuildBundle(&buffer, dir, string(private), revision, controlplane.Decode); err != nil {
 				return err
 			}
+			//nolint:gosec // G306: generated Rego policy file is non-secret
 			if err := os.WriteFile(out, buffer.Bytes(), 0644); err != nil {
 				return err
 			}
 			if mldsaKey == "" {
 				return nil
 			}
+			//nolint:gosec // G304: CLI-supplied ML-DSA key file path
 			seed, err := os.ReadFile(mldsaKey)
 			if err != nil {
 				return err
@@ -58,6 +61,7 @@ func policyCommand(path *string, logger *slog.Logger) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			//nolint:gosec // G306: detached signature file is non-secret
 			return os.WriteFile(out+".mldsa", []byte(signature+"\n"), 0644)
 		},
 	}
@@ -76,6 +80,7 @@ func policyCommand(path *string, logger *slog.Logger) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			//nolint:gosec // G306: Ed25519/ML-DSA public key is non-secret
 			if err := os.WriteFile(filepath.Join(keyDir, "bundle.mldsa.pub"), []byte(public+"\n"), 0o644); err != nil {
 				return err
 			}
@@ -93,11 +98,12 @@ func policyCommand(path *string, logger *slog.Logger) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			//nolint:gosec // G304: CLI-supplied input file path
 			file, err := os.Open(input)
 			if err != nil {
 				return err
 			}
-			defer file.Close()
+			defer func() { _ = file.Close() }()
 			return app.ShadowCompare(cmd.Context(), cfg, candidate, file, cmd.OutOrStdout())
 		},
 	}
@@ -114,18 +120,23 @@ func policyServeCommand(logger *slog.Logger) *cobra.Command {
 	serve := &cobra.Command{
 		Use: "serve", Short: "Serve signed policy bundles at /bundles/airlock.tar.gz", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			//nolint:gosec // G304: CLI-supplied signing key file path
 			private, err := os.ReadFile(key)
 			if err != nil {
 				return err
 			}
 			var seed []byte
 			if mldsaKey != "" {
+				//nolint:gosec // G304: CLI-supplied ML-DSA key file path
 				if seed, err = os.ReadFile(mldsaKey); err != nil {
 					return err
 				}
 			}
 			mux := app.BundleServer(dir, string(private), string(seed), logger)
-			server := &http.Server{Addr: listen, Handler: mux, ReadHeaderTimeout: serverGrace}
+			server := &http.Server{
+				Addr: listen, Handler: mux, ReadHeaderTimeout: serverGrace,
+				ReadTimeout: serverGrace, WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute,
+			}
 			// Shutdown runs on cancellation or a listen error, and the
 			// command returns only after in-flight requests drained.
 			stopped, failed := make(chan error, 1), make(chan struct{})
@@ -136,7 +147,12 @@ func policyServeCommand(logger *slog.Logger) *cobra.Command {
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), serverGrace)
 				defer cancel()
-				stopped <- server.Shutdown(ctx)
+				err := server.Shutdown(ctx)
+				if err != nil {
+					// Shutdown gave up on a slow request: cut it off.
+					err = errors.Join(err, server.Close())
+				}
+				stopped <- err
 			}()
 			if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 				close(failed)

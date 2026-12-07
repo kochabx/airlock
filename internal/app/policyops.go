@@ -13,9 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"airlock/internal/audit"
-	"airlock/internal/controlplane"
-	"airlock/internal/policy"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/policy"
 )
 
 // ShadowCompare evaluates every OPA input document in inputs (JSONL) with

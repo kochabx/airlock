@@ -5,10 +5,10 @@ import (
 	"errors"
 	"slices"
 
-	"airlock/internal/broker"
-	"airlock/internal/controlplane"
-	"airlock/internal/exports"
-	"airlock/internal/ingress"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/exports"
+	"github.com/kochabx/airlock/internal/ingress"
 )
 
 // RegistryFor lists the live tools and the onboarding templates p may see:

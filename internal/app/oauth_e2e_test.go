@@ -21,9 +21,9 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/approval"
-	"airlock/internal/storage/accounts"
-	"airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/approval"
+	"github.com/kochabx/airlock/internal/storage/accounts"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -36,7 +36,7 @@ import (
 // invalidation when the account is disabled.
 func TestOAuthEndToEnd(t *testing.T) {
 	upstream := startDevMCP(t)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,6 +114,7 @@ authorizationServer:
 
 	// Discovery starts from a 401 on /mcp.
 	resp := do(t, plain, http.MethodPost, base+"/mcp", "application/json", `{}`, nil)
+	_ = resp.Body.Close()
 	challenge := resp.Header.Get("WWW-Authenticate")
 	if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(challenge, `resource_metadata="`+base+`/.well-known/oauth-protected-resource/mcp"`) {
 		t.Fatalf("401 challenge: %d %q", resp.StatusCode, challenge)
@@ -122,20 +123,26 @@ authorizationServer:
 		Resource             string   `json:"resource"`
 		AuthorizationServers []string `json:"authorization_servers"`
 	}
-	decode(t, do(t, plain, http.MethodGet, base+"/.well-known/oauth-protected-resource/mcp", "", "", nil), &resource)
+	resResp := do(t, plain, http.MethodGet, base+"/.well-known/oauth-protected-resource/mcp", "", "", nil)
+	decode(t, resResp, &resource)
+	_ = resResp.Body.Close()
 	if resource.Resource != base+"/mcp" || len(resource.AuthorizationServers) != 1 || resource.AuthorizationServers[0] != base {
 		t.Fatalf("resource metadata: %+v", resource)
 	}
 	var meta map[string]any
-	decode(t, do(t, plain, http.MethodGet, base+"/.well-known/oauth-authorization-server", "", "", nil), &meta)
+	metaResp := do(t, plain, http.MethodGet, base+"/.well-known/oauth-authorization-server", "", "", nil)
+	decode(t, metaResp, &meta)
+	_ = metaResp.Body.Close()
 	if meta["registration_endpoint"] != base+"/oauth/register" || fmt.Sprint(meta["code_challenge_methods_supported"]) != "[S256]" {
 		t.Fatalf("server metadata: %v", meta)
 	}
 
 	// Registration refuses foreign redirect URIs.
-	if resp := do(t, plain, http.MethodPost, base+"/oauth/register", "application/json",
-		`{"client_name":"evil","redirect_uris":["https://evil.example/cb"]}`, nil); resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("foreign redirect registered: %d", resp.StatusCode)
+	badReg := do(t, plain, http.MethodPost, base+"/oauth/register", "application/json",
+		`{"client_name":"evil","redirect_uris":["https://evil.example/cb"]}`, nil)
+	_ = badReg.Body.Close()
+	if badReg.StatusCode != http.StatusBadRequest {
+		t.Fatalf("foreign redirect registered: %d", badReg.StatusCode)
 	}
 	const redirect = "http://127.0.0.1:33418/callback"
 	var client struct {
@@ -143,6 +150,7 @@ authorizationServer:
 	}
 	resp = do(t, plain, http.MethodPost, base+"/oauth/register", "application/json",
 		`{"client_name":"Claude Code","redirect_uris":["`+redirect+`"],"grant_types":["authorization_code","refresh_token"],"token_endpoint_auth_method":"none"}`, nil)
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("register: %d", resp.StatusCode)
 	}
@@ -159,6 +167,7 @@ authorizationServer:
 	verifier := strings.Repeat("v", 50)
 	query := authorize(verifier, "xyz")
 	resp = do(t, browser, http.MethodGet, base+"/oauth/authorize?"+query.Encode(), "", "", nil)
+	_ = resp.Body.Close()
 	if loc := resp.Header.Get("Location"); resp.StatusCode != http.StatusFound || !strings.HasPrefix(loc, "/ui/#/oauth?") {
 		t.Fatalf("authorize: %d %q", resp.StatusCode, loc)
 	}
@@ -337,10 +346,13 @@ func waitReady(t *testing.T, base string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if resp, err := http.Get(base + "/readyz"); err == nil {
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/readyz", nil)
+		if err == nil {
+			if resp, err := http.DefaultClient.Do(req); err == nil {
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					return
+				}
 			}
 		}
 		time.Sleep(50 * time.Millisecond)

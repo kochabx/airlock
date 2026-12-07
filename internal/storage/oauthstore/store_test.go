@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/broker"
-	"airlock/internal/storage/sqldb"
-	"airlock/internal/storage/sqldb/sqldbtest"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/storage/sqldb/sqldbtest"
 )
 
 func openTestStore(t *testing.T) *Store {
@@ -68,12 +68,16 @@ func TestOAuthClientsLifecycleAndPruning(t *testing.T) {
 	if err != nil || got.Name != "Claude Desktop" || len(got.RedirectURIs) != 1 {
 		t.Fatalf("Client(c1) = %+v, %v", got, err)
 	}
-	if count, err := store.CountClients(ctx); err != nil || count != 1 {
-		t.Fatalf("CountClients = %d, %v (want 1 DCR client)", count, err)
+	// Metadata-document clients arrive unauthenticated too: they count.
+	if count, err := store.CountClients(ctx); err != nil || count != 2 {
+		t.Fatalf("CountClients = %d, %v (want DCR + CIMD)", count, err)
 	}
 
-	// Touch c1 so it is active, then prune idle before -1h (nothing pruned).
+	// Touch both so they are active, then prune idle before -1h (nothing pruned).
 	if err := store.TouchClient(ctx, "c1", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.TouchClient(ctx, "c2", now); err != nil {
 		t.Fatal(err)
 	}
 	pruned, err := store.PruneClients(ctx, now.Add(-time.Hour), now)
@@ -81,16 +85,15 @@ func TestOAuthClientsLifecycleAndPruning(t *testing.T) {
 		t.Fatalf("expected 0 pruned, got %d (%v)", pruned, err)
 	}
 
-	// Prune idle before +1h -> c1 (DCR) pruned; c2 (CIMD) kept.
+	// Prune idle before +1h -> both idle dynamic clients pruned.
 	pruned, err = store.PruneClients(ctx, now.Add(time.Hour), now)
-	if err != nil || pruned != 1 {
-		t.Fatalf("expected 1 pruned, got %d (%v)", pruned, err)
+	if err != nil || pruned != 2 {
+		t.Fatalf("expected 2 pruned, got %d (%v)", pruned, err)
 	}
-	if _, err := store.Client(ctx, "c1"); !errors.Is(err, broker.ErrOAuthNotFound) {
-		t.Fatalf("expected c1 pruned, got %v", err)
-	}
-	if _, err := store.Client(ctx, "c2"); err != nil {
-		t.Fatalf("expected c2 retained, got %v", err)
+	for _, id := range []string{"c1", "c2"} {
+		if _, err := store.Client(ctx, id); !errors.Is(err, broker.ErrOAuthNotFound) {
+			t.Fatalf("expected %s pruned, got %v", id, err)
+		}
 	}
 }
 
@@ -235,5 +238,29 @@ func TestOAuthRefreshFamilyRotationReplayAndRevoke(t *testing.T) {
 	list, err = store.Families(ctx, "alice", now)
 	if err != nil || len(list) != 0 {
 		t.Fatalf("expected 0 active families after revoke, got %+v (%v)", list, err)
+	}
+}
+
+// An expired refresh token is not found, never a replay: it must not
+// revoke a family whose newer token is still live.
+func TestOAuthRotateExpiredTokenDoesNotRevoke(t *testing.T) {
+	store := openTestStore(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := store.SaveClient(ctx, broker.OAuthClient{ID: "c1", Kind: broker.OAuthClientDCR, Name: "x",
+		RedirectURIs: []string{"http://127.0.0.1/cb"}, Created: now, LastUsed: now}); err != nil {
+		t.Fatal(err)
+	}
+	fam := broker.OAuthFamily{ID: "f", ClientID: "c1", Subject: "alice", Generation: 1,
+		Created: now, LastUsed: now, Expires: now.Add(24 * time.Hour)}
+	if err := store.StartFamily(ctx, fam, broker.OAuthRefresh{Hash: "old", Family: "f", Expires: now.Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := store.Rotate(ctx, "old", broker.OAuthRefresh{Hash: "new", Family: "f", Expires: now.Add(time.Hour)}, now.Add(2*time.Minute))
+	if !errors.Is(err, broker.ErrOAuthNotFound) {
+		t.Fatalf("expired token: %v, want not found", err)
+	}
+	if f, err := store.Family(ctx, "f"); err != nil || f.Revoked != nil {
+		t.Fatalf("family revoked by an expired token: %+v %v", f, err)
 	}
 }

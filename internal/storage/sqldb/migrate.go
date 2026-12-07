@@ -11,7 +11,9 @@ import (
 type Migration struct {
 	Version    int
 	Statements []string
-	After      func(context.Context, *sql.Tx) error
+	// Postgres runs after Statements on PostgreSQL only.
+	Postgres []string
+	After    func(context.Context, *sql.Tx) error
 }
 
 // migrationLock is the PostgreSQL advisory lock key that serializes
@@ -19,10 +21,25 @@ type Migration struct {
 const migrationLock = 0x6169726c6f636b // "airlock"
 
 // Migrate applies the migrations newer than the database's version, in
-// order, each in its own transaction recorded in airlock_schema_migrations.
-// A database newer than the newest migration is refused: an older binary
-// must not write a schema it does not know.
+// order, all in one transaction (BEGIN IMMEDIATE on SQLite, under an
+// advisory lock on PostgreSQL) and records each in
+// airlock_schema_migrations. A database newer than the newest migration is
+// refused: an older binary must not write a schema it does not know. It
+// runs once per DB and migration set; later calls return at once.
 func (d *DB) Migrate(ctx context.Context, migrations []Migration) error {
+	d.migrateMu.Lock()
+	defer d.migrateMu.Unlock()
+	if d.migratedTo != 0 && d.migratedTo == len(migrations) {
+		return nil
+	}
+	if err := d.migrate(ctx, migrations); err != nil {
+		return err
+	}
+	d.migratedTo = len(migrations)
+	return nil
+}
+
+func (d *DB) migrate(ctx context.Context, migrations []Migration) error {
 	latest := 0
 	for i, m := range migrations {
 		if m.Version != i+1 {
@@ -54,7 +71,11 @@ func (d *DB) Migrate(ctx context.Context, migrations []Migration) error {
 		return fmt.Errorf("database schema v%d is newer than this gateway supports (v%d)", current, latest)
 	}
 	for _, m := range migrations[current:] {
-		for _, stmt := range m.Statements {
+		statements := m.Statements
+		if d.Postgres() {
+			statements = append(statements[:len(statements):len(statements)], m.Postgres...)
+		}
+		for _, stmt := range statements {
 			if _, err := tx.ExecContext(ctx, stmt); err != nil {
 				return fmt.Errorf("schema v%d: %w", m.Version, err)
 			}

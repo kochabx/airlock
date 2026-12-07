@@ -105,18 +105,25 @@ func (p *Plane[T]) WatchSignals(ctx context.Context) {
 	}
 }
 
-// WatchFiles reloads when any watched file's modification time changes.
-// files is asked again after every reload, so files a new configuration
-// adds (or drops) are followed.
+// fileStamp identifies one version of a watched file: an edit within the
+// file system's timestamp granularity still changes the size.
+type fileStamp struct {
+	mod  time.Time
+	size int64
+}
+
+// WatchFiles reloads when any watched file's modification time or size
+// changes. files is asked again after every reload, so files a new
+// configuration adds (or drops) are followed.
 func (p *Plane[T]) WatchFiles(ctx context.Context, files func() []string, interval time.Duration) {
 	if interval <= 0 || files == nil {
 		return
 	}
-	stamp := func() map[string]time.Time {
-		out := map[string]time.Time{}
+	stamp := func() map[string]fileStamp {
+		out := map[string]fileStamp{}
 		for _, f := range files() {
 			if info, err := os.Stat(f); err == nil {
-				out[f] = info.ModTime()
+				out[f] = fileStamp{mod: info.ModTime(), size: info.Size()}
 			}
 		}
 		return out
@@ -131,14 +138,20 @@ func (p *Plane[T]) WatchFiles(ctx context.Context, files func() []string, interv
 		case <-ticker.C:
 			now := stamp()
 			changed := len(now) != len(last)
-			for f, t := range now {
-				if !last[f].Equal(t) {
+			for f, s := range now {
+				if prev, ok := last[f]; !ok || !prev.mod.Equal(s.mod) || prev.size != s.size {
 					changed = true
 				}
 			}
-			if changed {
-				last = now
-				_, _ = p.Reload(ctx)
+			if !changed {
+				continue
+			}
+			last = now
+			if _, err := p.Reload(ctx); err == nil {
+				// The new configuration may watch other files: take the
+				// baseline from its list, or they would trigger a second,
+				// identical reload on the next tick.
+				last = stamp()
 			}
 		}
 	}

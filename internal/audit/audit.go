@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 type Event = broker.AuditEvent

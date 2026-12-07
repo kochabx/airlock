@@ -18,15 +18,15 @@ import (
 	"strings"
 	"time"
 
-	"airlock/internal/approval"
-	"airlock/internal/audit"
-	"airlock/internal/broker"
-	"airlock/internal/controlplane"
-	"airlock/internal/ingress"
-	"airlock/internal/oauth"
-	"airlock/internal/plugin"
-	"airlock/internal/storage/accounts"
-	"airlock/internal/storage/auditstore"
+	"github.com/kochabx/airlock/internal/approval"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/ingress"
+	"github.com/kochabx/airlock/internal/oauth"
+	"github.com/kochabx/airlock/internal/plugin"
+	"github.com/kochabx/airlock/internal/storage/accounts"
+	"github.com/kochabx/airlock/internal/storage/auditstore"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -121,11 +121,15 @@ func serveMetrics(
 		}
 		handler.ServeHTTP(w, r)
 	}))
-	listener, err := net.Listen("tcp", cfg.Listen)
+	//nolint:contextcheck // metrics listener has no parent request context
+	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", cfg.Listen)
 	if err != nil {
 		return nil, fmt.Errorf("metrics listener: %w", err)
 	}
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: shortTimeout}
+	server := &http.Server{
+		Handler: mux, ReadHeaderTimeout: shortTimeout,
+		ReadTimeout: shortTimeout, WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute,
+	}
 	go func() {
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("metrics server stopped", "error", err)
@@ -134,13 +138,20 @@ func serveMetrics(
 	return func() {
 		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), shortTimeout)
 		defer cancel()
-		_ = server.Shutdown(shutdown)
+		if server.Shutdown(shutdown) != nil {
+			_ = server.Close()
+		}
 	}, nil
 }
 
+// openForensics opens the forensic log once per gateway: the pipeline and
+// the LLM proxy share the instance, so their appends never interleave in
+// forensics.jsonl through two independent file handles.
 func openForensics(cfg controlplane.Config, gw *Gateway) (*audit.Forensics, error) {
-	if cfg.Audit.ForensicsFile == "" {
-		return nil, nil
+	gw.forensicsMu.Lock()
+	defer gw.forensicsMu.Unlock()
+	if gw.forensics != nil || cfg.Audit.ForensicsFile == "" {
+		return gw.forensics, nil
 	}
 	key, err := os.ReadFile(cfg.Audit.ForensicsPublicKeyFile)
 	if err != nil {
@@ -150,8 +161,14 @@ func openForensics(cfg controlplane.Config, gw *Gateway) (*audit.Forensics, erro
 	if err != nil {
 		return nil, err
 	}
+	foren, err := audit.NewForensics(file, string(key))
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
 	gw.closers = append(gw.closers, file)
-	return audit.NewForensics(file, string(key))
+	gw.forensics = foren
+	return foren, nil
 }
 
 func newOIDC(o *controlplane.OIDC) *ingress.OIDC {
@@ -261,6 +278,7 @@ func RunHTTP(
 	if gw.ToolReviews != nil {
 		h.Exports = exportDesk{gw}
 	}
+	h.Pending = gw.pendingHub
 	if gw.Grants != nil {
 		h.Grants = gw.GrantDesk()
 		// Agents request windows for themselves over MCP; reviewers approve
@@ -303,16 +321,18 @@ func RunHTTP(
 	if h.AdminListen = cfg.AdminListen; h.AdminListen != "" {
 		logger.Info("management plane on a separate listener", "listen", cfg.Listen, "adminListen", cfg.AdminListen)
 	}
-	if a2aGW, err := newA2AGateway(ctx, cfg, gw, sink, logger); err != nil {
+	// Routes are mounted for what is enabled at start; a reload swaps the
+	// gateway or proxy behind them (enabling or disabling needs a restart).
+	protos, err := gw.startProtocols(protocolEnv{ctx: ctx, sink: sink, logger: logger}, cfg)
+	if err != nil {
 		return err
-	} else if a2aGW != nil {
-		h.A2A = a2aGW
+	}
+	if protos.a2a != nil {
+		h.A2A = gw.protocolHandler(a2aHandler)
 		logger.Info("modular A2A protocol gateway enabled")
 	}
-	if llmProxy, err := newLLMProxy(cfg, gw, sink, logger); err != nil {
-		return err
-	} else if llmProxy != nil {
-		h.LLM = llmProxy
+	if protos.llm != nil {
+		h.LLM = gw.protocolHandler(llmHandler)
 		logger.Info("modular LLM routing proxy enabled")
 	}
 	return h.Listen(ctx, cfg.Listen)
@@ -389,8 +409,8 @@ const setupTokenTTL = 24 * time.Hour
 
 // newTOTP makes a key for an enrolling user and the QR code of its
 // otpauth:// URI.
-func newTOTP(account string) (ingress.TOTPOffer, error) {
-	key, uri, qr, err := approval.NewTOTPEnrollment(account)
+func newTOTP(account string, key []byte) (ingress.TOTPOffer, error) {
+	key, uri, qr, err := approval.TOTPEnrollment(account, key)
 	if err != nil {
 		return ingress.TOTPOffer{}, err
 	}
@@ -482,11 +502,12 @@ func AuditSearcher(store *auditstore.Store, file string) func(context.Context, i
 				return nil, err
 			}
 		case file != "":
+			//nolint:gosec // G304: operator-configured audit file path
 			f, err := os.Open(file)
 			if err != nil {
 				return nil, err
 			}
-			defer f.Close()
+			defer func() { _ = f.Close() }()
 			info, err := f.Stat()
 			if err != nil {
 				return nil, err

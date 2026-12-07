@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 var _ broker.ContentScrubber = Processor{}
@@ -79,25 +79,39 @@ func (s *streamScrubber) Write(chunk string) (string, int, []string, bool) {
 	if len(s.pending) <= streamOverlap {
 		return "", 0, nil, false
 	}
-	limit := len(s.pending) - streamOverlap
-	if begin := strings.LastIndex(s.pending[:limit], "-----BEGIN "); begin >= 0 && pemEnd(s.pending, begin) > limit {
-		limit = begin
-	}
-	cut := strings.LastIndexByte(s.pending[:limit], '\n')
-	if cut <= 0 {
-		cut = strings.LastIndexFunc(s.pending[:limit], unicode.IsSpace)
-	}
-	if cut <= 0 {
+	end := safeCut(s.pending, streamOverlap)
+	if end == 0 {
 		if len(s.pending) < maxScrubberHold {
 			return "", 0, nil, false
 		}
+		// No safe boundary and the hold is full: scrub everything held as
+		// one piece rather than split it.
 		emit, red, sig, blocked := s.emitSegment(s.pending)
 		s.pending = ""
 		return emit, red, sig, blocked
 	}
-	segment := s.pending[:cut+1]
-	s.pending = s.pending[cut+1:]
+	segment := s.pending[:end]
+	s.pending = s.pending[end:]
 	return s.emitSegment(segment)
+}
+
+// safeCut returns how much of pending may be scrubbed now (0 for none): it
+// keeps at least overlap bytes back and cuts just after a line break, else
+// after whitespace, never inside an open PEM block, so no secret is split
+// between segments. A multi-byte whitespace rune (U+3000) is kept whole.
+func safeCut(pending string, overlap int) int {
+	limit := len(pending) - overlap
+	if begin := strings.LastIndex(pending[:limit], "-----BEGIN "); begin >= 0 && pemEnd(pending, begin) > limit {
+		limit = begin
+	}
+	end := strings.LastIndexByte(pending[:limit], '\n') + 1
+	if end <= 1 {
+		end = 0
+		if cut := strings.LastIndexFunc(pending[:limit], unicode.IsSpace); cut > 0 {
+			end = afterRune(pending, cut)
+		}
+	}
+	return end
 }
 
 func (s *streamScrubber) Flush() (string, int, []string, bool) {
@@ -114,14 +128,12 @@ func (s *streamScrubber) emitSegment(segment string) (string, int, []string, boo
 	out := sanitize(s.scrubber.document(segment))
 	redacted := s.scrubber.count - before
 	signals := detectInjection(s.injTail + out)
+	// The kept tail starts on a rune boundary, so a multi-byte character
+	// is never split into an invalid sequence that hides a signal.
 	if len(out) > streamOverlap {
-		s.injTail = out[len(out)-streamOverlap:]
+		s.injTail = cutRunes(out, streamOverlap, true)
 	} else {
-		combined := s.injTail + out
-		if len(combined) > streamOverlap {
-			combined = combined[len(combined)-streamOverlap:]
-		}
-		s.injTail = combined
+		s.injTail = cutRunes(s.injTail+out, streamOverlap, true)
 	}
 	blocked := s.blockInj && len(signals) > 0
 	return out, redacted, signals, blocked

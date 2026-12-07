@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -121,87 +121,7 @@ func (s *Server) executeComposite(ctx context.Context, request *mcp.CallToolRequ
 	for _, step := range plan.Steps {
 		wg.Go(func() {
 			defer close(signals[step.ID])
-			for _, dep := range step.DependsOn {
-				signal, ok := signals[dep]
-				if !ok {
-					mu.Lock()
-					failures[step.ID] = "unknown dependency"
-					mu.Unlock()
-					cancel()
-					return
-				}
-				select {
-				case <-signal:
-				case <-ctx.Done():
-					return
-				}
-			}
-			select {
-			case semaphore <- struct{}{}:
-			case <-ctx.Done():
-				return
-			}
-			defer func() { <-semaphore }()
-			if ctx.Err() != nil {
-				return
-			}
-			mu.Lock()
-			template := step.Arguments
-			if template == nil {
-				template = map[string]any{}
-			}
-			args, renderErr := render(template, map[string]any{"input": input, "steps": results})
-			mu.Unlock()
-			if renderErr != nil {
-				mu.Lock()
-				failures[step.ID] = "invalid step reference"
-				mu.Unlock()
-				cancel()
-				return
-			}
-			encoded, marshalErr := json.Marshal(args)
-			if marshalErr != nil {
-				mu.Lock()
-				failures[step.ID] = "invalid step arguments"
-				mu.Unlock()
-				cancel()
-				return
-			}
-			child := *request
-			params := *request.Params
-			params.Name = step.Tool
-			params.Arguments = encoded
-			child.Params = &params
-			result, callErr := s.callTool(ctx, &child)
-			mu.Lock()
-			defer mu.Unlock()
-			if callErr != nil || result == nil || result.IsError {
-				failure := any("step failed; inspect arguments and tool permissions")
-				if result != nil && result.StructuredContent != nil {
-					failure = result.StructuredContent
-				}
-				failures[step.ID] = failure
-				cancel()
-				return
-			}
-			data := result.StructuredContent
-			if data == nil {
-				data = result.Content
-			}
-			encoded, _ = json.Marshal(data)
-			_ = json.Unmarshal(encoded, &data)
-			if envelope, ok := data.(map[string]any); ok && envelope["kind"] == "untrusted_tool_output" {
-				if text, ok := envelope["data"].(string); ok {
-					var parsed any
-					if json.Unmarshal([]byte(text), &parsed) == nil {
-						copied := map[string]any{}
-						maps.Copy(copied, envelope)
-						copied["data"] = parsed
-						data = copied
-					}
-				}
-			}
-			results[step.ID] = data
+			s.runCompositeStep(ctx, cancel, request, step, input, signals, semaphore, &mu, results, failures)
 		})
 	}
 	wg.Wait()
@@ -253,6 +173,101 @@ func (s *Server) executeComposite(ctx context.Context, request *mcp.CallToolRequ
 		return toolError("composite output exceeds budget; narrow the inputs")
 	}
 	return jsonToolResult(map[string]any{"result": output}, false)
+}
+
+func (s *Server) runCompositeStep(
+	ctx context.Context,
+	cancel context.CancelFunc,
+	request *mcp.CallToolRequest,
+	step broker.CompositeStep,
+	input map[string]any,
+	signals map[string]chan struct{},
+	semaphore chan struct{},
+	mu *sync.Mutex,
+	results, failures map[string]any,
+) {
+	fail := func(msg any) {
+		mu.Lock()
+		failures[step.ID] = msg
+		mu.Unlock()
+		cancel()
+	}
+	for _, dep := range step.DependsOn {
+		signal, ok := signals[dep]
+		if !ok {
+			fail("unknown dependency")
+			return
+		}
+		select {
+		case <-signal:
+		case <-ctx.Done():
+			return
+		}
+	}
+	select {
+	case semaphore <- struct{}{}:
+	case <-ctx.Done():
+		return
+	}
+	defer func() { <-semaphore }()
+	if ctx.Err() != nil {
+		return
+	}
+	mu.Lock()
+	template := step.Arguments
+	if template == nil {
+		template = map[string]any{}
+	}
+	args, renderErr := render(template, map[string]any{"input": input, "steps": results})
+	mu.Unlock()
+	if renderErr != nil {
+		fail("invalid step reference")
+		return
+	}
+	encoded, marshalErr := json.Marshal(args)
+	if marshalErr != nil {
+		fail("invalid step arguments")
+		return
+	}
+	child := *request
+	params := *request.Params
+	params.Name = step.Tool
+	params.Arguments = encoded
+	child.Params = &params
+	result, callErr := s.callTool(ctx, &child)
+	mu.Lock()
+	defer mu.Unlock()
+	if callErr != nil || result == nil || result.IsError {
+		failure := any("step failed; inspect arguments and tool permissions")
+		if result != nil && result.StructuredContent != nil {
+			failure = result.StructuredContent
+		}
+		failures[step.ID] = failure
+		cancel()
+		return
+	}
+	results[step.ID] = normalizeStepResult(result)
+}
+
+func normalizeStepResult(result *mcp.CallToolResult) any {
+	data := result.StructuredContent
+	if data == nil {
+		data = result.Content
+	}
+	encoded, _ := json.Marshal(data)
+	_ = json.Unmarshal(encoded, &data)
+	if envelope, ok := data.(map[string]any); ok && envelope["kind"] == "untrusted_tool_output" {
+		if text, ok := envelope["data"].(string); ok {
+			var parsed any
+			if json.Unmarshal([]byte(text), &parsed) == nil {
+				copied := map[string]any{}
+				maps.Copy(copied, envelope)
+				copied["data"] = parsed
+				return copied
+			}
+		}
+	}
+	return data
 }
 
 func jsonToolResult(data map[string]any, failed bool) *mcp.CallToolResult {

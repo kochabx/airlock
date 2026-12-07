@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"airlock/internal/storage/seal"
+	"github.com/kochabx/airlock/internal/storage/seal"
 )
 
 // encode is how a plan document is stored.

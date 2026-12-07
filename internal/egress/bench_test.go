@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 func BenchmarkProcess(b *testing.B) {

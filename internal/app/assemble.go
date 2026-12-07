@@ -8,12 +8,12 @@ import (
 	"maps"
 	"os"
 
-	"airlock/internal/broker"
-	"airlock/internal/canonicalizer"
-	"airlock/internal/connector"
-	"airlock/internal/controlplane"
-	"airlock/internal/exports"
-	"airlock/internal/plugin"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/canonicalizer"
+	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/exports"
+	"github.com/kochabx/airlock/internal/plugin"
 )
 
 // The composition root translates control-plane configuration into each
@@ -52,22 +52,16 @@ func PluginVerifier(p controlplane.Plugins) (plugin.Verifier, error) {
 // ApplyPlugins discovers enabled plugins and returns a copy of cfg with their
 // backends, schema constraints and redaction rules applied.
 func ApplyPlugins(cfg controlplane.Config) (controlplane.Config, []plugin.Loaded, error) {
-	reserved := map[string]bool{
-		cfg.Console.SessionKey.Env(): true, cfg.Approval.EncryptionKey.Env(): true,
+	// Every variable the configuration reads a credential from (database,
+	// Vault, IdP, Lark, ClickHouse, keys...) and every gateway variable is
+	// off limits, derived from the configuration rather than listed here.
+	reserved := map[string]bool{}
+	for _, name := range cfg.SecretEnvNames() {
+		reserved[name] = true
 	}
-	if pg := cfg.Storage.Postgres; pg != nil {
-		reserved[pg.DSN.Env()] = true
-	}
-	if r := cfg.Storage.Redis; r != nil {
-		reserved[r.Password.Env()] = true
-	}
-	if a := cfg.AuthorizationServer; a != nil {
-		reserved[a.SigningKey.Env()] = true
-	}
-	delete(reserved, "")
 	for _, grant := range cfg.Plugins.Grant {
 		for _, source := range grant.Credentials {
-			if source != "" && reserved[source] {
+			if source != "" && (reserved[source] || controlplane.ReservedEnv(source)) {
 				return cfg, nil, errors.New("gateway identity credentials cannot be granted to plugins")
 			}
 		}

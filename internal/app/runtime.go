@@ -11,11 +11,11 @@ import (
 	"sync"
 	"time"
 
-	"airlock/internal/broker"
-	"airlock/internal/connector"
-	"airlock/internal/controlplane"
-	"airlock/internal/exports"
-	"airlock/internal/plugin"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/exports"
+	"github.com/kochabx/airlock/internal/plugin"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/sync/errgroup"
@@ -44,6 +44,9 @@ type runtime struct {
 	// the previous generation it no longer uses.
 	started, retired []string
 	previous         *runtime
+	// protocols is the A2A/LLM set built for this generation (nil before
+	// the HTTP server exists); it goes live with the runtime.
+	protocols *protocols
 	// buildMu guards the maps above while build starts upstreams in parallel.
 	buildMu sync.Mutex
 }
@@ -144,6 +147,24 @@ func (gw *Gateway) build(
 			}
 		}
 	}()
+	pluginBackends, used := collectPluginBackends(plugins)
+	bindings := rt.bindings()
+	if err := collectRuntimePins(rt, bindings, used); err != nil {
+		return nil, err
+	}
+	watched := gw.collectWatchedUpstreams(cfg, used)
+	if err := gw.startOrReuseUpstreams(ctx, cfg, rt, prev, pluginBackends, bindings, used, watched); err != nil {
+		return nil, err
+	}
+	retireRemovedUpstreams(rt, prev)
+	assignRuntimeControls(rt, prev, bindings)
+	if err := rt.validate(); err != nil {
+		return nil, err
+	}
+	return rt, nil
+}
+
+func collectPluginBackends(plugins []plugin.Loaded) (map[string]plugin.Loaded, map[string]bool) {
 	pluginBackends := map[string]plugin.Loaded{}
 	used := map[string]bool{}
 	for _, p := range plugins {
@@ -152,7 +173,10 @@ func (gw *Gateway) build(
 			used[p.Metadata.Name] = true
 		}
 	}
-	bindings := rt.bindings()
+	return pluginBackends, used
+}
+
+func collectRuntimePins(rt *runtime, bindings []exports.Binding, used map[string]bool) error {
 	for _, b := range bindings {
 		// A routed binding pins the same descriptor on every target server.
 		for _, server := range b.Upstreams() {
@@ -164,26 +188,39 @@ func (gw *Gateway) build(
 				rt.pins[server] = map[string]string{}
 			}
 			if pin := rt.pins[server][b.DownstreamID]; pin != "" && pin != b.PinnedSHA256 {
-				return nil, fmt.Errorf("conflicting schema pins for %s/%s", server, b.DownstreamID)
+				return fmt.Errorf("conflicting schema pins for %s/%s", server, b.DownstreamID)
 			}
 			rt.pins[server][b.DownstreamID] = b.PinnedSHA256
 		}
 	}
-	// Servers that rules reference but no approved tool uses yet are watched
-	// for review only: their tools are recorded, none is exposed, and being
-	// unreachable does not fail the build.
+	return nil
+}
+
+// collectWatchedUpstreams records servers that rules reference without an
+// approved tool yet; their tools are discovered for review without failing build.
+func (gw *Gateway) collectWatchedUpstreams(cfg controlplane.Config, used map[string]bool) map[string]bool {
 	watched := map[string]bool{}
-	if gw.ToolReviews != nil {
-		for _, r := range cfg.Rules {
-			for _, server := range r.Upstreams() {
-				if !used[server] {
-					watched[server], used[server] = true, true
-				}
+	if gw.ToolReviews == nil {
+		return watched
+	}
+	for _, r := range cfg.Rules {
+		for _, server := range r.Upstreams() {
+			if !used[server] {
+				watched[server], used[server] = true, true
 			}
 		}
 	}
-	// Upstreams start in parallel: one slow server must not hold up the
-	// rest, nor a reload, by a full startup timeout each.
+	return watched
+}
+
+func (gw *Gateway) startOrReuseUpstreams(
+	ctx context.Context,
+	cfg controlplane.Config,
+	rt, prev *runtime,
+	pluginBackends map[string]plugin.Loaded,
+	bindings []exports.Binding,
+	used, watched map[string]bool,
+) error {
 	for _, name := range slices.Sorted(maps.Keys(used)) {
 		rt.upstreams[name] = cfg.Upstreams[name]
 	}
@@ -207,19 +244,23 @@ func (gw *Gateway) build(
 			return nil
 		})
 	}
-	err = group.Wait()
+	err := group.Wait()
 	slices.Sort(rt.started)
-	if err != nil {
-		return nil, err
+	return err
+}
+
+func retireRemovedUpstreams(rt, prev *runtime) {
+	if prev == nil {
+		return
 	}
-	if prev != nil {
-		// Retire backends that are gone, and old connectors replaced by new ones.
-		for name := range prev.upstreams {
-			if _, kept := rt.upstreams[name]; !kept || slices.Contains(rt.started, name) {
-				rt.retired = append(rt.retired, name)
-			}
+	for name := range prev.upstreams {
+		if _, kept := rt.upstreams[name]; !kept || slices.Contains(rt.started, name) {
+			rt.retired = append(rt.retired, name)
 		}
 	}
+}
+
+func assignRuntimeControls(rt, prev *runtime, bindings []exports.Binding) {
 	for _, b := range bindings {
 		if prev != nil {
 			if c, ok := prev.controls[b.Meta.Name]; ok && reflect.DeepEqual(c.limits, b.Limits) {
@@ -232,10 +273,6 @@ func (gw *Gateway) build(
 			Control: connector.NewControl(b.Limits.Timeout, b.Limits.Retries, b.Limits.Concurrency, b.Limits.Rate),
 		}
 	}
-	if err := rt.validate(); err != nil {
-		return nil, err
-	}
-	return rt, nil
 }
 
 // reuse carries a live backend into the next runtime. New pins for an MCP
@@ -418,6 +455,7 @@ func (rt *runtime) validate() error {
 // activate runs after a runtime goes live: reused MCP backends adopt new
 // pins, and backends the runtime no longer uses drain and then stop.
 func (gw *Gateway) activate(rt *runtime) {
+	gw.swapProtocols(rt)
 	for name, source := range rt.downstreams {
 		if want := rt.pins[name]; !maps.Equal(want, source.Pins()) && !slices.Contains(rt.started, name) {
 			source.SetPins(maps.Clone(want))
@@ -437,7 +475,7 @@ func (gw *Gateway) activate(rt *runtime) {
 		return
 	}
 	for _, name := range rt.retired {
-		grace := max(time.Duration(prev.upstreams[name].Timeout)*time.Second+drainSlack, drainMin)
+		grace := max(time.Duration(prev.upstreams[name].Timeout)*time.Second+drainSlack, drainMinimum)
 		gw.drain(func() { _ = prev.stopUpstream(name) }, grace)
 		gw.logger.Info("backend draining", "upstream", name, "grace", grace)
 	}
@@ -445,6 +483,7 @@ func (gw *Gateway) activate(rt *runtime) {
 
 // discard stops what a runtime that never went live started.
 func (gw *Gateway) discard(rt *runtime) {
+	rt.protocols.closeUnshared(gw.protocols.Load())
 	for _, name := range rt.started {
 		_ = rt.stopUpstream(name)
 	}

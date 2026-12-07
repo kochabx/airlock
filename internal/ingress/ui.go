@@ -55,9 +55,11 @@ var consoleAssets = sync.OnceValue(func() fs.FS {
 // mountUI registers /ui; it is only called when the console is enabled.
 // /ui/auth/* is the SSO login flow when auth is configured, else 404.
 func mountUI(engine *gin.Engine, protect *http.CrossOriginProtection, auth *UIAuth) {
+	// The sign-in routes are resolved once here, not per request.
+	authRoutes := auth.routes()
 	serve := func(c *gin.Context) {
 		name := strings.TrimPrefix(path.Clean("/"+c.Param("file")), "/")
-		if auth.serveAuth(c, name) {
+		if authRoutes.serve(c, name) {
 			return
 		}
 		if c.Request.Method == http.MethodPost {

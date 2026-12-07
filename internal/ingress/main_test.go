@@ -1,8 +1,8 @@
 package ingress
 
 import (
-	"airlock/internal/broker"
-	"airlock/internal/storage/session"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/storage/session"
 )
 
 func init() {

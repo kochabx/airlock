@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,12 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/approval"
-	"airlock/internal/audit"
-	"airlock/internal/broker"
-	"airlock/internal/broker/plans"
-	"airlock/internal/exports"
-	"airlock/internal/storage/planstore"
+	"github.com/kochabx/airlock/internal/approval"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/plans"
+	"github.com/kochabx/airlock/internal/exports"
+	"github.com/kochabx/airlock/internal/storage/planstore"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -27,7 +28,7 @@ func (fakeAdmin) Snapshot(context.Context) map[string]any { return map[string]an
 func (fakeAdmin) Status(context.Context) any              { return map[string]any{"upstreams": []any{}} }
 func (a fakeAdmin) ResumeUpstream(_ context.Context, server string) error {
 	if server != "k8s" {
-		return errors.New("unknown server")
+		return fmt.Errorf("%w: %s", broker.ErrUnknownUpstream, server)
 	}
 	return nil
 }
@@ -46,7 +47,7 @@ func ginHandler(t *testing.T, ps plans.Store, admin AdminAPI) http.Handler {
 		AdminAuth: Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}},
 		Admin:     admin,
 		Server:    mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans:     approval.Desk{Store: ps}, Audit: &audit.JSONL{Writer: io.Discard},
+		Plans:     approval.Desk{Store: ps, TOTP: approval.InsecureAcceptAnyTOTP()}, Audit: &audit.JSONL{Writer: io.Discard},
 		Limits: RateLimits{Review: 1000, Admin: 1000},
 	}.Handler()
 }
@@ -119,7 +120,7 @@ func TestCrossOriginAndRateLimit(t *testing.T) {
 	if got, _ := ps.Get(t.Context(), plan.ID); got.State != plans.Planned {
 		t.Fatal("cross-site request changed the plan")
 	}
-	limited := HTTP{Reviewer: Tokens{"alice": {Subject: "alice", Roles: []string{broker.RoleApprover}}}, Plans: approval.Desk{Store: ps}, Audit: &audit.JSONL{Writer: io.Discard}, Limits: RateLimits{Review: 1}}.Handler()
+	limited := HTTP{Reviewer: Tokens{"alice": {Subject: "alice", Roles: []string{broker.RoleApprover}}}, Plans: approval.Desk{Store: ps, TOTP: approval.InsecureAcceptAnyTOTP()}, Audit: &audit.JSONL{Writer: io.Discard}, Limits: RateLimits{Review: 1}}.Handler()
 	codes := map[int]int{}
 	for range 5 {
 		codes[send(limited, "alice", "GET", "/approvals/"+plan.ID, "").Code]++

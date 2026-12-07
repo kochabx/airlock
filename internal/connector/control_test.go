@@ -6,7 +6,7 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 func TestRetryAndCancellation(t *testing.T) {

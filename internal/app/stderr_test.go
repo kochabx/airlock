@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/controlplane"
 )
 
 // TestStdioStderrScrubbedByEgress: the composition root injects egress DLP

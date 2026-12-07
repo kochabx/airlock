@@ -1,13 +1,13 @@
 package connector
 
 import (
-	"airlock/internal/storage/redisstore"
 	"context"
+	"github.com/kochabx/airlock/internal/storage/redisstore"
 	"testing"
 	"time"
 
-	"airlock/internal/broker"
 	"github.com/alicebob/miniredis/v2"
+	"github.com/kochabx/airlock/internal/broker"
 	"github.com/redis/go-redis/v9"
 )
 

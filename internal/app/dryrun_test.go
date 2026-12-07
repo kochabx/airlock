@@ -1,7 +1,7 @@
 package app
 
 import (
-	"airlock/internal/broker/plans"
+	"github.com/kochabx/airlock/internal/broker/plans"
 	"os"
 	"path/filepath"
 	"strings"

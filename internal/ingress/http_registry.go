@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 
 	"github.com/gin-gonic/gin"
 )
@@ -54,7 +54,7 @@ type RegistryTemplate struct {
 type RegistrySource func(ctx context.Context, p broker.Principal) (RegistryView, error)
 
 // registry serves GET /registry.
-func (h HTTP) registry(c *gin.Context) {
+func (h *HTTP) registry(c *gin.Context) {
 	principal := c.MustGet(principalCtxKeyName).(broker.Principal)
 	view, err := h.Registry(c.Request.Context(), principal)
 	if err != nil {
@@ -62,5 +62,5 @@ func (h HTTP) registry(c *gin.Context) {
 		problem(c, http.StatusServiceUnavailable, "registry_unavailable", "the tool registry is unavailable")
 		return
 	}
-	c.JSON(http.StatusOK, view)
+	writeJSON(c, http.StatusOK, view)
 }

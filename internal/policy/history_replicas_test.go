@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"airlock/internal/broker"
-	"airlock/internal/storage/redisstore"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/storage/redisstore"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"

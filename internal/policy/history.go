@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // History keeps a short, value-free record of each session's recent calls,
@@ -105,14 +105,8 @@ func (h *History) Attach() broker.Middleware {
 	}
 }
 
-// historyKey scopes history like the loop guard scopes its counters: per
-// session when the client keeps one, else per subject.
-func historyKey(p broker.Principal) string {
-	if p.EphemeralSession || p.SessionID == "" {
-		return "subject\x00" + p.Tenant + "\x00" + p.Subject
-	}
-	return "session\x00" + p.Tenant + "\x00" + p.Subject + "\x00" + p.SessionID
-}
+// historyKey is broker.HistoryKey, shared with the LLM proxy.
+func historyKey(p broker.Principal) string { return broker.HistoryKey(p) }
 
 // facts is the history as policy input.
 func facts(s broker.HistorySnapshot) map[string]any {
@@ -158,6 +152,7 @@ type ring struct {
 	start, n            int
 	redacted, injection bool
 	seen                time.Time
+	idle                time.Duration
 	prev, next          *ring
 }
 
@@ -166,7 +161,8 @@ func (m *MemoryHistory) Load(_ context.Context, key string) (broker.HistorySnaps
 	defer m.mu.Unlock()
 	out := broker.HistorySnapshot{Calls: []broker.HistoryEntry{}}
 	r := m.sessions[key]
-	if r == nil {
+	// Like the Redis TTL: a session idle past its window reads as empty.
+	if r == nil || (r.idle > 0 && time.Since(r.seen) > r.idle) {
 		return out, nil
 	}
 	for i := range r.n {
@@ -191,7 +187,7 @@ func (m *MemoryHistory) Append(_ context.Context, key string, e broker.HistoryEn
 		m.unlink(r)
 	}
 	m.pushBack(r)
-	r.seen = now
+	r.seen, r.idle = now, idle
 	r.redacted = r.redacted || e.Redacted
 	r.injection = r.injection || e.Injection
 	if r.n < len(r.entries) {

@@ -12,17 +12,17 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/approval"
-	"airlock/internal/audit"
-	"airlock/internal/broker"
-	"airlock/internal/connector"
-	"airlock/internal/storage/accounts"
-	"airlock/internal/storage/planstore"
-	"airlock/internal/storage/seal"
+	"github.com/kochabx/airlock/internal/approval"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/storage/accounts"
+	"github.com/kochabx/airlock/internal/storage/planstore"
+	"github.com/kochabx/airlock/internal/storage/seal"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
 func newAccounts(t *testing.T) *accounts.Store {
@@ -44,8 +44,8 @@ func newAccounts(t *testing.T) *accounts.Store {
 }
 
 // testNewTOTP mirrors app.newTOTP.
-func testNewTOTP(account string) (TOTPOffer, error) {
-	key, uri, qr, err := approval.NewTOTPEnrollment(account)
+func testNewTOTP(account string, key []byte) (TOTPOffer, error) {
+	key, uri, qr, err := approval.TOTPEnrollment(account, key)
 	if err != nil {
 		return TOTPOffer{}, err
 	}
@@ -89,6 +89,14 @@ func (f *ssoFixture) completeTOTP(t *testing.T, pending *http.Cookie) *http.Cook
 		}
 		f.totpKeys[me.Username] = key
 		pending = cookie(w, UISessionCookie)
+		// Enrolling again (a double-rendered page) offers the same key.
+		again := f.send("POST", "/ui/auth/totp/enroll", "", []*http.Cookie{pending})
+		var second struct {
+			Secret string `json:"secret"`
+		}
+		if again.Code != http.StatusOK || json.Unmarshal(again.Body.Bytes(), &second) != nil || second.Secret != offer.Secret {
+			t.Fatalf("second enroll offered another key: %d %s", again.Code, again.Body)
+		}
 		// A wrong code never stores the key.
 		if w := f.send("POST", "/ui/auth/totp", `{"code":"000000"}`, []*http.Cookie{pending}); w.Code != http.StatusUnauthorized {
 			t.Fatalf("wrong enrollment code: %d", w.Code)
@@ -134,7 +142,7 @@ func newConsole(t *testing.T) *ssoFixture {
 	f.handler = HTTP{
 		Agent: tokens, Reviewer: tokens, AdminAuth: tokens, Requester: tokens,
 		Admin: fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans: approval.Desk{Store: planstore.NewMemory()}, Audit: &audit.JSONL{Writer: io.Discard},
+		Plans: approval.Desk{Store: planstore.NewMemory(), TOTP: approval.InsecureAcceptAnyTOTP()}, Audit: &audit.JSONL{Writer: io.Discard},
 		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: true, UIAuth: f.auth, Directory: f.store, APITokens: f.store, Security: f.store, TOTP: f.auth.TOTP,
 		UserOptions: func() UserOptions { return UserOptions{Roles: []string{"admin", "approver", "sre"}} },
 	}.Handler()

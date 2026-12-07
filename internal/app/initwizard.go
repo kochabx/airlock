@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/controlplane"
 
 	"go.yaml.in/yaml/v3"
 )

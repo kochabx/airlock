@@ -4,12 +4,13 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 	"uuid"
 
-	"airlock/internal/approval"
-	"airlock/internal/audit"
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/approval"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // Background work: drift watching and sweeps, Lark card actions, and the
@@ -58,7 +59,7 @@ func (gw *Gateway) watchDrift(ctx context.Context) {
 func (gw *Gateway) ResumeUpstream(ctx context.Context, server string) error {
 	source, ok := gw.rt().downstreams[server]
 	if !ok {
-		return fmt.Errorf("unknown upstream %q", server)
+		return fmt.Errorf("%w %q", broker.ErrUnknownUpstream, server)
 	}
 	if err := gw.drift.Clear(ctx, server); err != nil {
 		return err
@@ -66,6 +67,79 @@ func (gw *Gateway) ResumeUpstream(ctx context.Context, server string) error {
 	source.SetPins(maps.Clone(source.Pins()))
 	gw.logger.Warn("upstream resumed by an administrator", "upstream", server)
 	return nil
+}
+
+// notifyPending signals a change to one of the console's pending queues.
+// With replicas the signal goes through Redis, whose subscription
+// (watchPending) feeds every replica's hub, this one included. It never
+// blocks the write that caused it: it marks the kind dirty and wakes the
+// single relay worker (relayPending), which coalesces bursts so a storm of
+// writes becomes at most one announcement per kind per round.
+func (gw *Gateway) notifyPending(kind broker.PendingKind) {
+	if gw.pendingHub == nil {
+		return
+	}
+	if gw.store == nil || gw.store.Pending == nil {
+		gw.pendingHub.Publish(kind)
+		return
+	}
+	if i := slices.Index(broker.PendingKinds, kind); i >= 0 {
+		gw.pendingDirty.Or(1 << i)
+	}
+	select {
+	case gw.pendingWake <- struct{}{}:
+	default: // a wake-up is already queued; it will see this bit
+	}
+}
+
+// relayPending announces dirty pending kinds to the other replicas. It runs
+// under goBackground, so Close waits for it; on shutdown it relays what is
+// still dirty once more.
+func (gw *Gateway) relayPending(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			gw.announceDirty(context.WithoutCancel(ctx))
+			return
+		case <-gw.pendingWake:
+			gw.announceDirty(ctx)
+		}
+	}
+}
+
+func (gw *Gateway) announceDirty(ctx context.Context) {
+	dirty := gw.pendingDirty.Swap(0)
+	for i, kind := range broker.PendingKinds {
+		if dirty&(1<<i) == 0 {
+			continue
+		}
+		actx, cancel := context.WithTimeout(ctx, pendingAnnounceTimeout)
+		err := gw.store.Pending.Announce(actx, kind)
+		cancel()
+		if err != nil {
+			// If Redis refuses it, at least this replica's console hears it.
+			gw.logger.Warn("pending change signal not relayed to other replicas", "kind", kind, "error", err)
+			gw.pendingHub.Publish(kind)
+		}
+	}
+}
+
+// pendingAnnounceTimeout bounds relaying one change signal.
+const pendingAnnounceTimeout = 2 * time.Second
+
+// watchPending feeds the local hub from the replicas' shared channel and
+// resubscribes when the subscription drops.
+func (gw *Gateway) watchPending(ctx context.Context) {
+	for ctx.Err() == nil {
+		err := gw.store.Pending.Watch(ctx, gw.pendingHub.Publish)
+		if err != nil && ctx.Err() == nil {
+			gw.logger.Warn("pending change subscription failed; retrying", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(shortTimeout):
+		}
+	}
 }
 
 func (gw *Gateway) startBackground(ctx context.Context) {
@@ -91,6 +165,10 @@ func (gw *Gateway) startBackground(ctx context.Context) {
 	}
 	run(reconciler.Run)
 	run(gw.watchDrift)
+	if gw.store != nil && gw.store.Pending != nil {
+		run(gw.watchPending)
+		run(gw.relayPending)
+	}
 	if gw.ToolReviews != nil {
 		run(gw.watchExports)
 	}

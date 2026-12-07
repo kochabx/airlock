@@ -244,8 +244,9 @@ func formatValue(v slog.Value) string {
 			return quoteIfNeeded(err.Error())
 		}
 		return quoteIfNeeded(fmt.Sprint(v.Any()))
+	default:
+		return v.String()
 	}
-	return v.String()
 }
 
 // quoteIfNeeded keeps simple values bare and quotes anything with spaces,

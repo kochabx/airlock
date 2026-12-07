@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
 // PostgresDSNEnv names a PostgreSQL DSN for the integration tests, such as
@@ -29,7 +29,7 @@ func PostgresDSN(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { _ = db.Close() })
 	suffix := make([]byte, 6)
 	_, _ = rand.Read(suffix)
 	schema := "airlock_test_" + hex.EncodeToString(suffix)

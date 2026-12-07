@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"os"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // Server configures one downstream.

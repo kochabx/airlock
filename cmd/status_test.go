@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/app"
-	"airlock/internal/audit"
-	"airlock/internal/broker"
-	"airlock/internal/connector"
-	"airlock/internal/ingress"
+	"github.com/kochabx/airlock/internal/app"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/ingress"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 

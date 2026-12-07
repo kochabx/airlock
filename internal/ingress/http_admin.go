@@ -9,13 +9,13 @@ import (
 	"time"
 	"uuid"
 
-	"airlock/internal/broker"
 	"github.com/gin-gonic/gin"
+	"github.com/kochabx/airlock/internal/broker"
 	"golang.org/x/time/rate"
 )
 
 // mountManagement adds the review, JIT, admin and console routes.
-func (h HTTP) mountManagement(engine *gin.Engine) {
+func (h *HTTP) mountManagement(engine *gin.Engine) {
 	protect := http.NewCrossOriginProtection()
 	// One limiter per plane, shared by every route group on that plane, so a
 	// principal's budget does not grow with the number of groups.
@@ -51,6 +51,9 @@ func (h HTTP) mountManagement(engine *gin.Engine) {
 		review.POST("/:id/approve", limitBody(maxSmallJSONBody), h.exportAction("approve"))
 		review.POST("/:id/reject", limitBody(maxSmallJSONBody), h.exportAction("reject"))
 	}
+	if h.Reviewer != nil && h.Pending != nil {
+		engine.GET("/events", append(guards(h.Reviewer, planeReviewer), h.pendingEvents(h.Pending, h.Reviewer))...)
+	}
 	if h.Requester != nil && h.Grants != nil {
 		// JIT self-service: a window is always for the signed-in caller.
 		access := engine.Group("/access", guards(h.Requester, planeRequest)...)
@@ -64,7 +67,7 @@ func (h HTTP) mountManagement(engine *gin.Engine) {
 	}
 	if h.AdminAuth != nil && h.Admin != nil {
 		observe := engine.Group("/admin", guards(h.AdminAuth, planeObserve)...)
-		observe.GET("/snapshot", func(c *gin.Context) { c.JSON(http.StatusOK, h.Admin.Snapshot(c.Request.Context())) })
+		observe.GET("/snapshot", func(c *gin.Context) { writeJSON(c, http.StatusOK, h.Admin.Snapshot(c.Request.Context())) })
 		observe.GET("/status", h.adminStatus)
 		if h.AuditSearch != nil {
 			observe.GET("/audit", h.searchAudit)
@@ -83,14 +86,14 @@ func (h HTTP) mountManagement(engine *gin.Engine) {
 }
 
 // adminStatus streams the runtime status document.
-func (h HTTP) adminStatus(c *gin.Context) {
+func (h *HTTP) adminStatus(c *gin.Context) {
 	c.Header("Content-Type", "application/json")
 	c.Status(http.StatusOK)
 	_ = json.MarshalWrite(c.Writer, h.Admin.Status(c.Request.Context()))
 }
 
 // resumeUpstream clears an upstream paused by schema drift.
-func (h HTTP) resumeUpstream(c *gin.Context) {
+func (h *HTTP) resumeUpstream(c *gin.Context) {
 	logger := h.logger()
 	var uri struct {
 		Upstream string `uri:"upstream" binding:"required,max=64"`
@@ -100,15 +103,19 @@ func (h HTTP) resumeUpstream(c *gin.Context) {
 		return
 	}
 	if err := h.Admin.ResumeUpstream(c.Request.Context(), uri.Upstream); err != nil {
-		logger.Error("upstream resume rejected", "error", err)
-		problem(c, http.StatusNotFound, "not_found", "upstream not found or drift marks unavailable")
+		if errors.Is(err, broker.ErrUnknownUpstream) {
+			problem(c, http.StatusNotFound, "not_found", "upstream not found")
+			return
+		}
+		logger.Error("upstream resume failed", "upstream", uri.Upstream, "error", err)
+		problem(c, http.StatusServiceUnavailable, "unavailable", "drift marks unavailable")
 		return
 	}
 	c.Status(http.StatusNoContent)
 }
 
 // searchAudit queries the audit log (100 events unless limit is given).
-func (h HTTP) searchAudit(c *gin.Context) {
+func (h *HTTP) searchAudit(c *gin.Context) {
 	logger := h.logger()
 	var q AuditQuery
 	if err := c.ShouldBindQuery(&q); err != nil {
@@ -158,7 +165,7 @@ func (h HTTP) searchAudit(c *gin.Context) {
 }
 
 // reload rebuilds the runtime from the configuration files.
-func (h HTTP) reload(c *gin.Context) {
+func (h *HTTP) reload(c *gin.Context) {
 	logger := h.logger()
 	version, err := h.Admin.Reload(c.Request.Context())
 	if err != nil {
@@ -171,7 +178,7 @@ func (h HTTP) reload(c *gin.Context) {
 		)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"version": version})
+	writeJSON(c, http.StatusOK, gin.H{"version": version})
 }
 
 // RateLimits are per-principal request rates by plane. Review covers the
@@ -205,14 +212,25 @@ func crossOrigin(protect *http.CrossOriginProtection) gin.HandlerFunc {
 	}
 }
 
+// sharedWindow is the fixed window over which burst requests average out
+// to every: a shared counter allowing burst per window grants the same
+// sustained rate and the same burst as a local token bucket.
+func sharedWindow(every rate.Limit, burst int) time.Duration {
+	if every <= 0 {
+		return time.Hour
+	}
+	return max(time.Second, time.Duration(float64(burst)/float64(every)*float64(time.Second)))
+}
+
 // limitPerPrincipal gives every authenticated principal its own budget on
 // a plane. With shared counters (Redis in postgres mode) the budget holds
-// across replicas: at most burst requests per second window. Otherwise a
-// token bucket per principal in this process, bounded in number.
+// across replicas with the same rate and burst as the local token bucket
+// used otherwise (one per principal in this process, bounded in number).
 func limitPerPrincipal(plane string, perSecond rate.Limit, shared broker.Counter) gin.HandlerFunc {
 	burst := max(4, int(perSecond*4))
+	window := sharedWindow(perSecond, burst)
 	allow := func(c *gin.Context, subject string) bool {
-		n, err := shared.Incr(c.Request.Context(), "ratelimit:"+plane+":"+subject, time.Second)
+		n, err := broker.IncrWindow(c.Request.Context(), shared, "ratelimit:"+plane+":"+subject, window)
 		return err == nil && n <= int64(burst) // a counter that fails refuses (fail closed)
 	}
 	if shared == nil {
@@ -281,7 +299,7 @@ func noStore(c *gin.Context) {
 	c.Next()
 }
 
-func (h HTTP) listPlans(c *gin.Context) {
+func (h *HTTP) listPlans(c *gin.Context) {
 	var query ListPlansQuery
 	if err := c.ShouldBindQuery(&query); err != nil {
 		problem(c, http.StatusBadRequest, "invalid_request", "query parameters do not match the list contract")
@@ -308,7 +326,7 @@ func (h HTTP) listPlans(c *gin.Context) {
 	_ = json.MarshalWrite(c.Writer, map[string]any{"plans": plans})
 }
 
-func (h HTTP) viewPlan(c *gin.Context) {
+func (h *HTTP) viewPlan(c *gin.Context) {
 	var uri PlanURI
 	if err := c.ShouldBindUri(&uri); err != nil {
 		problem(c, http.StatusNotFound, "not_found", "plan not found")
@@ -324,7 +342,7 @@ func (h HTTP) viewPlan(c *gin.Context) {
 	_ = json.MarshalWrite(c.Writer, plan)
 }
 
-func (h HTTP) review(action string) gin.HandlerFunc {
+func (h *HTTP) review(action string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var uri PlanURI
 		if err := c.ShouldBindUri(&uri); err != nil {
@@ -400,8 +418,11 @@ func (h HTTP) review(action string) gin.HandlerFunc {
 			problem(c, http.StatusNotFound, "not_found", "plan not found")
 		case errors.Is(err, broker.ErrReviewDenied):
 			problem(c, http.StatusForbidden, "forbidden", "reviewer may not take this action")
-		case err != nil:
+		case errors.Is(err, broker.ErrPlanConflict):
 			problem(c, http.StatusConflict, "conflict", "plan cannot be reviewed in its current state")
+		case err != nil:
+			h.logger().Error("plan review failed", "plan_id", uri.ID, "action", action, "error", err)
+			problem(c, http.StatusInternalServerError, "internal_error", "the review could not be recorded")
 		default:
 			c.Status(http.StatusNoContent)
 		}

@@ -1,8 +1,8 @@
 package ingress
 
 import (
-	"airlock/internal/broker"
 	"context"
+	"github.com/kochabx/airlock/internal/broker"
 	"log/slog"
 	"time"
 
@@ -14,7 +14,10 @@ import (
 
 type compositeParentKey struct{}
 
-var agentCalls, _ = otel.Meter("airlock/ingress").Int64Counter("airlock.agent.requests")
+var agentCalls, _ = otel.Meter("airlock").Int64Counter(
+	"airlock.agent.requests",
+	metric.WithDescription("Agent tool calls handled by the gateway"),
+)
 var agentDuration, _ = otel.Meter("airlock/ingress").Float64Histogram("airlock.agent.duration", metric.WithUnit("ms"))
 
 func (s *Server) callTool(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {

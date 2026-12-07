@@ -7,28 +7,28 @@ package app
 // the store interfaces of Stores.
 
 import (
-	"airlock/internal/broker/plans"
-	"airlock/internal/policy"
-	"airlock/internal/storage/auditstore"
-	"airlock/internal/storage/planstore"
-	"airlock/internal/storage/redisstore"
-	"airlock/internal/storage/reviews"
-	"airlock/internal/storage/seal"
-	"airlock/internal/storage/session"
 	"context"
 	"errors"
 	"fmt"
+	"github.com/kochabx/airlock/internal/broker/plans"
+	"github.com/kochabx/airlock/internal/policy"
+	"github.com/kochabx/airlock/internal/storage/auditstore"
+	"github.com/kochabx/airlock/internal/storage/planstore"
+	"github.com/kochabx/airlock/internal/storage/redisstore"
+	"github.com/kochabx/airlock/internal/storage/reviews"
+	"github.com/kochabx/airlock/internal/storage/seal"
+	"github.com/kochabx/airlock/internal/storage/session"
 	"io"
 	"slices"
 	"time"
 
-	"airlock/internal/approval"
-	"airlock/internal/broker"
-	"airlock/internal/connector"
-	"airlock/internal/controlplane"
-	"airlock/internal/egress"
-	"airlock/internal/storage/accounts"
-	"airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/approval"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/egress"
+	"github.com/kochabx/airlock/internal/storage/accounts"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
 // StoreOptions are the parts of the gateway configuration the stores need.
@@ -56,9 +56,12 @@ type Stores struct {
 	Reviews  *reviews.Store
 	Audit    *auditstore.Store
 
-	Limiter    broker.Limiter
-	Counter    broker.Counter
-	Drift      broker.DriftStore
+	Limiter broker.Limiter
+	Counter broker.Counter
+	Drift   broker.DriftStore
+	// Pending relays the console's badge signals between replicas (nil:
+	// one replica, signals stay in process).
+	Pending    broker.PendingRelay
 	Replay     broker.ReplayGuard
 	LoopTraces broker.LoopTraces
 	Sessions   broker.SessionStore
@@ -72,7 +75,7 @@ type Stores struct {
 func OpenStores(ctx context.Context, cfg controlplane.Storage, opts StoreOptions) (*Stores, error) {
 	b := &Stores{Mode: cfg.Mode}
 	if err := b.open(ctx, cfg, opts); err != nil {
-		b.Close()
+		_ = b.Close()
 		return nil, err
 	}
 	return b, nil
@@ -118,6 +121,7 @@ func (b *Stores) open(ctx context.Context, cfg controlplane.Storage, opts StoreO
 		b.Limiter = b.redis.Limiter()
 		b.Counter = b.redis.Counter()
 		b.Drift = b.redis.Drift()
+		b.Pending = b.redis.Pending()
 		b.Replay = b.redis.Replay()
 		b.LoopTraces = b.redis.LoopTraces()
 		b.Sessions = session.Redis{Client: b.redis.Client(), Prefix: redisstore.Prefix}

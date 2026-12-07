@@ -17,7 +17,7 @@ import (
 	"time"
 	"unicode"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/sync/singleflight"
@@ -87,9 +87,11 @@ type MCP struct {
 	stderr atomic.Pointer[StderrLog]
 	// transport openapi: the in-process server and per-call credentials.
 	openapiOnce sync.Once
-	openapiSrv  *openapiServer
-	openapiErr  error
-	leases      leaseTable
+	// openapiClient is openapiSrv's HTTP client once built, for Stop.
+	openapiClient atomic.Pointer[http.Client]
+	openapiSrv    *openapiServer
+	openapiErr    error
+	leases        leaseTable
 }
 
 const (
@@ -149,12 +151,16 @@ func (s *MCP) ListTools(ctx context.Context) (map[string]bool, error) {
 	}
 	return names, nil
 }
-func (s *MCP) Call(ctx context.Context, name string, args map[string]any) (_ *mcp.CallToolResult, err error) {
+
+// guarded runs fn on a session behind the breaker, a concurrency slot and
+// the upstream-wide drift pause: tool calls, resource reads and prompts
+// all go through it.
+func (s *MCP) guarded(ctx context.Context, fn func(*mcp.ClientSession) error) (err error) {
 	// The breaker is checked before a concurrency slot is taken, so a dead
 	// downstream fails fast instead of filling every slot.
 	ticket, err := s.breaker.Allow()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	queued := false // gave up waiting for a local slot
 	defer func() {
@@ -177,15 +183,37 @@ func (s *MCP) Call(ctx context.Context, name string, args map[string]any) (_ *mc
 		defer func() { <-s.slots }()
 	case <-ctx.Done():
 		queued = true
-		return nil, ctx.Err()
+		return ctx.Err()
 	}
 	session, err := s.connect(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if s.upstreamPaused.Load() {
-		return nil, ErrSchemaDrift
+		return ErrSchemaDrift
 	}
+	if err := fn(session); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if s.session == session {
+		s.failures = 0
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *MCP) Call(ctx context.Context, name string, args map[string]any) (result *mcp.CallToolResult, err error) {
+	err = s.guarded(ctx, func(session *mcp.ClientSession) error {
+		result, err = s.callTool(ctx, session, name, args)
+		return err
+	})
+	return result, err
+}
+
+func (s *MCP) callTool(
+	ctx context.Context, session *mcp.ClientSession, name string, args map[string]any,
+) (*mcp.CallToolResult, error) {
 	if expected := s.currentPins()[name]; expected != "" {
 		if _, paused := s.paused.Load(name); paused {
 			return nil, ErrSchemaDrift
@@ -219,16 +247,8 @@ func (s *MCP) Call(ctx context.Context, name string, args map[string]any) (_ *mc
 	defer s.withOpenAPILease(ctx, params)()
 	result, err := session.CallTool(ctx, params)
 	if err != nil {
-		if s.broken(err) {
-			s.invalidate(session, err)
-		}
-		return nil, fmt.Errorf("MCP backend call: %w", err)
+		return nil, fmt.Errorf("MCP backend call: %w", s.rpcFailed(session, err))
 	}
-	s.mu.Lock()
-	if s.session == session {
-		s.failures = 0
-	}
-	s.mu.Unlock()
 	return result, nil
 }
 
@@ -371,19 +391,8 @@ func (s *MCP) forward(ctx context.Context, call *broker.Call) (*broker.Result, e
 		return s.getPrompt(ctx, call)
 	}
 	response, err := s.Call(ctx, call.Binding.Downstream, call.Binding.DownstreamArgs(call.Args))
-	if errors.Is(err, broker.ErrCircuitOpen) {
-		return nil, &broker.Rejection{
-			Outcome: broker.OutcomeCircuitOpen,
-			Message: "downstream temporarily unavailable",
-			Err:     err,
-		}
-	}
-	if errors.Is(err, ErrSchemaDrift) {
-		return nil, &broker.Rejection{
-			Outcome: broker.OutcomeSchemaPaused,
-			Message: "downstream tool paused after schema change",
-			Err:     err,
-		}
+	if rej := pauseRejection(err, "tool"); rej != nil {
+		return nil, rej
 	}
 	if err == nil && response != nil && response.IsError {
 		// A tool error is meant for the caller to correct its call (wrong
@@ -410,42 +419,55 @@ func (s *MCP) forward(ctx context.Context, call *broker.Call) (*broker.Result, e
 	return result, nil
 }
 
-// acquire takes a concurrency slot, shared by tool calls, resource reads
-// and prompts.
-func (s *MCP) acquire(ctx context.Context) (release func(), err error) {
-	select {
-	case s.slots <- struct{}{}:
-		return func() { <-s.slots }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+// rpcFailed drops session when err shows it broken, and returns err.
+func (s *MCP) rpcFailed(session *mcp.ClientSession, err error) error {
+	if err != nil && s.broken(err) {
+		s.invalidate(session, err)
+	}
+	return err
+}
+
+// pauseRejection maps an open breaker or a drift pause to its outcome
+// (nil for any other error).
+func pauseRejection(err error, what string) *broker.Rejection {
+	switch {
+	case errors.Is(err, broker.ErrCircuitOpen):
+		return &broker.Rejection{
+			Outcome: broker.OutcomeCircuitOpen,
+			Message: "downstream temporarily unavailable",
+			Err:     err,
+		}
+	case errors.Is(err, ErrSchemaDrift):
+		return &broker.Rejection{
+			Outcome: broker.OutcomeSchemaPaused,
+			Message: "downstream " + what + " paused after schema change",
+			Err:     err,
+		}
+	}
+	return nil
+}
+
+// downstreamRejection is the outcome of a failed resource read or prompt.
+func downstreamRejection(err error, what string) error {
+	if rej := pauseRejection(err, what); rej != nil {
+		return rej
+	}
+	return &broker.Rejection{
+		Outcome: broker.OutcomeDownstreamError,
+		Message: "downstream " + what + " failed",
+		Err:     err,
 	}
 }
 
 func (s *MCP) readResource(ctx context.Context, call *broker.Call) (*broker.Result, error) {
-	release, err := s.acquire(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	session, err := s.connect(ctx)
-	if err != nil {
-		return nil, &broker.Rejection{
-			Outcome: broker.OutcomeDownstreamError,
-			Message: "downstream resource failed",
-			Err:     err,
-		}
-	}
 	uri, _ := call.Args["uri"].(string)
-	response, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
+	var response *mcp.ReadResourceResult
+	err := s.guarded(ctx, func(session *mcp.ClientSession) (err error) {
+		response, err = session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
+		return s.rpcFailed(session, err)
+	})
 	if err != nil {
-		if s.broken(err) {
-			s.invalidate(session, err)
-		}
-		return nil, &broker.Rejection{
-			Outcome: broker.OutcomeDownstreamError,
-			Message: "downstream resource failed",
-			Err:     err,
-		}
+		return nil, downstreamRejection(err, "resource")
 	}
 	result := &broker.Result{}
 	for _, content := range response.Contents {
@@ -457,35 +479,19 @@ func (s *MCP) readResource(ctx context.Context, call *broker.Call) (*broker.Resu
 }
 
 func (s *MCP) getPrompt(ctx context.Context, call *broker.Call) (*broker.Result, error) {
-	release, err := s.acquire(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	session, err := s.connect(ctx)
-	if err != nil {
-		return nil, &broker.Rejection{
-			Outcome: broker.OutcomeDownstreamError,
-			Message: "downstream prompt failed",
-			Err:     err,
-		}
-	}
 	args := map[string]string{}
 	for k, v := range call.Args {
 		if text, ok := v.(string); ok {
 			args[k] = text
 		}
 	}
-	response, err := session.GetPrompt(ctx, &mcp.GetPromptParams{Name: call.Binding.Downstream, Arguments: args})
+	var response *mcp.GetPromptResult
+	err := s.guarded(ctx, func(session *mcp.ClientSession) (err error) {
+		response, err = session.GetPrompt(ctx, &mcp.GetPromptParams{Name: call.Binding.Downstream, Arguments: args})
+		return s.rpcFailed(session, err)
+	})
 	if err != nil {
-		if s.broken(err) {
-			s.invalidate(session, err)
-		}
-		return nil, &broker.Rejection{
-			Outcome: broker.OutcomeDownstreamError,
-			Message: "downstream prompt failed",
-			Err:     err,
-		}
+		return nil, downstreamRejection(err, "prompt")
 	}
 	result := &broker.Result{}
 	for _, message := range response.Messages {

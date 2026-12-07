@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // ApplyParamLocks enforces a binding's static argument locks. In reject

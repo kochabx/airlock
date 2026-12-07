@@ -230,12 +230,14 @@ func looksLikeYAML(text string) bool {
 
 // text runs stage 2 (content DLP) and stage 3 (pseudonymization).
 func (s *scrubber) text(value string) string {
-	lower := foldLower(value)
+	// The folded copies are computed when a rule first asks for them and
+	// again only after a replacement changed value.
+	f := newFolds(value)
 	apply := func(r *rule) {
-		if r.minLevel > s.level || (r.pre != nil && !r.pre(value, lower)) {
+		if r.minLevel > s.level || (r.pre != nil && !r.pre(value, f.lower())) {
 			return
 		}
-		replaced := replaceMatches(value, r.findAll(value), r.pattern.NumSubexp(), func(groups []string) string {
+		replaced := replaceMatches(value, r.findAllFolded(f), r.pattern.NumSubexp(), func(groups []string) string {
 			match := groups[0]
 			if r.validate != nil && !r.validate(match) {
 				return match
@@ -254,7 +256,8 @@ func (s *scrubber) text(value string) string {
 			return r.placeholder()
 		})
 		if replaced != value {
-			value, lower = replaced, foldLower(replaced)
+			value = replaced
+			f.reset(value)
 		}
 	}
 	for i := range rules {
@@ -378,7 +381,9 @@ func (m *MemorySalts) Salt(_ context.Context, session string) ([]byte, error) {
 	}
 	salt.expires = now.Add(ttl)
 	m.salts[session] = salt
-	return salt.value, nil
+	// A copy: drop zeroes the stored bytes, possibly while a caller is
+	// still deriving pseudonyms from what it was handed.
+	return bytes.Clone(salt.value), nil
 }
 
 // drop forgets a salt and overwrites its bytes.
@@ -475,6 +480,11 @@ var (
 )
 
 func sanitize(value string) string {
+	if printableASCII(value) {
+		// Nothing to strip: no escape sequence, control or invisible
+		// character can hide in printable ASCII.
+		return value
+	}
 	value = ansi.ReplaceAllString(value, "")
 	value = invisible.Replace(value)
 	return strings.Map(func(r rune) rune {
@@ -483,6 +493,17 @@ func sanitize(value string) string {
 		}
 		return r
 	}, value)
+}
+
+// printableASCII reports whether value holds only printable ASCII, tabs
+// and line breaks.
+func printableASCII(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if c := value[i]; (c < 0x20 && c != '\n' && c != '\t') || c >= 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // Stage 5: keep the head for context and the tail for the latest errors.

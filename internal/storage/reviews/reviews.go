@@ -15,12 +15,13 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 	"uuid"
 
-	"airlock/internal/broker"
-	"airlock/internal/storage/schema"
-	"airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/storage/schema"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
 // The review types live in broker, so ingress can serve them.
@@ -29,9 +30,22 @@ type Store struct {
 	db *sqldb.DB
 	// Clock stamps discoveries and decisions (nil: time.Now).
 	Clock func() time.Time
+	// OnChange is called after a commit that may change the pending list
+	// (nil: nobody listens). It must not block.
+	OnChange func()
 }
 
-const queryTimeout = 5 * time.Second
+func (s *Store) changed() {
+	if s.OnChange != nil {
+		s.OnChange()
+	}
+}
+
+const (
+	queryTimeout = 5 * time.Second
+	// sweepTimeout bounds a whole discovery snapshot commit.
+	sweepTimeout = 30 * time.Second
+)
 
 // Open opens the review tables in the shared database, migrating the
 // schema first.
@@ -76,7 +90,13 @@ func (s *Store) Record(ctx context.Context, upstream string, tool broker.Descrip
 	if err != nil {
 		return false, err
 	}
-	return added, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	if added {
+		s.changed()
+	}
+	return added, nil
 }
 
 func (s *Store) record(
@@ -178,7 +198,8 @@ func (s *Store) List(ctx context.Context, state broker.ReviewState) ([]broker.To
 	if state == broker.ReviewPending {
 		query += ` AND EXISTS (SELECT 1 FROM airlock_current_tools c WHERE c.upstream=airlock_tool_reviews.upstream AND c.tool=airlock_tool_reviews.tool AND c.sha256=airlock_tool_reviews.sha256)`
 	}
-	rows, err := s.db.QueryContext(ctx, s.db.Rebind(query+` ORDER BY upstream, tool, discovered_unix DESC`), args...)
+	rows, err := s.db.QueryContext(ctx, s.db.Rebind(query+` ORDER BY upstream, tool, discovered_unix DESC LIMIT `+
+		strconv.Itoa(maxReviewList)), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -230,7 +251,14 @@ func (s *Store) decide(
 	if err != nil {
 		return broker.ToolReview{}, err
 	}
-	return e, tx.Commit()
+	if err := s.bump(ctx, tx); err != nil {
+		return broker.ToolReview{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return broker.ToolReview{}, err
+	}
+	s.changed()
+	return e, nil
 }
 
 func (s *Store) decideTx(
@@ -292,9 +320,7 @@ func (s *Store) decideTx(
 	} else if n != 1 {
 		return broker.ToolReview{}, broker.ErrReviewConflict
 	}
-	if err := s.bump(ctx, tx); err != nil {
-		return broker.ToolReview{}, err
-	}
+	// The caller bumps the revision once per transaction.
 	e.State, e.Decided, e.DecidedBy = next, now.UTC(), reviewer
 	e.Version++
 	return e, nil
@@ -336,6 +362,12 @@ func (s *Store) bump(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+// maxReviewList bounds one List: the console pages nothing larger.
+const maxReviewList = 5000
+
+// deleteBatch ids go per DELETE statement.
+const deleteBatch = 500
+
 // Delete removes review records (records no exposure rule matches any more).
 func (s *Store) Delete(ctx context.Context, ids []string) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
@@ -346,8 +378,13 @@ func (s *Store) Delete(ctx context.Context, ids []string) (int, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	removed := 0
-	for _, id := range ids {
-		res, err := tx.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_tool_reviews WHERE id = $1`), id)
+	for chunk := range slices.Chunk(ids, deleteBatch) {
+		args := make([]any, len(chunk))
+		marks := make([]string, len(chunk))
+		for i, id := range chunk {
+			args[i], marks[i] = id, "$"+strconv.Itoa(i+1)
+		}
+		res, err := tx.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_tool_reviews WHERE id IN (`+strings.Join(marks, ",")+`)`), args...)
 		if err != nil {
 			return 0, err
 		}
@@ -362,7 +399,13 @@ func (s *Store) Delete(ctx context.Context, ids []string) (int, error) {
 			return 0, err
 		}
 	}
-	return removed, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if removed > 0 {
+		s.changed()
+	}
+	return removed, nil
 }
 
 // Find returns the record of one exact descriptor version.

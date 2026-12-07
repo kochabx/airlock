@@ -7,10 +7,10 @@ import (
 	"time"
 	"uuid"
 
-	"airlock/internal/broker"
-	"airlock/internal/controlplane"
-	"airlock/internal/ingress"
-	"airlock/internal/storage/accounts"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/ingress"
+	"github.com/kochabx/airlock/internal/storage/accounts"
 )
 
 // Local account recovery for the CLI (airlock account …). It works on the
@@ -37,7 +37,7 @@ func OpenAccounts(ctx context.Context, cfg controlplane.Config) (*accounts.Store
 	}
 	store, err := accounts.Open(ctx, db, nil)
 	if err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, nil, err
 	}
 	return store, db.Close, nil

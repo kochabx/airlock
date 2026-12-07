@@ -1,10 +1,10 @@
 package planstore
 
 import (
-	"airlock/internal/broker"
-	"airlock/internal/broker/plans"
-	"airlock/internal/storage/seal"
 	"errors"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/plans"
+	"github.com/kochabx/airlock/internal/storage/seal"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -237,6 +237,33 @@ func TestListByOwners(t *testing.T) {
 			}
 			if none, err := store.List(t.Context(), plans.Filter{Owners: []string{}}); err != nil || len(none) != 0 {
 				t.Fatalf("empty owners matched %d: %v", len(none), err)
+			}
+		})
+	}
+}
+
+func TestListByToolAndRequesterAndExpire(t *testing.T) {
+	for name, pair := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			store := pair[0]
+			now := time.Now()
+			if _, err := store.Create(t.Context(), plans.Plan{Owner: "alice", Tool: "k8s.apply", Hash: "h1", NeedsApproval: true, Quorum: 1, Expires: now.Add(-time.Minute)}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Create(t.Context(), plans.Plan{Owner: "bob", Tool: "sql.exec", Hash: "h2", NeedsApproval: true, Quorum: 1, Expires: now.Add(time.Hour)}); err != nil {
+				t.Fatal(err)
+			}
+			byTool, err := store.List(t.Context(), plans.Filter{Tool: "k8s.apply"})
+			if err != nil || len(byTool) != 1 || byTool[0].Owner != "alice" {
+				t.Fatalf("tool filter: %+v %v", byTool, err)
+			}
+			byReq, err := store.List(t.Context(), plans.Filter{Owner: "bob"})
+			if err != nil || len(byReq) != 1 || byReq[0].Tool != "sql.exec" {
+				t.Fatalf("requester filter: %+v %v", byReq, err)
+			}
+			expired, err := store.Expire(t.Context(), now)
+			if err != nil || len(expired) != 1 || expired[0].Owner != "alice" {
+				t.Fatalf("expire: %+v %v", expired, err)
 			}
 		})
 	}

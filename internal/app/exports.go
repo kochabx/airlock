@@ -11,10 +11,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"airlock/internal/broker"
-	"airlock/internal/connector"
-	"airlock/internal/controlplane"
-	"airlock/internal/storage/reviews"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/storage/reviews"
 )
 
 // Tool review: the gateway discovers the downstream tools its rules match,
@@ -411,7 +411,7 @@ func (gw *Gateway) reloadExports(ctx context.Context) error {
 	if _, err := gw.Plane.Reload(ctx); err != nil {
 		gw.logger.Warn("reload after tool review failed", "error", err)
 		gw.exports.revision.Store("") // the poll retries
-		return fmt.Errorf("%w: %v", ErrReviewSaved, err)
+		return fmt.Errorf("%w: %w", ErrReviewSaved, err)
 	}
 	return nil
 }
@@ -429,7 +429,7 @@ func OpenReviews(ctx context.Context, cfg controlplane.Config) (*reviews.Store, 
 	}
 	store, err := reviews.Open(ctx, db)
 	if err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, nil, err
 	}
 	return store, db.Close, nil

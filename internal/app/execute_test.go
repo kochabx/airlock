@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/approval"
-	"airlock/internal/audit"
-	"airlock/internal/broker"
-	"airlock/internal/broker/plans"
-	"airlock/internal/controlplane"
-	"airlock/internal/storage/accounts"
+	"github.com/kochabx/airlock/internal/approval"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/plans"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/storage/accounts"
 )
 
 // TestAutoExecuteAfterApproval: with approval.autoExecute the reviewer's

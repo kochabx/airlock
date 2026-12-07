@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/broker"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // testIdP serves a JWKS and signs tokens for it.

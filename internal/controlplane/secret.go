@@ -140,6 +140,7 @@ func (c Config) SecretEnvNames() []string {
 			for iter := v.MapRange(); iter.Next(); {
 				walk(iter.Value())
 			}
+		default:
 		}
 	}
 	walk(reflect.ValueOf(c))

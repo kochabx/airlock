@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 type fixedDecision broker.Decision

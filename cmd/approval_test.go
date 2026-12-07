@@ -10,12 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/approval"
-	"airlock/internal/audit"
-	"airlock/internal/broker"
-	"airlock/internal/broker/plans"
-	"airlock/internal/ingress"
-	"airlock/internal/storage/planstore"
+	"github.com/kochabx/airlock/internal/approval"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/plans"
+	"github.com/kochabx/airlock/internal/ingress"
+	"github.com/kochabx/airlock/internal/storage/planstore"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -25,7 +25,7 @@ func TestApprovalCLI(t *testing.T) {
 	plan, _ := ps.Create(t.Context(), plans.Plan{Owner: "agent", Tool: "k8s.scale", Impact: "Scale orders", NeedsApproval: true, Expires: time.Now().Add(time.Hour)})
 	server := httptest.NewServer(ingress.HTTP{
 		Reviewer: ingress.Tokens{"rev": {Subject: "oncall", Roles: []string{broker.RoleApprover}}}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans: approval.Desk{Store: ps}, Audit: &audit.JSONL{Writer: io.Discard},
+		Plans: approval.Desk{Store: ps, TOTP: approval.InsecureAcceptAnyTOTP()}, Audit: &audit.JSONL{Writer: io.Discard},
 	}.Handler())
 	defer server.Close()
 	t.Setenv("AIRLOCK_REVIEWER_TOKEN", "rev")
@@ -123,7 +123,7 @@ func TestGrantCLI(t *testing.T) {
 		Reviewer:  ingress.Tokens{"alice-token": alice, "bob-token": {Subject: "bob", Roles: []string{"break-glass", broker.RoleApprover}}},
 		Requester: ingress.Tokens{"alice-token": alice},
 		Server:    mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans:     approval.Desk{Store: store}, Grants: approval.GrantDesk{Store: store, Options: options},
+		Plans:     approval.Desk{Store: store, TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: approval.GrantDesk{Store: store, Options: options, TOTP: approval.InsecureAcceptAnyTOTP()},
 		Audit: &audit.JSONL{Writer: &trail},
 	}.Handler())
 	defer server.Close()

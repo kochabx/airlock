@@ -10,21 +10,21 @@ import (
 	"sync/atomic"
 	"time"
 
-	"airlock/internal/approval"
-	"airlock/internal/audit"
-	"airlock/internal/broker"
-	"airlock/internal/broker/plans"
-	"airlock/internal/connector"
-	"airlock/internal/controlplane"
-	"airlock/internal/egress"
-	"airlock/internal/exports"
-	"airlock/internal/ingress"
-	"airlock/internal/plugin"
-	"airlock/internal/policy"
-	"airlock/internal/secrets"
-	"airlock/internal/storage/accounts"
-	"airlock/internal/storage/auditstore"
-	"airlock/internal/storage/reviews"
+	"github.com/kochabx/airlock/internal/approval"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/plans"
+	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/egress"
+	"github.com/kochabx/airlock/internal/exports"
+	"github.com/kochabx/airlock/internal/ingress"
+	"github.com/kochabx/airlock/internal/plugin"
+	"github.com/kochabx/airlock/internal/policy"
+	"github.com/kochabx/airlock/internal/secrets"
+	"github.com/kochabx/airlock/internal/storage/accounts"
+	"github.com/kochabx/airlock/internal/storage/auditstore"
+	"github.com/kochabx/airlock/internal/storage/reviews"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -43,9 +43,9 @@ const (
 	// configPoll is how often configuration files are checked for changes.
 	configPoll = 10 * time.Second
 	// drainSlack is added to a retired upstream's call timeout before it is
-	// stopped; drainMin is the shortest drain.
-	drainSlack = 5 * time.Second
-	drainMin   = 30 * time.Second
+	// stopped; drainMinimum is the shortest drain.
+	drainSlack   = 5 * time.Second
+	drainMinimum = 30 * time.Second
 	// checkLeaseTimeout bounds issuing one credential in `airlock check`.
 	checkLeaseTimeout = 20 * time.Second
 	// checkStoreTimeout bounds the state store probes in `airlock check`.
@@ -70,6 +70,12 @@ type Gateway struct {
 	Secrets   *secrets.Broker
 	Salts     broker.SaltStore
 	drift     broker.DriftStore
+	// pendingHub feeds the console's live badges (GET /events).
+	pendingHub *broker.PendingHub
+	// pendingDirty has bit i set when broker.PendingKinds[i] changed and
+	// is not yet relayed; pendingWake (capacity 1) wakes relayPending.
+	pendingDirty atomic.Uint32
+	pendingWake  chan struct{}
 
 	cfg controlplane.Config
 	// store is the opened storage backend.
@@ -87,16 +93,23 @@ type Gateway struct {
 	postCall []egress.PostCallHook
 	// serversMu guards servers, which reloads walk while new sessions
 	// register.
-	serversMu  sync.Mutex
-	plugins    []plugin.Loaded
-	loader     *policy.Loader
-	hooks      []*plugin.Hook
-	closers    []io.Closer
-	stops      []func()
-	servers    []*ingress.Server
-	logger     *slog.Logger
-	cancel     context.CancelFunc
-	background sync.WaitGroup
+	serversMu sync.Mutex
+	plugins   []plugin.Loaded
+	loader    *policy.Loader
+	// forensics is the one forensic log writer (see openForensics).
+	forensicsMu sync.Mutex
+	forensics   *audit.Forensics
+	// protocols is the live A2A/LLM set; protocolEnv builds new ones on
+	// reload (nil until the HTTP server is assembled).
+	protocols   atomic.Pointer[protocols]
+	protocolEnv atomic.Pointer[protocolEnv]
+	hooks       []*plugin.Hook
+	closers     []io.Closer
+	stops       []func()
+	servers     []*ingress.Server
+	logger      *slog.Logger
+	cancel      context.CancelFunc
+	background  sync.WaitGroup
 	// bgctx is the background context; bgMu orders new background work
 	// against Close.
 	bgctx   context.Context
@@ -167,7 +180,6 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	}
 	gw.AuditLog = gw.store.Audit
 	sink = audit.Sinks{sink, gw.AuditLog}
-	gw.Audit = sink
 	gw.alerts.Store(alertSink{sink})
 	if err := gw.setupSecrets(); err != nil {
 		return nil, err
@@ -176,6 +188,9 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	if err != nil {
 		return nil, err
 	}
+	// Set once the audit_sink hooks are attached: everything that audits
+	// through gw.Audit (the console, A2A, the LLM proxy) reaches them too.
+	gw.Audit = sink
 	gw.postCall = postCall
 	if initial.calls, err = gw.newControls(applied); err != nil {
 		return nil, err
@@ -268,10 +283,6 @@ func (gw *Gateway) buildPipeline(cfg controlplane.Config, sink audit.Sink) error
 		return err
 	}
 	limiter := gw.store.Limiter
-	loopMiddleware := broker.Middleware(func(next broker.Handler) broker.Handler { return next })
-	if cfg.Agent.Calls.LoopGuard {
-		loopMiddleware = (&connector.AgentLoop{Traces: gw.store.LoopTraces, Limit: cfg.Limits.RepeatFailureLimit}).Middleware()
-	}
 	view := func(ctx context.Context) exports.View { return gw.callRuntime(ctx).catalog }
 	middlewares := []broker.Middleware{gw.pinRuntime, audit.TelemetryMiddleware(calls)}
 	if fr := cfg.Audit.FlightRecorder; fr != nil {
@@ -311,7 +322,7 @@ func (gw *Gateway) buildPipeline(cfg controlplane.Config, sink audit.Sink) error
 		// flood of requests cannot amplify into AST, OPA or plan-store load.
 		gw.perRuntime(func(c *callControls) broker.Middleware { return c.quota }),
 		approval.Load(gw.Plans, gw.autoExecutes),
-		loopMiddleware,
+		gw.perRuntime(func(c *callControls) broker.Middleware { return c.agentLoop }),
 		// Loop protection runs before exports.Middleware so repeated
 		// invalid_arguments, unknown_tool, and param_locked failures are tracked.
 		gw.perRuntime(func(c *callControls) broker.Middleware { return c.loop }),

@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // Rule exposes every approved downstream tool of one backend whose name

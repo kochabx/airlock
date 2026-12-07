@@ -5,13 +5,13 @@ import (
 	"log/slog"
 	"time"
 
-	"airlock/internal/a2a"
-	"airlock/internal/approval"
-	"airlock/internal/audit"
-	"airlock/internal/broker"
-	"airlock/internal/controlplane"
-	"airlock/internal/llm"
-	"airlock/internal/secrets"
+	"github.com/kochabx/airlock/internal/a2a"
+	"github.com/kochabx/airlock/internal/approval"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/llm"
+	"github.com/kochabx/airlock/internal/secrets"
 )
 
 type secretLeaserAdapter struct {
@@ -96,11 +96,15 @@ func newA2AGateway(
 	a2aGW.Audit = sink
 	a2aGW.Drift = gw.drift
 	a2aGW.Logger = logger
+	if foren, err := openForensics(cfg, gw); err != nil {
+		return nil, err
+	} else if foren != nil {
+		a2aGW.Forensics = forensicsAdapter{forensics: foren}
+	}
 	if gw.Plans != nil {
 		a2aGW.Plans = approval.Engine{Store: gw.Plans}
 	}
 	a2aGW.Start(ctx)
-	gw.stops = append(gw.stops, a2aGW.Close)
 	return a2aGW, nil
 }
 

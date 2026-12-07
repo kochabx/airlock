@@ -7,13 +7,13 @@ import (
 	"time"
 	"uuid"
 
-	"airlock/internal/broker"
 	"github.com/gin-gonic/gin"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // grantAudit records a JIT window action before it is applied; failing to
 // record it refuses the action.
-func (h HTTP) grantAudit(c *gin.Context, actor broker.Principal, action, id, decision, result, reason string) bool {
+func (h *HTTP) grantAudit(c *gin.Context, actor broker.Principal, action, id, decision, result, reason string) bool {
 	if err := h.writeGrantAudit(c, actor, action, id, decision, result, reason); err != nil {
 		problem(c, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
 		return false
@@ -23,7 +23,7 @@ func (h HTTP) grantAudit(c *gin.Context, actor broker.Principal, action, id, dec
 
 // writeGrantAudit records one JIT event without touching the response, for
 // follow-up events written after the response status is already decided.
-func (h HTTP) writeGrantAudit(c *gin.Context, actor broker.Principal, action, id, decision, result, reason string) error {
+func (h *HTTP) writeGrantAudit(c *gin.Context, actor broker.Principal, action, id, decision, result, reason string) error {
 	plane := planeReviewer
 	if action == "request" || action == "withdraw" {
 		plane = planeRequest
@@ -42,17 +42,17 @@ func (h HTTP) writeGrantAudit(c *gin.Context, actor broker.Principal, action, id
 	return h.Audit.Write(c.Request.Context(), event)
 }
 
-func (h HTTP) listGrants(c *gin.Context) {
+func (h *HTTP) listGrants(c *gin.Context) {
 	grants, err := h.Grants.ListGrants(c.Request.Context())
 	h.writeGrants(c, grants, err)
 }
 
-func (h HTTP) myGrants(c *gin.Context) {
+func (h *HTTP) myGrants(c *gin.Context) {
 	grants, err := h.Grants.MyGrants(c.Request.Context(), c.MustGet(principalCtxKeyName).(broker.Principal))
 	h.writeGrants(c, grants, err)
 }
 
-func (h HTTP) writeGrants(c *gin.Context, grants []broker.GrantView, err error) {
+func (h *HTTP) writeGrants(c *gin.Context, grants []broker.GrantView, err error) {
 	if err != nil {
 		h.logger().Error("list grants failed", "error", err)
 		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
@@ -68,16 +68,16 @@ func (h HTTP) writeGrants(c *gin.Context, grants []broker.GrantView, err error) 
 
 // grantOptions lists the environments, upstreams and namespaces the caller
 // may request, so the console offers choices instead of free text.
-func (h HTTP) grantOptions(c *gin.Context) {
+func (h *HTTP) grantOptions(c *gin.Context) {
 	opts, err := h.Grants.GrantOptions(c.Request.Context(), c.MustGet(principalCtxKeyName).(broker.Principal))
 	if err != nil {
 		grantProblem(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, opts)
+	writeJSON(c, http.StatusOK, opts)
 }
 
-func (h HTTP) requestGrant(c *gin.Context) {
+func (h *HTTP) requestGrant(c *gin.Context) {
 	var body GrantCreateRequest
 	if err := c.ShouldBindWith(&body, strictJSON{}); err != nil {
 		problem(c, http.StatusBadRequest, "invalid_request", "request body does not match the grant contract")
@@ -97,10 +97,10 @@ func (h HTTP) requestGrant(c *gin.Context) {
 		grantProblem(c, err)
 		return
 	}
-	c.JSON(http.StatusCreated, gin.H{"id": id})
+	writeJSON(c, http.StatusCreated, gin.H{"id": id})
 }
 
-func (h HTTP) grantAction(action string) gin.HandlerFunc {
+func (h *HTTP) grantAction(action string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var uri PlanURI
 		if err := c.ShouldBindUri(&uri); err != nil {

@@ -8,9 +8,9 @@ import (
 	"os"
 	"strings"
 
-	"airlock/internal/app"
-	"airlock/internal/broker"
-	"airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/app"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/controlplane"
 
 	"github.com/spf13/cobra"
 )
@@ -18,7 +18,7 @@ import (
 func exportsCommand(path *string, logger *slog.Logger) *cobra.Command {
 	root := &cobra.Command{Use: "exports", Short: "Inspect exported tools and their upstream descriptors"}
 	root.AddCommand(&cobra.Command{
-		Use: "pin", Short: "Print current downstream descriptor fingerprints for schema_sha256", Args: cobra.NoArgs,
+		Use: "pin", Short: "Print current downstream descriptor fingerprints for schemaSha256", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := loadConfig(path)
 			if err != nil {
@@ -42,6 +42,8 @@ func exportsCommand(path *string, logger *slog.Logger) *cobra.Command {
 	return root
 }
 
+type reviewOpener func(*cobra.Command) (controlplane.Config, *app.ReviewStore, func() error, error)
+
 // reviewCommands discover downstream tools into the approval database and
 // review them without the console (stdio setups, CI, break-glass).
 func reviewCommands(path *string, logger *slog.Logger) []*cobra.Command {
@@ -53,8 +55,19 @@ func reviewCommands(path *string, logger *slog.Logger) []*cobra.Command {
 		store, closeStore, err := app.OpenReviews(cmd.Context(), cfg)
 		return cfg, store, closeStore, err
 	}
+	return []*cobra.Command{
+		syncReviewsCommand(open, logger),
+		listReviewsCommand(open),
+		showReviewCommand(open),
+		snapshotCommand(open),
+		decideReviewCommand(open, "approve", "Expose reviewed tool descriptors", true),
+		decideReviewCommand(open, "reject", "Withhold pending descriptors or withdraw approved ones", false),
+	}
+}
+
+func syncReviewsCommand(open reviewOpener, logger *slog.Logger) *cobra.Command {
 	var check bool
-	sync := &cobra.Command{
+	c := &cobra.Command{
 		Use:   "sync",
 		Short: "Discover downstream tools matched by rules and record new or changed ones for review",
 		Args:  cobra.NoArgs,
@@ -91,10 +104,13 @@ func reviewCommands(path *string, logger *slog.Logger) []*cobra.Command {
 			return nil
 		},
 	}
-	sync.Flags().BoolVar(&check, "check", false, "Exit non-zero when tools wait for review or an upstream is unreachable (CI)")
+	c.Flags().BoolVar(&check, "check", false, "Exit non-zero when tools wait for review or an upstream is unreachable (CI)")
+	return c
+}
 
+func listReviewsCommand(open reviewOpener) *cobra.Command {
 	var all bool
-	review := &cobra.Command{
+	c := &cobra.Command{
 		Use:   "review",
 		Short: "List tool descriptors waiting for review",
 		Args:  cobra.NoArgs,
@@ -115,21 +131,11 @@ func reviewCommands(path *string, logger *slog.Logger) []*cobra.Command {
 			out := cmd.OutOrStdout()
 			app.AnnotateRules(cfg.Rules, reviews)
 			for _, r := range reviews {
-				rule := "NO-RULE"
-				if r.Rule != nil {
-					rule = fmt.Sprintf("rule#%d %s", r.Rule.Index, r.Rule.Access)
-					if r.Rule.Name != "" {
-						rule = fmt.Sprintf("rule#%d(%s) %s", r.Rule.Index, r.Rule.Name, r.Rule.Access)
-					}
-					if r.Rule.Approval {
-						rule += "+approval"
-					}
-				}
-				warn := ""
-				if len(r.Signals) > 0 {
-					warn = "\tINJECTION? " + strings.Join(r.Signals, ",")
-				}
-				fmt.Fprintf(out, "%s\t%s/%s\t%.12s\t%s\t%s%s\n", r.ID, r.Upstream, r.Tool, r.SHA256, r.State, rule, warn)
+				fmt.Fprintf(
+					out, "%s\t%s/%s\t%.12s\t%s\t%s%s\n",
+					r.ID, r.Upstream, r.Tool, r.SHA256, r.State,
+					formatReviewRule(r.Rule), formatReviewSignals(r.Signals),
+				)
 			}
 			if len(reviews) == 0 {
 				fmt.Fprintln(out, "nothing to review")
@@ -137,9 +143,33 @@ func reviewCommands(path *string, logger *slog.Logger) []*cobra.Command {
 			return nil
 		},
 	}
-	review.Flags().BoolVar(&all, "all", false, "List every recorded descriptor, not only pending ones")
+	c.Flags().BoolVar(&all, "all", false, "List every recorded descriptor, not only pending ones")
+	return c
+}
 
-	show := &cobra.Command{
+func formatReviewRule(r *broker.ReviewRule) string {
+	if r == nil {
+		return "NO-RULE"
+	}
+	rule := fmt.Sprintf("rule#%d %s", r.Index, r.Access)
+	if r.Name != "" {
+		rule = fmt.Sprintf("rule#%d(%s) %s", r.Index, r.Name, r.Access)
+	}
+	if r.Approval {
+		rule += "+approval"
+	}
+	return rule
+}
+
+func formatReviewSignals(signals []string) string {
+	if len(signals) == 0 {
+		return ""
+	}
+	return "\tINJECTION? " + strings.Join(signals, ",")
+}
+
+func showReviewCommand(open reviewOpener) *cobra.Command {
+	return &cobra.Command{
 		Use:   "show <id>",
 		Short: "Print one recorded descriptor in full",
 		Args:  cobra.ExactArgs(1),
@@ -161,47 +191,41 @@ func reviewCommands(path *string, logger *slog.Logger) []*cobra.Command {
 			return err
 		},
 	}
+}
 
+func decideReviewCommand(open reviewOpener, use, short string, approve bool) *cobra.Command {
 	var by string
-	decide := func(use, short string, approve bool) *cobra.Command {
-		c := &cobra.Command{
-			Use:   use + " <id>...",
-			Short: short,
-			Args:  cobra.MinimumNArgs(1),
-			RunE: func(cmd *cobra.Command, args []string) error {
-				_, store, closeStore, err := open(cmd)
+	c := &cobra.Command{
+		Use:   use + " <id>...",
+		Short: short,
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			_, store, closeStore, err := open(cmd)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = closeStore() }()
+			reviewer := by
+			if reviewer == "" {
+				reviewer = "cli:" + os.Getenv("USER")
+			}
+			for _, id := range args {
+				var r broker.ToolReview
+				if approve {
+					r, err = store.Approve(cmd.Context(), id, reviewer)
+				} else {
+					r, err = store.Reject(cmd.Context(), id, reviewer)
+				}
 				if err != nil {
-					return err
+					return fmt.Errorf("%s: %w", id, err)
 				}
-				defer func() { _ = closeStore() }()
-				reviewer := by
-				if reviewer == "" {
-					reviewer = "cli:" + os.Getenv("USER")
-				}
-				for _, id := range args {
-					var r broker.ToolReview
-					if approve {
-						r, err = store.Approve(cmd.Context(), id, reviewer)
-					} else {
-						r, err = store.Reject(cmd.Context(), id, reviewer)
-					}
-					if err != nil {
-						return fmt.Errorf("%s: %w", id, err)
-					}
-					fmt.Fprintf(cmd.OutOrStdout(), "%s %s/%s\n", r.State, r.Upstream, r.Tool)
-				}
-				// Running gateways notice the change within seconds.
-				return nil
-			},
-		}
-		c.Flags().StringVar(&by, "by", "", "Reviewer recorded with the decision (default cli:$USER)")
-		return c
+				fmt.Fprintf(cmd.OutOrStdout(), "%s %s/%s\n", r.State, r.Upstream, r.Tool)
+			}
+			return nil
+		},
 	}
-	return []*cobra.Command{
-		sync, review, show, snapshotCommand(open),
-		decide("approve", "Expose reviewed tool descriptors", true),
-		decide("reject", "Withhold pending descriptors or withdraw approved ones", false),
-	}
+	c.Flags().StringVar(&by, "by", "", "Reviewer recorded with the decision (default cli:$USER)")
+	return c
 }
 
 // snapshotCommand moves approved descriptors between environments: export

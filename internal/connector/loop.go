@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // LoopLimits stop an agent stuck in a loop. Zero disables a limit.

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 	"golang.org/x/time/rate"
 )
 

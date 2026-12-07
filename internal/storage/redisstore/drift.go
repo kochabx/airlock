@@ -1,12 +1,13 @@
 package redisstore
 
 import (
-	"airlock/internal/broker"
 	"context"
 	"encoding/json/v2"
 	"errors"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // Drift shares drift marks between replicas: each mark is a field of
@@ -62,6 +63,10 @@ func (r Drift) Clear(ctx context.Context, server string) error {
 	return err
 }
 
+// Watch delivers marks published on the drift channel. go-redis
+// resubscribes after a dropped connection; marks published meanwhile were
+// missed, so on every resubscription Watch replays the stored marks of all
+// servers (a missed resume leaves a server paused, the safe side).
 func (r Drift) Watch(ctx context.Context, f func(broker.DriftMark)) error {
 	sub := r.Client.Subscribe(ctx, r.channel())
 	defer sub.Close()
@@ -71,7 +76,12 @@ func (r Drift) Watch(ctx context.Context, f func(broker.DriftMark)) error {
 		}
 		return err
 	}
-	messages := sub.Channel()
+	// Receive consumed the first confirmation: replay for it here; later
+	// confirmations (reconnects) arrive on the channel.
+	if err := r.replay(ctx, f); err != nil && ctx.Err() == nil {
+		return err
+	}
+	messages := sub.ChannelWithSubscriptions()
 	for {
 		select {
 		case <-ctx.Done():
@@ -80,10 +90,37 @@ func (r Drift) Watch(ctx context.Context, f func(broker.DriftMark)) error {
 			if !ok {
 				return nil
 			}
+			switch m := msg.(type) {
+			case *redis.Subscription:
+				if m.Kind == "subscribe" {
+					if err := r.replay(ctx, f); err != nil && ctx.Err() == nil {
+						return err
+					}
+				}
+			case *redis.Message:
+				var mark broker.DriftMark
+				if json.Unmarshal([]byte(m.Payload), &mark) == nil {
+					f(mark)
+				}
+			}
+		}
+	}
+}
+
+// replay delivers every stored mark.
+func (r Drift) replay(ctx context.Context, f func(broker.DriftMark)) error {
+	iter := r.Client.Scan(ctx, 0, r.key("*"), 100).Iterator()
+	for key := range iter.Vals(ctx) {
+		values, err := r.Client.HGetAll(ctx, key).Result()
+		if err != nil {
+			return err
+		}
+		for _, raw := range values {
 			var mark broker.DriftMark
-			if json.Unmarshal([]byte(msg.Payload), &mark) == nil {
+			if json.Unmarshal([]byte(raw), &mark) == nil {
 				f(mark)
 			}
 		}
 	}
+	return iter.Err()
 }

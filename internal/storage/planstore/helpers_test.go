@@ -3,7 +3,7 @@ package planstore
 import (
 	"testing"
 
-	"airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
 // openTestSQL opens a plan store on its own database handle, closed with

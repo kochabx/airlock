@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -66,6 +66,10 @@ func (s *MCP) remote() bool {
 	return s.Settings.Transport == broker.TransportHTTP || s.Settings.Transport == broker.TransportOpenAPI
 }
 
+// defaultHTTPTimeout bounds one HTTP exchange with an upstream whose
+// timeout is unset, so a stalled server cannot hold a call forever.
+const defaultHTTPTimeout = 2 * time.Minute
+
 func HTTPClient(settings Upstream, provider SecretProvider) (*http.Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	config, err := broker.ClientTLS(settings.CAFile, settings.CertFile, settings.KeyFile)
@@ -91,9 +95,13 @@ func HTTPClient(settings Upstream, provider SecretProvider) (*http.Client, error
 			h.header, h.value = "Authorization", "Bearer "+token
 		}
 	}
+	timeout := time.Duration(settings.Timeout) * time.Second
+	if timeout <= 0 {
+		timeout = defaultHTTPTimeout
+	}
 	return &http.Client{
 		Transport:     h,
-		Timeout:       time.Duration(settings.Timeout) * time.Second,
+		Timeout:       timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}, nil
 }
@@ -153,6 +161,14 @@ func (s *MCP) closeIdle() {
 	if s.httpClient != nil {
 		s.httpClient.CloseIdleConnections()
 		s.httpClient = nil
+	}
+}
+
+// closeOpenAPIIdle drops the OpenAPI client's idle connections, when that
+// in-process server was ever built.
+func (s *MCP) closeOpenAPIIdle() {
+	if client := s.openapiClient.Load(); client != nil {
+		client.CloseIdleConnections()
 	}
 }
 

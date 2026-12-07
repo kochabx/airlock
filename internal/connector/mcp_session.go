@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -192,6 +192,9 @@ func (s *MCP) delay() {
 func (s *MCP) Stop() error {
 	if s.stopScan != nil {
 		s.stopScan()
+	}
+	if s.remote() {
+		s.closeOpenAPIIdle()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -8,11 +8,11 @@ import (
 	"slices"
 	"strings"
 
-	"airlock/internal/broker"
-	"airlock/internal/connector"
-	"airlock/internal/controlplane"
-	"airlock/internal/egress"
-	"airlock/internal/exports"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/egress"
+	"github.com/kochabx/airlock/internal/exports"
 )
 
 // Pin is the current fingerprint of one downstream tool descriptor.

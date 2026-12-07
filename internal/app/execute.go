@@ -7,9 +7,9 @@ import (
 	"time"
 	"uuid"
 
-	"airlock/internal/approval"
-	"airlock/internal/broker"
-	"airlock/internal/broker/plans"
+	"github.com/kochabx/airlock/internal/approval"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/plans"
 )
 
 // Desk is the review desk shared by the HTTP API and the Lark card handler.

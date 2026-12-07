@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 func TestChainDetectsTampering(t *testing.T) {

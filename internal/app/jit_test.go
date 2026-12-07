@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/audit"
-	"airlock/internal/broker"
-	"airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/controlplane"
 )
 
 // TestJITWindowEndToEnd: inside an active window a write that needs

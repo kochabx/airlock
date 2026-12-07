@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 const petSpec = `openapi: 3.0.3

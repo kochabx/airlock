@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // TestNamespaceIsolation: two teams share one namespace-scoped tool; each

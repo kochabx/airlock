@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/connector"
 )
 
 // UpstreamStatus is one downstream as `airlock status` shows it.

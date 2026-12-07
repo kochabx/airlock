@@ -5,10 +5,11 @@ import (
 	"fmt"
 	"time"
 
-	"airlock/internal/approval"
-	"airlock/internal/broker/plans"
-	"airlock/internal/controlplane"
-	"airlock/internal/storage/seal"
+	"github.com/kochabx/airlock/internal/approval"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/plans"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/storage/seal"
 )
 
 // Shared state assembly: the storage backend, notifiers, TOTP and the Lark
@@ -42,6 +43,11 @@ func (gw *Gateway) openStorage(ctx context.Context, cfg controlplane.Config) err
 	gw.closers = append(gw.closers, b)
 	gw.Accounts = b.Accounts
 	gw.ToolReviews = b.Reviews
+	gw.pendingHub = &broker.PendingHub{}
+	gw.pendingWake = make(chan struct{}, 1)
+	if b.Reviews != nil {
+		b.Reviews.OnChange = func() { gw.notifyPending(broker.PendingExports) }
+	}
 	gw.drift = b.Drift
 	return nil
 }
@@ -67,7 +73,10 @@ func encryptionKey(cfg controlplane.Config) (*seal.Sealer, error) {
 // TOTP and pseudonym salts.
 func (gw *Gateway) setupState() error {
 	store := gw.store.Plans
-	gw.Grants, _ = store.(plans.GrantStore)
+	if grants, ok := store.(plans.GrantStore); ok {
+		gw.Grants = approval.PendingGrants{GrantStore: grants, Notify: gw.notifyPending}
+	}
+	store = approval.PendingPlans{Store: store, Notify: gw.notifyPending}
 	var notifiers []approval.Notifier
 	for _, n := range gw.cfg.Approval.Notify {
 		url, err := n.URL.Reveal()
@@ -123,6 +132,12 @@ func (gw *Gateway) setupState() error {
 // shared through Redis when replicas share one.
 func (gw *Gateway) totp() (*approval.TOTP, error) {
 	if gw.Accounts == nil {
+		if gw.cfg.Storage.Mode == controlplane.StorageMemory {
+			// Development mode has no accounts to enroll: it opts out of
+			// the second factor explicitly. Any other mode fails closed.
+			gw.logger.Warn("memory storage: approvals do not require TOTP (development only)")
+			return approval.InsecureAcceptAnyTOTP(), nil
+		}
 		return nil, nil
 	}
 	return &approval.TOTP{Lookup: gw.Accounts.TOTPKey, Replay: gw.store.Replay}, nil
@@ -159,6 +174,9 @@ func (gw *Gateway) setupLark(l *controlplane.Lark) error {
 			return plans.Reviewer{Subject: u.Username, Roles: u.Roles, AllowedEnvs: u.Environments}, true
 		},
 		Logger: gw.logger,
+	}
+	if gw.store != nil && gw.store.Shared() {
+		gw.lark.Attempts = gw.store.Counter
 	}
 	return nil
 }

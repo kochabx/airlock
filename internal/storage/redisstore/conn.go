@@ -40,7 +40,7 @@ func Connect(ctx context.Context, cfg Config, timeout time.Duration) (*Conn, err
 	ping, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := client.Ping(ping).Err(); err != nil {
-		client.Close()
+		_ = client.Close()
 		return nil, fmt.Errorf("redis: %w", err)
 	}
 	return &Conn{client: client}, nil
@@ -61,6 +61,7 @@ func (c *Conn) Close() error { return c.client.Close() }
 func (c *Conn) Limiter() Limiter       { return Limiter{Client: c.client, Prefix: Prefix} }
 func (c *Conn) Counter() Counter       { return Counter{Client: c.client, Prefix: Prefix} }
 func (c *Conn) Drift() Drift           { return Drift{Client: c.client, Prefix: Prefix} }
+func (c *Conn) Pending() Pending       { return Pending{Client: c.client, Prefix: Prefix} }
 func (c *Conn) Replay() Replay         { return Replay{Client: c.client, Prefix: Prefix} }
 func (c *Conn) LoopTraces() LoopTraces { return LoopTraces{Client: c.client, Prefix: Prefix} }
 

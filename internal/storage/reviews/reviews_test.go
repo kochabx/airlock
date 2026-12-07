@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 
-	"airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
 func openReviews(t *testing.T) *Store {

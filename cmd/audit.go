@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json/jsontext"
 	"fmt"
@@ -9,8 +10,8 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"airlock/internal/audit"
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/broker"
 
 	"github.com/spf13/cobra"
 )
@@ -40,24 +41,34 @@ func auditCommand() *cobra.Command {
 		Short: "Decrypt forensic records with the offline private key",
 		Args:  cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			//nolint:gosec // G304: CLI-supplied private key file path
 			key, err := os.ReadFile(privateKeyFile)
 			if err != nil {
 				return err
 			}
-			raw, err := os.ReadFile(args[0])
+			defer clear(key)
+			f, err := os.Open(args[0])
 			if err != nil {
 				return err
 			}
-			for line := range bytes.SplitSeq(bytes.TrimSpace(raw), []byte("\n")) {
+			defer f.Close()
+			// Stream the log: a forensics file can be far larger than memory.
+			scanner := bufio.NewScanner(f)
+			scanner.Buffer(make([]byte, 0, 64<<10), maxForensicLine)
+			for n := 1; scanner.Scan(); n++ {
+				line := bytes.TrimSpace(scanner.Bytes())
+				if len(line) == 0 {
+					continue
+				}
 				trace, plain, err := audit.OpenForensic(string(key), line)
 				if err != nil {
-					return fmt.Errorf("record for %s: %w", trace, err)
+					return fmt.Errorf("line %d (record for %s): %w", n, trace, err)
 				}
 				if len(args) == 1 || args[1] == trace {
 					fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", trace, plain)
 				}
 			}
-			return nil
+			return scanner.Err()
 		},
 	}
 	decrypt.Flags().StringVar(&privateKeyFile, "private-key", "", "Base64 forensics private key file")
@@ -69,6 +80,7 @@ func auditCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			//nolint:gosec // G306: Ed25519 public key is non-secret
 			if err := os.WriteFile(filepath.Join(outDir, "forensics.pub"), []byte(public+"\n"), 0o644); err != nil {
 				return err
 			}
@@ -77,7 +89,7 @@ func auditCommand() *cobra.Command {
 			}
 			_, err = fmt.Fprintf(
 				cmd.OutOrStdout(),
-				"wrote forensics.pub (configure audit.forensics_public_key_file) and forensics.key (keep offline)\n",
+				"wrote forensics.pub (configure audit.forensicsPublicKeyFile) and forensics.key (keep offline)\n",
 			)
 			return err
 		},
@@ -91,6 +103,9 @@ func auditCommand() *cobra.Command {
 // auditQueryCommand filters an audit file by trace, tool, subject, outcome,
 // plan and time; --trace finds every record of one call (the traceId the
 // agent saw in its result envelope).
+// maxForensicLine bounds one forensic record read by audit decrypt.
+const maxForensicLine = 64 << 20
+
 func auditQueryCommand() *cobra.Command {
 	var q broker.AuditQuery
 	var since, until string

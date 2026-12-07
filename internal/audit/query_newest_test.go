@@ -1,12 +1,12 @@
 package audit
 
 import (
-	"airlock/internal/broker"
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"github.com/kochabx/airlock/internal/broker"
 	"io"
 	"strings"
 	"testing"

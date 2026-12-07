@@ -4,13 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // History shares policy call history between replicas. One key per session
@@ -52,20 +53,17 @@ func (h History) Load(ctx context.Context, session string) (broker.HistorySnapsh
 		return out, err
 	}
 	var stored struct {
-		Calls     any  `json:"calls"` // cjson encodes an empty table as {}
-		Redacted  bool `json:"redacted"`
-		Injection bool `json:"injection"`
+		Calls     jsontext.Value `json:"calls"` // cjson encodes an empty table as {}
+		Redacted  bool           `json:"redacted"`
+		Injection bool           `json:"injection"`
 	}
 	if err := json.Unmarshal(raw, &stored); err != nil {
 		return out, err
 	}
 	out.Redacted, out.Injection = stored.Redacted, stored.Injection
-	if list, ok := stored.Calls.([]any); ok {
-		encoded, err := json.Marshal(list)
-		if err != nil {
-			return out, err
-		}
-		if err := json.Unmarshal(encoded, &out.Calls); err != nil {
+	// Decode the calls once, straight from the stored bytes.
+	if stored.Calls.Kind() == '[' {
+		if err := json.Unmarshal(stored.Calls, &out.Calls); err != nil {
 			return out, err
 		}
 	}

@@ -14,6 +14,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -24,7 +25,8 @@ import (
 	"syscall"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/netguard"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -76,9 +78,7 @@ var (
 	reservedHeaders   = []string{
 		"Authorization", "Cookie", "Host", "Content-Length", "Content-Type", "Transfer-Encoding", "Proxy-Authorization",
 	}
-	// metadataIPs are cloud metadata endpoints outside link-local ranges.
-	metadataIPs = []net.IP{net.ParseIP("100.100.100.200"), net.ParseIP("fd00:ec2::254")}
-	cgnat       = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
+	pathParamPattern = regexp.MustCompile(`\{([^}]*)\}`)
 )
 
 // openapiOp is one exposed operation.
@@ -222,99 +222,11 @@ func (d *openapiDoc) operation(want OpenAPIOperation) (*openapiOp, error) {
 	out := &openapiOp{method: upper, path: path, readOnly: want.ReadOnly}
 	properties := map[string]any{}
 	required := []string{}
-	// Operation parameters override path-item ones with the same name and location.
-	declared := map[string]map[string]any{}
-	var order []string
-	for _, holder := range []map[string]any{item, op} {
-		list, _ := holder["parameters"].([]any)
-		for _, raw := range list {
-			p, err := d.resolve(raw, 0)
-			if err != nil {
-				return nil, err
-			}
-			param, _ := p.(map[string]any)
-			pname, _ := param["name"].(string)
-			in, _ := param["in"].(string)
-			key := in + "\x00" + pname
-			if _, seen := declared[key]; !seen {
-				order = append(order, key)
-			}
-			declared[key] = param
-		}
+	if err := d.compileParameters(item, op, path, out, properties, &required); err != nil {
+		return nil, err
 	}
-	for _, key := range order {
-		param := declared[key]
-		pname, _ := param["name"].(string)
-		in, _ := param["in"].(string)
-		switch in {
-		case "path", "query":
-		case "header":
-			if slices.ContainsFunc(reservedHeaders, func(h string) bool { return strings.EqualFold(h, pname) }) {
-				return nil, fmt.Errorf("header parameter %s is reserved", pname)
-			}
-		default:
-			return nil, fmt.Errorf("parameter %s: location %q is not supported", pname, in)
-		}
-		if pname == "" || pname == "body" || properties[pname] != nil {
-			return nil, fmt.Errorf("parameter name %q is empty, reserved or used twice", pname)
-		}
-		schema, _ := param["schema"].(map[string]any)
-		if schema == nil {
-			return nil, fmt.Errorf("parameter %s needs a schema (content is not supported)", pname)
-		}
-		schema = closeSchema(schema)
-		if desc, ok := param["description"].(string); ok && schema["description"] == nil {
-			schema["description"] = desc
-		}
-		properties[pname] = schema
-		isArray := schema["type"] == "array"
-		if isArray && in != "query" {
-			return nil, fmt.Errorf("parameter %s: arrays are supported in the query only", pname)
-		}
-		if typ, _ := schema["type"].(string); typ == "object" {
-			return nil, fmt.Errorf("parameter %s: object parameters are not supported", pname)
-		}
-		if req, _ := param["required"].(bool); req || in == "path" {
-			required = append(required, pname)
-		}
-		out.params = append(out.params, openapiParam{name: pname, in: in, array: isArray})
-	}
-	for _, segment := range regexp.MustCompile(`\{([^}]*)\}`).FindAllStringSubmatch(path, -1) {
-		if !slices.ContainsFunc(out.params, func(p openapiParam) bool { return p.in == "path" && p.name == segment[1] }) {
-			return nil, fmt.Errorf("path parameter %s is not declared", segment[1])
-		}
-	}
-	if rawBody, ok := op["requestBody"]; ok {
-		b, err := d.resolve(rawBody, 0)
-		if err != nil {
-			return nil, err
-		}
-		body, _ := b.(map[string]any)
-		content, _ := body["content"].(map[string]any)
-		var schema map[string]any
-		for _, media := range slices.Sorted(maps.Keys(content)) {
-			base, _, _ := strings.Cut(media, ";")
-			if base == "application/json" || strings.HasSuffix(base, "+json") {
-				m, _ := content[media].(map[string]any)
-				schema, _ = m["schema"].(map[string]any)
-				if schema == nil {
-					schema = map[string]any{}
-				}
-				break
-			}
-		}
-		if schema == nil {
-			return nil, errors.New("only JSON request bodies are supported")
-		}
-		schema = closeSchema(schema)
-		if desc, ok := body["description"].(string); ok && schema["description"] == nil {
-			schema["description"] = desc
-		}
-		properties["body"] = schema
-		if req, _ := body["required"].(bool); req {
-			required = append(required, "body")
-		}
-		out.body = true
+	if err := d.compileRequestBody(op, out, properties, &required); err != nil {
+		return nil, err
 	}
 	input := map[string]any{"type": "object", "properties": properties, "additionalProperties": false}
 	if len(required) > 0 {
@@ -333,6 +245,122 @@ func (d *openapiDoc) operation(want OpenAPIOperation) (*openapiOp, error) {
 	annotations.OpenWorldHint = &open
 	out.tool = &mcp.Tool{Name: name, Description: text, InputSchema: input, Annotations: annotations}
 	return out, nil
+}
+
+func (d *openapiDoc) compileParameters(
+	item, op map[string]any,
+	path string,
+	out *openapiOp,
+	properties map[string]any,
+	required *[]string,
+) error {
+	// Operation parameters override path-item ones with the same name and location.
+	declared := map[string]map[string]any{}
+	var order []string
+	for _, holder := range []map[string]any{item, op} {
+		list, _ := holder["parameters"].([]any)
+		for _, raw := range list {
+			p, err := d.resolve(raw, 0)
+			if err != nil {
+				return err
+			}
+			param, _ := p.(map[string]any)
+			pname, _ := param["name"].(string)
+			in, _ := param["in"].(string)
+			key := in + "\x00" + pname
+			if _, seen := declared[key]; !seen {
+				order = append(order, key)
+			}
+			declared[key] = param
+		}
+	}
+	for _, key := range order {
+		if err := compileParameter(declared[key], out, properties, required); err != nil {
+			return err
+		}
+	}
+	for _, segment := range pathParamPattern.FindAllStringSubmatch(path, -1) {
+		if !slices.ContainsFunc(out.params, func(p openapiParam) bool { return p.in == "path" && p.name == segment[1] }) {
+			return fmt.Errorf("path parameter %s is not declared", segment[1])
+		}
+	}
+	return nil
+}
+
+func compileParameter(param map[string]any, out *openapiOp, properties map[string]any, required *[]string) error {
+	pname, _ := param["name"].(string)
+	in, _ := param["in"].(string)
+	switch in {
+	case "path", "query":
+	case "header":
+		if slices.ContainsFunc(reservedHeaders, func(h string) bool { return strings.EqualFold(h, pname) }) {
+			return fmt.Errorf("header parameter %s is reserved", pname)
+		}
+	default:
+		return fmt.Errorf("parameter %s: location %q is not supported", pname, in)
+	}
+	if pname == "" || pname == "body" || properties[pname] != nil {
+		return fmt.Errorf("parameter name %q is empty, reserved or used twice", pname)
+	}
+	schema, _ := param["schema"].(map[string]any)
+	if schema == nil {
+		return fmt.Errorf("parameter %s needs a schema (content is not supported)", pname)
+	}
+	schema = closeSchema(schema)
+	if desc, ok := param["description"].(string); ok && schema["description"] == nil {
+		schema["description"] = desc
+	}
+	properties[pname] = schema
+	isArray := schema["type"] == "array"
+	if isArray && in != "query" {
+		return fmt.Errorf("parameter %s: arrays are supported in the query only", pname)
+	}
+	if typ, _ := schema["type"].(string); typ == "object" {
+		return fmt.Errorf("parameter %s: object parameters are not supported", pname)
+	}
+	if req, _ := param["required"].(bool); req || in == "path" {
+		*required = append(*required, pname)
+	}
+	out.params = append(out.params, openapiParam{name: pname, in: in, array: isArray})
+	return nil
+}
+
+func (d *openapiDoc) compileRequestBody(op map[string]any, out *openapiOp, properties map[string]any, required *[]string) error {
+	rawBody, ok := op["requestBody"]
+	if !ok {
+		return nil
+	}
+	b, err := d.resolve(rawBody, 0)
+	if err != nil {
+		return err
+	}
+	body, _ := b.(map[string]any)
+	content, _ := body["content"].(map[string]any)
+	var schema map[string]any
+	for _, media := range slices.Sorted(maps.Keys(content)) {
+		base, _, _ := strings.Cut(media, ";")
+		if base == "application/json" || strings.HasSuffix(base, "+json") {
+			m, _ := content[media].(map[string]any)
+			schema, _ = m["schema"].(map[string]any)
+			if schema == nil {
+				schema = map[string]any{}
+			}
+			break
+		}
+	}
+	if schema == nil {
+		return errors.New("only JSON request bodies are supported")
+	}
+	schema = closeSchema(schema)
+	if desc, ok := body["description"].(string); ok && schema["description"] == nil {
+		schema["description"] = desc
+	}
+	properties["body"] = schema
+	if req, _ := body["required"].(bool); req {
+		*required = append(*required, "body")
+	}
+	out.body = true
+	return nil
 }
 
 // deref follows a $ref on a path item.
@@ -473,6 +501,9 @@ func newOpenAPIServer(settings Upstream, provider SecretProvider, leases *leaseT
 	if err != nil || (base.Scheme != "https" && base.Scheme != "http") || base.Host == "" {
 		return nil, fmt.Errorf("invalid base URL %q", settings.Endpoint)
 	}
+	if settings.Timeout <= 0 {
+		settings.Timeout = int(openapiTimeout / time.Second)
+	}
 	client, err := HTTPClient(settings, provider)
 	if err != nil {
 		return nil, err
@@ -480,9 +511,6 @@ func newOpenAPIServer(settings Upstream, provider SecretProvider, leases *leaseT
 	h := client.Transport.(headerTransport)
 	h.next.Proxy = nil // the guard must see the address actually dialed
 	h.next.DialContext = GuardedDialer(settings.OpenAPI.AllowPrivateNetwork)
-	if client.Timeout == 0 {
-		client.Timeout = 30 * time.Second
-	}
 	o := &openapiServer{ops: ops, base: base, client: client, leases: leases}
 	o.server = mcp.NewServer(&mcp.Implementation{Name: "airlock-openapi", Version: "1"}, nil)
 	for _, name := range slices.Sorted(maps.Keys(ops)) {
@@ -510,17 +538,10 @@ func GuardedDialer(allowPrivate bool) func(ctx context.Context, network, addr st
 }
 
 // BlockedAddress reports whether the guard refuses ip.
+// It is netguard.Blocked, which also covers 0.0.0.0/8 and NAT64.
 func BlockedAddress(ip net.IP, allowPrivate bool) bool {
-	switch {
-	case ip == nil, ip.IsUnspecified(), ip.IsMulticast(), ip.IsLinkLocalUnicast(), ip.IsLinkLocalMulticast(),
-		ip.IsInterfaceLocalMulticast():
-		return true
-	case slices.ContainsFunc(metadataIPs, ip.Equal):
-		return true
-	case ip.IsLoopback(), ip.IsPrivate(), cgnat.Contains(ip):
-		return !allowPrivate
-	}
-	return false
+	addr, ok := netip.AddrFromSlice(ip)
+	return !ok || netguard.Blocked(addr, allowPrivate)
 }
 
 // Connect opens a fresh in-memory session to the server.
@@ -528,6 +549,7 @@ func (o *openapiServer) Connect(ctx context.Context) (mcp.Connection, error) {
 	client, server := mcp.NewInMemoryTransports()
 	// The server session must not inherit the dialing caller's context:
 	// it would carry that caller's credential into every later call.
+	//nolint:contextcheck // in-memory transport connect has no parent request context
 	if _, err := o.server.Connect(context.Background(), server, nil); err != nil {
 		return nil, err
 	}
@@ -741,10 +763,16 @@ func (s *MCP) withOpenAPILease(ctx context.Context, params *mcp.CallToolParams) 
 	return release
 }
 
+// openapiTimeout bounds one OpenAPI request when the upstream sets none.
+const openapiTimeout = 30 * time.Second
+
 // openAPI returns the upstream's in-process server, built once.
 func (s *MCP) openAPI() (*openapiServer, error) {
 	s.openapiOnce.Do(func() {
 		s.openapiSrv, s.openapiErr = newOpenAPIServer(s.Settings, s.Secrets, &s.leases)
+		if s.openapiSrv != nil {
+			s.openapiClient.Store(s.openapiSrv.client)
+		}
 	})
 	return s.openapiSrv, s.openapiErr
 }

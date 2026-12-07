@@ -8,8 +8,9 @@ import (
 
 // Hot-reload contract. A reload rebuilds the catalog (tools, resources,
 // prompts, rules and the upstreams serving them), policy content, the asset
-// inventory, egress tuning (customRules, allowKeys), coarse limits and
-// agent.calls.composites. Every other setting shapes listeners, stores,
+// inventory, egress tuning (customRules, allowKeys), coarse limits,
+// agent.calls.composites and loopGuard, and the A2A agents and LLM
+// providers and routes (but not whether either protocol is enabled). Every other setting shapes listeners, stores,
 // identity or long-lived workers built at start, so a changed value is
 // refused with the names of the settings that need a restart.
 
@@ -18,11 +19,12 @@ import (
 func RestartRequired(cur, next Config) []string {
 	agentCur, agentNext := cur.Agent, next.Agent
 	agentCur.Calls.Composites, agentNext.Calls.Composites = nil, nil
+	agentCur.Calls.LoopGuard, agentNext.Calls.LoopGuard = false, false
 	fields := []struct {
 		name      string
 		cur, next any
 	}{
-		{"agent (except calls.composites)", agentCur, agentNext},
+		{"agent (except calls.composites and calls.loopGuard)", agentCur, agentNext},
 		{"plugins", cur.Plugins, next.Plugins},
 		{"telemetry", cur.Telemetry, next.Telemetry},
 		{"metrics", cur.Metrics, next.Metrics},
@@ -34,8 +36,10 @@ func RestartRequired(cur, next Config) []string {
 		{"logFile", cur.LogFile, next.LogFile},
 		{"oidc", cur.OIDC, next.OIDC},
 		{"authorizationServer", cur.AuthorizationServer, next.AuthorizationServer},
-		{"a2a", cur.A2A, next.A2A},
-		{"llm", cur.LLM, next.LLM},
+		// A2A agents and LLM routes reload; turning either on or off
+		// changes the mounted routes.
+		{"a2a.enabled", cur.A2A != nil && cur.A2A.Enabled, next.A2A != nil && next.A2A.Enabled},
+		{"llm.enabled", cur.LLM != nil && cur.LLM.Enabled, next.LLM != nil && next.LLM.Enabled},
 		{"console", cur.Console, next.Console},
 		{"tls", cur.TLS, next.TLS},
 		{"policy (sources and keys)", cur.Policy, next.Policy},

@@ -23,6 +23,7 @@ var SandboxSelf = os.Executable
 // Command returns an exec.Cmd that runs command under cfg. With a nil
 // config it runs the command directly.
 func SandboxCommand(cfg *Sandbox, command string, args []string) (*exec.Cmd, error) {
+	//nolint:gosec,noctx // G204: operator-configured upstream command; long-lived process
 	if cfg == nil {
 		return exec.Command(command, args...), nil
 	}
@@ -38,6 +39,7 @@ func SandboxCommand(cfg *Sandbox, command string, args []string) (*exec.Cmd, err
 		// An external wrapper such as bwrap or runsc provides the filesystem view.
 		target = append(append([]string{}, cfg.Wrapper...), target...)
 	}
+	//nolint:gosec,noctx // G204: re-executes self sandbox helper; long-lived process
 	cmd := exec.Command(self, append(argv, target...)...)
 	if err := isolate(cmd, cfg); err != nil {
 		return nil, err

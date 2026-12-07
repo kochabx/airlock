@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 const (
@@ -29,8 +29,9 @@ type FlightRecorder struct {
 	threshold time.Duration
 	cooldown  time.Duration
 	logger    *slog.Logger
-	mu        sync.Mutex // guards last only
+	mu        sync.Mutex // guards last, stopped and writing.Go
 	last      time.Time
+	stopped   bool
 	writing   sync.WaitGroup
 }
 
@@ -63,8 +64,21 @@ func StartFlightRecorder(dir string, threshold time.Duration, logger *slog.Logge
 
 // Stop waits for a snapshot being written and stops recording.
 func (f *FlightRecorder) Stop() {
+	f.mu.Lock()
+	f.stopped = true // no writing.Go may start once Wait has begun
+	f.mu.Unlock()
 	f.writing.Wait()
 	f.recorder.Stop()
+}
+
+// goWrite starts an off-path snapshot unless the recorder stopped.
+func (f *FlightRecorder) goWrite(fn func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.stopped {
+		return
+	}
+	f.writing.Go(fn)
 }
 
 // claim takes the cooldown slot; only the lock-free check and the
@@ -137,7 +151,7 @@ func (f *FlightRecorder) Middleware() broker.Middleware {
 			// The snapshot is written off the request path.
 			if at, ok := f.claimIf(reason); ok {
 				traceID := call.TraceID
-				f.writing.Go(func() {
+				f.goWrite(func() {
 					if _, err := f.write(at, reason, traceID); err != nil {
 						f.logger.Warn("flight recorder snapshot failed", "error", err)
 					}

@@ -17,9 +17,9 @@ import (
 	"strings"
 	"time"
 
-	"airlock/internal/broker"
-	"airlock/internal/controlplane"
-	"airlock/internal/storage/accounts"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/storage/accounts"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -212,6 +212,7 @@ func globLiteral(name string) string {
 // loadDevKeys reads the development keys, creating them on first use, and
 // exports them so the configuration's ${VAR} references resolve.
 func loadDevKeys(path string) error {
+	//nolint:gosec // G304: dev-mode state directory key file
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		var b strings.Builder
@@ -250,6 +251,7 @@ func devToken(ctx context.Context, cfg controlplane.Config, path string) (string
 		return "", err
 	}
 	defer func() { _ = closeDB() }()
+	//nolint:gosec // G304: dev-mode state directory token file
 	if raw, err := os.ReadFile(path); err == nil {
 		token := strings.TrimSpace(string(raw))
 		if u, _, err := store.Authenticate(ctx, token); err == nil && u.Username == DevAgent {

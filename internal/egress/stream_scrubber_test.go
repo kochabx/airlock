@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 func TestStreamScrubberSplitsSecretAcrossFrames(t *testing.T) {

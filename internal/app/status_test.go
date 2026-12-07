@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"airlock/internal/broker"
-	"airlock/internal/ingress"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/ingress"
 )
 
 // TestStatusReportsCircuitAndDrift: status shows each downstream's health,

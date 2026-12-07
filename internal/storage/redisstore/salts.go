@@ -3,6 +3,8 @@ package redisstore
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"time"
 
@@ -17,8 +19,26 @@ type Salts struct {
 	TTL    time.Duration
 }
 
+// saltScript returns the session's salt, storing ARGV[1] first when there
+// is none, and renews the TTL: one round trip, so no replica can read
+// between another's create and renew.
+var saltScript = redis.NewScript(`
+local v = redis.call("GET", KEYS[1])
+if not v then
+  redis.call("SET", KEYS[1], ARGV[1], "PX", ARGV[2])
+  return ARGV[1]
+end
+redis.call("PEXPIRE", KEYS[1], ARGV[2])
+return v`)
+
+// key hashes the session ID: the raw ID is a bearer-like value and must
+// not appear in Redis key listings.
+func (r Salts) key(session string) string {
+	sum := sha256.Sum256([]byte(session))
+	return r.Prefix + "salt:" + hex.EncodeToString(sum[:])
+}
+
 func (r Salts) Salt(ctx context.Context, session string) ([]byte, error) {
-	key := r.Prefix + "salt:" + session
 	ttl := r.TTL
 	if ttl <= 0 {
 		ttl = time.Hour
@@ -27,13 +47,12 @@ func (r Salts) Salt(ctx context.Context, session string) ([]byte, error) {
 	if _, err := rand.Read(fresh); err != nil {
 		return nil, err
 	}
-	if _, err := r.Client.SetNX(ctx, key, fresh, ttl).Result(); err != nil {
-		return nil, err
-	}
-	salt, err := r.Client.GetEx(ctx, key, ttl).Bytes()
+	defer clear(fresh)
+	raw, err := saltScript.Run(ctx, r.Client, []string{r.key(session)}, fresh, max(ttl.Milliseconds(), 1)).Text()
 	if err != nil {
 		return nil, err
 	}
+	salt := []byte(raw)
 	if len(salt) != 32 {
 		return nil, errors.New("invalid salt in redis")
 	}
@@ -41,5 +60,5 @@ func (r Salts) Salt(ctx context.Context, session string) ([]byte, error) {
 }
 
 func (r Salts) Forget(ctx context.Context, session string) error {
-	return r.Client.Del(ctx, r.Prefix+"salt:"+session).Err()
+	return r.Client.Del(ctx, r.key(session)).Err()
 }

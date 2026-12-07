@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"airlock/internal/broker"
-	"airlock/internal/connector"
-	"airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/controlplane"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )

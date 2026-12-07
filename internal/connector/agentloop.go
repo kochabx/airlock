@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/metric"
 )

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // TestControlCharactersCannotSplitSecrets: ANSI and zero-width characters
@@ -33,14 +33,14 @@ func TestLargePEMIsRedactedWhole(t *testing.T) {
 	if strings.Contains(out, "MIIEvQIBADAN") {
 		t.Fatal("PEM body leaked")
 	}
-	s := NewStream(func(v string) string { return (&scrubber{level: levelStandard}).document(v) })
+	s := testStream()
 	var streamed strings.Builder
 	for i := 0; i < len(pem); i += 100 {
-		streamed.WriteString(s.Write(pem[i:min(i+100, len(pem))]))
+		streamed.WriteString(s.write(pem[i:min(i+100, len(pem))]))
 	}
-	streamed.WriteString(s.Close())
+	streamed.WriteString(s.flush())
 	if strings.Contains(streamed.String(), "MIIEvQIBADAN") {
-		t.Fatal("PEM body leaked through Stream")
+		t.Fatal("PEM body leaked through the stream scrubber")
 	}
 }
 

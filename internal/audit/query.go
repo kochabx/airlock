@@ -1,13 +1,13 @@
 package audit
 
 import (
-	"airlock/internal/broker"
 	"bufio"
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"github.com/kochabx/airlock/internal/broker"
 	"io"
 	"slices"
 )

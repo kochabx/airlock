@@ -3,7 +3,7 @@ package app
 import (
 	"context"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // AuthorizeRead decides whether call may read again under the live

@@ -12,14 +12,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 
-	"airlock/internal/broker"
-	"airlock/internal/storage/schema"
-	"airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/storage/schema"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -49,14 +49,11 @@ type Store struct {
 	cost int
 }
 
-// passwordCost is the bcrypt cost. Test binaries use the minimum so suites
-// that create users do not spend seconds hashing; production keeps 12.
-func passwordCost() int {
-	if testing.Testing() {
-		return bcrypt.MinCost
-	}
-	return bcryptCost
-}
+// PasswordCost is the bcrypt cost stores opened from now on use for new
+// hashes. Test suites that create many users lower it explicitly (in an
+// init of a _test.go file); production keeps bcryptCost. The store does not
+// import "testing", which would register -test.* flags in the CLI.
+var PasswordCost = bcryptCost
 
 const (
 	queryTimeout = 5 * time.Second
@@ -69,7 +66,7 @@ const (
 // Open opens the account tables in db, migrating the schema first. A nil sealer disables TOTP
 // enrollment.
 func Open(ctx context.Context, db *sqldb.DB, sealer Sealer) (*Store, error) {
-	s := &Store{db: db, sealer: sealer, cost: passwordCost()}
+	s := &Store{db: db, sealer: sealer, cost: PasswordCost}
 	if err := schema.Migrate(ctx, db); err != nil {
 		return nil, fmt.Errorf("accounts schema: %w", err)
 	}
@@ -195,11 +192,15 @@ func (s *Store) ByLarkOpenID(ctx context.Context, openID string) (User, error) {
 	return r.User, err
 }
 
-// List returns every user, sorted by name.
+// MaxList bounds one account or token listing.
+const MaxList = 5000
+
+// List returns users sorted by name, at most MaxList.
 func (s *Store) List(ctx context.Context) ([]User, error) {
 	ctx, cancel := ctxTimeout(ctx)
 	defer cancel()
-	rows, err := s.db.QueryContext(ctx, `SELECT `+accountColumns+` FROM airlock_users WHERE deleted = 0 ORDER BY username`)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+accountColumns+` FROM airlock_users WHERE deleted = 0 ORDER BY username LIMIT `+
+		strconv.Itoa(MaxList))
 	if err != nil {
 		return nil, err
 	}
@@ -382,6 +383,12 @@ func (s *Store) checkUnique(ctx context.Context, tx *sql.Tx, username string, p 
 // Create adds a local user with a temporary password they must change at
 // first login.
 func (s *Store) Create(ctx context.Context, username string, p Profile) (User, string, error) {
+	return s.CreateUser(ctx, username, p, false)
+}
+
+// CreateUser is Create that can store the user disabled in the same
+// transaction.
+func (s *Store) CreateUser(ctx context.Context, username string, p Profile, disabled bool) (User, string, error) {
 	if !ValidUsername(username) || !validProfile(p) {
 		return User{}, "", broker.ErrAccountInvalid
 	}
@@ -399,6 +406,11 @@ func (s *Store) Create(ctx context.Context, username string, p Profile) (User, s
 	defer func() { _ = tx.Rollback() }()
 	if err := s.insert(ctx, tx, username, SourceLocal, string(hash), broker.AccountKindUser, p, true, s.now()); err != nil {
 		return User{}, "", err
+	}
+	if disabled {
+		if _, err := tx.ExecContext(ctx, s.db.Rebind("UPDATE airlock_users SET disabled = 1 WHERE username = $1"), username); err != nil {
+			return User{}, "", err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return User{}, "", err
@@ -583,7 +595,18 @@ func (s *Store) mutate(ctx context.Context, username string, change func(*row) e
 }
 
 // hasOtherActiveAdmin reports whether another non-deleted, enabled account holds RoleAdmin.
+//
+// Two transactions each demoting a different admin would otherwise both see
+// the other as active and leave none (write skew). On PostgreSQL a
+// transaction-scoped advisory lock serializes every such check, and the
+// second one reads after the first commits; SQLite already runs one writer
+// at a time.
 func (s *Store) hasOtherActiveAdmin(ctx context.Context, tx *sql.Tx, excludeUsername string) (bool, error) {
+	if s.db.Postgres() {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, adminGuardLock); err != nil {
+			return false, err
+		}
+	}
 	rows, err := tx.QueryContext(ctx, s.db.Rebind(`SELECT profile FROM airlock_users WHERE deleted = 0 AND disabled = 0 AND username != $1`), excludeUsername)
 	if err != nil {
 		return false, err
@@ -607,6 +630,9 @@ func (s *Store) hasOtherActiveAdmin(ctx context.Context, tx *sql.Tx, excludeUser
 	return false, rows.Err()
 }
 
+// adminGuardLock is the advisory lock key for last-admin checks.
+const adminGuardLock int64 = 0x6169726c6f636b01 // "airlock" + 1
+
 var (
 	dummyOnce sync.Once
 	dummyHash []byte
@@ -616,7 +642,7 @@ var (
 // OIDC users fail the same way and take as long, so the answer does not
 // reveal which usernames exist.
 func (s *Store) CheckPassword(ctx context.Context, username, password string) (User, error) {
-	dummyOnce.Do(func() { dummyHash, _ = bcrypt.GenerateFromPassword([]byte("airlock-dummy-password"), passwordCost()) })
+	dummyOnce.Do(func() { dummyHash, _ = bcrypt.GenerateFromPassword([]byte("airlock-dummy-password"), PasswordCost) })
 	ctx, cancel := ctxTimeout(ctx)
 	defer cancel()
 	r, err := s.load(ctx, s.db, `username = $1`, username)

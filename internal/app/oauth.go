@@ -9,12 +9,20 @@ import (
 	"net/http"
 	"time"
 
-	"airlock/internal/broker"
-	"airlock/internal/connector"
-	"airlock/internal/controlplane"
-	"airlock/internal/oauth"
-	"airlock/internal/storage/oauthstore"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/netguard"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/oauth"
+	"github.com/kochabx/airlock/internal/storage/oauthstore"
 )
+
+// cimdClient fetches metadata documents: guarded dials (no internal or
+// metadata addresses, checked after DNS), no proxy, no redirects.
+var cimdClient = &http.Client{
+	Transport:     netguard.NewTransport(netguard.TransportOptions{Guard: true}),
+	Timeout:       10 * time.Second,
+	CheckRedirect: netguard.NoRedirect,
+}
 
 // maxClientDocument caps a Client ID Metadata Document.
 const maxClientDocument = 64 << 10
@@ -52,21 +60,27 @@ func newOAuthServer(
 	if a.ClientMetadataDocuments {
 		s.Fetch = fetchClientDocument
 	}
+	// Pruning runs off the request path, never inside Register.
+	gw.goBackground(func(ctx context.Context) {
+		ticker := time.NewTicker(oauth.PruneEvery)
+		defer ticker.Stop()
+		for {
+			s.Prune(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	})
 	return s, nil
 }
 
 // fetchClientDocument reads a Client ID Metadata Document over https,
 // never from an internal address and without following redirects.
 func fetchClientDocument(ctx context.Context, url string) ([]byte, error) {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
-	transport.DialContext = connector.GuardedDialer(false)
-	client := &http.Client{
-		Transport:     transport,
-		Timeout:       10 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	defer client.CloseIdleConnections()
+	client := cimdClient
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err

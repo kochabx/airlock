@@ -139,11 +139,6 @@ reasons contains "redis_admin_command" if redis.isAdmin
 
 reasons contains "redis_blocking_command" if redis.isBlocking
 
-reasons contains "prod_sql_privilege_change" if {
-	prod
-	input.facts.sql.statementType in {"PRIVILEGE", "DYNAMIC", "ADMIN"}
-}
-
 reasons contains "read_tool_mutates" if {
 	input.access == "read"
 	redis.isWrite

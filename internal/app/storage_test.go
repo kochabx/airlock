@@ -1,23 +1,23 @@
 package app
 
 import (
-	"airlock/internal/broker"
-	"airlock/internal/broker/plans"
-	"airlock/internal/storage/planstore"
-	"airlock/internal/storage/redisstore"
-	"airlock/internal/storage/session"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/plans"
+	"github.com/kochabx/airlock/internal/storage/planstore"
+	"github.com/kochabx/airlock/internal/storage/redisstore"
+	"github.com/kochabx/airlock/internal/storage/session"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
 
-	"airlock/internal/audit"
-	"airlock/internal/connector"
-	"airlock/internal/controlplane"
-	"airlock/internal/egress"
-	"airlock/internal/storage/accounts"
-	"airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/egress"
+	"github.com/kochabx/airlock/internal/storage/accounts"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
 // TestLocalStorageSurvivesRestart: local mode keeps plans, accounts, tool

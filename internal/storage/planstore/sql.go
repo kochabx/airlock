@@ -1,22 +1,22 @@
 package planstore
 
 import (
-	"airlock/internal/broker/plans"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"github.com/kochabx/airlock/internal/broker/plans"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"uuid"
 
-	"airlock/internal/broker"
-	"airlock/internal/storage/schema"
-	"airlock/internal/storage/seal"
-	"airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/storage/schema"
+	"github.com/kochabx/airlock/internal/storage/seal"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
 // SQL stores plans in SQLite (single node) or PostgreSQL (replicated
@@ -275,6 +275,7 @@ func (s *SQL) Expire(ctx context.Context, now time.Time) ([]plans.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = rows.Close() }()
 	type due struct {
 		plan    plans.Plan
 		version int64
@@ -284,20 +285,29 @@ func (s *SQL) Expire(ctx context.Context, now time.Time) ([]plans.Plan, error) {
 		var id, doc, lark string
 		var version int64
 		if err := rows.Scan(&id, &doc, &version, &lark); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		plan, err := s.unmarshal(id, doc, lark)
 		if err != nil {
-			rows.Close()
 			return nil, err
 		}
 		candidates = append(candidates, due{plan, version})
 	}
-	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	// All conditional updates share one transaction: one commit (one
+	// fsync on SQLite) per sweep instead of one per plan. Each update still
+	// checks its version, so racing replicas move each plan once.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	defer func() { _ = tx.Rollback() }()
+	update := s.db.Rebind(
+		`UPDATE airlock_plans SET document = $1, state = 'expired', version = version + 1 WHERE id = $2 AND version = $3 AND state = $4`,
+	)
 	var out []plans.Plan
 	for _, c := range candidates {
 		plan := c.plan
@@ -310,24 +320,24 @@ func (s *SQL) Expire(ctx context.Context, now time.Time) ([]plans.Plan, error) {
 		if err != nil {
 			return out, err
 		}
-		result, err := s.db.ExecContext(
-			ctx,
-			s.db.Rebind(
-				`UPDATE airlock_plans SET document = $1, state = 'expired', version = version + 1 WHERE id = $2 AND version = $3 AND state = $4`,
-			),
-			string(doc), plan.ID, c.version, string(previous),
-		)
+		result, err := tx.ExecContext(ctx, update, string(doc), plan.ID, c.version, string(previous))
 		if err != nil {
-			return out, err
+			return nil, err
 		}
 		if n, err := result.RowsAffected(); err != nil {
-			return out, err
+			return nil, err
 		} else if n == 1 {
 			out = append(out, plan)
 		}
 	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
+
+// maxPostFilterScan bounds the rows a document-filtered List decrypts.
+const maxPostFilterScan = 5000
 
 // List filters by state and owner in SQL (counting wall-clock expiry) and
 // limits there unless a document-only filter (tool, requester) applies.
@@ -372,13 +382,18 @@ func (s *SQL) List(ctx context.Context, filter plans.Filter) ([]plans.Plan, erro
 	}
 	query += " ORDER BY created_unix DESC"
 	postFilter := filter.Tool != "" || filter.WithRequester
-	if !postFilter {
+	if postFilter {
+		// Tool and requester live in the sealed document: read (and
+		// decrypt) a bounded window, newest first, instead of the table.
+		query += " LIMIT " + strconv.Itoa(max(filter.Cap(), maxPostFilterScan))
+	} else {
 		query += " LIMIT " + strconv.Itoa(filter.Cap())
 	}
 	rows, err := s.db.QueryContext(ctx, s.db.Rebind(query), args...)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = rows.Close() }()
 	defer rows.Close()
 	var out []plans.Plan
 	for rows.Next() && len(out) < filter.Cap() {
@@ -544,6 +559,7 @@ func (s *SQL) Grants(ctx context.Context, subject string) ([]plans.Grant, error)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = rows.Close() }()
 	defer rows.Close()
 	var out []plans.Grant
 	for rows.Next() {

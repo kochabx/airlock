@@ -14,8 +14,8 @@ import (
 	"slices"
 	"strings"
 
-	"airlock/internal/broker"
 	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 const (
@@ -145,131 +145,13 @@ var validName = regexp.MustCompile("^[A-Za-z0-9_.-]{1,64}$")
 func Compile(cfg Spec) (*Catalog, error) {
 	bindings := make(map[string]Binding, len(cfg.Tools))
 	for _, tool := range cfg.Tools {
-		access := broker.AccessLevel(tool.Access)
-		if access == "" || access == broker.AccessDeny {
-			continue
-		}
-		if _, duplicate := bindings[tool.Name]; duplicate || !validName.MatchString(tool.Name) ||
-			strings.HasPrefix(tool.Name, "gateway.") {
-			return nil, fmt.Errorf("invalid or duplicate tool %q", tool.Name)
-		}
-		if !cfg.Upstreams[tool.Upstream] {
-			return nil, fmt.Errorf("unknown upstream %q for %q", tool.Upstream, tool.Name)
-		}
-		if access == broker.AccessDestructive {
-			return nil, fmt.Errorf("tool %q: destructive tools are not supported", tool.Name)
-		}
-		if tool.Limits.CacheSeconds > 0 && access != broker.AccessRead {
-			return nil, fmt.Errorf("tool %q: cacheSeconds is for read tools only", tool.Name)
-		}
-		if access == broker.AccessWrite &&
-			(tool.Limits.Retries != 0 || tool.InputSchema["additionalProperties"] != false || tool.Impact == "") {
-			return nil, fmt.Errorf(
-				"write tool %q requires an impact, a closed argument schema, and no retries",
-				tool.Name,
-			)
-		}
-		if len(tool.ParamLocks) > 0 {
-			if err := checkHideable(tool.Name, tool.InputSchema, tool.ParamLocks); err != nil {
-				return nil, err
-			}
-			locked, err := lockedSchema(tool.Name, tool.InputSchema, tool.ParamLocks)
-			if err != nil {
-				return nil, err
-			}
-			tool.InputSchema = locked
-		}
-		resolved, err := resolveSchema(tool.Name, tool.InputSchema)
+		binding, ok, err := compileTool(cfg, tool, bindings)
 		if err != nil {
 			return nil, err
 		}
-		meta := broker.BindingMeta{
-			Aliases: tool.Aliases, Keywords: tool.Keywords, ContextArgs: maps.Clone(tool.ContextArgs),
-			Kind: KindTool, Name: tool.Name, Description: tool.Description, Access: access, Scope: cmp.Or(tool.Scope, broker.ScopeUpstream),
-			Impact: tool.Impact, Approval: tool.Approval, Connector: tool.Upstream, Downstream: tool.Tool,
-			SecretRef: tool.SecretRef, Roles: tool.Roles, Tenants: tool.Tenants, InputSchema: tool.InputSchema,
-			DryRunTool: tool.DryRunTool, DryRunArgs: tool.DryRunArgs, StatusTool: tool.StatusTool,
+		if ok {
+			bindings[tool.Name] = binding
 		}
-		if len(tool.ContextArgs) > 0 {
-			// Root composition can reintroduce hidden required properties through
-			// references. Keep the public and validation contracts consistent.
-			for _, keyword := range append([]string{"$ref"}, lockReferenceKeywords...) {
-				if _, present := tool.InputSchema[keyword]; present {
-					return nil, fmt.Errorf("tool %q: contextArgs cannot hide fields in a schema using %s", tool.Name, keyword)
-				}
-			}
-			hidden := map[string]any{}
-			properties, _ := tool.InputSchema["properties"].(map[string]any)
-			for key, source := range tool.ContextArgs {
-				if source != "tenant" && source != "subject" {
-					return nil, fmt.Errorf("tool %q: invalid context source %q", tool.Name, source)
-				}
-				if _, ok := properties[key]; !ok {
-					return nil, fmt.Errorf("tool %q: unknown context argument %q", tool.Name, key)
-				}
-				if _, ok := tool.ParamLocks[key]; ok {
-					return nil, fmt.Errorf("tool %q: context argument conflicts with lock", tool.Name)
-				}
-				if tool.Route != nil && tool.Route.Arg == key {
-					return nil, fmt.Errorf("tool %q: context argument conflicts with route", tool.Name)
-				}
-				hidden[key] = nil
-			}
-			if err := checkHideable(tool.Name, tool.InputSchema, hidden); err != nil {
-				return nil, err
-			}
-			meta.InputSchema = hideLocked(meta.InputSchema, hidden)
-		}
-		if len(tool.ParamLocks) > 0 {
-			// Calls are validated against the locked schema (resolved above);
-			// agents see it without the locked arguments, which the gateway
-			// fills in.
-			meta.InputSchema = hideLocked(meta.InputSchema, tool.ParamLocks)
-			meta.ParamLocks, meta.ParamLockMode = maps.Clone(tool.ParamLocks), tool.ParamLockMode
-			if meta.ParamLockMode == "" {
-				meta.ParamLockMode = broker.ParamLockReject
-			}
-			if meta.ParamLockMode != broker.ParamLockReject && meta.ParamLockMode != broker.ParamLockOverride {
-				return nil, fmt.Errorf("tool %q: paramLockMode must be reject or override", tool.Name)
-			}
-			if r := tool.Route; r != nil {
-				if _, ok := tool.ParamLocks[r.Arg]; ok {
-					return nil, fmt.Errorf(
-						"tool %q: routing argument %q cannot be locked; drop the other routeByArg targets instead",
-						tool.Name,
-						r.Arg,
-					)
-				}
-			}
-		}
-		if r := tool.Route; r != nil {
-			if err := checkRoute(cfg, tool, r); err != nil {
-				return nil, err
-			}
-			meta.Route = r
-		}
-		if access != broker.AccessWrite &&
-			(tool.DryRunTool != "" || len(tool.DryRunArgs) > 0 || tool.StatusTool != "") {
-			return nil, fmt.Errorf("tool %q: dry run and status mappings apply to write tools only", tool.Name)
-		}
-		if tool.Canonical != nil {
-			if tool.Canonical.Kind == "sql" && tool.Canonical.Dialect != "" && tool.Canonical.Dialect != "mysql" {
-				return nil, fmt.Errorf(
-					"tool %q: SQL dialect %q is reserved; only mysql is parsed today",
-					tool.Name,
-					tool.Canonical.Dialect,
-				)
-			}
-			meta.Canonical = *tool.Canonical
-		}
-		binding := Binding{
-			Meta: meta, ConnectorID: tool.Upstream, DownstreamID: tool.Tool, PinnedSHA256: tool.SchemaSHA256,
-			InputSchema: tool.InputSchema, schema: resolved, Limits: tool.Limits,
-		}
-		if binding.Meta.Fingerprint, err = bindingFingerprint(binding); err != nil {
-			return nil, err
-		}
-		bindings[tool.Name] = binding
 	}
 	catalog := &Catalog{bindings: bindings, resources: map[string]Binding{}, prompts: map[string]Binding{}}
 	if err := catalog.compileResources(cfg); err != nil {
@@ -278,19 +160,167 @@ func Compile(cfg Spec) (*Catalog, error) {
 	if err := catalog.compilePrompts(cfg); err != nil {
 		return nil, err
 	}
-	catalog.sorted = map[string][]Binding{}
+	catalog.finalize()
+	return catalog, nil
+}
+
+func compileTool(cfg Spec, tool Tool, existing map[string]Binding) (Binding, bool, error) {
+	access := broker.AccessLevel(tool.Access)
+	if access == "" || access == broker.AccessDeny {
+		return Binding{}, false, nil
+	}
+	if _, duplicate := existing[tool.Name]; duplicate || !validName.MatchString(tool.Name) ||
+		strings.HasPrefix(tool.Name, "gateway.") {
+		return Binding{}, false, fmt.Errorf("invalid or duplicate tool %q", tool.Name)
+	}
+	if !cfg.Upstreams[tool.Upstream] {
+		return Binding{}, false, fmt.Errorf("unknown upstream %q for %q", tool.Upstream, tool.Name)
+	}
+	if access == broker.AccessDestructive {
+		return Binding{}, false, fmt.Errorf("tool %q: destructive tools are not supported", tool.Name)
+	}
+	if tool.Limits.CacheSeconds > 0 && access != broker.AccessRead {
+		return Binding{}, false, fmt.Errorf("tool %q: cacheSeconds is for read tools only", tool.Name)
+	}
+	if access == broker.AccessWrite &&
+		(tool.Limits.Retries != 0 || tool.InputSchema["additionalProperties"] != false || tool.Impact == "") {
+		return Binding{}, false, fmt.Errorf(
+			"write tool %q requires an impact, a closed argument schema, and no retries",
+			tool.Name,
+		)
+	}
+	if len(tool.ParamLocks) > 0 {
+		if err := checkHideable(tool.Name, tool.InputSchema, tool.ParamLocks); err != nil {
+			return Binding{}, false, err
+		}
+		locked, err := lockedSchema(tool.Name, tool.InputSchema, tool.ParamLocks)
+		if err != nil {
+			return Binding{}, false, err
+		}
+		tool.InputSchema = locked
+	}
+	resolved, err := resolveSchema(tool.Name, tool.InputSchema)
+	if err != nil {
+		return Binding{}, false, err
+	}
+	meta := broker.BindingMeta{
+		Aliases: tool.Aliases, Keywords: tool.Keywords, ContextArgs: maps.Clone(tool.ContextArgs),
+		Kind: KindTool, Name: tool.Name, Description: tool.Description, Access: access, Scope: cmp.Or(tool.Scope, broker.ScopeUpstream),
+		Impact: tool.Impact, Approval: tool.Approval, Connector: tool.Upstream, Downstream: tool.Tool,
+		SecretRef: tool.SecretRef, Roles: tool.Roles, Tenants: tool.Tenants, InputSchema: tool.InputSchema,
+		DryRunTool: tool.DryRunTool, DryRunArgs: tool.DryRunArgs, StatusTool: tool.StatusTool,
+	}
+	if err := applyToolContextArgs(tool, &meta); err != nil {
+		return Binding{}, false, err
+	}
+	if err := applyToolParamLocks(tool, &meta); err != nil {
+		return Binding{}, false, err
+	}
+	if r := tool.Route; r != nil {
+		if err := checkRoute(cfg, tool, r); err != nil {
+			return Binding{}, false, err
+		}
+		meta.Route = r
+	}
+	if access != broker.AccessWrite &&
+		(tool.DryRunTool != "" || len(tool.DryRunArgs) > 0 || tool.StatusTool != "") {
+		return Binding{}, false, fmt.Errorf("tool %q: dry run and status mappings apply to write tools only", tool.Name)
+	}
+	if tool.Canonical != nil {
+		if tool.Canonical.Kind == "sql" && tool.Canonical.Dialect != "" && tool.Canonical.Dialect != "mysql" {
+			return Binding{}, false, fmt.Errorf(
+				"tool %q: SQL dialect %q is reserved; only mysql is parsed today",
+				tool.Name,
+				tool.Canonical.Dialect,
+			)
+		}
+		meta.Canonical = *tool.Canonical
+	}
+	binding := Binding{
+		Meta: meta, ConnectorID: tool.Upstream, DownstreamID: tool.Tool, PinnedSHA256: tool.SchemaSHA256,
+		InputSchema: tool.InputSchema, schema: resolved, Limits: tool.Limits,
+	}
+	if binding.Meta.Fingerprint, err = bindingFingerprint(binding); err != nil {
+		return Binding{}, false, err
+	}
+	return binding, true, nil
+}
+
+func applyToolContextArgs(tool Tool, meta *broker.BindingMeta) error {
+	if len(tool.ContextArgs) == 0 {
+		return nil
+	}
+	// Root composition can reintroduce hidden required properties through
+	// references. Keep the public and validation contracts consistent.
+	for _, keyword := range append([]string{"$ref"}, lockReferenceKeywords...) {
+		if _, present := tool.InputSchema[keyword]; present {
+			return fmt.Errorf("tool %q: contextArgs cannot hide fields in a schema using %s", tool.Name, keyword)
+		}
+	}
+	hidden := map[string]any{}
+	properties, _ := tool.InputSchema["properties"].(map[string]any)
+	for key, source := range tool.ContextArgs {
+		if source != "tenant" && source != "subject" {
+			return fmt.Errorf("tool %q: invalid context source %q", tool.Name, source)
+		}
+		if _, ok := properties[key]; !ok {
+			return fmt.Errorf("tool %q: unknown context argument %q", tool.Name, key)
+		}
+		if _, ok := tool.ParamLocks[key]; ok {
+			return fmt.Errorf("tool %q: context argument conflicts with lock", tool.Name)
+		}
+		if tool.Route != nil && tool.Route.Arg == key {
+			return fmt.Errorf("tool %q: context argument conflicts with route", tool.Name)
+		}
+		hidden[key] = nil
+	}
+	if err := checkHideable(tool.Name, tool.InputSchema, hidden); err != nil {
+		return err
+	}
+	meta.InputSchema = hideLocked(meta.InputSchema, hidden)
+	return nil
+}
+
+func applyToolParamLocks(tool Tool, meta *broker.BindingMeta) error {
+	if len(tool.ParamLocks) == 0 {
+		return nil
+	}
+	// Calls are validated against the locked schema (resolved above);
+	// agents see it without the locked arguments, which the gateway
+	// fills in.
+	meta.InputSchema = hideLocked(meta.InputSchema, tool.ParamLocks)
+	meta.ParamLocks, meta.ParamLockMode = maps.Clone(tool.ParamLocks), tool.ParamLockMode
+	if meta.ParamLockMode == "" {
+		meta.ParamLockMode = broker.ParamLockReject
+	}
+	if meta.ParamLockMode != broker.ParamLockReject && meta.ParamLockMode != broker.ParamLockOverride {
+		return fmt.Errorf("tool %q: paramLockMode must be reject or override", tool.Name)
+	}
+	if r := tool.Route; r != nil {
+		if _, ok := tool.ParamLocks[r.Arg]; ok {
+			return fmt.Errorf(
+				"tool %q: routing argument %q cannot be locked; drop the other routeByArg targets instead",
+				tool.Name,
+				r.Arg,
+			)
+		}
+	}
+	return nil
+}
+
+func (c *Catalog) finalize() {
+	c.sorted = map[string][]Binding{}
 	sum := sha256.New()
 	for _, kind := range []string{KindTool, KindResource, KindPrompt} {
-		set := catalog.set(kind)
+		set := c.set(kind)
 		sorted := make([]Binding, 0, len(set))
 		for _, name := range slices.Sorted(maps.Keys(set)) {
 			sorted = append(sorted, set[name])
 			fmt.Fprintf(sum, "%s=%s\n", name, set[name].Meta.Fingerprint)
 		}
-		catalog.sorted[kind] = sorted
+		c.sorted[kind] = sorted
 	}
-	catalog.version = fmt.Sprintf("%x", sum.Sum(nil))[:16]
-	return catalog, nil
+	c.version = fmt.Sprintf("%x", sum.Sum(nil))[:16]
 }
 
 // checkRoute verifies a route against the configured servers and the schema
@@ -562,52 +592,13 @@ func Middleware(current func(context.Context) View) broker.Middleware {
 				call.Args = args
 				return next(ctx, call)
 			case call.Executing:
-				for key, source := range binding.Meta.ContextArgs {
-					expected := call.Principal.Subject
-					if source == "tenant" {
-						expected = call.Principal.Tenant
-					}
-					if expected == "" || !broker.SameValue(call.Args[key], expected) {
-						return nil, broker.Deny(broker.OutcomeRejected, "invalid_plan", "caller context changed; create a new plan")
-					}
-				}
-				if err := binding.Validate(call.Args); err != nil {
-					return nil, broker.Deny(
-						broker.OutcomeRejected,
-						"invalid_arguments",
-						"plan arguments no longer match the tool schema",
-					)
-				}
-			default:
-				args, err := binding.decode(call.RawArgs)
-				if err != nil {
-					return nil, broker.Deny(broker.OutcomeRejected, "invalid_arguments", err.Error())
-				}
-				for key, source := range binding.Meta.ContextArgs {
-					if _, supplied := args[key]; supplied {
-						return nil, broker.Deny(broker.OutcomeRejected, "invalid_arguments", "omit context argument "+key)
-					}
-					value := call.Principal.Subject
-					if source == "tenant" {
-						value = call.Principal.Tenant
-					}
-					if value == "" {
-						return nil, broker.Deny(broker.OutcomeRejected, "invalid_arguments", "required caller context unavailable")
-					}
-					if args == nil {
-						args = map[string]any{}
-					}
-					args[key] = value
-				}
-				// Locks apply before schema validation, canonicalization and
-				// policy, so OPA and the audit log see the effective values.
-				if args, err = ApplyParamLocks(binding.Meta, args); err != nil {
+				if err := validateExecutingContext(binding, call); err != nil {
 					return nil, err
 				}
-				if err := binding.Validate(args); err != nil {
-					return nil, broker.Deny(broker.OutcomeRejected, "invalid_arguments", err.Error())
+			default:
+				if err := decodeAndValidateToolArgs(binding, call); err != nil {
+					return nil, err
 				}
-				call.Args = args
 			}
 			if err := route(call); err != nil {
 				return nil, err
@@ -615,4 +606,57 @@ func Middleware(current func(context.Context) View) broker.Middleware {
 			return next(ctx, call)
 		}
 	}
+}
+
+func validateExecutingContext(binding Binding, call *broker.Call) error {
+	for key, source := range binding.Meta.ContextArgs {
+		expected := call.Principal.Subject
+		if source == "tenant" {
+			expected = call.Principal.Tenant
+		}
+		if expected == "" || !broker.SameValue(call.Args[key], expected) {
+			return broker.Deny(broker.OutcomeRejected, "invalid_plan", "caller context changed; create a new plan")
+		}
+	}
+	if err := binding.Validate(call.Args); err != nil {
+		return broker.Deny(
+			broker.OutcomeRejected,
+			"invalid_arguments",
+			"plan arguments no longer match the tool schema",
+		)
+	}
+	return nil
+}
+
+func decodeAndValidateToolArgs(binding Binding, call *broker.Call) error {
+	args, err := binding.decode(call.RawArgs)
+	if err != nil {
+		return broker.Deny(broker.OutcomeRejected, "invalid_arguments", err.Error())
+	}
+	for key, source := range binding.Meta.ContextArgs {
+		if _, supplied := args[key]; supplied {
+			return broker.Deny(broker.OutcomeRejected, "invalid_arguments", "omit context argument "+key)
+		}
+		value := call.Principal.Subject
+		if source == "tenant" {
+			value = call.Principal.Tenant
+		}
+		if value == "" {
+			return broker.Deny(broker.OutcomeRejected, "invalid_arguments", "required caller context unavailable")
+		}
+		if args == nil {
+			args = map[string]any{}
+		}
+		args[key] = value
+	}
+	// Locks apply before schema validation, canonicalization and
+	// policy, so OPA and the audit log see the effective values.
+	if args, err = ApplyParamLocks(binding.Meta, args); err != nil {
+		return err
+	}
+	if err := binding.Validate(args); err != nil {
+		return broker.Deny(broker.OutcomeRejected, "invalid_arguments", err.Error())
+	}
+	call.Args = args
+	return nil
 }

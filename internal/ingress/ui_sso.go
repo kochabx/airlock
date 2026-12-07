@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"

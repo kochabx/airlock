@@ -14,7 +14,7 @@ import (
 	"time"
 	"uuid"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -46,9 +46,11 @@ type Server struct {
 	AuditMeta       func(context.Context, *broker.Call, *broker.Result) (*broker.Result, error)
 	CompositeEgress func(context.Context, *broker.Call, *broker.Result) (*broker.Result, error)
 	SecurityVersion func() string
-	// Sessions keeps activated tools and artifacts (memory by default).
-	Sessions broker.SessionStore
-	Search   *ToolSearch
+	// Sessions keeps activated tools and artifacts (memory by default;
+	// left nil it falls back to a per-server memory store).
+	Sessions         broker.SessionStore
+	fallbackSessions broker.SessionStore
+	Search           *ToolSearch
 	// Access, when set before Sync, adds the JIT self-service tools.
 	Access *Access
 
@@ -83,8 +85,9 @@ func NewServer(
 		),
 		pipeline: pipeline, current: current, fallback: fallback, plans: executePlans,
 		tools: map[string]bool{}, resources: map[string]bool{}, prompts: map[string]bool{},
-		Sessions: newSessions(),
+		fallbackSessions: newSessions(),
 	}
+	s.Sessions = s.fallbackSessions
 	s.Sync(nil)
 	s.MCP.AddReceivingMiddleware(s.middleware)
 	return s
@@ -481,4 +484,16 @@ func planIDSchema() map[string]any {
 		"required":             []string{broker.PlanIDArg},
 		"additionalProperties": false,
 	}
+}
+
+// sessions returns the configured store, or the server's own memory store
+// when a caller assigned nil.
+func (s *Server) sessions() broker.SessionStore {
+	if s.Sessions != nil {
+		return s.Sessions
+	}
+	if s.fallbackSessions != nil {
+		return s.fallbackSessions
+	}
+	return noSessions{}
 }

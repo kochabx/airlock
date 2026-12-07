@@ -12,11 +12,11 @@ import (
 	"strings"
 	"testing"
 
-	"airlock/internal/audit"
-	"airlock/internal/broker"
-	"airlock/internal/controlplane"
-	"airlock/internal/storage/accounts"
-	"airlock/internal/storage/reviews"
+	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/storage/accounts"
+	"github.com/kochabx/airlock/internal/storage/reviews"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )

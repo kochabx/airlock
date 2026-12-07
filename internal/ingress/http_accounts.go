@@ -7,8 +7,8 @@ import (
 	"time"
 	"uuid"
 
-	"airlock/internal/broker"
 	"github.com/gin-gonic/gin"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // UserOptions are the values the console offers when an administrator
@@ -58,7 +58,7 @@ type TokenURI struct {
 // mountAccounts adds self-service (/account: profile and own API tokens,
 // any signed-in user) and user administration (/admin/users and
 // /admin/tokens, the admin role).
-func (h HTTP) mountAccounts(engine *gin.Engine, guards func(broker.AuthN, string) []gin.HandlerFunc) {
+func (h *HTTP) mountAccounts(engine *gin.Engine, guards func(broker.AuthN, string) []gin.HandlerFunc) {
 	if h.Directory == nil {
 		return
 	}
@@ -106,7 +106,7 @@ func sameSet(a, b []string, wildcard bool) bool {
 
 // accountAudit records an account change before it is applied; failing to
 // record it refuses the change.
-func (h HTTP) accountAudit(c *gin.Context, action, target string) bool {
+func (h *HTTP) accountAudit(c *gin.Context, action, target string) bool {
 	event := broker.AuditEvent{
 		Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: actor(c).Subject, Agent: "console",
 		Tool: action, Decision: string(broker.DecisionAllow), Reason: target, Result: "account_intent",
@@ -118,7 +118,7 @@ func (h HTTP) accountAudit(c *gin.Context, action, target string) bool {
 	return true
 }
 
-func (h HTTP) accountProblem(c *gin.Context, err error) {
+func (h *HTTP) accountProblem(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, broker.ErrAccountNotFound):
 		problem(c, http.StatusNotFound, "not_found", "not found")
@@ -134,16 +134,16 @@ func (h HTTP) accountProblem(c *gin.Context, err error) {
 	}
 }
 
-func (h HTTP) profile(c *gin.Context) {
+func (h *HTTP) profile(c *gin.Context) {
 	u, err := h.Directory.Get(c.Request.Context(), actor(c).Subject)
 	if err != nil {
 		h.accountProblem(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, u)
+	writeJSON(c, http.StatusOK, u)
 }
 
-func (h HTTP) listTokens(all bool) gin.HandlerFunc {
+func (h *HTTP) listTokens(all bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		owner := actor(c).Subject
 		if all {
@@ -154,17 +154,17 @@ func (h HTTP) listTokens(all bool) gin.HandlerFunc {
 			h.accountProblem(c, err)
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"tokens": tokens})
+		writeJSON(c, http.StatusOK, gin.H{"tokens": tokens})
 	}
 }
 
 // issueToken creates an API token for the caller; the secret is in this
 // response only.
-func (h HTTP) issueToken(c *gin.Context) {
+func (h *HTTP) issueToken(c *gin.Context) {
 	h.issueAccountToken(c, actor(c).Subject)
 }
 
-func (h HTTP) issueServiceToken(c *gin.Context) {
+func (h *HTTP) issueServiceToken(c *gin.Context) {
 	var uri UserURI
 	if err := c.ShouldBindUri(&uri); err != nil {
 		problem(c, http.StatusBadRequest, "invalid_request", "invalid account name")
@@ -182,7 +182,7 @@ func (h HTTP) issueServiceToken(c *gin.Context) {
 	h.issueAccountToken(c, u.Username)
 }
 
-func (h HTTP) issueAccountToken(c *gin.Context, owner string) {
+func (h *HTTP) issueAccountToken(c *gin.Context, owner string) {
 	var body TokenCreateRequest
 	if err := c.ShouldBindWith(&body, strictJSON{}); err != nil {
 		problem(c, http.StatusBadRequest, "invalid_request", "request body does not match the token contract")
@@ -197,10 +197,10 @@ func (h HTTP) issueAccountToken(c *gin.Context, owner string) {
 		h.accountProblem(c, err)
 		return
 	}
-	c.JSON(http.StatusCreated, gin.H{"token": t, "secret": secret})
+	writeJSON(c, http.StatusCreated, gin.H{"token": t, "secret": secret})
 }
 
-func (h HTTP) revokeToken(everyone bool) gin.HandlerFunc {
+func (h *HTTP) revokeToken(everyone bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var uri TokenURI
 		if err := c.ShouldBindUri(&uri); err != nil {
@@ -219,11 +219,11 @@ func (h HTTP) revokeToken(everyone bool) gin.HandlerFunc {
 			h.accountProblem(c, err)
 			return
 		}
-		c.JSON(http.StatusOK, t)
+		writeJSON(c, http.StatusOK, t)
 	}
 }
 
-func (h HTTP) deleteToken(everyone bool) gin.HandlerFunc {
+func (h *HTTP) deleteToken(everyone bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var uri TokenURI
 		if err := c.ShouldBindUri(&uri); err != nil {
@@ -245,7 +245,7 @@ func (h HTTP) deleteToken(everyone bool) gin.HandlerFunc {
 	}
 }
 
-func (h HTTP) deleteUser(c *gin.Context) {
+func (h *HTTP) deleteUser(c *gin.Context) {
 	var uri UserURI
 	if err := c.ShouldBindUri(&uri); err != nil {
 		problem(c, http.StatusNotFound, "not_found", "account not found")
@@ -265,21 +265,21 @@ func (h HTTP) deleteUser(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-func (h HTTP) listUsers(c *gin.Context) {
+func (h *HTTP) listUsers(c *gin.Context) {
 	users, err := h.Directory.List(c.Request.Context())
 	if err != nil {
 		h.accountProblem(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"users": users})
+	writeJSON(c, http.StatusOK, gin.H{"users": users})
 }
 
-func (h HTTP) userOptions(c *gin.Context) {
+func (h *HTTP) userOptions(c *gin.Context) {
 	opts := UserOptions{Roles: []string{}, StaffRoles: broker.StaffRoles, Environments: []string{}, Namespaces: []string{}}
 	if h.UserOptions != nil {
 		opts = h.UserOptions()
 	}
-	c.JSON(http.StatusOK, opts)
+	writeJSON(c, http.StatusOK, opts)
 }
 
 func bindUser(c *gin.Context) (UserRequest, bool) {
@@ -293,7 +293,7 @@ func bindUser(c *gin.Context) (UserRequest, bool) {
 
 // createUser adds a local user; the temporary password is in this response
 // only, and the user must change it and enroll TOTP at first login.
-func (h HTTP) createUser(c *gin.Context) {
+func (h *HTTP) createUser(c *gin.Context) {
 	body, ok := bindUser(c)
 	if !ok {
 		return
@@ -311,28 +311,21 @@ func (h HTTP) createUser(c *gin.Context) {
 			h.accountProblem(c, err)
 			return
 		}
-		c.JSON(http.StatusCreated, gin.H{"user": u})
+		writeJSON(c, http.StatusCreated, gin.H{"user": u})
 		return
 	}
-	u, temp, err := h.Directory.Create(c.Request.Context(), body.Username, body.profile())
+	u, temp, err := h.Directory.CreateUser(c.Request.Context(), body.Username, body.profile(), body.Disabled)
 	if err != nil {
 		h.accountProblem(c, err)
 		return
 	}
-	if body.Disabled {
-		u, err = h.Directory.Update(c.Request.Context(), u.Username, u.AccountProfile, true)
-		if err != nil {
-			h.accountProblem(c, err)
-			return
-		}
-	}
-	c.JSON(http.StatusCreated, gin.H{"user": u, "password": temp})
+	writeJSON(c, http.StatusCreated, gin.H{"user": u, "password": temp})
 }
 
 // updateUser replaces a user's grants. Administrators cannot disable
 // themselves or drop their own admin role, so the last one cannot lock
 // everyone out by accident.
-func (h HTTP) updateUser(c *gin.Context) {
+func (h *HTTP) updateUser(c *gin.Context) {
 	var uri UserURI
 	if err := c.ShouldBindUri(&uri); err != nil {
 		problem(c, http.StatusNotFound, "not_found", "user not found")
@@ -375,10 +368,10 @@ func (h HTTP) updateUser(c *gin.Context) {
 		h.accountProblem(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, u)
+	writeJSON(c, http.StatusOK, u)
 }
 
-func (h HTTP) resetPassword(c *gin.Context) {
+func (h *HTTP) resetPassword(c *gin.Context) {
 	name, ok := h.confirmReset(c, "user_reset_password")
 	if !ok {
 		return
@@ -388,10 +381,10 @@ func (h HTTP) resetPassword(c *gin.Context) {
 		h.accountProblem(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"password": temp})
+	writeJSON(c, http.StatusOK, gin.H{"password": temp})
 }
 
-func (h HTTP) resetTOTP(c *gin.Context) {
+func (h *HTTP) resetTOTP(c *gin.Context) {
 	name, ok := h.confirmReset(c, "user_reset_totp")
 	if !ok {
 		return
@@ -409,7 +402,7 @@ func (h HTTP) resetTOTP(c *gin.Context) {
 // recover a lost TOTP with the CLI), and the administrator proves their own
 // TOTP, so a stolen session cookie or API token cannot take over approvers.
 // The intent is audited first; a rejected code is audited as denied.
-func (h HTTP) confirmReset(c *gin.Context, action string) (string, bool) {
+func (h *HTTP) confirmReset(c *gin.Context, action string) (string, bool) {
 	var uri UserURI
 	if err := c.ShouldBindUri(&uri); err != nil {
 		problem(c, http.StatusNotFound, "not_found", "user not found")

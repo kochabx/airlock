@@ -10,9 +10,9 @@ import (
 	"fmt"
 	"time"
 
-	"airlock/internal/broker"
-	"airlock/internal/storage/schema"
-	"airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/storage/schema"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
 var _ broker.OAuthStore = (*Store)(nil)
@@ -93,12 +93,14 @@ func (s *Store) TouchClient(ctx context.Context, id string, at time.Time) error 
 	return err
 }
 
-// CountClients counts registered clients.
+// CountClients counts dynamic clients: registered and metadata-document
+// ones, which both arrive unauthenticated.
 func (s *Store) CountClients(ctx context.Context) (int, error) {
 	ctx, cancel := timeout(ctx)
 	defer cancel()
 	var n int
-	err := s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT COUNT(*) FROM airlock_oauth_clients WHERE kind = $1`), broker.OAuthClientDCR).Scan(&n)
+	err := s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT COUNT(*) FROM airlock_oauth_clients WHERE kind IN ($1, $2)`),
+		broker.OAuthClientDCR, broker.OAuthClientCIMD).Scan(&n)
 	return n, err
 }
 
@@ -116,9 +118,9 @@ func (s *Store) PruneClients(ctx context.Context, idleBefore, now time.Time) (in
 			return 0, err
 		}
 	}
-	res, err := s.db.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_oauth_clients WHERE kind = $1 AND last_used_unix < $2
+	res, err := s.db.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_oauth_clients WHERE kind IN ($1, $2) AND last_used_unix < $3
 		AND NOT EXISTS (SELECT 1 FROM airlock_oauth_families f WHERE f.client_id = airlock_oauth_clients.id AND f.revoked_unix = 0)`),
-		broker.OAuthClientDCR, unix(idleBefore))
+		broker.OAuthClientDCR, broker.OAuthClientCIMD, unix(idleBefore))
 	if err != nil {
 		return 0, err
 	}
@@ -242,35 +244,46 @@ func scanFamily(sc scanner) (broker.OAuthFamily, error) {
 	return f, nil
 }
 
-// Rotate spends a refresh token. Spending is one conditional UPDATE, so of
-// two concurrent uses exactly one wins; the loser, like any later use, is
-// a replay and revokes the family.
+// Rotate spends a refresh token and issues its successor in one
+// transaction. Spending is a conditional UPDATE, so of two concurrent uses
+// exactly one wins; the loser, like any later use, is a replay and revokes
+// the family. An expired token, or one of a revoked or expired family, is
+// not found. A database error is returned as is and never revokes.
 func (s *Store) Rotate(ctx context.Context, hash string, next broker.OAuthRefresh, now time.Time) (broker.OAuthFamily, error) {
 	ctx, cancel := timeout(ctx)
 	defer cancel()
-	family, err := s.FamilyOf(ctx, hash)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return broker.OAuthFamily{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	family, err := scanFamily(tx.QueryRowContext(ctx, s.db.Rebind(`SELECT `+familyColumns+familyFrom+`
+		JOIN airlock_oauth_refresh r ON r.family = f.id
+		WHERE r.hash = $1 AND r.expires_unix > $2 AND f.revoked_unix = 0 AND f.expires_unix > $3`),
+		hash, unix(now), unix(now)))
 	if err != nil {
 		return family, err
 	}
-	res, err := s.db.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_oauth_refresh SET used_unix = $1 WHERE hash = $2 AND used_unix = 0`),
+	res, err := tx.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_oauth_refresh SET used_unix = $1 WHERE hash = $2 AND used_unix = 0`),
 		unix(now), hash)
 	if err != nil {
 		return family, err
 	}
-	if n, err := res.RowsAffected(); err != nil || n != 1 {
-		if revokeErr := s.RevokeFamily(ctx, family.ID, "", now); revokeErr != nil {
-			return family, revokeErr
-		}
-		return family, broker.ErrOAuthReplay
-	}
-	if family.Revoked != nil || !family.Expires.After(now) {
-		return family, broker.ErrOAuthNotFound
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	n, err := res.RowsAffected()
 	if err != nil {
 		return family, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	if n == 0 {
+		// Already spent: a confirmed replay.
+		if _, err := tx.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_oauth_families SET revoked_unix = $1
+			WHERE id = $2 AND revoked_unix = 0`), unix(now), family.ID); err != nil {
+			return family, err
+		}
+		if err := tx.Commit(); err != nil {
+			return family, err
+		}
+		return family, broker.ErrOAuthReplay
+	}
 	if _, err := tx.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_oauth_refresh (hash, family, used_unix, expires_unix) VALUES ($1, $2, 0, $3)`),
 		next.Hash, family.ID, unix(next.Expires)); err != nil {
 		return family, err

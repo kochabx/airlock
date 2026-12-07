@@ -6,14 +6,14 @@ import (
 	"time"
 	"uuid"
 
-	"airlock/internal/broker"
 	"github.com/gin-gonic/gin"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // Tool review: approvers accept or reject the downstream descriptors that
 // exposure rules match. Only approved descriptors are exposed to agents.
 
-func (h HTTP) listExports(c *gin.Context) {
+func (h *HTTP) listExports(c *gin.Context) {
 	var q ExportsQuery
 	if err := c.ShouldBindQuery(&q); err != nil {
 		problem(c, http.StatusBadRequest, "invalid_request", "query parameters do not match the exports contract")
@@ -28,10 +28,10 @@ func (h HTTP) listExports(c *gin.Context) {
 	if reviews == nil {
 		reviews = []broker.ToolReview{}
 	}
-	c.JSON(http.StatusOK, gin.H{"reviews": reviews})
+	writeJSON(c, http.StatusOK, gin.H{"reviews": reviews})
 }
 
-func (h HTTP) exportAction(action string) gin.HandlerFunc {
+func (h *HTTP) exportAction(action string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var uri PlanURI
 		if err := c.ShouldBindUri(&uri); err != nil {
@@ -85,19 +85,19 @@ func (h HTTP) exportAction(action string) gin.HandlerFunc {
 			problem(c, http.StatusConflict, "review_changed", "the tool version or review state changed; refresh the review list")
 		case errors.Is(err, broker.ErrReviewSaved):
 			h.logger().Warn("tool review saved but not live yet", "error", err)
-			c.JSON(http.StatusAccepted, gin.H{"review": review, "live": false})
+			writeJSON(c, http.StatusAccepted, gin.H{"review": review, "live": false})
 		case err != nil:
 			h.logger().Error("tool review failed", "error", err)
 			problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
 		default:
-			c.JSON(http.StatusOK, gin.H{"review": review, "live": true})
+			writeJSON(c, http.StatusOK, gin.H{"review": review, "live": true})
 		}
 	}
 }
 
 // approveExports approves a batch with one TOTP code; the audit log gets
 // one intent per entry.
-func (h HTTP) approveExports(c *gin.Context) {
+func (h *HTTP) approveExports(c *gin.Context) {
 	var body BulkReviewRequest
 	if err := c.ShouldBindWith(&body, strictJSON{}); err != nil {
 		problem(c, http.StatusBadRequest, "invalid_request", "request body does not match the bulk approve contract")
@@ -131,11 +131,11 @@ func (h HTTP) approveExports(c *gin.Context) {
 		problemTOTPInvalid(c, http.StatusForbidden)
 	case errors.Is(err, broker.ErrReviewSaved):
 		h.logger().Warn("tool reviews saved but not live yet", "error", err)
-		c.JSON(http.StatusAccepted, gin.H{"approved": result.Approved, "failed": result.Failed, "live": false})
+		writeJSON(c, http.StatusAccepted, gin.H{"approved": result.Approved, "failed": result.Failed, "live": false})
 	case err != nil:
 		h.logger().Error("bulk tool review failed", "error", err)
 		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
 	default:
-		c.JSON(http.StatusOK, gin.H{"approved": result.Approved, "failed": result.Failed, "live": true})
+		writeJSON(c, http.StatusOK, gin.H{"approved": result.Approved, "failed": result.Failed, "live": true})
 	}
 }

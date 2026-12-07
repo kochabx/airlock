@@ -1,9 +1,9 @@
 package connector
 
 import (
-	"airlock/internal/storage/redisstore"
 	"context"
 	"github.com/alicebob/miniredis/v2"
+	"github.com/kochabx/airlock/internal/storage/redisstore"
 	"github.com/redis/go-redis/v9"
 	"testing"
 )

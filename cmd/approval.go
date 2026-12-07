@@ -1,10 +1,10 @@
 package cmd
 
 import (
-	"airlock/internal/broker"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"github.com/kochabx/airlock/internal/broker"
 	"net/http"
 	"net/url"
 	"os"

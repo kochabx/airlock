@@ -18,7 +18,8 @@ import (
 	"sync"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/netguard"
 
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/sync/singleflight"
@@ -273,11 +274,19 @@ func (o *OIDC) key(ctx context.Context, kid string) (any, error) {
 	}
 }
 
+// oidcClient is the shared default IdP client: TLS 1.2+, and no redirects,
+// so a JWKS fetch cannot be steered to another host or downgraded to http.
+var oidcClient = &http.Client{
+	Timeout:       idpTimeout,
+	Transport:     netguard.NewTransport(netguard.TransportOptions{}),
+	CheckRedirect: netguard.NoRedirect,
+}
+
 func (o *OIDC) client() *http.Client {
 	if o.Client != nil {
 		return o.Client
 	}
-	return &http.Client{Timeout: idpTimeout}
+	return oidcClient
 }
 
 func fetchJWKS(ctx context.Context, client *http.Client, url string) (map[string]any, error) {

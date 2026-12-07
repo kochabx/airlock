@@ -8,8 +8,8 @@ import (
 	"time"
 	"uuid"
 
-	"airlock/internal/broker"
 	"github.com/gin-gonic/gin"
+	"github.com/kochabx/airlock/internal/broker"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -47,11 +47,11 @@ func (p *ProtectedResource) MetadataURL() string {
 const wellKnownResource = "/.well-known/oauth-protected-resource"
 
 // mountData adds the Streamable HTTP endpoint for agents.
-func (h HTTP) mountData(engine *gin.Engine) {
+func (h *HTTP) mountData(engine *gin.Engine) {
 	if r := h.Resource; r != nil {
 		metadata := func(c *gin.Context) {
 			c.Header("Cache-Control", "public, max-age=3600")
-			c.JSON(http.StatusOK, r)
+			writeJSON(c, http.StatusOK, r)
 		}
 		engine.GET(r.MetadataPath(), metadata)
 		if path := r.MetadataPath(); path != wellKnownResource {
@@ -106,7 +106,7 @@ func (h HTTP) mountData(engine *gin.Engine) {
 	}
 }
 
-func (h HTTP) forwardMultiprotocol(next http.Handler) gin.HandlerFunc {
+func (h *HTTP) forwardMultiprotocol(next http.Handler) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		principal := c.MustGet(principalCtxKeyName).(broker.Principal)
 		principal.SessionID = sessionID(c.Request, principal)
