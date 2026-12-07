@@ -28,7 +28,7 @@ func (stubScrubber) ScrubText(_ context.Context, opts broker.TextScrubOptions, t
 	redacted := 0
 	out := text
 	if strings.Contains(out, "SECRET_KEY") {
-		out = strings.ReplaceAll(out, "SECRET_KEY", "[REDACTED]")
+		out = strings.ReplaceAll(out, "SECRET_KEY", "[redacted:secret]")
 		redacted++
 	}
 	var signals []string
@@ -323,7 +323,7 @@ func TestA2ATaskGovernanceDelegationApprovalDLPAndSSE(t *testing.T) {
 		"jsonrpc": "2.0", "id": 5, "method": "tasks/sendSubscribe",
 		"params": map[string]any{"agent": "ops"},
 	}, nil)
-	if recSSE.Code != http.StatusOK || strings.Contains(recSSE.Body.String(), "SECRET_KEY") || !strings.Contains(recSSE.Body.String(), "[REDACTED]") {
+	if recSSE.Code != http.StatusOK || strings.Contains(recSSE.Body.String(), "SECRET_KEY") || !strings.Contains(recSSE.Body.String(), "[redacted:secret]") {
 		t.Fatalf("unexpected SSE response %d: %s", recSSE.Code, recSSE.Body.String())
 	}
 

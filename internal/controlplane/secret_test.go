@@ -146,7 +146,7 @@ func TestSecretStringNeverPrints(t *testing.T) {
 		t.Fatal("reveal")
 	}
 	var back SecretString
-	if err := json.Unmarshal([]byte(`"[REDACTED]"`), &back); !errors.Is(err, ErrPlaintextSecret) {
+	if err := json.Unmarshal([]byte(`"[redacted:secret]"`), &back); !errors.Is(err, ErrPlaintextSecret) {
 		t.Fatalf("redacted value parsed back: %v", err)
 	}
 }

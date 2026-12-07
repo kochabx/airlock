@@ -129,13 +129,29 @@ export function RoleTags({ roles }: { roles?: string[] }) {
         const meta = staffRoleMeta[r];
         if (meta) {
           return (
-            <Tooltip key={r} content={meta.label + " · " + meta.desc}>
+            <Tooltip
+              key={r}
+              content={
+                <>
+                  <div className="tip-title">{meta.label}</div>
+                  <div className="tip-desc">{meta.desc}</div>
+                </>
+              }
+            >
               <span className={"role-pill badge-" + meta.tone + " mono"}>{r}</span>
             </Tooltip>
           );
         }
         return (
-          <Tooltip key={r} content="工具角色（策略控制可调用的 MCP 工具）">
+          <Tooltip
+            key={r}
+            content={
+              <>
+                <div className="tip-title">工具角色</div>
+                <div className="tip-desc">策略控制可调用的 MCP 工具</div>
+              </>
+            }
+          >
             <span className="tag mono">{r}</span>
           </Tooltip>
         );

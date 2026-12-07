@@ -340,7 +340,15 @@ function UserEditor({
               {coreStaffRoles.map((r) => {
                 const meta = staffRoleMeta[r];
                 return (
-                  <Tooltip key={r} content={meta.label + " · " + meta.desc}>
+                  <Tooltip
+                    key={r}
+                    content={
+                      <>
+                        <div className="tip-title">{meta.label}</div>
+                        <div className="tip-desc">{meta.desc}</div>
+                      </>
+                    }
+                  >
                     <label className="choice">
                       <input
                         type="checkbox"
@@ -353,7 +361,17 @@ function UserEditor({
                   </Tooltip>
                 );
               })}
-              <Tooltip content={staffRoleMeta["break-glass"].label + " · " + staffRoleMeta["break-glass"].desc + (!hasApprover ? "（需先选中 approver）" : "")}>
+              <Tooltip
+                content={
+                  <>
+                    <div className="tip-title">{staffRoleMeta["break-glass"].label}</div>
+                    <div className="tip-desc">
+                      {staffRoleMeta["break-glass"].desc}
+                      {!hasApprover ? "（需先选中 approver）" : ""}
+                    </div>
+                  </>
+                }
+              >
                 <label className="choice">
                   <input
                     type="checkbox"
@@ -430,7 +448,6 @@ function UserEditor({
             <pre>{"rules:\n  - upstream: k8s\n    match: [pods_list, pods_get]\n    access: read\n    roles: [sre]   # 只有持有 sre 的主体能看到这些工具"}</pre>
           </div>
         )}
-        {self && <p className="callout">当前登录账户权限已锁定（防误锁与自我提权），仅可修改飞书 open_id 和租户；如需调整本账户权限，请使用另一名管理员账号操作。</p>}
         {oidc && <p className="callout">SSO 用户：角色、租户、环境和命名空间来自 oidc.groups，只能修改飞书 open_id 和禁用状态。</p>}
         <div className="card-foot">
           <button type="submit" disabled={noRoles || busy}>

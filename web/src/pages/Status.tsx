@@ -163,14 +163,13 @@ export function Status() {
                   {u.healthy ? (
                     <Badge tone="success">正常</Badge>
                   ) : (
-                    <Tooltip content="点击查看详细异常原因">
+                    <Tooltip content="点击查看异常详情">
                       <button
                         type="button"
-                        className={"health-btn" + (selected === u.name ? " active" : "")}
+                        className="health-btn"
                         onClick={() => setSelected(selected === u.name ? null : u.name)}
                       >
                         <Badge tone="danger">异常</Badge>
-                        {u.error && <span className="health-error">{u.error}</span>}
                       </button>
                     </Tooltip>
                   )}
@@ -182,6 +181,11 @@ export function Status() {
                 <td>{u.pins ?? ""}</td>
                 <td>
                   <span className="actions">
+                    {!u.healthy && (
+                      <button type="button" className="ghost" onClick={() => setSelected(selected === u.name ? null : u.name)}>
+                        {selected === u.name ? "收起详情" : "查看原因"}
+                      </button>
+                    )}
                     {isAdmin && u.driftPaused && (
                       <button type="button" className="secondary" onClick={() => void resume(u)}>
                         解除暂停

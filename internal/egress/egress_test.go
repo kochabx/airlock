@@ -124,7 +124,7 @@ func TestStreamOverlapCatchesSplitSecret(t *testing.T) {
 	text := strings.Repeat("log line ", 120) + secret + " tail"
 	split := strings.Index(text, secret) + 8
 	out := stream.Write(text[:split]) + stream.Write(text[split:]) + stream.Close()
-	if strings.Contains(out, secret) || strings.Contains(out, "AKIAIOSF") && !strings.Contains(out, redacted) {
+	if strings.Contains(out, secret) || strings.Contains(out, "AKIAIOSF") && !strings.Contains(out, redactedPrefix) {
 		t.Fatalf("secret split across chunks leaked: %q", out[len(out)-80:])
 	}
 	if !strings.HasSuffix(out, "tail") {

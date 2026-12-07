@@ -1878,35 +1878,6 @@ paths:
                 $ref: "#/components/schemas/Account"
         "401":
           $ref: "#/components/responses/Unauthorized"
-    put:
-      tags:
-        - account
-      operationId: updateProfile
-      summary: Update the caller's own Feishu open_id
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              properties:
-                larkOpenId:
-                  type: string
-                  maxLength: 128
-      responses:
-        "200":
-          description: Updated account
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Account"
-        "400":
-          $ref: "#/components/responses/Invalid"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "409":
-          $ref: "#/components/responses/Conflict"
   /account/tokens:
     get:
       tags:

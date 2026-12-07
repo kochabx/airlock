@@ -47,13 +47,15 @@ const timeWindowOptions = [
 
 const fmtMS = (ms?: number) => (!ms ? "—" : ms >= 1000 ? (ms / 1000).toFixed(2) + " s" : ms + " ms");
 
+let cachedEvents: AuditEvent[] | null = null;
+
 export function Audit() {
   const { guard } = useFeedback();
   const [query, setQuery] = useState<Record<Field, string>>({ traceId: "", tool: "", subject: "", outcome: "", planId: "" });
   const [windowMin, setWindowMin] = useState("");
-  const [limit, setLimit] = useState("100");
-  const [hidePre, setHidePre] = useState(false);
-  const [events, setEvents] = useState<AuditEvent[] | null>(null);
+  const [limit, setLimit] = useState("50");
+  const [hidePre, setHidePre] = useState(true);
+  const [events, setEvents] = useState<AuditEvent[] | null>(() => cachedEvents);
   const [selected, setSelected] = useState<AuditEvent | null>(null);
   const [busy, run] = useBusy();
 
@@ -68,7 +70,9 @@ export function Audit() {
           if (win) params.set("since", new Date(Date.now() - Number(win) * 60_000).toISOString());
           if (limit.trim()) params.set("limit", limit.trim());
           const data = await get<{ events?: AuditEvent[] }>("/admin/audit?" + params.toString());
-          setEvents(byNewest(data.events ?? [], (e) => e.time));
+          const list = byNewest(data.events ?? [], (e) => e.time);
+          cachedEvents = list;
+          setEvents(list);
           setSelected(null);
         }),
       ),
@@ -97,7 +101,7 @@ export function Audit() {
             {text} <input placeholder={placeholder} maxLength={128} value={query[key]} onChange={(e) => setQuery({ ...query, [key]: e.target.value })} />
           </label>
         ))}
-        <label className="field">
+        <label className="field time-field">
           时间范围{" "}
           <Select
             label="时间范围"
@@ -119,7 +123,7 @@ export function Audit() {
           </label>
         </Tooltip>
         <button type="submit" disabled={busy}>
-          检索
+          {busy ? "检索中…" : "检索"}
         </button>
       </form>
       <div className="card table-card">
@@ -182,6 +186,7 @@ export function Audit() {
                 </td>
               </tr>
             ))}
+            {events === null && busy && <EmptyRow cols={9} text="加载中…" />}
             {events !== null && !shown.length && <EmptyRow cols={9} text="没有匹配的事件" />}
           </tbody>
         </table>

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 	"uuid"
 
@@ -40,11 +39,6 @@ func (r UserRequest) profile() broker.AccountProfile {
 		Namespaces: r.Namespaces, LarkOpenID: r.LarkOpenID}
 }
 
-// SelfProfileRequest updates the caller's own mutable profile fields.
-type SelfProfileRequest struct {
-	LarkOpenID string `json:"larkOpenId" binding:"max=128"`
-}
-
 // TokenCreateRequest issues an API token; ttlDays 0 never expires.
 type TokenCreateRequest struct {
 	Name    string `json:"name" binding:"required,max=64"`
@@ -71,7 +65,6 @@ func (h HTTP) mountAccounts(engine *gin.Engine, guards func(broker.AuthN, string
 	if h.Requester != nil {
 		self := engine.Group("/account", guards(h.Requester, planeRequest)...)
 		self.GET("", h.profile)
-		self.PUT("", limitBody(maxSmallJSONBody), h.updateProfile)
 		self.GET("/tokens", h.listTokens(false))
 		self.POST("/tokens", limitBody(maxSmallJSONBody), h.issueToken)
 		self.POST("/tokens/:id/revoke", h.revokeToken(false))
@@ -148,31 +141,6 @@ func (h HTTP) profile(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, u)
-}
-
-func (h HTTP) updateProfile(c *gin.Context) {
-	var body SelfProfileRequest
-	if err := c.ShouldBindWith(&body, strictJSON{}); err != nil {
-		problem(c, http.StatusBadRequest, "invalid_request", "request body does not match the profile contract")
-		return
-	}
-	name := actor(c).Subject
-	if !h.accountAudit(c, "account_profile", name) {
-		return
-	}
-	u, err := h.Directory.Get(c.Request.Context(), name)
-	if err != nil {
-		h.accountProblem(c, err)
-		return
-	}
-	p := u.AccountProfile
-	p.LarkOpenID = strings.TrimSpace(body.LarkOpenID)
-	updated, err := h.Directory.Update(c.Request.Context(), name, p, u.Disabled)
-	if err != nil {
-		h.accountProblem(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, updated)
 }
 
 func (h HTTP) listTokens(all bool) gin.HandlerFunc {

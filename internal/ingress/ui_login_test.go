@@ -255,14 +255,6 @@ func TestPasswordSignIn(t *testing.T) {
 	if w := f.send("PUT", "/admin/users/root", `{"roles":["admin","approver","break-glass"],"larkOpenId":"ou_root","tenant":"ops"}`, admin); w.Code != http.StatusOK {
 		t.Fatalf("update own larkOpenId/tenant: %d %s", w.Code, w.Body)
 	}
-	// Any signed-in user can update their own Feishu open_id via PUT /account,
-	// while extra fields like roles are rejected by strict JSON binding.
-	if w := f.send("PUT", "/account", `{"larkOpenId":"ou_self","roles":["admin"]}`, admin); w.Code != http.StatusBadRequest {
-		t.Fatalf("PUT /account with roles: %d", w.Code)
-	}
-	if w := f.send("PUT", "/account", `{"larkOpenId":"ou_self"}`, admin); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ou_self"`) {
-		t.Fatalf("PUT /account: %d %s", w.Code, w.Body)
-	}
 }
 
 func TestPasswordGuessingIsLimited(t *testing.T) {

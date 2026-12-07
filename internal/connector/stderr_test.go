@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-func redactToken(line string) string { return strings.ReplaceAll(line, "s3cr3t", "[REDACTED]") }
+func redactToken(line string) string { return strings.ReplaceAll(line, "s3cr3t", "[redacted:token]") }
 
 func TestStderrLinesTruncatedScrubbedAndRinged(t *testing.T) {
 	log := NewStderrLog("ops", nil, redactToken)
@@ -23,7 +23,7 @@ func TestStderrLinesTruncatedScrubbedAndRinged(t *testing.T) {
 	fmt.Fprint(log, "line\r\n\n")
 	fmt.Fprint(log, strings.Repeat("x", 3*StderrMaxLine)+"TAIL\nafter\n")
 	got := log.Snapshot()
-	if len(got.Lines) != 4 || got.Lines[0].Line != "first token=[REDACTED]" || got.Lines[1].Line != "split line" || got.Lines[3].Line != "after" {
+	if len(got.Lines) != 4 || got.Lines[0].Line != "first token=[redacted:token]" || got.Lines[1].Line != "split line" || got.Lines[3].Line != "after" {
 		t.Fatalf("lines: %+v", got.Lines)
 	}
 	if long := got.Lines[2].Line; len(long) > StderrMaxLine+32 || strings.Contains(long, "TAIL") || got.Truncated != 1 {
@@ -91,7 +91,7 @@ func TestStdioStderrCaptured(t *testing.T) {
 	if !ok || len(tail.Lines) == 0 || len(tail.Lines) > StderrRingLines || tail.Dropped == 0 {
 		t.Fatalf("capture: ok=%v lines=%d dropped=%d", ok, len(tail.Lines), tail.Dropped)
 	}
-	if tail.Lines[0].Line != "npx: fetching token=[REDACTED]" {
+	if tail.Lines[0].Line != "npx: fetching token=[redacted:token]" {
 		t.Fatalf("first line: %q", tail.Lines[0].Line)
 	}
 	if strings.Contains(logged.String(), "s3cr3t") || !strings.Contains(logged.String(), "upstream=crashy") {

@@ -88,7 +88,7 @@ func TestTextHandlerLayout(t *testing.T) {
 	} else if _, err := time.Parse(logTimeLayout, f[0]+" "+f[1]); err != nil {
 		t.Errorf("timestamp: %q", lines[0])
 	}
-	if !strings.Contains(lines[1], "ERR+2 worse") || !strings.Contains(lines[1], "req.token=[REDACTED]") {
+	if !strings.Contains(lines[1], "ERR+2 worse") || !strings.Contains(lines[1], "req.token=[redacted:secret]") {
 		t.Errorf("LogValuer / level offset: %q", lines[1])
 	}
 	// Values that would forge fields or terminal escapes are quoted.
@@ -126,7 +126,7 @@ func TestTextHandlerLayout(t *testing.T) {
 
 type secretValue struct{}
 
-func (secretValue) LogValue() slog.Value { return slog.StringValue("[REDACTED]") }
+func (secretValue) LogValue() slog.Value { return slog.StringValue("[redacted:secret]") }
 
 // lineCounter fails if two writes interleave.
 type lineCounter struct {

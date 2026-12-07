@@ -65,7 +65,7 @@ func TestQuotedPasswordsAndIPv6(t *testing.T) {
 func TestYAMLNonStringKeys(t *testing.T) {
 	s := &scrubber{level: levelStandard}
 	out := s.value(map[any]any{1: "x", "password": "hunter2"})
-	if m := out.(map[string]any); m["password"] != redacted || m["1"] != "x" {
+	if m := out.(map[string]any); m["password"] != redactedSecret || m["1"] != "x" {
 		t.Fatalf("map[any]any not scrubbed: %v", out)
 	}
 }

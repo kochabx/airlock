@@ -21,7 +21,7 @@ func TestStdioStderrScrubbedByEgress(t *testing.T) {
 	if err == nil {
 		t.Fatal("crashing child connected")
 	}
-	if msg := err.Error(); strings.Contains(msg, "hunter2") || !strings.Contains(msg, "password=[REDACTED]") || !strings.Contains(msg, "Cannot find module") {
+	if msg := err.Error(); strings.Contains(msg, "hunter2") || !strings.Contains(msg, "password=[redacted:secret]") || !strings.Contains(msg, "Cannot find module") {
 		t.Fatalf("stderr not surfaced or not scrubbed: %s", msg)
 	}
 }

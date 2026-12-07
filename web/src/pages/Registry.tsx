@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { go } from "../App.tsx";
 import { useFeedback } from "../components/feedback.tsx";
 import { Badge, EmptyRow, PageHead, RefreshButton, Select, Tags, Tooltip } from "../components/ui.tsx";
 import { get } from "../lib/api.ts";
-import { categories, emptyFilter, filterTemplates, filterTools, toolRisk, type RegistryFilter } from "../lib/registry.ts";
+import { categories, emptyFilter, filterTemplates, type RegistryFilter } from "../lib/registry.ts";
 import type { Tone } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
-import type { RegistryTemplate, RegistryTool, RegistryView } from "../lib/types.ts";
+import type { RegistryTemplate, RegistryView } from "../lib/types.ts";
 
 // Tool catalog. Live tools the caller may see, and onboarding templates.
 // Onboarding stays GitOps: a template becomes upstreams.yaml / exports.yaml
@@ -33,13 +32,11 @@ function Risk({ value }: { value: string }) {
   return <Badge tone={riskTone[value] ?? "neutral"}>{risks.find((r) => r.value === value)?.label ?? value}</Badge>;
 }
 
-type Selection = { kind: "tool"; tool: RegistryTool } | { kind: "template"; template: RegistryTemplate } | null;
-
 export function Registry({ toggle }: { toggle?: ReactNode } = {}) {
   const { guard } = useFeedback();
   const [view, setView] = useState<RegistryView | null>(null);
   const [filter, setFilter] = useState<RegistryFilter>(emptyFilter);
-  const [selected, setSelected] = useState<Selection>(null);
+  const [selected, setSelected] = useState<RegistryTemplate | null>(null);
   const [loading, run] = useBusy();
 
   const load = useCallback(
@@ -55,10 +52,9 @@ export function Registry({ toggle }: { toggle?: ReactNode } = {}) {
     void load();
   }, [load]);
 
-  const tools = useMemo(() => filterTools(view?.tools ?? [], filter), [view, filter]);
   const templates = useMemo(() => filterTemplates(view?.templates ?? [], filter), [view, filter]);
   const categoryOptions = useMemo(
-    () => [{ value: "", label: "全部分类" }, ...categories(view?.tools ?? [], view?.templates ?? []).map((c) => ({ value: c, label: c }))],
+    () => [{ value: "", label: "全部分类" }, ...categories([], view?.templates ?? []).map((c) => ({ value: c, label: c }))],
     [view],
   );
   const set = (patch: Partial<RegistryFilter>) => setFilter((f) => ({ ...f, ...patch }));
@@ -80,74 +76,6 @@ export function Registry({ toggle }: { toggle?: ReactNode } = {}) {
 
       <div className="card table-card">
         <div className="card-head">
-          <h2>已上线工具</h2>
-        </div>
-        <table>
-          <thead>
-            <tr>
-              <th>工具</th>
-              <th>上游</th>
-              <th>协议</th>
-              <th>权限</th>
-              <th>风险</th>
-              <th>角色</th>
-              <th>团队</th>
-              <th>可用</th>
-            </tr>
-          </thead>
-          <tbody>
-            {tools.map((t) => (
-              <tr key={t.name} className={selected?.kind === "tool" && selected.tool.name === t.name ? "selected" : ""}>
-                <td>
-                  <Tooltip content={t.description}>
-                    <button type="button" className="link mono" onClick={() => setSelected({ kind: "tool", tool: t })}>
-                      {t.name}
-                    </button>
-                  </Tooltip>
-                </td>
-                <td className="mono">{t.upstream}</td>
-                <td>{protocolLabel(t.protocol)}</td>
-                <td>
-                  <Badge tone={t.access === "write" ? "warning" : "success"}>{t.access === "write" ? "写" : "只读"}</Badge>
-                  {t.approval && (
-                    <>
-                      {" "}
-                      <Badge tone="violet">需审批</Badge>
-                    </>
-                  )}
-                </td>
-                <td>
-                  <Risk value={toolRisk(t)} />
-                </td>
-                <td>
-                  <Tags values={t.roles} />
-                </td>
-                <td>{t.team || <span className="dim">—</span>}</td>
-                <td>
-                  {t.available ? (
-                    <span className="actions">
-                      <Badge tone="success">可调用</Badge>
-                      {t.access === "write" && (
-                        <button type="button" className="ghost" onClick={() => go("account")}>
-                          申请 JIT
-                        </button>
-                      )}
-                    </span>
-                  ) : (
-                    <Tooltip content="当前账户未分配所需工具角色">
-                      <Badge tone="neutral">未授权</Badge>
-                    </Tooltip>
-                  )}
-                </td>
-              </tr>
-            ))}
-            {view !== null && !tools.length && <EmptyRow cols={8} text="没有符合条件的工具" />}
-          </tbody>
-        </table>
-      </div>
-
-      <div className="card table-card">
-        <div className="card-head">
           <h2>接入模板</h2>
         </div>
         <table>
@@ -163,10 +91,10 @@ export function Registry({ toggle }: { toggle?: ReactNode } = {}) {
           </thead>
           <tbody>
             {templates.map((t) => (
-              <tr key={t.id} className={selected?.kind === "template" && selected.template.id === t.id ? "selected" : ""}>
+              <tr key={t.id} className={selected?.id === t.id ? "selected" : ""}>
                 <td>
                   <Tooltip content={t.description}>
-                    <button type="button" className="link" onClick={() => setSelected({ kind: "template", template: t })}>
+                    <button type="button" className="link" onClick={() => setSelected(t)}>
                       {t.title}
                     </button>
                   </Tooltip>
@@ -187,26 +115,8 @@ export function Registry({ toggle }: { toggle?: ReactNode } = {}) {
         </table>
       </div>
 
-      {selected?.kind === "tool" && <ToolDetail tool={selected.tool} />}
-      {selected?.kind === "template" && <TemplateDetail template={selected.template} />}
+      {selected && <TemplateDetail template={selected} />}
     </section>
-  );
-}
-
-function ToolDetail({ tool: t }: { tool: RegistryTool }) {
-  return (
-    <div className="card">
-      <div className="card-head">
-        <h2 className="mono">{t.name}</h2>
-      </div>
-      <p className="detail-line">{t.description}</p>
-      {t.impact && <p className="detail-line">影响：{t.impact}</p>}
-      <p className="detail-line">
-        范围：{t.scope === "namespace" ? "按命名空间" : "整个上游"}
-        {t.approval ? "；每次调用生成计划，审批通过后执行" : t.access === "write" ? "；写操作经两阶段执行" : ""}
-      </p>
-      <pre className="code">{JSON.stringify(t.inputSchema ?? {}, null, 2)}</pre>
-    </div>
   );
 }
 

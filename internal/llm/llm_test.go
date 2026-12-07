@@ -43,7 +43,7 @@ func (stubScrubber) ScrubText(_ context.Context, opts broker.TextScrubOptions, t
 	redacted := 0
 	out := text
 	if strings.Contains(out, "SECRET_TOKEN") {
-		out = strings.ReplaceAll(out, "SECRET_TOKEN", "[REDACTED]")
+		out = strings.ReplaceAll(out, "SECRET_TOKEN", "[redacted:token]")
 		redacted++
 	}
 	var sig []string
@@ -94,7 +94,7 @@ func (s *stubStreamScrubber) Flush() (string, int, []string, bool) {
 func (s *stubStreamScrubber) scrub(text string) (string, int, []string, bool) {
 	red := 0
 	if strings.Contains(text, "SECRET_TOKEN") {
-		text = strings.ReplaceAll(text, "SECRET_TOKEN", "[REDACTED]")
+		text = strings.ReplaceAll(text, "SECRET_TOKEN", "[redacted:token]")
 		red++
 	}
 	var sig []string
@@ -231,7 +231,7 @@ func TestLLMFailoverOpenAIAndAnthropicAndStreamingDLP(t *testing.T) {
 	sReq = sReq.WithContext(broker.WithPrincipal(sReq.Context(), p))
 	sRec := httptest.NewRecorder()
 	proxy.ServeHTTP(sRec, sReq)
-	if sRec.Code != http.StatusOK || strings.Contains(sRec.Body.String(), "SECRET_TOKEN") || !strings.Contains(sRec.Body.String(), "[REDACTED]") {
+	if sRec.Code != http.StatusOK || strings.Contains(sRec.Body.String(), "SECRET_TOKEN") || !strings.Contains(sRec.Body.String(), "[redacted:token]") {
 		t.Fatalf("unexpected SSE output %d: %s", sRec.Code, sRec.Body.String())
 	}
 

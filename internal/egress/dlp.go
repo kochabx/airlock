@@ -19,6 +19,7 @@ type rule struct {
 	keep     int
 	validate func(string) bool
 	entity   string // non-empty when the value can be pseudonymized instead
+	tag      string // category placeholder, defaults to redactedSecret
 	minLevel int    // lowest profile level that applies the rule
 	// pre is a cheap necessary condition: when it is false the pattern
 	// cannot match, so the regular expression is skipped. lower is the
@@ -29,6 +30,13 @@ type rule struct {
 	// are then searched only where a start occurs.
 	starts   []string
 	anchored *regexp.Regexp
+}
+
+func (r *rule) placeholder() string {
+	if r.tag != "" {
+		return r.tag
+	}
+	return redactedSecret
 }
 
 // findAll returns the match and group offsets of r in text, like
@@ -183,17 +191,19 @@ var rules = []rule{
 	{name: "aliyun_access_key", pattern: regexp.MustCompile(`\bLTAI[0-9A-Za-z]{12,20}\b`), minLevel: levelStandard, pre: anyOf("LTAI")},
 	{name: "tencent_secret_id", pattern: regexp.MustCompile(`\bAKID[0-9A-Za-z]{32}\b`), minLevel: levelStandard, pre: anyOf("AKID")},
 	{name: "gcp_api_key", pattern: regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`), minLevel: levelStandard, pre: anyOf("AIza")},
-	{name: "github_token", pattern: regexp.MustCompile(`\bgh[pousr]_[0-9A-Za-z]{36,}\b`), minLevel: levelStandard, pre: anyOf("ghp_", "gho_", "ghu_", "ghs_", "ghr_")},
-	{name: "slack_token", pattern: regexp.MustCompile(`\bxox[abprs]-[0-9A-Za-z-]{10,}\b`), minLevel: levelStandard, pre: anyOf("xox")},
+	{name: "github_token", pattern: regexp.MustCompile(`\bgh[pousr]_[0-9A-Za-z]{36,}\b`), tag: redactedToken, minLevel: levelStandard, pre: anyOf("ghp_", "gho_", "ghu_", "ghs_", "ghr_")},
+	{name: "slack_token", pattern: regexp.MustCompile(`\bxox[abprs]-[0-9A-Za-z-]{10,}\b`), tag: redactedToken, minLevel: levelStandard, pre: anyOf("xox")},
 	{
 		name:     "gitlab_token",
 		pattern:  regexp.MustCompile(`\bgl(?:pat|rt|dt|ft|ptt|cbt|imt|soat)-[0-9A-Za-z_-]{20,}\b`),
+		tag:      redactedToken,
 		minLevel: levelStandard, pre: anyOf("glpat-", "glrt-", "gldt-", "glft-", "glptt-", "glcbt-", "glimt-", "glsoat-"),
 	},
-	{name: "vault_token", pattern: regexp.MustCompile(`\bhv[sbr]\.[0-9A-Za-z_-]{24,}\b`), minLevel: levelStandard, pre: anyOf("hvs.", "hvb.", "hvr.")},
+	{name: "vault_token", pattern: regexp.MustCompile(`\bhv[sbr]\.[0-9A-Za-z_-]{24,}\b`), tag: redactedToken, minLevel: levelStandard, pre: anyOf("hvs.", "hvb.", "hvr.")},
 	{
 		name:     "grafana_token",
 		pattern:  regexp.MustCompile(`\b(?:glsa_[0-9A-Za-z]{32}_[0-9a-fA-F]{8}|glc_[0-9A-Za-z+/=_-]{32,})\b`),
+		tag:      redactedToken,
 		minLevel: levelStandard, pre: anyOf("glsa_", "glc_"),
 	},
 	{
@@ -205,14 +215,16 @@ var rules = []rule{
 		name:     "cookie_header",
 		pattern:  regexp.MustCompile(`(?im)^(\s*(?:set-)?cookie\s*:\s*)\S.*$`),
 		keep:     1,
+		tag:      redactedToken,
 		minLevel: levelStandard, pre: anyFold("cookie"),
 	},
 	{
 		name:     "jwt",
 		pattern:  regexp.MustCompile(`\beyJ[0-9A-Za-z_-]{8,}\.eyJ[0-9A-Za-z_-]{8,}\.[0-9A-Za-z_-]{8,}\b`),
+		tag:      redactedToken,
 		minLevel: levelStandard, pre: anyOf("eyJ"),
 	},
-	{name: "bearer", pattern: regexp.MustCompile(`(?i)(bearer\s+)[a-z0-9._~+/=-]+`), keep: 1, minLevel: levelStandard, pre: anyFold("bearer")},
+	{name: "bearer", pattern: regexp.MustCompile(`(?i)(bearer\s+)[a-z0-9._~+/=-]+`), keep: 1, tag: redactedToken, minLevel: levelStandard, pre: anyFold("bearer")},
 	{
 		name:     "basic_auth",
 		pattern:  regexp.MustCompile(`(?i)(basic\s+)[a-z0-9+/=]{8,}`),
@@ -226,14 +238,15 @@ var rules = []rule{
 		minLevel: levelStandard, pre: anyOf("://"),
 	},
 	credentialAssignment,
-	{name: "cn_mobile", pattern: regexp.MustCompile(`\b(?:\+?86[- ]?)?1[3-9][0-9]{9}\b`), minLevel: levelStandard, pre: digitRun(11)},
+	{name: "cn_mobile", pattern: regexp.MustCompile(`\b(?:\+?86[- ]?)?1[3-9][0-9]{9}\b`), tag: redactedPII, minLevel: levelStandard, pre: digitRun(11)},
 	{
 		name:     "cn_id_card",
 		pattern:  regexp.MustCompile(`\b[1-9][0-9]{16}[0-9Xx]\b`),
 		validate: validGB11643,
+		tag:      redactedPII,
 		minLevel: levelStandard, pre: digitRun(17),
 	},
-	{name: "bank_card", pattern: regexp.MustCompile(`\b[0-9]{13,19}\b`), validate: validCard, minLevel: levelStandard, pre: digitRun(13)},
+	{name: "bank_card", pattern: regexp.MustCompile(`\b[0-9]{13,19}\b`), validate: validCard, tag: redactedPII, minLevel: levelStandard, pre: digitRun(13)},
 	// Hosts and addresses help troubleshooting; only stricter profiles hide them.
 	{
 		name:     "internal_host",

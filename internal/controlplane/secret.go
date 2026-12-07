@@ -21,7 +21,7 @@ func (EnvSecrets) Get(name string) (string, error) {
 }
 
 // Redacted is what every textual form of a SecretString prints.
-const Redacted = "[REDACTED]"
+const Redacted = "[redacted:secret]"
 
 // secretReference is the only accepted spelling of a credential in
 // configuration: a whole-value ${VAR} reference.
@@ -35,7 +35,7 @@ var ErrPlaintextSecret = errors.New(
 
 // SecretString is a credential in configuration: a reference to the
 // environment variable that holds it. The value is read only through
-// Reveal, and every formatting or serialisation path prints [REDACTED], so
+// Reveal, and every formatting or serialisation path prints [redacted:secret], so
 // neither logs, %+v nor configuration snapshots can carry it.
 type SecretString struct{ env string }
 

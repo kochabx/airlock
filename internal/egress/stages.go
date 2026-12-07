@@ -22,7 +22,27 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-const redacted = "[REDACTED]"
+const (
+	redactedPrefix = "[redacted:"
+	redactedSecret = "[redacted:secret]"
+	redactedToken  = "[redacted:token]"
+	redactedPII    = "[redacted:pii]"
+)
+
+func keyPlaceholder(key string) string {
+	normalized := normalizeKey(key)
+	for _, word := range []string{"token", "cookie", "sessionkey", "authorization"} {
+		if strings.Contains(normalized, word) {
+			return redactedToken
+		}
+	}
+	return redactedSecret
+}
+
+func isRedacted(v any) bool {
+	s, ok := v.(string)
+	return ok && strings.HasPrefix(s, redactedPrefix) && strings.HasSuffix(s, "]")
+}
 
 // sensitiveKeys are field-name fragments whose values are always withheld.
 var sensitiveKeys = []string{
@@ -74,7 +94,7 @@ func (s *scrubber) value(v any) any {
 			for _, field := range []string{"data", "stringData"} {
 				if values, ok := v[field].(map[string]any); ok {
 					for key := range values {
-						values[key] = redacted
+						values[key] = redactedSecret
 						s.count++
 					}
 				}
@@ -82,21 +102,21 @@ func (s *scrubber) value(v any) any {
 		}
 		if annotations, ok := v["annotations"].(map[string]any); ok {
 			if _, ok := annotations["kubectl.kubernetes.io/last-applied-configuration"]; ok {
-				annotations["kubectl.kubernetes.io/last-applied-configuration"] = redacted
+				annotations["kubectl.kubernetes.io/last-applied-configuration"] = redactedSecret
 				s.count++
 			}
 		}
 		// Container env entries: {"name": "DB_PASSWORD", "value": "..."}.
 		if name, ok := v["name"].(string); ok && sensitiveKey(name, s.fields) {
 			if _, ok := v["value"]; ok {
-				v["value"] = redacted
+				v["value"] = keyPlaceholder(name)
 				s.count++
 			}
 		}
 		for key, item := range v {
 			if sensitiveKey(key, s.fields) {
-				if item != redacted {
-					v[key] = redacted
+				if !isRedacted(item) {
+					v[key] = keyPlaceholder(key)
 					s.count++
 				}
 				continue
@@ -152,7 +172,7 @@ func (s *scrubber) document(input string) string {
 		lines[i] = replaceSubmatches(logfmtPair, line, func(m []string) string {
 			if sensitiveKey(m[2], s.fields) {
 				s.count++
-				return m[1] + m[2] + "=" + redacted
+				return m[1] + m[2] + "=" + keyPlaceholder(m[2])
 			}
 			return m[0]
 		})
@@ -229,9 +249,9 @@ func (s *scrubber) text(value string) string {
 				if r.name == "dsn_password" {
 					suffix = "@"
 				}
-				return groups[r.keep] + redacted + suffix
+				return groups[r.keep] + r.placeholder() + suffix
 			}
-			return redacted
+			return r.placeholder()
 		})
 		if replaced != value {
 			value, lower = replaced, foldLower(replaced)
@@ -249,12 +269,12 @@ func (s *scrubber) text(value string) string {
 		threshold = 3.5
 	}
 	return replaceSubmatches(assignment, value, func(groups []string) string {
-		if strings.Contains(groups[2], redacted) || entropy(groups[2]) < threshold ||
+		if strings.Contains(groups[2], redactedPrefix) || entropy(groups[2]) < threshold ||
 			s.tuning.allowed(assignmentKey(groups[1])) {
 			return groups[0]
 		}
 		s.count++
-		return groups[1] + redacted
+		return groups[1] + redactedSecret
 	})
 }
 

@@ -7,7 +7,7 @@
 - 入口是 `airlock.yaml`（`-c` / `--config` 或环境变量 `AIRLOCK_CONFIG`），通过 `upstreamsFile`、`exportsFile`、`assetsFile` 引用同目录的其他文件。
 - 所有文件经 Viper 加载，键名一律小驼峰；未知键和多文档 YAML 都会在加载时报错。
 - `stdio: {principal, agent}` 只在 stdio 模式（未配置 `listen`）下必填，是本地唯一调用方的固定身份（可用 `AIRLOCK_PRINCIPAL`、`AIRLOCK_AGENT` 覆盖）；HTTP 模式下每个调用方以自己的凭据认证。没有顶层 `namespaces`：命名空间只是 Kubernetes 一类下游的概念，按工具（`scope: namespace`）和按主体（账户资料中的命名空间、`oidc.groups.*.namespaces`）声明；stdio 模式需要固定命名空间时用 `paramLocks`（如 `{namespace: orders}`）。
-- **凭据只接受整值 `"${ENV_NAME}"` 引用**：`oidc.ui.clientSecret`、`console.sessionKey`、`storage.postgres.dsn` / `password`、`approval.encryptionKey`、`approval.lark.appId` / `appSecret`、`approval.notify[].url` / `secret`、`storage.redis.password`、`secrets.vault.token`、`audit.clickhouse.password`、`upstreams.*.secret`、`metrics.token`、`authorizationServer.signingKey`。写明文、`$VAR`、`Bearer ${VAR}` 都会报错。只有这些字段解析 `${...}`，其他字段里的 `$1`、`${foo}` 原样保留。凭据在内存中是 `SecretString`，日志、`%+v`、JSON 和配置快照里一律显示 `[REDACTED]`。YAML 流式写法（`{token: ...}`）中必须加引号。
+- **凭据只接受整值 `"${ENV_NAME}"` 引用**：`oidc.ui.clientSecret`、`console.sessionKey`、`storage.postgres.dsn` / `password`、`approval.encryptionKey`、`approval.lark.appId` / `appSecret`、`approval.notify[].url` / `secret`、`storage.redis.password`、`secrets.vault.token`、`audit.clickhouse.password`、`upstreams.*.secret`、`metrics.token`、`authorizationServer.signingKey`。写明文、`$VAR`、`Bearer ${VAR}` 都会报错。只有这些字段解析 `${...}`，其他字段里的 `$1`、`${foo}` 原样保留。凭据在内存中是 `SecretString`，日志、`%+v`、JSON 和配置快照里一律显示 `[redacted:secret]`。YAML 流式写法（`{token: ...}`）中必须加引号。
 - `upstreams[].passEnv` 是 stdio 子进程的环境变量透传白名单，不是凭据。
 
 ## Upstream
