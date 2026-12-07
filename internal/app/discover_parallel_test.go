@@ -1,7 +1,7 @@
 package app
 
 import (
-	"airlock/internal/storage"
+	"airlock/internal/storage/reviews"
 	"airlock/internal/storage/sqldb"
 	"context"
 	"io"
@@ -40,7 +40,7 @@ func discoverTime(t *testing.T, n int) (time.Duration, int) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	store, err := storage.OpenReviews(t.Context(), db)
+	store, err := reviews.Open(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func discoverTime(t *testing.T, n int) (time.Duration, int) {
 		cfg.Rules = append(cfg.Rules, controlplane.Rule{Upstream: name, Match: []string{"events_*"}, Access: "read", Scope: "upstream"})
 	}
 	start := time.Now()
-	out, err := Discover(t.Context(), cfg, store, slog.New(slog.NewTextHandler(io.Discard, nil)), false)
+	out, err := Discover(t.Context(), cfg, store, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
 	if err != nil || len(out.Failed) > 0 {
 		t.Fatalf("discover: %v %v", err, out.Failed)
 	}

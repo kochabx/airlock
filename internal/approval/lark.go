@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"airlock/internal/broker/plans"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -100,11 +101,11 @@ func (l larkSDK) Patch(ctx context.Context, messageID, card string) error {
 type Lark struct {
 	API                      LarkAPI
 	ReceiveIDType, ReceiveID string
-	Store                    Store
+	Store                    plans.Store
 	Desk                     Desk
-	Clock                    Clock
+	Clock                    plans.Clock
 	// Lookup resolves a Lark open_id to an account reviewer.
-	Lookup func(ctx context.Context, openID string) (Reviewer, bool)
+	Lookup func(ctx context.Context, openID string) (plans.Reviewer, bool)
 	Audit  broker.AuditSink
 	Logger *slog.Logger
 }
@@ -138,7 +139,7 @@ func (l *Lark) Notify(ctx context.Context, n Notice) error {
 		return err
 	}
 	if !current && n.Event == EventExpired {
-		plan.State = Expired
+		plan.State = plans.Expired
 	}
 	card, err := json.Marshal(LarkCard(plan))
 	if err != nil {
@@ -149,13 +150,13 @@ func (l *Lark) Notify(ctx context.Context, n Notice) error {
 
 // current re-reads the plan; an expired plan is no longer readable, so the
 // notice stands in for it.
-func (l *Lark) current(ctx context.Context, n Notice) (Plan, bool) {
+func (l *Lark) current(ctx context.Context, n Notice) (plans.Plan, bool) {
 	if plan, err := l.Store.Get(ctx, n.PlanID); err == nil {
 		return plan, true
 	}
-	return Plan{
+	return plans.Plan{
 		ID:            n.PlanID,
-		State:         State(n.State),
+		State:         plans.State(n.State),
 		Tool:          n.Tool,
 		Impact:        n.Impact,
 		Owner:         n.Owner,
@@ -167,23 +168,24 @@ func (l *Lark) current(ctx context.Context, n Notice) (Plan, bool) {
 }
 
 // Card colors by state.
-func larkTemplate(state State) string {
+func larkTemplate(state plans.State) string {
 	switch state {
-	case Approved, Executing:
+	case plans.Approved, plans.Executing:
 		return "blue"
-	case Succeeded:
+	case plans.Succeeded:
 		return "green"
-	case Failed, Unknown:
+	case plans.Failed, plans.Unknown:
 		return "red"
-	case Rejected, Expired:
+	case plans.Rejected, plans.Expired:
 		return "grey"
 	}
 	return "orange"
 }
 
-var larkStateText = map[State]string{
-	Planned: "Waiting for approval", Approved: "Approved", Executing: "Executing", Succeeded: "Succeeded",
-	Failed: "Failed", Unknown: "Outcome unknown — reconcile before retrying", Rejected: "Rejected", Expired: "Expired",
+var larkStateText = map[plans.State]string{
+	plans.Planned: "Waiting for approval", plans.Approved: "Approved", plans.Executing: "Executing", plans.Succeeded: "Succeeded",
+	plans.Failed: "Failed", plans.Unknown: "Outcome unknown — reconcile before retrying",
+	plans.Rejected: "Rejected", plans.Expired: "Expired",
 }
 
 func plainText(s string) map[string]any { return map[string]any{"tag": "plain_text", "content": s} }
@@ -191,7 +193,7 @@ func plainText(s string) map[string]any { return map[string]any{"tag": "plain_te
 // LarkCard renders a plan as a Card JSON 2.0 card. Only a planned plan gets
 // the review form: a TOTP input and an approve button that submit together,
 // and a reject button outside the form.
-func LarkCard(p Plan) map[string]any {
+func LarkCard(p plans.Plan) map[string]any {
 	title := "Approval requested: " + p.Tool
 	if p.BreakGlass {
 		title = "BREAK-GLASS: " + p.Tool + " — compliance review required"
@@ -212,7 +214,7 @@ func LarkCard(p Plan) map[string]any {
 		}
 	}
 	elements := []any{map[string]any{"tag": "markdown", "content": strings.Join(lines, "\n")}}
-	if p.State == Planned {
+	if p.State == plans.Planned {
 		value := func(action string) map[string]any { return map[string]any{"action": action, "planId": p.ID} }
 		elements = append(elements,
 			map[string]any{"tag": "form", "name": "review", "elements": []any{

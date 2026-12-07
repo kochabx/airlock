@@ -1,0 +1,30 @@
+# profile: standalone. One replica keeps users, plans, tool reviews and the
+# audit index in SQLite on the chart's volume; the chart generates and keeps
+# the console session and plan encryption keys.
+environment: production
+listen: 0.0.0.0:8080
+adminListen: 0.0.0.0:8081
+console:
+  sessionKey: "${AIRLOCK_CONSOLE_SESSION_KEY}"
+upstreamsFile: upstreams.yaml
+exportsFile: exports.yaml
+agent:
+  discovery:
+    mode: full
+audit:
+  stderr: true
+  failure: block
+  hashChain: true
+storage:
+  mode: sqlite
+  path: /var/lib/airlock/airlock.db
+approval:
+  encryptionKey: "${AIRLOCK_PLANS_KEY}"
+  requireEncryption: true
+  reconcileSeconds: 60
+limits:
+  perPrincipal: 10
+  perTenant: 30
+  global: 100
+  maxCallsPerSession: 1000
+  repeatFailureLimit: 3

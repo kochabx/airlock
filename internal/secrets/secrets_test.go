@@ -31,7 +31,14 @@ func TestEnvAndExec(t *testing.T) {
 	if err != nil || lease.Values["secret_key"] != "SK-alice" || lease.Expires.Year() != 2030 {
 		t.Fatalf("helper lease: %+v %v", lease, err)
 	}
-	for _, bad := range []string{"env:MISSING_VAR_X", "exec:nope", "vault:kv/x", "teleport:x", "impersonate", "vault-ssh:ssh/ops"} {
+	// Undeclared variables never resolve, even when they exist.
+	t.Setenv("UNDECLARED_SECRET", "x")
+	t.Setenv("AIRLOCK_ENCRYPTION_KEY", "k")
+	b.Env["gw"] = "AIRLOCK_ENCRYPTION_KEY"
+	b.Env["held"] = "HELD_KEY"
+	b.Reserved = []string{"HELD_KEY"}
+	t.Setenv("HELD_KEY", "h")
+	for _, bad := range []string{"env:UNDECLARED_SECRET", "env:DB_PASS", "env:gw", "env:held", "env:MISSING_VAR_X", "exec:nope", "vault:kv/x", "teleport:x", "impersonate", "vault-ssh:ssh/ops"} {
 		if _, err := b.Lease(t.Context(), p, bad); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
@@ -72,5 +79,16 @@ func TestVaultDynamicAndKV(t *testing.T) {
 	lease, err = b.Lease(t.Context(), p, "vault:kv/data/app#token")
 	if err != nil || lease.Values["value"] != "t1" || lease.Values["other"] != "" {
 		t.Fatalf("kv field: %v %v", lease.Values, err)
+	}
+	if _, err := b.Lease(t.Context(), p, "vault:kv/data/app#missing"); err == nil {
+		t.Fatal("missing vault field became an empty credential")
+	}
+	for _, bad := range []string{"vault:kv/../sys/raw", "vault:kv/%2e%2e/sys", "vault:kv/x?list=true"} {
+		if _, err := b.Lease(t.Context(), p, bad); err == nil {
+			t.Errorf("vault path accepted: %s", bad)
+		}
+	}
+	if _, err := NewVault("http://vault.example:8200", "t", ""); err == nil {
+		t.Fatal("plain-http remote vault accepted")
 	}
 }

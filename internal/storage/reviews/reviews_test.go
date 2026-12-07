@@ -1,4 +1,4 @@
-package storage
+package reviews
 
 import (
 	"errors"
@@ -10,14 +10,14 @@ import (
 	"airlock/internal/storage/sqldb"
 )
 
-func openReviews(t *testing.T) *ReviewStore {
+func openReviews(t *testing.T) *Store {
 	t.Helper()
 	db, err := sqldb.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "reviews.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	s, err := OpenReviews(t.Context(), db)
+	s, err := Open(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestReviewLifecycle(t *testing.T) {
 	}
 	pendingID := func() string {
 		t.Helper()
-		pending, err := s.List(ctx, ReviewPending)
+		pending, err := s.List(ctx, broker.ReviewPending)
 		if err != nil || len(pending) != 1 {
 			t.Fatalf("want one pending, got %v %v", pending, err)
 		}
@@ -75,7 +75,7 @@ func TestReviewLifecycle(t *testing.T) {
 	if _, err := s.Approve(ctx, v1, "alice"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Approve(ctx, v1, "alice"); !errors.Is(err, ErrReviewConflict) {
+	if _, err := s.Approve(ctx, v1, "alice"); !errors.Is(err, broker.ErrReviewConflict) {
 		t.Fatalf("approved twice: %v", err)
 	}
 	revision, _ := s.Revision(ctx)
@@ -95,7 +95,7 @@ func TestReviewLifecycle(t *testing.T) {
 	if next, _ := s.Revision(ctx); next == revision {
 		t.Fatal("revision did not change with the approved set")
 	}
-	if got, _ := s.Get(ctx, v1); got.State != ReviewSuperseded {
+	if got, _ := s.Get(ctx, v1); got.State != broker.ReviewSuperseded {
 		t.Fatalf("v1 is %s, want superseded", got.State)
 	}
 
@@ -110,7 +110,7 @@ func TestReviewLifecycle(t *testing.T) {
 		t.Fatal("rejected descriptor came back")
 	}
 
-	if _, err := s.Get(ctx, "00000000-0000-7000-8000-000000000000"); !errors.Is(err, ErrReviewNotFound) {
+	if _, err := s.Get(ctx, "00000000-0000-7000-8000-000000000000"); !errors.Is(err, broker.ErrReviewNotFound) {
 		t.Fatalf("missing review: %v", err)
 	}
 }
@@ -122,7 +122,7 @@ func TestApprovedRejectsTamperedRows(t *testing.T) {
 	if _, err := s.Record(ctx, "k8s", descriptor("v1"), nil); err != nil {
 		t.Fatal(err)
 	}
-	pending, _ := s.List(ctx, ReviewPending)
+	pending, _ := s.List(ctx, broker.ReviewPending)
 	if _, err := s.Approve(ctx, pending[0].ID, "alice"); err != nil {
 		t.Fatal(err)
 	}
@@ -148,12 +148,12 @@ func TestDiscoveryAcrossReplicas(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	second, err := OpenReviews(t.Context(), db)
+	second, err := Open(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	begin := func(s *ReviewStore) int64 {
+	begin := func(s *Store) int64 {
 		t.Helper()
 		n, err := s.BeginScan(ctx, "ops")
 		if err != nil {
@@ -161,15 +161,15 @@ func TestDiscoveryAcrossReplicas(t *testing.T) {
 		}
 		return n
 	}
-	commit := func(s *ReviewStore, n int64, ds ...broker.Descriptor) {
+	commit := func(s *Store, n int64, ds ...broker.Descriptor) {
 		t.Helper()
-		if _, err := s.CommitScan(ctx, "ops", n, ds, func(broker.Descriptor) []string { return nil }, false); err != nil {
+		if _, _, err := s.CommitScan(ctx, "ops", n, ds, func(broker.Descriptor) []string { return nil }, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	pending := func() []Review {
+	pending := func() []broker.ToolReview {
 		t.Helper()
-		r, err := first.List(ctx, ReviewPending)
+		r, err := first.List(ctx, broker.ReviewPending)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -185,7 +185,7 @@ func TestDiscoveryAcrossReplicas(t *testing.T) {
 	if r := pending(); len(r) != 1 || r[0].Descriptor.Description != "C" {
 		t.Fatalf("current pending: %v", r)
 	}
-	if _, err := first.Approve(ctx, old.ID, "alice"); !errors.Is(err, ErrReviewConflict) {
+	if _, err := first.Approve(ctx, old.ID, "alice"); !errors.Is(err, broker.ErrReviewConflict) {
 		t.Fatalf("stale approval: %v", err)
 	}
 	id := pending()[0].ID
@@ -193,7 +193,7 @@ func TestDiscoveryAcrossReplicas(t *testing.T) {
 	if len(pending()) != 0 {
 		t.Fatal("successful empty list left pending tools")
 	}
-	if _, err := first.Approve(ctx, id, "alice"); !errors.Is(err, ErrReviewConflict) {
+	if _, err := first.Approve(ctx, id, "alice"); !errors.Is(err, broker.ErrReviewConflict) {
 		t.Fatalf("removed tool approval: %v", err)
 	}
 }

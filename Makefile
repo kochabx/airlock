@@ -2,13 +2,29 @@ GO ?= go
 export GOWORK := off
 export CGO_ENABLED := 0
 
-.PHONY: build test test-pg vet lint fix fix-check policy-test bench
-build:
+.PHONY: build test test-pg vet lint fix fix-check policy-test bench bench-e2e ui-install ui-build ui-check
+build: ui-build
 	$(GO) build -buildvcs=false ./...
 
 # The race detector needs cgo; everything else builds without it.
-test:
-	CGO_ENABLED=1 $(GO) test -race ./...
+# AIRLOCK_UI_REQUIRED makes the console tests fail instead of skipping
+# when the bundle is missing.
+test: ui-build
+	CGO_ENABLED=1 AIRLOCK_UI_REQUIRED=1 $(GO) test -race ./...
+
+# Management console (web/, React + Vite, Node >= 24). The bundle is
+# embedded from internal/ingress/ui/dist and is not committed.
+NPM ?= npm
+web/node_modules/.package-lock.json: web/package.json web/package-lock.json
+	cd web && $(NPM) ci --no-audit --no-fund
+ui-install: web/node_modules/.package-lock.json
+
+ui-build: ui-install
+	cd web && $(NPM) run build
+
+# Type check and unit tests of the console.
+ui-check: ui-install
+	cd web && $(NPM) run check && $(NPM) test
 
 # Store tests against a throwaway PostgreSQL in Docker.
 PG_IMAGE ?= postgres:16-alpine
@@ -16,7 +32,7 @@ test-pg:
 	@docker rm -f airlock-test-pg >/dev/null 2>&1 || true
 	docker run -d --rm --name airlock-test-pg -e POSTGRES_USER=airlock -e POSTGRES_PASSWORD=airlock -e POSTGRES_DB=airlock -p 127.0.0.1:55432:5432 $(PG_IMAGE) >/dev/null
 	@for i in $$(seq 1 30); do docker exec airlock-test-pg pg_isready -h 127.0.0.1 -U airlock -q && break; sleep 1; done
-	CGO_ENABLED=1 AIRLOCK_TEST_POSTGRES_DSN='postgres://airlock:airlock@127.0.0.1:55432/airlock?sslmode=disable' $(GO) test -race -count=1 ./internal/approval/; status=$$?; docker rm -f airlock-test-pg >/dev/null; exit $$status
+	CGO_ENABLED=1 AIRLOCK_TEST_POSTGRES_DSN='postgres://airlock:airlock@127.0.0.1:55432/airlock?sslmode=disable' $(GO) test -race -count=1 ./internal/approval/ ./internal/storage/...; status=$$?; docker rm -f airlock-test-pg >/dev/null; exit $$status
 
 vet:
 	$(GO) vet ./...
@@ -40,3 +56,9 @@ policy-test:
 bench:
 	$(GO) test ./internal/app/ -run '^$$' -bench BenchmarkPipelineOverhead -benchtime 3s -cpu 1,4,8
 	$(GO) test ./internal/broker/ ./internal/canonicalizer/ ./internal/policy/ ./internal/egress/ -run '^$$' -bench . -benchtime 2s
+
+# Layered end-to-end benchmark (L0 direct … L4 full pipeline) over loopback
+# Streamable HTTP; BENCH_OUT keeps the Markdown table.
+BENCH_OUT ?= bench-e2e.md
+bench-e2e:
+	AIRLOCK_BENCH_E2E=1 AIRLOCK_BENCH_OUT=$(abspath $(BENCH_OUT)) $(GO) test ./internal/app/ -run '^TestBenchE2E$$' -count=1 -v -timeout 30m

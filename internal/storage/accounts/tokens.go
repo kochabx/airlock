@@ -75,20 +75,46 @@ func (s *Store) IssueToken(ctx context.Context, owner, name string, ttl time.Dur
 
 const tokenColumns = `id, owner, name, expires_unix, last_used_unix, revoked_unix, created_unix`
 
+// tokenOwnerColumns reads a token and its owner's account in one row.
+const tokenOwnerColumns = `t.id, t.owner, t.name, t.expires_unix, t.last_used_unix, t.revoked_unix, t.created_unix,
+	u.username, u.source, u.kind, u.password_hash, u.totp_secret, u.profile, u.disabled, u.must_change,
+	u.generation, u.created_unix, u.updated_unix, u.deleted`
+
+// scanTokenOwner splits a tokenOwnerColumns row into the token and account.
+func scanTokenOwner(sc scanner) (Token, row, error) {
+	var t Token
+	var expires, used, revoked, created int64
+	var raw rawRow
+	owner := raw.targets()
+	targets := append([]any{&t.ID, &t.Owner, &t.Name, &expires, &used, &revoked, &created}, owner[:]...)
+	if err := sc.Scan(targets...); err != nil {
+		return Token{}, row{}, err
+	}
+	r, err := raw.row()
+	if err != nil {
+		return Token{}, row{}, err
+	}
+	t.Expires, t.LastUsed, t.Revoked = unixOrNil(expires), unixOrNil(used), unixOrNil(revoked)
+	t.Created = time.Unix(0, created).UTC()
+	return t, r, nil
+}
+
+func unixOrNil(v int64) *time.Time {
+	if v == 0 {
+		return nil
+	}
+	tm := time.Unix(0, v).UTC()
+	return &tm
+}
+
 func scanToken(sc scanner) (Token, error) {
 	var t Token
 	var expires, used, revoked, created int64
 	if err := sc.Scan(&t.ID, &t.Owner, &t.Name, &expires, &used, &revoked, &created); err != nil {
 		return Token{}, err
 	}
-	at := func(v int64) *time.Time {
-		if v == 0 {
-			return nil
-		}
-		tm := time.Unix(0, v).UTC()
-		return &tm
-	}
-	t.Expires, t.LastUsed, t.Revoked, t.Created = at(expires), at(used), at(revoked), time.Unix(0, created).UTC()
+	t.Expires, t.LastUsed, t.Revoked = unixOrNil(expires), unixOrNil(used), unixOrNil(revoked)
+	t.Created = time.Unix(0, created).UTC()
 	return t, nil
 }
 
@@ -166,8 +192,9 @@ func (s *Store) Authenticate(ctx context.Context, raw string) (User, Token, erro
 	}
 	ctx, cancel := ctxTimeout(ctx)
 	defer cancel()
-	t, err := scanToken(s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT `+tokenColumns+` FROM airlock_api_tokens WHERE hash = $1`),
-		hashToken(raw)))
+	// One query reads the token and its owner.
+	t, r, err := scanTokenOwner(s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT `+tokenOwnerColumns+`
+		FROM airlock_api_tokens t JOIN airlock_users u ON u.username = t.owner WHERE t.hash = $1`), hashToken(raw)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, Token{}, broker.ErrAPITokenInvalid
 	}
@@ -175,15 +202,8 @@ func (s *Store) Authenticate(ctx context.Context, raw string) (User, Token, erro
 		return User{}, Token{}, err
 	}
 	now := s.now()
-	if !t.Active(now) {
+	if !t.Active(now) || r.deleted || r.Disabled {
 		return User{}, Token{}, broker.ErrAPITokenInvalid
-	}
-	r, err := s.load(ctx, s.db, `username = $1`, t.Owner)
-	if errors.Is(err, broker.ErrAccountNotFound) || err == nil && r.Disabled {
-		return User{}, Token{}, broker.ErrAPITokenInvalid
-	}
-	if err != nil {
-		return User{}, Token{}, err
 	}
 	if t.LastUsed == nil || now.Sub(*t.LastUsed) > lastUsedEvery {
 		_, _ = s.db.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_api_tokens SET last_used_unix = $1 WHERE id = $2`),

@@ -27,6 +27,7 @@ func TestFlightRecorderSnapshots(t *testing.T) {
 	}
 	failing := broker.NewPipeline(func(context.Context, *broker.Call) (*broker.Result, error) { return nil, errors.New("boom") }, f.Middleware())
 	_, _ = failing.Execute(t.Context(), &broker.Call{TraceID: "t1"})
+	f.writing.Wait() // snapshots are written off the request path
 	entries, _ := os.ReadDir(dir)
 	if len(entries) != 1 {
 		t.Fatalf("abnormal call produced %d snapshots", len(entries))
@@ -35,6 +36,7 @@ func TestFlightRecorderSnapshots(t *testing.T) {
 		t.Fatal("empty snapshot")
 	}
 	_, _ = failing.Execute(t.Context(), &broker.Call{TraceID: "t2"})
+	f.writing.Wait()
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
 		t.Fatal("cooldown not applied")
 	}

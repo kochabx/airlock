@@ -15,7 +15,12 @@ func TestRedisFacts(t *testing.T) {
 		{"flushAll", "FLUSHALL", "", true, true, true, false},
 		{"  keys   *  ", "KEYS", "", false, false, true, true},
 		{"config set maxmemory 1gb", "CONFIG", "SET", true, true, false, false},
-		{"CONFIG GET maxmemory", "CONFIG", "GET", false, false, false, false},
+		// CONFIG GET reveals requirepass and masterauth: not read-only.
+		{"CONFIG GET maxmemory", "CONFIG", "GET", true, true, false, false},
+		{"SLOWLOG GET 10", "SLOWLOG", "GET", true, true, false, false},
+		{"JSON.SET doc $ 1", "JSON.SET", "", true, false, false, false},
+		{"NEWCOMMAND x", "NEWCOMMAND", "", true, false, false, false},
+		{"CLIENT LIST", "CLIENT", "LIST", false, false, false, false},
 		{`EVAL "return redis.call('flushall')" 0`, "EVAL", "", true, true, true, false},
 		{[]any{"debug", "sleep", 10}, "DEBUG", "SLEEP", true, true, true, false},
 		{"replicaof 10.0.0.1 6379", "REPLICAOF", "", true, true, false, false},
@@ -45,7 +50,10 @@ func TestRedisFacts(t *testing.T) {
 	if !slices.Equal(f.KeyPatterns, []string{"my key"}) {
 		t.Fatalf("quoted key not parsed: %+v", f)
 	}
-	for _, bad := range []any{"", "GET a\nFLUSHALL", `GET "unterminated`, 42, []any{map[string]any{}}} {
+	if f, err := RedisWith("JSON.GET doc $", []string{"json.get"}); err != nil || f.IsWrite {
+		t.Fatalf("configured read-only command counted as write: %+v %v", f, err)
+	}
+	for _, bad := range []any{[]any{"SET", "k", "v\r\nFLUSHALL"}, []string{"GET", "a\x00b"}, "", "GET a\nFLUSHALL", `GET "unterminated`, 42, []any{map[string]any{}}} {
 		if _, err := Redis(bad); err == nil {
 			t.Errorf("accepted %v", bad)
 		}

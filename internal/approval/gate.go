@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"airlock/internal/broker/plans"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -15,19 +16,17 @@ import (
 
 const defaultTTL = 10 * time.Minute
 
-// Engine implements broker.ApprovalEngine on top of a Store.
+// Engine creates, claims and completes plans on top of a Store.
 type Engine struct {
-	Store Store
+	Store plans.Store
 }
-
-var _ broker.ApprovalEngine = Engine{}
 
 func planHash(call *broker.Call, policyVersion string) (string, error) {
 	target := call.Binding.Fingerprint
 	if call.TargetFingerprint != "" {
 		target += ":" + call.TargetFingerprint
 	}
-	return Hash(call.Binding.Name, call.Args, target, policyVersion)
+	return plans.Hash(call.Binding.Name, call.Args, target, policyVersion)
 }
 
 func planTTL(call *broker.Call) time.Duration {
@@ -44,7 +43,7 @@ func (e Engine) CreatePlan(ctx context.Context, call *broker.Call, dryRunDiff st
 		return "", err
 	}
 	o := call.Decision.Obligations
-	plan, err := e.Store.Create(ctx, Plan{
+	plan, err := e.Store.Create(ctx, plans.Plan{
 		TraceID: call.TraceID, Owner: call.Principal.Subject, Tool: call.Binding.Name, Impact: call.Binding.Impact, Args: call.Args,
 		Hash: hash, PolicyVersion: call.Decision.PolicyVersion, Expires: call.Timestamp.Add(planTTL(call)),
 		NeedsApproval: call.Decision.Kind == broker.DecisionRequireApproval || o.ApprovalQuorum > 1 ||
@@ -74,12 +73,12 @@ func (e Engine) ClaimAndVerify(ctx context.Context, planID string, call *broker.
 }
 
 func (e Engine) Complete(ctx context.Context, planID string, c broker.Completion) error {
-	return e.Store.Complete(ctx, planID, State(c.State), c.ExecutionID, c.Data)
+	return e.Store.Complete(ctx, planID, plans.State(c.State), c.ExecutionID, c.Data)
 }
 
 // Load turns a gateway.execute_plan call into a call for the planned tool, so
 // the rest of the pipeline re-resolves, re-validates and re-authorizes it.
-func Load(store Store, auto ExecutionAdvice) broker.Middleware {
+func Load(store plans.Store, auto ExecutionAdvice) broker.Middleware {
 	return func(next broker.Handler) broker.Handler {
 		return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
 			if call.Name != broker.ExecutePlanTool && call.Name != broker.PlanStatusTool {
@@ -106,7 +105,7 @@ func Load(store Store, auto ExecutionAdvice) broker.Middleware {
 				data["next_action"] = auto.nextAction(plan)
 				return &broker.Result{Data: data, Trusted: true}, nil
 			}
-			call.PlanID, call.Executing, call.Approved = plan.ID, true, plan.State == Approved ||
+			call.PlanID, call.Executing, call.Approved = plan.ID, true, plan.State == plans.Approved ||
 				len(plan.Approvals) > 0
 			call.Name, call.Args = plan.Tool, plan.Args
 			return next(ctx, call)
@@ -121,7 +120,7 @@ type DryRun func(ctx context.Context, call *broker.Call) (string, error)
 // Gate turns authorized write calls into plans and runs claimed plans exactly
 // once. intent is written to the audit trail before a plan is claimed.
 func Gate(
-	store Store,
+	store plans.Store,
 	intent func(context.Context, *broker.Call) error,
 	dryRun DryRun,
 	reviewURL string,
@@ -200,7 +199,7 @@ func Gate(
 func execute(
 	ctx context.Context,
 	call *broker.Call,
-	store Store,
+	store plans.Store,
 	engine Engine,
 	intent func(context.Context, *broker.Call) error,
 	next broker.Handler,
@@ -210,11 +209,19 @@ func execute(
 	if err != nil {
 		return nil, broker.Reject(broker.OutcomeRejected, "plan unavailable")
 	}
-	if plan.State.Claimed() {
-		if plan.ExecutionID != "" || plan.State == Succeeded {
-			call.ExecutionID = plan.ExecutionID
-			return &broker.Result{Data: plan.Result, Trusted: true, Outcome: broker.OutcomeAlreadySubmitted}, nil
+	switch {
+	case plan.State == plans.Failed:
+		// Replaying a failed plan must not read as a submitted change.
+		call.ExecutionID = plan.ExecutionID
+		message := "plan already ran and failed"
+		if summary := Summary(plan.Result); summary != "" {
+			message += ": " + summary
 		}
+		return nil, broker.Reject(broker.OutcomeRejected, message)
+	case plan.State == plans.Succeeded, plan.State.Claimed() && plan.ExecutionID != "":
+		call.ExecutionID = plan.ExecutionID
+		return &broker.Result{Data: plan.Result, Trusted: true, Outcome: broker.OutcomeAlreadySubmitted}, nil
+	case plan.State.Claimed():
 		return nil, broker.Reject(broker.OutcomeRejected, "plan already claimed")
 	}
 	// The current decision may demand approval the plan did not need when it
@@ -223,7 +230,7 @@ func execute(
 	o := call.Decision.Obligations
 	needs := plan.NeedsApproval || call.Decision.Kind == broker.DecisionRequireApproval ||
 		o.ApprovalQuorum > max(1, plan.Quorum)
-	if needs && (plan.State != Approved || (!plan.BreakGlass && len(plan.Approvals) < max(1, o.ApprovalQuorum))) {
+	if needs && (plan.State != plans.Approved || (!plan.BreakGlass && len(plan.Approvals) < max(1, o.ApprovalQuorum))) {
 		return nil, &broker.Rejection{
 			Outcome: broker.OutcomeRejected,
 			Message: broker.MessagePlanNotAuthorized,
@@ -253,7 +260,7 @@ func execute(
 		logger.WarnContext(ctx, "plan execution failed; outcome unknown until reconciled",
 			"plan", call.PlanID, "tool", call.Name, "cause", cause, "message", message, "error", err)
 		recordOutcome(ctx, engine, logger, call, broker.Completion{
-			State: string(Unknown), ExecutionID: call.ExecutionID,
+			State: string(plans.Unknown), ExecutionID: call.ExecutionID,
 			Data: map[string]any{"error": cause, "message": message},
 		})
 		if rejection != nil && rejection.Outcome == broker.OutcomeSchemaPaused {
@@ -268,7 +275,7 @@ func execute(
 	}
 	// Egress runs inside the gate, so the stored result is already filtered.
 	recordOutcome(ctx, engine, logger, call,
-		broker.Completion{State: string(Succeeded), ExecutionID: call.ExecutionID, Data: result.Data})
+		broker.Completion{State: string(plans.Succeeded), ExecutionID: call.ExecutionID, Data: result.Data})
 	return result, nil
 }
 

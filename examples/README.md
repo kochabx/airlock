@@ -5,11 +5,15 @@
 | 示例 | 适用场景 | 需要的组件 |
 |---|---|---|
 | [kubernetes](kubernetes/README.md) | 在 Kubernetes 上部署 Airlock，接入 Kubernetes MCP 和 Grafana MCP（也可以只接其中一个） | Airlock（Helm，两副本）、PostgreSQL、Redis、Envoy Gateway、MCP Server |
+| [standalone](standalone/README.md) | 单副本快速落地：Helm `profile: standalone`，SQLite 存在 PVC 上，密钥由 Chart 生成 | Airlock（Helm，单副本）、MCP Server |
 | [local-stdio](local-stdio/README.md) | 在一台受控主机上，由一个固定身份通过 stdio 使用 Airlock，不提供共享服务 | Airlock 二进制、MCP Server 二进制、受限 kubeconfig |
 
-两套示例默认都只开放只读工具：
+本地体验不需要任何示例：`airlock dev --upstream name=url` 会生成开发配置、Agent 令牌并启动控制台；`airlock init --profile standalone|ha` 会生成一套可以用 `airlock check` 校验的起步配置。
+
+这些示例默认都只开放只读工具：
 
 - `kubernetes` 用规则匹配工具，工具在控制台审核通过后才对 Agent 可见。
+- `standalone` 用规则列出具体的读工具名，同样要先审核。
 - `local-stdio` 显式声明了三个读工具，上线前要和实际使用的 MCP 版本核对 Schema。
 
 配置测试只保证这些文件能被加载，不代表你环境里的数据库、证书和集群已经就绪。

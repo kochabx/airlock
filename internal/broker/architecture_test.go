@@ -3,60 +3,134 @@ package broker
 import (
 	"go/parser"
 	"go/token"
-	"os"
+	"io/fs"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 )
 
-// TestDependencyRule enforces docs/architecture.md (包与依赖):
-// broker imports only the standard library, app is the composition root
-// that may import any package, sqldb (the shared SQL database) imports no
-// internal package, and every other package imports no internal package
-// except broker and sqldb.
+// TestDependencyRule enforces docs/architecture.md (包与依赖) over every
+// package under internal/ and cmd/:
+//
+//   - broker imports only the standard library; broker/* (domain models)
+//     import only the standard library and broker.
+//   - storage/sqldb is a leaf; storage/* adapters import only broker,
+//     broker/* and other storage packages.
+//   - app is the composition root and may import anything; cmd/ reaches
+//     storage only through app.
+//   - every other package imports only broker and broker/*; Redis clients
+//     live only in storage.
+//
+// Tests may assemble real adapters, so _test.go files are exempt.
 func TestDependencyRule(t *testing.T) {
-	entries, err := os.ReadDir("..")
+	repo, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		pkg := entry.Name()
-		if pkg == "storage" {
-			continue
-		}
-		files, err := filepath.Glob(filepath.Join("..", pkg, "*.go"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, file := range files {
-			if strings.HasSuffix(file, "_test.go") {
-				continue
+	for _, root := range []string{filepath.Join(repo, "internal"), filepath.Join(repo, "cmd")} {
+		err := filepath.WalkDir(root, func(file string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
+				return err
 			}
+			rel, err := filepath.Rel(repo, filepath.Dir(file))
+			if err != nil {
+				return err
+			}
+			pkg := filepath.ToSlash(rel)
 			parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.ImportsOnly)
 			if err != nil {
-				t.Fatal(err)
+				return err
 			}
 			for _, spec := range parsed.Imports {
 				path, _ := strconv.Unquote(spec.Path.Value)
-				internal, ok := strings.CutPrefix(path, "airlock/internal/")
-				switch {
-				case path == "github.com/redis/go-redis/v9" || strings.HasPrefix(path, "github.com/redis/go-redis/v9/"):
-					t.Errorf("%s imports %s; Redis clients belong in storage", file, path)
-				case pkg == "app":
-				case pkg == "broker" && strings.Contains(strings.Split(path, "/")[0], "."):
-					t.Errorf("%s imports non-standard %s", file, path)
-				case pkg == "broker" && ok:
-					t.Errorf("%s imports %s", file, path)
-				case pkg == "sqldb" && ok:
-					t.Errorf("%s imports %s; sqldb is a leaf", file, path)
-				case ok && internal != "broker" && internal != "storage/sqldb" && (pkg != "ingress" || internal != "storage/session"):
-					t.Errorf("%s imports %s; adapters may depend only on broker and sqldb", file, path)
+				if reason := violation(pkg, path); reason != "" {
+					t.Errorf("%s imports %s: %s", file, path, reason)
 				}
 			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// violation explains why pkg (a path such as internal/approval or cmd)
+// may not import path, or returns "".
+func violation(pkg, path string) string {
+	under := func(p, dir string) bool { return p == dir || strings.HasPrefix(p, dir+"/") }
+	target, internal := strings.CutPrefix(path, "airlock/internal/")
+	if !internal && strings.HasPrefix(path, "airlock/") {
+		target, internal = path, true // airlock/cmd and friends
+	}
+	external := !internal && strings.Contains(strings.Split(path, "/")[0], ".")
+	switch {
+	case under(path, "github.com/redis/go-redis/v9") && !under(pkg, "internal/storage"):
+		return "Redis clients belong in internal/storage"
+	case pkg == "internal/broker":
+		if internal || external {
+			return "broker imports only the standard library"
+		}
+	case under(pkg, "internal/broker"):
+		if external || internal && !under(target, "broker") {
+			return "domain packages import only the standard library and broker"
+		}
+	case pkg == "internal/storage/sqldb":
+		if internal {
+			return "sqldb is a leaf"
+		}
+	case under(pkg, "internal/storage"):
+		if internal && !under(target, "broker") && !under(target, "storage") {
+			return "storage adapters depend only on broker and storage"
+		}
+	case pkg == "internal/app":
+	case under(pkg, "cmd"):
+		if internal && under(target, "storage") {
+			return "cmd reaches storage only through app"
+		}
+	default:
+		if internal && !under(target, "broker") {
+			return "packages depend only on broker; app wires adapters together"
+		}
+	}
+	return ""
+}
+
+func TestDependencyRuleCases(t *testing.T) {
+	for _, c := range []struct {
+		pkg, path string
+		bad       bool
+	}{
+		{"internal/broker", "airlock/internal/broker/plans", true},
+		{"internal/broker", "github.com/x/y", true},
+		{"internal/broker", "context", false},
+		{"internal/broker/plans", "airlock/internal/broker", false},
+		{"internal/broker/plans", "airlock/internal/approval", true},
+		{"internal/storage/sqldb", "airlock/internal/broker", true},
+		{"internal/storage/planstore", "airlock/internal/approval", true},
+		{"internal/storage/planstore", "airlock/internal/storage/sqldb", false},
+		{"internal/storage/redisstore", "github.com/redis/go-redis/v9", false},
+		{"internal/ingress", "github.com/redis/go-redis/v9", true},
+		{"internal/ingress", "airlock/internal/storage/session", true},
+		{"internal/ingress", "airlock/internal/approval", true},
+		{"internal/ingress", "airlock/internal/broker/plans", false},
+		{"internal/app", "airlock/internal/storage/planstore", false},
+		{"cmd", "airlock/internal/storage/reviews", true},
+		{"cmd", "airlock/internal/app", false},
+		{"internal/a2a", "airlock/internal/broker", false},
+		{"internal/a2a", "airlock/internal/connector", true},
+		{"internal/a2a", "airlock/internal/ingress", true},
+		{"internal/a2a", "airlock/internal/storage/redisstore", true},
+		{"internal/a2a", "github.com/redis/go-redis/v9", true},
+		{"internal/llm", "airlock/internal/broker", false},
+		{"internal/llm", "airlock/internal/connector", true},
+		{"internal/llm", "airlock/internal/ingress", true},
+		{"internal/llm", "airlock/internal/storage/redisstore", true},
+		{"internal/llm", "github.com/redis/go-redis/v9", true},
+	} {
+		if got := violation(c.pkg, c.path) != ""; got != c.bad {
+			t.Errorf("%s -> %s: violation=%v, want %v", c.pkg, c.path, got, c.bad)
 		}
 	}
 }

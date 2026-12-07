@@ -16,7 +16,11 @@ spec:
         app.kubernetes.io/component: control-plane
         app.kubernetes.io/instance: {{ .Release.Name }}
     spec:
+      serviceAccountName: {{ include "airlock.serviceAccountName" . }}
       automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -25,6 +29,7 @@ spec:
       containers:
         - name: bundles
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - "policy"
             - "serve"
@@ -37,6 +42,18 @@ spec:
           ports:
             - name: bundles
               containerPort: 8181
+          # Ready once the policy directory builds into a signed bundle.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: bundles
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: bundles
+            periodSeconds: 20
+          resources: {{- toYaml .Values.controlPlane.resources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

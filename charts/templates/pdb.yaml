@@ -1,3 +1,4 @@
+{{- if include "airlock.replicated" . }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
@@ -7,3 +8,4 @@ spec:
   minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
   selector:
     matchLabels: {{- include "airlock.selector" . | nindent 6 }}
+{{- end }}

@@ -27,7 +27,7 @@ func TestAuditSearcherReturnsNewestMatches(t *testing.T) {
 	f.Close()
 	search := AuditSearcher(nil, file)
 	got, err := search(t.Context(), ingress.AuditQuery{Tool: "k8s.scale", Outcome: "denied", Limit: 2})
-	if err != nil || len(got) != 2 || got[0].(audit.Event).TraceID != "t-d" || got[1].(audit.Event).TraceID != "t-e" {
+	if err != nil || len(got) != 2 || got[0].TraceID != "t-d" || got[1].TraceID != "t-e" {
 		t.Fatalf("newest matches: %v %v", got, err)
 	}
 	if got, _ := search(t.Context(), ingress.AuditQuery{TraceID: "other", Limit: 10}); len(got) != 1 {

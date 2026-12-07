@@ -9,6 +9,7 @@ import (
 
 	"airlock/internal/approval"
 	"airlock/internal/broker"
+	"airlock/internal/broker/plans"
 )
 
 // Desk is the review desk shared by the HTTP API and the Lark card handler.
@@ -23,7 +24,7 @@ func (gw *Gateway) Desk() approval.Desk {
 	return desk
 }
 
-func (gw *Gateway) autoExecutes(plan approval.Plan) bool {
+func (gw *Gateway) autoExecutes(plan plans.Plan) bool {
 	return plan.Requester != nil && (gw.cfg.Approval.AutoExecute ||
 		plan.Requester.AccountKind == broker.AccountKindService)
 }
@@ -46,13 +47,7 @@ const planExecutionTimeout = 10 * time.Minute
 // intent, CAS claim, egress). The claim is a version CAS in the plan store,
 // so a plan runs at most once even when the agent or another replica races.
 func (gw *Gateway) ExecuteApproved(planID string) {
-	gw.bgMu.Lock()
-	defer gw.bgMu.Unlock()
-	if gw.bgctx == nil || gw.bgctx.Err() != nil {
-		return
-	}
-	ctx := gw.bgctx
-	gw.background.Go(func() {
+	gw.goBackground(func(ctx context.Context) {
 		if err := gw.executePlan(ctx, planID); err != nil {
 			gw.logger.Warn("background plan execution did not run", "plan_id", planID, "error", err)
 		}
@@ -77,15 +72,21 @@ func (gw *Gateway) executePlan(ctx context.Context, planID string) error {
 	}
 	principal := *plan.Requester
 	if gw.Accounts != nil && principal.AccountKind != "" {
-		u, err := gw.Accounts.Get(ctx, plan.Owner)
+		u, err := gw.Accounts.Lookup(ctx, plan.Owner)
+		neverExisted := errors.Is(err, broker.ErrAccountNotFound) && !errors.Is(err, broker.ErrAccountDeleted)
 		if err != nil && !errors.Is(err, broker.ErrAccountNotFound) {
 			return err
 		}
-		if u.Disabled || principal.AccountKind == broker.AccountKindService && u.Kind != broker.AccountKindService {
+		// A deleted or disabled owner, or a service plan whose account is
+		// gone or changed kind, never runs: the approval was for someone who
+		// may no longer act.
+		if errors.Is(err, broker.ErrAccountDeleted) || u.Disabled ||
+			principal.AccountKind == broker.AccountKindService && (neverExisted || u.Kind != broker.AccountKindService) {
 			_, err := gw.Plans.Abort(ctx, planID, map[string]any{"error": "account_unavailable"})
 			return err
 		}
-		if principal.AccountKind == broker.AccountKindService {
+		if !neverExisted {
+			// Run with the owner's current grants, not those at plan time.
 			principal = u.Principal(principal.Agent)
 		}
 	}
@@ -134,7 +135,7 @@ func (gw *Gateway) resumeApprovedPlans(ctx context.Context) {
 	defer ticker.Stop()
 	for {
 		if gw.cfg.Approval.AutoExecute {
-			gw.runApprovedPlans(ctx, approval.Filter{State: approval.Approved, WithRequester: true, Limit: 200})
+			gw.runApprovedPlans(ctx, plans.Filter{State: plans.Approved, WithRequester: true, Limit: 200})
 		} else {
 			gw.runApprovedServicePlans(ctx)
 		}
@@ -152,18 +153,20 @@ func (gw *Gateway) runApprovedServicePlans(ctx context.Context) {
 		gw.logger.Warn("approved plan account scan failed", "error", err)
 		return
 	}
+	var services []string
 	for _, user := range users {
-		if ctx.Err() != nil {
-			return
+		if user.Kind == broker.AccountKindService {
+			services = append(services, user.Username)
 		}
-		if user.Kind != broker.AccountKindService {
-			continue
-		}
-		gw.runApprovedPlans(ctx, approval.Filter{State: approval.Approved, Owner: user.Username, Limit: 200})
 	}
+	if len(services) == 0 {
+		return
+	}
+	// One query for every service account's approved plans.
+	gw.runApprovedPlans(ctx, plans.Filter{State: plans.Approved, Owners: services, Limit: 200})
 }
 
-func (gw *Gateway) runApprovedPlans(ctx context.Context, filter approval.Filter) {
+func (gw *Gateway) runApprovedPlans(ctx context.Context, filter plans.Filter) {
 	plans, err := gw.Plans.List(ctx, filter)
 	if err != nil {
 		gw.logger.Warn("approved plan scan failed", "subject", filter.Owner, "error", err)

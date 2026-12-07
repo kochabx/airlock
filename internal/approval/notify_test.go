@@ -1,7 +1,12 @@
 package approval
 
 import (
+	"airlock/internal/broker"
+	"airlock/internal/broker/plans"
+	"airlock/internal/storage/planstore"
+	"context"
 	"encoding/json/v2"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -101,4 +106,49 @@ func TestSignedNotifications(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestNotificationsAndReconciler(t *testing.T) {
+	received := make(chan map[string]any, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.UnmarshalRead(r.Body, &body)
+		received <- body
+	}))
+	defer server.Close()
+	store := Notifying{Store: planstore.NewMemory(), Notifiers: []Notifier{Webhook{Kind: "feishu", URL: server.URL}}, ReviewURL: "https://gate.example/approvals"}
+	plan, err := store.Create(t.Context(), plans.Plan{Owner: "agent", Tool: "k8s.scale", NeedsApproval: true, Hash: "h", Expires: time.Now().Add(time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case body := <-received:
+		if body["msg_type"] != "interactive" {
+			t.Fatalf("unexpected feishu payload %v", body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no approval notification")
+	}
+	if _, err := store.BreakGlass(t.Context(), plan.ID, plans.Reviewer{Subject: "oncall", Roles: []string{broker.RoleBreakGlass}}, "outage"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-received:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no break-glass notification")
+	}
+	if _, err := store.Claim(t.Context(), plan.ID, "agent", "h"); err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Complete(t.Context(), plan.ID, plans.Unknown, "job-9", nil)
+	r := Reconciler{Store: store, Status: func(_ context.Context, p plans.Plan) (plans.State, error) {
+		if p.ExecutionID != "job-9" {
+			return "", errors.New("unexpected")
+		}
+		return plans.Failed, nil
+	}, Logger: discard()}
+	r.Once(t.Context())
+	if got, _ := store.Get(t.Context(), plan.ID); got.State != plans.Failed {
+		t.Fatalf("reconciler did not settle plan: %s", got.State)
+	}
 }

@@ -61,6 +61,9 @@ func ApplyPlugins(cfg controlplane.Config) (controlplane.Config, []plugin.Loaded
 	if r := cfg.Storage.Redis; r != nil {
 		reserved[r.Password.Env()] = true
 	}
+	if a := cfg.AuthorizationServer; a != nil {
+		reserved[a.SigningKey.Env()] = true
+	}
 	delete(reserved, "")
 	for _, grant := range cfg.Plugins.Grant {
 		for _, source := range grant.Credentials {
@@ -98,13 +101,22 @@ func ApplyPlugins(cfg controlplane.Config) (controlplane.Config, []plugin.Loaded
 	}
 	cfg.Upstreams = maps.Clone(cfg.Upstreams)
 	for name, b := range backends {
-		cfg.Upstreams[name] = controlplane.Upstream{
+		upstream := controlplane.Upstream{
 			Transport: b.Transport,
 			Command:   b.Command,
 			Args:      b.Args,
 			Endpoint:  b.Endpoint,
-			Secret:    controlplane.SecretFromEnv(b.Credential),
 		}
+		if b.Credential != "" {
+			// The manifest names an alias; the operator's grant maps it to
+			// the environment variable that actually holds the credential.
+			source := cfg.Plugins.Grant[name].Credentials[b.Credential]
+			if source == "" {
+				return cfg, nil, fmt.Errorf("plugin %s: credential %q is not granted", name, b.Credential)
+			}
+			upstream.Secret = controlplane.SecretFromEnv(source)
+		}
+		cfg.Upstreams[name] = upstream
 	}
 	tools := make([]controlplane.Tool, len(cfg.Tools))
 	for i, t := range cfg.Tools {
@@ -176,17 +188,18 @@ func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
 		}
 		if c := t.Canonical; c != nil {
 			tool.Canonical = &broker.CanonicalSpec{
-				Kind:           c.Kind,
-				Arg:            c.Arg,
-				AssetArg:       c.AssetArg,
-				NamespaceArg:   c.NamespaceArg,
-				NameArg:        c.NameArg,
-				Group:          c.Group,
-				Version:        c.Version,
-				Resource:       c.Resource,
-				Verb:           c.Verb,
-				Dialect:        c.Dialect,
-				RequiredLabels: c.RequiredLabels,
+				Kind:             c.Kind,
+				Arg:              c.Arg,
+				AssetArg:         c.AssetArg,
+				NamespaceArg:     c.NamespaceArg,
+				NameArg:          c.NameArg,
+				Group:            c.Group,
+				Version:          c.Version,
+				Resource:         c.Resource,
+				Verb:             c.Verb,
+				Dialect:          c.Dialect,
+				RequiredLabels:   c.RequiredLabels,
+				ReadOnlyCommands: c.ReadOnlyCommands,
 			}
 		}
 		spec.Tools = append(spec.Tools, tool)
@@ -240,8 +253,15 @@ func upstreamSettings(b controlplane.Upstream) connector.Upstream {
 			WorkDir:      s.WorkDir,
 		}
 	}
+	if o := b.OpenAPI; o != nil {
+		out.OpenAPI = &connector.OpenAPI{SpecFile: o.SpecFile, SHA256: o.SHA256, AllowPrivateNetwork: o.AllowPrivateNetwork}
+		for _, op := range o.Operations {
+			out.OpenAPI.Operations = append(out.OpenAPI.Operations,
+				connector.OpenAPIOperation{ID: op.ID, Name: op.Name, ReadOnly: op.ReadOnly})
+		}
+	}
 	if c := b.CircuitBreaker; c != nil {
-		out.CircuitBreaker = &connector.BreakerSettings{
+		out.CircuitBreaker = &broker.BreakerSettings{
 			FailureThreshold: c.FailureThreshold,
 			OpenSeconds:      c.OpenSeconds,
 			HalfOpenMaxCalls: c.HalfOpenMaxCalls,

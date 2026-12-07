@@ -34,13 +34,31 @@ type ManifestFacts struct {
 	AddedCapabilities        []string `json:"addedCapabilities"`
 	HostPaths                []string `json:"hostPaths"`
 	ReadsSecret              bool     `json:"readsSecret"`
+	// NamespaceMissing is set when an object of a namespaced kind names no
+	// namespace: it would land in whatever namespace the client defaults to.
+	NamespaceMissing bool `json:"namespaceMissing"`
+
+	suppressPaths bool
 }
 
 const (
 	maxManifestBytes = 1 << 20
 	maxManifestDocs  = 100
 	maxPaths         = 500
+	// maxManifestNodes bounds the decoded tree, so YAML aliases cannot
+	// expand a small document into a huge one.
+	maxManifestNodes = 200_000
 )
+
+// clusterScoped are kinds that never take a namespace.
+var clusterScoped = map[string]bool{
+	"Namespace": true, "Node": true, "PersistentVolume": true, "ClusterRole": true, "ClusterRoleBinding": true,
+	"CustomResourceDefinition": true, "StorageClass": true, "PriorityClass": true, "IngressClass": true,
+	"RuntimeClass": true, "ValidatingWebhookConfiguration": true, "MutatingWebhookConfiguration": true,
+	"ValidatingAdmissionPolicy": true, "ValidatingAdmissionPolicyBinding": true, "APIService": true,
+	"CertificateSigningRequest": true, "VolumeAttachment": true, "CSIDriver": true, "CSINode": true,
+	"PodSecurityPolicy": true, "ComponentStatus": true,
+}
 
 // Manifest canonicalizes one argument holding Kubernetes objects or a patch:
 // a YAML or JSON string (multi-document YAML allowed), an object (manifest,
@@ -60,15 +78,35 @@ func Manifest(value any) (ManifestFacts, error) {
 	if len(docs) == 0 {
 		return facts, illegal("manifest is empty")
 	}
+	docs, err = expandLists(docs, 0)
+	if err != nil {
+		return facts, err
+	}
 	for _, doc := range docs {
 		if ops, ok := doc.([]any); ok && isJSONPatch(ops) {
 			for _, op := range ops {
 				o := op.(map[string]any)
-				if o["op"] == "remove" {
-					continue
-				}
 				path, _ := o["path"].(string)
-				facts.scan(fromPointer(path, o["value"]), "")
+				switch o["op"] {
+				case "remove":
+					facts.addPath(dotted(path))
+				case "move", "copy":
+					// The copied value is unknown here: record both ends, and
+					// treat the target as carrying whatever the source held.
+					from, _ := o["from"].(string)
+					if o["op"] == "move" {
+						facts.addPath(dotted(from))
+					}
+					facts.addPath(dotted(path))
+					facts.suppressPaths = true
+					facts.scan(fromPointer(path, true), "")
+					facts.suppressPaths = false
+				default:
+					facts.suppressPaths = true
+					facts.scan(fromPointer(path, o["value"]), "")
+					facts.suppressPaths = false
+					facts.scan(o["value"], dotted(path))
+				}
 			}
 			continue
 		}
@@ -76,7 +114,8 @@ func Manifest(value any) (ManifestFacts, error) {
 		if !ok {
 			return facts, illegal("manifest documents must be objects or a JSON Patch")
 		}
-		if kind, _ := object["kind"].(string); kind != "" {
+		kind, _ := object["kind"].(string)
+		if kind != "" {
 			facts.Kinds = appendUnique(facts.Kinds, kind)
 			if facts.Kind == "" {
 				facts.Kind = kind
@@ -85,15 +124,22 @@ func Manifest(value any) (ManifestFacts, error) {
 				facts.ReadsSecret = true
 			}
 		}
+		ns := ""
 		if metadata, ok := object["metadata"].(map[string]any); ok {
-			if ns, _ := metadata["namespace"].(string); ns != "" {
-				facts.Namespaces = appendUnique(facts.Namespaces, ns)
-				if facts.Namespace == "" {
-					facts.Namespace = ns
-				}
+			ns, _ = metadata["namespace"].(string)
+		}
+		if ns != "" {
+			facts.Namespaces = appendUnique(facts.Namespaces, ns)
+			if facts.Namespace == "" {
+				facts.Namespace = ns
 			}
+		} else if kind != "" && !clusterScoped[kind] {
+			facts.NamespaceMissing = true
 		}
 		facts.scan(object, "")
+	}
+	if len(facts.ModifiedPaths) > maxPaths {
+		return facts, illegal("manifest modifies more than %d paths", maxPaths)
 	}
 	slices.Sort(facts.AddedCapabilities)
 	slices.Sort(facts.HostPaths)
@@ -135,6 +181,9 @@ func manifestDocuments(value any) ([]any, error) {
 			if doc == nil {
 				continue
 			}
+			if countNodes(doc, 0) > maxManifestNodes {
+				return nil, illegal("manifest YAML expands to too many values (aliases?)")
+			}
 			if docs = append(docs, normalizeYAML(doc)); len(docs) > maxManifestDocs {
 				return nil, illegal("manifest has more than %d documents", maxManifestDocs)
 			}
@@ -142,6 +191,42 @@ func manifestDocuments(value any) ([]any, error) {
 		return docs, nil
 	}
 	return nil, illegal("manifest argument must be a string, object or list")
+}
+
+// expandLists replaces kind: List (and *List) objects by their items, so
+// each wrapped object is checked like a top-level one.
+func expandLists(docs []any, depth int) ([]any, error) {
+	if depth > 4 {
+		return nil, illegal("manifest lists are nested too deeply")
+	}
+	out := make([]any, 0, len(docs))
+	for _, doc := range docs {
+		object, ok := doc.(map[string]any)
+		kind, _ := object["kind"].(string)
+		items, isList := object["items"].([]any)
+		if !ok || !isList || !strings.HasSuffix(kind, "List") {
+			out = append(out, doc)
+			continue
+		}
+		expanded, err := expandLists(items, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, expanded...)
+		if len(out) > maxManifestDocs*10 {
+			return nil, illegal("manifest has too many objects")
+		}
+	}
+	return out, nil
+}
+
+// dotted turns a JSON pointer into the dotted ModifiedPaths form.
+func dotted(pointer string) string {
+	segments := strings.Split(strings.TrimPrefix(pointer, "/"), "/")
+	for i, segment := range segments {
+		segments[i] = strings.ReplaceAll(strings.ReplaceAll(segment, "~1", "/"), "~0", "~")
+	}
+	return strings.Join(segments, ".")
 }
 
 // normalizeYAML turns yaml.v3 maps with non-string keys into JSON-like maps.
@@ -164,6 +249,36 @@ func normalizeYAML(v any) any {
 		}
 	}
 	return v
+}
+
+// countNodes counts values up to limit+1; shared (aliased) subtrees count
+// once per reference, as they would after expansion.
+func countNodes(v any, n int) int {
+	n++
+	if n > maxManifestNodes {
+		return n
+	}
+	switch t := v.(type) {
+	case map[string]any:
+		for _, child := range t {
+			if n = countNodes(child, n); n > maxManifestNodes {
+				return n
+			}
+		}
+	case map[any]any:
+		for _, child := range t {
+			if n = countNodes(child, n); n > maxManifestNodes {
+				return n
+			}
+		}
+	case []any:
+		for _, child := range t {
+			if n = countNodes(child, n); n > maxManifestNodes {
+				return n
+			}
+		}
+	}
+	return n
 }
 
 func stringKey(k any) string {
@@ -199,11 +314,17 @@ func isJSONPatch(list []any) bool {
 
 // fromPointer rebuilds the object a JSON Patch operation writes, so the same
 // scan finds its signals: /spec/hostNetwork=true -> {spec: {hostNetwork: true}}.
+// Numeric and "-" segments become lists, so /capabilities/add/0 is seen as
+// an added capability.
 func fromPointer(pointer string, value any) any {
 	segments := strings.Split(strings.TrimPrefix(pointer, "/"), "/")
 	for _, segment := range slices.Backward(segments) {
 		key := strings.ReplaceAll(strings.ReplaceAll(segment, "~1", "/"), "~0", "~")
 		if key == "" {
+			continue
+		}
+		if _, err := strconv.Atoi(key); err == nil || key == "-" {
+			value = []any{value}
 			continue
 		}
 		value = map[string]any{key: value}
@@ -243,7 +364,11 @@ func (f *ManifestFacts) scan(node any, path string) {
 }
 
 func (f *ManifestFacts) addPath(path string) {
-	if len(f.ModifiedPaths) < maxPaths && !slices.Contains(f.ModifiedPaths, path) {
+	if f.suppressPaths || path == "" {
+		return
+	}
+	// One past the limit is kept so Manifest can reject the manifest.
+	if len(f.ModifiedPaths) <= maxPaths && !slices.Contains(f.ModifiedPaths, path) {
 		f.ModifiedPaths = append(f.ModifiedPaths, path)
 	}
 }

@@ -10,19 +10,28 @@ import (
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/broker"
-	"airlock/internal/connector"
 )
 
 // Background work: drift watching and sweeps, Lark card actions, and the
 // admin resume of drift-paused servers.
 
 // watchDrift pauses a server as soon as another replica reports drift on
-// one of its current pins. It reconnects when the subscription drops.
+// one of its current pins, and resumes it when any replica clears the marks. It reconnects when the subscription drops.
 func (gw *Gateway) watchDrift(ctx context.Context) {
 	for ctx.Err() == nil {
-		err := gw.drift.Watch(ctx, func(mark connector.DriftMark) {
+		err := gw.drift.Watch(ctx, func(mark broker.DriftMark) {
 			source, ok := gw.rt().downstreams[mark.Upstream]
-			if !ok || source.Pins()[mark.Tool] != mark.Expected || source.Paused() {
+			if !ok {
+				return
+			}
+			if mark.Tool == "" { // resumed by an operator on some replica
+				if source.Paused() {
+					source.SetPins(maps.Clone(source.Pins()))
+					gw.logger.Warn("upstream resumed by another replica", "upstream", mark.Upstream)
+				}
+				return
+			}
+			if source.Pins()[mark.Tool] != mark.Expected || source.Paused() {
 				return
 			}
 			source.PauseUpstream()
@@ -61,13 +70,19 @@ func (gw *Gateway) ResumeUpstream(ctx context.Context, server string) error {
 
 func (gw *Gateway) startBackground(ctx context.Context) {
 	ctx, gw.cancel = context.WithCancel(context.WithoutCancel(ctx))
+	gw.bgMu.Lock()
 	gw.bgctx = ctx
+	for _, f := range gw.pending {
+		gw.background.Go(func() { f(ctx) })
+	}
+	gw.pending = nil
+	gw.bgMu.Unlock()
 	run := func(f func(context.Context)) {
 		gw.background.Go(func() { f(ctx) })
 	}
 	run(gw.loader.Run)
 	run(gw.Plane.WatchSignals)
-	run(func(ctx context.Context) { gw.Plane.WatchFiles(ctx, gw.cfg.Files(), configPoll) })
+	run(func(ctx context.Context) { gw.Plane.WatchFiles(ctx, gw.watchedFiles, configPoll) })
 	reconciler := approval.Reconciler{
 		Store:    gw.Plans,
 		Status:   gw.status,
@@ -161,4 +176,30 @@ func (gw *Gateway) pruneAudit(ctx context.Context) {
 		case <-ticker.C:
 		}
 	}
+}
+
+// watchedFiles are the files the live configuration reads, so a reload that
+// adds an asset or policy file is watched from then on.
+func (gw *Gateway) watchedFiles() []string {
+	if cfg := gw.rt().config; cfg != nil {
+		return cfg.Files()
+	}
+	return gw.cfg.Files()
+}
+
+// goBackground runs f under the gateway's background context, so Close
+// cancels and waits for it. Work submitted before startBackground waits for
+// it; work submitted after Close is dropped.
+func (gw *Gateway) goBackground(f func(context.Context)) {
+	gw.bgMu.Lock()
+	defer gw.bgMu.Unlock()
+	if gw.bgctx == nil {
+		gw.pending = append(gw.pending, f)
+		return
+	}
+	if gw.bgctx.Err() != nil {
+		return
+	}
+	ctx := gw.bgctx
+	gw.background.Go(func() { f(ctx) })
 }

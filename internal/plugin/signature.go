@@ -54,6 +54,10 @@ func Digest(root *os.Root) (string, error) {
 		if !entry.Type().IsRegular() {
 			return fmt.Errorf("plugin file %s is not a regular file", path)
 		}
+		// One line per file: a name with a line break could forge lines.
+		if strings.ContainsAny(path, "\n\r") {
+			return fmt.Errorf("plugin file name %q contains a line break", path)
+		}
 		info, err := entry.Info()
 		if err != nil {
 			return err
@@ -218,7 +222,7 @@ func NewSignatureVerifier(publicKey string, require bool) (*SignatureVerifier, e
 
 // Verify checks the artifact in root against plugin.sig.
 func (v *SignatureVerifier) Verify(name string, root *os.Root) error {
-	raw, err := root.ReadFile(SignatureFile)
+	raw, err := readSignature(root)
 	if errors.Is(err, fs.ErrNotExist) {
 		if v.Require {
 			return fmt.Errorf("plugin %s is not signed", name)
@@ -229,7 +233,7 @@ func (v *SignatureVerifier) Verify(name string, root *os.Root) error {
 		return err
 	}
 	var doc signatureDocument
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	if err := json.Unmarshal(raw, &doc, json.RejectUnknownMembers(true)); err != nil {
 		return fmt.Errorf("plugin %s: invalid %s", name, SignatureFile)
 	}
 	digest, err := Digest(root)
@@ -257,4 +261,23 @@ func (v *SignatureVerifier) Verify(name string, root *os.Root) error {
 		return fmt.Errorf("plugin %s: signed with %q, which the trusted key cannot verify", name, doc.Algorithm)
 	}
 	return nil
+}
+
+// maxSignatureFile bounds plugin.sig; a real one is well under 8 KiB.
+const maxSignatureFile = 64 << 10
+
+func readSignature(root *os.Root) ([]byte, error) {
+	file, err := root.Open(SignatureFile)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, maxSignatureFile+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxSignatureFile {
+		return nil, fmt.Errorf("%s is larger than %d bytes", SignatureFile, maxSignatureFile)
+	}
+	return raw, nil
 }

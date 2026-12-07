@@ -1,7 +1,6 @@
 package app
 
 import (
-	"airlock/internal/storage"
 	"context"
 	"errors"
 	"fmt"
@@ -9,7 +8,7 @@ import (
 
 	"airlock/internal/broker"
 	"airlock/internal/controlplane"
-	"airlock/internal/exports"
+	"airlock/internal/storage/reviews"
 )
 
 // Review snapshots carry approved downstream descriptors between
@@ -40,7 +39,7 @@ type SnapshotEntry struct {
 }
 
 // ExportSnapshot captures every approved descriptor.
-func ExportSnapshot(ctx context.Context, store *storage.ReviewStore) (Snapshot, error) {
+func ExportSnapshot(ctx context.Context, store *reviews.Store) (Snapshot, error) {
 	approved, err := store.Approved(ctx)
 	if err != nil {
 		return Snapshot{}, err
@@ -77,7 +76,7 @@ type ImportLine struct {
 
 // ImportSnapshot applies a snapshot to store. Every descriptor's
 // fingerprint is checked before any writes.
-func ImportSnapshot(ctx context.Context, store *storage.ReviewStore, snap Snapshot, rules []controlplane.Rule,
+func ImportSnapshot(ctx context.Context, store *reviews.Store, snap Snapshot, rules []controlplane.Rule,
 	mode ImportMode, reviewer string,
 ) ([]ImportLine, error) {
 	if snap.Kind != SnapshotKind || snap.Version != 1 {
@@ -109,14 +108,14 @@ func ImportSnapshot(ctx context.Context, store *storage.ReviewStore, snap Snapsh
 			line.Action = "no-rule"
 		case ok && sha == e.SHA256:
 			line.Action = "unchanged"
-		case err == nil && existing.State == exports.ReviewRejected:
+		case err == nil && existing.State == broker.ReviewRejected:
 			line.Action = "rejected"
 		case ok:
 			line.Action = "replace"
 		default:
 			line.Action = "new"
 		}
-		if err != nil && !errors.Is(err, exports.ErrReviewNotFound) {
+		if err != nil && !errors.Is(err, broker.ErrReviewNotFound) {
 			return nil, err
 		}
 		lines = append(lines, line)

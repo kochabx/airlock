@@ -12,12 +12,12 @@ import (
 
 func TestActivationIsolationAndRedisSharing(t *testing.T) {
 	for _, shared := range []bool{false, true} {
-		var store SessionStore = &session.MemorySessions{}
+		var store broker.SessionStore = &session.Memory{}
 		if shared {
 			server := miniredis.RunT(t)
 			client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 			t.Cleanup(func() { _ = client.Close() })
-			store = session.RedisSessions{Client: client}
+			store = session.Redis{Client: client}
 		}
 		// Two servers (replicas) over the same store.
 		a, b := &Server{Sessions: store}, &Server{Sessions: store}

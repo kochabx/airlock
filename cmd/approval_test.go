@@ -13,16 +13,19 @@ import (
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/broker"
+	"airlock/internal/broker/plans"
 	"airlock/internal/ingress"
+	"airlock/internal/storage/planstore"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestApprovalCLI(t *testing.T) {
-	plans := approval.NewMemory()
-	plan, _ := plans.Create(t.Context(), approval.Plan{Owner: "agent", Tool: "k8s.scale", Impact: "Scale orders", NeedsApproval: true, Expires: time.Now().Add(time.Hour)})
+	ps := planstore.NewMemory()
+	plan, _ := ps.Create(t.Context(), plans.Plan{Owner: "agent", Tool: "k8s.scale", Impact: "Scale orders", NeedsApproval: true, Expires: time.Now().Add(time.Hour)})
 	server := httptest.NewServer(ingress.HTTP{
 		Reviewer: ingress.Tokens{"rev": {Subject: "oncall", Roles: []string{broker.RoleApprover}}}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans: approval.Desk{Store: plans}, Audit: &audit.JSONL{Writer: io.Discard},
+		Plans: approval.Desk{Store: ps}, Audit: &audit.JSONL{Writer: io.Discard},
 	}.Handler())
 	defer server.Close()
 	t.Setenv("AIRLOCK_REVIEWER_TOKEN", "rev")
@@ -45,7 +48,7 @@ func TestApprovalCLI(t *testing.T) {
 	if _, err := run("approve", plan.ID, "--reason", "looks good"); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := plans.Get(t.Context(), plan.ID); got.State != approval.Approved {
+	if got, _ := ps.Get(t.Context(), plan.ID); got.State != plans.Approved {
 		t.Fatalf("approve did not apply: %s", got.State)
 	}
 	if _, err := run("approve", plan.ID); err == nil || !strings.Contains(err.Error(), "conflict") {
@@ -69,8 +72,8 @@ func TestApprovalCLI(t *testing.T) {
 // TestApprovalCLITOTP: with requireTotp the approve call needs the
 // reviewer's current code, a failed code is audited, and a code works once.
 func TestApprovalCLITOTP(t *testing.T) {
-	plans := approval.NewMemory()
-	plan, _ := plans.Create(t.Context(), approval.Plan{Owner: "agent", Tool: "k8s.scale", Impact: "Scale orders", NeedsApproval: true, Quorum: 2, Expires: time.Now().Add(time.Hour)})
+	ps := planstore.NewMemory()
+	plan, _ := ps.Create(t.Context(), plans.Plan{Owner: "agent", Tool: "k8s.scale", Impact: "Scale orders", NeedsApproval: true, Quorum: 2, Expires: time.Now().Add(time.Hour)})
 	key := []byte("12345678901234567890")
 	totp := &approval.TOTP{Lookup: func(_ context.Context, subject string) ([]byte, error) {
 		return map[string][]byte{"oncall": key}[subject], nil
@@ -78,7 +81,7 @@ func TestApprovalCLITOTP(t *testing.T) {
 	var trail bytes.Buffer
 	server := httptest.NewServer(ingress.HTTP{
 		Reviewer: ingress.Tokens{"rev": {Subject: "oncall", Roles: []string{broker.RoleApprover}}}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans: approval.Desk{Store: plans, TOTP: totp}, Audit: &audit.JSONL{Writer: &trail},
+		Plans: approval.Desk{Store: ps, TOTP: totp}, Audit: &audit.JSONL{Writer: &trail},
 	}.Handler())
 	defer server.Close()
 	t.Setenv("AIRLOCK_REVIEWER_TOKEN", "rev")
@@ -99,7 +102,7 @@ func TestApprovalCLITOTP(t *testing.T) {
 	if err := run("approve", plan.ID, "--totp", code); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := plans.Get(t.Context(), plan.ID); len(got.Approvals) != 1 {
+	if got, _ := ps.Get(t.Context(), plan.ID); len(got.Approvals) != 1 {
 		t.Fatalf("vote not counted: %+v", got.Approvals)
 	}
 	if err := run("approve", plan.ID, "--totp", code); err == nil || !strings.Contains(err.Error(), "totp_invalid") {
@@ -110,7 +113,7 @@ func TestApprovalCLITOTP(t *testing.T) {
 // TestGrantCLI drives JIT windows: alice requests one for herself over
 // /access (an OIDC token in production), bob approves it over /grants.
 func TestGrantCLI(t *testing.T) {
-	store := approval.NewMemory()
+	store := planstore.NewMemory()
 	var trail bytes.Buffer
 	alice := broker.Principal{Subject: "alice", Roles: []string{"sre", broker.RoleApprover}}
 	options := func(broker.Principal) broker.GrantOptions {

@@ -6,12 +6,12 @@ import (
 	"time"
 )
 
-// RedisReplay shares used codes between replicas.
-type RedisReplay struct {
+// Replay shares used codes between replicas.
+type Replay struct {
 	Client *redis.Client
 	Prefix string
 }
 
-func (r RedisReplay) Claim(ctx context.Context, key string, ttl time.Duration) (bool, error) {
+func (r Replay) Claim(ctx context.Context, key string, ttl time.Duration) (bool, error) {
 	return r.Client.SetNX(ctx, r.Prefix+"totp:"+key, 1, ttl).Result()
 }

@@ -29,17 +29,28 @@ const (
 	DecisionRequireApproval DecisionKind = "require_approval"
 )
 
+// RedactProfile levels, ordered from least to most strict.
+const (
+	RedactStandard = "standard"
+	RedactStrict   = "strict"
+	RedactMaximum  = "strict_pii_and_secrets"
+)
+
 // Capability kinds.
 const (
 	KindTool     = "tool"
 	KindResource = "resource"
 	KindPrompt   = "prompt"
+	KindA2ATask  = "a2a_task"
+	KindLLM      = "llm"
 )
 
 // Downstream MCP transports.
 const (
 	TransportStdio = "stdio"
 	TransportHTTP  = "http"
+	// TransportOpenAPI serves declared REST operations as virtual MCP tools.
+	TransportOpenAPI = "openapi"
 )
 
 // ScopeUpstream describes tools whose target is the entire upstream.
@@ -246,6 +257,8 @@ type CanonicalSpec struct {
 	Dialect string `json:"dialect,omitempty"`
 	// RequiredLabels a PromQL/LogQL selector must match on (one of them).
 	RequiredLabels []string `json:"requiredLabels,omitempty"`
+	// ReadOnlyCommands extends the Redis read-only whitelist.
+	ReadOnlyCommands []string `json:"readOnlyCommands,omitempty"`
 }
 
 // Call is the context carried through the whole pipeline.

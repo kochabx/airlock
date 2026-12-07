@@ -1,6 +1,7 @@
 package connector
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"maps"
@@ -29,11 +30,19 @@ type ReadCache struct {
 	TTL func(name string) int
 	// MaxEntries bounds the cache (default 1024).
 	MaxEntries int
+	// MaxBytes bounds the cached results' estimated size (default 64 MiB).
+	MaxBytes int
 
 	flight  singleflight.Group
 	mu      sync.Mutex
 	entries map[string]cached
+	bytes   int
 }
+
+const (
+	defaultCacheEntries = 1024
+	defaultCacheBytes   = 64 << 20
+)
 
 var readCacheRequests, _ = otel.Meter("airlock/connector").Int64Counter("airlock.read_cache.requests")
 
@@ -46,64 +55,74 @@ type readOutcome struct {
 type cached struct {
 	result  *broker.Result
 	expires time.Time
+	size    int
 }
 
 func (c *ReadCache) Middleware() broker.Middleware {
 	return func(next broker.Handler) broker.Handler {
 		return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
-			if call.Kind != broker.KindTool || call.Binding.Access != broker.AccessRead || call.Executing {
-				return next(ctx, call)
-			}
-			record := func(outcome string) {
-				if c.Observe {
-					readCacheRequests.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", outcome)))
-				}
-			}
-			key, ok := readKey(call)
-			if !ok {
-				return next(ctx, call)
-			}
-			now := time.Now()
-			if r, ok := c.get(key, now); ok {
-				record("hit")
-				return r, nil
-			}
-			record("miss")
-			ttl := 0
-			if c.TTL != nil {
-				ttl = c.TTL(call.Binding.Name)
-			}
-			// The shared request must not die with the first caller's
-			// context; the tool's Control still bounds it with its timeout.
-			shared := context.WithoutCancel(ctx)
-			// The leader works on its own copy, taken before the shared
-			// request starts, so the downstream time it records travels
-			// back to every waiter instead of staying on the copy.
-			leader := *call
-			ch := c.flight.DoChan(key, func() (any, error) {
-				record("downstream")
-				r, err := next(shared, &leader)
-				if err == nil && r != nil && ttl > 0 {
-					c.put(key, r, time.Now().Add(time.Duration(ttl)*time.Second))
-				}
-				return readOutcome{result: r, downstreamMS: leader.DownstreamMS}, err
-			})
-			select {
-			case <-ctx.Done():
-				record("canceled")
-				return nil, ctx.Err()
-			case res := <-ch:
-				if res.Shared {
-					record("shared")
-				}
-				out, _ := res.Val.(readOutcome)
-				call.DownstreamMS = out.downstreamMS
-				if res.Err != nil {
-					return nil, res.Err
-				}
-				return clone(out.result), nil
-			}
+			return c.Do(ctx, call, next)
 		}
+	}
+}
+
+// Do serves call through the cache, calling next for the downstream read.
+func (c *ReadCache) Do(ctx context.Context, call *broker.Call, next broker.Handler) (*broker.Result, error) {
+	if call.Kind != broker.KindTool || call.Binding.Access != broker.AccessRead || call.Executing {
+		return next(ctx, call)
+	}
+	key, ok := readKey(call)
+	if !ok {
+		return next(ctx, call)
+	}
+	ttl := 0
+	if c.TTL != nil {
+		ttl = c.TTL(call.Binding.Name)
+	}
+	// Without a TTL nothing is cached: there is no lookup to hit or miss,
+	// only in-flight calls to share.
+	if ttl > 0 {
+		if r, ok := c.get(key, time.Now()); ok {
+			c.record(ctx, "hit")
+			return r, nil
+		}
+		c.record(ctx, "miss")
+	}
+	// The shared request must not die with the first caller's context; the
+	// tool's Control still bounds it with its timeout.
+	shared := context.WithoutCancel(ctx)
+	// The leader works on its own copy, taken before the shared request
+	// starts, so the downstream time it records travels back to every
+	// waiter instead of staying on the copy.
+	leader := *call
+	ch := c.flight.DoChan(key, func() (any, error) {
+		c.record(ctx, "downstream")
+		r, err := next(shared, &leader)
+		if err == nil && r != nil && ttl > 0 {
+			c.put(key, r, time.Now().Add(time.Duration(ttl)*time.Second))
+		}
+		return readOutcome{result: r, downstreamMS: leader.DownstreamMS}, err
+	})
+	select {
+	case <-ctx.Done():
+		c.record(ctx, "canceled")
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Shared {
+			c.record(ctx, "shared")
+		}
+		out, _ := res.Val.(readOutcome)
+		call.DownstreamMS = out.downstreamMS
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return clone(out.result), nil
+	}
+}
+
+func (c *ReadCache) record(ctx context.Context, outcome string) {
+	if c.Observe {
+		readCacheRequests.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", outcome)))
 	}
 }
 
@@ -129,37 +148,67 @@ func (c *ReadCache) get(key string, now time.Time) (*broker.Result, bool) {
 		return nil, false
 	}
 	if !now.Before(e.expires) {
-		delete(c.entries, key)
+		c.remove(key)
 		return nil, false
 	}
 	return clone(e.result), true
 }
 
+// size estimates what a cached result holds in memory.
+func size(r *broker.Result) int {
+	n := len(r.Text)
+	for _, part := range r.Content {
+		n += len(part)
+	}
+	if r.Data != nil {
+		if raw, err := json.Marshal(r.Data); err == nil {
+			n += len(raw)
+		}
+	}
+	return n
+}
+
+func (c *ReadCache) remove(key string) {
+	if e, ok := c.entries[key]; ok {
+		c.bytes -= e.size
+		delete(c.entries, key)
+	}
+}
+
+// put caches r. When the entry or byte budget is exceeded, expired
+// entries go first, then those closest to expiry.
 func (c *ReadCache) put(key string, r *broker.Result, expires time.Time) {
+	n := size(r)
+	maxBytes := cmp.Or(c.MaxBytes, defaultCacheBytes)
+	if n > maxBytes {
+		return
+	}
+	maxEntries := cmp.Or(c.MaxEntries, defaultCacheEntries)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil {
 		c.entries = map[string]cached{}
 	}
-	limit := c.MaxEntries
-	if limit <= 0 {
-		limit = 1024
-	}
-	if len(c.entries) >= limit {
+	c.remove(key)
+	if len(c.entries) >= maxEntries || c.bytes+n > maxBytes {
 		now := time.Now()
 		for k, e := range c.entries {
 			if !now.Before(e.expires) {
-				delete(c.entries, k)
+				c.remove(k)
 			}
 		}
-		for k := range c.entries { // still full: drop arbitrary entries
-			if len(c.entries) < limit {
-				break
+		for len(c.entries) >= maxEntries || c.bytes+n > maxBytes {
+			oldest, at := "", time.Time{}
+			for k, e := range c.entries {
+				if oldest == "" || e.expires.Before(at) {
+					oldest, at = k, e.expires
+				}
 			}
-			delete(c.entries, k)
+			c.remove(oldest)
 		}
 	}
-	c.entries[key] = cached{result: clone(r), expires: expires}
+	c.entries[key] = cached{result: clone(r), expires: expires, size: n}
+	c.bytes += n
 }
 
 // clone gives each caller its own Result, so no stage can change what

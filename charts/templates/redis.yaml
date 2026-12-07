@@ -54,17 +54,24 @@ spec:
         - name: redis
           image: "{{ $rd.image.repository }}:{{ $rd.image.tag }}"
           imagePullPolicy: {{ $rd.image.pullPolicy }}
-          # TLS only (port 0 closes plaintext), password required. Airlock keeps
-          # only shared counters here, so nothing is persisted.
+          # TLS only (port 0 closes plaintext; TLS 1.2+), password required.
+          # The password goes into a config file on the private data volume,
+          # never onto the command line (visible in /proc and ps). Airlock
+          # keeps only shared counters here: nothing is persisted, and a full
+          # instance refuses writes (noeviction) rather than dropping limits.
           command:
             - sh
             - -c
           args:
-            - >-
-              exec redis-server --port 0 --tls-port 6379
-              --tls-cert-file /etc/redis-tls/tls.crt --tls-key-file /etc/redis-tls/tls.key
-              --tls-auth-clients no --save "" --appendonly no
-              --requirepass "$REDIS_PASSWORD"
+            - |
+              umask 077
+              printf 'requirepass "%s"\n' "$(printf '%s' "$REDIS_PASSWORD" | sed 's/[\\"]/\\&/g')" > /data/redis.conf
+              unset REDIS_PASSWORD
+              exec redis-server /data/redis.conf --port 0 --tls-port 6379 \
+                --tls-cert-file /etc/redis-tls/tls.crt --tls-key-file /etc/redis-tls/tls.key \
+                --tls-auth-clients no --tls-protocols "TLSv1.2 TLSv1.3" \
+                --maxmemory {{ $rd.maxmemory }} --maxmemory-policy noeviction \
+                --save "" --appendonly no
           env:
             - name: REDIS_PASSWORD
               valueFrom:

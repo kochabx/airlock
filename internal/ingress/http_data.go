@@ -58,6 +58,9 @@ func (h HTTP) mountData(engine *gin.Engine) {
 			engine.GET(wellKnownResource, metadata) // clients that skip the path suffix
 		}
 	}
+	if h.OAuth != nil {
+		h.mountOAuthPublic(engine)
+	}
 	stream := mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return h.Server },
 		&mcp.StreamableHTTPOptions{Stateless: true},
@@ -75,18 +78,43 @@ func (h HTTP) mountData(engine *gin.Engine) {
 			Extra:      map[string]any{principalKey: p},
 		}, nil
 	}, nil)(stream)
+	trust := NewProxyTrust(h.TrustedProxies)
 	engine.Any("/mcp", h.authenticate(h.Agent, planeAgent), limitBody(maxRequestBytes), func(c *gin.Context) {
 		principal := c.MustGet(principalCtxKeyName).(broker.Principal)
 		principal.SessionID = sessionID(c.Request, principal)
 		principal.EphemeralSession = !sessionValue.MatchString(c.Request.Header.Get(SessionHeader))
 		if h.UI {
-			principal.ConsoleURL = consoleURL(c.Request)
+			principal.ConsoleURL = consoleURL(c.Request, trust)
 		}
 		r := c.Request.WithContext(context.WithValue(c.Request.Context(), principalCtxKey{}, principal))
 		// Replace the credential so it never travels further than this check.
 		r.Header.Set("Authorization", "Bearer authenticated")
 		verified.ServeHTTP(c.Writer, r)
 	})
+	if h.A2A != nil {
+		forwardA2A := h.forwardMultiprotocol(h.A2A)
+		engine.GET("/.well-known/agent.json", h.authenticate(h.Agent, planeAgent), forwardA2A)
+		engine.Any("/a2a", h.authenticate(h.Agent, planeAgent), limitBody(maxRequestBytes), forwardA2A)
+		engine.Any("/a2a/*path", h.authenticate(h.Agent, planeAgent), limitBody(maxRequestBytes), forwardA2A)
+	}
+	if h.LLM != nil {
+		forwardLLM := h.forwardMultiprotocol(h.LLM)
+		engine.GET("/v1/models", h.authenticate(h.Agent, planeAgent), forwardLLM)
+		engine.POST("/v1/chat/completions", h.authenticate(h.Agent, planeAgent), limitBody(maxRequestBytes), forwardLLM)
+		engine.POST("/v1/responses", h.authenticate(h.Agent, planeAgent), limitBody(maxRequestBytes), forwardLLM)
+		engine.POST("/v1/messages", h.authenticate(h.Agent, planeAgent), limitBody(maxRequestBytes), forwardLLM)
+	}
+}
+
+func (h HTTP) forwardMultiprotocol(next http.Handler) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		principal := c.MustGet(principalCtxKeyName).(broker.Principal)
+		principal.SessionID = sessionID(c.Request, principal)
+		principal.EphemeralSession = !sessionValue.MatchString(c.Request.Header.Get(SessionHeader))
+		r := c.Request.WithContext(broker.WithPrincipal(c.Request.Context(), principal))
+		r.Header.Del("Authorization")
+		next.ServeHTTP(c.Writer, r)
+	}
 }
 
 // sessionID scopes pseudonym sessions. With the session header a client
@@ -100,14 +128,17 @@ func sessionID(r *http.Request, p broker.Principal) string {
 }
 
 // consoleURL is the console address on the origin the request reached:
-// https when TLS ends here or at a proxy that says so.
-func consoleURL(r *http.Request) string {
-	if r.Host == "" || strings.ContainsAny(r.Host, "/?#@\\ ") {
+// https when TLS ends here or at a trusted proxy that says so. Forwarded
+// headers from anyone else are ignored, so a client cannot plant a
+// phishing host in approval notifications.
+func consoleURL(r *http.Request, trust ProxyTrust) string {
+	host := trust.host(r)
+	if host == "" || strings.ContainsAny(host, "/?#@\\ \t\r\n") {
 		return ""
 	}
 	scheme := "http"
-	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+	if trust.https(r) {
 		scheme = "https"
 	}
-	return (&url.URL{Scheme: scheme, Host: r.Host, Path: "/ui/"}).String()
+	return (&url.URL{Scheme: scheme, Host: host, Path: "/ui/"}).String()
 }

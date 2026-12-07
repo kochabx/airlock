@@ -28,109 +28,25 @@ type RedisFacts struct {
 var containers = set("CONFIG", "CLIENT", "CLUSTER", "SCRIPT", "FUNCTION", "ACL", "MODULE", "DEBUG", "MEMORY", "SLOWLOG",
 	"LATENCY", "OBJECT", "XINFO", "XGROUP", "COMMAND", "PUBSUB")
 
-var redisWrites = set(
-	"SET",
-	"SETNX",
-	"SETEX",
-	"PSETEX",
-	"MSET",
-	"MSETNX",
-	"APPEND",
-	"INCR",
-	"INCRBY",
-	"INCRBYFLOAT",
-	"DECR",
-	"DECRBY",
-	"DEL",
-	"UNLINK",
-	"EXPIRE",
-	"PEXPIRE",
-	"EXPIREAT",
-	"PEXPIREAT",
-	"PERSIST",
-	"RENAME",
-	"RENAMENX",
-	"GETSET",
-	"GETDEL",
-	"GETEX",
-	"HSET",
-	"HSETNX",
-	"HMSET",
-	"HDEL",
-	"HINCRBY",
-	"HINCRBYFLOAT",
-	"HEXPIRE",
-	"HPERSIST",
-	"LPUSH",
-	"RPUSH",
-	"LPUSHX",
-	"RPUSHX",
-	"LPOP",
-	"RPOP",
-	"LSET",
-	"LREM",
-	"LTRIM",
-	"LINSERT",
-	"LMOVE",
-	"LMPOP",
-	"RPOPLPUSH",
-	"SADD",
-	"SREM",
-	"SPOP",
-	"SMOVE",
-	"SINTERSTORE",
-	"SUNIONSTORE",
-	"SDIFFSTORE",
-	"ZADD",
-	"ZREM",
-	"ZINCRBY",
-	"ZPOPMIN",
-	"ZPOPMAX",
-	"ZMPOP",
-	"ZREMRANGEBYSCORE",
-	"ZREMRANGEBYRANK",
-	"ZREMRANGEBYLEX",
-	"ZUNIONSTORE",
-	"ZINTERSTORE",
-	"ZDIFFSTORE",
-	"ZRANGESTORE",
-	"XADD",
-	"XDEL",
-	"XTRIM",
-	"XACK",
-	"XCLAIM",
-	"XAUTOCLAIM",
-	"XGROUP",
-	"SETRANGE",
-	"SETBIT",
-	"BITOP",
-	"BITFIELD",
-	"PFADD",
-	"PFMERGE",
-	"GEOADD",
-	"GEORADIUS",
-	"GEORADIUSBYMEMBER",
-	"GEOSEARCHSTORE",
-	"COPY",
-	"MOVE",
-	"RESTORE",
-	"MIGRATE",
-	"FLUSHALL",
-	"FLUSHDB",
-	"SWAPDB",
-	"PUBLISH",
-	"SPUBLISH",
-	"EVAL",
-	"EVALSHA",
-	"FCALL",
-	"BLPOP",
-	"BRPOP",
-	"BLMOVE",
-	"BLMPOP",
-	"BRPOPLPUSH",
-	"BZPOPMIN",
-	"BZPOPMAX",
-	"BZMPOP",
+// redisReads is the strict whitelist of commands that only read data.
+// Every command not listed here (new server commands, module commands,
+// typos) counts as a write: the classification fails closed.
+var redisReads = set(
+	"GET", "MGET", "GETRANGE", "SUBSTR", "STRLEN", "EXISTS", "TYPE", "TTL", "PTTL", "EXPIRETIME", "PEXPIRETIME",
+	"KEYS", "SCAN", "RANDOMKEY", "DBSIZE", "DUMP", "TOUCH", "LCS",
+	"HGET", "HMGET", "HGETALL", "HKEYS", "HVALS", "HLEN", "HEXISTS", "HSTRLEN", "HSCAN", "HRANDFIELD", "HTTL",
+	"HPTTL", "HEXPIRETIME", "HPEXPIRETIME",
+	"LINDEX", "LLEN", "LRANGE", "LPOS",
+	"SMEMBERS", "SISMEMBER", "SMISMEMBER", "SCARD", "SRANDMEMBER", "SSCAN", "SINTER", "SINTERCARD", "SUNION", "SDIFF",
+	"ZCARD", "ZCOUNT", "ZLEXCOUNT", "ZRANGE", "ZRANGEBYSCORE", "ZRANGEBYLEX", "ZREVRANGE", "ZREVRANGEBYSCORE",
+	"ZREVRANGEBYLEX", "ZRANK", "ZREVRANK", "ZSCORE", "ZMSCORE", "ZSCAN", "ZRANDMEMBER", "ZINTER", "ZUNION", "ZDIFF",
+	"ZINTERCARD",
+	"XRANGE", "XREVRANGE", "XLEN", "XREAD", "XPENDING",
+	"GETBIT", "BITCOUNT", "BITPOS", "BITFIELD_RO",
+	"PFCOUNT",
+	"GEOPOS", "GEODIST", "GEOHASH", "GEOSEARCH", "GEORADIUS_RO", "GEORADIUSBYMEMBER_RO",
+	"INFO", "PING", "ECHO", "TIME", "LASTSAVE", "ROLE", "LOLWUT",
+	"SUBSCRIBE", "PSUBSCRIBE", "SSUBSCRIBE", "UNSUBSCRIBE", "PUNSUBSCRIBE", "SUNSUBSCRIBE",
 )
 
 var redisAdmin = set(
@@ -159,7 +75,6 @@ var redisAdmin = set(
 
 // readOnlyAdmin are subcommands of container commands that only read.
 var readOnlyAdmin = set(
-	"CONFIG GET",
 	"CLIENT LIST",
 	"CLIENT INFO",
 	"CLIENT GETNAME",
@@ -180,7 +95,6 @@ var readOnlyAdmin = set(
 	"MEMORY USAGE",
 	"MEMORY STATS",
 	"MEMORY DOCTOR",
-	"SLOWLOG GET",
 	"SLOWLOG LEN",
 	"LATENCY LATEST",
 	"LATENCY HISTORY",
@@ -247,7 +161,11 @@ func set(items ...string) map[string]bool {
 
 // Redis canonicalizes one command given as a redis-cli style string or a
 // list of arguments. Several commands in one argument are rejected.
-func Redis(value any) (RedisFacts, error) {
+func Redis(value any) (RedisFacts, error) { return RedisWith(value, nil) }
+
+// RedisWith is Redis with extra read-only commands ("JSON.GET",
+// "CLIENT LIST") on top of the built-in whitelist.
+func RedisWith(value any, readOnly []string) (RedisFacts, error) {
 	facts := RedisFacts{KeyPatterns: []string{}}
 	args, err := redisArgs(value)
 	if err != nil {
@@ -266,7 +184,9 @@ func Redis(value any) (RedisFacts, error) {
 	full := strings.TrimSpace(facts.Command + " " + facts.Subcommand)
 	// Subcommands not known to be read-only count as admin: fail closed.
 	facts.IsAdmin = redisAdmin[facts.Command] || containers[facts.Command] && !readOnlyAdmin[full]
-	facts.IsWrite = redisWrites[facts.Command] || facts.IsAdmin
+	extra := slices.ContainsFunc(readOnly, func(c string) bool { return strings.EqualFold(strings.TrimSpace(c), full) })
+	read := redisReads[facts.Command] && !containers[facts.Command] || readOnlyAdmin[full] || extra
+	facts.IsWrite = facts.IsAdmin && !extra || !read
 	facts.IsBlocking = redisBlocking[facts.Command] || facts.Command == "CLIENT" && facts.Subcommand == "PAUSE"
 	if (facts.Command == "XREAD" || facts.Command == "XREADGROUP") &&
 		slices.ContainsFunc(rest, func(a string) bool { return strings.EqualFold(a, "BLOCK") }) {
@@ -306,6 +226,9 @@ func redisArgs(value any) ([]string, error) {
 		for _, item := range v {
 			switch t := item.(type) {
 			case string:
+				if strings.ContainsAny(t, "\r\n\x00") {
+					return nil, illegal("Redis arguments must not contain line breaks or NUL bytes")
+				}
 				out = append(out, t)
 			case float64, int, int64, bool:
 				out = append(out, fmt.Sprint(t))
@@ -315,6 +238,11 @@ func redisArgs(value any) ([]string, error) {
 		}
 		return out, nil
 	case []string:
+		for _, t := range v {
+			if strings.ContainsAny(t, "\r\n\x00") {
+				return nil, illegal("Redis arguments must not contain line breaks or NUL bytes")
+			}
+		}
 		return v, nil
 	case string:
 		return splitRedis(v)
@@ -326,7 +254,7 @@ func redisArgs(value any) ([]string, error) {
 // quotes allow escapes, single quotes are literal. Line breaks would start a
 // second command and are rejected.
 func splitRedis(s string) ([]string, error) {
-	if strings.ContainsAny(s, "\r\n") {
+	if strings.ContainsAny(s, "\r\n\x00") {
 		return nil, illegal("exactly one Redis command is allowed")
 	}
 	var args []string

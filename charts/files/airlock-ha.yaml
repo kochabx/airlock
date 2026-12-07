@@ -1,0 +1,44 @@
+# profile: ha. Several replicas share PostgreSQL and Redis; mTLS towards the
+# MCP Gateway; read-only tools, local accounts, encrypted shared state.
+environment: production
+listen: 0.0.0.0:8080
+adminListen: 0.0.0.0:8081
+# mTLS towards the MCP Gateway: every https upstream without its own
+# caFile/certFile/keyFile uses these, and Redis uses caFile.
+tls:
+  caFile: /etc/airlock-trust/ca.crt
+  certFile: /etc/airlock-client/tls.crt
+  keyFile: /etc/airlock-client/tls.key
+console:
+  sessionKey: "${AIRLOCK_CONSOLE_SESSION_KEY}"
+upstreamsFile: upstreams.yaml
+exportsFile: exports.yaml
+# Few exported tools: list them all so agents call them directly
+# (mode: search adds a model round per new tool).
+agent:
+  discovery:
+    mode: full
+audit:
+  stderr: true
+  failure: block
+  hashChain: true
+storage:
+  mode: postgres
+  postgres:
+    dsn: "${AIRLOCK_PLANS_DSN}"
+  redis:
+    address: redis.airlock-data.svc.cluster.local:6379
+    password: "${AIRLOCK_REDIS_PASSWORD}"
+    tls: true
+approval:
+  encryptionKey: "${AIRLOCK_PLANS_KEY}"
+  requireEncryption: true
+  reconcileSeconds: 60
+  autoExecute: false
+limits:
+  perPrincipal: 10
+  perTenant: 30
+  global: 100
+  maxCallsPerSession: 1000
+  repeatFailureLimit: 3
+telemetry: true

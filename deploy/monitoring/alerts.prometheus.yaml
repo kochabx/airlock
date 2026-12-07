@@ -32,13 +32,13 @@ groups:
         annotations:
           summary: Plans with an unknown execution outcome are not being reconciled
           description: Check the downstream and settle them with `airlock approval resolve`.
-      - alert: AirlockServerCircuitOpen
-        expr: max by (server) (airlock_upstream_circuit_state) == 2
+      - alert: AirlockUpstreamCircuitOpen
+        expr: max by (upstream) (airlock_upstream_circuit_state) == 2
         for: 2m
         labels:
           severity: warning
         annotations:
-          summary: "Circuit open for MCP server {{ $labels.server }}"
+          summary: "Circuit open for MCP server {{ $labels.upstream }}"
           description: The server failed repeatedly; calls to it fail fast until a half-open trial succeeds.
       - alert: AirlockDenialSpike
         expr: sum(rate(airlock_audit_events_total{decision="deny"}[5m])) > 5 * sum(rate(airlock_audit_events_total{decision="deny"}[1h] offset 1d))

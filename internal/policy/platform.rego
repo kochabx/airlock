@@ -61,6 +61,11 @@ reasons contains "prod_ddl" if {
 	input.facts.sql.statementType == "DDL"
 }
 
+reasons contains "prod_sql_privilege_change" if {
+	prod
+	input.facts.sql.statementType in {"PRIVILEGE", "DYNAMIC", "ADMIN"}
+}
+
 reasons contains "read_tool_mutates" if {
 	input.access == "read"
 	input.facts.sql
@@ -134,7 +139,37 @@ reasons contains "redis_admin_command" if redis.isAdmin
 
 reasons contains "redis_blocking_command" if redis.isBlocking
 
+reasons contains "prod_sql_privilege_change" if {
+	prod
+	input.facts.sql.statementType in {"PRIVILEGE", "DYNAMIC", "ADMIN"}
+}
+
 reasons contains "read_tool_mutates" if {
 	input.access == "read"
 	redis.isWrite
+}
+
+# A2A delegation guardrails: prevent delegation loops and unbounded hop chains.
+reasons contains "a2a_delegation_loop" if {
+	input.kind == "a2a_task"
+	input.facts.delegationLoop == true
+}
+
+reasons contains "a2a_delegation_hop_limit" if {
+	input.kind == "a2a_task"
+	input.facts.delegationHops > input.facts.maxHops
+}
+
+# LLM data-sensitivity guardrail: keep P0 / restricted / confidential or
+# tainted sessions off public cloud models.
+reasons contains "llm_public_model_sensitive_data" if {
+	input.kind == "llm"
+	input.facts.llm.providerSensitivity == "public"
+	input.facts.llm.dataSensitivity in {"P0", "restricted", "confidential"}
+}
+
+reasons contains "llm_public_model_sensitive_data" if {
+	input.kind == "llm"
+	input.facts.llm.providerSensitivity == "public"
+	input.facts.llm.sessionTainted == true
 }

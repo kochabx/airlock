@@ -76,3 +76,17 @@ test_namespace_isolation_wildcard_and_unlimited if {
 test_namespace_isolation_ignores_upstream_scope if {
 	decision.decision == "allow" with input as object.union(ns_call(["team-a"], {}), {"scope": "upstream"})
 }
+
+# A same-day window (1 -> 5) blocks only inside it, not all day.
+test_same_day_night_window if {
+	block := {"nightWriteBlock": {"environments": ["prod"], "startHour": 1, "endHour": 5}}
+	decision.decision == "deny" with input as {"env": "prod", "access": "write", "time": "2026-12-03T03:00:00Z"} with data.settings.environment as block
+	decision.decision == "allow" with input as {"env": "prod", "access": "write", "time": "2026-12-03T12:00:00Z"} with data.settings.environment as block
+	decision.decision == "allow" with input as {"env": "prod", "access": "write", "time": "2026-12-03T00:30:00Z"} with data.settings.environment as block
+}
+
+# Environment names in settings match case-insensitively.
+test_mixed_case_settings if {
+	decision.decision == "deny" with input as {"env": "PROD", "access": "write", "time": "2026-12-03T10:00:00Z"} with data.settings.environment as {"freezes": [{"environments": ["Prod"], "start": "2026-12-01T00:00:00Z", "end": "2026-12-08T00:00:00Z"}]}
+	decision.decision == "deny" with input as {"env": "prod", "access": "write", "time": "2026-12-03T23:30:00Z"} with data.settings.environment as {"nightWriteBlock": {"environments": ["PROD"], "startHour": 22, "endHour": 6}}
+}

@@ -17,8 +17,10 @@ import (
 	"time"
 
 	"airlock/internal/broker"
+
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
+	"golang.org/x/sync/singleflight"
 )
 
 // Backend-for-frontend SSO for the --ui console. The browser never sees a
@@ -35,9 +37,11 @@ type SSO struct {
 	RedirectURL  string
 	Scopes       []string
 
-	mu       sync.Mutex
+	mu       sync.Mutex // guards metadata, fetched and failed
 	metadata *providerMetadata
 	fetched  time.Time
+	failed   time.Time
+	discover singleflight.Group
 }
 
 type providerMetadata struct {
@@ -54,17 +58,54 @@ type uiTransaction struct {
 }
 
 func (a *UIAuth) provider(ctx context.Context) (*providerMetadata, error) {
-	a.SSO.mu.Lock()
-	defer a.SSO.mu.Unlock()
-	if a.SSO.metadata != nil && time.Since(a.SSO.fetched) < time.Hour {
-		return a.SSO.metadata, nil
+	sso := a.SSO
+	sso.mu.Lock()
+	metadata, fetched, failed := sso.metadata, sso.fetched, sso.failed
+	sso.mu.Unlock()
+	if metadata != nil && time.Since(fetched) < time.Hour {
+		return metadata, nil
 	}
-	issuer := strings.TrimSuffix(a.SSO.OIDC.Issuer, "/")
+	if time.Since(failed) < idpRetryBackoff {
+		if metadata != nil {
+			return metadata, nil
+		}
+		return nil, errors.New("OIDC discovery unavailable")
+	}
+	ch := sso.discover.DoChan("discover", func() (any, error) {
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), idpFetchTimeout)
+		defer cancel()
+		m, err := discoverProvider(fetchCtx, sso.OIDC)
+		sso.mu.Lock()
+		defer sso.mu.Unlock()
+		if err != nil {
+			sso.failed = time.Now()
+			return nil, err
+		}
+		sso.metadata, sso.fetched = m, time.Now()
+		return m, nil
+	})
+	if metadata != nil {
+		return metadata, nil // stale metadata serves while discovery refreshes
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return res.Val.(*providerMetadata), nil
+	}
+}
+
+// discoverProvider fetches and checks the issuer's OIDC metadata.
+func discoverProvider(ctx context.Context, o *OIDC) (*providerMetadata, error) {
+	issuer := strings.TrimSuffix(o.Issuer, "/")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, issuer+"/.well-known/openid-configuration", nil)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := a.SSO.OIDC.client().Do(req)
+	resp, err := o.client().Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -84,8 +125,7 @@ func (a *UIAuth) provider(ctx context.Context) (*providerMetadata, error) {
 			return nil, errors.New("OIDC discovery endpoints must be https")
 		}
 	}
-	a.SSO.metadata, a.SSO.fetched = &m, time.Now()
-	return a.SSO.metadata, nil
+	return &m, nil
 }
 
 // login starts the flow: PKCE S256, state and nonce in a short-lived
@@ -167,7 +207,8 @@ func (a *UIAuth) callback(c *gin.Context) {
 		fail("code exchange failed")
 		return
 	}
-	if err := a.checkIDToken(ctx, tokens.IDToken, tx.Nonce); err != nil {
+	idSubject, idExpires, err := a.checkIDToken(ctx, tokens.IDToken, tx.Nonce)
+	if err != nil {
 		fail("ID token rejected")
 		return
 	}
@@ -176,21 +217,36 @@ func (a *UIAuth) callback(c *gin.Context) {
 		fail("access token rejected: it must be a JWT for oidc.audience and match a group in oidc.groups")
 		return
 	}
+	// Both tokens must name the same person: a mixed-up or substituted
+	// access token never signs someone in as another subject.
+	if subtle.ConstantTimeCompare([]byte(idSubject), []byte(p.Subject)) != 1 {
+		_ = a.audit(ctx, p.Subject, "sso", broker.DecisionDeny, "sso_subject_mismatch")
+		fail("ID token and access token name different subjects")
+		return
+	}
+	notAfter := idExpires
+	if exp, ok := tokenExpiry(tokens.AccessToken); ok && exp.Before(notAfter) {
+		notAfter = exp
+	}
 	grants := broker.AccountProfile{Roles: p.Roles, Tenant: p.Tenant, Environments: p.AllowedEnvs, Namespaces: p.AllowedNamespaces}
 	u, err := a.Accounts.UpsertOIDC(ctx, p.Subject, grants)
 	if err != nil {
-		a.audit(ctx, p.Subject, "sso", broker.DecisionDeny, "sso_rejected")
+		_ = a.audit(ctx, p.Subject, "sso", broker.DecisionDeny, "sso_rejected")
 		fail("this identity cannot sign in here (a local user has the same name, or the account is invalid)")
 		return
 	}
 	if u.Disabled {
-		a.audit(ctx, u.Username, "sso", broker.DecisionDeny, "account_disabled")
+		_ = a.audit(ctx, u.Username, "sso", broker.DecisionDeny, "account_disabled")
 		fail("account disabled")
 		return
 	}
-	a.audit(ctx, u.Username, "sso", broker.DecisionAllow, "first_factor_ok")
+	if !a.audit(ctx, u.Username, "sso", broker.DecisionAllow, "first_factor_ok") {
+		a.setCookie(c, UITransactionCookie, "", "/ui/auth/", -1, http.SameSiteLaxMode)
+		problem(c, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
+		return
+	}
 	a.setCookie(c, UITransactionCookie, "", "/ui/auth/", -1, http.SameSiteLaxMode)
-	if err := a.issue(c, u, methodSSO, stagePending, nil); err != nil {
+	if err := a.issue(c, u, methodSSO, stagePending, nil, notAfter); err != nil {
 		fail("session could not be issued")
 		return
 	}
@@ -244,19 +300,44 @@ func (a *UIAuth) redeem(ctx context.Context, m *providerMetadata, code, verifier
 
 // checkIDToken verifies the ID token's signature (issuer JWKS), audience
 // (the console client), expiry and nonce.
-func (a *UIAuth) checkIDToken(ctx context.Context, raw, nonce string) error {
+func (a *UIAuth) checkIDToken(ctx context.Context, raw, nonce string) (subject string, expires time.Time, err error) {
 	claims := jwt.MapClaims{}
-	_, err := jwt.ParseWithClaims(raw, claims, func(token *jwt.Token) (any, error) {
+	_, err = jwt.ParseWithClaims(raw, claims, func(token *jwt.Token) (any, error) {
 		kid, _ := token.Header["kid"].(string)
 		return a.SSO.OIDC.key(ctx, kid)
 	}, jwt.WithIssuer(a.SSO.OIDC.Issuer), jwt.WithAudience(a.SSO.ClientID), jwt.WithExpirationRequired(), jwt.WithLeeway(clockSkew),
 		jwt.WithValidMethods([]string{"RS256", "RS384", "RS512", "ES256", "ES384", "PS256"}))
 	if err != nil {
-		return err
+		return "", time.Time{}, err
 	}
 	got, _ := claims["nonce"].(string)
 	if subtle.ConstantTimeCompare([]byte(got), []byte(nonce)) != 1 {
-		return errors.New("nonce mismatch")
+		return "", time.Time{}, errors.New("nonce mismatch")
 	}
-	return nil
+	claim := a.SSO.OIDC.SubjectClaim
+	if claim == "" {
+		claim = "sub"
+	}
+	subject, _ = claims[claim].(string)
+	if subject == "" {
+		return "", time.Time{}, errors.New("ID token has no subject")
+	}
+	exp, err := claims.GetExpirationTime()
+	if err != nil || exp == nil {
+		return "", time.Time{}, errors.New("ID token has no expiry")
+	}
+	return subject, exp.Time, nil
+}
+
+// tokenExpiry reads exp from a JWT whose signature was already verified.
+func tokenExpiry(raw string) (time.Time, bool) {
+	claims := jwt.MapClaims{}
+	if _, _, err := jwt.NewParser().ParseUnverified(raw, claims); err != nil {
+		return time.Time{}, false
+	}
+	exp, err := claims.GetExpirationTime()
+	if err != nil || exp == nil {
+		return time.Time{}, false
+	}
+	return exp.Time, true
 }

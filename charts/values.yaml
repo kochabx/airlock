@@ -1,85 +1,56 @@
-# Production defaults. Supply your built image, the trust bundle, the mTLS
-# client certificate for the MCP Gateway (deploy/mcp-servers/gateway/certs.sh) and
-# PostgreSQL/Redis credentials before installing.
-# Start with examples/kubernetes/README.md for direct Helm commands.
+# profile picks the deployment shape:
+#   ha          several replicas on PostgreSQL + Redis, a separate management
+#               port and mTLS towards the MCP Gateway (production default).
+#               Supply the image, the trust bundle and client certificate
+#               (deploy/mcp-servers/gateway/certs.sh) and the runtime Secret.
+#   standalone  one replica, SQLite on a PersistentVolumeClaim, keys generated
+#               and kept by the chart; no PostgreSQL, Redis or MCP Gateway
+#               needed. See examples/standalone/.
+# Start with examples/kubernetes/README.md for the full ha walkthrough.
+profile: ha
 image:
   repository: ghcr.io/kochabx/airlock
   tag: 0.2.0
   pullPolicy: IfNotPresent
 imagePullSecrets: []
+# ha only: standalone always runs exactly one replica.
 replicaCount: 2
 serviceAccount:
-  name: airlock
-# Airlock listens in plaintext; HTTPS for agents and the console is the
-# Ingress's job (ingress.tlsSecret) or a reverse proxy's.
-extraVolumes:
-- name: trust
-  secret:
-    secretName: airlock-trust
-# Client certificate for the mTLS MCP Gateway.
-- name: mcp-client
-  secret:
-    secretName: airlock-mcp-client
-extraVolumeMounts:
-- name: trust
-  mountPath: /etc/airlock-trust
-  readOnly: true
-- name: mcp-client
-  mountPath: /etc/airlock-client
-  readOnly: true
-topologySpreadConstraints:
-- maxSkew: 1
-  topologyKey: kubernetes.io/hostname
-  whenUnsatisfiable: DoNotSchedule
-  labelSelector:
-    matchLabels:
-      app.kubernetes.io/name: airlock
-      app.kubernetes.io/instance: airlock
+  create: true
+  # Default: the release name.
+  name: ''
+  annotations: {}
+# Mount the management console at /ui (admin port).
+ui:
+  enabled: true
+# Client mTLS towards the MCP Gateway: mounts trustSecret at /etc/airlock-trust
+# and clientSecret at /etc/airlock-client. auto: on for ha, off for standalone.
+mtls:
+  enabled: auto
+  trustSecret: airlock-trust
+  clientSecret: airlock-mcp-client
+extraVolumes: []
+extraVolumeMounts: []
+# Empty with several replicas spreads pods across nodes (maxSkew 1).
+topologySpreadConstraints: []
+# In-flight calls finish within the grace period; preStop gives endpoints
+# time to drop the pod before the gateway stops accepting.
+terminationGracePeriodSeconds: 45
+preStopSleepSeconds: 10
+standalone:
+  persistence:
+    size: 5Gi
+    storageClass: ''
+    # Use an existing claim instead of creating <release>-data.
+    existingClaim: ''
+  # Secret with AIRLOCK_CONSOLE_SESSION_KEY and AIRLOCK_PLANS_KEY; empty
+  # creates <release>-keys once and keeps it across upgrades and uninstall
+  # (plans and TOTP keys in the database are sealed with it).
+  keysSecret: ''
+# Configuration files mounted at /etc/airlock. An empty airlock.yaml uses the
+# profile's built-in files/airlock-<profile>.yaml.
 config:
-  airlock.yaml: |
-    # Production baseline: read-only tools, local accounts, encrypted shared state.
-    environment: production
-    listen: 0.0.0.0:8080
-    adminListen: 0.0.0.0:8081
-    # mTLS towards the MCP Gateway: every https upstream without its own
-    # caFile/certFile/keyFile uses these, and Redis uses caFile.
-    tls:
-      caFile: /etc/airlock-trust/ca.crt
-      certFile: /etc/airlock-client/tls.crt
-      keyFile: /etc/airlock-client/tls.key
-    console:
-      sessionKey: "${AIRLOCK_CONSOLE_SESSION_KEY}"
-    upstreamsFile: upstreams.yaml
-    exportsFile: exports.yaml
-    # Few exported tools: list them all so agents call them directly
-    # (mode: search adds a model round per new tool).
-    agent:
-      discovery:
-        mode: full
-    audit:
-      stderr: true
-      failure: block
-      hashChain: true
-    storage:
-      mode: postgres
-      postgres:
-        dsn: "${AIRLOCK_PLANS_DSN}"
-      redis:
-        address: redis.airlock-data.svc.cluster.local:6379
-        password: "${AIRLOCK_REDIS_PASSWORD}"
-        tls: true
-    approval:
-      encryptionKey: "${AIRLOCK_PLANS_KEY}"
-      requireEncryption: true
-      reconcileSeconds: 60
-      autoExecute: false
-    limits:
-      perPrincipal: 10
-      perTenant: 30
-      global: 100
-      maxCallsPerSession: 1000
-      repeatFailureLimit: 3
-    telemetry: true
+  airlock.yaml: ''
   upstreams.yaml: |
     # Every MCP server sits behind the mcp Gateway (deploy/mcp-servers), reached
     # by its in-cluster name, the default MCP_GATEWAY_HOST and certificate SAN.
@@ -155,6 +126,9 @@ config:
         ratePerSecond: 2
         maxBytes: 262144
         maxLines: 300
+# Secret whose keys become environment variables (AIRLOCK_PLANS_DSN,
+# AIRLOCK_REDIS_PASSWORD, tool credentials, ...). Required for ha; optional
+# for standalone, whose keys come from standalone.keysSecret.
 existingSecret: airlock-runtime
 bundleKeySecret: ''
 env: []
@@ -171,6 +145,7 @@ autoscaling:
   minReplicas: 2
   maxReplicas: 10
   targetCPUUtilizationPercentage: 70
+# Rendered only with several replicas or autoscaling.
 podDisruptionBudget:
   minAvailable: 1
 ingress:
@@ -181,12 +156,25 @@ ingress:
   # forwards plaintext to Airlock.
   tlsSecret: airlock-tls
   annotations: {}
+# Namespaces allowed to reach the agent port (8080; include the ingress
+# controller's) and the admin port (8081). An empty list admits no one.
 networkPolicy:
   enabled: true
   ingressNamespaces:
   - agents
   adminNamespaces:
   - ops
+  egress:
+    # Restrict outbound traffic: DNS and the built-in data stores are always
+    # allowed; add the MCP servers, PostgreSQL, Redis and the IdP as rules.
+    enabled: false
+    rules: []
+    # - to:
+    #   - namespaceSelector:
+    #       matchLabels:
+    #         kubernetes.io/metadata.name: mcp-gateway
+    #   ports:
+    #   - port: 443
 # Built-in data stores from the official postgres and redis images, for
 # acceptance and small single-cluster installs. Both are off: production
 # should use operated PostgreSQL and Redis with backups. Turning one on
@@ -229,6 +217,8 @@ redis:
   # Secret with tls.crt/tls.key for <release>-redis.<namespace>.svc; empty
   # means <release>-redis-tls.
   tlsSecret: ''
+  # Below resources.limits.memory, leaving room for connections.
+  maxmemory: 192mb
   resources:
     requests:
       cpu: 50m
@@ -239,3 +229,9 @@ controlPlane:
   enabled: false
   signingKeySecret: airlock-bundle-signing
   policyConfigMap: airlock-policy
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi

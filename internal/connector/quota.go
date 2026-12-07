@@ -8,12 +8,6 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// Limiter grants one event for key at up to perSecond events per second.
-// Implementations may be process-local or shared by every replica.
-type Limiter interface {
-	Allow(ctx context.Context, key string, perSecond int) (bool, error)
-}
-
 // LocalLimiter is a per-process token bucket limiter.
 type LocalLimiter struct {
 	mu      sync.Mutex
@@ -44,7 +38,7 @@ type Quotas struct {
 }
 
 // QuotaMiddleware rejects calls over any quota. A limiter error fails closed.
-func QuotaMiddleware(limiter Limiter, quotas Quotas) broker.Middleware {
+func QuotaMiddleware(limiter broker.Limiter, quotas Quotas) broker.Middleware {
 	return func(next broker.Handler) broker.Handler {
 		return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
 			checks := []struct {

@@ -1,0 +1,43 @@
+{{- if include "airlock.standalone" . }}
+{{- if not .Values.standalone.keysSecret }}
+{{- $name := include "airlock.keysSecret" . }}
+{{- $live := lookup "v1" "Secret" .Release.Namespace $name }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  labels: {{- include "airlock.labels" . | nindent 4 }}
+  annotations:
+    # Plans and TOTP keys in the database are sealed with these keys:
+    # losing them makes that data unreadable.
+    helm.sh/resource-policy: keep
+type: Opaque
+data:
+  {{- range $key := list "AIRLOCK_CONSOLE_SESSION_KEY" "AIRLOCK_PLANS_KEY" }}
+  {{- if and $live (hasKey $live.data $key) }}
+  {{ $key }}: {{ index $live.data $key }}
+  {{- else }}
+  {{ $key }}: {{ randBytes 32 | b64enc }}
+  {{- end }}
+  {{- end }}
+{{- end }}
+{{- if not .Values.standalone.persistence.existingClaim }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "airlock.dataClaim" . }}
+  labels: {{- include "airlock.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- with .Values.standalone.persistence.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.standalone.persistence.size }}
+{{- end }}
+{{- end }}

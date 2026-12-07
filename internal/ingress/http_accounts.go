@@ -59,7 +59,7 @@ type TokenURI struct {
 // any signed-in user) and user administration (/admin/users and
 // /admin/tokens, the admin role).
 func (h HTTP) mountAccounts(engine *gin.Engine, guards func(broker.AuthN, string) []gin.HandlerFunc) {
-	if h.Accounts == nil {
+	if h.Directory == nil {
 		return
 	}
 	if h.Requester != nil {
@@ -120,7 +120,7 @@ func (h HTTP) accountProblem(c *gin.Context, err error) {
 }
 
 func (h HTTP) profile(c *gin.Context) {
-	u, err := h.Accounts.Get(c.Request.Context(), actor(c).Subject)
+	u, err := h.Directory.Get(c.Request.Context(), actor(c).Subject)
 	if err != nil {
 		h.accountProblem(c, err)
 		return
@@ -134,7 +134,7 @@ func (h HTTP) listTokens(all bool) gin.HandlerFunc {
 		if all {
 			owner = ""
 		}
-		tokens, err := h.Accounts.Tokens(c.Request.Context(), owner)
+		tokens, err := h.APITokens.Tokens(c.Request.Context(), owner)
 		if err != nil {
 			h.accountProblem(c, err)
 			return
@@ -155,7 +155,7 @@ func (h HTTP) issueServiceToken(c *gin.Context) {
 		problem(c, http.StatusBadRequest, "invalid_request", "invalid account name")
 		return
 	}
-	u, err := h.Accounts.Get(c.Request.Context(), uri.Name)
+	u, err := h.Directory.Get(c.Request.Context(), uri.Name)
 	if err != nil {
 		h.accountProblem(c, err)
 		return
@@ -176,7 +176,7 @@ func (h HTTP) issueAccountToken(c *gin.Context, owner string) {
 	if !h.accountAudit(c, "token_issue", owner+"/"+body.Name) {
 		return
 	}
-	t, secret, err := h.Accounts.IssueToken(c.Request.Context(), owner, body.Name,
+	t, secret, err := h.APITokens.IssueToken(c.Request.Context(), owner, body.Name,
 		time.Duration(body.TTLDays)*24*time.Hour)
 	if err != nil {
 		h.accountProblem(c, err)
@@ -199,7 +199,7 @@ func (h HTTP) revokeToken(everyone bool) gin.HandlerFunc {
 		if !h.accountAudit(c, "token_revoke", uri.ID) {
 			return
 		}
-		t, err := h.Accounts.RevokeToken(c.Request.Context(), uri.ID, owner)
+		t, err := h.APITokens.RevokeToken(c.Request.Context(), uri.ID, owner)
 		if err != nil {
 			h.accountProblem(c, err)
 			return
@@ -222,7 +222,7 @@ func (h HTTP) deleteToken(everyone bool) gin.HandlerFunc {
 		if !h.accountAudit(c, "token_delete", uri.ID) {
 			return
 		}
-		if err := h.Accounts.DeleteToken(c.Request.Context(), uri.ID, owner); err != nil {
+		if err := h.APITokens.DeleteToken(c.Request.Context(), uri.ID, owner); err != nil {
 			h.accountProblem(c, err)
 			return
 		}
@@ -243,7 +243,7 @@ func (h HTTP) deleteUser(c *gin.Context) {
 	if !h.accountAudit(c, "account_delete", uri.Name) {
 		return
 	}
-	if err := h.Accounts.Delete(c.Request.Context(), uri.Name); err != nil {
+	if err := h.Directory.Delete(c.Request.Context(), uri.Name); err != nil {
 		h.accountProblem(c, err)
 		return
 	}
@@ -251,7 +251,7 @@ func (h HTTP) deleteUser(c *gin.Context) {
 }
 
 func (h HTTP) listUsers(c *gin.Context) {
-	users, err := h.Accounts.List(c.Request.Context())
+	users, err := h.Directory.List(c.Request.Context())
 	if err != nil {
 		h.accountProblem(c, err)
 		return
@@ -291,7 +291,7 @@ func (h HTTP) createUser(c *gin.Context) {
 		return
 	}
 	if body.Kind == broker.AccountKindService {
-		u, err := h.Accounts.CreateService(c.Request.Context(), body.Username, body.profile(), body.Disabled)
+		u, err := h.Directory.CreateService(c.Request.Context(), body.Username, body.profile(), body.Disabled)
 		if err != nil {
 			h.accountProblem(c, err)
 			return
@@ -299,13 +299,13 @@ func (h HTTP) createUser(c *gin.Context) {
 		c.JSON(http.StatusCreated, gin.H{"user": u})
 		return
 	}
-	u, temp, err := h.Accounts.Create(c.Request.Context(), body.Username, body.profile())
+	u, temp, err := h.Directory.Create(c.Request.Context(), body.Username, body.profile())
 	if err != nil {
 		h.accountProblem(c, err)
 		return
 	}
 	if body.Disabled {
-		u, err = h.Accounts.Update(c.Request.Context(), u.Username, u.AccountProfile, true)
+		u, err = h.Directory.Update(c.Request.Context(), u.Username, u.AccountProfile, true)
 		if err != nil {
 			h.accountProblem(c, err)
 			return
@@ -339,7 +339,7 @@ func (h HTTP) updateUser(c *gin.Context) {
 		return
 	}
 	if body.Kind != "" {
-		u, err := h.Accounts.Get(c.Request.Context(), uri.Name)
+		u, err := h.Directory.Get(c.Request.Context(), uri.Name)
 		if err != nil {
 			h.accountProblem(c, err)
 			return
@@ -349,7 +349,7 @@ func (h HTTP) updateUser(c *gin.Context) {
 			return
 		}
 	}
-	u, err := h.Accounts.Update(c.Request.Context(), uri.Name, body.profile(), body.Disabled)
+	u, err := h.Directory.Update(c.Request.Context(), uri.Name, body.profile(), body.Disabled)
 	if err != nil {
 		h.accountProblem(c, err)
 		return
@@ -362,7 +362,7 @@ func (h HTTP) resetPassword(c *gin.Context) {
 	if !ok {
 		return
 	}
-	temp, err := h.Accounts.ResetPassword(c.Request.Context(), name)
+	temp, err := h.Directory.ResetPassword(c.Request.Context(), name)
 	if err != nil {
 		h.accountProblem(c, err)
 		return
@@ -375,7 +375,7 @@ func (h HTTP) resetTOTP(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := h.Accounts.ResetTOTP(c.Request.Context(), name); err != nil {
+	if err := h.Security.ResetTOTP(c.Request.Context(), name); err != nil {
 		h.accountProblem(c, err)
 		return
 	}
@@ -401,7 +401,7 @@ func (h HTTP) confirmReset(c *gin.Context, action string) (string, bool) {
 		return "", false
 	}
 	var body ResetRequest
-	if err := c.ShouldBindJSON(&body); err != nil {
+	if err := c.ShouldBindWith(&body, strictJSON{}); err != nil {
 		problemTOTPInvalid(c, http.StatusForbidden)
 		return "", false
 	}

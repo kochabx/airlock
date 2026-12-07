@@ -2,6 +2,7 @@ package egress
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hkdf"
 	"crypto/hmac"
@@ -9,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"regexp"
 	"strconv"
@@ -44,7 +46,7 @@ func sensitiveKey(key string, fields []string) bool {
 			return true
 		}
 	}
-	normalized := strings.ToLower(strings.NewReplacer("_", "", "-", "", ".", "").Replace(key))
+	normalized := normalizeKey(key)
 	for _, word := range sensitiveKeys {
 		if strings.Contains(normalized, word) {
 			return true
@@ -102,13 +104,20 @@ func (s *scrubber) value(v any) any {
 			v[key] = s.value(item)
 		}
 		return v
+	case map[any]any:
+		// YAML documents with non-string keys decode to map[any]any.
+		converted := make(map[string]any, len(v))
+		for key, item := range v {
+			converted[fmt.Sprint(key)] = item
+		}
+		return s.value(converted)
 	case []any:
 		for i, item := range v {
 			v[i] = s.value(item)
 		}
 		return v
 	case string:
-		return s.text(v)
+		return s.text(sanitize(v))
 	}
 	return v
 }
@@ -132,15 +141,20 @@ func (s *scrubber) document(input string) string {
 			return out
 		}
 	}
+	if !strings.Contains(input, "=") {
+		return s.text(input)
+	}
 	lines := strings.Split(input, "\n")
 	for i, line := range lines {
-		lines[i] = logfmtPair.ReplaceAllStringFunc(line, func(pair string) string {
-			m := logfmtPair.FindStringSubmatch(pair)
+		if !strings.Contains(line, "=") {
+			continue
+		}
+		lines[i] = replaceSubmatches(logfmtPair, line, func(m []string) string {
 			if sensitiveKey(m[2], s.fields) {
 				s.count++
 				return m[1] + m[2] + "=" + redacted
 			}
-			return pair
+			return m[0]
 		})
 	}
 	return s.text(strings.Join(lines, "\n"))
@@ -196,11 +210,13 @@ func looksLikeYAML(text string) bool {
 
 // text runs stage 2 (content DLP) and stage 3 (pseudonymization).
 func (s *scrubber) text(value string) string {
-	for _, r := range append(rules[:len(rules):len(rules)], s.tuning.extra()...) {
-		if r.minLevel > s.level {
-			continue
+	lower := foldLower(value)
+	apply := func(r *rule) {
+		if r.minLevel > s.level || (r.pre != nil && !r.pre(value, lower)) {
+			return
 		}
-		value = r.pattern.ReplaceAllStringFunc(value, func(match string) string {
+		replaced := replaceMatches(value, r.findAll(value), r.pattern.NumSubexp(), func(groups []string) string {
+			match := groups[0]
 			if r.validate != nil && !r.validate(match) {
 				return match
 			}
@@ -208,32 +224,69 @@ func (s *scrubber) text(value string) string {
 				return s.pseudonyms.replace(r.entity, match)
 			}
 			s.count++
-			if r.keep > 0 {
-				groups := r.pattern.FindStringSubmatch(match)
-				if len(groups) > r.keep {
-					suffix := ""
-					if r.name == "dsn_password" {
-						suffix = "@"
-					}
-					return groups[r.keep] + redacted + suffix
+			if r.keep > 0 && len(groups) > r.keep {
+				suffix := ""
+				if r.name == "dsn_password" {
+					suffix = "@"
 				}
+				return groups[r.keep] + redacted + suffix
 			}
 			return redacted
 		})
+		if replaced != value {
+			value, lower = replaced, foldLower(replaced)
+		}
+	}
+	for i := range rules {
+		apply(&rules[i])
+	}
+	extra := s.tuning.extra()
+	for i := range extra {
+		apply(&extra[i])
 	}
 	threshold := 4.2
 	if s.level >= levelMaximum {
 		threshold = 3.5
 	}
-	return assignment.ReplaceAllStringFunc(value, func(match string) string {
-		groups := assignment.FindStringSubmatch(match)
+	return replaceSubmatches(assignment, value, func(groups []string) string {
 		if strings.Contains(groups[2], redacted) || entropy(groups[2]) < threshold ||
 			s.tuning.allowed(assignmentKey(groups[1])) {
-			return match
+			return groups[0]
 		}
 		s.count++
 		return groups[1] + redacted
 	})
+}
+
+// replaceSubmatches replaces every match of re in s with replace(groups),
+// finding matches and their groups in one pass. Unmatched groups are "".
+// It returns s itself when nothing matched.
+func replaceSubmatches(re *regexp.Regexp, s string, replace func(groups []string) string) string {
+	return replaceMatches(s, re.FindAllStringSubmatchIndex(s, -1), re.NumSubexp(), replace)
+}
+
+// replaceMatches replaces the given submatch offsets of s.
+func replaceMatches(s string, matches [][]int, subexps int, replace func(groups []string) string) string {
+	if len(matches) == 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	groups := make([]string, subexps+1)
+	last := 0
+	for _, m := range matches {
+		for i := range groups {
+			groups[i] = ""
+			if m[2*i] >= 0 {
+				groups[i] = s[m[2*i]:m[2*i+1]]
+			}
+		}
+		b.WriteString(s[last:m[0]])
+		b.WriteString(replace(groups))
+		last = m[1]
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }
 
 // assignmentKey extracts the field name from an assignment prefix such as
@@ -246,24 +299,23 @@ func assignmentKey(prefix string) string {
 	return key
 }
 
-// SaltStore holds the per-session secret used for pseudonyms. Salts are
-// destroyed when a session ends or expires, which breaks the mapping.
-type SaltStore interface {
-	Salt(ctx context.Context, session string) ([]byte, error)
-	Forget(ctx context.Context, session string) error
-}
-
-// MemorySalts is a process-local SaltStore.
+// MemorySalts is a process-local SaltStore. It holds at most MaxSessions
+// salts (evicting the one closest to expiry), sweeps expired salts at most
+// once a minute and wipes every salt it drops.
 type MemorySalts struct {
-	TTL   time.Duration
-	mu    sync.Mutex
-	salts map[string]memorySalt
+	TTL         time.Duration
+	MaxSessions int // default 10000
+	mu          sync.Mutex
+	salts       map[string]memorySalt
+	swept       time.Time
 }
 
 type memorySalt struct {
 	value   []byte
 	expires time.Time
 }
+
+const saltSweepEvery = time.Minute
 
 func (m *MemorySalts) Salt(_ context.Context, session string) ([]byte, error) {
 	m.mu.Lock()
@@ -272,17 +324,33 @@ func (m *MemorySalts) Salt(_ context.Context, session string) ([]byte, error) {
 	if m.salts == nil {
 		m.salts = map[string]memorySalt{}
 	}
-	for id, salt := range m.salts {
-		if now.After(salt.expires) {
-			delete(m.salts, id)
-		}
-	}
 	ttl := m.TTL
 	if ttl <= 0 {
 		ttl = time.Hour
 	}
 	salt, ok := m.salts[session]
+	if ok && now.After(salt.expires) {
+		m.drop(session)
+		ok = false
+	}
 	if !ok {
+		if now.Sub(m.swept) >= saltSweepEvery {
+			m.swept = now
+			for id, s := range m.salts {
+				if now.After(s.expires) {
+					m.drop(id)
+				}
+			}
+		}
+		if limit := cmp.Or(m.MaxSessions, 10000); len(m.salts) >= limit {
+			oldest, at := "", time.Time{}
+			for id, s := range m.salts {
+				if oldest == "" || s.expires.Before(at) {
+					oldest, at = id, s.expires
+				}
+			}
+			m.drop(oldest)
+		}
 		salt.value = make([]byte, 32)
 		if _, err := rand.Read(salt.value); err != nil {
 			return nil, err
@@ -293,10 +361,18 @@ func (m *MemorySalts) Salt(_ context.Context, session string) ([]byte, error) {
 	return salt.value, nil
 }
 
+// drop forgets a salt and overwrites its bytes.
+func (m *MemorySalts) drop(session string) {
+	if s, ok := m.salts[session]; ok {
+		clear(s.value)
+		delete(m.salts, session)
+	}
+}
+
 func (m *MemorySalts) Forget(_ context.Context, session string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.salts, session)
+	m.drop(session)
 	return nil
 }
 

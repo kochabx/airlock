@@ -1,0 +1,212 @@
+// Response shapes of the management API (camelCase DTOs).
+
+export type Role = "admin" | "approver" | "jit-approver" | "break-glass";
+
+export interface Me {
+  username: string;
+  subject: string;
+  source: string;
+  method?: string;
+  stage: "active" | "pending";
+  roles?: string[];
+  next?: "change_password" | "enroll_totp" | "totp";
+}
+
+export interface Approval {
+  subject: string;
+  at: string;
+}
+
+export interface Plan {
+  id: string;
+  state: PlanState;
+  tool: string;
+  owner?: string;
+  impact?: string;
+  traceId?: string;
+  created: string;
+  expires: string;
+  quorum?: number;
+  approverRoles?: string[];
+  approvals?: Approval[];
+  dryRun?: string;
+  breakGlass?: boolean;
+  breakGlassReason?: string;
+  executionId?: string;
+  policyVersion?: string;
+  [key: string]: unknown;
+}
+
+export type PlanState = "planned" | "approved" | "executing" | "unknown" | "succeeded" | "failed" | "rejected" | "expired";
+
+export interface Grant {
+  id: string;
+  state: string;
+  subject: string;
+  environment: string;
+  namespaces?: string[];
+  upstreams?: string[];
+  ttlSeconds: number;
+  reason: string;
+  requestedBy: string;
+  approvedBy?: string;
+  revokedBy?: string;
+  created: string;
+  expires: string;
+}
+
+export interface GrantOptions {
+  subject: string;
+  environments: string[];
+  upstreams: string[];
+  kubernetes?: { namespaces: string[]; open: boolean };
+  maxTtlSeconds: number;
+}
+
+export interface ReviewRule {
+  index: number;
+  name?: string;
+  access: "read" | "write" | "deny";
+  approval?: boolean;
+  exposed: string;
+}
+
+export interface ToolReview {
+  id: string;
+  upstream: string;
+  tool: string;
+  sha256: string;
+  state: "pending" | "approved" | "rejected" | "superseded";
+  descriptor: Record<string, unknown>;
+  signals?: string[];
+  rule?: ReviewRule;
+  discovered: string;
+  decided?: string;
+  decidedBy?: string;
+}
+
+export interface ReviewBatch {
+  approved: string[];
+  failed?: Record<string, string>;
+  live?: boolean;
+}
+
+export interface StderrLine {
+  time: string;
+  line: string;
+  seq?: number;
+}
+
+export interface UpstreamStatus {
+  name: string;
+  transport: string;
+  healthy: boolean;
+  error?: string;
+  circuit?: string;
+  driftPaused?: boolean;
+  pins?: number;
+  stderr?: { lines?: StderrLine[]; dropped?: number; truncated?: number };
+}
+
+export interface GatewayStatus {
+  configVersion?: string;
+  policyVersion?: string;
+  loaded?: string;
+  upstreams?: UpstreamStatus[];
+}
+
+export interface AuditEvent {
+  time: string;
+  trace_id?: string;
+  principal?: string;
+  tool?: string;
+  decision?: string;
+  result?: string;
+  reason?: string;
+  plan_id?: string;
+  [key: string]: unknown;
+}
+
+export interface Account {
+  username: string;
+  source: string;
+  roles?: string[];
+  environments?: string[];
+  namespaces?: string[];
+}
+
+export interface User extends Account {
+  kind: "user" | "service";
+  tenant?: string;
+  larkOpenId?: string;
+  disabled?: boolean;
+  totpEnrolled?: boolean;
+}
+
+export interface UserOptions {
+  roles?: string[];
+  environments?: string[];
+  namespaces?: string[];
+  staffRoles?: string[];
+}
+
+export interface APIToken {
+  id: string;
+  name: string;
+  owner?: string;
+  created: string;
+  expires?: string;
+  lastUsed?: string;
+  revoked?: string;
+}
+
+export interface Snapshot {
+  upstreams?: { name: string; transport: string; endpoint?: string; command?: string }[];
+  exports?: {
+    name: string;
+    upstream: string;
+    access: string;
+    roles?: string[];
+    paramLocks?: Record<string, unknown>;
+    paramLockMode?: string;
+  }[];
+  plugins?: { name: string; kind: string; enabled: boolean }[];
+}
+
+export type RegistryProtocol = "http" | "stdio" | "openapi";
+
+export interface RegistryTool {
+  name: string;
+  description: string;
+  upstream: string;
+  protocol: RegistryProtocol;
+  access: "read" | "write";
+  scope: string;
+  impact?: string;
+  approval: boolean;
+  roles: string[];
+  team?: string;
+  category?: string;
+  inputSchema?: Record<string, unknown>;
+  available: boolean;
+}
+
+export interface RegistryTemplate {
+  id: string;
+  title: string;
+  category?: string;
+  protocol: RegistryProtocol;
+  risk: "low" | "medium" | "high" | "critical";
+  team?: string;
+  description?: string;
+  docs?: string;
+  credentials: string[];
+  upstreamSnippet: string;
+  exportsSnippet?: string;
+  policy?: string;
+}
+
+export interface RegistryView {
+  tools: RegistryTool[];
+  templates: RegistryTemplate[];
+}

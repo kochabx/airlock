@@ -7,7 +7,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -19,7 +21,8 @@ import (
 func checkConfig(cfg *Config) error {
 	for _, step := range []func(*Config) error{
 		checkAudit, checkPlugins, checkUpstreams, checkRules, checkAccounts,
-		checkListeners, checkStdio, checkOIDC, checkAgent, checkApproval, checkSecrets, checkStorage,
+		checkListeners, checkStdio, checkOIDC, checkAgent, checkApproval, checkSecrets, checkStorage, checkDev, checkAuthorizationServer,
+		checkA2A, checkLLM,
 	} {
 		if err := step(cfg); err != nil {
 			return err
@@ -35,8 +38,23 @@ func checkAudit(cfg *Config) error {
 	if cfg.Audit.ForensicsFile != "" && cfg.Audit.ForensicsPublicKeyFile == "" {
 		return fmt.Errorf("forensicsFile requires forensicsPublicKeyFile")
 	}
+	// UDP drops messages without telling anyone: it cannot back a
+	// fail-closed audit trail.
+	if strings.HasPrefix(cfg.Audit.Syslog, "udp://") && cfg.Audit.Failure != "warn" {
+		return fmt.Errorf("audit.syslog over udp cannot guarantee delivery; use tcp:// or set audit.failure: warn")
+	}
+	if c := cfg.Audit.ClickHouse; c != nil {
+		if u, err := url.Parse(c.URL); err != nil || !secureURL(u) {
+			return fmt.Errorf("audit.clickhouse.url must be https (http only for localhost)")
+		}
+		if !clickHouseTable.MatchString(c.Table) {
+			return fmt.Errorf("audit.clickhouse.table %q is not a plain [database.]table name", c.Table)
+		}
+	}
 	return nil
 }
+
+var clickHouseTable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}(\.[A-Za-z_][A-Za-z0-9_]{0,63})?$`)
 
 func checkPlugins(cfg *Config) error {
 	if cfg.Plugins.RequireSignature && cfg.Plugins.PublicKeyFile == "" {
@@ -68,6 +86,12 @@ func checkRules(cfg *Config) error {
 		if err := rule.checkRoute(); err != nil {
 			return fmt.Errorf("rule %d: %w", i+1, err)
 		}
+		// A malformed glob would silently match nothing.
+		for _, pattern := range slices.Concat(rule.Match, rule.Exclude) {
+			if _, err := path.Match(pattern, ""); err != nil {
+				return fmt.Errorf("rule %d: invalid pattern %q: %w", i+1, pattern, err)
+			}
+		}
 	}
 	return nil
 }
@@ -83,7 +107,31 @@ func checkAccounts(cfg *Config) error {
 	return nil
 }
 
+// checkDev keeps development conveniences on one developer's machine: no
+// shared storage, and every listener bound to loopback.
+func checkDev(cfg *Config) error {
+	if cfg.Dev == nil {
+		return nil
+	}
+	if cfg.Storage.Mode == StoragePostgres {
+		return fmt.Errorf("dev is for one local gateway; it cannot be used with postgres storage")
+	}
+	for _, addr := range []string{cfg.Listen, cfg.AdminListen} {
+		if addr == "" {
+			continue
+		}
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil || !Loopback(host) {
+			return fmt.Errorf("dev needs listen addresses on loopback, got %q", addr)
+		}
+	}
+	return nil
+}
+
 func checkListeners(cfg *Config) error {
+	if cfg.Metrics != nil && cfg.Listen != "" && SameSocket(cfg.Metrics.Listen, cfg.Listen) {
+		return fmt.Errorf("metrics.listen %q must differ from listen %q", cfg.Metrics.Listen, cfg.Listen)
+	}
 	if cfg.AdminListen == "" {
 		return nil
 	}
@@ -178,8 +226,21 @@ func checkApproval(cfg *Config) error {
 }
 
 func checkSecrets(cfg *Config) error {
-	if v := cfg.Secrets.Vault; v != nil && v.Token.IsZero() {
-		return fmt.Errorf("secrets.vault.token is required")
+	if v := cfg.Secrets.Vault; v != nil {
+		if v.Token.IsZero() {
+			return fmt.Errorf("secrets.vault.token is required")
+		}
+		if u, err := url.Parse(v.Address); err != nil || !secureURL(u) || u.Host == "" {
+			return fmt.Errorf("secrets.vault.address must be https (http only for localhost)")
+		}
+	}
+	// Tool credentials may not read the gateway's own secrets.
+	reserved := cfg.SecretEnvNames()
+	for _, alias := range slices.Sorted(maps.Keys(cfg.Secrets.Env)) {
+		name := cfg.Secrets.Env[alias]
+		if name == "" || slices.Contains(reserved, name) || ReservedEnv(name) {
+			return fmt.Errorf("secrets.env.%s: %q is reserved for the gateway's own credentials", alias, name)
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Secrets.OAuth)) {
 		o := cfg.Secrets.OAuth[name]
@@ -232,6 +293,82 @@ func checkStorage(cfg *Config) error {
 	return nil
 }
 
+// checkAuthorizationServer keeps the built-in OAuth server's URLs plain
+// origins and away from configurations it cannot serve.
+func checkAuthorizationServer(cfg *Config) error {
+	a := cfg.AuthorizationServer
+	if a == nil {
+		return nil
+	}
+	for name, raw := range map[string]string{"issuer": a.Issuer, "consoleUrl": a.ConsoleURL} {
+		if raw == "" {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err != nil || !secureURL(u) || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Trim(u.Path, "/") != "" {
+			return fmt.Errorf("authorizationServer.%s must be an https origin (or http on loopback) without a path", name)
+		}
+	}
+	switch {
+	case a.SigningKey.IsZero():
+		return errors.New("authorizationServer.signingKey is required (32 bytes, base64 or hex)")
+	case cfg.Listen == "":
+		return errors.New("authorizationServer needs HTTP mode (listen)")
+	case cfg.Storage.Mode == StorageMemory:
+		return errors.New("authorizationServer keeps clients and tokens in the database: use storage.mode sqlite or postgres")
+	case cfg.OIDC != nil && cfg.OIDC.Resource != "":
+		return errors.New("oidc.resource and authorizationServer both publish /mcp's authorization server: keep one")
+	case cfg.AdminListen != "" && a.ConsoleURL == "":
+		return errors.New("authorizationServer.consoleUrl is required with adminListen: consent happens in the console")
+	}
+	for _, r := range a.RedirectURIs {
+		u, err := url.Parse(r)
+		insecure := u != nil && (u.Scheme == "http" && !Loopback(u.Hostname()) || u.Scheme == "javascript" || u.Scheme == "data")
+		if err != nil || u.Scheme == "" || u.Fragment != "" || insecure {
+			return fmt.Errorf("authorizationServer.redirectUris: %q is not an allowed redirect URI", r)
+		}
+	}
+	return nil
+}
+
+// checkOpenAPI resolves the document path and checks what can be checked
+// without reading it; the connector checks the rest against the document.
+func checkOpenAPI(base, name string, o *OpenAPI) error {
+	if o == nil {
+		return nil
+	}
+	o.SpecFile = relative(base, o.SpecFile)
+	names := map[string]bool{}
+	for _, op := range o.Operations {
+		if method, path, ok := strings.Cut(op.ID, " "); ok {
+			methods := []string{"GET", "PUT", "POST", "DELETE", "PATCH", "HEAD", "OPTIONS"}
+			if !slices.Contains(methods, method) || !strings.HasPrefix(path, "/") {
+				return fmt.Errorf("upstream %q: operation %q must be an operationId or \"METHOD /path\"", name, op.ID)
+			}
+			if op.ReadOnly && method != "GET" && method != "HEAD" {
+				return fmt.Errorf("upstream %q: operation %q: only GET and HEAD can be readOnly", name, op.ID)
+			}
+			if op.Name == "" {
+				return fmt.Errorf("upstream %q: operation %q needs a name", name, op.ID)
+			}
+		}
+		key := op.Name
+		if key == "" {
+			key = op.ID
+		}
+		if names[key] {
+			return fmt.Errorf("upstream %q: tool %q is declared twice", name, key)
+		}
+		names[key] = true
+	}
+	return nil
+}
+
+// ReservedEnv reports gateway variables a tool secret may never read.
+func ReservedEnv(name string) bool {
+	return strings.HasPrefix(name, "AIRLOCK_") && !strings.HasPrefix(name, "AIRLOCK_TOOL_")
+}
+
 // secureURL reports whether u is https, or http to this machine.
 func secureURL(u *url.URL) bool {
 	return u.Scheme == "https" || u.Scheme == "http" && Loopback(u.Hostname())
@@ -252,6 +389,9 @@ func checkUpstream(base, name string, source *Upstream, defaults *TLS) error {
 			return fmt.Errorf("upstream %q command must be absolute", name)
 		}
 		return nil
+	}
+	if err := checkOpenAPI(base, name, source.OpenAPI); err != nil {
+		return err
 	}
 	if (source.CertFile == "") != (source.KeyFile == "") {
 		return fmt.Errorf("upstream %q certFile and keyFile must be set together", name)
@@ -301,4 +441,63 @@ func Loopback(host string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+func checkTLSPaths(base, label string, t *TLS) error {
+	if t == nil {
+		return nil
+	}
+	if (t.CertFile == "") != (t.KeyFile == "") {
+		return fmt.Errorf("%s: certFile and keyFile must be set together", label)
+	}
+	for _, field := range []*string{&t.CAFile, &t.CertFile, &t.KeyFile} {
+		if *field != "" {
+			*field = relative(base, *field)
+		}
+	}
+	return nil
+}
+
+func checkA2A(cfg *Config) error {
+	if cfg.A2A == nil || !cfg.A2A.Enabled {
+		return nil
+	}
+	base := filepath.Dir(cfg.Path)
+	for _, name := range slices.Sorted(maps.Keys(cfg.A2A.Agents)) {
+		agent := cfg.A2A.Agents[name]
+		u, err := url.Parse(agent.Endpoint)
+		if err != nil || !secureURL(u) {
+			return fmt.Errorf("a2a.agents.%s.endpoint must be https (http only for localhost)", name)
+		}
+		if err := checkTLSPaths(base, "a2a.agents."+name+".tls", agent.TLS); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkLLM(cfg *Config) error {
+	if cfg.LLM == nil || !cfg.LLM.Enabled {
+		return nil
+	}
+	base := filepath.Dir(cfg.Path)
+	for _, name := range slices.Sorted(maps.Keys(cfg.LLM.Providers)) {
+		prov := cfg.LLM.Providers[name]
+		u, err := url.Parse(prov.BaseURL)
+		if err != nil || !secureURL(u) {
+			return fmt.Errorf("llm.providers.%s.baseUrl must be https (http only for localhost)", name)
+		}
+		if err := checkTLSPaths(base, "llm.providers."+name+".tls", prov.TLS); err != nil {
+			return err
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.LLM.Routes)) {
+		route := cfg.LLM.Routes[name]
+		for i, target := range route.Targets {
+			if _, ok := cfg.LLM.Providers[target.Provider]; !ok {
+				return fmt.Errorf("llm.routes.%s.targets[%d] references unknown provider %q", name, i, target.Provider)
+			}
+		}
+	}
+	return nil
 }

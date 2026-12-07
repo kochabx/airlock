@@ -1,4 +1,4 @@
-package storage
+package redisstore
 
 import (
 	"context"
@@ -9,15 +9,15 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// RedisSalts shares pseudonym salts between gateway replicas. The first
+// Salts shares pseudonym salts between gateway replicas. The first
 // replica to see a session creates its salt; the others read the same one.
-type RedisSalts struct {
+type Salts struct {
 	Client *redis.Client
 	Prefix string
 	TTL    time.Duration
 }
 
-func (r RedisSalts) Salt(ctx context.Context, session string) ([]byte, error) {
+func (r Salts) Salt(ctx context.Context, session string) ([]byte, error) {
 	key := r.Prefix + "salt:" + session
 	ttl := r.TTL
 	if ttl <= 0 {
@@ -40,6 +40,6 @@ func (r RedisSalts) Salt(ctx context.Context, session string) ([]byte, error) {
 	return salt, nil
 }
 
-func (r RedisSalts) Forget(ctx context.Context, session string) error {
+func (r Salts) Forget(ctx context.Context, session string) error {
 	return r.Client.Del(ctx, r.Prefix+"salt:"+session).Err()
 }

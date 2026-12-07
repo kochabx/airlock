@@ -1,4 +1,4 @@
-package storage
+package reviews
 
 import (
 	"context"
@@ -7,25 +7,27 @@ import (
 )
 
 // BeginScan allocates an upstream-local sequence before the first page is read.
-func (s *ReviewStore) BeginScan(ctx context.Context, upstream string) (int64, error) {
+func (s *Store) BeginScan(ctx context.Context, upstream string) (int64, error) {
 	var seq int64
 	err := s.db.QueryRowContext(ctx, s.db.Rebind(`INSERT INTO airlock_discovery(upstream,issued,committed) VALUES ($1,1,0)
  ON CONFLICT(upstream) DO UPDATE SET issued=airlock_discovery.issued+1 RETURNING issued`), upstream).Scan(&seq)
 	return seq, err
 }
 
-// CommitScan publishes a complete, rule-filtered snapshot and its review records atomically.
-func (s *ReviewStore) CommitScan(
+// CommitScan publishes a complete, rule-filtered snapshot and its review
+// records atomically. It returns how many descriptors were new; approve
+// (nil: none) accepts some of them at once, and approved counts those.
+func (s *Store) CommitScan(
 	ctx context.Context,
 	upstream string,
 	seq int64,
 	tools []broker.Descriptor,
 	signals func(broker.Descriptor) []string,
-	autoApprove bool,
-) (int, error) {
+	approve func(broker.Descriptor) bool,
+) (added, approved int, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	res, err := tx.ExecContext(
@@ -37,39 +39,40 @@ func (s *ReviewStore) CommitScan(
 		seq,
 	)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	n, err := res.RowsAffected()
 	if err != nil || n == 0 {
-		return 0, err
+		return 0, 0, err
 	}
 	if _, err = tx.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_current_tools WHERE upstream=$1`), upstream); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	count := 0
 	for _, d := range tools {
-		added, err := s.record(ctx, tx, upstream, d, signals(d), true)
+		fresh, err := s.record(ctx, tx, upstream, d, signals(d), true)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
-		if !added {
+		if !fresh {
 			continue
 		}
-		count++
-		if autoApprove {
-			var id string
-			err = tx.QueryRowContext(ctx, s.db.Rebind(`SELECT r.id FROM airlock_tool_reviews r JOIN airlock_current_tools c ON r.upstream=c.upstream AND r.tool=c.tool AND r.sha256=c.sha256 WHERE c.upstream=$1 AND c.tool=$2`), upstream, d.Name).
-				Scan(&id)
-			if err != nil {
-				return 0, err
-			}
-			if _, err = s.decideTx(ctx, tx, id, "development-mode", ReviewApproved, ReviewPending); err != nil {
-				return 0, err
-			}
+		added++
+		if approve == nil || !approve(d) {
+			continue
 		}
+		var id string
+		err = tx.QueryRowContext(ctx, s.db.Rebind(`SELECT r.id FROM airlock_tool_reviews r JOIN airlock_current_tools c ON r.upstream=c.upstream AND r.tool=c.tool AND r.sha256=c.sha256 WHERE c.upstream=$1 AND c.tool=$2`), upstream, d.Name).
+			Scan(&id)
+		if err != nil {
+			return 0, 0, err
+		}
+		if _, err = s.decideTx(ctx, tx, id, "development-mode", broker.ReviewApproved, broker.ReviewPending); err != nil {
+			return 0, 0, err
+		}
+		approved++
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	return count, nil
+	return added, approved, nil
 }

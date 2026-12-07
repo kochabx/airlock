@@ -1,7 +1,9 @@
 package app
 
 import (
-	"airlock/internal/storage"
+	"airlock/internal/broker"
+	"airlock/internal/broker/plans"
+	"airlock/internal/storage/planstore"
 	"airlock/internal/storage/redisstore"
 	"airlock/internal/storage/session"
 	"path/filepath"
@@ -10,7 +12,6 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 
-	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/connector"
 	"airlock/internal/controlplane"
@@ -23,7 +24,7 @@ import (
 // reviews and audit events in one SQLite file and counters in memory.
 func TestLocalStorageSurvivesRestart(t *testing.T) {
 	cfg := controlplane.Storage{Mode: controlplane.StorageSQLite, Path: filepath.Join(t.TempDir(), "state", "airlock.db")}
-	b, err := storage.Open(t.Context(), cfg, storage.Options{})
+	b, err := OpenStores(t.Context(), cfg, StoreOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,13 +34,13 @@ func TestLocalStorageSurvivesRestart(t *testing.T) {
 	if _, ok := b.Limiter.(*connector.LocalLimiter); !ok {
 		t.Fatalf("local limiter = %T", b.Limiter)
 	}
-	if _, ok := b.Sessions.(*session.MemorySessions); !ok {
+	if _, ok := b.Sessions.(*session.Memory); !ok {
 		t.Fatalf("local sessions = %T", b.Sessions)
 	}
 	if _, ok := b.Salts(0).(*egress.MemorySalts); !ok {
 		t.Fatal("local salts are not in memory")
 	}
-	plan, err := b.Plans.Create(t.Context(), approval.Plan{ID: "p1", Tool: "k8s.scale", Expires: time.Now().Add(time.Hour)})
+	plan, err := b.Plans.Create(t.Context(), plans.Plan{ID: "p1", Tool: "k8s.scale", Expires: time.Now().Add(time.Hour)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +54,7 @@ func TestLocalStorageSurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	b, err = storage.Open(t.Context(), cfg, storage.Options{})
+	b, err = OpenStores(t.Context(), cfg, StoreOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +65,7 @@ func TestLocalStorageSurvivesRestart(t *testing.T) {
 	if u, err := b.Accounts.Get(t.Context(), "alice"); err != nil || u.Username != "alice" {
 		t.Fatalf("account lost on restart: %+v %v", u, err)
 	}
-	if events, err := b.Audit.Search(t.Context(), audit.Query{TraceID: "t1"}); err != nil || len(events) != 1 {
+	if events, err := b.Audit.Search(t.Context(), broker.AuditQuery{TraceID: "t1"}); err != nil || len(events) != 1 {
 		t.Fatalf("audit lost on restart: %d events, %v", len(events), err)
 	}
 }
@@ -72,7 +73,7 @@ func TestLocalStorageSurvivesRestart(t *testing.T) {
 // TestMemoryStorageHasNoAccounts: development mode keeps nothing and has no
 // users, but still reviews tools (in memory) so rules can expand.
 func TestMemoryStorageHasNoAccounts(t *testing.T) {
-	b, err := storage.Open(t.Context(), controlplane.Storage{Mode: controlplane.StorageMemory}, storage.Options{})
+	b, err := OpenStores(t.Context(), controlplane.Storage{Mode: controlplane.StorageMemory}, StoreOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +81,7 @@ func TestMemoryStorageHasNoAccounts(t *testing.T) {
 	if b.Accounts != nil || b.Reviews == nil {
 		t.Fatalf("memory backend: accounts %v reviews %v", b.Accounts, b.Reviews)
 	}
-	if _, ok := b.Plans.(*approval.Memory); !ok {
+	if _, ok := b.Plans.(*planstore.Memory); !ok {
 		t.Fatalf("memory plans = %T", b.Plans)
 	}
 }
@@ -95,7 +96,7 @@ func TestSharedStorageUsesRedis(t *testing.T) {
 	defer db.Close()
 	server := miniredis.RunT(t)
 	cfg := controlplane.Storage{Mode: controlplane.StoragePostgres, Redis: &controlplane.Redis{Address: server.Addr()}}
-	b, err := storage.Open(t.Context(), cfg, storage.Options{DB: db})
+	b, err := OpenStores(t.Context(), cfg, StoreOptions{DB: db})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,13 +104,13 @@ func TestSharedStorageUsesRedis(t *testing.T) {
 		t.Fatal("shared backend has no Redis")
 	}
 	for name, ok := range map[string]bool{
-		"limiter":  isType[redisstore.RedisLimiter](b.Limiter),
-		"counter":  isType[redisstore.RedisCounter](b.Counter),
-		"drift":    isType[storage.RedisDrift](b.Drift),
-		"replay":   isType[redisstore.RedisReplay](b.Replay),
-		"loop":     isType[redisstore.RedisLoopTraces](b.LoopTraces),
-		"sessions": isType[session.RedisSessions](b.Sessions),
-		"salts":    isType[storage.RedisSalts](b.Salts(0)),
+		"limiter":  isType[redisstore.Limiter](b.Limiter),
+		"counter":  isType[redisstore.Counter](b.Counter),
+		"drift":    isType[redisstore.Drift](b.Drift),
+		"replay":   isType[redisstore.Replay](b.Replay),
+		"loop":     isType[redisstore.LoopTraces](b.LoopTraces),
+		"sessions": isType[session.Redis](b.Sessions),
+		"salts":    isType[redisstore.Salts](b.Salts(0)),
 	} {
 		if !ok {
 			t.Errorf("%s is not in Redis", name)
@@ -126,7 +127,7 @@ func TestSharedStorageUsesRedis(t *testing.T) {
 	}
 
 	server.Close()
-	if _, err := storage.Open(t.Context(), cfg, storage.Options{DB: db, Timeout: 200e6}); err == nil {
+	if _, err := OpenStores(t.Context(), cfg, StoreOptions{DB: db, Timeout: 200e6}); err == nil {
 		t.Fatal("opened shared storage without Redis")
 	}
 }

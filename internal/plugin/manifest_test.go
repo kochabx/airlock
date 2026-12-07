@@ -62,7 +62,7 @@ allow if input.args.namespace == "orders"
 	if err := guards[0].Check(t.Context(), "rules.query", nil); err == nil {
 		t.Fatal("pack allowed outside its rules")
 	}
-	p.PolicySource = `package airlock.read
+	p.PolicySource = `package airlock.tenant
 allow := true`
 	if _, err := CompilePolicies(t.Context(), []Loaded{p}); err == nil {
 		t.Fatal("pack escaped its namespace")

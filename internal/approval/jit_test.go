@@ -1,6 +1,8 @@
 package approval
 
 import (
+	"airlock/internal/broker/plans"
+	"airlock/internal/storage/planstore"
 	"context"
 	"errors"
 	"path/filepath"
@@ -19,12 +21,12 @@ func jitCall(subject, env, namespace string) *broker.Call {
 	}
 }
 
-func grantStores(t *testing.T) map[string]GrantStore {
+func grantStores(t *testing.T) map[string]plans.GrantStore {
 	sqlite, err := openTestSQL(t, "sqlite", filepath.Join(t.TempDir(), "plans.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := map[string]GrantStore{"memory": NewMemory(), "sqlite": sqlite}
+	out := map[string]plans.GrantStore{"memory": planstore.NewMemory(), "sqlite": sqlite}
 	if pg, ok := postgresPair(t); ok {
 		out["postgres"] = pg[0]
 	}
@@ -79,7 +81,7 @@ func TestJITWindowLifecycle(t *testing.T) {
 				t.Fatalf("wrong TOTP: %v", err)
 			}
 			self, _ := desk.RequestGrant(t.Context(), request, bob)
-			if mine, _ := desk.MyGrants(t.Context(), bob); len(mine) != 1 || mine[0].(Grant).Subject != "bob" {
+			if mine, _ := desk.MyGrants(t.Context(), bob); len(mine) != 1 || mine[0].Subject != "bob" {
 				t.Fatalf("own windows: %+v", mine)
 			}
 			if err := desk.ApproveGrant(t.Context(), self, bob, TOTPCode(key, time.Now().Unix()/30-1)); !errors.Is(err, broker.ErrReviewDenied) {
@@ -123,7 +125,7 @@ func TestJITWindowLifecycle(t *testing.T) {
 				t.Fatal("window lifted a denial")
 			}
 			list, _ := desk.ListGrants(t.Context())
-			if len(list) != 2 || list[1].(Grant).State != GrantActive {
+			if len(list) != 2 || list[1].State != string(plans.GrantActive) {
 				t.Fatalf("list %+v", list)
 			}
 			if err := desk.RevokeGrant(t.Context(), id, alice); err != nil {
@@ -143,7 +145,10 @@ func TestJITWindowLifecycle(t *testing.T) {
 				t.Fatalf("withdraw own window: %v", err)
 			}
 			// An expired window ends by itself.
-			g, _ := store.UpdateGrant(t.Context(), self, func(g *Grant) error { g.State, g.Expires = GrantActive, time.Now().Add(-time.Second); return nil })
+			g, _ := store.UpdateGrant(t.Context(), self, func(g *plans.Grant) error {
+				g.State, g.Expires = plans.GrantActive, time.Now().Add(-time.Second)
+				return nil
+			})
 			if g.Covers(jitCall("bob", "production", "orders"), time.Now()) {
 				t.Fatal("expired window covers calls")
 			}
@@ -152,7 +157,7 @@ func TestJITWindowLifecycle(t *testing.T) {
 }
 
 func TestJITServerScope(t *testing.T) {
-	g := Grant{State: GrantActive, Subject: "sre-bot", Environment: "production", Upstreams: []string{"k8s-prod"}, Expires: time.Now().Add(time.Hour)}
+	g := plans.Grant{State: plans.GrantActive, Subject: "sre-bot", Environment: "production", Upstreams: []string{"k8s-prod"}, Expires: time.Now().Add(time.Hour)}
 	call := jitCall("sre-bot", "production", "")
 	if !g.Covers(call, time.Now()) {
 		t.Fatal("server scope not matched")
@@ -197,7 +202,7 @@ func TestJITRequestStaysWithinOptions(t *testing.T) {
 		"upstreams only":       {upstreamOnly, func(r *broker.GrantRequest) { r.Namespaces = nil }, true},
 		"ttl over the options": {openOptions, func(r *broker.GrantRequest) { r.Environment, r.TTLSeconds = "production", 20000 }, false},
 	} {
-		desk := GrantDesk{Store: NewMemory(), Options: c.options}
+		desk := GrantDesk{Store: planstore.NewMemory(), Options: c.options}
 		request := ok
 		c.change(&request)
 		id, err := desk.RequestGrant(t.Context(), request, dev)

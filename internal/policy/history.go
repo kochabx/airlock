@@ -23,29 +23,21 @@ import (
 // The flags stay set for the session's lifetime even after the call that set
 // them leaves the window. A caller without a lasting session (stdio, or
 // stateless HTTP without the session header) is one session per subject, so
-// dropping the header cannot shed a tainted history. The
-// record lives in this replica's memory: an agent whose requests spread over
-// replicas is judged on what each replica saw.
+// dropping the header cannot shed a tainted history. With a shared Store
+// (Redis in postgres mode) every replica sees the same history; a history
+// that cannot be read fails the call closed.
 type History struct {
+	// Store keeps the records (nil: this process, see MemoryHistory).
+	Store broker.HistoryStore
 	// Size is how many recent calls each session keeps (default 32).
 	Size int
 	// Idle drops a session after this long without calls (default 1h).
 	Idle time.Duration
-	// MaxSessions bounds memory; the stalest sessions go first (default 10000).
-	MaxSessions int
 
-	mu       sync.Mutex
-	sessions map[string]*sessionLog
+	once sync.Once
 }
 
-type sessionLog struct {
-	calls               []map[string]any
-	redacted, injection bool
-	seen                time.Time
-}
-
-func (h *History) size() int        { return cmpOr(h.Size, 32) }
-func (h *History) maxSessions() int { return cmpOr(h.MaxSessions, 10000) }
+func (h *History) size() int { return cmpOr(h.Size, 32) }
 func (h *History) idle() time.Duration {
 	if h.Idle > 0 {
 		return h.Idle
@@ -60,6 +52,15 @@ func cmpOr(v, def int) int {
 	return def
 }
 
+func (h *History) store() broker.HistoryStore {
+	h.once.Do(func() {
+		if h.Store == nil {
+			h.Store = &MemoryHistory{}
+		}
+	})
+	return h.Store
+}
+
 // Middleware attaches the session's history to the call before policy runs
 // and records the call's outcome once the inner stages return. Place it
 // right before the policy middleware, after canonicalization.
@@ -67,13 +68,39 @@ func (h *History) Middleware() broker.Middleware {
 	return func(next broker.Handler) broker.Handler {
 		return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
 			key := historyKey(call.Principal)
+			snapshot, err := h.store().Load(ctx, key)
+			if err != nil {
+				return nil, broker.Reject(broker.OutcomeError, "policy history unavailable")
+			}
 			if call.Facts == nil {
 				call.Facts = map[string]any{}
 			}
-			call.Facts["history"] = h.snapshot(key, time.Now())
+			call.Facts["history"] = facts(snapshot)
 			result, err := next(ctx, call)
-			h.record(key, call, result, err)
+			// The record must land even when the caller has gone.
+			appendErr := h.store().Append(context.WithoutCancel(ctx), key, entry(call, result, err), h.size(), h.idle())
+			if appendErr != nil && err == nil {
+				return nil, broker.Reject(broker.OutcomeError, "policy history unavailable")
+			}
 			return result, err
+		}
+	}
+}
+
+// Attach adds the session's history to the call without recording it, for
+// read-only authorization paths that must not change what policy sees next.
+func (h *History) Attach() broker.Middleware {
+	return func(next broker.Handler) broker.Handler {
+		return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
+			snapshot, err := h.store().Load(ctx, historyKey(call.Principal))
+			if err != nil {
+				return nil, broker.Reject(broker.OutcomeError, "policy history unavailable")
+			}
+			if call.Facts == nil {
+				call.Facts = map[string]any{}
+			}
+			call.Facts["history"] = facts(snapshot)
+			return next(ctx, call)
 		}
 	}
 }
@@ -82,76 +109,156 @@ func (h *History) Middleware() broker.Middleware {
 // session when the client keeps one, else per subject.
 func historyKey(p broker.Principal) string {
 	if p.EphemeralSession || p.SessionID == "" {
-		return "subject\x00" + p.Subject
+		return "subject\x00" + p.Tenant + "\x00" + p.Subject
 	}
-	return "session\x00" + p.Subject + "\x00" + p.SessionID
+	return "session\x00" + p.Tenant + "\x00" + p.Subject + "\x00" + p.SessionID
 }
 
-func (h *History) snapshot(key string, now time.Time) map[string]any {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	calls := []any{}
-	s := h.sessions[key]
-	if s == nil || now.Sub(s.seen) > h.idle() {
-		return map[string]any{"calls": calls, "redacted": false, "injection": false}
+// facts is the history as policy input.
+func facts(s broker.HistorySnapshot) map[string]any {
+	calls := make([]any, 0, len(s.Calls))
+	for _, c := range s.Calls {
+		calls = append(calls, map[string]any{"tool": c.Tool, "access": c.Access, "outcome": c.Outcome,
+			"redacted": c.Redacted, "injection": c.Injection, "time": c.Time.UTC().Format(time.RFC3339Nano)})
 	}
-	for _, c := range s.calls {
-		calls = append(calls, c)
-	}
-	return map[string]any{"calls": calls, "redacted": s.redacted, "injection": s.injection}
+	return map[string]any{"calls": calls, "redacted": s.Redacted, "injection": s.Injection}
 }
 
-func (h *History) record(key string, call *broker.Call, result *broker.Result, err error) {
+func entry(call *broker.Call, result *broker.Result, err error) broker.HistoryEntry {
 	outcome := broker.OutcomeError
 	if rejection, ok := errors.AsType[*broker.Rejection](err); ok {
 		outcome = rejection.Outcome
 	} else if err == nil && result != nil {
 		outcome = result.Outcome
 	}
-	redacted := err == nil && result != nil && result.RedactionsApplied > 0
-	injection := len(call.Injection) > 0
-	now := time.Now()
-	entry := map[string]any{"tool": call.Binding.Name, "access": string(call.Binding.Access), "outcome": outcome,
-		"redacted": redacted, "injection": injection, "time": now.UTC().Format(time.RFC3339Nano)}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.sessions == nil {
-		h.sessions = map[string]*sessionLog{}
-	}
-	s := h.sessions[key]
-	if s == nil || now.Sub(s.seen) > h.idle() {
-		s = &sessionLog{seen: now}
-		h.sessions[key] = s
-		h.evict(now)
-	}
-	s.seen = now
-	s.redacted = s.redacted || redacted
-	s.injection = s.injection || injection
-	s.calls = append(s.calls, entry)
-	if n := len(s.calls) - h.size(); n > 0 {
-		s.calls = append(s.calls[:0:0], s.calls[n:]...)
+	return broker.HistoryEntry{
+		Tool: call.Binding.Name, Access: string(call.Binding.Access), Outcome: outcome,
+		Redacted:  err == nil && result != nil && result.RedactionsApplied > 0,
+		Injection: len(call.Injection) > 0,
+		Time:      time.Now(),
 	}
 }
 
-// evict runs when a session is added: it drops idle sessions, then the
-// stalest ones while the map is over its bound.
-func (h *History) evict(now time.Time) {
-	if len(h.sessions) <= h.maxSessions() {
-		return
+// MemoryHistory is the single-replica HistoryStore: a fixed ring of entries
+// per session and at most MaxSessions sessions, the least recently used
+// evicted first.
+type MemoryHistory struct {
+	// MaxSessions bounds memory (default 10000).
+	MaxSessions int
+
+	mu       sync.Mutex
+	sessions map[string]*ring
+	// order lists sessions from least to most recently used.
+	head, tail *ring
+}
+
+type ring struct {
+	key                 string
+	entries             []broker.HistoryEntry
+	start, n            int
+	redacted, injection bool
+	seen                time.Time
+	prev, next          *ring
+}
+
+func (m *MemoryHistory) Load(_ context.Context, key string) (broker.HistorySnapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := broker.HistorySnapshot{Calls: []broker.HistoryEntry{}}
+	r := m.sessions[key]
+	if r == nil {
+		return out, nil
 	}
-	for k, s := range h.sessions {
-		if now.Sub(s.seen) > h.idle() {
-			delete(h.sessions, k)
-		}
+	for i := range r.n {
+		out.Calls = append(out.Calls, r.entries[(r.start+i)%len(r.entries)])
 	}
-	for len(h.sessions) > h.maxSessions() {
-		var stalest string
-		var oldest time.Time
-		for k, s := range h.sessions {
-			if stalest == "" || s.seen.Before(oldest) {
-				stalest, oldest = k, s.seen
+	out.Redacted, out.Injection = r.redacted, r.injection
+	return out, nil
+}
+
+func (m *MemoryHistory) Append(_ context.Context, key string, e broker.HistoryEntry, size int, idle time.Duration) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sessions == nil {
+		m.sessions = map[string]*ring{}
+	}
+	now := e.Time
+	m.expire(now, idle)
+	r := m.sessions[key]
+	if r == nil || len(r.entries) != size {
+		r = m.replace(key, r, size)
+	} else {
+		m.unlink(r)
+	}
+	m.pushBack(r)
+	r.seen = now
+	r.redacted = r.redacted || e.Redacted
+	r.injection = r.injection || e.Injection
+	if r.n < len(r.entries) {
+		r.entries[(r.start+r.n)%len(r.entries)] = e
+		r.n++
+	} else {
+		r.entries[r.start] = e
+		r.start = (r.start + 1) % len(r.entries)
+	}
+	for len(m.sessions) > cmpOr(m.MaxSessions, 10000) {
+		stale := m.head
+		m.unlink(stale)
+		delete(m.sessions, stale.key)
+	}
+	return nil
+}
+
+// replace starts a session ring of size, keeping old's flags and entries.
+func (m *MemoryHistory) replace(key string, old *ring, size int) *ring {
+	r := &ring{key: key, entries: make([]broker.HistoryEntry, size)}
+	if old != nil {
+		m.unlink(old)
+		r.redacted, r.injection = old.redacted, old.injection
+		for i := range old.n {
+			e := old.entries[(old.start+i)%len(old.entries)]
+			if r.n < size {
+				r.entries[r.n] = e
+				r.n++
+			} else {
+				r.entries[r.start] = e
+				r.start = (r.start + 1) % size
 			}
 		}
-		delete(h.sessions, stalest)
 	}
+	m.sessions[key] = r
+	return r
+}
+
+// expire drops sessions idle longer than idle, oldest first.
+func (m *MemoryHistory) expire(now time.Time, idle time.Duration) {
+	for m.head != nil && now.Sub(m.head.seen) > idle {
+		stale := m.head
+		m.unlink(stale)
+		delete(m.sessions, stale.key)
+	}
+}
+
+func (m *MemoryHistory) unlink(r *ring) {
+	if r.prev != nil {
+		r.prev.next = r.next
+	} else if m.head == r {
+		m.head = r.next
+	}
+	if r.next != nil {
+		r.next.prev = r.prev
+	} else if m.tail == r {
+		m.tail = r.prev
+	}
+	r.prev, r.next = nil, nil
+}
+
+func (m *MemoryHistory) pushBack(r *ring) {
+	r.prev, r.next = m.tail, nil
+	if m.tail != nil {
+		m.tail.next = r
+	} else {
+		m.head = r
+	}
+	m.tail = r
 }

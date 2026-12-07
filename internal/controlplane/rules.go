@@ -19,50 +19,16 @@ import (
 // the reviewed descriptor (see internal/exports ReviewStore). Explicit tools with the same exposed name take precedence;
 // earlier rules win over later ones; unmatched tools stay hidden.
 type Rule struct {
-	MaxItems    int               `json:"maxItems" validate:"min=0,max=10000"`
-	Projection  []string          `json:"projection"`
-	Aliases     []string          `json:"aliases"`
-	Keywords    []string          `json:"keywords"`
-	ContextArgs map[string]string `json:"contextArgs"`
 	// Name labels the rule in errors and logs.
-	Name        string      `json:"name"`
-	Upstream    string      `json:"upstream" validate:"required_without=RouteByArg,excluded_with=RouteByArg"`
-	RouteByArg  *RouteByArg `json:"routeByArg"`
-	Prefix      string      `json:"prefix"`
-	Match       []string    `json:"match" validate:"required,min=1,dive,required"`
-	Exclude     []string    `json:"exclude"`
-	Access      string      `json:"access" validate:"oneof=deny read write"`
-	Scope       string      `json:"scope" validate:"omitempty,oneof=namespace upstream"`
-	Approval    bool        `json:"approval"`
-	Impact      string      `json:"impact"`
-	Roles       []string    `json:"roles"`
-	Tenants     []string    `json:"tenants"`
-	Timeout     int         `json:"timeoutSeconds" validate:"min=0,max=300"`
-	Retries     int         `json:"retries" validate:"min=0,max=3"`
-	Concurrency int         `json:"concurrency" validate:"min=0,max=128"`
-	Rate        int         `json:"ratePerSecond" validate:"min=0,max=1000"`
-	MaxBytes    int         `json:"maxBytes" validate:"min=0,max=1048576"`
-	MaxLines    int         `json:"maxLines" validate:"min=0,max=10000"`
-	// CacheSeconds reuses a read tool's identical result for this long
-	// (same caller, credential and arguments); 0 only merges in-flight calls.
-	CacheSeconds int        `json:"cacheSeconds" validate:"min=0,max=300"`
-	MaxTokens    int        `json:"maxTokens" validate:"min=0,max=1000000"`
-	RedactFields []string   `json:"redactFields"`
-	Canonical    *Canonical `json:"canonical"`
-	// SecretRef is leased per call and sent to an HTTP MCP backend, so one
-	// downstream can serve a read rule with a read-only token and a write
-	// rule with a write token.
-	SecretRef string `json:"secretRef"`
-	// Dry run for MCP write tools: call dryRunTool (default: the tool
-	// itself) with the call's arguments plus dryRunArgs, e.g.
-	// {"dryRun": "All"}. statusTool reports how an execution ended.
-	DryRunTool string         `json:"dryRunTool"`
-	DryRunArgs map[string]any `json:"dryRunArgs"`
-	StatusTool string         `json:"statusTool"`
-	// ParamLocks and ParamLockMode apply to every tool the rule exposes
-	// (see Tool.ParamLocks).
-	ParamLocks    map[string]any `json:"paramLocks"`
-	ParamLockMode string         `json:"paramLockMode" validate:"omitempty,oneof=reject override"`
+	Name       string      `json:"name"`
+	Upstream   string      `json:"upstream" validate:"required_without=RouteByArg,excluded_with=RouteByArg"`
+	RouteByArg *RouteByArg `json:"routeByArg"`
+	Prefix     string      `json:"prefix"`
+	Match      []string    `json:"match" validate:"required,min=1,dive,required"`
+	Exclude    []string    `json:"exclude"`
+	Access     string      `json:"access" validate:"oneof=deny read write"`
+	Impact     string      `json:"impact"`
+	ToolSpec
 }
 
 // RouteByArg exposes one tool per downstream tool name and sends each call
@@ -226,6 +192,9 @@ func ExpandRules(rules []Rule, reviewed *ReviewedSet, explicit map[string]bool) 
 	if taken == nil {
 		taken = map[string]bool{}
 	}
+	if reviewed == nil {
+		reviewed = &ReviewedSet{}
+	}
 	for i, rule := range rules {
 		servers := rule.Upstreams()
 		indexes := make([]map[string]ReviewedTool, len(servers))
@@ -285,18 +254,16 @@ func ExpandRules(rules []Rule, reviewed *ReviewedSet, explicit map[string]bool) 
 			impact := rule.Impact
 			if broker.AccessLevel(rule.Access) == broker.AccessWrite && impact == "" {
 				first, _, _ := strings.Cut(description, "\n")
-				impact = fmt.Sprintf("Runs %s on %s: %s", downstream.Name, rule.Upstream, truncate(first, 200))
+				// A routed rule has no single upstream: name its targets.
+				target := rule.Upstream
+				if rule.RouteByArg != nil {
+					target = strings.Join(servers, ", ")
+				}
+				impact = fmt.Sprintf("Runs %s on %s: %s", downstream.Name, target, truncate(first, 200))
 			}
 			tools = append(tools, Tool{
 				Name: name, Description: description, Upstream: servers[0], Tool: downstream.Name, Route: rule.RouteByArg,
-				Access: rule.Access, Scope: rule.Scope, Approval: rule.Approval, Impact: impact, Roles: rule.Roles, Tenants: rule.Tenants,
-				Timeout: rule.Timeout, Retries: rule.Retries, Concurrency: rule.Concurrency, Rate: rule.Rate,
-				MaxBytes: rule.MaxBytes, MaxLines: rule.MaxLines, CacheSeconds: rule.CacheSeconds, MaxTokens: rule.MaxTokens,
-				RedactFields: rule.RedactFields, Canonical: rule.Canonical, SecretRef: rule.SecretRef,
-				DryRunTool: rule.DryRunTool, DryRunArgs: rule.DryRunArgs, StatusTool: rule.StatusTool,
-				MaxItems: rule.MaxItems, Projection: rule.Projection, Aliases: rule.Aliases, Keywords: rule.Keywords,
-				ContextArgs: rule.ContextArgs,
-				ParamLocks:  rule.ParamLocks, ParamLockMode: rule.ParamLockMode,
+				Access: rule.Access, Impact: impact, ToolSpec: rule.ToolSpec,
 				InputSchema: schema, SchemaSHA256: downstream.SHA256,
 			})
 		}
@@ -342,9 +309,12 @@ func routedSchema(schema map[string]any, route *RouteByArg) (map[string]any, err
 	return schema, nil
 }
 
+// truncate keeps at most n runes, so multi-byte text is never cut inside
+// a character.
 func truncate(s string, n int) string {
-	if len(s) <= n {
+	runes := []rune(s)
+	if len(runes) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return string(runes[:n]) + "…"
 }

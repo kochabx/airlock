@@ -7,15 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/approval"
-	"golang.org/x/crypto/bcrypt"
-
 	"airlock/internal/broker"
 
+	"airlock/internal/storage/seal"
 	"airlock/internal/storage/sqldb"
 )
 
-func newStore(t *testing.T, sealer *approval.Sealer) *Store {
+func newStore(t *testing.T, sealer *seal.Sealer) *Store {
 	t.Helper()
 	db, err := sqldb.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "plans.db"))
 	if err != nil {
@@ -26,7 +24,6 @@ func newStore(t *testing.T, sealer *approval.Sealer) *Store {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.cost = bcrypt.MinCost
 	return s
 }
 
@@ -91,7 +88,7 @@ func TestPasswordLifecycle(t *testing.T) {
 }
 
 func TestTOTPEnrollment(t *testing.T) {
-	sealer, err := approval.ParseEncryptionKey(strings.Repeat("ab", 32))
+	sealer, err := seal.ParseEncryptionKey(strings.Repeat("ab", 32))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +112,7 @@ func TestTOTPEnrollment(t *testing.T) {
 	}
 	var stored string
 	_ = s.db.QueryRow(`SELECT totp_secret FROM airlock_users WHERE username = 'bob'`).Scan(&stored)
-	if !approval.IsSealed(stored) {
+	if !seal.IsSealed(stored) {
 		t.Fatalf("TOTP key stored in clear: %q", stored)
 	}
 	if _, err := s.db.Exec("UPDATE airlock_users SET totp_secret = ? WHERE username = 'bob'", "GEZDGNBVGY3TQOJQ"); err != nil {
@@ -225,7 +222,10 @@ func TestUniqueBindingsAndOIDC(t *testing.T) {
 	}
 }
 
-func TestOpenRejectsDatabaseWithoutAccountKind(t *testing.T) {
+// TestOpenRejectsUnversionedDatabase: tables created outside the schema
+// migrator (an unversioned database) fail the v1 migration instead of being
+// adopted.
+func TestOpenRejectsUnversionedDatabase(t *testing.T) {
 	db, err := sqldb.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "old.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -234,7 +234,7 @@ func TestOpenRejectsDatabaseWithoutAccountKind(t *testing.T) {
 	if _, err := db.ExecContext(t.Context(), "CREATE TABLE airlock_users (username TEXT PRIMARY KEY, lark_open_id TEXT NOT NULL)"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(t.Context(), db, nil); err == nil || !strings.Contains(err.Error(), "account kind") {
+	if _, err := Open(t.Context(), db, nil); err == nil || !strings.Contains(err.Error(), "schema v1") {
 		t.Fatalf("existing schema should be rejected: %v", err)
 	}
 }
@@ -276,5 +276,14 @@ func TestDeletedAccountIsGone(t *testing.T) {
 	}
 	if err := s.Delete(t.Context(), "bob"); !errors.Is(err, broker.ErrAccountNotFound) {
 		t.Fatalf("second delete: %v", err)
+	}
+	// Lookup tells a deleted account apart from one that never existed, so
+	// plan execution and OIDC sign-in can fail closed on it.
+	if _, err := s.Lookup(t.Context(), "bob"); !errors.Is(err, broker.ErrAccountDeleted) {
+		t.Fatalf("Lookup of deleted account: %v", err)
+	}
+	if _, err := s.Lookup(t.Context(), "nobody"); !errors.Is(err, broker.ErrAccountNotFound) ||
+		errors.Is(err, broker.ErrAccountDeleted) {
+		t.Fatalf("Lookup of unknown account: %v", err)
 	}
 }

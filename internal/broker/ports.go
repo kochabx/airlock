@@ -61,21 +61,11 @@ type Completion struct {
 	Data        any
 }
 
-type ApprovalEngine interface {
-	CreatePlan(ctx context.Context, call *Call, dryRunDiff string) (planID string, err error)
-	ClaimAndVerify(ctx context.Context, planID string, call *Call, currentPolicyVersion string) error
-	Complete(ctx context.Context, planID string, completion Completion) error
-}
-
 // SecretLease is a short-lived credential bundle injected into one connector call.
 type SecretLease struct {
 	Ref     string
 	Values  map[string]string
 	Expires time.Time
-}
-
-type SecretBroker interface {
-	Acquire(ctx context.Context, principal Principal, targetRef string) (SecretLease, error)
 }
 
 // Connector serves read capabilities.
@@ -92,12 +82,6 @@ type Executable interface {
 // is shown to approvers when policy demands dryRunFirst.
 type DryRunner interface {
 	DryRun(ctx context.Context, call *Call, lease SecretLease) (string, error)
-}
-
-// StatusChecker connectors can report the final state ("succeeded",
-// "failed" or "running") of an execution whose outcome was unknown.
-type StatusChecker interface {
-	Status(ctx context.Context, executionID string) (string, error)
 }
 
 type EgressProcessor interface {
@@ -164,9 +148,9 @@ type GrantDesk interface {
 	RevokeGrant(ctx context.Context, id string, reviewer Principal) error
 	// WithdrawGrant ends one of the requester's own pending or active windows.
 	WithdrawGrant(ctx context.Context, id string, requester Principal) error
-	ListGrants(ctx context.Context) ([]any, error)
+	ListGrants(ctx context.Context) ([]GrantView, error)
 	// MyGrants lists the requester's own windows.
-	MyGrants(ctx context.Context, requester Principal) ([]any, error)
+	MyGrants(ctx context.Context, requester Principal) ([]GrantView, error)
 }
 
 // GrantOptions are the values a requester may choose for a window.
@@ -197,11 +181,12 @@ type PlanQuery struct {
 
 // PlanDesk is the human side of two-phase approval.
 type PlanDesk interface {
-	List(ctx context.Context, query PlanQuery) ([]any, error)
-	View(ctx context.Context, planID string, reviewer Principal) (any, error)
+	List(ctx context.Context, query PlanQuery) ([]PlanView, error)
+	View(ctx context.Context, planID string, reviewer Principal) (PlanView, error)
 	// Approve and BreakGlass take the reviewer's TOTP code ("" when none).
 	Approve(ctx context.Context, planID string, reviewer Principal, totp string) error
 	Reject(ctx context.Context, planID string, reviewer Principal) error
 	BreakGlass(ctx context.Context, planID string, reviewer Principal, reason, totp string) error
-	Resolve(ctx context.Context, planID string, state, executionID string) error
+	// Resolve settles a plan with an uncertain outcome; actor may not be its owner.
+	Resolve(ctx context.Context, planID string, actor Principal, state, executionID string) error
 }

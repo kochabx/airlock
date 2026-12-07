@@ -20,6 +20,8 @@ import (
 	"airlock/internal/audit"
 	"airlock/internal/broker"
 	"airlock/internal/storage/accounts"
+	"airlock/internal/storage/planstore"
+
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -133,7 +135,7 @@ func newSSO(t *testing.T) *ssoFixture {
 	f.store = newAccounts(t)
 	f.auth = &UIAuth{
 		// The verifier shares the fixture clock: f.code advances it a step per code.
-		Accounts: f.store, TOTP: &approval.TOTP{Lookup: f.store.TOTPKey, Replay: &approval.MemoryReplay{}, Now: func() time.Time { return f.now }},
+		Accounts: f.store, Bootstrap: f.store, Security: f.store, TOTP: &approval.TOTP{Lookup: f.store.TOTPKey, Replay: &approval.MemoryReplay{}, Now: func() time.Time { return f.now }},
 		SSO:        &SSO{OIDC: oidc, ClientID: "console", RedirectURL: "https://gw.example/ui/auth/callback"},
 		SessionKey: key, Now: func() time.Time { return f.now }, NewTOTP: testNewTOTP,
 	}
@@ -143,8 +145,8 @@ func newSSO(t *testing.T) *ssoFixture {
 		AdminAuth: Chain{Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}}, oidc},
 		Requester: Chain{Tokens{"rev-token": {Subject: "bob"}}, oidc},
 		Admin:     fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans: approval.Desk{Store: approval.NewMemory()}, Audit: &audit.JSONL{Writer: io.Discard},
-		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: true, UIAuth: f.auth, Accounts: f.store,
+		Plans: approval.Desk{Store: planstore.NewMemory()}, Audit: &audit.JSONL{Writer: io.Discard},
+		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: true, UIAuth: f.auth, Directory: f.store, APITokens: f.store, Security: f.store,
 	}.Handler()
 	return f
 }

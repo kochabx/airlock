@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"time"
@@ -11,8 +12,9 @@ import (
 // Accounts are the people who use the gateway: console users with a local
 // password or an OIDC identity, their TOTP second factor, and the API
 // tokens they issue for themselves and their agents. internal/storage/accounts
-// stores them; ingress serves sign-in and administration through
-// AccountStore.
+// stores them; ingress serves sign-in and administration through the
+// AccountAuthenticator, AccountDirectory, AccountBootstrap, AccountSecurity
+// and TokenManager ports.
 
 // Built-in management roles understood by the gateway.
 const (
@@ -59,6 +61,10 @@ var (
 	ErrAccountSource     = errors.New("a local user with this name exists")
 	ErrAPITokenInvalid   = errors.New("API token invalid, expired or revoked")
 	ErrAccountValueInUse = errors.New("value is already used by another user")
+	// ErrAccountDeleted is a soft-deleted account: it no longer acts, but
+	// its name stays reserved. It wraps ErrAccountNotFound for callers that
+	// only care whether the account is usable.
+	ErrAccountDeleted = fmt.Errorf("%w: account was deleted", ErrAccountNotFound)
 )
 
 // AccountProfile is what a user may do: the same fields an OIDC group grants.
@@ -129,31 +135,54 @@ var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$`)
 // ValidUsername reports whether name can be a username (and subject).
 func ValidUsername(name string) bool { return usernamePattern.MatchString(name) }
 
-// AccountStore keeps users, their TOTP keys and API tokens.
-type AccountStore interface {
+// AccountAuthenticator signs users in and keeps their sessions honest.
+type AccountAuthenticator interface {
+	Get(ctx context.Context, username string) (Account, error)
+	CheckPassword(ctx context.Context, username, password string) (Account, error)
+	SetPassword(ctx context.Context, username, password string, mustChange bool) (Account, error)
+	// EndSessions revokes every console session of a user (sign-out).
+	EndSessions(ctx context.Context, username string) error
+	// UpsertOIDC records an SSO user with the grants their groups give.
+	UpsertOIDC(ctx context.Context, username string, grants AccountProfile) (Account, error)
+}
+
+// AccountDirectory is the administrator's view of users.
+type AccountDirectory interface {
 	Get(ctx context.Context, username string) (Account, error)
 	List(ctx context.Context) ([]Account, error)
-	// NeedsSetup reports whether the first administrator does not exist;
-	// Bootstrap creates it, once per store.
-	NeedsSetup(ctx context.Context) (bool, error)
-	Bootstrap(ctx context.Context, username, password string) (Account, error)
 	// Create adds a local user and returns their temporary password.
 	Create(ctx context.Context, username string, p AccountProfile) (Account, string, error)
 	CreateService(ctx context.Context, username string, p AccountProfile, disabled bool) (Account, error)
 	Update(ctx context.Context, username string, p AccountProfile, disabled bool) (Account, error)
 	Delete(ctx context.Context, username string) error
-	CheckPassword(ctx context.Context, username, password string) (Account, error)
-	SetPassword(ctx context.Context, username, password string, mustChange bool) (Account, error)
 	ResetPassword(ctx context.Context, username string) (string, error)
+}
+
+// AccountBootstrap creates the first administrator, once per store, with a
+// one-time setup token that replicas share through the store.
+type AccountBootstrap interface {
+	// NeedsSetup reports whether the first administrator does not exist.
+	NeedsSetup(ctx context.Context) (bool, error)
+	// IssueSetupToken stores token (as a hash) for ttl unless a live token
+	// exists already, and reports whether it did.
+	IssueSetupToken(ctx context.Context, token string, ttl time.Duration) (bool, error)
+	// CheckSetupToken reports whether token is the live setup token.
+	CheckSetupToken(ctx context.Context, token string) (bool, error)
+	// Bootstrap creates the administrator and retires the setup token.
+	Bootstrap(ctx context.Context, username, password string) (Account, error)
+}
+
+// AccountSecurity manages second factors.
+type AccountSecurity interface {
 	// CanEnrollTOTP reports whether TOTP keys can be stored (an encryption
 	// key is configured); the console checks it before offering a key.
 	CanEnrollTOTP() bool
 	EnrollTOTP(ctx context.Context, username string, key []byte) error
 	ResetTOTP(ctx context.Context, username string) error
-	// EndSessions revokes every console session of a user (sign-out).
-	EndSessions(ctx context.Context, username string) error
-	// UpsertOIDC records an SSO user with the grants their groups give.
-	UpsertOIDC(ctx context.Context, username string, grants AccountProfile) (Account, error)
+}
+
+// TokenManager issues and revokes API tokens.
+type TokenManager interface {
 	IssueToken(ctx context.Context, owner, name string, ttl time.Duration) (APIToken, string, error)
 	// Tokens lists owner's tokens, or everyone's for an empty owner;
 	// RevokeToken likewise matches only owner's tokens unless owner is empty.

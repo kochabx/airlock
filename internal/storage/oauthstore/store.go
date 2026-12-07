@@ -1,0 +1,341 @@
+// Package oauthstore keeps the OAuth 2.1 authorization server's clients,
+// codes and refresh token families in the shared database.
+package oauthstore
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"time"
+
+	"airlock/internal/broker"
+	"airlock/internal/storage/schema"
+	"airlock/internal/storage/sqldb"
+)
+
+var _ broker.OAuthStore = (*Store)(nil)
+
+const queryTimeout = 5 * time.Second
+
+// Store implements broker.OAuthStore on SQLite or PostgreSQL.
+type Store struct{ db *sqldb.DB }
+
+// Open migrates the schema and returns the store.
+func Open(ctx context.Context, db *sqldb.DB) (*Store, error) {
+	if err := schema.Migrate(ctx, db); err != nil {
+		return nil, fmt.Errorf("oauth schema: %w", err)
+	}
+	return &Store{db: db}, nil
+}
+
+func timeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, queryTimeout)
+}
+
+func unix(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixNano()
+}
+
+func fromUnix(n int64) time.Time {
+	if n == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, n).UTC()
+}
+
+// SaveClient inserts or replaces a client.
+func (s *Store) SaveClient(ctx context.Context, c broker.OAuthClient) error {
+	ctx, cancel := timeout(ctx)
+	defer cancel()
+	uris, err := json.Marshal(c.RedirectURIs)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_oauth_clients
+		(id, kind, name, redirect_uris, created_unix, last_used_unix, fetched_unix) VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (id) DO UPDATE SET name = excluded.name, redirect_uris = excluded.redirect_uris, fetched_unix = excluded.fetched_unix`),
+		c.ID, c.Kind, c.Name, string(uris), unix(c.Created), unix(c.LastUsed), unix(c.Fetched))
+	return err
+}
+
+// Client returns a client by ID.
+func (s *Store) Client(ctx context.Context, id string) (broker.OAuthClient, error) {
+	ctx, cancel := timeout(ctx)
+	defer cancel()
+	var c broker.OAuthClient
+	var uris string
+	var created, used, fetched int64
+	err := s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT id, kind, name, redirect_uris, created_unix, last_used_unix, fetched_unix
+		FROM airlock_oauth_clients WHERE id = $1`), id).Scan(&c.ID, &c.Kind, &c.Name, &uris, &created, &used, &fetched)
+	if errors.Is(err, sql.ErrNoRows) {
+		return c, broker.ErrOAuthNotFound
+	}
+	if err != nil {
+		return c, err
+	}
+	if err := json.Unmarshal([]byte(uris), &c.RedirectURIs); err != nil {
+		return c, err
+	}
+	c.Created, c.LastUsed, c.Fetched = fromUnix(created), fromUnix(used), fromUnix(fetched)
+	return c, nil
+}
+
+// TouchClient records that a client was used.
+func (s *Store) TouchClient(ctx context.Context, id string, at time.Time) error {
+	ctx, cancel := timeout(ctx)
+	defer cancel()
+	_, err := s.db.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_oauth_clients SET last_used_unix = $1 WHERE id = $2`), unix(at), id)
+	return err
+}
+
+// CountClients counts registered clients.
+func (s *Store) CountClients(ctx context.Context) (int, error) {
+	ctx, cancel := timeout(ctx)
+	defer cancel()
+	var n int
+	err := s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT COUNT(*) FROM airlock_oauth_clients WHERE kind = $1`), broker.OAuthClientDCR).Scan(&n)
+	return n, err
+}
+
+// PruneClients removes idle registered clients without a live
+// authorization, and expired codes, refresh tokens and families.
+func (s *Store) PruneClients(ctx context.Context, idleBefore, now time.Time) (int, error) {
+	ctx, cancel := timeout(ctx)
+	defer cancel()
+	for _, q := range []string{
+		`DELETE FROM airlock_oauth_codes WHERE expires_unix < $1`,
+		`DELETE FROM airlock_oauth_refresh WHERE expires_unix < $1`,
+		`DELETE FROM airlock_oauth_families WHERE expires_unix < $1`,
+	} {
+		if _, err := s.db.ExecContext(ctx, s.db.Rebind(q), unix(now)); err != nil {
+			return 0, err
+		}
+	}
+	res, err := s.db.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_oauth_clients WHERE kind = $1 AND last_used_unix < $2
+		AND NOT EXISTS (SELECT 1 FROM airlock_oauth_families f WHERE f.client_id = airlock_oauth_clients.id AND f.revoked_unix = 0)`),
+		broker.OAuthClientDCR, unix(idleBefore))
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}
+
+// codeDocument is the stored part of a code beyond its hash and expiry.
+type codeDocument struct {
+	ClientID    string `json:"clientId"`
+	Subject     string `json:"subject"`
+	RedirectURI string `json:"redirectUri"`
+	Challenge   string `json:"challenge"`
+	Resource    string `json:"resource"`
+	Scope       string `json:"scope"`
+	Generation  int64  `json:"generation"`
+}
+
+// SaveCode stores a new code.
+func (s *Store) SaveCode(ctx context.Context, c broker.OAuthCode) error {
+	ctx, cancel := timeout(ctx)
+	defer cancel()
+	doc, err := json.Marshal(codeDocument{
+		ClientID: c.ClientID, Subject: c.Subject, RedirectURI: c.RedirectURI, Challenge: c.Challenge,
+		Resource: c.Resource, Scope: c.Scope, Generation: c.Generation,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_oauth_codes (hash, expires_unix, document) VALUES ($1, $2, $3)`),
+		c.Hash, unix(c.Expires), string(doc))
+	return err
+}
+
+// TakeCode deletes the code and returns it if it was live. The DELETE
+// decides: of two concurrent takes, only one removes the row.
+func (s *Store) TakeCode(ctx context.Context, hash string, now time.Time) (broker.OAuthCode, error) {
+	ctx, cancel := timeout(ctx)
+	defer cancel()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return broker.OAuthCode{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var expires int64
+	var raw string
+	err = tx.QueryRowContext(ctx, s.db.Rebind(`SELECT expires_unix, document FROM airlock_oauth_codes WHERE hash = $1`), hash).Scan(&expires, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return broker.OAuthCode{}, broker.ErrOAuthNotFound
+	}
+	if err != nil {
+		return broker.OAuthCode{}, err
+	}
+	res, err := tx.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_oauth_codes WHERE hash = $1`), hash)
+	if err != nil {
+		return broker.OAuthCode{}, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return broker.OAuthCode{}, broker.ErrOAuthNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return broker.OAuthCode{}, err
+	}
+	if fromUnix(expires).Before(now) {
+		return broker.OAuthCode{}, broker.ErrOAuthNotFound
+	}
+	var doc codeDocument
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		return broker.OAuthCode{}, err
+	}
+	return broker.OAuthCode{
+		Hash: hash, ClientID: doc.ClientID, Subject: doc.Subject, RedirectURI: doc.RedirectURI, Challenge: doc.Challenge,
+		Resource: doc.Resource, Scope: doc.Scope, Generation: doc.Generation, Expires: fromUnix(expires),
+	}, nil
+}
+
+// StartFamily records an authorization and its first refresh token.
+func (s *Store) StartFamily(ctx context.Context, f broker.OAuthFamily, first broker.OAuthRefresh) error {
+	ctx, cancel := timeout(ctx)
+	defer cancel()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_oauth_families
+		(id, client_id, subject, resource, scope, generation, created_unix, last_used_unix, expires_unix, revoked_unix)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0)`),
+		f.ID, f.ClientID, f.Subject, f.Resource, f.Scope, f.Generation, unix(f.Created), unix(f.Created), unix(f.Expires)); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_oauth_refresh (hash, family, used_unix, expires_unix) VALUES ($1, $2, 0, $3)`),
+		first.Hash, f.ID, unix(first.Expires)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+const familyColumns = `f.id, f.client_id, COALESCE(c.name, ''), f.subject, f.resource, f.scope, f.generation,
+	f.created_unix, f.last_used_unix, f.expires_unix, f.revoked_unix`
+
+const familyFrom = ` FROM airlock_oauth_families f LEFT JOIN airlock_oauth_clients c ON c.id = f.client_id`
+
+type scanner interface{ Scan(...any) error }
+
+func scanFamily(sc scanner) (broker.OAuthFamily, error) {
+	var f broker.OAuthFamily
+	var created, used, expires, revoked int64
+	if err := sc.Scan(&f.ID, &f.ClientID, &f.ClientName, &f.Subject, &f.Resource, &f.Scope, &f.Generation,
+		&created, &used, &expires, &revoked); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return f, broker.ErrOAuthNotFound
+		}
+		return f, err
+	}
+	f.Created, f.LastUsed, f.Expires = fromUnix(created), fromUnix(used), fromUnix(expires)
+	if revoked != 0 {
+		t := fromUnix(revoked)
+		f.Revoked = &t
+	}
+	return f, nil
+}
+
+// Rotate spends a refresh token. Spending is one conditional UPDATE, so of
+// two concurrent uses exactly one wins; the loser, like any later use, is
+// a replay and revokes the family.
+func (s *Store) Rotate(ctx context.Context, hash string, next broker.OAuthRefresh, now time.Time) (broker.OAuthFamily, error) {
+	ctx, cancel := timeout(ctx)
+	defer cancel()
+	family, err := s.FamilyOf(ctx, hash)
+	if err != nil {
+		return family, err
+	}
+	res, err := s.db.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_oauth_refresh SET used_unix = $1 WHERE hash = $2 AND used_unix = 0`),
+		unix(now), hash)
+	if err != nil {
+		return family, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		if revokeErr := s.RevokeFamily(ctx, family.ID, "", now); revokeErr != nil {
+			return family, revokeErr
+		}
+		return family, broker.ErrOAuthReplay
+	}
+	if family.Revoked != nil || !family.Expires.After(now) {
+		return family, broker.ErrOAuthNotFound
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return family, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_oauth_refresh (hash, family, used_unix, expires_unix) VALUES ($1, $2, 0, $3)`),
+		next.Hash, family.ID, unix(next.Expires)); err != nil {
+		return family, err
+	}
+	if _, err := tx.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_oauth_families SET last_used_unix = $1 WHERE id = $2`),
+		unix(now), family.ID); err != nil {
+		return family, err
+	}
+	if err := tx.Commit(); err != nil {
+		return family, err
+	}
+	family.LastUsed = now
+	return family, nil
+}
+
+// Family returns a family by ID.
+func (s *Store) Family(ctx context.Context, id string) (broker.OAuthFamily, error) {
+	ctx, cancel := timeout(ctx)
+	defer cancel()
+	return scanFamily(s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT `+familyColumns+familyFrom+` WHERE f.id = $1`), id))
+}
+
+// FamilyOf returns the family of a refresh token.
+func (s *Store) FamilyOf(ctx context.Context, hash string) (broker.OAuthFamily, error) {
+	ctx, cancel := timeout(ctx)
+	defer cancel()
+	return scanFamily(s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT `+familyColumns+familyFrom+`
+		JOIN airlock_oauth_refresh r ON r.family = f.id WHERE r.hash = $1`), hash))
+}
+
+// RevokeFamily ends a family and deletes its refresh tokens' validity.
+func (s *Store) RevokeFamily(ctx context.Context, id, subject string, now time.Time) error {
+	ctx, cancel := timeout(ctx)
+	defer cancel()
+	res, err := s.db.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_oauth_families SET revoked_unix = $1
+		WHERE id = $2 AND revoked_unix = 0 AND ($3 = '' OR subject = $4)`), unix(now), id, subject, subject)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		f, getErr := s.Family(ctx, id)
+		if getErr != nil || (subject != "" && f.Subject != subject) {
+			return broker.ErrOAuthNotFound
+		}
+	}
+	return nil
+}
+
+// Families lists a subject's live authorizations.
+func (s *Store) Families(ctx context.Context, subject string, now time.Time) ([]broker.OAuthFamily, error) {
+	ctx, cancel := timeout(ctx)
+	defer cancel()
+	rows, err := s.db.QueryContext(ctx, s.db.Rebind(`SELECT `+familyColumns+familyFrom+`
+		WHERE f.subject = $1 AND f.revoked_unix = 0 AND f.expires_unix > $2 ORDER BY f.created_unix DESC LIMIT 200`), subject, unix(now))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []broker.OAuthFamily{}
+	for rows.Next() {
+		f, err := scanFamily(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}

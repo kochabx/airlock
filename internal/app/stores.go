@@ -1,4 +1,4 @@
-package storage
+package app
 
 // Storage: everything the gateway keeps, chosen by the storage block:
 // sqlite (a SQLite file and process memory, one replica), postgres (PostgreSQL
@@ -7,7 +7,13 @@ package storage
 // the store interfaces of Stores.
 
 import (
+	"airlock/internal/broker/plans"
+	"airlock/internal/policy"
+	"airlock/internal/storage/auditstore"
+	"airlock/internal/storage/planstore"
 	"airlock/internal/storage/redisstore"
+	"airlock/internal/storage/reviews"
+	"airlock/internal/storage/seal"
 	"airlock/internal/storage/session"
 	"context"
 	"errors"
@@ -16,25 +22,19 @@ import (
 	"slices"
 	"time"
 
-	"github.com/redis/go-redis/v9"
-
 	"airlock/internal/approval"
 	"airlock/internal/broker"
 	"airlock/internal/connector"
 	"airlock/internal/controlplane"
 	"airlock/internal/egress"
-	"airlock/internal/ingress"
 	"airlock/internal/storage/accounts"
 	"airlock/internal/storage/sqldb"
 )
 
-// redisPrefix namespaces every key the gateway writes to Redis.
-const redisPrefix = "airlock:"
-
-// Options are the parts of the gateway configuration the stores need.
-type Options struct {
+// StoreOptions are the parts of the gateway configuration the stores need.
+type StoreOptions struct {
 	// Sealer encrypts plan documents and TOTP keys (nil: plaintext).
-	Sealer *approval.Sealer
+	Sealer *seal.Sealer
 	// RequireEncryption refuses plaintext plan documents.
 	RequireEncryption bool
 	// Timeout bounds connecting to Redis (default 15 * time.Second).
@@ -49,26 +49,27 @@ type Options struct {
 type Stores struct {
 	Mode string
 	DB   *sqldb.DB
-	// Plans holds plans and JIT windows (also an approval.GrantStore).
-	Plans approval.Store
+	// Plans holds plans and JIT windows (also an plans.GrantStore).
+	Plans plans.Store
 	// Accounts are users and API tokens (nil in memory mode).
 	Accounts *accounts.Store
-	Reviews  *ReviewStore
-	Audit    *AuditStore
+	Reviews  *reviews.Store
+	Audit    *auditstore.Store
 
-	Limiter    connector.Limiter
-	Counter    connector.Counter
-	Drift      connector.DriftStore
-	Replay     approval.ReplayGuard
-	LoopTraces connector.LoopTraces
-	Sessions   ingress.SessionStore
+	Limiter    broker.Limiter
+	Counter    broker.Counter
+	Drift      broker.DriftStore
+	Replay     broker.ReplayGuard
+	LoopTraces broker.LoopTraces
+	Sessions   broker.SessionStore
+	History    broker.HistoryStore
 
-	redis   *redis.Client
+	redis   *redisstore.Conn
 	closers []io.Closer
 }
 
 // Open opens the stores cfg selects.
-func Open(ctx context.Context, cfg controlplane.Storage, opts Options) (*Stores, error) {
+func OpenStores(ctx context.Context, cfg controlplane.Storage, opts StoreOptions) (*Stores, error) {
 	b := &Stores{Mode: cfg.Mode}
 	if err := b.open(ctx, cfg, opts); err != nil {
 		b.Close()
@@ -77,35 +78,35 @@ func Open(ctx context.Context, cfg controlplane.Storage, opts Options) (*Stores,
 	return b, nil
 }
 
-func (b *Stores) open(ctx context.Context, cfg controlplane.Storage, opts Options) (err error) {
+func (b *Stores) open(ctx context.Context, cfg controlplane.Storage, opts StoreOptions) (err error) {
 	if b.DB = opts.DB; b.DB == nil {
 		if b.DB, err = OpenDB(ctx, cfg); err != nil {
 			return err
 		}
 		b.closers = append(b.closers, b.DB)
 	}
-	if b.Reviews, err = OpenReviews(ctx, b.DB); err != nil {
+	if b.Reviews, err = reviews.Open(ctx, b.DB); err != nil {
 		return fmt.Errorf("tool review store: %w", err)
 	}
-	if b.Audit, err = OpenAudit(ctx, b.DB); err != nil {
+	if b.Audit, err = auditstore.Open(ctx, b.DB); err != nil {
 		return fmt.Errorf("audit store: %w", err)
 	}
 	if cfg.Mode == controlplane.StorageMemory {
-		b.Plans = approval.NewMemory()
+		b.Plans = planstore.NewMemory()
 	} else {
-		plans, err := approval.OpenSQL(ctx, b.DB)
+		sqlPlans, err := planstore.OpenSQL(ctx, b.DB)
 		if err != nil {
 			return err
 		}
-		if err := plans.Encrypt(opts.Sealer, opts.RequireEncryption); err != nil {
+		if err := sqlPlans.Encrypt(opts.Sealer, opts.RequireEncryption); err != nil {
 			return err
 		}
-		b.Plans = plans
-		var seal accounts.Sealer
+		b.Plans = sqlPlans
+		var sealer accounts.Sealer
 		if opts.Sealer != nil {
-			seal = opts.Sealer
+			sealer = opts.Sealer
 		}
-		if b.Accounts, err = accounts.Open(ctx, b.DB, seal); err != nil {
+		if b.Accounts, err = accounts.Open(ctx, b.DB, sealer); err != nil {
 			return err
 		}
 	}
@@ -114,12 +115,13 @@ func (b *Stores) open(ctx context.Context, cfg controlplane.Storage, opts Option
 			return err
 		}
 		b.closers = append(b.closers, b.redis)
-		b.Limiter = redisstore.RedisLimiter{Client: b.redis, Prefix: redisPrefix}
-		b.Counter = redisstore.RedisCounter{Client: b.redis, Prefix: redisPrefix}
-		b.Drift = RedisDrift{Client: b.redis, Prefix: redisPrefix}
-		b.Replay = redisstore.RedisReplay{Client: b.redis, Prefix: redisPrefix}
-		b.LoopTraces = redisstore.RedisLoopTraces{Client: b.redis}
-		b.Sessions = session.RedisSessions{Client: b.redis}
+		b.Limiter = b.redis.Limiter()
+		b.Counter = b.redis.Counter()
+		b.Drift = b.redis.Drift()
+		b.Replay = b.redis.Replay()
+		b.LoopTraces = b.redis.LoopTraces()
+		b.Sessions = session.Redis{Client: b.redis.Client(), Prefix: redisstore.Prefix}
+		b.History = b.redis.History()
 		return nil
 	}
 	b.Limiter = &connector.LocalLimiter{}
@@ -127,7 +129,8 @@ func (b *Stores) open(ctx context.Context, cfg controlplane.Storage, opts Option
 	b.Drift = &connector.MemoryDrift{}
 	b.Replay = &approval.MemoryReplay{}
 	b.LoopTraces = &connector.MemoryLoopTraces{}
-	b.Sessions = &session.MemorySessions{}
+	b.Sessions = &session.Memory{}
+	b.History = &policy.MemoryHistory{}
 	return nil
 }
 
@@ -145,7 +148,21 @@ func OpenDB(ctx context.Context, cfg controlplane.Storage) (*sqldb.DB, error) {
 		if err != nil {
 			return nil, err
 		}
-		db, err := sqldb.Open(ctx, sqldb.Postgres, dsn)
+		if !cfg.Postgres.Password.IsZero() {
+			password, err := cfg.Postgres.Password.Reveal()
+			if err != nil {
+				return nil, err
+			}
+			if dsn, err = sqldb.WithPassword(dsn, password); err != nil {
+				return nil, fmt.Errorf("storage.postgres.dsn: %w", err)
+			}
+		}
+		db, err := sqldb.OpenPostgres(ctx, dsn, sqldb.Pool{
+			MaxOpen:     cfg.Postgres.MaxOpenConns,
+			MaxIdle:     cfg.Postgres.MaxIdleConns,
+			MaxLifetime: time.Duration(cfg.Postgres.ConnMaxLifetimeSec) * time.Second,
+			MaxIdleTime: time.Duration(cfg.Postgres.ConnMaxIdleSec) * time.Second,
+		})
 		if err != nil {
 			return nil, fmt.Errorf("postgres: %w", err)
 		}
@@ -165,61 +182,45 @@ func OpenDB(ctx context.Context, cfg controlplane.Storage) (*sqldb.DB, error) {
 }
 
 // ConnectRedis connects to r and pings it within timeout.
-func ConnectRedis(ctx context.Context, r *controlplane.Redis, timeout time.Duration) (*redis.Client, error) {
+func ConnectRedis(ctx context.Context, r *controlplane.Redis, timeout time.Duration) (*redisstore.Conn, error) {
 	if r == nil {
 		return nil, errors.New("storage.mode postgres needs storage.redis")
 	}
-	client, err := newRedis(r)
-	if err != nil {
-		return nil, err
-	}
-	if timeout <= 0 {
-		timeout = 15 * time.Second
-	}
-	ping, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	if err := client.Ping(ping).Err(); err != nil {
-		client.Close()
-		return nil, fmt.Errorf("redis: %w", err)
-	}
-	return client, nil
-}
-
-// newRedis builds a client for r without connecting.
-func newRedis(r *controlplane.Redis) (*redis.Client, error) {
-	password := ""
+	cfg := redisstore.Config{Address: r.Address, DB: r.DB}
 	if !r.Password.IsZero() {
 		var err error
-		if password, err = r.Password.Reveal(); err != nil {
+		if cfg.Password, err = r.Password.Reveal(); err != nil {
 			return nil, err
 		}
 	}
-	options := &redis.Options{Addr: r.Address, Password: password, DB: r.DB}
 	if r.TLS {
 		config, err := broker.ClientTLS(r.CAFile, r.CertFile, r.KeyFile)
 		if err != nil {
 			return nil, fmt.Errorf("redis tls: %w", err)
 		}
-		options.TLSConfig = config
+		cfg.TLS = config
 	}
-	return redis.NewClient(options), nil
+	return redisstore.Connect(ctx, cfg, timeout)
 }
 
 // Shared reports whether counters are shared across replicas.
 func (b *Stores) Shared() bool { return b.redis != nil }
 
 // Salts keeps per-session pseudonym salts for ttl.
-func (b *Stores) Salts(ttl time.Duration) egress.SaltStore {
+func (b *Stores) Salts(ttl time.Duration) broker.SaltStore {
 	if b.redis != nil {
-		return RedisSalts{Client: b.redis, Prefix: redisPrefix, TTL: ttl}
+		return b.redis.Salts(ttl)
 	}
 	return &egress.MemorySalts{TTL: ttl}
 }
 
-// Ping checks Redis answers (readiness); database errors surface per call.
+// Ping checks the database and Redis answer (readiness).
 func (b *Stores) Ping(ctx context.Context) error {
+	if err := b.DB.PingContext(ctx); err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
 	if b.redis != nil {
-		if err := b.redis.Ping(ctx).Err(); err != nil {
+		if err := b.redis.Ping(ctx); err != nil {
 			return fmt.Errorf("redis: %w", err)
 		}
 	}

@@ -1,12 +1,11 @@
 package app
 
 import (
+	"airlock/internal/broker/plans"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"airlock/internal/approval"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -56,7 +55,7 @@ decision := {"decision": "allow", "reasons": [], "obligations": {"dryRunFirst": 
 	if err != nil || plan.ExecutionID != "op-1" {
 		t.Fatalf("execution id not recorded: %+v %v", plan, err)
 	}
-	if state, err := gw.status(t.Context(), plan); err != nil || state != approval.Succeeded {
+	if state, err := gw.status(t.Context(), plan); err != nil || state != plans.Succeeded {
 		t.Fatalf("status tool: %q %v", state, err)
 	}
 }

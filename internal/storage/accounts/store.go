@@ -3,17 +3,23 @@ package accounts
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/base32"
+	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"airlock/internal/broker"
+	"airlock/internal/storage/schema"
 	"airlock/internal/storage/sqldb"
+
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -23,7 +29,13 @@ type Sealer interface {
 	Open(id, stored string) ([]byte, error)
 }
 
-var _ broker.AccountStore = (*Store)(nil)
+var (
+	_ broker.AccountAuthenticator = (*Store)(nil)
+	_ broker.AccountDirectory     = (*Store)(nil)
+	_ broker.AccountBootstrap     = (*Store)(nil)
+	_ broker.AccountSecurity      = (*Store)(nil)
+	_ broker.TokenManager         = (*Store)(nil)
+)
 
 // Store keeps users, TOTP keys and API tokens in the plan database.
 type Store struct {
@@ -32,64 +44,33 @@ type Store struct {
 	sealer Sealer
 	// Now is the clock (tests).
 	Now func() time.Time
-	// cost is the bcrypt cost (tests lower it).
+	// cost is the bcrypt cost for new hashes.
 	cost int
+}
+
+// passwordCost is the bcrypt cost. Test binaries use the minimum so suites
+// that create users do not spend seconds hashing; production keeps 12.
+func passwordCost() int {
+	if testing.Testing() {
+		return bcrypt.MinCost
+	}
+	return bcryptCost
 }
 
 const (
 	queryTimeout = 5 * time.Second
 	bcryptCost   = 12
 	// lastUsedEvery bounds how often a token's last-used time is written.
-	lastUsedEvery = time.Minute
+	// lastUsedEvery throttles the last-used write on token authentication.
+	lastUsedEvery = 5 * time.Minute
 )
 
-// Open creates the account tables in db. A nil sealer disables TOTP
+// Open opens the account tables in db, migrating the schema first. A nil sealer disables TOTP
 // enrollment.
 func Open(ctx context.Context, db *sqldb.DB, sealer Sealer) (*Store, error) {
-	s := &Store{db: db, sealer: sealer, cost: bcryptCost}
-	for _, stmt := range []string{
-		`CREATE TABLE IF NOT EXISTS airlock_users (
-			username TEXT PRIMARY KEY,
-			source TEXT NOT NULL,
-			kind TEXT NOT NULL CHECK (kind IN ('user', 'service')),
-			password_hash TEXT NOT NULL,
-			totp_secret TEXT NOT NULL,
-			profile TEXT NOT NULL,
-			lark_open_id TEXT NOT NULL,
-			disabled BIGINT NOT NULL,
-			deleted BIGINT NOT NULL DEFAULT 0,
-			must_change BIGINT NOT NULL,
-			generation BIGINT NOT NULL,
-			created_unix BIGINT NOT NULL,
-			updated_unix BIGINT NOT NULL
-		)`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS airlock_users_lark ON airlock_users (lark_open_id) WHERE lark_open_id <> ''`,
-		`CREATE TABLE IF NOT EXISTS airlock_api_tokens (
-			id TEXT PRIMARY KEY,
-			owner TEXT NOT NULL,
-			name TEXT NOT NULL,
-			hash TEXT NOT NULL UNIQUE,
-			expires_unix BIGINT NOT NULL,
-			last_used_unix BIGINT NOT NULL,
-			revoked_unix BIGINT NOT NULL,
-			created_unix BIGINT NOT NULL
-		)`,
-		`CREATE INDEX IF NOT EXISTS airlock_api_tokens_owner ON airlock_api_tokens (owner, created_unix)`,
-		// One row, inserted by the first-run setup: its primary key makes
-		// setup succeed once even with several replicas racing.
-		`CREATE TABLE IF NOT EXISTS airlock_setup (
-			id BIGINT PRIMARY KEY,
-			username TEXT NOT NULL,
-			done_unix BIGINT NOT NULL
-		)`,
-	} {
-		if _, err := db.ExecContext(ctx, stmt); err != nil {
-			return nil, fmt.Errorf("accounts schema: %w", err)
-		}
-	}
-	// Reject a database created with an older account schema at startup.
-	if _, err := db.ExecContext(ctx, "SELECT kind, deleted FROM airlock_users WHERE 1=0"); err != nil {
-		return nil, fmt.Errorf("accounts schema requires account kind and deletion columns: %w", err)
+	s := &Store{db: db, sealer: sealer, cost: passwordCost()}
+	if err := schema.Migrate(ctx, db); err != nil {
+		return nil, fmt.Errorf("accounts schema: %w", err)
 	}
 	return s, nil
 }
@@ -126,21 +107,35 @@ const accountColumns = userColumns + ", deleted"
 type scanner interface{ Scan(dest ...any) error }
 
 func scanUser(sc scanner) (row, error) {
-	var r row
-	var profile string
-	var deleted, disabled, mustChange, created, updated int64
-	err := sc.Scan(&r.Username, &r.Source, &r.Kind, &r.hash, &r.totp, &profile, &disabled, &mustChange, &r.Generation,
-		&created, &updated, &deleted)
-	if err != nil {
+	var raw rawRow
+	targets := raw.targets()
+	if err := sc.Scan(targets[:]...); err != nil {
 		return row{}, err
 	}
-	if err := json.Unmarshal([]byte(profile), &r.AccountProfile); err != nil {
+	return raw.row()
+}
+
+// rawRow receives the accountColumns of one account.
+type rawRow struct {
+	r                                               row
+	profile                                         string
+	deleted, disabled, mustChange, created, updated int64
+}
+
+func (raw *rawRow) targets() [12]any {
+	return [12]any{&raw.r.Username, &raw.r.Source, &raw.r.Kind, &raw.r.hash, &raw.r.totp, &raw.profile,
+		&raw.disabled, &raw.mustChange, &raw.r.Generation, &raw.created, &raw.updated, &raw.deleted}
+}
+
+func (raw *rawRow) row() (row, error) {
+	r := raw.r
+	if err := json.Unmarshal([]byte(raw.profile), &r.AccountProfile); err != nil {
 		return row{}, fmt.Errorf("user %s profile: %w", r.Username, err)
 	}
 	r.AccountProfile = normalized(r.AccountProfile)
-	r.deleted = deleted == 1
-	r.Disabled, r.MustChangePassword, r.TOTPEnrolled = disabled == 1, mustChange == 1, r.totp != ""
-	r.Created, r.Updated = time.Unix(0, created).UTC(), time.Unix(0, updated).UTC()
+	r.deleted = raw.deleted == 1
+	r.Disabled, r.MustChangePassword, r.TOTPEnrolled = raw.disabled == 1, raw.mustChange == 1, r.totp != ""
+	r.Created, r.Updated = time.Unix(0, raw.created).UTC(), time.Unix(0, raw.updated).UTC()
 	return r, nil
 }
 
@@ -172,6 +167,19 @@ func (s *Store) Get(ctx context.Context, username string) (User, error) {
 	ctx, cancel := ctxTimeout(ctx)
 	defer cancel()
 	r, err := s.load(ctx, s.db, `username = $1`, username)
+	return r.User, err
+}
+
+// Lookup returns a user by name, telling a deleted account
+// (broker.ErrAccountDeleted) apart from one that never existed
+// (broker.ErrAccountNotFound).
+func (s *Store) Lookup(ctx context.Context, username string) (User, error) {
+	ctx, cancel := ctxTimeout(ctx)
+	defer cancel()
+	r, err := s.loadAny(ctx, s.db, `username = $1`, username)
+	if err == nil && r.deleted {
+		return r.User, broker.ErrAccountDeleted
+	}
 	return r.User, err
 }
 
@@ -217,6 +225,54 @@ func (s *Store) NeedsSetup(ctx context.Context) (bool, error) {
 	return n == 0, nil
 }
 
+// IssueSetupToken stores the hash of token unless a live one exists, so
+// replicas starting together print one token between them.
+func (s *Store) IssueSetupToken(ctx context.Context, token string, ttl time.Duration) (bool, error) {
+	ctx, cancel := ctxTimeout(ctx)
+	defer cancel()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := s.now()
+	var expires int64
+	err = tx.QueryRowContext(ctx, `SELECT expires_unix FROM airlock_setup_tokens WHERE id = 1`).Scan(&expires)
+	switch {
+	case err == nil && expires > now.UnixNano():
+		return false, nil
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return false, err
+	}
+	sum := sha256.Sum256([]byte(token))
+	if _, err := tx.ExecContext(ctx, `DELETE FROM airlock_setup_tokens WHERE id = 1`); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_setup_tokens (id, token_hash, expires_unix) VALUES (1, $1, $2)`),
+		hex.EncodeToString(sum[:]), now.Add(ttl).UnixNano()); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+// CheckSetupToken compares token with the live setup token in constant time.
+func (s *Store) CheckSetupToken(ctx context.Context, token string) (bool, error) {
+	ctx, cancel := ctxTimeout(ctx)
+	defer cancel()
+	var stored string
+	var expires int64
+	err := s.db.QueryRowContext(ctx, `SELECT token_hash, expires_unix FROM airlock_setup_tokens WHERE id = 1`).Scan(&stored, &expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	sum := sha256.Sum256([]byte(token))
+	given := hex.EncodeToString(sum[:])
+	return expires > s.now().UnixNano() && subtle.ConstantTimeCompare([]byte(given), []byte(stored)) == 1, nil
+}
+
 // Bootstrap creates the first administrator (roles admin and approver).
 // It succeeds once per database.
 func (s *Store) Bootstrap(ctx context.Context, username, password string) (User, error) {
@@ -244,10 +300,18 @@ func (s *Store) Bootstrap(ctx context.Context, username, password string) (User,
 	}
 	if _, err := tx.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_setup (id, username, done_unix) VALUES (1, $1, $2)`),
 		username, now.UnixNano()); err != nil {
-		return User{}, broker.ErrSetupDone
+		// Another replica may have won the race; anything else (a lost
+		// connection) is reported as it is.
+		if done, checkErr := s.NeedsSetup(context.WithoutCancel(ctx)); checkErr == nil && !done {
+			return User{}, broker.ErrSetupDone
+		}
+		return User{}, err
 	}
 	profile := Profile{Roles: []string{broker.RoleAdmin, broker.RoleApprover}}
 	if err := s.insert(ctx, tx, username, SourceLocal, string(hash), broker.AccountKindUser, profile, false, now); err != nil {
+		return User{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM airlock_setup_tokens`); err != nil {
 		return User{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -282,8 +346,11 @@ func (s *Store) insert(ctx context.Context, tx *sql.Tx, username, source, hash s
 func (s *Store) checkUnique(ctx context.Context, tx *sql.Tx, username string, p Profile) error {
 	if p.LarkOpenID != "" {
 		other, err := s.load(ctx, tx, `lark_open_id = $1`, p.LarkOpenID)
-		if err == nil && other.Username != username {
+		switch {
+		case err == nil && other.Username != username:
 			return fmt.Errorf("%w: larkOpenId", broker.ErrAccountValueInUse)
+		case err != nil && !errors.Is(err, broker.ErrAccountNotFound):
+			return err
 		}
 	}
 	return nil
@@ -445,12 +512,17 @@ func (s *Store) mutate(ctx context.Context, username string, change func(*row) e
 	if err != nil {
 		return User{}, err
 	}
-	_, err = tx.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_users SET password_hash = $1, totp_secret = $2, profile = $3,
+	result, err := tx.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_users SET password_hash = $1, totp_secret = $2, profile = $3,
 		lark_open_id = $4, disabled = $5, must_change = $6, generation = $7, updated_unix = $8 WHERE username = $9`),
 		r.hash, r.totp, string(doc), r.LarkOpenID, bit(r.Disabled), bit(r.MustChangePassword), r.Generation,
 		s.now().UnixNano(), username)
 	if err != nil {
 		return User{}, err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return User{}, err
+	} else if n != 1 {
+		return User{}, broker.ErrAccountNotFound
 	}
 	if err := tx.Commit(); err != nil {
 		return User{}, err
@@ -468,7 +540,7 @@ var (
 // OIDC users fail the same way and take as long, so the answer does not
 // reveal which usernames exist.
 func (s *Store) CheckPassword(ctx context.Context, username, password string) (User, error) {
-	dummyOnce.Do(func() { dummyHash, _ = bcrypt.GenerateFromPassword([]byte("airlock-dummy-password"), bcryptCost) })
+	dummyOnce.Do(func() { dummyHash, _ = bcrypt.GenerateFromPassword([]byte("airlock-dummy-password"), passwordCost()) })
 	ctx, cancel := ctxTimeout(ctx)
 	defer cancel()
 	r, err := s.load(ctx, s.db, `username = $1`, username)
@@ -606,9 +678,22 @@ func (s *Store) openTOTP(username, stored string) ([]byte, error) {
 // groups give them (used by their API tokens and console session). A local
 // user of the same name is never taken over.
 func (s *Store) UpsertOIDC(ctx context.Context, username string, grants Profile) (User, error) {
-	if !ValidUsername(username) {
+	grants.LarkOpenID = ""
+	if !ValidUsername(username) || !validProfile(grants) {
 		return User{}, broker.ErrAccountInvalid
 	}
+	// A replica that loses the insert race to another sign-in of the same
+	// user updates the row the winner created.
+	for range 2 {
+		u, err := s.upsertOIDC(ctx, username, grants)
+		if !errors.Is(err, broker.ErrAccountExists) {
+			return u, err
+		}
+	}
+	return User{}, broker.ErrAccountExists
+}
+
+func (s *Store) upsertOIDC(ctx context.Context, username string, grants Profile) (User, error) {
 	u, err := s.mutate(ctx, username, func(r *row) error {
 		if r.Source != SourceOIDC {
 			return broker.ErrAccountSource
@@ -628,11 +713,16 @@ func (s *Store) UpsertOIDC(ctx context.Context, username string, grants Profile)
 		return User{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	grants.LarkOpenID = ""
-	if err := s.insert(ctx, tx, username, SourceOIDC, "", broker.AccountKindUser, grants, false, s.now()); err != nil {
-		return User{}, err
+	err = s.insert(ctx, tx, username, SourceOIDC, "", broker.AccountKindUser, grants, false, s.now())
+	if err == nil {
+		err = tx.Commit()
 	}
-	if err := tx.Commit(); err != nil {
+	if err != nil {
+		// A unique-key violation from a concurrent sign-in surfaces as a
+		// driver error: report it as ErrAccountExists so the caller retries.
+		if _, lookErr := s.loadAny(context.WithoutCancel(ctx), s.db, `username = $1`, username); lookErr == nil {
+			return User{}, broker.ErrAccountExists
+		}
 		return User{}, err
 	}
 	return s.Get(ctx, username)

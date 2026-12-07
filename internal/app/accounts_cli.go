@@ -1,7 +1,6 @@
 package app
 
 import (
-	"airlock/internal/storage"
 	"context"
 	"errors"
 	"fmt"
@@ -31,7 +30,7 @@ func OpenAccounts(ctx context.Context, cfg controlplane.Config) (*accounts.Store
 	if cfg.Storage.Mode == controlplane.StorageMemory {
 		return nil, nil, errors.New("memory storage keeps no accounts: nothing to recover")
 	}
-	db, err := storage.OpenDB(ctx, cfg.Storage)
+	db, err := OpenDB(ctx, cfg.Storage)
 	if err != nil {
 		return nil, nil, err
 	}

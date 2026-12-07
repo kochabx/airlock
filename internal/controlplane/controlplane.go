@@ -28,10 +28,15 @@ type Plane[T any] struct {
 	// Build compiles the next snapshot from configuration. It must not
 	// change anything if it returns an error.
 	Build func(ctx context.Context) (*Snapshot[T], error)
-	// OnSwap runs after a new snapshot is installed (policy, ingress sync).
-	OnSwap []func(ctx context.Context, s *Snapshot[T]) error
-	// OnDiscard releases a built snapshot that never went live (a hook
-	// failed and the previous snapshot was restored).
+	// Prepare readies everything else the snapshot needs (policy for its
+	// tools) without activating it, and returns the step that activates it
+	// at swap time. Activation cannot fail.
+	Prepare []func(ctx context.Context, next *Snapshot[T]) (activate func(), err error)
+	// OnSwap runs after a new snapshot is installed (ingress sync). It
+	// cannot fail: everything fallible happens in Build and Prepare.
+	OnSwap []func(ctx context.Context, s *Snapshot[T])
+	// OnDiscard releases a built snapshot that never went live (Prepare
+	// failed), so its new connectors are stopped.
 	OnDiscard func(s *Snapshot[T])
 	Logger    *slog.Logger
 	mu        sync.Mutex
@@ -46,7 +51,9 @@ func New[T any](initial *Snapshot[T]) *Plane[T] {
 // Current returns the active snapshot; data-plane middlewares call it per request.
 func (p *Plane[T]) Current() *Snapshot[T] { return p.current.Load() }
 
-// Reload builds and installs a new snapshot. A failed build keeps the old one.
+// Reload builds, prepares and then installs a new snapshot. Every fallible
+// step runs before the swap, so a failed reload never touches the live
+// snapshot or what serves it.
 func (p *Plane[T]) Reload(ctx context.Context) (*Snapshot[T], error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -58,16 +65,26 @@ func (p *Plane[T]) Reload(ctx context.Context) (*Snapshot[T], error) {
 		p.Logger.Warn("configuration reload rejected; keeping current snapshot", "error", err)
 		return nil, err
 	}
-	previous := p.current.Swap(next)
-	for _, hook := range p.OnSwap {
-		if err := hook(ctx, next); err != nil {
-			p.current.Store(previous)
+	activations := make([]func(), 0, len(p.Prepare))
+	for _, prepare := range p.Prepare {
+		activate, err := prepare(ctx, next)
+		if err != nil {
 			if p.OnDiscard != nil {
 				p.OnDiscard(next)
 			}
-			p.Logger.Warn("configuration reload rolled back", "error", err)
+			p.Logger.Warn("configuration reload rejected; keeping current snapshot", "error", err)
 			return nil, err
 		}
+		if activate != nil {
+			activations = append(activations, activate)
+		}
+	}
+	previous := p.current.Swap(next)
+	for _, activate := range activations {
+		activate()
+	}
+	for _, hook := range p.OnSwap {
+		hook(ctx, next)
 	}
 	p.Logger.Info("configuration reloaded", "version", next.Version, "previous", previous.Version)
 	return next, nil
@@ -88,14 +105,16 @@ func (p *Plane[T]) WatchSignals(ctx context.Context) {
 	}
 }
 
-// WatchFiles reloads when any file's modification time changes.
-func (p *Plane[T]) WatchFiles(ctx context.Context, files []string, interval time.Duration) {
-	if interval <= 0 || len(files) == 0 {
+// WatchFiles reloads when any watched file's modification time changes.
+// files is asked again after every reload, so files a new configuration
+// adds (or drops) are followed.
+func (p *Plane[T]) WatchFiles(ctx context.Context, files func() []string, interval time.Duration) {
+	if interval <= 0 || files == nil {
 		return
 	}
 	stamp := func() map[string]time.Time {
 		out := map[string]time.Time{}
-		for _, f := range files {
+		for _, f := range files() {
 			if info, err := os.Stat(f); err == nil {
 				out[f] = info.ModTime()
 			}

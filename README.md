@@ -15,14 +15,37 @@ airlock 是面向运维场景的通用 MCP 安全网关。任何标准 MCP 客�
 | [deploy/airlock-deps/README.md](deploy/airlock-deps/README.md) | PostgreSQL 与 Redis：Chart 内置开关（官方镜像、只允许 TLS 连接）或外部数据库 |
 | [deploy/mcp-servers/README.md](deploy/mcp-servers/README.md) | Kubernetes、Grafana MCP 的 Helm 部署与可选 EKS MCP 接入 |
 | [docs/benchmark.md](docs/benchmark.md) | 性能基线 |
-| [api/openapi.yaml](api/openapi.yaml) | 审批、JIT 与管理接口 |
+| [docs/roadmap.md](docs/roadmap.md) | 全面优化、系统重构与多协议产品演进路线图 |
+| [api/openapi.yaml](api/openapi.yaml) | 审批、JIT、工具审核、账户、管理与控制台登录接口（由测试与实际路由逐条对齐） |
 | [examples/](examples/README.md) | 完整配置示例、片段、审批与运维命令 |
+
+## 快速开始
+
+本地体验只需要一条命令。`airlock dev` 在 `~/.config/airlock/dev` 里生成开发配置、随机密钥、SQLite 数据库和一个 Agent 令牌，然后启动网关和控制台，并打印 Claude Code、Cursor 的接入片段：
+
+```bash
+airlock dev --upstream k8s=http://127.0.0.1:8088/mcp
+```
+
+```bash
+airlock dev --stdio "everything=npx -y @modelcontextprotocol/server-everything" --auto-approve-read
+```
+
+- 声明了 `readOnlyHint` 的工具会进入读规则，其余工具都要在控制台审批后才能执行。
+- `--auto-approve-read` 让读工具的描述跳过审核。它只能在本机使用：监听地址必须是回环地址，也不能配 PostgreSQL。写操作照样要审批。
+- 第一次打开控制台时，用日志里的一次性 setup token 创建管理员。
+
+要生成一套正式配置，用 `airlock init`。它会写出 `airlock.yaml`、`upstreams.yaml`、`exports.yaml` 和 `.env.example`；`ha` 档还会在 `certs/` 下生成开发用的 CA 和客户端证书。生成后直接用 `airlock check` 校验：
+
+```bash
+airlock init --profile standalone --upstream k8s=https://k8s-mcp.internal/mcp
+```
 
 ## 生产部署
 
 使用 [生产快速部署指南](examples/kubernetes/README.md)。默认部署 airlock、Kubernetes MCP 和 Grafana MCP，采用两副本网关、PostgreSQL、Redis。所有 MCP 都放在一个 mTLS Gateway（Envoy Gateway）后面，只有持有 Airlock 客户端证书的连接能进入；Kubernetes MCP 使用只读的 ServiceAccount。
 
-准备私有配置、镜像、数据库连接与证书后，按指南直接执行 `helm upgrade --install airlock ./charts --set ...`。第三方 MCP 的安装命令在 [MCP 安装 README](deploy/mcp-servers/README.md)，直接使用上游 Chart 和 `--set` 参数，本仓库只维护 airlock 的 Chart。
+Chart 有两档预设：`profile: ha`（默认，多副本 + PostgreSQL + Redis + mTLS）和 `profile: standalone`（单副本，SQLite 存在 PVC 上，密钥由 Chart 生成，不需要外部数据库和 MCP Gateway，见 [standalone 示例](examples/standalone/README.md)）。准备私有配置、镜像、数据库连接与证书后，按指南直接执行 `helm upgrade --install airlock ./charts --set ...`。第三方 MCP 的安装命令在 [MCP 安装 README](deploy/mcp-servers/README.md)，直接使用上游 Chart 和 `--set` 参数，本仓库只维护 airlock 的 Chart。
 
 默认只开放只读的 Pod、事件、日志查询和 PromQL 查询，可见的命名空间由每个账户的授权决定。初始化管理员、绑定 TOTP 并审核下游工具描述后，才能接入 Agent。写操作需单独启用，不能将未分类的新工具自动视为只读。
 
@@ -58,19 +81,29 @@ rules:
 
 ## 构建
 
+需要 Go 1.27 和 Node.js 24 以上。控制台（`web/`，React 19 + TypeScript + Vite）会编译到 `internal/ingress/ui/dist`，再嵌入二进制；编译产物不进版本库。
+
 ```bash
-GOWORK=off go build -buildvcs=false -o ./bin/airlock .
+make build
+```
+
+```bash
 docker build -t YOUR_REGISTRY/airlock:YOUR_FIXED_BUILD_TAG .
 ```
 
-镜像、证书与 Secret 的准备步骤见生产指南。`serve --ui` 开启管理控制台，管理端与 Agent 端口分开。
+只用 `go build` 也能编译，但这样控制台没有嵌入，`/ui/` 会返回 `503 console_not_built`。镜像、证书与 Secret 的准备步骤见生产指南。`serve --ui` 开启管理控制台，管理端与 Agent 端口分开。
 
 ## 验证
 
 ```sh
-make fix-check build vet test policy-test
-make bench
+make fix-check build vet lint test policy-test
+helm lint charts
+make bench bench-e2e
 make test-pg   # 需要 Docker：审批存储对真实 PostgreSQL 再跑一遍
 ```
 
-`make test` 带 `-race`，集成测试用假 stdio MCP 子进程驱动网关，无需 Kubernetes。`examples/` 下的完整配置都由测试加载并编译成工具目录。
+`make test` 会先编译控制台，然后带 `-race` 运行全部测试。集成测试用假的 stdio MCP 子进程驱动网关，不需要 Kubernetes。以下内容都由测试校验：
+
+- `examples/` 下的完整配置会被加载，并编译成工具目录。
+- Chart 的两档预设会被渲染并检查。
+- [api/openapi.yaml](api/openapi.yaml) 会和网关实际注册的路由逐条比对。

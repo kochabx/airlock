@@ -11,7 +11,6 @@ import (
 
 	"airlock/internal/broker"
 	"airlock/internal/controlplane"
-	"airlock/internal/exports"
 	"airlock/internal/storage/accounts"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -299,7 +298,7 @@ func TestReviewRulesPruneAndSnapshot(t *testing.T) {
 	if _, err := ImportSnapshot(t.Context(), store, snap, cfg.Rules, ImportPending, ""); err != nil {
 		t.Fatal(err)
 	}
-	pending, err := store.List(t.Context(), exports.ReviewPending)
+	pending, err := store.List(t.Context(), broker.ReviewPending)
 	if err != nil || len(pending) != len(snap.Reviews) {
 		t.Fatalf("pending import: %d of %d: %v", len(pending), len(snap.Reviews), err)
 	}

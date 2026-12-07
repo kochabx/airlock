@@ -83,7 +83,8 @@ func leftovers(t *testing.T, directory string) []string {
 	entries, _ := os.ReadDir(directory)
 	var hidden []string
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".") {
+		// Lock files persist by design (kernel locks, no stale state).
+		if strings.HasPrefix(e.Name(), ".") && !strings.HasSuffix(e.Name(), ".lock") {
 			hidden = append(hidden, e.Name())
 		}
 	}
@@ -107,13 +108,19 @@ func TestUninstallGuardsEnabledPlugins(t *testing.T) {
 		}
 	}
 	// A concurrent install/upgrade holds the lock.
-	if err := os.WriteFile(filepath.Join(directory, ".install-bundle.lock"), nil, 0o600); err != nil {
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lockPlugin(root, "bundle")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := Uninstall(directory, "bundle", nil, false); err == nil || !strings.Contains(err.Error(), "lock") {
 		t.Fatalf("uninstall ignored the lock: %v", err)
 	}
-	_ = os.Remove(filepath.Join(directory, ".install-bundle.lock"))
+	unlock()
+	_ = root.Close()
 	if err := Uninstall(directory, "bundle", []string{"bundle"}, true); err != nil {
 		t.Fatalf("forced uninstall: %v", err)
 	}

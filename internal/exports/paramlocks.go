@@ -62,10 +62,15 @@ func lockedSchema(name string, schema map[string]any, locks map[string]any) (map
 			return nil, fmt.Errorf("tool %q: paramLocks.%s is not an argument of the tool", name, key)
 		}
 		if declared {
-			check, err := resolveSchema(
-				name,
-				map[string]any{"type": "object", "properties": map[string]any{key: original}},
-			)
+			// The property may $ref shared definitions; they resolve against
+			// the tool schema's own $defs.
+			wrapper := map[string]any{"type": "object", "properties": map[string]any{key: original}}
+			for _, defs := range []string{"$defs", "definitions"} {
+				if d, ok := schema[defs]; ok {
+					wrapper[defs] = d
+				}
+			}
+			check, err := resolveSchema(name, wrapper)
 			if err != nil {
 				return nil, err
 			}

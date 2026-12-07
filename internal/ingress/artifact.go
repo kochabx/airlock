@@ -1,7 +1,6 @@
 package ingress
 
 import (
-	"airlock/internal/storage/session"
 	"context"
 	"crypto/sha256"
 	"encoding/json/v2"
@@ -12,6 +11,7 @@ import (
 	"uuid"
 
 	"airlock/internal/broker"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -34,20 +34,26 @@ type artifact struct {
 
 var outputBytes, _ = otel.Meter("airlock/ingress").Int64Histogram("airlock.response.bytes")
 
+// artifactOwner identifies who may read an artifact back: the principal
+// without the presentation-only console URL.
 func artifactOwner(p broker.Principal) string {
+	p.ConsoleURL = ""
 	raw, _ := json.Marshal(p, json.Deterministic(true))
-	return fmt.Sprintf("airlock:artifactowner:%x", sha256.Sum256(raw))
+	return fmt.Sprintf("artifactowner:%x", sha256.Sum256(raw))
 }
+
+// artifactVersion moves with the policy, the listed catalog and the
+// optimization settings; all three digests are computed when they change.
 func (s *Server) artifactVersion() string {
 	version := ""
 	if s.SecurityVersion != nil {
 		version = s.SecurityVersion()
 	}
-	raw, _ := json.Marshal(
-		[]any{version, s.optimization.current.Load(), s.current().All(broker.KindTool)},
-		json.Deterministic(true),
-	)
-	return fmt.Sprintf("%x", sha256.Sum256(raw))
+	listing := ""
+	if l := s.listing.Load(); l != nil {
+		listing = l.version
+	}
+	return version + "\x00" + listing + "\x00" + s.settings().version
 }
 func (s *Server) saveArtifact(ctx context.Context, p broker.Principal, tool string, arguments []byte, data any) (string, bool) {
 	if p.EphemeralSession || p.SessionID == "" {
@@ -60,7 +66,7 @@ func (s *Server) saveArtifact(ctx context.Context, p broker.Principal, tool stri
 		Version:   s.artifactVersion(),
 		Tool:      tool,
 		Data:      data,
-		Expires:   time.Now().Add(session.ArtifactTTL),
+		Expires:   time.Now().Add(broker.ArtifactTTL),
 	}
 	raw, err := json.Marshal(a)
 	if err != nil || len(raw) > 1<<20 {
@@ -79,7 +85,8 @@ func (s *Server) queryArtifact(ctx context.Context, request *mcp.CallToolRequest
 		Offset  int    `json:"offset"`
 		Limit   int    `json:"limit"`
 	}
-	if json.Unmarshal(request.Params.Arguments, &in) != nil || len(in.ID) > 64 || in.ID == "" || in.Offset < 0 || in.Limit < 0 ||
+	if json.Unmarshal(request.Params.Arguments, &in, json.RejectUnknownMembers(true)) != nil ||
+		len(in.ID) > 64 || in.ID == "" || in.Offset < 0 || in.Limit < 0 ||
 		in.Limit > 100 ||
 		len(in.Pointer) > 512 {
 		return toolError("invalid artifact query")
@@ -89,7 +96,7 @@ func (s *Server) queryArtifact(ctx context.Context, request *mcp.CallToolRequest
 		p.SessionID = request.Session.ID()
 	}
 	var a artifact
-	if raw, err := s.Sessions.LoadArtifact(ctx, in.ID); err != nil || json.Unmarshal(raw, &a) != nil {
+	if raw, err := s.Sessions.LoadArtifact(ctx, in.ID, artifactOwner(p)); err != nil || json.Unmarshal(raw, &a) != nil {
 		return toolError("artifact expired or unavailable")
 	}
 	if p.EphemeralSession || a.Owner != artifactOwner(p) || time.Now().After(a.Expires) || a.Version != s.artifactVersion() {

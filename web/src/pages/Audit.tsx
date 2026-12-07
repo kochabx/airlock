@@ -1,0 +1,140 @@
+import { useState } from "react";
+import { useFeedback } from "../components/feedback.tsx";
+import { Badge, EmptyRow, PageHead } from "../components/ui.tsx";
+import { get } from "../lib/api.ts";
+import { fmtTime, isIntent, label } from "../lib/format.ts";
+import { useBusy } from "../lib/hooks.ts";
+import type { AuditEvent } from "../lib/types.ts";
+
+// Audit search, newest first.
+
+const fields = [
+  ["traceId", "traceId", "任意"],
+  ["tool", "tool", "k8s.pods_list"],
+  ["subject", "subject", "sre-agent"],
+  ["outcome", "outcome", "denied"],
+  ["planId", "planId", "计划 ID"],
+] as const;
+type Field = (typeof fields)[number][0];
+
+// Pre-records are written before the action they describe happens: intents
+// (the outcome is a later event with the same traceId) and planned writes
+// (the call only created a plan). They are shown apart from real results.
+const preLabels: Record<string, string> = { planned: "已提交审批" };
+const isPreRecord = (result = "") => isIntent(result) || result in preLabels;
+
+function Result({ result }: { result?: string }) {
+  if (!result) return null;
+  if (!isPreRecord(result)) return <Badge value={result} />;
+  const title =
+    result in preLabels
+      ? "调用只创建了待审批的计划（" + result + "），没有执行；实际执行见之后的 gateway.execute_plan 事件"
+      : "操作执行前写入的审计记录（" + result + "）；结果见同一 traceId 的后续事件，双击该行可按 traceId 检索";
+  return (
+    <span className="intent-note" title={title}>
+      {"事前记录 · " + (preLabels[result] || label(result) || result)}
+    </span>
+  );
+}
+
+export function Audit() {
+  const { guard } = useFeedback();
+  const [query, setQuery] = useState<Record<Field, string>>({ traceId: "", tool: "", subject: "", outcome: "", planId: "" });
+  const [limit, setLimit] = useState("100");
+  const [hidePre, setHidePre] = useState(false);
+  const [events, setEvents] = useState<AuditEvent[] | null>(null);
+  const [selected, setSelected] = useState<AuditEvent | null>(null);
+  const [busy, run] = useBusy();
+
+  const search = (override?: Partial<Record<Field, string>>) =>
+    run(() =>
+      guard(async () => {
+        const q = { ...query, ...override };
+        const params = new URLSearchParams();
+        for (const [k, v] of Object.entries(q)) if (v.trim()) params.set(k, v.trim());
+        if (limit.trim()) params.set("limit", limit.trim());
+        const data = await get<{ events?: AuditEvent[] }>("/admin/audit?" + params.toString());
+        setEvents(data.events ?? []);
+        setSelected(null);
+      }),
+    );
+
+  const shown = (events ?? []).filter((e) => !hidePre || !isPreRecord(e.result));
+  return (
+    <section className="tab">
+      <PageHead title="审计检索" description="按条件检索审计事件，最新的排在前面。" />
+      <form
+        className="card filters"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void search();
+        }}
+      >
+        {fields.map(([key, text, placeholder]) => (
+          <label key={key} className="field">
+            {text} <input placeholder={placeholder} maxLength={128} value={query[key]} onChange={(e) => setQuery({ ...query, [key]: e.target.value })} />
+          </label>
+        ))}
+        <label className="field narrow">
+          条数 <input type="number" min={1} max={500} value={limit} onChange={(e) => setLimit(e.target.value)} />
+        </label>
+        <label className="choice toggle" title="隐藏操作前写入的意图记录和只创建了待审批计划的调用">
+          <input type="checkbox" checked={hidePre} onChange={(e) => setHidePre(e.target.checked)} />
+          <span>隐藏事前记录</span>
+        </label>
+        <button type="submit" disabled={busy}>
+          检索
+        </button>
+      </form>
+      <div className="card table-card">
+        <table>
+          <thead>
+            <tr>
+              <th>时间</th>
+              <th>traceId</th>
+              <th>主体</th>
+              <th>工具</th>
+              <th>决策</th>
+              <th>结果</th>
+              <th>原因</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((e, i) => (
+              <tr
+                key={(e.trace_id ?? "") + i}
+                className={"clickable" + (selected === e ? " selected" : "")}
+                onClick={() => setSelected(e)}
+                onDoubleClick={() => {
+                  const traceId = e.trace_id ?? "";
+                  setQuery({ ...query, traceId });
+                  void search({ traceId });
+                }}
+              >
+                <td>{fmtTime(e.time)}</td>
+                <td>
+                  <span className="mono truncate" title="点击行查看详情；双击按此 traceId 检索">
+                    {e.trace_id}
+                  </span>
+                </td>
+                <td>{e.principal}</td>
+                <td>
+                  <span className="mono">{e.tool}</span>
+                </td>
+                <td>{e.decision ? <Badge value={e.decision} /> : null}</td>
+                <td>
+                  <Result result={e.result} />
+                </td>
+                <td>
+                  <span className="truncate">{e.reason}</span>
+                </td>
+              </tr>
+            ))}
+            {events !== null && !shown.length && <EmptyRow cols={7} text="没有匹配的事件" />}
+          </tbody>
+        </table>
+      </div>
+      {selected && <pre className="code card">{JSON.stringify(selected, null, 2)}</pre>}
+    </section>
+  );
+}

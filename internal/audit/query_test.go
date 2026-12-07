@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"airlock/internal/broker"
 	"bytes"
 	"encoding/json/jsontext"
 	"strings"
@@ -28,7 +29,7 @@ func TestSearchPlainAndChained(t *testing.T) {
 	}
 	for name, file := range map[string]string{"plain": plain.String(), "chained": "not json\n" + chained.String()} {
 		t.Run(name, func(t *testing.T) {
-			find := func(q Query) []string {
+			find := func(q broker.AuditQuery) []string {
 				t.Helper()
 				var got []string
 				if _, err := Search(strings.NewReader(file), q, func(e Event, raw jsontext.Value) error {
@@ -44,16 +45,16 @@ func TestSearchPlainAndChained(t *testing.T) {
 			}
 			for _, c := range []struct {
 				want string
-				q    Query
+				q    broker.AuditQuery
 			}{
-				{"t-2/planned,t-2/review_intent", Query{TraceID: "t-2"}},
-				{"t-1/success,t-2/planned", Query{Subject: "sre-bot"}},
-				{"t-3/denied", Query{Outcome: "denied"}},
-				{"t-2/review_intent", Query{PlanID: "p-1", Tool: "approve_plan"}},
-				{"t-2/planned,t-2/review_intent,t-3/denied", Query{Since: base.Add(time.Minute)}},
-				{"t-1/success,t-2/planned", Query{Until: base.Add(2 * time.Minute)}},
-				{"t-1/success", Query{Limit: 1}},
-				{"", Query{TraceID: "missing"}},
+				{"t-2/planned,t-2/review_intent", broker.AuditQuery{TraceID: "t-2"}},
+				{"t-1/success,t-2/planned", broker.AuditQuery{Subject: "sre-bot"}},
+				{"t-3/denied", broker.AuditQuery{Outcome: "denied"}},
+				{"t-2/review_intent", broker.AuditQuery{PlanID: "p-1", Tool: "approve_plan"}},
+				{"t-2/planned,t-2/review_intent,t-3/denied", broker.AuditQuery{Since: base.Add(time.Minute)}},
+				{"t-1/success,t-2/planned", broker.AuditQuery{Until: base.Add(2 * time.Minute)}},
+				{"t-1/success", broker.AuditQuery{Limit: 1}},
+				{"", broker.AuditQuery{TraceID: "missing"}},
 			} {
 				if got := strings.Join(find(c.q), ","); got != c.want {
 					t.Errorf("%+v: %q, want %q", c.q, got, c.want)

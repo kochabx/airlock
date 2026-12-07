@@ -1,4 +1,4 @@
-package storage
+package redisstore
 
 import (
 	"bytes"
@@ -10,8 +10,8 @@ import (
 
 func TestRedisSaltsSharedAcrossReplicas(t *testing.T) {
 	server := miniredis.RunT(t)
-	a := RedisSalts{Client: redis.NewClient(&redis.Options{Addr: server.Addr()}), Prefix: "airlock:"}
-	b := RedisSalts{Client: redis.NewClient(&redis.Options{Addr: server.Addr()}), Prefix: "airlock:"}
+	a := Salts{Client: redis.NewClient(&redis.Options{Addr: server.Addr()}), Prefix: "airlock:"}
+	b := Salts{Client: redis.NewClient(&redis.Options{Addr: server.Addr()}), Prefix: "airlock:"}
 	defer a.Client.Close()
 	defer b.Client.Close()
 	s1, err := a.Salt(t.Context(), "session-1")

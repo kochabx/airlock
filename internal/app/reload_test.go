@@ -12,7 +12,6 @@ import (
 	"airlock/internal/broker"
 	"airlock/internal/connector"
 	"airlock/internal/controlplane"
-	"airlock/internal/exports"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -30,11 +29,11 @@ func approveAll(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 	defer func() { _ = closeStore() }()
-	found, err := Discover(t.Context(), cfg, store, slog.New(slog.DiscardHandler), false)
+	found, err := Discover(t.Context(), cfg, store, slog.New(slog.DiscardHandler), nil)
 	if err != nil || len(found.Failed) > 0 {
 		t.Fatalf("discover: %v %v", found.Failed, err)
 	}
-	pending, err := store.List(t.Context(), exports.ReviewPending)
+	pending, err := store.List(t.Context(), broker.ReviewPending)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,10 +104,10 @@ func TestReloadPinsAndBackends(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.CommitScan(t.Context(), "ops", seq, []broker.Descriptor{stale}, descriptorSignals, false); err != nil {
+	if _, _, err := store.CommitScan(t.Context(), "ops", seq, []broker.Descriptor{stale}, descriptorSignals, nil); err != nil {
 		t.Fatal(err)
 	}
-	pending, _ := store.List(t.Context(), exports.ReviewPending)
+	pending, _ := store.List(t.Context(), broker.ReviewPending)
 	if len(pending) != 1 {
 		t.Fatalf("stale descriptor not pending: %v", pending)
 	}

@@ -12,6 +12,7 @@ import (
 
 type indexedTool struct {
 	binding                              broker.BindingMeta
+	composite                            *broker.Composite
 	name, description, aliases, keywords string
 }
 type toolIndex struct{ entries []indexedTool }
@@ -30,6 +31,16 @@ func (s *Server) rebuildIndex(bindings []broker.BindingMeta) {
 				keywords:    strings.ToLower(strings.Join(binding.Keywords, " ")),
 			},
 		)
+	}
+	composites := s.compositePlans()
+	for i := range composites {
+		plan := &composites[i]
+		index.entries = append(index.entries, indexedTool{
+			binding:     broker.BindingMeta{Name: plan.Name, Description: plan.Description, Access: broker.AccessRead},
+			composite:   plan,
+			name:        strings.ToLower(plan.Name),
+			description: strings.ToLower(plan.Description),
+		})
 	}
 	s.index.current.Store(index)
 }
@@ -104,22 +115,30 @@ func (s *Server) indexedSearch(ctx context.Context, p broker.Principal, query st
 		return strings.Compare(a.entry.name, b.entry.name)
 	})
 	hits := []searchHit{}
+	compact := s.compactDescriptions()
 	for _, candidate := range candidates {
-		b, err := s.current().Resolve(ctx, p, broker.KindTool, candidate.entry.binding.Name)
-		if err != nil {
-			continue
+		var hit searchHit
+		if plan := candidate.entry.composite; plan != nil {
+			if !s.compositeVisible(ctx, p, *plan) {
+				continue
+			}
+			hit = searchHit{Name: plan.Name, Description: plan.Description, InputSchema: plan.InputSchema, ReadOnly: true}
+		} else {
+			b, err := s.current().Resolve(ctx, p, broker.KindTool, candidate.entry.binding.Name)
+			if err != nil {
+				continue
+			}
+			d := b.Exposed()
+			hit = searchHit{Name: d.Name, Description: d.Description, InputSchema: d.InputSchema, ReadOnly: b.Access == broker.AccessRead}
 		}
-		d := b.Exposed()
-		hits = append(
-			hits,
-			searchHit{
-				Name:        d.Name,
-				Description: shortDescription(d.Description),
-				InputSchema: compactSchema(d.InputSchema).(map[string]any),
-				ReadOnly:    b.Access == broker.AccessRead,
-				score:       candidate.score,
-			},
-		)
+		if compact {
+			hit.Description = shortDescription(hit.Description)
+			if schema, ok := compactSchema(hit.InputSchema).(map[string]any); ok {
+				hit.InputSchema = schema
+			}
+		}
+		hit.score = candidate.score
+		hits = append(hits, hit)
 		if len(hits) == limit {
 			break
 		}

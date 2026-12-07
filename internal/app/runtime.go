@@ -18,6 +18,7 @@ import (
 	"airlock/internal/plugin"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/sync/errgroup"
 )
 
 // runtime is one immutable generation of the data plane: the catalog plus
@@ -27,20 +28,35 @@ type runtime struct {
 	catalog     *exports.Catalog
 	readCache   connector.ReadCache
 	upstreams   map[string]controlplane.Upstream // settings each connector was built from
-	readers     map[string]broker.Connector
-	writers     map[string]broker.Executable
-	downstreams map[string]*connector.MCP
-	closers     map[string]io.Closer
-	controls    map[string]*control // by binding name
+	downstreams map[string]*connector.MCP        // serves reads and writes per upstream
+	controls    map[string]*control              // by binding name
 	prompts     map[string]*mcp.Prompt
 	pins        map[string]map[string]string // MCP backend -> tool -> fingerprint
+	// calls are the reloadable call controls (inventory, egress, limits).
+	calls *callControls
 	// config is the configuration this runtime serves (before plugins), so
 	// tool review follows what is live, never a reload that failed.
 	config *controlplane.Config
+	// revision is the approved-set revision the catalog was expanded from;
+	// it is committed only once this runtime is live.
+	revision string
 	// started are backends this generation created; retired are backends of
 	// the previous generation it no longer uses.
 	started, retired []string
 	previous         *runtime
+	// buildMu guards the maps above while build starts upstreams in parallel.
+	buildMu sync.Mutex
+}
+
+// addDownstream records a backend during build; started marks one this
+// generation created.
+func (rt *runtime) addDownstream(name string, source *connector.MCP, started bool) {
+	rt.buildMu.Lock()
+	defer rt.buildMu.Unlock()
+	rt.downstreams[name] = source
+	if started {
+		rt.started = append(rt.started, name)
+	}
 }
 
 type control struct {
@@ -50,6 +66,27 @@ type control struct {
 
 func (rt *runtime) lookup(kind, name string) (exports.Binding, bool) {
 	return rt.catalog.Lookup(kind, name)
+}
+
+// names lists every exported tool, resource and prompt name.
+func (rt *runtime) names() []string {
+	var names []string
+	for _, b := range rt.bindings() {
+		names = append(names, b.Meta.Name)
+	}
+	if rt.config != nil {
+		if rt.config.A2A != nil && rt.config.A2A.Enabled {
+			for name := range rt.config.A2A.Agents {
+				names = append(names, name)
+			}
+		}
+		if rt.config.LLM != nil && rt.config.LLM.Enabled {
+			for name := range rt.config.LLM.Routes {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
 }
 
 func (rt *runtime) bindings() []exports.Binding {
@@ -67,9 +104,6 @@ func (rt *runtime) stopUpstream(name string) error {
 		if err := d.Stop(); !errors.Is(err, io.EOF) {
 			errs = append(errs, err)
 		}
-	}
-	if c, ok := rt.closers[name]; ok {
-		errs = append(errs, c.Close())
 	}
 	return errors.Join(errs...)
 }
@@ -91,10 +125,7 @@ func (gw *Gateway) build(
 	rt := &runtime{
 		catalog:     catalog,
 		upstreams:   map[string]controlplane.Upstream{},
-		readers:     map[string]broker.Connector{},
-		writers:     map[string]broker.Executable{},
 		downstreams: map[string]*connector.MCP{},
-		closers:     map[string]io.Closer{},
 		controls:    map[string]*control{},
 		prompts:     map[string]*mcp.Prompt{},
 		pins:        map[string]map[string]string{}, previous: prev,
@@ -151,23 +182,35 @@ func (gw *Gateway) build(
 			}
 		}
 	}
+	// Upstreams start in parallel: one slow server must not hold up the
+	// rest, nor a reload, by a full startup timeout each.
 	for _, name := range slices.Sorted(maps.Keys(used)) {
-		settings := cfg.Upstreams[name]
-		rt.upstreams[name] = settings
-		if prev != nil && reflect.DeepEqual(prev.upstreams[name], settings) &&
-			(prev.readers[name] != nil || prev.writers[name] != nil) {
-			if err := gw.reuse(ctx, rt, prev, name, bindings); err != nil {
-				return nil, fmt.Errorf("upstream %q: %w", name, err)
+		rt.upstreams[name] = cfg.Upstreams[name]
+	}
+	var group errgroup.Group
+	for _, name := range slices.Sorted(maps.Keys(used)) {
+		settings := rt.upstreams[name]
+		group.Go(func() error {
+			if prev != nil && reflect.DeepEqual(prev.upstreams[name], settings) && prev.downstreams[name] != nil {
+				if err := gw.reuse(ctx, rt, prev, name, bindings); err != nil {
+					return fmt.Errorf("upstream %q: %w", name, err)
+				}
+				return nil
 			}
-			continue
-		}
-		if watched[name] {
-			gw.watchMCP(ctx, rt, name, settings, pluginBackends)
-			continue
-		}
-		if err := gw.startMCP(ctx, rt, name, settings, pluginBackends, bindings); err != nil {
-			return nil, fmt.Errorf("upstream %q: %w", name, err)
-		}
+			if watched[name] {
+				gw.watchMCP(ctx, rt, name, settings, pluginBackends)
+				return nil
+			}
+			if err := gw.startMCP(ctx, rt, name, settings, pluginBackends, bindings); err != nil {
+				return fmt.Errorf("upstream %q: %w", name, err)
+			}
+			return nil
+		})
+	}
+	err = group.Wait()
+	slices.Sort(rt.started)
+	if err != nil {
+		return nil, err
 	}
 	if prev != nil {
 		// Retire backends that are gone, and old connectors replaced by new ones.
@@ -198,15 +241,11 @@ func (gw *Gateway) build(
 // reuse carries a live backend into the next runtime. New pins for an MCP
 // backend are checked against the downstream now and applied on swap.
 func (gw *Gateway) reuse(ctx context.Context, rt, prev *runtime, name string, bindings []exports.Binding) error {
-	rt.readers[name], rt.writers[name] = prev.readers[name], prev.writers[name]
-	if c, ok := prev.closers[name]; ok {
-		rt.closers[name] = c
-	}
 	source, ok := prev.downstreams[name]
 	if !ok {
 		return nil
 	}
-	rt.downstreams[name] = source
+	rt.addDownstream(name, source, false)
 	if want := rt.pins[name]; !maps.Equal(want, source.Pins()) {
 		check, cancel := context.WithTimeout(ctx, startupTimeout)
 		defer cancel()
@@ -246,27 +285,21 @@ func (gw *Gateway) startMCP(
 		_ = source.Stop()
 		return fmt.Errorf("start: %w", err)
 	}
-	rt.downstreams[name] = source
-	rt.started = append(rt.started, name)
-	tools, err := source.ListTools(startup)
-	if err == nil && (len(source.SchemaPins) > 0) {
-		// A descriptor that no longer matches its pin pauses the upstream
-		// (schemaHashes alerts and shares the drift mark) instead of failing
-		// startup: the gateway stays up, so the console can review the new
-		// version, and approving it resumes the upstream on reload.
-		var hashes map[string]string
-		if hashes, err = source.SchemaHashes(startup); err == nil {
-			for tool := range source.SchemaPins {
-				gw.logger.Info("downstream descriptor recorded", "upstream", name, "tool", tool, "sha256", hashes[tool])
-			}
-			if source.Paused() {
-				gw.logger.Warn("upstream paused at startup: a downstream descriptor differs from the approved one",
-					"upstream", name)
-			}
-		}
-	}
+	rt.addDownstream(name, source, true)
+	// One tools/list both lists the tools and checks the pins. A descriptor
+	// that no longer matches its pin pauses the upstream (alerting and
+	// sharing the drift mark) instead of failing startup: the gateway stays
+	// up, so the console can review the new version, and approving it
+	// resumes the upstream on reload.
+	tools, hashes, err := source.Inventory(startup)
 	if err != nil {
 		return fmt.Errorf("discover: %w", err)
+	}
+	for tool := range source.SchemaPins {
+		gw.logger.Info("downstream descriptor recorded", "upstream", name, "tool", tool, "sha256", hashes[tool])
+	}
+	if source.Paused() {
+		gw.logger.Warn("upstream paused at startup: a downstream descriptor differs from the approved one", "upstream", name)
 	}
 	for _, b := range bindings {
 		if slices.Contains(b.Upstreams(), name) && b.Meta.Kind == exports.KindTool && !tools[b.DownstreamID] {
@@ -280,7 +313,6 @@ func (gw *Gateway) startMCP(
 	if err := source.AdoptDrift(startup); err != nil {
 		return fmt.Errorf("drift marks: %w", err)
 	}
-	rt.readers[name], rt.writers[name] = source, source
 	return gw.discoverPrompts(ctx, rt, name, source, bindings)
 }
 
@@ -294,7 +326,7 @@ func (gw *Gateway) newMCP(name string, settings controlplane.Upstream, pluginBac
 	source.Name, source.Drift = name, gw.drift
 	// stdio stderr is scrubbed with the default egress DLP before it is
 	// logged or kept for `airlock status`.
-	source.Logger, source.Scrub = gw.logger, func(line string) string { return gw.egress.ScrubLine(line) }
+	source.Logger, source.Scrub = gw.logger, func(line string) string { return gw.scrubLine(line) }
 	if p, ok := pluginBackends[name]; ok {
 		source.Secrets = p.Secrets
 		if settings.Transport == broker.TransportStdio {
@@ -322,9 +354,7 @@ func (gw *Gateway) watchMCP(
 		// Publication schedules discovery, including retries for this upstream.
 
 	}
-	rt.downstreams[name] = source
-	rt.started = append(rt.started, name)
-	rt.readers[name], rt.writers[name] = source, source
+	rt.addDownstream(name, source, true)
 }
 
 func (gw *Gateway) discoverPrompts(
@@ -352,7 +382,9 @@ func (gw *Gateway) discoverPrompts(
 		if !ok {
 			return fmt.Errorf("downstream prompt %q missing", b.DownstreamID)
 		}
+		rt.buildMu.Lock()
 		rt.prompts[b.Meta.Name] = prompt
+		rt.buildMu.Unlock()
 	}
 	return nil
 }
@@ -420,11 +452,22 @@ func (gw *Gateway) discard(rt *runtime) {
 
 // drain stops a retired backend after its in-flight calls had time to
 // finish, or at Close, whichever comes first.
+// A finished drain removes itself, so retired runtimes are not kept alive.
 func (gw *Gateway) drain(stop func(), grace time.Duration) {
 	var once sync.Once
-	run := func() { once.Do(stop) }
-	timer := time.AfterFunc(grace, run)
 	gw.drainMu.Lock()
-	gw.draining = append(gw.draining, func() { timer.Stop(); run() })
-	gw.drainMu.Unlock()
+	defer gw.drainMu.Unlock()
+	if gw.draining == nil {
+		gw.draining = map[uint64]func(){}
+	}
+	gw.drainSeq++
+	id := gw.drainSeq
+	run := func() {
+		once.Do(stop)
+		gw.drainMu.Lock()
+		delete(gw.draining, id)
+		gw.drainMu.Unlock()
+	}
+	timer := time.AfterFunc(grace, run)
+	gw.draining[id] = func() { timer.Stop(); once.Do(stop) }
 }

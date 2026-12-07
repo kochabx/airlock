@@ -107,3 +107,45 @@ func secretHook(from, to reflect.Type, data any) (any, error) {
 	}
 	return ParseSecret(reflect.ValueOf(data).String())
 }
+
+// SecretEnvNames lists every environment variable the configuration reads
+// a gateway credential from (encryption keys, session keys, Vault and IdP
+// secrets). Tool secrets (secrets.env) may never point at these.
+func (c Config) SecretEnvNames() []string {
+	seen := map[string]bool{}
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.Pointer, reflect.Interface:
+			if !v.IsNil() {
+				walk(v.Elem())
+			}
+		case reflect.Struct:
+			if v.Type() == secretType {
+				if s := v.Interface().(SecretString); s.env != "" {
+					seen[s.env] = true
+				}
+				return
+			}
+			for i := range v.NumField() {
+				if v.Type().Field(i).IsExported() {
+					walk(v.Field(i))
+				}
+			}
+		case reflect.Slice, reflect.Array:
+			for i := range v.Len() {
+				walk(v.Index(i))
+			}
+		case reflect.Map:
+			for iter := v.MapRange(); iter.Next(); {
+				walk(iter.Value())
+			}
+		}
+	}
+	walk(reflect.ValueOf(c))
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	return out
+}

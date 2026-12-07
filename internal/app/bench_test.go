@@ -16,6 +16,7 @@ import (
 	"airlock/internal/egress"
 	"airlock/internal/exports"
 	"airlock/internal/policy"
+	"airlock/internal/storage/planstore"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -45,12 +46,12 @@ func BenchmarkPipelineOverhead(b *testing.B) {
 	}
 	p := broker.NewPipeline(terminal,
 		audit.Middleware(sink, "block", slog.New(slog.DiscardHandler)),
-		approval.Load(approval.NewMemory(), nil),
+		approval.Load(planstore.NewMemory(), nil),
 		exports.Middleware(func(context.Context) exports.View { return catalog }),
 		canonicalizer.Middleware(canonicalizer.Canonicalizer{}),
 		policy.Middleware(engine, nil),
 		connector.QuotaMiddleware(&connector.LocalLimiter{}, connector.Quotas{}),
-		approval.Gate(approval.NewMemory(), audit.Intent(sink), nil, "", nil, nil),
+		approval.Gate(planstore.NewMemory(), audit.Intent(sink), nil, "", nil, nil),
 		egress.Middleware(egress.Processor{}),
 		connector.ResilienceMiddleware(func(context.Context, string) *connector.Control { return control }),
 	)

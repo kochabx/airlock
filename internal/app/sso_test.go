@@ -45,13 +45,19 @@ func TestConsoleAuth(t *testing.T) {
 
 	var logs bytes.Buffer
 	auth, err := consoleAuth(t.Context(), controlplane.Config{}, gw, sink, slog.New(slog.NewTextHandler(&logs, nil)))
-	if err != nil || auth.SSO != nil || len(auth.SessionKey) != 32 || auth.SetupToken == "" {
+	if err != nil || auth.SSO != nil || len(auth.SessionKey) != 32 {
 		t.Fatalf("password-only console: %v %+v", err, auth)
 	}
-	for _, want := range []string{"random per-process key", "setupToken=" + auth.SetupToken} {
+	for _, want := range []string{"random per-process key", "setupToken="} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("log lacks %q: %s", want, logs.String())
 		}
+	}
+	// A second replica finds the live token and does not print another.
+	logs.Reset()
+	if _, err := consoleAuth(t.Context(), controlplane.Config{}, gw, sink, slog.New(slog.NewTextHandler(&logs, nil))); err != nil ||
+		strings.Contains(logs.String(), "setupToken=") || !strings.Contains(logs.String(), "another replica") {
+		t.Fatalf("second replica: %v %s", err, logs.String())
 	}
 
 	oidc := &controlplane.OIDC{Issuer: "https://idp.example", Audience: "airlock", JWKSURL: "https://idp.example/jwks",
@@ -68,7 +74,7 @@ func TestConsoleAuth(t *testing.T) {
 	}
 	auth, err = consoleAuth(t.Context(), cfg, gw, sink, slog.New(slog.DiscardHandler))
 	if err != nil || auth.SSO == nil || auth.SSO.ClientSecret != "s3cret" || auth.SSO.OIDC.Groups["ops"].Roles[0] != "sre" ||
-		auth.SessionKey[0] != 9 || auth.SetupToken != "" {
+		auth.SessionKey[0] != 9 {
 		t.Fatalf("SSO console: %v %+v", err, auth)
 	}
 	t.Setenv("SSO_TEST_KEY", "not-a-key")

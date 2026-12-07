@@ -1,0 +1,50 @@
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+
+// usePageVisible reports whether the document is visible; timers pause while
+// the tab is in the background.
+function subscribeVisibility(notify: () => void) {
+  document.addEventListener("visibilitychange", notify);
+  return () => document.removeEventListener("visibilitychange", notify);
+}
+export function usePageVisible(): boolean {
+  return useSyncExternalStore(subscribeVisibility, () => !document.hidden);
+}
+
+// useInterval runs f every period while active and the page is visible.
+// There is no global ticker: each view drives only the timers it shows.
+export function useInterval(f: () => void, period: number, active = true) {
+  const latest = useRef(f);
+  latest.current = f;
+  const visible = usePageVisible();
+  useEffect(() => {
+    if (!active || !visible) return;
+    const id = window.setInterval(() => latest.current(), period);
+    return () => window.clearInterval(id);
+  }, [period, active, visible]);
+}
+
+// useNow is the current time, refreshed every period while active.
+export function useNow(period = 1000, active = true): number {
+  const [now, setNow] = useState(() => Date.now());
+  useInterval(() => setNow(Date.now()), period, active);
+  return now;
+}
+
+// useBusy wraps an async action so a second click while it runs is ignored
+// (the submit lock) and exposes whether it is running.
+export function useBusy(): [boolean, <T>(f: () => Promise<T>) => Promise<T | undefined>] {
+  const [busy, setBusy] = useState(false);
+  const running = useRef(false);
+  const run = useCallback(async <T,>(f: () => Promise<T>) => {
+    if (running.current) return undefined;
+    running.current = true;
+    setBusy(true);
+    try {
+      return await f();
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  }, []);
+  return [busy, run];
+}

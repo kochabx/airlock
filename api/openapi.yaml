@@ -1,52 +1,434 @@
 openapi: 3.1.0
 info:
-  title: airlock review and admin API
-  version: 0.4.0
+  title: airlock management API
+  version: 0.6.0
   description: |
-    Plan review endpoints for approvers and the control-plane admin API.
-    Agents use Streamable HTTP at /mcp (see the MCP specification), not this API.
-    With adminListen set, every path here is served only on the management
-    port; the agent port (listen) keeps /mcp, /healthz and /readyz and returns
-    404 for these routes.
+    Review, self-service, administration and console sign-in endpoints of the
+    airlock gateway. Agents call tools over MCP Streamable HTTP at /mcp (see
+    the MCP specification); /mcp is listed here only for its authentication.
+
+    With adminListen set, /mcp, the protected-resource metadata and the health
+    probes stay on the agent port (listen); every other path is served only on
+    the management port. Request bodies are strict JSON: unknown members are
+    rejected with invalid_request. Responses carry Cache-Control: no-store.
+
+    Every error is a Problem document. Changes are audited before they are
+    applied; when the audit sink is unavailable the change is refused with
+    503 audit_unavailable.
 servers:
   - url: https://airlock.example.invalid
 security:
   - bearer: []
+  - consoleSession: []
+tags:
+  - name: approvals
+    description: Plan review (approver, break-glass)
+  - name: grants
+    description: JIT access windows (review)
+  - name: access
+    description: JIT access self-service (any signed-in user)
+  - name: exports
+    description: Tool descriptor review (approver)
+  - name: oauth
+    description: Built-in OAuth 2.1 authorization server for MCP clients (authorizationServer)
+  - name: registry
+    description: Tool registry and onboarding templates (any signed-in user)
+  - name: account
+    description: Own profile and API tokens
+  - name: admin
+    description: Runtime administration (admin)
+  - name: users
+    description: User and token administration (admin)
+  - name: console
+    description: Console sign-in (serve --ui)
+  - name: agents
+    description: MCP endpoint and its discovery metadata
+  - name: health
 components:
   securitySchemes:
     bearer:
       type: http
       scheme: bearer
-      description: Reviewer token, OIDC token with the approver/admin role, or admin token; /access takes any OIDC token.
+      description: |
+        An API token (alk_…) issued in the console, an OIDC access token for
+        oidc.audience, or (on /mcp) an access token from the built-in
+        authorization server (authorizationServer). Service accounts may call only /mcp. Each route group
+        also checks roles: /approvals, /grants (approver, jit-approver or
+        break-glass; each action decides precisely), /exports (approver),
+        /admin (admin), /access and /account (any user).
     consoleSession:
       type: apiKey
       in: cookie
       name: airlock_ui_session
-      description: "serve --ui with oidc.ui only: encrypted HttpOnly session from /ui/auth/callback; carries an OIDC access token that is checked exactly like a bearer token. Not accepted on /mcp."
+      description: |
+        serve --ui only: the encrypted HttpOnly session cookie issued by the
+        /ui/auth sign-in flow (password or SSO, then TOTP). Accepted on every
+        management route in place of a bearer token, never on /mcp.
+        State-changing requests must be same-origin (cross_origin_rejected).
   parameters:
-    PlanID:
+    ID:
       name: id
       in: path
       required: true
       schema:
         type: string
         format: uuid
+    Username:
+      name: name
+      in: path
+      required: true
+      schema:
+        type: string
+        maxLength: 128
   responses:
+    NoContent:
+      description: Done
     Invalid:
-      description: Request body does not match the contract (unknown member, missing or too long field, invalid enum)
+      description: Request does not match the contract (unknown member, missing or too long field, invalid enum)
       content:
-        application/json:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Unauthorized:
+      description: Not signed in, or the token lacks the route group's role
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Forbidden:
+      description: The caller may not take this action (self-review, missing role, totp_invalid)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    NotFound:
+      description: No such object (or not visible to the caller)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Conflict:
+      description: The object is not in a state that allows the action
+      content:
+        application/problem+json:
           schema:
             $ref: "#/components/schemas/Problem"
     Limited:
-      description: Too many requests from this principal
+      description: Too many requests from this principal or address
       content:
-        application/json:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    AuditUnavailable:
+      description: The audit record could not be written; nothing changed
+      content:
+        application/problem+json:
           schema:
             $ref: "#/components/schemas/Problem"
   schemas:
+    Problem:
+      type: object
+      required:
+        - error
+        - message
+      properties:
+        error:
+          type: string
+          enum:
+            - invalid_request
+            - unauthorized
+            - forbidden
+            - not_found
+            - method_not_allowed
+            - conflict
+            - rate_limited
+            - cross_origin_rejected
+            - totp_invalid
+            - totp_unavailable
+            - invalid_credentials
+            - setup_token_invalid
+            - sso_failed
+            - sso_unavailable
+            - self_delete
+            - review_changed
+            - reload_rejected
+            - audit_unavailable
+            - audit_unsearchable
+            - registry_unavailable
+            - console_not_built
+            - internal_error
+        message:
+          type: string
+    TOTPCode:
+      type: string
+      pattern: "^[0-9]{6}$"
+      description: The caller's current RFC 6238 code (30 s step, ±1 step, each code usable once)
+    Plan:
+      type: object
+      required:
+        - id
+        - traceId
+        - owner
+        - tool
+        - policyVersion
+        - created
+        - expires
+        - needsApproval
+        - quorum
+        - state
+        - approvals
+        - connector
+      properties:
+        id:
+          type: string
+          format: uuid
+        traceId:
+          type: string
+        owner:
+          type: string
+          description: Principal that created the plan
+        tool:
+          type: string
+        impact:
+          type: string
+        args:
+          type: object
+          description: Canonical arguments (redacted for reviewers without access)
+        policyVersion:
+          type: string
+        created:
+          type: string
+          format: date-time
+        expires:
+          type: string
+          format: date-time
+        needsApproval:
+          type: boolean
+        quorum:
+          type: integer
+        approverRoles:
+          type: array
+          items:
+            type: string
+        dryRun:
+          type: string
+          description: Preview of the change when policy demanded dryRunFirst
+        state:
+          $ref: "#/components/schemas/PlanState"
+        approvals:
+          type: array
+          items:
+            type: object
+            required:
+              - subject
+              - at
+            properties:
+              subject:
+                type: string
+              at:
+                type: string
+                format: date-time
+        breakGlass:
+          type: boolean
+        breakGlassReason:
+          type: string
+        executionId:
+          type: string
+        result:
+          description: Tool result once executed
+        connector:
+          type: string
+        environment:
+          type: string
+    PlanState:
+      type: string
+      enum:
+        - planned
+        - approved
+        - rejected
+        - expired
+        - executing
+        - succeeded
+        - failed
+        - unknown
+    ReviewAction:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          maxLength: 500
+        totp:
+          $ref: "#/components/schemas/TOTPCode"
+    TOTPOnly:
+      type: object
+      additionalProperties: false
+      properties:
+        totp:
+          $ref: "#/components/schemas/TOTPCode"
+    OAuthError:
+      type: object
+      description: RFC 6749 error response
+      required: [error]
+      properties:
+        error:
+          type: string
+          enum: [invalid_request, invalid_client, invalid_grant, unsupported_grant_type, invalid_scope, invalid_target,
+            invalid_client_metadata, invalid_redirect_uri, temporarily_unavailable, slow_down, server_error]
+        error_description: {type: string}
+    OAuthClientRegistration:
+      type: object
+      description: RFC 7591 client metadata; members not listed are ignored
+      required: [redirect_uris]
+      properties:
+        client_name: {type: string, maxLength: 128}
+        redirect_uris:
+          type: array
+          minItems: 1
+          maxItems: 8
+          description: Loopback http URIs (any port) or URIs listed in authorizationServer.redirectUris
+          items: {type: string, maxLength: 512}
+        grant_types:
+          type: array
+          items: {type: string, enum: [authorization_code, refresh_token]}
+        response_types:
+          type: array
+          items: {type: string, enum: [code]}
+        token_endpoint_auth_method: {type: string, enum: [none]}
+    OAuthClient:
+      type: object
+      required: [client_id, client_id_issued_at, client_name, redirect_uris, grant_types, response_types, token_endpoint_auth_method]
+      properties:
+        client_id: {type: string}
+        client_id_issued_at: {type: integer, format: int64}
+        client_name: {type: string}
+        redirect_uris: {type: array, items: {type: string}}
+        grant_types: {type: array, items: {type: string}}
+        response_types: {type: array, items: {type: string}}
+        token_endpoint_auth_method: {type: string, enum: [none]}
+    OAuthTokenRequest:
+      type: object
+      required: [grant_type, client_id]
+      properties:
+        grant_type: {type: string, enum: [authorization_code, refresh_token]}
+        client_id: {type: string}
+        code: {type: string}
+        redirect_uri: {type: string}
+        code_verifier: {type: string, pattern: "^[A-Za-z0-9._~-]{43,128}$"}
+        refresh_token: {type: string}
+        resource: {type: string, description: "RFC 8707; must be the /mcp URL"}
+        scope: {type: string, enum: [mcp]}
+    OAuthTokens:
+      type: object
+      required: [access_token, token_type, expires_in, refresh_token, scope]
+      properties:
+        access_token: {type: string, description: "JWT (at+jwt) for /mcp"}
+        token_type: {type: string, enum: [Bearer]}
+        expires_in: {type: integer}
+        refresh_token: {type: string, description: "Single use; a reused one revokes the authorization"}
+        scope: {type: string}
+    AuthorizeRequest:
+      type: object
+      additionalProperties: false
+      required: [responseType, clientId, redirectUri, codeChallenge, codeChallengeMethod]
+      properties:
+        responseType: {type: string, enum: [code]}
+        clientId: {type: string}
+        redirectUri: {type: string}
+        codeChallenge: {type: string}
+        codeChallengeMethod: {type: string, enum: [S256]}
+        state: {type: string}
+        resource: {type: string}
+        scope: {type: string}
+    OAuthConsent:
+      type: object
+      required: [clientId, clientName, clientKind, redirectHost, resource, scope]
+      properties:
+        clientId: {type: string}
+        clientName: {type: string}
+        clientKind: {type: string, enum: [dcr, cimd]}
+        redirectHost: {type: string}
+        resource: {type: string}
+        scope: {type: string}
+    OAuthSession:
+      type: object
+      required: [id, clientId, clientName, subject, resource, scope, created, lastUsed, expires]
+      properties:
+        id: {type: string}
+        clientId: {type: string}
+        clientName: {type: string}
+        subject: {type: string}
+        resource: {type: string}
+        scope: {type: string}
+        created: {type: string, format: date-time}
+        lastUsed: {type: string, format: date-time}
+        expires: {type: string, format: date-time}
+    RegistryTool:
+      type: object
+      description: A live tool. available says whether the caller may call it; administrators also see tools reserved for other roles.
+      required: [name, description, upstream, protocol, access, scope, approval, roles, available]
+      properties:
+        name: {type: string}
+        description: {type: string}
+        upstream: {type: string}
+        protocol:
+          type: string
+          enum: [http, stdio, container, openapi]
+        access: {type: string, enum: [read, write]}
+        scope: {type: string}
+        impact: {type: string}
+        approval: {type: boolean}
+        roles: {type: array, items: {type: string}}
+        team: {type: string}
+        category: {type: string}
+        inputSchema: {type: object, additionalProperties: true}
+        available: {type: boolean}
+    RegistryTemplate:
+      type: object
+      description: An onboarding template with the upstreams.yaml and exports.yaml snippets for a pull request.
+      required: [id, title, protocol, risk, credentials, upstreamSnippet]
+      properties:
+        id: {type: string}
+        title: {type: string}
+        category: {type: string}
+        protocol:
+          type: string
+          enum: [http, stdio, container, openapi]
+        risk: {type: string, enum: [low, medium, high, critical]}
+        team: {type: string}
+        description: {type: string}
+        docs: {type: string}
+        credentials:
+          type: array
+          description: Variables the snippet's ${VAR} references need
+          items: {type: string}
+        upstreamSnippet: {type: string}
+        exportsSnippet: {type: string}
+        policy: {type: string}
+    RegistryView:
+      type: object
+      required: [tools, templates]
+      properties:
+        tools:
+          type: array
+          items:
+            $ref: "#/components/schemas/RegistryTool"
+        templates:
+          type: array
+          items:
+            $ref: "#/components/schemas/RegistryTemplate"
     Grant:
       type: object
+      required:
+        - id
+        - state
+        - subject
+        - environment
+        - ttlSeconds
+        - reason
+        - requestedBy
+        - created
+        - expires
       properties:
         id:
           type: string
@@ -87,99 +469,455 @@ components:
           type: string
           format: date-time
           description: Request deadline while pending; window end once active
-    TOTPCode:
-      type: string
-      pattern: "^[0-9]{6}$"
-      description: Reviewer's current RFC 6238 code (30 s step, ±1 step, each code usable once). Required when approval.requireTotp is set or the reviewer has totpSecret.
-    Problem:
+    GrantOptions:
       type: object
+      required:
+        - subject
+        - environments
+        - upstreams
+        - maxTtlSeconds
       properties:
-        error:
+        subject:
           type: string
-          enum:
-            - invalid_request
-            - unauthorized
-            - forbidden
-            - totp_invalid
-            - cross_origin_rejected
-            - not_found
-            - conflict
-            - rate_limited
-            - reload_rejected
-            - audit_unavailable
-            - internal_error
-        message:
-          type: string
-    Plan:
-      type: object
-      properties:
-        ID:
-          type: string
-          format: uuid
-        TraceID:
-          type: string
-        Owner:
-          type: string
-        Tool:
-          type: string
-        Impact:
-          type: string
-        Args:
-          type: object
-        Hash:
-          type: string
-          description: "SHA-256 of tool, canonical arguments, target fingerprint and policy version"
-        PolicyVersion:
-          type: string
-        Created:
-          type: string
-          format: date-time
-        Expires:
-          type: string
-          format: date-time
-        NeedsApproval:
-          type: boolean
-        Quorum:
-          type: integer
-        ApproverRoles:
+        environments:
           type: array
           items:
             type: string
-        DryRun:
+        upstreams:
+          type: array
+          items:
+            type: string
+        kubernetes:
+          type: object
+          description: Set only when a visible write tool is namespace-scoped
+          properties:
+            namespaces:
+              type: array
+              items:
+                type: string
+            open:
+              type: boolean
+              description: The caller may name any namespace
+        maxTtlSeconds:
+          type: integer
+          description: approval.jitMaxSeconds
+    ToolReview:
+      type: object
+      required:
+        - id
+        - upstream
+        - tool
+        - sha256
+        - state
+        - descriptor
+        - signals
+        - discovered
+        - rule
+      properties:
+        id:
           type: string
-          description: "Preview of the change when policy demanded dryRunFirst"
-        State:
+          format: uuid
+        upstream:
+          type: string
+        tool:
+          type: string
+        sha256:
+          type: string
+          description: Fingerprint of the deterministic JSON descriptor
+        state:
           type: string
           enum:
-            - planned
+            - pending
             - approved
             - rejected
-            - expired
-            - executing
-            - succeeded
-            - failed
-            - unknown
-        Approvals:
+            - superseded
+        descriptor:
+          $ref: "#/components/schemas/Descriptor"
+        signals:
+          type: array
+          description: Prompt-injection findings in the descriptor's text
+          items:
+            type: string
+        discovered:
+          type: string
+          format: date-time
+        decided:
+          type: string
+          format: date-time
+        decidedBy:
+          type: string
+        rule:
+          description: The exposure rule matching the tool in the live configuration; null when none does
+          oneOf:
+            - type: "null"
+            - type: object
+              required:
+                - index
+                - access
+                - approval
+                - exposed
+              properties:
+                index:
+                  type: integer
+                  description: 1-based position in the rules
+                name:
+                  type: string
+                access:
+                  type: string
+                  enum:
+                    - deny
+                    - read
+                    - write
+                approval:
+                  type: boolean
+                exposed:
+                  type: string
+                  description: The name agents see
+    Descriptor:
+      type: object
+      required:
+        - name
+        - description
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        annotations:
+          type: object
+        inputSchema:
+          type: object
+        outputSchema:
+          type: object
+    Account:
+      type: object
+      required:
+        - username
+        - kind
+        - source
+        - disabled
+        - mustChangePassword
+        - totpEnrolled
+        - created
+        - updated
+      properties:
+        username:
+          type: string
+        kind:
+          type: string
+          enum:
+            - user
+            - service
+        source:
+          type: string
+          description: local, or the SSO issuer
+        roles:
+          type: array
+          items:
+            type: string
+        tenant:
+          type: string
+        environments:
+          type: array
+          items:
+            type: string
+        namespaces:
+          type: array
+          items:
+            type: string
+        larkOpenId:
+          type: string
+        disabled:
+          type: boolean
+        mustChangePassword:
+          type: boolean
+        totpEnrolled:
+          type: boolean
+        created:
+          type: string
+          format: date-time
+        updated:
+          type: string
+          format: date-time
+    UserRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        username:
+          type: string
+          maxLength: 128
+          description: Required on create; ignored on update (the path names the user)
+        kind:
+          type: string
+          enum:
+            - user
+            - service
+        roles:
+          type: array
+          maxItems: 64
+          items:
+            type: string
+            maxLength: 128
+        tenant:
+          type: string
+          maxLength: 128
+        environments:
+          type: array
+          maxItems: 64
+          items:
+            type: string
+            maxLength: 128
+        namespaces:
+          type: array
+          maxItems: 64
+          items:
+            type: string
+            maxLength: 128
+        larkOpenId:
+          type: string
+          maxLength: 128
+        disabled:
+          type: boolean
+    APIToken:
+      type: object
+      required:
+        - id
+        - owner
+        - name
+        - created
+      properties:
+        id:
+          type: string
+          format: uuid
+        owner:
+          type: string
+        name:
+          type: string
+        expires:
+          type: string
+          format: date-time
+        lastUsed:
+          type: string
+          format: date-time
+        revoked:
+          type: string
+          format: date-time
+        created:
+          type: string
+          format: date-time
+    TokenList:
+      type: object
+      required:
+        - tokens
+      properties:
+        tokens:
+          type: array
+          items:
+            $ref: "#/components/schemas/APIToken"
+    ReviewResult:
+      type: object
+      required:
+        - review
+        - live
+      properties:
+        review:
+          $ref: "#/components/schemas/ToolReview"
+        live:
+          type: boolean
+          description: The decision is already serving on this replica
+    BulkReviewResult:
+      type: object
+      required:
+        - approved
+        - live
+      properties:
+        approved:
+          type: array
+          items:
+            type: string
+            format: uuid
+        failed:
+          type: object
+          description: Review id to the reason it was not approved
+          additionalProperties:
+            type: string
+        live:
+          type: boolean
+    TokenCreateRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          maxLength: 64
+        ttlDays:
+          type: integer
+          minimum: 0
+          maximum: 366
+          description: 0 never expires
+    IssuedToken:
+      type: object
+      required:
+        - token
+        - secret
+      properties:
+        token:
+          $ref: "#/components/schemas/APIToken"
+        secret:
+          type: string
+          description: The token itself (alk_…); shown only in this response
+    ResetRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - totp
+      properties:
+        totp:
+          $ref: "#/components/schemas/TOTPCode"
+    AuditEvent:
+      type: object
+      description: One audit record, in the audit log's own (snake_case) format
+      properties:
+        time:
+          type: string
+          format: date-time
+        trace_id:
+          type: string
+        principal:
+          type: string
+        agent:
+          type: string
+        tool:
+          type: string
+        policy_version:
+          type: string
+        argument_count:
+          type: integer
+        decision:
+          type: string
+        reason:
+          type: string
+        result:
+          type: string
+        downstream_ms:
+          type: integer
+        plan_id:
+          type: string
+        execution_id:
+          type: string
+        approved:
+          type: boolean
+        injection:
+          type: array
+          items:
+            type: string
+        estimated_tokens:
+          type: integer
+        jit_grant:
+          type: string
+    GatewayStatus:
+      type: object
+      properties:
+        configVersion:
+          type: string
+        loaded:
+          type: string
+          format: date-time
+        policyVersion:
+          type: string
+        upstreams:
           type: array
           items:
             type: object
+            required:
+              - name
+              - transport
+              - healthy
+              - circuit
+              - driftPaused
+              - pins
             properties:
-              subject:
+              name:
                 type: string
-              at:
+              transport:
                 type: string
-                format: date-time
-        BreakGlass:
-          type: boolean
-        BreakGlassReason:
+              healthy:
+                type: boolean
+              error:
+                type: string
+              circuit:
+                type: string
+                enum:
+                  - closed
+                  - open
+                  - half_open
+              driftPaused:
+                type: boolean
+              pins:
+                type: integer
+              stderr:
+                type: object
+                description: Scrubbed tail of a stdio upstream's stderr
+                properties:
+                  lines:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        time:
+                          type: string
+                          format: date-time
+                        line:
+                          type: string
+                        seq:
+                          type: integer
+                  dropped:
+                    type: integer
+                  truncated:
+                    type: integer
+    SignInStep:
+      type: object
+      properties:
+        next:
           type: string
-        ExecutionID:
+          enum:
+            - change_password
+            - enroll_totp
+            - totp
+          description: The step still missing before the session is active; absent once active
+    ProtectedResource:
+      type: object
+      description: RFC 9728 protected resource metadata
+      required:
+        - resource
+        - authorization_servers
+        - bearer_methods_supported
+      properties:
+        resource:
+          type: string
+          format: uri
+        authorization_servers:
+          type: array
+          items:
+            type: string
+            format: uri
+        scopes_supported:
+          type: array
+          items:
+            type: string
+        bearer_methods_supported:
+          type: array
+          items:
+            type: string
+        resource_name:
           type: string
     ToolError:
       type: object
       description: |
-        structuredContent of a failed MCP tools/call (not an HTTP response). Codes are stable;
-        they never reveal policy rules or internal errors.
+        structuredContent of a failed MCP tools/call (not an HTTP response).
+        Codes are stable; they never reveal policy rules or internal errors.
       properties:
         error:
           type: string
@@ -220,25 +958,334 @@ components:
           type: string
         retryable:
           type: boolean
-          description: "Whether the same call may succeed later"
+          description: Whether the same call may succeed later
 paths:
+  /mcp:
+    post:
+      tags:
+        - agents
+      operationId: mcpCall
+      summary: MCP Streamable HTTP (stateless)
+      description: |
+        JSON-RPC messages per the MCP specification. Agents authenticate with a
+        bearer token; a 401 carries WWW-Authenticate with resource_metadata
+        when oidc.resource is set. Failed tool calls return a ToolError in
+        structuredContent.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: JSON-RPC response (application/json or text/event-stream)
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /.well-known/oauth-protected-resource:
+    get:
+      tags:
+        - agents
+      operationId: protectedResource
+      summary: RFC 9728 metadata for /mcp (oidc.resource or authorizationServer set)
+      security: []
+      responses:
+        "200":
+          description: Metadata naming the authorization server
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProtectedResource"
+  /.well-known/oauth-protected-resource/mcp:
+    get:
+      tags:
+        - agents
+      operationId: protectedResourceForPath
+      summary: RFC 9728 metadata at the path-suffixed location for /mcp
+      security: []
+      responses:
+        "200":
+          description: Metadata naming the authorization server
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProtectedResource"
+  /.well-known/oauth-authorization-server:
+    get:
+      tags: [oauth]
+      operationId: authorizationServerMetadata
+      summary: RFC 8414 metadata of the built-in authorization server
+      security: []
+      responses:
+        "200":
+          description: Endpoints, PKCE S256, public clients, client ID metadata document support
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: true}
+  /oauth/register:
+    post:
+      tags: [oauth]
+      operationId: registerClient
+      summary: Dynamic client registration (RFC 7591) for public clients
+      description: Rate limited per client address; idle clients are removed.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OAuthClientRegistration"
+      responses:
+        "201":
+          description: Registered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthClient"
+        "400":
+          description: invalid_client_metadata or invalid_redirect_uri
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+        "429":
+          description: slow_down
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+        "503":
+          description: temporarily_unavailable (client limit reached)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+  /oauth/authorize:
+    get:
+      tags: [oauth]
+      operationId: authorize
+      summary: Authorization endpoint (code flow, PKCE S256 required)
+      description: >-
+        Validates the request and redirects the browser to the console's
+        consent page (/ui/#/oauth?…), which signs the user in with password or
+        SSO plus TOTP first.
+      security: []
+      parameters:
+        - {name: response_type, in: query, required: true, schema: {type: string, enum: [code]}}
+        - {name: client_id, in: query, required: true, schema: {type: string}}
+        - {name: redirect_uri, in: query, required: true, schema: {type: string}}
+        - {name: code_challenge, in: query, required: true, schema: {type: string}}
+        - {name: code_challenge_method, in: query, required: true, schema: {type: string, enum: [S256]}}
+        - {name: state, in: query, schema: {type: string}}
+        - {name: resource, in: query, schema: {type: string}}
+        - {name: scope, in: query, schema: {type: string, enum: [mcp]}}
+      responses:
+        "302":
+          description: To the consent page, or back to the client with an error
+        "400":
+          description: Unknown client or unregistered redirect URI (never redirected)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+  /oauth/token:
+    post:
+      tags: [oauth]
+      operationId: oauthToken
+      summary: Token endpoint (authorization_code with PKCE, refresh_token with rotation)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/OAuthTokenRequest"
+      responses:
+        "200":
+          description: Tokens
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthTokens"
+        "400":
+          description: invalid_request, invalid_grant (also on refresh token reuse, which revokes the authorization), invalid_target
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+        "401":
+          description: invalid_client
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+        "429":
+          description: slow_down
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+  /oauth/revoke:
+    post:
+      tags: [oauth]
+      operationId: revokeOAuthToken
+      summary: Token revocation (RFC 7009); ends the whole authorization
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [token, client_id]
+              properties:
+                token: {type: string}
+                token_type_hint: {type: string}
+                client_id: {type: string}
+      responses:
+        "200":
+          description: Revoked, or the token was unknown
+  /oauth/consent:
+    get:
+      tags: [oauth]
+      operationId: consentInfo
+      summary: What the consent page shows for an authorization request (console session only)
+      security:
+        - consoleSession: []
+      parameters:
+        - {name: response_type, in: query, required: true, schema: {type: string}}
+        - {name: client_id, in: query, required: true, schema: {type: string}}
+        - {name: redirect_uri, in: query, required: true, schema: {type: string}}
+        - {name: code_challenge, in: query, schema: {type: string}}
+        - {name: code_challenge_method, in: query, schema: {type: string}}
+        - {name: state, in: query, schema: {type: string}}
+        - {name: resource, in: query, schema: {type: string}}
+        - {name: scope, in: query, schema: {type: string}}
+      responses:
+        "200":
+          description: The client asking; with redirectTo when the request must go back with an error
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [consent]
+                properties:
+                  consent:
+                    $ref: "#/components/schemas/OAuthConsent"
+                  error:
+                    $ref: "#/components/schemas/OAuthError"
+                  redirectTo: {type: string}
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      tags: [oauth]
+      operationId: consentDecision
+      summary: Allow or deny the client (console session only)
+      security:
+        - consoleSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [request, approve]
+              properties:
+                request:
+                  $ref: "#/components/schemas/AuthorizeRequest"
+                approve: {type: boolean}
+      responses:
+        "200":
+          description: Where to send the browser (the client's redirect URI with a code or access_denied)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [redirectTo]
+                properties:
+                  redirectTo: {type: string}
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/AuditUnavailable"
+  /account/oauth:
+    get:
+      tags: [account]
+      operationId: myOAuthSessions
+      summary: The caller's live authorizations of MCP clients
+      responses:
+        "200":
+          description: Authorizations, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sessions]
+                properties:
+                  sessions:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/OAuthSession"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /account/oauth/{id}/revoke:
+    post:
+      tags: [account]
+      operationId: revokeMyOAuthSession
+      summary: End one of the caller's authorizations (its access and refresh tokens stop working)
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        "204":
+          $ref: "#/components/responses/NoContent"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /healthz:
+    get:
+      tags:
+        - health
+      operationId: healthz
+      summary: Liveness
+      security: []
+      responses:
+        "200":
+          description: The process serves requests
+  /readyz:
+    get:
+      tags:
+        - health
+      operationId: readyz
+      summary: Readiness (storage, policy and upstream discovery)
+      security: []
+      responses:
+        "200":
+          description: Ready
+        "503":
+          description: Not ready
   /approvals:
     get:
+      tags:
+        - approvals
+      operationId: listPlans
       summary: List plans (approval and reconciliation queues)
       parameters:
         - name: state
           in: query
           schema:
-            type: string
-            enum:
-              - planned
-              - approved
-              - rejected
-              - expired
-              - executing
-              - succeeded
-              - failed
-              - unknown
+            $ref: "#/components/schemas/PlanState"
         - name: owner
           in: query
           schema:
@@ -263,6 +1310,8 @@ paths:
             application/json:
               schema:
                 type: object
+                required:
+                  - plans
                 properties:
                   plans:
                     type: array
@@ -271,13 +1320,16 @@ paths:
         "400":
           $ref: "#/components/responses/Invalid"
         "401":
-          description: Not a reviewer
+          $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/Limited"
   /approvals/{id}:
     parameters:
-      - $ref: "#/components/parameters/PlanID"
+      - $ref: "#/components/parameters/ID"
     get:
+      tags:
+        - approvals
+      operationId: viewPlan
       summary: Inspect a plan
       responses:
         "200":
@@ -287,10 +1339,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/Plan"
         "401":
-          description: Not a reviewer
+          $ref: "#/components/responses/Unauthorized"
         "404":
-          description: Plan missing or expired
+          $ref: "#/components/responses/NotFound"
     post:
+      tags:
+        - approvals
+      operationId: approvePlan
       summary: Approve a plan (one vote toward its quorum)
       description: The requester cannot approve. When the plan names approver roles the reviewer must hold one.
       requestBody:
@@ -298,42 +1353,64 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              additionalProperties: false
-              properties:
-                reason:
-                  type: string
-                  maxLength: 500
-                totp:
-                  $ref: "#/components/schemas/TOTPCode"
+              $ref: "#/components/schemas/ReviewAction"
       responses:
+        "204":
+          $ref: "#/components/responses/NoContent"
         "400":
           $ref: "#/components/responses/Invalid"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Plan is not awaiting approval, or the reviewer already approved it
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
         "429":
           $ref: "#/components/responses/Limited"
-        "204":
-          description: Approval recorded
-        "403":
-          description: "Self-review, missing approver role, or `totp_invalid` (TOTP code missing, wrong, expired or already used)"
-        "409":
-          description: Plan is not awaiting approval
-          or reviewer already approved:
+        "503":
+          $ref: "#/components/responses/AuditUnavailable"
   /approvals/{id}/reject:
     parameters:
-      - $ref: "#/components/parameters/PlanID"
+      - $ref: "#/components/parameters/ID"
     post:
+      tags:
+        - approvals
+      operationId: rejectPlan
       summary: Reject a plan
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReviewAction"
       responses:
         "204":
-          description: Rejected
+          $ref: "#/components/responses/NoContent"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
-          description: Plan is not awaiting approval
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/AuditUnavailable"
   /approvals/{id}/break-glass:
     parameters:
-      - $ref: "#/components/parameters/PlanID"
+      - $ref: "#/components/parameters/ID"
     post:
-      summary: Emergency approval without quorum (requires the break-glass role)
-      description: Notifies all review channels and flags the plan for compliance review.
+      tags:
+        - approvals
+      operationId: breakGlassPlan
+      summary: Emergency approval without quorum (break-glass role)
+      description: Notifies every review channel and flags the plan for compliance review.
       requestBody:
         required: true
         content:
@@ -352,14 +1429,25 @@ paths:
                   $ref: "#/components/schemas/TOTPCode"
       responses:
         "204":
-          description: Approved under break-glass
+          $ref: "#/components/responses/NoContent"
+        "400":
+          $ref: "#/components/responses/Invalid"
         "403":
-          description: "Missing break-glass role, self-review, or `totp_invalid`"
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/AuditUnavailable"
   /approvals/{id}/resolve:
     parameters:
-      - $ref: "#/components/parameters/PlanID"
+      - $ref: "#/components/parameters/ID"
     post:
-      summary: Settle a plan whose execution outcome is unknown
+      tags:
+        - approvals
+      operationId: resolvePlan
+      summary: Settle a plan whose execution outcome is unknown (approver; not the owner)
       requestBody:
         required: true
         content:
@@ -375,103 +1463,28 @@ paths:
                   enum:
                     - succeeded
                     - failed
-                execution_id:
+                executionId:
                   type: string
                   maxLength: 128
       responses:
         "204":
-          description: Resolved
+          $ref: "#/components/responses/NoContent"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
-          description: Plan is not in the unknown state
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/AuditUnavailable"
   /grants:
     get:
-      summary: List JIT access windows, newest first (reviewer)
-      responses:
-        "200":
-          description: Windows with their effective state (pending, active, revoked, expired)
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  grants:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/Grant"
-  /grants/{id}/approve:
-    parameters:
-      - $ref: "#/components/parameters/PlanID"
-    post:
-      summary: Activate a pending window (break-glass or jit-approver role; not the requester or subject)
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              properties:
-                totp:
-                  $ref: "#/components/schemas/TOTPCode"
-      responses:
-        "204":
-          description: Window active until now + ttlSeconds
-        "403":
-          description: "Missing role, own request, or `totp_invalid`"
-        "409":
-          description: Window is not pending
-  /grants/{id}/revoke:
-    parameters:
-      - $ref: "#/components/parameters/PlanID"
-    post:
-      summary: End a pending or active window now (reviewer)
-      responses:
-        "204":
-          description: Revoked
-        "409":
-          description: Window already ended
-  /access/options:
-    get:
-      summary: What the caller may request in a JIT window, derived from configuration and its own limits
-      description: Any OIDC user (bearer or console session); no reviewer role needed.
-      security:
-        - bearer: []
-        - consoleSession: []
-      responses:
-        "200":
-          description: Choices for the request form
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  subject:
-                    type: string
-                    description: The caller; windows are always for it
-                  environments:
-                    type: array
-                    items:
-                      type: string
-                  upstreams:
-                    type: array
-                    items:
-                      type: string
-                    description: Upstreams behind write tools the caller can see
-                  namespaces:
-                    type: array
-                    items:
-                      type: string
-                    description: "Allowed namespaces, or suggestions when namespacesOpen"
-                  namespacesOpen:
-                    type: boolean
-                    description: "No namespace limit: any RFC 1123 label is accepted"
-                  maxTtlSeconds:
-                    type: integer
-  /access:
-    get:
-      summary: The caller's own JIT windows, newest first
-      security:
-        - bearer: []
-        - consoleSession: []
+      tags:
+        - grants
+      operationId: listGrants
+      summary: List JIT access windows, newest first
       responses:
         "200":
           description: Windows with their effective state
@@ -479,16 +1492,123 @@ paths:
             application/json:
               schema:
                 type: object
+                required:
+                  - grants
                 properties:
                   grants:
                     type: array
                     items:
                       $ref: "#/components/schemas/Grant"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /grants/{id}/approve:
+    parameters:
+      - $ref: "#/components/parameters/ID"
     post:
-      summary: Request a time-boxed write window for the caller itself; another reviewer must approve it
-      security:
-        - bearer: []
-        - consoleSession: []
+      tags:
+        - grants
+      operationId: approveGrant
+      summary: Activate a pending window (jit-approver or break-glass; not the requester or subject)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TOTPOnly"
+      responses:
+        "204":
+          description: Window active until now + ttlSeconds
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/AuditUnavailable"
+  /grants/{id}/revoke:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    post:
+      tags:
+        - grants
+      operationId: revokeGrant
+      summary: End a pending or active window
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TOTPOnly"
+      responses:
+        "204":
+          $ref: "#/components/responses/NoContent"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/AuditUnavailable"
+  /registry:
+    get:
+      tags:
+        - registry
+      operationId: getRegistry
+      summary: Live tools and onboarding templates visible to the caller
+      description: >-
+        Read-only. Onboarding stays GitOps: copy a template's snippets into a
+        pull request; for tools reserved to other roles, ask for a JIT window
+        under /access.
+      responses:
+        "200":
+          description: The caller's registry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegistryView"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/Limited"
+        "503":
+          description: No configuration is serving (registry_unavailable)
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+  /access:
+    get:
+      tags:
+        - access
+      operationId: myGrants
+      summary: The caller's own access windows
+      responses:
+        "200":
+          description: Windows for the caller
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - grants
+                properties:
+                  grants:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Grant"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      tags:
+        - access
+      operationId: requestGrant
+      summary: Ask for a JIT access window for the caller
       requestBody:
         required: true
         content:
@@ -504,7 +1624,6 @@ paths:
                 environment:
                   type: string
                   maxLength: 64
-                  description: One of /access/options environments
                 namespaces:
                   type: array
                   maxItems: 32
@@ -521,115 +1640,406 @@ paths:
                   type: integer
                   minimum: 60
                   maximum: 86400
-                  description: "At most maxTtlSeconds (approval.jitMaxSeconds, default 14400)"
+                  description: At most approval.jitMaxSeconds
                 reason:
                   type: string
                   minLength: 1
                   maxLength: 500
       responses:
         "201":
-          description: Requested
+          description: Pending window created
           content:
             application/json:
               schema:
                 type: object
+                required:
+                  - id
                 properties:
                   id:
                     type: string
                     format: uuid
         "400":
-          description: "Body does not match the contract (including a `subject` field)"
+          $ref: "#/components/responses/Invalid"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "409":
-          description: "A value outside /access/options, no namespaces or upstreams, missing reason, or ttl out of range"
-  /access/{id}/revoke:
-    parameters:
-      - $ref: "#/components/parameters/PlanID"
-    post:
-      summary: Withdraw one of the caller's own pending or active windows
-      security:
-        - bearer: []
-        - consoleSession: []
-      responses:
-        "204":
-          description: Withdrawn
-        "404":
-          description: No such window of the caller
-        "409":
-          description: Window already ended
-  /admin/snapshot:
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/AuditUnavailable"
+  /access/options:
     get:
-      summary: Current configuration snapshot
+      tags:
+        - access
+      operationId: grantOptions
+      summary: What the caller may ask a window for
       responses:
         "200":
-          description: Snapshot summary
+          description: Environments, upstreams, namespaces and the longest window
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GrantOptions"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /access/{id}/revoke:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    post:
+      tags:
+        - access
+      operationId: withdrawGrant
+      summary: Withdraw or end one of the caller's own windows
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TOTPOnly"
+      responses:
+        "204":
+          $ref: "#/components/responses/NoContent"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/AuditUnavailable"
+  /exports:
+    get:
+      tags:
+        - exports
+      operationId: listExports
+      summary: Tool descriptors recorded for review
+      parameters:
+        - name: state
+          in: query
+          description: Empty lists every state
+          schema:
+            type: string
+            enum:
+              - pending
+              - approved
+              - rejected
+              - superseded
+      responses:
+        "200":
+          description: Review records, each with its matching rule
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - reviews
+                properties:
+                  reviews:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ToolReview"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /exports/approve:
+    post:
+      tags:
+        - exports
+      operationId: approveExports
+      summary: Approve several tool descriptors with one TOTP code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - ids
+                - totp
+              properties:
+                ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 500
+                  items:
+                    type: string
+                    format: uuid
+                totp:
+                  $ref: "#/components/schemas/TOTPCode"
+      responses:
+        "200":
+          description: Approved and live (the gateway reloaded)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BulkReviewResult"
+        "202":
+          description: Approved; replicas pick it up on their next poll
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BulkReviewResult"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/AuditUnavailable"
+  /exports/{id}/approve:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    post:
+      tags:
+        - exports
+      operationId: approveExport
+      summary: Approve one tool descriptor
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReviewAction"
+      responses:
+        "200":
+          description: Approved and live
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReviewResult"
+        "202":
+          description: Approved; live after the next reload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReviewResult"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: review_changed (decided or superseded meanwhile) or conflict
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          $ref: "#/components/responses/AuditUnavailable"
+  /exports/{id}/reject:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    post:
+      tags:
+        - exports
+      operationId: rejectExport
+      summary: Reject one tool descriptor
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReviewAction"
+      responses:
+        "200":
+          description: Rejected and withdrawn
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReviewResult"
+        "202":
+          description: Rejected; withdrawn after the next reload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReviewResult"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/AuditUnavailable"
+  /account:
+    get:
+      tags:
+        - account
+      operationId: profile
+      summary: The caller's own account
+      responses:
+        "200":
+          description: Account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /account/tokens:
+    get:
+      tags:
+        - account
+      operationId: listOwnTokens
+      summary: The caller's API tokens
+      responses:
+        "200":
+          description: Tokens (never their secrets)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenList"
+    post:
+      tags:
+        - account
+      operationId: issueOwnToken
+      summary: Issue an API token for the caller
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TokenCreateRequest"
+      responses:
+        "201":
+          description: Issued; the secret is shown once
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IssuedToken"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "503":
+          $ref: "#/components/responses/AuditUnavailable"
+  /account/tokens/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    delete:
+      tags:
+        - account
+      operationId: deleteOwnToken
+      summary: Delete one of the caller's revoked or expired tokens
+      responses:
+        "204":
+          $ref: "#/components/responses/NoContent"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /account/tokens/{id}/revoke:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    post:
+      tags:
+        - account
+      operationId: revokeOwnToken
+      summary: Revoke one of the caller's tokens
+      responses:
+        "200":
+          description: The revoked token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIToken"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /admin/snapshot:
+    get:
+      tags:
+        - admin
+      operationId: snapshot
+      summary: Read-only view of the running configuration (secrets redacted)
+      responses:
+        "200":
+          description: Upstreams, exported tools, plugins
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  version:
-                    type: string
-                  loaded:
-                    type: string
-                    format: date-time
-                  tools:
+                  upstreams:
                     type: array
                     items:
-                      type: string
-                  policy_version:
-                    type: string
-  /ui/auth/login:
-    get:
-      summary: Start console SSO (serve --ui with oidc.ui; 404 otherwise)
-      responses:
-        "302":
-          description: "Redirect to the IdP authorization_endpoint with PKCE S256, state and nonce; sets the encrypted airlock_ui_login transaction cookie (10 min, SameSite=Lax)"
-        "404":
-          description: Console or SSO not enabled
-  /ui/auth/callback:
-    get:
-      summary: OIDC redirect target; redeems the code server-side
-      parameters:
-        - name: code
-          in: query
-          required: true
-          schema:
-            type: string
-        - name: state
-          in: query
-          required: true
-          schema:
-            type: string
-      responses:
-        "302":
-          description: "Redirect to /ui/ with the airlock_ui_session cookie (HttpOnly, SameSite=Strict, Secure on HTTPS, expires with the access token)"
+                      type: object
+                  exports:
+                    type: array
+                    items:
+                      type: object
+                  plugins:
+                    type: array
+                    items:
+                      type: object
         "401":
-          description: Missing or tampered transaction
-          state or nonce mismatch:
-          failed token exchange or validation:
-  /ui/auth/me:
+          $ref: "#/components/responses/Unauthorized"
+  /admin/status:
     get:
-      summary: Current console session (never returns the token)
-      security:
-        - consoleSession: []
+      tags:
+        - admin
+      operationId: status
+      summary: Runtime state of upstreams (health, circuit, drift, stderr tail)
       responses:
         "200":
-          description: "{subject, roles}"
+          description: Status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GatewayStatus"
         "401":
-          description: No valid session
-  /ui/auth/logout:
+          $ref: "#/components/responses/Unauthorized"
+  /admin/upstreams/{upstream}/resume:
+    parameters:
+      - name: upstream
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 64
     post:
-      summary: Clear the console session (cross-origin requests are refused)
+      tags:
+        - admin
+      operationId: resumeUpstream
+      summary: Clear a schema-drift pause after reviewing the change
       responses:
         "204":
-          description: Session cookie cleared
-        "403":
-          description: Cross-origin request
+          $ref: "#/components/responses/NoContent"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /admin/reload:
+    post:
+      tags:
+        - admin
+      operationId: reload
+      summary: Reload configuration, policy and upstreams
+      description: A rejected reload keeps the running configuration unchanged.
+      responses:
+        "200":
+          description: The configuration version now serving
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - version
+                properties:
+                  version:
+                    type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          description: reload_rejected
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
   /admin/audit:
     get:
-      summary: Search the local audit file (read-only; used by the --ui console)
-      security:
-        - bearer: []
+      tags:
+        - admin
+      operationId: searchAudit
+      summary: Search the audit log, newest first
       parameters:
         - name: traceId
           in: query
@@ -665,109 +2075,625 @@ paths:
             default: 100
       responses:
         "200":
-          description: "Newest matching events, oldest first: {events: [...]}"
-        "400":
-          description: Query does not match the contract
-        "401":
-          description: Missing or invalid admin token
-        "501":
-          description: No local audit.file is configured
-  /admin/status:
-    get:
-      summary: Upstream health, circuit breakers, drift pauses, lock version and scrubbed stdio stderr tails (airlock status)
-      responses:
-        "200":
-          description: Runtime status; every upstream is probed with an MCP ping (3 s timeout)
+          description: Matching events
           content:
             application/json:
               schema:
                 type: object
+                required:
+                  - events
                 properties:
-                  configVersion:
-                    type: string
-                  loaded:
-                    type: string
-                    format: date-time
-                  policyVersion:
-                    type: string
-                  lockFile:
-                    type: string
-                  lockSha256:
-                    type: string
-                  upstreams:
+                  events:
                     type: array
                     items:
-                      type: object
-                      properties:
-                        name:
-                          type: string
-                        transport:
-                          type: string
-                          enum:
-                            - stdio
-                            - http
-                        healthy:
-                          type: boolean
-                        error:
-                          type: string
-                          enum:
-                            - unreachable
-                            - timeout
-                        circuit:
-                          type: string
-                          enum:
-                            - closed
-                            - open
-                            - half_open
-                        driftPaused:
-                          type: boolean
-                        pins:
-                          type: integer
-  /admin/upstreams/{server}/resume:
-    parameters:
-      - name: server
-        in: path
-        required: true
-        schema:
-          type: string
-          maxLength: 64
-    post:
-      summary: Resume a server paused after descriptor drift
-      description: Clears the drift marks shared between replicas and re-verifies the server's pins on next use; tools that still drift pause again.
-      responses:
-        "204":
-          description: Resumed
-        "404":
-          description: Unknown server or drift marks unavailable
-  /admin/reload:
-    post:
-      summary: Reload tools, resources, prompts and policy without a restart
-      description: Tools, policy, lock pins and backends reload in place; plugin changes are refused. A failed reload keeps the current snapshot and returns a sanitized error; details go to the gateway log.
+                      $ref: "#/components/schemas/AuditEvent"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "501":
+          description: audit_unsearchable (no database audit log or local audit file)
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+  /admin/users:
+    get:
+      tags:
+        - users
+      operationId: listUsers
+      summary: All users and service accounts
       responses:
         "200":
-          description: Reloaded
+          description: Accounts
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - users
+                properties:
+                  users:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Account"
+    post:
+      tags:
+        - users
+      operationId: createUser
+      summary: Create a user (temporary password) or a service account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UserRequest"
+      responses:
+        "201":
+          description: Created; a user's temporary password is shown once
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - user
+                properties:
+                  user:
+                    $ref: "#/components/schemas/Account"
+                  password:
+                    type: string
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/AuditUnavailable"
+  /admin/users/options:
+    get:
+      tags:
+        - users
+      operationId: userOptions
+      summary: Roles, environments and namespaces the configuration mentions
+      responses:
+        "200":
+          description: Options
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  version:
-                    type: string
-        "422":
-          description: Reload rejected
-  /healthz:
-    get:
-      security: []
-      summary: Liveness
+                  roles:
+                    type: array
+                    items:
+                      type: string
+                  staffRoles:
+                    type: array
+                    description: Management roles a service account cannot hold
+                    items:
+                      type: string
+                  environments:
+                    type: array
+                    items:
+                      type: string
+                  namespaces:
+                    type: array
+                    items:
+                      type: string
+  /admin/users/{name}:
+    parameters:
+      - $ref: "#/components/parameters/Username"
+    put:
+      tags:
+        - users
+      operationId: updateUser
+      summary: Replace a user's roles, tenant, environments, namespaces and disabled flag
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UserRequest"
       responses:
         "200":
-          description: Alive
-  /readyz:
-    get:
-      security: []
-      summary: Readiness (downstreams and Redis)
-      responses:
-        "200":
-          description: Ready
+          description: Updated account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "503":
-          description: Not ready
+          $ref: "#/components/responses/AuditUnavailable"
+    delete:
+      tags:
+        - users
+      operationId: deleteUser
+      summary: Delete a user (the name stays reserved)
+      responses:
+        "204":
+          $ref: "#/components/responses/NoContent"
+        "409":
+          description: self_delete (administrators cannot delete themselves), or conflict
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/AuditUnavailable"
+  /admin/users/{name}/tokens:
+    parameters:
+      - $ref: "#/components/parameters/Username"
+    post:
+      tags:
+        - users
+      operationId: issueServiceToken
+      summary: Issue an API token for a service account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TokenCreateRequest"
+      responses:
+        "201":
+          description: Issued; the secret is shown once
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IssuedToken"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/AuditUnavailable"
+  /admin/users/{name}/reset-password:
+    parameters:
+      - $ref: "#/components/parameters/Username"
+    post:
+      tags:
+        - users
+      operationId: resetPassword
+      summary: Give a local user a temporary password (administrator's TOTP)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResetRequest"
+      responses:
+        "200":
+          description: The temporary password, shown once
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - password
+                properties:
+                  password:
+                    type: string
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /admin/users/{name}/reset-totp:
+    parameters:
+      - $ref: "#/components/parameters/Username"
+    post:
+      tags:
+        - users
+      operationId: resetTOTP
+      summary: Clear a user's TOTP enrollment (administrator's TOTP)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResetRequest"
+      responses:
+        "204":
+          $ref: "#/components/responses/NoContent"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /admin/tokens:
+    get:
+      tags:
+        - users
+      operationId: listTokens
+      summary: Every API token
+      responses:
+        "200":
+          description: Tokens (never their secrets)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenList"
+  /admin/tokens/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    delete:
+      tags:
+        - users
+      operationId: deleteToken
+      summary: Delete a revoked or expired token
+      responses:
+        "204":
+          $ref: "#/components/responses/NoContent"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /admin/tokens/{id}/revoke:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    post:
+      tags:
+        - users
+      operationId: revokeToken
+      summary: Revoke any token
+      responses:
+        "200":
+          description: The revoked token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIToken"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /ui/auth/methods:
+    get:
+      tags:
+        - console
+      operationId: signInMethods
+      summary: Which sign-in methods the console offers
+      security: []
+      responses:
+        "200":
+          description: Methods, and whether first-run setup is open
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - password
+                  - sso
+                  - setup
+                properties:
+                  password:
+                    type: boolean
+                  sso:
+                    type: boolean
+                  setup:
+                    type: boolean
+  /ui/auth/me:
+    get:
+      tags:
+        - console
+      operationId: me
+      summary: The current console session
+      security:
+        - consoleSession: []
+      responses:
+        "200":
+          description: Who is signed in; roles once active, the missing step while pending
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - username
+                  - subject
+                  - source
+                  - stage
+                properties:
+                  username:
+                    type: string
+                  subject:
+                    type: string
+                  source:
+                    type: string
+                  method:
+                    type: string
+                    enum:
+                      - password
+                      - sso
+                  stage:
+                    type: string
+                    enum:
+                      - pending
+                      - active
+                  roles:
+                    type: array
+                    items:
+                      type: string
+                  next:
+                    type: string
+                    enum:
+                      - change_password
+                      - enroll_totp
+                      - totp
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /ui/auth/setup:
+    post:
+      tags:
+        - console
+      operationId: setup
+      summary: Create the first administrator with the one-time setup token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - token
+                - username
+                - password
+              properties:
+                token:
+                  type: string
+                  maxLength: 256
+                username:
+                  type: string
+                  maxLength: 128
+                password:
+                  type: string
+                  maxLength: 72
+      responses:
+        "200":
+          description: Administrator created; a pending session continues with TOTP enrollment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignInStep"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "403":
+          description: setup_token_invalid
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: Already initialized
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          $ref: "#/components/responses/Limited"
+  /ui/auth/password:
+    post:
+      tags:
+        - console
+      operationId: passwordSignIn
+      summary: First factor with a local password
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - username
+                - password
+              properties:
+                username:
+                  type: string
+                  maxLength: 128
+                password:
+                  type: string
+                  maxLength: 256
+      responses:
+        "200":
+          description: A pending session; next names the following step
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignInStep"
+        "401":
+          description: invalid_credentials
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          $ref: "#/components/responses/Limited"
+  /ui/auth/password/change:
+    post:
+      tags:
+        - console
+      operationId: changePassword
+      summary: Change the password (required after a temporary one)
+      security:
+        - consoleSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - password
+              properties:
+                current:
+                  type: string
+                  maxLength: 256
+                  description: Required from an active session
+                password:
+                  type: string
+                  maxLength: 72
+      responses:
+        "200":
+          description: Changed; other sessions end
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignInStep"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: invalid_credentials (current password is wrong)
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /ui/auth/totp/enroll:
+    post:
+      tags:
+        - console
+      operationId: enrollTOTP
+      summary: Start TOTP enrollment for a pending session
+      security:
+        - consoleSession: []
+      responses:
+        "200":
+          description: The new key, its otpauth URI and a QR code
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - secret
+                  - uri
+                  - qr
+                  - account
+                properties:
+                  secret:
+                    type: string
+                    description: Base32 key
+                  uri:
+                    type: string
+                  qr:
+                    type: string
+                    description: PNG data URL
+                  account:
+                    type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          description: totp_unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+  /ui/auth/totp:
+    post:
+      tags:
+        - console
+      operationId: verifyTOTP
+      summary: Second factor; activates the session
+      security:
+        - consoleSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - code
+              properties:
+                code:
+                  type: string
+                  maxLength: 16
+      responses:
+        "200":
+          description: Signed in
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - username
+                properties:
+                  username:
+                    type: string
+                  roles:
+                    type: array
+                    items:
+                      type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/Limited"
+  /ui/auth/logout:
+    post:
+      tags:
+        - console
+      operationId: logout
+      summary: End the console session
+      security:
+        - consoleSession: []
+      responses:
+        "204":
+          $ref: "#/components/responses/NoContent"
+  /ui/auth/login:
+    get:
+      tags:
+        - console
+      operationId: ssoLogin
+      summary: Start SSO (Authorization Code + PKCE; oidc.ui only)
+      security: []
+      responses:
+        "302":
+          description: Redirect to the identity provider
+        "502":
+          description: sso_unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+  /ui/auth/callback:
+    get:
+      tags:
+        - console
+      operationId: ssoCallback
+      summary: SSO redirect target; opens a pending session that still needs TOTP
+      security: []
+      parameters:
+        - name: code
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Back to the console
+        "401":
+          description: sso_failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          $ref: "#/components/responses/AuditUnavailable"

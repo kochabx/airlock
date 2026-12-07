@@ -45,6 +45,8 @@ Run without a command to start the gateway (same as "airlock serve").`,
 		BoolVar(&opts.UI, "ui", false, "Mount the embedded management console at /ui (HTTP mode; off by default)")
 	root.AddCommand(
 		serve,
+		devCommand(logger),
+		initCommand(),
 		checkCommand(&path),
 		statusCommand(),
 		exportsCommand(

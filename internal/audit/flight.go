@@ -29,8 +29,9 @@ type FlightRecorder struct {
 	threshold time.Duration
 	cooldown  time.Duration
 	logger    *slog.Logger
-	mu        sync.Mutex
+	mu        sync.Mutex // guards last only
 	last      time.Time
+	writing   sync.WaitGroup
 }
 
 // abnormal outcomes always trigger a snapshot.
@@ -60,23 +61,59 @@ func StartFlightRecorder(dir string, threshold time.Duration, logger *slog.Logge
 	}, nil
 }
 
-func (f *FlightRecorder) Stop() { f.recorder.Stop() }
+// Stop waits for a snapshot being written and stops recording.
+func (f *FlightRecorder) Stop() {
+	f.writing.Wait()
+	f.recorder.Stop()
+}
 
-// Snapshot writes the recorded window to a file and returns its path.
-func (f *FlightRecorder) Snapshot(reason, traceID string) (string, error) {
+// claim takes the cooldown slot; only the lock-free check and the
+// timestamp are serialized, never the disk write.
+func (f *FlightRecorder) claim() (time.Time, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if time.Since(f.last) < f.cooldown {
-		return "", nil
+		return time.Time{}, false
 	}
 	f.last = time.Now()
-	path := filepath.Join(f.dir, fmt.Sprintf("airlock-%s-%s.trace", f.last.UTC().Format("20060102T150405Z"), traceID))
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	return f.last, true
+}
+
+// Snapshot writes the recorded window to a file and returns its path ("" when
+// still cooling down from the last one).
+func (f *FlightRecorder) Snapshot(reason, traceID string) (string, error) {
+	at, ok := f.claim()
+	if !ok {
+		return "", nil
+	}
+	return f.write(at, reason, traceID)
+}
+
+func (f *FlightRecorder) write(at time.Time, reason, traceID string) (string, error) {
+	path := filepath.Join(f.dir, fmt.Sprintf("airlock-%s-%s.trace", at.UTC().Format("20060102T150405Z"), safeTraceID(traceID)))
+	// Write a temporary file and rename it: readers never see a partial
+	// trace, and the final name is created exactly once.
+	file, err := os.CreateTemp(f.dir, ".airlock-trace-*")
 	if err != nil {
 		return "", err
 	}
-	defer file.Close()
+	tmp := file.Name()
+	defer os.Remove(tmp)
 	if _, err := f.recorder.WriteTo(file); err != nil {
+		_ = file.Close()
+		return "", err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return "", err
+	}
+	if err := file.Close(); err != nil {
+		return "", err
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return "", fmt.Errorf("flight recorder snapshot %s exists", path)
+	}
+	if err := os.Rename(tmp, path); err != nil {
 		return "", err
 	}
 	f.logger.Warn("flight recorder snapshot written", "path", path, "reason", reason, "trace_id", traceID)
@@ -90,13 +127,46 @@ func (f *FlightRecorder) Middleware() broker.Middleware {
 			start := time.Now()
 			result, err := next(ctx, call)
 			elapsed, outcome := time.Since(start), broker.Outcome(result, err)
+			reason := ""
 			switch {
 			case abnormal[outcome]:
-				_, _ = f.Snapshot("outcome "+outcome, call.TraceID)
+				reason = "outcome " + outcome
 			case f.threshold > 0 && elapsed > f.threshold:
-				_, _ = f.Snapshot(fmt.Sprintf("latency %s", elapsed.Round(time.Millisecond)), call.TraceID)
+				reason = fmt.Sprintf("latency %s", elapsed.Round(time.Millisecond))
+			}
+			// The snapshot is written off the request path.
+			if at, ok := f.claimIf(reason); ok {
+				traceID := call.TraceID
+				f.writing.Go(func() {
+					if _, err := f.write(at, reason, traceID); err != nil {
+						f.logger.Warn("flight recorder snapshot failed", "error", err)
+					}
+				})
 			}
 			return result, err
 		}
 	}
+}
+
+func (f *FlightRecorder) claimIf(reason string) (time.Time, bool) {
+	if reason == "" {
+		return time.Time{}, false
+	}
+	return f.claim()
+}
+
+// safeTraceID keeps a trace ID usable in a file name: no separators, no
+// dot segments, bounded length.
+func safeTraceID(id string) string {
+	out := make([]byte, 0, min(len(id), 64))
+	for i := 0; i < len(id) && len(out) < 64; i++ {
+		c := id[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' {
+			out = append(out, c)
+		}
+	}
+	if len(out) == 0 {
+		return "unknown"
+	}
+	return string(out)
 }

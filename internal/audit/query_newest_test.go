@@ -1,10 +1,13 @@
 package audit
 
 import (
+	"airlock/internal/broker"
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -28,9 +31,9 @@ func TestSearchNewestMatchesForwardScan(t *testing.T) {
 	file.WriteString("not json\n\n")
 	data := file.Bytes()
 	for _, limit := range []int{0, 1, 5, 100} {
-		q := Query{Tool: "k8s.scale", Limit: limit}
+		q := broker.AuditQuery{Tool: "k8s.scale", Limit: limit}
 		var want []string
-		_, _ = Search(bytes.NewReader(data), Query{Tool: "k8s.scale"}, func(e Event, _ jsontext.Value) error {
+		_, _ = Search(bytes.NewReader(data), broker.AuditQuery{Tool: "k8s.scale"}, func(e Event, _ jsontext.Value) error {
 			want = append(want, e.TraceID)
 			return nil
 		})
@@ -60,7 +63,39 @@ func TestSearchNewestHonoursCancel(t *testing.T) {
 	data := bytes.Repeat([]byte(`{"traceId":"x","tool":"a"}`+"\n"), 10000)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := SearchNewest(ctx, bytes.NewReader(data), int64(len(data)), Query{Tool: "never"}); err == nil {
+	if _, err := SearchNewest(ctx, bytes.NewReader(data), int64(len(data)), broker.AuditQuery{Tool: "never"}); err == nil {
 		t.Fatal("cancelled search returned no error")
+	}
+}
+
+// shrinking reads like a file truncated after its size was taken.
+type shrinking struct{ data []byte }
+
+func (s shrinking) ReadAt(p []byte, off int64) (int, error) {
+	if off >= int64(len(s.data)) {
+		return 0, io.EOF
+	}
+	n := copy(p, s.data[off:])
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func TestSearchNewestReportsShrinkingLog(t *testing.T) {
+	data := []byte(`{"trace_id":"t1","tool":"a"}` + "\n")
+	_, err := SearchNewest(t.Context(), shrinking{data[:10]}, int64(len(data)), broker.AuditQuery{})
+	if !errors.Is(err, ErrLogShrank) {
+		t.Fatalf("err = %v, want ErrLogShrank", err)
+	}
+}
+
+func TestPrefilterOnlyRejectsVerbatimValues(t *testing.T) {
+	line := []byte(`{"trace_id":"t1","tool":"a<b","principal":"alice"}`)
+	if prefilter(broker.AuditQuery{Subject: "bob"}, line) {
+		t.Fatal("absent verbatim subject passed the prefilter")
+	}
+	if !prefilter(broker.AuditQuery{Tool: "a<b", Subject: "alice"}, line) {
+		t.Fatal("escaped value must be left to the decoder")
 	}
 }

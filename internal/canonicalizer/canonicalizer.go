@@ -2,7 +2,6 @@ package canonicalizer
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
@@ -115,7 +114,7 @@ func parse(args map[string]any, spec broker.CanonicalSpec) (string, any, error) 
 	case "logql":
 		return parseString(args, spec.Arg, "query", func(s string) (any, error) { return LogQL(s, spec.RequiredLabels) })
 	case "redis":
-		return parseValue(args, spec.Arg, "redis", Redis)
+		return parseValue(args, spec.Arg, "redis", func(v any) (RedisFacts, error) { return RedisWith(v, spec.ReadOnlyCommands) })
 	case "k8s_manifest":
 		return parseValue(args, spec.Arg, "k8s_manifest", Manifest)
 	case "k8s":
@@ -187,15 +186,6 @@ func stringArg(args map[string]any, name string) (string, error) {
 		return "", illegal("argument %q must be a string", name)
 	}
 	return value, nil
-}
-
-func toMap(value any) (map[string]any, error) {
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return nil, err
-	}
-	var out map[string]any
-	return out, json.Unmarshal(raw, &out)
 }
 
 // Middleware attaches facts to the call. Commands that cannot be

@@ -33,8 +33,7 @@ func benchSource(b *testing.B) *MCP {
 	if err != nil {
 		b.Fatal(err)
 	}
-	source.SchemaPins = map[string]string{"toolaa": hashes["toolaa"]}
-	source.paused.Delete("toolaa")
+	source.SetPins(map[string]string{"toolaa": hashes["toolaa"]})
 	b.Cleanup(func() { source.Stop() })
 	return source
 }

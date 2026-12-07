@@ -33,30 +33,40 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 
 ## 包与依赖
 
-`internal/` 共 16 个包：
+`internal/` 的包：
 
 | 包 | 职责 |
 |---|---|
-| app | 组装根：装配网关、运行时快照与热重载、工具发现、指纹与审核、`check` 体检、策略 Shadow 与 Bundle 服务 |
-| broker | 领域模型、Ports 接口（含 `CapabilityCatalog`、`PlanDesk`、`AccountStore`）、Pipeline、描述指纹；只依赖标准库 |
+| app | 唯一组装根：按 `storage.mode` 打开存储（`internal/app/stores.go`）、装配网关、运行时快照与热重载、工具发现、指纹与审核、`check` 体检、策略 Shadow 与 Bundle 服务 |
+| broker | 领域模型、Ports 接口（含 `CapabilityCatalog`、`PlanDesk`、共享状态端口 `Limiter`/`Counter`/`DriftStore`/`ReplayGuard`/`LoopTraces`/`SessionStore`/`SaltStore`）、Pipeline、描述指纹；只依赖标准库 |
+| broker/plans | 计划与 JIT 窗口领域模型：状态机规则（审批、驳回、破窗、领取、对账）与 `Store`/`GrantStore` 端口 |
 | exports | 工具、资源、提示词目录；租户视图；Schema 校验 |
 | ingress | stdio / Streamable HTTP；API Token、OIDC JWT、mTLS 认证；按主体过滤列表；审批、账号与控制台登录（密码 / SSO + TOTP）HTTP 接口 |
-| storage/accounts | 账号库（与审批库同库）：用户、bcrypt 密码、TOTP 密钥（落盘加密）、API Token（只存 SHA-256）、首次初始化 |
 | canonicalizer | `mvdan.cc/sh` Shell 语法树、TiDB parser（MySQL 8.0）、K8s Manifest/Patch 逃逸信号、Prometheus PromQL 解析与 LogQL 选择器、Redis 命令分类、YAML 资产库 |
 | policy | 平台红线、环境资产、租户 RBAC、自定义与插件四层；签名 Bundle、热切换、Shadow 对比、Rego 测试 |
-| approval | 状态机；SQL（SQLite / PostgreSQL，经 `sqldb`）与内存（开发）存储；会签、审批角色、紧急破窗（`Desk`）；通知；Reconciler 对账 |
-| egress | 五阶段出口管道；会话盐（内存或 Redis）；流式重叠窗口 |
-| connector | MCP（stdio / HTTP，含资源与提示词、进度转发）；指纹漂移共享（内存或 Redis）；stdio 沙箱（命名空间、rlimit、no_new_privs、seccomp-BPF）；超时、重试、并发和四维配额（本地或 Redis） |
+| approval | 审批工作流：Gate、会签、审批角色、紧急破窗（`Desk`）、JIT（`GrantDesk`）、TOTP；通知；Reconciler 对账 |
+| egress | 五阶段出口管道；会话盐；流式重叠窗口 |
+| connector | MCP（stdio / HTTP，含资源与提示词、进度转发）；指纹漂移；stdio 沙箱（命名空间、rlimit、no_new_privs、seccomp-BPF）；超时、重试、并发和四维配额 |
 | secrets | 即时凭据：环境变量、凭据助手（KMS / STS / TokenRequest）、Vault KV 与动态租约 |
 | audit | Fail-Closed 审计、Hash 链、加密取证库、ClickHouse、Syslog（SIEM）、OTel 追踪与指标 |
 | plugin | 插件发现与授权、签名验签（Ed25519 / ML-DSA-65）、Pack 约束、插件 Rego、进程外 gRPC Hook |
-| storage/sqldb | 持久库连接：SQLite 文件或 PostgreSQL，统一 `$n` 占位符（`Rebind`）；计划、账号、工具审核、审计共用 |
 | controlplane | 配置加载与校验、版本化原子快照、SIGHUP / 文件变更 / 管理 API 热加载 |
-| qrcode | TOTP 绑定用的二维码（字节模式、纠错级别 M、版本 1–10，输出 SVG） |
+| storage/sqldb | 持久库连接：SQLite 文件或 PostgreSQL，统一 `$n` 占位符（`Rebind`）；绝对叶子包 |
+| storage/planstore | 计划与 JIT 窗口的 SQL（SQLite / PostgreSQL）与内存实现 |
+| storage/seal | 落盘文档加密（HKDF + AES-256-GCM，绑定记录 ID） |
+| storage/accounts | 账号库：用户、bcrypt 密码、TOTP 密钥（落盘加密）、API Token（只存 SHA-256）、首次初始化 |
+| storage/reviews | 工具审核记录与发现快照 |
+| storage/auditstore | 数据库审计表（控制台跨副本检索） |
+| storage/redisstore | Redis 共享状态：限流、计数、漂移广播、TOTP 防重放、循环检测、会话盐；所有键带 `airlock:` 前缀 |
+| storage/session | 会话激活与查询产物（内存或 Redis） |
+| storage/oauthstore | OAuth 2.1 客户端、单次授权码与可吊销 Refresh Token 族持久化 |
+| oauth | 内置轻量 MCP OAuth 2.1 授权服务器（RFC 8414 / PKCE S256 / RFC 8707 / DCR / CIMD） |
+| a2a | 可选模块化 A2A 协议安全网关（`/.well-known/agent.json`、`/a2a`、委托链防放大、Card 指纹漂移与审批/脱敏） |
+| llm | 可选模块化多 Provider LLM 路由与流式 SSE 脱敏代理（`/v1/*`、熔断故障转移、RPM/TPM 配额与密级路由） |
 
-`internal/app` 是组装根：把 `controlplane` 的配置翻译成各适配器自己的设置类型，启动下游与插件，构建管道和控制面。存储模块按 `storage.mode` 一处选定（`internal/storage/storage.go`）：sqlite 为 SQLite 文件 + 进程内存，postgres 为 PostgreSQL + Redis，memory 仅用于开发；其余代码只拿到各存储接口。`cmd` 包只保留 Cobra 子命令、参数绑定和退出处理，仓库根目录的 `main.go` 调用 `cmd.NewRoot`，`go build .` 即可构建。
+`internal/app` 是唯一组装根：把 `controlplane` 的配置翻译成各适配器自己的设置类型，打开存储（sqlite 为 SQLite 文件 + 进程内存，postgres 为 PostgreSQL + Redis，memory 仅用于开发），启动下游与插件，构建管道和控制面；其余代码只拿到 `broker` 中的端口接口。`cmd` 包只保留 Cobra 子命令、参数绑定和退出处理，仓库根目录的 `main.go` 调用 `cmd.NewRoot`，`go build .` 即可构建。
 
-依赖方向：`broker` 只依赖标准库；`app` 可以导入任何包，但没有包导入 `app`；`sqldb` 不导入任何内部包；`storage` 负责后端装配，并依赖各业务接口及仍位于业务包中的存储实现。其他业务包可依赖 `broker` 和底层 `storage/sqldb`。`ingress` 也可使用 `storage/session` 的会话存储。跨包协作都通过 `broker` 中的接口，由组装根注入实现。`internal/broker/architecture_test.go` 在测试中校验目录清单和这条规则。下游一律是 MCP server，新增一类运维对象就是接入一个新的 MCP Server，网关代码不需要改。
+依赖方向（`internal/broker/architecture_test.go` 递归校验 `internal/**` 与 `cmd/`，测试文件除外）：`broker` 只依赖标准库，`broker/*` 只依赖标准库与 `broker`；`storage/sqldb` 不导入任何内部包，其余 `storage/*` 只依赖 `broker`、`broker/*` 与其他 `storage` 包；`app` 可以导入任何包，但没有包导入 `app`；`cmd` 只能经 `app` 使用存储；其他业务包只依赖 `broker` 与 `broker/*`，且只有 `storage` 可以导入 go-redis。跨包协作都通过 `broker` 中的接口，由组装根注入实现。下游一律是 MCP server，新增一类运维对象就是接入一个新的 MCP Server，网关代码不需要改。
 
 ## 能力暴露：规则与工具审核
 
@@ -72,7 +82,7 @@ YAML 配置、返回给 Agent 的结果信封、OPA `input`（含全部 `facts`�
 
 1. **平台红线**（`internal/policy/platform.rego`）：生产环境破坏性命令、管道送入解释器、无 WHERE 的 UPDATE / DELETE、生产 DDL、只读工具里的写 SQL、读取 K8s Secret。
 2. **环境与资产**（`environment.rego`，数据来自 `data.settings.environment`）：封网窗口、夜间禁写、P0 资产会签。
-3. **租户 RBAC**（`read.rego`）：默认拒绝的工具白名单、主体环境限制；`scope: namespace` 工具的按主体命名空间隔离在环境层（`environment.rego`）。
+3. **租户 RBAC**（`tenant.rego`）：默认拒绝的工具白名单、主体环境限制；`scope: namespace` 工具的按主体命名空间隔离在环境层（`environment.rego`）。
 4. **自定义与插件**：`package airlock.custom.<name>` 模块，以及插件 Rego。示例 `examples/kubernetes/policy/command_grants.rego` 用模板授权 Shell 命令：按角色、环境、资产通配符、程序、子命令、参数模式和允许的 flag 匹配；只接受单条简单命令（不允许链式、管道、重定向、子 Shell、通配符或环境变量覆盖）。
 
 合并规则：取最严格的决策；输出上限取最小，会签人数取最大，脱敏级别取最严格，冲突的强制参数直接拒绝；未知的 Obligation 字段视为策略错误并拒绝。策略可来自目录或签名 Bundle（必须验签），失败时保留旧策略。Shadow 策略只记录差异，不影响结果。环境以资产库为准，不采信模型传入的 `env`。
@@ -105,7 +115,11 @@ HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的�
 
 - `/healthz`、`/readyz`：探针。
 - `/mcp`：Agent 认证，1 MB 请求体上限，剥离原始 `Authorization` 头，再交给 SDK 的 Streamable HTTP 处理器。
-- `/approvals`、`/grants`、`/access`、`/admin`：独立认证，`http.NewCrossOriginProtection` 跨站防护，按主体分别限流，`Cache-Control: no-store`。
+- `/.well-known/oauth-authorization-server`、`/oauth/register|authorize|token|revoke`（配置 `authorizationServer` 时）：内置 OAuth 2.1 授权服务器的公开端点，与 `/mcp` 同在数据面，注册和换发按地址限流，错误按 RFC 6749 返回。逻辑在 `internal/oauth`（只依赖 `broker` 端口），记录由 `internal/storage/oauthstore` 保存；`/oauth/consent` 与 `/account/oauth` 在管理面，只接受控制台会话。
+- `/approvals`、`/grants`、`/exports`、`/access`、`/registry`、`/account`、`/admin`：独立认证，`http.NewCrossOriginProtection` 跨站防护，按主体分别限流，`Cache-Control: no-store`。
+- `/ui`（`serve --ui`）：`/ui/auth/*` 是控制台登录接口，其余路径提供 `go:embed` 嵌入的 React 编译产物（`web/` → `internal/ingress/ui/dist`）。
+
+所有对外路由都写在 [api/openapi.yaml](../api/openapi.yaml) 里。`TestOpenAPICoversRoutes` 会挂载全部可选平面，把 Gin 实际注册的路由（加上 `/ui/auth/*` 的分派表）和文档逐条比对，多一条或少一条都会失败。`TestOpenAPIProblemCodes` 检查 `Problem` 枚举和处理器实际返回的错误码是否一致。
 
 参数统一用 `ShouldBindUri` / `ShouldBindWith` / `ShouldBindQuery` 校验。JSON 绑定器基于 `encoding/json/v2` 并拒绝未知字段，校验失败返回脱敏的 `{"error","message"}`。
 
@@ -155,22 +169,26 @@ HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的�
 | 限流 | golang.org/x/time/rate | |
 | 可观测 | OpenTelemetry SDK + OTLP HTTP | 沿用组织已有 Collector |
 | 插件 Hook | grpc-go + Protobuf | 网关拉起进程，私有 Unix socket + 版本化 Describe 握手；未采用 HashiCorp go-plugin，需要远程重连或更完整协商时再评估 |
+| 控制台 | React 19 + TypeScript + Vite（npm，Node.js ≥ 24） | 只生成外部 JS/CSS（无内联代码，满足严格 CSP）；hash 路由；纯函数用 `node --test` 测试 |
 | 标准库 | slog、`encoding/json/v2`、`crypto/hpke`、`crypto/mldsa`、`testing/synctest`、goroutineleak profile | |
 
 作业平台（如 AWX）不内置客户端，通过它自己的 MCP Server 接入，模板和 inventory 由下游固定。
 
 ## 验收门禁
 
-每次变更合并前必须通过（Go ≥ 1.27.3，CI 同步执行）：
+每次变更合并前必须通过（Go ≥ 1.27.3，Node.js ≥ 24，CI 同步执行，Actions 固定到 commit SHA）：
 
 ```sh
 make fix-check   # go fix -diff ./... 无差异
-make build       # CGO_ENABLED=0 全量编译
+make ui-check    # tsc --noEmit 与控制台单元测试
+make build       # 编译控制台，再 CGO_ENABLED=0 全量编译
 make vet
 make lint        # golangci-lint（.golangci.yml）零告警
-make test        # go test -race ./...
+make test        # 编译控制台后 go test -race ./...（含 OpenAPI 路由覆盖、Chart 渲染）
 make policy-test # Rego 测试（internal/policy 与 examples/kubernetes/policy）
-helm lint charts
+helm lint charts # ha 与 standalone 两档
 ```
+
+镜像工作流（`image.yml`）先复用上述门禁，通过后再构建 `linux/amd64,linux/arm64` 多架构镜像。
 
 专项回归覆盖：命令注入与绕过（引号拆分、命令替换、管道、重定向、环境变量覆盖、编码混淆）、Tool Poisoning / Rug-Pull（下游篡改描述后立即暂停）、DLP 跨块与控制符清洗、审批并发领取与 `plan_hash` 防篡改、`testing/synctest` 确定性并发测试与 goroutine 零泄漏断言、规则通配与已审核描述的防漂移检查，以及控制台静态资源的 CSP 与无内联代码约束。

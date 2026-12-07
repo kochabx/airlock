@@ -1,30 +1,26 @@
 package ingress
 
 import (
-	"bytes"
 	"embed"
-	"errors"
 	"io/fs"
 	"mime"
 	"net/http"
 	"net/url"
 	"path"
-	"regexp"
 	"strings"
 	"sync"
 
 	"github.com/gin-gonic/gin"
 )
 
-// The optional management console (`airlock serve --ui`). It is static
-// HTML/CSS/JS embedded in the binary: no build step, no external assets.
-// Every action goes through the authenticated review and admin APIs, with
-// either a token the operator types in (kept in sessionStorage) or an SSO
-// session (encrypted HttpOnly cookie, see ui_auth.go) that is checked by
-// the same authenticators, so the console adds no authority of its own and
-// never writes configuration.
+// The optional management console (`airlock serve --ui`): a React app
+// built from web/ by `make ui-build` into ui/dist and embedded in the
+// binary. Every action goes through the authenticated review and admin
+// APIs with the console session (an encrypted HttpOnly cookie, see
+// ui_auth.go) checked by the same authenticators, so the console adds no
+// authority of its own and never writes configuration.
 
-//go:embed ui
+//go:embed all:ui/dist
 var uiFiles embed.FS
 
 // uiCSP forbids inline script and style, third-party origins, framing and
@@ -43,10 +39,22 @@ func uiHeaders(c *gin.Context) {
 	c.Next()
 }
 
+// consoleAssets is the built console, or nil when ui/dist holds only its
+// placeholder (a checkout built without `make ui-build`).
+var consoleAssets = sync.OnceValue(func() fs.FS {
+	static, err := fs.Sub(uiFiles, "ui/dist")
+	if err != nil {
+		return nil
+	}
+	if _, err := fs.Stat(static, "index.html"); err != nil {
+		return nil
+	}
+	return static
+})
+
 // mountUI registers /ui; it is only called when the console is enabled.
 // /ui/auth/* is the SSO login flow when auth is configured, else 404.
 func mountUI(engine *gin.Engine, protect *http.CrossOriginProtection, auth *UIAuth) {
-	static, _ := fs.Sub(uiFiles, "ui")
 	serve := func(c *gin.Context) {
 		name := strings.TrimPrefix(path.Clean("/"+c.Param("file")), "/")
 		if auth.serveAuth(c, name) {
@@ -56,23 +64,27 @@ func mountUI(engine *gin.Engine, protect *http.CrossOriginProtection, auth *UIAu
 			problem(c, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 			return
 		}
+		static := consoleAssets()
+		if static == nil {
+			problem(c, http.StatusServiceUnavailable, "console_not_built",
+				"the console assets were not built into this binary; run make ui-build and rebuild")
+			return
+		}
 		if name == "" {
 			name = "index.html"
 		}
-		var data []byte
-		var err error
-		if name == "index.html" {
-			data, err = consolePage()
-		} else {
-			data, err = fs.ReadFile(static, name)
-		}
-		if err != nil {
+		data, err := fs.ReadFile(static, name)
+		if err != nil || strings.HasPrefix(path.Base(name), ".") {
 			problem(c, http.StatusNotFound, "not_found", "not found")
 			return
 		}
 		contentType := mime.TypeByExtension(path.Ext(name))
 		if contentType == "" {
 			contentType = "application/octet-stream"
+		}
+		// Bundles under assets/ are content-hashed, so they never change.
+		if strings.HasPrefix(name, "assets/") {
+			c.Header("Cache-Control", "public, max-age=31536000, immutable")
 		}
 		c.Data(http.StatusOK, contentType, data)
 	}
@@ -86,25 +98,3 @@ func mountUI(engine *gin.Engine, protect *http.CrossOriginProtection, auth *UIAu
 	ui.HEAD("/*file", serve)
 	ui.POST("/*file", limitBody(maxSmallJSONBody), serve)
 }
-
-// include marks where index.html pulls in one tab's markup from ui/views.
-var include = regexp.MustCompile(`(?m)^[ \t]*<!-- include (views/[\w-]+\.html) -->$`)
-
-// consolePage is index.html with every include replaced by its view, built
-// once: the files are embedded, so the result cannot change at runtime.
-var consolePage = sync.OnceValues(func() ([]byte, error) {
-	page, err := uiFiles.ReadFile("ui/index.html")
-	if err != nil {
-		return nil, err
-	}
-	var missing error
-	page = include.ReplaceAllFunc(page, func(line []byte) []byte {
-		name := include.FindSubmatch(line)[1]
-		view, err := uiFiles.ReadFile("ui/" + string(name))
-		if err != nil {
-			missing = errors.Join(missing, err)
-		}
-		return bytes.TrimRight(view, "\n")
-	})
-	return page, missing
-})

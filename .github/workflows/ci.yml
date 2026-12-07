@@ -4,6 +4,8 @@ on:
     branches:
       - main
   pull_request:
+  # image.yml runs these gates before it builds an image.
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -12,27 +14,40 @@ jobs:
     env:
       GOWORK: "off"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      # Actions are pinned to commit SHAs (the tag is in the comment).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # Helm before `make test`: TestChartReplicaStorageGuard renders the chart.
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+        with:
+          version: v3.19.0
       - name: Format
         run: test -z "$(gofmt -l .)"
       - name: go fix
         run: make fix-check
+      - name: Console (npm ci, tsc --noEmit, unit tests, build)
+        run: make ui-check ui-build
       - name: Build
         run: make build
       - name: Vet
         run: make vet
       - name: Lint
-        uses: golangci/golangci-lint-action@v8
+        uses: golangci/golangci-lint-action@4afd733a84b1f43292c63897423277bb7f4313a9 # v8
         with:
           version: v2.15
       - name: Policy tests
         run: make policy-test
+      # Includes the OpenAPI contract and route coverage tests (api/).
       - name: Unit, integration and race tests
         run: make test
       - name: Helm lint
         run: |
-          curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
           helm lint charts
+          helm lint charts --set profile=standalone

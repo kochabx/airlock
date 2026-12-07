@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"airlock/internal/audit"
+	"airlock/internal/broker"
 
 	"github.com/spf13/cobra"
 )
@@ -91,7 +92,7 @@ func auditCommand() *cobra.Command {
 // plan and time; --trace finds every record of one call (the traceId the
 // agent saw in its result envelope).
 func auditQueryCommand() *cobra.Command {
-	var q audit.Query
+	var q broker.AuditQuery
 	var since, until string
 	var asJSON bool
 	c := &cobra.Command{

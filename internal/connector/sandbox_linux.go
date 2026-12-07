@@ -27,23 +27,30 @@ func isolate(cmd *exec.Cmd, cfg *Sandbox) error {
 }
 
 func confineAndExec(l limits, target []string) error {
-	set := func(resource int, value uint64) error {
-		if value == 0 {
+	if l.files < 0 || l.processes < 0 || l.memoryMB < 0 {
+		return fmt.Errorf("sandbox limits must not be negative")
+	}
+	// set applies a limit; limit 0 for an optional resource means "not
+	// configured" and is skipped, required limits always apply.
+	set := func(resource int, value uint64, optional bool) error {
+		if value == 0 && optional {
 			return nil
 		}
 		return unix.Setrlimit(resource, &unix.Rlimit{Cur: value, Max: value})
 	}
-	if err := set(unix.RLIMIT_NOFILE, uint64(l.files)); err != nil {
+	if err := set(unix.RLIMIT_NOFILE, uint64(l.files), true); err != nil {
 		return fmt.Errorf("limit open files: %w", err)
 	}
-	if err := set(unix.RLIMIT_NPROC, uint64(l.processes)); err != nil {
+	if err := set(unix.RLIMIT_NPROC, uint64(l.processes), true); err != nil {
 		return fmt.Errorf("limit processes: %w", err)
 	}
-	if err := set(unix.RLIMIT_AS, uint64(l.memoryMB)<<20); err != nil {
+	if err := set(unix.RLIMIT_AS, uint64(l.memoryMB)<<20, true); err != nil {
 		return fmt.Errorf("limit memory: %w", err)
 	}
-	if err := set(unix.RLIMIT_CORE, 0); err != nil && l.files != 0 {
-		return err
+	// Core dumps would write the server's memory, credentials included, to
+	// disk: always off.
+	if err := set(unix.RLIMIT_CORE, 0, false); err != nil {
+		return fmt.Errorf("disable core dumps: %w", err)
 	}
 	path, err := lookPath(target[0])
 	if err != nil {
@@ -112,4 +119,14 @@ func installSeccomp() error {
 	program := filter()
 	prog := unix.SockFprog{Len: uint16(len(program)), Filter: &program[0]}
 	return unix.Prctl(unix.PR_SET_SECCOMP, unix.SECCOMP_MODE_FILTER, uintptr(unsafe.Pointer(&prog)), 0, 0)
+}
+
+// killGroup kills a sandboxed server with its whole process group (it runs
+// with Setpgid), so children it forked do not outlive it.
+func killGroup(p *os.Process) error {
+	if p == nil {
+		return nil
+	}
+	_ = unix.Kill(-p.Pid, unix.SIGKILL)
+	return p.Kill()
 }

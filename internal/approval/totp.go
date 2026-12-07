@@ -31,14 +31,8 @@ const (
 type TOTP struct {
 	// Lookup loads the enrolled key for the authenticated subject.
 	Lookup func(ctx context.Context, subject string) ([]byte, error)
-	Replay ReplayGuard
+	Replay broker.ReplayGuard
 	Now    func() time.Time
-}
-
-// ReplayGuard remembers used codes. Claim reports false when key was
-// already claimed within ttl.
-type ReplayGuard interface {
-	Claim(ctx context.Context, key string, ttl time.Duration) (bool, error)
 }
 
 var totpEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
@@ -52,7 +46,7 @@ func TOTPCode(key []byte, step int64) string {
 }
 
 // Verify checks code for subject. It returns nil when no code is needed,
-// and an error wrapping broker.ErrTOTPInvalid otherwise.
+// and an error wrapping ErrTOTPInvalid otherwise.
 func (t *TOTP) Verify(ctx context.Context, subject, code string) error {
 	if t == nil {
 		return nil

@@ -15,7 +15,11 @@ import (
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/broker"
+	"airlock/internal/connector"
 	"airlock/internal/storage/accounts"
+	"airlock/internal/storage/planstore"
+	"airlock/internal/storage/seal"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"airlock/internal/storage/sqldb"
@@ -28,7 +32,7 @@ func newAccounts(t *testing.T) *accounts.Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	sealer, err := approval.ParseEncryptionKey(strings.Repeat("ab", 32))
+	sealer, err := seal.ParseEncryptionKey(strings.Repeat("ab", 32))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,16 +123,19 @@ func newConsole(t *testing.T) *ssoFixture {
 	f := &ssoFixture{now: time.Now(), totpKeys: map[string][]byte{}}
 	f.store = newAccounts(t)
 	key := make([]byte, 32)
+	if _, err := f.store.IssueSetupToken(t.Context(), "setup-token", time.Hour); err != nil {
+		t.Fatal(err)
+	}
 	tokens := accounts.TokenAuth{Store: f.store}
 	f.auth = &UIAuth{
-		Accounts: f.store, SessionKey: key, SetupToken: "setup-token", Now: func() time.Time { return f.now }, NewTOTP: testNewTOTP,
+		Accounts: f.store, Bootstrap: f.store, Security: f.store, SessionKey: key, Now: func() time.Time { return f.now }, NewTOTP: testNewTOTP,
 		TOTP: &approval.TOTP{Lookup: f.store.TOTPKey, Replay: &approval.MemoryReplay{}, Now: func() time.Time { return f.now }},
 	}
 	f.handler = HTTP{
 		Agent: tokens, Reviewer: tokens, AdminAuth: tokens, Requester: tokens,
 		Admin: fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans: approval.Desk{Store: approval.NewMemory()}, Audit: &audit.JSONL{Writer: io.Discard},
-		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: true, UIAuth: f.auth, Accounts: f.store, TOTP: f.auth.TOTP,
+		Plans: approval.Desk{Store: planstore.NewMemory()}, Audit: &audit.JSONL{Writer: io.Discard},
+		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: true, UIAuth: f.auth, Directory: f.store, APITokens: f.store, Security: f.store, TOTP: f.auth.TOTP,
 		UserOptions: func() UserOptions { return UserOptions{Roles: []string{"admin", "approver", "sre"}} },
 	}.Handler()
 	return f
@@ -278,18 +285,18 @@ func TestSpoofedForwardedForIsIgnored(t *testing.T) {
 func TestLoginLimiterSurvivesKeyFlood(t *testing.T) {
 	var l loginLimiter
 	for range loginBurst {
-		if !l.allow("user:root") {
+		if !l.allow(t.Context(), nil, "user:root") {
 			t.Fatal("burst refused")
 		}
 	}
-	for i := range loginMaxBuckets + 1 {
-		l.allow(fmt.Sprintf("user:flood%d", i))
+	for i := range maxBuckets + 1 {
+		l.allow(t.Context(), nil, fmt.Sprintf("user:flood%d", i))
 	}
-	if l.allow("user:root") {
+	if l.allow(t.Context(), nil, "user:root") {
 		t.Fatal("key flood reset the drained bucket")
 	}
-	if len(l.buckets) > loginMaxBuckets {
-		t.Fatalf("table grew past its bound: %d", len(l.buckets))
+	if len(l.local.table) > maxBuckets {
+		t.Fatalf("table grew past its bound: %d", len(l.local.table))
 	}
 }
 
@@ -455,5 +462,24 @@ func TestServiceAccountCredentialBoundary(t *testing.T) {
 	}
 	if _, err := (accounts.TokenAuth{Store: f.store}).Authenticate(t.Context(), issued.Secret, nil); err == nil {
 		t.Fatal("revoked service token authenticated")
+	}
+}
+
+// TestLoginLimiterShared: with shared counters the budget is spent across
+// replicas (two limiters, one counter), and a failing counter refuses.
+func TestLoginLimiterShared(t *testing.T) {
+	shared := &connector.MemoryCounter{}
+	var a, b loginLimiter
+	for i := range loginBurst {
+		l := &a
+		if i%2 == 1 {
+			l = &b
+		}
+		if !l.allow(t.Context(), shared, "user:root") {
+			t.Fatalf("attempt %d refused", i)
+		}
+	}
+	if a.allow(t.Context(), shared, "user:root") || b.allow(t.Context(), shared, "user:root") {
+		t.Fatal("replicas granted more than the shared budget")
 	}
 }

@@ -11,14 +11,6 @@ import (
 	"airlock/internal/broker"
 )
 
-// Counter keeps sliding counters: each Incr extends the key's lifetime.
-// Implementations may be process-local or shared by every replica.
-type Counter interface {
-	Incr(ctx context.Context, key string, ttl time.Duration) (int64, error)
-	Get(ctx context.Context, key string) (int64, error)
-	Reset(ctx context.Context, key string) error
-}
-
 // LoopLimits stop an agent stuck in a loop. Zero disables a limit.
 type LoopLimits struct {
 	// MaxCallsPerSession caps calls in one MCP session (the count ends
@@ -33,7 +25,7 @@ type LoopLimits struct {
 }
 
 // Loop guard outcome and reasons (audit) — the agent sees the codes in
-// broker.Explain.
+// Explain.
 const (
 	loopOutcome       = broker.OutcomeLoopBlocked
 	reasonBudget      = "session_call_budget_exceeded"
@@ -43,7 +35,7 @@ const (
 // LoopGuard counts calls per session and consecutive identical failures.
 // It runs after the binding and arguments are resolved. A counter error
 // fails closed, like the quota limiter.
-func LoopGuard(counter Counter, limits LoopLimits) broker.Middleware {
+func LoopGuard(counter broker.Counter, limits LoopLimits) broker.Middleware {
 	if limits.SessionIdle <= 0 {
 		limits.SessionIdle = time.Hour
 	}
@@ -123,7 +115,11 @@ type counterEntry struct {
 	expires time.Time
 }
 
-func (m *MemoryCounter) Incr(_ context.Context, key string, ttl time.Duration) (int64, error) {
+func (m *MemoryCounter) Incr(ctx context.Context, key string, ttl time.Duration) (int64, error) {
+	return m.IncrBy(ctx, key, 1, ttl)
+}
+
+func (m *MemoryCounter) IncrBy(_ context.Context, key string, delta int64, ttl time.Duration) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := time.Now()
@@ -141,7 +137,7 @@ func (m *MemoryCounter) Incr(_ context.Context, key string, ttl time.Duration) (
 	if now.After(e.expires) {
 		e.n = 0
 	}
-	e.n++
+	e.n += delta
 	e.expires = now.Add(ttl)
 	m.entries[key] = e
 	return e.n, nil

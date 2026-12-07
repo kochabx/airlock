@@ -13,9 +13,12 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,7 +37,7 @@ const (
 
 // Broker resolves secret references. Reference forms:
 //
-//	env:<NAME>                     static value from the gateway environment
+//	env:<alias>                    static value of the variable secrets.env maps alias to
 //	exec:<name>                    credential helper configured by name
 //	vault:<path>#<field>           Vault KV v2 or dynamic secret (lease revoked after use)
 //	oauth:<name>                   OAuth token exchange (RFC 8693) or client credentials
@@ -46,9 +49,10 @@ type Broker struct {
 	Exec  map[string][]string // alias -> helper command
 	Vault *Vault
 	OAuth map[string]*OAuth // name -> token endpoint settings
+	// Reserved are variables holding the gateway's own credentials; no
+	// alias may resolve to them even if configuration validation missed it.
+	Reserved []string
 }
-
-var _ broker.SecretBroker = (*Broker)(nil)
 
 // Lease is a broker.SecretLease plus its release function.
 type Lease struct {
@@ -69,11 +73,6 @@ func (l *Lease) Release(ctx context.Context) error {
 	return err
 }
 
-func (b *Broker) Acquire(ctx context.Context, principal broker.Principal, ref string) (broker.SecretLease, error) {
-	lease, err := b.Lease(ctx, principal, ref)
-	return lease.SecretLease, err
-}
-
 // Lease resolves ref for one call. Issuance runs under protect, which with
 // GOEXPERIMENT=runtimesecret erases the memory credential handling used.
 func (b *Broker) Lease(ctx context.Context, principal broker.Principal, ref string) (lease *Lease, err error) {
@@ -92,9 +91,14 @@ func (b *Broker) lease(ctx context.Context, principal broker.Principal, ref stri
 	kind, target, _ := strings.Cut(ref, ":")
 	switch kind {
 	case "env":
-		name := target
-		if alias, ok := b.Env[target]; ok {
-			name = alias
+		// Only declared aliases resolve: env:<NAME> never reads an
+		// arbitrary gateway variable.
+		name, ok := b.Env[target]
+		if !ok || name == "" {
+			return nil, fmt.Errorf("secret %q is not declared in secrets.env", ref)
+		}
+		if slices.Contains(b.Reserved, name) || strings.HasPrefix(name, "AIRLOCK_") && !strings.HasPrefix(name, "AIRLOCK_TOOL_") {
+			return nil, fmt.Errorf("secret %q refers to a reserved gateway variable", ref)
 		}
 		value := os.Getenv(name)
 		if value == "" {
@@ -142,18 +146,23 @@ func runHelper(ctx context.Context, command []string, principal broker.Principal
 		"AIRLOCK_SUBJECT=" + principal.Subject,
 		"AIRLOCK_TENANT=" + principal.Tenant,
 	}
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	defer func() { wipe(stdout.Bytes()) }()
+	// A helper that leaves children holding stdout open cannot hang the call.
+	cmd.WaitDelay = time.Second
+	stdout := &cappedBuffer{limit: maxResponseBytes}
+	cmd.Stdout = stdout
+	defer stdout.wipe()
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("credential helper failed: %w", err)
+	}
+	if stdout.overflow {
+		return errors.New("credential helper output is too large")
 	}
 	var out struct {
 		Value   string            `json:"value"`
 		Values  map[string]string `json:"values"`
 		Expires time.Time         `json:"expires"`
 	}
-	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+	if err := json.Unmarshal(stdout.buf.Bytes(), &out); err != nil {
 		return errors.New("credential helper returned invalid JSON")
 	}
 	maps.Copy(lease.Values, out.Values)
@@ -169,6 +178,30 @@ func runHelper(ctx context.Context, command []string, principal broker.Principal
 	return nil
 }
 
+// cappedBuffer keeps at most limit bytes and remembers an overflow; every
+// buffer it grew through is wiped, not only the last one.
+type cappedBuffer struct {
+	buf      bytes.Buffer
+	limit    int
+	overflow bool
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	if c.buf.Len()+len(p) > c.limit {
+		c.overflow = true
+		return len(p), nil
+	}
+	if c.buf.Available() < len(p) {
+		grown := make([]byte, c.buf.Len(), max(2*c.buf.Cap(), c.buf.Len()+len(p)))
+		copy(grown, c.buf.Bytes())
+		wipe(c.buf.Bytes()[:c.buf.Cap()])
+		c.buf = *bytes.NewBuffer(grown)
+	}
+	return c.buf.Write(p)
+}
+
+func (c *cappedBuffer) wipe() { wipe(c.buf.Bytes()[:c.buf.Cap()]) }
+
 // Vault talks to the HashiCorp Vault HTTP API.
 type Vault struct {
 	Address string
@@ -177,6 +210,10 @@ type Vault struct {
 }
 
 func NewVault(address, token, caFile string) (*Vault, error) {
+	u, err := url.Parse(address)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && (u.Scheme != "http" || !loopback(u.Hostname()))) {
+		return nil, errors.New("vault address must be https (http only for localhost)")
+	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	if caFile != "" {
@@ -198,6 +235,14 @@ func NewVault(address, token, caFile string) (*Vault, error) {
 }
 
 func (v *Vault) do(ctx context.Context, method, path string, body any) (map[string]any, error) {
+	// A path is joined under /v1/: dot segments, encoded or not, could
+	// climb out of it to another API.
+	for segment := range strings.SplitSeq(path, "/") {
+		if segment == ".." || segment == "." || strings.Contains(strings.ToLower(segment), "%2e") ||
+			strings.ContainsAny(segment, "?#\\") {
+			return nil, fmt.Errorf("vault path %q is not allowed", path)
+		}
+	}
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -251,7 +296,11 @@ func (v *Vault) read(ctx context.Context, target string, lease *Lease) error {
 		}
 	}
 	if field != "" {
-		lease.Values["value"] = lease.Values[field]
+		value, ok := lease.Values[field]
+		if !ok || value == "" {
+			return fmt.Errorf("vault secret %q has no field %q", path, field)
+		}
+		lease.Values["value"] = value
 	}
 	if len(lease.Values) == 0 {
 		return fmt.Errorf("vault secret %q has no usable fields", path)
@@ -266,4 +315,12 @@ func (v *Vault) read(ctx context.Context, target string, lease *Lease) error {
 		}
 	}
 	return nil
+}
+
+func loopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

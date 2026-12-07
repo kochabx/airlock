@@ -6,15 +6,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"airlock/internal/approval"
 	"airlock/internal/audit"
+	"airlock/internal/broker/plans"
+	"airlock/internal/storage/planstore"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"airlock/internal/broker"
@@ -32,11 +32,11 @@ func TestWebhookToWebApproval(t *testing.T) {
 	}))
 	defer hook.Close()
 	store := approval.Notifying{
-		Store:     approval.NewMemory(),
+		Store:     planstore.NewMemory(),
 		Notifiers: []approval.Notifier{approval.Webhook{Kind: "webhook", URL: hook.URL, Events: []string{approval.EventApprovalRequested, approval.EventApproved}}},
 		ReviewURL: "https://gw.example:9443/ui/",
 	}
-	plan, err := store.Create(t.Context(), approval.Plan{Owner: "agent", Tool: "k8s.scale", Impact: "orders/web replicas 3→5", DryRun: "replicas: 3 -> 5", NeedsApproval: true, Hash: "h", Expires: time.Now().Add(time.Minute)})
+	plan, err := store.Create(t.Context(), plans.Plan{Owner: "agent", Tool: "k8s.scale", Impact: "orders/web replicas 3→5", DryRun: "replicas: 3 -> 5", NeedsApproval: true, Hash: "h", Expires: time.Now().Add(time.Minute)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,15 +64,16 @@ func TestWebhookToWebApproval(t *testing.T) {
 		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: true, AdminListen: "127.0.0.1:9443",
 	}
 	management := h.ManagementHandler()
-	page := send(management, "", "GET", link.RequestURI(), "")
-	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `<script src="/ui/deeplink.js" defer></script>`) {
-		t.Fatalf("console deep link: %d", page.Code)
+	if consoleAssets() != nil {
+		if page := send(management, "", "GET", link.RequestURI(), ""); page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `id="root"`) {
+			t.Fatalf("console deep link: %d", page.Code)
+		}
 	}
 	if w := send(management, "", "GET", "/ui?plan="+plan.ID, ""); w.Code != http.StatusMovedPermanently || w.Header().Get("Location") != "/ui/?plan="+plan.ID {
 		t.Fatalf("redirect dropped the plan: %d %q", w.Code, w.Header().Get("Location"))
 	}
 	view := send(management, "alice", "GET", "/approvals/"+plan.ID, "")
-	var shown approval.Plan
+	var shown broker.PlanView
 	if view.Code != http.StatusOK || json.Unmarshal(view.Body.Bytes(), &shown) != nil || shown.DryRun != "replicas: 3 -> 5" || shown.Impact == "" {
 		t.Fatalf("plan view: %d %s", view.Code, view.Body)
 	}
@@ -91,61 +92,14 @@ func TestWebhookToWebApproval(t *testing.T) {
 	}
 }
 
+// TestConsoleDeepLinkWiring: the console reads ?plan=, keeps it across
+// sign-in and opens the plan; the parser itself is unit tested with
+// `npm test` (web/src/lib/deeplink.test.ts).
 func TestConsoleDeepLinkWiring(t *testing.T) {
-	index, err := consolePage()
-	if err != nil {
-		t.Fatal(err)
-	}
-	app := consoleScript(t)
-	page := string(index)
-	if i, j := strings.Index(page, "/ui/deeplink.js"), strings.Index(page, "/ui/js/main.js"); i < 0 || j < i {
-		t.Fatal("deeplink.js must load before the console modules")
-	}
-	for _, id := range []string{"plan-dryrun", "plan-impact", "plan-quorum", "plan-totp"} {
-		if !strings.Contains(page, `id="`+id+`"`) {
-			t.Errorf("plan detail lacks #%s", id)
-		}
-	}
-	for _, want := range []string{"planFromSearch(window.location.search)", "searchWithoutPlan(", "openPendingPlan", `showTab("approvals")`, "scrollIntoView"} {
+	app := consoleSource(t)
+	for _, want := range []string{"planFromSearch(window.location.search)", "searchWithoutPlan(", "pendingPlanKey", "sessionStorage", "/approvals/"} {
 		if !strings.Contains(app, want) {
-			t.Errorf("console modules lack %s", want)
+			t.Errorf("console sources lack %s", want)
 		}
-	}
-}
-
-// TestDeepLinkParsing runs the console's own parser under Node when it is
-// installed (CI images without Node skip it; the wiring test still runs).
-func TestDeepLinkParsing(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed")
-	}
-	dir := t.TempDir()
-	src, _ := uiFiles.ReadFile("ui/deeplink.js")
-	if err := os.WriteFile(filepath.Join(dir, "deeplink.js"), src, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	script := `
-const assert = require("assert");
-const { planFromSearch, searchWithoutPlan } = require("./deeplink.js");
-const id = "0190b4c8-0000-7000-8000-00000000000a";
-assert.strictEqual(planFromSearch("?plan=" + id), id);
-assert.strictEqual(planFromSearch("?tab=x&plan=" + id.toUpperCase()), id);
-assert.strictEqual(planFromSearch("?plan=%20" + id + "%20"), id);
-assert.strictEqual(planFromSearch(""), "");
-assert.strictEqual(planFromSearch("?plan="), "");
-assert.strictEqual(planFromSearch("?plan=../admin/reload"), "");
-assert.strictEqual(planFromSearch("?plan=" + id + "/reject"), "");
-assert.strictEqual(planFromSearch("?plan=<img src=x>"), "");
-assert.strictEqual(planFromSearch(undefined), "");
-assert.strictEqual(searchWithoutPlan("?plan=" + id), "");
-assert.strictEqual(searchWithoutPlan("?lang=zh&plan=" + id + "&tab=a"), "?lang=zh&tab=a");
-console.log("ok");
-`
-	cmd := exec.Command(node, "-e", script)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	if err != nil || strings.TrimSpace(string(out)) != "ok" {
-		t.Fatalf("node: %v\n%s", err, out)
 	}
 }

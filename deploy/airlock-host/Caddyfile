@@ -4,9 +4,33 @@
 	email {$ACME_EMAIL}
 }
 
-# Agents: Streamable HTTP on /mcp only.
+# Agents: Streamable HTTP on /mcp, plus MCP authorization discovery
+# (RFC 9728 / RFC 8414) and the OAuth endpoints clients sign in with.
 {$AIRLOCK_HOST} {
 	handle /mcp* {
+		reverse_proxy 127.0.0.1:8080 {
+			flush_interval -1
+		}
+	}
+	handle /.well-known/oauth-protected-resource* {
+		reverse_proxy 127.0.0.1:8080
+	}
+	handle /.well-known/oauth-authorization-server* {
+		reverse_proxy 127.0.0.1:8080
+	}
+	handle /oauth/* {
+		reverse_proxy 127.0.0.1:8080
+	}
+	# Optional modular A2A & LLM protocol routes (404 at Airlock when disabled).
+	handle /.well-known/agent.json {
+		reverse_proxy 127.0.0.1:8080
+	}
+	handle /a2a* {
+		reverse_proxy 127.0.0.1:8080 {
+			flush_interval -1
+		}
+	}
+	handle /v1/* {
 		reverse_proxy 127.0.0.1:8080 {
 			flush_interval -1
 		}

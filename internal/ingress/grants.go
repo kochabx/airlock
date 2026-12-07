@@ -14,6 +14,16 @@ import (
 // grantAudit records a JIT window action before it is applied; failing to
 // record it refuses the action.
 func (h HTTP) grantAudit(c *gin.Context, actor broker.Principal, action, id, decision, result, reason string) bool {
+	if err := h.writeGrantAudit(c, actor, action, id, decision, result, reason); err != nil {
+		problem(c, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
+		return false
+	}
+	return true
+}
+
+// writeGrantAudit records one JIT event without touching the response, for
+// follow-up events written after the response status is already decided.
+func (h HTTP) writeGrantAudit(c *gin.Context, actor broker.Principal, action, id, decision, result, reason string) error {
 	plane := planeReviewer
 	if action == "request" || action == "withdraw" {
 		plane = planeRequest
@@ -29,11 +39,7 @@ func (h HTTP) grantAudit(c *gin.Context, actor broker.Principal, action, id, dec
 		Reason:    reason,
 		Result:    result,
 	}
-	if err := h.Audit.Write(c.Request.Context(), event); err != nil {
-		problem(c, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
-		return false
-	}
-	return true
+	return h.Audit.Write(c.Request.Context(), event)
 }
 
 func (h HTTP) listGrants(c *gin.Context) {
@@ -46,14 +52,14 @@ func (h HTTP) myGrants(c *gin.Context) {
 	h.writeGrants(c, grants, err)
 }
 
-func (h HTTP) writeGrants(c *gin.Context, grants []any, err error) {
+func (h HTTP) writeGrants(c *gin.Context, grants []broker.GrantView, err error) {
 	if err != nil {
 		h.logger().Error("list grants failed", "error", err)
 		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
 		return
 	}
 	if grants == nil {
-		grants = []any{}
+		grants = []broker.GrantView{}
 	}
 	c.Header("Content-Type", "application/json")
 	c.Status(http.StatusOK)
@@ -121,7 +127,7 @@ func (h HTTP) grantAction(action string) gin.HandlerFunc {
 			err = h.Grants.RevokeGrant(ctx, uri.ID, reviewer)
 		}
 		if errors.Is(err, broker.ErrTOTPInvalid) {
-			h.grantAudit(c, reviewer, action, uri.ID, string(broker.DecisionDeny), "totp_rejected", "")
+			_ = h.writeGrantAudit(c, reviewer, action, uri.ID, string(broker.DecisionDeny), "totp_rejected", "")
 		}
 		if err != nil {
 			grantProblem(c, err)

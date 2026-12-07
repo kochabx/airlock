@@ -1,6 +1,9 @@
 package approval
 
 import (
+	"airlock/internal/broker"
+	"airlock/internal/broker/plans"
+	"airlock/internal/storage/planstore"
 	"context"
 	"encoding/json/v2"
 	"strings"
@@ -62,7 +65,7 @@ func TestLarkBaseURL(t *testing.T) {
 }
 
 func TestLarkCardStructure(t *testing.T) {
-	plan := Plan{ID: "0190c1a2-0000-7000-8000-000000000001", Tool: "k8s.scale", Impact: "Scale orders", Owner: "sre-bot", Quorum: 2, State: Planned,
+	plan := plans.Plan{ID: "0190c1a2-0000-7000-8000-000000000001", Tool: "k8s.scale", Impact: "Scale orders", Owner: "sre-bot", Quorum: 2, State: plans.Planned,
 		Args: map[string]any{"password": "hunter2"}, Expires: time.Unix(1764633600, 0)}
 	raw, _ := json.Marshal(LarkCard(plan))
 	text := string(raw)
@@ -84,7 +87,7 @@ func TestLarkCardStructure(t *testing.T) {
 	if last := elements[len(elements)-1].(map[string]any); last["tag"] != "button" || last["name"] != "reject" {
 		t.Fatalf("reject button not outside the form: %v", last)
 	}
-	plan.State, plan.Result = Succeeded, map[string]any{"replicas": 3}
+	plan.State, plan.Result = plans.Succeeded, map[string]any{"replicas": 3}
 	done, _ := json.Marshal(LarkCard(plan))
 	if strings.Contains(string(done), `"form"`) || !strings.Contains(string(done), `"green"`) || !strings.Contains(string(done), "replicas") {
 		t.Fatalf("final card: %s", done)
@@ -94,31 +97,33 @@ func TestLarkCardStructure(t *testing.T) {
 type larkRig struct {
 	lark    *Lark
 	api     *fakeLark
-	store   Store
+	store   plans.Store
 	trail   *strings.Builder
 	key     []byte
 	execute atomic.Int32
 }
 
-func newLarkRig(t *testing.T, quorum int) (*larkRig, Plan) {
+func newLarkRig(t *testing.T, quorum int) (*larkRig, plans.Plan) {
 	t.Helper()
 	r := &larkRig{api: &fakeLark{}, trail: &strings.Builder{}, key: []byte("12345678901234567890")}
 	r.lark = &Lark{API: r.api, ReceiveIDType: "chat_id", ReceiveID: "oc_1",
-		Lookup: func(_ context.Context, openID string) (Reviewer, bool) {
-			reviewer, ok := map[string]Reviewer{
-				"ou_alice": {Subject: "alice", Roles: []string{"sre"}},
-				"ou_bob":   {Subject: "bob", Roles: []string{"sre"}},
+		Lookup: func(_ context.Context, openID string) (plans.Reviewer, bool) {
+			reviewer, ok := map[string]plans.Reviewer{
+				"ou_alice": {Subject: "alice", Roles: []string{broker.RoleApprover, "sre"}},
+				"ou_bob":   {Subject: "bob", Roles: []string{broker.RoleApprover, "sre"}},
+				// carol is registered but holds no approver role.
+				"ou_carol": {Subject: "carol", Roles: []string{"sre"}},
 			}[openID]
 			return reviewer, ok
 		},
 		Audit: &audit.JSONL{Writer: lockedWriter{b: r.trail}}}
-	r.store = Notifying{Store: NewMemory(), Notifiers: []Notifier{r.lark}}
+	r.store = Notifying{Store: planstore.NewMemory(), Notifiers: []Notifier{r.lark}}
 	r.lark.Store = r.store
 	totp := &TOTP{Lookup: func(_ context.Context, subject string) ([]byte, error) {
-		return map[string][]byte{"alice": r.key, "bob": r.key}[subject], nil
+		return map[string][]byte{"alice": r.key, "bob": r.key, "carol": r.key}[subject], nil
 	}, Replay: &MemoryReplay{}}
 	r.lark.Desk = Desk{Store: r.store, TOTP: totp, OnApproved: func(context.Context, string) { r.execute.Add(1) }}
-	plan, err := r.store.Create(t.Context(), Plan{Owner: "sre-bot", Tool: "k8s.scale", Impact: "Scale orders", NeedsApproval: true, Quorum: quorum, Expires: time.Now().Add(time.Hour)})
+	plan, err := r.store.Create(t.Context(), plans.Plan{Owner: "sre-bot", Tool: "k8s.scale", Impact: "Scale orders", NeedsApproval: true, Quorum: quorum, Expires: time.Now().Add(time.Hour)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,11 +176,21 @@ func TestLarkCardActions(t *testing.T) {
 	if resp.Toast.Type != "error" || !strings.Contains(r.trailText(), "reviewer_unregistered") {
 		t.Fatalf("unregistered operator: %+v", resp.Toast)
 	}
+	// A registered user without the approver role cannot approve or reject
+	// from the card, and the attempt must not consume their TOTP code.
+	resp, _ = r.lark.HandleCardAction(t.Context(), click("ou_carol", "approve", plan.ID, code))
+	if resp.Toast.Type != "error" || !strings.Contains(resp.Toast.Content, "may not review") {
+		t.Fatalf("non-approver approved from card: %+v", resp.Toast)
+	}
+	resp, _ = r.lark.HandleCardAction(t.Context(), click("ou_carol", "reject", plan.ID, ""))
+	if resp.Toast.Type != "error" {
+		t.Fatalf("non-approver rejected from card: %+v", resp.Toast)
+	}
 	resp, _ = r.lark.HandleCardAction(t.Context(), click("ou_alice", "approve", plan.ID, "000000"))
 	if resp.Toast.Type != "error" || !strings.Contains(resp.Toast.Content, "TOTP") || !strings.Contains(r.trailText(), "totp_rejected") {
 		t.Fatalf("wrong TOTP: %+v", resp.Toast)
 	}
-	if got, _ := r.store.Get(t.Context(), plan.ID); got.State != Planned {
+	if got, _ := r.store.Get(t.Context(), plan.ID); got.State != plans.Planned {
 		t.Fatalf("failed clicks changed the plan: %s", got.State)
 	}
 	resp, _ = r.lark.HandleCardAction(t.Context(), click("ou_alice", "approve", plan.ID, code))
@@ -197,7 +212,7 @@ func TestLarkCardActions(t *testing.T) {
 	if _, err := r.store.Claim(t.Context(), plan.ID, "sre-bot", plan.Hash); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.store.Complete(t.Context(), plan.ID, Succeeded, "op-1", map[string]any{"replicas": 3}); err != nil {
+	if err := r.store.Complete(t.Context(), plan.ID, plans.Succeeded, "op-1", map[string]any{"replicas": 3}); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, func() bool {
@@ -215,7 +230,7 @@ func TestLarkReject(t *testing.T) {
 	if resp.Toast.Type != "success" {
 		t.Fatalf("reject: %+v", resp.Toast)
 	}
-	if got, _ := r.store.Get(t.Context(), plan.ID); got.State != Rejected {
+	if got, _ := r.store.Get(t.Context(), plan.ID); got.State != plans.Rejected {
 		t.Fatalf("state %s", got.State)
 	}
 	eventually(t, func() bool {

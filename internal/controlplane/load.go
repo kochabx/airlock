@@ -29,12 +29,19 @@ func Load(path string) (Config, error) {
 	if err != nil {
 		return cfg, err
 	}
-	cfg.Path = path
+	// An absolute path keeps Files() and reloads stable when the working
+	// directory changes.
+	if cfg.Path, err = filepath.Abs(path); err != nil {
+		return cfg, err
+	}
 	if err := loadSources(&cfg, base, validate); err != nil {
 		return cfg, err
 	}
 	resolvePaths(&cfg, base)
 	if err := checkConfig(&cfg); err != nil {
+		return cfg, err
+	}
+	if cfg.Registry, err = LoadRegistry(cfg.RegistryFile); err != nil {
 		return cfg, err
 	}
 	return cfg, nil
@@ -149,7 +156,7 @@ func resolvePaths(cfg *Config, base string) {
 	}
 	fields := []*string{
 		&cfg.Plugins.Directory, &cfg.Plugins.PublicKeyFile, &cfg.Audit.File,
-		&cfg.AssetsFile, &cfg.Policy.Directory, &cfg.Policy.PublicKeyFile, &cfg.Policy.MLDSAPublicKeyFile,
+		&cfg.AssetsFile, &cfg.RegistryFile, &cfg.Policy.Directory, &cfg.Policy.PublicKeyFile, &cfg.Policy.MLDSAPublicKeyFile,
 		&cfg.Policy.ShadowDir, &cfg.Storage.Path, &cfg.LogFile, &cfg.Audit.ForensicsFile, &cfg.Audit.ForensicsPublicKeyFile,
 	}
 	if cfg.Audit.FlightRecorder != nil {
@@ -160,6 +167,9 @@ func resolvePaths(cfg *Config, base string) {
 	}
 	if r := cfg.Storage.Redis; r != nil {
 		fields = append(fields, &r.CAFile, &r.CertFile, &r.KeyFile)
+	}
+	if v := cfg.Secrets.Vault; v != nil {
+		fields = append(fields, &v.CAFile)
 	}
 	for _, field := range fields {
 		if *field != "" {

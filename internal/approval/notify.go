@@ -1,6 +1,8 @@
 package approval
 
 import (
+	"airlock/internal/broker"
+	"airlock/internal/broker/plans"
 	"bytes"
 	"context"
 	"crypto/hmac"
@@ -9,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -177,8 +180,8 @@ func template(event string) string {
 // Signature headers of the generic webhook channel. The receiver recomputes
 // v1 over "<timestamp>.<raw body>" and rejects stale timestamps.
 const (
-	HeaderTimestamp = "X-Airlock-Timestamp"
-	HeaderSignature = "X-Airlock-Signature"
+	HeaderTimestamp = broker.HeaderTimestamp
+	HeaderSignature = broker.HeaderSignature
 )
 
 // SignWebhook returns the X-Airlock-Signature value for a body sent at ts
@@ -248,17 +251,26 @@ func (w Webhook) Notify(ctx context.Context, n Notice) error {
 	}
 	client := w.Client
 	if client == nil {
-		client = &http.Client{Timeout: webhookTimeout}
+		client = webhookClient
 	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
+	// Drain so the connection is reused; a webhook answer is small.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("%s notification returned HTTP %d", w.Kind, resp.StatusCode)
 	}
 	return nil
+}
+
+// webhookClient is shared so connections are reused; it never follows a
+// redirect, which could carry a signed notice to another host.
+var webhookClient = &http.Client{
+	Timeout:       webhookTimeout,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
 // ReviewLink is the deep link a notice carries: base with plan=<id> added to
@@ -279,18 +291,21 @@ func ReviewLink(base, planID string) string {
 // channels that subscribe to it. Notifications are sent after the change is
 // stored and never block or undo it.
 type Notifying struct {
-	Store
+	plans.Store
 	Notifiers []Notifier
 	// ReviewURL is the console (or any review page) that opens one plan;
 	// notices link to ReviewLink(ReviewURL, plan ID).
 	ReviewURL string
 	Logger    *slog.Logger
+	// Queue delivers notices (nil: a shared default queue). The gateway
+	// closes its own queue on shutdown so pending notices are sent.
+	Queue *Queue
 }
 
 // subscriber is a notifier that picks its events.
 type subscriber interface{ Wants(event string) bool }
 
-func (n Notifying) send(plan Plan, event string) {
+func (n Notifying) send(plan plans.Plan, event string) {
 	notice := Notice{
 		Event:         event,
 		State:         string(plan.State),
@@ -306,21 +321,28 @@ func (n Notifying) send(plan Plan, event string) {
 	if n.ReviewURL != "" {
 		notice.ReviewURL = ReviewLink(n.ReviewURL, plan.ID)
 	}
-	for _, notifier := range n.Notifiers {
+	queue := n.Queue
+	if queue == nil {
+		queue = defaultQueue()
+	}
+	for i, notifier := range n.Notifiers {
 		if s, ok := notifier.(subscriber); ok && !s.Wants(event) {
 			continue
 		}
-		go func() {
+		accepted := queue.Submit(plan.ID+"\x00"+strconv.Itoa(i), func() {
 			ctx, cancel := context.WithTimeout(context.Background(), notifyTimeout)
 			defer cancel()
 			if err := notifier.Notify(ctx, notice); err != nil && n.Logger != nil {
 				n.Logger.Warn("approval notification failed", "plan_id", plan.ID, "error", err)
 			}
-		}()
+		})
+		if !accepted && n.Logger != nil {
+			n.Logger.Warn("approval notification dropped: queue full", "plan_id", plan.ID, "event", event)
+		}
 	}
 }
 
-func (n Notifying) Create(ctx context.Context, plan Plan) (Plan, error) {
+func (n Notifying) Create(ctx context.Context, plan plans.Plan) (plans.Plan, error) {
 	created, err := n.Store.Create(ctx, plan)
 	if err == nil && created.NeedsApproval {
 		n.send(created, EventApprovalRequested)
@@ -328,7 +350,7 @@ func (n Notifying) Create(ctx context.Context, plan Plan) (Plan, error) {
 	return created, err
 }
 
-func (n Notifying) BreakGlass(ctx context.Context, id string, reviewer Reviewer, reason string) (Plan, error) {
+func (n Notifying) BreakGlass(ctx context.Context, id string, reviewer plans.Reviewer, reason string) (plans.Plan, error) {
 	plan, err := n.Store.BreakGlass(ctx, id, reviewer, reason)
 	if err == nil {
 		n.send(plan, EventBreakGlass)
@@ -337,15 +359,15 @@ func (n Notifying) BreakGlass(ctx context.Context, id string, reviewer Reviewer,
 }
 
 // Approve announces the plan once its quorum is reached.
-func (n Notifying) Approve(ctx context.Context, id string, reviewer Reviewer) (Plan, error) {
+func (n Notifying) Approve(ctx context.Context, id string, reviewer plans.Reviewer) (plans.Plan, error) {
 	plan, err := n.Store.Approve(ctx, id, reviewer)
-	if err == nil && plan.State == Approved {
+	if err == nil && plan.State == plans.Approved {
 		n.send(plan, EventApproved)
 	}
 	return plan, err
 }
 
-func (n Notifying) Reject(ctx context.Context, id string, reviewer Reviewer) error {
+func (n Notifying) Reject(ctx context.Context, id string, reviewer plans.Reviewer) error {
 	err := n.Store.Reject(ctx, id, reviewer)
 	if err == nil {
 		n.sendCurrent(ctx, id, EventRejected)
@@ -353,7 +375,7 @@ func (n Notifying) Reject(ctx context.Context, id string, reviewer Reviewer) err
 	return err
 }
 
-func (n Notifying) Complete(ctx context.Context, id string, state State, executionID string, result any) error {
+func (n Notifying) Complete(ctx context.Context, id string, state plans.State, executionID string, result any) error {
 	err := n.Store.Complete(ctx, id, state, executionID, result)
 	if err == nil {
 		n.sendCurrent(ctx, id, string(state))
@@ -361,7 +383,7 @@ func (n Notifying) Complete(ctx context.Context, id string, state State, executi
 	return err
 }
 
-func (n Notifying) Resolve(ctx context.Context, id string, state State, executionID string) error {
+func (n Notifying) Resolve(ctx context.Context, id string, state plans.State, executionID string) error {
 	err := n.Store.Resolve(ctx, id, state, executionID)
 	if err == nil {
 		n.sendCurrent(ctx, id, string(state))
@@ -369,7 +391,7 @@ func (n Notifying) Resolve(ctx context.Context, id string, state State, executio
 	return err
 }
 
-func (n Notifying) Abort(ctx context.Context, id string, result any) (Plan, error) {
+func (n Notifying) Abort(ctx context.Context, id string, result any) (plans.Plan, error) {
 	plan, err := n.Store.Abort(ctx, id, result)
 	if err == nil {
 		n.send(plan, EventFailed)
@@ -377,12 +399,12 @@ func (n Notifying) Abort(ctx context.Context, id string, result any) (Plan, erro
 	return plan, err
 }
 
-func (n Notifying) Expire(ctx context.Context, now time.Time) ([]Plan, error) {
-	plans, err := n.Store.Expire(ctx, now)
-	for _, plan := range plans {
+func (n Notifying) Expire(ctx context.Context, now time.Time) ([]plans.Plan, error) {
+	moved, err := n.Store.Expire(ctx, now)
+	for _, plan := range moved {
 		n.send(plan, EventExpired)
 	}
-	return plans, err
+	return moved, err
 }
 
 // sendCurrent announces a change whose store method returns no plan.
@@ -400,27 +422,44 @@ func (n Notifying) sendCurrent(ctx context.Context, id, event string) {
 // Expirer moves plans past their expiry to Expired on a timer, so channels
 // hear about expiry even when nobody asks for the plan again.
 type Expirer struct {
-	Store    Store
+	Store    plans.Store
 	Interval time.Duration
 	Logger   *slog.Logger
-	Clock    Clock
+	Clock    plans.Clock
 }
+
+// sweepEvery is how often the Expirer also deletes ended plans and windows.
+const sweepEvery = 10 * time.Minute
 
 func (e Expirer) Run(ctx context.Context) {
 	if e.Interval <= 0 {
 		return
 	}
+	logger := e.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
 	ticker := time.NewTicker(e.Interval)
 	defer ticker.Stop()
+	var swept time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if plans, err := e.Store.Expire(ctx, e.Clock.Now()); err != nil {
-				e.Logger.Warn("plan expiry sweep failed", "error", err)
-			} else if len(plans) > 0 {
-				e.Logger.Info("plans expired", "count", len(plans))
+			now := e.Clock.Now()
+			if moved, err := e.Store.Expire(ctx, now); err != nil {
+				logger.Warn("plan expiry sweep failed", "error", err)
+			} else if len(moved) > 0 {
+				logger.Info("plans expired", "count", len(moved))
+			}
+			if now.Sub(swept) >= sweepEvery {
+				swept = now
+				if n, err := e.Store.Sweep(ctx, now); err != nil {
+					logger.Warn("plan retention sweep failed", "error", err)
+				} else if n > 0 {
+					logger.Info("ended plans and windows removed", "count", n)
+				}
 			}
 		}
 	}
@@ -429,27 +468,42 @@ func (e Expirer) Run(ctx context.Context) {
 // Reconciler settles plans whose execution outcome is Unknown by asking the
 // connector that ran them. It never re-executes a plan.
 type Reconciler struct {
-	Store    Store
-	Status   func(ctx context.Context, plan Plan) (State, error)
+	Store    plans.Store
+	Status   func(ctx context.Context, plan plans.Plan) (plans.State, error)
 	Interval time.Duration
 	Logger   *slog.Logger
 }
 
-// Once checks every Unknown plan one time.
+// reconcilePage is how many Unknown plans one List call returns.
+const reconcilePage = 100
+
+// Once checks every Unknown plan one time, newest first, paging backwards
+// so plans that cannot be settled yet never hide older ones.
 func (r Reconciler) Once(ctx context.Context) {
-	plans, err := r.Store.List(ctx, Filter{State: Unknown, Limit: 100})
-	if err != nil {
-		r.Logger.Warn("reconcile list failed", "error", err)
-		return
+	logger := r.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
 	}
-	for _, plan := range plans {
-		state, err := r.Status(ctx, plan)
-		if err != nil || (state != Succeeded && state != Failed) {
-			continue
+	var before time.Time
+	for ctx.Err() == nil {
+		pending, err := r.Store.List(ctx, plans.Filter{State: plans.Unknown, CreatedBefore: before, Limit: reconcilePage})
+		if err != nil {
+			logger.Warn("reconcile list failed", "error", err)
+			return
 		}
-		if err := r.Store.Resolve(ctx, plan.ID, state, plan.ExecutionID); err == nil {
-			r.Logger.Info("plan reconciled", "plan_id", plan.ID, "state", state)
+		for _, plan := range pending {
+			state, err := r.Status(ctx, plan)
+			if err != nil || (state != plans.Succeeded && state != plans.Failed) {
+				continue
+			}
+			if err := r.Store.Resolve(ctx, plan.ID, state, plan.ExecutionID); err == nil {
+				logger.Info("plan reconciled", "plan_id", plan.ID, "state", state)
+			}
 		}
+		if len(pending) < reconcilePage {
+			return
+		}
+		before = pending[0].Created // List returns oldest first
 	}
 }
 

@@ -166,3 +166,89 @@ func TestCanonicalizeWithAssets(t *testing.T) {
 		t.Fatal("accepted an unknown asset")
 	}
 }
+
+// TestSQLScopeAndLockBypasses: a CTE name only hides tables inside its own
+// statement, locking reads anywhere make the statement a write, and
+// privilege or dynamic SQL is never classified as a harmless OTHER.
+func TestSQLScopeAndLockBypasses(t *testing.T) {
+	facts, err := SQL("SELECT * FROM (WITH users AS (SELECT 1) SELECT * FROM users) x JOIN users ON 1=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(facts.Tables, "users") {
+		t.Fatalf("outer table hidden by inner CTE name: %v", facts.Tables)
+	}
+	facts, _ = SQL("WITH secrets AS (SELECT * FROM secrets) SELECT * FROM secrets")
+	if !slices.Contains(facts.Tables, "secrets") {
+		t.Fatalf("non-recursive CTE shadowed its own source table: %v", facts.Tables)
+	}
+	for _, q := range []string{
+		"WITH t AS (SELECT * FROM orders FOR UPDATE) SELECT * FROM t",
+		"SELECT * FROM orders WHERE id IN (SELECT id FROM orders LOCK IN SHARE MODE)",
+		"SELECT * FROM (SELECT * FROM orders FOR UPDATE) x",
+	} {
+		if facts, _ := SQL(q); facts.ReadOnly {
+			t.Errorf("locking read classified read-only: %s", q)
+		}
+	}
+	for q, kind := range map[string]string{
+		"GRANT ALL ON *.* TO 'x'@'%'":           "PRIVILEGE",
+		"CREATE USER 'x'@'%' IDENTIFIED BY 'y'": "PRIVILEGE",
+		"PREPARE s FROM 'DROP TABLE t'":         "DYNAMIC",
+		"EXECUTE s":                             "DYNAMIC",
+	} {
+		facts, err := SQL(q)
+		if err != nil || facts.StatementType != kind || facts.ReadOnly {
+			t.Errorf("%s: %+v %v, want %s", q, facts, err, kind)
+		}
+	}
+}
+
+// TestShellWrapperAndPathBypasses: wrapper option values cannot pose as the
+// program, redirect targets are normalized, brace expansion is caught
+// across quotes and pairs, and versioned interpreters count.
+func TestShellWrapperAndPathBypasses(t *testing.T) {
+	for cmd, hidden := range map[string]string{
+		"timeout -s KILL 5 rm -rf /data": "rm",
+		"timeout --signal KILL 5s rm x":  "rm",
+		"env -u HOME rm x":               "rm",
+		"ionice -c 3 rm x":               "rm",
+		"stdbuf -o L rm x":               "rm",
+		"xargs -a list.txt rm":           "rm",
+		"nice -n 10 rm x":                "rm",
+		"env -S 'rm -rf /'":              "rm",
+		"watch -n 1 'rm -rf /tmp/x'":     "rm",
+		"flock /tmp/lock rm x":           "rm",
+		"sudo -u root -- timeout 1 rm x": "rm",
+	} {
+		facts, err := Shell(cmd)
+		if err != nil {
+			t.Errorf("%s: %v", cmd, err)
+			continue
+		}
+		if !slices.Contains(facts.Programs, hidden) {
+			t.Errorf("%s: programs %v miss %s", cmd, facts.Programs, hidden)
+		}
+	}
+	for _, cmd := range []string{"echo x > //etc/passwd", "echo x > /tmp/../etc/passwd"} {
+		facts, err := Shell(cmd)
+		if err != nil || !slices.Contains(facts.RedirectTargets, "/etc/passwd") {
+			t.Errorf("%s: targets %v %v", cmd, facts.RedirectTargets, err)
+		}
+	}
+	for _, cmd := range []string{`echo {a,"b"}`, `echo {x}{a,b}`, `echo pre{1..3}`} {
+		if _, err := Shell(cmd); err == nil {
+			t.Errorf("brace expansion accepted: %s", cmd)
+		}
+	}
+	for _, cmd := range []string{`echo "{a,b}"`, `echo \{a,b\}`, `echo {}`} {
+		if _, err := Shell(cmd); err != nil {
+			t.Errorf("literal braces rejected: %s: %v", cmd, err)
+		}
+	}
+	for _, cmd := range []string{"python3.12 -c x", "ruby3.2 x.rb", "perl5.38 x", "mawk 1", "nawk 1"} {
+		if facts, err := Shell(cmd); err != nil || !facts.HasInterpreter {
+			t.Errorf("%s: interpreter not detected (%v)", cmd, err)
+		}
+	}
+}

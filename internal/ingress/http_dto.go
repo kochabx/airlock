@@ -72,7 +72,7 @@ type ListPlansQuery struct {
 
 type ResolveRequest struct {
 	State       string `json:"state" binding:"required,oneof=succeeded failed"`
-	ExecutionID string `json:"execution_id" binding:"omitempty,max=128"`
+	ExecutionID string `json:"executionId" binding:"omitempty,max=128"`
 }
 
 // strictJSON decodes with encoding/json/v2 and rejects unknown members, so

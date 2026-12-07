@@ -33,7 +33,8 @@ func CompilePolicies(ctx context.Context, plugins []Loaded) ([]Guard, error) {
 		}
 		capabilities := ast.CapabilitiesForThisVersion()
 		capabilities.Builtins = slices.DeleteFunc(capabilities.Builtins, func(b *ast.Builtin) bool {
-			return b.Name == "http.send" || b.Name == "net.lookup_ip_addr" || b.Name == "opa.runtime"
+			return b.Name == "http.send" || b.Name == "net.lookup_ip_addr" || b.Name == "opa.runtime" ||
+				b.Name == "rego.parse_module"
 		})
 		query, err := rego.New(
 			rego.Query(path+".allow"),

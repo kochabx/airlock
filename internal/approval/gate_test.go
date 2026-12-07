@@ -1,6 +1,8 @@
 package approval
 
 import (
+	"airlock/internal/broker/plans"
+	"airlock/internal/storage/planstore"
 	"context"
 	"errors"
 	"log/slog"
@@ -12,7 +14,7 @@ import (
 )
 
 // pipeline builds Load -> fixed policy -> Gate -> terminal, mirroring the gateway order.
-func pipeline(store Store, decision *broker.Decision, intent func(context.Context, *broker.Call) error, launches *int) *broker.Pipeline {
+func pipeline(store plans.Store, decision *broker.Decision, intent func(context.Context, *broker.Call) error, launches *int) *broker.Pipeline {
 	binding := broker.BindingMeta{Name: "awx.deploy", Access: broker.AccessWrite, Impact: "deploy", Fingerprint: "fp"}
 	resolve := func(next broker.Handler) broker.Handler {
 		return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
@@ -36,7 +38,7 @@ func call(name, raw string) *broker.Call {
 }
 
 func TestPlanApprovalExecutionAndAudit(t *testing.T) {
-	store := NewMemory()
+	store := planstore.NewMemory()
 	decision := broker.Decision{Kind: broker.DecisionRequireApproval, PolicyVersion: "v1"}
 	intentOK := func(context.Context, *broker.Call) error { return nil }
 	launches := 0
@@ -58,7 +60,7 @@ func TestPlanApprovalExecutionAndAudit(t *testing.T) {
 	if _, err := execute(p); err == nil || launches != 0 {
 		t.Fatal("unapproved plan launched")
 	}
-	if _, err := store.Approve(t.Context(), id, Reviewer{Subject: "reviewer"}); err != nil {
+	if _, err := store.Approve(t.Context(), id, plans.Reviewer{Subject: "reviewer", Roles: []string{broker.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
 	blocked := pipeline(store, &decision, func(context.Context, *broker.Call) error { return errors.New("sink down") }, &launches)
@@ -84,7 +86,7 @@ func TestPlanApprovalExecutionAndAudit(t *testing.T) {
 }
 
 func TestExecutePlanRejectsBadInput(t *testing.T) {
-	store := NewMemory()
+	store := planstore.NewMemory()
 	decision := broker.Decision{Kind: broker.DecisionAllow, PolicyVersion: "v1"}
 	launches := 0
 	p := pipeline(store, &decision, func(context.Context, *broker.Call) error { return nil }, &launches)
@@ -103,7 +105,7 @@ func TestExecutePlanRejectsBadInput(t *testing.T) {
 }
 
 func TestQuorumAndDryRun(t *testing.T) {
-	store := NewMemory()
+	store := planstore.NewMemory()
 	decision := broker.Decision{Kind: broker.DecisionAllow, PolicyVersion: "v1", Obligations: broker.Obligations{ApprovalQuorum: 2, ApproverRoles: []string{"sre"}, DryRunFirst: true}}
 	launches := 0
 	binding := broker.BindingMeta{Name: "k8s.scale", Access: broker.AccessWrite, Impact: "scale", Fingerprint: "fp"}
@@ -133,10 +135,10 @@ func TestQuorumAndDryRun(t *testing.T) {
 	if data["dry_run"] != "replicas: 2 -> 5" || data["approvals_required"] != 2 || data["requires_approval"] != true {
 		t.Fatalf("plan missing quorum or preview: %v", data)
 	}
-	if _, err := store.Approve(t.Context(), id, Reviewer{Subject: "dev", Roles: []string{"dev"}}); !errors.Is(err, ErrRole) {
+	if _, err := store.Approve(t.Context(), id, plans.Reviewer{Subject: "dev", Roles: []string{broker.RoleApprover, "dev"}}); !errors.Is(err, plans.ErrRole) {
 		t.Fatalf("reviewer without role approved: %v", err)
 	}
-	if _, err := store.Approve(t.Context(), id, Reviewer{Subject: "alice", Roles: []string{"sre"}}); err != nil {
+	if _, err := store.Approve(t.Context(), id, plans.Reviewer{Subject: "alice", Roles: []string{broker.RoleApprover, "sre"}}); err != nil {
 		t.Fatal(err)
 	}
 	exec := func() error {
@@ -146,10 +148,10 @@ func TestQuorumAndDryRun(t *testing.T) {
 	if exec() == nil || launches != 0 {
 		t.Fatal("plan ran with one of two approvals")
 	}
-	if _, err := store.Approve(t.Context(), id, Reviewer{Subject: "alice", Roles: []string{"sre"}}); err == nil {
+	if _, err := store.Approve(t.Context(), id, plans.Reviewer{Subject: "alice", Roles: []string{broker.RoleApprover, "sre"}}); err == nil {
 		t.Fatal("same reviewer counted twice")
 	}
-	if _, err := store.Approve(t.Context(), id, Reviewer{Subject: "bob", Roles: []string{"sre"}}); err != nil {
+	if _, err := store.Approve(t.Context(), id, plans.Reviewer{Subject: "bob", Roles: []string{broker.RoleApprover, "sre"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := exec(); err != nil || launches != 1 {
@@ -160,7 +162,7 @@ func TestQuorumAndDryRun(t *testing.T) {
 // TestBreakGlassSatisfiesQuorum: a break-glass approval stands in for the
 // quorum the policy demands, but only for the exact plan that was approved.
 func TestBreakGlassSatisfiesQuorum(t *testing.T) {
-	store := NewMemory()
+	store := planstore.NewMemory()
 	decision := broker.Decision{Kind: broker.DecisionRequireApproval, PolicyVersion: "v1", Obligations: broker.Obligations{ApprovalQuorum: 2}}
 	intent := func(context.Context, *broker.Call) error { return nil }
 	launches := 0
@@ -178,7 +180,7 @@ func TestBreakGlassSatisfiesQuorum(t *testing.T) {
 	}
 
 	single := plan()
-	if _, err := store.Approve(t.Context(), single, Reviewer{Subject: "alice"}); err != nil {
+	if _, err := store.Approve(t.Context(), single, plans.Reviewer{Subject: "alice", Roles: []string{broker.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := execute(single); !errors.Is(err, broker.ErrAwaitingApproval) || launches != 0 {
@@ -186,7 +188,7 @@ func TestBreakGlassSatisfiesQuorum(t *testing.T) {
 	}
 
 	urgent := plan()
-	if _, err := store.BreakGlass(t.Context(), urgent, Reviewer{Subject: "oncall"}, "SEV1"); err != nil {
+	if _, err := store.BreakGlass(t.Context(), urgent, plans.Reviewer{Subject: "oncall", Roles: []string{broker.RoleBreakGlass}}, "SEV1"); err != nil {
 		t.Fatal(err)
 	}
 	drifted := decision
@@ -200,7 +202,7 @@ func TestBreakGlassSatisfiesQuorum(t *testing.T) {
 }
 
 func TestPlanLinksToConsoleWithoutReviewURL(t *testing.T) {
-	store := NewMemory()
+	store := planstore.NewMemory()
 	decision := broker.Decision{Kind: broker.DecisionRequireApproval, PolicyVersion: "v1"}
 	launches := 0
 	p := pipeline(store, &decision, func(context.Context, *broker.Call) error { return nil }, &launches)
@@ -240,7 +242,7 @@ func TestPlanTextHighlightsReviewLink(t *testing.T) {
 }
 
 func TestFailedExecutionKeepsCauseAndStatusIsAllowed(t *testing.T) {
-	store := NewMemory()
+	store := planstore.NewMemory()
 	decision := broker.Decision{Kind: broker.DecisionRequireApproval, PolicyVersion: "v1"}
 	binding := broker.BindingMeta{Name: "awx.deploy", Access: broker.AccessWrite, Impact: "deploy", Fingerprint: "fp"}
 	resolve := func(next broker.Handler) broker.Handler {
@@ -267,7 +269,7 @@ func TestFailedExecutionKeepsCauseAndStatusIsAllowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := planned.Data.(map[string]any)["plan_id"].(string)
-	if _, err := store.Approve(t.Context(), id, Reviewer{Subject: "reviewer"}); err != nil {
+	if _, err := store.Approve(t.Context(), id, plans.Reviewer{Subject: "reviewer", Roles: []string{broker.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
 	_, err = p.Execute(t.Context(), call(broker.ExecutePlanTool, `{"plan_id":"`+id+`"}`))
@@ -276,10 +278,20 @@ func TestFailedExecutionKeepsCauseAndStatusIsAllowed(t *testing.T) {
 		t.Fatalf("want unknown outcome with the cause, got %v", err)
 	}
 	plan, _ := store.Get(t.Context(), id)
-	if plan.State != Unknown || plan.Result.(map[string]any)["error"] != "pod_not_found" {
+	if plan.State != plans.Unknown || plan.Result.(map[string]any)["error"] != "pod_not_found" {
 		t.Fatalf("plan %s result %v", plan.State, plan.Result)
 	}
 	if _, err := p.Execute(t.Context(), call(broker.PlanStatusTool, `{"plan_id":"`+id+`"}`)); err != nil || decided != string(broker.DecisionAllow) {
 		t.Fatalf("plan_status decision %q, err %v", decided, err)
+	}
+	// Once settled as failed, replaying the plan is a rejection that says
+	// so, never "already submitted".
+	if err := store.Resolve(t.Context(), id, plans.Failed, ""); err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.Execute(t.Context(), call(broker.ExecutePlanTool, `{"plan_id":"`+id+`"}`))
+	if rejection, ok := errors.AsType[*broker.Rejection](err); !ok || rejection.Outcome != broker.OutcomeRejected ||
+		!strings.Contains(rejection.Message, "failed") {
+		t.Fatalf("replayed failed plan: %v", err)
 	}
 }

@@ -13,18 +13,10 @@ import (
 	"go.opentelemetry.io/otel/metric"
 )
 
-// LoopTraces keeps each session's recent failed call signatures. Update
-// records an outcome (operation "record") or reports whether signature
-// would repeat a failure limit times or alternate with another failure
-// (operation "check").
-type LoopTraces interface {
-	Update(ctx context.Context, key, signature, operation, outcome string, limit int) (bool, error)
-}
-
 // AgentLoop tracks consecutive failed completions and alternating failures.
 type AgentLoop struct {
 	// Traces holds the history (nil: in memory).
-	Traces LoopTraces
+	Traces broker.LoopTraces
 	Limit  int
 	once   sync.Once
 }
@@ -80,13 +72,13 @@ func (g *MemoryLoopTraces) Update(_ context.Context, key, signature, operation, 
 		} else {
 			trace.Calls = append(trace.Calls, signature)
 		}
-		if len(trace.Calls) > 32 {
-			trace.Calls = trace.Calls[len(trace.Calls)-32:]
+		if len(trace.Calls) > broker.LoopHistory {
+			trace.Calls = trace.Calls[len(trace.Calls)-broker.LoopHistory:]
 		}
 		if len(g.traces) >= 10000 && trace.Expires.IsZero() {
 			return false, fmt.Errorf("loop trace capacity reached")
 		}
-		trace.Expires = now.Add(15 * time.Minute)
+		trace.Expires = now.Add(broker.LoopTraceTTL)
 		g.traces[key] = trace
 		return false, nil
 	}
@@ -109,7 +101,7 @@ func (g *AgentLoop) Middleware() broker.Middleware {
 			if p.EphemeralSession || session == "" {
 				session = p.Subject + "/" + p.Agent
 			}
-			key := fmt.Sprintf("airlock:agentloop:%x", sha256.Sum256([]byte(p.Tenant+"\x00"+p.Subject+"\x00"+session)))
+			key := fmt.Sprintf("agentloop:%x", sha256.Sum256([]byte(p.Tenant+"\x00"+p.Subject+"\x00"+session)))
 			args := call.Args
 			raw := []byte(nil)
 			if args == nil {

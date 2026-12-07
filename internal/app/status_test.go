@@ -25,8 +25,8 @@ func TestStatusReportsCircuitAndDrift(t *testing.T) {
 	}
 	source := gw.rt().downstreams["ops"]
 	for range 10 {
-		if source.Breaker().Allow() == nil {
-			source.Breaker().Done(true)
+		if ticket, err := source.Breaker().Allow(); err == nil {
+			source.Breaker().Done(ticket, broker.CallFailed)
 		}
 	}
 	source.PauseUpstream()

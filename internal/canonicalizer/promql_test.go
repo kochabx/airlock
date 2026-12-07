@@ -58,3 +58,25 @@ func TestLogQLFacts(t *testing.T) {
 		}
 	}
 }
+
+func TestQueryBypasses(t *testing.T) {
+	for _, re := range []string{".*", "(.+)", `[\s\S]*`, "(?s:.)*", "a|.*", "^.*$", ".*.*", "(?:.)+"} {
+		if !broadRegex(re) {
+			t.Errorf("%q not broad", re)
+		}
+	}
+	for _, re := range []string{"api.*", "a|b", "orders-[0-9]+"} {
+		if broadRegex(re) {
+			t.Errorf("%q wrongly broad", re)
+		}
+	}
+	// A quote inside a comment must not hide the real selector.
+	facts, err := LogQL("{namespace=\"app\"} # it's fine\n|= \"x\"", nil)
+	if err != nil || !facts.HasRequiredLabels {
+		t.Fatalf("comment broke parsing: %+v %v", facts, err)
+	}
+	facts, err = LogQL(`max_over_time((count_over_time({app="a"}[1m]))[1h:1m])[1d:1h]`, nil)
+	if err != nil || facts.SubqueryDepth < 2 {
+		t.Fatalf("nested LogQL subqueries understated: %+v %v", facts, err)
+	}
+}

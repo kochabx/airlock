@@ -1,29 +1,18 @@
-{{- $replicated := or .Values.autoscaling.enabled (gt (int .Values.replicaCount) 1) }}
-{{- $cfg := fromYaml (index .Values.config "airlock.yaml" | default "") }}
-{{- if hasKey $cfg "Error" }}
-{{- fail (printf "invalid config.airlock.yaml: %s" (get $cfg "Error")) }}
-{{- end }}
-{{- if and $replicated (ne (dig "storage" "mode" "" $cfg | toString) "postgres") }}
-{{- fail "more than one replica (replicaCount > 1 or autoscaling.enabled) needs storage.mode: postgres (postgres + redis) in config.airlock.yaml: local storage keeps users, plans and tool reviews per pod" }}
-{{- end }}
-{{- if .Values.postgresql.enabled }}
-{{- if or (ne (dig "storage" "mode" "" $cfg | toString) "postgres") (ne (dig "storage" "postgres" "dsn" "" $cfg | toString) "${AIRLOCK_PLANS_DSN}") }}
-{{- fail "postgresql.enabled: set storage.mode: postgres and storage.postgres.dsn: \"${AIRLOCK_PLANS_DSN}\" in config.airlock.yaml; the chart injects the DSN" }}
-{{- end }}
-{{- end }}
-{{- if .Values.redis.enabled }}
-{{- $want := printf "%s:6379" (include "airlock.redis.host" .) }}
-{{- if or (ne (dig "storage" "redis" "address" "" $cfg | toString) $want) (ne (dig "storage" "redis" "password" "" $cfg | toString) "${AIRLOCK_REDIS_PASSWORD}") (not (dig "storage" "redis" "tls" false $cfg)) }}
-{{- fail (printf "redis.enabled: set storage.redis to address: %s, password: \"${AIRLOCK_REDIS_PASSWORD}\", tls: true in config.airlock.yaml (caFile defaults to tls.caFile)" $want) }}
-{{- end }}
-{{- end }}
+{{- include "airlock.validate" . }}
+{{- $standalone := include "airlock.standalone" . }}
+{{- $mtls := include "airlock.mtls" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ .Release.Name }}
   labels: {{- include "airlock.labels" . | nindent 4 }}
 spec:
-  {{- if not .Values.autoscaling.enabled }}
+  {{- if $standalone }}
+  replicas: 1
+  # The SQLite volume is ReadWriteOnce: the old pod stops before the new one.
+  strategy:
+    type: Recreate
+  {{- else if not .Values.autoscaling.enabled }}
   replicas: {{ .Values.replicaCount }}
   {{- end }}
   selector:
@@ -32,17 +21,23 @@ spec:
     metadata:
       labels: {{- include "airlock.selector" . | nindent 8 }}
       annotations:
-        checksum/config: {{ toYaml .Values.config | sha256sum }}
+        checksum/config: {{ printf "%s\n%s" (include "airlock.mainConfig" .) (toYaml (omit .Values.config "airlock.yaml")) | sha256sum }}
     spec:
-      {{- with .Values.serviceAccount.name }}
-      serviceAccountName: {{ . }}
-      {{- end }}
+      serviceAccountName: {{ include "airlock.serviceAccountName" . }}
       automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets: {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.topologySpreadConstraints }}
-      topologySpreadConstraints: {{- toYaml . | nindent 8 }}
+      {{- if .Values.topologySpreadConstraints }}
+      topologySpreadConstraints: {{- toYaml .Values.topologySpreadConstraints | nindent 8 }}
+      {{- else if include "airlock.replicated" . }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels: {{- include "airlock.selector" . | nindent 14 }}
       {{- end }}
       {{- with .Values.runtimeClassName }}
       runtimeClassName: {{ . }}
@@ -60,7 +55,9 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - "serve"
+            {{- if .Values.ui.enabled }}
             - "--ui"
+            {{- end }}
             - "--config"
             - "/etc/airlock/airlock.yaml"
           ports:
@@ -69,11 +66,22 @@ spec:
             - name: admin
               containerPort: 8081
           envFrom:
+            {{- if .Values.existingSecret }}
             - secretRef:
                 name: {{ .Values.existingSecret }}
+                {{- if $standalone }}
+                optional: true
+                {{- end }}
+            {{- end }}
+            {{- if $standalone }}
+            - secretRef:
+                name: {{ include "airlock.keysSecret" . }}
+            {{- end }}
           {{- if or .Values.env .Values.postgresql.enabled .Values.redis.enabled }}
           env:
             {{- if .Values.postgresql.enabled }}
+            # The password stays out of the DSN (storage.postgres.password),
+            # so it needs no URL escaping.
             - name: AIRLOCK_POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -81,7 +89,7 @@ spec:
                   key: password
             # Overrides any AIRLOCK_PLANS_DSN in existingSecret.
             - name: AIRLOCK_PLANS_DSN
-              value: {{ printf "postgres://%s:$(AIRLOCK_POSTGRES_PASSWORD)@%s:5432/%s?sslmode=verify-full&sslrootcert=%s" .Values.postgresql.username (include "airlock.postgresql.host" .) .Values.postgresql.database .Values.postgresql.caFile | quote }}
+              value: {{ printf "postgres://%s@%s:5432/%s?sslmode=verify-full&sslrootcert=%s" (urlquery .Values.postgresql.username) (include "airlock.postgresql.host" .) (urlquery .Values.postgresql.database) .Values.postgresql.caFile | quote }}
             {{- end }}
             {{- if .Values.redis.enabled }}
             - name: AIRLOCK_REDIS_PASSWORD
@@ -94,25 +102,27 @@ spec:
             {{- toYaml . | nindent 12 }}
             {{- end }}
           {{- end }}
+          # Ready once storage, policy and upstream discovery are up.
+          startupProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            failureThreshold: 60
+            periodSeconds: 2
           readinessProbe:
             httpGet:
               path: /readyz
               port: http
-              scheme: HTTP
             periodSeconds: 10
-          startupProbe:
-            httpGet:
-              path: /healthz
-              port: http
-              scheme: HTTP
-            failureThreshold: 60
-            periodSeconds: 2
           livenessProbe:
             httpGet:
               path: /healthz
               port: http
-              scheme: HTTP
             periodSeconds: 20
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ .Values.preStopSleepSeconds }}
           resources: {{- toYaml .Values.resources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
@@ -129,6 +139,18 @@ spec:
               mountPath: /etc/airlock-keys
               readOnly: true
             {{- end }}
+            {{- if $mtls }}
+            - name: trust
+              mountPath: /etc/airlock-trust
+              readOnly: true
+            - name: mcp-client
+              mountPath: /etc/airlock-client
+              readOnly: true
+            {{- end }}
+            {{- if $standalone }}
+            - name: data
+              mountPath: /var/lib/airlock
+            {{- end }}
             - name: tmp
               mountPath: /tmp
             {{- with .Values.extraVolumeMounts }}
@@ -142,6 +164,19 @@ spec:
         - name: bundle-key
           secret:
             secretName: {{ .Values.bundleKeySecret }}
+        {{- end }}
+        {{- if $mtls }}
+        - name: trust
+          secret:
+            secretName: {{ .Values.mtls.trustSecret }}
+        - name: mcp-client
+          secret:
+            secretName: {{ .Values.mtls.clientSecret }}
+        {{- end }}
+        {{- if $standalone }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "airlock.dataClaim" . }}
         {{- end }}
         - name: tmp
           emptyDir:

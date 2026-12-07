@@ -19,7 +19,9 @@ import (
 	"time"
 
 	"airlock/internal/broker"
+
 	"github.com/golang-jwt/jwt/v5"
+	"golang.org/x/sync/singleflight"
 )
 
 var ErrUnauthenticated = errors.New("unauthenticated")
@@ -87,12 +89,20 @@ type OIDC struct {
 	Groups      map[string]GroupGrant
 	Client      *http.Client
 
-	mu      sync.Mutex // guards keys and fetched
+	mu      sync.Mutex // guards keys, fetched and failed
 	keys    map[string]any
 	fetched time.Time
-	// refreshing serialises JWKS fetches without blocking cached lookups.
-	refreshing sync.Mutex
+	failed  time.Time // last failed JWKS fetch, for backoff
+	// refresh runs one JWKS fetch at a time; callers wait on their own ctx.
+	refresh singleflight.Group
 }
+
+// idpRetryBackoff spaces fetches after an identity provider failed, so a
+// burst of tokens cannot hammer a struggling provider.
+const idpRetryBackoff = 10 * time.Second
+
+// idpFetchTimeout bounds one fetch from the identity provider.
+const idpFetchTimeout = 10 * time.Second
 
 func (o *OIDC) Authenticate(ctx context.Context, rawToken string, _ map[string]string) (broker.Principal, error) {
 	if strings.Count(rawToken, ".") != 2 {
@@ -210,14 +220,15 @@ func cmp(value, fallback string) string {
 }
 
 // key returns the verification key for kid, refreshing the JWKS at most
-// once a minute for unknown key IDs and every ten minutes otherwise. The
-// network fetch runs outside mu, so verifying tokens with cached keys never
-// waits on a slow identity provider; while one refresh is in flight, a
-// caller whose key is cached (even if stale) uses it instead of queueing.
+// once a minute for unknown key IDs and every ten minutes otherwise. No
+// lock is held during the fetch: a caller whose key is cached (even if
+// stale) uses it at once while one refresh runs in the background, and
+// other callers wait for that refresh only as long as their context
+// allows. After a failed fetch, none is tried for idpRetryBackoff.
 func (o *OIDC) key(ctx context.Context, kid string) (any, error) {
 	o.mu.Lock()
 	cached, ok := o.keys[kid]
-	fetched := o.fetched
+	fetched, failed := o.fetched, o.failed
 	o.mu.Unlock()
 	stale := time.Since(fetched) > jwksMaxAge
 	if ok && !stale {
@@ -226,36 +237,40 @@ func (o *OIDC) key(ctx context.Context, kid string) (any, error) {
 	if !stale && time.Since(fetched) < time.Minute {
 		return nil, fmt.Errorf("unknown key id %q", kid)
 	}
-	if ok && !o.refreshing.TryLock() {
-		return cached, nil
-	} else if !ok {
-		o.refreshing.Lock()
+	if time.Since(failed) < idpRetryBackoff {
+		if ok {
+			return cached, nil
+		}
+		return nil, errors.New("identity provider keys unavailable")
 	}
-	defer o.refreshing.Unlock()
-	o.mu.Lock()
-	if o.fetched.After(fetched) { // another caller refreshed while we waited
-		key, found := o.keys[kid]
-		o.mu.Unlock()
-		if found {
+	ch := o.refresh.DoChan("jwks", func() (any, error) {
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), idpFetchTimeout)
+		defer cancel()
+		keys, err := fetchJWKS(fetchCtx, o.client(), o.JWKSURL)
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		if err != nil {
+			o.failed = time.Now()
+			return nil, err
+		}
+		o.keys, o.fetched = keys, time.Now()
+		return keys, nil
+	})
+	if ok {
+		return cached, nil // a stale key still verifies while the refresh runs
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		if key, found := res.Val.(map[string]any)[kid]; found {
 			return key, nil
 		}
 		return nil, fmt.Errorf("unknown key id %q", kid)
 	}
-	o.mu.Unlock()
-	keys, err := fetchJWKS(ctx, o.client(), o.JWKSURL)
-	if err != nil {
-		if ok {
-			return cached, nil
-		}
-		return nil, err
-	}
-	o.mu.Lock()
-	o.keys, o.fetched = keys, time.Now()
-	o.mu.Unlock()
-	if key, found := keys[kid]; found {
-		return key, nil
-	}
-	return nil, fmt.Errorf("unknown key id %q", kid)
 }
 
 func (o *OIDC) client() *http.Client {

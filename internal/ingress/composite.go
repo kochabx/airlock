@@ -5,12 +5,13 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 
 	"airlock/internal/broker"
-	"github.com/google/jsonschema-go/jsonschema"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -96,16 +97,15 @@ func (s *Server) executeComposite(ctx context.Context, request *mcp.CallToolRequ
 	if json.Unmarshal(rawInput, &input) != nil || input == nil {
 		return toolError("arguments must be an object")
 	}
-	raw, _ := json.Marshal(plan.InputSchema)
-	var schema jsonschema.Schema
-	if json.Unmarshal(raw, &schema) != nil {
+	resolved := s.settings().compositeSchemas[plan.Name]
+	if resolved == nil {
 		return toolError("invalid composite schema")
 	}
-	resolved, err := schema.Resolve(nil)
-	if err != nil || resolved.Validate(input) != nil {
+	if resolved.Validate(input) != nil {
 		return toolError("arguments must match the composite input schema")
 	}
-	ctx = broker.WithReadOnlyExecution(context.WithValue(ctx, compositeParentKey{}, plan.Name))
+	trace := &compositeTrace{}
+	ctx = broker.WithReadOnlyExecution(context.WithValue(withCompositeTrace(ctx, trace), compositeParentKey{}, plan.Name))
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -213,6 +213,7 @@ func (s *Server) executeComposite(ctx context.Context, request *mcp.CallToolRequ
 	}
 
 	output := any(results)
+	var err error
 	if plan.Output != nil {
 		output, err = render(plan.Output, map[string]any{"input": input, "steps": results})
 		if err != nil {
@@ -220,13 +221,31 @@ func (s *Server) executeComposite(ctx context.Context, request *mcp.CallToolRequ
 		}
 	}
 	if s.CompositeEgress != nil {
-		call := s.newCall(request, "", broker.KindTool, plan.Name, nil)
+		id := ""
+		if request.Session != nil {
+			id = request.Session.ID()
+		}
+		call := s.newCall(request, id, broker.KindTool, plan.Name, nil)
 		call.Binding = broker.BindingMeta{Name: plan.Name, Access: broker.AccessRead}
-		call.Decision.Obligations.RedactProfile = "strict"
+		// The output carries every step's data, so it is held to the
+		// strictest step obligations, and never looser than "strict".
+		trace.mu.Lock()
+		call.Decision.Obligations = tighten(trace.obligations, broker.Obligations{RedactProfile: broker.RedactStrict})
+		stepInjection, stepRedactions := slices.Clone(trace.injection), trace.redactions
+		trace.mu.Unlock()
 		result, err := s.CompositeEgress(ctx, call, &broker.Result{Data: map[string]any{"result": output}})
 		if err != nil {
 			return explainedError(broker.Explain(call, err))
 		}
+		for _, signal := range stepInjection {
+			if !slices.Contains(call.Injection, signal) {
+				call.Injection = append(call.Injection, signal)
+			}
+		}
+		if len(call.Injection) > 0 && call.Decision.Obligations.BlockPromptInjection {
+			return toolError("composite output withheld: a step returned text that looks like instructions to the model")
+		}
+		result.RedactionsApplied += stepRedactions
 		return toolResult(result)
 	}
 	encoded, _ := json.Marshal(output)

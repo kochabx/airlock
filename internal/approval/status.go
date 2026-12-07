@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"airlock/internal/broker/plans"
 	"encoding/json/v2"
 	"unicode/utf8"
 )
@@ -9,23 +10,23 @@ import (
 const maxSummaryBytes = 1024
 
 // ExecutionAdvice describes the next action the requester can take.
-type ExecutionAdvice func(Plan) bool
+type ExecutionAdvice func(plans.Plan) bool
 
-func (auto ExecutionAdvice) background(p Plan) bool {
+func (auto ExecutionAdvice) background(p plans.Plan) bool {
 	return auto != nil && auto(p)
 }
 
-func (auto ExecutionAdvice) nextAction(p Plan) string {
+func (auto ExecutionAdvice) nextAction(p plans.Plan) string {
 	switch p.State {
-	case Planned:
+	case plans.Planned:
 		if p.NeedsApproval {
 			return "wait_for_approval"
 		}
-	case Approved:
+	case plans.Approved:
 		if auto.background(p) {
 			return "wait_for_result"
 		}
-	case Executing:
+	case plans.Executing:
 		return "wait_for_result"
 	default:
 		return "done"
@@ -36,7 +37,7 @@ func (auto ExecutionAdvice) nextAction(p Plan) string {
 // Status is what gateway.plan_status returns: the plan's state and a short
 // summary of its stored result. The result was filtered by egress before it
 // was stored, so the summary carries no secrets; arguments are not included.
-func Status(p Plan) map[string]any {
+func Status(p plans.Plan) map[string]any {
 	out := map[string]any{
 		"planId": p.ID, "state": string(p.State), "tool": p.Tool, "impact": p.Impact,
 		"approvals": len(p.Approvals), "approvalsRequired": max(1, p.Quorum), "expires": p.Expires,

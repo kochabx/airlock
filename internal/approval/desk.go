@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"airlock/internal/broker/plans"
 	"context"
 	"errors"
 	"fmt"
@@ -9,9 +10,9 @@ import (
 	"airlock/internal/broker"
 )
 
-// Desk implements broker.PlanDesk for human reviewers.
+// Desk implements PlanDesk for human reviewers.
 type Desk struct {
-	Store Store
+	Store plans.Store
 	// TOTP, when set, checks the reviewer's code before approve and
 	// break-glass count.
 	TOTP *TOTP
@@ -20,8 +21,8 @@ type Desk struct {
 	OnApproved func(ctx context.Context, planID string)
 }
 
-func (d Desk) approved(ctx context.Context, plan Plan) {
-	if d.OnApproved != nil && plan.State == Approved {
+func (d Desk) approved(ctx context.Context, plan plans.Plan) {
+	if d.OnApproved != nil && plan.State == plans.Approved {
 		d.OnApproved(ctx, plan.ID)
 	}
 }
@@ -34,48 +35,60 @@ func reviewError(err error) error {
 		return nil
 	case errors.Is(err, broker.ErrTOTPInvalid):
 		return err
-	case errors.Is(err, ErrUnavailable):
+	case errors.Is(err, plans.ErrUnavailable):
 		return fmt.Errorf("%w: %v", broker.ErrPlanNotFound, err)
-	case errors.Is(err, ErrRole), errors.Is(err, ErrSelfReview):
+	case errors.Is(err, plans.ErrRole), errors.Is(err, plans.ErrSelfReview):
 		return fmt.Errorf("%w: %v", broker.ErrReviewDenied, err)
 	}
 	return fmt.Errorf("%w: %v", broker.ErrPlanConflict, err)
 }
 
-func reviewer(p broker.Principal) Reviewer {
-	return Reviewer{Subject: p.Subject, Roles: p.Roles, AllowedEnvs: p.AllowedEnvs}
+func reviewer(p broker.Principal) plans.Reviewer {
+	return plans.Reviewer{Subject: p.Subject, Roles: p.Roles, AllowedEnvs: p.AllowedEnvs}
 }
 
-func (d Desk) List(ctx context.Context, q broker.PlanQuery) ([]any, error) {
-	plans, err := d.Store.List(ctx, Filter{State: State(q.State), Owner: q.Owner, Tool: q.Tool, Limit: q.Limit})
+func (d Desk) List(ctx context.Context, q broker.PlanQuery) ([]broker.PlanView, error) {
+	list, err := d.Store.List(ctx, plans.Filter{State: plans.State(q.State), Owner: q.Owner, Tool: q.Tool, Limit: q.Limit})
 	if err != nil {
 		return nil, err
 	}
-	out := make([]any, 0, len(plans))
-	for _, p := range plans {
-		if !p.serviceRequest() || p.serviceReviewer(reviewer(q.Reviewer)) {
-			out = append(out, p)
+	out := make([]broker.PlanView, 0, len(list))
+	for _, p := range list {
+		if p.VisibleTo(reviewer(q.Reviewer)) {
+			out = append(out, p.View())
 		}
 	}
 	return out, nil
 }
 
-func (d Desk) View(ctx context.Context, id string, actor broker.Principal) (any, error) {
+func (d Desk) View(ctx context.Context, id string, actor broker.Principal) (broker.PlanView, error) {
 	plan, err := d.Store.Get(ctx, id)
-	if err == nil && plan.serviceRequest() && !plan.serviceReviewer(reviewer(actor)) {
-		return nil, broker.ErrPlanNotFound
+	if err != nil {
+		return broker.PlanView{}, reviewError(err)
 	}
-	return plan, reviewError(err)
+	if !plan.VisibleTo(reviewer(actor)) {
+		return broker.PlanView{}, broker.ErrPlanNotFound
+	}
+	return plan.View(), nil
 }
 
 func (d Desk) Approve(ctx context.Context, id string, p broker.Principal, totp string) error {
-	if _, err := d.View(ctx, id, p); err != nil {
-		return err
+	plan, err := d.Store.Get(ctx, id)
+	if err != nil {
+		return reviewError(err)
+	}
+	if !plan.VisibleTo(reviewer(p)) {
+		return broker.ErrPlanNotFound
+	}
+	// State, self-review and role checks come before the single-use TOTP
+	// code is consumed, so a doomed request never burns a code.
+	if err := plan.Reviewable(reviewer(p)); err != nil {
+		return reviewError(err)
 	}
 	if err := d.TOTP.Verify(ctx, p.Subject, totp); err != nil {
 		return err
 	}
-	plan, err := d.Store.Approve(ctx, id, reviewer(p))
+	plan, err = d.Store.Approve(ctx, id, reviewer(p))
 	if err == nil {
 		d.approved(ctx, plan)
 	}
@@ -87,19 +100,38 @@ func (d Desk) Reject(ctx context.Context, id string, p broker.Principal) error {
 }
 
 func (d Desk) BreakGlass(ctx context.Context, id string, p broker.Principal, reason, totp string) error {
-	if !slices.Contains(p.Roles, broker.RoleBreakGlass) {
-		return fmt.Errorf("%w: break-glass role required", broker.ErrReviewDenied)
+	plan, err := d.Store.Get(ctx, id)
+	if err != nil {
+		return reviewError(err)
+	}
+	if err := plan.BreakGlassable(reviewer(p), reason); err != nil {
+		return reviewError(err)
 	}
 	if err := d.TOTP.Verify(ctx, p.Subject, totp); err != nil {
 		return err
 	}
-	plan, err := d.Store.BreakGlass(ctx, id, reviewer(p), reason)
+	plan, err = d.Store.BreakGlass(ctx, id, reviewer(p), reason)
 	if err == nil {
 		d.approved(ctx, plan)
 	}
 	return reviewError(err)
 }
 
-func (d Desk) Resolve(ctx context.Context, id, state, executionID string) error {
-	return reviewError(d.Store.Resolve(ctx, id, State(state), executionID))
+// Resolve settles a plan whose outcome is unknown. The actor must be an
+// approver other than the plan's owner: nobody settles their own change.
+func (d Desk) Resolve(ctx context.Context, id string, actor broker.Principal, state, executionID string) error {
+	if !slices.Contains(actor.Roles, broker.RoleApprover) {
+		return fmt.Errorf("%w: approver role required", broker.ErrReviewDenied)
+	}
+	plan, err := d.Store.Get(ctx, id)
+	if err != nil {
+		return reviewError(err)
+	}
+	if plan.Owner == actor.Subject {
+		return reviewError(plans.ErrSelfReview)
+	}
+	if !plan.VisibleTo(reviewer(actor)) {
+		return broker.ErrPlanNotFound
+	}
+	return reviewError(d.Store.Resolve(ctx, id, plans.State(state), executionID))
 }

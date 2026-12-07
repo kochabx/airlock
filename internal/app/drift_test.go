@@ -1,7 +1,6 @@
 package app
 
 import (
-	"airlock/internal/storage"
 	"context"
 	"os"
 	"path/filepath"
@@ -114,6 +113,18 @@ func TestDriftPausesEveryReplica(t *testing.T) {
 	if r := call(b, "ops.pods_get"); r.IsError {
 		t.Fatalf("resume did not lift the pause on a healthy downstream: %s", text(r))
 	}
+	// The resume reaches the other replicas too: C's downstream is healthy.
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		r := call(c, "ops.pods_get")
+		if !r.IsError {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("resume on B did not reach replica C: %s", text(r))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // sharedStorage makes the gateways this test starts share one database and
@@ -127,7 +138,7 @@ func sharedStorage(t *testing.T, r *controlplane.Redis) {
 	}
 	t.Cleanup(func() { db.Close() })
 	prev := openBackend
-	openBackend = func(ctx context.Context, st controlplane.Storage, opts storage.Options) (*storage.Stores, error) {
+	openBackend = func(ctx context.Context, st controlplane.Storage, opts StoreOptions) (*Stores, error) {
 		st.Mode, st.Path, st.Redis = controlplane.StoragePostgres, "", r
 		opts.DB = db
 		return prev(ctx, st, opts)

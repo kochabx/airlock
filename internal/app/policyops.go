@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"airlock/internal/audit"
 	"airlock/internal/controlplane"
@@ -74,11 +75,25 @@ func ShadowCompare(
 // BundleServer serves the policy directory as a signed bundle at
 // /bundles/airlock.tar.gz, rebuilt when the sources change, plus a detached
 // ML-DSA-65 signature when mldsaSeed is set.
+// bundleRecheck is how long BundleServer serves its cached bundle without
+// re-reading the policy directory.
+const bundleRecheck = 2 * time.Second
+
 func BundleServer(dir, rsaKey, mldsaSeed string, logger *slog.Logger) http.Handler {
 	var mu sync.Mutex
 	var cached []byte
 	var signature, etag string
+	var checked time.Time
 	build := func() ([]byte, string, error) {
+		// Polling gateways hit this often: the directory is re-read at
+		// most every bundleRecheck, and rebuilt and re-signed only when
+		// its content changed.
+		mu.Lock()
+		if cached != nil && time.Since(checked) < bundleRecheck {
+			defer mu.Unlock()
+			return cached, etag, nil
+		}
+		mu.Unlock()
 		src, err := policy.LoadDirectoryWith(dir, controlplane.Decode)
 		if err != nil {
 			return nil, "", err
@@ -90,6 +105,7 @@ func BundleServer(dir, rsaKey, mldsaSeed string, logger *slog.Logger) http.Handl
 		mu.Lock()
 		defer mu.Unlock()
 		if tag == etag {
+			checked = time.Now()
 			return cached, etag, nil
 		}
 		var buffer bytes.Buffer
@@ -101,10 +117,20 @@ func BundleServer(dir, rsaKey, mldsaSeed string, logger *slog.Logger) http.Handl
 				return nil, "", err
 			}
 		}
-		cached, etag = buffer.Bytes(), tag
+		cached, etag, checked = buffer.Bytes(), tag, time.Now()
 		return cached, etag, nil
 	}
 	mux := http.NewServeMux()
+	// healthz answers while the process serves; readyz only once the policy
+	// directory builds into a signed bundle.
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if _, _, err := build(); err != nil {
+			http.Error(w, "bundle unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("GET /bundles/airlock.tar.gz", func(w http.ResponseWriter, r *http.Request) {
 		body, tag, err := build()
 		if err != nil {

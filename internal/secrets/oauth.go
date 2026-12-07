@@ -49,10 +49,17 @@ type OAuth struct {
 	Scope            []string
 	Client           *http.Client
 
-	mu      sync.Mutex
-	token   string
-	expires time.Time
+	mu       sync.Mutex
+	token    string
+	expires  time.Time
+	inflight chan struct{}
 }
+
+// defaultClient is shared by endpoints without their own CA: TLS 1.2+.
+var defaultClient = &http.Client{Timeout: requestTimeout, Transport: &http.Transport{
+	Proxy:           http.ProxyFromEnvironment,
+	TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+}}
 
 // NewOAuthClient returns an HTTP client for a token endpoint, trusting
 // caFile when it is set.
@@ -73,19 +80,43 @@ func NewOAuthClient(caFile string) (*http.Client, error) {
 	return &http.Client{Transport: transport, Timeout: requestTimeout}, nil
 }
 
+// read returns the cached token or fetches a new one. The network round
+// trip runs outside the lock; concurrent callers wait for the one fetch.
 func (o *OAuth) read(ctx context.Context, lease *Lease) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.token == "" || !time.Now().Before(o.expires.Add(-expirySkew)) {
+	for {
+		o.mu.Lock()
+		if o.token != "" && time.Now().Before(o.expires.Add(-expirySkew)) {
+			lease.Values["value"], lease.Expires = o.token, o.expires
+			o.mu.Unlock()
+			return nil
+		}
+		if wait := o.inflight; wait != nil {
+			o.mu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		done := make(chan struct{})
+		o.inflight = done
+		o.mu.Unlock()
+
 		token, expires, err := o.fetch(ctx)
+		o.mu.Lock()
+		o.inflight = nil
+		if err == nil {
+			o.token, o.expires = token, expires
+		}
+		o.mu.Unlock()
+		close(done)
 		if err != nil {
 			return err
 		}
-		o.token, o.expires = token, expires
+		lease.Values["value"], lease.Expires = token, expires
+		return nil
 	}
-	lease.Values["value"] = o.token
-	lease.Expires = o.expires
-	return nil
 }
 
 func (o *OAuth) fetch(ctx context.Context) (string, time.Time, error) {
@@ -124,7 +155,7 @@ func (o *OAuth) fetch(ctx context.Context) (string, time.Time, error) {
 	}
 	client := o.Client
 	if client == nil {
-		client = &http.Client{Timeout: requestTimeout}
+		client = defaultClient
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -133,6 +164,7 @@ func (o *OAuth) fetch(ctx context.Context) (string, time.Time, error) {
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	defer wipe(raw)
+	defer func() { form.Del("subject_token") }()
 	if err != nil {
 		return "", time.Time{}, err
 	}

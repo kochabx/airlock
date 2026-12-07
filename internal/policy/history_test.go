@@ -2,8 +2,10 @@ package policy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"airlock/internal/broker"
 )
@@ -111,12 +113,37 @@ func containsValue(calls []any, value string) bool {
 
 // TestHistoryBoundsSessions: the stalest sessions are dropped first.
 func TestHistoryBoundsSessions(t *testing.T) {
-	h := &History{MaxSessions: 3}
+	memory := &MemoryHistory{MaxSessions: 3}
+	h := &History{Store: memory}
 	handler := h.Middleware()(func(context.Context, *broker.Call) (*broker.Result, error) { return &broker.Result{}, nil })
 	for i := range 5 {
 		_, _ = handler(t.Context(), &broker.Call{Principal: broker.Principal{Subject: "bot", SessionID: fmt.Sprint(i)}})
 	}
-	if len(h.sessions) != 3 || h.sessions[historyKey(broker.Principal{Subject: "bot", SessionID: "4"})] == nil || h.sessions[historyKey(broker.Principal{Subject: "bot", SessionID: "0"})] != nil {
-		t.Fatalf("sessions: %d", len(h.sessions))
+	if len(memory.sessions) != 3 || memory.sessions[historyKey(broker.Principal{Subject: "bot", SessionID: "4"})] == nil || memory.sessions[historyKey(broker.Principal{Subject: "bot", SessionID: "0"})] != nil {
+		t.Fatalf("sessions: %d", len(memory.sessions))
 	}
+}
+
+// TestHistoryFailsClosed: a history that cannot be read rejects the call
+// before any downstream runs.
+func TestHistoryFailsClosed(t *testing.T) {
+	ran := false
+	h := &History{Store: brokenHistory{}}
+	_, err := h.Middleware()(func(context.Context, *broker.Call) (*broker.Result, error) {
+		ran = true
+		return &broker.Result{}, nil
+	})(t.Context(), &broker.Call{Principal: broker.Principal{Subject: "bot"}})
+	if err == nil || ran {
+		t.Fatalf("unreadable history: ran=%v err=%v", ran, err)
+	}
+}
+
+type brokenHistory struct{}
+
+func (brokenHistory) Load(context.Context, string) (broker.HistorySnapshot, error) {
+	return broker.HistorySnapshot{}, errors.New("redis down")
+}
+
+func (brokenHistory) Append(context.Context, string, broker.HistoryEntry, int, time.Duration) error {
+	return errors.New("redis down")
 }

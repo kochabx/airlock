@@ -133,6 +133,9 @@ type Catalog struct {
 	resources map[string]Binding
 	prompts   map[string]Binding
 	version   string
+	// sorted holds each kind's bindings in name order, built once at
+	// Compile so queries neither sort nor allocate.
+	sorted map[string][]Binding
 }
 
 var validName = regexp.MustCompile("^[A-Za-z0-9_.-]{1,64}$")
@@ -275,11 +278,16 @@ func Compile(cfg Spec) (*Catalog, error) {
 	if err := catalog.compilePrompts(cfg); err != nil {
 		return nil, err
 	}
+	catalog.sorted = map[string][]Binding{}
 	sum := sha256.New()
-	for _, set := range []map[string]Binding{bindings, catalog.resources, catalog.prompts} {
+	for _, kind := range []string{KindTool, KindResource, KindPrompt} {
+		set := catalog.set(kind)
+		sorted := make([]Binding, 0, len(set))
 		for _, name := range slices.Sorted(maps.Keys(set)) {
+			sorted = append(sorted, set[name])
 			fmt.Fprintf(sum, "%s=%s\n", name, set[name].Meta.Fingerprint)
 		}
+		catalog.sorted[kind] = sorted
 	}
 	catalog.version = fmt.Sprintf("%x", sum.Sum(nil))[:16]
 	return catalog, nil
@@ -327,6 +335,15 @@ func bindingFingerprint(b Binding) (string, error) {
 		"canonical": b.Meta.Canonical, "secret": b.Meta.SecretRef, "roles": b.Meta.Roles, "tenants": b.Meta.Tenants,
 		"dryRunTool": b.Meta.DryRunTool, "dryRunArgs": b.Meta.DryRunArgs, "statusTool": b.Meta.StatusTool,
 		"route": b.Meta.Route, "paramLocks": b.Meta.ParamLocks, "paramLockMode": b.Meta.ParamLockMode,
+		"access": b.Meta.Access, "impact": b.Meta.Impact, "approval": b.Meta.Approval, "scope": b.Meta.Scope,
+		"limits": b.Limits,
+	}
+	if len(b.allow) > 0 {
+		patterns := make([]string, len(b.allow))
+		for i, re := range b.allow {
+			patterns[i] = re.String()
+		}
+		facts["allow"] = patterns
 	}
 	if len(b.Meta.ContextArgs) > 0 {
 		facts["contextArgs"] = b.Meta.ContextArgs
@@ -358,30 +375,24 @@ func (c *Catalog) Lookup(kind, name string) (Binding, bool) {
 		return binding, true
 	}
 	if kind == KindResource {
-		for _, key := range slices.Sorted(maps.Keys(set)) {
-			if set[key].AllowsURI(name) {
-				return set[key], true
+		for _, b := range c.sorted[KindResource] {
+			if b.AllowsURI(name) {
+				return b, true
 			}
 		}
 	}
 	return Binding{}, false
 }
 
-// Bindings returns every binding of a kind in name order, regardless of principal.
+// Bindings returns every binding of a kind in name order, regardless of
+// principal. The slice is shared: callers must not modify it.
 func (c *Catalog) Bindings(kind string) []Binding {
-	return slices.Collect(c.Each(kind))
+	return c.sorted[kind]
 }
 
 // Each iterates every binding of a kind in name order.
 func (c *Catalog) Each(kind string) iter.Seq[Binding] {
-	return func(yield func(Binding) bool) {
-		set := c.set(kind)
-		for _, name := range slices.Sorted(maps.Keys(set)) {
-			if !yield(set[name]) {
-				return
-			}
-		}
-	}
+	return slices.Values(c.sorted[kind])
 }
 
 // VisibleFor returns the bindings a principal may see, in name order.
@@ -399,8 +410,8 @@ func (c *Catalog) Version() string { return c.version }
 
 // All implements broker.CapabilityCatalog.
 func (c *Catalog) All(kind string) []broker.BindingMeta {
-	var out []broker.BindingMeta
-	for _, b := range c.Bindings(kind) {
+	out := make([]broker.BindingMeta, 0, len(c.sorted[kind]))
+	for _, b := range c.sorted[kind] {
 		out = append(out, b.Meta)
 	}
 	return out

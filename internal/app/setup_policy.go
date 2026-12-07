@@ -9,10 +9,9 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
-	"airlock/internal/approval"
-	"airlock/internal/connector"
+	"airlock/internal/broker"
+	"airlock/internal/broker/plans"
 	"airlock/internal/controlplane"
-	"airlock/internal/exports"
 	"airlock/internal/plugin"
 	"airlock/internal/policy"
 )
@@ -38,11 +37,11 @@ func (gw *Gateway) registerGauges() error {
 		return err
 	}
 	registration, err := meter.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
-		if plans, err := gw.Plans.List(ctx, approval.Filter{State: approval.Unknown, Limit: 200}); err == nil {
+		if plans, err := gw.Plans.List(ctx, plans.Filter{State: plans.Unknown, Limit: 200}); err == nil {
 			o.ObserveInt64(unknown, int64(len(plans)))
 		}
 		for name, source := range gw.rt().downstreams {
-			states := map[connector.BreakerState]int64{connector.Closed: 0, connector.HalfOpen: 1, connector.Open: 2}
+			states := map[broker.BreakerState]int64{broker.CircuitClosed: 0, broker.CircuitHalfOpen: 1, broker.CircuitOpen: 2}
 			value := states[source.Breaker().State()]
 			o.ObserveInt64(circuit, value, metric.WithAttributes(attribute.String("upstream", name)))
 		}
@@ -61,21 +60,14 @@ func (gw *Gateway) setupPolicy(ctx context.Context, plugins []plugin.Loaded) err
 	if err != nil {
 		return err
 	}
-	tools := func() []string {
-		var names []string
-		for _, kind := range []string{exports.KindTool, exports.KindResource, exports.KindPrompt} {
-			for _, b := range gw.rt().catalog.Bindings(kind) {
-				names = append(names, b.Meta.Name)
-			}
-		}
-		return names
-	}
+	tools := func() []string { return gw.rt().names() }
 	initial, err := policy.Compile(ctx, tools(), policy.Source{})
 	if err != nil {
 		return err
 	}
 	gw.Policy = policy.NewEngine(initial)
 	gw.Policy.Logger = gw.logger
+	gw.stops = append(gw.stops, gw.Policy.Close)
 	for _, guard := range guards {
 		gw.Policy.Vetoes = append(gw.Policy.Vetoes, guard)
 	}

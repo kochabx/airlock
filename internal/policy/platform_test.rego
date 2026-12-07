@@ -93,3 +93,27 @@ test_redis_write_on_read_tool_denied if {
 test_redis_get_allowed if {
 	decision.decision == "allow" with input as {"env": "prod", "access": "read", "facts": {"redis": {"command": "GET", "isWrite": false, "isAdmin": false, "isBlocking": false}}}
 }
+
+test_a2a_delegation_loop_denied if {
+	"a2a_delegation_loop" in decision.reasons with input as {"env": "prod", "kind": "a2a_task", "facts": {"delegationLoop": true, "delegationHops": 2, "maxHops": 4}}
+}
+
+test_a2a_delegation_hop_limit_denied if {
+	"a2a_delegation_hop_limit" in decision.reasons with input as {"env": "prod", "kind": "a2a_task", "facts": {"delegationLoop": false, "delegationHops": 5, "maxHops": 4}}
+}
+
+test_a2a_delegation_within_limit_allowed if {
+	decision.decision == "allow" with input as {"env": "prod", "kind": "a2a_task", "facts": {"delegationLoop": false, "delegationHops": 2, "maxHops": 4}}
+}
+
+test_llm_public_model_p0_denied if {
+	"llm_public_model_sensitive_data" in decision.reasons with input as {"env": "prod", "kind": "llm", "facts": {"llm": {"providerSensitivity": "public", "dataSensitivity": "P0"}}}
+}
+
+test_llm_public_model_tainted_session_denied if {
+	"llm_public_model_sensitive_data" in decision.reasons with input as {"env": "prod", "kind": "llm", "facts": {"llm": {"providerSensitivity": "public", "sessionTainted": true}}}
+}
+
+test_llm_internal_model_p0_allowed if {
+	decision.decision == "allow" with input as {"env": "prod", "kind": "llm", "facts": {"llm": {"providerSensitivity": "internal", "dataSensitivity": "P0", "sessionTainted": true}}}
+}

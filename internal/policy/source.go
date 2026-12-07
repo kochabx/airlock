@@ -3,6 +3,9 @@ package policy
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -11,10 +14,13 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/open-policy-agent/opa/v1/bundle"
@@ -164,111 +170,269 @@ type Loader struct {
 	MLDSAPublicKey string
 	ShadowDir      string
 	// DecodeData reads data.yaml documents (nil uses yaml.v3).
-	DecodeData    DataDecoder
-	Poll          time.Duration
-	Client        *http.Client
-	Logger        *slog.Logger
+	DecodeData DataDecoder
+	Poll       time.Duration
+	Client     *http.Client
+	Logger     *slog.Logger
+
+	// mu serializes Load: the poll loop and Plane.OnSwap both reload.
+	mu            sync.Mutex
 	lastSignature string
 	lastTools     string
 	lastRemote    Source
+	lastRevision  string
 	etag          string
+	// lastInputs digests what the installed policy was compiled from, so a
+	// poll that finds nothing changed reuses it instead of recompiling.
+	lastInputs           string
+	lastCompiled, lastSh *Compiled
 }
 
-// Load compiles the configured sources and installs them.
+// Prepared is a compiled policy ready to install. Preparing changes
+// nothing, so a reload can fail at this step and leave everything live.
+type Prepared struct {
+	compiled, shadow *Compiled
+	tools            string
+	inputs           string  // digest of the sources and tools
+	remote           *Source // a newly fetched bundle, nil when unchanged
+	etag             string
+}
+
+// Load compiles the configured sources for the current tools and installs
+// them (the poll loop).
 func (l *Loader) Load(ctx context.Context) error {
-	src, err := LoadDirectoryWith(l.Directory, l.DecodeData)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	p, err := l.prepare(ctx, l.Tools())
 	if err != nil {
 		return err
 	}
+	l.install(p)
+	return nil
+}
+
+// Prepare compiles the configured sources for tools without installing
+// anything.
+func (l *Loader) Prepare(ctx context.Context, tools []string) (*Prepared, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.prepare(ctx, tools)
+}
+
+// Install activates a prepared policy; it cannot fail.
+func (l *Loader) Install(p *Prepared) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.install(p)
+}
+
+func (l *Loader) prepare(ctx context.Context, tools []string) (*Prepared, error) {
+	src, err := LoadDirectoryWith(l.Directory, l.DecodeData)
+	if err != nil {
+		return nil, err
+	}
+	p := &Prepared{tools: strings.Join(tools, "\n")}
 	if l.BundleURL != "" {
-		remote, changed, err := l.fetch(ctx)
+		remote, etag, changed, err := l.fetch(ctx)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		// A 304 only means the remote bundle is unchanged; the local directory
 		// may still have changed, so always recompile with the cached bundle.
 		if !changed {
 			remote = l.lastRemote
+		} else {
+			if older(remote.Revision, l.lastRevision) {
+				return nil, fmt.Errorf("policy bundle revision %q is older than the loaded %q: refusing a rollback",
+					remote.Revision, l.lastRevision)
+			}
+			p.remote, p.etag = &remote, etag
 		}
-		l.lastRemote = remote
 		maps.Copy(src.Modules, remote.Modules)
-		if err := mergeData(src.Data, remote.Data); err != nil {
-			return err
+		// Merge a deep copy: the cached bundle must never alias data that
+		// a later reload mutates.
+		data, err := cloneData(remote.Data)
+		if err != nil {
+			return nil, err
+		}
+		if err := mergeData(src.Data, data); err != nil {
+			return nil, err
 		}
 	}
-	tools := l.Tools()
-	compiled, err := Compile(ctx, tools, src)
+	var shadow *Source
+	if l.ShadowDir != "" {
+		loaded, err := LoadDirectoryWith(l.ShadowDir, l.DecodeData)
+		if err != nil {
+			return nil, err
+		}
+		shadow = &loaded
+	}
+	if p.inputs, err = digestInputs(tools, src, shadow); err != nil {
+		return nil, err
+	}
+	if p.inputs == l.lastInputs && l.lastCompiled != nil {
+		// Unchanged directory and bundle (a 304): nothing to recompile.
+		p.compiled, p.shadow = l.lastCompiled, l.lastSh
+		return p, nil
+	}
+	if p.compiled, err = Compile(ctx, tools, src); err != nil {
+		return nil, err
+	}
+	if shadow != nil {
+		if p.shadow, err = Compile(ctx, tools, *shadow); err != nil {
+			return nil, err
+		}
+	}
+	return p, nil
+}
+
+// digestInputs identifies everything a compile depends on.
+func digestInputs(tools []string, src Source, shadow *Source) (string, error) {
+	raw, err := json.Marshal([]any{tools, src.Modules, src.Data, shadow}, json.Deterministic(true))
 	if err != nil {
-		return err
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func (l *Loader) install(p *Prepared) {
+	l.lastInputs, l.lastCompiled, l.lastSh = p.inputs, p.compiled, p.shadow
+	if p.remote != nil {
+		l.lastRemote, l.lastRevision, l.etag = *p.remote, p.remote.Revision, p.etag
 	}
 	// The allow-list follows the capability snapshot, so a changed tool list
 	// swaps the policy even when the policy version is unchanged.
-	if joined := strings.Join(tools, "\n"); compiled.Version() != l.lastSignature || joined != l.lastTools {
-		l.Engine.Swap(compiled)
-		l.lastSignature, l.lastTools = compiled.Version(), joined
-		l.Logger.Info("policy loaded", "version", compiled.Version())
+	if p.compiled.Version() != l.lastSignature || p.tools != l.lastTools {
+		l.Engine.Swap(p.compiled)
+		l.lastSignature, l.lastTools = p.compiled.Version(), p.tools
+		l.Logger.Info("policy loaded", "version", p.compiled.Version())
 	}
-	return l.loadShadow(ctx)
+	if p.shadow != nil {
+		l.Engine.SetShadow(p.shadow)
+	}
 }
 
-func (l *Loader) loadShadow(ctx context.Context) error {
-	if l.ShadowDir == "" {
+// older reports whether revision is older than last. Numeric revisions
+// compare as numbers, others lexically; an empty revision never counts as
+// older (unversioned bundles), but once versioned, dropping it is refused.
+func older(revision, last string) bool {
+	if last == "" {
+		return false
+	}
+	if revision == "" {
+		return true
+	}
+	a, errA := strconv.ParseUint(revision, 10, 64)
+	b, errB := strconv.ParseUint(last, 10, 64)
+	if errA == nil && errB == nil {
+		return a < b
+	}
+	return revision < last
+}
+
+func cloneData(data map[string]any) (map[string]any, error) {
+	if data == nil {
+		return map[string]any{}, nil
+	}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	return out, json.Unmarshal(raw, &out)
+}
+
+// signatureURL is the detached ML-DSA signature next to the bundle: the
+// path gains .mldsa, any query string stays as it is.
+func signatureURL(bundleURL string) (string, error) {
+	u, err := url.Parse(bundleURL)
+	if err != nil {
+		return "", err
+	}
+	u.Path += ".mldsa"
+	if u.RawPath != "" {
+		u.RawPath += ".mldsa"
+	}
+	return u.String(), nil
+}
+
+// bundleClient requires HTTPS with TLS 1.2 or later and refuses redirects
+// to another scheme.
+func bundleClient(base *http.Client) *http.Client {
+	var client http.Client
+	if base != nil {
+		client = *base
+	} else {
+		client = http.Client{Timeout: bundleTimeout, Transport: &http.Transport{
+			Proxy:           http.ProxyFromEnvironment,
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		}}
+	}
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != "https" || len(via) >= 3 {
+			return errors.New("policy bundle redirect refused")
+		}
 		return nil
 	}
-	src, err := LoadDirectoryWith(l.ShadowDir, l.DecodeData)
-	if err != nil {
-		return err
-	}
-	compiled, err := Compile(ctx, l.Tools(), src)
-	if err != nil {
-		return err
-	}
-	l.Engine.SetShadow(compiled)
-	return nil
+	return &client
 }
 
-func (l *Loader) fetch(ctx context.Context) (Source, bool, error) {
+// fetch downloads the bundle unless the server reports it unchanged. The
+// returned ETag is recorded only when the bundle is installed.
+func (l *Loader) fetch(ctx context.Context) (Source, string, bool, error) {
+	if u, err := url.Parse(l.BundleURL); err != nil || u.Scheme != "https" {
+		return Source{}, "", false, errors.New("policy bundleUrl must be an https:// URL")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, l.BundleURL, nil)
 	if err != nil {
-		return Source{}, false, err
+		return Source{}, "", false, err
 	}
 	if l.etag != "" {
 		req.Header.Set("If-None-Match", l.etag)
 	}
-	client := l.Client
-	if client == nil {
-		client = &http.Client{Timeout: bundleTimeout}
-	}
+	client := bundleClient(l.Client)
 	resp, err := client.Do(req)
 	if err != nil {
-		return Source{}, false, err
+		return Source{}, "", false, err
 	}
 	defer resp.Body.Close()
+	if resp.TLS == nil || resp.TLS.Version < tls.VersionTLS12 {
+		return Source{}, "", false, errors.New("policy bundle must be served over TLS 1.2 or later")
+	}
 	if resp.StatusCode == http.StatusNotModified {
-		return Source{}, false, nil
+		return Source{}, "", false, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return Source{}, false, fmt.Errorf("policy bundle returned HTTP %d", resp.StatusCode)
+		return Source{}, "", false, fmt.Errorf("policy bundle returned HTTP %d", resp.StatusCode)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBundleBytes))
+	// Read one byte past the cap, so an oversized bundle is refused
+	// instead of silently truncated.
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBundleBytes+1))
 	if err != nil {
-		return Source{}, false, err
+		return Source{}, "", false, err
+	}
+	if len(raw) > maxBundleBytes {
+		return Source{}, "", false, fmt.Errorf("policy bundle is larger than %d bytes", maxBundleBytes)
 	}
 	if l.MLDSAPublicKey != "" {
-		signature, err := l.get(ctx, client, l.BundleURL+".mldsa")
+		sigURL, err := signatureURL(l.BundleURL)
 		if err != nil {
-			return Source{}, false, fmt.Errorf("fetch ML-DSA signature: %w", err)
+			return Source{}, "", false, err
+		}
+		signature, err := l.get(ctx, client, sigURL)
+		if err != nil {
+			return Source{}, "", false, fmt.Errorf("fetch ML-DSA signature: %w", err)
 		}
 		if err := VerifyDetached(raw, string(signature), l.MLDSAPublicKey); err != nil {
-			return Source{}, false, err
+			return Source{}, "", false, err
 		}
 	}
 	src, err := ReadBundle(bytes.NewReader(raw), l.PublicKeyPEM)
 	if err != nil {
-		return Source{}, false, err
+		return Source{}, "", false, err
 	}
-	l.etag = resp.Header.Get("ETag")
-	return src, true, nil
+	return src, resp.Header.Get("ETag"), true, nil
 }
 
 func (l *Loader) get(ctx context.Context, client *http.Client, url string) ([]byte, error) {
@@ -284,7 +448,11 @@ func (l *Loader) get(ctx context.Context, client *http.Client, url string) ([]by
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, maxSignatureBytes))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxSignatureBytes+1))
+	if err == nil && len(raw) > maxSignatureBytes {
+		return nil, errors.New("signature too large")
+	}
+	return raw, err
 }
 
 // Run reloads on every poll interval until ctx ends.

@@ -28,7 +28,7 @@ const (
 // SessionHeader lets a client keep one pseudonym session across stateless
 // HTTP requests. It is scoped to the authenticated subject, so a client can
 // never join another principal's session.
-const SessionHeader = "X-Airlock-Session"
+const SessionHeader = broker.HeaderSession
 
 var sessionValue = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
 
@@ -61,8 +61,14 @@ type HTTP struct {
 	// Requester authenticates self-service (/access, /account): any user,
 	// with no reviewer role needed. nil disables the routes.
 	Requester broker.AuthN
-	// Accounts backs /account and /admin/users; nil disables them.
-	Accounts broker.AccountStore
+	// Directory, APITokens and Security back /account and /admin/users; a
+	// nil Directory disables them.
+	// SharedLimits enforces per-principal budgets across replicas (nil:
+	// this process only).
+	SharedLimits broker.Counter
+	Directory    broker.AccountDirectory
+	APITokens    broker.TokenManager
+	Security     broker.AccountSecurity
 	// TOTP checks the administrator's own code before a password or TOTP
 	// reset of another user; nil refuses those resets.
 	TOTP TOTPChecker
@@ -86,8 +92,16 @@ type HTTP struct {
 	// UIAuth is the console sign-in (with UI only): the management routes
 	// then also accept its encrypted session cookie.
 	UIAuth *UIAuth
+	// OAuth is the built-in authorization server: public routes next to
+	// /mcp, consent and the user's authorizations with the console (UI).
+	OAuth broker.OAuthServer
+	// OAuthConsoleURL is the origin of the console (consent page) when it
+	// differs from the issuer; empty keeps the redirect relative.
+	OAuthConsoleURL string
+	// Registry backs GET /registry for any signed-in user; nil disables it.
+	Registry RegistrySource
 	// AuditSearch backs GET /admin/audit; nil disables the route.
-	AuditSearch func(ctx context.Context, q AuditQuery) ([]any, error)
+	AuditSearch func(ctx context.Context, q AuditQuery) ([]broker.AuditEvent, error)
 	// TrustedProxies are the reverse proxies (addresses or CIDRs) whose
 	// X-Forwarded-For names the client; nil trusts none, so a client
 	// cannot pick its own address to dodge per-address rate limits.
@@ -99,6 +113,9 @@ type HTTP struct {
 	// (RFC 9728) for /mcp, so MCP clients can discover the authorization
 	// server from a 401 instead of being configured by hand.
 	Resource *ProtectedResource
+	// A2A and LLM mount the optional modular protocol gateways when non-nil.
+	A2A http.Handler
+	LLM http.Handler
 }
 
 var ginInit sync.Once
@@ -193,12 +210,14 @@ func (h HTTP) engine() *gin.Engine {
 }
 
 func (h HTTP) authenticate(a broker.AuthN, plane string) gin.HandlerFunc {
-	var requiredRole string
+	// The reviewer plane admits any reviewing role; each desk then decides
+	// precisely (approver for plans, jit-approver or break-glass for grants).
+	var requiredRoles []string
 	switch plane {
 	case planeReviewer:
-		requiredRole = broker.RoleApprover
+		requiredRoles = []string{broker.RoleApprover, broker.RoleJITApprover, broker.RoleBreakGlass}
 	case planeAdmin:
-		requiredRole = broker.RoleAdmin
+		requiredRoles = []string{broker.RoleAdmin}
 	}
 	return func(c *gin.Context) {
 		if a == nil {
@@ -215,7 +234,8 @@ func (h HTTP) authenticate(a broker.AuthN, plane string) gin.HandlerFunc {
 		}
 		if err != nil ||
 			(plane != planeAgent && principal.AccountKind == broker.AccountKindService) ||
-			(requiredRole != "" && !slices.Contains(principal.Roles, requiredRole)) {
+			(len(requiredRoles) > 0 &&
+				!slices.ContainsFunc(requiredRoles, func(r string) bool { return slices.Contains(principal.Roles, r) })) {
 			if plane == planeAgent {
 				challenge := "Bearer"
 				if h.Resource != nil {
@@ -227,6 +247,19 @@ func (h HTTP) authenticate(a broker.AuthN, plane string) gin.HandlerFunc {
 			return
 		}
 		c.Set(principalCtxKeyName, principal)
+		c.Next()
+	}
+}
+
+// requireRole admits only principals holding role, on top of the plane check.
+func requireRole(role string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		p, _ := c.Get(principalCtxKeyName)
+		principal, _ := p.(broker.Principal)
+		if !slices.Contains(principal.Roles, role) {
+			problem(c, http.StatusForbidden, "forbidden", "missing role "+role)
+			return
+		}
 		c.Next()
 	}
 }

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"airlock/internal/storage"
 	"context"
 	"errors"
 	"fmt"
@@ -14,7 +13,7 @@ import (
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/broker"
-	"airlock/internal/canonicalizer"
+	"airlock/internal/broker/plans"
 	"airlock/internal/connector"
 	"airlock/internal/controlplane"
 	"airlock/internal/egress"
@@ -24,6 +23,8 @@ import (
 	"airlock/internal/policy"
 	"airlock/internal/secrets"
 	"airlock/internal/storage/accounts"
+	"airlock/internal/storage/auditstore"
+	"airlock/internal/storage/reviews"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -54,36 +55,39 @@ const (
 type Gateway struct {
 	Plane  *controlplane.Plane[*runtime]
 	Policy *policy.Engine
-	Plans  approval.Store
+	Plans  plans.Store
 	// Accounts are the users (HTTP mode; nil with the memory store).
 	Accounts *accounts.Store
 	// TOTP checks users' second factor (nil without the account store).
 	TOTP *approval.TOTP
 	// Grants are the JIT access windows (kept in the plan store).
-	Grants approval.GrantStore
+	Grants plans.GrantStore
 	// lark is the Feishu/Lark approval channel, when configured.
 	lark      *approval.Lark
 	larkApp   approval.LarkApp
 	Pipeline  *broker.Pipeline
 	Principal broker.Principal
 	Secrets   *secrets.Broker
-	Salts     egress.SaltStore
-	drift     connector.DriftStore
+	Salts     broker.SaltStore
+	drift     broker.DriftStore
 
 	cfg controlplane.Config
 	// store is the opened storage backend.
-	store *storage.Stores
+	store *Stores
 	// Audit receives events raised outside the call pipeline (console
 	// actions, alerts); it includes AuditLog.
 	Audit audit.Sink
 	// AuditLog keeps audit events in the approval database for console
 	// search (nil with the memory store).
-	AuditLog *storage.AuditStore
+	AuditLog *auditstore.Store
 	// ToolReviews holds console-reviewed tool descriptors (LockConsole mode).
-	ToolReviews *storage.ReviewStore
+	ToolReviews *reviews.Store
 	exports     exportsState
-	// assetEnvs are the environments named in the asset inventory.
-	assetEnvs  []string
+	// postCall are the plugin hooks egress runs after each call.
+	postCall []egress.PostCallHook
+	// serversMu guards servers, which reloads walk while new sessions
+	// register.
+	serversMu  sync.Mutex
 	plugins    []plugin.Loaded
 	loader     *policy.Loader
 	hooks      []*plugin.Hook
@@ -95,12 +99,17 @@ type Gateway struct {
 	background sync.WaitGroup
 	// bgctx is the background context; bgMu orders new background work
 	// against Close.
-	bgctx    context.Context
-	bgMu     sync.Mutex
-	drainMu  sync.Mutex
-	draining []func()
-	egress   egress.Processor
-	alerts   atomic.Value // audit.Sink for alerts raised outside a call
+	bgctx   context.Context
+	bgMu    sync.Mutex
+	pending []func(context.Context) // background work submitted before start
+	// authorize is the side-effect-free read authorization pipeline.
+	authorize *broker.Pipeline
+	// metaGuard limits the gateway's own meta tools.
+	metaGuard *broker.Pipeline
+	drainMu   sync.Mutex
+	draining  map[uint64]func()
+	drainSeq  uint64
+	alerts    atomic.Value // audit.Sink for alerts raised outside a call
 }
 
 // rt returns the live runtime.
@@ -126,7 +135,8 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	}
 	// Rules expand from the approved descriptors before plugins apply and
 	// the first runtime is built.
-	if err := gw.setupExportLocks(ctx, &cfg); err != nil {
+	revision, err := gw.setupExportLocks(ctx, &cfg)
+	if err != nil {
 		return nil, err
 	}
 	gw.cfg = cfg
@@ -139,6 +149,8 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	if err != nil {
 		return nil, err
 	}
+	served := cfg
+	initial.config, initial.revision = &served, revision
 	gw.Plane = controlplane.New(
 		&controlplane.Snapshot[*runtime]{Value: initial, Version: initial.catalog.Version(), Loaded: time.Now()},
 	)
@@ -160,32 +172,35 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	if err := gw.setupSecrets(); err != nil {
 		return nil, err
 	}
-	inventory, err := loadInventory(cfg.AssetsFile)
-	if err != nil {
-		return nil, err
-	}
-	gw.assetEnvs = inventory.Environments()
-
 	sink, postCall, err := gw.startHooks(ctx, sink)
 	if err != nil {
 		return nil, err
 	}
-	if err := gw.buildPipeline(cfg, sink, postCall, inventory); err != nil {
+	gw.postCall = postCall
+	if initial.calls, err = gw.newControls(applied); err != nil {
 		return nil, err
 	}
-	gw.Plane.OnSwap = append(gw.Plane.OnSwap, func(ctx context.Context, next *controlplane.Snapshot[*runtime]) error {
-		if err := gw.loader.Load(ctx); err != nil {
-			return err
+	if err := gw.buildPipeline(cfg, sink); err != nil {
+		return nil, err
+	}
+	// Policy for the new catalog compiles before the swap and installs
+	// with it, so a policy error leaves the old generation serving.
+	gw.Plane.Prepare = append(gw.Plane.Prepare, func(ctx context.Context, next *controlplane.Snapshot[*runtime]) (func(), error) {
+		p, err := gw.loader.Prepare(ctx, next.Value.names())
+		if err != nil {
+			return nil, err
 		}
-		// Nothing below can fail, so the old runtime is retired only once the
-		// new one is certainly live.
+		return func() { gw.loader.Install(p) }, nil
+	})
+	gw.Plane.OnSwap = append(gw.Plane.OnSwap, func(ctx context.Context, next *controlplane.Snapshot[*runtime]) {
 		gw.activate(next.Value)
 		gw.published(next.Value)
+		gw.serversMu.Lock()
+		defer gw.serversMu.Unlock()
 		for _, s := range gw.servers {
 			gw.configureOptimization(s, next.Value.config)
 			s.Sync(gw.promptArguments)
 		}
-		return nil
 	})
 	if err := gw.registerGauges(); err != nil {
 		return nil, err
@@ -197,7 +212,7 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 // setupSecrets wires the secret broker: env, exec, OAuth and Vault sources.
 func (gw *Gateway) setupSecrets() (err error) {
 	cfg := gw.cfg
-	gw.Secrets = &secrets.Broker{Env: cfg.Secrets.Env, Exec: cfg.Secrets.Exec}
+	gw.Secrets = &secrets.Broker{Env: cfg.Secrets.Env, Exec: cfg.Secrets.Exec, Reserved: cfg.SecretEnvNames()}
 	if gw.Secrets.OAuth, err = oauthCredentials(cfg.Secrets.OAuth, controlplane.SecretString.Reveal); err != nil {
 		return err
 	}
@@ -242,12 +257,7 @@ func (gw *Gateway) startHooks(ctx context.Context, sink audit.Sink) (audit.Sink,
 
 // buildPipeline assembles the call pipeline; the order of the middlewares
 // is the order every call passes through.
-func (gw *Gateway) buildPipeline(
-	cfg controlplane.Config,
-	sink audit.Sink,
-	postCall []egress.PostCallHook,
-	inventory canonicalizer.Inventory,
-) error {
+func (gw *Gateway) buildPipeline(cfg controlplane.Config, sink audit.Sink) error {
 	logger := gw.logger
 	forensics, err := openForensics(cfg, gw)
 	if err != nil {
@@ -257,29 +267,12 @@ func (gw *Gateway) buildPipeline(
 	if err != nil {
 		return err
 	}
-	limiter, counter := gw.store.Limiter, gw.store.Counter
+	limiter := gw.store.Limiter
 	loopMiddleware := broker.Middleware(func(next broker.Handler) broker.Handler { return next })
-	repeatLimit := cfg.Limits.RepeatFailureLimit
 	if cfg.Agent.Calls.LoopGuard {
-		loopMiddleware = (&connector.AgentLoop{Traces: gw.store.LoopTraces, Limit: repeatLimit}).Middleware()
-		repeatLimit = 0
+		loopMiddleware = (&connector.AgentLoop{Traces: gw.store.LoopTraces, Limit: cfg.Limits.RepeatFailureLimit}).Middleware()
 	}
 	view := func(ctx context.Context) exports.View { return gw.callRuntime(ctx).catalog }
-	var custom []egress.CustomRule
-	for _, r := range cfg.Egress.CustomRules {
-		custom = append(custom, egress.CustomRule{Name: r.Name, Pattern: r.Pattern, Profile: r.Profile})
-	}
-	tuning, err := egress.NewTuning(custom, cfg.Egress.AllowKeys)
-	if err != nil {
-		return err
-	}
-	gw.egress = egress.Processor{
-		Observe: observeResponses(cfg),
-		Limits:  gw.limits,
-		Hooks:   postCall,
-		Salts:   gw.Salts,
-		Tuning:  tuning,
-	}
 	middlewares := []broker.Middleware{gw.pinRuntime, audit.TelemetryMiddleware(calls)}
 	if fr := cfg.Audit.FlightRecorder; fr != nil {
 		recorder, err := audit.StartFlightRecorder(fr.Directory, time.Duration(fr.LatencyMS)*time.Millisecond, logger)
@@ -289,19 +282,34 @@ func (gw *Gateway) buildPipeline(
 		gw.stops = append(gw.stops, recorder.Stop)
 		middlewares = append(middlewares, recorder.Middleware())
 	}
+	// AuthorizeRead re-checks a read against the live catalog, policy and
+	// access windows without running it: no audit record, loop count,
+	// history entry, egress or post-call hook.
+	gw.authorize = broker.NewPipeline(
+		func(context.Context, *broker.Call) (*broker.Result, error) { return &broker.Result{}, nil },
+		gw.pinRuntime,
+		exports.Middleware(view),
+		broker.ReadOnlyExecutionGuard,
+		gw.perRuntime(func(c *callControls) broker.Middleware { return c.canonical }),
+		(&policy.History{Store: gw.store.History}).Attach(),
+		policy.Middleware(gw.Policy, gw.revalidate),
+		gw.bindServiceTarget,
+		approval.JIT(gw.Grants, cfg.Approval.AlwaysReviewSubjects),
+	)
+	// Meta tools (search, access requests, artifact reads) never reach a
+	// downstream but still spend the caller's quotas and session budget.
+	gw.metaGuard = broker.NewPipeline(
+		func(context.Context, *broker.Call) (*broker.Result, error) { return &broker.Result{}, nil },
+		gw.pinRuntime,
+		gw.perRuntime(func(c *callControls) broker.Middleware { return c.quota }),
+		gw.perRuntime(func(c *callControls) broker.Middleware { return c.loop }),
+	)
 	gw.Pipeline = broker.NewPipeline(gw.terminal, append(
 		middlewares,
 		audit.Middleware(sink, cfg.Audit.Failure, logger),
 		// Coarse quotas run before any parsing, policy or database work, so a
 		// flood of requests cannot amplify into AST, OPA or plan-store load.
-		connector.QuotaMiddleware(
-			limiter,
-			connector.Quotas{
-				PerPrincipal: cfg.Limits.PerPrincipal,
-				PerTenant:    cfg.Limits.PerTenant,
-				Global:       cfg.Limits.Global,
-			},
-		),
+		gw.perRuntime(func(c *callControls) broker.Middleware { return c.quota }),
 		approval.Load(gw.Plans, gw.autoExecutes),
 		loopMiddleware,
 		exports.Middleware(view),
@@ -309,24 +317,18 @@ func (gw *Gateway) buildPipeline(
 		// Per-tool quotas need the resolved binding.
 		connector.QuotaMiddleware(limiter, connector.Quotas{PerTool: gw.toolRate}),
 		// Loop protection keys on the tool and its arguments.
-		connector.LoopGuard(
-			counter,
-			connector.LoopLimits{
-				MaxCallsPerSession: cfg.Limits.MaxCallsPerSession,
-				RepeatFailureLimit: repeatLimit,
-			},
-		),
-		canonicalizer.Middleware(canonicalizer.Canonicalizer{Inventory: inventory}),
+		gw.perRuntime(func(c *callControls) broker.Middleware { return c.loop }),
+		gw.perRuntime(func(c *callControls) broker.Middleware { return c.canonical }),
 		// Policy sees the session's recent calls (input.facts.history), so
 		// it can stop toxic flows such as a write after a secret was read.
-		(&policy.History{}).Middleware(),
+		(&policy.History{Store: gw.store.History}).Middleware(),
 		policy.Middleware(gw.Policy, gw.revalidate),
 		gw.bindServiceTarget,
 		// An active access window waives single approvals and forces forensics.
 		approval.JIT(gw.Grants, cfg.Approval.AlwaysReviewSubjects),
 		audit.ForensicsMiddleware(forensics),
 		approval.Gate(gw.Plans, audit.Intent(sink), gw.dryRun, cfg.Approval.ReviewURL, gw.logger, gw.autoExecutes),
-		egress.Middleware(gw.egress),
+		gw.perRuntime(func(c *callControls) broker.Middleware { return c.egressMW }),
 		// Identical in-flight reads share one downstream request; with
 		// cacheSeconds the raw result is reused. Egress still runs per call.
 		gw.cacheReads,
@@ -335,12 +337,15 @@ func (gw *Gateway) buildPipeline(
 	return nil
 }
 
-// Ready reports whether every downstream answers a ping.
+// Ready reports whether a configuration is serving and the stores answer.
+// Downstream health is deliberately not part of it: an unreachable MCP
+// server fails only its own tools (circuit breaker, /admin/status), while
+// the gateway keeps serving the others, approvals and the console. Tying
+// readiness to every upstream would take all of that offline, and with a
+// startup probe on /readyz restart the pod in a loop.
 func (gw *Gateway) Ready(ctx context.Context) error {
-	for _, d := range gw.rt().downstreams {
-		if err := d.Health(ctx); err != nil {
-			return err
-		}
+	if gw.Plane == nil || gw.rt() == nil {
+		return errors.New("no configuration is serving yet")
 	}
 	return gw.store.Ping(ctx)
 }
@@ -355,11 +360,12 @@ func (gw *Gateway) Close() error {
 	}
 	var errs []error
 	gw.drainMu.Lock()
-	for _, stop := range gw.draining {
-		stop()
-	}
+	draining := gw.draining
 	gw.draining = nil
 	gw.drainMu.Unlock()
+	for _, stop := range draining {
+		stop()
+	}
 	if gw.Plane != nil {
 		for name := range gw.rt().upstreams {
 			errs = append(errs, gw.rt().stopUpstream(name))
@@ -368,11 +374,13 @@ func (gw *Gateway) Close() error {
 	for _, hook := range gw.hooks {
 		hook.Close()
 	}
-	for _, c := range gw.closers {
-		errs = append(errs, c.Close())
-	}
+	// Stops (telemetry callbacks, monitors, the notification queue) still
+	// read the stores, so they run before the database and Redis close.
 	for _, stop := range gw.stops {
 		stop()
+	}
+	for _, c := range gw.closers {
+		errs = append(errs, c.Close())
 	}
 	gw.hooks, gw.closers, gw.stops = nil, nil, nil
 	return errors.Join(errs...)
@@ -392,13 +400,14 @@ func (gw *Gateway) Server(logger *slog.Logger) *ingress.Server {
 		s.Search = &ingress.ToolSearch{AlwaysList: d.AlwaysList, MaxResults: d.MaxResults}
 	}
 	gw.configureOptimization(s, &gw.cfg)
-	s.ArtifactAuthorize = func(ctx context.Context, call *broker.Call) error {
-		ctx = broker.WithReadOnlyExecution(ctx)
-		ctx = broker.WithReadResult(ctx, call.Name, &broker.Result{Data: map[string]any{}})
-		_, err := gw.Pipeline.Execute(ctx, call)
+	s.ArtifactAuthorize = gw.AuthorizeRead
+	s.MetaGuard = func(ctx context.Context, call *broker.Call) error {
+		_, err := gw.metaGuard.Execute(ctx, call)
 		return err
 	}
-	s.CompositeEgress = gw.egress.Process
+	s.CompositeEgress = func(ctx context.Context, call *broker.Call, raw *broker.Result) (*broker.Result, error) {
+		return gw.callRuntime(ctx).calls.egress.Process(ctx, call, raw)
+	}
 	s.AuditMeta = func(ctx context.Context, call *broker.Call, result *broker.Result) (*broker.Result, error) {
 		handler := audit.Middleware(
 			gw.alerts.Load().(alertSink).Sink,
@@ -413,7 +422,9 @@ func (gw *Gateway) Server(logger *slog.Logger) *ingress.Server {
 	s.Sessions = gw.store.Sessions
 	s.Sync(gw.promptArguments)
 	s.OnSessionEnd = func(session string) { _ = gw.Salts.Forget(context.Background(), session) }
+	gw.serversMu.Lock()
 	gw.servers = append(gw.servers, s)
+	gw.serversMu.Unlock()
 	return s
 }
 

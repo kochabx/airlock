@@ -126,16 +126,23 @@ func policyServeCommand(logger *slog.Logger) *cobra.Command {
 			}
 			mux := app.BundleServer(dir, string(private), string(seed), logger)
 			server := &http.Server{Addr: listen, Handler: mux, ReadHeaderTimeout: serverGrace}
+			// Shutdown runs on cancellation or a listen error, and the
+			// command returns only after in-flight requests drained.
+			stopped, failed := make(chan error, 1), make(chan struct{})
 			go func() {
-				<-cmd.Context().Done()
+				select {
+				case <-cmd.Context().Done():
+				case <-failed:
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), serverGrace)
 				defer cancel()
-				_ = server.Shutdown(ctx)
+				stopped <- server.Shutdown(ctx)
 			}()
 			if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-				return err
+				close(failed)
+				return errors.Join(err, <-stopped)
 			}
-			return nil
+			return <-stopped
 		},
 	}
 	serve.Flags().StringVar(&dir, "dir", "policy", "Policy directory")

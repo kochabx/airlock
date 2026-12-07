@@ -32,6 +32,10 @@ var caseSensitive = map[string]bool{
 	// maps keyed by operator-chosen names
 	"upstreams": true, "assets": true, "grant": true, "credentials": true, "env": true, "exec": true,
 	"endpoints": true, "labels": true, "redact": true, "targets": true,
+	// argument names, IdP group names, credential names and composite schemas
+	"paramLocks": true, "groups": true, "contextArgs": true, "oauth": true, "composites": true,
+	// multi-protocol A2A agent names and LLM provider/route names
+	"agents": true, "providers": true, "routes": true,
 }
 
 // opaque is a case-sensitive YAML subtree, encoded as JSON.
@@ -134,6 +138,8 @@ func newViper(whole bool) *viper.Viper {
 
 func decoderOptions(dc *mapstructure.DecoderConfig) {
 	dc.TagName = "json"
+	// Embedded structs (ToolSpec) contribute their fields at the same level.
+	dc.Squash = true
 	dc.DecodeHook = mapstructure.ComposeDecodeHookFunc(restore, secretHook, mapstructure.StringToTimeDurationHookFunc())
 }
 

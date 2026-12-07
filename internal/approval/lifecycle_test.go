@@ -1,8 +1,12 @@
 package approval
 
 import (
+	"airlock/internal/broker"
+	"airlock/internal/broker/plans"
+	"airlock/internal/storage/planstore"
 	"context"
 	"encoding/json/v2"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -46,23 +50,23 @@ func (r *recorder) events(t *testing.T, want int) []string {
 
 func TestLifecycleNotifications(t *testing.T) {
 	rec := &recorder{}
-	store := Notifying{Store: NewMemory(), Notifiers: []Notifier{rec}, Logger: discard()}
+	store := Notifying{Store: planstore.NewMemory(), Notifiers: []Notifier{rec}, Logger: discard()}
 	secret := map[string]any{"password": "hunter2-arg"}
-	plan, _ := store.Create(t.Context(), Plan{Owner: "agent", Tool: "k8s.scale", NeedsApproval: true, Quorum: 2, Hash: "h", Args: secret, Expires: time.Now().Add(time.Minute)})
-	if _, err := store.Approve(t.Context(), plan.ID, Reviewer{Subject: "r1"}); err != nil {
+	plan, _ := store.Create(t.Context(), plans.Plan{Owner: "agent", Tool: "k8s.scale", NeedsApproval: true, Quorum: 2, Hash: "h", Args: secret, Expires: time.Now().Add(time.Minute)})
+	if _, err := store.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "r1", Roles: []string{broker.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Approve(t.Context(), plan.ID, Reviewer{Subject: "r2"}); err != nil {
+	if _, err := store.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "r2", Roles: []string{broker.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.Claim(t.Context(), plan.ID, "agent", "h"); err != nil {
 		t.Fatal(err)
 	}
-	_ = store.Complete(t.Context(), plan.ID, Unknown, "job-1", map[string]any{"output": "secret-result"})
-	_ = store.Resolve(t.Context(), plan.ID, Succeeded, "job-1")
-	rejected, _ := store.Create(t.Context(), Plan{Owner: "agent", Tool: "k8s.scale", NeedsApproval: true, Hash: "h", Expires: time.Now().Add(time.Minute)})
-	_ = store.Reject(t.Context(), rejected.ID, Reviewer{Subject: "r1"})
-	stale, _ := store.Create(t.Context(), Plan{Owner: "agent", Tool: "k8s.scale", NeedsApproval: true, Hash: "h", Expires: time.Now().Add(-time.Second)})
+	_ = store.Complete(t.Context(), plan.ID, plans.Unknown, "job-1", map[string]any{"output": "secret-result"})
+	_ = store.Resolve(t.Context(), plan.ID, plans.Succeeded, "job-1")
+	rejected, _ := store.Create(t.Context(), plans.Plan{Owner: "agent", Tool: "k8s.scale", NeedsApproval: true, Hash: "h", Expires: time.Now().Add(time.Minute)})
+	_ = store.Reject(t.Context(), rejected.ID, plans.Reviewer{Subject: "r1", Roles: []string{broker.RoleApprover}})
+	stale, _ := store.Create(t.Context(), plans.Plan{Owner: "agent", Tool: "k8s.scale", NeedsApproval: true, Hash: "h", Expires: time.Now().Add(-time.Second)})
 	if expired, _ := store.Expire(t.Context(), time.Now()); len(expired) != 1 || expired[0].ID != stale.ID {
 		t.Fatalf("expiry sweep wrong: %v", expired)
 	}
@@ -106,10 +110,18 @@ func TestWebhookEventFilter(t *testing.T) {
 // TestExpiryReportedOncePerReplicaSet: two replicas sweep the same SQLite
 // store at once; each expired plan is reported by exactly one of them.
 func TestExpiryReportedOncePerReplicaSet(t *testing.T) {
-	pair := stores(t)["sqlite"]
+	path := filepath.Join(t.TempDir(), "plans.db")
+	var pair [2]plans.Store
+	for i := range pair {
+		s, err := openTestSQL(t, "sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pair[i] = s
+	}
 	var ids []string
 	for range 20 {
-		p, err := pair[0].Create(t.Context(), Plan{Owner: "agent", Hash: "h", NeedsApproval: true, Expires: time.Now().Add(-time.Second)})
+		p, err := pair[0].Create(t.Context(), plans.Plan{Owner: "agent", Hash: "h", NeedsApproval: true, Expires: time.Now().Add(-time.Second)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -121,13 +133,13 @@ func TestExpiryReportedOncePerReplicaSet(t *testing.T) {
 	for _, store := range pair {
 		for range 3 {
 			wg.Go(func() {
-				plans, err := store.Expire(t.Context(), time.Now())
+				expired, err := store.Expire(t.Context(), time.Now())
 				if err != nil {
 					t.Error(err)
 				}
 				mu.Lock()
 				defer mu.Unlock()
-				for _, p := range plans {
+				for _, p := range expired {
 					seen[p.ID]++
 				}
 			})

@@ -30,19 +30,23 @@ func (s *MCP) transport() (mcp.Transport, error) {
 			MaxRetries:           -1,
 		}, nil
 	}
+	if s.Settings.Transport == broker.TransportOpenAPI {
+		return s.openAPI()
+	}
+	env := []string{}
+	for alias, value := range s.PluginEnv {
+		env = append(env, alias+"="+value)
+	}
+	for _, key := range s.Settings.PassEnv {
+		if value, ok := os.LookupEnv(key); ok {
+			env = append(env, key+"="+value)
+		}
+	}
 	cmd, err := SandboxCommand(s.Settings.Sandbox, s.Settings.Command, s.Settings.Args)
 	if err != nil {
 		return nil, err
 	}
-	cmd.Env = []string{}
-	for alias, value := range s.PluginEnv {
-		cmd.Env = append(cmd.Env, alias+"="+value)
-	}
-	for _, key := range s.Settings.PassEnv {
-		if value, ok := os.LookupEnv(key); ok {
-			cmd.Env = append(cmd.Env, key+"="+value)
-		}
-	}
+	cmd.Env = env
 	// stderr is captured, bounded and scrubbed; the log survives restarts
 	// so a crash loop stays visible. WaitDelay bounds the copy goroutine
 	// when a grandchild keeps the pipe open.
@@ -54,6 +58,12 @@ func (s *MCP) transport() (mcp.Transport, error) {
 	cmd.Stderr = capture
 	cmd.WaitDelay = time.Second
 	return &mcp.CommandTransport{Command: cmd, TerminateDuration: terminateGrace}, nil
+}
+
+// remote reports an upstream reached over HTTP (MCP or OpenAPI): it takes
+// per-call credentials and a slow request does not mean a dead session.
+func (s *MCP) remote() bool {
+	return s.Settings.Transport == broker.TransportHTTP || s.Settings.Transport == broker.TransportOpenAPI
 }
 
 func HTTPClient(settings Upstream, provider SecretProvider) (*http.Client, error) {
@@ -113,20 +123,26 @@ func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 var ErrResponseTooLarge = errors.New("downstream response exceeds max_response_bytes")
 
 // limitedBody fails a read once the downstream sends more than allowed,
-// so an oversized response cannot exhaust gateway memory.
+// so an oversized response cannot exhaust gateway memory. A body of
+// exactly the limit is read to its end.
 type limitedBody struct {
 	io.ReadCloser
-	remaining int64
+	remaining int64 // bytes still allowed
 }
 
 func (b *limitedBody) Read(p []byte) (int, error) {
-	if b.remaining <= 0 {
-		return 0, ErrResponseTooLarge
+	if len(p) == 0 {
+		return 0, nil
 	}
-	if int64(len(p)) > b.remaining {
-		p = p[:b.remaining]
+	// Read one byte past the limit to tell "exactly the limit" from "more".
+	if int64(len(p)) > b.remaining+1 {
+		p = p[:b.remaining+1]
 	}
 	n, err := b.ReadCloser.Read(p)
+	if int64(n) > b.remaining {
+		b.remaining = 0
+		return 0, ErrResponseTooLarge
+	}
 	b.remaining -= int64(n)
 	return n, err
 }
@@ -152,11 +168,11 @@ func (s *MCP) withLease(ctx context.Context, lease broker.SecretLease) (context.
 	if token == "" {
 		return ctx, nil
 	}
-	if s.Settings.Transport != broker.TransportHTTP {
+	if !s.remote() {
 		return nil, &broker.Rejection{
 			Outcome: broker.OutcomeRejected,
 			Reason:  "lease_unsupported",
-			Message: "per-call credentials need an HTTP MCP backend",
+			Message: "per-call credentials need an HTTP or OpenAPI upstream",
 		}
 	}
 	header, value := s.Settings.Header, token

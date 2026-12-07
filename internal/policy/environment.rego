@@ -34,7 +34,7 @@ writes if input.access == "write"
 deny_reasons contains "change_freeze" if {
 	writes
 	some freeze in object.get(settings, "freezes", [])
-	env in freeze.environments
+	lowered(freeze.environments, env)
 	now_ns >= time.parse_rfc3339_ns(freeze.start)
 	now_ns < time.parse_rfc3339_ns(freeze.end)
 }
@@ -78,18 +78,42 @@ target_namespaces := {ns} if {
 	ns != ""
 } else := set()
 
+# The night window runs from startHour to endHour. It wraps midnight when
+# startHour > endHour (22 -> 6); otherwise it is the same-day span
+# [startHour, endHour) (1 -> 5). Equal hours mean no window.
 night if {
 	block := settings.nightWriteBlock
-	env in block.environments
-	[hour, _, _] := time.clock([now_ns, object.get(block, "timezone", "UTC")])
+	lowered(block.environments, env)
+	block.startHour > block.endHour
+	hour := night_hour(block)
 	hour >= block.startHour
 }
 
 night if {
 	block := settings.nightWriteBlock
-	env in block.environments
-	[hour, _, _] := time.clock([now_ns, object.get(block, "timezone", "UTC")])
+	lowered(block.environments, env)
+	block.startHour > block.endHour
+	hour := night_hour(block)
 	hour < block.endHour
+}
+
+night if {
+	block := settings.nightWriteBlock
+	lowered(block.environments, env)
+	block.startHour < block.endHour
+	hour := night_hour(block)
+	hour >= block.startHour
+	hour < block.endHour
+}
+
+night_hour(block) := hour if {
+	[hour, _, _] := time.clock([now_ns, object.get(block, "timezone", "UTC")])
+}
+
+# lowered reports whether value is in list, ignoring case.
+lowered(list, value) if {
+	some item in list
+	lower(item) == value
 }
 
 # Monitoring query budgets (PromQL / LogQL facts from the canonicalizer).

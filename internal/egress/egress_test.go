@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strconv"
@@ -260,5 +261,26 @@ func TestScrubProgressCutsAtWord(t *testing.T) {
 	}
 	if _, ok := (Processor{}).ScrubProgress(t.Context(), &broker.Call{}, strings.Repeat("x", 5*maxProgressMessage)); ok {
 		t.Fatal("an unbroken over-long token must be dropped")
+	}
+}
+
+func TestMemorySaltsBoundedAndWiped(t *testing.T) {
+	m := &MemorySalts{MaxSessions: 3}
+	first, _ := m.Salt(t.Context(), "a")
+	for _, s := range []string{"b", "c", "d"} {
+		if _, err := m.Salt(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(m.salts) != 3 {
+		t.Fatalf("salts not bounded: %d", len(m.salts))
+	}
+	if !bytes.Equal(first, make([]byte, 32)) {
+		t.Fatal("evicted salt not wiped")
+	}
+	d, _ := m.Salt(t.Context(), "d")
+	_ = m.Forget(t.Context(), "d")
+	if !bytes.Equal(d, make([]byte, 32)) {
+		t.Fatal("forgotten salt not wiped")
 	}
 }

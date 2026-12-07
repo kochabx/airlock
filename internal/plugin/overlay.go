@@ -60,6 +60,9 @@ func Overlay(existing map[string]bool, tools []ToolRef, plugins []Loaded) (map[s
 			if tool.InputSchema != nil {
 				base := tools[i].InputSchema
 				joined := maps.Clone(base)
+				if joined == nil {
+					joined = map[string]any{}
+				}
 				var constraints []any
 				if existing, exists := base["allOf"]; exists {
 					var valid bool

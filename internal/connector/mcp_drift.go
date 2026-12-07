@@ -27,6 +27,7 @@ func (s *MCP) currentPins() map[string]string {
 // SetPins replaces the expected fingerprints (after a reviewed lock change)
 // and clears pauses so the next call re-verifies against the new pins.
 func (s *MCP) SetPins(pins map[string]string) {
+	s.pinGeneration.Add(1)
 	s.pins.Store(&pins)
 	s.paused.Clear()
 	s.upstreamPaused.Store(false)
@@ -80,7 +81,12 @@ func (s *MCP) verify(ctx context.Context, session *mcp.ClientSession, force bool
 	if !force && s.checkInterval() > 0 && time.Since(time.Unix(0, s.verified.Load())) < s.checkInterval() {
 		return nil
 	}
-	_, err, _ := s.checks.Do("verify", func() (any, error) {
+	// The shared check outlives any one caller; each caller waits on its
+	// own context.
+	ch := s.checks.DoChan("verify", func() (any, error) {
+		if !force && s.checkInterval() > 0 && time.Since(time.Unix(0, s.verified.Load())) < s.checkInterval() {
+			return nil, nil
+		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), controlTimeout)
 		defer cancel()
 		if _, err := s.schemaHashes(ctx, session); err != nil {
@@ -94,8 +100,17 @@ func (s *MCP) verify(ctx context.Context, session *mcp.ClientSession, force bool
 		s.verified.Store(time.Now().UnixNano())
 		return nil, nil
 	})
-	return err
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case res := <-ch:
+		return res.Err
+	}
 }
+
+// errPinsChanged means the pins were replaced while a check read the
+// downstream; its verdict is stale and the next call checks again.
+var errPinsChanged = errors.New("schema pins changed during the check; retry")
 
 var ErrSchemaDrift = errors.New("downstream tool schema changed")
 
@@ -112,6 +127,24 @@ func (s *MCP) SchemaHashes(ctx context.Context) (map[string]string, error) {
 	return s.schemaHashes(ctx, session)
 }
 
+// Inventory lists the downstream's tools and fingerprints the pinned ones
+// in one tools/list, pausing any whose fingerprint no longer matches.
+func (s *MCP) Inventory(ctx context.Context) (names map[string]bool, hashes map[string]string, err error) {
+	session, err := s.connect(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	hashes, descriptors, err := s.readTools(ctx, session, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	names = make(map[string]bool, len(descriptors))
+	for _, d := range descriptors {
+		names[d.Name] = true
+	}
+	return names, hashes, nil
+}
+
 // schemaHashes fingerprints name, description, annotations and both schemas of
 // each pinned tool, and pauses any tool whose fingerprint no longer matches.
 func (s *MCP) schemaHashes(ctx context.Context, session *mcp.ClientSession) (map[string]string, error) {
@@ -121,6 +154,7 @@ func (s *MCP) schemaHashes(ctx context.Context, session *mcp.ClientSession) (map
 
 func (s *MCP) readTools(ctx context.Context, session *mcp.ClientSession, collect bool) (map[string]string, []broker.Descriptor, error) {
 	hashes := map[string]string{}
+	generation := s.pinGeneration.Load()
 	pins := s.currentPins()
 	var all []broker.Descriptor
 	for tool, err := range session.Tools(ctx, nil) {
@@ -148,6 +182,11 @@ func (s *MCP) readTools(ctx context.Context, session *mcp.ClientSession, collect
 			all = append(all, descriptor)
 		}
 	}
+	// Pins replaced during the read (a reviewed lock change) make this
+	// verdict stale: pausing on it would undo the reviewer's SetPins.
+	if s.pinGeneration.Load() != generation {
+		return nil, nil, errPinsChanged
+	}
 	// The local pause and the operator alert happen once per tool; the shared
 	// mark is published on every scan that still sees the drift, so a failed
 	// publish is retried (with the scan backoff) instead of being lost.
@@ -161,7 +200,7 @@ func (s *MCP) readTools(ctx context.Context, session *mcp.ClientSession, collect
 			s.OnDrift(tool, expected, hashes[tool])
 		}
 		if s.Drift != nil {
-			mark := DriftMark{Upstream: s.Name, Tool: tool, Expected: expected, Actual: hashes[tool]}
+			mark := broker.DriftMark{Upstream: s.Name, Tool: tool, Expected: expected, Actual: hashes[tool]}
 			if err := s.Drift.Report(ctx, mark); err != nil {
 				reportErrs = append(reportErrs, fmt.Errorf("%w for %s: %w", errDriftReport, tool, err))
 			}

@@ -75,32 +75,40 @@ func TestProductionProfileBoundaries(t *testing.T) {
 	}
 }
 
+// TestDeploymentConfigsLoad loads each chart profile's built-in airlock.yaml
+// with the chart's default upstreams and exports.
 func TestDeploymentConfigsLoad(t *testing.T) {
-	for _, path := range []string{"charts/values.yaml"} {
-		t.Run(path, func(t *testing.T) {
-			file, err := os.Open(filepath.Join("..", "..", path))
+	file, err := os.Open(filepath.Join("..", "..", "charts", "values.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	var document struct {
+		Config map[string]string `yaml:"config"`
+	}
+	if err := yaml.NewDecoder(file).Decode(&document); err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(document.Config["airlock.yaml"]) != "" {
+		t.Fatal("values.yaml config.airlock.yaml must stay empty so the profile's built-in file applies")
+	}
+	for profile, mode := range map[string]string{"ha": StoragePostgres, "standalone": StorageSQLite} {
+		t.Run(profile, func(t *testing.T) {
+			main, err := os.ReadFile(filepath.Join("..", "..", "charts", "files", "airlock-"+profile+".yaml"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer file.Close()
-			var document struct {
-				Config map[string]string `yaml:"config"`
-				Data   map[string]string `yaml:"data"`
-			}
-			if err := yaml.NewDecoder(file).Decode(&document); err != nil {
-				t.Fatal(err)
-			}
-			files := document.Config
-			if files == nil {
-				files = document.Data
-			}
-			dir := writeFiles(t, files)
-			cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
+			files := maps.Clone(document.Config)
+			files["airlock.yaml"] = string(main)
+			cfg, err := Load(filepath.Join(writeFiles(t, files), "airlock.yaml"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.Storage.Mode != StoragePostgres || cfg.Approval.EncryptionKey.IsZero() || cfg.Console.SessionKey.IsZero() {
-				t.Fatal("deployment must configure persistent accounts, TOTP encryption and console sessions")
+			if cfg.Storage.Mode != mode || !cfg.Approval.RequireEncryption || cfg.Console.SessionKey.IsZero() || cfg.AdminListen == "" {
+				t.Fatal("deployment must configure persistent accounts, TOTP encryption, console sessions and a management port")
+			}
+			if profile == "standalone" && !strings.HasPrefix(cfg.Storage.Path, "/var/lib/airlock/") {
+				t.Fatalf("standalone database %q must be on the chart's volume", cfg.Storage.Path)
 			}
 		})
 	}
@@ -499,5 +507,129 @@ func TestHostBundle(t *testing.T) {
 	}
 	if string(ours) != string(theirs) {
 		t.Fatal("deploy/airlock-host/exports.yaml drifted from examples/kubernetes/exports.yaml")
+	}
+}
+
+func TestDevSettings(t *testing.T) {
+	for name, c := range map[string]struct {
+		extra string
+		ok    bool
+	}{
+		"loopback":            {sqliteStore + "listen: 127.0.0.1:8080\ndev: {autoApproveRead: true}\n", true},
+		"localhost admin":     {sqliteStore + "listen: 127.0.0.1:8080\nadminListen: localhost:8081\ndev: {autoApproveRead: false}\n", true},
+		"public listen":       {sqliteStore + "listen: 0.0.0.0:8080\ndev: {autoApproveRead: true}\n", false},
+		"public admin listen": {sqliteStore + "listen: 127.0.0.1:8080\nadminListen: 10.0.0.1:8081\ndev: {autoApproveRead: false}\n", false},
+		"shared storage":      {"storage: {mode: postgres, postgres: {dsn: '${PG_DSN}'}, redis: {address: 'redis:6379'}}\ndev: {autoApproveRead: false}\n", false},
+	} {
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		_, err := Load(filepath.Join(dir, "airlock.yaml"))
+		if (err == nil) != c.ok {
+			t.Errorf("%s: err = %v", name, err)
+		}
+		if !c.ok && err != nil && !strings.Contains(err.Error(), "dev") {
+			t.Errorf("%s: unrelated error %v", name, err)
+		}
+	}
+}
+
+func TestOpenAPIUpstreamSettings(t *testing.T) {
+	api := func(extra, ops string) string {
+		return "upstreams:\n  Api:\n    transport: openapi\n    endpoint: https://api.example/v1\n" + extra +
+			"    openapi:\n      specFile: spec.yaml\n      operations: " + ops + "\n"
+	}
+	for name, c := range map[string]struct {
+		upstreams string
+		ok        bool
+	}{
+		"valid":            {api("", "[{id: listPets, readOnly: true}, {id: 'POST /pets', name: create_pet}]"), true},
+		"no operations":    {api("", "[]"), false},
+		"post read-only":   {api("", "[{id: 'POST /pets', name: p, readOnly: true}]"), false},
+		"path needs name":  {api("", "[{id: 'GET /pets'}]"), false},
+		"bad method":       {api("", "[{id: 'FETCH /pets', name: p}]"), false},
+		"duplicate":        {api("", "[{id: a, name: x}, {id: b, name: x}]"), false},
+		"plaintext secret": {strings.Replace(api("    secret: ${API_TOKEN}\n", "[{id: a}]"), "https:", "http:", 1), false},
+		"missing block":    {"upstreams:\n  Api:\n    transport: openapi\n    endpoint: https://api.example\n", false},
+	} {
+		t.Setenv("API_TOKEN", "x")
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile, "upstreams.yaml": c.upstreams, "exports.yaml": "rules: [{upstream: Api, match: ['*'], access: read}]\n"})
+		cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
+		if (err == nil) != c.ok {
+			t.Errorf("%s: err = %v", name, err)
+			continue
+		}
+		if c.ok && cfg.Upstreams["Api"].OpenAPI.SpecFile != filepath.Join(dir, "spec.yaml") {
+			t.Errorf("specFile not resolved: %s", cfg.Upstreams["Api"].OpenAPI.SpecFile)
+		}
+	}
+}
+
+func TestRegistry(t *testing.T) {
+	builtin, err := LoadRegistry("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{}
+	for _, tpl := range builtin.Templates {
+		ids = append(ids, tpl.ID)
+	}
+	for _, want := range []string{"kubernetes", "grafana", "postgres", "mysql", "gitlab", "github", "openapi"} {
+		if !slices.Contains(ids, want) {
+			t.Errorf("built-in catalog lacks %s: %v", want, ids)
+		}
+	}
+	up, rules, err := builtin.Templates[0].Snippets()
+	if err != nil || !strings.Contains(up, "upstreams:\n    kubernetes:") || !strings.Contains(rules, "upstream: kubernetes") {
+		t.Fatalf("snippets: %v\n%s\n%s", err, up, rules)
+	}
+	for name, c := range map[string]struct {
+		file string
+		ok   bool
+		ids  int
+	}{
+		"override":     {"templates: [{id: grafana, title: Our Grafana, protocol: http, risk: low, upstream: {transport: http, endpoint: 'https://g.example/mcp'}}]\nupstreams: {k8s: {team: platform}}\n", true, len(ids)},
+		"own only":     {"builtin: false\ntemplates: [{id: x, title: X, protocol: http, risk: low, upstream: {transport: http, endpoint: 'https://x.example/mcp'}}]\n", true, 1},
+		"bad upstream": {"templates: [{id: x, title: X, protocol: http, risk: low, upstream: {transport: http, endpiont: 'https://x'}}]\n", false, 0},
+		"bad rule":     {"templates: [{id: x, title: X, protocol: http, risk: low, upstream: {transport: http, endpoint: 'https://x'}, rules: [{match: [a], access: maybe}]}]\n", false, 0},
+		"bad id":       {"templates: [{id: X!, title: X, protocol: http, risk: low, upstream: {transport: http, endpoint: 'https://x'}}]\n", false, 0},
+		"unknown key":  {"templatez: []\n", false, 0},
+		"bad risk":     {"templates: [{id: x, title: X, protocol: http, risk: extreme, upstream: {transport: http, endpoint: 'https://x'}}]\n", false, 0},
+	} {
+		dir := writeFiles(t, map[string]string{"registry.yaml": c.file})
+		got, err := LoadRegistry(filepath.Join(dir, "registry.yaml"))
+		if (err == nil) != c.ok {
+			t.Errorf("%s: err = %v", name, err)
+			continue
+		}
+		if c.ok && len(got.Templates) != c.ids {
+			t.Errorf("%s: %d templates", name, len(got.Templates))
+		}
+	}
+}
+
+func TestAuthorizationServerSettings(t *testing.T) {
+	as := func(fields string) string {
+		return "authorizationServer:\n  issuer: https://gw.example\n  signingKey: '${AS_KEY}'\n" + fields
+	}
+	listen := "listen: 127.0.0.1:8080\n"
+	for name, c := range map[string]struct {
+		extra string
+		ok    bool
+	}{
+		"valid":               {sqliteStore + listen + as("  redirectUris: ['https://app.example/cb', 'http://127.0.0.1/cb']\n"), true},
+		"split console":       {sqliteStore + listen + "adminListen: 127.0.0.1:8081\n" + as("  consoleUrl: https://console.example\n"), true},
+		"needs consoleUrl":    {sqliteStore + listen + "adminListen: 127.0.0.1:8081\n" + as(""), false},
+		"memory store":        {"storage: {mode: memory}\n" + listen + as(""), false},
+		"needs listen":        {sqliteStore + as(""), false},
+		"issuer with path":    {sqliteStore + listen + "authorizationServer: {issuer: 'https://gw.example/as', signingKey: '${AS_KEY}'}\n", false},
+		"plain http issuer":   {sqliteStore + listen + "authorizationServer: {issuer: 'http://gw.example', signingKey: '${AS_KEY}'}\n", false},
+		"missing key":         {sqliteStore + listen + "authorizationServer: {issuer: 'https://gw.example'}\n", false},
+		"plain http redirect": {sqliteStore + listen + as("  redirectUris: ['http://app.example/cb']\n"), false},
+		"fragment redirect":   {sqliteStore + listen + as("  redirectUris: ['https://app.example/cb#x']\n"), false},
+		"with oidc resource":  {sqliteStore + listen + oidcGroups + "  resource: https://gw.example/mcp\n" + as(""), false},
+	} {
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != c.ok {
+			t.Errorf("%s: err = %v", name, err)
+		}
 	}
 }

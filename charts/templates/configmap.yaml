@@ -4,7 +4,11 @@ metadata:
   name: {{ .Release.Name }}-config
   labels: {{- include "airlock.labels" . | nindent 4 }}
 data:
+  airlock.yaml: |
+{{ include "airlock.mainConfig" . | indent 4 }}
 {{- range $name, $body := .Values.config }}
+{{- if ne $name "airlock.yaml" }}
   {{ $name }}: |
 {{ $body | indent 4 }}
+{{- end }}
 {{- end }}

@@ -5,6 +5,9 @@
 命令语义见 [docs/configuration.md](../docs/configuration.md#运维命令)。
 
 ```sh
+airlock dev --upstream k8s=http://127.0.0.1:8088/mcp [--stdio "fs=cmd args"] [--auto-approve-read]  # 本地开发网关 + 控制台 + Agent 令牌
+airlock init --profile standalone|ha [--upstream name=url]... [--dir d] [--offline] [--force]  # 生成起步配置，再用 check 校验
+
 airlock check -c airlock.yaml [--json]                                 # 上线前体检，有失败项时退出码非零
 airlock status --url https://localhost:8081 --ca-file .local/production/ca.crt                           # 健康、熔断、漂移暂停、工具审核计数、stdio stderr 尾部（AIRLOCK_ADMIN_TOKEN）
 airlock serve -c airlock.yaml --ui                                     # 开启内嵌管理控制台 /ui（仅 HTTP 模式）
@@ -16,6 +19,8 @@ airlock exports approve|reject -c airlock.yaml <id>... [--by name]     # 批准 
 airlock exports snapshot export -c airlock.yaml -o reviews.json        # 导出已批准的描述（迁移 / 灾备）
 airlock exports snapshot import -c airlock.yaml reviews.json [--pending | --approve]  # 先看变化，再导入
 airlock exports pin -c airlock.yaml                                    # 查看下游描述指纹
+
+airlock account reset-password|reset-totp -c airlock.yaml <user>       # 本地找回管理员（直接操作审批库）
 
 airlock policy test internal/policy examples/kubernetes/policy        # Rego 测试（CI 门禁）
 airlock policy build --dir policy --signing-key key.pem --out b.tar.gz # 签名 Bundle

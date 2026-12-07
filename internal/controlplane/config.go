@@ -120,9 +120,21 @@ type Config struct {
 	ExportsFile   string `json:"exportsFile"`
 	LogFile       string `json:"logFile"`
 	AssetsFile    string `json:"assetsFile"`
+	// RegistryFile adds organisation templates and upstream owners to the
+	// built-in tool registry (GET /registry).
+	RegistryFile string `json:"registryFile"`
+	// Registry is the merged registry, filled by Load.
+	Registry *Registry `json:"-"`
 	// Users, their roles, TOTP and API tokens live in the account store
 	// (the approval database), managed in the console; OIDC adds SSO.
-	OIDC      *OIDC               `json:"oidc"`
+	OIDC *OIDC `json:"oidc"`
+	// AuthorizationServer turns on the built-in OAuth 2.1 server for MCP
+	// clients (serve --ui; sign-in and consent use the console).
+	AuthorizationServer *AuthorizationServer `json:"authorizationServer"`
+	// A2A enables the optional Agent-to-Agent (A2A) protocol gateway.
+	A2A *A2A `json:"a2a"`
+	// LLM enables the optional multi-provider LLM routing & streaming DLP proxy.
+	LLM       *LLM                `json:"llm"`
 	Console   Console             `json:"console"`
 	TLS       *TLS                `json:"tls"`
 	Policy    Policy              `json:"policy"`
@@ -140,8 +152,19 @@ type Config struct {
 	// descriptors they expose come from review records in the approval
 	// database, which the gateway expands them from (ExpandFromStore).
 	Rules []Rule `json:"rules" validate:"dive"`
+	// Dev holds development-only conveniences (`airlock dev`); refused
+	// with PostgreSQL storage or a non-loopback listener.
+	Dev *Dev `json:"dev"`
 	// Path is the file the configuration was loaded from, for reloads.
 	Path string `json:"-"`
+}
+
+// Dev relaxes review for a single local developer.
+type Dev struct {
+	// AutoApproveRead accepts a newly discovered tool without review when
+	// it declares readOnlyHint and a read rule exposes it. Write tools and
+	// anything else still wait for an approver.
+	AutoApproveRead bool `json:"autoApproveRead"`
 }
 
 // Console configures the `serve --ui` management console.
@@ -150,6 +173,37 @@ type Console struct {
 	// session cookies; required with several replicas, random per process
 	// otherwise.
 	SessionKey SecretString `json:"sessionKey"`
+}
+
+// AuthorizationServer configures the built-in OAuth 2.1 server. MCP
+// clients discover it from /mcp's protected resource metadata, register
+// themselves (or present a Client ID Metadata Document), and send the user
+// to the console to sign in (password or SSO, plus TOTP) and consent.
+type AuthorizationServer struct {
+	// Issuer is the public origin clients reach (https://airlock.example);
+	// the protected resource is Issuer + "/mcp".
+	Issuer string `json:"issuer" validate:"required,url"`
+	// ConsoleURL is the console's origin when it is served elsewhere
+	// (adminListen); the consent page and its API live there.
+	ConsoleURL string `json:"consoleUrl" validate:"omitempty,url"`
+	// SigningKey is a 32-byte key (base64 or hex) for access tokens,
+	// shared by every replica.
+	SigningKey SecretString `json:"signingKey"`
+	// AccessTokenSeconds (default 600) and RefreshTokenDays (default 30,
+	// the lifetime of one authorization; refresh tokens rotate within it).
+	AccessTokenSeconds int `json:"accessTokenSeconds" validate:"min=0,max=3600"`
+	RefreshTokenDays   int `json:"refreshTokenDays" validate:"min=0,max=90"`
+	// RedirectURIs are the exact non-loopback redirect URIs clients may use
+	// (https callbacks of hosted clients, private-use schemes of desktop
+	// apps); loopback http redirects are always allowed (RFC 8252).
+	RedirectURIs []string `json:"redirectUris" validate:"max=64,dive,required,max=512"`
+	// MaxClients caps registered clients (default 1000); idle ones without
+	// a live authorization are removed after ClientIdleDays (default 30).
+	MaxClients     int `json:"maxClients" validate:"min=0,max=100000"`
+	ClientIdleDays int `json:"clientIdleDays" validate:"min=0,max=365"`
+	// ClientMetadataDocuments accepts https client_id URLs whose metadata
+	// document is fetched (never from internal addresses).
+	ClientMetadataDocuments bool `json:"clientMetadataDocuments"`
 }
 
 type Metrics struct {
@@ -214,7 +268,7 @@ type TLS struct {
 // Policy configures layered OPA policy sources beyond the embedded platform layers.
 type Policy struct {
 	Directory     string `json:"directory"`
-	BundleURL     string `json:"bundleUrl" validate:"omitempty,url"`
+	BundleURL     string `json:"bundleUrl" validate:"omitempty,url,startswith=https://"`
 	PublicKeyFile string `json:"publicKeyFile"`
 	// MLDSAPublicKeyFile requires a detached ML-DSA-65 signature as well.
 	MLDSAPublicKeyFile string `json:"mldsaPublicKeyFile"`
@@ -252,6 +306,15 @@ func (s Storage) Durable() bool { return s.Mode != StorageMemory }
 
 type Postgres struct {
 	DSN SecretString `json:"dsn"`
+	// Password, when set, replaces any password in the DSN, so a generated
+	// secret never has to be escaped into a connection URL.
+	Password SecretString `json:"password"`
+	// Pool overrides the connection pool defaults (25 open, 5 idle,
+	// 30-minute lifetime, 5-minute idle time).
+	MaxOpenConns       int `json:"maxOpenConns" validate:"min=0,max=1000"`
+	MaxIdleConns       int `json:"maxIdleConns" validate:"min=0,max=1000"`
+	ConnMaxLifetimeSec int `json:"connMaxLifetimeSeconds" validate:"min=0,max=86400"`
+	ConnMaxIdleSec     int `json:"connMaxIdleSeconds" validate:"min=0,max=86400"`
 }
 
 type Approval struct {
@@ -411,7 +474,7 @@ type Upstream struct {
 	CertFile  string       `json:"certFile" validate:"excluded_if=Transport stdio"`
 	KeyFile   string       `json:"keyFile" validate:"excluded_if=Transport stdio"`
 	Timeout   int          `json:"timeoutSeconds" validate:"min=0,max=300,excluded_if=Transport stdio"`
-	Transport string       `json:"transport" validate:"oneof=stdio http"`
+	Transport string       `json:"transport" validate:"oneof=stdio http openapi"`
 	Endpoint  string       `json:"endpoint" validate:"required_unless=Transport stdio,excluded_if=Transport stdio"`
 	Secret    SecretString `json:"secret"`
 	SecretRef string       `json:"secretRef"`
@@ -420,6 +483,9 @@ type Upstream struct {
 	Args      []string     `json:"args"`
 	PassEnv   []string     `json:"passEnv"`
 	Sandbox   *Sandbox     `json:"sandbox" validate:"excluded_unless=Transport stdio"`
+	// OpenAPI serves declared REST operations as tools (transport openapi;
+	// endpoint is the API's base URL).
+	OpenAPI *OpenAPI `json:"openapi" validate:"required_if=Transport openapi,excluded_unless=Transport openapi"`
 	// In-flight call slots, pin re-check interval (negative
 	// checks every call) and the largest HTTP response accepted.
 	MaxConcurrency     int             `json:"maxConcurrency" validate:"min=0,max=4096"`
@@ -436,7 +502,8 @@ type CircuitBreaker struct {
 	HalfOpenMaxCalls int `json:"halfOpenMaxCalls" validate:"min=0,max=100"`
 }
 
-// Sandbox isolates a local stdio MCP server.
+// Sandbox isolates a local stdio MCP server through a confinement helper
+// with Linux namespaces, seccomp and resource limits.
 type Sandbox struct {
 	Namespaces   bool     `json:"namespaces"`
 	Network      string   `json:"network" validate:"omitempty,oneof=none host"`
@@ -447,38 +514,62 @@ type Sandbox struct {
 	WorkDir      string   `json:"workDir"`
 }
 
-type Tool struct {
-	MaxItems     int               `json:"maxItems" validate:"min=0,max=10000"`
-	Projection   []string          `json:"projection"`
-	Aliases      []string          `json:"aliases"`
-	Keywords     []string          `json:"keywords"`
-	ContextArgs  map[string]string `json:"contextArgs"`
-	SchemaSHA256 string            `json:"schemaSha256" validate:"omitempty,len=64,hexadecimal"`
-	Approval     bool              `json:"approval"`
-	Impact       string            `json:"impact" validate:"required_if=Access write"`
+// OpenAPI exposes operations of an OpenAPI 3 document as virtual MCP tools.
+// Operations not listed are never served.
+type OpenAPI struct {
+	// SpecFile is the local document (YAML or JSON), relative to the config.
+	SpecFile string `json:"specFile" validate:"required"`
+	// SHA256 pins the document; airlock check warns when it is missing.
+	SHA256 string `json:"sha256" validate:"omitempty,len=64,hexadecimal"`
+	// AllowPrivateNetwork permits loopback and private addresses; link-local
+	// and cloud metadata addresses are always refused.
+	AllowPrivateNetwork bool               `json:"allowPrivateNetwork"`
+	Operations          []OpenAPIOperation `json:"operations" validate:"required,min=1,max=512,dive"`
+}
+
+// OpenAPIOperation is one exposed operation.
+type OpenAPIOperation struct {
+	// ID is an operationId or "METHOD /path".
+	ID string `json:"id" validate:"required,max=512"`
+	// Name is the tool name (default the operationId).
+	Name string `json:"name" validate:"omitempty,max=64"`
+	// ReadOnly marks a GET or HEAD operation safe to serve as a read; the
+	// gateway refuses read calls to any other operation.
+	ReadOnly bool `json:"readOnly"`
+}
+
+// ToolSpec is what an explicit tool and an exposure rule both configure:
+// who may call, how the call is limited, shaped, previewed and checked.
+// Rules copy it unchanged onto every tool they expand to.
+type ToolSpec struct {
+	MaxItems    int               `json:"maxItems" validate:"min=0,max=10000"`
+	Projection  []string          `json:"projection"`
+	Aliases     []string          `json:"aliases"`
+	Keywords    []string          `json:"keywords"`
+	ContextArgs map[string]string `json:"contextArgs"`
+	Approval    bool              `json:"approval"`
 	// Scope namespace makes the call subject to the caller's namespace
 	// limits (account namespaces or oidc.groups.*.namespaces); upstream,
 	// the default, leaves resource limits to the downstream credential.
-	Scope        string         `json:"scope" validate:"omitempty,oneof=namespace upstream"`
-	Name         string         `json:"name" validate:"required"`
-	Description  string         `json:"description" validate:"required"`
-	Upstream     string         `json:"upstream" validate:"required"`
-	Tool         string         `json:"tool" validate:"required"`
-	Access       string         `json:"access" validate:"omitempty,oneof=deny read write destructive"`
-	Timeout      int            `json:"timeoutSeconds" validate:"min=0,max=300"`
-	Retries      int            `json:"retries" validate:"min=0,max=3"`
-	Concurrency  int            `json:"concurrency" validate:"min=0,max=128"`
-	Rate         int            `json:"ratePerSecond" validate:"min=0,max=1000"`
-	MaxBytes     int            `json:"maxBytes" validate:"min=0,max=1048576"`
-	MaxLines     int            `json:"maxLines" validate:"min=0,max=10000"`
-	CacheSeconds int            `json:"cacheSeconds" validate:"min=0,max=300"`
-	MaxTokens    int            `json:"maxTokens" validate:"min=0,max=1000000"`
-	RedactFields []string       `json:"redactFields"`
-	InputSchema  map[string]any `json:"inputSchema" validate:"required"`
-	Canonical    *Canonical     `json:"canonical"`
-	SecretRef    string         `json:"secretRef"`
-	Roles        []string       `json:"roles"`
-	Tenants      []string       `json:"tenants"`
+	Scope       string   `json:"scope" validate:"omitempty,oneof=namespace upstream"`
+	Roles       []string `json:"roles"`
+	Tenants     []string `json:"tenants"`
+	Timeout     int      `json:"timeoutSeconds" validate:"min=0,max=300"`
+	Retries     int      `json:"retries" validate:"min=0,max=3"`
+	Concurrency int      `json:"concurrency" validate:"min=0,max=128"`
+	Rate        int      `json:"ratePerSecond" validate:"min=0,max=1000"`
+	MaxBytes    int      `json:"maxBytes" validate:"min=0,max=1048576"`
+	MaxLines    int      `json:"maxLines" validate:"min=0,max=10000"`
+	// CacheSeconds reuses a read tool's identical result for this long
+	// (same caller, credential and arguments); 0 only merges in-flight calls.
+	CacheSeconds int        `json:"cacheSeconds" validate:"min=0,max=300"`
+	MaxTokens    int        `json:"maxTokens" validate:"min=0,max=1000000"`
+	RedactFields []string   `json:"redactFields"`
+	Canonical    *Canonical `json:"canonical"`
+	// SecretRef is leased per call and sent to an HTTP MCP backend, so one
+	// downstream can serve a read rule with a read-only token and a write
+	// rule with a write token.
+	SecretRef string `json:"secretRef"`
 	// MCP write tools: preview with dryRunTool (default: the tool itself)
 	// plus dryRunArgs; statusTool reports how an execution ended.
 	DryRunTool string         `json:"dryRunTool"`
@@ -490,6 +581,19 @@ type Tool struct {
 	// policy see them.
 	ParamLocks    map[string]any `json:"paramLocks"`
 	ParamLockMode string         `json:"paramLockMode" validate:"omitempty,oneof=reject override"`
+}
+
+// Tool exposes one downstream tool under a chosen name.
+type Tool struct {
+	Name         string         `json:"name" validate:"required"`
+	Description  string         `json:"description" validate:"required"`
+	Upstream     string         `json:"upstream" validate:"required"`
+	Tool         string         `json:"tool" validate:"required"`
+	Access       string         `json:"access" validate:"omitempty,oneof=deny read write destructive"`
+	Impact       string         `json:"impact" validate:"required_if=Access write"`
+	SchemaSHA256 string         `json:"schemaSha256" validate:"omitempty,len=64,hexadecimal"`
+	InputSchema  map[string]any `json:"inputSchema" validate:"required"`
+	ToolSpec
 	// Route is set on tools expanded from a rule with routeByArg.
 	Route *RouteByArg `json:"-"`
 }
@@ -503,13 +607,17 @@ type Canonical struct {
 	// RequiredLabels for promql/logql: a selector must match on at least one
 	// of them (default: namespace, service, job, app).
 	RequiredLabels []string `json:"requiredLabels" validate:"dive,required"`
-	AssetArg       string   `json:"assetArg"`
-	NamespaceArg   string   `json:"namespaceArg"`
-	NameArg        string   `json:"nameArg"`
-	Group          string   `json:"group"`
-	Version        string   `json:"version"`
-	Resource       string   `json:"resource" validate:"required_if=Kind k8s"`
-	Verb           string   `json:"verb" validate:"required_if=Kind k8s"`
+	// ReadOnlyCommands extends the strict Redis read-only whitelist (for
+	// example module read commands such as "JSON.GET"); everything not
+	// listed counts as a write.
+	ReadOnlyCommands []string `json:"readOnlyCommands" validate:"dive,required,max=64"`
+	AssetArg         string   `json:"assetArg"`
+	NamespaceArg     string   `json:"namespaceArg"`
+	NameArg          string   `json:"nameArg"`
+	Group            string   `json:"group"`
+	Version          string   `json:"version"`
+	Resource         string   `json:"resource" validate:"required_if=Kind k8s"`
+	Verb             string   `json:"verb" validate:"required_if=Kind k8s"`
 }
 
 // Resource exposes downstream MCP resources whose URIs match an allow-list.

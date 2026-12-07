@@ -138,13 +138,16 @@ import rego.v1
 decision := {"decision": "deny", "reasons": ["lockdown"], "obligations": {}}`}})
 	var diffs int
 	var mu sync.Mutex
-	engine.OnShadowDiff = func(context.Context, *broker.Call, broker.Decision, broker.Decision) { mu.Lock(); diffs++; mu.Unlock() }
+	engine.OnShadowDiff = func(ShadowDiff) { mu.Lock(); diffs++; mu.Unlock() }
+	defer engine.Close()
 	engine.SetShadow(strict)
 	read := func() broker.Decision {
 		d, _ := engine.Evaluate(t.Context(), call("k8s.list", broker.AccessRead, map[string]any{"namespace": "orders"}, nil))
 		return d
 	}
-	if read().Kind != broker.DecisionAllow || diffs != 1 {
+	decision := read()
+	engine.flushShadow()
+	if decision.Kind != broker.DecisionAllow || diffs != 1 {
 		t.Fatalf("shadow affected the decision or was not compared (diffs=%d)", diffs)
 	}
 	engine.SetShadow(nil)
@@ -206,13 +209,13 @@ func TestSignedBundleLoader(t *testing.T) {
 		t.Fatal(err)
 	}
 	served := signed.Bytes()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", `"r1"`)
 		_, _ = w.Write(served)
 	}))
 	defer server.Close()
 	engine := NewEngine(compile(t, Source{}))
-	loader := &Loader{Engine: engine, Tools: func() []string { return []string{"k8s.list"} }, BundleURL: server.URL, PublicKeyPEM: public, Logger: engine.Logger}
+	loader := &Loader{Engine: engine, Tools: func() []string { return []string{"k8s.list"} }, BundleURL: server.URL, PublicKeyPEM: public, Logger: engine.Logger, Client: server.Client()}
 	if err := loader.Load(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +255,7 @@ func TestMLDSABundleSignature(t *testing.T) {
 		t.Fatal(err)
 	}
 	serve := func(sig string) *httptest.Server {
-		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		return httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasSuffix(r.URL.Path, ".mldsa") {
 				if sig == "" {
 					http.NotFound(w, r)
@@ -266,7 +269,7 @@ func TestMLDSABundleSignature(t *testing.T) {
 	}
 	load := func(server *httptest.Server) (*Engine, error) {
 		engine := NewEngine(compile(t, Source{}))
-		loader := &Loader{Engine: engine, Tools: func() []string { return []string{"k8s.list"} }, BundleURL: server.URL + "/b.tar.gz", PublicKeyPEM: public, MLDSAPublicKey: pqPublic, Logger: engine.Logger}
+		loader := &Loader{Engine: engine, Tools: func() []string { return []string{"k8s.list"} }, BundleURL: server.URL + "/b.tar.gz", PublicKeyPEM: public, MLDSAPublicKey: pqPublic, Logger: engine.Logger, Client: server.Client()}
 		return engine, loader.Load(t.Context())
 	}
 	good := serve(signature)
@@ -337,7 +340,7 @@ func TestLocalChangeAppliesDespiteBundle304(t *testing.T) {
 	}
 	var notModified int
 	var mu sync.Mutex
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("If-None-Match") == `"r1"` {
 			mu.Lock()
 			notModified++
@@ -360,7 +363,7 @@ func TestLocalChangeAppliesDespiteBundle304(t *testing.T) {
 	}
 	writeLocal("package airlock.custom.local\nimport rego.v1\ndecision := {\"decision\": \"allow\", \"reasons\": [], \"obligations\": {}}\n")
 	engine := NewEngine(compile(t, Source{}))
-	loader := &Loader{Engine: engine, Tools: func() []string { return []string{"k8s.list"} }, Directory: localDir, BundleURL: server.URL, PublicKeyPEM: public, Logger: engine.Logger}
+	loader := &Loader{Engine: engine, Tools: func() []string { return []string{"k8s.list"} }, Directory: localDir, BundleURL: server.URL, PublicKeyPEM: public, Logger: engine.Logger, Client: server.Client()}
 	read := func() broker.Decision {
 		d, _ := engine.Evaluate(t.Context(), call("k8s.list", broker.AccessRead, map[string]any{"namespace": "orders"}, nil))
 		return d

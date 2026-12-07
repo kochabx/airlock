@@ -24,7 +24,7 @@ func (gw *Gateway) grantOptions(p broker.Principal) broker.GrantOptions {
 		return opts
 	}
 	envs := []string{gw.cfg.Environment}
-	envs = append(envs, gw.assetEnvs...)
+	envs = append(envs, gw.rt().calls.assetEnvs...)
 	var upstreams, suggested []string
 	namespaced := false
 	for _, b := range gw.rt().catalog.VisibleFor(p, broker.KindTool) {
@@ -71,7 +71,7 @@ func unique(values []string) []string {
 // configuration mentions (exports, routes, assets, paramLocks, OIDC groups).
 func (gw *Gateway) userOptions() ingress.UserOptions {
 	roles := slices.Clone(broker.StaffRoles)
-	envs := append([]string{gw.cfg.Environment}, gw.assetEnvs...)
+	envs := append([]string{gw.cfg.Environment}, gw.rt().calls.assetEnvs...)
 	var namespaces []string
 	for _, b := range gw.rt().catalog.All(broker.KindTool) {
 		roles = append(roles, b.Roles...)

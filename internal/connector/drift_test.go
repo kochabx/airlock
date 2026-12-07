@@ -1,6 +1,7 @@
 package connector
 
 import (
+	"airlock/internal/broker"
 	"context"
 	"errors"
 	"sync"
@@ -10,7 +11,7 @@ import (
 
 func TestAdoptDriftPausesOnlyOnMatchingPin(t *testing.T) {
 	store := &MemoryDrift{}
-	_ = store.Report(t.Context(), DriftMark{Upstream: "k8s", Tool: "pods_get", Expected: "v1", Actual: "evil"})
+	_ = store.Report(t.Context(), broker.DriftMark{Upstream: "k8s", Tool: "pods_get", Expected: "v1", Actual: "evil"})
 	source := NewMCP(Upstream{})
 	source.Name, source.Drift, source.SchemaPins = "k8s", store, map[string]string{"pods_get": "v1"}
 	if err := source.AdoptDrift(t.Context()); err != nil || !source.Paused() {
@@ -31,7 +32,7 @@ func TestAdoptDriftPausesOnlyOnMatchingPin(t *testing.T) {
 // replica adopting first must not erase the mark an old-pin replica needs.
 func TestMixedPinReplicasKeepSharedMarks(t *testing.T) {
 	store := &MemoryDrift{}
-	_ = store.Report(t.Context(), DriftMark{Upstream: "k8s", Tool: "pods_get", Expected: "v1", Actual: "evil"})
+	_ = store.Report(t.Context(), broker.DriftMark{Upstream: "k8s", Tool: "pods_get", Expected: "v1", Actual: "evil"})
 	upgraded := NewMCP(Upstream{})
 	upgraded.Name, upgraded.Drift, upgraded.SchemaPins = "k8s", store, map[string]string{"pods_get": "v2"}
 	if err := upgraded.AdoptDrift(t.Context()); err != nil || upgraded.Paused() {
@@ -51,7 +52,7 @@ type flakyDrift struct {
 	attempts int
 }
 
-func (f *flakyDrift) Report(ctx context.Context, mark DriftMark) error {
+func (f *flakyDrift) Report(ctx context.Context, mark broker.DriftMark) error {
 	f.mu.Lock()
 	f.attempts++
 	first := f.attempts == 1

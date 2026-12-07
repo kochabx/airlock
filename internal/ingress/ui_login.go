@@ -2,7 +2,6 @@ package ingress
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/base32"
 	"errors"
 	"net/http"
@@ -11,6 +10,7 @@ import (
 	"uuid"
 
 	"airlock/internal/broker"
+
 	"github.com/gin-gonic/gin"
 	"golang.org/x/time/rate"
 )
@@ -37,51 +37,31 @@ type (
 	}
 )
 
-// loginLimiter slows password and TOTP guessing per client address and
-// per username: a burst of 5, then one attempt every 12 seconds.
+// loginLimiter slows password and TOTP guessing per client address and per
+// username: a burst of loginBurst, then one attempt every loginEvery. With
+// shared counters the budget is enforced across replicas as loginBurst
+// attempts per loginWindow.
 type loginLimiter struct {
-	mu      sync.Mutex
-	buckets map[string]*rate.Limiter
-	swept   time.Time
+	local buckets
+	once  sync.Once
 }
 
 const (
-	loginBurst      = 5
-	loginEvery      = 12 * time.Second
-	loginMaxBuckets = 10000
+	loginBurst  = 5
+	loginEvery  = 12 * time.Second
+	loginWindow = time.Minute
 )
 
-// allow spends one attempt from every key's bucket. Only buckets that have
-// refilled completely are ever dropped, so flooding the table with fresh
-// keys cannot reset the budget of a key under attack; when the table stays
-// full, attempts for new keys are refused (fail closed).
-func (l *loginLimiter) allow(keys ...string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := time.Now()
-	if l.buckets == nil {
-		l.buckets, l.swept = map[string]*rate.Limiter{}, now
-	}
-	if len(l.buckets)+len(keys) > loginMaxBuckets || now.Sub(l.swept) > time.Hour {
-		for key, b := range l.buckets {
-			if b.TokensAt(now) >= loginBurst {
-				delete(l.buckets, key)
-			}
-		}
-		l.swept = now
+// allow spends one attempt from every key's budget.
+func (l *loginLimiter) allow(ctx context.Context, shared broker.Counter, keys ...string) bool {
+	if shared == nil {
+		l.once.Do(func() { l.local.every, l.local.burst = rate.Every(loginEvery), loginBurst })
+		return l.local.allow(keys...)
 	}
 	ok := true
 	for _, key := range keys {
-		b, found := l.buckets[key]
-		if !found {
-			if len(l.buckets) >= loginMaxBuckets {
-				ok = false
-				continue
-			}
-			b = rate.NewLimiter(rate.Every(loginEvery), loginBurst)
-			l.buckets[key] = b
-		}
-		ok = b.AllowN(now, 1) && ok
+		n, err := shared.Incr(ctx, "login:"+key, loginWindow)
+		ok = ok && err == nil && n <= loginBurst
 	}
 	return ok
 }
@@ -111,18 +91,12 @@ func bindJSON(c *gin.Context, body any) bool {
 	return true
 }
 
-func (a *UIAuth) setupOpen() bool {
-	a.setupMu.Lock()
-	defer a.setupMu.Unlock()
-	return a.SetupToken != "" && !a.setupOff
-}
-
 // setup creates the first administrator with the one-time token from the
 // gateway log, then continues as a pending session that enrolls TOTP.
 func (a *UIAuth) setup(c *gin.Context) {
 	ctx := c.Request.Context()
-	need, err := a.Accounts.NeedsSetup(ctx)
-	if !a.setupOpen() || err != nil || !need {
+	need, err := a.Bootstrap.NeedsSetup(ctx)
+	if err != nil || !need {
 		problem(c, http.StatusNotFound, "not_found", "airlock is already initialized")
 		return
 	}
@@ -130,11 +104,11 @@ func (a *UIAuth) setup(c *gin.Context) {
 	if !bindJSON(c, &body) {
 		return
 	}
-	if !a.limiter.allow("setup:" + c.ClientIP()) {
+	if !a.limiter.allow(c.Request.Context(), a.SharedLimits, "setup:"+c.ClientIP()) {
 		problem(c, http.StatusTooManyRequests, "rate_limited", "too many attempts; wait a minute")
 		return
 	}
-	if subtle.ConstantTimeCompare([]byte(body.Token), []byte(a.SetupToken)) != 1 {
+	if ok, err := a.Bootstrap.CheckSetupToken(ctx, body.Token); err != nil || !ok {
 		a.audit(ctx, body.Username, "setup", broker.DecisionDeny, "setup_token_rejected")
 		problem(c, http.StatusForbidden, "setup_token_invalid", "setup token does not match the one in the gateway log")
 		return
@@ -147,7 +121,7 @@ func (a *UIAuth) setup(c *gin.Context) {
 		problem(c, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
 		return
 	}
-	u, err := a.Accounts.Bootstrap(ctx, body.Username, body.Password)
+	u, err := a.Bootstrap.Bootstrap(ctx, body.Username, body.Password)
 	if errors.Is(err, broker.ErrSetupDone) {
 		problem(c, http.StatusNotFound, "not_found", "airlock is already initialized")
 		return
@@ -157,11 +131,8 @@ func (a *UIAuth) setup(c *gin.Context) {
 		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
 		return
 	}
-	a.setupMu.Lock()
-	a.setupOff = true
-	a.setupMu.Unlock()
 	a.logger().Info("first administrator created", "user", u.Username)
-	if err := a.issue(c, u, methodPassword, stagePending, nil); err != nil {
+	if err := a.issue(c, u, methodPassword, stagePending, nil, time.Time{}); err != nil {
 		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
 		return
 	}
@@ -175,7 +146,7 @@ func (a *UIAuth) password(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	if !a.limiter.allow("ip:"+c.ClientIP(), "user:"+body.Username) {
+	if !a.limiter.allow(c.Request.Context(), a.SharedLimits, "ip:"+c.ClientIP(), "user:"+body.Username) {
 		problem(c, http.StatusTooManyRequests, "rate_limited", "too many attempts; wait a minute")
 		return
 	}
@@ -195,7 +166,7 @@ func (a *UIAuth) password(c *gin.Context) {
 		return
 	}
 	s := uiSession{Method: methodPassword}
-	if err := a.issue(c, u, methodPassword, stagePending, nil); err != nil {
+	if err := a.issue(c, u, methodPassword, stagePending, nil, time.Time{}); err != nil {
 		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
 		return
 	}
@@ -222,7 +193,7 @@ func (a *UIAuth) changePassword(c *gin.Context) {
 	switch {
 	case s.Stage == stagePending && next(s, u) == nextPassword:
 	case s.Stage == stageActive:
-		if !a.limiter.allow("user:" + u.Username) {
+		if !a.limiter.allow(c.Request.Context(), a.SharedLimits, "user:"+u.Username) {
 			problem(c, http.StatusTooManyRequests, "rate_limited", "too many attempts; wait a minute")
 			return
 		}
@@ -253,7 +224,7 @@ func (a *UIAuth) changePassword(c *gin.Context) {
 		return
 	}
 	// The generation changed: other sessions end, this one continues.
-	if err := a.issue(c, u, s.Method, s.Stage, nil); err != nil {
+	if err := a.issue(c, u, s.Method, s.Stage, nil, s.NotAfter); err != nil {
 		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
 		return
 	}
@@ -278,7 +249,7 @@ func (a *UIAuth) enroll(c *gin.Context) {
 	}
 	// Refuse before showing a key that could never be stored, so the user
 	// does not burn a code on a doomed enrollment.
-	if !a.Accounts.CanEnrollTOTP() {
+	if !a.Security.CanEnrollTOTP() {
 		problemTOTPUnavailable(c)
 		return
 	}
@@ -288,7 +259,7 @@ func (a *UIAuth) enroll(c *gin.Context) {
 		return
 	}
 	key := offer.Key
-	if err := a.issue(c, u, s.Method, stagePending, key); err != nil {
+	if err := a.issue(c, u, s.Method, stagePending, key, s.NotAfter); err != nil {
 		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
 		return
 	}
@@ -311,7 +282,7 @@ func (a *UIAuth) verifyTOTP(c *gin.Context) {
 	if !bindJSON(c, &body) {
 		return
 	}
-	if !a.limiter.allow("totp:" + u.Username) {
+	if !a.limiter.allow(c.Request.Context(), a.SharedLimits, "totp:"+u.Username) {
 		problem(c, http.StatusTooManyRequests, "rate_limited", "too many attempts; wait a minute")
 		return
 	}
@@ -342,7 +313,7 @@ func (a *UIAuth) verifyTOTP(c *gin.Context) {
 		return
 	}
 	if result == "totp_enrolled" {
-		if err := a.Accounts.EnrollTOTP(ctx, u.Username, s.Enroll); err != nil {
+		if err := a.Security.EnrollTOTP(ctx, u.Username, s.Enroll); err != nil {
 			if errors.Is(err, broker.ErrTOTPUnavailable) {
 				problemTOTPUnavailable(c)
 				return
@@ -351,7 +322,7 @@ func (a *UIAuth) verifyTOTP(c *gin.Context) {
 			return
 		}
 	}
-	if err := a.issue(c, u, s.Method, stageActive, nil); err != nil {
+	if err := a.issue(c, u, s.Method, stageActive, nil, s.NotAfter); err != nil {
 		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
 		return
 	}

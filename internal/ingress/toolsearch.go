@@ -96,8 +96,8 @@ func (s *Server) searchTools(ctx context.Context, request *mcp.CallToolRequest) 
 		Query string `json:"query"`
 		Limit int    `json:"limit"`
 	}
-	if err := json.Unmarshal(request.Params.Arguments, &in); err != nil || strings.TrimSpace(in.Query) == "" ||
-		utf8.RuneCountInString(in.Query) > 200 {
+	err := json.Unmarshal(request.Params.Arguments, &in, json.RejectUnknownMembers(true))
+	if err != nil || strings.TrimSpace(in.Query) == "" || utf8.RuneCountInString(in.Query) > 200 {
 		return toolError("gateway.search_tools needs a non-empty query")
 	}
 	limit := s.Search.MaxResults

@@ -1,30 +1,29 @@
 package session
 
 import (
+	"airlock/internal/broker"
 	"context"
 	"errors"
-	"github.com/redis/go-redis/v9"
 	"sync"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
 const (
-	maxActivated      = 128
-	activationTTL     = 30 * time.Minute
-	ArtifactTTL       = 5 * time.Minute
-	maxOwnerArtifacts = 8
-	// memory store bounds
+	maxActivated  = 128
+	activationTTL = 30 * time.Minute
+
+	// memory store bound on activation keys
 	maxActivationKeys = 1024
-	maxArtifacts      = 256
 )
 
-var errArtifactGone = errors.New("artifact expired or unavailable")
-
 // MemorySessions keeps session state in this process (one replica).
-type MemorySessions struct {
+type Memory struct {
 	mu        sync.Mutex
 	activated map[string]activationEntry
-	artifacts map[string]memoryArtifact
+	artifacts map[string]memoryArtifact // by owner + "\x00" + id
+	seq       uint64
 }
 
 type activationEntry struct {
@@ -34,10 +33,12 @@ type activationEntry struct {
 
 type memoryArtifact struct {
 	raw     []byte
+	owner   string
+	seq     uint64
 	expires time.Time
 }
 
-func (m *MemorySessions) Activated(_ context.Context, key string) (map[string]bool, error) {
+func (m *Memory) Activated(_ context.Context, key string) (map[string]bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e := m.activated[key]
@@ -52,7 +53,7 @@ func (m *MemorySessions) Activated(_ context.Context, key string) (map[string]bo
 	return out, nil
 }
 
-func (m *MemorySessions) Activate(_ context.Context, key string, names []string) error {
+func (m *Memory) Activate(_ context.Context, key string, names []string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.activated == nil {
@@ -81,7 +82,7 @@ func (m *MemorySessions) Activate(_ context.Context, key string, names []string)
 	return nil
 }
 
-func (m *MemorySessions) SaveArtifact(_ context.Context, id, _ string, raw []byte) error {
+func (m *Memory) SaveArtifact(_ context.Context, id, owner string, raw []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.artifacts == nil {
@@ -93,30 +94,53 @@ func (m *MemorySessions) SaveArtifact(_ context.Context, id, _ string, raw []byt
 			delete(m.artifacts, k)
 		}
 	}
-	if len(m.artifacts) >= maxArtifacts {
-		return errors.New("artifact capacity reached")
-	}
-	m.artifacts[id] = memoryArtifact{raw: raw, expires: now.Add(ArtifactTTL)}
+	m.seq++
+	m.artifacts[owner+"\x00"+id] = memoryArtifact{raw: raw, owner: owner, seq: m.seq, expires: now.Add(broker.ArtifactTTL)}
+	m.evictOldest(func(a memoryArtifact) bool { return a.owner == owner }, broker.MaxOwnerArtifacts)
+	m.evictOldest(func(memoryArtifact) bool { return true }, broker.MaxArtifacts)
 	return nil
 }
 
-func (m *MemorySessions) LoadArtifact(_ context.Context, id string) ([]byte, error) {
+// evictOldest drops the oldest artifacts matching keep until at most limit
+// remain. The store holds at most MaxArtifacts+1 entries, so a scan is cheap.
+func (m *Memory) evictOldest(match func(memoryArtifact) bool, limit int) {
+	for {
+		count, oldest, oldestSeq := 0, "", uint64(0)
+		for k, a := range m.artifacts {
+			if !match(a) {
+				continue
+			}
+			count++
+			if oldest == "" || a.seq < oldestSeq {
+				oldest, oldestSeq = k, a.seq
+			}
+		}
+		if count <= limit {
+			return
+		}
+		delete(m.artifacts, oldest)
+	}
+}
+
+func (m *Memory) LoadArtifact(_ context.Context, id, owner string) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	a, ok := m.artifacts[id]
+	a, ok := m.artifacts[owner+"\x00"+id]
 	if !ok || time.Now().After(a.expires) {
-		return nil, errArtifactGone
+		return nil, broker.ErrArtifactGone
 	}
 	return a.raw, nil
 }
 
 // RedisSessions shares session state across replicas.
-type RedisSessions struct {
+type Redis struct {
 	Client *redis.Client
+	// Prefix namespaces every key (the gateway passes "airlock:").
+	Prefix string
 }
 
-func (r RedisSessions) Activated(ctx context.Context, key string) (map[string]bool, error) {
-	names, err := r.Client.SMembers(ctx, key).Result()
+func (r Redis) Activated(ctx context.Context, key string) (map[string]bool, error) {
+	names, err := r.Client.SMembers(ctx, r.Prefix+key).Result()
 	if err != nil {
 		return nil, err
 	}
@@ -134,16 +158,27 @@ end
 redis.call('EXPIRE',KEYS[1],ARGV[#ARGV])
 return 1`)
 
-func (r RedisSessions) Activate(ctx context.Context, key string, names []string) error {
+func (r Redis) Activate(ctx context.Context, key string, names []string) error {
 	args := make([]any, 0, len(names)+2)
 	for _, name := range names {
 		args = append(args, name)
 	}
 	args = append(args, maxActivated, int(activationTTL.Seconds()))
-	return activateScript.Run(ctx, r.Client, []string{key}, args...).Err()
+	return activateScript.Run(ctx, r.Client, []string{r.Prefix + key}, args...).Err()
 }
 
-// saveArtifactScript bounds each owner to the newest maxOwnerArtifacts.
+// Artifact keys carry the owner as a Redis Cluster hash tag, so one owner's
+// data and index share a slot and saveArtifactScript stays atomic there.
+func (r Redis) artifactKey(owner, id string) string {
+	return r.Prefix + "artifact:{" + owner + "}:" + id
+}
+
+func (r Redis) ownerIndex(owner string) string { return r.Prefix + "artifacts:{" + owner + "}" }
+
+// globalIndex orders every artifact by save time for the store-wide bound.
+func (r Redis) globalIndex() string { return r.Prefix + "artifacts:all" }
+
+// saveArtifactScript bounds each owner to its newest MaxOwnerArtifacts.
 var saveArtifactScript = redis.NewScript(`
 redis.call('SET',KEYS[1],ARGV[1],'EX',ARGV[2])
 redis.call('RPUSH',KEYS[2],KEYS[1])
@@ -151,15 +186,43 @@ while redis.call('LLEN',KEYS[2]) > tonumber(ARGV[3]) do redis.call('DEL',redis.c
 redis.call('EXPIRE',KEYS[2],ARGV[2])
 return 1`)
 
-func (r RedisSessions) SaveArtifact(ctx context.Context, id, owner string, raw []byte) error {
-	return saveArtifactScript.Run(ctx, r.Client, []string{"airlock:artifact:" + id, owner + ":artifacts"},
-		raw, int(ArtifactTTL.Seconds()), maxOwnerArtifacts).Err()
+// trimGlobalScript records an artifact in the store-wide index, forgets
+// expired entries and returns the keys beyond the bound for deletion.
+var trimGlobalScript = redis.NewScript(`
+local now=tonumber(ARGV[2])
+redis.call('ZADD',KEYS[1],now,ARGV[1])
+redis.call('ZREMRANGEBYSCORE',KEYS[1],'-inf',now-tonumber(ARGV[3]))
+redis.call('PEXPIRE',KEYS[1],ARGV[3])
+local over=redis.call('ZCARD',KEYS[1])-tonumber(ARGV[4])
+if over<=0 then return {} end
+local evicted=redis.call('ZRANGE',KEYS[1],0,over-1)
+redis.call('ZREMRANGEBYRANK',KEYS[1],0,over-1)
+return evicted`)
+
+func (r Redis) SaveArtifact(ctx context.Context, id, owner string, raw []byte) error {
+	key, ttl := r.artifactKey(owner, id), int(broker.ArtifactTTL.Seconds())
+	if err := saveArtifactScript.Run(ctx, r.Client, []string{key, r.ownerIndex(owner)},
+		raw, ttl, broker.MaxOwnerArtifacts).Err(); err != nil {
+		return err
+	}
+	evicted, err := trimGlobalScript.Run(ctx, r.Client, []string{r.globalIndex()},
+		key, time.Now().UnixMilli(), broker.ArtifactTTL.Milliseconds(), broker.MaxArtifacts).StringSlice()
+	if err != nil {
+		return err
+	}
+	// Each evicted key lives in its owner's slot: delete them one by one.
+	for _, k := range evicted {
+		if err := r.Client.Del(ctx, k).Err(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func (r RedisSessions) LoadArtifact(ctx context.Context, id string) ([]byte, error) {
-	raw, err := r.Client.Get(ctx, "airlock:artifact:"+id).Bytes()
+func (r Redis) LoadArtifact(ctx context.Context, id, owner string) ([]byte, error) {
+	raw, err := r.Client.Get(ctx, r.artifactKey(owner, id)).Bytes()
 	if errors.Is(err, redis.Nil) {
-		return nil, errArtifactGone
+		return nil, broker.ErrArtifactGone
 	}
 	return raw, err
 }

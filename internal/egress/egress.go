@@ -7,12 +7,14 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/metric"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 
 	"airlock/internal/broker"
 )
@@ -46,14 +48,14 @@ type Limits struct {
 	Fields    []string
 }
 
-// Processor is the egress enforcement point. It implements broker.EgressProcessor.
+// Processor is the egress enforcement point. It implements EgressProcessor.
 var responseBytes, _ = otel.Meter("airlock/egress").Int64Histogram("airlock.egress.response.bytes")
 
 type Processor struct {
 	Observe bool
 	Limits  func(ctx context.Context, kind, name string) Limits
 	Hooks   []PostCallHook
-	Salts   SaltStore
+	Salts   broker.SaltStore
 	// Tuning adds operator rules and allowKeys (nil: built-ins only).
 	Tuning *Tuning
 }
@@ -133,19 +135,34 @@ func (p Processor) ScrubProgress(ctx context.Context, call *broker.Call, message
 		message = message[:cut]
 	}
 	// One line: progress is a status, not a log stream.
-	out, _ := budget(strings.Join(strings.Fields(sanitize(s.document(message))), " "), maxProgressMessage, 1)
+	out, _ := budget(strings.Join(strings.Fields(sanitize(s.document(sanitize(message)))), " "), maxProgressMessage, 1)
+	if len(detectInjection(out)) > 0 {
+		return "", false
+	}
 	return out, true
 }
 
+// mergeSignals returns the sorted union of two signal lists.
+func mergeSignals(a, b []string) []string {
+	if len(b) == 0 {
+		return a
+	}
+	out := slices.Concat(a, b)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.Result) (*broker.Result, error) {
+	// Structured data is encoded once, for the size metric and redaction.
+	var encoded string
+	var encodeErr error
+	if raw.Data != nil && (p.Observe || !raw.Trusted) {
+		encoded, encodeErr = jsonMarshal(raw.Data)
+	}
 	if p.Observe {
-		bytes := 0
+		bytes := len(encoded)
 		for _, part := range raw.Content {
 			bytes += len(part)
-		}
-		if raw.Data != nil {
-			encoded, _ := jsonMarshal(raw.Data)
-			bytes += len(encoded)
 		}
 		responseBytes.Record(ctx, int64(bytes), metric.WithAttributes(attribute.String("phase", "raw")))
 	}
@@ -178,27 +195,34 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 	sampled := false
 	parts := make([]string, 0, len(raw.Content)+1)
 	if raw.Data != nil {
-		if encoded, err := jsonMarshal(raw.Data); err == nil {
-			parts = append(parts, s.document(encoded))
+		// Structured data that cannot be encoded is withheld, never passed
+		// on unredacted or silently dropped.
+		if encodeErr != nil {
+			return nil, broker.Reject(broker.OutcomeDownstreamError, "tool response could not be encoded for redaction")
 		}
+		parts = append(parts, s.document(sanitize(encoded)))
 	}
 	for _, text := range raw.Content {
 		var cut bool
 		if text, cut = headTail(text, window); cut {
 			sampled = true
 		}
-		if structured(text) {
-			parts = append(parts, s.document(text))
-			continue
-		}
-		stream := NewStream(s.document)
-		out := stream.Write(text)
-		parts = append(parts, out+stream.Close())
+		// Control characters go first: an ANSI sequence or zero-width
+		// character inside a secret would otherwise split it into pieces
+		// no detector matches. Each part is redacted whole, so a PEM block
+		// or a multi-line token never straddles a chunk boundary.
+		parts = append(parts, s.document(sanitize(text)))
 	}
 	data := sanitize(strings.Join(parts, "\n"))
 	// Scan before the budget cuts anything, so an instruction cannot hide
 	// in the part the caller does not see.
 	signals := detectInjection(data)
+	data, truncated := budget(data, maxBytes, maxLines)
+	if truncated {
+		// The budget may lift error lines out of a middle section the first
+		// scan skipped on very large output; scan what is actually shown.
+		signals = mergeSignals(signals, detectInjection(data))
+	}
 	if len(signals) > 0 {
 		call.Injection = signals
 		if o.BlockPromptInjection {
@@ -209,7 +233,6 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 			}
 		}
 	}
-	data, truncated := budget(data, maxBytes, maxLines)
 	truncated = truncated || sampled
 	// The envelope the model sees stays small: counters and flags appear
 	// only when they say something; token estimates and injection signal
@@ -235,7 +258,10 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 			return nil, broker.Reject(broker.OutcomeHookRejected, "plugin withheld tool response")
 		}
 	}
-	text, _ := jsonMarshal(envelope)
+	text, err := jsonMarshal(envelope)
+	if err != nil {
+		return nil, broker.Reject(broker.OutcomeDownstreamError, "tool response could not be encoded")
+	}
 	if p.Observe {
 		responseBytes.Record(ctx, int64(len(text)), metric.WithAttributes(attribute.String("phase", "returned")))
 	}
@@ -287,19 +313,9 @@ func headTail(text string, window int) (string, bool) {
 	) + " bytes omitted before redaction] ...\n" + tail, true
 }
 
-// structured reports whether text is a whole JSON or YAML document, which is
-// redacted in one piece rather than streamed.
-func structured(text string) bool {
-	trimmed := strings.TrimSpace(text)
-	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
-		var decoded any
-		return jsonUnmarshal(trimmed, &decoded) == nil
-	}
-	return looksLikeYAML(trimmed)
-}
-
-// Stream redacts text that arrives in chunks. It holds back up to Overlap
-// bytes, cutting only at whitespace, so no secret is split between chunks.
+// Stream redacts text that arrives in chunks. It holds back at least
+// Overlap bytes and cuts only at a line break (else whitespace), never
+// inside an open PEM block, so no secret is split between chunks.
 type Stream struct {
 	redact  func(string) string
 	pending string
@@ -307,24 +323,53 @@ type Stream struct {
 
 func NewStream(redact func(string) string) *Stream { return &Stream{redact: redact} }
 
+// maxStreamHold bounds how much a Stream holds back looking for a safe cut.
+const maxStreamHold = 64 * Overlap
+
 // Write returns the redacted text that is safe to emit so far.
 func (s *Stream) Write(chunk string) string {
-	s.pending += chunk
+	s.pending += sanitize(chunk)
 	if len(s.pending) <= Overlap {
 		return ""
 	}
 	limit := len(s.pending) - Overlap
-	cut := strings.LastIndexFunc(s.pending[:limit], unicode.IsSpace)
+	// Never cut inside a PEM block: when the last block that starts before
+	// the cut point ends after it (or not yet), cut before the block.
+	if begin := strings.LastIndex(s.pending[:limit], "-----BEGIN "); begin >= 0 && pemEnd(s.pending, begin) > limit {
+		limit = begin
+	}
+	cut := strings.LastIndexByte(s.pending[:limit], '\n')
 	if cut <= 0 {
-		// No safe boundary yet; hold the data unless it grows unbounded.
-		if len(s.pending) < 64*Overlap {
+		cut = strings.LastIndexFunc(s.pending[:limit], unicode.IsSpace)
+	}
+	if cut <= 0 {
+		// No safe boundary yet; hold the data unless it grows unbounded,
+		// then redact everything held as one piece rather than split it.
+		if len(s.pending) < maxStreamHold {
 			return ""
 		}
-		cut = limit
+		out := s.redact(s.pending)
+		s.pending = ""
+		return out
 	}
 	out := s.redact(s.pending[:cut+1])
 	s.pending = s.pending[cut+1:]
 	return out
+}
+
+// pemEnd returns the offset just past the END line of the PEM block that
+// starts at begin, or len(text)+1 when the block has not ended yet.
+func pemEnd(text string, begin int) int {
+	end := strings.Index(text[begin:], "-----END ")
+	if end < 0 {
+		return len(text) + 1
+	}
+	end += begin + len("-----END ")
+	closing := strings.Index(text[end:], "-----")
+	if closing < 0 {
+		return len(text) + 1
+	}
+	return end + closing + len("-----")
 }
 
 // Close redacts and returns whatever is still held back.
@@ -345,16 +390,18 @@ func Middleware(egress broker.EgressProcessor) broker.Middleware {
 			// caller only through the same redaction, and not at all when
 			// the processor cannot scrub them.
 			if sink := broker.ProgressSink(ctx); sink != nil {
-				if scrub, ok := egress.(progressScrubber); ok {
-					ctx = broker.WithProgress(ctx, func(p broker.Progress) {
-						message, ok := scrub.ScrubProgress(ctx, call, p.Message)
-						if !ok {
-							return
-						}
-						p.Message = message
-						sink(p)
-					})
-				}
+				scrub, ok := egress.(progressScrubber)
+				ctx = broker.WithProgress(ctx, func(p broker.Progress) {
+					if !ok {
+						return // fail closed: unscrubbable progress is dropped
+					}
+					message, keep := scrub.ScrubProgress(ctx, call, p.Message)
+					if !keep {
+						return
+					}
+					p.Message = message
+					sink(p)
+				})
 			}
 			result, err := next(ctx, call)
 			if err != nil {

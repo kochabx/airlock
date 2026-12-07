@@ -4,7 +4,7 @@
 
 ## Headless API
 
-审批方用独立的审批人凭据（Bearer、mTLS 或带 `approver` 角色的 OIDC）调用：
+审批方用独立的审批人凭据调用：控制台签发的 API Token（`alk_…`），或带 `approver` 角色的 OIDC access token；浏览器里的控制台则使用会话 Cookie。服务账户只能调用 `/mcp`，不能审批。所有请求体都是严格 JSON，多出的字段会以 `invalid_request` 拒绝；错误统一为 `{"error","message"}`。
 
 先按 [生产指南](kubernetes/README.md) 端口转发到管理端，准备可信 CA 和独立审批账号。令牌通过密码管理器注入 `REVIEWER_TOKEN`，TOTP 使用当前真实值：
 
@@ -22,6 +22,15 @@ curl --fail-with-body --cacert "$CA_FILE" -X POST \
 
 没有实际 Dry-Run 能力的工具不会凭空产生预演结果。默认 `autoExecute: false` 时，批准后由 Agent 调用 `gateway.execute_plan`。执行状态不明不能盲目重试，先核对实际资源再按运维流程解决。
 
+其他动作（请求体见 OpenAPI）：
+
+| 动作 | 接口 | 角色 |
+|---|---|---|
+| 拒绝 | `POST /approvals/{id}/reject`，可选 `{"reason"}` | approver |
+| 紧急放行 | `POST /approvals/{id}/break-glass`，`{"reason","totp"}` | break-glass，非请求者 |
+| 对账 | `POST /approvals/{id}/resolve`，`{"state":"succeeded"\|"failed","executionId"}` | approver，非请求者 |
+| 工具审核 | `GET /exports?state=pending`，`POST /exports/{id}/approve`、`/reject`，批量 `POST /exports/approve` `{"ids","totp"}` | approver |
+
 ## CLI
 
 ```bash
@@ -30,6 +39,9 @@ export AIRLOCK_URL=https://localhost:8081
 airlock approval list --state planned --ca-file "$CA_FILE"
 airlock approval view "$PLAN_ID" --ca-file "$CA_FILE"
 airlock approval approve "$PLAN_ID" --totp "$TOTP_CODE" --ca-file "$CA_FILE"
+airlock approval reject "$PLAN_ID" --ca-file "$CA_FILE"
+airlock approval break-glass "$PLAN_ID" --reason INC-42 --totp "$TOTP_CODE" --ca-file "$CA_FILE"
+airlock approval resolve "$PLAN_ID" --state succeeded --execution-id "$EXEC_ID" --ca-file "$CA_FILE"
 ```
 
 ## 可选 JIT 窗口

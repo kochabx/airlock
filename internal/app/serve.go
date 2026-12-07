@@ -1,7 +1,6 @@
 package app
 
 import (
-	"airlock/internal/storage"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -17,14 +16,17 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/broker"
 	"airlock/internal/controlplane"
 	"airlock/internal/ingress"
+	"airlock/internal/oauth"
 	"airlock/internal/plugin"
 	"airlock/internal/storage/accounts"
+	"airlock/internal/storage/auditstore"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -32,7 +34,9 @@ import (
 // OpenAudit builds the audit sink: a JSONL file (hash-chained when
 // configured), stderr, ClickHouse and syslog. Every sink must accept an
 // event for the write to count as successful.
-func OpenAudit(cfg controlplane.Config) (audit.Sink, func() error, error) {
+//
+// On error everything opened so far is closed and the closer is a no-op.
+func OpenAudit(cfg controlplane.Config) (_ audit.Sink, _ func() error, err error) {
 	var sinks audit.Sinks
 	var closers []io.Closer
 	closeAll := func() error {
@@ -42,18 +46,24 @@ func OpenAudit(cfg controlplane.Config) (audit.Sink, func() error, error) {
 		}
 		return errors.Join(errs...)
 	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, closeAll())
+		}
+	}()
+	noop := func() error { return nil }
 	if cfg.Audit.File != "" {
 		if cfg.Audit.HashChain {
 			chain, file, err := audit.OpenChain(cfg.Audit.File)
 			if err != nil {
-				return nil, closeAll, err
+				return nil, noop, err
 			}
 			closers = append(closers, file)
 			sinks = append(sinks, chain)
 		} else {
 			file, err := os.OpenFile(cfg.Audit.File, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 			if err != nil {
-				return nil, closeAll, err
+				return nil, noop, err
 			}
 			closers = append(closers, file)
 			sinks = append(sinks, &audit.JSONL{Writer: file})
@@ -67,15 +77,19 @@ func OpenAudit(cfg controlplane.Config) (audit.Sink, func() error, error) {
 		if !c.Password.IsZero() {
 			var err error
 			if password, err = c.Password.Reveal(); err != nil {
-				return nil, closeAll, err
+				return nil, noop, err
 			}
 		}
-		sinks = append(sinks, audit.ClickHouse{URL: c.URL, Table: c.Table, User: c.User, Password: password})
+		sink, err := audit.NewClickHouse(c.URL, c.Table, c.User, password)
+		if err != nil {
+			return nil, noop, err
+		}
+		sinks = append(sinks, sink)
 	}
 	if cfg.Audit.Syslog != "" {
 		s, err := audit.DialSyslog(cfg.Audit.Syslog)
 		if err != nil {
-			return nil, closeAll, err
+			return nil, noop, err
 		}
 		closers = append(closers, s)
 		sinks = append(sinks, s)
@@ -169,9 +183,15 @@ func (a accountOIDC) Authenticate(ctx context.Context, token string, md map[stri
 		return broker.Principal{}, err
 	}
 	if a.users != nil {
-		u, err := a.users.Get(ctx, p.Subject)
-		if err == nil && (u.Kind == broker.AccountKindService || u.Disabled) ||
-			err != nil && !errors.Is(err, broker.ErrAccountNotFound) {
+		// Lookup sees deleted accounts too: a name once held by a service
+		// account, or deleted, is never reused by an OIDC token.
+		u, err := a.users.Lookup(ctx, p.Subject)
+		switch {
+		case errors.Is(err, broker.ErrAccountDeleted):
+			return broker.Principal{}, ingress.ErrUnauthenticated
+		case err == nil && (u.Kind == broker.AccountKindService || u.Disabled):
+			return broker.Principal{}, ingress.ErrUnauthenticated
+		case err != nil && !errors.Is(err, broker.ErrAccountNotFound):
 			return broker.Principal{}, ingress.ErrUnauthenticated
 		}
 	}
@@ -219,12 +239,16 @@ func RunHTTP(
 	server := gw.Server(logger)
 	h := ingress.HTTP{
 		Agent: agent, Reviewer: management, AdminAuth: management, Requester: management,
-		Accounts: gw.Accounts, UserOptions: gw.userOptions,
+		Directory: gw.Accounts, APITokens: gw.Accounts, Security: gw.Accounts, UserOptions: gw.userOptions,
 		Admin: adminAPI{gw}, Server: server.MCP, Plans: gw.Desk(), Audit: sink, Ready: gw.Ready, Logger: logger,
 		UI: opts.UI, AuditSearch: AuditSearcher(gw.AuditLog, cfg.Audit.File), TrustedProxies: cfg.TrustedProxies,
+		Registry: gw.RegistryFor,
 	}
 	if gw.TOTP != nil {
 		h.TOTP = gw.TOTP
+	}
+	if gw.store.Shared() {
+		h.SharedLimits = gw.store.Counter
 	}
 	if opts.UI {
 		logger.Info("management console enabled", "path", "/ui")
@@ -247,6 +271,27 @@ func RunHTTP(
 			server.Sync(gw.promptArguments)
 		}
 	}
+	if a := cfg.AuthorizationServer; a != nil {
+		if !opts.UI {
+			return errors.New("authorizationServer needs serve --ui: users sign in and consent in the console")
+		}
+		server, err := newOAuthServer(ctx, cfg, gw, sink, logger)
+		if err != nil {
+			return err
+		}
+		h.OAuth, h.OAuthConsoleURL = server, a.ConsoleURL
+		// Access tokens are tried first: they have their own shape and
+		// never reach the other authenticators.
+		h.Agent = ingress.Chain{server, agent}
+		h.Resource = &ingress.ProtectedResource{
+			Resource:             server.Resource(),
+			AuthorizationServers: []string{server.Metadata()["issuer"].(string)},
+			Scopes:               []string{oauth.Scope},
+			BearerMethods:        []string{"header"},
+			ResourceName:         "airlock",
+		}
+		logger.Info("built-in OAuth authorization server enabled", "issuer", a.Issuer, "resource", server.Resource())
+	}
 	if o := cfg.OIDC; o != nil && o.Resource != "" {
 		h.Resource = &ingress.ProtectedResource{
 			Resource:             o.Resource,
@@ -257,6 +302,18 @@ func RunHTTP(
 	}
 	if h.AdminListen = cfg.AdminListen; h.AdminListen != "" {
 		logger.Info("management plane on a separate listener", "listen", cfg.Listen, "adminListen", cfg.AdminListen)
+	}
+	if a2aGW, err := newA2AGateway(ctx, cfg, gw, sink, logger); err != nil {
+		return err
+	} else if a2aGW != nil {
+		h.A2A = a2aGW
+		logger.Info("modular A2A protocol gateway enabled")
+	}
+	if llmProxy, err := newLLMProxy(cfg, gw, sink, logger); err != nil {
+		return err
+	} else if llmProxy != nil {
+		h.LLM = llmProxy
+		logger.Info("modular LLM routing proxy enabled")
 	}
 	return h.Listen(ctx, cfg.Listen)
 }
@@ -271,7 +328,10 @@ func consoleAuth(
 	sink broker.AuditSink,
 	logger *slog.Logger,
 ) (*ingress.UIAuth, error) {
-	auth := &ingress.UIAuth{Accounts: gw.Accounts, TOTP: gw.TOTP, Audit: sink, Logger: logger, NewTOTP: newTOTP}
+	auth := &ingress.UIAuth{
+		Accounts: gw.Accounts, Bootstrap: gw.Accounts, Security: gw.Accounts,
+		TOTP: gw.TOTP, Audit: sink, Logger: logger, NewTOTP: newTOTP,
+		TrustedProxies: ingress.NewProxyTrust(cfg.TrustedProxies)}
 	if o := cfg.OIDC; o != nil && o.UI != nil {
 		auth.SSO = &ingress.SSO{
 			OIDC: newOIDC(o), ClientID: o.UI.ClientID, RedirectURL: o.UI.RedirectURL, Scopes: o.UI.Scopes,
@@ -293,22 +353,39 @@ func consoleAuth(
 		if auth.SessionKey, err = sessionKey(raw); err != nil {
 			return nil, fmt.Errorf("console.sessionKey: %w", err)
 		}
+	} else if gw.store != nil && gw.store.Shared() {
+		// Replicas behind one load balancer must read each other's cookies.
+		return nil, errors.New("storage.mode postgres with --ui needs console.sessionKey shared by every replica")
 	} else {
 		auth.SessionKey = make([]byte, 32)
 		_, _ = rand.Read(auth.SessionKey)
 		logger.Warn("console sessions use a random per-process key; set console.sessionKey when running several replicas")
+	}
+	if gw.store != nil && gw.store.Shared() {
+		auth.SharedLimits = gw.store.Counter
 	}
 	need, err := gw.Accounts.NeedsSetup(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if need {
-		auth.SetupToken = ingress.NewSetupToken()
-		logger.Warn("airlock has no administrator yet: open /ui/ and enter this one-time setup token",
-			"setupToken", auth.SetupToken)
+		token := ingress.NewSetupToken()
+		issued, err := gw.Accounts.IssueSetupToken(ctx, token, setupTokenTTL)
+		switch {
+		case err != nil:
+			return nil, fmt.Errorf("setup token: %w", err)
+		case issued:
+			logger.Warn("airlock has no administrator yet: open /ui/ and enter this one-time setup token",
+				"setupToken", token)
+		default:
+			logger.Warn("airlock has no administrator yet: use the setup token another replica logged")
+		}
 	}
 	return auth, nil
 }
+
+// setupTokenTTL bounds how long a first-run setup token works.
+const setupTokenTTL = 24 * time.Hour
 
 // newTOTP makes a key for an enrolling user and the QR code of its
 // otpauth:// URI.
@@ -391,13 +468,13 @@ func (a adminAPI) Snapshot(context.Context) map[string]any {
 // AuditSearcher backs GET /admin/audit, returning the newest matches
 // (oldest first) from the database audit log, or else from the local JSONL
 // audit file. With neither it reports the log as unsearchable.
-func AuditSearcher(store *storage.AuditStore, file string) func(context.Context, ingress.AuditQuery) ([]any, error) {
-	return func(ctx context.Context, q ingress.AuditQuery) ([]any, error) {
-		query := audit.Query{
+func AuditSearcher(store *auditstore.Store, file string) func(context.Context, ingress.AuditQuery) ([]broker.AuditEvent, error) {
+	return func(ctx context.Context, q ingress.AuditQuery) ([]broker.AuditEvent, error) {
+		query := broker.AuditQuery{
 			TraceID: q.TraceID, Tool: q.Tool, Subject: q.Subject, Outcome: q.Outcome, PlanID: q.PlanID,
 			Limit: max(q.Limit, 1),
 		}
-		var events []audit.Event
+		var events []broker.AuditEvent
 		switch {
 		case store != nil:
 			var err error
@@ -420,11 +497,7 @@ func AuditSearcher(store *storage.AuditStore, file string) func(context.Context,
 		default:
 			return nil, ingress.ErrAuditUnsearchable
 		}
-		out := make([]any, len(events))
-		for i, e := range events {
-			out[i] = e
-		}
-		return out, nil
+		return events, nil
 	}
 }
 
@@ -471,6 +544,14 @@ func Serve(ctx context.Context, path string, logger *slog.Logger, opts ServeOpti
 	if err != nil {
 		return err
 	}
+	// Telemetry flushes on every exit path, including a failed start below.
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+		defer cancel()
+		if err := shutdown(ctx); err != nil {
+			logger.Warn("telemetry shutdown failed", "error", err)
+		}
+	}()
 	if cfg.Metrics != nil {
 		stop, err := serveMetrics(ctx, cfg.Metrics, metricsHandler, logger)
 		if err != nil {
@@ -478,13 +559,6 @@ func Serve(ctx context.Context, path string, logger *slog.Logger, opts ServeOpti
 		}
 		defer stop()
 	}
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
-		defer cancel()
-		if err := shutdown(ctx); err != nil {
-			logger.Warn("telemetry shutdown failed")
-		}
-	}()
 	sink, closeAudit, err := OpenAudit(cfg)
 	if err != nil {
 		return err

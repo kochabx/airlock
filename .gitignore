@@ -14,3 +14,8 @@ forensics.jsonl
 
 # Per-site production configuration and credentials
 /.local/
+bench-e2e.md
+
+# Console build output (make ui-build); the placeholder keeps go:embed valid.
+/internal/ingress/ui/dist/*
+!/internal/ingress/ui/dist/.gitkeep

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"airlock/internal/broker"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -55,16 +56,7 @@ func approvalCommand() *cobra.Command {
 				return err
 			}
 			var body struct {
-				Plans []struct {
-					ID        string    `json:"ID"`
-					State     string    `json:"State"`
-					Tool      string    `json:"Tool"`
-					Owner     string    `json:"Owner"`
-					Impact    string    `json:"Impact"`
-					Quorum    int       `json:"Quorum"`
-					Approvals []any     `json:"Approvals"`
-					Expires   time.Time `json:"Expires"`
-				} `json:"plans"`
+				Plans []broker.PlanView `json:"plans"`
 			}
 			if err := json.Unmarshal(raw, &body); err != nil {
 				return err
@@ -144,7 +136,7 @@ func approvalCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			body := map[string]string{"state": resolveState}
 			if executionID != "" {
-				body["execution_id"] = executionID
+				body["executionId"] = executionID
 			}
 			if _, err := call(cmd, http.MethodPost, "/approvals/"+url.PathEscape(args[0])+"/resolve", body); err != nil {
 				return err

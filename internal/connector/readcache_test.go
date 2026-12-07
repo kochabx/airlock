@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -203,4 +204,22 @@ func TestReadCacheKeepsDownstreamTime(t *testing.T) {
 			t.Fatalf("failed read downstream time %d, err %v", failed.DownstreamMS, err)
 		}
 	})
+}
+
+func TestReadCacheByteBudget(t *testing.T) {
+	c := &ReadCache{MaxBytes: 100}
+	big := strings.Repeat("x", 40)
+	for i := range 5 {
+		c.put(fmt.Sprint(i), &broker.Result{Content: []string{big}}, time.Now().Add(time.Duration(i+1)*time.Minute))
+	}
+	if c.bytes > 100 || len(c.entries) != 2 {
+		t.Fatalf("budget not kept: %d bytes in %d entries", c.bytes, len(c.entries))
+	}
+	if _, ok := c.get("4", time.Now()); !ok {
+		t.Fatal("newest entry evicted")
+	}
+	c.put("huge", &broker.Result{Content: []string{strings.Repeat("x", 200)}}, time.Now().Add(time.Hour))
+	if _, ok := c.entries["huge"]; ok {
+		t.Fatal("an entry over the whole budget was cached")
+	}
 }

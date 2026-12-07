@@ -6,11 +6,10 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"reflect"
 	"time"
 
-	"airlock/internal/approval"
 	"airlock/internal/broker"
+	"airlock/internal/broker/plans"
 	"airlock/internal/connector"
 	"airlock/internal/controlplane"
 	"airlock/internal/egress"
@@ -34,27 +33,15 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 	if err != nil {
 		return nil, err
 	}
-	// Composites reload; every other agent setting shapes the server built at start.
-	nextAgent, currentAgent := next.Agent, gw.cfg.Agent
-	nextAgent.Calls.Composites, currentAgent.Calls.Composites = nil, nil
-	if !reflect.DeepEqual(nextAgent, currentAgent) {
-		return nil, errors.New("agent settings other than calls.composites require a restart")
+	if err := controlplane.CheckReload(*gw.rt().config, next); err != nil {
+		return nil, err
 	}
-	if !reflect.DeepEqual(next.Plugins, gw.cfg.Plugins) {
-		return nil, errors.New("plugin changes require a restart")
-	}
-	if !reflect.DeepEqual(next.Secrets, gw.cfg.Secrets) || !reflect.DeepEqual(next.OIDC, gw.cfg.OIDC) {
-		return nil, errors.New("credential provider or OIDC changes require a restart")
-	}
-	if !reflect.DeepEqual(next.Approval.AlwaysReviewSubjects, gw.cfg.Approval.AlwaysReviewSubjects) ||
-		next.Approval.ReviewURL != gw.cfg.Approval.ReviewURL || next.Approval.AutoExecute != gw.cfg.Approval.AutoExecute {
-		return nil, errors.New("approval workflow changes require a restart")
-	}
+	var revision string
 	if len(next.Rules) > 0 {
 		if gw.ToolReviews == nil {
 			return nil, errors.New("adding exposure rules to a memory-store gateway requires a restart")
 		}
-		if err := gw.expandFromStore(ctx, &next); err != nil {
+		if revision, err = gw.expandFromStore(ctx, &next); err != nil {
 			return nil, err
 		}
 	}
@@ -62,11 +49,15 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 	if err != nil {
 		return nil, err
 	}
+	calls, err := gw.newControls(applied)
+	if err != nil {
+		return nil, err
+	}
 	rt, err := gw.build(ctx, applied, gw.plugins, gw.rt())
 	if err != nil {
 		return nil, err
 	}
-	rt.config = &next
+	rt.config, rt.calls, rt.revision = &next, calls, revision
 	return &controlplane.Snapshot[*runtime]{Value: rt, Version: rt.catalog.Version(), Loaded: time.Now()}, nil
 }
 
@@ -93,10 +84,7 @@ func (gw *Gateway) pinRuntime(next broker.Handler) broker.Handler {
 
 func (gw *Gateway) cacheReads(next broker.Handler) broker.Handler {
 	return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
-		if result, ok := broker.ReadResult(ctx, call); ok {
-			return result, nil
-		}
-		return gw.callRuntime(ctx).readCache.Middleware()(next)(ctx, call)
+		return gw.callRuntime(ctx).readCache.Do(ctx, call, next)
 	}
 }
 
@@ -179,18 +167,14 @@ func (gw *Gateway) terminal(ctx context.Context, call *broker.Call) (*broker.Res
 	rt := gw.callRuntime(ctx)
 	err := gw.withLease(ctx, call, func(lease broker.SecretLease) error {
 		var err error
-		if call.Executing {
-			w, ok := rt.writers[call.Binding.Connector]
-			if !ok {
-				return broker.Reject(broker.OutcomeRejected, "backend cannot execute writes")
-			}
-			result, err = w.Execute(ctx, call, lease)
-		} else {
-			r, ok := rt.readers[call.Binding.Connector]
-			if !ok {
-				return broker.Reject(broker.OutcomeRejected, "backend cannot serve reads")
-			}
-			result, err = r.Invoke(ctx, call, lease)
+		source, ok := rt.downstreams[call.Binding.Connector]
+		switch {
+		case !ok:
+			return broker.Reject(broker.OutcomeRejected, "backend is not connected")
+		case call.Executing:
+			result, err = source.Execute(ctx, call, lease)
+		default:
+			result, err = source.Invoke(ctx, call, lease)
 		}
 		return err
 	})
@@ -201,7 +185,11 @@ func (gw *Gateway) terminal(ctx context.Context, call *broker.Call) (*broker.Res
 }
 
 func (gw *Gateway) dryRun(ctx context.Context, call *broker.Call) (string, error) {
-	runner, ok := gw.callRuntime(ctx).writers[call.Binding.Connector].(broker.DryRunner)
+	source, ok := gw.callRuntime(ctx).downstreams[call.Binding.Connector]
+	var runner broker.DryRunner
+	if ok {
+		runner, ok = any(source).(broker.DryRunner)
+	}
 	if !ok {
 		return "", errors.New("backend cannot preview changes")
 	}
@@ -216,7 +204,7 @@ func (gw *Gateway) dryRun(ctx context.Context, call *broker.Call) (string, error
 	}
 	// The preview comes from the downstream: redact it like any output
 	// before approvers or the agent see it.
-	result, err := gw.egress.Process(ctx, call, &broker.Result{Content: []string{preview}})
+	result, err := gw.callRuntime(ctx).calls.egress.Process(ctx, call, &broker.Result{Content: []string{preview}})
 	if err != nil {
 		return "", err
 	}
@@ -226,22 +214,15 @@ func (gw *Gateway) dryRun(ctx context.Context, call *broker.Call) (string, error
 }
 
 // status asks the connector that ran a plan how its execution ended.
-func (gw *Gateway) status(ctx context.Context, plan approval.Plan) (approval.State, error) {
+func (gw *Gateway) status(ctx context.Context, plan plans.Plan) (plans.State, error) {
 	rt := gw.rt()
-	if source, ok := rt.writers[plan.Connector].(*connector.MCP); ok {
-		b, found := rt.lookup(exports.KindTool, plan.Tool)
-		if !found || b.Meta.StatusTool == "" || plan.ExecutionID == "" {
-			return "", errors.New("execution status unavailable")
-		}
-		state, err := source.StatusVia(ctx, b.Meta.StatusTool, plan.ExecutionID)
-		return approval.State(state), err
-	}
-	checker, ok := rt.writers[plan.Connector].(broker.StatusChecker)
-	if !ok || plan.ExecutionID == "" {
+	source, ok := rt.downstreams[plan.Connector]
+	b, found := rt.lookup(exports.KindTool, plan.Tool)
+	if !ok || !found || b.Meta.StatusTool == "" || plan.ExecutionID == "" {
 		return "", errors.New("execution status unavailable")
 	}
-	state, err := checker.Status(ctx, plan.ExecutionID)
-	return approval.State(state), err
+	state, err := source.StatusVia(ctx, b.Meta.StatusTool, plan.ExecutionID)
+	return plans.State(state), err
 }
 
 func (gw *Gateway) promptArguments(b broker.BindingMeta) []*mcp.PromptArgument {

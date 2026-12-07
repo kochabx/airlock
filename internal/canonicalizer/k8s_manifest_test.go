@@ -3,6 +3,7 @@ package canonicalizer
 import (
 	"context"
 	"slices"
+	"strconv"
 	"testing"
 
 	"airlock/internal/broker"
@@ -76,5 +77,38 @@ func TestCanonicalizeManifest(t *testing.T) {
 	}
 	if _, err := (Canonicalizer{}).Canonicalize(context.Background(), &broker.Call{Args: map[string]any{}}, binding); err == nil {
 		t.Fatal("missing manifest argument accepted")
+	}
+}
+
+func TestManifestBypasses(t *testing.T) {
+	list := `{"apiVersion":"v1","kind":"List","items":[{"apiVersion":"v1","kind":"Pod","metadata":{"namespace":"kube-system"},"spec":{"hostPID":true}}]}`
+	facts, err := Manifest(list)
+	if err != nil || !facts.HostPID || !slices.Contains(facts.Kinds, "Pod") || !slices.Contains(facts.Namespaces, "kube-system") {
+		t.Fatalf("List items not expanded: %+v %v", facts, err)
+	}
+	multi := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  namespace: app\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: x\n"
+	if facts, _ := Manifest(multi); !facts.NamespaceMissing {
+		t.Fatal("second document without namespace not flagged")
+	}
+	patch := []any{
+		map[string]any{"op": "add", "path": "/spec/containers/0/securityContext/capabilities/add/0", "value": "SYS_ADMIN"},
+		map[string]any{"op": "remove", "path": "/spec/securityContext"},
+		map[string]any{"op": "copy", "from": "/spec/x", "path": "/spec/hostNetwork"},
+	}
+	facts, err = Manifest(patch)
+	if err != nil || !slices.Contains(facts.AddedCapabilities, "SYS_ADMIN") || !facts.HostNetwork ||
+		!slices.Contains(facts.ModifiedPaths, "spec.securityContext") {
+		t.Fatalf("JSON patch signals missed: %+v %v", facts, err)
+	}
+	big := map[string]any{}
+	for i := range maxPaths + 5 {
+		big[strconv.Itoa(i)] = i
+	}
+	if _, err := Manifest(map[string]any{"data": big}); err == nil {
+		t.Fatal("manifest beyond maxPaths accepted")
+	}
+	bomb := "a: &a [x,x,x,x,x,x,x,x,x,x]\nb: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a,*a]\nc: &c [*b,*b,*b,*b,*b,*b,*b,*b,*b,*b]\nd: &d [*c,*c,*c,*c,*c,*c,*c,*c,*c,*c]\ne: &e [*d,*d,*d,*d,*d,*d,*d,*d,*d,*d]\nf: [*e,*e,*e,*e,*e,*e,*e,*e,*e,*e]\n"
+	if _, err := Manifest(bomb); err == nil {
+		t.Fatal("alias bomb accepted")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/pingcap/tidb/pkg/parser"
 	"github.com/pingcap/tidb/pkg/parser/ast"
@@ -27,6 +28,10 @@ type SQLFacts struct {
 	ReadOnly      bool     `json:"readOnly"`
 }
 
+// sqlParsers reuses TiDB parsers, which are costly to build; a parser is
+// used by one goroutine at a time.
+var sqlParsers = sync.Pool{New: func() any { return parser.New() }}
+
 // SQL parses exactly one MySQL statement.
 func SQL(source string) (SQLFacts, error) { return SQLDialect(source, DialectMySQL) }
 
@@ -40,7 +45,9 @@ func SQLDialect(source, dialect string) (SQLFacts, error) {
 	default:
 		return facts, illegal("SQL dialect %q is not supported yet", dialect)
 	}
-	statements, _, err := parser.New().ParseSQL(source)
+	p := sqlParsers.Get().(*parser.Parser)
+	statements, _, err := p.ParseSQL(source)
+	sqlParsers.Put(p)
 	if err != nil {
 		return facts, illegal("SQL does not parse: %v", firstLine(err))
 	}
@@ -71,37 +78,89 @@ func SQLDialect(source, dialect string) (SQLFacts, error) {
 		facts.StatementType, facts.ReadOnly = "OTHER_READ", !s.Analyze
 	case *ast.SetStmt:
 		facts.StatementType = "SET"
+	case *ast.GrantStmt, *ast.GrantRoleStmt, *ast.GrantProxyStmt, *ast.RevokeStmt, *ast.RevokeRoleStmt,
+		*ast.CreateUserStmt, *ast.AlterUserStmt, *ast.DropUserStmt, *ast.SetPwdStmt,
+		*ast.SetRoleStmt, *ast.SetDefaultRoleStmt:
+		// Privilege changes are writes of the most dangerous kind.
+		facts.StatementType = "PRIVILEGE"
+	case *ast.PrepareStmt, *ast.ExecuteStmt, *ast.DeallocateStmt, *ast.CallStmt:
+		// Dynamic SQL and stored procedures hide the statement that runs.
+		facts.StatementType = "DYNAMIC"
+	case *ast.LoadDataStmt, *ast.ImportIntoStmt:
+		facts.StatementType = "INSERT"
+	case *ast.KillStmt, *ast.FlushStmt, *ast.ShutdownStmt, *ast.RestartStmt, *ast.AdminStmt:
+		facts.StatementType = "ADMIN"
 	default:
 		facts.StatementType = "OTHER"
 	}
 	// Only real table references count; CTE names, aliases and column
 	// qualifiers do not.
-	collector := &tableCollector{ctes: map[string]bool{}}
+	collector := &tableCollector{}
 	statement.Accept(collector)
 	for _, name := range collector.tables {
 		if !slices.Contains(facts.Tables, name) {
 			facts.Tables = append(facts.Tables, name)
 		}
 	}
+	// A locking read or INTO anywhere (CTE, subquery, derived table) makes
+	// the whole statement a write.
+	if collector.locking {
+		facts.ReadOnly = false
+	}
 	slices.Sort(facts.Tables)
 	return facts, nil
 }
 
 // tableCollector gathers schema-qualified table names, skipping names that
-// a WITH clause defines.
+// a WITH clause in scope defines. Scopes follow statements: a CTE name is
+// visible to later CTEs of its WITH and to the statement body, never
+// outside it, and a non-recursive CTE does not see itself.
 type tableCollector struct {
-	ctes   map[string]bool
-	tables []string
+	scopes  []map[string]bool
+	tables  []string
+	locking bool
+}
+
+func (c *tableCollector) cte(name string) bool {
+	for _, scope := range c.scopes {
+		if scope[name] {
+			return true
+		}
+	}
+	return false
+}
+
+func scoped(node ast.Node) bool {
+	switch node.(type) {
+	case *ast.SelectStmt, *ast.SetOprStmt, *ast.UpdateStmt, *ast.DeleteStmt, *ast.InsertStmt:
+		return true
+	}
+	return false
 }
 
 func (c *tableCollector) Enter(node ast.Node) (ast.Node, bool) {
+	if scoped(node) {
+		c.scopes = append(c.scopes, map[string]bool{})
+	}
 	switch n := node.(type) {
-	case *ast.WithClause:
-		for _, cte := range n.CTEs {
-			c.ctes[cte.Name.L] = true
+	case *ast.SelectStmt:
+		if !readOnlySelect(n) {
+			c.locking = true
 		}
+	case *ast.WithClause:
+		scope := c.scopes[len(c.scopes)-1]
+		for _, cte := range n.CTEs {
+			if n.IsRecursive || cte.IsRecursive {
+				scope[cte.Name.L] = true
+			}
+			if cte.Query != nil {
+				cte.Query.Accept(c)
+			}
+			scope[cte.Name.L] = true
+		}
+		return node, true
 	case *ast.TableName:
-		if n.Schema.L == "" && c.ctes[n.Name.L] {
+		if n.Schema.L == "" && c.cte(n.Name.L) {
 			break
 		}
 		name := n.Name.L
@@ -113,7 +172,12 @@ func (c *tableCollector) Enter(node ast.Node) (ast.Node, bool) {
 	return node, false
 }
 
-func (c *tableCollector) Leave(node ast.Node) (ast.Node, bool) { return node, true }
+func (c *tableCollector) Leave(node ast.Node) (ast.Node, bool) {
+	if scoped(node) && len(c.scopes) > 0 {
+		c.scopes = c.scopes[:len(c.scopes)-1]
+	}
+	return node, true
+}
 
 // readOnlySelect is false for locking reads and SELECT ... INTO OUTFILE.
 func readOnlySelect(s *ast.SelectStmt) bool {

@@ -8,6 +8,8 @@ package connector
 import (
 	"fmt"
 	"os"
+
+	"airlock/internal/broker"
 )
 
 // Server configures one downstream.
@@ -16,7 +18,7 @@ type Upstream struct {
 	// CertFile/KeyFile present a reloading client certificate (mTLS).
 	CertFile, KeyFile string
 	Timeout           int
-	Transport         string // stdio | http
+	Transport         string // stdio | http | openapi
 	Endpoint          string
 	SecretEnv         string
 	Header            string
@@ -24,6 +26,8 @@ type Upstream struct {
 	Args              []string
 	PassEnv           []string
 	Sandbox           *Sandbox
+	// OpenAPI configures transport openapi (Endpoint is the base URL).
+	OpenAPI *OpenAPI
 	// MCP backends: in-flight call slots (default 32), how long a pin check
 	// stays valid (default 30s; negative checks every call), and the largest
 	// HTTP response body accepted (default 16 MiB).
@@ -31,10 +35,10 @@ type Upstream struct {
 	SchemaCheckSeconds int
 	MaxResponseBytes   int64
 	// CircuitBreaker tunes fast-fail for an unhealthy MCP backend (nil uses defaults).
-	CircuitBreaker *BreakerSettings
+	CircuitBreaker *broker.BreakerSettings
 }
 
-// Sandbox isolates a local stdio MCP server.
+// Sandbox isolates a local stdio MCP server through the re-exec process helper.
 type Sandbox struct {
 	Namespaces   bool
 	Network      string

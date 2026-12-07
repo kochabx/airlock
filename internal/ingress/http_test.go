@@ -18,7 +18,10 @@ import (
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/broker"
+	"airlock/internal/broker/plans"
 	"airlock/internal/exports"
+	"airlock/internal/storage/planstore"
+
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -111,9 +114,9 @@ func TestPerPrincipalViewsAndIdentity(t *testing.T) {
 }
 
 func TestReviewEndpoints(t *testing.T) {
-	plans := approval.NewMemory()
-	create := func(quorum int) approval.Plan {
-		plan, err := plans.Create(t.Context(), approval.Plan{Owner: "agent", NeedsApproval: true, Quorum: quorum, Expires: time.Now().Add(time.Minute)})
+	ps := planstore.NewMemory()
+	create := func(quorum int) plans.Plan {
+		plan, err := ps.Create(t.Context(), plans.Plan{Owner: "agent", NeedsApproval: true, Quorum: quorum, Expires: time.Now().Add(time.Minute)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -125,7 +128,7 @@ func TestReviewEndpoints(t *testing.T) {
 		"bob":   {Subject: "bob", Roles: []string{"sre", "break-glass", broker.RoleApprover}},
 		"agent": {Subject: "agent"},
 	}
-	serve := HTTP{Agent: Tokens{"agent-token": {Subject: "agent"}}, Reviewer: reviewers, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil), Plans: approval.Desk{Store: plans}, Audit: &audit.JSONL{Writer: io.Discard}}.Handler()
+	serve := HTTP{Agent: Tokens{"agent-token": {Subject: "agent"}}, Reviewer: reviewers, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil), Plans: approval.Desk{Store: ps}, Audit: &audit.JSONL{Writer: io.Discard}}.Handler()
 	do := func(token, method, path, body string) int {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -154,7 +157,7 @@ func TestReviewEndpoints(t *testing.T) {
 			t.Errorf("%s %s as %s: got %d want %d", tc.method, tc.path, tc.token, got, tc.status)
 		}
 	}
-	if got, _ := plans.Get(t.Context(), plan.ID); got.State != approval.Approved || len(got.Approvals) != 2 {
+	if got, _ := ps.Get(t.Context(), plan.ID); got.State != plans.Approved || len(got.Approvals) != 2 {
 		t.Fatalf("quorum approval not saved: %+v", got)
 	}
 }

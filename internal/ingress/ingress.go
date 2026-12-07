@@ -4,7 +4,6 @@
 package ingress
 
 import (
-	"airlock/internal/storage/session"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -16,6 +15,7 @@ import (
 	"uuid"
 
 	"airlock/internal/broker"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -36,20 +36,27 @@ type Server struct {
 	plans          bool
 	// Search, when set before Sync, lists only some tools and adds the
 	// gateway.search_tools and gateway.call_tool meta tools.
-	optimization      optimizationState
-	index             searchIndex
+	optimization optimizationState
+	index        searchIndex
+	// ArtifactAuthorize re-checks an artifact read without side effects.
 	ArtifactAuthorize func(context.Context, *broker.Call) error
-	AuditMeta         func(context.Context, *broker.Call, *broker.Result) (*broker.Result, error)
-	CompositeEgress   func(context.Context, *broker.Call, *broker.Result) (*broker.Result, error)
-	SecurityVersion   func() string
+	// MetaGuard applies coarse quotas and the session call budget to the
+	// gateway's own meta tools (search, access requests, artifact reads).
+	MetaGuard       func(context.Context, *broker.Call) error
+	AuditMeta       func(context.Context, *broker.Call, *broker.Result) (*broker.Result, error)
+	CompositeEgress func(context.Context, *broker.Call, *broker.Result) (*broker.Result, error)
+	SecurityVersion func() string
 	// Sessions keeps activated tools and artifacts (memory by default).
-	Sessions SessionStore
+	Sessions broker.SessionStore
 	Search   *ToolSearch
 	// Access, when set before Sync, adds the JIT self-service tools.
 	Access *Access
 
 	mu    sync.Mutex
 	tools map[string]bool
+	// known is the tool set the last Sync published, read without s.mu on
+	// every call.
+	known atomic.Pointer[map[string]bool]
 	// registry collects the tools registered by the Sync in progress;
 	// listing is the immutable sorted snapshot the last Sync published.
 	registry  map[string]*mcp.Tool
@@ -76,7 +83,7 @@ func NewServer(
 		),
 		pipeline: pipeline, current: current, fallback: fallback, plans: executePlans,
 		tools: map[string]bool{}, resources: map[string]bool{}, prompts: map[string]bool{},
-		Sessions: &session.MemorySessions{},
+		Sessions: newSessions(),
 	}
 	s.Sync(nil)
 	s.MCP.AddReceivingMiddleware(s.middleware)
@@ -167,6 +174,7 @@ func (s *Server) Sync(arguments PromptArguments) {
 		)
 	}
 	s.tools = removeStale(s.tools, seen, func(names ...string) { s.MCP.RemoveTools(names...) })
+	s.known.Store(&s.tools)
 	s.publishListing()
 
 	seen = map[string]bool{}
@@ -225,13 +233,11 @@ func (s *Server) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 			}
 		}
 		if request, ok := req.(*mcp.CallToolRequest); ok && request.Params != nil {
-			s.mu.Lock()
-			known := s.tools[request.Params.Name]
-			s.mu.Unlock()
-			if !known {
+			if known := s.known.Load(); known == nil || !(*known)[request.Params.Name] {
 				// Unknown tools still reach the pipeline so they are denied and audited.
 				return s.callTool(ctx, request)
 			}
+			return next(ctx, method, req)
 		}
 		if request, ok := req.(*mcp.ListToolsRequest); ok && s.Search != nil {
 			return s.optimizedList(ctx, request)
@@ -239,6 +245,13 @@ func (s *Server) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 		result, err := next(ctx, method, req)
 		if err != nil {
 			return result, err
+		}
+		// Only listings are filtered per caller; other results pass as is,
+		// without loading the session's activations.
+		switch result.(type) {
+		case *mcp.ListToolsResult, *mcp.ListResourceTemplatesResult, *mcp.ListPromptsResult:
+		default:
+			return result, nil
 		}
 		view := s.current()
 		var active map[string]bool
@@ -295,17 +308,19 @@ func (s *Server) callToolInner(ctx context.Context, request *mcp.CallToolRequest
 	if request.Session != nil {
 		id = request.Session.ID()
 	}
+	name, raw := request.Params.Name, []byte(request.Params.Arguments)
+	if s.isMetaTool(name) && s.MetaGuard != nil {
+		call := s.newCall(request, id, broker.KindTool, name, nil)
+		call.Binding = broker.BindingMeta{Name: name, Access: broker.AccessRead}
+		if err := s.MetaGuard(ctx, call); err != nil {
+			return explainedError(broker.Explain(call, err)), nil
+		}
+	}
 	if result, ok := s.callAccess(ctx, request); ok {
 		return result, nil
 	}
-	name, raw := request.Params.Name, []byte(request.Params.Arguments)
 	if s.artifactsEnabled() && name == QueryArtifactTool {
 		return s.queryArtifact(ctx, request), nil
-	}
-	for _, plan := range s.compositePlans() {
-		if name == plan.Name {
-			return s.executeComposite(ctx, request, plan), nil
-		}
 	}
 	if s.Search != nil {
 		switch name {
@@ -316,6 +331,17 @@ func (s *Server) callToolInner(ctx context.Context, request *mcp.CallToolRequest
 			if name, raw, problem = unwrapCall(raw); problem != "" {
 				return toolError(problem), nil
 			}
+		}
+	}
+	for _, plan := range s.compositePlans() {
+		if name == plan.Name {
+			if request.Params.Name != name { // reached through gateway.call_tool
+				inner, params := *request, *request.Params
+				params.Name, params.Arguments = name, raw
+				inner.Params = &params
+				request = &inner
+			}
+			return s.executeComposite(ctx, request, plan), nil
 		}
 	}
 	call := s.newCall(request, id, broker.KindTool, name, raw)
@@ -339,8 +365,17 @@ func (s *Server) callToolInner(ctx context.Context, request *mcp.CallToolRequest
 		})
 	}
 	result, err := s.pipeline.Execute(ctx, call)
+	if trace := compositeTraceFrom(ctx); trace != nil {
+		trace.record(call, result)
+	}
 	if err != nil {
 		return explainedError(broker.Explain(call, err)), nil
+	}
+	// Only a top-level read is shaped: a plan's result and a composite
+	// step's output must reach the caller (or the composite) whole.
+	if call.Binding.Access != broker.AccessRead || name == broker.ExecutePlanTool || call.Executing ||
+		ctx.Value(compositeParentKey{}) != nil {
+		return toolResult(result), nil
 	}
 	return s.shapeResult(ctx, request, name, result), nil
 }
@@ -394,6 +429,9 @@ func (s *Server) Run(ctx context.Context, transport mcp.Transport) error {
 	if s.OnSessionEnd != nil {
 		s.OnSessionEnd(session.ID())
 		if session.ID() == "" {
+			// stdio: session-scoped calls carry the server's own session
+			// ID, the rest are keyed by subject and agent.
+			s.OnSessionEnd(s.stdioSessionID)
 			s.OnSessionEnd(s.fallback.Subject + "/" + s.fallback.Agent)
 		}
 	}

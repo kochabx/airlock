@@ -1,0 +1,22 @@
+# Keep the build context small and free of local state and secrets.
+.git
+.github
+.local
+.claude
+**/node_modules
+internal/ingress/ui/dist/*
+!internal/ingress/ui/dist/.gitkeep
+bin
+airlock
+*.test
+*.out
+*.db
+*.db-wal
+*.db-shm
+*.jsonl
+*.trace
+bench-e2e.md
+docs
+examples
+deploy
+charts

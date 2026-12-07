@@ -29,6 +29,7 @@ func TestCompositeParallelAndFailure(t *testing.T) {
 		pipeline := broker.NewPipeline(terminal, exports.Middleware(func(context.Context) exports.View { return c }))
 		s := NewServer(pipeline, func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader"}, false, nil)
 		plan := broker.Composite{Name: "gateway.composite.test", InputSchema: map[string]any{"type": "object"}, Steps: []broker.CompositeStep{{ID: "a", Tool: "k8s.read"}, {ID: "b", Tool: "k8s.read"}}}
+		s.ConfigureOptimization(OptimizationSettings{Composites: []broker.Composite{plan}})
 		request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: plan.Name, Arguments: []byte("{}")}}
 		done := make(chan *mcp.CallToolResult, 1)
 		go func() { done <- s.executeComposite(t.Context(), request, plan) }()
@@ -113,6 +114,7 @@ func TestCompositeStepFailureSkipsDependent(t *testing.T) {
 		{ID: "a", Tool: "k8s.read", Arguments: map[string]any{}},
 		{ID: "b", Tool: "k8s.read", DependsOn: []string{"a"}, Arguments: map[string]any{}},
 	}}
+	s.ConfigureOptimization(OptimizationSettings{Composites: []broker.Composite{plan}})
 	request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: plan.Name, Arguments: []byte("{}")}}
 	result := s.executeComposite(t.Context(), request, plan)
 	if !result.IsError || called != 1 {
@@ -128,7 +130,7 @@ func TestArtifactRedisSharingExpiryAndReauthorization(t *testing.T) {
 	p := broker.Principal{Subject: "reader", SessionID: "session"}
 	makeServer := func() *Server {
 		s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, p, false, nil)
-		s.Sessions = session.RedisSessions{Client: client}
+		s.Sessions = session.Redis{Client: client}
 		return s
 	}
 	a, b := makeServer(), makeServer()

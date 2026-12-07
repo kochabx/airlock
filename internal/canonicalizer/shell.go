@@ -9,6 +9,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -34,6 +35,9 @@ type Command struct {
 	Background bool     `json:"background"`
 }
 
+// shellParsers reuses bash parsers; Parse resets a parser's state.
+var shellParsers = sync.Pool{New: func() any { return syntax.NewParser(syntax.Variant(syntax.LangBash)) }}
+
 // ShellFacts is the structured form of a shell command line.
 type ShellFacts struct {
 	Commands           []Command `json:"commands"`
@@ -54,14 +58,80 @@ type ShellFacts struct {
 var wrappers = map[string]bool{
 	"sudo": true, "doas": true, "env": true, "command": true, "nohup": true, "nice": true, "ionice": true,
 	"timeout": true, "xargs": true, "busybox": true, "stdbuf": true, "time": true, "setsid": true,
-	"chrt": true, "taskset": true, "watch": true,
+	"chrt": true, "taskset": true, "watch": true, "flock": true, "chroot": true, "unshare": true,
+	"nsenter": true, "runuser": true, "setpriv": true, "prlimit": true, "strace": true, "ltrace": true,
+	"unbuffer": true, "caffeinate": true,
+}
+
+// wrapperValueFlags are the options of each wrapper that take the next word
+// as their value. Missing one would let that value pose as the program.
+var wrapperValueFlags = map[string][]string{
+	"sudo": {"-u", "-g", "-C", "-D", "-r", "-t", "-h", "-p", "-U", "-T", "-R",
+		"--user", "--group", "--close-from", "--chdir", "--role", "--type", "--host", "--prompt", "--other-user",
+		"--command-timeout", "--chroot"},
+	"doas":    {"-u", "-C"},
+	"env":     {"-u", "-C", "--unset", "--chdir"},
+	"timeout": {"-s", "-k", "--signal", "--kill-after"},
+	"nice":    {"-n", "--adjustment"},
+	"ionice":  {"-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"},
+	"stdbuf":  {"-i", "-o", "-e", "--input", "--output", "--error"},
+	"xargs": {"-I", "-n", "-P", "-d", "-L", "-l", "-s", "-E", "-e", "-a", "--arg-file", "--delimiter",
+		"--max-args", "--max-procs", "--max-lines", "--max-chars", "--eof", "--process-slot-var"},
+	"watch":   {"-n", "--interval", "-q", "--equexit"},
+	"taskset": {"-c", "--cpu-list"},
+	"chrt":    {"-p", "--pid", "-T", "-P", "-D", "--sched-runtime", "--sched-period", "--sched-deadline"},
+	"flock":   {"-w", "--timeout", "-E", "--conflict-exit-code", "-c", "--command"},
+	"chroot":  {"--userspec", "--groups"},
+	"unshare": {
+		"--map-user", "--map-group", "--setgroups", "--propagation", "-S", "-G",
+		"--setuid", "--setgid", "--wd", "-w", "--root", "-R",
+	},
+	"nsenter": {"-t", "--target", "-S", "-G", "--setuid", "--setgid", "-r", "--root", "-w", "--wd"},
+	"runuser": {"-u", "--user", "-g", "--group", "-G", "--supp-group", "-c", "--command", "-s", "--shell"},
+	"setpriv": {
+		"--reuid", "--regid", "--groups", "--inh-caps", "--ambient-caps",
+		"--bounding-set", "--securebits", "--selinux-label", "--apparmor-profile",
+	},
+	"prlimit": {"-p", "--pid"},
+	"strace":  {"-e", "-o", "-p", "-s", "-u", "-a", "-b", "-E", "-I", "-O", "-S", "-X", "-P"},
+	"ltrace":  {"-e", "-o", "-p", "-s", "-u", "-a", "-n", "-l", "-A", "-D", "-F"},
+}
+
+// wrapperLeadingPositionals counts the positional words a wrapper takes
+// before the program: timeout's duration, chrt's priority, taskset's mask,
+// flock's lock file, chroot's new root.
+var wrapperLeadingPositionals = map[string]int{
+	"timeout": 1, "chrt": 1, "taskset": 1, "flock": 1, "chroot": 1,
+}
+
+// wrapperCommandStrings are wrappers whose options carry a whole command
+// line as one string, run by a shell: the string is parsed as shell too.
+var wrapperCommandStrings = map[string][]string{
+	"env":     {"-S", "--split-string"},
+	"flock":   {"-c", "--command"},
+	"runuser": {"-c", "--command"},
+	"su":      {"-c", "--command"},
 }
 
 // Programs that interpret code passed on stdin or as an argument.
 var interpreters = map[string]bool{
-	"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "fish": true, "csh": true, "tcsh": true,
-	"python": true, "python2": true, "python3": true, "perl": true, "ruby": true, "node": true,
-	"php": true, "lua": true, "awk": true, "gawk": true,
+	"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "mksh": true, "fish": true, "csh": true,
+	"tcsh": true, "ash": true, "busybox": true, "su": true,
+	"python": true, "pypy": true, "ipython": true, "perl": true, "ruby": true, "irb": true, "node": true,
+	"nodejs": true, "deno": true, "bun": true, "php": true, "lua": true, "luajit": true, "tclsh": true,
+	"wish": true, "rscript": true, "julia": true, "pwsh": true, "powershell": true, "osascript": true,
+	"awk": true, "gawk": true, "mawk": true, "nawk": true, "busybox-awk": true, "jshell": true, "groovy": true,
+}
+
+// interpreter reports whether program interprets code, also for versioned
+// binaries such as python3.12, ruby3.2 or perl5.38.
+func interpreter(program string) bool {
+	name := strings.ToLower(program)
+	if interpreters[name] {
+		return true
+	}
+	base := strings.TrimRight(name, "0123456789.-")
+	return base != name && interpreters[base]
 }
 
 // Builtins that evaluate strings as code or change the shell itself.
@@ -79,7 +149,9 @@ func Shell(source string) (ShellFacts, error) {
 	if strings.ContainsAny(source, "\x00") {
 		return facts, illegal("command contains NUL bytes")
 	}
-	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(source), "")
+	p := shellParsers.Get().(*syntax.Parser)
+	file, err := p.Parse(strings.NewReader(source), "")
+	shellParsers.Put(p)
 	if err != nil {
 		return facts, illegal("command does not parse: %v", err)
 	}
@@ -120,7 +192,7 @@ func (f *ShellFacts) statement(stmt *syntax.Stmt, fromPipe bool) error {
 			if err != nil {
 				return err
 			}
-			f.RedirectTargets = append(f.RedirectTargets, target)
+			f.RedirectTargets = append(f.RedirectTargets, normalizePath(target))
 		}
 	}
 	switch cmd := stmt.Cmd.(type) {
@@ -232,10 +304,29 @@ func (f *ShellFacts) command(words []string, fromPipe, background bool, wrappedB
 	slices.Sort(cmd.Flags)
 	slices.Sort(cmd.LongFlags)
 	f.Commands = append(f.Commands, cmd)
-	if interpreters[program] {
+	if interpreter(program) {
 		f.HasInterpreter = true
 		if fromPipe {
 			f.PipesToInterpreter = true
+		}
+	}
+	if script, ok := commandString(program, rest); ok {
+		inner, err := Shell(script)
+		if err != nil {
+			return err
+		}
+		f.HasInterpreter = true
+		f.mergeInner(inner, fromPipe, background, program)
+	}
+	if program == "watch" && !slices.Contains(rest, "-x") && !slices.Contains(rest, "--exec") {
+		// watch hands its words to sh -c as one command line.
+		if inner := innerCommand(program, rest); len(inner) > 0 {
+			nested, err := Shell(strings.Join(inner, " "))
+			if err != nil {
+				return err
+			}
+			f.mergeInner(nested, fromPipe, background, program)
+			return nil
 		}
 	}
 	if wrappers[program] {
@@ -247,42 +338,79 @@ func (f *ShellFacts) command(words []string, fromPipe, background bool, wrappedB
 	return nil
 }
 
-// innerCommand finds the program a wrapper would run.
+// mergeInner adds the facts of a command line nested in a wrapper.
+func (f *ShellFacts) mergeInner(inner ShellFacts, fromPipe, background bool, wrapper string) {
+	for _, c := range inner.Commands {
+		if c.WrappedBy == "" {
+			c.WrappedBy = wrapper
+		}
+		c.FromPipe, c.Background = c.FromPipe || fromPipe, c.Background || background
+		f.Commands = append(f.Commands, c)
+	}
+	f.HasSubshell = f.HasSubshell || inner.HasSubshell
+	f.HasPipe = f.HasPipe || inner.HasPipe
+	f.HasRedirect = f.HasRedirect || inner.HasRedirect
+	f.HasBackground = f.HasBackground || inner.HasBackground
+	f.HasEnvOverride = f.HasEnvOverride || inner.HasEnvOverride
+	f.HasChainOp = f.HasChainOp || inner.HasChainOp
+	f.HasGlob = f.HasGlob || inner.HasGlob
+	f.HasInterpreter = f.HasInterpreter || inner.HasInterpreter
+	f.PipesToInterpreter = f.PipesToInterpreter || inner.PipesToInterpreter
+	f.RedirectTargets = append(f.RedirectTargets, inner.RedirectTargets...)
+}
+
+// commandString returns the command line a wrapper option carries as one
+// string (env -S, flock -c, su -c, runuser -c).
+func commandString(program string, args []string) (string, bool) {
+	flags := wrapperCommandStrings[program]
+	if len(flags) == 0 {
+		return "", false
+	}
+	for i, arg := range args {
+		if arg == "--" {
+			return "", false
+		}
+		for _, flag := range flags {
+			switch {
+			case arg == flag && i+1 < len(args):
+				return args[i+1], true
+			case strings.HasPrefix(flag, "--") && strings.HasPrefix(arg, flag+"="):
+				return arg[len(flag)+1:], true
+			case !strings.HasPrefix(flag, "--") && len(arg) > 2 && strings.HasPrefix(arg, flag):
+				return arg[2:], true
+			}
+		}
+	}
+	return "", false
+}
+
+// innerCommand finds the program a wrapper would run: it skips the
+// wrapper's options (and their separate values), env assignments and the
+// positional words the wrapper itself consumes.
 func innerCommand(wrapper string, args []string) []string {
+	positionals := wrapperLeadingPositionals[wrapper]
+	valueFlags := wrapperValueFlags[wrapper]
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
 		case arg == "--":
-			return args[i+1:]
-		case strings.HasPrefix(arg, "-"):
-			// Wrapper options that take a separate value.
-			if (wrapper == "sudo" && slices.Contains([]string{"-u", "-g", "-C", "-D", "-r", "-t"}, arg)) ||
-				(wrapper == "timeout" && slices.Contains([]string{"-s", "-k", "--signal", "--kill-after"}, arg)) ||
-				(wrapper == "nice" && arg == "-n") ||
-				(wrapper == "xargs" && slices.Contains([]string{"-I", "-n", "-P", "-d", "-L", "-s", "-E"}, arg)) ||
-				(wrapper == "watch" && slices.Contains([]string{"-n", "-d"}, arg)) ||
-				(wrapper == "taskset" && arg == "-c") || (wrapper == "chrt" && arg == "-p") {
+			args = args[i+1:]
+			for positionals > 0 && len(args) > 0 {
+				args, positionals = args[1:], positionals-1
+			}
+			return args
+		case strings.HasPrefix(arg, "-") && arg != "-":
+			if slices.Contains(valueFlags, arg) {
 				i++
 			}
 		case wrapper == "env" && strings.Contains(arg, "="):
-		case wrapper == "timeout" && i == firstPositional(args):
-			// duration
-		case (wrapper == "chrt" || wrapper == "taskset") && i == firstPositional(args):
-			// priority or CPU mask
+		case positionals > 0:
+			positionals--
 		default:
 			return args[i:]
 		}
 	}
 	return nil
-}
-
-func firstPositional(args []string) int {
-	for i, arg := range args {
-		if !strings.HasPrefix(arg, "-") {
-			return i
-		}
-	}
-	return -1
 }
 
 func appendUnique(list []string, value string) []string {
@@ -296,37 +424,60 @@ func appendUnique(list []string, value string) []string {
 // r”m or "r"m resolves to rm; every expansion is rejected.
 func literal(word *syntax.Word, f *ShellFacts) (string, error) {
 	var b strings.Builder
+	// shape is the word as Bash sees it for brace expansion: unquoted text
+	// as written, quoted text masked, so {a,"b"} is caught across parts.
+	var shape strings.Builder
 	for _, part := range word.Parts {
 		switch p := part.(type) {
 		case *syntax.Lit:
 			if strings.ContainsAny(p.Value, "*?[") {
 				f.HasGlob = true
 			}
-			if braceExpansion(p.Value) {
-				return "", illegal("brace expansion is not allowed")
-			}
+			shape.WriteString(maskEscapes(p.Value))
 			b.WriteString(unescape(p.Value, false))
 		case *syntax.SglQuoted:
 			if p.Dollar {
 				return "", illegal("ANSI-C quoting ($'...') is not allowed")
 			}
+			shape.WriteString(strings.Repeat("q", len(p.Value)+1))
 			b.WriteString(p.Value)
 		case *syntax.DblQuoted:
 			if p.Dollar {
 				return "", illegal("locale quoting ($\"...\") is not allowed")
 			}
+			shape.WriteByte('q')
 			for _, inner := range p.Parts {
 				lit, ok := inner.(*syntax.Lit)
 				if !ok {
 					return "", expansion(inner)
 				}
+				shape.WriteString(strings.Repeat("q", len(lit.Value)))
 				b.WriteString(unescape(lit.Value, true))
 			}
 		default:
 			return "", expansion(part)
 		}
 	}
+	if braceExpansion(shape.String()) {
+		return "", illegal("brace expansion is not allowed")
+	}
 	return b.String(), nil
+}
+
+// maskEscapes hides backslash-escaped characters, which Bash never treats
+// as brace syntax.
+func maskEscapes(value string) string {
+	if !strings.Contains(value, `\`) {
+		return value
+	}
+	out := []byte(value)
+	for i := 0; i < len(out)-1; i++ {
+		if out[i] == '\\' {
+			out[i], out[i+1] = 'q', 'q'
+			i++
+		}
+	}
+	return string(out)
 }
 
 func expansion(part syntax.WordPart) error {
@@ -374,17 +525,43 @@ func unescape(value string, quoted bool) string {
 	return b.String()
 }
 
-// braceExpansion reports an unquoted {a,b} or {1..9} form, which Bash expands
-// into several words.
+// braceExpansion reports an unquoted {a,b} or {1..9} form anywhere in the
+// word, which Bash expands into several words.
 func braceExpansion(value string) bool {
-	open := strings.IndexByte(value, '{')
-	if open < 0 {
-		return false
+	for open := 0; open < len(value); open++ {
+		if value[open] != '{' {
+			continue
+		}
+		depth := 0
+		for i := open; i < len(value); i++ {
+			switch value[i] {
+			case '{':
+				depth++
+			case '}':
+				depth--
+			case ',':
+				if depth == 1 {
+					return true
+				}
+			case '.':
+				if depth == 1 && i+1 < len(value) && value[i+1] == '.' {
+					return true
+				}
+			}
+			if depth == 0 {
+				break
+			}
+		}
 	}
-	closing := strings.IndexByte(value[open:], '}')
-	if closing < 0 {
-		return false
+	return false
+}
+
+// normalizePath cleans a redirect target, so //etc/passwd and
+// /tmp/../etc/passwd reach policy as /etc/passwd. File descriptor targets
+// (&1) stay as written.
+func normalizePath(target string) string {
+	if target == "" || strings.HasPrefix(target, "&") {
+		return target
 	}
-	inner := value[open+1 : open+closing]
-	return strings.Contains(inner, ",") || strings.Contains(inner, "..")
+	return path.Clean(target)
 }

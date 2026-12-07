@@ -47,13 +47,17 @@ type MCP struct {
 	// SetPins replaces them while the connector is running.
 	SchemaPins map[string]string
 	pins       atomic.Pointer[map[string]string]
-	paused     sync.Map
+	// pinGeneration counts SetPins calls, so a check that read the
+	// downstream under old pins does not act on them.
+	pinGeneration atomic.Uint64
+	paused        sync.Map
 	// progress maps the token sent downstream to the call's sanitized
 	// progress callback.
 	progress    sync.Map
 	progressSeq atomic.Uint64
 	verified    atomic.Int64 // unix nanos of the last successful pin check
 	checks      singleflight.Group
+	dials       singleflight.Group // one connection attempt at a time
 	mu          sync.Mutex
 	session     *mcp.ClientSession
 	stopped     bool
@@ -63,7 +67,7 @@ type MCP struct {
 	dirty       chan struct{}
 	scanCtx     context.Context
 	stopScan    context.CancelFunc
-	breaker     *Breaker
+	breaker     *broker.Breaker
 	// OnDrift is called once for each tool that a pin check newly pauses,
 	// so operators get an alert even when no call hits the tool.
 	OnDrift func(tool, expected, actual string)
@@ -73,7 +77,7 @@ type MCP struct {
 	// Name and Drift share drift with other replicas: a drift seen here is
 	// reported, and a reported drift pauses every tool of this server.
 	Name  string
-	Drift DriftStore
+	Drift broker.DriftStore
 	// upstreamPaused stops every tool call until pins are replaced.
 	upstreamPaused atomic.Bool
 	// Logger and Scrub receive a stdio child's stderr: Scrub (injected
@@ -81,6 +85,11 @@ type MCP struct {
 	Logger *slog.Logger
 	Scrub  func(string) string
 	stderr atomic.Pointer[StderrLog]
+	// transport openapi: the in-process server and per-call credentials.
+	openapiOnce sync.Once
+	openapiSrv  *openapiServer
+	openapiErr  error
+	leases      leaseTable
 }
 
 const (
@@ -102,9 +111,9 @@ func NewMCP(settings Upstream) *MCP {
 	if slots <= 0 {
 		slots = defaultMaxConcurrency
 	}
-	breaker := NewBreaker(BreakerSettings{})
+	breaker := broker.NewBreaker(broker.BreakerSettings{})
 	if settings.CircuitBreaker != nil {
-		breaker = NewBreaker(*settings.CircuitBreaker)
+		breaker = broker.NewBreaker(*settings.CircuitBreaker)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &MCP{
@@ -118,7 +127,7 @@ func NewMCP(settings Upstream) *MCP {
 }
 
 // Breaker exposes the backend's circuit breaker (nil when disabled).
-func (s *MCP) Breaker() *Breaker { return s.breaker }
+func (s *MCP) Breaker() *broker.Breaker { return s.breaker }
 
 // Start establishes the session. Publication triggers the initial discovery.
 func (s *MCP) Start(ctx context.Context) error {
@@ -143,21 +152,31 @@ func (s *MCP) ListTools(ctx context.Context) (map[string]bool, error) {
 func (s *MCP) Call(ctx context.Context, name string, args map[string]any) (_ *mcp.CallToolResult, err error) {
 	// The breaker is checked before a concurrency slot is taken, so a dead
 	// downstream fails fast instead of filling every slot.
-	if err := s.breaker.Allow(); err != nil {
+	ticket, err := s.breaker.Allow()
+	if err != nil {
 		return nil, err
 	}
+	queued := false // gave up waiting for a local slot
 	defer func() {
 		// Only transport failures, timeouts and server errors count; a
 		// downstream that answers with an error is healthy, and a caller
-		// that gave up says nothing about the downstream.
-		failed := err != nil && !errors.Is(err, ErrSchemaDrift) && !errors.Is(ctx.Err(), context.Canceled) &&
-			(s.broken(err) || errors.Is(err, context.DeadlineExceeded) || transportRejected(err))
-		s.breaker.Done(failed)
+		// that gave up, a full local queue or a schema pause says nothing
+		// about the downstream.
+		outcome := broker.CallHealthy
+		switch {
+		case err == nil:
+		case queued, errors.Is(err, ErrSchemaDrift), errors.Is(ctx.Err(), context.Canceled):
+			outcome = broker.CallNeutral
+		case s.broken(err), errors.Is(err, context.DeadlineExceeded), transportRejected(err):
+			outcome = broker.CallFailed
+		}
+		s.breaker.Done(ticket, outcome)
 	}()
 	select {
 	case s.slots <- struct{}{}:
 		defer func() { <-s.slots }()
 	case <-ctx.Done():
+		queued = true
 		return nil, ctx.Err()
 	}
 	session, err := s.connect(ctx)
@@ -186,13 +205,18 @@ func (s *MCP) Call(ctx context.Context, name string, args map[string]any) (_ *mc
 		// A gateway-chosen token: the caller's token never reaches the
 		// downstream, and one server cannot address another call's progress.
 		token := fmt.Sprintf("airlock-%d", s.progressSeq.Add(1))
-		s.progress.Store(token, report)
+		relay := newProgressRelay(report)
+		s.progress.Store(token, relay)
 		// The SDK delivers a response before it has run the handlers of
 		// notifications that arrived ahead of it, so the token stays valid
 		// briefly after the call to relay those last updates.
-		defer time.AfterFunc(progressGrace, func() { s.progress.Delete(token) })
+		defer time.AfterFunc(progressGrace, func() {
+			s.progress.Delete(token)
+			relay.close()
+		})
 		params.SetProgressToken(token)
 	}
+	defer s.withOpenAPILease(ctx, params)()
 	result, err := session.CallTool(ctx, params)
 	if err != nil {
 		if s.broken(err) {
@@ -210,6 +234,9 @@ func (s *MCP) Call(ctx context.Context, name string, args map[string]any) (_ *mc
 
 // Invoke serves a read call through the downstream MCP server.
 func (s *MCP) Invoke(ctx context.Context, call *broker.Call, lease broker.SecretLease) (*broker.Result, error) {
+	if err := s.openAPIReadGuard(call); err != nil {
+		return nil, err
+	}
 	ctx, err := s.withLease(ctx, lease)
 	if err != nil {
 		return nil, err
@@ -327,9 +354,9 @@ func resultText(response *mcp.CallToolResult) string {
 
 // CheckBinding reports whether this server can serve binding.
 func (s *MCP) CheckBinding(binding broker.BindingMeta) error {
-	if binding.SecretRef != "" && s.Settings.Transport != broker.TransportHTTP {
+	if binding.SecretRef != "" && !s.remote() {
 		return fmt.Errorf(
-			"%s: secretRef needs an HTTP MCP server; stdio servers get credentials only at start",
+			"%s: secretRef needs an HTTP or OpenAPI upstream; stdio servers get credentials only at start",
 			binding.Name,
 		)
 	}
@@ -344,7 +371,7 @@ func (s *MCP) forward(ctx context.Context, call *broker.Call) (*broker.Result, e
 		return s.getPrompt(ctx, call)
 	}
 	response, err := s.Call(ctx, call.Binding.Downstream, call.Binding.DownstreamArgs(call.Args))
-	if errors.Is(err, ErrCircuitOpen) {
+	if errors.Is(err, broker.ErrCircuitOpen) {
 		return nil, &broker.Rejection{
 			Outcome: broker.OutcomeCircuitOpen,
 			Message: "downstream temporarily unavailable",
@@ -383,7 +410,23 @@ func (s *MCP) forward(ctx context.Context, call *broker.Call) (*broker.Result, e
 	return result, nil
 }
 
+// acquire takes a concurrency slot, shared by tool calls, resource reads
+// and prompts.
+func (s *MCP) acquire(ctx context.Context) (release func(), err error) {
+	select {
+	case s.slots <- struct{}{}:
+		return func() { <-s.slots }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 func (s *MCP) readResource(ctx context.Context, call *broker.Call) (*broker.Result, error) {
+	release, err := s.acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	session, err := s.connect(ctx)
 	if err != nil {
 		return nil, &broker.Rejection{
@@ -414,6 +457,11 @@ func (s *MCP) readResource(ctx context.Context, call *broker.Call) (*broker.Resu
 }
 
 func (s *MCP) getPrompt(ctx context.Context, call *broker.Call) (*broker.Result, error) {
+	release, err := s.acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	session, err := s.connect(ctx)
 	if err != nil {
 		return nil, &broker.Rejection{
@@ -482,4 +530,47 @@ func toolErrorText(response *mcp.CallToolResult) string {
 		text = text[:max(strings.LastIndexFunc(text[:maxToolErrorText], unicode.IsSpace), 0)]
 	}
 	return text
+}
+
+// progressRelay forwards one call's progress updates to the caller from its
+// own goroutine. The downstream session's receive loop only enqueues, so a
+// slow client cannot stall other calls on the same session; when the
+// queue is full, updates are dropped (progress is advisory).
+type progressRelay struct {
+	mu     sync.Mutex
+	queue  chan broker.Progress
+	closed bool
+}
+
+const progressQueue = 16
+
+func newProgressRelay(report func(broker.Progress)) *progressRelay {
+	r := &progressRelay{queue: make(chan broker.Progress, progressQueue)}
+	go func() {
+		for p := range r.queue {
+			report(p)
+		}
+	}()
+	return r
+}
+
+func (r *progressRelay) send(p broker.Progress) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	select {
+	case r.queue <- p:
+	default:
+	}
+}
+
+func (r *progressRelay) close() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.closed {
+		r.closed = true
+		close(r.queue)
+	}
 }

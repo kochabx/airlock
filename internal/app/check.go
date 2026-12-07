@@ -1,7 +1,6 @@
 package app
 
 import (
-	"airlock/internal/storage"
 	"context"
 	"encoding/json/v2"
 	"fmt"
@@ -14,9 +13,7 @@ import (
 	"slices"
 	"strings"
 	"text/tabwriter"
-	"time"
 
-	"airlock/internal/approval"
 	"airlock/internal/broker"
 	"airlock/internal/connector"
 	"airlock/internal/controlplane"
@@ -25,6 +22,8 @@ import (
 	"airlock/internal/policy"
 	"airlock/internal/secrets"
 	"airlock/internal/storage/accounts"
+	"airlock/internal/storage/planstore"
+	"airlock/internal/storage/reviews"
 	"airlock/internal/storage/sqldb"
 )
 
@@ -53,7 +52,6 @@ type Report struct {
 type checker struct {
 	cfg    controlplane.Config
 	checks []Finding
-	dial   time.Duration
 }
 
 func (d *checker) add(name, status, detail, hint string) {
@@ -71,7 +69,7 @@ func (d *checker) result(name string, err error, okDetail, hint string) {
 // Check runs every pre-flight check against the configuration at path.
 // It never stops at the first failure, so one run lists every problem.
 func Check(ctx context.Context, path string) Report {
-	d := &checker{dial: shortTimeout}
+	d := &checker{}
 	cfg, err := controlplane.Load(path)
 	if err != nil {
 		hint := "Fix the configuration; keys are camelCase and unknown keys are rejected."
@@ -90,9 +88,33 @@ func Check(ctx context.Context, path string) Report {
 	d.transport()
 	d.credentials(ctx)
 	d.policy(ctx)
+	d.openAPIDocuments()
 	d.servers(ctx)
 	d.state(ctx)
 	return d.report()
+}
+
+// openAPIDocuments loads each transport openapi document and maps the
+// listed operations, which is everything but reaching the API.
+func (d *checker) openAPIDocuments() {
+	for _, name := range slices.Sorted(maps.Keys(d.cfg.Upstreams)) {
+		u := d.cfg.Upstreams[name]
+		if u.OpenAPI == nil {
+			continue
+		}
+		check := "openapi " + name
+		tools, err := connector.OpenAPITools(upstreamSettings(u).OpenAPI)
+		if err != nil {
+			d.add(check, checkFail, err.Error(), "Fix the document or the operations list in upstreams.yaml.")
+			continue
+		}
+		if u.OpenAPI.SHA256 == "" {
+			d.add(check, checkWarn, fmt.Sprintf("%d operations from an unpinned document", len(tools)),
+				"Set openapi.sha256 (sha256sum of the document) so an edited file is refused.")
+			continue
+		}
+		d.add(check, checkOK, fmt.Sprintf("%d operations", len(tools)), "")
+	}
 }
 
 func (d *checker) report() Report {
@@ -116,6 +138,9 @@ func (d *checker) environment() {
 	}
 	if cfg.Metrics != nil {
 		vars[cfg.Metrics.Token.Env()] = "metrics.token"
+	}
+	if a := cfg.AuthorizationServer; a != nil {
+		vars[a.SigningKey.Env()] = "authorizationServer.signingKey"
 	}
 	if r := cfg.Storage.Redis; r != nil {
 		vars[r.Password.Env()] = "storage.redis.password"
@@ -243,7 +268,7 @@ func (d *checker) files() {
 func (d *checker) transport() {
 	for _, name := range slices.Sorted(maps.Keys(d.cfg.Upstreams)) {
 		s := d.cfg.Upstreams[name]
-		if s.Transport != broker.TransportHTTP {
+		if s.Transport == broker.TransportStdio {
 			continue
 		}
 		endpoint, err := url.Parse(s.Endpoint)
@@ -324,12 +349,28 @@ func (d *checker) credentials(ctx context.Context) {
 		if r.SecretRef != "" {
 			refs[r.SecretRef] = true
 		}
+		if r.RouteByArg != nil {
+			for _, target := range r.RouteByArg.Targets {
+				if target.SecretRef != "" {
+					refs[target.SecretRef] = true
+				}
+			}
+		}
 	}
+	for _, t := range cfg.Tools {
+		if t.SecretRef != "" {
+			refs[t.SecretRef] = true
+		}
+	}
+	for name := range cfg.Secrets.OAuth {
+		refs["oauth:"+name] = true
+	}
+	d.gatewaySecrets()
 	if len(refs) == 0 && cfg.Secrets.Vault == nil {
 		d.add("credentials", checkSkip, "no secret references", "")
 		return
 	}
-	b := &secrets.Broker{Env: cfg.Secrets.Env, Exec: cfg.Secrets.Exec}
+	b := &secrets.Broker{Env: cfg.Secrets.Env, Exec: cfg.Secrets.Exec, Reserved: cfg.SecretEnvNames()}
 	oauth, err := oauthCredentials(
 		cfg.Secrets.OAuth,
 		func(s controlplane.SecretString) (string, error) { return s.RevealOrEmpty(), nil },
@@ -369,6 +410,48 @@ func (d *checker) credentials(ctx context.Context) {
 	}
 }
 
+// expandForCheck expands rules from the approved reviews in the storage
+// database, as the gateway does at startup.
+func expandForCheck(ctx context.Context, cfg *controlplane.Config) error {
+	sctx, cancel := context.WithTimeout(ctx, checkStoreTimeout)
+	defer cancel()
+	db, err := OpenDB(sctx, cfg.Storage)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	store, err := reviews.Open(sctx, db)
+	if err != nil {
+		return err
+	}
+	set, err := approvedSet(sctx, store)
+	if err != nil {
+		return err
+	}
+	_, err = controlplane.ExpandFromStore(cfg, set)
+	return err
+}
+
+// gatewaySecrets checks the gateway's own credentials and key files are
+// present: console SSO client secret, OAuth client secrets, plugin key.
+func (d *checker) gatewaySecrets() {
+	cfg := d.cfg
+	if o := cfg.OIDC; o != nil && o.UI != nil && !o.UI.ClientSecret.IsZero() {
+		_, err := o.UI.ClientSecret.Reveal()
+		d.result("oidc.ui.clientSecret", err, "set", "Export the variable oidc.ui.clientSecret refers to.")
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Secrets.OAuth)) {
+		if secret := cfg.Secrets.OAuth[name].ClientSecret; !secret.IsZero() {
+			_, err := secret.Reveal()
+			d.result("secrets.oauth."+name+".clientSecret", err, "set", "Export the variable the clientSecret refers to.")
+		}
+	}
+	if file := cfg.Plugins.PublicKeyFile; file != "" {
+		_, err := os.Stat(file)
+		d.result("plugins.publicKeyFile", err, file, "Point plugins.publicKeyFile at the trusted signing key.")
+	}
+}
+
 // policy compiles the configured policy and runs its *_test.rego suite.
 func (d *checker) policy(ctx context.Context) {
 	cfg := d.cfg
@@ -381,6 +464,13 @@ func (d *checker) policy(ctx context.Context) {
 			"Run `airlock plugin list` and reinstall or disable the broken plugin.",
 		)
 		return
+	}
+	// Rules expand from the reviewed descriptors first, so the allow-list
+	// compiled here is the one the gateway would really run with.
+	if len(applied.Rules) > 0 && applied.Storage.Durable() {
+		if err := expandForCheck(ctx, &applied); err != nil {
+			d.add("rules", checkWarn, err.Error(), "Policy is checked without rule-exposed tools.")
+		}
 	}
 	catalog, err := compileCatalog(applied)
 	if err != nil {
@@ -439,7 +529,7 @@ func upstreamError(err error, name string) string {
 	if err == nil {
 		return ""
 	}
-	prefix := "server " + name + ": "
+	prefix := "upstream " + name + ": "
 	for line := range strings.Lines(err.Error()) {
 		if rest, ok := strings.CutPrefix(strings.TrimRight(line, "\n"), prefix); ok {
 			return rest
@@ -569,8 +659,8 @@ func (d *checker) accounts(ctx context.Context, db *sqldb.DB) {
 		d.add(
 			"accounts totp",
 			checkWarn,
-			"TOTP keys are stored unencrypted",
-			"Set approval.encryptionKey to seal TOTP keys (and plan documents) at rest.",
+			"approval.encryptionKey is not set: users cannot enroll TOTP, so nobody can approve plans or sign in to the console",
+			"Set approval.encryptionKey (32 random bytes, hex) to enable TOTP enrollment and seal plan documents at rest.",
 		)
 	}
 }
@@ -589,9 +679,9 @@ func (d *checker) state(ctx context.Context) {
 		d.add("storage", checkWarn, detail, "Use storage.mode sqlite (one replica) or postgres (several) outside development.")
 		return
 	}
-	db, err := storage.OpenDB(sctx, st)
+	db, err := OpenDB(sctx, st)
 	if err == nil {
-		if _, err = approval.OpenSQL(sctx, db); err != nil {
+		if _, err = planstore.OpenSQL(sctx, db); err != nil {
 			db.Close()
 		}
 	}
@@ -615,7 +705,7 @@ func (d *checker) state(ctx context.Context) {
 		_ = db.Close()
 	}
 	if r := st.Redis; r != nil {
-		client, err := storage.ConnectRedis(sctx, r, checkStoreTimeout)
+		client, err := ConnectRedis(sctx, r, checkStoreTimeout)
 		if err == nil {
 			client.Close()
 		}
@@ -625,7 +715,7 @@ func (d *checker) state(ctx context.Context) {
 
 // reviews reports how many rule-matched tools are approved and waiting.
 func (d *checker) reviews(ctx context.Context, db *sqldb.DB) {
-	store, err := storage.OpenReviews(ctx, db)
+	store, err := reviews.Open(ctx, db)
 	if err != nil {
 		d.add("tool review", checkFail, err.Error(), "Check that the storage database accepts schema changes.")
 		return
@@ -635,16 +725,20 @@ func (d *checker) reviews(ctx context.Context, db *sqldb.DB) {
 		d.add("tool review", checkFail, err.Error(), "")
 		return
 	}
-	count := map[exports.ReviewState]int{}
+	// Only tools a rule would expose count: reviews of tools no rule
+	// matches (any more) do not change what agents see.
+	count := map[broker.ReviewState]int{}
 	for _, r := range all {
-		count[r.State]++
+		if controlplane.MatchingRule(d.cfg.Rules, r.Upstream, r.Tool) > 0 {
+			count[r.State]++
+		}
 	}
-	detail := fmt.Sprintf("%d approved, %d pending", count[exports.ReviewApproved], count[exports.ReviewPending])
+	detail := fmt.Sprintf("%d approved, %d pending", count[broker.ReviewApproved], count[broker.ReviewPending])
 	switch {
-	case count[exports.ReviewApproved] == 0:
+	case count[broker.ReviewApproved] == 0:
 		d.add("tool review", checkWarn, detail+": rules expose nothing yet",
 			"Run `airlock exports sync`, then approve in the console or with `airlock exports approve`.")
-	case count[exports.ReviewPending] > 0:
+	case count[broker.ReviewPending] > 0:
 		d.add("tool review", checkWarn, detail, "Review pending tools in the console or with `airlock exports review`.")
 	default:
 		d.add("tool review", checkOK, detail, "")

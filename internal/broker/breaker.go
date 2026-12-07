@@ -1,4 +1,4 @@
-package connector
+package broker
 
 import (
 	"errors"
@@ -20,9 +20,9 @@ var ErrCircuitOpen = errors.New("downstream circuit is open")
 type BreakerState string
 
 const (
-	Closed   BreakerState = "closed"
-	Open     BreakerState = "open"
-	HalfOpen BreakerState = "half_open"
+	CircuitClosed   BreakerState = "closed"
+	CircuitOpen     BreakerState = "open"
+	CircuitHalfOpen BreakerState = "half_open"
 )
 
 // Breaker is a closed / open / half-open circuit breaker. Only transport
@@ -38,9 +38,32 @@ type Breaker struct {
 	failures int
 	openedAt time.Time
 	inFlight int
-	// OnChange observes state transitions (metrics, logs).
+	// generation changes on every transition, so a call admitted under an
+	// earlier state cannot decide a later half-open trial.
+	generation uint64
+	// OnChange observes state transitions (metrics, logs). It is called
+	// without the breaker's lock held.
 	OnChange func(from, to BreakerState)
 }
+
+// BreakerTicket is an admitted call's claim; it is handed back to Done.
+type BreakerTicket struct {
+	generation uint64
+	trial      bool
+}
+
+// CallHealth is what an admitted call says about the downstream.
+type CallHealth int
+
+const (
+	// CallHealthy: the downstream answered (possibly with a tool error).
+	CallHealthy CallHealth = iota
+	// CallFailed: a transport failure, timeout or server error.
+	CallFailed
+	// CallNeutral: the call says nothing about the downstream (the caller gave
+	// up, a local queue timed out, a pinned schema drifted).
+	CallNeutral
+)
 
 func NewBreaker(s BreakerSettings) *Breaker {
 	if s.FailureThreshold < 0 {
@@ -50,7 +73,7 @@ func NewBreaker(s BreakerSettings) *Breaker {
 		threshold: s.FailureThreshold,
 		open:      time.Duration(s.OpenSeconds) * time.Second,
 		trials:    s.HalfOpenMaxCalls,
-		state:     Closed,
+		state:     CircuitClosed,
 	}
 	if b.threshold == 0 {
 		b.threshold = 5
@@ -64,76 +87,104 @@ func NewBreaker(s BreakerSettings) *Breaker {
 	return b
 }
 
-func (b *Breaker) set(to BreakerState) {
+// set changes state under b.mu and returns the observer call to run once
+// the lock is released.
+func (b *Breaker) set(to BreakerState) func() {
 	from := b.state
-	b.state = to
-	if from != to && b.OnChange != nil {
-		b.OnChange(from, to)
+	if from == to {
+		return func() {}
 	}
+	b.state = to
+	b.generation++
+	b.inFlight = 0
+	if b.OnChange == nil {
+		return func() {}
+	}
+	onChange := b.OnChange
+	return func() { onChange(from, to) }
 }
 
 // Allow admits a call or fails fast. Every admitted call must be followed
-// by exactly one Done.
-func (b *Breaker) Allow() error {
+// by exactly one Done with the returned ticket.
+func (b *Breaker) Allow() (BreakerTicket, error) {
 	if b == nil {
-		return nil
+		return BreakerTicket{}, nil
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.state == Open {
+	notify := func() {}
+	if b.state == CircuitOpen {
 		if time.Since(b.openedAt) < b.open {
-			return ErrCircuitOpen
+			b.mu.Unlock()
+			return BreakerTicket{}, ErrCircuitOpen
 		}
-		b.set(HalfOpen)
-		b.inFlight = 0
+		notify = b.set(CircuitHalfOpen)
 	}
-	if b.state == HalfOpen {
+	ticket := BreakerTicket{generation: b.generation}
+	if b.state == CircuitHalfOpen {
 		if b.inFlight >= b.trials {
-			return ErrCircuitOpen
+			b.mu.Unlock()
+			notify()
+			return BreakerTicket{}, ErrCircuitOpen
 		}
 		b.inFlight++
+		ticket.trial = true
 	}
-	return nil
+	b.mu.Unlock()
+	notify()
+	return ticket, nil
 }
 
-// Done records an admitted call's result. failed must be true only for
-// transport failures, timeouts and server errors.
-func (b *Breaker) Done(failed bool) {
+// Done records an admitted call's outcome.
+func (b *Breaker) Done(t BreakerTicket, outcome CallHealth) {
 	if b == nil {
 		return
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
+	notify := b.done(t, outcome)
+	b.mu.Unlock()
+	notify()
+}
+
+func (b *Breaker) done(t BreakerTicket, outcome CallHealth) func() {
+	if t.generation != b.generation {
+		return func() {} // admitted under an earlier state
+	}
 	switch b.state {
-	case HalfOpen:
+	case CircuitHalfOpen:
+		if !t.trial {
+			return func() {}
+		}
 		b.inFlight--
-		if failed {
+		switch outcome {
+		case CallFailed:
 			b.openedAt = time.Now()
-			b.set(Open)
-			return
-		}
-		b.failures = 0
-		b.set(Closed)
-	case Closed:
-		if !failed {
+			return b.set(CircuitOpen)
+		case CallHealthy:
 			b.failures = 0
-			return
+			return b.set(CircuitClosed)
 		}
-		if b.failures++; b.failures >= b.threshold {
-			b.openedAt = time.Now()
-			b.set(Open)
+	case CircuitClosed:
+		switch outcome {
+		case CallHealthy:
+			b.failures = 0
+		case CallFailed:
+			if b.failures++; b.failures >= b.threshold {
+				b.openedAt = time.Now()
+				return b.set(CircuitOpen)
+			}
 		}
 	}
+	return func() {}
 }
 
 func (b *Breaker) State() BreakerState {
 	if b == nil {
-		return Closed
+		return CircuitClosed
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.state == Open && time.Since(b.openedAt) >= b.open {
-		return HalfOpen
+	if b.state == CircuitOpen && time.Since(b.openedAt) >= b.open {
+		return CircuitHalfOpen
 	}
 	return b.state
 }

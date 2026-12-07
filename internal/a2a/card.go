@@ -1,0 +1,255 @@
+package a2a
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json/v2"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"airlock/internal/broker"
+)
+
+const (
+	driftUpstreamPrefix = "a2a:"
+	driftCardTool       = "agent.json"
+	maxCardBytes        = 1 << 20 // 1 MiB
+)
+
+// HashCard returns the canonical SHA-256 hex digest of an AgentCard.
+func HashCard(card AgentCard) (string, error) {
+	raw, err := json.Marshal(card, json.Deterministic(true))
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func (g *Gateway) fetchCard(ctx context.Context, name string, agent *agentState) (AgentCard, error) {
+	url := strings.TrimRight(agent.cfg.Endpoint, "/") + "/.well-known/agent.json"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return AgentCard{}, err
+	}
+	if agent.cfg.SecretRef != "" && g.Secrets != nil {
+		lease, release, err := g.Secrets.Lease(ctx, broker.Principal{Subject: "airlock-a2a"}, agent.cfg.SecretRef)
+		if err != nil {
+			return AgentCard{}, err
+		}
+		defer func() { _ = release(context.WithoutCancel(ctx)) }()
+		if tok := leaseToken(lease); tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+	}
+	resp, err := agent.client.Do(req)
+	if err != nil {
+		return AgentCard{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return AgentCard{}, fmt.Errorf("agent %q card HTTP %d", name, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCardBytes+1))
+	if err != nil {
+		return AgentCard{}, err
+	}
+	if len(body) > maxCardBytes {
+		return AgentCard{}, fmt.Errorf("agent %q card exceeds %d bytes", name, maxCardBytes)
+	}
+	var card AgentCard
+	if err := json.Unmarshal(body, &card); err != nil {
+		return AgentCard{}, fmt.Errorf("agent %q card decode: %w", name, err)
+	}
+	return card, nil
+}
+
+// CheckCards fetches and verifies every downstream AgentCard against its
+// pinned/initial hash. Any mismatch pauses the agent and reports a DriftMark.
+func (g *Gateway) CheckCards(ctx context.Context) {
+	for _, name := range g.agentNames() {
+		agent := g.agents[name]
+		card, err := g.fetchCard(ctx, name, agent)
+		if err != nil {
+			g.logger().Warn("a2a card fetch failed", "agent", name, "error", err)
+			continue
+		}
+		hash, err := HashCard(card)
+		if err != nil {
+			continue
+		}
+		agent.mu.Lock()
+		expected := agent.pinnedHash
+		if expected == "" {
+			// Pin on first observation when no static pinnedCardHash was set.
+			agent.pinnedHash = hash
+			agent.card = card
+			agent.mu.Unlock()
+			continue
+		}
+		if hash != expected {
+			agent.driftPaused = true
+			agent.mu.Unlock()
+			g.logger().Warn("a2a agent card drift detected; pausing agent",
+				"agent", name, "expected", expected, "actual", hash)
+			if g.Drift != nil {
+				_ = g.Drift.Report(ctx, broker.DriftMark{
+					Upstream: driftUpstreamPrefix + name,
+					Tool:     driftCardTool,
+					Expected: expected,
+					Actual:   hash,
+				})
+			}
+			continue
+		}
+		agent.card = card
+		agent.mu.Unlock()
+	}
+}
+
+// Start launches background AgentCard drift polling and DriftStore watch
+// synchronization. Call Close to stop background workers.
+func (g *Gateway) Start(ctx context.Context) {
+	g.startOnce.Do(func() {
+		bg, cancel := context.WithCancel(ctx)
+		g.cancel = cancel
+		if g.Drift != nil {
+			g.wg.Go(func() {
+				_ = g.Drift.Watch(bg, func(mark broker.DriftMark) {
+					name, ok := strings.CutPrefix(mark.Upstream, driftUpstreamPrefix)
+					if !ok {
+						return
+					}
+					agent, exists := g.agents[name]
+					if !exists {
+						return
+					}
+					agent.mu.Lock()
+					if mark.Tool == "" {
+						// Clear broadcast: resume agent.
+						agent.driftPaused = false
+					} else {
+						agent.driftPaused = true
+					}
+					agent.mu.Unlock()
+				})
+			})
+		}
+		if g.cfg.CardPollSeconds > 0 {
+			g.wg.Go(func() {
+				g.CheckCards(bg)
+				ticker := time.NewTicker(time.Duration(g.cfg.CardPollSeconds) * time.Second)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-bg.Done():
+						return
+					case <-ticker.C:
+						g.CheckCards(bg)
+					}
+				}
+			})
+		}
+	})
+}
+
+// Close stops background card polling and drift watching.
+func (g *Gateway) Close() {
+	if g.cancel != nil {
+		g.cancel()
+	}
+	g.wg.Wait()
+}
+
+// AggregatedCard builds the principal-filtered AgentCard for /.well-known/agent.json.
+func (g *Gateway) AggregatedCard(p broker.Principal) AgentCard {
+	card := AgentCard{
+		Name:         "airlock-a2a-gateway",
+		Description:  "Airlock governed A2A gateway",
+		URL:          g.cfg.PublicURL,
+		Version:      "1.0",
+		Capabilities: &CardCap{Streaming: true},
+		Skills:       []Skill{},
+	}
+	for _, name := range g.agentNames() {
+		agent := g.agents[name]
+		meta := agent.bindingMeta(name)
+		if !broker.Visible(meta, p) {
+			continue
+		}
+		agent.mu.RLock()
+		paused := agent.driftPaused
+		downstreamCard := agent.card
+		agent.mu.RUnlock()
+		if paused {
+			continue
+		}
+		if len(downstreamCard.Skills) == 0 {
+			card.Skills = append(card.Skills, Skill{
+				ID:          name,
+				Name:        name,
+				Description: downstreamCard.Description,
+			})
+			continue
+		}
+		for _, sk := range downstreamCard.Skills {
+			card.Skills = append(card.Skills, Skill{
+				ID:          name + "." + sk.ID,
+				Name:        sk.Name,
+				Description: sk.Description,
+				Tags:        slices.Clone(sk.Tags),
+			})
+		}
+	}
+	return card
+}
+
+func (g *Gateway) agentNames() []string {
+	names := make([]string, 0, len(g.agents))
+	for name := range g.agents {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+type agentState struct {
+	cfg    AgentConfig
+	client *http.Client
+
+	mu          sync.RWMutex
+	pinnedHash  string
+	card        AgentCard
+	driftPaused bool
+}
+
+func (a *agentState) isPaused() bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.driftPaused
+}
+
+func (a *agentState) bindingMeta(name string) broker.BindingMeta {
+	access := a.cfg.Access
+	if access == "" {
+		access = broker.AccessWrite
+	}
+	return broker.BindingMeta{
+		Kind:      broker.KindA2ATask,
+		Name:      name,
+		Access:    access,
+		Scope:     broker.ScopeUpstream,
+		Impact:    a.cfg.Impact,
+		Approval:  a.cfg.Approval,
+		Connector: driftUpstreamPrefix + name,
+		SecretRef: a.cfg.SecretRef,
+		Roles:     a.cfg.Roles,
+		Tenants:   a.cfg.Tenants,
+	}
+}

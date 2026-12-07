@@ -9,13 +9,18 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// Control bounds one capability's downstream calls: a timeout, retries of
+// transient failures, a concurrency limit and an optional rate.
 type Control struct {
 	timeout  time.Duration
 	attempts int
 	slots    chan struct{}
-	limiter  *rate.Limiter
+	limiter  *rate.Limiter // nil: no per-capability rate
 }
 
+// NewControl builds a control. Zero timeout and concurrency take the
+// defaults (30 s, 4); perSecond 0 sets no rate, leaving quotas to the
+// coarse and per-tool limiters.
 func NewControl(timeout, retries, concurrency, perSecond int) *Control {
 	if timeout == 0 {
 		timeout = 30
@@ -23,33 +28,27 @@ func NewControl(timeout, retries, concurrency, perSecond int) *Control {
 	if concurrency == 0 {
 		concurrency = 4
 	}
-	if perSecond == 0 {
-		perSecond = 10
-	}
-	return &Control{
+	c := &Control{
 		timeout:  time.Duration(timeout) * time.Second,
 		attempts: retries + 1,
 		slots:    make(chan struct{}, concurrency),
-		limiter:  rate.NewLimiter(rate.Limit(perSecond), perSecond),
 	}
+	if perSecond > 0 {
+		c.limiter = rate.NewLimiter(rate.Limit(perSecond), perSecond)
+	}
+	return c
 }
 
+// Run calls call under the control. A failed attempt is retried only when
+// a repeat could succeed; the concurrency slot is released while waiting
+// out the backoff.
 func (c *Control) Run(ctx context.Context, call func(context.Context) (*broker.Result, error)) (*broker.Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	select {
-	case c.slots <- struct{}{}:
-		defer func() { <-c.slots }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
 	var err error
 	for attempt := range c.attempts {
-		if err := c.limiter.Wait(ctx); err != nil {
-			return nil, err
-		}
 		var result *broker.Result
-		result, err = call(ctx)
+		result, err = c.attempt(ctx, call)
 		if err == nil {
 			return result, nil
 		}
@@ -72,11 +71,36 @@ func (c *Control) Run(ctx context.Context, call func(context.Context) (*broker.R
 	return nil, errors.Join(err, ctx.Err())
 }
 
-// retryable excludes failures that a repeat cannot fix, such as a paused tool.
+func (c *Control) attempt(ctx context.Context, call func(context.Context) (*broker.Result, error)) (*broker.Result, error) {
+	select {
+	case c.slots <- struct{}{}:
+		defer func() { <-c.slots }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if c.limiter != nil {
+		if err := c.limiter.Wait(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return call(ctx)
+}
+
+// retryable reports whether a repeat could succeed: transport failures
+// can, while a decision (rejected, paused, circuit open) or a tool that
+// answered with an error cannot.
 func retryable(err error) bool {
-	var rejection *broker.Rejection
-	return !errors.As(err, &rejection) ||
-		(rejection.Outcome != broker.OutcomeSchemaPaused && rejection.Outcome != broker.OutcomeCircuitOpen)
+	rejection, ok := errors.AsType[*broker.Rejection](err)
+	if !ok {
+		return true
+	}
+	switch rejection.Outcome {
+	case broker.OutcomeDownstreamError:
+		return rejection.Err != nil // nil: the tool answered with an error
+	case broker.OutcomeError:
+		return true
+	}
+	return false
 }
 
 // Middleware runs the rest of the pipeline under the named capability's

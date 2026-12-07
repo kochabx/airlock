@@ -83,7 +83,7 @@ func TestTOTPReplaySharedAcrossReplicas(t *testing.T) {
 	replica := func() *TOTP {
 		return &TOTP{Lookup: func(_ context.Context, subject string) ([]byte, error) {
 			return map[string][]byte{"alice": key}[subject], nil
-		}, Replay: redisstore.RedisReplay{Client: client, Prefix: "airlock:"}, Now: func() time.Time { return now }}
+		}, Replay: redisstore.Replay{Client: client, Prefix: "airlock:"}, Now: func() time.Time { return now }}
 	}
 	code := TOTPCode(key, now.Unix()/30)
 	if err := replica().Verify(t.Context(), "alice", code); err != nil {

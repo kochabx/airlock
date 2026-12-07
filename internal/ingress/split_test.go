@@ -13,6 +13,8 @@ import (
 
 	"airlock/internal/approval"
 	"airlock/internal/audit"
+	"airlock/internal/storage/planstore"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"airlock/internal/broker"
@@ -24,7 +26,7 @@ func splitGateway(adminListen string) HTTP {
 		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre", broker.RoleApprover}}},
 		AdminAuth: Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}},
 		Admin:     fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans: approval.Desk{Store: approval.NewMemory()}, Grants: fakeGrants{}, Audit: &audit.JSONL{Writer: io.Discard},
+		Plans: approval.Desk{Store: planstore.NewMemory()}, Grants: fakeGrants{}, Audit: &audit.JSONL{Writer: io.Discard},
 		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: true, AdminListen: adminListen,
 	}
 }
@@ -34,7 +36,7 @@ func TestPlanesServeDisjointRoutes(t *testing.T) {
 	data, management, combined := g.DataHandler(), g.ManagementHandler(), g.Handler()
 	managementRoutes := []struct{ token, method, path string }{
 		{"admin-token", "GET", "/admin/status"}, {"admin-token", "GET", "/admin/snapshot"}, {"admin-token", "POST", "/admin/reload"},
-		{"alice", "GET", "/approvals"}, {"alice", "GET", "/grants"}, {"", "GET", "/ui/"}, {"", "GET", "/ui/js/main.js"},
+		{"alice", "GET", "/approvals"}, {"alice", "GET", "/grants"}, {"", "GET", "/ui/"},
 	}
 	for _, r := range managementRoutes {
 		if w := send(data, r.token, r.method, r.path, ""); w.Code != http.StatusNotFound {

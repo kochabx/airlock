@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -192,6 +193,11 @@ func remoteClient(base *http.Client) *http.Client {
 		if req.URL.Scheme != "https" {
 			return errors.New("redirect to a non-https URL refused")
 		}
+		// The first URL is the operator's choice; a redirect is the remote
+		// side's, and may not point into the internal network.
+		if req.URL.Hostname() != via[0].URL.Hostname() && internalTarget(req.Context(), req.URL.Hostname()) {
+			return errors.New("redirect to an internal address refused")
+		}
 		return nil
 	}
 	return &client
@@ -209,7 +215,9 @@ func Resolve(ctx context.Context, source string, verified bool, opts FetchOption
 	return Fetch(ctx, source, verified, opts)
 }
 
-// localDigest checks --sha256 against a local archive.
+// localDigest checks --sha256 against a local archive. It hashes a private
+// copy and returns that copy, so the file installed is exactly the file
+// checked even if the original is replaced meanwhile.
 func localDigest(source, want string) (string, func(), error) {
 	noop := func() {}
 	if !hexDigest.MatchString(want) {
@@ -227,12 +235,54 @@ func localDigest(source, want string) (string, func(), error) {
 	if !info.Mode().IsRegular() {
 		return "", noop, errors.New("--sha256 applies to archives, not directories")
 	}
-	digest := sha256.New()
-	if _, err := io.Copy(digest, io.LimitReader(file, maxArtifactBytes+1)); err != nil {
+	dir, err := os.MkdirTemp("", "airlock-plugin-")
+	if err != nil {
 		return "", noop, err
 	}
-	if got := hex.EncodeToString(digest.Sum(nil)); got != strings.ToLower(want) {
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	path := filepath.Join(dir, "artifact.tar.gz")
+	copyFile, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		cleanup()
+		return "", noop, err
+	}
+	digest := sha256.New()
+	n, copyErr := io.Copy(io.MultiWriter(copyFile, digest), io.LimitReader(file, maxArtifactBytes+1))
+	if err := errors.Join(copyErr, copyFile.Close()); err != nil {
+		cleanup()
+		return "", noop, err
+	}
+	if n > maxArtifactBytes {
+		cleanup()
+		return "", noop, errors.New("plugin artifact exceeds installation limits")
+	}
+	if got := hex.EncodeToString(digest.Sum(nil)); subtle.ConstantTimeCompare([]byte(got), []byte(strings.ToLower(want))) != 1 {
+		cleanup()
 		return "", noop, fmt.Errorf("plugin archive sha256 %s does not match --sha256", got)
 	}
-	return source, noop, nil
+	return path, cleanup, nil
+}
+
+// internalTarget reports whether host is or resolves to a loopback,
+// private, link-local or unspecified address: a redirect there would turn
+// the download into a request against the internal network.
+func internalTarget(ctx context.Context, host string) bool {
+	ips := []net.IP{net.ParseIP(host)}
+	if ips[0] == nil {
+		addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil || len(addrs) == 0 {
+			return true
+		}
+		ips = ips[:0]
+		for _, a := range addrs {
+			ips = append(ips, a.IP)
+		}
+	}
+	for _, ip := range ips {
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+			ip.IsUnspecified() || ip.IsInterfaceLocalMulticast() {
+			return true
+		}
+	}
+	return false
 }

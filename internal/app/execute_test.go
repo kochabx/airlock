@@ -12,6 +12,7 @@ import (
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/broker"
+	"airlock/internal/broker/plans"
 	"airlock/internal/controlplane"
 	"airlock/internal/storage/accounts"
 )
@@ -61,7 +62,7 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 	}
 	defer gw.Close()
 	requester := gw.Principal
-	reviewer := broker.Principal{Subject: "alice"}
+	reviewer := broker.Principal{Subject: "alice", Roles: []string{broker.RoleApprover}}
 	var code string
 	if service {
 		u, err := gw.Accounts.CreateService(t.Context(), "multica", accounts.Profile{
@@ -148,7 +149,7 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 		if service {
 			gw.runApprovedServicePlans(t.Context())
 		} else {
-			gw.runApprovedPlans(t.Context(), approval.Filter{State: approval.Approved, WithRequester: true})
+			gw.runApprovedPlans(t.Context(), plans.Filter{State: plans.Approved, WithRequester: true})
 		}
 	}
 	deadline := time.Now().Add(10 * time.Second)
@@ -176,18 +177,18 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 func TestBackgroundExecutionAbortsWithoutRequester(t *testing.T) {
 	_, path := writeConfig(t, opsTools)
 	gw, _, _ := start(t, path)
-	plan, err := gw.Plans.Create(t.Context(), approval.Plan{Owner: "sre-bot", Tool: "ops.run", NeedsApproval: true, Expires: time.Now().Add(time.Hour)})
+	plan, err := gw.Plans.Create(t.Context(), plans.Plan{Owner: "sre-bot", Tool: "ops.run", NeedsApproval: true, Expires: time.Now().Add(time.Hour)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gw.Plans.Approve(t.Context(), plan.ID, approval.Reviewer{Subject: "alice"}); err != nil {
+	if _, err := gw.Plans.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "alice", Roles: []string{broker.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.executePlan(t.Context(), plan.ID); err != nil {
 		t.Fatal(err)
 	}
 	got, err := gw.Plans.Get(t.Context(), plan.ID)
-	if err != nil || got.State != approval.Failed || approval.Summary(got.Result) == "" {
+	if err != nil || got.State != plans.Failed || approval.Summary(got.Result) == "" {
 		t.Fatalf("plan %+v %v", got, err)
 	}
 }
@@ -207,11 +208,11 @@ func TestBackgroundExecutionKeepsPlanOnTransientRejection(t *testing.T) {
 	f.Close()
 	gw, _, _ := start(t, path)
 	requester := gw.Principal
-	plan, err := gw.Plans.Create(t.Context(), approval.Plan{Owner: requester.Subject, Tool: "ops.run", NeedsApproval: true, Expires: time.Now().Add(time.Hour), Requester: &requester})
+	plan, err := gw.Plans.Create(t.Context(), plans.Plan{Owner: requester.Subject, Tool: "ops.run", NeedsApproval: true, Expires: time.Now().Add(time.Hour), Requester: &requester})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gw.Plans.Approve(t.Context(), plan.ID, approval.Reviewer{Subject: "alice"}); err != nil {
+	if _, err := gw.Plans.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "alice", Roles: []string{broker.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
 	// Spend the principal's only token for this second.
@@ -219,7 +220,7 @@ func TestBackgroundExecutionKeepsPlanOnTransientRejection(t *testing.T) {
 	if err := gw.executePlan(t.Context(), plan.ID); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := gw.Plans.Get(t.Context(), plan.ID); err != nil || got.State != approval.Approved {
+	if got, err := gw.Plans.Get(t.Context(), plan.ID); err != nil || got.State != plans.Approved {
 		t.Fatalf("rate-limited plan should stay approved: %v %v", got.State, err)
 	}
 }

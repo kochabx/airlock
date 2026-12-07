@@ -19,7 +19,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/storage/inmem"
 )
 
-//go:embed platform.rego environment.rego read.rego
+//go:embed platform.rego environment.rego tenant.rego
 var embedded embed.FS
 
 // BaseVersion identifies the embedded layers; the full version also hashes
@@ -37,6 +37,8 @@ type Source struct {
 type Compiled struct {
 	version string
 	query   rego.PreparedEvalQuery
+	// customs are the custom packages loaded; each must produce a decision.
+	customs []string
 }
 
 func (c *Compiled) Version() string { return c.version }
@@ -44,7 +46,7 @@ func (c *Compiled) Version() string { return c.version }
 const layerQuery = `x := {
 	"platform": data.airlock.platform.decision,
 	"environment": data.airlock.environment.decision,
-	"tenant": data.airlock.read.result,
+	"tenant": data.airlock.tenant.decision,
 	"custom": {name: d | d := data.airlock.custom[name].decision},
 }`
 
@@ -67,20 +69,31 @@ func Compile(ctx context.Context, tools []string, src Source) (*Compiled, error)
 		rego.StrictBuiltinErrors(true),
 	}
 	sum := sha256.New()
-	for _, name := range []string{"platform.rego", "environment.rego", "read.rego"} {
+	for _, name := range []string{"platform.rego", "environment.rego", "tenant.rego"} {
 		raw, err := embedded.ReadFile(name)
 		if err != nil {
 			return nil, err
 		}
 		options = append(options, rego.Module(name, string(raw)))
 	}
+	var customs []string
 	for _, name := range slices.Sorted(maps.Keys(src.Modules)) {
 		module, err := ast.ParseModuleWithOpts(name, src.Modules[name], ast.ParserOptions{RegoVersion: ast.RegoV1})
 		if err != nil {
 			return nil, fmt.Errorf("policy %s: %w", name, err)
 		}
-		if !strings.HasPrefix(module.Package.Path.String(), "data.airlock.custom.") {
+		// Exactly airlock.custom.<name>: a deeper package would nest its
+		// decision where the layer query never looks, silently skipping it.
+		path := module.Package.Path
+		if len(path) != 4 || !strings.HasPrefix(path.String(), "data.airlock.custom.") {
 			return nil, fmt.Errorf("policy %s: custom modules must use package airlock.custom.<name>", name)
+		}
+		key, ok := path[3].Value.(ast.String)
+		if !ok {
+			return nil, fmt.Errorf("policy %s: invalid custom package name", name)
+		}
+		if !slices.Contains(customs, string(key)) {
+			customs = append(customs, string(key))
 		}
 		options = append(options, rego.ParsedModule(module))
 		fmt.Fprintf(sum, "%s\n%s\n", name, src.Modules[name])
@@ -112,7 +125,7 @@ func Compile(ctx context.Context, tools []string, src Source) (*Compiled, error)
 	if len(src.Modules) > 0 || len(src.Data) > 0 {
 		version += "+" + fmt.Sprintf("%x", sum.Sum(nil))[:12]
 	}
-	return &Compiled{version: version, query: query}, nil
+	return &Compiled{version: version, query: query, customs: customs}, nil
 }
 
 func toAny(values []string) []any {

@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sync"
+	"syscall"
 	"time"
 
 	"airlock/internal/broker"
@@ -27,6 +29,8 @@ type Hook struct {
 	cmd    *exec.Cmd
 	done   chan struct{}
 	conn   *grpc.ClientConn
+
+	closeOnce sync.Once
 }
 
 const (
@@ -36,6 +40,8 @@ const (
 	hookCallTimeout = 2 * time.Second
 	// maxHookMessage caps a hook's reply.
 	maxHookMessage = 64 << 10
+	// hookStopGrace is how long a hook may take to exit after SIGTERM.
+	hookStopGrace = 3 * time.Second
 )
 
 func StartHook(ctx context.Context, p Loaded) (*Hook, error) {
@@ -72,9 +78,23 @@ func StartHook(ctx context.Context, p Loaded) (*Hook, error) {
 	}
 	context, cancel := context.WithTimeout(ctx, hookStartTimeout)
 	defer cancel()
+	// A hook that exits during the handshake fails at once instead of
+	// leaving WaitForReady to run out the whole timeout.
+	go func() {
+		select {
+		case <-h.done:
+			cancel()
+		case <-context.Done():
+		}
+	}()
 	var info structpb.Struct
 	if err := h.conn.Invoke(context, service+"Describe", &emptypb.Empty{}, &info, grpc.WaitForReady(true)); err != nil {
 		h.Close()
+		select {
+		case <-h.done:
+			return nil, fmt.Errorf("hook %s exited during the handshake", h.name)
+		default:
+		}
 		return nil, fmt.Errorf("hook %s handshake failed: %w", h.name, err)
 	}
 	if info.Fields["version"].GetStringValue() != "v1" {
@@ -93,13 +113,24 @@ func StartHook(ctx context.Context, p Loaded) (*Hook, error) {
 	return h, nil
 }
 
+// Close stops the hook process: SIGTERM first so it can flush, SIGKILL
+// after a grace period. It is safe to call more than once.
 func (h *Hook) Close() {
-	if h.conn != nil {
-		_ = h.conn.Close()
-	}
-	_ = h.cmd.Process.Kill()
-	<-h.done
-	_ = os.RemoveAll(h.dir)
+	h.closeOnce.Do(func() {
+		if h.conn != nil {
+			_ = h.conn.Close()
+		}
+		if h.cmd.Process != nil {
+			_ = h.cmd.Process.Signal(syscall.SIGTERM)
+			select {
+			case <-h.done:
+			case <-time.After(hookStopGrace):
+				_ = h.cmd.Process.Kill()
+				<-h.done
+			}
+		}
+		_ = os.RemoveAll(h.dir)
+	})
 }
 
 func (h *Hook) PostCall(ctx context.Context, tool string, filtered map[string]any) error {

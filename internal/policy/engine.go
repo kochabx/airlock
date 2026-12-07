@@ -9,10 +9,13 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"airlock/internal/broker"
+
+	"go.opentelemetry.io/otel"
 )
 
 // Veto is a plugin policy layer. It can only deny, never relax a decision.
@@ -21,7 +24,7 @@ type Veto interface {
 }
 
 // RedactProfiles are ordered from least to most strict.
-var RedactProfiles = []string{"", "standard", "strict", "strict_pii_and_secrets"}
+var RedactProfiles = []string{"", broker.RedactStandard, broker.RedactStrict, broker.RedactMaximum}
 
 // Engine evaluates the active policy and, optionally, a shadow candidate.
 // Both are swapped atomically without locking the request path.
@@ -30,8 +33,142 @@ type Engine struct {
 	shadow  atomic.Pointer[Compiled]
 	Vetoes  []Veto
 	Logger  *slog.Logger
-	// OnShadowDiff is called when the shadow decision differs from the active one.
-	OnShadowDiff func(ctx context.Context, call *broker.Call, active, shadow broker.Decision)
+	// OnShadowDiff is called (from a shadow worker) when the shadow
+	// decision differs from the active one.
+	OnShadowDiff func(diff ShadowDiff)
+
+	// Shadow evaluation runs off the request path on a bounded queue; a
+	// full queue drops the comparison and counts it.
+	shadowOnce    sync.Once
+	shadowJobs    chan shadowJob
+	shadowPending sync.WaitGroup
+	shadowDropped atomic.Int64
+	shadowMu      sync.RWMutex // orders queueing against Close
+	shadowClosed  bool
+}
+
+// ShadowDiff is one call on which the shadow policy decided differently.
+type ShadowDiff struct {
+	Tool, Subject, TraceID string
+	Active, Shadow         broker.Decision
+	Err                    error
+}
+
+type shadowJob struct {
+	compiled *Compiled
+	input    map[string]any
+	active   broker.Decision
+	tool     string
+	subject  string
+	traceID  string
+}
+
+const (
+	shadowWorkers = 2
+	shadowBacklog = 256
+)
+
+var shadowDroppedCounter, _ = otel.Meter("airlock/policy").Int64Counter("airlock.policy.shadow.dropped")
+
+// ShadowDropped is how many shadow comparisons a full queue dropped.
+func (e *Engine) ShadowDropped() int64 { return e.shadowDropped.Load() }
+
+func (e *Engine) startShadow() {
+	e.shadowJobs = make(chan shadowJob, shadowBacklog)
+	for range shadowWorkers {
+		go func() {
+			for job := range e.shadowJobs {
+				e.compareShadow(job)
+				e.shadowPending.Done()
+			}
+		}()
+	}
+}
+
+// Close stops the shadow workers after the queued comparisons ran.
+func (e *Engine) Close() {
+	e.shadowMu.Lock()
+	if e.shadowClosed {
+		e.shadowMu.Unlock()
+		return
+	}
+	e.shadowClosed = true
+	e.shadowMu.Unlock()
+	e.shadowOnce.Do(func() {}) // never start workers after Close
+	if e.shadowJobs != nil {
+		e.shadowPending.Wait()
+		close(e.shadowJobs)
+	}
+}
+
+// flushShadow waits for the queued shadow comparisons (tests).
+func (e *Engine) flushShadow() { e.shadowPending.Wait() }
+
+func (e *Engine) queueShadow(ctx context.Context, job shadowJob) {
+	e.shadowMu.RLock()
+	defer e.shadowMu.RUnlock()
+	if e.shadowClosed {
+		return
+	}
+	e.shadowOnce.Do(e.startShadow)
+	e.shadowPending.Add(1)
+	select {
+	case e.shadowJobs <- job:
+	default:
+		e.shadowPending.Done()
+		e.shadowDropped.Add(1)
+		shadowDroppedCounter.Add(ctx, 1)
+	}
+}
+
+func (e *Engine) compareShadow(job shadowJob) {
+	ctx, cancel := context.WithTimeout(context.Background(), shadowTimeout)
+	defer cancel()
+	candidate, err := evaluate(ctx, job.compiled, job.input)
+	// The shadow sees the same plugin vetoes as the active policy, so the
+	// comparison is between what each would enforce.
+	if err == nil && candidate.Kind != broker.DecisionDeny {
+		for _, veto := range e.Vetoes {
+			if veto.Check(ctx, job.tool, job.input) != nil {
+				candidate.Kind, candidate.Reasons = broker.DecisionDeny, []string{"plugin_policy_denied"}
+				break
+			}
+		}
+	}
+	if err == nil && candidate.Kind == job.active.Kind && reflect.DeepEqual(candidate.Obligations, job.active.Obligations) {
+		return
+	}
+	e.Logger.Info("shadow policy decision differs", "tool", job.tool, "active", job.active.Kind,
+		"shadow", candidate.Kind, "shadow_version", job.compiled.Version(), "error", err)
+	if e.OnShadowDiff != nil {
+		e.OnShadowDiff(ShadowDiff{Tool: job.tool, Subject: job.subject, TraceID: job.traceID,
+			Active: job.active, Shadow: candidate, Err: err})
+	}
+}
+
+// shadowTimeout bounds one shadow evaluation.
+const shadowTimeout = 5 * time.Second
+
+// cloneJSON deep-copies a JSON-shaped value, so a shadow worker never
+// shares maps or slices with the request that may still change them.
+func cloneJSON(v any) any {
+	switch v := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, item := range v {
+			out[k] = cloneJSON(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = cloneJSON(item)
+		}
+		return out
+	case []string:
+		return slices.Clone(v)
+	}
+	return v
 }
 
 var _ broker.PolicyEngine = (*Engine)(nil)
@@ -61,7 +198,7 @@ func Input(call *broker.Call) map[string]any {
 	if facts == nil {
 		facts = map[string]any{}
 	}
-	return map[string]any{
+	out := map[string]any{
 		"subject": call.Principal.Subject, "agent": call.Principal.Agent, "session": call.Principal.SessionID,
 		"tenant": call.Principal.Tenant, "roles": orEmpty(call.Principal.Roles), "allowedEnvs": orEmpty(call.Principal.AllowedEnvs),
 		"allowedNamespaces": orEmpty(call.Principal.AllowedNamespaces),
@@ -71,6 +208,10 @@ func Input(call *broker.Call) map[string]any {
 			Format(time.RFC3339Nano),
 		"impact": call.Binding.Impact, "approval": call.Binding.Approval,
 	}
+	if chain, ok := facts["delegationChain"]; ok {
+		out["delegationChain"] = chain
+	}
+	return out
 }
 
 func orEmpty(values []string) []string {
@@ -96,26 +237,10 @@ func (e *Engine) Evaluate(ctx context.Context, call *broker.Call) (broker.Decisi
 		}
 	}
 	if shadow := e.shadow.Load(); shadow != nil {
-		candidate, shadowErr := evaluate(ctx, shadow, input)
-		if shadowErr != nil || candidate.Kind != decision.Kind ||
-			!reflect.DeepEqual(candidate.Obligations, decision.Obligations) {
-			e.Logger.Info(
-				"shadow policy decision differs",
-				"tool",
-				call.Binding.Name,
-				"active",
-				decision.Kind,
-				"shadow",
-				candidate.Kind,
-				"shadow_version",
-				shadow.Version(),
-				"error",
-				shadowErr,
-			)
-			if e.OnShadowDiff != nil {
-				e.OnShadowDiff(ctx, call, decision, candidate)
-			}
-		}
+		e.queueShadow(ctx, shadowJob{
+			compiled: shadow, input: cloneJSON(input).(map[string]any), active: decision,
+			tool: call.Binding.Name, subject: call.Principal.Subject, traceID: call.TraceID,
+		})
 	}
 	return decision, err
 }
@@ -147,6 +272,13 @@ func evaluate(ctx context.Context, compiled *Compiled, input map[string]any) (br
 		docs = append(docs, doc)
 	}
 	custom, _ := layers["custom"].(map[string]any)
+	// A custom package that produced no decision (a typo in the rule name,
+	// an undefined rule for this input) denies instead of being skipped.
+	for _, name := range compiled.customs {
+		if _, ok := custom[name]; !ok {
+			return denied, fmt.Errorf("layer custom.%s: no decision", name)
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(custom)) {
 		doc, err := parseLayer(custom[name])
 		if err != nil {
@@ -369,7 +501,7 @@ func tighten(dst *broker.Obligations, src broker.Obligations) error {
 		if dst.ForcedArgs == nil {
 			dst.ForcedArgs = map[string]any{}
 		}
-		if existing, ok := dst.ForcedArgs[key]; ok && !reflect.DeepEqual(existing, value) {
+		if existing, ok := dst.ForcedArgs[key]; ok && !broker.SameValue(existing, value) {
 			return fmt.Errorf("conflicting forced argument %q", key)
 		}
 		dst.ForcedArgs[key] = value
@@ -427,13 +559,16 @@ func Middleware(engine broker.PolicyEngine, validate func(context.Context, *brok
 			}
 			if forced := decision.Obligations.ForcedArgs; len(forced) > 0 && call.Executing {
 				for key, value := range forced {
-					if !reflect.DeepEqual(call.Args[key], value) {
+					if !broker.SameValue(call.Args[key], value) {
 						call.Decision.Kind = broker.DecisionDeny
 						return nil, broker.Deny(broker.OutcomeRejected, "forced_args_changed", message)
 					}
 				}
 			} else if len(forced) > 0 {
 				args := maps.Clone(call.Args)
+				if args == nil {
+					args = make(map[string]any, len(forced))
+				}
 				maps.Copy(args, forced)
 				call.Args = args
 				if validate != nil {

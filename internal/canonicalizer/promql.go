@@ -1,9 +1,11 @@
 package canonicalizer
 
 import (
+	regexpsyntax "regexp/syntax"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
@@ -109,7 +111,9 @@ func LogQL(source string, required []string) (QueryFacts, error) {
 		}
 		facts.MaxRangeSeconds = max(facts.MaxRangeSeconds, int64(time.Duration(d)/time.Second))
 		if subquery {
-			facts.SubqueryDepth = max(facts.SubqueryDepth, 1)
+			// LogQL has no AST here: every subquery range counts, an upper
+			// bound on nesting that never understates the cost.
+			facts.SubqueryDepth++
 		}
 	}
 	facts.addSelectors(selectors, make([]string, len(selectors)), required)
@@ -121,7 +125,7 @@ func scanLogQL(source string) (selectors, ranges []string, err error) {
 	var quote rune
 	start, depth := -1, 0
 	rangeStart := -1
-	escaped := false
+	escaped, comment := false, false
 	for i, r := range source {
 		if quote != 0 {
 			switch {
@@ -134,7 +138,17 @@ func scanLogQL(source string) (selectors, ranges []string, err error) {
 			}
 			continue
 		}
+		if comment {
+			if r == '\n' {
+				comment = false
+			}
+			continue
+		}
 		switch r {
+		case '#':
+			// A comment runs to the end of the line; quotes inside it do not
+			// open strings.
+			comment = true
 		case '"', '\'', '`':
 			quote = r
 		case '{':
@@ -215,12 +229,72 @@ func narrowing(m *labels.Matcher) bool {
 	return false // != and !~ only exclude
 }
 
-// broadRegex recognizes patterns that match (almost) everything.
+// broadRegex recognizes patterns that match (almost) everything, by their
+// syntax tree rather than spelling: .*, (.+), [\s\S]*, (?s:.)*, a|.* and
+// the like are all broad.
 func broadRegex(pattern string) bool {
-	p := strings.TrimSpace(pattern)
-	if p == "" {
+	if strings.TrimSpace(pattern) == "" {
 		return true
 	}
-	p = strings.Trim(p, "^$()")
-	return slices.Contains([]string{".*", ".+", ".*?", ".+?", "(?s).*", "(?s).+", ".*.*", ".*|.+"}, p)
+	re, err := regexpsyntax.Parse(pattern, regexpsyntax.Perl)
+	if err != nil {
+		return true // fail closed: an unparsable pattern narrows nothing we can prove
+	}
+	return matchesAll(re.Simplify())
+}
+
+func matchesAll(re *regexpsyntax.Regexp) bool {
+	switch re.Op {
+	case regexpsyntax.OpCapture:
+		return matchesAll(re.Sub[0])
+	case regexpsyntax.OpStar, regexpsyntax.OpPlus:
+		return anyChar(re.Sub[0]) || matchesAll(re.Sub[0])
+	case regexpsyntax.OpRepeat:
+		return re.Max == -1 && re.Min <= 1 && (anyChar(re.Sub[0]) || matchesAll(re.Sub[0]))
+	case regexpsyntax.OpAlternate:
+		return slices.ContainsFunc(re.Sub, matchesAll)
+	case regexpsyntax.OpConcat:
+		broad := false
+		for _, sub := range re.Sub {
+			switch {
+			case zeroWidth(sub):
+			case matchesAll(sub):
+				broad = true
+			case sub.Op == regexpsyntax.OpQuest && anyChar(sub.Sub[0]):
+			default:
+				return false
+			}
+		}
+		return broad
+	}
+	return false
+}
+
+func zeroWidth(re *regexpsyntax.Regexp) bool {
+	switch re.Op {
+	case regexpsyntax.OpEmptyMatch, regexpsyntax.OpBeginLine, regexpsyntax.OpEndLine,
+		regexpsyntax.OpBeginText, regexpsyntax.OpEndText:
+		return true
+	case regexpsyntax.OpCapture:
+		return zeroWidth(re.Sub[0])
+	}
+	return false
+}
+
+// anyChar reports a single-character matcher that accepts every character
+// (or every character but newline, which label values rarely contain).
+func anyChar(re *regexpsyntax.Regexp) bool {
+	switch re.Op {
+	case regexpsyntax.OpAnyChar, regexpsyntax.OpAnyCharNotNL:
+		return true
+	case regexpsyntax.OpCapture:
+		return anyChar(re.Sub[0])
+	case regexpsyntax.OpCharClass:
+		var covered rune
+		for i := 0; i+1 < len(re.Rune); i += 2 {
+			covered += re.Rune[i+1] - re.Rune[i] + 1
+		}
+		return covered >= unicode.MaxRune
+	}
+	return false
 }

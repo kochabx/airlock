@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -17,48 +18,69 @@ import (
 func TestBreakerStates(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var transitions []string
-		b := NewBreaker(BreakerSettings{FailureThreshold: 3, OpenSeconds: 10, HalfOpenMaxCalls: 1})
-		b.OnChange = func(from, to BreakerState) { transitions = append(transitions, string(from)+">"+string(to)) }
-		fail := func() { _ = b.Allow(); b.Done(true) }
+		b := broker.NewBreaker(broker.BreakerSettings{FailureThreshold: 3, OpenSeconds: 10, HalfOpenMaxCalls: 1})
+		b.OnChange = func(from, to broker.BreakerState) { transitions = append(transitions, string(from)+">"+string(to)) }
+		allow := func() (broker.BreakerTicket, error) { return b.Allow() }
+		fail := func() { t, _ := allow(); b.Done(t, broker.CallFailed) }
 		fail()
 		fail()
-		if b.State() != Closed {
+		if b.State() != broker.CircuitClosed {
 			t.Fatal("opened before the threshold")
 		}
-		_ = b.Allow()
-		b.Done(false) // a success resets the count
+		ok, _ := allow()
+		b.Done(ok, broker.CallHealthy) // a success resets the count
 		fail()
 		fail()
 		fail()
-		if b.State() != Open || !errors.Is(b.Allow(), ErrCircuitOpen) {
+		if _, err := allow(); b.State() != broker.CircuitOpen || !errors.Is(err, broker.ErrCircuitOpen) {
 			t.Fatal("did not open after three consecutive failures")
 		}
 		time.Sleep(9 * time.Second)
-		if !errors.Is(b.Allow(), ErrCircuitOpen) {
+		if _, err := allow(); !errors.Is(err, broker.ErrCircuitOpen) {
 			t.Fatal("closed before the open period ended")
 		}
 		time.Sleep(2 * time.Second)
-		if err := b.Allow(); err != nil {
+		trial, err := allow()
+		if err != nil {
 			t.Fatalf("no half-open trial: %v", err)
 		}
-		if !errors.Is(b.Allow(), ErrCircuitOpen) {
+		if _, err := allow(); !errors.Is(err, broker.ErrCircuitOpen) {
 			t.Fatal("more half-open trials than allowed")
 		}
-		b.Done(true) // trial failed: open again
-		if b.State() != Open {
+		b.Done(trial, broker.CallFailed) // trial failed: open again
+		if b.State() != broker.CircuitOpen {
 			t.Fatal("failed trial did not reopen the circuit")
 		}
 		time.Sleep(11 * time.Second)
-		_ = b.Allow()
-		b.Done(false)
-		if b.State() != Closed {
+		// A neutral trial (caller gave up, schema pause) frees the slot and
+		// decides nothing.
+		trial, _ = allow()
+		b.Done(trial, broker.CallNeutral)
+		if b.State() != broker.CircuitHalfOpen {
+			t.Fatal("a neutral trial decided the circuit")
+		}
+		trial, _ = allow()
+		b.Done(trial, broker.CallHealthy)
+		if b.State() != broker.CircuitClosed {
 			t.Fatal("successful trial did not close the circuit")
 		}
 		want := "closed>open open>half_open half_open>open open>half_open half_open>closed"
-		if got := joinStrings(transitions); got != want {
+		if got := joinStrings(transitions); !strings.HasPrefix(got, want) {
 			t.Fatalf("transitions %q, want %q", got, want)
 		}
-		if NewBreaker(BreakerSettings{FailureThreshold: -1}) != nil {
+		// A call admitted before the circuit opened cannot close it later.
+		fail()
+		stale, _ := allow()
+		fail()
+		fail()
+		time.Sleep(11 * time.Second)
+		probe, _ := allow()
+		b.Done(stale, broker.CallHealthy)
+		if b.State() != broker.CircuitHalfOpen {
+			t.Fatal("a call from an earlier generation decided the half-open trial")
+		}
+		b.Done(probe, broker.CallHealthy)
+		if broker.NewBreaker(broker.BreakerSettings{FailureThreshold: -1}) != nil {
 			t.Fatal("negative threshold did not disable the breaker")
 		}
 	})
@@ -92,7 +114,7 @@ func TestBreakerFastFailsDeadDownstream(t *testing.T) {
 		handler.ServeHTTP(w, r)
 	}))
 	defer httpServer.Close()
-	source := NewMCP(Upstream{Transport: "http", Endpoint: httpServer.URL, CircuitBreaker: &BreakerSettings{FailureThreshold: 2, OpenSeconds: 1}})
+	source := NewMCP(Upstream{Transport: "http", Endpoint: httpServer.URL, CircuitBreaker: &broker.BreakerSettings{FailureThreshold: 2, OpenSeconds: 1}})
 	if err := source.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +143,7 @@ func TestBreakerFastFailsDeadDownstream(t *testing.T) {
 	if err := call(); err != nil {
 		t.Fatalf("half-open trial did not recover: %v", err)
 	}
-	if source.Breaker().State() != Closed {
+	if source.Breaker().State() != broker.CircuitClosed {
 		t.Fatal("circuit stayed open after recovery")
 	}
 }

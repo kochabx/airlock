@@ -2,13 +2,17 @@ package redisstore
 
 import (
 	"context"
+	"time"
+
+	"airlock/internal/broker"
 
 	"github.com/redis/go-redis/v9"
 )
 
-// RedisLoopTraces shares loop history across replicas.
-type RedisLoopTraces struct {
+// LoopTraces shares loop history across replicas.
+type LoopTraces struct {
 	Client *redis.Client
+	Prefix string
 }
 
 var traceScript = redis.NewScript(`
@@ -17,8 +21,8 @@ local calls={}
 if raw then calls=cjson.decode(raw) end
 if ARGV[1]=='record' then
  if ARGV[3]=='success' then calls={} else table.insert(calls,ARGV[2]) end
- while #calls>32 do table.remove(calls,1) end
- redis.call('SET',KEYS[1],cjson.encode(calls),'EX',900)
+ while #calls>tonumber(ARGV[5]) do table.remove(calls,1) end
+ redis.call('SET',KEYS[1],cjson.encode(calls),'EX',tonumber(ARGV[6]))
  return 0
 end
 local n=#calls
@@ -29,7 +33,8 @@ if n>=4 and calls[n]==calls[n-2] and calls[n-1]==calls[n-3] and calls[n]~=calls[
 return 0
 `)
 
-func (r RedisLoopTraces) Update(ctx context.Context, key, signature, operation, outcome string, limit int) (bool, error) {
-	n, err := traceScript.Run(ctx, r.Client, []string{key}, operation, signature, outcome, limit).Int()
+func (r LoopTraces) Update(ctx context.Context, key, signature, operation, outcome string, limit int) (bool, error) {
+	n, err := traceScript.Run(ctx, r.Client, []string{r.Prefix + key}, operation, signature, outcome, limit,
+		broker.LoopHistory, int(broker.LoopTraceTTL/time.Second)).Int()
 	return n == 1, err
 }

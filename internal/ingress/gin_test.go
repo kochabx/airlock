@@ -14,7 +14,10 @@ import (
 	"airlock/internal/approval"
 	"airlock/internal/audit"
 	"airlock/internal/broker"
+	"airlock/internal/broker/plans"
 	"airlock/internal/exports"
+	"airlock/internal/storage/planstore"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -36,14 +39,14 @@ func (a fakeAdmin) Reload(context.Context) (string, error) {
 	return "v2", nil
 }
 
-func ginHandler(t *testing.T, plans approval.Store, admin AdminAPI) http.Handler {
+func ginHandler(t *testing.T, ps plans.Store, admin AdminAPI) http.Handler {
 	return HTTP{
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
 		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre", broker.RoleApprover}}, "bob": {Subject: "bob", Roles: []string{"break-glass", broker.RoleApprover}}},
 		AdminAuth: Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}},
 		Admin:     admin,
 		Server:    mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans:     approval.Desk{Store: plans}, Audit: &audit.JSONL{Writer: io.Discard},
+		Plans:     approval.Desk{Store: ps}, Audit: &audit.JSONL{Writer: io.Discard},
 		Limits: RateLimits{Review: 1000, Admin: 1000},
 	}.Handler()
 }
@@ -63,10 +66,10 @@ func send(h http.Handler, token, method, path, body string, headers ...string) *
 }
 
 func TestShouldBindContracts(t *testing.T) {
-	plans := approval.NewMemory()
-	plan, _ := plans.Create(t.Context(), approval.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
-	unknown, _ := plans.Create(t.Context(), approval.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
-	h := ginHandler(t, plans, fakeAdmin{})
+	ps := planstore.NewMemory()
+	plan, _ := ps.Create(t.Context(), plans.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
+	unknown, _ := ps.Create(t.Context(), plans.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
+	h := ginHandler(t, ps, fakeAdmin{})
 	id := plan.ID
 	for _, tc := range []struct {
 		name, token, method, path, body string
@@ -107,16 +110,16 @@ func TestShouldBindContracts(t *testing.T) {
 }
 
 func TestCrossOriginAndRateLimit(t *testing.T) {
-	plans := approval.NewMemory()
-	plan, _ := plans.Create(t.Context(), approval.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
-	h := ginHandler(t, plans, fakeAdmin{})
+	ps := planstore.NewMemory()
+	plan, _ := ps.Create(t.Context(), plans.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
+	h := ginHandler(t, ps, fakeAdmin{})
 	if w := send(h, "alice", "POST", "/approvals/"+plan.ID, "", "Sec-Fetch-Site", "cross-site"); w.Code != http.StatusForbidden {
 		t.Fatalf("cross-site approval got %d", w.Code)
 	}
-	if got, _ := plans.Get(t.Context(), plan.ID); got.State != approval.Planned {
+	if got, _ := ps.Get(t.Context(), plan.ID); got.State != plans.Planned {
 		t.Fatal("cross-site request changed the plan")
 	}
-	limited := HTTP{Reviewer: Tokens{"alice": {Subject: "alice", Roles: []string{broker.RoleApprover}}}, Plans: approval.Desk{Store: plans}, Audit: &audit.JSONL{Writer: io.Discard}, Limits: RateLimits{Review: 1}}.Handler()
+	limited := HTTP{Reviewer: Tokens{"alice": {Subject: "alice", Roles: []string{broker.RoleApprover}}}, Plans: approval.Desk{Store: ps}, Audit: &audit.JSONL{Writer: io.Discard}, Limits: RateLimits{Review: 1}}.Handler()
 	codes := map[int]int{}
 	for range 5 {
 		codes[send(limited, "alice", "GET", "/approvals/"+plan.ID, "").Code]++
@@ -127,8 +130,8 @@ func TestCrossOriginAndRateLimit(t *testing.T) {
 }
 
 func TestAdminRoutes(t *testing.T) {
-	plans := approval.NewMemory()
-	ok := ginHandler(t, plans, fakeAdmin{})
+	ps := planstore.NewMemory()
+	ok := ginHandler(t, ps, fakeAdmin{})
 	if w := send(ok, "alice", "POST", "/admin/reload", ""); w.Code != http.StatusUnauthorized {
 		t.Fatalf("reviewer reached admin: %d", w.Code)
 	}
@@ -141,7 +144,7 @@ func TestAdminRoutes(t *testing.T) {
 	if w := send(ok, "admin-token", "POST", "/admin/upstreams/nope/resume", ""); w.Code != http.StatusNotFound {
 		t.Fatalf("resume of unknown upstream: %d", w.Code)
 	}
-	failing := ginHandler(t, plans, fakeAdmin{fail: true})
+	failing := ginHandler(t, ps, fakeAdmin{fail: true})
 	w := send(failing, "admin-token", "POST", "/admin/reload", "")
 	if w.Code != http.StatusUnprocessableEntity || strings.Contains(w.Body.String(), "/etc/airlock") {
 		t.Fatalf("reload failure leaked details or wrong status: %d %s", w.Code, w.Body)
@@ -182,11 +185,11 @@ func TestSessionHeaderScopesPseudonymSessions(t *testing.T) {
 }
 
 func TestListPlansQuery(t *testing.T) {
-	plans := approval.NewMemory()
+	ps := planstore.NewMemory()
 	for _, tool := range []string{"k8s.scale", "k8s.scale", "awx.deploy"} {
-		_, _ = plans.Create(t.Context(), approval.Plan{Owner: "agent", Tool: tool, NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
+		_, _ = ps.Create(t.Context(), plans.Plan{Owner: "agent", Tool: tool, NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
 	}
-	h := ginHandler(t, plans, fakeAdmin{})
+	h := ginHandler(t, ps, fakeAdmin{})
 	list := func(query string) (int, []map[string]any) {
 		w := send(h, "alice", "GET", "/approvals"+query, "")
 		var body struct {
@@ -249,9 +252,10 @@ func TestProtectedResourceMetadata(t *testing.T) {
 // The admin plane has one budget per principal, however many route groups
 // (/admin, /admin/users, /admin/tokens) the requests are spread over.
 func TestAdminRateSharedAcrossGroups(t *testing.T) {
+	accounts := newAccounts(t)
 	h := HTTP{
 		AdminAuth: Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}},
-		Admin:     fakeAdmin{}, Accounts: newAccounts(t), Audit: &audit.JSONL{Writer: io.Discard}, Limits: RateLimits{Admin: 1},
+		Admin:     fakeAdmin{}, Directory: accounts, APITokens: accounts, Security: accounts, Audit: &audit.JSONL{Writer: io.Discard}, Limits: RateLimits{Admin: 1},
 	}.Handler()
 	codes := map[int]int{}
 	for _, path := range []string{"/admin/users", "/admin/tokens", "/admin/users", "/admin/tokens", "/admin/users", "/admin/tokens"} {

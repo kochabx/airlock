@@ -11,3 +11,25 @@ envValueFrom:
       name: grafana-mcp-backend
       key: token
       optional: true
+# Hardened pod: non-root, read-only root filesystem, no privileges.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+serviceAccount:
+  automount: false
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi

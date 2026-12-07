@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"time"
 
 	"airlock/internal/broker"
 )
@@ -83,6 +84,9 @@ func reason(call *broker.Call, err error) string {
 	return call.Decision.Reason()
 }
 
+// auditWriteTimeout bounds one audit write after the call returned.
+const auditWriteTimeout = 10 * time.Second
+
 // Middleware writes exactly one event per call. With failure "block", a call
 // whose event cannot be written returns an error instead of its result.
 func Middleware(sink Sink, failure string, logger *slog.Logger) broker.Middleware {
@@ -91,8 +95,15 @@ func Middleware(sink Sink, failure string, logger *slog.Logger) broker.Middlewar
 			requested := call.Name
 			result, err := next(ctx, call)
 			event := newEvent(call, requested, broker.Outcome(result, err), reason(call, err))
-			if writeErr := sink.Write(ctx, event); writeErr != nil {
-				logger.Warn("audit write failed", "trace_id", event.TraceID)
+			// The downstream change has happened: record it even when the
+			// caller disconnected, within a bounded time.
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditWriteTimeout)
+			writeErr := sink.Write(writeCtx, event)
+			cancel()
+			if writeErr != nil {
+				if logger != nil {
+					logger.Warn("audit write failed", "trace_id", event.TraceID)
+				}
 				if failure == "block" {
 					return nil, broker.Reject(broker.OutcomeAuditFailed, "audit unavailable")
 				}

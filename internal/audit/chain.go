@@ -5,14 +5,18 @@ import (
 	"context"
 	"crypto/hpke"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"log/syslog"
+	"net"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"airlock/internal/broker"
@@ -49,10 +53,24 @@ func chainHash(seq uint64, prev string, event Event) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return chainHashRaw(seq, prev, raw), nil
+}
+
+// chainHashRaw hashes a record over the event's deterministic encoding.
+func chainHashRaw(seq uint64, prev string, raw []byte) string {
 	sum := sha256.New()
 	fmt.Fprintf(sum, "%d\n%s\n", seq, prev)
 	sum.Write(raw)
-	return hex.EncodeToString(sum.Sum(nil)), nil
+	return hex.EncodeToString(sum.Sum(nil))
+}
+
+// chainLine is chainRecord with the event already encoded, so a write
+// encodes each event once for both the hash and the line.
+type chainLine struct {
+	Seq   uint64         `json:"seq"`
+	Prev  string         `json:"prev_hash"`
+	Hash  string         `json:"hash"`
+	Event jsontext.Value `json:"event"`
 }
 
 // OpenChain opens (or creates) a chained audit file and resumes after its
@@ -61,6 +79,10 @@ func chainHash(seq uint64, prev string, event Event) (string, error) {
 func OpenChain(path string) (*Chained, *os.File, error) {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0600)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := lockFile(file); err != nil {
+		file.Close()
 		return nil, nil, err
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
@@ -76,26 +98,44 @@ func OpenChain(path string) (*Chained, *os.File, error) {
 }
 
 func (c *Chained) Write(_ context.Context, event Event) error {
+	// Encoding happens before the lock; only chaining is serialized.
+	raw, err := json.Marshal(event, json.Deterministic(true))
+	if err != nil {
+		return err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.prev == "" {
 		c.prev = genesis
 	}
 	seq := c.seq + 1
-	hash, err := chainHash(seq, c.prev, event)
-	if err != nil {
-		return err
-	}
-	line, err := json.Marshal(chainRecord{Seq: seq, Prev: c.prev, Hash: hash, Event: event}, json.Deterministic(true))
+	hash := chainHashRaw(seq, c.prev, raw)
+	line, err := json.Marshal(chainLine{Seq: seq, Prev: c.prev, Hash: hash, Event: raw})
 	if err != nil {
 		return err
 	}
 	line = append(line, '\n')
+	file, isFile := c.Writer.(*os.File)
+	var size int64 = -1
+	if isFile {
+		if info, err := file.Stat(); err == nil {
+			size = info.Size()
+		}
+	}
 	n, err := c.Writer.Write(line)
 	if err == nil && n != len(line) {
 		err = io.ErrShortWrite
 	}
+	if err == nil && isFile {
+		// The record only counts once it is on disk.
+		err = file.Sync()
+	}
 	if err != nil {
+		if isFile && size >= 0 && n > 0 {
+			// Cut a partial record off, so the chain stays verifiable and
+			// the next record continues from the last complete one.
+			_ = file.Truncate(size)
+		}
 		return err
 	}
 	c.prev, c.seq = hash, seq
@@ -211,6 +251,7 @@ func (f *Forensics) Record(traceID string, payload any) error {
 		return err
 	}
 	sealed, err := hpke.Seal(f.public, hpke.HKDFSHA256(), hpke.AES256GCM(), forensicsInfo(traceID), plain)
+	clear(plain) // the raw arguments never outlive sealing
 	if err != nil {
 		return err
 	}
@@ -253,10 +294,12 @@ func OpenForensic(privateKey string, line []byte) (string, []byte, error) {
 		return record["trace_id"], nil, err
 	}
 	plain, err := hpke.Open(private, hpke.HKDFSHA256(), hpke.AES256GCM(), forensicsInfo(record["trace_id"]), sealed)
+	clear(raw) // private key bytes
 	return record["trace_id"], plain, err
 }
 
 // ClickHouse inserts redacted events over the ClickHouse HTTP interface.
+// Writes are synchronous, so a failed insert fails the call closed.
 type ClickHouse struct {
 	URL      string
 	Table    string
@@ -265,7 +308,35 @@ type ClickHouse struct {
 	Client   *http.Client
 }
 
+// clickHouseTable is a plain [database.]table identifier: the name goes
+// into the INSERT statement, so nothing else is accepted.
+var clickHouseTable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}(\.[A-Za-z_][A-Za-z0-9_]{0,63})?$`)
+
+// clickHouseClient is shared by every sink without its own client, so
+// inserts reuse keep-alive connections.
+var clickHouseClient = &http.Client{Timeout: clickHouseTimeout, Transport: &http.Transport{
+	Proxy:               http.ProxyFromEnvironment,
+	TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
+	MaxIdleConnsPerHost: 16,
+	IdleConnTimeout:     90 * time.Second,
+}}
+
+// NewClickHouse validates the endpoint and table name.
+func NewClickHouse(rawURL, table, user, password string) (ClickHouse, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && (u.Scheme != "http" || !loopbackHost(u.Hostname()))) {
+		return ClickHouse{}, errors.New("audit.clickhouse.url must be https (http only for localhost)")
+	}
+	if !clickHouseTable.MatchString(table) {
+		return ClickHouse{}, fmt.Errorf("audit.clickhouse.table %q is not a plain [database.]table name", table)
+	}
+	return ClickHouse{URL: strings.TrimRight(rawURL, "/"), Table: table, User: user, Password: password}, nil
+}
+
 func (c ClickHouse) Write(ctx context.Context, event Event) error {
+	if !clickHouseTable.MatchString(c.Table) {
+		return errors.New("invalid clickhouse table name")
+	}
 	row, err := json.Marshal(event)
 	if err != nil {
 		return err
@@ -284,33 +355,61 @@ func (c ClickHouse) Write(ctx context.Context, event Event) error {
 	}
 	client := c.Client
 	if client == nil {
-		client = &http.Client{Timeout: clickHouseTimeout}
+		client = clickHouseClient
 	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+	// Drain (bounded) so the connection goes back to the pool.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("clickhouse insert returned HTTP %d", resp.StatusCode)
 	}
 	return nil
 }
 
-// Syslog forwards events to a SIEM as RFC 5424 syslog messages.
-type Syslog struct {
-	writer *syslog.Writer
+func loopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
+
+// Syslog forwards events to a SIEM as syslog messages. TCP connections get
+// a write deadline, so a stalled collector cannot hang calls.
+type Syslog struct {
+	writer *syslog.Writer // udp and local
+	tcp    *tcpSyslog
+	// Reliable reports whether a write error is visible to the caller
+	// (TCP, local socket); UDP loses messages silently.
+	Reliable bool
+}
+
+// syslogWriteTimeout bounds one TCP syslog write.
+const syslogWriteTimeout = 5 * time.Second
 
 // DialSyslog connects to "udp://host:514", "tcp://host:514" or "local".
 func DialSyslog(target string) (*Syslog, error) {
-	network, address := "", ""
-	if target != "local" {
-		var ok bool
-		network, address, ok = cutScheme(target)
-		if !ok {
-			return nil, fmt.Errorf("invalid syslog target %q", target)
+	if target == "local" {
+		w, err := syslog.Dial("", "", syslog.LOG_INFO|syslog.LOG_AUTH, "airlock")
+		if err != nil {
+			return nil, err
 		}
+		return &Syslog{writer: w, Reliable: true}, nil
+	}
+	network, address, ok := cutScheme(target)
+	if !ok {
+		return nil, fmt.Errorf("invalid syslog target %q", target)
+	}
+	if network == "tcp" {
+		t := &tcpSyslog{address: address}
+		if err := t.dial(); err != nil {
+			return nil, err
+		}
+		return &Syslog{tcp: t, Reliable: true}, nil
 	}
 	w, err := syslog.Dial(network, address, syslog.LOG_INFO|syslog.LOG_AUTH, "airlock")
 	if err != nil {
@@ -324,10 +423,79 @@ func (s *Syslog) Write(_ context.Context, event Event) error {
 	if err != nil {
 		return err
 	}
+	if s.tcp != nil {
+		return s.tcp.write(raw)
+	}
 	return s.writer.Info(string(raw))
 }
 
-func (s *Syslog) Close() error { return s.writer.Close() }
+func (s *Syslog) Close() error {
+	if s.tcp != nil {
+		return s.tcp.close()
+	}
+	return s.writer.Close()
+}
+
+// tcpSyslog writes RFC 5424 messages with octet-counting framing (RFC 6587).
+type tcpSyslog struct {
+	address string
+	mu      sync.Mutex
+	conn    net.Conn
+}
+
+func (t *tcpSyslog) dial() error {
+	conn, err := net.DialTimeout("tcp", t.address, syslogWriteTimeout)
+	if err != nil {
+		return err
+	}
+	t.conn = conn
+	return nil
+}
+
+func (t *tcpSyslog) write(msg []byte) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	host, _ := os.Hostname()
+	// PRI 38 = facility auth (4) * 8 + severity info (6).
+	frame := fmt.Sprintf("<38>1 %s %s airlock %d - - %s", time.Now().UTC().Format(time.RFC3339Nano), cmpHost(host), os.Getpid(), msg)
+	payload := []byte(fmt.Sprintf("%d %s", len(frame), frame))
+	for attempt := range 2 {
+		if t.conn == nil {
+			if err := t.dial(); err != nil {
+				return err
+			}
+		}
+		_ = t.conn.SetWriteDeadline(time.Now().Add(syslogWriteTimeout))
+		_, err := t.conn.Write(payload)
+		if err == nil {
+			return nil
+		}
+		_ = t.conn.Close()
+		t.conn = nil
+		if attempt == 1 {
+			return err
+		}
+	}
+	return nil
+}
+
+func (t *tcpSyslog) close() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.conn == nil {
+		return nil
+	}
+	err := t.conn.Close()
+	t.conn = nil
+	return err
+}
+
+func cmpHost(h string) string {
+	if h == "" {
+		return "-"
+	}
+	return h
+}
 
 func urlQuery(s string) string { return url.QueryEscape(s) }
 

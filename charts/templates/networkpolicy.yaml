@@ -1,4 +1,7 @@
 {{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy }}
+# Default deny: only the listed namespaces reach each port, and an empty
+# list admits no one (a rule with an empty "from" would admit everyone).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -9,23 +12,49 @@ spec:
     matchLabels: {{- include "airlock.selector" . | nindent 6 }}
   policyTypes:
     - Ingress
+    {{- if $np.egress.enabled }}
+    - Egress
+    {{- end }}
   ingress:
+    {{- range $port, $namespaces := dict "8080" $np.ingressNamespaces "8081" $np.adminNamespaces }}
+    {{- if $namespaces }}
     - from:
-        {{- range .Values.networkPolicy.ingressNamespaces }}
+        {{- range $namespaces }}
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: {{ . }}
         {{- end }}
       ports:
-        - port: 8080
-    - from:
-        {{- range .Values.networkPolicy.adminNamespaces }}
+        - port: {{ $port }}
+    {{- end }}
+    {{- end }}
+  {{- if $np.egress.enabled }}
+  egress:
+    - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: {{ . }}
-        {{- end }}
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
       ports:
-        - port: 8081
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    {{- range $store := list "postgresql" "redis" }}
+    {{- if (index $.Values $store).enabled }}
+    - to:
+        - podSelector:
+            matchLabels: {{- include (printf "airlock.%s.selector" $store) $ | nindent 14 }}
+      ports:
+        - port: {{ ternary 5432 6379 (eq $store "postgresql") }}
+    {{- end }}
+    {{- end }}
+    {{- with $np.egress.rules }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
 {{- range $store := list "postgresql" "redis" }}
 {{- if (index $.Values $store).enabled }}
 ---

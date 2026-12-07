@@ -17,7 +17,8 @@ func compactSchema(value any) any {
 				}
 			}
 			// Property names are user schema data, including names such as examples.
-			if key == "properties" || key == "$defs" || key == "definitions" {
+			switch key {
+			case "properties", "patternProperties", "dependentSchemas", "$defs", "definitions":
 				if entries, ok := item.(map[string]any); ok {
 					copied := make(map[string]any, len(entries))
 					for name, schema := range entries {
@@ -29,7 +30,8 @@ func compactSchema(value any) any {
 			}
 			switch key {
 			case "items", "prefixItems", "additionalProperties", "allOf", "anyOf", "oneOf", "not",
-				"if", "then", "else", "contains", "unevaluatedProperties", "unevaluatedItems":
+				"if", "then", "else", "contains", "unevaluatedProperties", "unevaluatedItems",
+				"propertyNames", "contentSchema":
 				out[key] = compactSchema(item)
 			default:
 				out[key] = item

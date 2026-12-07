@@ -24,9 +24,9 @@ func loopReason(err error) string {
 }
 
 func TestLoopGuardRepeatedFailure(t *testing.T) {
-	for name, counter := range map[string]Counter{
+	for name, counter := range map[string]broker.Counter{
 		"memory": &MemoryCounter{},
-		"redis":  redisstore.RedisCounter{Client: redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()}), Prefix: "airlock:"},
+		"redis":  redisstore.Counter{Client: redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()}), Prefix: "airlock:"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fail := true
@@ -113,7 +113,7 @@ func TestLoopGuardSessionBudget(t *testing.T) {
 // loop run unbounded.
 func TestLoopGuardFailsClosed(t *testing.T) {
 	server := miniredis.RunT(t)
-	counter := redisstore.RedisCounter{Client: redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1}), Prefix: "airlock:"}
+	counter := redisstore.Counter{Client: redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1}), Prefix: "airlock:"}
 	server.Close()
 	handler := LoopGuard(counter, LoopLimits{RepeatFailureLimit: 2})(func(context.Context, *broker.Call) (*broker.Result, error) {
 		t.Fatal("call passed a broken loop guard")

@@ -32,3 +32,57 @@ func TestRetryAndCancellation(t *testing.T) {
 		}
 	})
 }
+
+func TestNoRetryForDeterministicFailures(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		control := NewControl(5, 3, 1, 0)
+		for _, err := range []error{
+			broker.Deny(broker.OutcomeRejected, "denied", "no"),
+			&broker.Rejection{Outcome: broker.OutcomeDownstreamError, Message: "downstream tool failed", Detail: "bad argument"},
+			&broker.Rejection{Outcome: broker.OutcomeSchemaPaused, Message: "paused"},
+		} {
+			tries := 0
+			_, got := control.Run(t.Context(), func(context.Context) (*broker.Result, error) { tries++; return nil, err })
+			if tries != 1 || !errors.Is(got, err) {
+				t.Fatalf("%v retried %d times", err, tries)
+			}
+		}
+		tries := 0
+		transport := &broker.Rejection{Outcome: broker.OutcomeDownstreamError, Err: errors.New("connection reset")}
+		_, _ = control.Run(t.Context(), func(context.Context) (*broker.Result, error) { tries++; return nil, transport })
+		if tries != 4 {
+			t.Fatalf("transport failure tried %d times, want 4", tries)
+		}
+	})
+}
+
+func TestBackoffFreesTheSlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		control := NewControl(30, 1, 1, 0)
+		failing := make(chan struct{})
+		go func() {
+			first := true
+			_, _ = control.Run(t.Context(), func(context.Context) (*broker.Result, error) {
+				if first {
+					first = false
+					close(failing)
+					return nil, errors.New("transient")
+				}
+				return &broker.Result{}, nil
+			})
+		}()
+		<-failing
+		synctest.Wait() // the first call now sleeps in its backoff
+		done := make(chan struct{})
+		go func() {
+			_, _ = control.Run(t.Context(), func(context.Context) (*broker.Result, error) { return &broker.Result{}, nil })
+			close(done)
+		}()
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("a call waiting out its backoff kept the only slot")
+		}
+	})
+}

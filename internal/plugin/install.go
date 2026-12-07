@@ -138,15 +138,19 @@ func Uninstall(directory, name string, enabled []string, force bool) error {
 }
 
 // lockPlugin takes the per-plugin lock shared by install, upgrade and
-// uninstall.
+// uninstall. It is a kernel file lock: a crash releases it, so no stale
+// lock file can block later runs.
 func lockPlugin(dir *os.Root, name string) (func(), error) {
 	lockName := ".install-" + name + ".lock"
-	lock, err := dir.OpenFile(lockName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	lock, err := dir.OpenFile(lockName, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
-		return nil, fmt.Errorf("acquire plugin lock (another install, upgrade or uninstall may be running): %w", err)
+		return nil, fmt.Errorf("open plugin lock: %w", err)
 	}
-	_ = lock.Close()
-	return func() { _ = dir.Remove(lockName) }, nil
+	if err := flock(lock); err != nil {
+		_ = lock.Close()
+		return nil, fmt.Errorf("acquire plugin lock (another install, upgrade or uninstall is running): %w", err)
+	}
+	return func() { _ = lock.Close() }, nil
 }
 
 // staged is a validated artifact waiting in the plugin directory.

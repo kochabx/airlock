@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"airlock/internal/broker"
@@ -15,20 +16,58 @@ import (
 // Session lifecycle: lazy connect, backoff between restarts, and teardown
 // of a session whose transport broke.
 
+// connect returns the live session, dialing one when there is none. The
+// backoff wait and the dial run outside s.mu, one dial at a time, so a slow
+// or restarting downstream never blocks readiness probes or callers that
+// only need to see the session is gone; each caller waits on its own ctx.
 func (s *MCP) connect(ctx context.Context) (*mcp.ClientSession, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.stopped {
+		s.mu.Unlock()
 		return nil, errors.New("backend stopped")
 	}
-	if s.session != nil {
-		return s.session, nil
+	if session := s.session; session != nil {
+		s.mu.Unlock()
+		return session, nil
 	}
-	if wait := time.Until(s.nextStart); wait > 0 {
+	s.mu.Unlock()
+	ch := s.dials.DoChan("dial", func() (any, error) {
+		dialCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dialTimeout)
+		defer cancel()
+		return s.dial(dialCtx)
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return res.Val.(*mcp.ClientSession), nil
+	}
+}
+
+// dialTimeout bounds one connection attempt, including a stdio start.
+const dialTimeout = 30 * time.Second
+
+// dial waits out the restart backoff and opens a new session.
+func (s *MCP) dial(ctx context.Context) (*mcp.ClientSession, error) {
+	s.mu.Lock()
+	if s.session != nil || s.stopped {
+		session, stopped := s.session, s.stopped
+		s.mu.Unlock()
+		if stopped {
+			return nil, errors.New("backend stopped")
+		}
+		return session, nil
+	}
+	wait := time.Until(s.nextStart)
+	s.mu.Unlock()
+	if wait > 0 {
 		timer := time.NewTimer(wait)
-		defer timer.Stop()
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return nil, ctx.Err()
 		case <-timer.C:
 		}
@@ -40,28 +79,35 @@ func (s *MCP) connect(ctx context.Context) (*mcp.ClientSession, error) {
 	// A tools/list_changed notification invalidates the last pin check at once.
 	client := mcp.NewClient(&mcp.Implementation{Name: "airlock", Version: "0.2.0"}, &mcp.ClientOptions{
 		ProgressNotificationHandler: func(_ context.Context, req *mcp.ProgressNotificationClientRequest) {
-			if report, ok := s.progress.Load(fmt.Sprint(req.Params.ProgressToken)); ok {
-				report.(func(broker.Progress))(
-					broker.Progress{
-						Progress: req.Params.Progress,
-						Total:    req.Params.Total,
-						Message:  req.Params.Message,
-					},
-				)
+			if relay, ok := s.progress.Load(fmt.Sprint(req.Params.ProgressToken)); ok {
+				relay.(*progressRelay).send(broker.Progress{
+					Progress: req.Params.Progress,
+					Total:    req.Params.Total,
+					Message:  req.Params.Message,
+				})
 			}
 		},
 		ToolListChangedHandler: s.toolsChanged,
 	})
+	var httpClient *http.Client
 	if remote, ok := transport.(*mcp.StreamableClientTransport); ok {
-		s.httpClient = remote.HTTPClient
+		httpClient = remote.HTTPClient
 	}
 	session, err := client.Connect(ctx, transport, nil)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err != nil {
-		s.closeIdle()
+		if httpClient != nil {
+			httpClient.CloseIdleConnections()
+		}
 		s.delay()
 		return nil, err
 	}
-	s.session = session
+	if s.stopped {
+		_ = session.Close()
+		return nil, errors.New("backend stopped")
+	}
+	s.session, s.httpClient = session, httpClient
 	if s.connected {
 		// A rebuilt session usually means the server restarted, perhaps
 		// upgraded: check its tools at once.
@@ -185,7 +231,7 @@ func (s *MCP) broken(err error) bool {
 	case errors.As(err, &answered), errors.Is(err, context.Canceled):
 		return false
 	case errors.Is(err, context.DeadlineExceeded):
-		return s.Settings.Transport != broker.TransportHTTP
+		return !s.remote()
 	}
 	return true
 }
@@ -212,7 +258,7 @@ func (s *MCP) invalidate(session *mcp.ClientSession, err error) {
 		return
 	}
 	if errors.Is(err, context.DeadlineExceeded) && s.process != nil {
-		_ = s.process.Kill()
+		_ = killGroup(s.process)
 	}
 	_ = session.Close()
 	if capture := s.stderr.Load(); capture != nil {

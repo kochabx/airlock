@@ -21,9 +21,9 @@ func (h HTTP) mountManagement(engine *gin.Engine) {
 	// principal's budget does not grow with the number of groups.
 	limits := h.Limits.withDefaults()
 	limiters := map[string]gin.HandlerFunc{
-		planeReviewer: limitPerPrincipal(limits.Review),
-		planeRequest:  limitPerPrincipal(limits.Review),
-		planeAdmin:    limitPerPrincipal(limits.Admin),
+		planeReviewer: limitPerPrincipal(planeReviewer, limits.Review, h.SharedLimits),
+		planeRequest:  limitPerPrincipal(planeRequest, limits.Review, h.SharedLimits),
+		planeAdmin:    limitPerPrincipal(planeAdmin, limits.Admin, h.SharedLimits),
 	}
 	guards := func(a broker.AuthN, plane string) []gin.HandlerFunc {
 		return []gin.HandlerFunc{h.authenticate(a, plane), crossOrigin(protect), limiters[plane], noStore}
@@ -44,7 +44,7 @@ func (h HTTP) mountManagement(engine *gin.Engine) {
 		grants.POST("/:id/revoke", limitBody(maxSmallJSONBody), h.grantAction("revoke"))
 	}
 	if h.Reviewer != nil && h.Exports != nil {
-		review := engine.Group("/exports", guards(h.Reviewer, planeReviewer)...)
+		review := engine.Group("/exports", append(guards(h.Reviewer, planeReviewer), requireRole(broker.RoleApprover))...)
 		review.GET("", h.listExports)
 		review.POST("/approve", limitBody(64<<10), h.approveExports)
 		review.POST("/:id/approve", limitBody(maxSmallJSONBody), h.exportAction("approve"))
@@ -58,6 +58,9 @@ func (h HTTP) mountManagement(engine *gin.Engine) {
 		access.POST("", limitBody(8<<10), h.requestGrant)
 		access.POST("/:id/revoke", limitBody(maxSmallJSONBody), h.grantAction("withdraw"))
 	}
+	if h.Requester != nil && h.Registry != nil {
+		engine.GET("/registry", append(guards(h.Requester, planeRequest), h.registry)...)
+	}
 	if h.AdminAuth != nil && h.Admin != nil {
 		admin := engine.Group("/admin", guards(h.AdminAuth, planeAdmin)...)
 		admin.GET("/snapshot", func(c *gin.Context) { c.JSON(http.StatusOK, h.Admin.Snapshot(c.Request.Context())) })
@@ -67,6 +70,9 @@ func (h HTTP) mountManagement(engine *gin.Engine) {
 			admin.GET("/audit", h.searchAudit)
 		}
 		admin.POST("/reload", h.reload)
+	}
+	if h.OAuth != nil && h.Requester != nil && h.UI {
+		h.mountOAuthConsole(engine, guards)
 	}
 	h.mountAccounts(engine, guards)
 	if h.UI {
@@ -126,7 +132,7 @@ func (h HTTP) searchAudit(c *gin.Context) {
 		return
 	}
 	if events == nil {
-		events = []any{}
+		events = []broker.AuditEvent{}
 	}
 	c.Header("Content-Type", "application/json")
 	c.Status(http.StatusOK)
@@ -181,26 +187,75 @@ func crossOrigin(protect *http.CrossOriginProtection) gin.HandlerFunc {
 	}
 }
 
-// limitPerPrincipal gives every authenticated principal its own bucket.
-func limitPerPrincipal(perSecond rate.Limit) gin.HandlerFunc {
-	var mu sync.Mutex
-	buckets := map[string]*rate.Limiter{}
+// limitPerPrincipal gives every authenticated principal its own budget on
+// a plane. With shared counters (Redis in postgres mode) the budget holds
+// across replicas: at most burst requests per second window. Otherwise a
+// token bucket per principal in this process, bounded in number.
+func limitPerPrincipal(plane string, perSecond rate.Limit, shared broker.Counter) gin.HandlerFunc {
 	burst := max(4, int(perSecond*4))
+	allow := func(c *gin.Context, subject string) bool {
+		n, err := shared.Incr(c.Request.Context(), "ratelimit:"+plane+":"+subject, time.Second)
+		return err == nil && n <= int64(burst) // a counter that fails refuses (fail closed)
+	}
+	if shared == nil {
+		local := &buckets{every: perSecond, burst: burst}
+		allow = func(_ *gin.Context, subject string) bool { return local.allow(subject) }
+	}
 	return func(c *gin.Context) {
 		subject := c.MustGet(principalCtxKeyName).(broker.Principal).Subject
-		mu.Lock()
-		bucket, ok := buckets[subject]
-		if !ok {
-			bucket = rate.NewLimiter(perSecond, burst)
-			buckets[subject] = bucket
-		}
-		mu.Unlock()
-		if !bucket.Allow() {
+		if !allow(c, subject) {
 			problem(c, http.StatusTooManyRequests, "rate_limited", "too many requests")
 			return
 		}
 		c.Next()
 	}
+}
+
+// maxBuckets bounds a process-local limiter's table.
+const maxBuckets = 10000
+
+// buckets is a bounded table of token buckets. Only buckets that refilled
+// completely are dropped, so flooding it with new keys cannot reset the
+// budget of a key under attack; while it stays full, new keys are refused
+// (fail closed).
+type buckets struct {
+	every rate.Limit
+	burst int
+
+	mu    sync.Mutex
+	table map[string]*rate.Limiter
+	swept time.Time
+}
+
+func (b *buckets) allow(keys ...string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := time.Now()
+	if b.table == nil {
+		b.table, b.swept = map[string]*rate.Limiter{}, now
+	}
+	if len(b.table)+len(keys) > maxBuckets || now.Sub(b.swept) > time.Hour {
+		for key, l := range b.table {
+			if l.TokensAt(now) >= float64(b.burst) {
+				delete(b.table, key)
+			}
+		}
+		b.swept = now
+	}
+	ok := true
+	for _, key := range keys {
+		l, found := b.table[key]
+		if !found {
+			if len(b.table) >= maxBuckets {
+				ok = false
+				continue
+			}
+			l = rate.NewLimiter(b.every, b.burst)
+			b.table[key] = l
+		}
+		ok = l.AllowN(now, 1) && ok
+	}
+	return ok
 }
 
 func noStore(c *gin.Context) {
@@ -228,7 +283,7 @@ func (h HTTP) listPlans(c *gin.Context) {
 		return
 	}
 	if plans == nil {
-		plans = []any{}
+		plans = []broker.PlanView{}
 	}
 	c.Header("Content-Type", "application/json")
 	c.Status(http.StatusOK)
@@ -312,7 +367,7 @@ func (h HTTP) review(action string) gin.HandlerFunc {
 		case "break_glass":
 			err = h.Plans.BreakGlass(ctx, uri.ID, reviewer, reason, totp)
 		case "resolve":
-			err = h.Plans.Resolve(ctx, uri.ID, state, executionID)
+			err = h.Plans.Resolve(ctx, uri.ID, reviewer, state, executionID)
 		}
 		if errors.Is(err, broker.ErrTOTPInvalid) {
 			// Record the failed second factor; the code itself is never logged.

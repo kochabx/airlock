@@ -1,7 +1,6 @@
 package app
 
 import (
-	"airlock/internal/storage"
 	"context"
 	"errors"
 	"fmt"
@@ -15,7 +14,7 @@ import (
 	"airlock/internal/broker"
 	"airlock/internal/connector"
 	"airlock/internal/controlplane"
-	"airlock/internal/exports"
+	"airlock/internal/storage/reviews"
 )
 
 // Tool review: the gateway discovers the downstream tools its rules match,
@@ -43,50 +42,60 @@ type exportsState struct {
 	revision atomic.Value
 	// discovering serialises discovery runs on this replica.
 	discovering sync.Mutex
-	// autoApprove accepts every discovery (memory store, development only).
-	autoApprove bool
+	// approve accepts some discoveries without review (development only):
+	// every one with the memory store, read-only tools under dev.autoApproveRead.
+	approve Approver
 }
+
+// Approver decides whether a newly discovered descriptor is accepted at
+// once instead of waiting for review. Nil accepts nothing.
+type Approver func(upstream string, d broker.Descriptor) bool
 
 // setupExportLocks opens the review table and expands rules from what is
 // already approved, before the first runtime is built.
-func (gw *Gateway) setupExportLocks(ctx context.Context, cfg *controlplane.Config) error {
-	if cfg.Storage.Mode == controlplane.StorageMemory && len(cfg.Rules) > 0 {
-		gw.exports.autoApprove = true
+func (gw *Gateway) setupExportLocks(ctx context.Context, cfg *controlplane.Config) (revision string, err error) {
+	gw.exports.approve = DevApprover(cfg)
+	switch {
+	case len(cfg.Rules) == 0:
+	case cfg.Storage.Mode == controlplane.StorageMemory:
 		gw.logger.Warn("development mode (memory storage): downstream tools matched by rules are exposed without review")
+	case gw.exports.approve != nil:
+		gw.logger.Warn("development mode: read-only tools matched by read rules are exposed without review")
 	}
 	gw.exports.config.Store(cfg)
 	if len(cfg.Rules) == 0 {
-		return nil
+		return "", nil
 	}
-	if gw.exports.autoApprove {
+	if gw.exports.approve != nil {
 		// Nothing is approved yet in a fresh in-memory database: discover
 		// now so the first runtime already serves the rule tools.
 		if _, err := gw.DiscoverExports(ctx); err != nil {
-			return err
+			return "", err
 		}
 	}
 	return gw.expandFromStore(ctx, cfg)
 }
 
-// expandFromStore turns rules into tools from the approved descriptors.
-func (gw *Gateway) expandFromStore(ctx context.Context, cfg *controlplane.Config) error {
+// expandFromStore turns rules into tools from the approved descriptors and
+// returns the approved-set revision it expanded. The caller records it on
+// the runtime; published commits it once that runtime is live.
+func (gw *Gateway) expandFromStore(ctx context.Context, cfg *controlplane.Config) (string, error) {
 	revision, err := gw.ToolReviews.Revision(ctx)
 	if err != nil {
-		return fmt.Errorf("tool review store: %w", err)
+		return "", fmt.Errorf("tool review store: %w", err)
 	}
 	set, err := approvedSet(ctx, gw.ToolReviews)
 	if err != nil {
-		return fmt.Errorf("tool review store: %w", err)
+		return "", fmt.Errorf("tool review store: %w", err)
 	}
 	skipped, err := controlplane.ExpandFromStore(cfg, set)
 	if err != nil {
-		return err
+		return "", err
 	}
 	for _, reason := range skipped {
 		gw.logger.Warn("rule tool withheld until reviewed", "reason", reason)
 	}
-	gw.exports.revision.Store(revision)
-	return nil
+	return revision, nil
 }
 
 // watchExports reloads when another replica's decision changed the
@@ -147,7 +156,7 @@ func (gw *Gateway) scanTools(
 		if gw.exports.live.Load() != rt {
 			return nil
 		}
-		_, err = gw.ToolReviews.CommitScan(ctx, name, seq, matched, descriptorSignals, gw.exports.autoApprove)
+		_, _, err = gw.ToolReviews.CommitScan(ctx, name, seq, matched, descriptorSignals, bindApprover(gw.exports.approve, name))
 		return err
 	}
 }
@@ -163,9 +172,12 @@ func (gw *Gateway) published(rt *runtime) {
 		gw.exports.config.Store(rt.config)
 	}
 	gw.exports.live.Store(rt)
+	if rt.revision != "" {
+		gw.exports.revision.Store(rt.revision)
+	}
 	rules := gw.exports.config.Load().Rules
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), startupTimeout)
+	gw.goBackground(func(ctx context.Context) {
+		ctx, cancel := context.WithTimeout(ctx, startupTimeout)
 		defer cancel()
 		gw.exports.discovering.Lock()
 		defer gw.exports.discovering.Unlock()
@@ -177,7 +189,7 @@ func (gw *Gateway) published(rt *runtime) {
 		} else if removed > 0 {
 			gw.logger.Info("removed review records no rule matches", "count", removed)
 		}
-	}()
+	})
 	for _, source := range rt.downstreams {
 		if source.Discover != nil {
 			source.Rescan()
@@ -205,20 +217,20 @@ func (gw *Gateway) DiscoverExports(ctx context.Context) (Discovery, error) {
 	}
 	gw.exports.discovering.Lock()
 	defer gw.exports.discovering.Unlock()
-	return Discover(ctx, *gw.exports.config.Load(), gw.ToolReviews, gw.logger, gw.exports.autoApprove)
+	return Discover(ctx, *gw.exports.config.Load(), gw.ToolReviews, gw.logger, gw.exports.approve)
 }
 
 // Discover first deletes the review records no rule matches any more, then
 // connects to every upstream the rules reference and records each matched
 // descriptor. Unreachable upstreams are reported and skipped; what they had
-// approved stays exposed. autoApprove (development mode) accepts new
+// approved stays exposed. approve (development mode) accepts some new
 // descriptors at once.
 func Discover(
 	ctx context.Context,
 	cfg controlplane.Config,
-	store *storage.ReviewStore,
+	store *reviews.Store,
 	logger *slog.Logger,
-	autoApprove bool,
+	approve Approver,
 ) (Discovery, error) {
 	out := Discovery{Failed: map[string]string{}}
 	pruned, err := pruneReviews(ctx, cfg.Rules, store)
@@ -262,15 +274,12 @@ func Discover(
 		for _, tool := range tools {
 			descriptors = append(descriptors, tool.Descriptor())
 		}
-		count, err := store.CommitScan(ctx, name, fetched[i].seq, descriptors, descriptorSignals, autoApprove)
+		added, approved, err := store.CommitScan(ctx, name, fetched[i].seq, descriptors, descriptorSignals, bindApprover(approve, name))
 		if err != nil {
 			return out, err
 		}
-		if autoApprove {
-			out.Approved += count
-		} else {
-			out.Pending += count
-		}
+		out.Approved += approved
+		out.Pending += added - approved
 
 	}
 	return out, nil
@@ -278,11 +287,11 @@ func Discover(
 
 // ListExports returns recorded descriptors in one state (all when empty),
 // each with the exposure rule that matches it in the live configuration.
-func (gw *Gateway) ListExports(ctx context.Context, state string) ([]exports.Review, error) {
+func (gw *Gateway) ListExports(ctx context.Context, state string) ([]broker.ToolReview, error) {
 	if gw.ToolReviews == nil {
 		return nil, errors.New("tool review needs rules and an approval store")
 	}
-	reviews, err := gw.ToolReviews.List(ctx, exports.ReviewState(state))
+	reviews, err := gw.ToolReviews.List(ctx, broker.ReviewState(state))
 	if err != nil {
 		return nil, err
 	}
@@ -291,7 +300,7 @@ func (gw *Gateway) ListExports(ctx context.Context, state string) ([]exports.Rev
 }
 
 // AnnotateRules attaches the matching exposure rule to each review record.
-func AnnotateRules(rules []controlplane.Rule, reviews []exports.Review) {
+func AnnotateRules(rules []controlplane.Rule, reviews []broker.ToolReview) {
 	for i, r := range reviews {
 		index := controlplane.MatchingRule(rules, r.Upstream, r.Tool)
 		if index == 0 {
@@ -308,7 +317,7 @@ func AnnotateRules(rules []controlplane.Rule, reviews []exports.Review) {
 // pruneReviews deletes the review records no exposure rule matches any more.
 // They are never exposed, so nothing reloads; if a rule matches the tool
 // again, its descriptor is recorded anew and waits for review.
-func pruneReviews(ctx context.Context, rules []controlplane.Rule, store *storage.ReviewStore) (int, error) {
+func pruneReviews(ctx context.Context, rules []controlplane.Rule, store *reviews.Store) (int, error) {
 	all, err := store.List(ctx, "")
 	if err != nil {
 		return 0, err
@@ -324,22 +333,22 @@ func pruneReviews(ctx context.Context, rules []controlplane.Rule, store *storage
 
 // ApproveExport exposes a pending descriptor after checking the reviewer's
 // TOTP, then reloads so the tool is served at once.
-func (gw *Gateway) ApproveExport(ctx context.Context, id string, p broker.Principal, totp string) (exports.Review, error) {
+func (gw *Gateway) ApproveExport(ctx context.Context, id string, p broker.Principal, totp string) (broker.ToolReview, error) {
 	if gw.ToolReviews == nil {
-		return exports.Review{}, errors.New("tool review needs rules and an approval store")
+		return broker.ToolReview{}, errors.New("tool review needs rules and an approval store")
 	}
 	if _, err := gw.ToolReviews.Get(ctx, id); err != nil {
-		return exports.Review{}, err
+		return broker.ToolReview{}, err
 	}
 	result, err := gw.ApproveExports(ctx, []string{id}, p, totp)
 	if reason, failed := result.Failed[id]; failed {
 		if reason == broker.ErrReviewNotFound.Error() {
-			return exports.Review{}, broker.ErrReviewNotFound
+			return broker.ToolReview{}, broker.ErrReviewNotFound
 		}
-		return exports.Review{}, broker.ErrReviewConflict
+		return broker.ToolReview{}, broker.ErrReviewConflict
 	}
 	if len(result.Approved) == 0 {
-		return exports.Review{}, err
+		return broker.ToolReview{}, err
 	}
 	return result.Approved[0], err
 }
@@ -383,9 +392,9 @@ func (gw *Gateway) ApproveExports(
 }
 
 // RejectExport withholds a pending descriptor or withdraws an approved one.
-func (gw *Gateway) RejectExport(ctx context.Context, id string, p broker.Principal) (exports.Review, error) {
+func (gw *Gateway) RejectExport(ctx context.Context, id string, p broker.Principal) (broker.ToolReview, error) {
 	if gw.ToolReviews == nil {
-		return exports.Review{}, errors.New("tool review needs rules and an approval store")
+		return broker.ToolReview{}, errors.New("tool review needs rules and an approval store")
 	}
 	entry, err := gw.ToolReviews.Reject(ctx, id, p.Subject)
 	if err != nil {
@@ -410,15 +419,15 @@ func (gw *Gateway) reloadExports(ctx context.Context) error {
 // OpenReviews opens the tool review table of cfg's approval database for
 // the CLI. The memory store has none: development mode accepts tools on
 // discovery inside the gateway.
-func OpenReviews(ctx context.Context, cfg controlplane.Config) (*storage.ReviewStore, func() error, error) {
+func OpenReviews(ctx context.Context, cfg controlplane.Config) (*reviews.Store, func() error, error) {
 	if cfg.Storage.Mode == controlplane.StorageMemory {
 		return nil, nil, errors.New("memory storage keeps no tool reviews (development mode exposes rule tools without review)")
 	}
-	db, err := storage.OpenDB(ctx, cfg.Storage)
+	db, err := OpenDB(ctx, cfg.Storage)
 	if err != nil {
 		return nil, nil, err
 	}
-	store, err := storage.OpenReviews(ctx, db)
+	store, err := reviews.Open(ctx, db)
 	if err != nil {
 		db.Close()
 		return nil, nil, err
@@ -428,7 +437,7 @@ func OpenReviews(ctx context.Context, cfg controlplane.Config) (*storage.ReviewS
 
 // approvedSet assembles the approved descriptors into the set rules
 // expand from.
-func approvedSet(ctx context.Context, store *storage.ReviewStore) (*controlplane.ReviewedSet, error) {
+func approvedSet(ctx context.Context, store *reviews.Store) (*controlplane.ReviewedSet, error) {
 	approved, err := store.Approved(ctx)
 	if err != nil {
 		return nil, err
@@ -444,4 +453,35 @@ func approvedSet(ctx context.Context, store *storage.ReviewStore) (*controlplane
 		set.Upstreams[r.Upstream] = u
 	}
 	return set, nil
+}
+
+// ReviewStore is the tool review store the CLI drives through app.
+type ReviewStore = reviews.Store
+
+// DevApprover returns the development-mode approver cfg asks for, or nil.
+// The memory store accepts every discovery. dev.autoApproveRead accepts a
+// descriptor only when it declares readOnlyHint and the rule that exposes it
+// grants read access; anything else waits for review as usual.
+func DevApprover(cfg *controlplane.Config) Approver {
+	if cfg.Storage.Mode == controlplane.StorageMemory {
+		return func(string, broker.Descriptor) bool { return true }
+	}
+	if cfg.Dev == nil || !cfg.Dev.AutoApproveRead {
+		return nil
+	}
+	rules := slices.Clone(cfg.Rules)
+	return func(upstream string, d broker.Descriptor) bool {
+		if readOnly, _ := d.Annotations["readOnlyHint"].(bool); !readOnly {
+			return false
+		}
+		index := controlplane.MatchingRule(rules, upstream, d.Name)
+		return index > 0 && rules[index-1].Access == "read"
+	}
+}
+
+func bindApprover(approve Approver, upstream string) func(broker.Descriptor) bool {
+	if approve == nil {
+		return nil
+	}
+	return func(d broker.Descriptor) bool { return approve(upstream, d) }
 }

@@ -15,18 +15,3 @@ func ReadOnlyExecutionGuard(next Handler) Handler {
 		return next(ctx, call)
 	}
 }
-
-type readResultKey struct{}
-type readResultOverride struct {
-	Name   string
-	Result *Result
-}
-
-// WithReadResult permits policy-checked artifact reads to avoid a downstream call.
-func WithReadResult(ctx context.Context, name string, result *Result) context.Context {
-	return context.WithValue(ctx, readResultKey{}, readResultOverride{Name: name, Result: result})
-}
-func ReadResult(ctx context.Context, call *Call) (*Result, bool) {
-	value, ok := ctx.Value(readResultKey{}).(readResultOverride)
-	return value.Result, ok && value.Name == call.Name && call.Binding.Access == AccessRead
-}

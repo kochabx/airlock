@@ -1,13 +1,14 @@
 package app
 
 import (
-	"airlock/internal/storage"
 	"context"
 	"fmt"
 	"time"
 
 	"airlock/internal/approval"
+	"airlock/internal/broker/plans"
 	"airlock/internal/controlplane"
+	"airlock/internal/storage/seal"
 )
 
 // Shared state assembly: the storage backend, notifiers, TOTP and the Lark
@@ -15,7 +16,14 @@ import (
 
 // openBackend is Open; tests replace it to run replicas that share
 // Redis without PostgreSQL.
-var openBackend = storage.Open
+var openBackend = OpenStores
+
+// Approval notices go through a bounded pool: notifyWorkers senders and at
+// most notifyBacklog notices waiting.
+const (
+	notifyWorkers = 8
+	notifyBacklog = 1024
+)
 
 // openStorage opens the storage backend cfg.Storage selects; plans,
 // accounts, tool reviews and the audit log share its database.
@@ -24,7 +32,7 @@ func (gw *Gateway) openStorage(ctx context.Context, cfg controlplane.Config) err
 	if err != nil {
 		return err
 	}
-	b, err := openBackend(ctx, cfg.Storage, storage.Options{
+	b, err := openBackend(ctx, cfg.Storage, StoreOptions{
 		Sealer: sealer, RequireEncryption: cfg.Approval.RequireEncryption, Timeout: startupTimeout,
 	})
 	if err != nil {
@@ -39,7 +47,7 @@ func (gw *Gateway) openStorage(ctx context.Context, cfg controlplane.Config) err
 }
 
 // encryptionKey parses approval.encryptionKey (nil when unset).
-func encryptionKey(cfg controlplane.Config) (*approval.Sealer, error) {
+func encryptionKey(cfg controlplane.Config) (*seal.Sealer, error) {
 	key := cfg.Approval.EncryptionKey
 	if key.IsZero() {
 		return nil, nil
@@ -48,7 +56,7 @@ func encryptionKey(cfg controlplane.Config) (*approval.Sealer, error) {
 	if err != nil {
 		return nil, err
 	}
-	sealer, err := approval.ParseEncryptionKey(text)
+	sealer, err := seal.ParseEncryptionKey(text)
 	if err != nil {
 		return nil, fmt.Errorf("approval.encryptionKey: %w", err)
 	}
@@ -59,7 +67,7 @@ func encryptionKey(cfg controlplane.Config) (*approval.Sealer, error) {
 // TOTP and pseudonym salts.
 func (gw *Gateway) setupState() error {
 	store := gw.store.Plans
-	gw.Grants, _ = store.(approval.GrantStore)
+	gw.Grants, _ = store.(plans.GrantStore)
 	var notifiers []approval.Notifier
 	for _, n := range gw.cfg.Approval.Notify {
 		url, err := n.URL.Reveal()
@@ -81,11 +89,20 @@ func (gw *Gateway) setupState() error {
 		notifiers = append(notifiers, gw.lark)
 	}
 	if len(notifiers) > 0 {
+		queue := approval.NewQueue(notifyWorkers, notifyBacklog)
+		gw.stops = append(gw.stops, func() {
+			ctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+			defer cancel()
+			if err := queue.Close(ctx); err != nil {
+				gw.logger.Warn("pending approval notifications dropped at shutdown", "error", err)
+			}
+		})
 		store = approval.Notifying{
 			Store:     store,
 			Notifiers: notifiers,
 			ReviewURL: gw.cfg.Approval.ReviewURL,
 			Logger:    gw.logger,
+			Queue:     queue,
 		}
 	}
 	gw.Plans = store
@@ -131,15 +148,15 @@ func (gw *Gateway) setupLark(l *controlplane.Lark) error {
 		API:           approval.NewLarkAPI(gw.larkApp),
 		ReceiveIDType: l.ReceiveIDType,
 		ReceiveID:     l.ReceiveID,
-		Lookup: func(ctx context.Context, openID string) (approval.Reviewer, bool) {
+		Lookup: func(ctx context.Context, openID string) (plans.Reviewer, bool) {
 			if gw.Accounts == nil {
-				return approval.Reviewer{}, false
+				return plans.Reviewer{}, false
 			}
 			u, err := gw.Accounts.ByLarkOpenID(ctx, openID)
 			if err != nil || u.Disabled {
-				return approval.Reviewer{}, false
+				return plans.Reviewer{}, false
 			}
-			return approval.Reviewer{Subject: u.Username, Roles: u.Roles, AllowedEnvs: u.Environments}, true
+			return plans.Reviewer{Subject: u.Username, Roles: u.Roles, AllowedEnvs: u.Environments}, true
 		},
 		Logger: gw.logger,
 	}

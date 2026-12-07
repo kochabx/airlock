@@ -1,7 +1,7 @@
-package storage
+package auditstore
 
 import (
-	"airlock/internal/audit"
+	"airlock/internal/broker"
 	"context"
 	"encoding/json/v2"
 	"slices"
@@ -9,39 +9,25 @@ import (
 	"strings"
 	"time"
 
+	"airlock/internal/storage/schema"
 	"airlock/internal/storage/sqldb"
 )
 
 // Store keeps audit events in the shared database so the console can
 // search them on any replica, with or without a local audit file.
-type AuditStore struct {
+type Store struct {
 	db *sqldb.DB
 }
 
-// OpenAudit creates the audit table in db.
-func OpenAudit(ctx context.Context, db *sqldb.DB) (*AuditStore, error) {
-	for _, stmt := range []string{
-		`CREATE TABLE IF NOT EXISTS airlock_audit (
-			time_ns BIGINT NOT NULL,
-			trace_id TEXT NOT NULL,
-			tool TEXT NOT NULL,
-			principal TEXT NOT NULL,
-			result TEXT NOT NULL,
-			plan_id TEXT NOT NULL,
-			document TEXT NOT NULL
-		)`,
-		`CREATE INDEX IF NOT EXISTS airlock_audit_time ON airlock_audit (time_ns)`,
-		`CREATE INDEX IF NOT EXISTS airlock_audit_trace ON airlock_audit (trace_id)`,
-		`CREATE INDEX IF NOT EXISTS airlock_audit_principal ON airlock_audit (principal, time_ns)`,
-	} {
-		if _, err := db.ExecContext(ctx, stmt); err != nil {
-			return nil, err
-		}
+// Open opens the audit table in db, migrating the schema first.
+func Open(ctx context.Context, db *sqldb.DB) (*Store, error) {
+	if err := schema.Migrate(ctx, db); err != nil {
+		return nil, err
 	}
-	return &AuditStore{db: db}, nil
+	return &Store{db: db}, nil
 }
 
-func (s *AuditStore) Write(ctx context.Context, event audit.Event) error {
+func (s *Store) Write(ctx context.Context, event broker.AuditEvent) error {
 	document, err := json.Marshal(event)
 	if err != nil {
 		return err
@@ -54,9 +40,12 @@ func (s *AuditStore) Write(ctx context.Context, event audit.Event) error {
 	return err
 }
 
+// MaxSearch caps one search, whatever the query asks for.
+const MaxSearch = 1000
+
 // Search returns the newest events that q matches, at most q.Limit
-// (0: all), oldest first.
-func (s *AuditStore) Search(ctx context.Context, q audit.Query) ([]audit.Event, error) {
+// (0 or more than MaxSearch: MaxSearch), oldest first.
+func (s *Store) Search(ctx context.Context, q broker.AuditQuery) ([]broker.AuditEvent, error) {
 	var where []string
 	var args []any
 	// add binds one more argument as the next $n.
@@ -64,11 +53,13 @@ func (s *AuditStore) Search(ctx context.Context, q audit.Query) ([]audit.Event, 
 		args = append(args, arg)
 		where = append(where, cond+" $"+strconv.Itoa(len(args)))
 	}
-	for column, value := range map[string]string{
-		"trace_id": q.TraceID, "tool": q.Tool, "principal": q.Subject, "result": q.Outcome, "plan_id": q.PlanID,
+	// A fixed column order keeps the statement text stable, so PostgreSQL
+	// reuses its plan.
+	for _, f := range []struct{ column, value string }{
+		{"trace_id", q.TraceID}, {"tool", q.Tool}, {"principal", q.Subject}, {"result", q.Outcome}, {"plan_id", q.PlanID},
 	} {
-		if value != "" {
-			add(column+" =", value)
+		if f.value != "" {
+			add(f.column+" =", f.value)
 		}
 	}
 	if !q.Since.IsZero() {
@@ -82,21 +73,23 @@ func (s *AuditStore) Search(ctx context.Context, q audit.Query) ([]audit.Event, 
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
 	query += " ORDER BY time_ns DESC"
-	if q.Limit > 0 {
-		query += " LIMIT " + strconv.Itoa(q.Limit)
+	limit := q.Limit
+	if limit <= 0 || limit > MaxSearch {
+		limit = MaxSearch
 	}
+	query += " LIMIT " + strconv.Itoa(limit)
 	rows, err := s.db.QueryContext(ctx, s.db.Rebind(query), args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []audit.Event
+	var out []broker.AuditEvent
 	for rows.Next() {
 		var document string
 		if err := rows.Scan(&document); err != nil {
 			return nil, err
 		}
-		var event audit.Event
+		var event broker.AuditEvent
 		if err := json.Unmarshal([]byte(document), &event); err != nil {
 			return nil, err
 		}
@@ -110,7 +103,7 @@ func (s *AuditStore) Search(ctx context.Context, q audit.Query) ([]audit.Event, 
 }
 
 // Prune deletes events older than before and reports how many went.
-func (s *AuditStore) Prune(ctx context.Context, before time.Time) (int64, error) {
+func (s *Store) Prune(ctx context.Context, before time.Time) (int64, error) {
 	result, err := s.db.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_audit WHERE time_ns < $1`), before.UnixNano())
 	if err != nil {
 		return 0, err

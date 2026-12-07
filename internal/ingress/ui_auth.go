@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"airlock/internal/broker"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -66,29 +67,32 @@ type TOTPOffer struct {
 
 // UIAuth is the console's sign-in. It is used only with --ui.
 type UIAuth struct {
-	Accounts broker.AccountStore
-	TOTP     TOTPChecker
-	Audit    broker.AuditSink
+	Accounts  broker.AccountAuthenticator
+	Bootstrap broker.AccountBootstrap
+	Security  broker.AccountSecurity
+	TOTP      TOTPChecker
+	Audit     broker.AuditSink
 	// SSO adds OIDC sign-in (oidc.ui); nil offers the password only.
 	SSO *SSO
 	// SessionKey is the 32-byte AES-256-GCM key for the cookies.
 	SessionKey []byte
-	// SetupToken lets the first administrator be created while the account
-	// store is empty; the gateway logs it at startup.
-	SetupToken string
 	// NewTOTP makes a TOTP key for an enrolling user, with the otpauth://
 	// URI and its QR code (a data: URI) authenticator apps scan.
 	NewTOTP func(account string) (TOTPOffer, error)
+	// TrustedProxies may set X-Forwarded-Proto; nobody else can mark a
+	// plain-HTTP request as secure.
+	TrustedProxies ProxyTrust
 	// Now is the clock (tests).
 	Now    func() time.Time
 	Logger *slog.Logger
+	// SharedLimits enforces sign-in budgets across replicas (nil: this
+	// process only).
+	SharedLimits broker.Counter
 
-	once     sync.Once
-	aead     cipher.AEAD
-	aeadErr  error
-	limiter  loginLimiter
-	setupMu  sync.Mutex
-	setupOff bool
+	once    sync.Once
+	aead    cipher.AEAD
+	aeadErr error
+	limiter loginLimiter
 }
 
 type uiSession struct {
@@ -97,6 +101,8 @@ type uiSession struct {
 	Stage   string    `json:"s"`
 	Method  string    `json:"m"`
 	Expires time.Time `json:"e"`
+	// NotAfter caps the session at the SSO tokens' expiry (zero: no cap).
+	NotAfter time.Time `json:"n,omitzero"`
 	// Enroll is the TOTP key offered during enrollment, kept here (sealed)
 	// until the user confirms a code with it.
 	Enroll []byte `json:"k,omitempty"`
@@ -184,8 +190,7 @@ func randomToken() string {
 }
 
 func (a *UIAuth) secure(r *http.Request) bool {
-	return r.TLS != nil || a.SSO != nil && strings.HasPrefix(a.SSO.RedirectURL, "https://") ||
-		r.Header.Get("X-Forwarded-Proto") == "https"
+	return a.SSO != nil && strings.HasPrefix(a.SSO.RedirectURL, "https://") || a.TrustedProxies.https(r)
 }
 
 func (a *UIAuth) setCookie(c *gin.Context, name, value, path string, maxAge int, sameSite http.SameSite) {
@@ -204,13 +209,20 @@ func (a *UIAuth) setCookie(c *gin.Context, name, value, path string, maxAge int,
 }
 
 // issue writes a session cookie for u.
-func (a *UIAuth) issue(c *gin.Context, u broker.Account, method, stage string, enroll []byte) error {
+func (a *UIAuth) issue(c *gin.Context, u broker.Account, method, stage string, enroll []byte, notAfter time.Time) error {
 	ttl := pendingTTL
 	if stage == stageActive {
 		ttl = sessionTTL
 	}
+	now := a.now()
+	if !notAfter.IsZero() {
+		ttl = min(ttl, notAfter.Sub(now))
+		if ttl < time.Second {
+			return errors.New("sign-in credentials already expired")
+		}
+	}
 	s := uiSession{User: u.Username, Gen: u.Generation, Stage: stage, Method: method, Enroll: enroll,
-		Expires: a.now().Add(ttl)}
+		Expires: now.Add(ttl), NotAfter: notAfter}
 	sealed, err := a.seal(UISessionCookie, s)
 	if err != nil {
 		return err
@@ -268,8 +280,8 @@ func (a *UIAuth) principalFromCookie(ctx context.Context, r *http.Request) (brok
 // methods tells the sign-in page what to offer.
 func (a *UIAuth) methods(c *gin.Context) {
 	setup := false
-	if a.setupOpen() {
-		need, err := a.Accounts.NeedsSetup(c.Request.Context())
+	if a.Bootstrap != nil {
+		need, err := a.Bootstrap.NeedsSetup(c.Request.Context())
 		setup = err == nil && need
 	}
 	c.JSON(http.StatusOK, gin.H{"password": true, "sso": a.SSO != nil, "setup": setup})
@@ -305,6 +317,25 @@ func (a *UIAuth) logout(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
+// uiAuthRoutes are the console sign-in endpoints under /ui/auth/; sso
+// routes exist only with oidc.ui.
+var uiAuthRoutes = []struct {
+	method, action string
+	sso            bool
+	handle         func(*UIAuth, *gin.Context)
+}{
+	{http.MethodGet, "methods", false, (*UIAuth).methods},
+	{http.MethodGet, "me", false, (*UIAuth).me},
+	{http.MethodPost, "logout", false, (*UIAuth).logout},
+	{http.MethodPost, "setup", false, (*UIAuth).setup},
+	{http.MethodPost, "password", false, (*UIAuth).password},
+	{http.MethodPost, "password/change", false, (*UIAuth).changePassword},
+	{http.MethodPost, "totp/enroll", false, (*UIAuth).enroll},
+	{http.MethodPost, "totp", false, (*UIAuth).verifyTOTP},
+	{http.MethodGet, "login", true, (*UIAuth).login},
+	{http.MethodGet, "callback", true, (*UIAuth).callback},
+}
+
 // serveAuth dispatches /ui/auth/*; it returns false for other paths. The
 // /ui group already rejects cross-origin requests.
 func (a *UIAuth) serveAuth(c *gin.Context, name string) bool {
@@ -314,19 +345,11 @@ func (a *UIAuth) serveAuth(c *gin.Context, name string) bool {
 	}
 	c.Header("Cache-Control", "no-store")
 	type route struct{ method, action string }
-	handlers := map[route]gin.HandlerFunc{
-		{http.MethodGet, "methods"}:          a.methods,
-		{http.MethodGet, "me"}:               a.me,
-		{http.MethodPost, "logout"}:          a.logout,
-		{http.MethodPost, "setup"}:           a.setup,
-		{http.MethodPost, "password"}:        a.password,
-		{http.MethodPost, "password/change"}: a.changePassword,
-		{http.MethodPost, "totp/enroll"}:     a.enroll,
-		{http.MethodPost, "totp"}:            a.verifyTOTP,
-	}
-	if a != nil && a.SSO != nil {
-		handlers[route{http.MethodGet, "login"}] = a.login
-		handlers[route{http.MethodGet, "callback"}] = a.callback
+	handlers := map[route]gin.HandlerFunc{}
+	for _, r := range uiAuthRoutes {
+		if !r.sso || a != nil && a.SSO != nil {
+			handlers[route{r.method, r.action}] = func(c *gin.Context) { r.handle(a, c) }
+		}
 	}
 	if a == nil {
 		problem(c, http.StatusNotFound, "not_found", "not found")
