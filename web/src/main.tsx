@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
+import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import { FeedbackProvider } from "./components/feedback.tsx";
 import { SessionProvider } from "./lib/session.tsx";
 import "./app.css";
@@ -13,11 +14,13 @@ const root = document.getElementById("root");
 if (root) {
   createRoot(root).render(
     <StrictMode>
-      <SessionProvider>
-        <FeedbackProvider>
-          <App />
-        </FeedbackProvider>
-      </SessionProvider>
+      <ErrorBoundary full>
+        <SessionProvider>
+          <FeedbackProvider>
+            <App />
+          </FeedbackProvider>
+        </SessionProvider>
+      </ErrorBoundary>
     </StrictMode>,
   );
 }

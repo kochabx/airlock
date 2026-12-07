@@ -1,0 +1,39 @@
+import { navigate, useHash } from "./router.ts";
+import type { Role } from "./types.ts";
+
+export type Tab = "approvals" | "grants" | "registry" | "status" | "audit" | "config" | "generator" | "exports" | "users" | "account";
+
+interface TabSpec {
+  title: string;
+  // roles that may open the tab; empty means any signed-in user.
+  roles: Role[];
+}
+
+// Tabs and the roles that may open them; navigation shows only what the
+// signed-in user can use, and a hash for any other tab falls back.
+export const tabs: Record<Tab, TabSpec> = {
+  approvals: { title: "审批中心", roles: ["approver", "break-glass"] },
+  grants: { title: "提权审批", roles: ["approver"] },
+  registry: { title: "工具市场", roles: [] },
+  status: { title: "运行观测", roles: ["admin", "auditor"] },
+  audit: { title: "审计检索", roles: ["admin", "auditor"] },
+  config: { title: "配置概览", roles: ["admin", "auditor"] },
+  generator: { title: "YAML 生成", roles: ["admin"] },
+  exports: { title: "工具版本审核", roles: ["approver"] },
+  users: { title: "账户管理", roles: ["admin"] },
+  account: { title: "我的账号", roles: [] },
+};
+
+// canOpen reports whether a user holding roles may open tab.
+export function canOpen(tab: Tab, has: (...roles: Role[]) => boolean): boolean {
+  return tabs[tab].roles.length === 0 || has(...tabs[tab].roles);
+}
+
+export function useHashTab(): Tab | "" {
+  const name = useHash().replace(/^#\/?/, "");
+  return name in tabs ? (name as Tab) : "";
+}
+
+export function go(tab: Tab) {
+  navigate("/" + tab);
+}

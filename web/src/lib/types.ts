@@ -41,7 +41,7 @@ export type PlanState = "planned" | "approved" | "executing" | "unknown" | "succ
 
 export interface Grant {
   id: string;
-  state: string;
+  state: "pending" | "active" | "revoked" | "expired";
   subject: string;
   environment: string;
   namespaces?: string[];
@@ -103,7 +103,7 @@ export interface UpstreamStatus {
   healthy: boolean;
   error?: string;
   detail?: string;
-  circuit?: string;
+  circuit?: "closed" | "open" | "half_open";
   driftPaused?: boolean;
   pins?: number;
   stderr?: { lines?: StderrLine[]; dropped?: number; truncated?: number };
@@ -113,6 +113,7 @@ export interface GatewayStatus {
   configVersion?: string;
   policyVersion?: string;
   loaded?: string;
+  toolReviews?: Record<string, number>;
   upstreams?: UpstreamStatus[];
 }
 
@@ -176,7 +177,7 @@ export interface Snapshot {
   plugins?: { name: string; kind: string; enabled: boolean }[];
 }
 
-export type RegistryProtocol = "http" | "stdio" | "openapi";
+export type RegistryProtocol = "http" | "stdio" | "container" | "openapi";
 
 export interface RegistryTool {
   name: string;

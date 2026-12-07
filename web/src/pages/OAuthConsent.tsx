@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Logo } from "../components/Logo.tsx";
 import { errorMessage, get, post } from "../lib/api.ts";
 import { parseAuthorize, safeRedirect, type Consent } from "../lib/oauth.ts";
+import { replaceHash } from "../lib/router.ts";
 import { useMe } from "../lib/session.tsx";
 
 // OAuth consent: an MCP client (Claude, Cursor…) asks to act as the
@@ -18,15 +19,29 @@ export function OAuthConsent() {
   const query = parsed?.query ?? "";
   useEffect(() => {
     if (!query) return;
+    let live = true;
     get<{ consent: Consent; redirectTo?: string }>("/oauth/consent?" + query)
       .then((res) => {
+        if (!live) return;
         if (res.redirectTo && safeRedirect(res.redirectTo)) {
+          // Leave no consent request in the address: going back must not
+          // replay it.
+          replaceHash("", true);
           window.location.assign(res.redirectTo);
           return;
         }
         setConsent(res.consent);
       })
-      .catch((err) => setError(errorMessage(err)));
+      .catch((err) => {
+        if (!live) return;
+        setError(errorMessage(err));
+        // The request is unusable: a reload opens the console, not this
+        // error again. The error stays on screen until then.
+        replaceHash("", true);
+      });
+    return () => {
+      live = false;
+    };
   }, [query]);
 
   const decide = async (approve: boolean) => {
@@ -36,7 +51,7 @@ export function OAuthConsent() {
     try {
       const res = await post<{ redirectTo: string }>("/oauth/consent", { request: parsed.request, approve });
       if (!safeRedirect(res.redirectTo)) throw new Error("客户端回调地址无效");
-      history.replaceState(null, "", window.location.pathname);
+      replaceHash("", true);
       window.location.assign(res.redirectTo);
     } catch (err) {
       setError(errorMessage(err));

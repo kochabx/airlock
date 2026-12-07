@@ -164,9 +164,9 @@ export function Account() {
               <label className="field">
                 名称 <input maxLength={64} placeholder="ci-agent" required value={name} onChange={(e) => setName(e.target.value)} />
               </label>
-              <label className="field">
+              <div className="field">
                 有效期 <Select label="有效期" value={ttl} options={ttlDayOptions} onChange={setTTL} />
-              </label>
+              </div>
               <button type="submit" disabled={issuing}>
                 签发
               </button>

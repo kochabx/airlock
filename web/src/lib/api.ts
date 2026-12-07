@@ -61,28 +61,75 @@ export function setUnauthorizedHandler(f: (() => void) | null) {
 }
 
 // In-memory GET response cache so tab switches render previous data at once
-// while refreshing in the background.
+// while refreshing in the background. It is bounded (least recently used
+// entries go first) and belongs to one session: clearCache starts a new
+// generation, and a request begun in an older one never fills the cache.
+export const maxCacheEntries = 64;
 const cache = new Map<string, unknown>();
 const inflight = new Map<string, Promise<unknown>>();
+let generation = 0;
 
-export function peek<T>(path: string): T | null {
-  return (cache.get(path) as T | undefined) ?? null;
+function remember(path: string, data: unknown) {
+  cache.delete(path);
+  cache.set(path, data);
+  while (cache.size > maxCacheEntries) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
 }
 
+export function peek<T>(path: string): T | null {
+  if (!cache.has(path)) return null;
+  const data = cache.get(path) as T;
+  remember(path, data); // a read makes it recent
+  return data;
+}
+
+// clearCache forgets every response, for example when the session ends, so
+// the next user never sees the previous one's data.
 export function clearCache() {
+  generation++;
   cache.clear();
   inflight.clear();
 }
 
+// invalidate drops cached and in-flight GETs under prefix, so the next read
+// after a write fetches fresh data.
+export function invalidate(prefix: string) {
+  for (const key of [...cache.keys()]) if (key.startsWith(prefix)) cache.delete(key);
+  for (const key of [...inflight.keys()]) if (key.startsWith(prefix)) inflight.delete(key);
+}
+
+// resourcePrefix is the first path segment: a write to /approvals/x/approve
+// changes what /approvals?... lists.
+function resourcePrefix(path: string): string {
+  const match = /^\/[^/?#]*/.exec(path);
+  return match ? match[0] : path;
+}
+
 export type Method = "GET" | "POST" | "PUT" | "DELETE";
 
-export async function api<T = unknown>(method: Method, path: string, body?: unknown): Promise<T> {
-  const init: RequestInit = { method, headers: {}, credentials: "same-origin", cache: "no-store" };
+export interface RequestOptions {
+  signal?: AbortSignal;
+}
+
+export function isAbort(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "AbortError";
+}
+
+function abortError(): DOMException {
+  return new DOMException("The request was aborted", "AbortError");
+}
+
+export async function api<T = unknown>(method: Method, path: string, body?: unknown, opts: RequestOptions = {}): Promise<T> {
+  const init: RequestInit = { method, headers: {}, credentials: "same-origin", cache: "no-store", signal: opts.signal };
   if (body !== undefined) {
     init.headers = { "Content-Type": "application/json" };
     init.body = JSON.stringify(body);
   }
   const res = await fetch(path, init);
+  if (method !== "GET") invalidate(resourcePrefix(path));
   if (res.status === 204) return null as T;
   const text = await res.text();
   let data: unknown = null;
@@ -94,7 +141,7 @@ export async function api<T = unknown>(method: Method, path: string, body?: unkn
   if (!res.ok) {
     const problem = (data ?? null) as Problem | null;
     if (res.status === 401 && !path.startsWith("/ui/auth/")) {
-      cache.clear();
+      clearCache();
       onUnauthorized?.();
     }
     throw new ApiError(describeError(res.status, problem, res.status + " " + res.statusText), res.status, problem?.error ?? "");
@@ -102,19 +149,42 @@ export async function api<T = unknown>(method: Method, path: string, body?: unkn
   return data as T;
 }
 
-export function get<T>(path: string): Promise<T> {
-  const existing = inflight.get(path) as Promise<T> | undefined;
-  if (existing) return existing;
-  const req = api<T>("GET", path)
-    .then((data) => {
-      cache.set(path, data);
+// get reads path through the cache. Concurrent reads of one path share a
+// request; a caller's signal abandons only its own wait (the shared request
+// still completes and fills the cache for the others).
+export function get<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+  let req = inflight.get(path) as Promise<T> | undefined;
+  if (!req) {
+    const started = generation;
+    const shared = api<T>("GET", path).then((data) => {
+      if (started === generation) remember(path, data);
       return data;
-    })
-    .finally(() => {
-      inflight.delete(path);
     });
-  inflight.set(path, req);
-  return req;
+    req = shared;
+    inflight.set(path, shared);
+    const forget = () => {
+      if (inflight.get(path) === shared) inflight.delete(path);
+    };
+    shared.then(forget, forget);
+  }
+  const signal = opts.signal;
+  if (!signal) return req;
+  if (signal.aborted) return Promise.reject(abortError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    req.then(
+      (data) => {
+        signal.removeEventListener("abort", onAbort);
+        if (signal.aborted) reject(abortError());
+        else resolve(data);
+      },
+      (err: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
 }
 
 export function prefetch(path: string) {
@@ -122,7 +192,7 @@ export function prefetch(path: string) {
     void get(path).catch(() => undefined);
   }
 }
-export const post = <T,>(path: string, body?: unknown) => api<T>("POST", path, body ?? {});
+export const post = <T,>(path: string, body?: unknown, opts?: RequestOptions) => api<T>("POST", path, body ?? {}, opts);
 
 export function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);

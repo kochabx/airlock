@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { categories, emptyFilter, filterTemplates, filterTools, toolRisk } from "./registry.ts";
 import type { RegistryTemplate, RegistryTool } from "./types.ts";

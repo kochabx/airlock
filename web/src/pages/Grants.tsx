@@ -3,7 +3,7 @@ import { useFeedback } from "../components/feedback.tsx";
 import { Badge, Choices, EmptyRow, PageHead, RefreshButton, Select, SkeletonRows, Tags, Tooltip } from "../components/ui.tsx";
 import { get, peek, post } from "../lib/api.ts";
 import { byNewest, fmtSeconds, fmtTime, list, shortID, ttlChoices } from "../lib/format.ts";
-import { useBusy } from "../lib/hooks.ts";
+import { useBusy, useLatest, usePending } from "../lib/hooks.ts";
 import type { Grant, GrantOptions } from "../lib/types.ts";
 
 // JIT grants split into self-service (MyGrants in Account) and approver
@@ -18,7 +18,7 @@ export function MyGrants() {
     const cached = peek<{ grants?: Grant[] }>("/access");
     return cached ? byNewest(cached.grants ?? [], (g) => g.created) : null;
   });
-  const [loading, run] = useBusy();
+  const [loading, run] = useLatest();
   const [submitting, submitRun] = useBusy();
 
   const [environment, setEnvironment] = useState("");
@@ -30,9 +30,12 @@ export function MyGrants() {
 
   const load = useCallback(
     () =>
-      run(() =>
+      run((signal) =>
         guard(async () => {
-          const [opts, data] = await Promise.all([get<GrantOptions>("/access/options"), get<{ grants?: Grant[] }>("/access")]);
+          const [opts, data] = await Promise.all([
+            get<GrantOptions>("/access/options", { signal }),
+            get<{ grants?: Grant[] }>("/access", { signal }),
+          ]);
           setOptions(opts);
           setMine(byNewest(data.grants ?? [], (g) => g.created));
           setEnvironment((e) => (opts.environments?.includes(e) ? e : (opts.environments?.[0] ?? "")));
@@ -92,10 +95,10 @@ export function MyGrants() {
             }}
           >
             <div className="form-grid">
-              <label className="field">
+              <div className="field">
                 环境 <Select label="环境" value={environment} options={(options.environments ?? []).map((e) => ({ value: e, label: e }))} onChange={setEnvironment} />
-              </label>
-              <label className="field">
+              </div>
+              <div className="field">
                 时长{" "}
                 <Select
                   label="时长"
@@ -103,7 +106,7 @@ export function MyGrants() {
                   options={ttlChoices(options.maxTtlSeconds).map((v) => ({ value: String(v), label: fmtSeconds(v) }))}
                   onChange={setTTL}
                 />
-              </label>
+              </div>
               <label className="field">
                 理由 <input maxLength={500} placeholder="INC-1234 排障" value={reason} onChange={(e) => setReason(e.target.value)} />
               </label>
@@ -200,19 +203,19 @@ export function MyGrants() {
   );
 }
 
-export function GrantReview({ toggle }: { toggle?: ReactNode }) {
+export function GrantReview({ toggle, onPending }: { toggle?: ReactNode; onPending?: (grants: Grant[]) => void }) {
   const { guard, notify, askTOTP } = useFeedback();
   const [all, setAll] = useState<Grant[] | null>(() => {
     const cached = peek<{ grants?: Grant[] }>("/grants");
     return cached ? byNewest(cached.grants ?? [], (g) => g.created) : null;
   });
-  const [loading, run] = useBusy();
+  const [loading, run] = useLatest();
 
   const load = useCallback(
     () =>
-      run(() =>
+      run((signal) =>
         guard(async () => {
-          setAll(byNewest((await get<{ grants?: Grant[] }>("/grants")).grants ?? [], (g) => g.created));
+          setAll(byNewest((await get<{ grants?: Grant[] }>("/grants", { signal })).grants ?? [], (g) => g.created));
         }),
       ),
     [run, guard],
@@ -220,6 +223,10 @@ export function GrantReview({ toggle }: { toggle?: ReactNode }) {
   useEffect(() => {
     void load();
   }, [load]);
+  usePending("grants", () => void load());
+  useEffect(() => {
+    if (all) onPending?.(all);
+  }, [all, onPending]);
 
   const act = (g: Grant, kind: "approve" | "revoke") =>
     guard(async () => {

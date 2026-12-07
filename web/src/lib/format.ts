@@ -62,12 +62,12 @@ export function tone(text: string): Tone {
 export function fmtTime(value: string | undefined | null): string {
   if (!value) return "";
   const d = new Date(value);
-  return isNaN(d.getTime()) || d.getFullYear() <= 1 ? String(value) : d.toLocaleString();
+  return Number.isNaN(d.getTime()) || d.getFullYear() <= 1 ? String(value) : d.toLocaleString();
 }
 
 export function clock(value: string): string {
   const d = new Date(value);
-  return isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour12: false });
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour12: false });
 }
 
 // byNewest returns a shallow copy sorted newest-first; missing or invalid
@@ -139,7 +139,7 @@ export function list(value: string): string[] {
 
 export function yamlScalar(value: string): string {
   const s = String(value);
-  if (s === "" || /^\s|\s$|[:#{}[\],&*!|>'"%@`]|^(true|false|null|yes|no|on|off|~)$/i.test(s) || !isNaN(Number(s))) {
+  if (s === "" || /^\s|\s$|[:#{}[\],&*!|>'"%@`]|^(true|false|null|yes|no|on|off|~)$/i.test(s) || !Number.isNaN(Number(s))) {
     return JSON.stringify(s);
   }
   return s;

@@ -4,7 +4,7 @@ import { Badge, EmptyRow, PageHead, RefreshButton, Select, SkeletonRows, Tooltip
 import { get, peek, post } from "../lib/api.ts";
 import { diffLines, pretty, summarize, type DiffLine } from "../lib/diff.ts";
 import { byNewest, fmtTime, type Tone } from "../lib/format.ts";
-import { useBusy } from "../lib/hooks.ts";
+import { useLatest, usePending } from "../lib/hooks.ts";
 import type { ReviewBatch, ToolReview } from "../lib/types.ts";
 
 // Tool review. Approvers accept the downstream descriptors that exposure
@@ -55,15 +55,15 @@ export function Exports({ onPending, toggle }: { onPending: (n: number) => void;
   const [approved, setApproved] = useState<Map<string, ToolReview>>(new Map());
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [detail, setDetail] = useState<ToolReview | null>(null);
-  const [loading, run] = useBusy();
+  const [loading, run] = useLatest();
 
   const load = useCallback(
     () =>
-      run(() =>
+      run((signal) =>
         guard(async () => {
           const [shown, live] = await Promise.all([
-            get<{ reviews?: ToolReview[] }>("/exports" + (state ? "?state=" + encodeURIComponent(state) : "")),
-            get<{ reviews?: ToolReview[] }>("/exports?state=approved"),
+            get<{ reviews?: ToolReview[] }>("/exports" + (state ? "?state=" + encodeURIComponent(state) : ""), { signal }),
+            get<{ reviews?: ToolReview[] }>("/exports?state=approved", { signal }),
           ]);
           const list = byNewest(shown.reviews ?? [], (r) => r.decided || r.discovered);
           setReviews(list);
@@ -79,6 +79,7 @@ export function Exports({ onPending, toggle }: { onPending: (n: number) => void;
   useEffect(() => {
     void load();
   }, [load]);
+  usePending("exports", () => void load());
 
   const list = reviews ?? [];
   const candidates = list.filter(approvable);
@@ -242,7 +243,11 @@ function ReviewDetail({ review: r, current }: { review: ToolReview; current?: To
   const compare = current && current.id !== r.id ? current : null;
   const lines = useMemo(() => {
     const all: DiffLine[] = compare ? diffLines(pretty(compare.descriptor), pretty(r.descriptor)) : pretty(r.descriptor).map((l) => [" ", l] as DiffLine);
-    return compare ? summarize(all) : summarize(all, Number.MAX_SAFE_INTEGER);
+    const summarized = compare ? summarize(all) : summarize(all, Number.MAX_SAFE_INTEGER);
+    return summarized.map((line, i) => ({
+      key: "skipped" in line ? `hunk-${i}-${line.skipped}` : `diff-${i}-${line[0]}`,
+      line,
+    }));
   }, [r, compare]);
   const policy = r.rule
     ? "规则 #" + r.rule.index + (r.rule.name ? "（" + r.rule.name + "）" : "") + " · " + accessLabel(r.rule.access)[0] + (r.rule.approval ? " · 需审批" : "") + " · 暴露为 " + r.rule.exposed + " · "
@@ -260,13 +265,13 @@ function ReviewDetail({ review: r, current }: { review: ToolReview; current?: To
       <p className="detail-line">{hint}</p>
       {r.signals?.length ? <div className="callout warn">描述里有像是给模型下指令的文字（{r.signals.join(", ")}），批准前请逐字核对。</div> : null}
       <pre className="code diff">
-        {lines.map((line, i) =>
+        {lines.map(({ key: lineKey, line }) =>
           "skipped" in line ? (
-            <span key={i} className="hunk">
+            <span key={lineKey} className="hunk">
               {"… " + line.skipped + " 行未变更"}
             </span>
           ) : (
-            <span key={i} className={line[0] === "+" ? "add" : line[0] === "-" ? "del" : ""}>
+            <span key={lineKey} className={line[0] === "+" ? "add" : line[0] === "-" ? "del" : ""}>
               {line[0] + " " + line[1]}
             </span>
           ),

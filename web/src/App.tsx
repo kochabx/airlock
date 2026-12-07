@@ -1,49 +1,19 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { SignIn } from "./components/Auth.tsx";
-import { useFeedback } from "./components/feedback.tsx";
+import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
+import { GatewayCard } from "./components/GatewayCard.tsx";
 import { Logo } from "./components/Logo.tsx";
-import { Avatar, Icon, icons } from "./components/ui.tsx";
-import { clearCache, get, post, prefetch } from "./lib/api.ts";
-import { planFromSearch, searchWithoutPlan } from "./lib/deeplink.ts";
+import { ApprovalsSwitch, ConfigSwitch, ToolsSwitch } from "./components/Switches.tsx";
+import { Icon, icons } from "./components/ui.tsx";
+import { UserMenu } from "./components/UserMenu.tsx";
+import { prefetch } from "./lib/api.ts";
+import { pendingPlanKey, planFromSearch, searchWithoutPlan } from "./lib/deeplink.ts";
 import { isConsentHash } from "./lib/oauth.ts";
-import { fmtTime } from "./lib/format.ts";
-import { useInterval } from "./lib/hooks.ts";
+import { replaceHash, useHash } from "./lib/router.ts";
 import { useMe, useSession } from "./lib/session.tsx";
-import type { GatewayStatus, Plan, Role, ToolReview } from "./lib/types.ts";
-import { Account } from "./pages/Account.tsx";
-import { Approvals } from "./pages/Approvals.tsx";
-import { Audit } from "./pages/Audit.tsx";
-import { Registry } from "./pages/Registry.tsx";
-import { Config } from "./pages/Config.tsx";
-import { Exports } from "./pages/Exports.tsx";
-import { Generator } from "./pages/Generator.tsx";
-import { OAuthConsent } from "./pages/OAuthConsent.tsx";
-import { GrantReview } from "./pages/Grants.tsx";
-import { Status } from "./pages/Status.tsx";
-import { Users } from "./pages/Users.tsx";
-
-export type Tab = "approvals" | "grants" | "registry" | "status" | "audit" | "config" | "generator" | "exports" | "users" | "account";
-
-interface TabSpec {
-  title: string;
-  // roles that may open the tab; empty means any signed-in user.
-  roles: Role[];
-}
-
-// Tabs and the roles that may open them; navigation shows only what the
-// signed-in user can use, and a hash for any other tab falls back.
-export const tabs: Record<Tab, TabSpec> = {
-  approvals: { title: "审批中心", roles: ["approver", "break-glass"] },
-  grants: { title: "提权审批", roles: ["approver"] },
-  registry: { title: "工具市场", roles: [] },
-  status: { title: "运行观测", roles: ["admin", "auditor"] },
-  audit: { title: "审计检索", roles: ["admin", "auditor"] },
-  config: { title: "配置概览", roles: ["admin", "auditor"] },
-  generator: { title: "YAML 生成", roles: ["admin"] },
-  exports: { title: "工具版本审核", roles: ["approver"] },
-  users: { title: "账户管理", roles: ["admin"] },
-  account: { title: "我的账号", roles: [] },
-};
+import { canOpen, go, tabs, useHashTab, type Tab } from "./lib/tabs.ts";
+import { usePendingCounts } from "./lib/usePendingCounts.ts";
+import { Account, Audit, OAuthConsent, Status, Users } from "./pages/lazy.ts";
 
 const navGroups: { label: string; items: { tab: Tab; label: string; icon: ReactNode }[] }[] = [
   {
@@ -88,54 +58,54 @@ function prefetchTab(tab: Tab) {
   for (const path of navPrefetch[tab] ?? []) prefetch(path);
 }
 
-// Hash routing: #/approvals. The hash never reaches the server.
-function subscribeHash(notify: () => void) {
-  window.addEventListener("hashchange", notify);
-  return () => window.removeEventListener("hashchange", notify);
-}
-function useHashTab(): Tab | "" {
-  const hash = useSyncExternalStore(subscribeHash, () => window.location.hash);
-  const name = hash.replace(/^#\/?/, "");
-  return name in tabs ? (name as Tab) : "";
-}
-export function go(tab: Tab) {
-  window.location.hash = "/" + tab;
-}
-
-// pendingPlanKey keeps a deep-linked plan across a sign-in round trip.
-export const pendingPlanKey = "pending-plan";
-
 export function App() {
   const { state } = useSession();
+  const hash = useHash();
   // Capture ?plan=<id> before anything else and drop it from the address.
   useEffect(() => {
     const linked = planFromSearch(window.location.search);
     if (!linked) return;
     sessionStorage.setItem(pendingPlanKey, linked);
-    history.replaceState(null, "", window.location.pathname + searchWithoutPlan(window.location.search) + "#/approvals");
+    history.replaceState(null, "", window.location.pathname + searchWithoutPlan(window.location.search));
+    replaceHash("/approvals");
   }, []);
   // Nothing renders until the session is known: no flash of the console
   // for a signed-out visitor and no flash of sign-in for a signed-in one.
   if (state.status === "loading") return <div className="boot" aria-busy="true" />;
   if (state.status === "signed-out") return <SignIn pending={state.pending} />;
   // An MCP client's authorization request: consent after sign-in.
-  if (isConsentHash(window.location.hash)) return <OAuthConsent />;
+  if (isConsentHash(hash)) {
+    return (
+      <Suspense fallback={<div className="boot" aria-busy="true" />}>
+        <OAuthConsent />
+      </Suspense>
+    );
+  }
   return <Console />;
 }
 
 function Console() {
   const me = useMe();
   const { hasRole } = useSession();
-  const allowed = useCallback((t: Tab) => tabs[t].roles.length === 0 || hasRole(...tabs[t].roles), [hasRole]);
+  const allowed = useCallback((t: Tab) => canOpen(t, hasRole), [hasRole]);
   const hashTab = useHashTab();
   const fallback: Tab = allowed("approvals") ? "approvals" : allowed("status") ? "status" : "registry";
   const tab: Tab = hashTab && allowed(hashTab) ? hashTab : fallback;
   useEffect(() => {
-    if (hashTab !== tab) history.replaceState(null, "", "#/" + tab);
+    if (hashTab !== tab) replaceHash("/" + tab);
   }, [hashTab, tab]);
   const [search, setSearch] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
-  const counts = usePendingCounts(allowed("approvals"), allowed("exports"));
+  const counts = usePendingCounts(allowed("approvals"), allowed("exports"), allowed("grants"));
+  const approvalsHint = [counts.plans > 0 && `${counts.plans} 个计划待审批`, counts.grants > 0 && `${counts.grants} 个提权申请待批准`]
+    .filter(Boolean)
+    .join("，");
+  // landing sends a badged nav item to the list that holds the pending work.
+  const landing = (t: Tab): Tab => {
+    if (t === "registry" && counts.exports > 0 && allowed("exports")) return "exports";
+    if (t === "approvals" && counts.plans === 0 && counts.grants > 0 && allowed("grants")) return "grants";
+    return t;
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -174,14 +144,22 @@ function Console() {
                     aria-current={item.tab === navTab ? "page" : undefined}
                     onMouseEnter={() => prefetchTab(item.tab)}
                     onFocus={() => prefetchTab(item.tab)}
-                    onClick={() => go(item.tab)}
+                    onClick={() => go(landing(item.tab))}
                   >
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       {item.icon}
                     </svg>
                     <span>{item.label}</span>
-                    {item.tab === "approvals" && counts.plans > 0 && <span className="nav-count">{counts.plans}</span>}
-                    {item.tab === "registry" && counts.exports > 0 && <span className="nav-count">{counts.exports}</span>}
+                    {item.tab === "approvals" && approvalsHint && (
+                      <span className="nav-count" title={approvalsHint}>
+                        {counts.plans + counts.grants}
+                      </span>
+                    )}
+                    {item.tab === "registry" && counts.exports > 0 && (
+                      <span className="nav-count" title={`${counts.exports} 个工具版本待审核`}>
+                        {counts.exports}
+                      </span>
+                    )}
                   </button>
                 ))}
               </div>
@@ -220,226 +198,31 @@ function Console() {
           </div>
         </header>
         <main>
-          {(tab === "approvals" || tab === "grants") && (
-            <ApprovalsSwitch tab={tab} canReviewGrants={allowed("grants")} search={search} onPlans={counts.setPlans} />
-          )}
-          {(tab === "registry" || tab === "exports") && (
-            <ToolsSwitch tab={tab} canReview={allowed("exports")} onPending={counts.setExports} />
-          )}
-          {tab === "status" && <Status />}
-          {tab === "audit" && <Audit />}
-          {(tab === "config" || tab === "generator") && <ConfigSwitch tab={tab} />}
-          {tab === "account" && <Account />}
-          {tab === "users" && <Users />}
+          <ErrorBoundary resetKey={tab}>
+            <Suspense fallback={<div className="view-loading" aria-busy="true" />}>
+              {(tab === "approvals" || tab === "grants") && (
+                <ApprovalsSwitch
+                  tab={tab}
+                  canReviewGrants={allowed("grants")}
+                  search={search}
+                  plans={counts.plans}
+                  grants={counts.grants}
+                  onPlans={counts.setPlans}
+                  onGrants={counts.setGrants}
+                />
+              )}
+              {(tab === "registry" || tab === "exports") && (
+                <ToolsSwitch tab={tab} canReview={allowed("exports")} pending={counts.exports} onPending={counts.setExports} />
+              )}
+              {tab === "status" && <Status />}
+              {tab === "audit" && <Audit />}
+              {(tab === "config" || tab === "generator") && <ConfigSwitch tab={tab} canGenerate={allowed("generator")} />}
+              {tab === "account" && <Account />}
+              {tab === "users" && <Users />}
+            </Suspense>
+          </ErrorBoundary>
         </main>
       </div>
     </>
-  );
-}
-
-function ApprovalsSwitch({
-  tab,
-  canReviewGrants,
-  search,
-  onPlans,
-}: {
-  tab: "approvals" | "grants";
-  canReviewGrants: boolean;
-  search: string;
-  onPlans: (plans: Plan[]) => void;
-}) {
-  if (!canReviewGrants) {
-    return <Approvals search={search} onPlans={onPlans} />;
-  }
-  const toggle = (
-    <div className="segmented account-switch config-switch" role="tablist" aria-label="审批">
-      <button type="button" role="tab" aria-selected={tab === "approvals"} className={tab === "approvals" ? "on" : ""} onClick={() => go("approvals")}>
-        变更审批
-      </button>
-      <button type="button" role="tab" aria-selected={tab === "grants"} className={tab === "grants" ? "on" : ""} onClick={() => go("grants")}>
-        提权审批
-      </button>
-    </div>
-  );
-  return tab === "approvals" ? <Approvals search={search} onPlans={onPlans} toggle={toggle} /> : <GrantReview toggle={toggle} />;
-}
-
-function ToolsSwitch({ tab, canReview, onPending }: { tab: "registry" | "exports"; canReview: boolean; onPending: (n: number) => void }) {
-  if (!canReview) {
-    return <Registry />;
-  }
-  const toggle = (
-    <div className="segmented account-switch config-switch" role="tablist" aria-label="工具">
-      <button type="button" role="tab" aria-selected={tab === "registry"} className={tab === "registry" ? "on" : ""} onClick={() => go("registry")}>
-        工具市场
-      </button>
-      <button type="button" role="tab" aria-selected={tab === "exports"} className={tab === "exports" ? "on" : ""} onClick={() => go("exports")}>
-        版本审核
-      </button>
-    </div>
-  );
-  return tab === "registry" ? <Registry toggle={toggle} /> : <Exports onPending={onPending} toggle={toggle} />;
-}
-
-function ConfigSwitch({ tab }: { tab: "config" | "generator" }) {
-  const toggle = (
-    <div className="segmented account-switch config-switch" role="tablist" aria-label="配置">
-      <button type="button" role="tab" aria-selected={tab === "config"} className={tab === "config" ? "on" : ""} onClick={() => go("config")}>
-        配置概览
-      </button>
-      <button type="button" role="tab" aria-selected={tab === "generator"} className={tab === "generator" ? "on" : ""} onClick={() => go("generator")}>
-        YAML 生成
-      </button>
-    </div>
-  );
-  return tab === "config" ? <Config toggle={toggle} /> : <Generator toggle={toggle} />;
-}
-
-// usePendingCounts keeps the sidebar badges: plans waiting for approval and
-// tool versions waiting for review, polled every 30 s while visible.
-function usePendingCounts(plansAllowed: boolean, exportsAllowed: boolean) {
-  const [plans, setPlanCount] = useState(0);
-  const [exports, setExports] = useState(0);
-  const load = useCallback(() => {
-    if (plansAllowed) {
-      get<{ plans?: Plan[] }>("/approvals?state=planned&limit=200")
-        .then((d) => setPlanCount((d.plans ?? []).length))
-        .catch(() => undefined);
-    }
-    if (exportsAllowed) {
-      get<{ reviews?: ToolReview[] }>("/exports?state=pending")
-        .then((d) => setExports((d.reviews ?? []).length))
-        .catch(() => undefined);
-    }
-  }, [plansAllowed, exportsAllowed]);
-  useEffect(load, [load]);
-  useInterval(load, 30000);
-  const setPlans = useCallback((list: Plan[]) => setPlanCount(list.filter((p) => p.state === "planned").length), []);
-  return { plans, exports, setPlans, setExports };
-}
-
-function UserMenu({ subject, roles }: { subject: string; roles: string[] }) {
-  const [open, setOpen] = useState(false);
-  const { guard } = useFeedback();
-  const wrap = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => {
-      if (!wrap.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const esc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("click", close);
-    document.addEventListener("keydown", esc);
-    return () => {
-      document.removeEventListener("click", close);
-      document.removeEventListener("keydown", esc);
-    };
-  }, [open]);
-  const logout = () =>
-    guard(async () => {
-      await post("/ui/auth/logout").catch(() => undefined);
-      clearCache();
-      location.reload();
-    });
-  return (
-    <div id="me" ref={wrap}>
-      <button type="button" className="user-chip" aria-haspopup="menu" aria-expanded={open} title={roles.join(" · ")} onClick={() => setOpen(!open)}>
-        <Avatar name={subject} />
-        <span className="user-text">
-          <b>{subject}</b>
-        </span>
-        <Icon d={icons.chevronDown} className="chev" />
-      </button>
-      {open && (
-        <div className="me-menu" role="menu">
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setOpen(false);
-              go("account");
-            }}
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="12" cy="8" r="4" />
-              <path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6" />
-            </svg>
-            我的账号
-          </button>
-          <div className="me-sep" role="separator" />
-          <button type="button" role="menuitem" className="me-danger" onClick={() => void logout()}>
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10" />
-            </svg>
-            退出登录
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// GatewayCard summarizes upstream health in the sidebar (admins only).
-function GatewayCard() {
-  const [status, setStatus] = useState<GatewayStatus | null>(null);
-  const [denied, setDenied] = useState(false);
-  const load = useCallback(() => {
-    if (denied) return;
-    get<GatewayStatus>("/admin/status")
-      .then(setStatus)
-      .catch(() => {
-        setDenied(true);
-        setStatus(null);
-      });
-  }, [denied]);
-  useEffect(load, [load]);
-  useInterval(load, 30000, !denied);
-  const ups = status?.upstreams ?? [];
-  const ok = ups.filter((u) => u.healthy && !u.driftPaused).length;
-  const [cls, text] = !status
-    ? ["unknown", "未连接"]
-    : !ups.length || ok === ups.length
-      ? ["", "运行中"]
-      : ok === 0
-        ? ["down", "异常"]
-        : ["degraded", "降级"];
-  const versions = status
-    ? "配置 " + (status.configVersion || "—") + "\n策略 " + (status.policyVersion || "—") + (status.loaded ? "\n加载于 " + fmtTime(status.loaded) : "")
-    : "";
-  return (
-    <button className="gw-card" type="button" title="查看运行观测" onClick={() => go("status")}>
-      <span className="gw-top">
-        <span>网关状态</span>
-        <span className={"live " + cls}>
-          <i />
-          <span>{text}</span>
-        </span>
-      </span>
-      <span className="gw-bars" aria-hidden="true">
-        {ups.map((u) => (
-          <i
-            key={u.name}
-            className={!u.healthy ? "bad" : u.driftPaused ? "paused" : ""}
-            title={u.name + (u.healthy ? (u.driftPaused ? " · 漂移暂停" : " · 正常") : " · 异常")}
-          />
-        ))}
-      </span>
-      <span className="gw-meta">
-        <span title={versions}>
-          {status ? (
-            <>
-              <b>
-                {ok}/{ups.length}
-              </b>{" "}
-              上游正常
-            </>
-          ) : (
-            "状态不可用"
-          )}
-        </span>
-      </span>
-    </button>
   );
 }

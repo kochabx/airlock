@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { errorMessage, get, post } from "../lib/api.ts";
 import { useSession } from "../lib/session.tsx";
 import type { Me } from "../lib/types.ts";
@@ -46,11 +46,32 @@ export function SignIn({ pending }: { pending: Me | null }) {
       .then(setMethods)
       .catch((err) => setError(errorMessage(err)));
   }, [pending]);
+  // One enrollment request per step: StrictMode runs effects twice, and a
+  // second request racing the first could show one key while the session
+  // keeps the other. Every run shares the one request (the gateway also
+  // re-offers the session's key).
+  const enrollRequest = useRef<Promise<Enrollment> | null>(null);
   useEffect(() => {
     if (step !== "enroll_totp" || enroll) return;
-    post<Enrollment>("/ui/auth/totp/enroll")
-      .then(setEnroll)
-      .catch((err) => setError(errorMessage(err)));
+    if (!enrollRequest.current) {
+      const request = post<Enrollment>("/ui/auth/totp/enroll");
+      enrollRequest.current = request;
+      request.catch(() => {
+        if (enrollRequest.current === request) enrollRequest.current = null; // allow a retry
+      });
+    }
+    let live = true;
+    enrollRequest.current.then(
+      (offer) => {
+        if (live) setEnroll(offer);
+      },
+      (err: unknown) => {
+        if (live) setError(errorMessage(err));
+      },
+    );
+    return () => {
+      live = false;
+    };
   }, [step, enroll]);
 
   const send = async (endpoint: string, body: unknown) => {

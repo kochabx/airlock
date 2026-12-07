@@ -3,7 +3,7 @@ import { useFeedback } from "../components/feedback.tsx";
 import { Badge, EmptyRow, PageHead, Select, SkeletonRows, Tooltip } from "../components/ui.tsx";
 import { get, peek } from "../lib/api.ts";
 import { byNewest, fmtTime, isIntent, label } from "../lib/format.ts";
-import { useBusy } from "../lib/hooks.ts";
+import { useLatest } from "../lib/hooks.ts";
 import type { AuditEvent } from "../lib/types.ts";
 
 // Audit search, newest first.
@@ -47,25 +47,25 @@ const timeWindowOptions = [
 
 const fmtMS = (ms?: number) => (!ms ? "—" : ms >= 1000 ? (ms / 1000).toFixed(2) + " s" : ms + " ms");
 
-let cachedEvents: AuditEvent[] | null = null;
-
 export function Audit() {
   const { guard } = useFeedback();
   const [query, setQuery] = useState<Record<Field, string>>({ traceId: "", tool: "", subject: "", outcome: "", planId: "" });
   const [windowMin, setWindowMin] = useState("");
   const [limit, setLimit] = useState("50");
   const [hidePre, setHidePre] = useState(true);
+  // Previous results come from the session-scoped API cache only, never a
+  // module variable that would outlive a sign-out and show the next user
+  // someone else's audit trail.
   const [events, setEvents] = useState<AuditEvent[] | null>(() => {
-    if (cachedEvents) return cachedEvents;
     const prefetched = peek<{ events?: AuditEvent[] }>("/admin/audit?limit=50");
     return prefetched ? byNewest(prefetched.events ?? [], (e) => e.time) : null;
   });
   const [selected, setSelected] = useState<AuditEvent | null>(null);
-  const [busy, run] = useBusy();
+  const [busy, run] = useLatest();
 
   const search = useCallback(
     (override?: Partial<Record<Field, string>>, overrideWindow?: string) =>
-      run(() =>
+      run((signal) =>
         guard(async () => {
           const q = { ...query, ...override };
           const win = overrideWindow ?? windowMin;
@@ -73,23 +73,29 @@ export function Audit() {
           for (const [k, v] of Object.entries(q)) if (v.trim()) params.set(k, v.trim());
           if (win) params.set("since", new Date(Date.now() - Number(win) * 60_000).toISOString());
           if (limit.trim()) params.set("limit", limit.trim());
-          const data = await get<{ events?: AuditEvent[] }>("/admin/audit?" + params.toString());
-          const list = byNewest(data.events ?? [], (e) => e.time);
-          cachedEvents = list;
-          setEvents(list);
+          const data = await get<{ events?: AuditEvent[] }>("/admin/audit?" + params.toString(), { signal });
+          setEvents(byNewest(data.events ?? [], (e) => e.time));
           setSelected(null);
         }),
       ),
     [run, guard, query, windowMin, limit],
   );
 
+  // Auto-load recent events once on mount.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: run once on mount
   useEffect(() => {
     void search();
-    // Auto-load recent events once on mount.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const shown = (events ?? []).filter((e) => !hidePre || !isPreRecord(e.result));
+  const rowKeys = new Map<AuditEvent, string>();
+  const seenKeys = new Map<string, number>();
+  for (const e of shown) {
+    const base = `${e.time ?? ""}|${e.trace_id ?? ""}|${e.tool ?? ""}|${e.result ?? ""}`;
+    const n = (seenKeys.get(base) ?? 0) + 1;
+    seenKeys.set(base, n);
+    rowKeys.set(e, `${base}#${n}`);
+  }
   return (
     <section className="tab">
       <PageHead title="审计检索" />
@@ -105,7 +111,7 @@ export function Audit() {
             {text} <input placeholder={placeholder} maxLength={128} value={query[key]} onChange={(e) => setQuery({ ...query, [key]: e.target.value })} />
           </label>
         ))}
-        <label className="field time-field">
+        <div className="field time-field">
           时间范围{" "}
           <Select
             label="时间范围"
@@ -116,7 +122,7 @@ export function Audit() {
               void search(undefined, v);
             }}
           />
-        </label>
+        </div>
         <label className="field narrow">
           条数 <input type="number" min={1} max={500} value={limit} onChange={(e) => setLimit(e.target.value)} />
         </label>
@@ -146,9 +152,9 @@ export function Audit() {
             </tr>
           </thead>
           <tbody>
-            {shown.map((e, i) => (
+            {shown.map((e) => (
               <tr
-                key={(e.trace_id ?? "") + i}
+                key={rowKeys.get(e)}
                 className={"clickable" + (selected === e ? " selected" : "")}
                 onClick={() => setSelected(e)}
                 onDoubleClick={() => {

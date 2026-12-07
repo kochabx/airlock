@@ -84,9 +84,9 @@ export function Generator({ toggle }: { toggle: ReactNode }) {
     </label>
   );
   const select = (key: keyof Form, text: string, values: string[]) => (
-    <label className="field">
+    <div className="field">
       {text} <Select label={text} value={f[key]} options={opts(...values)} onChange={(v) => setF({ ...f, [key]: v })} />
-    </label>
+    </div>
   );
   const ups = upstreamYAML(f);
   const exps = exportsYAML(f);

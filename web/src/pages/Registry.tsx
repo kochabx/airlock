@@ -138,7 +138,7 @@ function TemplateDetail({ template: t }: { template: RegistryTemplate }) {
   const [endpoint, setEndpoint] = useState(initialEndpoint);
   useEffect(() => {
     setEndpoint(initialEndpoint);
-  }, [t.id, initialEndpoint]);
+  }, [initialEndpoint]);
 
   const upstreamBody = useMemo(() => replaceEndpoint(t.upstreamSnippet, endpoint), [t.upstreamSnippet, endpoint]);
   const snippet = (title: string, body: string) => (

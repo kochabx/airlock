@@ -24,3 +24,6 @@ export function searchWithoutPlan(search: string): string {
   const rest = params.toString();
   return rest ? "?" + rest : "";
 }
+
+// pendingPlanKey keeps a deep-linked plan across a sign-in round trip.
+export const pendingPlanKey = "pending-plan";

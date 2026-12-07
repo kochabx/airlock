@@ -7,7 +7,7 @@ import type { Snapshot } from "../lib/types.ts";
 
 // Read-only view of the running configuration. Changes go through the
 // configuration files (GitOps) and a reload, never through the console.
-export function Config({ toggle }: { toggle: ReactNode }) {
+export function Config({ toggle }: { toggle?: ReactNode }) {
   const { guard } = useFeedback();
   const [snapshot, setSnapshot] = useState<Snapshot | null>(() => peek<Snapshot>("/admin/snapshot"));
   const [busy, run] = useBusy();

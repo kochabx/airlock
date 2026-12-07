@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { onPending, type PendingKind } from "./pending.ts";
 
 // usePageVisible reports whether the document is visible; timers pause while
 // the tab is in the background.
@@ -47,4 +48,45 @@ export function useBusy(): [boolean, <T>(f: () => Promise<T>) => Promise<T | und
     }
   }, []);
   return [busy, run];
+}
+
+// useLatest runs loads where only the newest counts: starting one aborts
+// the one before it (its requests and its result), so a slow answer for an
+// old filter or row can never overwrite a newer one. Unlike useBusy it
+// never ignores a call: reads are not submissions. It reports whether the
+// newest load is still running; unmounting aborts it.
+export function useLatest(): [boolean, <T>(f: (signal: AbortSignal) => Promise<T>) => Promise<T | undefined>] {
+  const [loading, setLoading] = useState(false);
+  const current = useRef<AbortController | null>(null);
+  useEffect(
+    () => () => {
+      current.current?.abort();
+      current.current = null;
+    },
+    [],
+  );
+  const run = useCallback(async <T,>(f: (signal: AbortSignal) => Promise<T>) => {
+    current.current?.abort();
+    const controller = new AbortController();
+    current.current = controller;
+    setLoading(true);
+    try {
+      const result = await f(controller.signal);
+      return controller.signal.aborted ? undefined : result;
+    } catch (err) {
+      if (controller.signal.aborted) return undefined;
+      throw err;
+    } finally {
+      if (current.current === controller) setLoading(false);
+    }
+  }, []);
+  return [loading, run];
+}
+
+// usePending refetches through f whenever the event stream reports a change
+// to kind's list.
+export function usePending(kind: PendingKind, f: () => void) {
+  const latest = useRef(f);
+  latest.current = f;
+  useEffect(() => onPending(kind, () => latest.current()), [kind]);
 }

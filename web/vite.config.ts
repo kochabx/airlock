@@ -29,7 +29,7 @@ export default defineConfig({
   server: {
     // `npm run dev` proxies the API to a local `airlock serve --ui`.
     proxy: Object.fromEntries(
-      ["/approvals", "/grants", "/exports", "/access", "/account", "/admin", "/ui/auth"].map((p) => [p, "http://127.0.0.1:8080"]),
+      ["/approvals", "/grants", "/exports", "/events", "/access", "/account", "/admin", "/registry", "/oauth", "/ui/auth"].map((p) => [p, "http://127.0.0.1:8080"]),
     ),
   },
 });

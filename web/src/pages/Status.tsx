@@ -229,7 +229,7 @@ function Stderr({ log, upstreams }: { log: LogItem[]; upstreams: UpstreamStatus[
   const stick = useRef(true);
   useLayoutEffect(() => {
     const el = pre.current;
-    if (el && stick.current) el.scrollTop = 0;
+    if (el && stick.current && log.length >= 0) el.scrollTop = 0;
   }, [log]);
   let kept = 0;
   let dropped = 0;

@@ -1,5 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { ApiError, errorMessage } from "../lib/api.ts";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ApiError, errorMessage, isAbort } from "../lib/api.ts";
 import { copyText } from "../lib/format.ts";
 import { Icon, icons, OTPInput, useShake } from "./ui.tsx";
 
@@ -74,22 +74,35 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
         setToast((t) => (t?.error ? null : t)); // a retry clears the last error
         return await f();
       } catch (err) {
-        fail(err);
+        // A superseded load was aborted on purpose: nothing failed.
+        if (!isAbort(err)) fail(err);
         return undefined;
       }
     },
     [fail],
   );
+  // One dialog of each kind is open at a time; a newer request settles the
+  // one it replaces (as cancelled), so no caller waits forever.
+  const openConfirm = useRef<ConfirmState | null>(null);
+  const openTOTP = useRef<TOTPState | null>(null);
   const confirm = useCallback(
     (title: string, description: string, action: string) =>
-      new Promise<boolean>((resolve) => setConfirm({ title, description, action, resolve })),
+      new Promise<boolean>((resolve) => {
+        openConfirm.current?.resolve(false);
+        const next = { title, description, action, resolve };
+        openConfirm.current = next;
+        setConfirm(next);
+      }),
     [],
   );
   const askTOTP = useCallback(
     <T,>(title: string, description: string, submit: (code: string) => Promise<T>, action = "批准") =>
-      new Promise<T | true | null>((resolve, reject) =>
-        setTOTP({ title, description, action, submit, resolve: resolve as (v: unknown) => void, reject }),
-      ),
+      new Promise<T | true | null>((resolve, reject) => {
+        openTOTP.current?.resolve(null);
+        const next = { title, description, action, submit, resolve: resolve as (v: unknown) => void, reject };
+        openTOTP.current = next;
+        setTOTP(next);
+      }),
     [],
   );
   const copy = useCallback(
@@ -104,7 +117,10 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
     [notify, fail],
   );
 
-  const value: Feedback = { notify, fail, guard, confirm, askTOTP, copy };
+  const value = useMemo<Feedback>(
+    () => ({ notify, fail, guard, confirm, askTOTP, copy }),
+    [notify, fail, guard, confirm, askTOTP, copy],
+  );
   return (
     <FeedbackContext.Provider value={value}>
       {children}
@@ -134,11 +150,21 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
           state={confirmState}
           onClose={(ok) => {
             confirmState.resolve(ok);
+            if (openConfirm.current === confirmState) openConfirm.current = null;
             setConfirm(null);
           }}
         />
       )}
-      {totp && <TOTPDialog key={totp.title} state={totp} onDone={() => setTOTP(null)} />}
+      {totp && (
+        <TOTPDialog
+          key={totp.title}
+          state={totp}
+          onDone={() => {
+            if (openTOTP.current === totp) openTOTP.current = null;
+            setTOTP(null);
+          }}
+        />
+      )}
     </FeedbackContext.Provider>
   );
 }

@@ -1,0 +1,145 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import { FeedbackProvider } from "../components/feedback.tsx";
+import { clearCache } from "../lib/api.ts";
+import { SessionProvider, useSession } from "../lib/session.tsx";
+import type { Plan } from "../lib/types.ts";
+import { Approvals } from "./Approvals.tsx";
+
+function ActiveGate({ children }: { children: ReactNode }) {
+  const { state } = useSession();
+  return state.status === "active" ? children : null;
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+const plan1: Plan = {
+  id: "plan-1",
+  state: "planned",
+  tool: "kubectl.apply",
+  owner: "alice",
+  impact: "dev",
+  created: "2026-12-08T01:00:00Z",
+  expires: "2099-12-08T02:00:00Z",
+  quorum: 1,
+};
+
+const plan2: Plan = {
+  id: "plan-2",
+  state: "planned",
+  tool: "sql.exec",
+  owner: "bob",
+  impact: "prod",
+  created: "2026-12-08T01:01:00Z",
+  expires: "2099-12-08T02:00:00Z",
+  quorum: 1,
+};
+
+describe("Approvals", () => {
+  beforeEach(() => {
+    clearCache();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearCache();
+  });
+
+  it("ignores stale detail response when clicking plans rapidly and avoids duplicate GET after approve", async () => {
+    let resolvePlan1!: (r: Response) => void;
+    let resolvePlan2!: (r: Response) => void;
+    let plan2Approved = false;
+
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url === "/ui/auth/me") {
+        return Promise.resolve(
+          jsonResponse({
+            username: "reviewer",
+            subject: "reviewer",
+            source: "local",
+            stage: "active",
+            roles: ["approver"],
+          }),
+        );
+      }
+      if (url === "/approvals?limit=200") {
+        return Promise.resolve(
+          jsonResponse({
+            plans: [plan1, plan2Approved ? { ...plan2, state: "approved" } : plan2],
+          }),
+        );
+      }
+      if (url === "/approvals/plan-1") {
+        return new Promise<Response>((resolve) => {
+          resolvePlan1 = resolve;
+        });
+      }
+      if (url === "/approvals/plan-2" && init?.method === "POST") {
+        plan2Approved = true;
+        return Promise.resolve(jsonResponse({ ...plan2, state: "approved" }));
+      }
+      if (url === "/approvals/plan-2" && (!init?.method || init.method === "GET")) {
+        if (plan2Approved) {
+          return Promise.resolve(jsonResponse({ ...plan2, state: "approved" }));
+        }
+        return new Promise<Response>((resolve) => {
+          resolvePlan2 = resolve;
+        });
+      }
+      if (url === "/approvals/plan-2/reject" && init?.method === "POST") {
+        return Promise.resolve(jsonResponse({ ...plan2, state: "rejected" }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <SessionProvider>
+        <ActiveGate>
+          <FeedbackProvider>
+            <Approvals search="" onPlans={() => undefined} />
+          </FeedbackProvider>
+        </ActiveGate>
+      </SessionProvider>,
+    );
+
+    const row1 = await screen.findByRole("button", { name: /kubectl\.apply/ });
+    const row2 = await screen.findByRole("button", { name: /sql\.exec/ });
+
+    // Click plan-1, then immediately click plan-2 before plan-1 resolves.
+    fireEvent.click(row1);
+    fireEvent.click(row2);
+
+    resolvePlan2(jsonResponse({ ...plan2, dryRun: "FRESH-PLAN-2" }));
+    await waitFor(() => {
+      expect(screen.getByText("FRESH-PLAN-2")).toBeTruthy();
+    });
+
+    // Now stale plan-1 resolves; drawer must still show plan-2.
+    resolvePlan1(jsonResponse({ ...plan1, dryRun: "STALE-PLAN-1" }));
+    await waitFor(() => {
+      expect(screen.queryByText("STALE-PLAN-1")).toBeNull();
+      expect(screen.getByText("FRESH-PLAN-2")).toBeTruthy();
+    });
+
+    // Approve plan-2 via OTP + button and verify GET /approvals/plan-2 is called only once after approval (via onChanged, not twice).
+    const otpInputs = screen.getAllByLabelText(/第 \d 位/);
+    fireEvent.change(otpInputs[0], { target: { value: "123456" } });
+    const approveBtn = screen.getByRole("button", { name: "同意" });
+    fireEvent.click(approveBtn);
+
+    await waitFor(() => {
+      expect(plan2Approved).toBe(true);
+    });
+
+    const getPlan2Calls = fetchMock.mock.calls.filter(([url, init]) => url === "/approvals/plan-2" && (!init?.method || init.method === "GET"));
+    // 1 initial open + 1 refresh from onChanged (no duplicate third GET).
+    expect(getPlan2Calls).toHaveLength(2);
+  });
+});
