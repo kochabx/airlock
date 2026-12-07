@@ -1,7 +1,7 @@
 import { useFeedback } from "./feedback.tsx";
 import { EmptyRow } from "./ui.tsx";
 import { api } from "../lib/api.ts";
-import { fmtTime } from "../lib/format.ts";
+import { byNewest, fmtTime } from "../lib/format.ts";
 import type { APIToken } from "../lib/types.ts";
 
 // TokenTable lists API tokens (the caller's own or, for admins, everyone's)
@@ -10,6 +10,7 @@ export function TokenTable({ tokens, admin, onChanged }: { tokens: APIToken[] | 
   const { guard, confirm, notify } = useFeedback();
   const base = admin ? "/admin/tokens" : "/account/tokens";
   const now = Date.now();
+  const rows = byNewest(tokens ?? [], (t) => t.created);
   const act = (t: APIToken, kind: "revoke" | "delete") =>
     guard(async () => {
       if (kind === "revoke") {
@@ -37,7 +38,7 @@ export function TokenTable({ tokens, admin, onChanged }: { tokens: APIToken[] | 
         </tr>
       </thead>
       <tbody>
-        {(tokens ?? []).map((t) => {
+        {rows.map((t) => {
           const expired = Boolean(t.expires && Date.parse(t.expires) <= now);
           const [text, tone] = t.revoked ? ["已吊销", "danger"] : expired ? ["已过期", "warning"] : ["有效", "success"];
           return (

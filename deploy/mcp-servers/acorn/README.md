@@ -1,6 +1,6 @@
 # Acorn（可选）
 
-[Acorn](https://github.com/kochabx/acorn) 把各节点的日志文件归档到 S3，并通过 MCP 统一检索在线和已归档的文件。Agent 以 DaemonSet 扫描节点目录；Server 以 Deployment 提供 `/v1` 和 `/mcp`，明文 HTTP 监听在 `acorn/acorn-acorn:8080`，经 Gateway 暴露为 `/acorn/mcp`。前提：[Gateway](../gateway/README.md) 已就绪，已加载 `site.env`。
+[Acorn](https://github.com/kochabx/acorn) 把各节点的日志文件归档到 S3，并通过 MCP 统一检索在线和已归档的文件。Agent 以 DaemonSet 扫描节点目录；Server 以 Deployment 提供 `/v1` 和 `/mcp`，明文 HTTP 监听在 `acorn/acorn-acorn:8080`，经 Gateway 暴露为 `/acorn/mcp`。前提：[Gateway](../gateway/README.md) 已就绪。
 
 | 文件 | 作用 |
 |---|---|
@@ -39,21 +39,21 @@ kubectl -n acorn apply -f .local/production/acorn-secret.yaml
 | `API_TOKEN_OPS` | 运维令牌，可访问 `/v1` 和 `/mcp`，**不要交给 Airlock** |
 | `API_TOKEN_AI` | 只读 MCP 令牌（`scopes: [mcp]`，只读 `files` 来源），给 Airlock 用 |
 
-**3. 准备站点 values。** 复制 [values.yaml](values.yaml) 为 `$SITE_DIR/acorn-values.yaml`，改数据库地址、S3 区域、节点日志目录 `agent.hostPath`。Helm 合并 map、替换 list；凭据都留在 Secret 里。Server 用明文 HTTP，不设 `server.tls.secretName`。可以先用 `helm template acorn "$ACORN_CHART_DIR" --values "$SITE_DIR/acorn-values.yaml"` 检查渲染结果。
+**3. 准备站点 values。** 复制 [values.yaml](values.yaml) 为 `.local/production/acorn-values.yaml`，改数据库地址、S3 区域、节点日志目录 `agent.hostPath`。Helm 合并 map、替换 list；凭据都留在 Secret 里。Server 用明文 HTTP，不设 `server.tls.secretName`。可以先用 `helm template acorn .local/acorn/charts --values .local/production/acorn-values.yaml` 检查渲染结果。
 
 **4. 安装，加上网络策略和路由。**
 
 ```bash
-helm upgrade --install acorn "${ACORN_CHART_DIR:?}" \
+helm upgrade --install acorn "${ACORN_CHART_DIR:-.local/acorn/charts}" \
   --namespace acorn \
-  --values "$SITE_DIR/acorn-values.yaml" \
+  --values "${SITE_DIR:-.local/production}/acorn-values.yaml" \
   --set-string image.tag="${ACORN_IMAGE_TAG:?设置 Acorn 镜像版本}" \
   --wait --timeout 10m
 kubectl -n acorn rollout status deployment/acorn-acorn-server
 kubectl -n acorn rollout status daemonset/acorn-acorn-agent
 
 kubectl apply -f deploy/mcp-servers/acorn/networkpolicy.yaml
-envsubst '$MCP_GATEWAY_HOST' < deploy/mcp-servers/acorn/httproute.yaml | kubectl apply -f -
+MCP_GATEWAY_HOST=${MCP_GATEWAY_HOST:-mcp.mcp-gateway.svc.cluster.local} envsubst '$MCP_GATEWAY_HOST' < deploy/mcp-servers/acorn/httproute.yaml | kubectl apply -f -
 ```
 
 Release 名必须是 `acorn`：Service 名 `acorn-acorn`、HTTPRoute 的 `backendRefs`、NetworkPolicy 的 Pod 标签都依赖它，改名时三处一起改。

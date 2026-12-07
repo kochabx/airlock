@@ -35,7 +35,7 @@ interface TabSpec {
 export const tabs: Record<Tab, TabSpec> = {
   approvals: { title: "审批中心", roles: ["approver", "break-glass"] },
   grants: { title: "JIT 窗口", roles: [] },
-  registry: { title: "工具目录", roles: [] },
+  registry: { title: "工具市场", roles: [] },
   status: { title: "运行观测", roles: ["admin"] },
   audit: { title: "审计检索", roles: ["admin"] },
   config: { title: "配置概览", roles: ["admin"] },
@@ -51,7 +51,6 @@ const navGroups: { label: string; items: { tab: Tab; label: string; icon: ReactN
     items: [
       { tab: "approvals", label: "审批中心", icon: <><circle cx="12" cy="12" r="9" /><path d="m8.5 12 2.5 2.5 4.5-5" /></> },
       { tab: "grants", label: "JIT 窗口", icon: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></> },
-      { tab: "registry", label: "工具目录", icon: <><rect x="4" y="4" width="7" height="7" rx="1.5" /><rect x="13" y="4" width="7" height="7" rx="1.5" /><rect x="4" y="13" width="7" height="7" rx="1.5" /><rect x="13" y="13" width="7" height="7" rx="1.5" /></> },
     ],
   },
   {
@@ -69,7 +68,7 @@ const navGroups: { label: string; items: { tab: Tab; label: string; icon: ReactN
         label: "配置",
         icon: <><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12" /><circle cx="16" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="18" cy="18" r="2" /></>,
       },
-      { tab: "exports", label: "工具", icon: <><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3Z" /><path d="m9 12 2 2 4-4" /></> },
+      { tab: "registry", label: "工具", icon: <><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3Z" /><path d="m9 12 2 2 4-4" /></> },
       {
         tab: "users",
         label: "用户",
@@ -140,7 +139,7 @@ function Console() {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
-  const navTab: Tab = tab === "generator" ? "config" : tab;
+  const navTab: Tab = tab === "generator" ? "config" : tab === "exports" ? "registry" : tab;
   return (
     <>
       <aside className="sidebar">
@@ -170,7 +169,7 @@ function Console() {
                     </svg>
                     <span>{item.label}</span>
                     {item.tab === "approvals" && counts.plans > 0 && <span className="nav-count">{counts.plans}</span>}
-                    {item.tab === "exports" && counts.exports > 0 && <span className="nav-count">{counts.exports}</span>}
+                    {item.tab === "registry" && counts.exports > 0 && <span className="nav-count">{counts.exports}</span>}
                   </button>
                 ))}
               </div>
@@ -210,9 +209,10 @@ function Console() {
         </header>
         <main>
           {tab === "approvals" && <Approvals search={search} onPlans={counts.setPlans} />}
-          {tab === "exports" && <Exports onPending={counts.setExports} />}
+          {(tab === "registry" || tab === "exports") && (
+            <ToolsSwitch tab={tab} canReview={allowed("exports")} onPending={counts.setExports} />
+          )}
           {tab === "grants" && <Grants />}
-          {tab === "registry" && <Registry />}
           {tab === "status" && <Status />}
           {tab === "audit" && <Audit />}
           {(tab === "config" || tab === "generator") && <ConfigSwitch tab={tab} />}
@@ -222,6 +222,23 @@ function Console() {
       </div>
     </>
   );
+}
+
+function ToolsSwitch({ tab, canReview, onPending }: { tab: "registry" | "exports"; canReview: boolean; onPending: (n: number) => void }) {
+  if (!canReview) {
+    return <Registry />;
+  }
+  const toggle = (
+    <div className="segmented account-switch config-switch" role="tablist" aria-label="工具">
+      <button type="button" role="tab" aria-selected={tab === "registry"} className={tab === "registry" ? "on" : ""} onClick={() => go("registry")}>
+        工具市场
+      </button>
+      <button type="button" role="tab" aria-selected={tab === "exports"} className={tab === "exports" ? "on" : ""} onClick={() => go("exports")}>
+        版本审核
+      </button>
+    </div>
+  );
+  return tab === "registry" ? <Registry toggle={toggle} /> : <Exports onPending={onPending} toggle={toggle} />;
 }
 
 function ConfigSwitch({ tab }: { tab: "config" | "generator" }) {

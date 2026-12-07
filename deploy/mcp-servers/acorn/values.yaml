@@ -2,7 +2,7 @@
 # Copy to .local/production/acorn-values.yaml and set the database host,
 # S3 region and log directory. Helm merges maps and replaces lists, so only
 # the keys below differ from the chart defaults. Credentials stay in the
-# `acorn` Secret; the image tag comes from ACORN_IMAGE_TAG in site.env.
+# `acorn` Secret; the image tag comes from ACORN_IMAGE_TAG.
 existingSecret: acorn
 service:
   type: ClusterIP

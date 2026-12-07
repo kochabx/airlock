@@ -25,24 +25,13 @@ Airlock ──mTLS──▶ mcp Gateway（Envoy，校验 Airlock 客户端证书
 - CNI 支持 NetworkPolicy。EKS 的 VPC CNI 要开启 `enableNetworkPolicy`，否则策略不生效。
 - Gateway 实现用 Envoy Gateway。k3s 自带的 Traefik 3.7 不支持客户端证书校验，不要用。
 
-**参数：** 按 [Kubernetes 部署](../../examples/kubernetes/README.md) 准备好 `.local/production/`（命名空间、`ca.crt`、后端认证 Secret），从 [site.env.example](../../examples/kubernetes/site.env.example) 复制出 `site.env` 并填写，然后加载：
+**参数：** 各子目录的命令都内置了同集群默认值（如 `MCP_GATEWAY_HOST=mcp.mcp-gateway.svc.cluster.local`、`MCP_GATEWAY_CLASS=envoy-mcp`、`ENVOY_GATEWAY_VERSION=v1.10.0`），可以直接复制执行，不需要先准备全局 `site.env`。只有在下面场景需要额外 `export` 覆盖：
 
-```bash
-set -euo pipefail
-source .local/production/site.env
-# 先检查目标集群；不匹配时停止。
-test "$(kubectl config current-context)" = "$EXPECTED_CONTEXT"
-```
-
-| 变量 | 用途 |
-|---|---|
-| `ENVOY_GATEWAY_VERSION` | Envoy Gateway 的 Chart 版本 |
-| `MCP_GATEWAY_CLASS` | GatewayClass 名，用 `envoy-mcp` |
-| `MCP_GATEWAY_HOST` | Airlock 访问 Gateway 的域名，也是 Gateway 证书的 SAN；同集群用 `mcp.mcp-gateway.svc.cluster.local` |
-| `K8S_CHART_VERSION` / `K8S_IMAGE_VERSION` | Kubernetes MCP 的 Chart 和镜像版本 |
-| `GRAFANA_URL` | Grafana 实例地址 |
-| `ACORN_CHART_DIR` / `ACORN_GIT_REF` / `ACORN_IMAGE_TAG` | Acorn Chart 检出目录、审核过的提交、镜像版本 |
-| `SITE_DIR` / `AIRLOCK_IMAGE_*` | Airlock 私有配置目录和镜像 |
+| 变量 | 何时需要设置 | 示例 |
+|---|---|---|
+| `MCP_GATEWAY_HOST` | Airlock 在集群外（方式 B、C）时设成 Gateway 对外域名；同集群保持默认即可 | `export MCP_GATEWAY_HOST=mcp.internal.example` |
+| `GRAFANA_URL` | 安装 Grafana MCP 时填写 Grafana 实例地址 | `export GRAFANA_URL=https://grafana.example.com` |
+| `ACORN_GIT_REF` / `ACORN_IMAGE_TAG` | 安装可选的 Acorn 时指定审核过的提交和镜像标签 | `export ACORN_IMAGE_TAG=v1.0.0` |
 
 ## 2. 部署顺序
 

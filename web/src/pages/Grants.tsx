@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
 import { Badge, Choices, EmptyRow, PageHead, RefreshButton, Select, Tags } from "../components/ui.tsx";
 import { get, post } from "../lib/api.ts";
-import { fmtSeconds, fmtTime, list, shortID, ttlChoices } from "../lib/format.ts";
+import { byNewest, fmtSeconds, fmtTime, list, shortID, ttlChoices } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
 import { useSession } from "../lib/session.tsx";
 import type { Grant, GrantOptions } from "../lib/types.ts";
@@ -36,11 +36,11 @@ export function Grants() {
         guard(async () => {
           const [opts, data] = await Promise.all([get<GrantOptions>("/access/options"), get<{ grants?: Grant[] }>("/access")]);
           setOptions(opts);
-          setMine(data.grants ?? []);
+          setMine(byNewest(data.grants ?? [], (g) => g.created));
           setEnvironment((e) => (opts.environments?.includes(e) ? e : (opts.environments?.[0] ?? "")));
           const choices = ttlChoices(opts.maxTtlSeconds);
           setTTL((t) => (choices.includes(Number(t)) ? t : String(choices.includes(3600) ? 3600 : choices[0])));
-          if (reviewer) setAll((await get<{ grants?: Grant[] }>("/grants")).grants ?? []);
+          if (reviewer) setAll(byNewest((await get<{ grants?: Grant[] }>("/grants")).grants ?? [], (g) => g.created));
         }),
       ),
     [run, guard, reviewer],

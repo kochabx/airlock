@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useFeedback } from "../components/feedback.tsx";
 import { Badge, EmptyRow, PageHead, RefreshButton, Select } from "../components/ui.tsx";
 import { get, post } from "../lib/api.ts";
 import { diffLines, pretty, summarize, type DiffLine } from "../lib/diff.ts";
-import { fmtTime, type Tone } from "../lib/format.ts";
+import { byNewest, fmtTime, type Tone } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
 import type { ReviewBatch, ToolReview } from "../lib/types.ts";
 
@@ -43,7 +43,7 @@ function RuleCell({ r }: { r: ToolReview }) {
   );
 }
 
-export function Exports({ onPending }: { onPending: (n: number) => void }) {
+export function Exports({ onPending, toggle }: { onPending: (n: number) => void; toggle?: ReactNode }) {
   const { guard, notify, fail, askTOTP } = useFeedback();
   const [state, setState] = useState("pending");
   const [reviews, setReviews] = useState<ToolReview[] | null>(null);
@@ -60,7 +60,7 @@ export function Exports({ onPending }: { onPending: (n: number) => void }) {
             get<{ reviews?: ToolReview[] }>("/exports" + (state ? "?state=" + encodeURIComponent(state) : "")),
             get<{ reviews?: ToolReview[] }>("/exports?state=approved"),
           ]);
-          const list = shown.reviews ?? [];
+          const list = byNewest(shown.reviews ?? [], (r) => r.decided || r.discovered);
           setReviews(list);
           setApproved(new Map((live.reviews ?? []).map((r) => [key(r), r])));
           const present = new Set(list.filter(approvable).map((r) => r.id));
@@ -121,6 +121,7 @@ export function Exports({ onPending }: { onPending: (n: number) => void }) {
   return (
     <section className="tab">
       <PageHead title="工具版本审核" description="上游新增或变更的工具版本，批准后才会提供给 Agent。">
+        {toggle}
         <Select label="审核状态" value={state} options={states} onChange={setState} />
         <RefreshButton busy={loading} onClick={() => void load()} />
       </PageHead>

@@ -92,7 +92,7 @@ export function Generator({ toggle }: { toggle: ReactNode }) {
   const exps = exportsYAML(f);
   return (
     <section className="tab">
-      <PageHead title="YAML 生成" description="在浏览器里生成配置片段，不会改动网关；复制到配置文件、提交评审后重载即可生效。">
+      <PageHead title="YAML 生成">
         {toggle}
       </PageHead>
       <div className="columns">

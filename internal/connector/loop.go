@@ -1,6 +1,7 @@
 package connector
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -33,8 +34,9 @@ const (
 )
 
 // LoopGuard counts calls per session and consecutive identical failures.
-// It runs after the binding and arguments are resolved. A counter error
-// fails closed, like the quota limiter.
+// It can run before or after exports.Middleware (falling back to call.Name
+// and call.RawArgs when Binding or Args have not been resolved yet). A counter
+// error fails closed, like the quota limiter.
 func LoopGuard(counter broker.Counter, limits LoopLimits) broker.Middleware {
 	if limits.SessionIdle <= 0 {
 		limits.SessionIdle = time.Hour
@@ -72,7 +74,11 @@ func LoopGuard(counter broker.Counter, limits LoopLimits) broker.Middleware {
 			if limits.RepeatFailureLimit <= 0 {
 				return next(ctx, call)
 			}
-			key := "loop:fail:" + scope + ":" + call.Binding.Name + ":" + argsDigest(call.Args)
+			tool := call.Binding.Name
+			if tool == "" {
+				tool = call.Name
+			}
+			key := "loop:fail:" + scope + ":" + tool + ":" + callArgsDigest(call)
 			failures, err := counter.Get(ctx, key)
 			if err != nil {
 				return nil, unavailable(err)
@@ -92,6 +98,24 @@ func LoopGuard(counter broker.Counter, limits LoopLimits) broker.Middleware {
 			return result, err
 		}
 	}
+}
+
+// callArgsDigest hashes parsed Args if available, otherwise RawArgs
+// (canonicalized when it is a JSON object, or raw bytes if malformed).
+func callArgsDigest(call *broker.Call) string {
+	if call.Args != nil {
+		return argsDigest(call.Args)
+	}
+	trimmed := bytes.TrimSpace(call.RawArgs)
+	if len(trimmed) == 0 {
+		return argsDigest(nil)
+	}
+	var args map[string]any
+	if err := json.Unmarshal(trimmed, &args); err == nil {
+		return argsDigest(args)
+	}
+	sum := sha256.Sum256(call.RawArgs)
+	return hex.EncodeToString(sum[:12])
 }
 
 // argsDigest identifies arguments independent of key order.

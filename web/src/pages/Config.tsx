@@ -18,7 +18,7 @@ export function Config({ toggle }: { toggle: ReactNode }) {
   const s = snapshot ?? {};
   return (
     <section className="tab">
-      <PageHead title="配置概览" description="当前生效的上游、工具和插件，只读；修改请编辑配置文件后重载。">
+      <PageHead title="配置概览">
         {toggle}
         <RefreshButton busy={busy} onClick={() => void load()} />
       </PageHead>

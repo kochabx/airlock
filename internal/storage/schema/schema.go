@@ -5,12 +5,62 @@ package schema
 
 import (
 	"context"
+	"database/sql"
+	"strings"
 
 	"airlock/internal/storage/sqldb"
 )
 
 // Migrate brings db to the newest schema.
-func Migrate(ctx context.Context, db *sqldb.DB) error { return db.Migrate(ctx, migrations) }
+func Migrate(ctx context.Context, db *sqldb.DB) error {
+	steps := append([]sqldb.Migration(nil), migrations...)
+	steps[0].After = func(ctx context.Context, tx *sql.Tx) error {
+		// Do not adopt incomplete or unrelated tables merely because names match.
+		rowsCheck, checkErr := tx.QueryContext(ctx, "SELECT username, source, kind, password_hash, totp_secret, profile, lark_open_id, disabled, deleted, must_change, generation, created_unix, updated_unix FROM airlock_users LIMIT 0")
+		if checkErr != nil {
+			return checkErr
+		}
+		rowsCheck.Close()
+
+		rows, err := tx.QueryContext(ctx, "SELECT * FROM airlock_plans LIMIT 0")
+		if err != nil {
+			return err
+		}
+		cols, err := rows.Columns()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		hasLark, legacyKey := false, false
+		for _, c := range cols {
+			hasLark = hasLark || c == "lark_message_id"
+			legacyKey = legacyKey || c == "idempotency_key"
+		}
+		if !hasLark {
+			if _, err := tx.ExecContext(ctx, "ALTER TABLE airlock_plans ADD COLUMN lark_message_id TEXT NOT NULL DEFAULT ''"); err != nil {
+				return err
+			}
+		}
+		if legacyKey && db.Postgres() {
+			_, err = tx.ExecContext(ctx, "ALTER TABLE airlock_plans ALTER COLUMN idempotency_key DROP NOT NULL")
+			return err
+		}
+		return nil
+	}
+	return db.Migrate(ctx, steps)
+}
+
+func init() {
+	for i, stmt := range v1 {
+		stmt = strings.Replace(stmt, "CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1)
+		stmt = strings.Replace(stmt, "CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ", 1)
+		stmt = strings.Replace(stmt, "CREATE UNIQUE INDEX ", "CREATE UNIQUE INDEX IF NOT EXISTS ", 1)
+		if strings.HasPrefix(stmt, "INSERT INTO airlock_revisions") {
+			stmt += " ON CONFLICT (name) DO NOTHING"
+		}
+		v1[i] = stmt
+	}
+}
 
 var migrations = []sqldb.Migration{{Version: 1, Statements: v1}}
 

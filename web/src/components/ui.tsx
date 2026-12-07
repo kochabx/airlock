@@ -317,12 +317,12 @@ export function Secret({ title, note, value, onCopy }: { title?: string; note: s
   );
 }
 
-export function PageHead({ title, description, children }: { title: string; description: string; children?: ReactNode }) {
+export function PageHead({ title, description, children }: { title: string; description?: string; children?: ReactNode }) {
   return (
     <div className="page-head">
       <div>
         <h1>{title}</h1>
-        <p>{description}</p>
+        {description && <p>{description}</p>}
       </div>
       {children && <div className="toolbar">{children}</div>}
     </div>

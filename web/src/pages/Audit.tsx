@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
 import { Badge, EmptyRow, PageHead } from "../components/ui.tsx";
 import { get } from "../lib/api.ts";
-import { fmtTime, isIntent, label } from "../lib/format.ts";
+import { byNewest, fmtTime, isIntent, label } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
 import type { AuditEvent } from "../lib/types.ts";
 
@@ -54,7 +54,7 @@ export function Audit() {
         for (const [k, v] of Object.entries(q)) if (v.trim()) params.set(k, v.trim());
         if (limit.trim()) params.set("limit", limit.trim());
         const data = await get<{ events?: AuditEvent[] }>("/admin/audit?" + params.toString());
-        setEvents(data.events ?? []);
+        setEvents(byNewest(data.events ?? [], (e) => e.time));
         setSelected(null);
       }),
     );
@@ -62,7 +62,7 @@ export function Audit() {
   const shown = (events ?? []).filter((e) => !hidePre || !isPreRecord(e.result));
   return (
     <section className="tab">
-      <PageHead title="审计检索" description="按条件检索审计事件，最新的排在前面。" />
+      <PageHead title="审计检索" />
       <form
         className="card filters"
         onSubmit={(e) => {

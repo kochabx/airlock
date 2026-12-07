@@ -57,21 +57,18 @@ templates:
   - id: postgres
     title: PostgreSQL
     category: database
-    protocol: stdio
+    protocol: http
     risk: high
     team: data
     description: >-
-      A local PostgreSQL MCP server confined by the process sandbox, connecting
-      with a read-only database role; only schema inspection and EXPLAIN are exposed.
-    credentials: [PG_MCP_DSN]
+      A remote PostgreSQL MCP server over Streamable HTTP, connecting with a
+      read-only database role; only schema inspection and EXPLAIN are exposed.
+    credentials: [PG_MCP_TOKEN]
     upstream:
-      transport: stdio
-      command: /usr/local/bin/postgres-mcp
-      args: ["--access-mode=restricted"]
-      passEnv: [PG_MCP_DSN]
-      sandbox:
-        maxMemoryMb: 256
-        maxOpenFiles: 256
+      transport: http
+      endpoint: https://postgres-mcp.mcp-servers.svc:8443/mcp
+      secret: "${PG_MCP_TOKEN}"
+      timeoutSeconds: 30
     rules:
       - name: postgres-read
         prefix: pg.
@@ -82,18 +79,16 @@ templates:
   - id: mysql
     title: MySQL
     category: database
-    protocol: stdio
+    protocol: http
     risk: high
     team: data
-    description: A local MySQL MCP server confined by the process sandbox, with a read-only database user.
-    credentials: [MYSQL_MCP_PASSWORD]
+    description: A remote MySQL MCP server over Streamable HTTP, with a read-only database user.
+    credentials: [MYSQL_MCP_TOKEN]
     upstream:
-      transport: stdio
-      command: /usr/local/bin/mysql-mcp
-      passEnv: [MYSQL_MCP_PASSWORD]
-      sandbox:
-        maxMemoryMb: 256
-        maxOpenFiles: 256
+      transport: http
+      endpoint: https://mysql-mcp.mcp-servers.svc:8443/mcp
+      secret: "${MYSQL_MCP_TOKEN}"
+      timeoutSeconds: 30
     rules:
       - name: mysql-read
         prefix: mysql.

@@ -1,6 +1,24 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fmtSeconds, ttlChoices, yamlScalar, shortID } from "./format.ts";
+import { byNewest, fmtSeconds, ttlChoices, yamlScalar, shortID } from "./format.ts";
+
+test("byNewest sorts newest first without mutating input", () => {
+  const input = [
+    { id: "missing", time: "" },
+    { id: "old", time: "2026-12-07T03:19:42.7Z" },
+    { id: "same-1", time: "2026-12-07T03:32:00Z" },
+    { id: "same-2", time: "2026-12-07T03:32:00.000Z" },
+    { id: "invalid", time: "not-a-date" },
+    { id: "newest", time: "2026-12-07T03:35:40.123456Z" },
+  ];
+  const snapshot = [...input];
+  const sorted = byNewest(input, (item) => item.time);
+  assert.deepEqual(input, snapshot);
+  assert.deepEqual(
+    sorted.map((item) => item.id),
+    ["newest", "same-1", "same-2", "old", "missing", "invalid"],
+  );
+});
 
 test("ttlChoices follows the server maximum", () => {
   assert.deepEqual(ttlChoices(14400), [900, 3600, 7200, 14400]);

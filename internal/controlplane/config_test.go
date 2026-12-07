@@ -409,7 +409,7 @@ func TestProductionSharedReadLimits(t *testing.T) {
 			continue
 		}
 		seen[rule.Upstream] = true
-		if rule.Timeout != 20 || rule.Retries != 1 || rule.MaxBytes != 262144 || rule.MaxLines != 300 ||
+		if rule.Timeout != 20 || rule.Retries != 1 || rule.MaxBytes != 262144 || rule.MaxLines != 1000 || rule.CacheSeconds != 5 ||
 			rule.Access != "read" || !slices.Equal(rule.Roles, []string{"observer"}) ||
 			rule.Scope != want.scope || rule.Concurrency != want.concurrency || rule.Rate != want.rate {
 			t.Errorf("unexpected %s rule: %+v", rule.Upstream, rule)

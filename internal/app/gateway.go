@@ -312,12 +312,13 @@ func (gw *Gateway) buildPipeline(cfg controlplane.Config, sink audit.Sink) error
 		gw.perRuntime(func(c *callControls) broker.Middleware { return c.quota }),
 		approval.Load(gw.Plans, gw.autoExecutes),
 		loopMiddleware,
+		// Loop protection runs before exports.Middleware so repeated
+		// invalid_arguments, unknown_tool, and param_locked failures are tracked.
+		gw.perRuntime(func(c *callControls) broker.Middleware { return c.loop }),
 		exports.Middleware(view),
 		broker.ReadOnlyExecutionGuard,
 		// Per-tool quotas need the resolved binding.
 		connector.QuotaMiddleware(limiter, connector.Quotas{PerTool: gw.toolRate}),
-		// Loop protection keys on the tool and its arguments.
-		gw.perRuntime(func(c *callControls) broker.Middleware { return c.loop }),
 		gw.perRuntime(func(c *callControls) broker.Middleware { return c.canonical }),
 		// Policy sees the session's recent calls (input.facts.history), so
 		// it can stop toxic flows such as a write after a secret was read.

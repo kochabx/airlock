@@ -123,3 +123,37 @@ func TestLoopGuardFailsClosed(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// TestLoopGuardBeforeExportsDecode: when LoopGuard runs before exports.Middleware,
+// Binding.Name and Args are still empty; it must fall back to call.Name and
+// call.RawArgs (canonicalizing JSON objects and hashing malformed raw bytes).
+func TestLoopGuardBeforeExportsDecode(t *testing.T) {
+	handler := LoopGuard(&MemoryCounter{}, LoopLimits{RepeatFailureLimit: 2})(func(context.Context, *broker.Call) (*broker.Result, error) {
+		return nil, broker.Deny(broker.OutcomeRejected, "invalid_arguments", "unexpected property")
+	})
+	rawCall := func(raw []byte) *broker.Call {
+		return &broker.Call{
+			Principal: broker.Principal{Subject: "bot", SessionID: "s1"},
+			Name:      "k8s.pods_list",
+			RawArgs:   raw,
+		}
+	}
+	if _, err := handler(t.Context(), rawCall([]byte(`{"b":1,"a":2}`))); loopReason(err) != "" {
+		t.Fatalf("1st attempt blocked early: %v", err)
+	}
+	if _, err := handler(t.Context(), rawCall([]byte(`{"a":2,"b":1}`))); loopReason(err) != "" {
+		t.Fatalf("2nd attempt blocked early: %v", err)
+	}
+	if _, err := handler(t.Context(), rawCall([]byte(`{"b":1,"a":2}`))); loopReason(err) != reasonRepeatedErr {
+		t.Fatalf("3rd identical raw JSON call not blocked: %v", err)
+	}
+	// Malformed RawArgs are also tracked by raw bytes.
+	for range 2 {
+		if _, err := handler(t.Context(), rawCall([]byte(`{not-json`))); loopReason(err) != "" {
+			t.Fatalf("malformed attempt blocked early: %v", err)
+		}
+	}
+	if _, err := handler(t.Context(), rawCall([]byte(`{not-json`))); loopReason(err) != reasonRepeatedErr {
+		t.Fatalf("3rd identical malformed call not blocked: %v", err)
+	}
+}

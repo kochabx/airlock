@@ -1,6 +1,6 @@
 # Grafana MCP
 
-通过 Grafana 只读查询 Prometheus 指标。用 [Grafana 项目推荐的 Chart](https://github.com/grafana/mcp-grafana#installation)（`grafana-community/grafana-mcp` 0.41.0，镜像 2.5.0）安装，以明文 HTTP 监听在 `mcp-system/grafana-mcp:8000`，经 Gateway 暴露为 `/grafana/mcp`。前提：[Gateway](../gateway/README.md) 已就绪，已加载 `site.env`。
+通过 Grafana 只读查询 Prometheus 指标。用 [Grafana 项目推荐的 Chart](https://github.com/grafana/mcp-grafana#installation)（`grafana-community/grafana-mcp` 0.41.0，镜像 2.5.0）安装，以明文 HTTP 监听在 `mcp-system/grafana-mcp:8000`，经 Gateway 暴露为 `/grafana/mcp`。前提：[Gateway](../gateway/README.md) 已就绪。
 
 | 文件 | 作用 |
 |---|---|
@@ -19,9 +19,9 @@ helm upgrade --install grafana-mcp grafana-mcp \
   --namespace mcp-system --create-namespace \
   --values deploy/mcp-servers/grafana/values.yaml \
   --set-string grafana.url="${GRAFANA_URL:?设置 Grafana 实例地址}" \
-  --set-string "allowedHosts.extra[0]=${MCP_GATEWAY_HOST:?设置 Gateway 域名}" \
+  --set-string "allowedHosts.extra[0]=${MCP_GATEWAY_HOST:-mcp.mcp-gateway.svc.cluster.local}" \
   --wait --timeout 5m
-envsubst '$MCP_GATEWAY_HOST' < deploy/mcp-servers/grafana/httproute.yaml | kubectl apply -f -
+MCP_GATEWAY_HOST=${MCP_GATEWAY_HOST:-mcp.mcp-gateway.svc.cluster.local} envsubst '$MCP_GATEWAY_HOST' < deploy/mcp-servers/grafana/httproute.yaml | kubectl apply -f -
 ```
 
 Grafana MCP 只接受 `--allowed-hosts` 里的 `Host` 头。经 Gateway 转发的请求 `Host` 是 `$MCP_GATEWAY_HOST`，所以要加进 `allowedHosts.extra`，否则返回 `403`。

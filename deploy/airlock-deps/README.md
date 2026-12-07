@@ -30,10 +30,6 @@ Airlock 连接 PostgreSQL 用的 DSN（`sslmode=verify-full`）和两个密码�
 在仓库根目录执行。`data` 用 `mcp-ca` 签发两张服务端证书。`mcp-ca` 已经在 Airlock 挂载的信任包 `ca.crt` 里，Airlock 能直接校验，不需要再改信任包。
 
 ```bash
-source .local/production/site.env
-```
-
-```bash
 deploy/mcp-servers/gateway/certs.sh sign
 ```
 

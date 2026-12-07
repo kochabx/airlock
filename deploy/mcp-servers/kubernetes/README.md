@@ -1,6 +1,6 @@
 # Kubernetes MCP
 
-用上游 Chart `oci://ghcr.io/containers/charts/kubernetes-mcp-server` 安装，只读、无状态，以明文 HTTP 监听在 `mcp-system/kubernetes-mcp:8080`，经 Gateway 暴露为 `/k8s/mcp`。前提：[Gateway](../gateway/README.md) 已就绪，已加载 `site.env`。
+用上游 Chart `oci://ghcr.io/containers/charts/kubernetes-mcp-server` 安装，只读、无状态，以明文 HTTP 监听在 `mcp-system/kubernetes-mcp:8080`，经 Gateway 暴露为 `/k8s/mcp`。前提：[Gateway](../gateway/README.md) 已就绪。
 
 | 文件 | 作用 |
 |---|---|
@@ -22,9 +22,9 @@ kubectl -n mcp-system create configmap kubernetes-mcp-connection \
 helm upgrade --install kubernetes-mcp \
   oci://ghcr.io/containers/charts/kubernetes-mcp-server \
   --namespace mcp-system --create-namespace \
-  --version "$K8S_CHART_VERSION" \
+  --version "${K8S_CHART_VERSION:-0.1.3}" \
   --set-string fullnameOverride=kubernetes-mcp \
-  --set-string image.version="$K8S_IMAGE_VERSION" \
+  --set-string image.version="${K8S_IMAGE_VERSION:-v0.1.3}" \
   --set replicaCount=2 \
   --set ingress.enabled=false \
   --set service.type=ClusterIP --set service.port=8080 \
@@ -39,7 +39,7 @@ helm upgrade --install kubernetes-mcp \
   --set resources.limits.cpu=500m --set resources.limits.memory=512Mi \
   --wait --timeout 5m
 
-envsubst '$MCP_GATEWAY_HOST' < deploy/mcp-servers/kubernetes/httproute.yaml | kubectl apply -f -
+MCP_GATEWAY_HOST=${MCP_GATEWAY_HOST:-mcp.mcp-gateway.svc.cluster.local} envsubst '$MCP_GATEWAY_HOST' < deploy/mcp-servers/kubernetes/httproute.yaml | kubectl apply -f -
 ```
 
 **检查点：** `kubectl -n mcp-system get pods -l app.kubernetes.io/instance=kubernetes-mcp` 全部 `Running`；`kubectl -n mcp-system get httproute kubernetes-mcp` 为 `Accepted`。

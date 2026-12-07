@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { go } from "../App.tsx";
 import { useFeedback } from "../components/feedback.tsx";
 import { Badge, EmptyRow, PageHead, RefreshButton, Select, Tags } from "../components/ui.tsx";
@@ -35,7 +35,7 @@ function Risk({ value }: { value: string }) {
 
 type Selection = { kind: "tool"; tool: RegistryTool } | { kind: "template"; template: RegistryTemplate } | null;
 
-export function Registry() {
+export function Registry({ toggle }: { toggle?: ReactNode } = {}) {
   const { guard } = useFeedback();
   const [view, setView] = useState<RegistryView | null>(null);
   const [filter, setFilter] = useState<RegistryFilter>(emptyFilter);
@@ -65,7 +65,8 @@ export function Registry() {
 
   return (
     <section className="tab">
-      <PageHead title="工具目录" description="已上线的工具与可接入的 MCP Server 模板。接入通过 Git 提交配置，临时权限通过 JIT 窗口申请。">
+      <PageHead title="工具市场">
+        {toggle}
         <RefreshButton busy={loading} onClick={() => void load()} />
       </PageHead>
       <div className="card filters">
@@ -198,8 +199,26 @@ function ToolDetail({ tool: t }: { tool: RegistryTool }) {
   );
 }
 
+function defaultEndpoint(snippet: string): string {
+  const match = snippet.match(/^\s*endpoint:\s*(.+)$/m);
+  return match ? match[1].trim().replace(/^["']|["']$/g, "") : "";
+}
+
+function replaceEndpoint(snippet: string, endpoint: string): string {
+  const trimmed = endpoint.trim();
+  if (!trimmed) return snippet;
+  return snippet.replace(/^(\s*endpoint:\s*)(.+)$/m, `$1${trimmed}`);
+}
+
 function TemplateDetail({ template: t }: { template: RegistryTemplate }) {
   const { copy } = useFeedback();
+  const initialEndpoint = useMemo(() => defaultEndpoint(t.upstreamSnippet), [t.upstreamSnippet]);
+  const [endpoint, setEndpoint] = useState(initialEndpoint);
+  useEffect(() => {
+    setEndpoint(initialEndpoint);
+  }, [t.id, initialEndpoint]);
+
+  const upstreamBody = useMemo(() => replaceEndpoint(t.upstreamSnippet, endpoint), [t.upstreamSnippet, endpoint]);
   const snippet = (title: string, body: string) => (
     <div className="card">
       <div className="card-head">
@@ -224,9 +243,20 @@ function TemplateDetail({ template: t }: { template: RegistryTemplate }) {
             文档：<span className="mono">{t.docs}</span>
           </p>
         )}
+        {initialEndpoint && (
+          <label className="field">
+            远程地址
+            <input
+              type="url"
+              placeholder={initialEndpoint}
+              value={endpoint}
+              onChange={(e) => setEndpoint(e.target.value)}
+            />
+          </label>
+        )}
         <div className="callout warn">
           <p>
-            <b>通过 Git 接入：</b>把下面的片段提交到 upstreams.yaml / exports.yaml 的合并请求中，合并后重载配置，并在「工具版本审核」中批准发现的工具。
+            填写远程 MCP 地址后复制下方配置到 <code>upstreams.yaml</code> / <code>exports.yaml</code>，重载配置并在「版本审核」中批准发现的工具即可使用。
           </p>
           {t.credentials.length > 0 && (
             <p>
@@ -235,7 +265,7 @@ function TemplateDetail({ template: t }: { template: RegistryTemplate }) {
           )}
         </div>
       </div>
-      {snippet("upstreams.yaml", t.upstreamSnippet)}
+      {snippet("upstreams.yaml", upstreamBody)}
       {t.exportsSnippet && snippet("exports.yaml", t.exportsSnippet)}
       {t.policy && snippet("policy.rego", t.policy)}
     </div>

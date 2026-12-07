@@ -26,10 +26,10 @@ Airlock ──mTLS(客户端证书 /etc/airlock/mcp)──▶ 被管集群 Gatew
 
 ## 1. 被管集群：Gateway 和证书
 
-在能访问被管集群的机器上，于仓库根目录执行：
+在能访问被管集群的机器上，于仓库根目录执行（先把 `MCP_GATEWAY_HOST` 设为集群外访问 Gateway 用的域名）：
 
 ```bash
-source .local/production/site.env
+export MCP_GATEWAY_HOST=<Gateway 对外域名>
 ```
 
 ```bash

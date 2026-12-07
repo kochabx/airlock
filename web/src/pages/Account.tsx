@@ -3,7 +3,7 @@ import { useFeedback } from "../components/feedback.tsx";
 import { TokenTable, ttlDayOptions } from "../components/Tokens.tsx";
 import { EmptyRow, PageHead, Scope, Secret, Select } from "../components/ui.tsx";
 import { ApiError, get, post } from "../lib/api.ts";
-import { fmtTime } from "../lib/format.ts";
+import { byNewest, fmtTime } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
 import type { OAuthSession } from "../lib/oauth.ts";
 import type { Account as AccountInfo, APIToken } from "../lib/types.ts";
@@ -31,7 +31,7 @@ export function Account() {
         setAccount(a);
         setTokens(t.tokens ?? []);
         try {
-          setSessions((await get<{ sessions?: OAuthSession[] }>("/account/oauth")).sessions ?? []);
+          setSessions(byNewest((await get<{ sessions?: OAuthSession[] }>("/account/oauth")).sessions ?? [], (s) => s.created));
         } catch (err) {
           if (!(err instanceof ApiError && err.status === 404)) throw err;
           setSessions(null);
@@ -74,7 +74,7 @@ export function Account() {
 
   return (
     <section className="tab">
-      <PageHead title="我的账号" description="管理你的 API Token，Token 以你的身份调用网关，权限与你的账号相同。" />
+      <PageHead title="我的账号" />
       <div className="columns account-columns">
         <div className="card">
           <div className="card-head">

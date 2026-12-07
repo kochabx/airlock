@@ -3,7 +3,8 @@
 #
 # Requires Gateway API v1.6+ CRDs (spec.tls.frontend is in the standard
 # channel since v1.6) and Envoy Gateway with the envoy-mcp GatewayClass
-# (envoy-gateway.yaml, MCP_GATEWAY_CLASS=envoy-mcp). Render with site.env loaded:
+# (envoy-gateway.yaml, MCP_GATEWAY_CLASS=envoy-mcp). Render with envsubst (defaults:
+# MCP_GATEWAY_CLASS=envoy-mcp, MCP_GATEWAY_HOST=mcp.mcp-gateway.svc.cluster.local):
 #
 #   envsubst '$MCP_GATEWAY_CLASS $MCP_GATEWAY_HOST' < deploy/mcp-servers/gateway/gateway.yaml | kubectl apply -f -
 #

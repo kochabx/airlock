@@ -7,8 +7,8 @@ import { useBusy, useInterval, useNow } from "../lib/hooks.ts";
 import type { GatewayStatus, UpstreamStatus } from "../lib/types.ts";
 
 // Runtime status. While "实时" is on it polls every 5 s (one request in
-// flight at a time, paused while the page is hidden) and appends only stderr
-// lines whose seq is newer than the last one shown.
+// flight at a time, paused while the page is hidden) and prepends only stderr
+// lines whose seq is newer than the last one shown (newest first).
 
 const livePeriod = 5000;
 const maxStderrLines = 500;
@@ -50,19 +50,20 @@ export function Status() {
       const newer = lines.filter((l) => typeof l.seq !== "number" || l.seq > last);
       if (!newer.length) continue;
       const firstSeq = newer[0].seq ?? 0;
+      for (let i = newer.length - 1; i >= 0; i--) {
+        const l = newer[i];
+        added.push({ key: u.name + "-" + (l.seq ?? l.time + l.line), time: l.time, src: u.name, hue: hue.get(u.name) ?? 0, line: l.line, fresh: !first });
+      }
       if (last && firstSeq > last + 1) {
         added.push({ key: u.name + "-gap-" + firstSeq, time: newer[0].time, src: u.name, hue: hue.get(u.name) ?? 0, gap: firstSeq - last - 1, fresh: !first });
-      }
-      for (const l of newer) {
-        added.push({ key: u.name + "-" + (l.seq ?? l.time + l.line), time: l.time, src: u.name, hue: hue.get(u.name) ?? 0, line: l.line, fresh: !first });
       }
       const lastSeq = newer[newer.length - 1].seq;
       if (typeof lastSeq === "number") seen.current.set(u.name, lastSeq);
     }
     // Compare instants, not strings: RFC 3339 omits trailing zero
-    // fractions. The sort is stable, so a gap marker stays before its lines.
-    added.sort((a, b) => ms(a.time) - ms(b.time));
-    setLog((prev) => [...prev.map((l) => (l.fresh ? { ...l, fresh: false } : l)), ...added].slice(-maxStderrLines));
+    // fractions. The sort is stable, so newer lines stay above any gap marker.
+    added.sort((a, b) => ms(b.time) - ms(a.time));
+    setLog((prev) => [...added, ...prev.map((l) => (l.fresh ? { ...l, fresh: false } : l))].slice(0, maxStderrLines));
   }, []);
 
   const fetchStatus = useCallback(async () => {
@@ -112,7 +113,7 @@ export function Status() {
   const ups = status?.upstreams ?? [];
   return (
     <section className="tab">
-      <PageHead title="运行观测" description="上游连接、熔断和暂停状态，以及 stdio 上游的错误输出（已脱敏）。">
+      <PageHead title="运行观测">
         <div className="live-group">
           <button
             type="button"
@@ -133,12 +134,6 @@ export function Status() {
           {reloading ? "重载中…" : "重载配置"}
         </button>
       </PageHead>
-      {status && (
-        <p className="detail-line">
-          配置 <span className="mono">{status.configVersion || "—"}</span> · 策略 <span className="mono">{status.policyVersion || "—"}</span>
-          {status.loaded ? " · 加载于 " + fmtTime(status.loaded) : ""}
-        </p>
-      )}
       <div className="card table-card">
         <table>
           <thead>
@@ -192,7 +187,7 @@ function Stderr({ log, upstreams }: { log: LogItem[]; upstreams: UpstreamStatus[
   const stick = useRef(true);
   useLayoutEffect(() => {
     const el = pre.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
+    if (el && stick.current) el.scrollTop = 0;
   }, [log]);
   let kept = 0;
   let dropped = 0;
@@ -219,7 +214,7 @@ function Stderr({ log, upstreams }: { log: LogItem[]; upstreams: UpstreamStatus[
         className="code log"
         onScroll={(e) => {
           const el = e.currentTarget;
-          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+          stick.current = el.scrollTop < 24;
         }}
       >
         {log.map((l) =>

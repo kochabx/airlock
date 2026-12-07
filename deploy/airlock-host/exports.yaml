@@ -76,7 +76,8 @@ rules:
       timeoutSeconds: 20
       retries: 1
       maxBytes: 262144
-      maxLines: 300
+      maxLines: 1000
+      cacheSeconds: 5
     concurrency: 8
     ratePerSecond: 5
   - upstream: grafana
@@ -86,12 +87,9 @@ rules:
     scope: upstream
     roles:
       - observer
-    timeoutSeconds: 20
-    retries: 1
+    <<: *readLimits
     concurrency: 4
     ratePerSecond: 2
-    maxBytes: 262144
-    maxLines: 300
   - upstream: grafana
     match:
       - query_prometheus

@@ -2,6 +2,7 @@ package sqldb
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"time"
 )
@@ -10,6 +11,7 @@ import (
 type Migration struct {
 	Version    int
 	Statements []string
+	After      func(context.Context, *sql.Tx) error
 }
 
 // migrationLock is the PostgreSQL advisory lock key that serializes
@@ -54,6 +56,11 @@ func (d *DB) Migrate(ctx context.Context, migrations []Migration) error {
 	for _, m := range migrations[current:] {
 		for _, stmt := range m.Statements {
 			if _, err := tx.ExecContext(ctx, stmt); err != nil {
+				return fmt.Errorf("schema v%d: %w", m.Version, err)
+			}
+		}
+		if m.After != nil {
+			if err := m.After(ctx, tx); err != nil {
 				return fmt.Errorf("schema v%d: %w", m.Version, err)
 			}
 		}

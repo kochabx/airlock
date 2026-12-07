@@ -1,6 +1,6 @@
 # MCP Gateway（Envoy Gateway + mTLS）
 
-所有 MCP 共用的入口：终止 TLS，只放行持有 Airlock 客户端证书的连接，再按路径转发到各 MCP。命令在仓库根目录执行，先加载 `site.env`（见 [总览](../README.md#1-准备)）。
+所有 MCP 共用的入口：终止 TLS，只放行持有 Airlock 客户端证书的连接，再按路径转发到各 MCP。命令在仓库根目录执行，默认使用同集群配置（`ENVOY_GATEWAY_VERSION=v1.10.0`、`MCP_GATEWAY_CLASS=envoy-mcp`、`MCP_GATEWAY_HOST=mcp.mcp-gateway.svc.cluster.local`），可直接复制执行；Airlock 在集群外时先 `export MCP_GATEWAY_HOST=<对外域名>`。
 
 | 文件 | 作用 |
 |---|---|
@@ -27,7 +27,7 @@ kubectl get crd gateways.gateway.networking.k8s.io \
 
 ```bash
 helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm \
-  --version "$ENVOY_GATEWAY_VERSION" \
+  --version "${ENVOY_GATEWAY_VERSION:-v1.10.0}" \
   --namespace envoy-gateway-system --create-namespace \
   --wait --timeout 5m
 ```
@@ -36,7 +36,7 @@ helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm \
 
 ```bash
 helm template eg-crds oci://docker.io/envoyproxy/gateway-crds-helm \
-  --version "$ENVOY_GATEWAY_VERSION" \
+  --version "${ENVOY_GATEWAY_VERSION:-v1.10.0}" \
   --set crds.gatewayAPI.enabled=false \
   --set crds.envoyGateway.enabled=true \
   | kubectl apply --server-side -f -
@@ -44,7 +44,7 @@ helm template eg-crds oci://docker.io/envoyproxy/gateway-crds-helm \
 
 ```bash
 helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm \
-  --version "$ENVOY_GATEWAY_VERSION" \
+  --version "${ENVOY_GATEWAY_VERSION:-v1.10.0}" \
   --namespace envoy-gateway-system --create-namespace \
   --set crds.enabled=false \
   --wait --timeout 5m
@@ -100,6 +100,8 @@ deploy/mcp-servers/gateway/certs.sh all
 ## 3. 安装 Gateway
 
 ```bash
+MCP_GATEWAY_CLASS=${MCP_GATEWAY_CLASS:-envoy-mcp} \
+MCP_GATEWAY_HOST=${MCP_GATEWAY_HOST:-mcp.mcp-gateway.svc.cluster.local} \
 envsubst '$MCP_GATEWAY_CLASS $MCP_GATEWAY_HOST' < deploy/mcp-servers/gateway/gateway.yaml | kubectl apply -f -
 kubectl -n mcp-gateway wait gateway/mcp --for=condition=Programmed --timeout=5m
 ```

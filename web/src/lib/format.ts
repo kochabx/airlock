@@ -55,6 +55,18 @@ export function clock(value: string): string {
   return isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour12: false });
 }
 
+// byNewest returns a shallow copy sorted newest-first; missing or invalid
+// timestamps sink to the end while equal timestamps keep their original order.
+export function byNewest<T>(items: readonly T[], time: (item: T) => string | undefined | null): T[] {
+  const stamp = (item: T) => {
+    const raw = time(item);
+    if (!raw) return -Infinity;
+    const ms = Date.parse(raw);
+    return Number.isNaN(ms) ? -Infinity : ms;
+  };
+  return [...items].sort((a, b) => stamp(b) - stamp(a));
+}
+
 export function fmtDuration(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));
   if (s < 60) return s + " 秒";

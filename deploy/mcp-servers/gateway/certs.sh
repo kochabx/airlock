@@ -26,8 +26,8 @@ usage() {
   status   显示各证书的主题、SAN 和到期时间
   all      request + sign + client + apply（没有内部 CA 时一次完成）
 
-环境变量（site.env 中定义）:
-  MCP_GATEWAY_HOST   Airlock 访问 Gateway 用的域名，也是服务端证书的 SAN（必填）
+环境变量:
+  MCP_GATEWAY_HOST   Airlock 访问 Gateway 用的域名，也是服务端证书的 SAN（默认 mcp.mcp-gateway.svc.cluster.local）
   EXPECTED_CONTEXT   设置后，apply 先确认 kubectl 当前上下文一致
   AIRLOCK_NAMESPACE  Airlock 所在命名空间，默认 airlock；Airlock 在集群外时设为 none
   AIRLOCK_CONTEXT    Airlock 所在集群的 kubectl 上下文，默认当前上下文（独立管理集群时设置）
@@ -49,11 +49,12 @@ CERT_DAYS=${CERT_DAYS:-365}
 CLIENT_DAYS=${CLIENT_DAYS:-90}
 AIRLOCK_NAMESPACE=${AIRLOCK_NAMESPACE:-airlock}
 AIRLOCK_RELEASE=${AIRLOCK_RELEASE:-airlock}
+MCP_GATEWAY_HOST=${MCP_GATEWAY_HOST:-mcp.mcp-gateway.svc.cluster.local}
 
 log() { printf '==> %s\n' "$*"; }
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
-host() { [[ -n ${MCP_GATEWAY_HOST:-} ]] || die "请设置 MCP_GATEWAY_HOST（source .local/production/site.env）"; }
+host() { [[ -n ${MCP_GATEWAY_HOST:-} ]] || die "请设置 MCP_GATEWAY_HOST"; }
 
 # expiring <cert>: true when the file is missing, expires within 30 days, or RENEW=1.
 expiring() {

@@ -4,7 +4,7 @@ import { useFeedback } from "../components/feedback.tsx";
 import { Avatar, Badge, Icon, icons, OTPInput, useShake } from "../components/ui.tsx";
 import { get, post } from "../lib/api.ts";
 import { dryRunClass } from "../lib/diff.ts";
-import { fmtClock, fmtDuration, fmtTime, label, shortID, tone } from "../lib/format.ts";
+import { byNewest, fmtClock, fmtDuration, fmtTime, label, shortID, tone } from "../lib/format.ts";
 import { useBusy, useInterval, useNow } from "../lib/hooks.ts";
 import { useMe, useSession } from "../lib/session.tsx";
 import type { Plan } from "../lib/types.ts";
@@ -228,8 +228,9 @@ export function Approvals({ search, onPlans }: { search: string; onPlans: (plans
     setLoading(true);
     try {
       const data = await get<{ plans?: Plan[] }>("/approvals?limit=200");
-      setPlans(data.plans ?? []);
-      onPlans(data.plans ?? []);
+      const sorted = byNewest(data.plans ?? [], (p) => p.created);
+      setPlans(sorted);
+      onPlans(sorted);
     } finally {
       setLoading(false);
     }
