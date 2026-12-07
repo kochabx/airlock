@@ -1,4 +1,7 @@
 {{- if include "airlock.replicated" . }}
+{{- if and (not .Values.autoscaling.enabled) (ge (int .Values.podDisruptionBudget.minAvailable) (int .Values.replicaCount)) }}
+{{- fail (printf "podDisruptionBudget.minAvailable (%v) must be less than replicaCount (%v) so node drains can proceed" .Values.podDisruptionBudget.minAvailable .Values.replicaCount) }}
+{{- end }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:

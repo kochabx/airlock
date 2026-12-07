@@ -3,6 +3,7 @@
 .github
 .local
 .claude
+config
 **/node_modules
 internal/ingress/ui/dist/*
 !internal/ingress/ui/dist/.gitkeep
@@ -20,3 +21,4 @@ docs
 examples
 deploy
 charts
+**/*.tsbuildinfo

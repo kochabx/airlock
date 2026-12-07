@@ -57,7 +57,7 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 | storage/accounts | 账号库：用户、bcrypt 密码、TOTP 密钥（落盘加密）、API Token（只存 SHA-256）、首次初始化 |
 | storage/reviews | 工具审核记录与发现快照 |
 | storage/auditstore | 数据库审计表（控制台跨副本检索） |
-| storage/redisstore | Redis 共享状态：限流、计数、漂移广播、TOTP 防重放、循环检测、会话盐；所有键带 `airlock:` 前缀 |
+| storage/redisstore | Redis 共享状态：限流、计数、漂移广播、TOTP 防重放、循环检测、会话盐、会话污染历史（History）与待处理事件通知（Pending）；所有键带 `airlock:` 前缀 |
 | storage/session | 会话激活与查询产物（内存或 Redis） |
 | storage/oauthstore | OAuth 2.1 客户端、单次授权码与可吊销 Refresh Token 族持久化 |
 | oauth | 内置轻量 MCP OAuth 2.1 授权服务器（RFC 8414 / PKCE S256 / RFC 8707 / DCR / CIMD） |
@@ -107,7 +107,7 @@ YAML 配置、返回给 Agent 的结果信封、OPA `input`（含全部 `facts`�
 - Vault、OIDC、ClickHouse 和飞书等外部系统用协议级的假服务测试，没有连接真实服务。
 - KMS / STS 通过凭据助手命令（`secrets.exec`）或标准 OAuth Token Exchange（`secrets.oauth`）接入，没有内置云厂商 SDK。
 - 会话链路历史（`input.facts.history`）只保存在各副本内存中，请求分散到多个副本时，每个副本只按自己见过的调用判断。
-- 流式重叠窗口用于网关内的文本分块处理。下游 MCP 结果目前是整块返回的，所以还没有 SSE 透传场景。
+- 流式重叠窗口用于网关内的文本分块处理，并已通过 `StreamScrubber` 接入 LLM（`/v1/*`）与 A2A（`/a2a`）的 SSE 流式透传脱敏；管理控制台通过 `/events` SSE 接收审批/工具审核队列的实时变更通知。
 
 ## HTTP 接入层
 

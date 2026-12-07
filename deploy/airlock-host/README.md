@@ -79,6 +79,14 @@ deploy/mcp-servers/gateway/certs.sh export
 
    `airlock.env` 里的两个密钥用 `openssl rand -base64 32` 生成。
 
+   `GRAFANA_MCP_TOKEN` 不要自己生成，它必须等于集群里 Grafana MCP 的入口令牌：Chart 安装时自动生成在 Secret `mcp-system/grafana-mcp` 的 `server-token` 键里（见 [Grafana MCP 入口令牌](../mcp-servers/grafana/README.md#入口令牌grafana_mcp_token)）。在能访问集群的机器上取出后填进 `airlock.env`，不经过终端输出：
+
+   ```bash
+   printf 'GRAFANA_MCP_TOKEN=%s\n' "$(kubectl -n mcp-system get secret grafana-mcp -o jsonpath='{.data.server-token}' | base64 -d)" > grafana.env.tmp
+   ```
+
+   把 `grafana.env.tmp` 的内容替换进 `airlock.env` 里的 `GRAFANA_MCP_TOKEN=` 那行，然后删除临时文件。这个变量留空时 Airlock 启动会报 `missing secret environment variable "GRAFANA_MCP_TOKEN"`；不接 Grafana MCP 的话，把 `upstreams.yaml` 里的 `grafana` 整段删掉即可。
+
 ## 3. 启动
 
 镜像来自私有的 `ghcr.io/kochabx/airlock`。用运行 `docker compose` 的同一个用户，拿只勾选 `read:packages` 的 GitHub classic PAT 登录一次（凭据保存在该用户的 `~/.docker/config.json`，密码提示时粘贴 PAT）：

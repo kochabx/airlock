@@ -61,7 +61,7 @@ Grafana MCP 和 Acorn 还会校验入口令牌，它和 Gateway 的 mTLS 是两�
 1. 在 upstream 下写 `secret: "${XXX_MCP_TOKEN}"`。只能是整值的环境变量引用，写明文会加载失败。默认发送 `Authorization: Bearer <值>`；要别的 header 时设 `header`（不能是 `Host` 或 `Cookie`）。
 2. 把令牌追加进 Airlock 的运行时 Secret `airlock-runtime`。用 `patch` 只增改这几个键，**不要**用 `create secret ... --from-env-file | kubectl apply` 整体覆盖：那样会删掉 Secret 里已有的 `AIRLOCK_PLANS_KEY`、`AIRLOCK_CONSOLE_SESSION_KEY`，丢了 `AIRLOCK_PLANS_KEY` 已加密的审批计划就无法解密。令牌不经过终端输出、也不落盘：
 
-   - `GRAFANA_MCP_TOKEN`：Grafana MCP Chart 生成的 Secret `mcp-system/grafana-mcp` 中的 `server-token`。
+   - `GRAFANA_MCP_TOKEN`：Grafana MCP Chart 安装时自动生成的 Secret `mcp-system/grafana-mcp` 中的 `server-token`，无需手工创建（生成规则、自定义和轮换见 [grafana/README.md](grafana/README.md#入口令牌grafana_mcp_token)）。
 
      ```bash
      kubectl -n airlock patch secret airlock-runtime --type merge -p "{\"stringData\":{\"GRAFANA_MCP_TOKEN\":\"$(kubectl -n mcp-system get secret grafana-mcp -o jsonpath='{.data.server-token}' | base64 -d)\"}}"

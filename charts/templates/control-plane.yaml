@@ -28,7 +28,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: bundles
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          image: "{{ include "airlock.image" . }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - "policy"
@@ -48,11 +48,13 @@ spec:
               path: /readyz
               port: bundles
             periodSeconds: 10
+            timeoutSeconds: 3
           livenessProbe:
             httpGet:
               path: /healthz
               port: bundles
             periodSeconds: 20
+            timeoutSeconds: 3
           resources: {{- toYaml .Values.controlPlane.resources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false

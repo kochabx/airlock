@@ -11,11 +11,15 @@ metadata:
     # Plans and TOTP keys in the database are sealed with these keys:
     # losing them makes that data unreadable.
     helm.sh/resource-policy: keep
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+    argocd.argoproj.io/sync-options: Prune=false
 type: Opaque
 data:
   {{- range $key := list "AIRLOCK_CONSOLE_SESSION_KEY" "AIRLOCK_PLANS_KEY" }}
   {{- if and $live (hasKey $live.data $key) }}
   {{ $key }}: {{ index $live.data $key }}
+  {{- else if $.Release.IsUpgrade }}
+  {{- fail (printf "secret %s/%s not found during upgrade; set standalone.keysSecret to avoid overwriting sealing keys in GitOps" $.Release.Namespace $name) }}
   {{- else }}
   {{ $key }}: {{ randBytes 32 | b64enc }}
   {{- end }}

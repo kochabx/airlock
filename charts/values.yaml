@@ -11,6 +11,8 @@ profile: ha
 image:
   repository: ghcr.io/kochabx/airlock
   tag: 0.2.0
+  # Optional immutable digest (e.g. sha256:...); overrides tag when set.
+  digest: ''
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 # ha only: standalone always runs exactly one replica.
@@ -225,6 +227,15 @@ redis:
       memory: 64Mi
     limits:
       memory: 256Mi
+# Prometheus metrics listener (requires metrics.listen in config.airlock.yaml).
+metrics:
+  enabled: false
+  port: 9090
+  namespaces: []
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}
 controlPlane:
   enabled: false
   signingKeySecret: airlock-bundle-signing

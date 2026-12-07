@@ -25,6 +25,7 @@ Airlock 有三种部署位置。三种方式下，MCP Server 都留在被管集�
 2. **配置访问 MCP 的 TLS**：在 `airlock.yaml` 的 `tls` 里写上 `caFile`、`certFile`、`keyFile`，所有 `https://` 上游默认都用这套证书走 mTLS。个别上游自己写了证书文件时，以上游为准。Airlock 自己只监听明文 HTTP，`tls` 与 Web 的 HTTPS 无关。
 3. **配置 `trustedProxies`**：填入入口代理的地址，登录限流才能按真实客户端 IP 计算。
 4. **隔离控制台**：控制台（`adminListen`）只开放给办公网或 VPN；Agent 入口只开放 `/mcp`。
+5. **让控制台的事件流直通**：控制台侧栏的待办徽标靠 `GET /events`（Server-Sent Events 长连接）实时更新，**没有轮询兜底**。控制台前面的代理不能缓冲 `text/event-stream` 响应，读超时要大于 25 秒（Airlock 每 25 秒发一次心跳）。Airlock 会带上 `X-Accel-Buffering: no`，ingress-nginx 默认设置（读超时 60 秒）即可；Caddy 见 [airlock-host 的 Caddyfile](../deploy/airlock-host/Caddyfile)。事件流被挡住时，徽标只在打开页面和切回标签页时更新，浏览器控制台会出现 `pending badge stream disconnected` 警告。
 
 ## A. 同集群、独立命名空间
 

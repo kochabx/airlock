@@ -2,14 +2,18 @@ GO ?= go
 export GOWORK := off
 export CGO_ENABLED := 0
 
-.PHONY: build test test-pg vet lint fix fix-check policy-test bench bench-e2e ui-install ui-build ui-check
-build: ui-build
+.PHONY: build build-go test test-go test-pg vet lint fix fix-check policy-test bench bench-e2e ui-install ui-build ui-check
+build: ui-build build-go
+
+build-go:
 	$(GO) build -buildvcs=false ./...
 
 # The race detector needs cgo; everything else builds without it.
 # AIRLOCK_UI_REQUIRED makes the console tests fail instead of skipping
 # when the bundle is missing.
-test: ui-build
+test: ui-build test-go
+
+test-go:
 	CGO_ENABLED=1 AIRLOCK_UI_REQUIRED=1 $(GO) test -race ./...
 
 # Management console (web/, React + Vite, Node >= 24). The bundle is
@@ -22,9 +26,9 @@ ui-install: web/node_modules/.package-lock.json
 ui-build: ui-install
 	cd web && $(NPM) run build
 
-# Type check and unit tests of the console.
+# Type check, lint, and unit tests of the console.
 ui-check: ui-install
-	cd web && $(NPM) run check && $(NPM) test
+	cd web && $(NPM) run check && $(NPM) run lint && $(NPM) test
 
 # Store tests against a throwaway PostgreSQL in Docker.
 PG_IMAGE ?= postgres:16-alpine

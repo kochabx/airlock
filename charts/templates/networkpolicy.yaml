@@ -28,6 +28,16 @@ spec:
         - port: {{ $port }}
     {{- end }}
     {{- end }}
+    {{- if and $.Values.metrics.enabled $.Values.metrics.namespaces }}
+    - from:
+        {{- range $.Values.metrics.namespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
+      ports:
+        - port: {{ $.Values.metrics.port }}
+    {{- end }}
   {{- if $np.egress.enabled }}
   egress:
     - to:
@@ -50,6 +60,15 @@ spec:
       ports:
         - port: {{ ternary 5432 6379 (eq $store "postgresql") }}
     {{- end }}
+    {{- end }}
+    {{- if $.Values.controlPlane.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: control-plane
+              app.kubernetes.io/instance: {{ $.Release.Name }}
+      ports:
+        - port: 8181
     {{- end }}
     {{- with $np.egress.rules }}
     {{- toYaml . | nindent 4 }}
@@ -76,5 +95,28 @@ spec:
       ports:
         - port: {{ ternary 5432 6379 (eq $store "postgresql") }}
 {{- end }}
+{{- end }}
+{{- if $.Values.controlPlane.enabled }}
+---
+# Only Airlock reaches the policy bundle control-plane.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $.Release.Name }}-control-plane
+  labels: {{- include "airlock.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: control-plane
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {{- include "airlock.selector" $ | nindent 14 }}
+      ports:
+        - port: 8181
 {{- end }}
 {{- end }}

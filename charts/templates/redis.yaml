@@ -9,7 +9,7 @@ metadata:
   labels: {{- include "airlock.redis.selector" . | nindent 4 }}
 type: Opaque
 data:
-  password: {{ include "airlock.generatedPassword" (dict "ns" .Release.Namespace "name" $name) }}
+  password: {{ include "airlock.generatedPassword" (dict "ns" .Release.Namespace "name" $name "isUpgrade" .Release.IsUpgrade) }}
 ---
 {{- end }}
 apiVersion: v1

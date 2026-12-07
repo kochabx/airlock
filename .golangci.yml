@@ -14,18 +14,30 @@ linters:
     - revive
     - gocritic
     - lll
+    - gosec
+    - bodyclose
+    - sqlclosecheck
+    - rowserrcheck
+    - errorlint
+    - nilerr
+    - noctx
+    - contextcheck
+    - exhaustive
+    - bidichk
+    - gocognit
   settings:
     errcheck:
-      # Best-effort writes and closes on paths that already report the
-      # primary error.
+      # Best-effort writes on paths that already report the primary error.
       exclude-functions:
-        - (io.Closer).Close
-        - (*os.File).Close
         - (net/http.ResponseWriter).Write
         - (*encoding/json.Encoder).Encode
         - fmt.Fprintf
         - fmt.Fprintln
         - fmt.Fprint
+    exhaustive:
+      default-signifies-exhaustive: true
+    gocognit:
+      min-complexity: 50
     lll:
       line-length: 140
       tab-width: 4
@@ -71,11 +83,24 @@ linters:
     presets:
       - std-error-handling
     rules:
-      # Tests favour table-driven one-line cases.
+      # Tests favour table-driven one-line cases, weak test keys, and concise helpers.
       - path: _test\.go
         linters:
           - lll
           - errcheck
+          - gosec
+          - gocognit
+          - noctx
+          - contextcheck
+          - bodyclose
+      # Test helpers using *testing.T / *sql.DB without ctx.
+      - path: sqldbtest\.go
+        linters:
+          - noctx
+      # Intentional detached-context background spawners and post-response cleanup.
+      - linters:
+          - contextcheck
+        text: "goBackground|scanLoop|DialSyslog|driftAlert|Server\\$6|setupState\\$1|Serve\\$1|handleRPC\\$1|activate|tcpSyslog|write->dial|engine\\$4|serve\\$1|handleCompletion\\$1|attempt\\$2|handleJSONResponse\\$1|ListenConfig|Connect\\(context\\.Background"
       - path: _test\.go
         linters:
           - gocritic

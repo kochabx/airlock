@@ -12,7 +12,7 @@ metadata:
     helm.sh/resource-policy: keep
 type: Opaque
 data:
-  password: {{ include "airlock.generatedPassword" (dict "ns" .Release.Namespace "name" $name) }}
+  password: {{ include "airlock.generatedPassword" (dict "ns" .Release.Namespace "name" $name "isUpgrade" .Release.IsUpgrade) }}
 ---
 {{- end }}
 apiVersion: v1

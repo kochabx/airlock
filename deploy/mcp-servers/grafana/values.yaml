@@ -5,6 +5,11 @@ extraArgs:
   - --transport=streamable-http
   - --address=:8000
   - --enabled-tools=datasource,prometheus
+# Bearer token callers (Airlock) must send. Empty = the chart generates a
+# random 40-char token into Secret grafana-mcp, key server-token, and keeps it
+# on upgrade. Never null: that disables caller authentication.
+serverAuth:
+  token: ""
 envValueFrom:
   GRAFANA_SERVICE_ACCOUNT_TOKEN:
     secretKeyRef:

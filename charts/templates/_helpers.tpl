@@ -1,4 +1,11 @@
 {{- define "airlock.name" -}}{{ .Chart.Name }}{{- end -}}
+{{- define "airlock.image" -}}
+{{- if .Values.image.digest -}}
+{{ .Values.image.repository }}@{{ .Values.image.digest }}
+{{- else -}}
+{{ .Values.image.repository }}:{{ .Values.image.tag }}
+{{- end -}}
+{{- end -}}
 {{- define "airlock.labels" -}}
 app.kubernetes.io/name: {{ include "airlock.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
@@ -32,6 +39,8 @@ app.kubernetes.io/part-of: airlock
 {{- $live := lookup "v1" "Secret" .ns .name -}}
 {{- if and $live (hasKey $live.data "password") -}}
 {{ index $live.data "password" }}
+{{- else if and (hasKey . "isUpgrade") .isUpgrade -}}
+{{- fail (printf "secret %s/%s not found during upgrade; set existingSecret to avoid overwriting generated credentials in GitOps" .ns .name) -}}
 {{- else -}}
 {{ randAlphaNum 32 | b64enc }}
 {{- end -}}

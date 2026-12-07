@@ -46,7 +46,11 @@
 	@allowed remote_ip {$CONSOLE_ALLOWED_RANGES}
 	handle @allowed {
 		redir / /ui/
-		reverse_proxy 127.0.0.1:8081
+		# flush_interval -1: the console's badge stream (/events, SSE) must
+		# reach the browser unbuffered.
+		reverse_proxy 127.0.0.1:8081 {
+			flush_interval -1
+		}
 	}
 	respond 403
 }

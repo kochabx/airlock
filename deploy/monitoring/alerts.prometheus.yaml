@@ -41,7 +41,7 @@ groups:
           summary: "Circuit open for MCP server {{ $labels.upstream }}"
           description: The server failed repeatedly; calls to it fail fast until a half-open trial succeeds.
       - alert: AirlockDenialSpike
-        expr: sum(rate(airlock_audit_events_total{decision="deny"}[5m])) > 5 * sum(rate(airlock_audit_events_total{decision="deny"}[1h] offset 1d))
+        expr: (sum(rate(airlock_audit_events_total{decision="deny"}[5m])) > 0.1) and (sum(rate(airlock_audit_events_total{decision="deny"}[5m])) > 5 * (sum(rate(airlock_audit_events_total{decision="deny"}[1h] offset 1d)) or vector(0)))
         for: 10m
         labels:
           severity: warning

@@ -12,3 +12,8 @@ spec:
     - name: admin
       port: 8081
       targetPort: admin
+    {{- if .Values.metrics.enabled }}
+    - name: metrics
+      port: {{ .Values.metrics.port }}
+      targetPort: metrics
+    {{- end }}
