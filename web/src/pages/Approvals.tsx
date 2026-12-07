@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { pendingPlanKey } from "../App.tsx";
 import { useFeedback } from "../components/feedback.tsx";
 import { Avatar, Badge, Icon, icons, OTPInput, Tooltip, useShake } from "../components/ui.tsx";
@@ -217,7 +217,7 @@ function matches(p: Plan, q: string): boolean {
   return [p.id, p.tool, p.owner, p.impact, p.traceId].some((v) => String(v || "").toLowerCase().includes(q));
 }
 
-export function Approvals({ search, onPlans }: { search: string; onPlans: (plans: Plan[]) => void }) {
+export function Approvals({ search, onPlans, toggle }: { search: string; onPlans: (plans: Plan[]) => void; toggle?: ReactNode }) {
   const { guard, notify, fail } = useFeedback();
   const { state } = useSession();
   const [plans, setPlans] = useState<Plan[] | null>(null);
@@ -277,6 +277,7 @@ export function Approvals({ search, onPlans }: { search: string; onPlans: (plans
           <h1>审批中心</h1>
           <p>核对写操作计划的 Dry-Run 和影响范围，同意后才会执行。</p>
         </div>
+        {toggle && <div className="head-actions">{toggle}</div>}
       </div>
       <Stats plans={list} />
       <div className="panel reveal">

@@ -18,7 +18,7 @@ import { Config } from "./pages/Config.tsx";
 import { Exports } from "./pages/Exports.tsx";
 import { Generator } from "./pages/Generator.tsx";
 import { OAuthConsent } from "./pages/OAuthConsent.tsx";
-import { Grants } from "./pages/Grants.tsx";
+import { GrantReview } from "./pages/Grants.tsx";
 import { Status } from "./pages/Status.tsx";
 import { Users } from "./pages/Users.tsx";
 
@@ -34,7 +34,7 @@ interface TabSpec {
 // signed-in user can use, and a hash for any other tab falls back.
 export const tabs: Record<Tab, TabSpec> = {
   approvals: { title: "审批中心", roles: ["approver", "break-glass"] },
-  grants: { title: "JIT 窗口", roles: [] },
+  grants: { title: "提权审批", roles: ["approver"] },
   registry: { title: "工具市场", roles: [] },
   status: { title: "运行观测", roles: ["admin", "auditor"] },
   audit: { title: "审计检索", roles: ["admin", "auditor"] },
@@ -48,10 +48,7 @@ export const tabs: Record<Tab, TabSpec> = {
 const navGroups: { label: string; items: { tab: Tab; label: string; icon: ReactNode }[] }[] = [
   {
     label: "审批",
-    items: [
-      { tab: "approvals", label: "审批中心", icon: <><circle cx="12" cy="12" r="9" /><path d="m8.5 12 2.5 2.5 4.5-5" /></> },
-      { tab: "grants", label: "JIT 窗口", icon: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></> },
-    ],
+    items: [{ tab: "approvals", label: "审批中心", icon: <><circle cx="12" cy="12" r="9" /><path d="m8.5 12 2.5 2.5 4.5-5" /></> }],
   },
   {
     label: "观测",
@@ -118,7 +115,7 @@ function Console() {
   const { hasRole } = useSession();
   const allowed = useCallback((t: Tab) => tabs[t].roles.length === 0 || hasRole(...tabs[t].roles), [hasRole]);
   const hashTab = useHashTab();
-  const fallback: Tab = allowed("approvals") ? "approvals" : allowed("status") ? "status" : "grants";
+  const fallback: Tab = allowed("approvals") ? "approvals" : allowed("status") ? "status" : "registry";
   const tab: Tab = hashTab && allowed(hashTab) ? hashTab : fallback;
   useEffect(() => {
     if (hashTab !== tab) history.replaceState(null, "", "#/" + tab);
@@ -139,7 +136,7 @@ function Console() {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
-  const navTab: Tab = tab === "generator" ? "config" : tab === "exports" ? "registry" : tab;
+  const navTab: Tab = tab === "grants" ? "approvals" : tab === "generator" ? "config" : tab === "exports" ? "registry" : tab;
   return (
     <>
       <aside className="sidebar">
@@ -208,11 +205,12 @@ function Console() {
           </div>
         </header>
         <main>
-          {tab === "approvals" && <Approvals search={search} onPlans={counts.setPlans} />}
+          {(tab === "approvals" || tab === "grants") && (
+            <ApprovalsSwitch tab={tab} canReviewGrants={allowed("grants")} search={search} onPlans={counts.setPlans} />
+          )}
           {(tab === "registry" || tab === "exports") && (
             <ToolsSwitch tab={tab} canReview={allowed("exports")} onPending={counts.setExports} />
           )}
-          {tab === "grants" && <Grants />}
           {tab === "status" && <Status />}
           {tab === "audit" && <Audit />}
           {(tab === "config" || tab === "generator") && <ConfigSwitch tab={tab} />}
@@ -222,6 +220,33 @@ function Console() {
       </div>
     </>
   );
+}
+
+function ApprovalsSwitch({
+  tab,
+  canReviewGrants,
+  search,
+  onPlans,
+}: {
+  tab: "approvals" | "grants";
+  canReviewGrants: boolean;
+  search: string;
+  onPlans: (plans: Plan[]) => void;
+}) {
+  if (!canReviewGrants) {
+    return <Approvals search={search} onPlans={onPlans} />;
+  }
+  const toggle = (
+    <div className="segmented account-switch config-switch" role="tablist" aria-label="审批">
+      <button type="button" role="tab" aria-selected={tab === "approvals"} className={tab === "approvals" ? "on" : ""} onClick={() => go("approvals")}>
+        变更审批
+      </button>
+      <button type="button" role="tab" aria-selected={tab === "grants"} className={tab === "grants" ? "on" : ""} onClick={() => go("grants")}>
+        提权审批
+      </button>
+    </div>
+  );
+  return tab === "approvals" ? <Approvals search={search} onPlans={onPlans} toggle={toggle} /> : <GrantReview toggle={toggle} />;
 }
 
 function ToolsSwitch({ tab, canReview, onPending }: { tab: "registry" | "exports"; canReview: boolean; onPending: (n: number) => void }) {

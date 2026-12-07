@@ -7,6 +7,7 @@ import { byNewest, fmtTime } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
 import type { OAuthSession } from "../lib/oauth.ts";
 import type { Account as AccountInfo, APIToken } from "../lib/types.ts";
+import { MyGrants } from "./Grants.tsx";
 
 // My account: profile, password change and personal API tokens.
 export function Account() {
@@ -246,6 +247,7 @@ export function Account() {
           )}
         </div>
       </div>
+      <MyGrants />
     </section>
   );
 }

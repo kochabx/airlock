@@ -128,7 +128,7 @@ export function Registry({ toggle }: { toggle?: ReactNode } = {}) {
                     <span className="actions">
                       <Badge tone="success">可调用</Badge>
                       {t.access === "write" && (
-                        <button type="button" className="ghost" onClick={() => go("grants")}>
+                        <button type="button" className="ghost" onClick={() => go("account")}>
                           申请 JIT
                         </button>
                       )}

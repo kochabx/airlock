@@ -4,6 +4,7 @@ import (
 	"airlock/internal/storage/redisstore"
 	"context"
 	"testing"
+	"time"
 
 	"airlock/internal/broker"
 	"github.com/alicebob/miniredis/v2"
@@ -12,8 +13,9 @@ import (
 
 func TestRedisQuotasSharedAcrossReplicas(t *testing.T) {
 	server := miniredis.RunT(t)
-	a := redisstore.Limiter{Client: redis.NewClient(&redis.Options{Addr: server.Addr()}), Prefix: "airlock:"}
-	b := redisstore.Limiter{Client: redis.NewClient(&redis.Options{Addr: server.Addr()}), Prefix: "airlock:"}
+	fixed := func() time.Time { return time.Unix(1700000000, 0) }
+	a := redisstore.Limiter{Client: redis.NewClient(&redis.Options{Addr: server.Addr()}), Prefix: "airlock:", Now: fixed}
+	b := redisstore.Limiter{Client: redis.NewClient(&redis.Options{Addr: server.Addr()}), Prefix: "airlock:", Now: fixed}
 	defer a.Client.Close()
 	defer b.Client.Close()
 	allowed := 0
@@ -35,7 +37,8 @@ func TestRedisQuotasSharedAcrossReplicas(t *testing.T) {
 
 func TestQuotaMiddlewareDimensions(t *testing.T) {
 	server := miniredis.RunT(t)
-	limiter := redisstore.Limiter{Client: redis.NewClient(&redis.Options{Addr: server.Addr()})}
+	fixed := func() time.Time { return time.Unix(1700000000, 0) }
+	limiter := redisstore.Limiter{Client: redis.NewClient(&redis.Options{Addr: server.Addr()}), Now: fixed}
 	defer limiter.Client.Close()
 	terminal := func(context.Context, *broker.Call) (*broker.Result, error) { return &broker.Result{}, nil }
 	p := broker.NewPipeline(terminal, QuotaMiddleware(limiter, Quotas{PerTenant: 3, PerTool: func(context.Context, string) int { return 100 }}))

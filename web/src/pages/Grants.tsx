@@ -1,25 +1,20 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useFeedback } from "../components/feedback.tsx";
 import { Badge, Choices, EmptyRow, PageHead, RefreshButton, Select, Tags, Tooltip } from "../components/ui.tsx";
 import { get, post } from "../lib/api.ts";
 import { byNewest, fmtSeconds, fmtTime, list, shortID, ttlChoices } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
-import { useSession } from "../lib/session.tsx";
 import type { Grant, GrantOptions } from "../lib/types.ts";
 
-// JIT grants. Anyone signed in requests windows for themselves, choosing
-// only what /access/options offers; approver holders
-// approve them below.
+// JIT grants split into self-service (MyGrants in Account) and approver
+// review (GrantReview in Approvals).
 
 const scope = (g: Grant) => [...(g.namespaces ?? []), ...(g.upstreams ?? [])];
 
-export function Grants() {
-  const { hasRole } = useSession();
-  const { guard, notify, askTOTP } = useFeedback();
-  const reviewer = hasRole("approver");
+export function MyGrants() {
+  const { guard, notify } = useFeedback();
   const [options, setOptions] = useState<GrantOptions | null>(null);
   const [mine, setMine] = useState<Grant[] | null>(null);
-  const [all, setAll] = useState<Grant[] | null>(null);
   const [loading, run] = useBusy();
   const [submitting, submitRun] = useBusy();
 
@@ -40,10 +35,9 @@ export function Grants() {
           setEnvironment((e) => (opts.environments?.includes(e) ? e : (opts.environments?.[0] ?? "")));
           const choices = ttlChoices(opts.maxTtlSeconds);
           setTTL((t) => (choices.includes(Number(t)) ? t : String(choices.includes(3600) ? 3600 : choices[0])));
-          if (reviewer) setAll(byNewest((await get<{ grants?: Grant[] }>("/grants")).grants ?? [], (g) => g.created));
         }),
       ),
-    [run, guard, reviewer],
+    [run, guard],
   );
   useEffect(() => {
     void load();
@@ -72,34 +66,19 @@ export function Grants() {
       }),
     );
 
-  const action = (g: Grant, kind: "withdraw" | "approve" | "revoke") =>
+  const withdraw = (g: Grant) =>
     guard(async () => {
-      if (kind === "withdraw") {
-        await post("/access/" + encodeURIComponent(g.id) + "/revoke");
-        notify("窗口已撤回");
-      } else if (kind === "approve") {
-        const done = await askTOTP(
-          "批准 JIT 窗口",
-          g.subject + " 申请 " + g.environment + " 环境 " + fmtSeconds(g.ttlSeconds) + " 写权限：" + g.reason,
-          (totp) => post("/grants/" + encodeURIComponent(g.id) + "/approve", { totp }),
-        );
-        if (!done) return;
-        notify("窗口已批准");
-      } else {
-        await post("/grants/" + encodeURIComponent(g.id) + "/revoke");
-        notify("窗口已吊销");
-      }
+      await post("/access/" + encodeURIComponent(g.id) + "/revoke");
+      notify("窗口已撤回");
       await load();
     });
 
   return (
-    <section className="tab">
-      <PageHead title="JIT 窗口" description="申请限时写权限，另一名审批人批准后生效，到期自动收回。">
-        <RefreshButton busy={loading} onClick={() => void load()} />
-      </PageHead>
+    <>
       <div className="card">
         <div className="card-head">
-          <h2>申请窗口</h2>
+          <h2>申请临时提权 (JIT)</h2>
+          <RefreshButton busy={loading} onClick={() => void load()} />
         </div>
         {options && (
           <form
@@ -161,7 +140,7 @@ export function Grants() {
       </div>
       <div className="card table-card">
         <div className="card-head">
-          <h2>我的窗口</h2>
+          <h2>我的提权窗口</h2>
         </div>
         <table>
           <thead>
@@ -201,7 +180,7 @@ export function Grants() {
                 <td>
                   <span className="actions">
                     {(g.state === "pending" || g.state === "active") && (
-                      <button type="button" className="danger-outline" onClick={() => void action(g, "withdraw")}>
+                      <button type="button" className="danger-outline" onClick={() => void withdraw(g)}>
                         撤回
                       </button>
                     )}
@@ -213,73 +192,113 @@ export function Grants() {
           </tbody>
         </table>
       </div>
-      {reviewer && (
-        <div className="card table-card">
-          <div className="card-head">
-            <h2>审批</h2>
-          </div>
-          <table>
-            <thead>
-              <tr>
-                <th>窗口</th>
-                <th>主体</th>
-                <th>环境</th>
-                <th>范围</th>
-                <th>时长</th>
-                <th>理由</th>
-                <th>状态</th>
-                <th>到期</th>
-                <th>操作</th>
+    </>
+  );
+}
+
+export function GrantReview({ toggle }: { toggle?: ReactNode }) {
+  const { guard, notify, askTOTP } = useFeedback();
+  const [all, setAll] = useState<Grant[] | null>(null);
+  const [loading, run] = useBusy();
+
+  const load = useCallback(
+    () =>
+      run(() =>
+        guard(async () => {
+          setAll(byNewest((await get<{ grants?: Grant[] }>("/grants")).grants ?? [], (g) => g.created));
+        }),
+      ),
+    [run, guard],
+  );
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const act = (g: Grant, kind: "approve" | "revoke") =>
+    guard(async () => {
+      if (kind === "approve") {
+        const done = await askTOTP(
+          "批准 JIT 窗口",
+          g.subject + " 申请 " + g.environment + " 环境 " + fmtSeconds(g.ttlSeconds) + " 写权限：" + g.reason,
+          (totp) => post("/grants/" + encodeURIComponent(g.id) + "/approve", { totp }),
+        );
+        if (!done) return;
+        notify("窗口已批准");
+      } else {
+        await post("/grants/" + encodeURIComponent(g.id) + "/revoke");
+        notify("窗口已吊销");
+      }
+      await load();
+    });
+
+  return (
+    <section className="tab">
+      <PageHead title="提权审批" description="审批成员提交的限时写权限申请，批准后生效，到期自动收回。">
+        {toggle}
+        <RefreshButton busy={loading} onClick={() => void load()} />
+      </PageHead>
+      <div className="card table-card">
+        <table>
+          <thead>
+            <tr>
+              <th>窗口</th>
+              <th>主体</th>
+              <th>环境</th>
+              <th>范围</th>
+              <th>时长</th>
+              <th>理由</th>
+              <th>状态</th>
+              <th>到期</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(all ?? []).map((g) => (
+              <tr key={g.id}>
+                <td>
+                  <Tooltip content={g.id}>
+                    <span className="mono">{shortID(g.id)}</span>
+                  </Tooltip>
+                </td>
+                <td>{g.subject}</td>
+                <td>{g.environment}</td>
+                <td>
+                  <Tags values={scope(g)} />
+                </td>
+                <td>{fmtSeconds(g.ttlSeconds)}</td>
+                <td>
+                  <Tooltip content={g.reason}>
+                    <span className="truncate">{g.reason}</span>
+                  </Tooltip>
+                </td>
+                <td>
+                  <Badge value={g.state} />
+                </td>
+                <td>
+                  <Tooltip content={g.state === "pending" ? "未批准的申请到期作废" : undefined}>
+                    <span>{fmtTime(g.expires)}</span>
+                  </Tooltip>
+                </td>
+                <td>
+                  <span className="actions">
+                    {g.state === "pending" && (
+                      <button type="button" className="success" onClick={() => void act(g, "approve")}>
+                        批准
+                      </button>
+                    )}
+                    {(g.state === "pending" || g.state === "active") && (
+                      <button type="button" className="danger-outline" onClick={() => void act(g, "revoke")}>
+                        吊销
+                      </button>
+                    )}
+                  </span>
+                </td>
               </tr>
-            </thead>
-            <tbody>
-              {(all ?? []).map((g) => (
-                <tr key={g.id}>
-                  <td>
-                    <Tooltip content={g.id}>
-                      <span className="mono">{shortID(g.id)}</span>
-                    </Tooltip>
-                  </td>
-                  <td>{g.subject}</td>
-                  <td>{g.environment}</td>
-                  <td>
-                    <Tags values={scope(g)} />
-                  </td>
-                  <td>{fmtSeconds(g.ttlSeconds)}</td>
-                  <td>
-                    <Tooltip content={g.reason}>
-                      <span className="truncate">{g.reason}</span>
-                    </Tooltip>
-                  </td>
-                  <td>
-                    <Badge value={g.state} />
-                  </td>
-                  <td>
-                    <Tooltip content={g.state === "pending" ? "未批准的申请到期作废" : undefined}>
-                      <span>{fmtTime(g.expires)}</span>
-                    </Tooltip>
-                  </td>
-                  <td>
-                    <span className="actions">
-                      {g.state === "pending" && (
-                        <button type="button" className="success" onClick={() => void action(g, "approve")}>
-                          批准
-                        </button>
-                      )}
-                      {(g.state === "pending" || g.state === "active") && (
-                        <button type="button" className="danger-outline" onClick={() => void action(g, "revoke")}>
-                          吊销
-                        </button>
-                      )}
-                    </span>
-                  </td>
-                </tr>
-              ))}
-              {all !== null && !all.length && <EmptyRow cols={9} text="暂无 JIT 窗口" />}
-            </tbody>
-          </table>
-        </div>
-      )}
+            ))}
+            {all !== null && !all.length && <EmptyRow cols={9} text="暂无 JIT 窗口" />}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }
