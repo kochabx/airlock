@@ -174,7 +174,7 @@ HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的�
 
 ## 验收门禁
 
-每次变更合并前必须通过（Go ≥ 1.27.3，Node.js ≥ 24，CI 同步执行，Actions 固定到 commit SHA）：
+每次变更合并前必须通过（Go ≥ 1.27.4，Node.js ≥ 24，CI 同步执行，Actions 固定到 commit SHA）：
 
 ```sh
 make fix-check   # go fix -diff ./... 无差异
