@@ -8,7 +8,7 @@ import { useSession } from "../lib/session.tsx";
 import type { Grant, GrantOptions } from "../lib/types.ts";
 
 // JIT grants. Anyone signed in requests windows for themselves, choosing
-// only what /access/options offers; jit-approver or break-glass holders
+// only what /access/options offers; approver holders
 // approve them below.
 
 const scope = (g: Grant) => [...(g.namespaces ?? []), ...(g.upstreams ?? [])];
@@ -16,7 +16,7 @@ const scope = (g: Grant) => [...(g.namespaces ?? []), ...(g.upstreams ?? [])];
 export function Grants() {
   const { hasRole } = useSession();
   const { guard, notify, askTOTP } = useFeedback();
-  const reviewer = hasRole("jit-approver", "break-glass");
+  const reviewer = hasRole("approver");
   const [options, setOptions] = useState<GrantOptions | null>(null);
   const [mine, setMine] = useState<Grant[] | null>(null);
   const [all, setAll] = useState<Grant[] | null>(null);

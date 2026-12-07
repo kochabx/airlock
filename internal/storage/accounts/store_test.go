@@ -287,3 +287,32 @@ func TestDeletedAccountIsGone(t *testing.T) {
 		t.Fatalf("Lookup of unknown account: %v", err)
 	}
 }
+
+func TestLastAdminProtected(t *testing.T) {
+	s := newStore(t, nil)
+	if _, err := s.Bootstrap(t.Context(), "root", "correct horse battery"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update(t.Context(), "root", Profile{Roles: []string{broker.RoleApprover}}, false); !errors.Is(err, broker.ErrLastAdmin) {
+		t.Fatalf("demote last admin: %v", err)
+	}
+	if _, err := s.Update(t.Context(), "root", Profile{Roles: []string{broker.RoleAdmin}}, true); !errors.Is(err, broker.ErrLastAdmin) {
+		t.Fatalf("disable last admin: %v", err)
+	}
+	if err := s.Delete(t.Context(), "root"); !errors.Is(err, broker.ErrLastAdmin) {
+		t.Fatalf("delete last admin: %v", err)
+	}
+	// Adding a second active admin allows demoting/disabling/deleting the first.
+	if _, _, err := s.Create(t.Context(), "admin2", Profile{Roles: []string{broker.RoleAdmin}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update(t.Context(), "root", Profile{Roles: []string{broker.RoleApprover}}, false); err != nil {
+		t.Fatalf("demote with second admin: %v", err)
+	}
+	if err := s.Delete(t.Context(), "root"); err != nil {
+		t.Fatalf("delete non-last admin: %v", err)
+	}
+	if err := s.Delete(t.Context(), "admin2"); !errors.Is(err, broker.ErrLastAdmin) {
+		t.Fatalf("delete remaining last admin: %v", err)
+	}
+}

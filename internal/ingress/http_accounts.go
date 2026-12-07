@@ -109,7 +109,7 @@ func (h HTTP) accountProblem(c *gin.Context, err error) {
 		problem(c, http.StatusNotFound, "not_found", "not found")
 	case errors.Is(err, broker.ErrAccountExists):
 		problem(c, http.StatusConflict, "conflict", "a user with this name exists")
-	case errors.Is(err, broker.ErrAccountValueInUse):
+	case errors.Is(err, broker.ErrAccountValueInUse), errors.Is(err, broker.ErrLastAdmin):
 		problem(c, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, broker.ErrAccountInvalid):
 		problem(c, http.StatusBadRequest, "invalid_request", err.Error())

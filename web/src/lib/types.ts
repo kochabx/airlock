@@ -1,6 +1,6 @@
 // Response shapes of the management API (camelCase DTOs).
 
-export type Role = "admin" | "approver" | "jit-approver" | "break-glass";
+export type Role = "admin" | "approver" | "auditor" | "break-glass";
 
 export interface Me {
   username: string;

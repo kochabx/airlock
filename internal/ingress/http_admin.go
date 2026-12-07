@@ -23,6 +23,7 @@ func (h HTTP) mountManagement(engine *gin.Engine) {
 	limiters := map[string]gin.HandlerFunc{
 		planeReviewer: limitPerPrincipal(planeReviewer, limits.Review, h.SharedLimits),
 		planeRequest:  limitPerPrincipal(planeRequest, limits.Review, h.SharedLimits),
+		planeObserve:  limitPerPrincipal(planeObserve, limits.Admin, h.SharedLimits),
 		planeAdmin:    limitPerPrincipal(planeAdmin, limits.Admin, h.SharedLimits),
 	}
 	guards := func(a broker.AuthN, plane string) []gin.HandlerFunc {
@@ -38,7 +39,7 @@ func (h HTTP) mountManagement(engine *gin.Engine) {
 		review.POST("/:id/resolve", limitBody(maxSmallJSONBody), h.review("resolve"))
 	}
 	if h.Reviewer != nil && h.Grants != nil {
-		grants := engine.Group("/grants", guards(h.Reviewer, planeReviewer)...)
+		grants := engine.Group("/grants", append(guards(h.Reviewer, planeReviewer), requireRole(broker.RoleApprover))...)
 		grants.GET("", h.listGrants)
 		grants.POST("/:id/approve", limitBody(maxSmallJSONBody), h.grantAction("approve"))
 		grants.POST("/:id/revoke", limitBody(maxSmallJSONBody), h.grantAction("revoke"))
@@ -62,13 +63,14 @@ func (h HTTP) mountManagement(engine *gin.Engine) {
 		engine.GET("/registry", append(guards(h.Requester, planeRequest), h.registry)...)
 	}
 	if h.AdminAuth != nil && h.Admin != nil {
-		admin := engine.Group("/admin", guards(h.AdminAuth, planeAdmin)...)
-		admin.GET("/snapshot", func(c *gin.Context) { c.JSON(http.StatusOK, h.Admin.Snapshot(c.Request.Context())) })
-		admin.GET("/status", h.adminStatus)
-		admin.POST("/upstreams/:upstream/resume", h.resumeUpstream)
+		observe := engine.Group("/admin", guards(h.AdminAuth, planeObserve)...)
+		observe.GET("/snapshot", func(c *gin.Context) { c.JSON(http.StatusOK, h.Admin.Snapshot(c.Request.Context())) })
+		observe.GET("/status", h.adminStatus)
 		if h.AuditSearch != nil {
-			admin.GET("/audit", h.searchAudit)
+			observe.GET("/audit", h.searchAudit)
 		}
+		admin := engine.Group("/admin", guards(h.AdminAuth, planeAdmin)...)
+		admin.POST("/upstreams/:upstream/resume", h.resumeUpstream)
 		admin.POST("/reload", h.reload)
 	}
 	if h.OAuth != nil && h.Requester != nil && h.UI {

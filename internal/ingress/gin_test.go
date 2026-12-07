@@ -266,3 +266,34 @@ func TestAdminRateSharedAcrossGroups(t *testing.T) {
 		t.Fatalf("budget not shared across admin groups: %v", codes)
 	}
 }
+
+func TestAuditorReadOnlyAccess(t *testing.T) {
+	accounts := newAccounts(t)
+	h := HTTP{
+		AdminAuth: Tokens{
+			"admin-token":   {Subject: "admin", Roles: []string{broker.RoleAdmin}},
+			"auditor-token": {Subject: "aud", Roles: []string{broker.RoleAuditor}},
+		},
+		Admin:       fakeAdmin{},
+		AuditSearch: func(context.Context, AuditQuery) ([]broker.AuditEvent, error) { return []broker.AuditEvent{}, nil },
+		Directory:   accounts, APITokens: accounts, Security: accounts,
+		Audit: &audit.JSONL{Writer: io.Discard},
+	}.Handler()
+	for _, path := range []string{"/admin/status", "/admin/snapshot", "/admin/audit"} {
+		if got := send(h, "auditor-token", "GET", path, "").Code; got != http.StatusOK {
+			t.Fatalf("auditor GET %s = %d, want 200", path, got)
+		}
+	}
+	for _, tc := range []struct {
+		method, path string
+	}{
+		{"POST", "/admin/reload"},
+		{"POST", "/admin/upstreams/k8s/resume"},
+		{"GET", "/admin/users"},
+		{"GET", "/admin/tokens"},
+	} {
+		if got := send(h, "auditor-token", tc.method, tc.path, "").Code; got != http.StatusUnauthorized {
+			t.Fatalf("auditor %s %s = %d, want 401", tc.method, tc.path, got)
+		}
+	}
+}

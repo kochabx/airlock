@@ -21,6 +21,7 @@ import (
 const (
 	planeAgent    = "agent"
 	planeReviewer = "reviewer"
+	planeObserve  = "observe"
 	planeAdmin    = "admin"
 	planeRequest  = "requester"
 )
@@ -211,11 +212,13 @@ func (h HTTP) engine() *gin.Engine {
 
 func (h HTTP) authenticate(a broker.AuthN, plane string) gin.HandlerFunc {
 	// The reviewer plane admits any reviewing role; each desk then decides
-	// precisely (approver for plans, jit-approver or break-glass for grants).
+	// precisely (approver for plans and grants, break-glass for emergency plan approval).
 	var requiredRoles []string
 	switch plane {
 	case planeReviewer:
-		requiredRoles = []string{broker.RoleApprover, broker.RoleJITApprover, broker.RoleBreakGlass}
+		requiredRoles = []string{broker.RoleApprover, broker.RoleBreakGlass}
+	case planeObserve:
+		requiredRoles = []string{broker.RoleAdmin, broker.RoleAuditor}
 	case planeAdmin:
 		requiredRoles = []string{broker.RoleAdmin}
 	}

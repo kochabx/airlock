@@ -3,7 +3,7 @@ import { useFeedback } from "../components/feedback.tsx";
 import { TokenTable, ttlDayOptions } from "../components/Tokens.tsx";
 import { EmptyRow, PageHead, Scope, Secret, Select } from "../components/ui.tsx";
 import { ApiError, get, post } from "../lib/api.ts";
-import { byNewest, fmtTime } from "../lib/format.ts";
+import { byNewest, fmtTime, roleLabel } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
 import type { OAuthSession } from "../lib/oauth.ts";
 import type { Account as AccountInfo, APIToken } from "../lib/types.ts";
@@ -86,7 +86,7 @@ export function Account() {
               <dt>用户名</dt>
               <dd>{account.username}</dd>
               <dt>角色</dt>
-              <dd>{(account.roles ?? []).join(" · ") || "—"}</dd>
+              <dd title={(account.roles ?? []).join(", ") || undefined}>{(account.roles ?? []).map(roleLabel).join(" · ") || "—"}</dd>
               <dt>环境</dt>
               <dd>
                 <Scope values={account.environments} />

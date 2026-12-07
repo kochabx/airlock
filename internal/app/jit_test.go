@@ -75,7 +75,7 @@ func TestJITWindowEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := desk.ApproveGrant(t.Context(), id, broker.Principal{Subject: "bob", Roles: []string{"break-glass"}}, ""); err != nil {
+	if err := desk.ApproveGrant(t.Context(), id, broker.Principal{Subject: "bob", Roles: []string{broker.RoleApprover}}, ""); err != nil {
 		t.Fatal(err)
 	}
 	inWindow := plan()

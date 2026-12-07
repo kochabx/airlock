@@ -90,6 +90,10 @@ authorizationServer:
 	if _, err := users.Bootstrap(t.Context(), "alice", password); err != nil {
 		t.Fatal(err)
 	}
+	// Keep a second active admin so disabling alice later is allowed.
+	if _, _, err := users.Create(t.Context(), "bob", accounts.Profile{Roles: []string{"admin"}}); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	served := make(chan error, 1)

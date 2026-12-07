@@ -46,7 +46,7 @@ airlock approval resolve "$PLAN_ID" --state succeeded --execution-id "$EXEC_ID" 
 
 ## 可选 JIT 窗口
 
-基线只读权限不需要 JIT。启用写配置后，只有实际授予窗口所需权限的账号才能申请，另一个 `break-glass` / `jit-approver` 审批：
+基线只读权限不需要 JIT。启用写配置后，只有实际授予窗口所需权限的账号才能申请，另一个 `approver` 审批：
 
 ```bash
 airlock approval grant request --env production --namespace orders --ttl 1h \

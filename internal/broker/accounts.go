@@ -18,14 +18,14 @@ import (
 
 // Built-in management roles understood by the gateway.
 const (
-	RoleAdmin       = "admin"
-	RoleApprover    = "approver"
-	RoleBreakGlass  = "break-glass"
-	RoleJITApprover = "jit-approver"
+	RoleAdmin      = "admin"
+	RoleApprover   = "approver"
+	RoleAuditor    = "auditor"
+	RoleBreakGlass = "break-glass"
 )
 
 // StaffRoles are the management roles; service accounts never hold them.
-var StaffRoles = []string{RoleAdmin, RoleApprover, RoleBreakGlass, RoleJITApprover}
+var StaffRoles = []string{RoleAdmin, RoleApprover, RoleAuditor, RoleBreakGlass}
 
 // IsStaffRole reports whether role is one of StaffRoles.
 func IsStaffRole(role string) bool { return slices.Contains(StaffRoles, role) }
@@ -61,10 +61,8 @@ var (
 	ErrAccountSource     = errors.New("a local user with this name exists")
 	ErrAPITokenInvalid   = errors.New("API token invalid, expired or revoked")
 	ErrAccountValueInUse = errors.New("value is already used by another user")
-	// ErrAccountDeleted is a soft-deleted account: it no longer acts, but
-	// its name stays reserved. It wraps ErrAccountNotFound for callers that
-	// only care whether the account is usable.
-	ErrAccountDeleted = fmt.Errorf("%w: account was deleted", ErrAccountNotFound)
+	ErrLastAdmin         = errors.New("cannot remove, disable or delete the last active admin")
+	ErrAccountDeleted    = fmt.Errorf("%w: account was deleted", ErrAccountNotFound)
 )
 
 // AccountProfile is what a user may do: the same fields an OIDC group grants.

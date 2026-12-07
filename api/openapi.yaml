@@ -53,9 +53,10 @@ components:
         An API token (alk_…) issued in the console, an OIDC access token for
         oidc.audience, or (on /mcp) an access token from the built-in
         authorization server (authorizationServer). Service accounts may call only /mcp. Each route group
-        also checks roles: /approvals, /grants (approver, jit-approver or
-        break-glass; each action decides precisely), /exports (approver),
-        /admin (admin), /access and /account (any user).
+        also checks roles: /approvals (approver or break-glass; each action
+        decides precisely), /grants and /exports (approver),
+        /admin/status, /admin/snapshot, /admin/audit (admin or auditor),
+        other /admin routes (admin), /access and /account (any user).
     consoleSession:
       type: apiKey
       in: cookie
@@ -1508,7 +1509,7 @@ paths:
       tags:
         - grants
       operationId: approveGrant
-      summary: Activate a pending window (jit-approver or break-glass; not the requester or subject)
+      summary: Activate a pending window (approver; not the requester or subject)
       requestBody:
         required: false
         content:

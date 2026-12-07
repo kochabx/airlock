@@ -36,9 +36,9 @@ export const tabs: Record<Tab, TabSpec> = {
   approvals: { title: "审批中心", roles: ["approver", "break-glass"] },
   grants: { title: "JIT 窗口", roles: [] },
   registry: { title: "工具市场", roles: [] },
-  status: { title: "运行观测", roles: ["admin"] },
-  audit: { title: "审计检索", roles: ["admin"] },
-  config: { title: "配置概览", roles: ["admin"] },
+  status: { title: "运行观测", roles: ["admin", "auditor"] },
+  audit: { title: "审计检索", roles: ["admin", "auditor"] },
+  config: { title: "配置概览", roles: ["admin", "auditor"] },
   generator: { title: "YAML 生成", roles: ["admin"] },
   exports: { title: "工具版本审核", roles: ["approver"] },
   users: { title: "账户管理", roles: ["admin"] },
@@ -118,7 +118,7 @@ function Console() {
   const { hasRole } = useSession();
   const allowed = useCallback((t: Tab) => tabs[t].roles.length === 0 || hasRole(...tabs[t].roles), [hasRole]);
   const hashTab = useHashTab();
-  const fallback: Tab = allowed("approvals") ? "approvals" : "grants";
+  const fallback: Tab = allowed("approvals") ? "approvals" : allowed("status") ? "status" : "grants";
   const tab: Tab = hashTab && allowed(hashTab) ? hashTab : fallback;
   useEffect(() => {
     if (hashTab !== tab) history.replaceState(null, "", "#/" + tab);
@@ -176,7 +176,7 @@ function Console() {
             );
           })}
         </nav>
-        {hasRole("admin") && <GatewayCard />}
+        {hasRole("admin", "auditor") && <GatewayCard />}
       </aside>
       <div className="shell">
         <header className="topbar">

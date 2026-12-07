@@ -4,6 +4,7 @@ import { Badge, EmptyRow, Icon, icons, PageHead } from "../components/ui.tsx";
 import { get, post } from "../lib/api.ts";
 import { clock, fmtTime } from "../lib/format.ts";
 import { useBusy, useInterval, useNow } from "../lib/hooks.ts";
+import { useSession } from "../lib/session.tsx";
 import type { GatewayStatus, UpstreamStatus } from "../lib/types.ts";
 
 // Runtime status. While "实时" is on it polls every 5 s (one request in
@@ -29,6 +30,8 @@ const ms = (t: string) => {
 };
 
 export function Status() {
+  const { hasRole } = useSession();
+  const isAdmin = hasRole("admin");
   const { guard, notify, fail, confirm } = useFeedback();
   const [status, setStatus] = useState<GatewayStatus | null>(null);
   const [live, setLive] = useState(true);
@@ -130,9 +133,11 @@ export function Status() {
             <Icon d={icons.refresh} />
           </button>
         </div>
-        <button type="button" className="secondary" disabled={reloading} onClick={() => void reload()}>
-          {reloading ? "重载中…" : "重载配置"}
-        </button>
+        {isAdmin && (
+          <button type="button" className="secondary" disabled={reloading} onClick={() => void reload()}>
+            {reloading ? "重载中…" : "重载配置"}
+          </button>
+        )}
       </PageHead>
       <div className="card table-card">
         <table>
@@ -164,7 +169,7 @@ export function Status() {
                 <td>{u.pins ?? ""}</td>
                 <td>
                   <span className="actions">
-                    {u.driftPaused && (
+                    {isAdmin && u.driftPaused && (
                       <button type="button" className="secondary" onClick={() => void resume(u)}>
                         解除暂停
                       </button>

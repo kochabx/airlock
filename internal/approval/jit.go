@@ -16,7 +16,7 @@ import (
 
 // JIT access windows. A caller requests a window for itself (from the
 // console or the gateway.request_access tool), choosing only values its
-// GrantOptions allow; a reviewer with the break-glass or jit-approver role
+// GrantOptions allow; a reviewer with the approver role
 // approves it (with TOTP when configured). While the window is active, the subject's write calls in
 // its environment and scope skip per-call approval, and every such call is
 // recorded for forensics. Revocation or expiry restores per-call approval
@@ -169,8 +169,8 @@ func (d GrantDesk) RequestGrant(ctx context.Context, r broker.GrantRequest, requ
 }
 
 func (d GrantDesk) ApproveGrant(ctx context.Context, id string, p broker.Principal, totp string) error {
-	if !slices.Contains(p.Roles, broker.RoleBreakGlass) && !slices.Contains(p.Roles, broker.RoleJITApprover) {
-		return fmt.Errorf("%w: break-glass or jit-approver role required", broker.ErrReviewDenied)
+	if !slices.Contains(p.Roles, broker.RoleApprover) {
+		return fmt.Errorf("%w: approver role required", broker.ErrReviewDenied)
 	}
 	check := func(g plans.Grant, now time.Time) error {
 		switch {

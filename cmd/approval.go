@@ -197,7 +197,7 @@ func grantCommand(call func(cmd *cobra.Command, method, path string, body any) (
 	}
 	var totp string
 	approve := &cobra.Command{
-		Use: "approve <grant-id>", Short: "Approve a requested window (break-glass or jit-approver role)", Args: cobra.ExactArgs(1),
+		Use: "approve <grant-id>", Short: "Approve a requested window (approver role)", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var body any
 			if totp != "" {

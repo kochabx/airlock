@@ -3,6 +3,7 @@ import { useFeedback } from "../components/feedback.tsx";
 import { TokenTable, ttlDayOptions } from "../components/Tokens.tsx";
 import { Choices, EmptyRow, PageHead, RefreshButton, Scope, Secret, Select } from "../components/ui.tsx";
 import { api, get, post } from "../lib/api.ts";
+import { coreStaffRoles, roleLabel, staffRoleMeta } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
 import { useMe } from "../lib/session.tsx";
 import type { APIToken, User, UserOptions } from "../lib/types.ts";
@@ -97,6 +98,7 @@ export function Users() {
         <UserEditor
           key={(editing.user?.username ?? "new") + editing.kind}
           editing={editing}
+          self={Boolean(editing.user && editing.user.username === me.subject)}
           onKind={(k) => setEditing({ ...editing, kind: k })}
           onCancel={() => setEditing(null)}
           onSaved={async (password, savedKind) => {
@@ -152,7 +154,7 @@ export function Users() {
                     {self && <span className="tag self-tag">当前账户</span>}
                   </td>
                   <td>{u.source || "—"}</td>
-                  <td>{(u.roles ?? []).join(" · ") || "—"}</td>
+                  <td title={(u.roles ?? []).join(", ") || undefined}>{(u.roles ?? []).map(roleLabel).join(" · ") || "—"}</td>
                   <td>
                     <Scope values={u.environments} />
                   </td>
@@ -223,11 +225,13 @@ export function Users() {
 
 function UserEditor({
   editing,
+  self,
   onKind,
   onCancel,
   onSaved,
 }: {
   editing: Editing;
+  self: boolean;
   onKind: (k: Kind) => void;
   onCancel: () => void;
   onSaved: (password: string | undefined, kind: Kind) => Promise<void>;
@@ -247,9 +251,21 @@ function UserEditor({
   const [environments, setEnvironments] = useState(initial("environments"));
   const [namespaces, setNamespaces] = useState(initial("namespaces"));
   const available = (field: "roles" | "environments" | "namespaces", picked: string[]) => [...new Set([...(options[field] ?? []), ...picked])];
-  // A service account holds tool roles only, never staff roles.
-  const roleChoices = available("roles", roles).filter((r) => !service || !(options.staffRoles ?? []).includes(r));
-  const noRoles = service && roleChoices.length === 0;
+  // Split built-in staff roles from policy-defined tool roles; service accounts hold tool roles only.
+  const staffSet = new Set(options.staffRoles ?? [...coreStaffRoles, "break-glass"]);
+  const toolChoices = available("roles", roles).filter((r) => !staffSet.has(r));
+  const selectedStaff = roles.filter((r) => staffSet.has(r));
+  const selectedTool = roles.filter((r) => !staffSet.has(r));
+  const noRoles = service && toolChoices.length === 0;
+  const hasApprover = roles.includes("approver");
+
+  const toggleStaff = (role: string, checked: boolean) => {
+    if (self && role === "admin" && !checked) return;
+    setRoles((prev) => {
+      const next = checked ? [...new Set([...prev, role])] : prev.filter((r) => r !== role);
+      return role === "approver" && !checked ? next.filter((r) => r !== "break-glass") : next;
+    });
+  };
 
   const save = () =>
     run(() =>
@@ -304,8 +320,50 @@ function UserEditor({
             </label>
           )}
         </div>
+        {!service && (
+          <div className="field choice-field">
+            系统角色
+            <div className="choices" role="group" aria-label="系统角色">
+              {coreStaffRoles.map((r) => {
+                const meta = staffRoleMeta[r];
+                const locked = self && r === "admin";
+                return (
+                  <label key={r} className="choice" title={meta.desc + " (" + r + ")"}>
+                    <input
+                      type="checkbox"
+                      checked={roles.includes(r)}
+                      disabled={oidc || locked}
+                      onChange={(e) => toggleStaff(r, e.target.checked)}
+                    />
+                    <span>{meta.label}</span>
+                  </label>
+                );
+              })}
+              <label className="choice" title={staffRoleMeta["break-glass"].desc + " (break-glass)"}>
+                <input
+                  type="checkbox"
+                  checked={roles.includes("break-glass")}
+                  disabled={oidc || !hasApprover}
+                  onChange={(e) => toggleStaff("break-glass", e.target.checked)}
+                />
+                <span>{staffRoleMeta["break-glass"].label}</span>
+              </label>
+            </div>
+          </div>
+        )}
         <div className="field choice-field">
-          角色 <Choices label="角色" options={roleChoices} selected={roles} onChange={setRoles} disabled={oidc} />
+          工具角色{" "}
+          {toolChoices.length ? (
+            <Choices
+              label="工具角色"
+              options={toolChoices}
+              selected={selectedTool}
+              onChange={(next) => setRoles([...selectedStaff, ...next])}
+              disabled={oidc}
+            />
+          ) : (
+            <span className="dim">暂无已配置的工具角色</span>
+          )}
         </div>
         <div className="field choice-field">
           环境 <Choices label="环境" options={available("environments", environments)} selected={environments} onChange={setEnvironments} disabled={oidc} />
@@ -316,7 +374,7 @@ function UserEditor({
         </div>
         <div className="form-grid choice-field">
           <label className="choice toggle">
-            <input type="checkbox" checked={disabled} disabled={!user} onChange={(e) => setDisabled(e.target.checked)} />
+            <input type="checkbox" checked={disabled} disabled={!user || self} onChange={(e) => setDisabled(e.target.checked)} />
             <span>禁用</span>
           </label>
         </div>
@@ -329,6 +387,7 @@ function UserEditor({
             <pre>{"rules:\n  - upstream: k8s\n    match: [pods_list, pods_get]\n    access: read\n    roles: [sre]   # 只有持有 sre 的主体能看到这些工具"}</pre>
           </div>
         )}
+        {self && <p className="callout">当前登录账户不可取消系统管理员角色或禁用，仍可修改飞书 open_id、租户与其他配置。</p>}
         {oidc && <p className="callout">SSO 用户：角色、租户、环境和命名空间来自 oidc.groups，只能修改飞书 open_id 和禁用状态。</p>}
         <div className="card-foot">
           <button type="submit" disabled={noRoles || busy}>

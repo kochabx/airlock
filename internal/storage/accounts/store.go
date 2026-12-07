@@ -11,6 +11,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -488,6 +489,23 @@ func (s *Store) Delete(ctx context.Context, username string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	where := `username = $1`
+	if s.db.Postgres() {
+		where += " FOR UPDATE"
+	}
+	r, err := s.load(ctx, tx, where, username)
+	if err != nil {
+		return err
+	}
+	if !r.Disabled && slices.Contains(r.Roles, broker.RoleAdmin) {
+		ok, err := s.hasOtherActiveAdmin(ctx, tx, username)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return broker.ErrLastAdmin
+		}
+	}
 	result, err := tx.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_users SET deleted = 1, disabled = 1,
 		password_hash = '', totp_secret = '', profile = '{}', lark_open_id = '', must_change = 0,
 		generation = generation + 1, updated_unix = $1 WHERE username = $2 AND deleted = 0`), s.now().UnixNano(), username)
@@ -524,8 +542,19 @@ func (s *Store) mutate(ctx context.Context, username string, change func(*row) e
 	if err != nil {
 		return User{}, err
 	}
+	wasActiveAdmin := !r.Disabled && slices.Contains(r.Roles, broker.RoleAdmin)
 	if err := change(&r); err != nil {
 		return User{}, err
+	}
+	willBeActiveAdmin := !r.Disabled && slices.Contains(r.Roles, broker.RoleAdmin)
+	if wasActiveAdmin && !willBeActiveAdmin {
+		ok, err := s.hasOtherActiveAdmin(ctx, tx, username)
+		if err != nil {
+			return User{}, err
+		}
+		if !ok {
+			return User{}, broker.ErrLastAdmin
+		}
 	}
 	if err := s.checkUnique(ctx, tx, username, r.AccountProfile); err != nil {
 		return User{}, err
@@ -551,6 +580,31 @@ func (s *Store) mutate(ctx context.Context, username string, change func(*row) e
 	}
 	r.TOTPEnrolled = r.totp != ""
 	return r.User, nil
+}
+
+// hasOtherActiveAdmin reports whether another non-deleted, enabled account holds RoleAdmin.
+func (s *Store) hasOtherActiveAdmin(ctx context.Context, tx *sql.Tx, excludeUsername string) (bool, error) {
+	rows, err := tx.QueryContext(ctx, s.db.Rebind(`SELECT profile FROM airlock_users WHERE deleted = 0 AND disabled = 0 AND username != $1`), excludeUsername)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return false, err
+		}
+		var p Profile
+		if raw != "" {
+			if err := json.Unmarshal([]byte(raw), &p); err != nil {
+				return false, err
+			}
+		}
+		if slices.Contains(p.Roles, broker.RoleAdmin) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 var (

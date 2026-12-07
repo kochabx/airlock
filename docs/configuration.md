@@ -161,7 +161,7 @@
 
 可选值全部从现有配置推出，不新增配置项，服务端对每个请求重新校验：环境取 `environment`、路由目标和资产库中的环境，再与主体的可用环境取交集；upstream 取主体可见的写工具所在的 upstream；命名空间是 Kubernetes 概念，只在主体可见的写工具中有 `scope: namespace` 的工具时出现在选项的 `kubernetes` 字段下（否则窗口只按 upstream 划定范围，带命名空间的申请被拒绝），主体受限时只能从 账户允许的命名空间或 `oidc.groups.*.namespaces` 中选，不受限（为空或含 `"*"`）时可填任意合法名称（RFC 1123），`paramLocks` 固定的命名空间作为候选；时长 60 秒到 `approval.jitMaxSeconds`（默认 4 小时）。至少要选一个命名空间或 upstream。
 
-另一名持 `break-glass` 或 `jit-approver` 角色的审批人批准（TOTP 规则同上），申请人自己不能批准，待批准申请 10 分钟失效；申请人可随时撤回自己的窗口（`POST /access/{id}/revoke`），审批人可吊销任何窗口。窗口内命中范围的写调用跳过逐条审批，但强制 `recordForensics`（未配置或写入失败即拒绝），审计带 `jit_grant`。窗口不放行策略拒绝，也不绕过两人以上会签。吊销或到期后立即恢复逐条审批，窗口内创建但未执行的计划需重新审批。
+另一名持 `approver` 角色的审批人批准（TOTP 规则同上），申请人自己不能批准，待批准申请 10 分钟失效；申请人可随时撤回自己的窗口（`POST /access/{id}/revoke`），审批人可吊销任何窗口。窗口内命中范围的写调用跳过逐条审批，但强制 `recordForensics`（未配置或写入失败即拒绝），审计带 `jit_grant`。窗口不放行策略拒绝，也不绕过两人以上会签。吊销或到期后立即恢复逐条审批，窗口内创建但未执行的计划需重新审批。
 
 ### 通知
 
@@ -234,7 +234,7 @@ approval:
 
 控制台源码在 `web/`（React 19 + TypeScript + Vite，Node.js 24 以上），`make build` / `make ui-build` 把它编译到 `internal/ingress/ui/dist` 并嵌入二进制。编译产物不进版本库；没有嵌入控制台的二进制会对 `/ui/` 返回 `503 console_not_built`。`/ui/assets/` 下的文件名带内容哈希，按 `immutable` 长期缓存，其他响应一律 `no-store`。开发时在 `web/` 里运行 `npm run dev`，它会把 API 请求代理到 `127.0.0.1:8080`。
 
-导航按账户角色显示：审批中心需要 `approver` 或 `break-glass`，工具审核需要 `approver`，JIT 审批需要 `jit-approver` 或 `break-glass`，运行观测、审计、配置、YAML 生成和用户管理需要 `admin`；JIT 申请和个人中心对所有人开放。会话失效时只重新检查一次，不会循环弹窗；会话确认前显示启动页，不会闪出未登录内容。
+导航按账户角色显示：审批中心需要 `approver` 或 `break-glass`，工具审核与 JIT 审批需要 `approver`，运行观测、审计和配置概览对 `admin` 和 `auditor` 开放（`auditor` 只读），YAML 生成和用户管理需要 `admin`；JIT 申请和个人中心对所有人开放。会话失效时只重新检查一次，不会循环弹窗；会话确认前显示启动页，不会闪出未登录内容。
 
 - **审批中心**：计划统计、按状态筛选与搜索，详情抽屉含影响、会签进度、Dry-Run 差异、时间线和 6 位 TOTP 表单；持有 `break-glass` 的审批人可以填理由加 TOTP 紧急放行；执行结果未知的计划可由审批人对账（`succeeded` / `failed` 加 `executionId`）。提交期间按钮锁定，防止重复提交。`?plan=<id>` 深链直接打开计划。
 - **JIT 窗口**：为自己申请（环境、upstream、命名空间只能从可选项中选，时长选项按 `approval.jitMaxSeconds` 生成）、查看与撤回自己的窗口；审批人看到申请理由、时长和到期时间后批准或吊销。
