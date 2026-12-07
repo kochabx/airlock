@@ -68,7 +68,7 @@ config:
 ### 1.3 安装与验收
 
 ```bash
-helm upgrade --install airlock ./charts -n airlock --values .local/production/airlock-values.yaml
+helm upgrade --install airlock ./charts -n airlock --values /etc/airlock/airlock-values.yaml
 ```
 
 ```bash

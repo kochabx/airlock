@@ -1,6 +1,6 @@
 # MCP Server 部署
 
-第三方 MCP Server 统一放在一个 mTLS Gateway 后面，只有 Airlock 能访问。本目录是线上实际使用的清单；每个子目录自带 README，按下面的顺序执行。Airlock 本身的安装、初始化和 Agent 验收见 [Kubernetes 部署](../../examples/kubernetes/README.md)。命令都在仓库根目录执行。
+第三方 MCP Server 统一放在一个 mTLS Gateway 后面，只有 Airlock 能访问。本目录是线上实际使用的清单；每个子目录自带 README，按下面的顺序执行。Airlock 本身的 Helm 安装、初始化和验收见 [Airlock Helm 部署](../airlock-k8s/README.md)（集群外主机见 [主机部署](../airlock-host/README.md)）。命令都在仓库根目录执行。
 
 ```
 Airlock ──mTLS──▶ mcp Gateway（Envoy，校验 Airlock 客户端证书）──HTTP──▶ Kubernetes MCP / Grafana MCP / Acorn
@@ -37,7 +37,7 @@ Airlock ──mTLS──▶ mcp Gateway（Envoy，校验 Airlock 客户端证书
 
 1. [gateway/](gateway/README.md)：装 Envoy Gateway → `certs.sh all` 签证书 → 装 `mcp` Gateway。
 2. 按需安装 MCP：[kubernetes/](kubernetes/README.md)、[grafana/](grafana/README.md)、[acorn/](acorn/README.md)。每个都是「装 MCP → 加 NetworkPolicy → 加 HTTPRoute」。
-3. 在 Airlock 里配置 upstream 和导出规则，部署并审核工具：[Kubernetes 部署第 6、7 节](../../examples/kubernetes/README.md#6-安装-airlock)。
+3. 安装并初始化 Airlock，审核工具：[Airlock Helm 部署](../airlock-k8s/README.md)（集群外主机见 [主机部署](../airlock-host/README.md)）。
 4. 按下面第 4 节验收 mTLS。
 
 **已有 MCP Server**：不用重装。照某个子目录的 `httproute.yaml` 给它加一条路由挂到 `mcp` Gateway，照 `networkpolicy.yaml` 把它改成只允许 Gateway 代理 Pod 访问；入口要 Bearer 时在 upstream 加 `secret`（见 [Bearer 令牌](#bearer-令牌)）。HTTPRoute 所在命名空间要加进 [gateway.yaml](gateway/gateway.yaml) 的 `allowedRoutes`。
@@ -58,7 +58,7 @@ Airlock 的 upstream 以 [examples/kubernetes/upstreams.yaml](../../examples/kub
 Grafana MCP 和 Acorn 还会校验入口令牌，它和 Gateway 的 mTLS 是两道独立检查，都要配。
 
 1. 在 upstream 下写 `secret: "${XXX_MCP_TOKEN}"`。只能是整值的环境变量引用，写明文会加载失败。默认发送 `Authorization: Bearer <值>`；要别的 header 时设 `header`（不能是 `Host` 或 `Cookie`）。
-2. 把变量写进 `.local/production/runtime.env`（每行 `KEY=value`，不要输出到终端或日志）：
+2. 把变量写进 `/etc/airlock/runtime.env`（每行 `KEY=value`，不要输出到终端或日志）：
 
    ```
    GRAFANA_MCP_TOKEN=...
@@ -69,7 +69,7 @@ Grafana MCP 和 Acorn 还会校验入口令牌，它和 Gateway 的 mTLS 是两�
 
    ```bash
    kubectl -n airlock create secret generic airlock-runtime \
-     --from-env-file=.local/production/runtime.env --dry-run=client -o yaml | kubectl apply -f -
+     --from-env-file=/etc/airlock/runtime.env --dry-run=client -o yaml | kubectl apply -f -
    ```
 
    ```bash

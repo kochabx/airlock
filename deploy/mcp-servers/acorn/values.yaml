@@ -1,5 +1,5 @@
 # Site values for the Acorn chart (github.com/kochabx/acorn, charts/).
-# Copy to .local/production/acorn-values.yaml and set the database host,
+# Copy to /etc/airlock/acorn-values.yaml and set the database host,
 # S3 region and log directory. Helm merges maps and replaces lists, so only
 # the keys below differ from the chart defaults. Credentials stay in the
 # `acorn` Secret; the image tag comes from ACORN_IMAGE_TAG.

@@ -11,7 +11,7 @@ airlock 是面向运维场景的通用 MCP 安全网关。任何标准 MCP 客�
 | [docs/configuration.md](docs/configuration.md) | 配置与运行规范：upstream、能力暴露与工具审核、身份、策略、审批、出口、审计、控制台、运维命令、部署 |
 | [docs/architecture.md](docs/architecture.md) | 设计原则、数据面管道、包与依赖、信任边界、已知边界 |
 | [docs/plugins.md](docs/plugins.md) | 插件安装、签名、升级与卸载 |
-| [docs/deployment.md](docs/deployment.md) | 三种部署方式：同集群独立命名空间、集群外主机 + Caddy（[deploy/airlock-host](deploy/airlock-host/README.md)）、独立管理集群 |
+| [docs/deployment.md](docs/deployment.md) | 三种部署方式：Kubernetes Helm（[deploy/airlock-k8s](deploy/airlock-k8s/README.md)）、集群外主机 + Caddy（[deploy/airlock-host](deploy/airlock-host/README.md)）、独立管理集群 |
 | [deploy/airlock-deps/README.md](deploy/airlock-deps/README.md) | PostgreSQL 与 Redis：Chart 内置开关（官方镜像、只允许 TLS 连接）或外部数据库 |
 | [deploy/mcp-servers/README.md](deploy/mcp-servers/README.md) | Kubernetes、Grafana MCP 的 Helm 部署与可选 EKS MCP 接入 |
 | [api/openapi.yaml](api/openapi.yaml) | 审批、JIT、工具审核、账户、管理与控制台登录接口（由测试与实际路由逐条对齐） |

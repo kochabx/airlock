@@ -22,11 +22,11 @@ git clone https://github.com/kochabx/acorn.git .local/acorn
 git -C .local/acorn checkout "${ACORN_GIT_REF:?设置审核过的 Acorn 提交}"
 ```
 
-**2. 创建凭据 Secret。** 从 [Secret 示例](https://github.com/kochabx/acorn/blob/main/examples/kubernetes/secret.example.yaml) 复制出 `.local/production/acorn-secret.yaml`，填写后应用：
+**2. 创建凭据 Secret。** 从 [Secret 示例](https://github.com/kochabx/acorn/blob/main/examples/kubernetes/secret.example.yaml) 复制出 `/etc/airlock/acorn-secret.yaml`，填写后应用：
 
 ```bash
 kubectl create namespace acorn --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n acorn apply -f .local/production/acorn-secret.yaml
+kubectl -n acorn apply -f /etc/airlock/acorn-secret.yaml
 ```
 
 | 键 | 说明 |
@@ -39,14 +39,14 @@ kubectl -n acorn apply -f .local/production/acorn-secret.yaml
 | `API_TOKEN_OPS` | 运维令牌，可访问 `/v1` 和 `/mcp`，**不要交给 Airlock** |
 | `API_TOKEN_AI` | 只读 MCP 令牌（`scopes: [mcp]`，只读 `files` 来源），给 Airlock 用 |
 
-**3. 准备站点 values。** 复制 [values.yaml](values.yaml) 为 `.local/production/acorn-values.yaml`，改数据库地址、S3 区域、节点日志目录 `agent.hostPath`。Helm 合并 map、替换 list；凭据都留在 Secret 里。Server 用明文 HTTP，不设 `server.tls.secretName`。可以先用 `helm template acorn .local/acorn/charts --values .local/production/acorn-values.yaml` 检查渲染结果。
+**3. 准备站点 values。** 复制 [values.yaml](values.yaml) 为 `/etc/airlock/acorn-values.yaml`，改数据库地址、S3 区域、节点日志目录 `agent.hostPath`。Helm 合并 map、替换 list；凭据都留在 Secret 里。Server 用明文 HTTP，不设 `server.tls.secretName`。可以先用 `helm template acorn .local/acorn/charts --values /etc/airlock/acorn-values.yaml` 检查渲染结果。
 
 **4. 安装，加上网络策略和路由。**
 
 ```bash
 helm upgrade --install acorn "${ACORN_CHART_DIR:-.local/acorn/charts}" \
   --namespace acorn \
-  --values "${SITE_DIR:-.local/production}/acorn-values.yaml" \
+  --values "${SITE_DIR:-/etc/airlock}/acorn-values.yaml" \
   --set-string image.tag="${ACORN_IMAGE_TAG:?设置 Acorn 镜像版本}" \
   --wait --timeout 10m
 kubectl -n acorn rollout status deployment/acorn-acorn-server

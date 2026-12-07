@@ -6,7 +6,7 @@ kind: ServiceAccount
 metadata:
   name: k8s-ro
   namespace: mcp-system
-automountServiceAccountToken: false
+automountServiceAccountToken: true
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

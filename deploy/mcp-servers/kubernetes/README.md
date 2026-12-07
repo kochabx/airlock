@@ -28,7 +28,7 @@ helm upgrade --install kubernetes-mcp \
   --set replicaCount=2 \
   --set ingress.enabled=false \
   --set service.type=ClusterIP --set service.port=8080 \
-  --set serviceAccount.automountToken=true --set-string serviceAccount.name=k8s-ro --set rbac.create=false \
+  --set serviceAccount.create=false --set serviceAccount.automountToken=true --set-string serviceAccount.name=k8s-ro --set rbac.create=false \
   --set config.stateless=true --set config.read_only=true \
   --set-string config.cluster_auth_mode=kubeconfig \
   --set-string config.kubeconfig=/etc/mcp-connection/kubeconfig \
