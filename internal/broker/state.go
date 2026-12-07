@@ -15,12 +15,29 @@ type Limiter interface {
 	Allow(ctx context.Context, key string, perSecond int) (bool, error)
 }
 
-// Counter is a shared expiring counter.
+// Counter is a shared expiring counter. Incr and IncrBy renew the TTL on
+// every hit (an idle timeout, as the loop guard needs).
 type Counter interface {
 	Incr(ctx context.Context, key string, ttl time.Duration) (int64, error)
 	IncrBy(ctx context.Context, key string, delta int64, ttl time.Duration) (int64, error)
 	Get(ctx context.Context, key string) (int64, error)
 	Reset(ctx context.Context, key string) error
+}
+
+// WindowCounter is a Counter that can also count in fixed windows: the
+// TTL is set when the window opens and not renewed, so a steady caller
+// gets a fresh budget every window. Rate limits use it when available.
+type WindowCounter interface {
+	IncrWindow(ctx context.Context, key string, window time.Duration) (int64, error)
+}
+
+// IncrWindow counts key in a fixed window when c supports it, else falls
+// back to c.Incr.
+func IncrWindow(ctx context.Context, c Counter, key string, window time.Duration) (int64, error) {
+	if w, ok := c.(WindowCounter); ok {
+		return w.IncrWindow(ctx, key, window)
+	}
+	return c.Incr(ctx, key, window)
 }
 
 // LoopTraces records an agent's recent completions and reports whether the
@@ -145,4 +162,15 @@ type HistoryStore interface {
 	// Append records entry, keeps the newest size entries and forgets the
 	// session after idle without calls.
 	Append(ctx context.Context, key string, entry HistoryEntry, size int, idle time.Duration) error
+}
+
+// HistoryKey scopes call history like the loop guard scopes its counters:
+// per session when the client keeps one, else per subject. Every reader and
+// writer of a HistoryStore must use it so a taint recorded by one protocol
+// is seen by the others.
+func HistoryKey(p Principal) string {
+	if p.EphemeralSession || p.SessionID == "" {
+		return "subject\x00" + p.Tenant + "\x00" + p.Subject
+	}
+	return "session\x00" + p.Tenant + "\x00" + p.Subject + "\x00" + p.SessionID
 }

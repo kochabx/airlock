@@ -1,18 +1,18 @@
 package approval
 
 import (
-	"airlock/internal/broker"
-	"airlock/internal/broker/plans"
-	"airlock/internal/storage/planstore"
 	"context"
 	"encoding/json/v2"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/plans"
+	"github.com/kochabx/airlock/internal/storage/planstore"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/audit"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
 )
 

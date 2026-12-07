@@ -7,7 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"airlock/cmd"
+	"github.com/kochabx/airlock/cmd"
 )
 
 func main() {

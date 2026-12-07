@@ -1,4 +1,4 @@
-module airlock
+module github.com/kochabx/airlock
 
 go 1.27.3
 

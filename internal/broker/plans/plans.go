@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // State is a plan's lifecycle state.
@@ -265,7 +265,7 @@ func (p *Plan) Review(reviewer Reviewer, now time.Time) error {
 		return err
 	}
 	if slices.Contains(p.ApprovedBy(), reviewer.Subject) {
-		return errors.New("reviewer already approved this plan")
+		return fmt.Errorf("reviewer already approved this plan: %w", ErrTransition)
 	}
 	p.Approvals = append(p.Approvals, Approval{Subject: reviewer.Subject, At: now})
 	if len(p.Approvals) >= max(1, p.Quorum) {
@@ -287,7 +287,7 @@ func (p *Plan) ForceApprove(reviewer Reviewer, reason string, now time.Time) err
 // Claimable checks the plan may start executing for owner with hash.
 func (p Plan) Claimable(owner, hash string) error {
 	if p.Owner != owner || p.Hash != hash {
-		return errors.New("plan does not match the request")
+		return fmt.Errorf("plan does not match the request: %w", ErrTransition)
 	}
 	if p.State == Approved || (p.State == Planned && !p.NeedsApproval) {
 		return nil

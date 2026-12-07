@@ -322,7 +322,7 @@ func TestLocalSHA256AndClientTLS(t *testing.T) {
 	if _, _, err := Resolve(t.Context(), archivePath, false, FetchOptions{SHA256: strings.Repeat("0", 64)}); err == nil {
 		t.Fatal("mismatching local digest accepted")
 	}
-	client := remoteClient(nil)
+	client := remoteClient(nil, "")
 	if transport := client.Transport.(*http.Transport); transport.TLSClientConfig.MinVersion < tls.VersionTLS12 {
 		t.Fatalf("remote client allows TLS below 1.2: %x", transport.TLSClientConfig.MinVersion)
 	}

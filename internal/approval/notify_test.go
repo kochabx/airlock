@@ -1,12 +1,12 @@
 package approval
 
 import (
-	"airlock/internal/broker"
-	"airlock/internal/broker/plans"
-	"airlock/internal/storage/planstore"
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/plans"
+	"github.com/kochabx/airlock/internal/storage/planstore"
 	"io"
 	"net/http"
 	"net/http/httptest"

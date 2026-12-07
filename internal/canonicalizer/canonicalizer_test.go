@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 func TestShellRejectsEvasion(t *testing.T) {

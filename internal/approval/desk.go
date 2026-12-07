@@ -1,13 +1,13 @@
 package approval
 
 import (
-	"airlock/internal/broker/plans"
 	"context"
 	"errors"
 	"fmt"
+	"github.com/kochabx/airlock/internal/broker/plans"
 	"slices"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // Desk implements PlanDesk for human reviewers.
@@ -36,11 +36,15 @@ func reviewError(err error) error {
 	case errors.Is(err, broker.ErrTOTPInvalid):
 		return err
 	case errors.Is(err, plans.ErrUnavailable):
-		return fmt.Errorf("%w: %v", broker.ErrPlanNotFound, err)
+		return fmt.Errorf("%w: %w", broker.ErrPlanNotFound, err)
 	case errors.Is(err, plans.ErrRole), errors.Is(err, plans.ErrSelfReview):
-		return fmt.Errorf("%w: %v", broker.ErrReviewDenied, err)
+		return fmt.Errorf("%w: %w", broker.ErrReviewDenied, err)
+	case errors.Is(err, plans.ErrTransition), errors.Is(err, broker.ErrPlanConflict):
+		return fmt.Errorf("%w: %w", broker.ErrPlanConflict, err)
 	}
-	return fmt.Errorf("%w: %v", broker.ErrPlanConflict, err)
+	// A store failure (database, Redis) is not a state conflict: keep it
+	// as is, so the HTTP layer logs it and answers 5xx.
+	return err
 }
 
 func reviewer(p broker.Principal) plans.Reviewer {

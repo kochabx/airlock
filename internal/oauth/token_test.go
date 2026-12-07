@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -15,16 +16,16 @@ func TestSignVerify(t *testing.T) {
 	if err != nil || c.Subject != "alice" || c.Generation != 3 || c.Family != "f1" {
 		t.Fatalf("verify: %+v %v", c, err)
 	}
-	if _, err := verify([]byte("another-key-another-key-another!"), tok); err != errSignature {
+	if _, err := verify([]byte("another-key-another-key-another!"), tok); !errors.Is(err, errSignature) {
 		t.Errorf("wrong key: %v", err)
 	}
 	parts := strings.Split(tok, ".")
 	forged := parts[0] + "." + b64([]byte(`{"sub":"root"}`)) + "." + parts[2]
-	if _, err := verify(key, forged); err != errSignature {
+	if _, err := verify(key, forged); !errors.Is(err, errSignature) {
 		t.Errorf("tampered payload: %v", err)
 	}
 	none := b64([]byte(`{"alg":"none","typ":"at+jwt"}`)) + "." + parts[1] + "."
-	if _, err := verify(key, none); err != errMalformed {
+	if _, err := verify(key, none); !errors.Is(err, errMalformed) {
 		t.Errorf("alg none: %v", err)
 	}
 	for _, bad := range []string{"", "a.b", "a.b.c.d", strings.Repeat("x", 5000)} {

@@ -13,14 +13,12 @@ import (
 	"syscall"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/structpb"
 )
-
-const service = "/airlock.hooks.v1.Hook/"
 
 type Hook struct {
 	name   string
@@ -55,10 +53,12 @@ func StartHook(ctx context.Context, p Loaded) (*Hook, error) {
 		name:   p.Metadata.Name,
 		points: settings.Points,
 		dir:    dir,
-		cmd:    exec.Command(settings.Command, settings.Args...),
-		done:   make(chan struct{}),
+		//nolint:gosec,noctx // G204: operator-configured plugin hook command; long-lived subprocess
+		cmd:  exec.Command(settings.Command, settings.Args...),
+		done: make(chan struct{}),
 	}
 	h.cmd.Env = []string{"AIRLOCK_HOOK_SOCKET=" + socket}
+	h.cmd.SysProcAttr = hookProcAttr()
 	for alias, value := range p.Secrets {
 		h.cmd.Env = append(h.cmd.Env, alias+"="+value)
 	}
@@ -88,7 +88,7 @@ func StartHook(ctx context.Context, p Loaded) (*Hook, error) {
 		}
 	}()
 	var info structpb.Struct
-	if err := h.conn.Invoke(context, service+"Describe", &emptypb.Empty{}, &info, grpc.WaitForReady(true)); err != nil {
+	if err := h.conn.Invoke(context, hookMethodDescribe, &emptypb.Empty{}, &info, grpc.WaitForReady(true)); err != nil {
 		h.Close()
 		select {
 		case <-h.done:
@@ -121,11 +121,11 @@ func (h *Hook) Close() {
 			_ = h.conn.Close()
 		}
 		if h.cmd.Process != nil {
-			_ = h.cmd.Process.Signal(syscall.SIGTERM)
+			_ = signalGroup(h.cmd.Process, syscall.SIGTERM)
 			select {
 			case <-h.done:
 			case <-time.After(hookStopGrace):
-				_ = h.cmd.Process.Kill()
+				_ = signalGroup(h.cmd.Process, syscall.SIGKILL)
 				<-h.done
 			}
 		}
@@ -144,7 +144,7 @@ func (h *Hook) PostCall(ctx context.Context, tool string, filtered map[string]an
 	ctx, cancel := context.WithTimeout(ctx, hookCallTimeout)
 	defer cancel()
 	var result structpb.Struct
-	if err := h.conn.Invoke(ctx, service+"PostCall", payload, &result); err != nil {
+	if err := h.conn.Invoke(ctx, hookMethodPostCall, payload, &result); err != nil {
 		return fmt.Errorf("post_call hook %s failed", h.name)
 	}
 	if !result.Fields["allow"].GetBoolValue() {
@@ -171,7 +171,7 @@ func (h *Hook) Write(ctx context.Context, event broker.AuditEvent) error {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hookCallTimeout)
 	defer cancel()
-	if err := h.conn.Invoke(ctx, service+"AuditSink", payload, &emptypb.Empty{}); err != nil {
+	if err := h.conn.Invoke(ctx, hookMethodAuditSink, payload, &emptypb.Empty{}); err != nil {
 		return fmt.Errorf("audit_sink hook %s failed", h.name)
 	}
 	return nil

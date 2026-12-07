@@ -14,14 +14,17 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kochabx/airlock/internal/broker/netguard"
 )
 
 // OAuth token-exchange grant (RFC 8693) and its token types.
 const (
+	//nolint:gosec // G101: OAuth 2.0 URN constants, not credentials
 	GrantTokenExchange    = "urn:ietf:params:oauth:grant-type:token-exchange"
 	GrantClientCredential = "client_credentials"
-	TokenTypeJWT          = "urn:ietf:params:oauth:token-type:jwt"
-	tokenTypeAccess       = "urn:ietf:params:oauth:token-type:access_token"
+	TokenTypeJWT          = "urn:ietf:params:oauth:token-type:jwt"          //nolint:gosec // G101: OAuth 2.0 URN constant
+	tokenTypeAccess       = "urn:ietf:params:oauth:token-type:access_token" //nolint:gosec // G101: OAuth 2.0 URN constant
 )
 
 // expirySkew renews a cached token this long before the issuer's expiry, so
@@ -55,19 +58,20 @@ type OAuth struct {
 	inflight chan struct{}
 }
 
-// defaultClient is shared by endpoints without their own CA: TLS 1.2+.
-var defaultClient = &http.Client{Timeout: requestTimeout, Transport: &http.Transport{
-	Proxy:           http.ProxyFromEnvironment,
-	TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-}}
+// defaultClient is shared by endpoints without their own CA: TLS 1.2+,
+// and redirects are not followed so client secrets stay on the token URL.
+var defaultClient = &http.Client{
+	Timeout:       requestTimeout,
+	Transport:     netguard.NewTransport(netguard.TransportOptions{}),
+	CheckRedirect: netguard.NoRedirect,
+}
 
 // NewOAuthClient returns an HTTP client for a token endpoint, trusting
 // caFile when it is set.
 func NewOAuthClient(caFile string) (*http.Client, error) {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if caFile != "" {
-		raw, err := os.ReadFile(caFile)
+		raw, err := os.ReadFile(caFile) //nolint:gosec // G304: operator-configured CA bundle path
 		if err != nil {
 			return nil, err
 		}
@@ -75,9 +79,13 @@ func NewOAuthClient(caFile string) (*http.Client, error) {
 		if !pool.AppendCertsFromPEM(raw) {
 			return nil, errors.New("invalid token endpoint CA file")
 		}
-		transport.TLSClientConfig.RootCAs = pool
+		tlsCfg.RootCAs = pool
 	}
-	return &http.Client{Transport: transport, Timeout: requestTimeout}, nil
+	return &http.Client{
+		Transport:     netguard.NewTransport(netguard.TransportOptions{TLS: tlsCfg}),
+		Timeout:       requestTimeout,
+		CheckRedirect: netguard.NoRedirect,
+	}, nil
 }
 
 // read returns the cached token or fetches a new one. The network round
@@ -103,7 +111,11 @@ func (o *OAuth) read(ctx context.Context, lease *Lease) error {
 		o.inflight = done
 		o.mu.Unlock()
 
-		token, expires, err := o.fetch(ctx)
+		// The fetch serves every waiter: it must not die with the caller
+		// that happened to start it.
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestTimeout)
+		token, expires, err := o.fetch(fctx)
+		cancel()
 		o.mu.Lock()
 		o.inflight = nil
 		if err == nil {
@@ -120,6 +132,9 @@ func (o *OAuth) read(ctx context.Context, lease *Lease) error {
 }
 
 func (o *OAuth) fetch(ctx context.Context) (string, time.Time, error) {
+	if err := netguard.ValidateSecureURL(o.TokenURL, true); err != nil {
+		return "", time.Time{}, fmt.Errorf("token endpoint: %w", err)
+	}
 	form := url.Values{}
 	if o.SubjectTokenFile != "" {
 		// Read on every exchange: projected tokens rotate on disk.
@@ -161,12 +176,19 @@ func (o *OAuth) fetch(ctx context.Context) (string, time.Time, error) {
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("token endpoint: %w", err)
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	defer func() {
+		// Drain what is left so the connection can be reused.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
+		_ = resp.Body.Close()
+	}()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	defer wipe(raw)
 	defer func() { form.Del("subject_token") }()
 	if err != nil {
 		return "", time.Time{}, err
+	}
+	if len(raw) > maxResponseBytes {
+		return "", time.Time{}, errors.New("token endpoint response too large")
 	}
 	var out struct {
 		AccessToken string `json:"access_token"`

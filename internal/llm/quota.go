@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // QuotaTracker enforces per-principal RPM, per-principal TPM, and per-tenant TPM

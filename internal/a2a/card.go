@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 const (
@@ -33,6 +33,11 @@ func HashCard(card AgentCard) (string, error) {
 }
 
 func (g *Gateway) fetchCard(ctx context.Context, name string, agent *agentState) (AgentCard, error) {
+	if agent.timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, agent.timeout)
+		defer cancel()
+	}
 	url := strings.TrimRight(agent.cfg.Endpoint, "/") + "/.well-known/agent.json"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -120,6 +125,19 @@ func (g *Gateway) Start(ctx context.Context) {
 		bg, cancel := context.WithCancel(ctx)
 		g.cancel = cancel
 		if g.Drift != nil {
+			// Marks reported before this replica started still pause.
+			for name, agent := range g.agents {
+				marks, err := g.Drift.Marks(bg, driftUpstreamPrefix+name)
+				if err != nil {
+					g.logger().Warn("a2a drift marks unavailable at start", "agent", name, "error", err)
+					continue
+				}
+				if len(marks) > 0 {
+					agent.mu.Lock()
+					agent.driftPaused = true
+					agent.mu.Unlock()
+				}
+			}
 			g.wg.Go(func() {
 				_ = g.Drift.Watch(bg, func(mark broker.DriftMark) {
 					name, ok := strings.CutPrefix(mark.Upstream, driftUpstreamPrefix)
@@ -220,8 +238,9 @@ func (g *Gateway) agentNames() []string {
 }
 
 type agentState struct {
-	cfg    AgentConfig
-	client *http.Client
+	cfg     AgentConfig
+	client  *http.Client
+	timeout time.Duration
 
 	mu          sync.RWMutex
 	pinnedHash  string

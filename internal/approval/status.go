@@ -1,8 +1,8 @@
 package approval
 
 import (
-	"airlock/internal/broker/plans"
 	"encoding/json/v2"
+	"github.com/kochabx/airlock/internal/broker/plans"
 	"unicode/utf8"
 )
 

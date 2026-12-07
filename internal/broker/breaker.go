@@ -162,6 +162,8 @@ func (b *Breaker) done(t BreakerTicket, outcome CallHealth) func() {
 		case CallHealthy:
 			b.failures = 0
 			return b.set(CircuitClosed)
+		case CallNeutral:
+			return func() {}
 		}
 	case CircuitClosed:
 		switch outcome {
@@ -172,7 +174,9 @@ func (b *Breaker) done(t BreakerTicket, outcome CallHealth) func() {
 				b.openedAt = time.Now()
 				return b.set(CircuitOpen)
 			}
+		case CallNeutral:
 		}
+	case CircuitOpen:
 	}
 	return func() {}
 }

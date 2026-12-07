@@ -4,8 +4,8 @@ import (
 	"log/slog"
 	"testing"
 
-	"airlock/internal/storage/planstore"
-	"airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/storage/planstore"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
 func discard() *slog.Logger { return slog.New(slog.DiscardHandler) }

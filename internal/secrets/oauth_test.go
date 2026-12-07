@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // TestOAuthTokenExchange: the gateway's workload token is exchanged for a

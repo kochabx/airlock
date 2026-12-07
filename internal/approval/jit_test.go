@@ -1,15 +1,15 @@
 package approval
 
 import (
-	"airlock/internal/broker/plans"
-	"airlock/internal/storage/planstore"
 	"context"
 	"errors"
+	"github.com/kochabx/airlock/internal/broker/plans"
+	"github.com/kochabx/airlock/internal/storage/planstore"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 func jitCall(subject, env, namespace string) *broker.Call {

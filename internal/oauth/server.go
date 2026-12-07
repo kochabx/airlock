@@ -33,7 +33,8 @@ import (
 	"time"
 	"unicode"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
+	"golang.org/x/sync/singleflight"
 )
 
 // Defaults and limits.
@@ -94,6 +95,8 @@ type Server struct {
 	Logger *slog.Logger
 
 	pruned atomic.Int64
+	// documents runs one metadata fetch per client_id at a time.
+	documents singleflight.Group
 }
 
 // Protocol types live in broker so transports can use them.
@@ -211,7 +214,6 @@ func invalidMetadata(description string) *Error {
 // Register records a public client.
 func (s *Server) Register(ctx context.Context, req RegisterRequest) (RegisterResponse, error) {
 	now := s.now()
-	s.prune(ctx, now)
 	if m := req.TokenEndpointAuthMethod; m != "" && m != "none" {
 		return RegisterResponse{}, invalidMetadata("only public clients (token_endpoint_auth_method none) can register")
 	}
@@ -239,11 +241,7 @@ func (s *Server) Register(ctx context.Context, req RegisterRequest) (RegisterRes
 	if err != nil {
 		return RegisterResponse{}, errServer
 	}
-	maxClients := s.MaxClients
-	if maxClients <= 0 {
-		maxClients = DefaultMaxClients
-	}
-	if count >= maxClients {
+	if count >= s.maxClients() {
 		_ = s.audit(ctx, "", "register", "", broker.DecisionDeny, "denied", "client_limit")
 		return RegisterResponse{}, oauthError(http.StatusServiceUnavailable, "temporarily_unavailable", "client registration limit reached")
 	}
@@ -263,10 +261,15 @@ func (s *Server) Register(ctx context.Context, req RegisterRequest) (RegisterRes
 	}, nil
 }
 
-// prune deletes idle clients and expired records now and then.
-func (s *Server) prune(ctx context.Context, now time.Time) {
+// PruneEvery is how often the gateway's background sweep calls Prune.
+const PruneEvery = pruneEvery
+
+// Prune deletes idle clients (registered and metadata-document ones) and
+// expired records. The gateway runs it on a timer, off the request path.
+func (s *Server) Prune(ctx context.Context) {
+	now := s.now()
 	last := s.pruned.Load()
-	if now.UnixNano()-last < int64(pruneEvery) || !s.pruned.CompareAndSwap(last, now.UnixNano()) {
+	if now.UnixNano()-last < int64(pruneEvery)/2 || !s.pruned.CompareAndSwap(last, now.UnixNano()) {
 		return
 	}
 	if n, err := s.Store.PruneClients(ctx, now.Add(-or(s.ClientIdle, DefaultClientIdle)), now); err != nil {
@@ -274,6 +277,16 @@ func (s *Server) prune(ctx context.Context, now time.Time) {
 	} else if n > 0 {
 		s.logger().Info("removed idle oauth clients", "count", n)
 	}
+}
+
+// cimdFetchTimeout bounds one metadata document fetch.
+const cimdFetchTimeout = 10 * time.Second
+
+func (s *Server) maxClients() int {
+	if s.MaxClients > 0 {
+		return s.MaxClients
+	}
+	return DefaultMaxClients
 }
 
 func clientName(name string) string {
@@ -360,8 +373,27 @@ func (s *Server) client(ctx context.Context, id string) (broker.OAuthClient, err
 	if err == nil && now.Sub(cached.Fetched) < cimdFresh {
 		return cached, nil
 	}
-	fresh, fetchErr := s.fetchDocument(ctx, id, now)
+	if errors.Is(err, broker.ErrOAuthNotFound) {
+		// A new document client takes a slot like a registration does, so
+		// unauthenticated authorize requests cannot fill the table.
+		count, cerr := s.Store.CountClients(ctx)
+		if cerr != nil {
+			return broker.OAuthClient{}, cerr
+		}
+		if count >= s.maxClients() {
+			_ = s.audit(ctx, "", "register", "", broker.DecisionDeny, "denied", "client_limit")
+			return broker.OAuthClient{}, broker.ErrOAuthNotFound
+		}
+	}
+	// Concurrent requests for one client_id share a single fetch, which
+	// does not die with the request that started it.
+	v, fetchErr, _ := s.documents.Do(id, func() (any, error) {
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cimdFetchTimeout)
+		defer cancel()
+		return s.fetchDocument(fctx, id, now)
+	})
 	if fetchErr == nil {
+		fresh := v.(broker.OAuthClient)
 		if !cached.Created.IsZero() {
 			fresh.Created = cached.Created
 		}
@@ -592,8 +624,19 @@ func (s *Server) refresh(ctx context.Context, req TokenRequest) (TokenResponse, 
 		return TokenResponse{}, s.refuse(ctx, family.Subject, req.ClientID, "client_mismatch",
 			invalidGrant("refresh token was issued to another client"))
 	}
+	// Check the account and record the intent before spending the token:
+	// a failure here must leave the token unspent, or the client's retry
+	// would look like a replay and revoke the whole authorization.
+	user, refused := s.activeUser(ctx, family.Subject, family.Generation)
+	if refused != nil {
+		_ = s.Store.RevokeFamily(ctx, family.ID, "", now)
+		return TokenResponse{}, s.refuse(ctx, family.Subject, family.ClientName, "account_changed", refused)
+	}
+	if err := s.audit(ctx, user.Username, "refresh", family.ClientName, broker.DecisionAllow, "issued", family.ID); err != nil {
+		return TokenResponse{}, errServer
+	}
 	successor := broker.OAuthRefresh{Hash: hash(next), Family: family.ID, Expires: family.Expires}
-	family, err = s.Store.Rotate(ctx, hash(req.RefreshToken), successor, now)
+	rotated, err := s.Store.Rotate(ctx, hash(req.RefreshToken), successor, now)
 	switch {
 	case errors.Is(err, broker.ErrOAuthReplay):
 		_ = s.audit(ctx, family.Subject, "refresh", family.ClientName, broker.DecisionDeny, "revoked", "refresh_token_replay")
@@ -604,14 +647,7 @@ func (s *Server) refresh(ctx context.Context, req TokenRequest) (TokenResponse, 
 	case err != nil:
 		return TokenResponse{}, errServer
 	}
-	user, refused := s.activeUser(ctx, family.Subject, family.Generation)
-	if refused != nil {
-		_ = s.Store.RevokeFamily(ctx, family.ID, "", now)
-		return TokenResponse{}, s.refuse(ctx, family.Subject, family.ClientName, "account_changed", refused)
-	}
-	if err := s.audit(ctx, user.Username, "refresh", family.ClientName, broker.DecisionAllow, "issued", family.ID); err != nil {
-		return TokenResponse{}, errServer
-	}
+	family = rotated
 	_ = s.Store.TouchClient(ctx, family.ClientID, now)
 	return s.issue(user, family, next, now)
 }
@@ -660,7 +696,13 @@ func (s *Server) Revoke(ctx context.Context, token, clientID string) error {
 	} else {
 		family, err = s.Store.FamilyOf(ctx, hash(token))
 	}
-	if err != nil || family.ClientID != clientID {
+	if errors.Is(err, broker.ErrOAuthNotFound) {
+		return nil // unknown tokens are not an error (RFC 7009)
+	}
+	if err != nil {
+		return errServer
+	}
+	if family.ClientID != clientID {
 		return nil
 	}
 	if err := s.Store.RevokeFamily(ctx, family.ID, "", now); err != nil && !errors.Is(err, broker.ErrOAuthNotFound) {
@@ -712,9 +754,9 @@ func (s *Server) Sessions(ctx context.Context, subject string) ([]broker.OAuthFa
 
 // RevokeSession ends one of the user's authorizations.
 func (s *Server) RevokeSession(ctx context.Context, subject, id string) error {
-	if err := s.Store.RevokeFamily(ctx, id, subject, s.now()); err != nil {
+	// Audit first: a revocation that cannot be recorded does not happen.
+	if err := s.audit(ctx, subject, "revoke", "console", broker.DecisionAllow, "revoked", id); err != nil {
 		return err
 	}
-	_ = s.audit(ctx, subject, "revoke", "console", broker.DecisionAllow, "revoked", id)
-	return nil
+	return s.Store.RevokeFamily(ctx, id, subject, s.now())
 }

@@ -1,8 +1,6 @@
 package approval
 
 import (
-	"airlock/internal/broker"
-	"airlock/internal/broker/plans"
 	"bytes"
 	"context"
 	"crypto/hmac"
@@ -11,6 +9,8 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/plans"
 	"io"
 	"log/slog"
 	"net/http"
@@ -259,7 +259,7 @@ func (w Webhook) Notify(ctx context.Context, n Notice) error {
 	}
 	// Drain so the connection is reused; a webhook answer is small.
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("%s notification returned HTTP %d", w.Kind, resp.StatusCode)
 	}
@@ -329,8 +329,8 @@ func (n Notifying) send(plan plans.Plan, event string) {
 		if s, ok := notifier.(subscriber); ok && !s.Wants(event) {
 			continue
 		}
-		accepted := queue.Submit(plan.ID+"\x00"+strconv.Itoa(i), func() {
-			ctx, cancel := context.WithTimeout(context.Background(), notifyTimeout)
+		accepted := queue.Submit(plan.ID+"\x00"+strconv.Itoa(i), func(base context.Context) {
+			ctx, cancel := context.WithTimeout(base, notifyTimeout)
 			defer cancel()
 			if err := notifier.Notify(ctx, notice); err != nil && n.Logger != nil {
 				n.Logger.Warn("approval notification failed", "plan_id", plan.ID, "error", err)
@@ -474,6 +474,9 @@ type Reconciler struct {
 	Logger   *slog.Logger
 }
 
+// reconcileProbeTimeout bounds one plan's status probe.
+const reconcileProbeTimeout = 30 * time.Second
+
 // reconcilePage is how many Unknown plans one List call returns.
 const reconcilePage = 100
 
@@ -492,7 +495,10 @@ func (r Reconciler) Once(ctx context.Context) {
 			return
 		}
 		for _, plan := range pending {
-			state, err := r.Status(ctx, plan)
+			// One slow upstream must not stall the whole sweep.
+			pctx, cancel := context.WithTimeout(ctx, reconcileProbeTimeout)
+			state, err := r.Status(pctx, plan)
+			cancel()
 			if err != nil || (state != plans.Succeeded && state != plans.Failed) {
 				continue
 			}

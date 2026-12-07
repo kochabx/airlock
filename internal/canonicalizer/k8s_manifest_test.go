@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"testing"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 func TestManifestEscapeSignals(t *testing.T) {

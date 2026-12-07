@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"context"
 	"sync"
 	"testing"
 	"time"
@@ -12,7 +13,7 @@ func TestQueueKeepsOrderPerKeyAndBoundsPending(t *testing.T) {
 	got := map[string][]int{}
 	for i := range 20 {
 		for _, key := range []string{"a", "b"} {
-			if !q.Submit(key, func() {
+			if !q.Submit(key, func(context.Context) {
 				time.Sleep(time.Millisecond)
 				mu.Lock()
 				got[key] = append(got[key], i)
@@ -35,15 +36,15 @@ func TestQueueKeepsOrderPerKeyAndBoundsPending(t *testing.T) {
 			}
 		}
 	}
-	if q.Submit("a", func() {}) {
+	if q.Submit("a", func(context.Context) {}) {
 		t.Fatal("closed queue accepted a job")
 	}
 
 	block := make(chan struct{})
 	small := NewQueue(1, 2)
-	small.Submit("x", func() { <-block })
-	small.Submit("x", func() {})
-	if small.Submit("y", func() {}) {
+	small.Submit("x", func(context.Context) { <-block })
+	small.Submit("x", func(context.Context) {})
+	if small.Submit("y", func(context.Context) {}) {
 		t.Fatal("full queue accepted a job")
 	}
 	close(block)

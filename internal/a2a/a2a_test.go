@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 type stubPolicy struct {
@@ -43,8 +43,26 @@ func (stubScrubber) ScrubText(_ context.Context, opts broker.TextScrubOptions, t
 	}, nil
 }
 
-func (stubScrubber) NewStreamScrubber(context.Context, broker.TextScrubOptions) (broker.StreamScrubber, error) {
-	return nil, nil
+func (stubScrubber) NewStreamScrubber(_ context.Context, opts broker.TextScrubOptions) (broker.StreamScrubber, error) {
+	return &stubStream{opts: opts}, nil
+}
+
+// stubStream holds everything back until Flush, so a secret split across
+// chunks is still whole when scrubbed.
+type stubStream struct {
+	opts broker.TextScrubOptions
+	buf  string
+}
+
+func (s *stubStream) Write(chunk string) (string, int, []string, bool) {
+	s.buf += chunk
+	return "", 0, nil, false
+}
+
+func (s *stubStream) Flush() (string, int, []string, bool) {
+	res, _ := stubScrubber{}.ScrubText(context.Background(), s.opts, s.buf)
+	s.buf = ""
+	return res.Text, res.Redacted, res.Injection, res.Blocked
 }
 
 type stubSecrets struct {
@@ -330,5 +348,53 @@ func TestA2ATaskGovernanceDelegationApprovalDLPAndSSE(t *testing.T) {
 	// Verify audit recorded trace-123.
 	if len(audit.events) == 0 || audit.events[0].TraceID != "trace-123" {
 		t.Fatalf("expected audit trace-123, got %+v", audit.events)
+	}
+}
+
+func TestA2ARequireApprovalFailsClosedOnNonSendAndScrubsError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"leaked SECRET_KEY"}}`)
+	}))
+	defer srv.Close()
+
+	gw, err := NewGateway(Config{
+		Agents: map[string]AgentConfig{"ops": {Endpoint: srv.URL}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw.Scrub = stubScrubber{}
+	gw.Policy = stubPolicy{fn: func(call *broker.Call) (broker.Decision, error) {
+		if act, _ := call.Args["action"].(string); act == "require_approval" {
+			return broker.Decision{Kind: broker.DecisionRequireApproval, Reasons: []string{"approval_needed"}}, nil
+		}
+		return broker.Decision{Kind: broker.DecisionAllow, Obligations: broker.Obligations{RedactProfile: "strict"}}, nil
+	}}
+
+	p := broker.Principal{Subject: "alice"}
+	postRPC := func(method, action string) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0", "id": 1, "method": method,
+			"params": map[string]any{"agent": "ops", "action": action},
+		})
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/a2a", bytes.NewReader(raw))
+		req = req.WithContext(broker.WithPrincipal(req.Context(), p))
+		rec := httptest.NewRecorder()
+		gw.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Non-send RPCs (tasks/cancel, tasks/get) must fail closed on DecisionRequireApproval.
+	for _, method := range []string{"tasks/cancel", "tasks/get"} {
+		if rec := postRPC(method, "require_approval"); rec.Code != http.StatusForbidden {
+			t.Fatalf("%s with require_approval expected 403, got %d: %s", method, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Upstream JSON-RPC error messages must be scrubbed.
+	recErr := postRPC("tasks/get", "allow")
+	if strings.Contains(recErr.Body.String(), "SECRET_KEY") {
+		t.Fatalf("upstream rpc error leaked secret: %s", recErr.Body.String())
 	}
 }

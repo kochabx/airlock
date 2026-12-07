@@ -4,7 +4,7 @@
 package a2a
 
 import (
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 const (

@@ -54,7 +54,7 @@ func TestPipelineShortCircuitAndFailClosed(t *testing.T) {
 		}
 	}
 	_, err := NewPipeline(terminal, observe, deny).Execute(t.Context(), &Call{})
-	if reached || err == nil || seen != err {
+	if reached || err == nil || !errors.Is(seen, err) {
 		t.Fatalf("reached=%v err=%v seen=%v", reached, err, seen)
 	}
 	if Outcome(nil, err) != "rejected" || PublicMessage(err) != "request denied by policy" {

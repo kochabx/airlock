@@ -7,7 +7,7 @@ import (
 	"slices"
 	"sync"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // Asset is trusted inventory metadata. It is the only source of a target's

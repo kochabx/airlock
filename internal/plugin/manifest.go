@@ -14,7 +14,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 const APIVersion = "airlock/v1"
@@ -69,7 +69,7 @@ func strictYAML(raw []byte, target any) error {
 		return err
 	}
 	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		return errors.New("expected one YAML document")
 	}
 	encoded, err := json.Marshal(doc)

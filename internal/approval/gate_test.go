@@ -1,16 +1,16 @@
 package approval
 
 import (
-	"airlock/internal/broker/plans"
-	"airlock/internal/storage/planstore"
 	"context"
 	"errors"
+	"github.com/kochabx/airlock/internal/broker/plans"
+	"github.com/kochabx/airlock/internal/storage/planstore"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // pipeline builds Load -> fixed policy -> Gate -> terminal, mirroring the gateway order.

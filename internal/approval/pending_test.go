@@ -1,0 +1,49 @@
+package approval
+
+import (
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/plans"
+	"github.com/kochabx/airlock/internal/storage/planstore"
+	"slices"
+	"testing"
+	"time"
+)
+
+func TestPendingWrappersSignalSuccessfulWrites(t *testing.T) {
+	var got []broker.PendingKind
+	notify := func(k broker.PendingKind) { got = append(got, k) }
+	mem := planstore.NewMemory()
+	ps := PendingPlans{Store: mem, Notify: notify}
+	gs := PendingGrants{GrantStore: mem, Notify: notify}
+	ctx := t.Context()
+
+	plan, err := ps.Create(ctx, plans.Plan{Owner: "agent", NeedsApproval: true, Quorum: 1, Expires: time.Now().Add(time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ps.Reject(ctx, plan.ID, plans.Reviewer{Subject: "alice", Roles: []string{broker.RoleApprover}}); err != nil {
+		t.Fatal(err)
+	}
+	// A failed write (the plan is already rejected) signals nothing.
+	if err := ps.Reject(ctx, plan.ID, plans.Reviewer{Subject: "bob", Roles: []string{broker.RoleApprover}}); err == nil {
+		t.Fatal("second reject succeeded")
+	}
+	// Reads and expiry sweeps that move nothing signal nothing.
+	if _, err := ps.Get(ctx, plan.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ps.Expire(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	grant, err := gs.CreateGrant(ctx, plans.Grant{Subject: "carol", State: plans.GrantPending, Expires: time.Now().Add(time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gs.UpdateGrant(ctx, grant.ID, func(g *plans.Grant) error { g.State = plans.GrantRevoked; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	want := []broker.PendingKind{broker.PendingPlans, broker.PendingPlans, broker.PendingGrants, broker.PendingGrants}
+	if !slices.Equal(got, want) {
+		t.Fatalf("signals %v, want %v", got, want)
+	}
+}

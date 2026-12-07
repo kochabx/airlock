@@ -76,7 +76,7 @@ func Upgrade(ctx context.Context, directory, source string, verify Verifier, dec
 	if err := upgradeSwap(staged.dir, staged.staging, name); err != nil {
 		if rollback := staged.dir.Rename(backup, name); rollback != nil {
 			return "", fmt.Errorf(
-				"upgrade failed (%w) and rollback failed: %v; previous version kept at %s",
+				"upgrade failed (%w) and rollback failed: %w; previous version kept at %s",
 				err,
 				rollback,
 				backup,
@@ -190,7 +190,7 @@ func stage(ctx context.Context, directory, source string, verify Verifier, decod
 	}
 	staging, err := os.MkdirTemp(directory, ".install-")
 	if err != nil {
-		dir.Close()
+		_ = dir.Close()
 		return staged{}, err
 	}
 	out := staged{dir: dir, staging: filepath.Base(staging)}
@@ -308,6 +308,7 @@ func copyDirectory(ctx context.Context, dst *os.Root, path string) error {
 }
 
 func extractArchive(ctx context.Context, dst *os.Root, path string) error {
+	//nolint:gosec // G304: user-supplied plugin archive path
 	input, err := os.Open(path)
 	if err != nil {
 		return err
@@ -353,7 +354,8 @@ func extractArchive(ctx context.Context, dst *os.Root, path string) error {
 				return err
 			}
 		case tar.TypeReg:
-			if err := writeArtifact(dst, path, fs.FileMode(header.Mode), header.Size, stream); err != nil {
+			//nolint:gosec // G115: masked to permission bits
+			if err := writeArtifact(dst, path, fs.FileMode(header.Mode&0o777), header.Size, stream); err != nil {
 				return err
 			}
 		default:

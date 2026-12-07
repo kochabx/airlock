@@ -16,11 +16,13 @@ func TestToMapMatchesJSONRoundTrip(t *testing.T) {
 		"spec": map[string]any{"hostNetwork": true, "containers": []any{map[string]any{"name": "c", "image": "x"}}},
 	})
 	query, _ := PromQL(`sum(rate(http_requests_total{job="api"}[5m]))`, nil)
+	logs, _ := LogQL(`sum(count_over_time({app="x"} |= "err" [10m]))`, []string{"app"})
 	redis, _ := Redis([]any{"GET", "k"})
 	cases := []any{
-		shell, sql, manifest, query, redis, ShellFacts{}, SQLFacts{}, ManifestFacts{}, QueryFacts{}, RedisFacts{},
+		shell, sql, manifest, query, logs, redis, ShellFacts{}, SQLFacts{}, ManifestFacts{}, QueryFacts{}, RedisFacts{},
 		Asset{ID: "web", Environment: "prod"},
 		Asset{ID: "web", Labels: map[string]string{"team": "sre"}},
+		Command{Program: "ls", WrappedBy: "sudo"},
 	}
 	for _, facts := range cases {
 		raw, err := json.Marshal(facts)

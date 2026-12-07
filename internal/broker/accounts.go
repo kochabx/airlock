@@ -149,7 +149,9 @@ type AccountDirectory interface {
 	Get(ctx context.Context, username string) (Account, error)
 	List(ctx context.Context) ([]Account, error)
 	// Create adds a local user and returns their temporary password.
-	Create(ctx context.Context, username string, p AccountProfile) (Account, string, error)
+	// CreateUser adds a local user with a temporary password, disabled from
+	// the start when disabled (one transaction: never briefly enabled).
+	CreateUser(ctx context.Context, username string, p AccountProfile, disabled bool) (Account, string, error)
 	CreateService(ctx context.Context, username string, p AccountProfile, disabled bool) (Account, error)
 	Update(ctx context.Context, username string, p AccountProfile, disabled bool) (Account, error)
 	Delete(ctx context.Context, username string) error

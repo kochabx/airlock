@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 )
@@ -33,7 +33,16 @@ type TOTP struct {
 	Lookup func(ctx context.Context, subject string) ([]byte, error)
 	Replay broker.ReplayGuard
 	Now    func() time.Time
+
+	// insecureAcceptAll is set only by InsecureAcceptAnyTOTP.
+	insecureAcceptAll bool
 }
+
+// InsecureAcceptAnyTOTP returns a verifier that accepts every code. It
+// exists for tests and benchmarks, which must opt out of the second factor
+// explicitly now that a nil verifier fails closed. Never wire it in a
+// gateway.
+func InsecureAcceptAnyTOTP() *TOTP { return &TOTP{insecureAcceptAll: true} }
 
 var totpEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
 
@@ -45,10 +54,14 @@ func TOTPCode(key []byte, step int64) string {
 	return code
 }
 
-// Verify checks code for subject. It returns nil when no code is needed,
-// and an error wrapping ErrTOTPInvalid otherwise.
+// Verify checks code for subject and returns an error wrapping
+// ErrTOTPInvalid unless it is valid. A nil verifier fails closed: a desk
+// wired without TOTP must not approve on a missing second factor.
 func (t *TOTP) Verify(ctx context.Context, subject, code string) error {
 	if t == nil {
+		return fmt.Errorf("%w: TOTP verifier not configured", broker.ErrTOTPInvalid)
+	}
+	if t.insecureAcceptAll {
 		return nil
 	}
 	if t.Lookup == nil {
@@ -86,7 +99,7 @@ func (t *TOTP) VerifyKey(ctx context.Context, subject string, key []byte, code s
 		fresh, err := t.Replay.Claim(ctx, subject+":"+strconv.FormatInt(step, 10), (2*totpSkew+2)*totpStep)
 		switch {
 		case err != nil:
-			return fmt.Errorf("%w: replay check unavailable: %v", broker.ErrTOTPInvalid, err)
+			return fmt.Errorf("%w: replay check unavailable: %w", broker.ErrTOTPInvalid, err)
 		case !fresh:
 			return fmt.Errorf("%w: TOTP code already used", broker.ErrTOTPInvalid)
 		}
@@ -122,7 +135,15 @@ func (m *MemoryReplay) Claim(_ context.Context, key string, ttl time.Duration) (
 
 // NewTOTPEnrollment generates the secret and its authenticator setup QR code.
 func NewTOTPEnrollment(account string) (key []byte, uri, qr string, err error) {
-	setup, err := totp.Generate(totp.GenerateOpts{Issuer: "airlock", AccountName: account, Period: totpPeriodSeconds, Digits: totpDigits})
+	return TOTPEnrollment(account, nil)
+}
+
+// TOTPEnrollment renders the otpauth:// URI and QR code for key, or for a
+// new random key when key is nil; it returns the key it used.
+func TOTPEnrollment(account string, key []byte) (_ []byte, uri, qr string, err error) {
+	setup, err := totp.Generate(totp.GenerateOpts{
+		Issuer: "airlock", AccountName: account, Period: totpPeriodSeconds, Digits: totpDigits, Secret: key,
+	})
 	if err != nil {
 		return nil, "", "", err
 	}

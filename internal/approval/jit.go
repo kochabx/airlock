@@ -1,17 +1,17 @@
 package approval
 
 import (
-	"airlock/internal/broker/plans"
 	"context"
 	"errors"
 	"fmt"
+	"github.com/kochabx/airlock/internal/broker/plans"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 	"uuid"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // JIT access windows. A caller requests a window for itself (from the

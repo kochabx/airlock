@@ -225,8 +225,9 @@ func narrowing(m *labels.Matcher) bool {
 		return m.Value != ""
 	case labels.MatchRegexp:
 		return !broadRegex(m.Value)
+	default:
+		return false // != and !~ only exclude
 	}
-	return false // != and !~ only exclude
 }
 
 // broadRegex recognizes patterns that match (almost) everything, by their
@@ -266,8 +267,9 @@ func matchesAll(re *regexpsyntax.Regexp) bool {
 			}
 		}
 		return broad
+	default:
+		return false
 	}
-	return false
 }
 
 func zeroWidth(re *regexpsyntax.Regexp) bool {
@@ -277,8 +279,9 @@ func zeroWidth(re *regexpsyntax.Regexp) bool {
 		return true
 	case regexpsyntax.OpCapture:
 		return zeroWidth(re.Sub[0])
+	default:
+		return false
 	}
-	return false
 }
 
 // anyChar reports a single-character matcher that accepts every character
@@ -295,6 +298,7 @@ func anyChar(re *regexpsyntax.Regexp) bool {
 			covered += re.Rune[i+1] - re.Rune[i] + 1
 		}
 		return covered >= unicode.MaxRune
+	default:
+		return false
 	}
-	return false
 }

@@ -22,7 +22,8 @@ import (
 	"strings"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/netguard"
 )
 
 const (
@@ -140,7 +141,7 @@ func (b *Broker) lease(ctx context.Context, principal broker.Principal, ref stri
 func runHelper(ctx context.Context, command []string, principal broker.Principal, lease *Lease) error {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
+	cmd := exec.CommandContext(ctx, command[0], command[1:]...) //nolint:gosec // G204: operator-configured secret provider command
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
 		"AIRLOCK_SUBJECT=" + principal.Subject,
@@ -214,10 +215,9 @@ func NewVault(address, token, caFile string) (*Vault, error) {
 	if err != nil || u.Host == "" || (u.Scheme != "https" && (u.Scheme != "http" || !loopback(u.Hostname()))) {
 		return nil, errors.New("vault address must be https (http only for localhost)")
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if caFile != "" {
-		raw, err := os.ReadFile(caFile)
+		raw, err := os.ReadFile(caFile) //nolint:gosec // G304: operator-configured Vault CA bundle path
 		if err != nil {
 			return nil, err
 		}
@@ -225,12 +225,17 @@ func NewVault(address, token, caFile string) (*Vault, error) {
 		if !pool.AppendCertsFromPEM(raw) {
 			return nil, errors.New("invalid Vault CA file")
 		}
-		transport.TLSClientConfig.RootCAs = pool
+		tlsCfg.RootCAs = pool
 	}
 	return &Vault{
 		Address: strings.TrimRight(address, "/"),
 		Token:   token,
-		Client:  &http.Client{Transport: transport, Timeout: requestTimeout},
+		// A redirect would carry X-Vault-Token to wherever it points.
+		Client: &http.Client{
+			Transport:     netguard.NewTransport(netguard.TransportOptions{TLS: tlsCfg}),
+			Timeout:       requestTimeout,
+			CheckRedirect: netguard.NoRedirect,
+		},
 	}, nil
 }
 

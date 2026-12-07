@@ -17,6 +17,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/kochabx/airlock/internal/broker/netguard"
 )
 
 // Remote installation: an HTTPS .tar.gz or a pinned GitHub Release asset is
@@ -112,7 +114,7 @@ func Fetch(ctx context.Context, source string, verified bool, opts FetchOptions)
 	if err != nil {
 		return "", noop, err
 	}
-	client := remoteClient(opts.Client)
+	client := remoteClient(opts.Client, target)
 	timeout := opts.Timeout
 	if timeout <= 0 {
 		timeout = 5 * time.Minute
@@ -141,6 +143,7 @@ func Fetch(ctx context.Context, source string, verified bool, opts FetchOptions)
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
 	path := filepath.Join(dir, "artifact.tar.gz")
+	//nolint:gosec // G304: verified temp file path under plugin staging dir
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		cleanup()
@@ -167,7 +170,10 @@ func Fetch(ctx context.Context, source string, verified bool, opts FetchOptions)
 }
 
 // remoteClient enforces TLS 1.2+ and https-only redirects on top of base.
-func remoteClient(base *http.Client) *http.Client {
+// The origin URL is the operator's choice and may be internal; any other
+// host a redirect leads to is dialed through netguard, which checks the
+// address actually connected to (no DNS-rebinding window).
+func remoteClient(base *http.Client, origin string) *http.Client {
 	var client http.Client
 	if base != nil {
 		client = *base
@@ -184,6 +190,25 @@ func remoteClient(base *http.Client) *http.Client {
 		}
 		transport.TLSClientConfig.MinVersion = max(transport.TLSClientConfig.MinVersion, tls.VersionTLS12)
 		transport.Proxy = http.ProxyFromEnvironment
+		trusted := map[string]bool{}
+		if u, err := url.Parse(origin); err == nil && u.Host != "" {
+			trusted[u.Hostname()] = true
+			if proxy, err := http.ProxyFromEnvironment(&http.Request{URL: u}); err == nil && proxy != nil {
+				trusted[proxy.Hostname()] = true
+			}
+		}
+		plain := transport.DialContext
+		if plain == nil {
+			plain = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+		}
+		guarded := netguard.GuardedDialContext(false)
+		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, _, err := net.SplitHostPort(addr)
+			if err == nil && trusted[host] {
+				return plain(ctx, network, addr)
+			}
+			return guarded(ctx, network, addr)
+		}
 		client.Transport = transport
 	}
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -192,11 +217,6 @@ func remoteClient(base *http.Client) *http.Client {
 		}
 		if req.URL.Scheme != "https" {
 			return errors.New("redirect to a non-https URL refused")
-		}
-		// The first URL is the operator's choice; a redirect is the remote
-		// side's, and may not point into the internal network.
-		if req.URL.Hostname() != via[0].URL.Hostname() && internalTarget(req.Context(), req.URL.Hostname()) {
-			return errors.New("redirect to an internal address refused")
 		}
 		return nil
 	}
@@ -223,6 +243,7 @@ func localDigest(source, want string) (string, func(), error) {
 	if !hexDigest.MatchString(want) {
 		return "", noop, errors.New("--sha256 must be 64 hex characters")
 	}
+	//nolint:gosec // G304: verified local plugin source path
 	file, err := os.Open(source)
 	if err != nil {
 		return "", noop, err
@@ -241,6 +262,7 @@ func localDigest(source, want string) (string, func(), error) {
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
 	path := filepath.Join(dir, "artifact.tar.gz")
+	//nolint:gosec // G304: verified temp file path under plugin staging dir
 	copyFile, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		cleanup()
@@ -261,28 +283,4 @@ func localDigest(source, want string) (string, func(), error) {
 		return "", noop, fmt.Errorf("plugin archive sha256 %s does not match --sha256", got)
 	}
 	return path, cleanup, nil
-}
-
-// internalTarget reports whether host is or resolves to a loopback,
-// private, link-local or unspecified address: a redirect there would turn
-// the download into a request against the internal network.
-func internalTarget(ctx context.Context, host string) bool {
-	ips := []net.IP{net.ParseIP(host)}
-	if ips[0] == nil {
-		addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-		if err != nil || len(addrs) == 0 {
-			return true
-		}
-		ips = ips[:0]
-		for _, a := range addrs {
-			ips = append(ips, a.IP)
-		}
-	}
-	for _, ip := range ips {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-			ip.IsUnspecified() || ip.IsInterfaceLocalMulticast() {
-			return true
-		}
-	}
-	return false
 }

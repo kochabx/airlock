@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 type stubPolicy struct {
@@ -360,5 +361,98 @@ func TestLLMSharedCounterTPMQuotaAndStreamFallback(t *testing.T) {
 	}
 	if code := callStream(); code != http.StatusTooManyRequests {
 		t.Fatalf("second call expected 429 due to shared TPM quota, got %d", code)
+	}
+}
+
+type failingHistory struct{}
+
+func (failingHistory) Append(context.Context, string, broker.HistoryEntry, int, time.Duration) error {
+	return nil
+}
+func (failingHistory) Load(context.Context, string) (broker.HistorySnapshot, error) {
+	return broker.HistorySnapshot{}, errors.New("redis down")
+}
+
+type stubHistory map[string]broker.HistorySnapshot
+
+func (h stubHistory) Append(context.Context, string, broker.HistoryEntry, int, time.Duration) error {
+	return nil
+}
+func (h stubHistory) Load(_ context.Context, key string) (broker.HistorySnapshot, error) {
+	return h[key], nil
+}
+
+func TestLLMSessionTaintAndLeaseLifecycle(t *testing.T) {
+	var seenLeaseReleasedAtRequest bool
+	secrets := &stubSecrets{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		secrets.mu.Lock()
+		seenLeaseReleasedAtRequest = secrets.released > 0
+		secrets.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"id":"1","choices":[{"message":{"content":"ok"}}]}`)
+	}))
+	defer srv.Close()
+
+	proxy, err := NewProxy(Config{
+		Providers: map[string]ProviderConfig{
+			"p1": {Kind: KindOpenAI, BaseURL: srv.URL, SecretRef: "vault:k", Sensitivity: SensitivityPublic},
+		},
+		Routes: map[string]RouteConfig{"m1": {Targets: []TargetConfig{{Provider: "p1", Model: "m1"}}}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy.Secrets = secrets
+
+	var seenTainted bool
+	proxy.Policy = stubPolicy{fn: func(call *broker.Call) (broker.Decision, error) {
+		if llmFacts, ok := call.Facts["llm"].(map[string]any); ok {
+			seenTainted, _ = llmFacts["sessionTainted"].(bool)
+		}
+		if seenTainted {
+			return broker.Decision{Kind: broker.DecisionDeny, Reasons: []string{"tainted"}}, nil
+		}
+		return broker.Decision{Kind: broker.DecisionAllow}, nil
+	}}
+
+	p := broker.Principal{Tenant: "t1", Subject: "alice"} // empty SessionID -> subject key
+	proxy.History = stubHistory{
+		broker.HistoryKey(p): {Redacted: true},
+	}
+
+	post := func() int {
+		b, _ := json.Marshal(map[string]any{"model": "m1", "messages": []any{}})
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", bytes.NewReader(b))
+		req = req.WithContext(broker.WithPrincipal(req.Context(), p))
+		rec := httptest.NewRecorder()
+		proxy.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	// 1. Tainted subject with empty SessionID must be detected and denied.
+	if code := post(); code != http.StatusForbidden || !seenTainted {
+		t.Fatalf("expected 403 and sessionTainted=true, got code=%d tainted=%v", code, seenTainted)
+	}
+
+	// 2. History.Load error must fail closed (503).
+	proxy.History = failingHistory{}
+	if code := post(); code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 on history error, got %d", code)
+	}
+
+	// 3. Clean history: lease must remain active during downstream HTTP request and release afterwards.
+	proxy.History = stubHistory{}
+	if code := post(); code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", code)
+	}
+	if seenLeaseReleasedAtRequest {
+		t.Fatal("credential lease was released before downstream request completed")
+	}
+	secrets.mu.Lock()
+	released := secrets.released
+	secrets.mu.Unlock()
+	if released != 1 {
+		t.Fatalf("expected lease released once after response, got %d", released)
 	}
 }

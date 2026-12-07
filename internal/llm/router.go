@@ -8,7 +8,8 @@ import (
 	"slices"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/netguard"
 )
 
 const defaultProviderTimeout = 60 * time.Second
@@ -17,6 +18,7 @@ type providerState struct {
 	name    string
 	cfg     ProviderConfig
 	client  *http.Client
+	timeout time.Duration
 	breaker *broker.Breaker
 }
 
@@ -35,13 +37,13 @@ func NewRouter(cfg Config) (*Router, error) {
 		if timeout <= 0 {
 			timeout = defaultProviderTimeout
 		}
-		tr := &http.Transport{}
+		opts := netguard.TransportOptions{ResponseHeaderTimeout: timeout}
 		if pc.CAFile != "" || pc.CertFile != "" || pc.KeyFile != "" {
 			tlsCfg, err := broker.ClientTLS(pc.CAFile, pc.CertFile, pc.KeyFile)
 			if err != nil {
 				return nil, fmt.Errorf("llm provider %q tls: %w", name, err)
 			}
-			tr.TLSClientConfig = tlsCfg
+			opts.TLS = tlsCfg
 		}
 		maxFail := pc.MaxFailures
 		if maxFail == 0 {
@@ -52,9 +54,12 @@ func NewRouter(cfg Config) (*Router, error) {
 			cooldown = 30
 		}
 		providers[name] = &providerState{
-			name:   name,
-			cfg:    pc,
-			client: &http.Client{Timeout: timeout, Transport: tr},
+			name:    name,
+			cfg:     pc,
+			timeout: timeout,
+			// No whole-request timeout: a stream may run long. Headers are
+			// bounded by the transport, non-stream bodies by attempt.
+			client: &http.Client{Transport: netguard.NewTransport(opts), CheckRedirect: netguard.NoRedirect},
 			breaker: broker.NewBreaker(broker.BreakerSettings{
 				FailureThreshold: maxFail,
 				OpenSeconds:      cooldown,
@@ -127,7 +132,7 @@ func weightedShuffle(tier []TargetConfig) {
 			}
 			total += w
 		}
-		pick := rand.IntN(total)
+		pick := rand.IntN(total) //nolint:gosec // G404: weighted load-balancing selection, not security-sensitive
 		acc := 0
 		chosen := i
 		for k := i; k < len(tier); k++ {

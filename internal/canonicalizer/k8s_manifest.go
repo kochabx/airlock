@@ -39,6 +39,8 @@ type ManifestFacts struct {
 	NamespaceMissing bool `json:"namespaceMissing"`
 
 	suppressPaths bool
+	// seenPaths indexes ModifiedPaths, so adding one is O(1).
+	seenPaths map[string]struct{}
 }
 
 const (
@@ -138,6 +140,7 @@ func Manifest(value any) (ManifestFacts, error) {
 		}
 		facts.scan(object, "")
 	}
+	facts.seenPaths = nil // only needed while scanning
 	if len(facts.ModifiedPaths) > maxPaths {
 		return facts, illegal("manifest modifies more than %d paths", maxPaths)
 	}
@@ -368,7 +371,14 @@ func (f *ManifestFacts) addPath(path string) {
 		return
 	}
 	// One past the limit is kept so Manifest can reject the manifest.
-	if len(f.ModifiedPaths) <= maxPaths && !slices.Contains(f.ModifiedPaths, path) {
+	if len(f.ModifiedPaths) > maxPaths {
+		return
+	}
+	if f.seenPaths == nil {
+		f.seenPaths = make(map[string]struct{}, 64)
+	}
+	if _, seen := f.seenPaths[path]; !seen {
+		f.seenPaths[path] = struct{}{}
 		f.ModifiedPaths = append(f.ModifiedPaths, path)
 	}
 }

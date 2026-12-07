@@ -10,8 +10,13 @@ import (
 // before it is updated); jobs of different keys run in parallel. A full
 // queue drops new jobs instead of growing without bound.
 type Queue struct {
+	// base is every job's parent context; Close cancels it when its own
+	// deadline passes, so stuck jobs stop instead of outliving shutdown.
+	base   context.Context
+	cancel context.CancelFunc
+
 	mu        sync.Mutex
-	jobs      map[string][]func()
+	jobs      map[string][]func(context.Context)
 	scheduled map[string]bool
 	ready     chan string
 	pending   int
@@ -23,15 +28,20 @@ type Queue struct {
 // NewQueue starts workers that drain at most limit pending jobs.
 func NewQueue(workers, limit int) *Queue {
 	workers, limit = max(workers, 1), max(limit, 1)
-	q := &Queue{jobs: map[string][]func(){}, scheduled: map[string]bool{}, ready: make(chan string, limit), limit: limit}
+	base, cancel := context.WithCancel(context.Background())
+	q := &Queue{
+		base: base, cancel: cancel,
+		jobs: map[string][]func(context.Context){}, scheduled: map[string]bool{}, ready: make(chan string, limit), limit: limit,
+	}
 	for range workers {
 		q.workers.Go(q.work)
 	}
 	return q
 }
 
-// Submit queues job under key and reports whether it was accepted.
-func (q *Queue) Submit(key string, job func()) bool {
+// Submit queues job under key and reports whether it was accepted. The job
+// gets the queue's base context, cancelled when Close gives up waiting.
+func (q *Queue) Submit(key string, job func(context.Context)) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed || q.pending >= q.limit {
@@ -58,9 +68,10 @@ func (q *Queue) work() {
 				break
 			}
 			job := list[0]
+			list[0] = nil // let the closure be collected
 			q.jobs[key] = list[1:]
 			q.mu.Unlock()
-			job()
+			job(q.base)
 			q.mu.Lock()
 			q.pending--
 			q.mu.Unlock()
@@ -83,8 +94,10 @@ func (q *Queue) Close(ctx context.Context) error {
 	}()
 	select {
 	case <-done:
+		q.cancel()
 		return nil
 	case <-ctx.Done():
+		q.cancel() // abort jobs still running
 		return ctx.Err()
 	}
 }

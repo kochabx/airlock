@@ -1,18 +1,19 @@
 package approval
 
 import (
-	"airlock/internal/broker/plans"
 	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"github.com/kochabx/airlock/internal/broker/plans"
 	"log/slog"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 	"uuid"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
@@ -108,6 +109,51 @@ type Lark struct {
 	Lookup func(ctx context.Context, openID string) (plans.Reviewer, bool)
 	Audit  broker.AuditSink
 	Logger *slog.Logger
+	// Attempts counts approve clicks per reviewer across replicas (Redis
+	// in HA mode); nil keeps the count in this process.
+	Attempts broker.Counter
+
+	attemptsMu sync.Mutex
+	attempts   map[string]larkAttempts
+}
+
+// larkTOTPAttempts approve clicks per reviewer per larkTOTPWindow bound
+// guessing the 6-digit code through the card.
+const (
+	larkTOTPAttempts = 5
+	larkTOTPWindow   = 5 * time.Minute
+)
+
+type larkAttempts struct {
+	n     int
+	reset time.Time
+}
+
+// allowAttempt counts one approve click for subject and reports whether it
+// is within budget. A shared counter that fails refuses (fail closed).
+func (l *Lark) allowAttempt(ctx context.Context, subject string) bool {
+	if l.Attempts != nil {
+		n, err := broker.IncrWindow(ctx, l.Attempts, "lark:totp:"+subject, larkTOTPWindow)
+		return err == nil && n <= larkTOTPAttempts
+	}
+	now := time.Now()
+	l.attemptsMu.Lock()
+	defer l.attemptsMu.Unlock()
+	if l.attempts == nil {
+		l.attempts = map[string]larkAttempts{}
+	}
+	for k, a := range l.attempts {
+		if now.After(a.reset) {
+			delete(l.attempts, k)
+		}
+	}
+	a := l.attempts[subject]
+	if a.reset.IsZero() {
+		a.reset = now.Add(larkTOTPWindow)
+	}
+	a.n++
+	l.attempts[subject] = a
+	return a.n <= larkTOTPAttempts
 }
 
 // Notify sends the approval card for a new plan and updates it on every
@@ -178,8 +224,11 @@ func larkTemplate(state plans.State) string {
 		return "red"
 	case plans.Rejected, plans.Expired:
 		return "grey"
+	case plans.Planned:
+		return "orange"
+	default:
+		return "orange"
 	}
-	return "orange"
 }
 
 var larkStateText = map[plans.State]string{
@@ -200,9 +249,9 @@ func LarkCard(p plans.Plan) map[string]any {
 	}
 	lines := []string{
 		"**Plan** " + p.ID,
-		"**Tool** " + p.Tool,
-		"**Impact** " + p.Impact,
-		"**Requested by** " + p.Owner,
+		"**Tool** " + larkEscape(p.Tool),
+		"**Impact** " + larkEscape(p.Impact),
+		"**Requested by** " + larkEscape(p.Owner),
 		fmt.Sprintf("**Approvals** %d/%d", len(p.Approvals), max(1, p.Quorum)),
 		"**Expires** " + p.Expires.UTC().Format(time.RFC3339),
 		"**State** " + larkStateText[p.State],
@@ -257,7 +306,7 @@ func (l *Lark) HandleCardAction(
 	action, _ := event.Event.Action.Value["action"].(string)
 	planID, _ := event.Event.Action.Value["planId"].(string)
 	if _, err := uuid.Parse(planID); err != nil || (action != "approve" && action != "reject") {
-		return toast("error", "Unknown card action."), nil
+		return toast("error", "Unknown card action."), nil //nolint:nilerr // user-facing toast on invalid card action
 	}
 	if l.Lookup == nil {
 		return toast("error", "Reviewer lookup is unavailable."), nil
@@ -277,6 +326,10 @@ func (l *Lark) HandleCardAction(
 	}
 	var err error
 	if action == "approve" {
+		if !l.allowAttempt(ctx, reviewer.Subject) {
+			l.audit(ctx, reviewer.Subject, action, planID, string(broker.DecisionDeny), "totp_rate_limited")
+			return toast("error", "Too many approval attempts; wait a few minutes."), nil
+		}
 		code, _ := event.Event.Action.FormValue["totpCode"].(string)
 		err = l.Desk.Approve(ctx, planID, principal, code)
 	} else {
@@ -291,7 +344,7 @@ func (l *Lark) HandleCardAction(
 	case errors.Is(err, broker.ErrPlanNotFound):
 		return toast("error", "The plan expired or no longer exists."), nil
 	case err != nil:
-		return toast("warning", "The plan was already decided."), nil
+		return toast("warning", "The plan was already decided."), nil //nolint:nilerr // user-facing toast on plan conflict
 	}
 	response := toast("success", map[string]string{"approve": "Approval recorded.", "reject": "Plan rejected."}[action])
 	if plan, err := l.Store.Get(ctx, planID); err == nil {

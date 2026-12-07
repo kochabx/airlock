@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // ToolRef is the part of an exposed tool that plugins may constrain.

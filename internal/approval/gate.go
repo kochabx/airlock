@@ -1,17 +1,17 @@
 package approval
 
 import (
-	"airlock/internal/broker/plans"
 	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"github.com/kochabx/airlock/internal/broker/plans"
 	"log/slog"
 	"strings"
 	"time"
 	"uuid"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 const defaultTTL = 10 * time.Minute
@@ -279,12 +279,16 @@ func execute(
 	return result, nil
 }
 
+// outcomeTimeout bounds recording a plan outcome after the caller left.
+const outcomeTimeout = 15 * time.Second
+
 // recordOutcome stores how a claimed plan ended. It must land even when the
 // caller has gone (a cancelled request is often why the downstream failed),
 // so it ignores cancellation; a plan whose outcome cannot be stored stays
 // Executing, which only an operator can settle, so the failure is logged.
 func recordOutcome(ctx context.Context, engine Engine, logger *slog.Logger, call *broker.Call, c broker.Completion) {
-	ctx = context.WithoutCancel(ctx)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outcomeTimeout)
+	defer cancel()
 	if err := engine.Complete(ctx, call.PlanID, c); err != nil {
 		logger.ErrorContext(ctx, "plan outcome not recorded; plan stays executing",
 			"plan", call.PlanID, "state", c.State, "execution", call.ExecutionID, "error", err)

@@ -40,6 +40,9 @@ var shellParsers = sync.Pool{New: func() any { return syntax.NewParser(syntax.Va
 
 // ShellFacts is the structured form of a shell command line.
 type ShellFacts struct {
+	// depth counts nested wrappers and command strings (sh -c, watch,
+	// env, sudo ...) to bound recursion.
+	depth              int
 	Commands           []Command `json:"commands"`
 	Programs           []string  `json:"programs"`
 	HasSubshell        bool      `json:"hasSubshell"`
@@ -140,9 +143,24 @@ var forbiddenBuiltins = map[string]bool{
 	"enable": true, "declare": true, "typeset": true, "export": true, "set": true, "unset": true, "shopt": true,
 }
 
+// Parser bounds: inputs and nesting past these are refused rather than
+// parsed, so a crafted argument cannot make canonicalization expensive.
+const (
+	MaxCanonicalInputBytes = 64 << 10
+	maxShellDepth          = 8
+)
+
 // Shell parses a POSIX/Bash command line into facts.
-func Shell(source string) (ShellFacts, error) {
-	facts := ShellFacts{Commands: []Command{}, Programs: []string{}, RedirectTargets: []string{}}
+func Shell(source string) (ShellFacts, error) { return shellAt(source, 0) }
+
+func shellAt(source string, depth int) (ShellFacts, error) {
+	facts := ShellFacts{Commands: []Command{}, Programs: []string{}, RedirectTargets: []string{}, depth: depth}
+	if len(source) > MaxCanonicalInputBytes {
+		return facts, illegal("command longer than %d bytes", MaxCanonicalInputBytes)
+	}
+	if depth > maxShellDepth {
+		return facts, illegal("commands nested deeper than %d levels", maxShellDepth)
+	}
 	if strings.TrimSpace(source) == "" {
 		return facts, illegal("empty command")
 	}
@@ -267,6 +285,11 @@ func (f *ShellFacts) call(call *syntax.CallExpr, fromPipe, background bool) erro
 }
 
 func (f *ShellFacts) command(words []string, fromPipe, background bool, wrappedBy string) error {
+	f.depth++
+	defer func() { f.depth-- }()
+	if f.depth > maxShellDepth+1 {
+		return illegal("commands nested deeper than %d levels", maxShellDepth)
+	}
 	program := path.Base(words[0])
 	if program == "" || program == "." && words[0] != "." {
 		return illegal("invalid program %q", words[0])
@@ -311,7 +334,7 @@ func (f *ShellFacts) command(words []string, fromPipe, background bool, wrappedB
 		}
 	}
 	if script, ok := commandString(program, rest); ok {
-		inner, err := Shell(script)
+		inner, err := shellAt(script, f.depth)
 		if err != nil {
 			return err
 		}
@@ -321,7 +344,7 @@ func (f *ShellFacts) command(words []string, fromPipe, background bool, wrappedB
 	if program == "watch" && !slices.Contains(rest, "-x") && !slices.Contains(rest, "--exec") {
 		// watch hands its words to sh -c as one command line.
 		if inner := innerCommand(program, rest); len(inner) > 0 {
-			nested, err := Shell(strings.Join(inner, " "))
+			nested, err := shellAt(strings.Join(inner, " "), f.depth)
 			if err != nil {
 				return err
 			}

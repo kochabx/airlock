@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // GrantState is an access window's lifecycle state.

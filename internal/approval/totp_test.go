@@ -1,15 +1,15 @@
 package approval
 
 import (
-	"airlock/internal/storage/redisstore"
 	"context"
 	"errors"
+	"github.com/kochabx/airlock/internal/storage/redisstore"
 	"strconv"
 	"testing"
 	"time"
 
-	"airlock/internal/broker"
 	"github.com/alicebob/miniredis/v2"
+	"github.com/kochabx/airlock/internal/broker"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -67,8 +67,11 @@ func TestTOTPVerify(t *testing.T) {
 		t.Fatalf("another reviewer's code accepted: %v", err)
 	}
 	var none *TOTP
-	if err := none.Verify(t.Context(), "anyone", ""); err != nil {
-		t.Fatal("nil verifier should not require codes")
+	if err := none.Verify(t.Context(), "anyone", ""); !invalid(err) {
+		t.Fatalf("nil verifier must fail closed: %v", err)
+	}
+	if err := InsecureAcceptAnyTOTP().Verify(t.Context(), "anyone", ""); err != nil {
+		t.Fatal(err)
 	}
 }
 

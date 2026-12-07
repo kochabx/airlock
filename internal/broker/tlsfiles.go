@@ -96,7 +96,7 @@ func (k *KeyPair) fileStamp() (string, error) {
 func ClientTLS(caFile, certFile, keyFile string) (*tls.Config, error) {
 	config := &tls.Config{MinVersion: tls.VersionTLS12}
 	if caFile != "" {
-		pem, err := os.ReadFile(caFile)
+		pem, err := os.ReadFile(caFile) //nolint:gosec // G304: operator-configured CA bundle path
 		if err != nil {
 			return nil, err
 		}

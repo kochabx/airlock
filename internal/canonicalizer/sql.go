@@ -40,6 +40,9 @@ func SQL(source string) (SQLFacts, error) { return SQLDialect(source, DialectMyS
 // with an allowed one.
 func SQLDialect(source, dialect string) (SQLFacts, error) {
 	facts := SQLFacts{Tables: []string{}, Limit: -1}
+	if len(source) > MaxCanonicalInputBytes {
+		return facts, illegal("SQL longer than %d bytes", MaxCanonicalInputBytes)
+	}
 	switch dialect {
 	case "", DialectMySQL:
 	default:
@@ -148,6 +151,9 @@ func (c *tableCollector) Enter(node ast.Node) (ast.Node, bool) {
 			c.locking = true
 		}
 	case *ast.WithClause:
+		if len(c.scopes) == 0 {
+			c.scopes = append(c.scopes, map[string]bool{})
+		}
 		scope := c.scopes[len(c.scopes)-1]
 		for _, cte := range n.CTEs {
 			if n.IsRecursive || cte.IsRecursive {

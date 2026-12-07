@@ -120,6 +120,8 @@ var (
 	ErrPlanNotFound = errors.New("plan missing or expired")
 	ErrReviewDenied = errors.New("reviewer may not take this action")
 	ErrPlanConflict = errors.New("plan is not in a state that allows this action")
+	// ErrUnknownUpstream is an upstream name the gateway does not serve.
+	ErrUnknownUpstream = errors.New("unknown upstream")
 	// ErrTOTPInvalid: the reviewer's second factor is missing, wrong,
 	// expired or already used.
 	ErrTOTPInvalid = errors.New("TOTP verification failed")
