@@ -109,6 +109,11 @@ func TestJSONBudgetKeepsCompleteSanitizedPage(t *testing.T) {
 	if result.Truncated || result.JSONBudget == nil || result.JSONBudget.MaxBytes != 256 {
 		t.Fatalf("incorrect JSON budget: %+v", result.JSONBudget)
 	}
+	native := result.SanitizedJSON.Value.(map[string]any)
+	item := native["items"].([]any)[0].(map[string]any)
+	if item["password"] == "private" || native["continue"] != "next" {
+		t.Fatalf("unexpected native JSON: %v", native)
+	}
 	out := data(result)
 	if strings.Contains(out, "private") || !strings.Contains(out, `"continue":"next"`) || !strings.Contains(out, "9007199254740993") {
 		t.Fatal("sanitization lost data or retained the password")

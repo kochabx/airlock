@@ -28,7 +28,6 @@ import (
 	"github.com/kochabx/airlock/internal/storage/accounts"
 	"github.com/kochabx/airlock/internal/storage/auditstore"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // OpenAudit builds the audit sink: a JSONL file (hash-chained when
@@ -588,7 +587,7 @@ func Serve(ctx context.Context, path string, logger *slog.Logger, opts ServeOpti
 	if cfg.Listen != "" {
 		return RunHTTP(ctx, cfg, sink, logger, opts)
 	}
-	return Run(ctx, cfg, sink, logger, &mcp.StdioTransport{})
+	return Run(ctx, cfg, sink, logger, ingress.StdioTransport(ctx))
 }
 
 // exportDesk adapts the gateway's tool review to ingress.ExportReview.

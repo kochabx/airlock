@@ -137,7 +137,7 @@ func (s *scrubber) value(v any) any {
 		}
 		return v
 	case string:
-		return s.text(sanitize(v))
+		return sanitize(s.text(sanitize(v)))
 	}
 	return v
 }

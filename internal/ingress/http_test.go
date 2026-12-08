@@ -26,7 +26,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func catalog(t *testing.T) *exports.Catalog {
+func catalog(t testing.TB) *exports.Catalog {
 	schema := map[string]any{"type": "object", "additionalProperties": false}
 	c, err := exports.Compile(exports.Spec{
 		Upstreams: map[string]bool{"k8s": true},

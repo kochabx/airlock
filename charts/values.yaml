@@ -95,10 +95,7 @@ config:
           namespace: orders
         timeoutSeconds: 20
         retries: 1
-        concurrency: 8
-        ratePerSecond: 5
         maxBytes: 262144
-        maxLines: 300
       - upstream: grafana
         match:
           - list_datasources
@@ -108,10 +105,7 @@ config:
           - readonly
         timeoutSeconds: 20
         retries: 1
-        concurrency: 4
-        ratePerSecond: 2
         maxBytes: 262144
-        maxLines: 300
       - upstream: grafana
         match:
           - query_prometheus
@@ -125,9 +119,7 @@ config:
         timeoutSeconds: 20
         retries: 1
         concurrency: 4
-        ratePerSecond: 2
         maxBytes: 262144
-        maxLines: 300
 # Secret whose keys become environment variables (AIRLOCK_PLANS_DSN,
 # AIRLOCK_REDIS_PASSWORD, tool credentials, ...). Required for ha; optional
 # for standalone, whose keys come from standalone.keysSecret.

@@ -152,7 +152,7 @@ func (s *Server) Sync(arguments PromptArguments) {
 		s.addTool(
 			&mcp.Tool{
 				Name:        ReadArtifactTool,
-				Description: "Read a temporary tool result by artifact_id. Select a JSON pointer, page an array or count its elements.",
+				Description: "Read a temporary tool result by artifact_id. Select a JSON pointer, page an array or count its elements. Use next_offset as offset to continue paging.",
 				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 				InputSchema: map[string]any{
 					"type": "object",

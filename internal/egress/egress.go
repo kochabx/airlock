@@ -5,6 +5,7 @@ package egress
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"maps"
@@ -22,8 +23,9 @@ import (
 )
 
 const (
-	defaultMaxBytes = 65536
-	defaultMaxLines = 200
+	defaultMaxBytes        = 65536
+	defaultMaxLines        = 200
+	maxJSONInspectionBytes = 1 << 20
 )
 
 func jsonUnmarshal(text string, out *any) error {
@@ -199,13 +201,15 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 	var truncated bool
 	var jsonBudget *broker.InlineBudget
 	if structured {
-		data, err = jsonMarshal(s.value(sanitizeJSONKeys(value)))
+		value = s.value(sanitizeJSONKeys(value))
+		data, err = jsonMarshal(value)
 		if err != nil {
 			return nil, broker.Reject(broker.OutcomeDownstreamError, "tool response could not be encoded for redaction")
 		}
-		data = sanitize(data)
-		if len(data) > broker.MaxArtifactBytes ||
-			(o.MaxOutputBytes > 0 && len(data) > o.MaxOutputBytes) ||
+		if len(data) > maxJSONInspectionBytes {
+			return nil, broker.Reject(broker.OutcomeDownstreamError, "sanitized JSON exceeds inspection limit; narrow the query")
+		}
+		if (o.MaxOutputBytes > 0 && len(data) > o.MaxOutputBytes) ||
 			(o.MaxOutputLines > 0 && strings.Count(data, "\n")+1 > o.MaxOutputLines) {
 			return nil, broker.Reject(broker.OutcomeDownstreamError, "JSON result exceeds output policy; narrow the query")
 		}
@@ -261,7 +265,12 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 	if p.Observe {
 		responseBytes.Record(ctx, int64(len(text)), metric.WithAttributes(attribute.String("phase", "returned")))
 	}
+	var sanitizedJSON *broker.SanitizedJSON
+	if structured {
+		sanitizedJSON = &broker.SanitizedJSON{Value: value, Encoded: jsontext.Value(data)}
+	}
 	return &broker.Result{
+		SanitizedJSON:     sanitizedJSON,
 		Data:              envelope,
 		JSONBudget:        jsonBudget,
 		Text:              text,
@@ -277,7 +286,7 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 func decodeResultJSON(raw *broker.Result, encoded string, encodeErr error) (any, bool, error) {
 	var value any
 	if raw.Data != nil {
-		if encodeErr != nil || len(encoded) > broker.MaxArtifactBytes || jsonUnmarshal(encoded, &value) != nil {
+		if encodeErr != nil || len(encoded) > maxJSONInspectionBytes || jsonUnmarshal(encoded, &value) != nil {
 			return nil, false, broker.Reject(broker.OutcomeDownstreamError, "JSON result cannot be inspected; narrow the query")
 		}
 		return value, true, nil
@@ -289,7 +298,7 @@ func decodeResultJSON(raw *broker.Result, encoded string, encodeErr error) (any,
 	if !strings.HasPrefix(text, "{") && !strings.HasPrefix(text, "[") {
 		return nil, false, nil
 	}
-	if len(text) > broker.MaxArtifactBytes {
+	if len(text) > maxJSONInspectionBytes {
 		return nil, false, broker.Reject(broker.OutcomeDownstreamError, "JSON result exceeds inspection limit; narrow the query")
 	}
 	if jsonUnmarshal(text, &value) != nil {

@@ -28,8 +28,6 @@ tools:
       - "报错"
     timeoutSeconds: 20
     retries: 1
-    concurrency: 8
-    ratePerSecond: 5
     maxBytes: 262144
     maxLines: 500
     inputSchema:
@@ -76,10 +74,7 @@ rules:
       timeoutSeconds: 20
       retries: 1
       maxBytes: 262144
-      maxLines: 1000
       cacheSeconds: 5
-    concurrency: 8
-    ratePerSecond: 5
   - upstream: grafana
     match:
       - list_datasources
@@ -88,8 +83,6 @@ rules:
     roles:
       - readonly
     <<: *readLimits
-    concurrency: 4
-    ratePerSecond: 2
   - upstream: grafana
     match:
       - query_prometheus
@@ -102,4 +95,3 @@ rules:
       arg: expr
     <<: *readLimits
     concurrency: 4
-    ratePerSecond: 2

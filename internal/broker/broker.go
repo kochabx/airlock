@@ -5,6 +5,7 @@ package broker
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
 	"reflect"
@@ -322,7 +323,14 @@ type InlineBudget struct {
 	MaxLines int
 }
 
+// SanitizedJSON pairs a decoded value with its inspected wire representation.
+type SanitizedJSON struct {
+	Value   any
+	Encoded jsontext.Value
+}
+
 type Result struct {
+	SanitizedJSON     *SanitizedJSON
 	JSONBudget        *InlineBudget
 	Data              any
 	Text              string

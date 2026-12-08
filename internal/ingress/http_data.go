@@ -12,6 +12,8 @@ import (
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/metric"
 )
 
 // ProtectedResource is the RFC 9728 metadata of the /mcp endpoint.
@@ -45,6 +47,12 @@ func (p *ProtectedResource) MetadataURL() string {
 }
 
 const wellKnownResource = "/.well-known/oauth-protected-resource"
+
+var mcpHTTPResponseBytes, _ = otel.Meter("airlock").Int64Histogram(
+	"airlock.mcp.http.response.bytes",
+	metric.WithUnit("By"),
+	metric.WithDescription("MCP response body bytes written by the HTTP handler, including transport framing"),
+)
 
 // mountData adds the Streamable HTTP endpoint for agents.
 func (h *HTTP) mountData(engine *gin.Engine) {
@@ -90,6 +98,9 @@ func (h *HTTP) mountData(engine *gin.Engine) {
 		// Replace the credential so it never travels further than this check.
 		r.Header.Set("Authorization", "Bearer authenticated")
 		verified.ServeHTTP(c.Writer, r)
+		if size := c.Writer.Size(); size >= 0 {
+			mcpHTTPResponseBytes.Record(r.Context(), int64(size))
+		}
 	})
 	if h.A2A != nil {
 		forwardA2A := h.forwardMultiprotocol(h.A2A)

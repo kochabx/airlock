@@ -398,10 +398,7 @@ func TestProductionSharedReadLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected := map[string]struct {
-		scope             string
-		concurrency, rate int
-	}{"k8s": {"namespace", 8, 5}, "grafana": {"upstream", 4, 2}}
+	expected := map[string]string{"k8s": "namespace", "grafana": "upstream"}
 	seen := map[string]bool{}
 	for _, rule := range cfg.Rules {
 		want, ok := expected[rule.Upstream]
@@ -409,9 +406,13 @@ func TestProductionSharedReadLimits(t *testing.T) {
 			continue
 		}
 		seen[rule.Upstream] = true
-		if rule.Timeout != 20 || rule.Retries != 1 || rule.MaxBytes != 262144 || rule.MaxLines != 1000 || rule.CacheSeconds != 5 ||
+		concurrency := 0
+		if slices.Contains(rule.Match, "query_prometheus") {
+			concurrency = 4
+		}
+		if rule.Timeout != 20 || rule.Retries != 1 || rule.MaxBytes != 262144 || rule.MaxLines != 0 || rule.CacheSeconds != 5 ||
 			rule.Access != "read" || !slices.Equal(rule.Roles, []string{"readonly"}) ||
-			rule.Scope != want.scope || rule.Concurrency != want.concurrency || rule.Rate != want.rate {
+			rule.Scope != want || rule.Concurrency != concurrency || rule.Rate != 0 {
 			t.Errorf("unexpected %s rule: %+v", rule.Upstream, rule)
 		}
 	}

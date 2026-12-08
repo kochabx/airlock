@@ -226,3 +226,20 @@ func (r Redis) LoadArtifact(ctx context.Context, id, owner string) ([]byte, erro
 	}
 	return raw, err
 }
+
+// LoadArtifactRange reads the half-open byte range [start, end).
+func (m *Memory) LoadArtifactRange(ctx context.Context, id, owner string, start, end int) ([]byte, error) {
+	raw, err := m.LoadArtifact(ctx, id, owner)
+	if err != nil {
+		return nil, err
+	}
+	return raw[min(start, len(raw)):min(end, len(raw))], nil
+}
+
+func (r Redis) LoadArtifactRange(ctx context.Context, id, owner string, start, end int) ([]byte, error) {
+	raw, err := r.Client.GetRange(ctx, r.artifactKey(owner, id), int64(start), int64(end-1)).Bytes()
+	if err == nil && len(raw) == 0 {
+		return nil, broker.ErrArtifactGone
+	}
+	return raw, err
+}
