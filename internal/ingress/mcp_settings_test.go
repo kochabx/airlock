@@ -91,25 +91,42 @@ func TestLargeResultModes(t *testing.T) {
 		t.Fatal("read_artifact missing in artifact mode")
 	}
 	for _, s := range []*Server{inline, artifact} {
-		want := s == artifact
+		artifactMode := s == artifact
 		for _, tool := range s.listing.Load().tools {
 			if tool.Name == ReadArtifactTool &&
-				(!strings.HasPrefix(tool.Description, "For an array count") || !strings.Contains(tool.Description, `"pointer": "/items"`)) {
-				t.Fatalf("missing count-first guidance: %q", tool.Description)
+				(!strings.Contains(tool.Description, "structure") || strings.Contains(tool.Description, "/items")) {
+				t.Fatalf("read_artifact should point to the returned structure: %q", tool.Description)
 			}
-			if tool.Name == "k8s.read" && strings.Contains(tool.Description, artifactDeliveryHint) != want {
-				t.Fatalf("wrong listed delivery hint in artifact mode %t: %q", want, tool.Description)
+			// Business tools stay clean so searching for read_artifact
+			// does not recall them.
+			if tool.Name != ReadArtifactTool && strings.Contains(tool.Description, ReadArtifactTool) {
+				t.Fatalf("artifact mode %t: %s mentions read_artifact: %q", artifactMode, tool.Name, tool.Description)
 			}
 		}
 		hits := s.indexedSearch(t.Context(), s.fallback, "k8s.read", 1)
-		if len(hits) != 1 || strings.Contains(hits[0].Description, artifactDeliveryHint) != want {
-			t.Fatalf("wrong search delivery hint in artifact mode %t: %+v", want, hits)
+		if len(hits) != 1 || strings.Contains(hits[0].Description, ReadArtifactTool) {
+			t.Fatalf("artifact mode %t: search hit carries delivery guidance: %+v", artifactMode, hits)
+		}
+		if hits := s.indexedSearch(t.Context(), s.fallback, "artifact", 5); len(hits) != 0 {
+			t.Fatalf("artifact mode %t: searching artifact recalled %+v", artifactMode, hits)
+		}
+		client := connect(t, HTTP{Agent: Tokens{"t": {Subject: "reader"}}, Server: s.MCP}.Handler(), "t")
+		if got := strings.Contains(client.InitializeResult().Instructions, ReadArtifactTool); got != artifactMode {
+			t.Fatalf("artifact mode %t: server instructions %q", artifactMode, client.InitializeResult().Instructions)
 		}
 	}
 	if r := artifact.shapeResult(t.Context(), request, "k8s.read", bigResult(t, 1500)); spilled(r) {
 		t.Fatal("result under the threshold spilled")
 	}
-	if r := artifact.shapeResult(t.Context(), request, "k8s.read", bigResult(t, 3000)); !spilled(r) {
+	r := artifact.shapeResult(t.Context(), request, "k8s.read", bigResult(t, 3000))
+	if !spilled(r) {
 		t.Fatal("result over the configured threshold not spilled")
+	}
+	ref := r.StructuredContent.(map[string]any)
+	if step, _ := ref["next_step"].(string); !strings.Contains(step, ReadArtifactTool) {
+		t.Fatalf("artifact reference lacks a next step: %v", ref)
+	}
+	if st, ok := ref["structure"].(artifactStructure); !ok || st.Type != "string" || st.Total != 3002 {
+		t.Fatalf("artifact reference lacks the text length: %v", ref["structure"])
 	}
 }

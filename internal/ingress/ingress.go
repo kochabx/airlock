@@ -20,7 +20,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const Version = "0.2.0"
+const Version = "0.1.0"
 
 // principalKey carries the authenticated principal in auth.TokenInfo.Extra.
 const principalKey = "airlock.principal"
@@ -114,9 +114,6 @@ func (s *Server) Sync(arguments PromptArguments) {
 			d.InputSchema = compactSchema(d.InputSchema).(map[string]any)
 			d.Description = shortDescription(d.Description)
 		}
-		if s.artifactsEnabled() {
-			d.Description = strings.TrimSpace(d.Description + "\n\n" + artifactDeliveryHint)
-		}
 		seen[d.Name] = true
 		// Write tools can arrive with a reload (a newly approved rule tool):
 		// the plan tools follow them and then stay for plans already made.
@@ -164,12 +161,15 @@ func (s *Server) Sync(arguments PromptArguments) {
 					"properties": map[string]any{
 						"artifact_id": map[string]any{"type": "string", "description": "The exact artifact_id from the original tool response in this MCP session."},
 						"operation": map[string]any{
-							"type": "string", "enum": []string{artifactReadOperation, artifactCountOperation},
-							"default": artifactReadOperation, "description": "Use count to return only the selected array length in total. Use read to retrieve data.",
+							"type": "string", "enum": []string{artifactReadOperation, artifactCountOperation, artifactInspectOperation},
+							"default": artifactReadOperation, "description": "count returns only the selected array length in total. read retrieves data. inspect lists the keys and arrays under the pointer.",
 						},
-						"pointer": map[string]any{"type": "string", "description": "JSON Pointer into the saved result. For counts, select the array, for example /items."},
-						"offset":  map[string]any{"type": "integer", "minimum": 0},
-						"limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
+						"pointer": map[string]any{"type": "string", "description": "JSON Pointer into the saved result, taken from structure.arrays or structure.keys in the original response. \"\" selects the root."},
+						"offset":  map[string]any{"type": "integer", "minimum": 0, "description": "First array item or text character to read. Use next_offset to continue."},
+						"limit": map[string]any{
+							"type": "integer", "minimum": 1, "maximum": queryBudgetBytes,
+							"description": "Array items per page (at most 100, default 10) or the most text characters to return. Omit it for text to get the largest page.",
+						},
 					},
 					"required":             []string{"artifact_id"},
 					"additionalProperties": false,
@@ -264,6 +264,11 @@ func (s *Server) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 		if method == "initialize" {
 			if err := registerMCPSession(ctx, req); err != nil {
 				return nil, err
+			}
+			// Artifact guidance is sent once per session rather than with
+			// every tool description.
+			if init, ok := result.(*mcp.InitializeResult); ok && s.artifactsEnabled() {
+				init.Instructions = strings.TrimSpace(init.Instructions + "\n\n" + artifactInstructions)
 			}
 		}
 		// Only listings are filtered per caller; other results pass as is,

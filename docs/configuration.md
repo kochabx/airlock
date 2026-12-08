@@ -365,7 +365,7 @@ agent:
 ```
 
 - `discovery.mode` 怎么选：可见工具少（几个到几十个）用 `full`，模型可以直接调用；工具很多时用 `search`，把常用工具放进 `alwaysList` 以省掉一轮搜索。
-- `responses.largeResults.mode: artifact` 时注册 `read_artifact`，模型按 `artifact_id`、JSON Pointer 和数组偏移分页读取临时结果。
+- `responses.largeResults.mode: artifact` 时注册 `read_artifact`，模型按 `artifact_id`、JSON Pointer 和偏移分页读取临时结果。读取说明通过 MCP 初始化的 Server `instructions` 下发一次，不再追加到每个业务工具描述中，搜索 `read_artifact` 不会召回无关工具。
 - 工具级的 `aliases`、`keywords`、`contextArgs` 始终生效，不依赖任何开关。
 - `calls.composites` 随配置热加载；`agent` 下其余各项变更需要重启，热加载会提示。
 
@@ -490,8 +490,12 @@ contextArgs:
 完整 JSON 在内联预算内通过 `delivery: "inline"` 返回，`data` 是原生 JSON 值。
 内联预算按序列化后的 `data` 计算。内联响应和 artifact 响应的 JSON 信封受 `agent.responses.maxResponseBytes` 限制，包含响应元数据。默认 1052672 字节（1 MiB + 4 KiB），显式设置的非零值至少为 1024 字节。
 在 artifact 模式下，超出内联预算或转存阈值的完整脱敏结果以 `delivery: "artifact"` 和 `artifact_id` 返回。
+信封还附带 `next_step`（简短读取提示）和 `structure`（结构摘要）：`type` 为根类型，`total` 为根数组长度或纯文本字符数，
+`keys` 为根对象的顶层字段（最多 32 个），`arrays` 列出经对象可达的数组 Pointer 及元素数（按元素数降序，最多 16 个）。
+列表有截断时 `truncated` 为 `true`。两者都受 `maxResponseBytes` 约束，超出时先逐步裁剪摘要列表，再省略。
 完整 JSON 超出策略硬限制、无法检查或无法交付时返回工具错误。
-`read_artifact` 的 `operation` 支持 `read`（默认，读取字段或按条目分页）和 `count`（只返回 JSON Pointer 所选数组的 `total`）。
+`read_artifact` 的 `operation` 支持 `read`（默认，读取字段、按条目分页或按字符分页文本）、`count`（只返回 JSON Pointer 所选数组的 `total`）
+和 `inspect`（返回所选值的 `structure` 摘要）。Pointer 不存在、计数目标不是数组或读取值超出预算时，错误 `hint` 会列出实际存在的数组 Pointer、顶层字段或下一级 Pointer。
 通过以下工具读取临时结果：
 
 ```json
@@ -501,7 +505,9 @@ contextArgs:
 JSON 检查上限为 1 MiB。临时结果有效期为 5 分钟，每条存储记录（含元数据）另有 1 MiB 上限。
 读取时重新检查调用者、会话、策略与目录版本，并用原工具参数走当前完整策略管道；
 授权检查使用占位结果，避免再次调用下游。
-查询的 JSON 信封（含元数据）上限为 6 KiB。数组页会按预算自动缩小，有后续数据时通过 next_offset 返回下一页偏移。单项超出预算时可通过 Pointer 读取条目的子字段。
+查询的 JSON 信封（含元数据）上限为 6 KiB。数组页默认 10 条、最多 100 条，会按预算自动缩小，有后续数据时通过 next_offset 返回下一页偏移。单项超出预算时可通过 Pointer 读取条目的子字段。
+纯文本（根为文本，或所选字段超出预算、显式传入 `offset`/`limit`）按完整 UTF-8 字符分页：未传 `limit` 时在 6 KiB 预算内（含 JSON 转义）尽量填满，传入 `limit` 时作为字符数上限。
+`total` 为总字符数，`next_offset` 为下一页偏移；读取日志尾部可直接使用 `offset = total - N`。
 `storage.mode: sqlite` 时使用有界内存，`postgres` 时存入 Redis；
 Redis 每个会话最多保留八份临时结果。具备分块索引的数组按页读取，计数只读取索引。
 传输层分别用 `airlock.mcp.http.response.bytes` 和 `airlock.mcp.stdio.message.bytes` 记录写出的响应体和消息字节数，包含协议分帧。

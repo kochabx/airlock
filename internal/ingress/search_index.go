@@ -140,9 +140,6 @@ func (s *Server) indexedSearch(ctx context.Context, p broker.Principal, query st
 				hit.InputSchema = schema
 			}
 		}
-		if s.artifactsEnabled() && candidate.entry.composite == nil {
-			hit.Description = strings.TrimSpace(hit.Description + "\n\n" + artifactDeliveryHint)
-		}
 		hit.score = candidate.score
 		hits = append(hits, hit)
 		if len(hits) == limit {

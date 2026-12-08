@@ -2,6 +2,7 @@ package ingress
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -146,6 +147,9 @@ func TestMCPArtifactSessionsOverHTTP(t *testing.T) {
 			if envelope["delivery"] != "artifact" || id == "" {
 				t.Fatalf("missing artifact reference: %v", envelope)
 			}
+			if st, _ := envelope["structure"].(map[string]any); st["type"] != "object" || fmt.Sprint(st["arrays"]) != "[map[count:2 pointer:/items]]" {
+				t.Fatalf("missing structure in reference: %v", envelope)
+			}
 			readOnA.Store(true)
 			list, err := client.ListTools(t.Context(), nil)
 			if err != nil {
@@ -174,6 +178,10 @@ func TestMCPArtifactSessionsOverHTTP(t *testing.T) {
 				{"page", map[string]any{"pointer": "/items", "limit": 1, "operation": "read"}, "next_offset", float64(1)},
 				{"field", map[string]any{"pointer": "/continue"}, "data", "cursor"},
 				{"null field", map[string]any{"pointer": "/empty", "operation": "read"}, "data", nil},
+				{"text page", map[string]any{"pointer": "/items/0", "limit": 100}, "next_offset", float64(100)},
+				{"text tail", map[string]any{"pointer": "/items/0", "offset": 2040}, "data", strings.Repeat("x", 8)},
+				{"inspect", map[string]any{"operation": "inspect"}, "total", float64(0)},
+				{"inspect array", map[string]any{"operation": "inspect", "pointer": "/items"}, "total", float64(2)},
 			} {
 				query.args["artifact_id"] = id
 				got, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: ReadArtifactTool, Arguments: query.args})

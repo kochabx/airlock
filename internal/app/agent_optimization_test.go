@@ -74,13 +74,22 @@ agent:
 		}
 		return result
 	}
-	call("gateway.search_tools", map[string]any{"query": "诊断"})
+	if !strings.Contains(client.InitializeResult().Instructions, "read_artifact") {
+		t.Fatalf("artifact guidance missing from server instructions: %q", client.InitializeResult().Instructions)
+	}
+	found := call("gateway.search_tools", map[string]any{"query": "诊断"})
+	if strings.Contains(text(found), "read_artifact") {
+		t.Fatalf("search results carry artifact guidance: %s", text(found))
+	}
 	tools, err := client.ListTools(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	activated := false
 	for _, tool := range tools.Tools {
+		if tool.Name != "read_artifact" && strings.Contains(tool.Description, "read_artifact") {
+			t.Fatalf("%s description carries artifact guidance: %q", tool.Name, tool.Description)
+		}
 		if tool.Name == "ops.read" {
 			activated = true
 			schema := tool.InputSchema.(map[string]any)
@@ -105,6 +114,9 @@ agent:
 	id, ok := envelope["artifact_id"].(string)
 	if !ok {
 		t.Fatalf("missing artifact: %s", text(result))
+	}
+	if step, _ := envelope["next_step"].(string); !strings.Contains(step, "read_artifact") || envelope["structure"] == nil {
+		t.Fatalf("artifact reference lacks guidance: %s", text(result))
 	}
 	page := call("read_artifact", map[string]any{"artifact_id": id, "operation": "read", "limit": 20})
 	if !strings.Contains(text(page), "ran") {

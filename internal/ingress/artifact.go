@@ -7,9 +7,11 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 	"uuid"
 
 	"github.com/kochabx/airlock/internal/broker"
@@ -23,15 +25,54 @@ import (
 const ReadArtifactTool = "read_artifact"
 
 const (
-	artifactReadOperation  = "read"
-	artifactCountOperation = "count"
+	artifactReadOperation    = "read"
+	artifactCountOperation   = "count"
+	artifactInspectOperation = "inspect"
+	// artifactArrayPageRows caps array pages; text pages are bounded by
+	// queryBudgetBytes alone.
+	artifactArrayPageRows = 100
 )
 
-const artifactDeliveryHint = "If delivery is artifact, call read_artifact in the same MCP session with the returned artifact_id. The default operation is read. If delivery is inline, read data directly."
+// artifactInstructions is sent once per session as server instructions
+// instead of being appended to every tool description.
+const artifactInstructions = `Large tool results may arrive with delivery "artifact" and an artifact_id instead of data. ` +
+	`Read them with read_artifact in the same MCP session, using the pointers and totals listed in the result's structure: ` +
+	`operation "count" returns an array length, "read" pages arrays or text with offset and next_offset, and "inspect" lists the keys and arrays under a pointer. ` +
+	`Results with delivery "inline" carry data directly.`
 
-const readArtifactDescription = `For an array count, set "operation": "count" and point to the array on the first call, for example "pointer": "/items". The returned total counts only the selected array in this artifact. ` +
-	"Use the exact artifact_id from the original call in the same MCP session. For operation \"read\" (the default), select a JSON pointer and page arrays with offset and limit. " +
-	"Pass next_offset as offset to continue reading this artifact. An upstream continue token instead belongs to the original tool and retrieves its next page."
+const readArtifactDescription = `Read a tool result returned with delivery "artifact". Use the exact artifact_id in the same MCP session and a pointer taken from the result's structure (arrays with counts, top-level keys, or total characters for text); "" is the root. ` +
+	`Operation "count" returns only the selected array length in total. "read" (the default) returns the selected value, pages arrays with offset and limit, and pages text by characters. ` +
+	`"inspect" lists the keys and arrays under the pointer. Pass next_offset as offset to continue; for the end of a log, use offset = total - N. ` +
+	"An upstream continue token instead belongs to the original tool and retrieves its next page."
+
+const (
+	artifactNextStepJSON = `Call read_artifact with this artifact_id in the same MCP session. Use a pointer from structure; operation "count" returns an array length, "read" pages with offset and next_offset.`
+	artifactNextStepText = `Call read_artifact with this artifact_id in the same MCP session and pointer "". Text pages by characters; continue with next_offset, or read the end with offset = structure.total - N.`
+)
+
+func artifactStructureSchema() map[string]any {
+	return map[string]any{
+		"type":        "object",
+		"description": "The value's shape: JSON type, length of an array or text, top-level keys and the largest arrays with their pointers.",
+		"properties": map[string]any{
+			"type":  map[string]any{"type": "string", "enum": []string{"object", "array", "string", "number", "boolean", "null"}},
+			"total": map[string]any{"type": "integer", "minimum": 0},
+			"keys":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"arrays": map[string]any{"type": "array", "items": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"pointer": map[string]any{"type": "string"},
+					"count":   map[string]any{"type": "integer", "minimum": 0},
+				},
+				"required":             []string{"pointer", "count"},
+				"additionalProperties": false,
+			}},
+			"truncated": map[string]any{"type": "boolean"},
+		},
+		"required":             []string{"type"},
+		"additionalProperties": false,
+	}
+}
 
 // artifactOutputSchema describes successful results. Tool errors use the
 // MCP error envelope.
@@ -41,7 +82,7 @@ func artifactOutputSchema() map[string]any {
 		"properties": map[string]any{
 			"total": map[string]any{
 				"type": "integer", "minimum": 0,
-				"description": "Array length for counts and array pages, character count for paged text, or 0 for an unpaged value.",
+				"description": "Array length for counts and array pages, character count for paged text, the array or text length for inspect, or 0 for an unpaged value.",
 			},
 			"data": map[string]any{
 				"description": "The selected JSON value, or a page of items or text.",
@@ -52,17 +93,19 @@ func artifactOutputSchema() map[string]any {
 			},
 			"next_offset": map[string]any{
 				"type": "integer", "minimum": 1,
-				"description": "Use as offset to continue reading the same artifact array. Omitted when there is no next page.",
+				"description": "Use as offset to continue reading the same artifact array or text. Omitted when there is no next page.",
 			},
+			"structure": artifactStructureSchema(),
 		},
 		"required":             []string{"total"},
 		"additionalProperties": false,
 		"oneOf": []any{
 			map[string]any{"title": "Array count", "maxProperties": 1},
 			map[string]any{"title": "Read result", "required": []string{"data", "offset"}},
+			map[string]any{"title": "Structure", "required": []string{"structure"}},
 		},
 		"if":   map[string]any{"required": []string{"next_offset"}},
-		"then": map[string]any{"properties": map[string]any{"data": map[string]any{"type": "array"}}},
+		"then": map[string]any{"properties": map[string]any{"data": map[string]any{"type": []string{"array", "string"}}}},
 	}
 }
 
@@ -108,9 +151,17 @@ func (s *Server) artifactVersion() string {
 	}
 	return version + "\x00" + listing + "\x00" + s.settings().version
 }
-func (s *Server) saveArtifact(ctx context.Context, p broker.Principal, tool string, arguments []byte, data any) (string, *broker.Explanation) {
+
+func (s *Server) saveArtifact(
+	ctx context.Context, p broker.Principal, tool string, arguments []byte, data any,
+) (string, artifactStructure, *broker.Explanation) {
+	var structure artifactStructure
 	if p.EphemeralSession || p.SessionID == "" {
-		return "", &broker.Explanation{Code: "artifact_session_required", Message: "Temporary result requires a stable MCP session.", Hint: "Reconnect and have the MCP client return Mcp-Session-Id on later requests, or retry the original query with a smaller page for inline delivery."}
+		return "", structure, &broker.Explanation{
+			Code:    "artifact_session_required",
+			Message: "Temporary result requires a stable MCP session.",
+			Hint:    "Reconnect and have the MCP client return Mcp-Session-Id on later requests, or retry the original query with a smaller page for inline delivery.",
+		}
 	}
 	id := uuid.NewV7().String()
 	a := artifact{
@@ -123,18 +174,32 @@ func (s *Server) saveArtifact(ctx context.Context, p broker.Principal, tool stri
 	}
 	raw, err := json.Marshal(a)
 	if err != nil {
-		return "", &broker.Explanation{Code: "artifact_encoding_failed", Message: "Temporary result could not be encoded.", Hint: "Report the failure to a gateway operator."}
+		return "", structure, &broker.Explanation{
+			Code:    "artifact_encoding_failed",
+			Message: "Temporary result could not be encoded.",
+			Hint:    "Report the failure to a gateway operator.",
+		}
 	}
 	if len(raw) > broker.MaxArtifactBytes {
-		return "", &broker.Explanation{Code: "artifact_too_large", Message: "Temporary result exceeds the storage size limit.", Hint: "Retry the original tool with a smaller limit, narrower filters or fewer output fields."}
+		return "", structure, &broker.Explanation{
+			Code:    "artifact_too_large",
+			Message: "Temporary result exceeds the storage size limit.",
+			Hint:    "Retry the original tool with a smaller limit, narrower filters or fewer output fields.",
+		}
 	}
-	if _, ok := s.sessions().(artifactRangeStore); ok {
-		raw = encodeIndexedArtifact(raw, a)
+	arrays, structure, indexed := indexArtifact(raw)
+	if _, ok := s.sessions().(artifactRangeStore); ok && indexed {
+		raw = encodeIndexedArtifact(raw, a, arrays, structure)
 	}
 	if err := s.sessions().SaveArtifact(ctx, id, a.Owner, raw); err != nil {
-		return "", &broker.Explanation{Code: "artifact_store_unavailable", Message: "Temporary result store is unavailable.", Hint: "Wait for the gateway storage to recover before retrying.", Retryable: true}
+		return "", artifactStructure{}, &broker.Explanation{
+			Code:      "artifact_store_unavailable",
+			Message:   "Temporary result store is unavailable.",
+			Hint:      "Wait for the gateway storage to recover before retrying.",
+			Retryable: true,
+		}
 	}
-	return id, nil
+	return id, structure, nil
 }
 
 func (s *Server) queryArtifact(ctx context.Context, request *mcp.CallToolRequest) *mcp.CallToolResult {
@@ -148,14 +213,15 @@ func (s *Server) queryArtifact(ctx context.Context, request *mcp.CallToolRequest
 	in.Operation = artifactReadOperation
 	if json.Unmarshal(request.Params.Arguments, &in, json.RejectUnknownMembers(true)) != nil ||
 		len(in.ID) > 64 || in.ID == "" || in.Offset < 0 || in.Limit < 0 ||
-		in.Limit > 100 ||
+		in.Limit > queryBudgetBytes ||
 		len(in.Pointer) > 512 {
 		return toolError("invalid artifact query")
 	}
-	if in.Operation != artifactReadOperation && in.Operation != artifactCountOperation {
-		return toolError(`Invalid artifact operation. Use "read" or "count".`)
+	switch in.Operation {
+	case artifactReadOperation, artifactCountOperation, artifactInspectOperation:
+	default:
+		return toolError(`Invalid artifact operation. Use "read", "count" or "inspect".`)
 	}
-	count := in.Operation == artifactCountOperation
 	p := s.sessionPrincipal(request)
 	if p.SessionID == "" && request.Session != nil {
 		p.SessionID = request.Session.ID()
@@ -176,13 +242,18 @@ func (s *Server) queryArtifact(ctx context.Context, request *mcp.CallToolRequest
 			return explainedError(broker.Explain(call, err))
 		}
 	}
-	limit := in.Limit
+	if in.Operation == artifactInspectOperation && in.Pointer == "" && index.Structure != nil {
+		return artifactInspectResult(*index.Structure)
+	}
+	// Arrays page at most artifactArrayPageRows items; a larger limit only
+	// widens text pages.
+	limit := min(in.Limit, artifactArrayPageRows)
 	if limit == 0 {
 		limit = 10
 	}
-	if indexed, ok := index.Arrays[in.Pointer]; ok {
-		if count {
-			return artifactReadResult(map[string]any{"total": indexed.Count})
+	if indexed, ok := index.Arrays[in.Pointer]; ok && in.Operation != artifactInspectOperation {
+		if in.Operation == artifactCountOperation {
+			return artifactReadResult(map[string]any{"total": indexed.Count}, "")
 		}
 		rows, err := indexed.read(ctx, store.(artifactRangeStore), in.ID, owner, base, in.Offset, limit)
 		if err != nil {
@@ -196,34 +267,184 @@ func (s *Server) queryArtifact(ctx context.Context, request *mcp.CallToolRequest
 			return unavailableArtifact()
 		}
 	}
+	// structure lists the available pointers in recovery hints.
+	structure := func() artifactStructure {
+		if index.Structure != nil {
+			return *index.Structure
+		}
+		st, _ := artifactStructureOf(a.Data)
+		return st
+	}
 	data, err := pointer(a.Data, in.Pointer)
 	if err != nil {
-		return artifactToolError(broker.Explanation{Code: "artifact_invalid_pointer", Message: "Artifact pointer is unavailable.", Hint: "Use a JSON Pointer that exists in the saved result, such as /items for a list containing items."})
+		return artifactToolError(broker.Explanation{
+			Code:    "artifact_invalid_pointer",
+			Message: "Artifact pointer is unavailable.",
+			Hint:    "Use a JSON Pointer that exists in the saved result." + structure().hint(),
+		})
 	}
-	if count {
+	switch in.Operation {
+	case artifactInspectOperation:
+		st, ok := artifactStructureOf(data)
+		if !ok {
+			return toolError("artifact structure could not be read")
+		}
+		for i := range st.Arrays {
+			st.Arrays[i].Pointer = in.Pointer + st.Arrays[i].Pointer
+		}
+		return artifactInspectResult(st)
+	case artifactCountOperation:
 		rows, ok := data.([]any)
 		if !ok {
-			return artifactToolError(broker.Explanation{Code: "artifact_count_requires_array", Message: "The count operation requires an array.", Hint: "Point to an array such as /items, or use the read operation."})
+			return artifactToolError(broker.Explanation{
+				Code:    "artifact_count_requires_array",
+				Message: "The count operation requires an array.",
+				Hint:    "Point to an array, or use the read operation." + structure().hint(),
+			})
 		}
-		return artifactReadResult(map[string]any{"total": len(rows)})
+		return artifactReadResult(map[string]any{"total": len(rows)}, "")
 	}
-	total := 0
-	if text, ok := data.(string); ok && (in.Pointer == "" || in.Offset > 0 || in.Limit > 0) {
-		runes := []rune(text)
-		total = len(runes)
-		limit := in.Limit
-		if limit == 0 {
-			limit = 100
+	if text, ok := data.(string); ok {
+		// A short string field, such as a continue token, stays unpaged.
+		if in.Pointer != "" && in.Offset == 0 && in.Limit == 0 {
+			if result := artifactReadResult(map[string]any{"data": text, "total": 0, "offset": 0}, ""); !result.IsError {
+				return result
+			}
 		}
-		start := min(in.Offset, total)
-		data = string(runes[start:min(start+limit, total)])
+		return artifactTextResult(text, in.Offset, in.Limit)
 	}
 	if rows, ok := data.([]any); ok {
-		total = len(rows)
+		total := len(rows)
 		start := min(in.Offset, total)
 		return artifactArrayResult(rows[start:min(start+limit, total)], total, in.Offset, in.Pointer)
 	}
-	return artifactReadResult(map[string]any{"data": data, "total": total, "offset": in.Offset})
+	hint := childPointerHint(data, in.Pointer)
+	if in.Pointer == "" {
+		hint += structure().hint()
+	}
+	return artifactReadResult(map[string]any{"data": data, "total": 0, "offset": in.Offset}, hint)
+}
+
+// childPointerHint lists the members of an object for a narrower read.
+func childPointerHint(data any, path string) string {
+	object, ok := data.(map[string]any)
+	if !ok || len(object) == 0 {
+		return ""
+	}
+	keys := slices.Sorted(maps.Keys(object))
+	var b strings.Builder
+	b.WriteString(" Pointers below this one:")
+	for i, key := range keys {
+		if i == 24 {
+			fmt.Fprintf(&b, " and %d more", len(keys)-i)
+			break
+		}
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		child := path + "/" + strings.ReplaceAll(strings.ReplaceAll(key, "~", "~0"), "/", "~1")
+		switch value := object[key].(type) {
+		case []any:
+			fmt.Fprintf(&b, " %q (array, %d items)", child, len(value))
+		case map[string]any:
+			fmt.Fprintf(&b, " %q (object)", child)
+		case string:
+			fmt.Fprintf(&b, " %q (text)", child)
+		default:
+			fmt.Fprintf(&b, " %q", child)
+		}
+	}
+	b.WriteByte('.')
+	return b.String()
+}
+
+// artifactTextResult pages text by whole characters. Without a limit the
+// page grows to the query budget, including JSON escaping.
+func artifactTextResult(text string, offset, limit int) *mcp.CallToolResult {
+	total := utf8.RuneCountInString(text)
+	start := min(offset, total)
+	rest := text
+	for range start {
+		_, size := utf8.DecodeRuneInString(rest)
+		rest = rest[size:]
+	}
+	// Every character takes at least one byte, so the budget bounds the page.
+	runes := min(total-start, queryBudgetBytes)
+	if limit > 0 {
+		runes = min(runes, limit)
+	}
+	// ends[n] is the byte length of the first n characters.
+	ends := make([]int, 0, runes+1)
+	for i := range rest {
+		if len(ends) == runes+1 {
+			break
+		}
+		ends = append(ends, i)
+	}
+	if len(ends) == runes {
+		ends = append(ends, len(rest))
+	}
+	response := map[string]any{"total": total, "offset": offset}
+	encode := func(n int) ([]byte, error) {
+		response["data"] = rest[:ends[n]]
+		if start+n < total {
+			response["next_offset"] = start + n
+		} else {
+			delete(response, "next_offset")
+		}
+		return json.Marshal(response)
+	}
+	raw, err := encode(runes)
+	if err != nil {
+		return toolError("artifact response could not be encoded")
+	}
+	if len(raw) <= queryBudgetBytes {
+		return encodedToolResult(response, raw)
+	}
+	// Proper prefixes all carry next_offset, so their size grows with n.
+	fits := sort.Search(runes, func(i int) bool {
+		candidate, err := encode(i + 1)
+		return err != nil || len(candidate) > queryBudgetBytes
+	})
+	if fits > 0 {
+		if raw, err := encode(fits); err == nil {
+			return encodedToolResult(response, raw)
+		}
+	}
+	return artifactToolError(broker.Explanation{
+		Code:    "artifact_read_too_large",
+		Message: "Artifact text page exceeds the query budget.",
+		Hint:    "Read a narrower JSON Pointer.",
+	})
+}
+
+func artifactInspectResult(st artifactStructure) *mcp.CallToolResult {
+	response := map[string]any{"total": st.Total}
+	raw, ok := fitStructure(st, func(st artifactStructure) ([]byte, bool) {
+		response["structure"] = st
+		raw, err := json.Marshal(response)
+		return raw, err == nil && len(raw) <= queryBudgetBytes
+	})
+	if !ok {
+		return toolError("artifact structure exceeds the query budget")
+	}
+	return encodedToolResult(response, raw)
+}
+
+// fitStructure halves the key and array lists until encode accepts the
+// summary, ending with the type and total alone.
+func fitStructure(st artifactStructure, encode func(artifactStructure) ([]byte, bool)) ([]byte, bool) {
+	for {
+		if raw, ok := encode(st); ok {
+			return raw, true
+		}
+		if len(st.Keys) == 0 && len(st.Arrays) == 0 {
+			return nil, false
+		}
+		st.Keys = st.Keys[:len(st.Keys)/2]
+		st.Arrays = st.Arrays[:len(st.Arrays)/2]
+		st.Truncated = true
+	}
 }
 
 func artifactArrayResult(rows []any, total, offset int, path string) *mcp.CallToolResult {
@@ -257,16 +478,26 @@ func artifactArrayResult(rows []any, total, offset int, path string) *mcp.CallTo
 			return encodedToolResult(response, raw)
 		}
 	}
-	return artifactToolError(broker.Explanation{Code: "artifact_read_too_large", Message: "One array item exceeds the query budget.", Hint: fmt.Sprintf("Select a field under JSON Pointer %q.", fmt.Sprintf("%s/%d", path, offset))})
+	return artifactToolError(broker.Explanation{
+		Code:    "artifact_read_too_large",
+		Message: "One array item exceeds the query budget.",
+		Hint:    fmt.Sprintf("Select a field under JSON Pointer %q.", fmt.Sprintf("%s/%d", path, offset)),
+	})
 }
 
-func artifactReadResult(response map[string]any) *mcp.CallToolResult {
+// artifactReadResult enforces the query budget; hint lists narrower
+// pointers when the value is too large.
+func artifactReadResult(response map[string]any, hint string) *mcp.CallToolResult {
 	raw, err := json.Marshal(response)
 	if err != nil {
 		return toolError("artifact response could not be encoded")
 	}
 	if len(raw) > queryBudgetBytes {
-		return artifactToolError(broker.Explanation{Code: "artifact_read_too_large", Message: "Artifact read exceeds the query budget.", Hint: "Select a narrower JSON Pointer or a smaller limit."})
+		return artifactToolError(broker.Explanation{
+			Code:    "artifact_read_too_large",
+			Message: "Artifact read exceeds the query budget.",
+			Hint:    "Select a narrower JSON Pointer or a smaller limit." + hint,
+		})
 	}
 	return encodedToolResult(response, raw)
 }
@@ -361,12 +592,35 @@ func (s *Server) shapeResult(ctx context.Context, request *mcp.CallToolRequest, 
 	if encoded, err := json.Marshal(out); err != nil || len(encoded) > responseBudget {
 		return toolError("artifact reference exceeds response budget")
 	}
-	id, failure := s.saveArtifact(ctx, p, name, arguments, value)
+	id, structure, failure := s.saveArtifact(ctx, p, name, arguments, value)
 	if failure != nil {
 		return artifactToolError(*failure)
 	}
 	out["artifact_id"] = id
 	encoded, _ := json.Marshal(out)
+	// Guidance is optional: each part is added only while the reference
+	// stays within the response budget.
+	out["next_step"] = artifactNextStepJSON
+	if structure.Type == "string" {
+		out["next_step"] = artifactNextStepText
+	}
+	if raw, err := json.Marshal(out); err == nil && len(raw) <= responseBudget {
+		encoded = raw
+	} else {
+		delete(out, "next_step")
+	}
+	if structure.Type != "" {
+		raw, ok := fitStructure(structure, func(st artifactStructure) ([]byte, bool) {
+			out["structure"] = st
+			raw, err := json.Marshal(out)
+			return raw, err == nil && len(raw) <= responseBudget
+		})
+		if ok {
+			encoded = raw
+		} else {
+			delete(out, "structure")
+		}
+	}
 	outputBytes.Record(ctx, int64(len(encoded)), metric.WithAttributes(attribute.String("phase", "returned")))
 	return encodedToolResult(out, encoded)
 }

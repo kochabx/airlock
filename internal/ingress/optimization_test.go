@@ -5,10 +5,12 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/kochabx/airlock/internal/broker"
@@ -154,11 +156,11 @@ func TestArtifactReadBudgetIncludesMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	response["data"] = strings.Repeat("x", queryBudgetBytes-len(empty))
-	if result := artifactReadResult(response); result.IsError {
+	if result := artifactReadResult(response, ""); result.IsError {
 		t.Fatal("response at the exact budget was rejected")
 	}
 	response["data"] = response["data"].(string) + "x"
-	if result := artifactReadResult(response); !result.IsError {
+	if result := artifactReadResult(response, ""); !result.IsError {
 		t.Fatal("response exceeding the budget by one byte was accepted")
 	}
 }
@@ -199,7 +201,7 @@ func TestArtifactRedisSharingExpiryAndReauthorization(t *testing.T) {
 	for i := range rows {
 		rows[i] = i
 	}
-	id, failure := a.saveArtifact(t.Context(), p, "k8s.read", []byte("{}"), rows)
+	id, _, failure := a.saveArtifact(t.Context(), p, "k8s.read", []byte("{}"), rows)
 	if failure != nil {
 		t.Fatal(failure)
 	}
@@ -230,7 +232,7 @@ func TestIndexedArtifactPaging(t *testing.T) {
 		rows[i] = map[string]any{"id": i, "text": strings.Repeat("x", 2000)}
 	}
 	rows[39] = map[string]any{"id": 39, "text": strings.Repeat("x", 7000)}
-	id, failure := s.saveArtifact(t.Context(), principal, "k8s.read", []byte("{}"), map[string]any{"a/b": rows})
+	id, _, failure := s.saveArtifact(t.Context(), principal, "k8s.read", []byte("{}"), map[string]any{"a/b": rows})
 	if failure != nil {
 		t.Fatal(failure)
 	}
@@ -310,7 +312,7 @@ func BenchmarkArtifactDelivery(b *testing.B) {
 	if err := s.sessions().SaveArtifact(b.Context(), "legacy", owner, legacy); err != nil {
 		b.Fatal(err)
 	}
-	indexed, failure := s.saveArtifact(b.Context(), p, "k8s.read", []byte("{}"), result.SanitizedJSON.Encoded)
+	indexed, _, failure := s.saveArtifact(b.Context(), p, "k8s.read", []byte("{}"), result.SanitizedJSON.Encoded)
 	if failure != nil {
 		b.Fatal(failure)
 	}
@@ -417,5 +419,238 @@ func TestArtifactDeliveryErrorsGuideRecovery(t *testing.T) {
 				t.Fatalf("missing hint in text fallback: %+v", result)
 			}
 		})
+	}
+}
+
+func artifactQuery(t *testing.T, s *Server, args map[string]any) *mcp.CallToolResult {
+	t.Helper()
+	raw, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.queryArtifact(t.Context(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: ReadArtifactTool, Arguments: raw}})
+}
+
+func spillJSON(t *testing.T, s *Server, value any) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "k8s.read", Arguments: []byte("{}")}}
+	result := s.shapeResult(t.Context(), request, "k8s.read", &broker.Result{Data: map[string]any{"kind": "untrusted_tool_output", "data": string(raw)}})
+	ref, _ := result.StructuredContent.(map[string]any)
+	if result.IsError || ref["delivery"] != "artifact" {
+		t.Fatalf("expected an artifact reference: %v", result.Content)
+	}
+	return ref
+}
+
+func errorHint(t *testing.T, result *mcp.CallToolResult, code string) string {
+	t.Helper()
+	data, _ := result.StructuredContent.(map[string]any)
+	if !result.IsError || data["error"] != code {
+		t.Fatalf("want error %s, got %v", code, result.Content)
+	}
+	hint, _ := data["hint"].(string)
+	return hint
+}
+
+func TestArtifactHeterogeneousJSONGuidance(t *testing.T) {
+	c := catalog(t)
+	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", SessionID: "stable"}, false, nil)
+	s.ConfigureOptimization(OptimizationSettings{Artifacts: true, ArtifactThreshold: 1024})
+	pods := make([]any, 40)
+	for i := range pods {
+		pods[i] = map[string]any{"name": fmt.Sprintf("pod-%d", i), "spec": strings.Repeat("s", 200)}
+	}
+	ref := spillJSON(t, s, map[string]any{
+		"pods": pods,
+		"data": map[string]any{"rows": []any{1, 2, 3}, "deep": map[string]any{"events": []any{"a", "b"}}},
+		"meta": map[string]any{"name": "cluster"},
+	})
+	st, ok := ref["structure"].(artifactStructure)
+	if !ok || st.Type != "object" || !slices.Equal(st.Keys, []string{"data", "meta", "pods"}) {
+		t.Fatalf("structure = %+v", ref["structure"])
+	}
+	wantArrays := []artifactArrayRef{{"/pods", 40}, {"/data/rows", 3}, {"/data/deep/events", 2}}
+	if !slices.Equal(st.Arrays, wantArrays) {
+		t.Fatalf("arrays = %+v, want %+v", st.Arrays, wantArrays)
+	}
+	id := ref["artifact_id"]
+
+	if got := artifactQuery(t, s, map[string]any{"artifact_id": id, "pointer": "/data/rows", "operation": "count"}); got.IsError || got.StructuredContent.(map[string]any)["total"] != 3 {
+		t.Fatalf("small array count: %v", got.Content)
+	}
+	if got := artifactQuery(t, s, map[string]any{"artifact_id": id, "pointer": "/data/deep/events"}); got.IsError || len(got.StructuredContent.(map[string]any)["data"].([]any)) != 2 {
+		t.Fatalf("nested array read: %v", got.Content)
+	}
+	// A guessed /items lists the real pointers.
+	hint := errorHint(t, artifactQuery(t, s, map[string]any{"artifact_id": id, "pointer": "/items", "operation": "count"}), "artifact_invalid_pointer")
+	for _, want := range []string{`"/pods" (40 items)`, `"/data/rows" (3 items)`, `"meta"`} {
+		if !strings.Contains(hint, want) {
+			t.Fatalf("invalid pointer hint lacks %s: %s", want, hint)
+		}
+	}
+	hint = errorHint(t, artifactQuery(t, s, map[string]any{"artifact_id": id, "pointer": "/meta", "operation": "count"}), "artifact_count_requires_array")
+	if !strings.Contains(hint, `"/pods"`) {
+		t.Fatalf("count hint lacks arrays: %s", hint)
+	}
+	// Reading the oversized root names narrower pointers.
+	hint = errorHint(t, artifactQuery(t, s, map[string]any{"artifact_id": id}), "artifact_read_too_large")
+	if !strings.Contains(hint, `"/pods" (array, 40 items)`) || !strings.Contains(hint, `"/data" (object)`) {
+		t.Fatalf("root hint lacks child pointers: %s", hint)
+	}
+	inspect := artifactQuery(t, s, map[string]any{"artifact_id": id, "operation": "inspect", "pointer": "/data"})
+	if inspect.IsError {
+		t.Fatal(inspect.Content)
+	}
+	sub := inspect.StructuredContent.(map[string]any)["structure"].(artifactStructure)
+	if sub.Type != "object" || !slices.Equal(sub.Keys, []string{"deep", "rows"}) || sub.Arrays[0] != (artifactArrayRef{"/data/rows", 3}) {
+		t.Fatalf("inspect /data = %+v", sub)
+	}
+	root := artifactQuery(t, s, map[string]any{"artifact_id": id, "operation": "inspect"})
+	if root.IsError || root.StructuredContent.(map[string]any)["structure"].(artifactStructure).Arrays[0].Pointer != "/pods" {
+		t.Fatalf("inspect root: %v", root.Content)
+	}
+
+	// A top-level array is addressed with the empty pointer.
+	rows := make([]any, 20)
+	for i := range rows {
+		rows[i] = strings.Repeat("r", 100)
+	}
+	ref = spillJSON(t, s, rows)
+	if st := ref["structure"].(artifactStructure); st.Type != "array" || st.Total != 20 || st.Arrays[0] != (artifactArrayRef{"", 20}) {
+		t.Fatalf("top-level array structure = %+v", st)
+	}
+	if got := artifactQuery(t, s, map[string]any{"artifact_id": ref["artifact_id"], "pointer": "", "operation": "count"}); got.IsError || got.StructuredContent.(map[string]any)["total"] != 20 {
+		t.Fatalf("top-level count: %v", got.Content)
+	}
+	// Array pages stay capped at 100 items even with a text-sized limit.
+	if got := artifactQuery(t, s, map[string]any{"artifact_id": ref["artifact_id"], "limit": 500}); got.IsError || len(got.StructuredContent.(map[string]any)["data"].([]any)) != 20 {
+		t.Fatalf("large limit on an array: %v", got.Content)
+	}
+}
+
+func TestArtifactLegacyPointerHint(t *testing.T) {
+	c := catalog(t)
+	p := broker.Principal{Subject: "reader", SessionID: "stable"}
+	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, p, false, nil)
+	owner := artifactOwner(p)
+	legacy, err := json.Marshal(artifact{Owner: owner, Version: s.artifactVersion(), Tool: "k8s.read", Data: map[string]any{"pods": []any{1, 2}}, Expires: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.sessions().SaveArtifact(t.Context(), "legacy", owner, legacy); err != nil {
+		t.Fatal(err)
+	}
+	hint := errorHint(t, artifactQuery(t, s, map[string]any{"artifact_id": "legacy", "pointer": "/items"}), "artifact_invalid_pointer")
+	if !strings.Contains(hint, `"/pods" (2 items)`) {
+		t.Fatalf("legacy hint: %s", hint)
+	}
+	if got := artifactQuery(t, s, map[string]any{"artifact_id": "legacy", "operation": "inspect"}); got.IsError {
+		t.Fatalf("legacy inspect: %v", got.Content)
+	}
+}
+
+func TestArtifactReferenceStructureFitsBudget(t *testing.T) {
+	c := catalog(t)
+	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", SessionID: "stable"}, false, nil)
+	s.ConfigureOptimization(OptimizationSettings{Artifacts: true, ArtifactThreshold: 1024, MaxResponseBytes: 1024})
+	value := map[string]any{}
+	for i := range 40 {
+		value[fmt.Sprintf("%060d", i)] = []any{strings.Repeat("v", 100)}
+	}
+	raw, _ := json.Marshal(value)
+	request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "k8s.read", Arguments: []byte("{}")}}
+	result := s.shapeResult(t.Context(), request, "k8s.read", &broker.Result{Data: map[string]any{"kind": "untrusted_tool_output", "data": string(raw)}})
+	text := result.Content[0].(*mcp.TextContent).Text
+	if result.IsError || len(text) > 1024 {
+		t.Fatalf("reference over budget (%d bytes): %s", len(text), text)
+	}
+	st, ok := result.StructuredContent.(map[string]any)["structure"].(artifactStructure)
+	if !ok || !st.Truncated || len(st.Keys) >= 32 {
+		t.Fatalf("structure not trimmed: %+v", st)
+	}
+}
+
+func TestArtifactTextPaging(t *testing.T) {
+	c := catalog(t)
+	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", SessionID: "stable"}, false, nil)
+	s.ConfigureOptimization(OptimizationSettings{Artifacts: true, ArtifactThreshold: 1024})
+	var english, chinese strings.Builder
+	for i := range 400 {
+		fmt.Fprintf(&english, "%04d level=info msg=\"pod \\\"web\\\" ready\"\t<ok>\n", i)
+		fmt.Fprintf(&chinese, "%04d 容器日志：服务已就绪 ✅\n", i)
+	}
+	for name, log := range map[string]string{"english": english.String(), "chinese": chinese.String()} {
+		t.Run(name, func(t *testing.T) {
+			request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "k8s.read", Arguments: []byte("{}")}}
+			result := s.shapeResult(t.Context(), request, "k8s.read", &broker.Result{Data: map[string]any{"kind": "untrusted_tool_output", "data": log}})
+			ref := result.StructuredContent.(map[string]any)
+			total := utf8.RuneCountInString(log)
+			if st, ok := ref["structure"].(artifactStructure); ref["delivery"] != "artifact" || !ok || st.Type != "string" || st.Total != total {
+				t.Fatalf("text reference = %v", ref)
+			}
+			id := ref["artifact_id"]
+			var got strings.Builder
+			pages := 0
+			for offset := 0; ; pages++ {
+				page := artifactQuery(t, s, map[string]any{"artifact_id": id, "offset": offset})
+				if page.IsError {
+					t.Fatal(page.Content)
+				}
+				if n := len(page.Content[0].(*mcp.TextContent).Text); n > queryBudgetBytes {
+					t.Fatalf("page of %d bytes exceeds the budget", n)
+				}
+				out := page.StructuredContent.(map[string]any)
+				text := out["data"].(string)
+				if !utf8.ValidString(text) || out["total"] != total {
+					t.Fatalf("invalid page at %d: total=%v", offset, out["total"])
+				}
+				got.WriteString(text)
+				next, ok := out["next_offset"].(int)
+				if !ok {
+					break
+				}
+				if next != offset+utf8.RuneCountInString(text) {
+					t.Fatalf("next_offset %d after %d characters from %d", next, utf8.RuneCountInString(text), offset)
+				}
+				offset = next
+			}
+			if got.String() != log {
+				t.Fatal("pages do not reassemble the log")
+			}
+			// Pages fill the budget, not 100 characters.
+			if pages > len(log)/(queryBudgetBytes/2)+1 {
+				t.Fatalf("%d pages for %d bytes", pages, len(log))
+			}
+			tail := artifactQuery(t, s, map[string]any{"artifact_id": id, "offset": total - 30})
+			out := tail.StructuredContent.(map[string]any)
+			if want := string([]rune(log)[total-30:]); tail.IsError || out["data"] != want || out["next_offset"] != nil {
+				t.Fatalf("tail read = %v", out)
+			}
+			limited := artifactQuery(t, s, map[string]any{"artifact_id": id, "limit": 50}).StructuredContent.(map[string]any)
+			if utf8.RuneCountInString(limited["data"].(string)) != 50 || limited["next_offset"] != 50 {
+				t.Fatalf("limited read = %v", limited)
+			}
+			past := artifactQuery(t, s, map[string]any{"artifact_id": id, "offset": total + 5}).StructuredContent.(map[string]any)
+			if past["data"] != "" || past["next_offset"] != nil {
+				t.Fatalf("read past the end = %v", past)
+			}
+		})
+	}
+}
+
+func TestArtifactLongStringFieldPages(t *testing.T) {
+	c := catalog(t)
+	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", SessionID: "stable"}, false, nil)
+	s.ConfigureOptimization(OptimizationSettings{Artifacts: true, ArtifactThreshold: 1024})
+	logs := strings.Repeat("日志行\n", 4000)
+	ref := spillJSON(t, s, map[string]any{"logs": logs})
+	page := artifactQuery(t, s, map[string]any{"artifact_id": ref["artifact_id"], "pointer": "/logs"})
+	out := page.StructuredContent.(map[string]any)
+	if page.IsError || out["total"] != utf8.RuneCountInString(logs) || out["next_offset"] == nil {
+		t.Fatalf("long field should page: %v", page.Content)
 	}
 }
