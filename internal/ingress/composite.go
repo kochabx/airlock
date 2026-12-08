@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -250,23 +249,24 @@ func (s *Server) runCompositeStep(
 }
 
 func normalizeStepResult(result *mcp.CallToolResult) any {
-	data := result.StructuredContent
-	if data == nil {
-		data = result.Content
+	if result.StructuredContent != nil {
+		var data any
+		encoded, _ := json.Marshal(result.StructuredContent)
+		_ = json.Unmarshal(encoded, &data)
+		return data
 	}
-	encoded, _ := json.Marshal(data)
-	_ = json.Unmarshal(encoded, &data)
-	if envelope, ok := data.(map[string]any); ok && envelope["kind"] == "untrusted_tool_output" {
-		if text, ok := envelope["data"].(string); ok {
+	if len(result.Content) >= 1 {
+		if tc, ok := result.Content[0].(*mcp.TextContent); ok {
 			var parsed any
-			if json.Unmarshal([]byte(text), &parsed) == nil {
-				copied := map[string]any{}
-				maps.Copy(copied, envelope)
-				copied["data"] = parsed
-				return copied
+			if json.Unmarshal([]byte(tc.Text), &parsed) == nil {
+				return parsed
 			}
+			return tc.Text
 		}
 	}
+	var data any
+	encoded, _ := json.Marshal(result.Content)
+	_ = json.Unmarshal(encoded, &data)
 	return data
 }
 

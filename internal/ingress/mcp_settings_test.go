@@ -64,7 +64,10 @@ func bigResult(t *testing.T, bytes int) *broker.Result {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &broker.Result{Data: map[string]any{"kind": "untrusted_tool_output", "data": string(raw)}}
+	return &broker.Result{
+		Text:     string(raw),
+		Metadata: map[string]any{"kind": "untrusted_tool_output"},
+	}
 }
 
 // TestLargeResultModes: inline mode returns big results unchanged and has
@@ -73,7 +76,8 @@ func TestLargeResultModes(t *testing.T) {
 	c := catalog(t)
 	request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "k8s.read", Arguments: []byte("{}")}}
 	spilled := func(r *mcp.CallToolResult) bool {
-		return r.StructuredContent.(map[string]any)["delivery"] == "artifact"
+		meta, _ := r.Meta["airlock"].(map[string]any)
+		return meta["delivery"] == "artifact"
 	}
 
 	inline := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", SessionID: "s"}, false, nil)

@@ -62,7 +62,7 @@ const (
 )
 
 // DefaultLargeResultBytes is the default artifact threshold.
-const DefaultLargeResultBytes = 6 << 10
+const DefaultLargeResultBytes = 32 << 10
 
 // LargeResults in artifact mode replaces a result above ThresholdBytes with
 // a reference readable through read_artifact.

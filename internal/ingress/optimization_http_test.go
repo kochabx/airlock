@@ -103,9 +103,10 @@ func TestMCPArtifactSessionsOverHTTP(t *testing.T) {
 			c := catalog(t)
 			newHandler := func(store broker.SessionStore) http.Handler {
 				pipeline := broker.NewPipeline(func(context.Context, *broker.Call) (*broker.Result, error) {
-					return &broker.Result{Data: map[string]any{
-						"kind": "untrusted_tool_output", "data": `{"items":["` + strings.Repeat("x", 2048) + `","second"],"continue":"cursor","empty":null}`,
-					}}, nil
+					return &broker.Result{
+						Text:     `{"items":["` + strings.Repeat("x", 2048) + `","second"],"continue":"cursor","empty":null}`,
+						Metadata: map[string]any{"kind": "untrusted_tool_output"},
+					}, nil
 				}, exports.Middleware(func(context.Context) exports.View { return c }))
 				s := NewServer(pipeline, func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
 				s.Sessions = store
@@ -144,8 +145,9 @@ func TestMCPArtifactSessionsOverHTTP(t *testing.T) {
 			}
 			envelope := result.StructuredContent.(map[string]any)
 			id, _ := envelope["artifact_id"].(string)
-			if envelope["delivery"] != "artifact" || id == "" {
-				t.Fatalf("missing artifact reference: %v", envelope)
+			meta, _ := result.Meta["airlock"].(map[string]any)
+			if meta["delivery"] != "artifact" || id == "" {
+				t.Fatalf("missing artifact reference: meta=%v body=%v", result.Meta, envelope)
 			}
 			if st, _ := envelope["structure"].(map[string]any); st["type"] != "object" || fmt.Sprint(st["arrays"]) != "[map[count:2 pointer:/items]]" {
 				t.Fatalf("missing structure in reference: %v", envelope)

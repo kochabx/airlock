@@ -23,8 +23,10 @@ func TestLoopGuardEndToEnd(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if code, ok := result.StructuredContent.(map[string]any)["error"].(string); ok {
-			return code
+		if m, ok := result.StructuredContent.(map[string]any); ok {
+			if code, ok := m["error"].(string); ok {
+				return code
+			}
 		}
 		return text(result)
 	}
@@ -64,8 +66,10 @@ func TestLoopGuardStopsRepeatedInvalidArguments(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if code, ok := result.StructuredContent.(map[string]any)["error"].(string); ok {
-			return code
+		if m, ok := result.StructuredContent.(map[string]any); ok {
+			if code, ok := m["error"].(string); ok {
+				return code
+			}
 		}
 		return text(result)
 	}

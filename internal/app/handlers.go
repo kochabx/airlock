@@ -214,9 +214,7 @@ func (gw *Gateway) dryRun(ctx context.Context, call *broker.Call) (string, error
 	if err != nil {
 		return "", err
 	}
-	data, _ := result.Data.(map[string]any)
-	text, _ := data["data"].(string)
-	return text, nil
+	return result.Text, nil
 }
 
 // status asks the connector that ran a plan how its execution ended.

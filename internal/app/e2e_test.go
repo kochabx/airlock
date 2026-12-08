@@ -148,8 +148,11 @@ func TestShellGuardrailsEndToEnd(t *testing.T) {
 		}
 	}
 	ok := call("uptime", "web-prod")
-	if out := text(ok); strings.Contains(out, "hunter2") || !strings.Contains(out, "untrusted_tool_output") {
-		t.Fatalf("egress not applied: %s", out)
+	if out := text(ok); strings.Contains(out, "hunter2") {
+		t.Fatalf("egress leaked secret: %s", out)
+	}
+	if meta, _ := ok.Meta["airlock"].(map[string]any); meta["kind"] != "untrusted_tool_output" {
+		t.Fatalf("egress metadata missing: %+v", ok.Meta)
 	}
 	if strings.Contains(auditLog(), "rm -rf") {
 		t.Fatal("audit log contains raw arguments")

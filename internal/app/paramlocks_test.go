@@ -62,11 +62,11 @@ func TestParamLocksEndToEnd(t *testing.T) {
 	if r := call("ops.strict", map[string]any{"namespace": "kube-system", "pod": "x"}); !r.IsError || !strings.Contains(auditLog(), `"reason":"param_locked"`) || strings.Contains(text(r), "ran ") {
 		t.Fatalf("reject mode reached the upstream: %s", text(r))
 	}
-	if r := call("ops.strict", map[string]any{"pod": "x"}); r.IsError || !strings.Contains(text(r), `\"namespace\":\"orders\"`) {
+	if r := call("ops.strict", map[string]any{"pod": "x"}); r.IsError || !strings.Contains(text(r), `"namespace":"orders"`) {
 		t.Fatalf("omitted locked argument not filled in: %s", text(r))
 	}
 	r := call("ops.forced", map[string]any{"namespace": "kube-system", "pod": "x"})
-	if r.IsError || !strings.Contains(text(r), `\"namespace\":\"orders\"`) || strings.Contains(text(r), "kube-system") {
+	if r.IsError || !strings.Contains(text(r), `"namespace":"orders"`) || strings.Contains(text(r), "kube-system") {
 		t.Fatalf("override mode did not overwrite: %s", text(r))
 	}
 	if !strings.Contains(auditLog(), `"tool":"ops.forced"`) || strings.Contains(auditLog(), "kube-system") {

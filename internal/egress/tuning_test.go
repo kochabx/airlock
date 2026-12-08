@@ -89,17 +89,17 @@ func TestCustomRulesAndAllowKeys(t *testing.T) {
 
 func TestSlimEnvelope(t *testing.T) {
 	call := &broker.Call{TraceID: "019a-trace", Binding: broker.BindingMeta{Name: "k8s.logs"}}
-	envelope := process(t, Processor{}, call, &broker.Result{Content: []string{"all good"}}).Data.(map[string]any)
+	meta := process(t, Processor{}, call, &broker.Result{Content: []string{"all good"}}).Metadata
 	keys := []string{}
-	for k := range envelope {
+	for k := range meta {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
-	if !slices.Equal(keys, []string{"data", "kind", "tool", "traceId"}) || envelope["traceId"] != "019a-trace" || call.EstimatedTokens != 2 {
-		t.Fatalf("envelope not minimal: %v (tokens %d)", envelope, call.EstimatedTokens)
+	if !slices.Equal(keys, []string{"kind", "tool", "traceId"}) || meta["traceId"] != "019a-trace" || call.EstimatedTokens != 2 {
+		t.Fatalf("metadata not minimal: %v (tokens %d)", meta, call.EstimatedTokens)
 	}
-	envelope = process(t, Processor{Limits: func(context.Context, string, string) Limits { return Limits{MaxLines: 2} }}, call, &broker.Result{Content: []string{"password=hunter2\na\nb\nc\nd"}}).Data.(map[string]any)
-	if n, _ := envelope["redactionsApplied"].(int); n < 1 || envelope["truncated"] != true {
-		t.Fatalf("counters missing when they matter: %v", envelope)
+	meta = process(t, Processor{Limits: func(context.Context, string, string) Limits { return Limits{MaxLines: 2} }}, call, &broker.Result{Content: []string{"password=hunter2\na\nb\nc\nd"}}).Metadata
+	if n, _ := meta["redactionsApplied"].(int); n < 1 || meta["truncated"] != true {
+		t.Fatalf("counters missing when they matter: %v", meta)
 	}
 }

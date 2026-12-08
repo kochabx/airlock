@@ -23,7 +23,10 @@ func bigRows(n int) string {
 }
 
 func untrusted(data string) *broker.Result {
-	return &broker.Result{Data: map[string]any{"kind": "untrusted_tool_output", "data": data}}
+	return &broker.Result{
+		Text:     data,
+		Metadata: map[string]any{"kind": "untrusted_tool_output"},
+	}
 }
 
 func callTool(t *testing.T, s *Server, name string, args any) *mcp.CallToolResult {
@@ -39,7 +42,7 @@ func callTool(t *testing.T, s *Server, name string, args any) *mcp.CallToolResul
 // TestLargeWriteResultIsNotShaped: a plan's (write) result reaches the
 // agent whole; artifact mode only shapes top-level reads.
 func TestLargeWriteResultIsNotShaped(t *testing.T) {
-	data := bigRows(100)
+	data := bigRows(300)
 	pipeline := broker.NewPipeline(func(_ context.Context, call *broker.Call) (*broker.Result, error) {
 		call.Binding = broker.BindingMeta{Name: call.Name, Access: broker.AccessWrite}
 		return untrusted(data), nil
@@ -47,9 +50,11 @@ func TestLargeWriteResultIsNotShaped(t *testing.T) {
 	s := NewServer(pipeline, func() broker.CapabilityCatalog { return catalog(t) }, broker.Principal{Subject: "op", SessionID: "s"}, true, nil)
 	s.ConfigureOptimization(OptimizationSettings{Artifacts: true})
 	result := callTool(t, s, broker.ExecutePlanTool, map[string]any{"plan_id": "p"})
-	envelope := result.StructuredContent.(map[string]any)
-	if envelope["data"] != data || envelope["truncated"] != nil {
-		t.Fatalf("plan result was shaped: truncated=%v", envelope["truncated"])
+	if len(result.Content) != 1 || result.Content[0].(*mcp.TextContent).Text != data {
+		t.Fatalf("plan result was shaped: %+v", result.Content)
+	}
+	if meta, _ := result.Meta["airlock"].(map[string]any); meta["delivery"] != "inline" || meta["truncated"] != nil {
+		t.Fatalf("plan result metadata unexpected: %+v", result.Meta)
 	}
 }
 
@@ -68,7 +73,7 @@ func TestCompositeKeepsStrictestObligations(t *testing.T) {
 	plan := broker.Composite{
 		Name: "gateway.composite.big", InputSchema: map[string]any{"type": "object"},
 		Steps:  []broker.CompositeStep{{ID: "a", Tool: "k8s.read", Arguments: map[string]any{}}},
-		Output: map[string]any{"rows": map[string]any{"$ref": "/steps/a/data"}},
+		Output: map[string]any{"rows": map[string]any{"$ref": "/steps/a"}},
 	}
 	s.ConfigureOptimization(OptimizationSettings{Artifacts: true, Composites: []broker.Composite{plan}})
 	var seen *broker.Call
@@ -111,7 +116,7 @@ func TestCompositeKeepsStrictestObligations(t *testing.T) {
 func TestQueryArtifactHasNoPipelineSideEffects(t *testing.T) {
 	c := catalog(t)
 	var executed, authorized, guarded atomic.Int64
-	data := bigRows(100)
+	data := bigRows(300)
 	pipeline := broker.NewPipeline(func(context.Context, *broker.Call) (*broker.Result, error) {
 		executed.Add(1)
 		return untrusted(data), nil

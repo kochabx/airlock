@@ -13,7 +13,7 @@ import (
 
 // DefaultArtifactThreshold is the result size above which artifact mode
 // replaces a result with a temporary result reference.
-const DefaultArtifactThreshold = 6 << 10
+const DefaultArtifactThreshold = 32 << 10
 
 // OptimizationSettings shape what agents see and receive. The zero value
 // lists tools as they are and returns results inline.

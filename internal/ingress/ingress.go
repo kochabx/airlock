@@ -159,12 +159,12 @@ func (s *Server) Sync(arguments PromptArguments) {
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"artifact_id": map[string]any{"type": "string", "description": "The exact artifact_id from the original tool response in this MCP session."},
+						"artifact_id": map[string]any{"type": "string", "description": "The exact artifact_id from an artifact-spilled tool response {artifact_id, structure, next_step} in this MCP session."},
 						"operation": map[string]any{
 							"type": "string", "enum": []string{artifactReadOperation, artifactCountOperation, artifactInspectOperation},
 							"default": artifactReadOperation, "description": "count returns only the selected array length in total. read retrieves data. inspect lists the keys and arrays under the pointer.",
 						},
-						"pointer": map[string]any{"type": "string", "description": "JSON Pointer into the saved result, taken from structure.arrays or structure.keys in the original response. \"\" selects the root."},
+						"pointer": map[string]any{"type": "string", "description": "JSON Pointer into the saved payload, taken from structure.arrays or structure.keys in the artifact handle. \"\" selects the root."},
 						"offset":  map[string]any{"type": "integer", "minimum": 0, "description": "First array item or text character to read. Use next_offset to continue."},
 						"limit": map[string]any{
 							"type": "integer", "minimum": 1, "maximum": queryBudgetBytes,
@@ -499,6 +499,10 @@ func toolResult(result *broker.Result) *mcp.CallToolResult {
 	if data, ok := result.Data.(map[string]any); ok {
 		out.StructuredContent = data
 	}
+	if meta := airlockMeta(result.Metadata, "inline"); meta != nil {
+		out.Meta = meta
+	}
+	appendAirlockNotice(out, result.Metadata)
 	return out
 }
 

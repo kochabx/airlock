@@ -20,7 +20,7 @@ func process(t *testing.T, p Processor, call *broker.Call, raw *broker.Result) *
 	return result
 }
 
-func data(r *broker.Result) string { return r.Data.(map[string]any)["data"].(string) }
+func data(r *broker.Result) string { return r.Text }
 
 func TestStructuredAndDLPRedaction(t *testing.T) {
 	raw := &broker.Result{
@@ -48,8 +48,8 @@ func TestStructuredAndDLPRedaction(t *testing.T) {
 	if !strings.Contains(out, "1234567890123") {
 		t.Error("checksum validation should keep a non-card order number")
 	}
-	if result.RedactionsApplied+logs.RedactionsApplied < 10 || result.Data.(map[string]any)["kind"] != "untrusted_tool_output" {
-		t.Fatalf("unexpected envelope %v", result.Data)
+	if result.RedactionsApplied+logs.RedactionsApplied < 10 || result.Metadata["kind"] != "untrusted_tool_output" {
+		t.Fatalf("unexpected metadata %v", result.Metadata)
 	}
 }
 

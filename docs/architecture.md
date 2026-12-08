@@ -95,7 +95,7 @@ YAML 配置、返回给 Agent 的结果信封、OPA `input`（含全部 `facts`�
 
 - 身份来自凭据（API Token、OIDC），每个 HTTP 请求单独解析；stdio 使用配置的固定身份。
 - 下游凭据只在调用期间以租约形式存在，不进入参数、审计或结果。Vault 动态租约在调用结束时撤销。
-- 下游返回内容一律视为不可信数据，以 `untrusted_tool_output` 信封返回（`kind`、`tool`、`traceId`、`data`，必要时附 `redactionsApplied`、`truncated`、`injectionSuspected`）。
+- 下游返回内容一律视为不可信数据：经过脱敏/注入检测后的载荷直接内联返回，或超阈值时返回 `{artifact_id, structure, next_step}` 句柄；`kind`（`untrusted_tool_output`）、`tool`、`traceId`、`delivery` 及 `redactionsApplied`、`truncated`、`injectionSuspected` 等网关元数据随 MCP `_meta.airlock` 传递。
 - 本地 MCP 子进程环境变量清空，可置于独立命名空间（无网络）并受 seccomp 限制。文件系统视图由 `wrapper`（bwrap）或容器运行时提供。
 - 热加载可以更新工具、资源、提示词、资产、策略、批准的指纹和后端。新批准的指纹会先和下游实际描述比对，不一致则拒绝重载。新增或修改的后端在切换前建好连接；被替换的旧连接留出宽限期（至少 30 秒），让在途请求完成后再关闭。只有插件变更仍需重启，因为 Hook 是独立进程。
 - 运行时快照（`internal/app/runtime.go`）一起持有目录、连接器、执行控制和提示词，随 `atomic.Pointer` 整体切换。热路径只读 map，取执行控制时没有内存分配。

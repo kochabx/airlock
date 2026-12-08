@@ -234,47 +234,49 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 			}
 		}
 	}
-	// The envelope the model sees stays small: counters and flags appear
-	// only when they say something; token estimates and injection signal
-	// names go to the audit trail instead.
+	// Keep the model-facing payload unwrapped; Airlock metadata goes into
+	// Result.Metadata (surfaced via MCP _meta.airlock) and PostCall hooks
+	// still receive the combined envelope map.
 	call.EstimatedTokens = (len(data) + bytesPerToken - 1) / bytesPerToken
-	envelope := map[string]any{
+	meta := map[string]any{
 		"kind":    "untrusted_tool_output",
 		"tool":    call.Binding.Name,
 		"traceId": call.TraceID,
-		"data":    data,
 	}
 	if s.count > 0 {
-		envelope["redactionsApplied"] = s.count
+		meta["redactionsApplied"] = s.count
 	}
 	if truncated {
-		envelope["truncated"] = true
+		meta["truncated"] = true
 	}
 	if len(signals) > 0 {
-		envelope["injectionSuspected"] = true
+		meta["injectionSuspected"] = true
 	}
-	for _, hook := range p.Hooks {
-		if err := hook.PostCall(ctx, call.Binding.Name, envelope); err != nil {
-			return nil, broker.Reject(broker.OutcomeHookRejected, "plugin withheld tool response")
+	if len(p.Hooks) > 0 {
+		hookPayload := maps.Clone(meta)
+		hookPayload["data"] = data
+		for _, hook := range p.Hooks {
+			if err := hook.PostCall(ctx, call.Binding.Name, hookPayload); err != nil {
+				return nil, broker.Reject(broker.OutcomeHookRejected, "plugin withheld tool response")
+			}
 		}
 	}
-	text, err := jsonMarshal(envelope)
-	if err != nil {
-		return nil, broker.Reject(broker.OutcomeDownstreamError, "tool response could not be encoded")
-	}
 	if p.Observe {
-		responseBytes.Record(ctx, int64(len(text)), metric.WithAttributes(attribute.String("phase", "returned")))
+		responseBytes.Record(ctx, int64(len(data)), metric.WithAttributes(attribute.String("phase", "returned")))
 	}
 	var sanitizedJSON *broker.SanitizedJSON
+	var resultData any = data
 	if structured {
 		sanitizedJSON = &broker.SanitizedJSON{Value: value, Encoded: jsontext.Value(data)}
+		resultData = value
 	}
 	return &broker.Result{
 		SanitizedJSON:     sanitizedJSON,
-		Data:              envelope,
+		Data:              resultData,
+		Metadata:          meta,
 		JSONBudget:        jsonBudget,
-		Text:              text,
-		Content:           []string{text},
+		Text:              data,
+		Content:           []string{data},
 		Truncated:         truncated,
 		RedactionsApplied: s.count,
 		Outcome:           raw.Outcome,

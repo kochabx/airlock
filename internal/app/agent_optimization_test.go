@@ -57,9 +57,9 @@ agent:
             dependsOn: [first]
             arguments: {payload: third}
         output:
-          first: {$ref: /steps/first/data}
-          second: {$ref: /steps/second/data}
-          third: {$ref: /steps/third/data}
+          first: {$ref: /steps/first}
+          second: {$ref: /steps/second}
+          third: {$ref: /steps/third}
 `)
 	closeErr := file.Close()
 	if err != nil || closeErr != nil {
@@ -109,7 +109,7 @@ agent:
 	if !strings.Contains(text(result), "first") || !strings.Contains(text(result), "second") || !strings.Contains(text(result), "third") {
 		t.Fatalf("composite output missing: %s", text(result))
 	}
-	result = call("ops.read", map[string]any{"payload": strings.Repeat("diagnostic ", 1000)})
+	result = call("ops.read", map[string]any{"payload": strings.Repeat("diagnostic ", 4000)})
 	envelope := result.StructuredContent.(map[string]any)
 	id, ok := envelope["artifact_id"].(string)
 	if !ok {

@@ -78,7 +78,7 @@ func TestInjectionFlagOrWithhold(t *testing.T) {
 	}
 	call := &broker.Call{Binding: broker.BindingMeta{Name: "k8s.logs"}}
 	result := process(t, Processor{}, call, raw())
-	envelope := result.Data.(map[string]any)
+	envelope := result.Metadata
 	if _, leaked := envelope["injectionSignals"]; envelope["injectionSuspected"] != true || leaked || !slices.Contains(call.Injection, "instruction_override") {
 		t.Fatalf("injection not flagged: %v", envelope)
 	}
@@ -88,7 +88,7 @@ func TestInjectionFlagOrWithhold(t *testing.T) {
 		t.Fatalf("strict mode did not withhold: %v", err)
 	}
 	clean := process(t, Processor{}, &broker.Call{}, &broker.Result{Content: []string{"all good"}})
-	if _, flagged := clean.Data.(map[string]any)["injectionSuspected"]; flagged {
+	if _, flagged := clean.Metadata["injectionSuspected"]; flagged {
 		t.Fatal("clean output flagged")
 	}
 }
