@@ -538,7 +538,7 @@ func (t *tcpSyslog) write(msg []byte) error {
 	host, _ := os.Hostname()
 	// PRI 38 = facility auth (4) * 8 + severity info (6).
 	frame := fmt.Sprintf("<38>1 %s %s airlock %d - - %s", time.Now().UTC().Format(time.RFC3339Nano), cmpHost(host), os.Getpid(), msg)
-	payload := []byte(fmt.Sprintf("%d %s", len(frame), frame))
+	payload := fmt.Appendf(nil, "%d %s", len(frame), frame)
 	for attempt := range 2 {
 		if t.conn == nil {
 			if err := t.dial(); err != nil {
