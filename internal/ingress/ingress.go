@@ -132,13 +132,13 @@ func (s *Server) Sync(arguments PromptArguments) {
 		seen[broker.ExecutePlanTool] = true
 		s.addTool(&mcp.Tool{
 			Name:        broker.ExecutePlanTool,
-			Description: "Execute a previously authorized plan by ID.",
+			Description: "Execute an existing plan using its plan_id when next_action is execute_plan. If awaiting human approval, share the review_url from the plan response and wait. Use gateway.plan_status if you need to check whether the plan is ready.",
 			InputSchema: planIDSchema(),
 		})
 		seen[broker.PlanStatusTool] = true
 		s.addTool(&mcp.Tool{
 			Name:        broker.PlanStatusTool,
-			Description: "Read a plan's state (planned, approved, executing, succeeded, failed, unknown, ...) and its redacted result summary.",
+			Description: "Read a plan by plan_id and follow next_action: wait_for_approval, execute_plan, wait_for_result, or done. For wait_for_result, let the gateway finish and check later if needed. For done, report the state and result summary.",
 			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 			InputSchema: planIDSchema(),
 		})
@@ -155,17 +155,21 @@ func (s *Server) Sync(arguments PromptArguments) {
 		seen[ReadArtifactTool] = true
 		s.addTool(
 			&mcp.Tool{
-				Name:        ReadArtifactTool,
-				Description: readArtifactDescription,
-				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+				Name:         ReadArtifactTool,
+				Description:  readArtifactDescription,
+				OutputSchema: artifactOutputSchema(),
+				Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: true},
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"artifact_id": map[string]any{"type": "string"},
-						"count_only":  map[string]any{"type": "boolean"},
-						"pointer":     map[string]any{"type": "string"},
-						"offset":      map[string]any{"type": "integer", "minimum": 0},
-						"limit":       map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
+						"artifact_id": map[string]any{"type": "string", "description": "The exact artifact_id from the original tool response in this MCP session."},
+						"operation": map[string]any{
+							"type": "string", "enum": []string{artifactReadOperation, artifactCountOperation},
+							"default": artifactReadOperation, "description": "Use count to return only the selected array length in total. Use read to retrieve data.",
+						},
+						"pointer": map[string]any{"type": "string", "description": "JSON Pointer into the saved result. For counts, select the array, for example /items."},
+						"offset":  map[string]any{"type": "integer", "minimum": 0},
+						"limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
 					},
 					"required":             []string{"artifact_id"},
 					"additionalProperties": false,

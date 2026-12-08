@@ -71,7 +71,7 @@ func (rt *runtime) lookup(kind, name string) (exports.Binding, bool) {
 	return rt.catalog.Lookup(kind, name)
 }
 
-// names lists every exported tool, resource and prompt name.
+// names lists capability names in a stable order for policy compilation.
 func (rt *runtime) names() []string {
 	var names []string
 	for _, b := range rt.bindings() {
@@ -89,6 +89,7 @@ func (rt *runtime) names() []string {
 			}
 		}
 	}
+	slices.Sort(names)
 	return names
 }
 

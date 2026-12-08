@@ -491,11 +491,11 @@ contextArgs:
 内联预算按序列化后的 `data` 计算。内联响应和 artifact 响应的 JSON 信封受 `agent.responses.maxResponseBytes` 限制，包含响应元数据。默认 1052672 字节（1 MiB + 4 KiB），显式设置的非零值至少为 1024 字节。
 在 artifact 模式下，超出内联预算或转存阈值的完整脱敏结果以 `delivery: "artifact"` 和 `artifact_id` 返回。
 完整 JSON 超出策略硬限制、无法检查或无法交付时返回工具错误。
-读取时可按 JSON Pointer 选择字段，按条目分页，或用 `count_only: true` 返回指定数组的 `total`。
+`read_artifact` 的 `operation` 支持 `read`（默认，读取字段或按条目分页）和 `count`（只返回 JSON Pointer 所选数组的 `total`）。
 通过以下工具读取临时结果：
 
 ```json
-{"name":"read_artifact","arguments":{"artifact_id":"返回的 ID","pointer":"/items","offset":0,"limit":10}}
+{"name":"read_artifact","arguments":{"artifact_id":"返回的 ID","pointer":"/items","operation":"count"}}
 ```
 
 JSON 检查上限为 1 MiB。临时结果有效期为 5 分钟，每条存储记录（含元数据）另有 1 MiB 上限。

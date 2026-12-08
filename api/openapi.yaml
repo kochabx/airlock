@@ -795,6 +795,7 @@ components:
           type: string
         policy_version:
           type: string
+          description: SHA-256 of the active policy modules and effective policy data for evaluated calls.
         argument_count:
           type: integer
         decision:

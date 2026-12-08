@@ -185,7 +185,6 @@ type Loader struct {
 	// mu serializes Load: the poll loop and Plane.OnSwap both reload.
 	mu            sync.Mutex
 	lastSignature string
-	lastTools     string
 	lastRemote    Source
 	lastRevision  string
 	etag          string
@@ -199,7 +198,6 @@ type Loader struct {
 // nothing, so a reload can fail at this step and leave everything live.
 type Prepared struct {
 	compiled, shadow *Compiled
-	tools            string
 	inputs           string  // digest of the sources and tools
 	remote           *Source // a newly fetched bundle, nil when unchanged
 	etag             string
@@ -238,7 +236,7 @@ func (l *Loader) prepare(ctx context.Context, tools []string) (*Prepared, error)
 	if err != nil {
 		return nil, err
 	}
-	p := &Prepared{tools: strings.Join(tools, "\n")}
+	p := &Prepared{}
 	if l.BundleURL != "" {
 		remote, etag, changed, err := l.fetch(ctx)
 		if err != nil {
@@ -308,11 +306,9 @@ func (l *Loader) install(p *Prepared) {
 	if p.remote != nil {
 		l.lastRemote, l.lastRevision, l.etag = *p.remote, p.remote.Revision, p.etag
 	}
-	// The allow-list follows the capability snapshot, so a changed tool list
-	// swaps the policy even when the policy version is unchanged.
-	if p.compiled.Version() != l.lastSignature || p.tools != l.lastTools {
+	if p.compiled.Version() != l.lastSignature {
 		l.Engine.Swap(p.compiled)
-		l.lastSignature, l.lastTools = p.compiled.Version(), p.tools
+		l.lastSignature = p.compiled.Version()
 		l.Logger.Info("policy loaded", "version", p.compiled.Version())
 	}
 	if p.shadow != nil {

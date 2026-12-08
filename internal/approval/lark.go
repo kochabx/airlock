@@ -232,9 +232,9 @@ func larkTemplate(state plans.State) string {
 }
 
 var larkStateText = map[plans.State]string{
-	plans.Planned: "Waiting for approval", plans.Approved: "Approved", plans.Executing: "Executing", plans.Succeeded: "Succeeded",
-	plans.Failed: "Failed", plans.Unknown: "Outcome unknown — reconcile before retrying",
-	plans.Rejected: "Rejected", plans.Expired: "Expired",
+	plans.Planned: "待审批", plans.Approved: "已批准", plans.Executing: "执行中", plans.Succeeded: "执行成功",
+	plans.Failed: "执行失败", plans.Unknown: "执行结果未知，请先核实实际结果再重试",
+	plans.Rejected: "已拒绝", plans.Expired: "已过期",
 }
 
 func plainText(s string) map[string]any { return map[string]any{"tag": "plain_text", "content": s} }
@@ -243,23 +243,23 @@ func plainText(s string) map[string]any { return map[string]any{"tag": "plain_te
 // the review form: a TOTP input and an approve button that submit together,
 // and a reject button outside the form.
 func LarkCard(p plans.Plan) map[string]any {
-	title := "Approval requested: " + p.Tool
+	title := "审批申请：" + p.Tool
 	if p.BreakGlass {
-		title = "BREAK-GLASS: " + p.Tool + " — compliance review required"
+		title = "紧急放行：" + p.Tool + "（需要合规复核）"
 	}
 	lines := []string{
-		"**Plan** " + p.ID,
-		"**Tool** " + larkEscape(p.Tool),
-		"**Impact** " + larkEscape(p.Impact),
-		"**Requested by** " + larkEscape(p.Owner),
-		fmt.Sprintf("**Approvals** %d/%d", len(p.Approvals), max(1, p.Quorum)),
-		"**Expires** " + p.Expires.UTC().Format(time.RFC3339),
-		"**State** " + larkStateText[p.State],
+		"**计划 ID**：" + p.ID,
+		"**工具**：" + larkEscape(p.Tool),
+		"**影响**：" + larkEscape(p.Impact),
+		"**申请人**：" + larkEscape(p.Owner),
+		fmt.Sprintf("**审批进度**：%d/%d", len(p.Approvals), max(1, p.Quorum)),
+		"**过期时间**：" + p.Expires.UTC().Format(time.RFC3339),
+		"**状态**：" + larkStateText[p.State],
 	}
 	// Failed includes plans aborted before execution; their result is the reason.
 	if p.State.Claimed() {
 		if summary := Summary(p.Result); summary != "" {
-			lines = append(lines, "**Result** "+larkEscape(summary))
+			lines = append(lines, "**结果**："+larkEscape(summary))
 		}
 	}
 	elements := []any{map[string]any{"tag": "markdown", "content": strings.Join(lines, "\n")}}
@@ -268,11 +268,11 @@ func LarkCard(p plans.Plan) map[string]any {
 		elements = append(elements,
 			map[string]any{"tag": "form", "name": "review", "elements": []any{
 				map[string]any{"tag": "input", "name": "totpCode", "max_length": 6, "width": "fill",
-					"label": plainText("TOTP"), "placeholder": plainText("6-digit code from your authenticator")},
-				map[string]any{"tag": "button", "name": "approve", "type": "primary", "text": plainText("Approve"),
+					"label": plainText("动态验证码（TOTP）"), "placeholder": plainText("请输入身份验证器中的 6 位动态验证码")},
+				map[string]any{"tag": "button", "name": "approve", "type": "primary", "text": plainText("批准"),
 					"form_action_type": "submit", "behaviors": []any{map[string]any{"type": "callback", "value": value("approve")}}},
 			}},
-			map[string]any{"tag": "button", "name": "reject", "type": "danger", "text": plainText("Reject"),
+			map[string]any{"tag": "button", "name": "reject", "type": "danger", "text": plainText("拒绝"),
 				"behaviors": []any{map[string]any{"type": "callback", "value": value("reject")}}},
 		)
 	}
@@ -301,20 +301,20 @@ func (l *Lark) HandleCardAction(
 		return &callback.CardActionTriggerResponse{Toast: &callback.Toast{Type: kind, Content: text}}
 	}
 	if event == nil || event.Event == nil || event.Event.Action == nil || event.Event.Operator == nil {
-		return toast("error", "Malformed card action."), nil
+		return toast("error", "审批操作格式有误。"), nil
 	}
 	action, _ := event.Event.Action.Value["action"].(string)
 	planID, _ := event.Event.Action.Value["planId"].(string)
 	if _, err := uuid.Parse(planID); err != nil || (action != "approve" && action != "reject") {
-		return toast("error", "Unknown card action."), nil //nolint:nilerr // user-facing toast on invalid card action
+		return toast("error", "无法识别此审批操作。"), nil //nolint:nilerr // user-facing toast on invalid card action
 	}
 	if l.Lookup == nil {
-		return toast("error", "Reviewer lookup is unavailable."), nil
+		return toast("error", "暂时无法查询审批人，请稍后重试。"), nil
 	}
 	reviewer, ok := l.Lookup(ctx, event.Event.Operator.OpenID)
 	if !ok {
 		l.audit(ctx, "unknown", action, planID, string(broker.DecisionDeny), "reviewer_unregistered")
-		return toast("error", "You are not a registered reviewer."), nil
+		return toast("error", "你的账号尚未登记为审批人。"), nil
 	}
 	principal := broker.Principal{Subject: reviewer.Subject, Roles: reviewer.Roles, AllowedEnvs: reviewer.AllowedEnvs}
 	decision := string(broker.DecisionAllow)
@@ -322,13 +322,13 @@ func (l *Lark) HandleCardAction(
 		decision = string(broker.DecisionDeny)
 	}
 	if !l.audit(ctx, reviewer.Subject, action, planID, decision, broker.OutcomeReviewIntent) {
-		return toast("error", "Audit trail unavailable; nothing was changed."), nil
+		return toast("error", "审计记录暂不可用，本次审批未提交。"), nil
 	}
 	var err error
 	if action == "approve" {
 		if !l.allowAttempt(ctx, reviewer.Subject) {
 			l.audit(ctx, reviewer.Subject, action, planID, string(broker.DecisionDeny), "totp_rate_limited")
-			return toast("error", "Too many approval attempts; wait a few minutes."), nil
+			return toast("error", "审批尝试次数过多，请等待几分钟后重试。"), nil
 		}
 		code, _ := event.Event.Action.FormValue["totpCode"].(string)
 		err = l.Desk.Approve(ctx, planID, principal, code)
@@ -338,15 +338,15 @@ func (l *Lark) HandleCardAction(
 	switch {
 	case errors.Is(err, broker.ErrTOTPInvalid):
 		l.audit(ctx, reviewer.Subject, action, planID, string(broker.DecisionDeny), "totp_rejected")
-		return toast("error", "TOTP code missing, wrong or already used."), nil
+		return toast("error", "动态验证码未填写、错误或已使用，请输入新的验证码。"), nil
 	case errors.Is(err, broker.ErrReviewDenied):
-		return toast("error", "You may not review this plan (own plan or missing role)."), nil
+		return toast("error", "你没有权限审批此计划。请确认该计划由他人发起，且你的账号拥有审批角色。"), nil
 	case errors.Is(err, broker.ErrPlanNotFound):
-		return toast("error", "The plan expired or no longer exists."), nil
+		return toast("error", "该计划已过期或不存在。"), nil
 	case err != nil:
-		return toast("warning", "The plan was already decided."), nil //nolint:nilerr // user-facing toast on plan conflict
+		return toast("warning", "该计划已处理。"), nil //nolint:nilerr // user-facing toast on plan conflict
 	}
-	response := toast("success", map[string]string{"approve": "Approval recorded.", "reject": "Plan rejected."}[action])
+	response := toast("success", map[string]string{"approve": "已记录你的批准。", "reject": "计划已拒绝。"}[action])
 	if plan, err := l.Store.Get(ctx, planID); err == nil {
 		response.Card = &callback.Card{Type: "raw", Data: LarkCard(plan)}
 	}

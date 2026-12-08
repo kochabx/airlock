@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"net/http"
@@ -161,7 +163,7 @@ decision := {"decision": "deny", "reasons": ["lockdown"], "obligations": {}}`}})
 		})
 	}
 	group.Wait()
-	if d := read(); d.Kind != broker.DecisionDeny || d.PolicyVersion == BaseVersion {
+	if d := read(); d.Kind != broker.DecisionDeny || d.PolicyVersion != strict.Version() {
 		t.Fatalf("swap not applied: %v", d)
 	}
 }
@@ -393,5 +395,40 @@ func TestLocalChangeAppliesDespiteBundle304(t *testing.T) {
 	}
 	if d := read(); d.Reason() != "local_lock" || engine.Version() != version {
 		t.Fatalf("invalid local policy replaced the last good one: %v", d)
+	}
+}
+
+func TestPolicyVersionFingerprintsCompiledInputs(t *testing.T) {
+	version := func(tools []string, src Source) string {
+		t.Helper()
+		compiled, err := Compile(t.Context(), tools, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := compiled.Version()
+		if raw, err := hex.DecodeString(sum); err != nil || len(raw) != sha256.Size {
+			t.Fatalf("version is not a full SHA-256: %q", sum)
+		}
+		return sum
+	}
+
+	tools := []string{"k8s.list"}
+	base := version(tools, Source{})
+	if got := version(tools, Source{Modules: map[string]string{}, Revision: "123"}); got != base {
+		t.Fatalf("empty source with revision changed version: %q", got)
+	}
+	data := version(tools, Source{Data: map[string]any{"region": "a", "environment": "staging"}})
+	if got := version(tools, Source{Data: map[string]any{"environment": "staging", "region": "a"}}); got != data {
+		t.Fatalf("data key order changed version: %q", got)
+	}
+	for label, got := range map[string]string{
+		"tool allow-list": version([]string{"k8s.get"}, Source{}),
+		"policy data":     data,
+		"custom module": version(tools, Source{Modules: map[string]string{"allow.rego": `package airlock.custom.allow
+decision := {"decision": "allow"}`}}),
+	} {
+		if got == base {
+			t.Errorf("%s did not change version", label)
+		}
 	}
 }

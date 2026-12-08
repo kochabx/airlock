@@ -103,7 +103,7 @@ func TestMCPArtifactSessionsOverHTTP(t *testing.T) {
 			newHandler := func(store broker.SessionStore) http.Handler {
 				pipeline := broker.NewPipeline(func(context.Context, *broker.Call) (*broker.Result, error) {
 					return &broker.Result{Data: map[string]any{
-						"kind": "untrusted_tool_output", "data": `{"items":["` + strings.Repeat("x", 2048) + `"]}`,
+						"kind": "untrusted_tool_output", "data": `{"items":["` + strings.Repeat("x", 2048) + `","second"],"continue":"cursor","empty":null}`,
 					}}, nil
 				}, exports.Middleware(func(context.Context) exports.View { return c }))
 				s := NewServer(pipeline, func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
@@ -147,11 +147,46 @@ func TestMCPArtifactSessionsOverHTTP(t *testing.T) {
 				t.Fatalf("missing artifact reference: %v", envelope)
 			}
 			readOnA.Store(true)
-			result, err = client.CallTool(t.Context(), &mcp.CallToolParams{
-				Name: ReadArtifactTool, Arguments: map[string]any{"artifact_id": id, "pointer": "/items", "count_only": true},
-			})
-			if err != nil || result.IsError || result.StructuredContent.(map[string]any)["total"] != float64(1) {
-				t.Fatalf("artifact count: %v, %v", result, err)
+			list, err := client.ListTools(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var schema map[string]any
+			for _, tool := range list.Tools {
+				if tool.Name == ReadArtifactTool {
+					schema, _ = tool.OutputSchema.(map[string]any)
+				}
+			}
+			if schema == nil {
+				t.Fatal("read_artifact did not advertise an output schema")
+			}
+			resolved, err := resolveSchema(schema)
+			if err != nil {
+				t.Fatalf("resolve output schema: %v", err)
+			}
+			for _, query := range []struct {
+				name      string
+				args      map[string]any
+				wantField string
+				want      any
+			}{
+				{"count", map[string]any{"pointer": "/items", "operation": "count"}, "total", float64(2)},
+				{"page", map[string]any{"pointer": "/items", "limit": 1, "operation": "read"}, "next_offset", float64(1)},
+				{"field", map[string]any{"pointer": "/continue"}, "data", "cursor"},
+				{"null field", map[string]any{"pointer": "/empty", "operation": "read"}, "data", nil},
+			} {
+				query.args["artifact_id"] = id
+				got, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: ReadArtifactTool, Arguments: query.args})
+				if err != nil || got.IsError {
+					t.Fatalf("%s tool response: %v, %v", query.name, got, err)
+				}
+				if err := resolved.Validate(got.StructuredContent); err != nil {
+					t.Fatalf("%s result violates advertised schema: %v", query.name, err)
+				}
+				data := got.StructuredContent.(map[string]any)
+				if value, ok := data[query.wantField]; !ok || value != query.want {
+					t.Fatalf("%s result: got %s=%v, want %v", query.name, query.wantField, value, query.want)
+				}
 			}
 			tryDelete := func(token string, want int) {
 				req := httptest.NewRequest(http.MethodDelete, "/mcp", nil)

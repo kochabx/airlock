@@ -167,7 +167,9 @@ func click(openID, action, planID, code string) *callback.CardActionTriggerEvent
 
 func TestLarkCardActions(t *testing.T) {
 	r, plan := newLarkRig(t, 1)
-	if len(r.api.sent) != 1 || !strings.Contains(r.api.sent[0], `"totpCode"`) {
+	if len(r.api.sent) != 1 || !strings.Contains(r.api.sent[0], `"totpCode"`) ||
+		!strings.Contains(r.api.sent[0], "请输入身份验证器中的 6 位动态验证码") ||
+		!strings.Contains(r.api.sent[0], "审批申请") {
 		t.Fatalf("approval card not sent: %v", r.api.sent)
 	}
 	code := TOTPCode(r.key, time.Now().Unix()/30)
@@ -179,7 +181,7 @@ func TestLarkCardActions(t *testing.T) {
 	// A registered user without the approver role cannot approve or reject
 	// from the card, and the attempt must not consume their TOTP code.
 	resp, _ = r.lark.HandleCardAction(t.Context(), click("ou_carol", "approve", plan.ID, code))
-	if resp.Toast.Type != "error" || !strings.Contains(resp.Toast.Content, "may not review") {
+	if resp.Toast.Type != "error" || !strings.Contains(resp.Toast.Content, "没有权限审批") {
 		t.Fatalf("non-approver approved from card: %+v", resp.Toast)
 	}
 	resp, _ = r.lark.HandleCardAction(t.Context(), click("ou_carol", "reject", plan.ID, ""))
@@ -187,7 +189,7 @@ func TestLarkCardActions(t *testing.T) {
 		t.Fatalf("non-approver rejected from card: %+v", resp.Toast)
 	}
 	resp, _ = r.lark.HandleCardAction(t.Context(), click("ou_alice", "approve", plan.ID, "000000"))
-	if resp.Toast.Type != "error" || !strings.Contains(resp.Toast.Content, "TOTP") || !strings.Contains(r.trailText(), "totp_rejected") {
+	if resp.Toast.Type != "error" || !strings.Contains(resp.Toast.Content, "动态验证码") || !strings.Contains(r.trailText(), "totp_rejected") {
 		t.Fatalf("wrong TOTP: %+v", resp.Toast)
 	}
 	if got, _ := r.store.Get(t.Context(), plan.ID); got.State != plans.Planned {
@@ -227,7 +229,7 @@ func TestLarkCardActions(t *testing.T) {
 func TestLarkReject(t *testing.T) {
 	r, plan := newLarkRig(t, 2)
 	resp, _ := r.lark.HandleCardAction(t.Context(), click("ou_bob", "reject", plan.ID, ""))
-	if resp.Toast.Type != "success" {
+	if resp.Toast.Type != "success" || resp.Toast.Content != "计划已拒绝。" {
 		t.Fatalf("reject: %+v", resp.Toast)
 	}
 	if got, _ := r.store.Get(t.Context(), plan.ID); got.State != plans.Rejected {

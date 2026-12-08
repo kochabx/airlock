@@ -106,7 +106,7 @@ agent:
 	if !ok {
 		t.Fatalf("missing artifact: %s", text(result))
 	}
-	page := call("read_artifact", map[string]any{"artifact_id": id, "limit": 20})
+	page := call("read_artifact", map[string]any{"artifact_id": id, "operation": "read", "limit": 20})
 	if !strings.Contains(text(page), "ran") {
 		t.Fatalf("artifact query failed: %s", text(page))
 	}

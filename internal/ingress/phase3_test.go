@@ -127,14 +127,14 @@ func TestQueryArtifactHasNoPipelineSideEffects(t *testing.T) {
 		t.Fatalf("no result reference: %v", ref)
 	}
 	for range 3 {
-		if r := callTool(t, s, ReadArtifactTool, map[string]any{"artifact_id": id, "limit": 2}); r.IsError {
+		if r := callTool(t, s, ReadArtifactTool, map[string]any{"artifact_id": id, "operation": "read", "limit": 2}); r.IsError {
 			t.Fatalf("query failed: %v", r)
 		}
 	}
 	if executed.Load() != 1 || authorized.Load() != 3 || guarded.Load() != 3 {
 		t.Fatalf("executed=%d authorized=%d guarded=%d", executed.Load(), authorized.Load(), guarded.Load())
 	}
-	if !callTool(t, s, ReadArtifactTool, map[string]any{"artifact_id": id, "extra": 1}).IsError {
+	if !callTool(t, s, ReadArtifactTool, map[string]any{"artifact_id": id, "operation": "read", "extra": 1}).IsError {
 		t.Fatal("unknown argument accepted")
 	}
 }

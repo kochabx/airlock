@@ -22,10 +22,6 @@ import (
 //go:embed platform.rego environment.rego tenant.rego
 var embedded embed.FS
 
-// BaseVersion identifies the embedded layers; the full version also hashes
-// every loaded module and data document.
-const BaseVersion = "gateway.v3"
-
 // Source is a set of custom policy modules and data from a directory or bundle.
 type Source struct {
 	Modules  map[string]string
@@ -60,21 +56,22 @@ func restricted() *ast.Capabilities {
 	return capabilities
 }
 
-// Compile prepares the embedded layers plus src. tools and namespaces are the
-// gateway-owned allow-list data and cannot be overridden by src.
+// Compile prepares the embedded layers plus src. The gateway-owned tool
+// allow-list cannot be overridden by src.
 func Compile(ctx context.Context, tools []string, src Source) (*Compiled, error) {
 	options := []func(*rego.Rego){
 		rego.Query(layerQuery),
 		rego.Capabilities(restricted()),
 		rego.StrictBuiltinErrors(true),
 	}
-	sum := sha256.New()
+	embeddedModules := make(map[string]string)
 	for _, name := range []string{"platform.rego", "environment.rego", "tenant.rego"} {
 		raw, err := embedded.ReadFile(name)
 		if err != nil {
 			return nil, err
 		}
-		options = append(options, rego.Module(name, string(raw)))
+		embeddedModules[name] = string(raw)
+		options = append(options, rego.Module(name, embeddedModules[name]))
 	}
 	var customs []string
 	for _, name := range slices.Sorted(maps.Keys(src.Modules)) {
@@ -96,7 +93,6 @@ func Compile(ctx context.Context, tools []string, src Source) (*Compiled, error)
 			customs = append(customs, string(key))
 		}
 		options = append(options, rego.ParsedModule(module))
-		fmt.Fprintf(sum, "%s\n%s\n", name, src.Modules[name])
 	}
 	if _, reserved := src.Data["airlock"]; reserved {
 		return nil, fmt.Errorf("policy data may not define the reserved airlock document")
@@ -109,7 +105,6 @@ func Compile(ctx context.Context, tools []string, src Source) (*Compiled, error)
 	if err != nil {
 		return nil, err
 	}
-	sum.Write(raw)
 	// Normalize data through JSON so OPA sees plain values.
 	var store map[string]any
 	if err := json.Unmarshal(raw, &store); err != nil {
@@ -121,11 +116,21 @@ func Compile(ctx context.Context, tools []string, src Source) (*Compiled, error)
 	if err != nil {
 		return nil, fmt.Errorf("prepare policy: %w", err)
 	}
-	version := BaseVersion
-	if len(src.Modules) > 0 || len(src.Data) > 0 {
-		version += "+" + fmt.Sprintf("%x", sum.Sum(nil))[:12]
+	// Hash the same modules and normalized data used for evaluation. The
+	// source revision is metadata and does not affect the policy's contents.
+	customModules := src.Modules
+	if len(customModules) == 0 {
+		customModules = nil
 	}
-	return &Compiled{version: version, query: query, customs: customs}, nil
+	fingerprint, err := json.Marshal(struct {
+		Embedded map[string]string
+		Custom   map[string]string
+		Data     map[string]any
+	}{embeddedModules, customModules, store}, json.Deterministic(true))
+	if err != nil {
+		return nil, fmt.Errorf("fingerprint policy: %w", err)
+	}
+	return &Compiled{version: fmt.Sprintf("%x", sha256.Sum256(fingerprint)), query: query, customs: customs}, nil
 }
 
 func toAny(values []string) []any {

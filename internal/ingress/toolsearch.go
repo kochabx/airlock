@@ -38,7 +38,7 @@ func (t *ToolSearch) listed(name string) bool {
 }
 
 func (s *Server) registerSearch() {
-	description := "Find tools by name, aliases or keywords and activate them for this session. Search when the tool or its schema is unknown. Reuse returned names and schemas for later calls through " + CallToolTool + " without repeating discovery."
+	description := "Find a tool by name, alias or task keywords when you do not know its exact name or input schema. Use the smallest useful limit. Pass the returned exact name and schema-matching arguments to " + CallToolTool + ". Reuse the result for subsequent calls."
 	s.addTool(&mcp.Tool{
 		Name:        SearchToolsTool,
 		Description: description,
@@ -52,7 +52,7 @@ func (s *Server) registerSearch() {
 	})
 	s.addTool(&mcp.Tool{
 		Name:        CallToolTool,
-		Description: "Run a gateway tool by exact name with arguments matching its schema. Call directly if you know both. Use " + SearchToolsTool + " when the name or schema is unknown.",
+		Description: "Run the exact tool name with arguments matching its input schema. If the tool is already available for direct calls, call it directly. Use " + SearchToolsTool + " when the name or schema is unknown.",
 		InputSchema: map[string]any{
 			"type": "object", "properties": map[string]any{
 				"name":      map[string]any{"type": "string", "minLength": 1, "maxLength": 200},
@@ -119,8 +119,7 @@ func (s *Server) searchTools(ctx context.Context, request *mcp.CallToolRequest) 
 	s.activate(ctx, principal, names)
 	data := map[string]any{
 		"tools": hits,
-		"hint": "Reuse these names and schemas for later calls through " + CallToolTool +
-			"; search again only when you need another tool or a schema changed.",
+		"hint":  "Use the exact returned name and arguments matching inputSchema. Call the tool directly if available, or use " + CallToolTool + ". Reuse this schema for later calls.",
 	}
 	if len(hits) == 0 {
 		data["hint"] = "No matching tools you may use; try other keywords."

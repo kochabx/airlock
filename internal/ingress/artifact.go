@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"maps"
 	"sort"
@@ -23,11 +22,49 @@ import (
 
 const ReadArtifactTool = "read_artifact"
 
-const artifactDeliveryHint = "If delivery is artifact, call read_artifact in the same MCP session with the returned artifact_id. If delivery is inline, read data directly."
+const (
+	artifactReadOperation  = "read"
+	artifactCountOperation = "count"
+)
 
-const readArtifactDescription = "Read a temporary tool result in the same MCP session using the exact artifact_id returned by the original call. " +
-	"Select a JSON pointer (for example /items), use count_only to count the selected array, or page it with offset and limit. " +
+const artifactDeliveryHint = "If delivery is artifact, call read_artifact in the same MCP session with the returned artifact_id. The default operation is read. If delivery is inline, read data directly."
+
+const readArtifactDescription = `For an array count, set "operation": "count" and point to the array on the first call, for example "pointer": "/items". The returned total counts only the selected array in this artifact. ` +
+	"Use the exact artifact_id from the original call in the same MCP session. For operation \"read\" (the default), select a JSON pointer and page arrays with offset and limit. " +
 	"Pass next_offset as offset to continue reading this artifact. An upstream continue token instead belongs to the original tool and retrieves its next page."
+
+// artifactOutputSchema describes successful results. Tool errors use the
+// MCP error envelope.
+func artifactOutputSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"total": map[string]any{
+				"type": "integer", "minimum": 0,
+				"description": "Array length for counts and array pages, character count for paged text, or 0 for an unpaged value.",
+			},
+			"data": map[string]any{
+				"description": "The selected JSON value, or a page of items or text.",
+			},
+			"offset": map[string]any{
+				"type": "integer", "minimum": 0,
+				"description": "The requested offset, present when data is returned.",
+			},
+			"next_offset": map[string]any{
+				"type": "integer", "minimum": 1,
+				"description": "Use as offset to continue reading the same artifact array. Omitted when there is no next page.",
+			},
+		},
+		"required":             []string{"total"},
+		"additionalProperties": false,
+		"oneOf": []any{
+			map[string]any{"title": "Array count", "maxProperties": 1},
+			map[string]any{"title": "Read result", "required": []string{"data", "offset"}},
+		},
+		"if":   map[string]any{"required": []string{"next_offset"}},
+		"then": map[string]any{"properties": map[string]any{"data": map[string]any{"type": "array"}}},
+	}
+}
 
 const (
 	// These caps apply to the encoded response body, including its metadata.
@@ -71,9 +108,9 @@ func (s *Server) artifactVersion() string {
 	}
 	return version + "\x00" + listing + "\x00" + s.settings().version
 }
-func (s *Server) saveArtifact(ctx context.Context, p broker.Principal, tool string, arguments []byte, data any) (string, error) {
+func (s *Server) saveArtifact(ctx context.Context, p broker.Principal, tool string, arguments []byte, data any) (string, *broker.Explanation) {
 	if p.EphemeralSession || p.SessionID == "" {
-		return "", errors.New("temporary result requires an MCP session; reuse Mcp-Session-Id or X-Airlock-Session")
+		return "", &broker.Explanation{Code: "artifact_session_required", Message: "Temporary result requires a stable MCP session.", Hint: "Reconnect and have the MCP client return Mcp-Session-Id on later requests, or retry the original query with a smaller page for inline delivery."}
 	}
 	id := uuid.NewV7().String()
 	a := artifact{
@@ -86,16 +123,16 @@ func (s *Server) saveArtifact(ctx context.Context, p broker.Principal, tool stri
 	}
 	raw, err := json.Marshal(a)
 	if err != nil {
-		return "", errors.New("temporary result could not be encoded")
+		return "", &broker.Explanation{Code: "artifact_encoding_failed", Message: "Temporary result could not be encoded.", Hint: "Report the failure to a gateway operator."}
 	}
 	if len(raw) > broker.MaxArtifactBytes {
-		return "", errors.New("temporary result exceeds storage size limit; narrow the query")
+		return "", &broker.Explanation{Code: "artifact_too_large", Message: "Temporary result exceeds the storage size limit.", Hint: "Retry the original tool with a smaller limit, narrower filters or fewer output fields."}
 	}
 	if _, ok := s.sessions().(artifactRangeStore); ok {
 		raw = encodeIndexedArtifact(raw, a)
 	}
 	if err := s.sessions().SaveArtifact(ctx, id, a.Owner, raw); err != nil {
-		return "", errors.New("temporary result store unavailable")
+		return "", &broker.Explanation{Code: "artifact_store_unavailable", Message: "Temporary result store is unavailable.", Hint: "Wait for the gateway storage to recover before retrying.", Retryable: true}
 	}
 	return id, nil
 }
@@ -106,14 +143,19 @@ func (s *Server) queryArtifact(ctx context.Context, request *mcp.CallToolRequest
 		Pointer   string `json:"pointer"`
 		Offset    int    `json:"offset"`
 		Limit     int    `json:"limit"`
-		CountOnly bool   `json:"count_only"`
+		Operation string `json:"operation"`
 	}
+	in.Operation = artifactReadOperation
 	if json.Unmarshal(request.Params.Arguments, &in, json.RejectUnknownMembers(true)) != nil ||
 		len(in.ID) > 64 || in.ID == "" || in.Offset < 0 || in.Limit < 0 ||
 		in.Limit > 100 ||
 		len(in.Pointer) > 512 {
 		return toolError("invalid artifact query")
 	}
+	if in.Operation != artifactReadOperation && in.Operation != artifactCountOperation {
+		return toolError(`Invalid artifact operation. Use "read" or "count".`)
+	}
+	count := in.Operation == artifactCountOperation
 	p := s.sessionPrincipal(request)
 	if p.SessionID == "" && request.Session != nil {
 		p.SessionID = request.Session.ID()
@@ -123,7 +165,7 @@ func (s *Server) queryArtifact(ctx context.Context, request *mcp.CallToolRequest
 	index, base, err := loadArtifactMetadata(ctx, store, in.ID, owner)
 	a := index.Metadata
 	if err != nil || p.EphemeralSession || a.Owner != owner || time.Now().After(a.Expires) || a.Version != s.artifactVersion() {
-		return toolError("artifact expired or unavailable")
+		return unavailableArtifact()
 	}
 	if _, err := s.current().Resolve(ctx, p, broker.KindTool, a.Tool); err != nil {
 		return toolError("artifact unavailable")
@@ -139,29 +181,29 @@ func (s *Server) queryArtifact(ctx context.Context, request *mcp.CallToolRequest
 		limit = 10
 	}
 	if indexed, ok := index.Arrays[in.Pointer]; ok {
-		if in.CountOnly {
+		if count {
 			return artifactReadResult(map[string]any{"total": indexed.Count})
 		}
 		rows, err := indexed.read(ctx, store.(artifactRangeStore), in.ID, owner, base, in.Offset, limit)
 		if err != nil {
-			return toolError("artifact expired or unavailable")
+			return unavailableArtifact()
 		}
 		return artifactArrayResult(rows, indexed.Count, in.Offset, in.Pointer)
 	}
 	if base != 0 {
 		raw, err := store.LoadArtifact(ctx, in.ID, owner)
 		if err != nil || json.Unmarshal(raw, &a, broker.PreserveJSONNumbers) != nil {
-			return toolError("artifact expired or unavailable")
+			return unavailableArtifact()
 		}
 	}
 	data, err := pointer(a.Data, in.Pointer)
 	if err != nil {
-		return toolError("artifact pointer unavailable")
+		return artifactToolError(broker.Explanation{Code: "artifact_invalid_pointer", Message: "Artifact pointer is unavailable.", Hint: "Use a JSON Pointer that exists in the saved result, such as /items for a list containing items."})
 	}
-	if in.CountOnly {
+	if count {
 		rows, ok := data.([]any)
 		if !ok {
-			return toolError("count_only requires an array")
+			return artifactToolError(broker.Explanation{Code: "artifact_count_requires_array", Message: "The count operation requires an array.", Hint: "Point to an array such as /items, or use the read operation."})
 		}
 		return artifactReadResult(map[string]any{"total": len(rows)})
 	}
@@ -215,7 +257,7 @@ func artifactArrayResult(rows []any, total, offset int, path string) *mcp.CallTo
 			return encodedToolResult(response, raw)
 		}
 	}
-	return toolError(fmt.Sprintf("array item exceeds query budget; select a field under pointer %q", fmt.Sprintf("%s/%d", path, offset)))
+	return artifactToolError(broker.Explanation{Code: "artifact_read_too_large", Message: "One array item exceeds the query budget.", Hint: fmt.Sprintf("Select a field under JSON Pointer %q.", fmt.Sprintf("%s/%d", path, offset))})
 }
 
 func artifactReadResult(response map[string]any) *mcp.CallToolResult {
@@ -224,9 +266,23 @@ func artifactReadResult(response map[string]any) *mcp.CallToolResult {
 		return toolError("artifact response could not be encoded")
 	}
 	if len(raw) > queryBudgetBytes {
-		return toolError("result exceeds query budget; select a narrower pointer or smaller limit")
+		return artifactToolError(broker.Explanation{Code: "artifact_read_too_large", Message: "Artifact read exceeds the query budget.", Hint: "Select a narrower JSON Pointer or a smaller limit."})
 	}
 	return encodedToolResult(response, raw)
+}
+
+// artifactToolError keeps the hint visible to clients that only surface text.
+func artifactToolError(e broker.Explanation) *mcp.CallToolResult {
+	result := explainedError(e)
+	result.Content = []mcp.Content{&mcp.TextContent{Text: e.Message + " " + e.Hint}}
+	return result
+}
+
+func unavailableArtifact() *mcp.CallToolResult {
+	return artifactToolError(broker.Explanation{
+		Code: "artifact_unavailable", Message: "Artifact expired or unavailable.",
+		Hint: "Use the same MCP session and artifact_id. If the artifact is gone, rerun the original query.",
+	})
 }
 
 // shapeResult only receives results that passed egress inspection.
@@ -283,11 +339,11 @@ func (s *Server) shapeResult(ctx context.Context, request *mcp.CallToolRequest, 
 			return encodedToolResult(out, encoded)
 		}
 		if !canStore {
-			return toolError("tool response exceeds response envelope budget; narrow the query")
+			return artifactToolError(broker.Explain(nil, broker.Deny(broker.OutcomeDownstreamError, broker.ReasonResponseTooLarge, "tool response exceeds response envelope budget.")))
 		}
 	}
 	if !canStore {
-		return toolError("JSON result exceeds inline budget; narrow the query")
+		return artifactToolError(broker.Explain(nil, broker.Deny(broker.OutcomeDownstreamError, broker.ReasonResponseTooLarge, "JSON result exceeds inline budget.")))
 	}
 
 	p := s.sessionPrincipal(request)
@@ -305,9 +361,9 @@ func (s *Server) shapeResult(ctx context.Context, request *mcp.CallToolRequest, 
 	if encoded, err := json.Marshal(out); err != nil || len(encoded) > responseBudget {
 		return toolError("artifact reference exceeds response budget")
 	}
-	id, err := s.saveArtifact(ctx, p, name, arguments, value)
-	if err != nil {
-		return toolError(err.Error())
+	id, failure := s.saveArtifact(ctx, p, name, arguments, value)
+	if failure != nil {
+		return artifactToolError(*failure)
 	}
 	out["artifact_id"] = id
 	encoded, _ := json.Marshal(out)

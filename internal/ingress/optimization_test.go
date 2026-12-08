@@ -67,7 +67,7 @@ func TestArtifactRoundTripAndScope(t *testing.T) {
 	if !ok || envelope["delivery"] != "artifact" {
 		t.Fatalf("missing result reference: %v", envelope)
 	}
-	args, _ := json.Marshal(map[string]any{"artifact_id": id, "offset": 10, "limit": 2})
+	args, _ := json.Marshal(map[string]any{"artifact_id": id, "operation": "read", "offset": 10, "limit": 2})
 	request.Params.Arguments = args
 	page := s.queryArtifact(t.Context(), request)
 	if page.IsError {
@@ -104,7 +104,7 @@ func TestCompleteJSONDelivery(t *testing.T) {
 	if ref["delivery"] != "artifact" || ref["data"] != nil {
 		t.Fatalf("invalid result reference: %v", ref)
 	}
-	request.Params.Arguments, _ = json.Marshal(map[string]any{"artifact_id": ref["artifact_id"], "pointer": "/items", "count_only": true})
+	request.Params.Arguments, _ = json.Marshal(map[string]any{"artifact_id": ref["artifact_id"], "pointer": "/items", "operation": "count"})
 	count := s.queryArtifact(t.Context(), request)
 	if count.IsError || count.StructuredContent.(map[string]any)["total"] != 1 {
 		t.Fatalf("invalid count: %v", count)
@@ -113,6 +113,18 @@ func TestCompleteJSONDelivery(t *testing.T) {
 	next := s.queryArtifact(t.Context(), request)
 	if next.IsError || next.StructuredContent.(map[string]any)["data"] != cursor {
 		t.Fatalf("invalid cursor: %v", next)
+	}
+	for _, invalid := range []map[string]any{
+		{"operation": "preview"},
+		{"operation": ""},
+		{"operation": nil},
+		{"count_only": true},
+	} {
+		invalid["artifact_id"] = ref["artifact_id"]
+		request.Params.Arguments, _ = json.Marshal(invalid)
+		if got := s.queryArtifact(t.Context(), request); !got.IsError {
+			t.Fatalf("invalid arguments accepted: %s", request.Params.Arguments)
+		}
 	}
 
 	s.ConfigureOptimization(OptimizationSettings{})
@@ -187,11 +199,11 @@ func TestArtifactRedisSharingExpiryAndReauthorization(t *testing.T) {
 	for i := range rows {
 		rows[i] = i
 	}
-	id, err := a.saveArtifact(t.Context(), p, "k8s.read", []byte("{}"), rows)
-	if err != nil {
-		t.Fatal(err)
+	id, failure := a.saveArtifact(t.Context(), p, "k8s.read", []byte("{}"), rows)
+	if failure != nil {
+		t.Fatal(failure)
 	}
-	raw, _ := json.Marshal(map[string]any{"artifact_id": id, "offset": 32, "limit": 1})
+	raw, _ := json.Marshal(map[string]any{"artifact_id": id, "operation": "read", "offset": 32, "limit": 1})
 	request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: ReadArtifactTool, Arguments: raw}}
 	if result := b.queryArtifact(t.Context(), request); result.IsError || fmt.Sprint(result.StructuredContent.(map[string]any)["data"]) != "[32]" {
 		t.Fatalf("cross-replica query failed: %v", result)
@@ -218,12 +230,16 @@ func TestIndexedArtifactPaging(t *testing.T) {
 		rows[i] = map[string]any{"id": i, "text": strings.Repeat("x", 2000)}
 	}
 	rows[39] = map[string]any{"id": 39, "text": strings.Repeat("x", 7000)}
-	id, err := s.saveArtifact(t.Context(), principal, "k8s.read", []byte("{}"), map[string]any{"a/b": rows})
-	if err != nil {
-		t.Fatal(err)
+	id, failure := s.saveArtifact(t.Context(), principal, "k8s.read", []byte("{}"), map[string]any{"a/b": rows})
+	if failure != nil {
+		t.Fatal(failure)
 	}
 	query := func(offset int, path string, count bool) *mcp.CallToolResult {
-		args, _ := json.Marshal(map[string]any{"artifact_id": id, "pointer": path, "offset": offset, "count_only": count})
+		input := map[string]any{"artifact_id": id, "pointer": path, "offset": offset, "operation": "read"}
+		if count {
+			input["operation"] = "count"
+		}
+		args, _ := json.Marshal(input)
 		return s.queryArtifact(t.Context(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: ReadArtifactTool, Arguments: args}})
 	}
 	index, base, err := loadArtifactMetadata(t.Context(), s.sessions(), id, artifactOwner(principal))
@@ -294,9 +310,9 @@ func BenchmarkArtifactDelivery(b *testing.B) {
 	if err := s.sessions().SaveArtifact(b.Context(), "legacy", owner, legacy); err != nil {
 		b.Fatal(err)
 	}
-	indexed, err := s.saveArtifact(b.Context(), p, "k8s.read", []byte("{}"), result.SanitizedJSON.Encoded)
-	if err != nil {
-		b.Fatal(err)
+	indexed, failure := s.saveArtifact(b.Context(), p, "k8s.read", []byte("{}"), result.SanitizedJSON.Encoded)
+	if failure != nil {
+		b.Fatal(failure)
 	}
 	for _, format := range []struct{ name, id string }{{"legacy", "legacy"}, {"indexed", indexed}} {
 		for _, operation := range []string{"first_page", "five_pages", "count"} {
@@ -309,7 +325,11 @@ func BenchmarkArtifactDelivery(b *testing.B) {
 				for b.Loop() {
 					offset := 0
 					for range pages {
-						args, _ := json.Marshal(map[string]any{"artifact_id": format.id, "pointer": "/items", "offset": offset, "count_only": operation == "count"})
+						input := map[string]any{"artifact_id": format.id, "pointer": "/items", "offset": offset, "operation": "read"}
+						if operation == "count" {
+							input["operation"] = "count"
+						}
+						args, _ := json.Marshal(input)
 						query := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: ReadArtifactTool, Arguments: args}}
 						page := s.queryArtifact(b.Context(), query)
 						if page.IsError {
@@ -363,5 +383,39 @@ func TestConfiguredResponseBudget(t *testing.T) {
 	result.Data.(map[string]any)["metadata"] = strings.Repeat("m", 1024)
 	if got := s.shapeResult(t.Context(), request, "k8s.read", result); !got.IsError {
 		t.Fatal("artifact reference exceeded configured envelope budget")
+	}
+}
+
+func TestArtifactDeliveryErrorsGuideRecovery(t *testing.T) {
+	c := catalog(t)
+	for _, tc := range []struct {
+		code      string
+		sessionID string
+		dataBytes int
+		retryable bool
+	}{
+		{code: "artifact_session_required", dataBytes: 2048},
+		{code: "artifact_too_large", sessionID: "stable", dataBytes: broker.MaxArtifactBytes},
+		{code: "artifact_store_unavailable", sessionID: "stable", dataBytes: 2048, retryable: true},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{
+				Subject: "reader", SessionID: tc.sessionID,
+			}, false, nil)
+			s.Sessions = noSessions{}
+			s.ConfigureOptimization(OptimizationSettings{Artifacts: true, ArtifactThreshold: 1024})
+			request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "k8s.read", Arguments: []byte("{}")}}
+			result := s.shapeResult(t.Context(), request, "k8s.read", &broker.Result{Data: map[string]any{
+				"kind": "untrusted_tool_output", "data": strings.Repeat("x", tc.dataBytes),
+			}})
+			data, ok := result.StructuredContent.(map[string]any)
+			if !result.IsError || !ok || data["error"] != tc.code || data["retryable"] != tc.retryable {
+				t.Fatalf("unexpected result: %+v", result)
+			}
+			hint, _ := data["hint"].(string)
+			if hint == "" || !strings.Contains(result.Content[0].(*mcp.TextContent).Text, hint) {
+				t.Fatalf("missing hint in text fallback: %+v", result)
+			}
+		})
 	}
 }

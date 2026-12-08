@@ -93,6 +93,10 @@ func TestLargeResultModes(t *testing.T) {
 	for _, s := range []*Server{inline, artifact} {
 		want := s == artifact
 		for _, tool := range s.listing.Load().tools {
+			if tool.Name == ReadArtifactTool &&
+				(!strings.HasPrefix(tool.Description, "For an array count") || !strings.Contains(tool.Description, `"pointer": "/items"`)) {
+				t.Fatalf("missing count-first guidance: %q", tool.Description)
+			}
 			if tool.Name == "k8s.read" && strings.Contains(tool.Description, artifactDeliveryHint) != want {
 				t.Fatalf("wrong listed delivery hint in artifact mode %t: %q", want, tool.Description)
 			}

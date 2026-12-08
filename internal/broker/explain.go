@@ -48,6 +48,8 @@ var (
 
 // Reasons and messages that several packages produce and Explain reads.
 const (
+	// ReasonResponseTooLarge identifies output that exceeds a gateway or policy budget.
+	ReasonResponseTooLarge = "response_too_large"
 	// ReasonQuotaPrefix starts the reason of a quota rejection: quota_<dimension>.
 	ReasonQuotaPrefix = "quota_"
 	// ReasonObligationUnsupported starts the reason when policy demands an
@@ -212,6 +214,8 @@ func Explain(call *Call, err error) Explanation {
 		c, ok = rateLimited, true
 	case strings.HasPrefix(reason, ReasonObligationUnsupported):
 		c, ok = policyError, true
+	case reason == ReasonResponseTooLarge:
+		c, ok = code{ReasonResponseTooLarge, "Retry with a smaller limit, narrower filters or fewer output fields.", false}, true
 	case errors.Is(err, ErrAwaitingApproval):
 		c, ok = requiresApproval, true
 	default:

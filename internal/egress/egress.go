@@ -207,15 +207,15 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 			return nil, broker.Reject(broker.OutcomeDownstreamError, "tool response could not be encoded for redaction")
 		}
 		if len(data) > maxJSONInspectionBytes {
-			return nil, broker.Reject(broker.OutcomeDownstreamError, "sanitized JSON exceeds inspection limit; narrow the query")
+			return nil, broker.Deny(broker.OutcomeDownstreamError, broker.ReasonResponseTooLarge, "sanitized JSON exceeds inspection limit; narrow the query")
 		}
 		if (o.MaxOutputBytes > 0 && len(data) > o.MaxOutputBytes) ||
 			(o.MaxOutputLines > 0 && strings.Count(data, "\n")+1 > o.MaxOutputLines) {
-			return nil, broker.Reject(broker.OutcomeDownstreamError, "JSON result exceeds output policy; narrow the query")
+			return nil, broker.Deny(broker.OutcomeDownstreamError, broker.ReasonResponseTooLarge, "JSON result exceeds output policy; narrow the query")
 		}
 		canDefer := call.AllowDeferredJSON && call.Binding.Access == broker.AccessRead && !call.Executing
 		if !canDefer && len(data) > inlineBytes {
-			return nil, broker.Reject(broker.OutcomeDownstreamError, "JSON result exceeds inline budget; narrow the query")
+			return nil, broker.Deny(broker.OutcomeDownstreamError, broker.ReasonResponseTooLarge, "JSON result exceeds inline budget; narrow the query")
 		}
 		signals = scanInjection(data)
 		jsonBudget = &broker.InlineBudget{MaxBytes: inlineBytes, MaxLines: inlineLines}
