@@ -303,7 +303,11 @@ func snapshotCommand(open func(*cobra.Command) (controlplane.Config, *app.Review
 			}
 			lines, err := app.ImportSnapshot(cmd.Context(), store, snap, cfg.Rules, mode, reviewer)
 			out := cmd.OutOrStdout()
+			addedPending := 0
 			for _, l := range lines {
+				if l.AddedPending {
+					addedPending++
+				}
 				fmt.Fprintf(out, "%-9s %s/%s %.12s\n", l.Action, l.Upstream, l.Tool, l.SHA256)
 			}
 			if err != nil {
@@ -313,7 +317,7 @@ func snapshotCommand(open func(*cobra.Command) (controlplane.Config, *app.Review
 			case app.ImportPlan:
 				fmt.Fprintln(out, "nothing changed; rerun with --pending (review in the console) or --approve")
 			case app.ImportPending:
-				fmt.Fprintln(out, "recorded as pending; review them in the console or with `airlock exports review`")
+				fmt.Fprintf(out, "added to pending review: %d\n", addedPending)
 			default:
 				fmt.Fprintln(out, "approved; running gateways pick it up within seconds")
 			}

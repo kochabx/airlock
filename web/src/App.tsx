@@ -97,7 +97,7 @@ function Console() {
   const [search, setSearch] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const counts = usePendingCounts(allowed("approvals"), allowed("exports"), allowed("grants"));
-  const approvalsHint = [counts.plans > 0 && `${counts.plans} 个计划待审批`, counts.grants > 0 && `${counts.grants} 个提权申请待批准`]
+  const approvalsHint = [counts.plans > 0 && `${counts.plans}${counts.plansAtLimit ? "+" : ""} 个计划待审批`, counts.grants > 0 && `${counts.grants} 个提权申请待批准`]
     .filter(Boolean)
     .join("，");
   // landing sends a badged nav item to the list that holds the pending work.
@@ -153,7 +153,7 @@ function Console() {
                     <span>{item.label}</span>
                     {item.tab === "approvals" && approvalsHint && (
                       <span className="nav-count" title={approvalsHint}>
-                        {counts.plans + counts.grants}
+                        {counts.plans + counts.grants}{counts.plansAtLimit ? "+" : ""}
                       </span>
                     )}
                     {item.tab === "registry" && counts.exports > 0 && (
@@ -212,7 +212,7 @@ function Console() {
                   search={search}
                   plans={counts.plans}
                   grants={counts.grants}
-                  onPlans={counts.setPlans}
+                  plansAtLimit={counts.plansAtLimit}
                   onGrants={counts.setGrants}
                 />
               )}

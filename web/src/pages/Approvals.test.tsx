@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
+import { App } from "../App.tsx";
 import { FeedbackProvider } from "../components/feedback.tsx";
 import { clearCache } from "../lib/api.ts";
 import { SessionProvider, useSession } from "../lib/session.tsx";
@@ -47,8 +48,45 @@ describe("Approvals", () => {
   });
 
   afterEach(() => {
+    cleanup();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    history.replaceState(null, "", window.location.pathname);
     clearCache();
+  });
+
+  it.each([1, 200])("keeps the dedicated pending count (%i) when the approvals list loads", async (count) => {
+    const recent = Array.from({ length: 200 }, (_, i) => ({ ...plan2, id: `recent-${i}`, state: "approved" }));
+    vi.stubGlobal("EventSource", class {
+      addEventListener() {}
+      close() {}
+    });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/ui/auth/me") {
+        return jsonResponse({ username: "reviewer", subject: "reviewer", source: "local", stage: "active", roles: ["approver"] });
+      }
+      if (url === "/approvals?limit=200") return jsonResponse({ plans: recent });
+      if (url === "/approvals?state=planned&limit=200") {
+        return jsonResponse({ plans: Array.from({ length: count }, (_, i) => ({ ...plan1, id: `pending-${i}` })) });
+      }
+      if (url === "/grants") return jsonResponse({ grants: [{ state: "pending", expires: plan1.expires }] });
+      return jsonResponse({}, 404);
+    }));
+
+    render(
+      <SessionProvider>
+        <FeedbackProvider>
+          <App />
+        </FeedbackProvider>
+      </SessionProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("tab", { name: /已批准/ }));
+    await screen.findAllByRole("button", { name: /sql\.exec/ });
+    const planCount = count === 200 ? "200+" : "1";
+    const total = count === 200 ? "201+" : "2";
+    expect((await screen.findByTitle(`${planCount} 个计划待审批，1 个提权申请待批准`)).textContent).toBe(total);
+    expect(screen.getByTitle(`${planCount} 个计划待审批`).textContent).toBe(planCount);
   });
 
   it("ignores stale detail response when clicking plans rapidly and avoids duplicate GET after approve", async () => {
@@ -103,7 +141,7 @@ describe("Approvals", () => {
       <SessionProvider>
         <ActiveGate>
           <FeedbackProvider>
-            <Approvals search="" onPlans={() => undefined} />
+            <Approvals search="" />
           </FeedbackProvider>
         </ActiveGate>
       </SessionProvider>,

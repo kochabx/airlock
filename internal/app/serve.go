@@ -27,7 +27,6 @@ import (
 	"github.com/kochabx/airlock/internal/plugin"
 	"github.com/kochabx/airlock/internal/storage/accounts"
 	"github.com/kochabx/airlock/internal/storage/auditstore"
-
 )
 
 // OpenAudit builds the audit sink: a JSONL file (hash-chained when
@@ -259,6 +258,9 @@ func RunHTTP(
 		Admin: adminAPI{gw}, Server: server.MCP, Plans: gw.Desk(), Audit: sink, Ready: gw.Ready, Logger: logger,
 		UI: opts.UI, AuditSearch: AuditSearcher(gw.AuditLog, cfg.Audit.File), TrustedProxies: cfg.TrustedProxies,
 		Registry: gw.RegistryFor,
+	}
+	if cfg.Agent.Responses.LargeResults.Artifacts() {
+		h.MCPSessions = gw.store.Sessions
 	}
 	if gw.TOTP != nil {
 		h.TOTP = gw.TOTP

@@ -20,7 +20,7 @@ function matches(p: Plan, q: string): boolean {
   return [p.id, p.tool, p.owner, p.impact, p.traceId].some((v) => String(v || "").toLowerCase().includes(q));
 }
 
-export function Approvals({ search, onPlans, toggle }: { search: string; onPlans: (plans: Plan[]) => void; toggle?: ReactNode }) {
+export function Approvals({ search, toggle }: { search: string; toggle?: ReactNode }) {
   const { guard, notify, fail } = useFeedback();
   const { state } = useSession();
   const [plans, setPlans] = useState<Plan[] | null>(() => {
@@ -42,9 +42,8 @@ export function Approvals({ search, onPlans, toggle }: { search: string; onPlans
         const data = await get<{ plans?: Plan[] }>("/approvals?limit=200", { signal });
         const sorted = byNewest(data.plans ?? [], (p) => p.created);
         setPlans(sorted);
-        onPlans(sorted);
       }),
-    [runLoad, onPlans],
+    [runLoad],
   );
   useEffect(() => {
     void guard(load);

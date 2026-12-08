@@ -83,7 +83,7 @@ func (h *HTTP) mountData(engine *gin.Engine) {
 		return &auth.TokenInfo{
 			UserID:     p.Subject,
 			Expiration: time.Now().Add(time.Hour),
-			Extra:      map[string]any{principalKey: p},
+			Extra:      map[string]any{principalKey: p, mcpSessionStoreKey: h.MCPSessions},
 		}, nil
 	}, nil)(stream)
 	trust := NewProxyTrust(h.TrustedProxies)
@@ -91,6 +91,9 @@ func (h *HTTP) mountData(engine *gin.Engine) {
 		principal := c.MustGet(principalCtxKeyName).(broker.Principal)
 		principal.SessionID = sessionID(c.Request, principal)
 		principal.EphemeralSession = !sessionValue.MatchString(c.Request.Header.Get(SessionHeader))
+		if !h.applyMCPSession(c, &principal) {
+			return
+		}
 		if h.UI {
 			principal.ConsoleURL = consoleURL(c.Request, trust)
 		}

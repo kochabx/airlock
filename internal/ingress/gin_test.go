@@ -1,11 +1,13 @@
 package ingress
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,6 +23,31 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestAccessLogSkipsSuccessfulHealthProbes(t *testing.T) {
+	var logs bytes.Buffer
+	var readyErr error
+	h := HTTP{
+		Logger: slog.New(slog.NewJSONHandler(&logs, nil)),
+		Ready:  func(context.Context) error { return readyErr },
+	}
+	handler := h.DataHandler()
+	for _, path := range []string{"/healthz", "/readyz"} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != http.StatusOK || logs.Len() != 0 {
+			t.Fatalf("%s: status = %d, logs = %q", path, w.Code, logs.String())
+		}
+	}
+
+	readyErr = errors.New("dependency unavailable")
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/unknown", nil))
+	if output := logs.String(); !strings.Contains(output, `"route":"/readyz","status":503`) ||
+		!strings.Contains(output, `"status":404`) {
+		t.Fatalf("expected failed readiness and unmatched request logs, got %q", output)
+	}
+}
 
 type fakeAdmin struct{ fail bool }
 

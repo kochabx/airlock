@@ -355,6 +355,7 @@ agent:
     maxResults: 8             # 仅 search：搜索默认返回条数，1–25
     compactDescriptions: false  # 精简列表中的工具描述和 Schema（去掉 examples、截断长描述）
   responses:                  # 结果如何返回
+    maxResponseBytes: 1052672 # 结果 JSON 信封上限（含元数据），省略或为 0 时默认 1 MiB + 4 KiB
     largeResults:
       mode: inline            # inline（默认，原样返回）| artifact
       thresholdBytes: 6144    # 仅 artifact：超过即返回 artifact_id，1024–1048576
@@ -487,8 +488,8 @@ contextArgs:
 凭据继续通过连接器租约注入。
 
 完整 JSON 在内联预算内通过 `delivery: "inline"` 返回，`data` 是原生 JSON 值。
-内联预算按序列化后的 `data` 计算。内联响应和引用响应的 JSON 响应体另有 1 MiB + 4 KiB 上限，包含响应元数据。
-在 artifact 模式下，超出内联预算或转存阈值的完整脱敏结果以 `delivery: "reference"` 和 `artifact_id` 返回。
+内联预算按序列化后的 `data` 计算。内联响应和 artifact 响应的 JSON 信封受 `agent.responses.maxResponseBytes` 限制，包含响应元数据。默认 1052672 字节（1 MiB + 4 KiB），显式设置的非零值至少为 1024 字节。
+在 artifact 模式下，超出内联预算或转存阈值的完整脱敏结果以 `delivery: "artifact"` 和 `artifact_id` 返回。
 完整 JSON 超出策略硬限制、无法检查或无法交付时返回工具错误。
 读取时可按 JSON Pointer 选择字段，按条目分页，或用 `count_only: true` 返回指定数组的 `total`。
 通过以下工具读取临时结果：
@@ -504,9 +505,11 @@ JSON 检查上限为 1 MiB。临时结果有效期为 5 分钟，每条存储记
 `storage.mode: sqlite` 时使用有界内存，`postgres` 时存入 Redis；
 Redis 每个会话最多保留八份临时结果。具备分块索引的数组按页读取，计数只读取索引。
 传输层分别用 `airlock.mcp.http.response.bytes` 和 `airlock.mcp.stdio.message.bytes` 记录写出的响应体和消息字节数，包含协议分帧。
-HTTP 客户端须在跨请求保持有效的 `X-Airlock-Session` 头，
-没有稳定会话且需要转存时返回工具错误；stdio 使用连接会话。
-会话结束或结果过期后均可重新执行原查询。
+在 artifact 模式下，HTTP 初始化返回标准 `Mcp-Session-Id`。客户端须在后续工具调用和 `read_artifact` 中回传该 ID。
+会话绑定已认证主体，空闲 30 分钟后过期，也可用 HTTP DELETE 结束。单机使用本地内存，
+HA 使用 Redis 共享会话和临时结果，后续请求可以由任意副本处理。Redis 不可用时报错。
+已有客户端可继续用 `X-Airlock-Session` 保持原会话范围。没有稳定会话且需要转存时返回工具错误。
+stdio 使用连接会话。会话结束或结果过期后，可重新初始化并执行原查询。
 
 优化模式默认在连续两次相同失败后拦截第三次调用；
 显式的 `limits.repeatFailureLimit` 优先。

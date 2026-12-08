@@ -506,6 +506,7 @@ func (gw *Gateway) configureOptimization(s *ingress.Server, cfg *controlplane.Co
 		CompactDescriptions: cfg.Agent.Discovery.CompactDescriptions,
 		Artifacts:           cfg.Agent.Responses.LargeResults.Artifacts(),
 		ArtifactThreshold:   cfg.Agent.Responses.LargeResults.Threshold(),
+		MaxResponseBytes:    cfg.Agent.Responses.MaxResponseBytes,
 		Composites:          cfg.Agent.Calls.Composites,
 	}
 	s.ConfigureOptimization(settings)

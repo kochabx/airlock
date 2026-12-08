@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { go, type Tab } from "../lib/tabs.ts";
-import type { Grant, Plan } from "../lib/types.ts";
+import type { Grant } from "../lib/types.ts";
 import { Approvals, Config, Exports, Generator, GrantReview, Registry } from "../pages/lazy.ts";
 import { SegmentedSwitch } from "./SegmentedSwitch.tsx";
 
@@ -14,7 +14,7 @@ function TabSwitch<T extends Tab>({
 }: {
   label: string;
   tab: T;
-  options: { value: T; label: ReactNode; badge?: number; badgeTitle?: string }[];
+  options: { value: T; label: ReactNode; badge?: number | string; badgeTitle?: string }[];
 }) {
   return <SegmentedSwitch label={label} value={tab} options={options} onChange={go} />;
 }
@@ -25,7 +25,7 @@ export function ApprovalsSwitch({
   search,
   plans,
   grants,
-  onPlans,
+  plansAtLimit,
   onGrants,
 }: {
   tab: "approvals" | "grants";
@@ -33,21 +33,22 @@ export function ApprovalsSwitch({
   search: string;
   plans: number;
   grants: number;
-  onPlans: (plans: Plan[]) => void;
+  plansAtLimit: boolean;
   onGrants: (grants: Grant[]) => void;
 }) {
-  if (!canReviewGrants) return <Approvals search={search} onPlans={onPlans} />;
+  if (!canReviewGrants) return <Approvals search={search} />;
+  const plansBadge = plansAtLimit ? `${plans}+` : plans;
   const toggle = (
     <TabSwitch
       label="审批"
       tab={tab}
       options={[
-        { value: "approvals", label: "变更审批", badge: plans, badgeTitle: `${plans} 个计划待审批` },
+        { value: "approvals", label: "变更审批", badge: plansBadge, badgeTitle: `${plansBadge} 个计划待审批` },
         { value: "grants", label: "提权审批", badge: grants, badgeTitle: `${grants} 个提权申请待批准` },
       ]}
     />
   );
-  return tab === "approvals" ? <Approvals search={search} onPlans={onPlans} toggle={toggle} /> : <GrantReview toggle={toggle} onPending={onGrants} />;
+  return tab === "approvals" ? <Approvals search={search} toggle={toggle} /> : <GrantReview toggle={toggle} onPending={onGrants} />;
 }
 
 export function ToolsSwitch({

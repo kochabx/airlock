@@ -43,6 +43,14 @@ var errNoSessions = errors.New("ingress: no session store configured")
 // instead of panicking.
 type noSessions struct{}
 
+func (noSessions) RegisterMCP(context.Context, string, string) error { return errNoSessions }
+func (noSessions) TouchMCP(context.Context, string, string) (bool, error) {
+	return false, errNoSessions
+}
+func (noSessions) DeleteMCP(context.Context, string, string) (bool, error) {
+	return false, errNoSessions
+}
+
 func (noSessions) Activated(context.Context, string) (map[string]bool, error) {
 	return nil, errNoSessions
 }

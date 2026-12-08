@@ -99,3 +99,22 @@ func TestPrefilterOnlyRejectsVerbatimValues(t *testing.T) {
 		t.Fatal("escaped value must be left to the decoder")
 	}
 }
+
+func TestSearchMatchesEscapedValues(t *testing.T) {
+	data := []byte("{\"trace_id\":\"escaped\",\"principal\":\"\\u0061lice\"}\n" +
+		"{\"trace_id\":\"plain\",\"principal\":\"alice\"}\n" +
+		"{\"trace_id\":\"other\",\"principal\":\"\\u0062ob\"}\n")
+	q := broker.AuditQuery{Subject: "alice"}
+	var ids []string
+	_, err := Search(bytes.NewReader(data), q, func(e Event, _ jsontext.Value) error {
+		ids = append(ids, e.TraceID)
+		return nil
+	})
+	if err != nil || strings.Join(ids, ",") != "escaped,plain" {
+		t.Fatalf("forward IDs = %v, err = %v", ids, err)
+	}
+	events, err := SearchNewest(t.Context(), bytes.NewReader(data), int64(len(data)), q)
+	if err != nil || len(events) != 2 || events[0].TraceID != "escaped" || events[1].TraceID != "plain" {
+		t.Fatalf("reverse events = %+v, err = %v", events, err)
+	}
+}

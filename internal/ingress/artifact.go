@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"maps"
 	"sort"
@@ -22,10 +23,16 @@ import (
 
 const ReadArtifactTool = "read_artifact"
 
+const artifactDeliveryHint = "If delivery is artifact, call read_artifact in the same MCP session with the returned artifact_id. If delivery is inline, read data directly."
+
+const readArtifactDescription = "Read a temporary tool result in the same MCP session using the exact artifact_id returned by the original call. " +
+	"Select a JSON pointer (for example /items), use count_only to count the selected array, or page it with offset and limit. " +
+	"Pass next_offset as offset to continue reading this artifact. An upstream continue token instead belongs to the original tool and retrieves its next page."
+
 const (
 	// These caps apply to the encoded response body, including its metadata.
-	queryBudgetBytes        = 6 << 10
-	toolResponseBudgetBytes = (1 << 20) + (4 << 10)
+	queryBudgetBytes               = 6 << 10
+	defaultToolResponseBudgetBytes = (1 << 20) + (4 << 10)
 )
 
 type artifact struct {
@@ -64,9 +71,9 @@ func (s *Server) artifactVersion() string {
 	}
 	return version + "\x00" + listing + "\x00" + s.settings().version
 }
-func (s *Server) saveArtifact(ctx context.Context, p broker.Principal, tool string, arguments []byte, data any) (string, bool) {
+func (s *Server) saveArtifact(ctx context.Context, p broker.Principal, tool string, arguments []byte, data any) (string, error) {
 	if p.EphemeralSession || p.SessionID == "" {
-		return "", false
+		return "", errors.New("temporary result requires an MCP session; reuse Mcp-Session-Id or X-Airlock-Session")
 	}
 	id := uuid.NewV7().String()
 	a := artifact{
@@ -78,16 +85,19 @@ func (s *Server) saveArtifact(ctx context.Context, p broker.Principal, tool stri
 		Expires:   time.Now().Add(broker.ArtifactTTL),
 	}
 	raw, err := json.Marshal(a)
-	if err != nil || len(raw) > broker.MaxArtifactBytes {
-		return "", false
+	if err != nil {
+		return "", errors.New("temporary result could not be encoded")
+	}
+	if len(raw) > broker.MaxArtifactBytes {
+		return "", errors.New("temporary result exceeds storage size limit; narrow the query")
 	}
 	if _, ok := s.sessions().(artifactRangeStore); ok {
 		raw = encodeIndexedArtifact(raw, a)
 	}
 	if err := s.sessions().SaveArtifact(ctx, id, a.Owner, raw); err != nil {
-		return "", false
+		return "", errors.New("temporary result store unavailable")
 	}
-	return id, true
+	return id, nil
 }
 
 func (s *Server) queryArtifact(ctx context.Context, request *mcp.CallToolRequest) *mcp.CallToolResult {
@@ -252,20 +262,28 @@ func (s *Server) shapeResult(ctx context.Context, request *mcp.CallToolRequest, 
 	}
 	out["data"] = value
 
-	canStore := s.artifactsEnabled()
-	exceedsThreshold := canStore && !truncated && len(data) > s.artifactThreshold()
+	settings := s.settings()
+	responseBudget := settings.MaxResponseBytes
+	if responseBudget <= 0 {
+		responseBudget = defaultToolResponseBudgetBytes
+	}
+	canStore := settings.Artifacts
+	exceedsThreshold := canStore && !truncated && len(data) > settings.artifactThreshold()
 	outputBytes.Record(ctx, int64(len(data)), metric.WithAttributes(attribute.String("phase", "original")))
 	if !exceedsThreshold && fitsInlineBudget(result.JSONBudget, encodedJSON, value) {
 		encoded, err := json.Marshal(out)
 		if err != nil {
 			return toolError("tool response could not be encoded")
 		}
-		if len(encoded) <= toolResponseBudgetBytes {
+		if len(encoded) <= responseBudget {
 			if result.SanitizedJSON != nil {
 				out["data"] = result.SanitizedJSON.Value
 			}
 			outputBytes.Record(ctx, int64(len(encoded)), metric.WithAttributes(attribute.String("phase", "returned")))
 			return encodedToolResult(out, encoded)
+		}
+		if !canStore {
+			return toolError("tool response exceeds response envelope budget; narrow the query")
 		}
 	}
 	if !canStore {
@@ -281,15 +299,15 @@ func (s *Server) shapeResult(ctx context.Context, request *mcp.CallToolRequest, 
 		_, arguments, _ = unwrapCall(arguments)
 	}
 	delete(out, "data")
-	out["delivery"] = "reference"
+	out["delivery"] = "artifact"
 	// Check the reference before allocating storage. UUIDv7 IDs are 36 bytes.
 	out["artifact_id"] = "00000000-0000-0000-0000-000000000000"
-	if encoded, err := json.Marshal(out); err != nil || len(encoded) > toolResponseBudgetBytes {
+	if encoded, err := json.Marshal(out); err != nil || len(encoded) > responseBudget {
 		return toolError("artifact reference exceeds response budget")
 	}
-	id, saved := s.saveArtifact(ctx, p, name, arguments, value)
-	if !saved {
-		return toolError("temporary result unavailable; narrow the query")
+	id, err := s.saveArtifact(ctx, p, name, arguments, value)
+	if err != nil {
+		return toolError(err.Error())
 	}
 	out["artifact_id"] = id
 	encoded, _ := json.Marshal(out)

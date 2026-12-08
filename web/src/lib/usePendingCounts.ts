@@ -8,6 +8,7 @@ import type { Grant, Plan, ToolReview } from "./types.ts";
 // GET /events pushes which kind changed and only that list is refetched;
 // everything is refetched on load, on every (re)connect and when the tab
 // comes back to the foreground. There is no polling.
+const planLimit = 200;
 const streamRetryMin = 3000;
 const streamRetryMax = 60000;
 
@@ -22,7 +23,7 @@ export function usePendingCounts(plansAllowed: boolean, exportsAllowed: boolean,
   const refetch = useCallback(
     (kind: PendingKind) => {
       if (kind === "plans" && plansAllowed) {
-        get<{ plans?: Plan[] }>("/approvals?state=planned&limit=200")
+        get<{ plans?: Plan[] }>(`/approvals?state=planned&limit=${planLimit}`)
           .then((d) => setPlanCount((d.plans ?? []).length))
           .catch(() => undefined);
       }
@@ -80,6 +81,7 @@ export function usePendingCounts(plansAllowed: boolean, exportsAllowed: boolean,
         emitPending(kind);
       });
     };
+    refetchAll(false);
     connect();
     const onVisible = () => {
       if (document.visibilityState === "visible") refetchAll(true);
@@ -101,12 +103,11 @@ export function usePendingCounts(plansAllowed: boolean, exportsAllowed: boolean,
     return () => window.clearTimeout(id);
   }, [grantDeadlines, now]);
 
-  const setPlans = useCallback((list: Plan[]) => setPlanCount(list.filter((p) => p.state === "planned").length), []);
   const setGrants = useCallback((list: Grant[]) => {
     setNow(Date.now());
     setGrantDeadlines(pendingDeadlines(list));
   }, []);
-  return { plans, exports, grants, setPlans, setExports, setGrants };
+  return { plans, plansAtLimit: plans >= planLimit, exports, grants, setExports, setGrants };
 }
 
 function pendingDeadlines(list: Grant[]): number[] {

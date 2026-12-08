@@ -15,6 +15,20 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func scanEventLines(body io.Reader) (<-chan string, <-chan error) {
+	lines := make(chan string, 16)
+	done := make(chan error, 1)
+	go func() {
+		sc := bufio.NewScanner(body)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		done <- sc.Err()
+		close(lines)
+	}()
+	return lines, done
+}
+
 func TestPendingEventsStream(t *testing.T) {
 	hub := &broker.PendingHub{}
 	reviewers := Tokens{"alice": {Subject: "alice", Roles: []string{broker.RoleApprover}}}
@@ -45,18 +59,14 @@ func TestPendingEventsStream(t *testing.T) {
 	if res.StatusCode != http.StatusOK || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
 		t.Fatalf("stream: %d %q", res.StatusCode, res.Header.Get("Content-Type"))
 	}
-	lines := make(chan string, 16)
-	go func() {
-		sc := bufio.NewScanner(res.Body)
-		for sc.Scan() {
-			lines <- sc.Text()
-		}
-		close(lines)
-	}()
+	lines, scanErr := scanEventLines(res.Body)
 	next := func() string {
 		t.Helper()
 		select {
-		case l := <-lines:
+		case l, ok := <-lines:
+			if !ok {
+				t.Fatalf("event stream ended early (scanner error: %v)", <-scanErr)
+			}
 			return l
 		case <-time.After(3 * time.Second):
 			t.Fatal("stream went quiet")
@@ -123,14 +133,7 @@ func TestPendingEventsOutliveReadTimeoutAndEndOnShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer res.Body.Close()
-	lines := make(chan string, 16)
-	go func() {
-		sc := bufio.NewScanner(res.Body)
-		for sc.Scan() {
-			lines <- sc.Text()
-		}
-		close(lines)
-	}()
+	lines, scanErr := scanEventLines(res.Body)
 	<-lines // retry
 	<-lines
 
@@ -152,6 +155,9 @@ func TestPendingEventsOutliveReadTimeoutAndEndOnShutdown(t *testing.T) {
 	case _, ok := <-lines:
 		if ok {
 			t.Fatal("stream kept writing after Shutdown")
+		}
+		if err := <-scanErr; err != nil {
+			t.Fatalf("reading event stream during shutdown: %v", err)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("stream outlived Shutdown")

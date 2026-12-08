@@ -24,7 +24,9 @@ type OptimizationSettings struct {
 	// reference readable through read_artifact.
 	Artifacts         bool
 	ArtifactThreshold int
-	Composites        []broker.Composite
+	// MaxResponseBytes overrides the default downstream response envelope limit.
+	MaxResponseBytes int
+	Composites       []broker.Composite
 
 	// Derived by ConfigureOptimization: resolved composite input schemas
 	// and a digest of the settings for artifact versions.
@@ -76,8 +78,8 @@ func (s *Server) compactDescriptions() bool { return s.settings().CompactDescrip
 
 func (s *Server) artifactsEnabled() bool { return s.settings().Artifacts }
 
-func (s *Server) artifactThreshold() int {
-	if t := s.settings().ArtifactThreshold; t > 0 {
+func (s *OptimizationSettings) artifactThreshold() int {
+	if t := s.ArtifactThreshold; t > 0 {
 		return t
 	}
 	return DefaultArtifactThreshold

@@ -51,6 +51,8 @@ func (d AgentDiscovery) Search() bool { return d.Mode == DiscoverySearch }
 
 type AgentResponses struct {
 	LargeResults LargeResults `json:"largeResults"`
+	// MaxResponseBytes bounds the serialized response envelope for downstream results.
+	MaxResponseBytes int `json:"maxResponseBytes" validate:"omitempty,min=1024"`
 }
 
 // Large result modes.

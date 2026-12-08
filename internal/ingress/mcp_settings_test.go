@@ -73,7 +73,7 @@ func TestLargeResultModes(t *testing.T) {
 	c := catalog(t)
 	request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "k8s.read", Arguments: []byte("{}")}}
 	spilled := func(r *mcp.CallToolResult) bool {
-		return r.StructuredContent.(map[string]any)["delivery"] == "reference"
+		return r.StructuredContent.(map[string]any)["delivery"] == "artifact"
 	}
 
 	inline := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", SessionID: "s"}, false, nil)
@@ -85,10 +85,22 @@ func TestLargeResultModes(t *testing.T) {
 	}
 
 	artifact := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", SessionID: "s"}, false, nil)
-	artifact.ConfigureOptimization(OptimizationSettings{Artifacts: true, ArtifactThreshold: 2048})
+	artifact.ConfigureOptimization(OptimizationSettings{Artifacts: true, ArtifactThreshold: 2048, CompactDescriptions: true})
 	artifact.Sync(nil)
 	if !slices.Contains(toolNames(artifact.listing.Load().tools), ReadArtifactTool) {
 		t.Fatal("read_artifact missing in artifact mode")
+	}
+	for _, s := range []*Server{inline, artifact} {
+		want := s == artifact
+		for _, tool := range s.listing.Load().tools {
+			if tool.Name == "k8s.read" && strings.Contains(tool.Description, artifactDeliveryHint) != want {
+				t.Fatalf("wrong listed delivery hint in artifact mode %t: %q", want, tool.Description)
+			}
+		}
+		hits := s.indexedSearch(t.Context(), s.fallback, "k8s.read", 1)
+		if len(hits) != 1 || strings.Contains(hits[0].Description, artifactDeliveryHint) != want {
+			t.Fatalf("wrong search delivery hint in artifact mode %t: %+v", want, hits)
+		}
 	}
 	if r := artifact.shapeResult(t.Context(), request, "k8s.read", bigResult(t, 1500)); spilled(r) {
 		t.Fatal("result under the threshold spilled")

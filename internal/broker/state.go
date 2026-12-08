@@ -85,7 +85,15 @@ const (
 	MaxArtifacts      = 1024
 )
 
+// MCPSessionStore registers authenticated HTTP sessions independently of the transport.
+type MCPSessionStore interface {
+	RegisterMCP(ctx context.Context, subject, id string) error
+	TouchMCP(ctx context.Context, subject, id string) (bool, error)
+	DeleteMCP(ctx context.Context, subject, id string) (bool, error)
+}
+
 type SessionStore interface {
+	MCPSessionStore
 	// Activated returns the tool names activated under key.
 	Activated(ctx context.Context, key string) (map[string]bool, error)
 	// Activate adds names under key (at most maxActivated per key).

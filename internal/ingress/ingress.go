@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -113,6 +114,9 @@ func (s *Server) Sync(arguments PromptArguments) {
 			d.InputSchema = compactSchema(d.InputSchema).(map[string]any)
 			d.Description = shortDescription(d.Description)
 		}
+		if s.artifactsEnabled() {
+			d.Description = strings.TrimSpace(d.Description + "\n\n" + artifactDeliveryHint)
+		}
 		seen[d.Name] = true
 		// Write tools can arrive with a reload (a newly approved rule tool):
 		// the plan tools follow them and then stay for plans already made.
@@ -152,7 +156,7 @@ func (s *Server) Sync(arguments PromptArguments) {
 		s.addTool(
 			&mcp.Tool{
 				Name:        ReadArtifactTool,
-				Description: "Read a temporary tool result by artifact_id. Select a JSON pointer, page an array or count its elements. Use next_offset as offset to continue paging.",
+				Description: readArtifactDescription,
 				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 				InputSchema: map[string]any{
 					"type": "object",
@@ -252,6 +256,11 @@ func (s *Server) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 		result, err := next(ctx, method, req)
 		if err != nil {
 			return result, err
+		}
+		if method == "initialize" {
+			if err := registerMCPSession(ctx, req); err != nil {
+				return nil, err
+			}
 		}
 		// Only listings are filtered per caller; other results pass as is,
 		// without loading the session's activations.

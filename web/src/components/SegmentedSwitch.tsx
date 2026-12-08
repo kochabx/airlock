@@ -4,7 +4,7 @@ export interface SegmentOption<T extends string> {
   value: T;
   label: ReactNode;
   // badge is a count shown beside the label (hidden when 0).
-  badge?: number;
+  badge?: number | string;
   badgeTitle?: string;
 }
 

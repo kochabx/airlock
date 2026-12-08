@@ -20,10 +20,11 @@ const (
 
 // MemorySessions keeps session state in this process (one replica).
 type Memory struct {
-	mu        sync.Mutex
-	activated map[string]activationEntry
-	artifacts map[string]memoryArtifact // by owner + "\x00" + id
-	seq       uint64
+	mu          sync.Mutex
+	activated   map[string]activationEntry
+	mcpSessions map[string]time.Time
+	artifacts   map[string]memoryArtifact // by owner + "\x00" + id
+	seq         uint64
 }
 
 type activationEntry struct {

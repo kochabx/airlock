@@ -344,19 +344,21 @@ func TestAgentSettings(t *testing.T) {
 		extra string
 		ok    bool
 	}{
-		"omitted":             {"", true},
-		"search":              {"agent: {discovery: {mode: search, alwaysList: ['k8s.pods_*'], maxResults: 10}}\n", true},
-		"full":                {"agent: {discovery: {mode: full, compactDescriptions: true}}\n", true},
-		"artifact":            {"agent: {responses: {largeResults: {mode: artifact, thresholdBytes: 8192}}}\n", true},
-		"loop guard":          {"agent: {calls: {loopGuard: true}}\n", true},
-		"unknown mode":        {"agent: {discovery: {mode: lazy}}\n", false},
-		"alwaysList in full":  {"agent: {discovery: {alwaysList: ['k8s.*']}}\n", false},
-		"maxResults in full":  {"agent: {discovery: {mode: full, maxResults: 5}}\n", false},
-		"bad glob":            {"agent: {discovery: {mode: search, alwaysList: ['k8s.[']}}\n", false},
-		"too many results":    {"agent: {discovery: {mode: search, maxResults: 100}}\n", false},
-		"threshold inline":    {"agent: {responses: {largeResults: {thresholdBytes: 8192}}}\n", false},
-		"threshold too small": {"agent: {responses: {largeResults: {mode: artifact, thresholdBytes: 100}}}\n", false},
-		"threshold too big":   {"agent: {responses: {largeResults: {mode: artifact, thresholdBytes: 2097152}}}\n", false},
+		"omitted":                   {"", true},
+		"search":                    {"agent: {discovery: {mode: search, alwaysList: ['k8s.pods_*'], maxResults: 10}}\n", true},
+		"full":                      {"agent: {discovery: {mode: full, compactDescriptions: true}}\n", true},
+		"artifact":                  {"agent: {responses: {largeResults: {mode: artifact, thresholdBytes: 8192}}}\n", true},
+		"loop guard":                {"agent: {calls: {loopGuard: true}}\n", true},
+		"unknown mode":              {"agent: {discovery: {mode: lazy}}\n", false},
+		"alwaysList in full":        {"agent: {discovery: {alwaysList: ['k8s.*']}}\n", false},
+		"maxResults in full":        {"agent: {discovery: {mode: full, maxResults: 5}}\n", false},
+		"bad glob":                  {"agent: {discovery: {mode: search, alwaysList: ['k8s.[']}}\n", false},
+		"too many results":          {"agent: {discovery: {mode: search, maxResults: 100}}\n", false},
+		"response budget":           {"agent: {responses: {maxResponseBytes: 2097152}}\n", true},
+		"response budget too small": {"agent: {responses: {maxResponseBytes: 100}}\n", false},
+		"threshold inline":          {"agent: {responses: {largeResults: {thresholdBytes: 8192}}}\n", false},
+		"threshold too small":       {"agent: {responses: {largeResults: {mode: artifact, thresholdBytes: 100}}}\n", false},
+		"threshold too big":         {"agent: {responses: {largeResults: {mode: artifact, thresholdBytes: 2097152}}}\n", false},
 	} {
 		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != c.ok {

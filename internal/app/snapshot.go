@@ -72,6 +72,7 @@ const (
 // rule matches it here, so it is skipped).
 type ImportLine struct {
 	Upstream, Tool, SHA256, Action string
+	AddedPending                   bool // Record inserted or reopened a pending review.
 }
 
 // ImportSnapshot applies a snapshot to store. Every descriptor's
@@ -122,10 +123,12 @@ func ImportSnapshot(ctx context.Context, store *reviews.Store, snap Snapshot, ru
 		if mode == ImportPlan || line.Action == "unchanged" || line.Action == "no-rule" {
 			continue
 		}
-		if _, err := store.Record(ctx, e.Upstream, e.Descriptor, descriptorSignals(e.Descriptor)); err != nil {
+		added, err := store.Record(ctx, e.Upstream, e.Descriptor, descriptorSignals(e.Descriptor))
+		if err != nil {
 			return lines, err
 		}
 		if mode != ImportApprove {
+			lines[len(lines)-1].AddedPending = added
 			continue
 		}
 		record, err := store.Find(ctx, e.Upstream, e.Tool, e.SHA256)

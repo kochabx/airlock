@@ -66,7 +66,9 @@ type HTTP struct {
 
 	Agent  broker.AuthN
 	Server *mcp.Server
-	Ready  func(context.Context) error
+	// MCPSessions enables registered MCP HTTP sessions for artifact delivery.
+	MCPSessions broker.MCPSessionStore
+	Ready       func(context.Context) error
 	// Resource, when set, publishes OAuth protected resource metadata
 	// (RFC 9728) for /mcp, so MCP clients can discover the authorization
 	// server from a 401 instead of being configured by hand.
@@ -345,12 +347,19 @@ func limitBody(bytes int64) gin.HandlerFunc {
 	}
 }
 
-// accessLog writes one structured line per request. It logs the route
-// template, not the raw path, and never headers or bodies.
+// accessLog writes structured request logs, skipping successful health probes.
+// It logs the route template, never the raw path, headers or body.
 func accessLog(logger *slog.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
 		c.Next()
+		status := c.Writer.Status()
+		if status == http.StatusOK {
+			switch c.FullPath() {
+			case "/healthz", "/readyz":
+				return
+			}
+		}
 		logger.Info(
 			"http request",
 			"method",
@@ -358,7 +367,7 @@ func accessLog(logger *slog.Logger) gin.HandlerFunc {
 			"route",
 			routeLabel(c),
 			"status",
-			c.Writer.Status(),
+			status,
 			"duration_ms",
 			time.Since(start).Milliseconds(),
 		)

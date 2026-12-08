@@ -58,18 +58,17 @@ func parse(q broker.AuditQuery, line []byte) (Event, jsontext.Value, bool) {
 }
 
 // prefilter rejects a line that cannot match q without decoding it: an
-// exact-match field value that JSON writes verbatim must appear in the line.
+// unescaped line must contain the bytes of each exact-match field value.
 func prefilter(q broker.AuditQuery, raw []byte) bool {
 	for _, want := range [...]string{q.TraceID, q.PlanID, q.Tool, q.Subject, q.Outcome} {
 		if verbatim(want) && !bytes.Contains(raw, []byte(want)) {
-			return false
+			return bytes.IndexByte(raw, '\\') >= 0
 		}
 	}
 	return true
 }
 
-// verbatim reports whether s is non-empty and every encoder writes it
-// unescaped inside a JSON string: printable ASCII without quotes,
+// verbatim reports whether s is non-empty printable ASCII without quotes,
 // backslashes or HTML-escaped characters.
 func verbatim(s string) bool {
 	if s == "" {
