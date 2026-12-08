@@ -37,17 +37,17 @@ const (
 // instead of being appended to every tool description.
 const artifactInstructions = `Large tool results may arrive with delivery "artifact" and an artifact_id instead of data. ` +
 	`Read them with read_artifact in the same MCP session, using the pointers and totals listed in the result's structure: ` +
-	`operation "count" returns an array length, "read" pages arrays or text with offset and next_offset, and "inspect" lists the keys and arrays under a pointer. ` +
+	`operation "count" returns {total} for an array, "read" returns {data, total, offset, next_offset?} paging arrays or text, and "inspect" returns {total, structure} for keys and arrays under a pointer. ` +
 	`Results with delivery "inline" carry data directly.`
 
 const readArtifactDescription = `Read a tool result returned with delivery "artifact". Use the exact artifact_id in the same MCP session and a pointer taken from the result's structure (arrays with counts, top-level keys, or total characters for text); "" is the root. ` +
-	`Operation "count" returns only the selected array length in total. "read" (the default) returns the selected value, pages arrays with offset and limit, and pages text by characters. ` +
-	`"inspect" lists the keys and arrays under the pointer. Pass next_offset as offset to continue; for the end of a log, use offset = total - N. ` +
+	`Operation "count" returns {total} (the selected array length). "read" (the default) returns {data, total, offset, next_offset?} with the selected value or page in data, paging arrays with offset and limit and text by characters. ` +
+	`"inspect" returns {total, structure} listing keys and arrays under the pointer. Pass next_offset as offset to continue; for the end of a log, use offset = total - N. ` +
 	"An upstream continue token instead belongs to the original tool and retrieves its next page."
 
 const (
-	artifactNextStepJSON = `Call read_artifact with this artifact_id in the same MCP session. Use a pointer from structure; operation "count" returns an array length, "read" pages with offset and next_offset.`
-	artifactNextStepText = `Call read_artifact with this artifact_id in the same MCP session and pointer "". Text pages by characters; continue with next_offset, or read the end with offset = structure.total - N.`
+	artifactNextStepJSON = `Call read_artifact with this artifact_id in the same MCP session using a pointer from structure. "read" returns {data, total, offset, next_offset?}; "count" returns {total}; "inspect" returns {total, structure}.`
+	artifactNextStepText = `Call read_artifact with this artifact_id in the same MCP session and pointer "". "read" returns {data, total, offset, next_offset?} paged by characters; continue with next_offset, or read the end with offset = structure.total - N.`
 )
 
 func artifactStructureSchema() map[string]any {

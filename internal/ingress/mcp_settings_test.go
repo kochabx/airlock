@@ -94,8 +94,10 @@ func TestLargeResultModes(t *testing.T) {
 		artifactMode := s == artifact
 		for _, tool := range s.listing.Load().tools {
 			if tool.Name == ReadArtifactTool &&
-				(!strings.Contains(tool.Description, "structure") || strings.Contains(tool.Description, "/items")) {
-				t.Fatalf("read_artifact should point to the returned structure: %q", tool.Description)
+				(!strings.Contains(tool.Description, "structure") ||
+					strings.Contains(tool.Description, "/items") ||
+					!strings.Contains(tool.Description, "{data, total, offset, next_offset?}")) {
+				t.Fatalf("read_artifact should point to the returned structure and envelope: %q", tool.Description)
 			}
 			// Business tools stay clean so searching for read_artifact
 			// does not recall them.
@@ -114,6 +116,9 @@ func TestLargeResultModes(t *testing.T) {
 		if got := strings.Contains(client.InitializeResult().Instructions, ReadArtifactTool); got != artifactMode {
 			t.Fatalf("artifact mode %t: server instructions %q", artifactMode, client.InitializeResult().Instructions)
 		}
+		if artifactMode && !strings.Contains(client.InitializeResult().Instructions, "{data, total, offset, next_offset?}") {
+			t.Fatalf("server instructions lack read envelope shape: %q", client.InitializeResult().Instructions)
+		}
 	}
 	if r := artifact.shapeResult(t.Context(), request, "k8s.read", bigResult(t, 1500)); spilled(r) {
 		t.Fatal("result under the threshold spilled")
@@ -123,8 +128,8 @@ func TestLargeResultModes(t *testing.T) {
 		t.Fatal("result over the configured threshold not spilled")
 	}
 	ref := r.StructuredContent.(map[string]any)
-	if step, _ := ref["next_step"].(string); !strings.Contains(step, ReadArtifactTool) {
-		t.Fatalf("artifact reference lacks a next step: %v", ref)
+	if step, _ := ref["next_step"].(string); !strings.Contains(step, ReadArtifactTool) || !strings.Contains(step, "{data, total, offset, next_offset?}") {
+		t.Fatalf("artifact reference lacks a next step with read envelope shape: %v", ref)
 	}
 	if st, ok := ref["structure"].(artifactStructure); !ok || st.Type != "string" || st.Total != 3002 {
 		t.Fatalf("artifact reference lacks the text length: %v", ref["structure"])
