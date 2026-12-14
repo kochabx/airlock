@@ -1,6 +1,8 @@
 # airlock.yaml 片段：管理控制台 SSO 登录（serve --ui）。
 # 规则见 docs/configuration.md「管理控制台」。
 adminListen: 0.0.0.0:8081                          # 明文；HTTPS 由反向代理提供
+consoleUrl: https://console.airlock.example         # 代理上控制台的 HTTPS 地址
+secretKey: "${AIRLOCK_SECRET_KEY}"                  # 32 字节 hex/base64；多副本必须共享
 oidc:
   issuer: https://idp.example/realms/ops
   audience: airlock
@@ -8,7 +10,6 @@ oidc:
   ui:
     clientId: airlock-console                       # IdP 中的 Web 客户端
     clientSecret: "${AIRLOCK_UI_CLIENT_SECRET}"     # 可选；公共客户端可省略
-    redirectUrl: https://console.airlock.example/ui/auth/callback   # 代理上控制台的 HTTPS 地址
     scopes:  # 自动追加 openid
       - profile
   groups:                                           # 必填：IdP 组 → 角色等授权
@@ -21,5 +22,3 @@ oidc:
         - production
       namespaces:
         - orders
-console:
-  sessionKey: "${AIRLOCK_CONSOLE_SESSION_KEY}"      # 32 字节 hex/base64；多副本必须共享

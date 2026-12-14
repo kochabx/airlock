@@ -178,6 +178,8 @@ func (d GrantDesk) ApproveGrant(ctx context.Context, id string, p broker.Princip
 			return fmt.Errorf("%w: window is not pending", broker.ErrPlanConflict)
 		case p.Subject == g.RequestedBy || p.Subject == g.Subject:
 			return fmt.Errorf("%w: requester and subject cannot approve their own window", broker.ErrReviewDenied)
+		case len(p.AllowedEnvs) > 0 && !slices.Contains(p.AllowedEnvs, g.Environment):
+			return fmt.Errorf("%w: approver not allowed for environment %q", broker.ErrReviewDenied, g.Environment)
 		}
 		return nil
 	}
@@ -206,6 +208,9 @@ func (d GrantDesk) ApproveGrant(ctx context.Context, id string, p broker.Princip
 }
 
 func (d GrantDesk) RevokeGrant(ctx context.Context, id string, p broker.Principal) error {
+	if !slices.Contains(p.Roles, broker.RoleApprover) {
+		return fmt.Errorf("%w: approver role required", broker.ErrReviewDenied)
+	}
 	return d.end(ctx, id, p, false)
 }
 
@@ -218,6 +223,9 @@ func (d GrantDesk) end(ctx context.Context, id string, p broker.Principal, ownOn
 	_, err := d.Store.UpdateGrant(ctx, id, func(g *plans.Grant) error {
 		if ownOnly && (p.Subject == "" || g.Subject != p.Subject) {
 			return fmt.Errorf("%w: %w", broker.ErrPlanNotFound, plans.ErrGrantUnavailable)
+		}
+		if !ownOnly && len(p.AllowedEnvs) > 0 && !slices.Contains(p.AllowedEnvs, g.Environment) {
+			return fmt.Errorf("%w: approver not allowed for environment %q", broker.ErrReviewDenied, g.Environment)
 		}
 		if state := g.Effective(d.Clock.Now()); state != plans.GrantPending && state != plans.GrantActive {
 			return fmt.Errorf("%w: window already ended", broker.ErrPlanConflict)

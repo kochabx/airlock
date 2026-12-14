@@ -15,7 +15,6 @@ func TestBuildProtocolsReusesUnchanged(t *testing.T) {
 	env := protocolEnv{ctx: context.Background(), logger: slog.New(slog.DiscardHandler)}
 	llmCfg := func(url string) *controlplane.LLM {
 		return &controlplane.LLM{
-			Enabled: true,
 			Providers: map[string]controlplane.LLMProvider{
 				"p": {Kind: "openai", BaseURL: url, Sensitivity: "public"},
 			},

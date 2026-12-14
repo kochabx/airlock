@@ -64,7 +64,7 @@ func TestSignedNotifications(t *testing.T) {
 
 	t.Run("webhook", func(t *testing.T) {
 		server, got := capture(t)
-		if err := (Webhook{Kind: "webhook", URL: server.URL, Secret: signSecret, Now: clock}).Notify(t.Context(), notice); err != nil {
+		if err := (Webhook{Kind: "webhook", URL: server.URL, Secret: signSecret, Now: clock, Client: server.Client()}).Notify(t.Context(), notice); err != nil {
 			t.Fatal(err)
 		}
 		c := <-got
@@ -75,7 +75,7 @@ func TestSignedNotifications(t *testing.T) {
 	})
 	t.Run("feishu", func(t *testing.T) {
 		server, got := capture(t)
-		if err := (Webhook{Kind: "feishu", URL: server.URL, Secret: signSecret, Now: clock}).Notify(t.Context(), notice); err != nil {
+		if err := (Webhook{Kind: "feishu", URL: server.URL, Secret: signSecret, Now: clock, Client: server.Client()}).Notify(t.Context(), notice); err != nil {
 			t.Fatal(err)
 		}
 		c := <-got
@@ -85,7 +85,7 @@ func TestSignedNotifications(t *testing.T) {
 	})
 	t.Run("dingtalk", func(t *testing.T) {
 		server, got := capture(t)
-		if err := (Webhook{Kind: "dingtalk", URL: server.URL + "/robot/send?access_token=abc", Secret: signSecret, Now: clock}).Notify(t.Context(), notice); err != nil {
+		if err := (Webhook{Kind: "dingtalk", URL: server.URL + "/robot/send?access_token=abc", Secret: signSecret, Now: clock, Client: server.Client()}).Notify(t.Context(), notice); err != nil {
 			t.Fatal(err)
 		}
 		c := <-got
@@ -97,7 +97,7 @@ func TestSignedNotifications(t *testing.T) {
 	t.Run("unsigned unchanged", func(t *testing.T) {
 		for _, kind := range []string{"webhook", "feishu", "dingtalk"} {
 			server, got := capture(t)
-			if err := (Webhook{Kind: kind, URL: server.URL + "?access_token=abc", Now: clock}).Notify(t.Context(), notice); err != nil {
+			if err := (Webhook{Kind: kind, URL: server.URL + "?access_token=abc", Now: clock, Client: server.Client()}).Notify(t.Context(), notice); err != nil {
 				t.Fatal(err)
 			}
 			c := <-got
@@ -116,7 +116,7 @@ func TestNotificationsAndReconciler(t *testing.T) {
 		received <- body
 	}))
 	defer server.Close()
-	store := Notifying{Store: planstore.NewMemory(), Notifiers: []Notifier{Webhook{Kind: "feishu", URL: server.URL}}, ReviewURL: "https://gate.example/approvals"}
+	store := Notifying{Store: planstore.NewMemory(), Notifiers: []Notifier{Webhook{Kind: "feishu", URL: server.URL, Client: server.Client()}}, ReviewURL: "https://gate.example/approvals"}
 	plan, err := store.Create(t.Context(), plans.Plan{Owner: "agent", Tool: "k8s.scale", NeedsApproval: true, Hash: "h", Expires: time.Now().Add(time.Minute)})
 	if err != nil {
 		t.Fatal(err)

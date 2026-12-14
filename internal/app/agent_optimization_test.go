@@ -39,7 +39,6 @@ agent:
   responses:
     largeResults: {mode: artifact}
   calls:
-    loopGuard: true
     composites:
       - name: gateway.composite.diagnostic
         description: Read three diagnostics in one request.
@@ -134,7 +133,7 @@ func TestDiscoveryModeConfiguration(t *testing.T) {
 	}{
 		{"full", "agent: {discovery: {mode: full}}\n", false},
 		{"search", "agent: {discovery: {mode: search}}\n", true},
-		{"other features keep full listing", "agent: {responses: {largeResults: {mode: artifact}}, calls: {loopGuard: true}}\n", false},
+		{"other features keep full listing", "agent: {responses: {largeResults: {mode: artifact}}}\nlimits: {loopGuard: true}\n", false},
 		{"omitted", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

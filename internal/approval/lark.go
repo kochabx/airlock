@@ -142,12 +142,22 @@ func (l *Lark) allowAttempt(ctx context.Context, subject string) bool {
 	if l.attempts == nil {
 		l.attempts = map[string]larkAttempts{}
 	}
-	for k, a := range l.attempts {
-		if now.After(a.reset) {
-			delete(l.attempts, k)
+	if len(l.attempts) > 1024 {
+		for k, a := range l.attempts {
+			if now.After(a.reset) {
+				delete(l.attempts, k)
+			}
+		}
+		if len(l.attempts) >= 4096 {
+			if _, exists := l.attempts[subject]; !exists {
+				return false
+			}
 		}
 	}
 	a := l.attempts[subject]
+	if now.After(a.reset) {
+		a = larkAttempts{}
+	}
 	if a.reset.IsZero() {
 		a.reset = now.Add(larkTOTPWindow)
 	}

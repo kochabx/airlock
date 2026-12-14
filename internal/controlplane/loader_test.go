@@ -21,7 +21,7 @@ func writeFiles(t *testing.T, files map[string]string) string {
 
 const mainFile = "stdio: {principal: p, agent: a}\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\naudit: {stderr: true}\n"
 
-const upstreamsFile = "upstreams:\n  Grafana-Prod: {transport: http, endpoint: https://grafana.example/mcp, secret: '${TOKEN}'}\n"
+const upstreamsFile = "upstreams:\n  Grafana-Prod: {transport: http, endpoint: https://grafana.example/mcp, secretRef: 'env:TOKEN'}\n"
 
 const exportsFile = `tools:
   - name: grafana.query
@@ -63,7 +63,7 @@ func TestOldKeysAndMultipleDocumentsRejected(t *testing.T) {
 	for name, files := range map[string]map[string]string{
 		"snake key in main":        {"airlock.yaml": mainFile + "audit_stderr: true\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile},
 		"snake key in tools":       {"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile, "exports.yaml": strings.Replace(exportsFile, "timeoutSeconds", "timeout_seconds", 1)},
-		"snake key in backend":     {"airlock.yaml": mainFile, "upstreams.yaml": strings.Replace(upstreamsFile, "secret:", "secret_value:", 1), "exports.yaml": exportsFile},
+		"snake key in backend":     {"airlock.yaml": mainFile, "upstreams.yaml": strings.Replace(upstreamsFile, "secretRef:", "secret_value:", 1), "exports.yaml": exportsFile},
 		"two tools documents":      {"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile + "---\n" + exportsFile},
 		"two backend documents":    {"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile + "---\n" + upstreamsFile, "exports.yaml": exportsFile},
 		"old backends key":         {"airlock.yaml": strings.Replace(mainFile, "upstreamsFile: upstreams.yaml", "backendsFile: upstreams.yaml", 1), "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile},
@@ -100,15 +100,15 @@ const oidcBase = "oidc:\n  issuer: https://idp.example\n  audience: airlock\n  j
 // the gateway-wide namespaces are optional.
 func TestHTTPModeNeedsNoStdioIdentity(t *testing.T) {
 	const httpMain = "environment: production\nlisten: 127.0.0.1:8080\naudit: {stderr: true}\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\n" +
-		"storage: {mode: sqlite, path: plans.db}\n" + oidcBase +
+		"storage: {path: plans.db}\n" + oidcBase +
 		"  groups:\n    sre: {roles: [sre], namespaces: ['*']}\n"
 	dir := writeFiles(t, map[string]string{"airlock.yaml": httpMain, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 	if _, err := Load(filepath.Join(dir, "airlock.yaml")); err != nil {
 		t.Fatalf("http+oidc without principal/agent/namespaces: %v", err)
 	}
-	memory := strings.Replace(httpMain, "storage: {mode: sqlite, path: plans.db}\n", "storage: {mode: memory}\n", 1)
+	memory := strings.Replace(httpMain, "storage: {path: plans.db}\n", "storage: {memory: true}\n", 1)
 	dir = writeFiles(t, map[string]string{"airlock.yaml": memory, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
-	if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil || !strings.Contains(err.Error(), "storage.mode") {
+	if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil || !strings.Contains(err.Error(), "storage") {
 		t.Fatalf("HTTP mode with the memory store: %v", err)
 	}
 	noGroups := strings.Replace(httpMain, "  groups:\n    sre: {roles: [sre], namespaces: ['*']}\n", "", 1)
@@ -127,12 +127,29 @@ func TestEnvironmentOverrides(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 	t.Setenv("AIRLOCK_PRINCIPAL", "from-env")
 	t.Setenv("AIRLOCK_AUDIT_FILE", "env-audit.jsonl")
+	t.Setenv("AIRLOCK_LIMITS_PER_PRINCIPAL", "42")
+	t.Setenv("AIRLOCK_LIMITS_LOOP_GUARD", "true")
+	t.Setenv("AIRLOCK_TRUSTED_PROXIES", "10.0.0.0/8, 127.0.0.1")
+	t.Setenv("AIRLOCK_SECRET_KEY", "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff")
+	t.Setenv("AIRLOCK_DEV_AUTO_APPROVE_READ", "true")
 	cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Stdio.Principal != "from-env" || cfg.Audit.File != filepath.Join(dir, "env-audit.jsonl") {
 		t.Fatalf("env overrides not applied: %q %q", cfg.Stdio.Principal, cfg.Audit.File)
+	}
+	if cfg.Limits.PerPrincipal != 42 || !cfg.Limits.LoopGuard {
+		t.Fatalf("limits overrides not applied: %+v", cfg.Limits)
+	}
+	if !slices.Equal(cfg.TrustedProxies, []string{"10.0.0.0/8", "127.0.0.1"}) {
+		t.Fatalf("slice override not applied: %v", cfg.TrustedProxies)
+	}
+	if cfg.SecretKey.Env() != "AIRLOCK_SECRET_KEY" {
+		t.Fatalf("secretKey override not applied: %q", cfg.SecretKey.Env())
+	}
+	if cfg.Dev == nil || !cfg.Dev.AutoApproveRead {
+		t.Fatalf("nil pointer struct override not applied: %+v", cfg.Dev)
 	}
 }
 
@@ -149,11 +166,16 @@ func TestInlineConfiguration(t *testing.T) {
 	if files := cfg.Files(); !slices.Equal(files, []string{filepath.Join(dir, "airlock.yaml")}) {
 		t.Fatalf("inline config watches %v", files)
 	}
+	// Durable sqlite storage allows starting an empty gateway (UI installs upstreams later).
+	emptyDurable := "stdio: {principal: p, agent: a}\nenvironment: staging\naudit: {stderr: true}\n"
+	if _, err := Load(filepath.Join(writeFiles(t, map[string]string{"airlock.yaml": emptyDurable}), "airlock.yaml")); err != nil {
+		t.Fatalf("empty durable config rejected: %v", err)
+	}
 	for name, body := range map[string]string{
 		"both backends": inline + "upstreamsFile: upstreams.yaml\n",
 		"both tools":    inline + "exportsFile: exports.yaml\n",
-		"no backends":   "stdio: {principal: p, agent: a}\nenvironment: staging\naudit: {stderr: true}\n" + exportsFile,
-		"no tools":      "stdio: {principal: p, agent: a}\nenvironment: staging\naudit: {stderr: true}\n" + upstreamsFile,
+		"no backends":   "stdio: {principal: p, agent: a}\nenvironment: staging\nstorage: {memory: true}\naudit: {stderr: true}\n" + exportsFile,
+		"no tools":      "stdio: {principal: p, agent: a}\nenvironment: staging\nstorage: {memory: true}\naudit: {stderr: true}\n" + upstreamsFile,
 	} {
 		dir := writeFiles(t, map[string]string{"airlock.yaml": body, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil {

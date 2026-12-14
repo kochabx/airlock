@@ -108,15 +108,15 @@ func (h *HTTP) mountData(engine *gin.Engine) {
 	if h.A2A != nil {
 		forwardA2A := h.forwardMultiprotocol(h.A2A)
 		engine.GET("/.well-known/agent.json", h.authenticate(h.Agent, planeAgent), forwardA2A)
-		engine.Any("/a2a", h.authenticate(h.Agent, planeAgent), limitBody(maxRequestBytes), forwardA2A)
-		engine.Any("/a2a/*path", h.authenticate(h.Agent, planeAgent), limitBody(maxRequestBytes), forwardA2A)
+		engine.Any("/a2a", h.authenticate(h.Agent, planeAgent), limitBody(4<<20), forwardA2A)
+		engine.Any("/a2a/*path", h.authenticate(h.Agent, planeAgent), limitBody(4<<20), forwardA2A)
 	}
 	if h.LLM != nil {
 		forwardLLM := h.forwardMultiprotocol(h.LLM)
 		engine.GET("/v1/models", h.authenticate(h.Agent, planeAgent), forwardLLM)
-		engine.POST("/v1/chat/completions", h.authenticate(h.Agent, planeAgent), limitBody(maxRequestBytes), forwardLLM)
-		engine.POST("/v1/responses", h.authenticate(h.Agent, planeAgent), limitBody(maxRequestBytes), forwardLLM)
-		engine.POST("/v1/messages", h.authenticate(h.Agent, planeAgent), limitBody(maxRequestBytes), forwardLLM)
+		engine.POST("/v1/chat/completions", h.authenticate(h.Agent, planeAgent), limitBody(8<<20), forwardLLM)
+		engine.POST("/v1/responses", h.authenticate(h.Agent, planeAgent), limitBody(8<<20), forwardLLM)
+		engine.POST("/v1/messages", h.authenticate(h.Agent, planeAgent), limitBody(8<<20), forwardLLM)
 	}
 }
 

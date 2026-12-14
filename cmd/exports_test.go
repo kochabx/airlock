@@ -17,7 +17,7 @@ import (
 func TestSnapshotImportPendingReportsAddedCount(t *testing.T) {
 	dir := t.TempDir()
 	cfg := controlplane.Config{
-		Storage: controlplane.Storage{Mode: controlplane.StorageSQLite, Path: filepath.Join(dir, "reviews.db")},
+		Storage: controlplane.Storage{Path: filepath.Join(dir, "reviews.db")},
 		Rules:   []controlplane.Rule{{Upstream: "ops", Match: []string{"list"}}},
 	}
 	descriptor := broker.Descriptor{Name: "list"}

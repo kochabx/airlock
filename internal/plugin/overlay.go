@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -89,13 +88,13 @@ func Overlay(existing map[string]bool, tools []ToolRef, plugins []Loaded) (map[s
 func validateUpstream(source *Upstream) error {
 	switch source.Transport {
 	case "stdio":
-		if !filepath.IsAbs(source.Command) || source.Endpoint != "" {
+		if strings.TrimSpace(source.Image) == "" || source.Endpoint != "" {
 			return fmt.Errorf("invalid stdio server")
 		}
 	case "http":
 		endpoint, err := url.Parse(source.Endpoint)
 		if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.Fragment != "" ||
-			source.Command != "" ||
+			source.Image != "" ||
 			len(source.Args) != 0 ||
 			(endpoint.Scheme != "https" && (endpoint.Scheme != "http" || source.Credential != "")) {
 			return fmt.Errorf("invalid HTTP server")

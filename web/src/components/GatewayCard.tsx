@@ -9,63 +9,83 @@ import type { GatewayStatus } from "../lib/types.ts";
 // Polling stops only when the gateway refuses (401/403); a network blip or
 // a gateway restart keeps the card retrying.
 export function GatewayCard() {
-  const [status, setStatus] = useState<GatewayStatus | null>(null);
-  const [denied, setDenied] = useState(false);
-  const load = useCallback(() => {
-    if (denied) return;
-    get<GatewayStatus>("/admin/status")
-      .then(setStatus)
-      .catch((err: unknown) => {
-        setStatus(null);
-        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) setDenied(true);
-      });
-  }, [denied]);
-  useEffect(load, [load]);
-  useInterval(load, 30000, !denied);
-  const ups = status?.upstreams ?? [];
-  const ok = ups.filter((u) => u.healthy && !u.driftPaused).length;
-  const [cls, text] = !status
-    ? ["unknown", "未连接"]
-    : !ups.length || ok === ups.length
-      ? ["", "运行中"]
-      : ok === 0
-        ? ["down", "异常"]
-        : ["degraded", "降级"];
-  const versions = status
-    ? "配置 " + (status.configVersion || "—") + "\n策略 " + (status.policyVersion || "—") + (status.loaded ? "\n加载于 " + fmtTime(status.loaded) : "")
-    : "";
-  return (
-    <button className="gw-card" type="button" title="查看运行观测" onClick={() => go("status")}>
-      <span className="gw-top">
-        <span>网关状态</span>
-        <span className={"live " + cls}>
-          <i />
-          <span>{text}</span>
-        </span>
-      </span>
-      <span className="gw-bars" aria-hidden="true">
-        {ups.map((u) => (
-          <i
-            key={u.name}
-            className={!u.healthy ? "bad" : u.driftPaused ? "paused" : ""}
-            title={u.name + (u.healthy ? (u.driftPaused ? " · 漂移暂停" : " · 正常") : " · 异常")}
-          />
-        ))}
-      </span>
-      <span className="gw-meta">
-        <span title={versions}>
-          {status ? (
-            <>
-              <b>
-                {ok}/{ups.length}
-              </b>{" "}
-              上游正常
-            </>
-          ) : (
-            "状态不可用"
-          )}
-        </span>
-      </span>
-    </button>
-  );
+	const [status, setStatus] = useState<GatewayStatus | null>(null);
+	const [denied, setDenied] = useState(false);
+	const load = useCallback(() => {
+		if (denied) return;
+		get<GatewayStatus>("/admin/status")
+			.then(setStatus)
+			.catch((err: unknown) => {
+				setStatus(null);
+				if (
+					err instanceof ApiError &&
+					(err.status === 401 || err.status === 403)
+				)
+					setDenied(true);
+			});
+	}, [denied]);
+	useEffect(load, [load]);
+	useInterval(load, 30000, !denied);
+	const ups = status?.upstreams ?? [];
+	const ok = ups.filter((u) => u.healthy && !u.driftPaused).length;
+	const [cls, text] = !status
+		? ["unknown", "未连接"]
+		: !ups.length || ok === ups.length
+			? ["", "运行中"]
+			: ok === 0
+				? ["down", "异常"]
+				: ["degraded", "降级"];
+	const versions = status
+		? "配置 " +
+			(status.configVersion || "—") +
+			"\n策略 " +
+			(status.policyVersion || "—") +
+			(status.loaded ? "\n加载于 " + fmtTime(status.loaded) : "")
+		: "";
+	return (
+		<button
+			className="gw-card"
+			type="button"
+			title="查看运行观测"
+			onClick={() => go("status")}
+		>
+			<span className="gw-top">
+				<span>网关状态</span>
+				<span className={"live " + cls}>
+					<i />
+					<span>{text}</span>
+				</span>
+			</span>
+			<span className="gw-bars" aria-hidden="true">
+				{ups.map((u) => (
+					<i
+						key={u.name}
+						className={!u.healthy ? "bad" : u.driftPaused ? "paused" : ""}
+						title={
+							u.name +
+							(u.healthy
+								? u.driftPaused
+									? " · 漂移暂停"
+									: " · 正常"
+								: " · 异常")
+						}
+					/>
+				))}
+			</span>
+			<span className="gw-meta">
+				<span title={versions}>
+					{status ? (
+						<>
+							<b>
+								{ok}/{ups.length}
+							</b>{" "}
+							上游正常
+						</>
+					) : (
+						"状态不可用"
+					)}
+				</span>
+			</span>
+		</button>
+	);
 }

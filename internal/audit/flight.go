@@ -130,7 +130,9 @@ func (f *FlightRecorder) write(at time.Time, reason, traceID string) (string, er
 	if err := os.Rename(tmp, path); err != nil {
 		return "", err
 	}
-	f.logger.Warn("flight recorder snapshot written", "path", path, "reason", reason, "trace_id", traceID)
+	if f.logger != nil {
+		f.logger.Warn("flight recorder snapshot written", "path", path, "reason", reason, "trace_id", traceID)
+	}
 	return path, nil
 }
 
@@ -152,7 +154,7 @@ func (f *FlightRecorder) Middleware() broker.Middleware {
 			if at, ok := f.claimIf(reason); ok {
 				traceID := call.TraceID
 				f.goWrite(func() {
-					if _, err := f.write(at, reason, traceID); err != nil {
+					if _, err := f.write(at, reason, traceID); err != nil && f.logger != nil {
 						f.logger.Warn("flight recorder snapshot failed", "error", err)
 					}
 				})

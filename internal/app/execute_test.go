@@ -33,26 +33,22 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Storage = controlplane.Storage{Mode: controlplane.StorageMemory} // development mode: no enrolled TOTP
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg.Storage = controlplane.Storage{Memory: true} // development mode: no enrolled TOTP
 	t.Setenv("AIRLOCK_TEST_CHILD_MARKER", filepath.Join(t.TempDir(), "closed"))
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
-	cfg.Upstreams["k8s"] = controlplane.Upstream{Command: executable, Args: []string{"-test.run=^TestMCPChild$"}, PassEnv: []string{"AIRLOCK_TEST_CHILD_MARKER", "GORACE"}}
+	cfg.Upstreams["k8s"] = controlplane.Upstream{Transport: "stdio", Container: &controlplane.Container{Image: "mock/k8s:latest", Args: []string{"-test.run=^TestMCPChild$"}}}
 	cfg.Tools = append(cfg.Tools, controlplane.Tool{
 		Name: "k8s.scale", Description: "Scale a deployment.", Upstream: "k8s", Tool: "scale_deployment", Access: "write", Impact: "Changes replica count.", Approval: false,
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"namespace": map[string]any{"type": "string"}}, "additionalProperties": false},
 	})
 	cfg.Approval.AutoExecute = !service
 	if service {
-		cfg.Storage = controlplane.Storage{Mode: controlplane.StorageSQLite, Path: filepath.Join(t.TempDir(), "plans.db")}
+		cfg.Storage = controlplane.Storage{Path: filepath.Join(t.TempDir(), "plans.db")}
 		t.Setenv("AIRLOCK_TEST_PLANS_KEY", strings.Repeat("ab", 32))
-		cfg.Approval.EncryptionKey = controlplane.SecretFromEnv("AIRLOCK_TEST_PLANS_KEY")
+		cfg.SecretKey = controlplane.SecretFromEnv("AIRLOCK_TEST_PLANS_KEY")
 		cfg.Tools[len(cfg.Tools)-1].Roles = []string{"deployer"}
 	}
-	cfg.Approval.ReviewURL = "https://airlock.example/ui/"
+	cfg.PublicURL = "https://airlock.example"
 	if !service {
 		cfg.Approval.AlwaysReviewSubjects = []string{cfg.Stdio.Principal}
 	}
@@ -103,7 +99,7 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 	if data["next_action"] != "wait_for_approval" || data["execution_mode"] != "automatic" || strings.Contains(planned.Text, broker.ExecutePlanTool) {
 		t.Fatalf("automatic approval guidance: %v %s", data, planned.Text)
 	}
-	if got, want := data["review_url"], cfg.Approval.ReviewURL+"?plan="+id; got != want {
+	if got, want := data["review_url"], cfg.ReviewURL()+"?plan="+id; got != want {
 		t.Fatalf("review link = %v, want %s", got, want)
 	}
 	if _, err := gw.GrantDesk().RequestGrant(t.Context(), broker.GrantRequest{

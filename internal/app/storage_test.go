@@ -23,7 +23,7 @@ import (
 // TestLocalStorageSurvivesRestart: local mode keeps plans, accounts, tool
 // reviews and audit events in one SQLite file and counters in memory.
 func TestLocalStorageSurvivesRestart(t *testing.T) {
-	cfg := controlplane.Storage{Mode: controlplane.StorageSQLite, Path: filepath.Join(t.TempDir(), "state", "airlock.db")}
+	cfg := controlplane.Storage{Path: filepath.Join(t.TempDir(), "state", "airlock.db")}
 	b, err := OpenStores(t.Context(), cfg, StoreOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +73,7 @@ func TestLocalStorageSurvivesRestart(t *testing.T) {
 // TestMemoryStorageHasNoAccounts: development mode keeps nothing and has no
 // users, but still reviews tools (in memory) so rules can expand.
 func TestMemoryStorageHasNoAccounts(t *testing.T) {
-	b, err := OpenStores(t.Context(), controlplane.Storage{Mode: controlplane.StorageMemory}, StoreOptions{})
+	b, err := OpenStores(t.Context(), controlplane.Storage{Memory: true}, StoreOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestSharedStorageUsesRedis(t *testing.T) {
 	}
 	defer db.Close()
 	server := miniredis.RunT(t)
-	cfg := controlplane.Storage{Mode: controlplane.StoragePostgres, Redis: &controlplane.Redis{Address: server.Addr()}}
+	cfg := controlplane.Storage{Postgres: &controlplane.Postgres{}, Redis: &controlplane.Redis{Address: server.Addr()}}
 	b, err := OpenStores(t.Context(), cfg, StoreOptions{DB: db})
 	if err != nil {
 		t.Fatal(err)

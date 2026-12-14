@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// TestMain keeps the default SQLite path (approval.store defaults to
+// TestMain keeps the default SQLite path (storage defaults to
 // sqlite) out of the developer's home directory.
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "airlock-state-")

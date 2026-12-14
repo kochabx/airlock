@@ -97,10 +97,6 @@ func TestGatewayStdioChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	marker := filepath.Join(t.TempDir(), "closed")
 	t.Setenv("AIRLOCK_TEST_CHILD_MARKER", marker)
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
@@ -109,7 +105,7 @@ func TestGatewayStdioChild(t *testing.T) {
 	for i := range cfg.Tools {
 		cfg.Tools[i].Retries = 1
 	}
-	cfg.Upstreams["k8s"] = controlplane.Upstream{Command: executable, Args: []string{"-test.run=^TestMCPChild$"}, PassEnv: []string{"AIRLOCK_TEST_CHILD_MARKER", "AIRLOCK_TEST_CRASH_MARKER", "GORACE"}}
+	cfg.Upstreams["k8s"] = controlplane.Upstream{Transport: "stdio", Container: &controlplane.Container{Image: "mock/k8s:latest", Args: []string{"-test.run=^TestMCPChild$"}}}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	var events bytes.Buffer
@@ -186,13 +182,9 @@ func TestNonAWXWritePlan(t *testing.T) {
 	// This test exercises execution without production approval; shipped
 	// examples now default to production, which requires an independent reviewer.
 	cfg.Environment = "staging"
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Setenv("AIRLOCK_TEST_CHILD_MARKER", filepath.Join(t.TempDir(), "closed"))
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
-	cfg.Upstreams["k8s"] = controlplane.Upstream{Command: executable, Args: []string{"-test.run=^TestMCPChild$"}, PassEnv: []string{"AIRLOCK_TEST_CHILD_MARKER", "GORACE"}}
+	cfg.Upstreams["k8s"] = controlplane.Upstream{Transport: "stdio", Container: &controlplane.Container{Image: "mock/k8s:latest", Args: []string{"-test.run=^TestMCPChild$"}}}
 	cfg.Tools = append(cfg.Tools, controlplane.Tool{
 		Name: "k8s.scale", Description: "Scale a deployment.", Upstream: "k8s", Tool: "scale_deployment", Access: "write", Impact: "Changes replica count.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"namespace": map[string]any{"type": "string"}}, "additionalProperties": false},

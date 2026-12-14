@@ -1,6 +1,6 @@
 # Standalone：单副本快速落地
 
-适合中小团队或单个集群：一个 Airlock 副本，状态（用户、审批计划、工具审核、审计索引）保存在 PVC 上的 SQLite 里。会话密钥和计划加密密钥由 Chart 首次安装时生成，保存在 `<release>-keys` Secret 中，升级和卸载都会保留。不需要 PostgreSQL、Redis，也不需要 Envoy MCP Gateway。
+适合中小团队或单个集群：一个 Airlock 副本，状态（用户、审批计划、工具审核、审计索引）保存在 PVC 上的 SQLite 里。主密钥 `AIRLOCK_SECRET_KEY` 由 Chart 首次安装时生成，保存在 `<release>-keys` Secret 中，升级和卸载都会保留。不需要 PostgreSQL、Redis，也不需要 Envoy MCP Gateway。
 
 需要多副本、高可用或到 MCP Server 的 mTLS 时，改用 [kubernetes](../kubernetes/README.md) 示例（`profile: ha`）。
 

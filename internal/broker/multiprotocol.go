@@ -1,6 +1,11 @@
 package broker
 
-import "context"
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"strings"
+)
 
 // Custom Airlock HTTP headers shared across ingress, approval, A2A and LLM.
 const (
@@ -24,6 +29,29 @@ func WithPrincipal(ctx context.Context, p Principal) context.Context {
 func PrincipalFromContext(ctx context.Context) (Principal, bool) {
 	p, ok := ctx.Value(multiprotocolPrincipalKey{}).(Principal)
 	return p, ok
+}
+
+// SanitizeTraceID validates an inbound X-Airlock-Trace-Id header and returns
+// a fresh random 32-hex ID if the value is empty, oversized, or contains
+// non-token characters.
+func SanitizeTraceID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) > 0 && len(s) <= 128 {
+		valid := true
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == ':') {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			return s
+		}
+	}
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }
 
 // SecretLeaser issues short-lived credential leases and returns a release

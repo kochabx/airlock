@@ -1,6 +1,7 @@
 {{- include "airlock.validate" . }}
 {{- $standalone := include "airlock.standalone" . }}
 {{- $mtls := include "airlock.mtls" . }}
+{{- $cfg := fromYaml (include "airlock.mainConfig" .) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -62,9 +63,11 @@ spec:
             - "/etc/airlock/airlock.yaml"
           ports:
             - name: http
-              containerPort: 8080
+              containerPort: {{ include "airlock.listenerPort" (dict "key" "listen" "address" (default ":8080" $cfg.listen)) }}
+            {{- if $cfg.adminListen }}
             - name: admin
-              containerPort: 8081
+              containerPort: {{ include "airlock.listenerPort" (dict "key" "adminListen" "address" $cfg.adminListen) }}
+            {{- end }}
             {{- if .Values.metrics.enabled }}
             - name: metrics
               containerPort: {{ .Values.metrics.port }}
@@ -81,8 +84,17 @@ spec:
             - secretRef:
                 name: {{ include "airlock.keysSecret" . }}
             {{- end }}
-          {{- if or .Values.env .Values.postgresql.enabled .Values.redis.enabled }}
+          {{- if or .Values.env .Values.postgresql.enabled .Values.redis.enabled .Values.runner.enabled }}
           env:
+            {{- if .Values.runner.enabled }}
+            - name: AIRLOCK_RUNNER_ENDPOINT
+              value: {{ printf "http://%s-runner.%s.svc.%s:8443" .Release.Name .Release.Namespace .Values.clusterDomain | quote }}
+            - name: AIRLOCK_RUNNER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "airlock.runnerSecret" . }}
+                  key: token
+            {{- end }}
             {{- if .Values.postgresql.enabled }}
             # The password stays out of the DSN (storage.postgres.password),
             # so it needs no URL escaping.
@@ -111,7 +123,8 @@ spec:
             httpGet:
               path: /readyz
               port: http
-            failureThreshold: 60
+            # Allow the bounded database, Runner and MCP startup waits.
+            failureThreshold: 90
             periodSeconds: 2
             timeoutSeconds: 3
           readinessProbe:

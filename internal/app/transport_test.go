@@ -69,8 +69,8 @@ func TestRedisMutualTLS(t *testing.T) {
 		redis controlplane.Redis
 		ok    bool
 	}{
-		"mutual tls":       {controlplane.Redis{Address: server.Addr(), TLS: true, CAFile: serverCert, CertFile: clientCert, KeyFile: clientKey}, true},
-		"untrusted server": {controlplane.Redis{Address: server.Addr(), TLS: true, CertFile: clientCert, KeyFile: clientKey}, false},
+		"mutual tls":       {controlplane.Redis{Address: server.Addr(), TLS: &controlplane.TLS{CAFile: serverCert, CertFile: clientCert, KeyFile: clientKey}}, true},
+		"untrusted server": {controlplane.Redis{Address: server.Addr(), TLS: &controlplane.TLS{CertFile: clientCert, KeyFile: clientKey}}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			sharedStorage(t, &c.redis)

@@ -5,59 +5,35 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/netguard"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Transports: stdio child processes and Streamable HTTP with TLS/mTLS,
-// static headers, per-call credential leases and response size limits.
+// Transports: runner-proxied container MCP (Streamable HTTP), Streamable HTTP
+// with TLS/mTLS and SSRF netguard, and in-process OpenAPI.
 
-func (s *MCP) transport() (mcp.Transport, error) {
-	if s.Settings.Transport == broker.TransportHTTP {
-		client, err := HTTPClient(s.Settings, s.Secrets)
-		if err != nil {
-			return nil, err
-		}
-		return &mcp.StreamableClientTransport{
-			Endpoint:             s.Settings.Endpoint,
-			HTTPClient:           client,
-			DisableStandaloneSSE: true,
-			MaxRetries:           -1,
-		}, nil
-	}
+func (s *MCP) transport(_ context.Context) (mcp.Transport, error) {
 	if s.Settings.Transport == broker.TransportOpenAPI {
 		return s.openAPI()
 	}
-	env := []string{}
-	for alias, value := range s.PluginEnv {
-		env = append(env, alias+"="+value)
+	if s.Settings.Transport == broker.TransportStdio && s.Settings.Endpoint == "" {
+		return nil, errors.New("container upstream requires airlock runner (set AIRLOCK_RUNNER_ENDPOINT)")
 	}
-	for _, key := range s.Settings.PassEnv {
-		if value, ok := os.LookupEnv(key); ok {
-			env = append(env, key+"="+value)
-		}
-	}
-	cmd, err := SandboxCommand(s.Settings.Sandbox, s.Settings.Command, s.Settings.Args)
+	client, err := HTTPClient(s.Settings, s.Secrets)
 	if err != nil {
 		return nil, err
 	}
-	cmd.Env = env
-	// stderr is captured, bounded and scrubbed; the log survives restarts
-	// so a crash loop stays visible. WaitDelay bounds the copy goroutine
-	// when a grandchild keeps the pipe open.
-	capture := s.stderr.Load()
-	if capture == nil {
-		capture = NewStderrLog(s.Name, s.Logger, s.Scrub)
-		s.stderr.Store(capture)
-	}
-	cmd.Stderr = capture
-	cmd.WaitDelay = time.Second
-	return &mcp.CommandTransport{Command: cmd, TerminateDuration: terminateGrace}, nil
+	return &mcp.StreamableClientTransport{
+		Endpoint:             s.Settings.Endpoint,
+		HTTPClient:           client,
+		DisableStandaloneSSE: s.Settings.Transport != broker.TransportStdio,
+		MaxRetries:           -1,
+	}, nil
 }
 
 // remote reports an upstream reached over HTTP (MCP or OpenAPI): it takes
@@ -71,22 +47,40 @@ func (s *MCP) remote() bool {
 const defaultHTTPTimeout = 2 * time.Minute
 
 func HTTPClient(settings Upstream, provider SecretProvider) (*http.Client, error) {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	config, err := broker.ClientTLS(settings.CAFile, settings.CertFile, settings.KeyFile)
+	var caFile, certFile, keyFile string
+	if settings.TLS != nil {
+		caFile, certFile, keyFile = settings.TLS.CAFile, settings.TLS.CertFile, settings.TLS.KeyFile
+	}
+	tlsCfg, err := broker.ClientTLS(caFile, certFile, keyFile)
 	if err != nil {
 		return nil, err
 	}
-	transport.TLSClientConfig = config
-	limit := settings.MaxResponseBytes
+	var base http.RoundTripper
+	if settings.FromDB {
+		base = netguard.NewTransport(netguard.TransportOptions{
+			TLS:          tlsCfg,
+			Guard:        true,
+			AllowPrivate: settings.AllowPrivateNetwork,
+		})
+	} else {
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.TLSClientConfig = tlsCfg
+		base = tr
+	}
+	limit := settings.MaxDownstreamBytes
 	if limit <= 0 {
 		limit = defaultMaxResponseBytes
 	}
-	h := headerTransport{next: transport, limit: limit}
-	if settings.SecretEnv != "" {
+	h := headerTransport{next: base, limit: limit}
+	secretKey := settings.StoreSecret
+	if secretKey == "" && strings.HasPrefix(settings.SecretRef, "env:") {
+		secretKey = strings.TrimPrefix(settings.SecretRef, "env:")
+	}
+	if secretKey != "" {
 		if provider == nil {
 			provider = EnvSecrets{}
 		}
-		token, err := provider.Get(settings.SecretEnv)
+		token, err := provider.Get(secretKey)
 		if err != nil {
 			return nil, err
 		}
@@ -102,7 +96,7 @@ func HTTPClient(settings Upstream, provider SecretProvider) (*http.Client, error
 	return &http.Client{
 		Transport:     h,
 		Timeout:       timeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		CheckRedirect: netguard.NoRedirect,
 	}, nil
 }
 
@@ -110,7 +104,7 @@ func HTTPClient(settings Upstream, provider SecretProvider) (*http.Client, error
 // credential) and bounds how much of a response body is read.
 type headerTransport struct {
 	header, value string
-	next          *http.Transport
+	next          http.RoundTripper
 	limit         int64
 }
 
@@ -126,6 +120,12 @@ func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		resp.Body = &limitedBody{ReadCloser: resp.Body, remaining: h.limit}
 	}
 	return resp, err
+}
+
+func (h headerTransport) CloseIdleConnections() {
+	if c, ok := h.next.(interface{ CloseIdleConnections() }); ok {
+		c.CloseIdleConnections()
+	}
 }
 
 var ErrResponseTooLarge = errors.New("downstream response exceeds max_response_bytes")
@@ -154,8 +154,6 @@ func (b *limitedBody) Read(p []byte) (int, error) {
 	b.remaining -= int64(n)
 	return n, err
 }
-
-func (h headerTransport) CloseIdleConnections() { h.next.CloseIdleConnections() }
 
 func (s *MCP) closeIdle() {
 	if s.httpClient != nil {
@@ -199,14 +197,4 @@ func (s *MCP) withLease(ctx context.Context, lease broker.SecretLease) (context.
 		}
 	}
 	return context.WithValue(ctx, credentialKey{}, credential{header: header, value: value}), nil
-}
-
-// Stderr returns the captured stderr of a stdio upstream; ok is false for
-// HTTP upstreams and before the first start.
-func (s *MCP) Stderr() (StderrSnapshot, bool) {
-	capture := s.stderr.Load()
-	if capture == nil {
-		return StderrSnapshot{}, false
-	}
-	return capture.Snapshot(), true
 }

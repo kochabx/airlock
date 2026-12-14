@@ -12,6 +12,7 @@ type CustomRule struct {
 	Name    string
 	Pattern string
 	Profile string
+	Replace string
 }
 
 // Tuning adds operator rules and high-entropy exemptions to the built-in
@@ -40,7 +41,12 @@ func NewTuning(custom []CustomRule, allowKeys []string) (*Tuning, error) {
 		if !ok {
 			return nil, fmt.Errorf("egress rule %q: unknown profile %q", c.Name, c.Profile)
 		}
-		t.rules = append(t.rules, rule{name: "custom:" + c.Name, pattern: pattern, minLevel: level})
+		t.rules = append(t.rules, rule{
+			name:     "custom:" + c.Name,
+			pattern:  pattern,
+			minLevel: level,
+			replace:  c.Replace,
+		})
 	}
 	return t, nil
 }

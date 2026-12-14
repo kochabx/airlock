@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"sync"
 	"time"
 
@@ -154,6 +155,11 @@ func (m *MemoryCounter) IncrBy(_ context.Context, key string, delta int64, ttl t
 		for k, e := range m.entries {
 			if now.After(e.expires) {
 				delete(m.entries, k)
+			}
+		}
+		if len(m.entries) >= 20_000 {
+			if _, exists := m.entries[key]; !exists {
+				return 0, errors.New("memory counter capacity reached")
 			}
 		}
 	}

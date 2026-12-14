@@ -3,8 +3,6 @@ package controlplane
 // A2A configures the modular Agent-to-Agent protocol security gateway
 // (/.well-known/agent.json and /a2a).
 type A2A struct {
-	Enabled         bool                `json:"enabled"`
-	PublicURL       string              `json:"publicUrl" validate:"omitempty,url"`
 	MaxHops         int                 `json:"maxHops" validate:"min=0,max=32"`
 	CardPollSeconds int                 `json:"cardPollSeconds" validate:"min=0,max=3600"`
 	Agents          map[string]A2AAgent `json:"agents" validate:"dive"`
@@ -27,7 +25,6 @@ type A2AAgent struct {
 // LLM configures the modular multi-provider LLM routing and streaming DLP proxy
 // (/v1/models, /v1/chat/completions, /v1/responses, /v1/messages).
 type LLM struct {
-	Enabled              bool   `json:"enabled"`
 	DefaultRedactProfile string `json:"defaultRedactProfile" validate:"omitempty,oneof=standard strict strict_pii_and_secrets"`
 	Pseudonymize         bool   `json:"pseudonymize"`
 
@@ -38,14 +35,13 @@ type LLM struct {
 
 // LLMProvider is a downstream LLM API backend.
 type LLMProvider struct {
-	Kind            string `json:"kind" validate:"required,oneof=openai anthropic gemini openai_compat"`
-	BaseURL         string `json:"baseUrl" validate:"required,url"`
-	SecretRef       string `json:"secretRef"`
-	TLS             *TLS   `json:"tls"`
-	Sensitivity     string `json:"sensitivity" validate:"omitempty,oneof=public internal confidential restricted"`
-	TimeoutSeconds  int    `json:"timeoutSeconds" validate:"min=0,max=3600"`
-	MaxFailures     int    `json:"maxFailures" validate:"min=0,max=100"`
-	CooldownSeconds int    `json:"cooldownSeconds" validate:"min=0,max=3600"`
+	Kind           string          `json:"kind" validate:"required,oneof=openai anthropic gemini openai_compat"`
+	BaseURL        string          `json:"baseUrl" validate:"required,url"`
+	SecretRef      string          `json:"secretRef"`
+	TLS            *TLS            `json:"tls"`
+	Sensitivity    string          `json:"sensitivity" validate:"omitempty,oneof=public internal confidential restricted"`
+	TimeoutSeconds int             `json:"timeoutSeconds" validate:"min=0,max=3600"`
+	CircuitBreaker *CircuitBreaker `json:"circuitBreaker"`
 }
 
 // LLMRoute maps a logical model alias to one or more prioritized/weighted

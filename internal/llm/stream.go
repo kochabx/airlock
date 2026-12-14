@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
 )
@@ -69,6 +70,7 @@ func forwardSSEStream(
 	opts broker.TextScrubOptions,
 	scrubDoc func(ctx context.Context, v any) (any, int, []string, bool, error),
 ) streamSummary {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
@@ -237,6 +239,9 @@ func (f *sseForwarder) channelFor(name, event string, doc map[string]any) (*chan
 			ch.event = event
 		}
 		return ch, nil
+	}
+	if len(f.channels) >= 256 {
+		return nil, errors.New("too many SSE stream channels")
 	}
 	ss, err := f.scrub.NewStreamScrubber(f.ctx, f.opts)
 	if err != nil {

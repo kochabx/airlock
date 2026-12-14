@@ -98,7 +98,7 @@ func pluginInstallCommand(path *string, action string, upgrade bool) *cobra.Comm
 					name,
 				)
 			} else {
-				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s. Configure plugins.enabled, grant, and exports.yaml before use.\n", verb, name)
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s. Configure plugins.items and exports.yaml before use.\n", verb, name)
 			}
 			return err
 		},
@@ -111,20 +111,20 @@ func pluginInstallCommand(path *string, action string, upgrade bool) *cobra.Comm
 func pluginUninstallCommand(path *string) *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
-		Use: "uninstall <name>", Short: "Remove an installed plugin (refuses plugins still in plugins.enabled)", Args: cobra.ExactArgs(1),
+		Use: "uninstall <name>", Short: "Remove an installed plugin (refuses plugins still enabled in plugins.items)", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := loadConfig(path)
 			if err != nil {
 				return err
 			}
-			if err := plugin.Uninstall(cfg.Plugins.Directory, args[0], cfg.Plugins.Enabled, force); err != nil {
+			if err := plugin.Uninstall(cfg.Plugins.Directory, args[0], cfg.Plugins.EnabledNames(), force); err != nil {
 				return err
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Uninstalled %s.\n", args[0])
 			return err
 		},
 	}
-	cmd.Flags().BoolVar(&force, "force", false, "Remove the plugin even though plugins.enabled still lists it")
+	cmd.Flags().BoolVar(&force, "force", false, "Remove the plugin even though plugins.items still enables it")
 	return cmd
 }
 

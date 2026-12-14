@@ -2,12 +2,16 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/connector"
 )
 
@@ -15,6 +19,7 @@ import (
 type UpstreamStatus struct {
 	Name      string `json:"name"`
 	Transport string `json:"transport"`
+	Source    string `json:"source,omitempty"`
 	// Healthy: the server answered an MCP ping within the probe timeout.
 	Healthy bool   `json:"healthy"`
 	Error   string `json:"error,omitempty"`
@@ -22,8 +27,11 @@ type UpstreamStatus struct {
 	// Circuit is the breaker state: closed, open or half_open.
 	Circuit string `json:"circuit"`
 	// DriftPaused: a descriptor drift paused every tool of the server.
-	DriftPaused bool `json:"driftPaused"`
-	Pins        int  `json:"pins"`
+	DriftPaused bool   `json:"driftPaused"`
+	Pins        int    `json:"pins"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// Runtime reports containerd execution state for stdio upstreams.
+	Runtime *broker.UpstreamRuntimeState `json:"runtime,omitempty"`
 	// Stderr is the scrubbed tail of a stdio upstream's stderr (last 100
 	// lines), with counts of lines dropped by the rate limit or cut.
 	Stderr *connector.StderrSnapshot `json:"stderr,omitempty"`
@@ -62,18 +70,50 @@ func (gw *Gateway) Status(ctx context.Context) Status {
 	}
 	names := slices.Sorted(maps.Keys(rt.downstreams))
 	out.Upstreams = make([]UpstreamStatus, len(names))
+	var runnerStates map[string]broker.UpstreamRuntimeState
+	if gw.runner != nil {
+		runnerStates, _ = gw.runner.Status(ctx)
+	}
 	var wg sync.WaitGroup
 	for i, name := range names {
 		source := rt.downstreams[name]
+		src := "yaml"
+		if u, ok := rt.upstreams[name]; ok && u.Source != "" {
+			src = u.Source
+		}
+		pins := source.Pins()
 		out.Upstreams[i] = UpstreamStatus{
 			Name:        name,
 			Transport:   source.Settings.Transport,
+			Source:      src,
 			Circuit:     string(source.Breaker().State()),
 			DriftPaused: source.Paused(),
-			Pins:        len(source.Pins()),
+			Pins:        len(pins),
+			Fingerprint: upstreamFingerprint(pins),
 		}
-		if tail, ok := source.Stderr(); ok {
-			out.Upstreams[i].Stderr = &tail
+		if source.Settings.Transport == broker.TransportStdio && gw.runner != nil {
+			if st, ok := runnerStates[name]; ok && st.Phase != "" {
+				out.Upstreams[i].Runtime = &st
+			}
+			if logs, err := gw.runner.Logs(ctx, name, 0); err == nil && len(logs.Lines) > 0 {
+				snap := connector.StderrSnapshot{
+					Lines:     make([]connector.StderrLine, len(logs.Lines)),
+					Dropped:   logs.Dropped,
+					Truncated: logs.Truncated,
+				}
+				for j, l := range logs.Lines {
+					snap.Lines[j] = connector.StderrLine{
+						Seq:  l.Seq,
+						Time: l.Time,
+						Line: gw.scrubLine(l.Line),
+					}
+				}
+				out.Upstreams[i].Stderr = &snap
+			}
+		} else {
+			if st := source.RuntimeState(); st.Phase != "" {
+				out.Upstreams[i].Runtime = &st
+			}
 		}
 		wg.Go(func() {
 			probe, cancel := context.WithTimeout(ctx, statusProbeTimeout)
@@ -99,4 +139,15 @@ func sanitizeStatusError(err error) string {
 		return s[:512] + "…"
 	}
 	return s
+}
+
+func upstreamFingerprint(pins map[string]string) string {
+	if len(pins) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	for _, name := range slices.Sorted(maps.Keys(pins)) {
+		fmt.Fprintf(h, "%s=%s\n", name, pins[name])
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }

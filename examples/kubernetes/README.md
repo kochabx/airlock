@@ -102,16 +102,15 @@ for ns in airlock mcp-system; do
 done
 ```
 
-**运行时密钥。** 用密码管理器把下面四项写进 `.local/production/runtime.env`（每行 `KEY=value`，不加 `export`；不要把这个文件输出到终端或 CI 日志）：
+**运行时密钥。** 用密码管理器把下面三项写进 `.local/production/runtime.env`（每行 `KEY=value`，不加 `export`；不要把这个文件输出到终端或 CI 日志）：
 
 ```dotenv
 AIRLOCK_PLANS_DSN=postgres://airlock:URL_ENCODED_PASSWORD@YOUR_POSTGRES_HOST:5432/airlock?sslmode=verify-full&sslrootcert=/etc/airlock-trust/ca.crt
-AIRLOCK_PLANS_KEY=YOUR_32_BYTE_HEX_OR_BASE64_KEY
-AIRLOCK_CONSOLE_SESSION_KEY=YOUR_OTHER_32_BYTE_HEX_OR_BASE64_KEY
+AIRLOCK_SECRET_KEY=YOUR_32_BYTE_HEX_OR_BASE64_KEY
 AIRLOCK_REDIS_PASSWORD=YOUR_REDIS_PASSWORD
 ```
 
-- 两个密钥分别用 `openssl rand -hex 32` 生成，所有副本共用，**必须备份**。更换 `AIRLOCK_PLANS_KEY` 前要评估已有记录能否解密，不能每次安装都重新生成。
+- 密钥用 `openssl rand -hex 32` 生成，所有副本共用，**必须备份**。更换 `AIRLOCK_SECRET_KEY` 前要评估已有记录能否解密，不能每次安装都重新生成。
 - 数据库账号只授予专用库的建表、迁移和读写权限，不给超级用户。部署前先建好数据库，并确认 TLS 主机名能通过校验。
 
 ```bash
@@ -243,7 +242,7 @@ Agent 连接 `http://airlock.airlock.svc.cluster.local:8080/mcp`，带上自己�
 
 1. 不用重装，给它加一条 HTTPRoute 挂到 `mcp` Gateway 上（参考 [kubernetes/httproute.yaml](../../deploy/mcp-servers/kubernetes/httproute.yaml)）。
 2. 把它的 NetworkPolicy 改成只允许 Gateway 的代理 Pod 访问（参考 [kubernetes/networkpolicy.yaml](../../deploy/mcp-servers/kubernetes/networkpolicy.yaml)）。
-3. `upstreams.yaml` 里的 `endpoint` 写成 Gateway 上的路径。如果它的入口要求 Bearer，加上 `secret: "${XXX_MCP_TOKEN}"`，并把这个变量写进 `runtime.env`、更新 `airlock-runtime`、滚动重启 Airlock。
+3. `upstreams.yaml` 里的 `endpoint` 写成 Gateway 上的路径。如果它的入口要求 Bearer，加上 `secretRef: "env:XXX_MCP_TOKEN"`，并把这个变量写进 `runtime.env`、更新 `airlock-runtime`、滚动重启 Airlock。
 
 ## 9. 升级、回滚和写操作
 

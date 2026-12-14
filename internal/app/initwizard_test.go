@@ -31,16 +31,16 @@ func TestInitProfilesLoad(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !cfg.Approval.RequireEncryption || cfg.Console.SessionKey.IsZero() || len(cfg.Rules) != 1 || cfg.Rules[0].Access != "read" {
+			if cfg.SecretKey.IsZero() || len(cfg.Rules) != 1 || cfg.Rules[0].Access != "read" {
 				t.Fatalf("config: %+v", cfg)
 			}
 			switch profile {
 			case ProfileStandalone:
-				if cfg.Storage.Mode != controlplane.StorageSQLite || !slices.Equal(cfg.Rules[0].Match, []string{"pods_list"}) {
+				if !cfg.Storage.IsSQLite() || !slices.Equal(cfg.Rules[0].Match, []string{"pods_list"}) {
 					t.Fatalf("standalone: %+v %v", cfg.Storage, cfg.Rules[0].Match)
 				}
 			case ProfileHA:
-				if cfg.Storage.Mode != controlplane.StoragePostgres || cfg.TLS == nil || cfg.AdminListen == "" ||
+				if !cfg.Storage.IsPostgres() || cfg.TLS == nil || cfg.AdminListen == "" ||
 					cfg.Rules[0].Match[0] != initPlaceholder {
 					t.Fatalf("ha: %+v", cfg)
 				}

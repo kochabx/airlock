@@ -128,7 +128,7 @@ func TestDriftPausesEveryReplica(t *testing.T) {
 }
 
 // sharedStorage makes the gateways this test starts share one database and
-// the given Redis, as replicas with storage.mode postgres do (SQLite stands in
+// the given Redis, as replicas with storage.postgres do (SQLite stands in
 // for PostgreSQL).
 func sharedStorage(t *testing.T, r *controlplane.Redis) {
 	t.Helper()
@@ -139,7 +139,7 @@ func sharedStorage(t *testing.T, r *controlplane.Redis) {
 	t.Cleanup(func() { db.Close() })
 	prev := openBackend
 	openBackend = func(ctx context.Context, st controlplane.Storage, opts StoreOptions) (*Stores, error) {
-		st.Mode, st.Path, st.Redis = controlplane.StoragePostgres, "", r
+		st.Postgres, st.Path, st.Redis = &controlplane.Postgres{}, "", r
 		opts.DB = db
 		return prev(ctx, st, opts)
 	}

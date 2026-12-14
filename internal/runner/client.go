@@ -1,0 +1,160 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/kochabx/airlock/internal/broker"
+)
+
+// ClientOptions configures a gateway's HTTP client to an airlock runner.
+type ClientOptions struct {
+	Endpoint string
+	Token    string
+	CAFile   string
+	CertFile string
+	KeyFile  string
+}
+
+// Client implements broker.RunnerClient over HTTP/HTTPS.
+type Client struct {
+	endpoint string
+	token    string
+	http     *http.Client
+}
+
+var _ broker.RunnerClient = (*Client)(nil)
+
+// NewClient creates a RunnerClient targeting opts.Endpoint.
+func NewClient(opts ClientOptions) (*Client, error) {
+	ep := strings.TrimRight(strings.TrimSpace(opts.Endpoint), "/")
+	if ep == "" {
+		return nil, fmt.Errorf("runner endpoint is required")
+	}
+	tlsCfg, err := broker.ClientTLS(opts.CAFile, opts.CertFile, opts.KeyFile)
+	if err != nil {
+		return nil, fmt.Errorf("runner tls: %w", err)
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = tlsCfg
+	return &Client{
+		endpoint: ep,
+		token:    opts.Token,
+		http: &http.Client{
+			Transport: tr,
+			Timeout:   130 * time.Second,
+		},
+	}, nil
+}
+
+func (c *Client) Endpoint() string { return c.endpoint }
+func (c *Client) Token() string    { return c.token }
+
+func (c *Client) Check(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+"/healthz", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return fmt.Errorf("runner healthz HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	return nil
+}
+
+func (c *Client) Capabilities(ctx context.Context) (broker.RunnerCapabilities, error) {
+	var out broker.RunnerCapabilities
+	err := c.doJSON(ctx, http.MethodGet, "/v1/capabilities", nil, &out)
+	return out, err
+}
+
+func (c *Client) ResolveImage(ctx context.Context, image string) (broker.RunnerImageMeta, error) {
+	var out broker.RunnerImageMeta
+	err := c.doJSON(ctx, http.MethodPost, "/v1/resolve-image", map[string]string{"image": image}, &out)
+	return out, err
+}
+
+func (c *Client) Reconcile(ctx context.Context, revision int64, workloads []broker.RunnerWorkload) error {
+	return c.doJSON(ctx, http.MethodPut, "/v1/reconcile", map[string]any{
+		"revision":  revision,
+		"workloads": workloads,
+	}, nil)
+}
+
+func (c *Client) Status(ctx context.Context) (map[string]broker.UpstreamRuntimeState, error) {
+	var out map[string]broker.UpstreamRuntimeState
+	err := c.doJSON(ctx, http.MethodGet, "/v1/status", nil, &out)
+	return out, err
+}
+
+func (c *Client) Logs(ctx context.Context, name string, sinceSeq uint64) (broker.RunnerLogs, error) {
+	var out broker.RunnerLogs
+	path := fmt.Sprintf("/v1/logs/%s?sinceSeq=%d", url.PathEscape(name), sinceSeq)
+	err := c.doJSON(ctx, http.MethodGet, path, nil, &out)
+	return out, err
+}
+
+func (c *Client) Close() error {
+	c.http.CloseIdleConnections()
+	return nil
+}
+
+type responseError struct {
+	method, path, body string
+	status             int
+}
+
+func (e *responseError) Error() string {
+	return fmt.Sprintf("runner %s %s: HTTP %d: %s", e.method, e.path, e.status, e.body)
+}
+
+func (e *responseError) HTTPStatus() int { return e.status }
+
+func (c *Client) doJSON(ctx context.Context, method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.endpoint+path, body)
+	if err != nil {
+		return err
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode == http.StatusNotFound {
+			return broker.ErrUpstreamNotFound
+		}
+		return &responseError{method: method, path: path, status: resp.StatusCode, body: strings.TrimSpace(string(msg))}
+	}
+	if out != nil {
+		return json.UnmarshalRead(resp.Body, out)
+	}
+	return nil
+}

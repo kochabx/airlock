@@ -41,7 +41,7 @@ func TestCheckReportsEveryFailure(t *testing.T) {
 	dir, path := writeConfig(t, opsTools)
 	t.Setenv("AIRLOCK_DOCTOR_DSN", "postgres://airlock@127.0.0.1:1/airlock?connect_timeout=1")
 	raw, _ := os.ReadFile(path)
-	extra := "console:\n  sessionKey: '${AIRLOCK_DOCTOR_MISSING}'\nlogFile: missing-dir/gateway.log\npolicy:\n  directory: policy\nstorage:\n  mode: postgres\n  postgres: {dsn: '${AIRLOCK_DOCTOR_DSN}'}\n  redis:\n    address: 127.0.0.1:1\nsecrets:\n  exec:\n    broken: [\"false\"]\n"
+	extra := "secretKey: '${AIRLOCK_DOCTOR_MISSING}'\nlogFile: missing-dir/gateway.log\npolicy:\n  directory: policy\nstorage:\n  postgres: {dsn: '${AIRLOCK_DOCTOR_DSN}'}\n  redis:\n    address: 127.0.0.1:1\nsecrets:\n  exec:\n    broken: [\"false\"]\n"
 	if err := os.WriteFile(path, append(raw, extra...), 0o600); err != nil {
 		t.Fatal(err)
 	}

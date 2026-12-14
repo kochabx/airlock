@@ -50,6 +50,8 @@ type Broker struct {
 	Exec  map[string][]string // alias -> helper command
 	Vault *Vault
 	OAuth map[string]*OAuth // name -> token endpoint settings
+	// Store resolves dynamic upstream encrypted KV secrets ("store:<name>#<key>").
+	Store func(ctx context.Context, name, key string) (string, error)
 	// Reserved are variables holding the gateway's own credentials; no
 	// alias may resolve to them even if configuration validation missed it.
 	Reserved []string
@@ -129,6 +131,19 @@ func (b *Broker) lease(ctx context.Context, principal broker.Principal, ref stri
 		if err := o.read(ctx, lease); err != nil {
 			return nil, fmt.Errorf("oauth credential %q: %w", target, err)
 		}
+	case "store":
+		if b.Store == nil {
+			return nil, errors.New("dynamic upstream secret store is not configured")
+		}
+		name, key, _ := strings.Cut(target, "#")
+		if name == "" {
+			return nil, fmt.Errorf("invalid store secret reference %q", ref)
+		}
+		val, err := b.Store(ctx, name, key)
+		if err != nil {
+			return nil, err
+		}
+		lease.Values["value"] = val
 	default:
 		return nil, fmt.Errorf("unknown secret reference %q", ref)
 	}

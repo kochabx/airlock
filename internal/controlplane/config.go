@@ -1,6 +1,11 @@
 package controlplane
 
-import "github.com/kochabx/airlock/internal/broker"
+import (
+	"slices"
+	"strings"
+
+	"github.com/kochabx/airlock/internal/broker"
+)
 
 // Configuration model: the types airlock.yaml, upstreams.yaml and
 // exports.yaml decode into. Loading lives in load.go, cross-field checks in
@@ -8,13 +13,23 @@ import "github.com/kochabx/airlock/internal/broker"
 
 type Plugins struct {
 	Directory string                 `json:"directory"`
-	Enabled   []string               `json:"enabled"`
-	Grant     map[string]PluginGrant `json:"grant"`
+	Items     map[string]PluginGrant `json:"items"`
 	// PublicKeyFile is an Ed25519 PEM or base64 ML-DSA-65 key that plugin.sig
 	// files must verify against. RequireSignature rejects unsigned plugins.
 	PublicKeyFile    string `json:"publicKeyFile"`
 	RequireSignature bool   `json:"requireSignature"`
 }
+
+// EnabledNames returns the sorted names of enabled plugins.
+func (p Plugins) EnabledNames() []string {
+	out := make([]string, 0, len(p.Items))
+	for name := range p.Items {
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return out
+}
+
 type PluginGrant struct {
 	Capabilities []string          `json:"capabilities"`
 	Credentials  map[string]string `json:"credentials"`
@@ -83,20 +98,17 @@ func (l LargeResults) Threshold() int {
 }
 
 type AgentCalls struct {
-	// LoopGuard also stops agents alternating between two failing calls;
-	// it uses limits.repeatFailureLimit.
-	LoopGuard  bool               `json:"loopGuard"`
 	Composites []broker.Composite `json:"composites"`
 }
 
 // Stdio is the fixed identity of the local caller in stdio mode.
 type Stdio struct {
-	Principal string `json:"principal"`
-	Agent     string `json:"agent"`
+	Principal string `json:"principal" env:"AIRLOCK_PRINCIPAL"`
+	Agent     string `json:"agent" env:"AIRLOCK_AGENT"`
 }
 
 type Config struct {
-	Agent   Agent   `json:"agent"`
+	Agent   Agent   `json:"agent" reload:"agent"`
 	Plugins Plugins `json:"plugins"`
 
 	Telemetry bool `json:"telemetry"`
@@ -112,21 +124,25 @@ type Config struct {
 	// X-Forwarded-For is believed when deriving a client address (sign-in
 	// rate limits). Empty trusts none: the TCP peer address is used.
 	TrustedProxies []string `json:"trustedProxies" validate:"dive,cidr|ip"`
+	// PublicURL is the public origin of the data plane (/mcp, /.well-known/*, /a2a).
+	PublicURL string `json:"publicUrl" validate:"omitempty,url"`
+	// ConsoleURL is the public origin of the management console (/ui/, OIDC callback);
+	// when omitted it defaults to PublicURL.
+	ConsoleURL string `json:"consoleUrl" validate:"omitempty,url"`
+	// SecretKey is the single 32-byte root key (base64 or hex) from which
+	// domain-separated subkeys are derived via HKDF-SHA256 for plans, TOTP,
+	// dynamic upstream secrets, console sessions and OAuth tokens.
+	SecretKey SecretString `json:"secretKey"`
 	// Stdio identifies the single local caller in stdio mode (no listen);
 	// over HTTP every caller authenticates as itself.
 	Stdio       Stdio  `json:"stdio"`
 	Environment string `json:"environment" validate:"required"`
 	// Servers and capabilities come from upstreamsFile / exportsFile, or are
 	// written inline below in this file; each pair is one or the other.
-	UpstreamsFile string `json:"upstreamsFile"`
-	ExportsFile   string `json:"exportsFile"`
+	UpstreamsFile string `json:"upstreamsFile" reload:"hot"`
+	ExportsFile   string `json:"exportsFile" reload:"hot"`
 	LogFile       string `json:"logFile"`
-	AssetsFile    string `json:"assetsFile"`
-	// RegistryFile adds organisation templates and upstream owners to the
-	// built-in tool registry (GET /registry).
-	RegistryFile string `json:"registryFile"`
-	// Registry is the merged registry, filled by Load.
-	Registry *Registry `json:"-"`
+	AssetsFile    string `json:"assetsFile" reload:"hot"`
 	// Users, their roles, TOTP and API tokens live in the account store
 	// (the approval database), managed in the console; OIDC adds SSO.
 	OIDC *OIDC `json:"oidc"`
@@ -134,31 +150,31 @@ type Config struct {
 	// clients (serve --ui; sign-in and consent use the console).
 	AuthorizationServer *AuthorizationServer `json:"authorizationServer"`
 	// A2A enables the optional Agent-to-Agent (A2A) protocol gateway.
-	A2A *A2A `json:"a2a"`
+	A2A *A2A `json:"a2a" reload:"presence"`
 	// LLM enables the optional multi-provider LLM routing & streaming DLP proxy.
-	LLM       *LLM                `json:"llm"`
-	Console   Console             `json:"console"`
+	LLM       *LLM                `json:"llm" reload:"presence"`
+	Runtime   *Runtime            `json:"runtime"`
 	TLS       *TLS                `json:"tls"`
 	Policy    Policy              `json:"policy"`
 	Approval  Approval            `json:"approval"`
 	Storage   Storage             `json:"storage"`
-	Limits    Limits              `json:"limits"`
-	Egress    Egress              `json:"egress"`
+	Limits    Limits              `json:"limits" reload:"hot"`
+	Egress    Egress              `json:"egress" reload:"hot"`
 	Secrets   Secrets             `json:"secrets"`
 	Audit     Audit               `json:"audit"`
-	Upstreams map[string]Upstream `json:"upstreams" validate:"dive"`
-	Tools     []Tool              `json:"tools" validate:"dive"`
-	Resources []Resource          `json:"resources" validate:"dive"`
-	Prompts   []Prompt            `json:"prompts" validate:"dive"`
+	Upstreams map[string]Upstream `json:"upstreams" validate:"dive" reload:"hot"`
+	Tools     []Tool              `json:"tools" validate:"dive" reload:"hot"`
+	Resources []Resource          `json:"resources" validate:"dive" reload:"hot"`
+	Prompts   []Prompt            `json:"prompts" validate:"dive" reload:"hot"`
 	// Rules are the batch exposure rules (policy). The downstream
 	// descriptors they expose come from review records in the approval
 	// database, which the gateway expands them from (ExpandFromStore).
-	Rules []Rule `json:"rules" validate:"dive"`
+	Rules []Rule `json:"rules" validate:"dive" reload:"hot"`
 	// Dev holds development-only conveniences (`airlock dev`); refused
 	// with PostgreSQL storage or a non-loopback listener.
-	Dev *Dev `json:"dev"`
+	Dev *Dev `json:"dev" reload:"hot"`
 	// Path is the file the configuration was loaded from, for reloads.
-	Path string `json:"-"`
+	Path string `json:"-" reload:"hot"`
 }
 
 // Dev relaxes review for a single local developer.
@@ -169,28 +185,49 @@ type Dev struct {
 	AutoApproveRead bool `json:"autoApproveRead"`
 }
 
-// Console configures the `serve --ui` management console.
-type Console struct {
-	// SessionKey is a 32-byte AES-256-GCM key (base64 or hex) for console
-	// session cookies; required with several replicas, random per process
-	// otherwise.
-	SessionKey SecretString `json:"sessionKey"`
+// ConsoleOrigin returns ConsoleURL or falls back to PublicURL.
+func (c Config) ConsoleOrigin() string {
+	if c.ConsoleURL != "" {
+		return c.ConsoleURL
+	}
+	return c.PublicURL
 }
+
+// ReviewURL derives the console review URL from ConsoleOrigin.
+func (c Config) ReviewURL() string {
+	if origin := c.ConsoleOrigin(); origin != "" {
+		return strings.TrimRight(origin, "/") + "/ui/"
+	}
+	return ""
+}
+
+// OIDCResource derives the protected resource URL (/mcp) from PublicURL.
+func (c Config) OIDCResource() string {
+	if c.PublicURL != "" {
+		return strings.TrimRight(c.PublicURL, "/") + "/mcp"
+	}
+	return ""
+}
+
+// OIDCRedirectURL derives the console SSO callback URL from ConsoleOrigin.
+func (c Config) OIDCRedirectURL() string {
+	if origin := c.ConsoleOrigin(); origin != "" {
+		return strings.TrimRight(origin, "/") + "/ui/auth/callback"
+	}
+	return ""
+}
+
+// OAuthIssuer derives the OAuth 2.1 issuer origin from PublicURL.
+func (c Config) OAuthIssuer() string { return strings.TrimRight(c.PublicURL, "/") }
+
+// A2APublicURL derives the A2A public origin from PublicURL.
+func (c Config) A2APublicURL() string { return strings.TrimRight(c.PublicURL, "/") }
 
 // AuthorizationServer configures the built-in OAuth 2.1 server. MCP
 // clients discover it from /mcp's protected resource metadata, register
 // themselves (or present a Client ID Metadata Document), and send the user
 // to the console to sign in (password or SSO, plus TOTP) and consent.
 type AuthorizationServer struct {
-	// Issuer is the public origin clients reach (https://airlock.example);
-	// the protected resource is Issuer + "/mcp".
-	Issuer string `json:"issuer" validate:"required,url"`
-	// ConsoleURL is the console's origin when it is served elsewhere
-	// (adminListen); the consent page and its API live there.
-	ConsoleURL string `json:"consoleUrl" validate:"omitempty,url"`
-	// SigningKey is a 32-byte key (base64 or hex) for access tokens,
-	// shared by every replica.
-	SigningKey SecretString `json:"signingKey"`
 	// AccessTokenSeconds (default 600) and RefreshTokenDays (default 30,
 	// the lifetime of one authorization; refresh tokens rotate within it).
 	AccessTokenSeconds int `json:"accessTokenSeconds" validate:"min=0,max=3600"`
@@ -226,22 +263,16 @@ type OIDC struct {
 	// merged, and a token that matches no group is refused.
 	GroupsClaim string                `json:"groupsClaim"`
 	Groups      map[string]GroupGrant `json:"groups" validate:"required,min=1,dive"`
-	// Resource is the public URL of /mcp (https://airlock.example/mcp).
-	// When set, the gateway publishes RFC 9728 protected resource metadata
-	// naming Issuer as the authorization server, and 401s on /mcp point
-	// MCP clients at it. Audience should usually equal it.
-	Resource string `json:"resource" validate:"omitempty,url"`
 	// UI enables SSO for the `serve --ui` console.
 	UI *ConsoleSSO `json:"ui"`
 }
 
 // ConsoleSSO is a backend-for-frontend Authorization Code + PKCE login.
 // Access tokens must be JWTs for the OIDC audience; the console session
-// itself is airlock's own (console.sessionKey) and needs TOTP as well.
+// itself is airlock's own (derived from secretKey) and needs TOTP as well.
 type ConsoleSSO struct {
 	ClientID     string       `json:"clientId" validate:"required"`
 	ClientSecret SecretString `json:"clientSecret"`
-	RedirectURL  string       `json:"redirectUrl" validate:"required,url"`
 	Scopes       []string     `json:"scopes" validate:"dive,required,max=128"`
 }
 
@@ -278,33 +309,41 @@ type Policy struct {
 	ShadowDir          string `json:"shadowDirectory"`
 }
 
-// Storage modes (storage.mode).
-const (
-	// StorageSQLite keeps durable records in a SQLite file and shared
-	// counters in process memory: one replica.
-	StorageSQLite = "sqlite"
-	// StoragePostgres keeps durable records in PostgreSQL and shared counters
-	// in Redis: any number of replicas.
-	StoragePostgres = "postgres"
-	// StorageMemory keeps everything in memory and has no user accounts:
-	// development only (stdio).
-	StorageMemory = "memory"
-)
-
-// Storage is where the gateway keeps state. Durable records are plans and
-// JIT windows, users and API tokens, tool reviews and the audit log; shared
-// counters are rate limits, drift marks, TOTP replay, pseudonym salts, loop
-// history and session tool activation.
+// Storage modes are inferred from the configured blocks:
+//   - Memory: true -> in-memory development store
+//   - Postgres != nil -> PostgreSQL + Redis (HA multi-replica)
+//   - otherwise -> local SQLite file
 type Storage struct {
-	Mode string `json:"mode" validate:"omitempty,oneof=sqlite postgres memory"`
+	Memory bool `json:"memory"`
 	// Path is the SQLite file (local; default under $XDG_STATE_HOME).
 	Path     string    `json:"path"`
 	Postgres *Postgres `json:"postgres"`
 	Redis    *Redis    `json:"redis"`
 }
 
+// IsMemory reports whether storage is ephemeral in-memory (dev only).
+func (s Storage) IsMemory() bool { return s.Memory }
+
+// IsPostgres reports whether storage uses PostgreSQL + Redis.
+func (s Storage) IsPostgres() bool { return !s.Memory && s.Postgres != nil }
+
+// IsSQLite reports whether storage uses local SQLite.
+func (s Storage) IsSQLite() bool { return !s.Memory && s.Postgres == nil }
+
 // Durable reports whether records survive a restart (not memory).
-func (s Storage) Durable() bool { return s.Mode != StorageMemory }
+func (s Storage) Durable() bool { return !s.Memory }
+
+// ModeName returns "memory", "postgres", or "sqlite".
+func (s Storage) ModeName() string {
+	switch {
+	case s.Memory:
+		return "memory"
+	case s.Postgres != nil:
+		return "postgres"
+	default:
+		return "sqlite"
+	}
+}
 
 type Postgres struct {
 	DSN SecretString `json:"dsn"`
@@ -322,20 +361,11 @@ type Postgres struct {
 type Approval struct {
 	ReconcileSeconds int      `json:"reconcileSeconds" validate:"min=0,max=3600"`
 	Notify           []Notify `json:"notify" validate:"dive"`
-	// ReviewURL is the page notifications link to, with ?plan=<id> added:
-	// normally the console, https://<adminListen host>/ui/.
-	ReviewURL string `json:"reviewUrl" validate:"omitempty,url"`
 	// Lark posts approval cards to Feishu/Lark and takes clicks over the
 	// app's WebSocket connection (no inbound port).
 	Lark *Lark `json:"lark"`
 	// JITMaxSeconds caps access windows (default 14400, at most 86400).
-	JITMaxSeconds int `json:"jitMaxSeconds" validate:"min=0,max=86400"`
-	// EncryptionKey is a 32-byte key (base64 or hex) that encrypts plan
-	// documents and users' TOTP keys in sqlite/postgres stores.
-	// A configured key requires sealed documents. RequireEncryption also
-	// refuses to start without a key.
-	EncryptionKey     SecretString `json:"encryptionKey"`
-	RequireEncryption bool         `json:"requireEncryption"`
+	JITMaxSeconds int `json:"jitMaxSeconds" validate:"omitempty,min=60,max=86400"`
 	// AutoExecute runs a plan in the background as soon as it is approved;
 	// the agent polls gateway.plan_status instead of calling execute_plan.
 	AutoExecute bool `json:"autoExecute"`
@@ -354,12 +384,13 @@ type Lark struct {
 }
 
 type Notify struct {
-	Type string       `json:"type" validate:"oneof=slack feishu dingtalk wecom webhook"`
-	URL  SecretString `json:"url"`
+	Type   string       `json:"type" validate:"oneof=slack lark feishu telegram dingtalk wecom webhook"`
+	URL    SecretString `json:"url"`
+	ChatID string       `json:"chatId,omitempty"`
 	// Events this channel receives (default approval_requested, break_glass).
 	Events []string `json:"events" validate:"dive,oneof=approval_requested break_glass approved rejected expired succeeded failed unknown"`
-	// Secret is the signing secret: HMAC headers for webhook, the bot
-	// signature for feishu and dingtalk.
+	// Secret is the signing secret (HMAC for webhook, bot signature for
+	// lark/feishu/dingtalk) or the bot token for telegram.
 	Secret SecretString `json:"secret"`
 }
 
@@ -367,25 +398,19 @@ type Redis struct {
 	Address  string       `json:"address" validate:"required,hostname_port"`
 	Password SecretString `json:"password"`
 	DB       int          `json:"db" validate:"min=0,max=15"`
-	// TLS connects with TLS; caFile adds roots (default: tls.caFile),
-	// certFile/keyFile present a client certificate (mTLS) that is reloaded
-	// when the files change.
-	TLS      bool   `json:"tls"`
-	CAFile   string `json:"caFile"`
-	CertFile string `json:"certFile"`
-	KeyFile  string `json:"keyFile"`
+	// TLS non-nil enables TLS; an empty object inherits top-level tls.caFile.
+	TLS *TLS `json:"tls"`
 }
 
 // Limits are cluster-wide rate limits per second; zero disables a dimension.
-// MaxCallsPerSession and RepeatFailureLimit stop agents stuck in a loop:
-// a call budget per MCP session, and a stop after the same tool with the
-// same arguments failed this many times in a row.
+// MaxCallsPerSession, RepeatFailureLimit and LoopGuard stop agents stuck in a loop.
 type Limits struct {
-	PerPrincipal       int `json:"perPrincipal" validate:"min=0"`
-	PerTenant          int `json:"perTenant" validate:"min=0"`
-	Global             int `json:"global" validate:"min=0"`
-	MaxCallsPerSession int `json:"maxCallsPerSession" validate:"min=0"`
-	RepeatFailureLimit int `json:"repeatFailureLimit" validate:"min=0,max=100"`
+	PerPrincipal       int  `json:"perPrincipal" validate:"min=0"`
+	PerTenant          int  `json:"perTenant" validate:"min=0"`
+	Global             int  `json:"global" validate:"min=0"`
+	MaxCallsPerSession int  `json:"maxCallsPerSession" validate:"min=0"`
+	RepeatFailureLimit int  `json:"repeatFailureLimit" validate:"min=0,max=100"`
+	LoopGuard          bool `json:"loopGuard"`
 }
 
 type Egress struct {
@@ -403,6 +428,7 @@ type EgressRule struct {
 	Pattern string `json:"pattern" validate:"required,max=1024"`
 	// Profile is the lowest redaction profile that applies the rule.
 	Profile string `json:"profile" validate:"omitempty,oneof=standard strict strict_pii_and_secrets"`
+	Replace string `json:"replace,omitempty" validate:"max=256"`
 }
 
 type Secrets struct {
@@ -428,13 +454,13 @@ type OAuthCredential struct {
 	Audience         string   `json:"audience"`
 	Resource         string   `json:"resource"`
 	Scope            []string `json:"scope"`
-	CAFile           string   `json:"caFile"`
+	TLS              *TLS     `json:"tls"`
 }
 
 type Vault struct {
 	Address string       `json:"address" validate:"required,url"`
 	Token   SecretString `json:"token"`
-	CAFile  string       `json:"caFile"`
+	TLS     *TLS         `json:"tls"`
 }
 
 type Audit struct {
@@ -469,22 +495,15 @@ type ClickHouse struct {
 	Password SecretString `json:"password"`
 }
 
-// Server is one downstream MCP server, reached over stdio or Streamable HTTP.
+// Upstream is one downstream MCP server, reached over container stdio, Streamable HTTP or OpenAPI.
 type Upstream struct {
-	CAFile string `json:"caFile" validate:"excluded_if=Transport stdio"`
-	// CertFile/KeyFile present a client certificate (outbound mTLS).
-	CertFile  string       `json:"certFile" validate:"excluded_if=Transport stdio"`
-	KeyFile   string       `json:"keyFile" validate:"excluded_if=Transport stdio"`
-	Timeout   int          `json:"timeoutSeconds" validate:"min=0,max=300,excluded_if=Transport stdio"`
-	Transport string       `json:"transport" validate:"oneof=stdio http openapi"`
-	Endpoint  string       `json:"endpoint" validate:"required_unless=Transport stdio,excluded_if=Transport stdio"`
-	Secret    SecretString `json:"secret"`
-	SecretRef string       `json:"secretRef"`
-	Header    string       `json:"header"`
-	Command   string       `json:"command" validate:"required_if=Transport stdio,excluded_unless=Transport stdio"`
-	Args      []string     `json:"args"`
-	PassEnv   []string     `json:"passEnv"`
-	Sandbox   *Sandbox     `json:"sandbox" validate:"excluded_unless=Transport stdio"`
+	TLS       *TLS       `json:"tls" validate:"excluded_if=Transport stdio"`
+	Timeout   int        `json:"timeoutSeconds" validate:"min=0,max=300,excluded_if=Transport stdio"`
+	Transport string     `json:"transport" validate:"oneof=stdio http openapi"`
+	Endpoint  string     `json:"endpoint" validate:"required_unless=Transport stdio,excluded_if=Transport stdio"`
+	SecretRef string     `json:"secretRef" validate:"excluded_if=Transport stdio"`
+	Header    string     `json:"header" validate:"excluded_if=Transport stdio"`
+	Container *Container `json:"container" validate:"required_if=Transport stdio,excluded_unless=Transport stdio"`
 	// OpenAPI serves declared REST operations as tools (transport openapi;
 	// endpoint is the API's base URL).
 	OpenAPI *OpenAPI `json:"openapi" validate:"required_if=Transport openapi,excluded_unless=Transport openapi"`
@@ -492,11 +511,38 @@ type Upstream struct {
 	// checks every call) and the largest HTTP response accepted.
 	MaxConcurrency     int             `json:"maxConcurrency" validate:"min=0,max=4096"`
 	SchemaCheckSeconds int             `json:"schemaCheckSeconds" validate:"min=-1,max=86400"`
-	MaxResponseBytes   int64           `json:"maxResponseBytes" validate:"min=0"`
+	MaxDownstreamBytes int64           `json:"maxDownstreamBytes" validate:"min=0"`
 	CircuitBreaker     *CircuitBreaker `json:"circuitBreaker"`
+	// Runtime metadata injected by DB overlay (never set in YAML).
+	Source              string `json:"-"` // "yaml" | "db"
+	SecretVersion       int64  `json:"-"`
+	AllowPrivateNetwork bool   `json:"-"`
+	PinnedDigest        string `json:"-"`
 }
 
-// CircuitBreaker fails calls to an unhealthy MCP backend fast. Defaults:
+// Runtime configures the decoupled airlock runner execution plane for
+// container-managed MCP upstreams.
+type Runtime struct {
+	Endpoint string       `json:"endpoint" env:"AIRLOCK_RUNNER_ENDPOINT" validate:"required,url"`
+	Token    SecretString `json:"token" env:"AIRLOCK_RUNNER_TOKEN"`
+	TLS      *TLS         `json:"tls"`
+}
+
+// Container configures a runner-managed container MCP server.
+type Container struct {
+	Image     string            `json:"image" validate:"required,max=512"`
+	Args      []string          `json:"args" validate:"max=64,dive,max=1024"`
+	Network   string            `json:"network" validate:"omitempty,oneof=none isolated host"`
+	MemoryMB  int               `json:"memoryMb" validate:"min=0,max=8192"`
+	CPUs      float64           `json:"cpus" validate:"min=0,max=16"`
+	PidsLimit int               `json:"pidsLimit" validate:"min=0,max=4096"`
+	Port      int               `json:"port" validate:"min=0,max=65535"`
+	Path      string            `json:"path" validate:"max=256"`
+	Env       map[string]string `json:"env" validate:"max=64"`
+	SecretEnv map[string]string `json:"secretEnv" validate:"max=32"`
+}
+
+// CircuitBreaker fails calls to an unhealthy backend fast. Defaults:
 // 5 consecutive failures, 30 s open, 1 half-open trial; failureThreshold -1 disables it.
 type CircuitBreaker struct {
 	FailureThreshold int `json:"failureThreshold" validate:"min=-1,max=1000"`
@@ -504,23 +550,13 @@ type CircuitBreaker struct {
 	HalfOpenMaxCalls int `json:"halfOpenMaxCalls" validate:"min=0,max=100"`
 }
 
-// Sandbox isolates a local stdio MCP server through a confinement helper
-// with Linux namespaces, seccomp and resource limits.
-type Sandbox struct {
-	Namespaces   bool     `json:"namespaces"`
-	Network      string   `json:"network" validate:"omitempty,oneof=none host"`
-	Wrapper      []string `json:"wrapper"`
-	MaxMemoryMB  int      `json:"maxMemoryMb" validate:"min=0"`
-	MaxProcesses int      `json:"maxProcesses" validate:"min=0"`
-	MaxOpenFiles int      `json:"maxOpenFiles" validate:"min=0"`
-	WorkDir      string   `json:"workDir"`
-}
-
 // OpenAPI exposes operations of an OpenAPI 3 document as virtual MCP tools.
 // Operations not listed are never served.
 type OpenAPI struct {
 	// SpecFile is the local document (YAML or JSON), relative to the config.
-	SpecFile string `json:"specFile" validate:"required"`
+	SpecFile string `json:"specFile"`
+	// SpecData is inline OpenAPI document bytes injected by DB overlay.
+	SpecData []byte `json:"-"`
 	// SHA256 pins the document; airlock check warns when it is missing.
 	SHA256 string `json:"sha256" validate:"omitempty,len=64,hexadecimal"`
 	// AllowPrivateNetwork permits loopback and private addresses; link-local

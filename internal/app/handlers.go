@@ -26,17 +26,39 @@ import (
 // restart; changed backends get new connectors while the old ones drain.
 // Plugin changes still need a restart because hooks are separate processes.
 func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime], error) {
-	if gw.cfg.Path == "" {
-		return nil, errors.New("configuration was not loaded from a file")
+	baseStatic := gw.currentStaticCfg()
+	var rawNext, next controlplane.Config
+	if gw.cfg.Path != "" {
+		var err error
+		rawNext, err = controlplane.Load(gw.cfg.Path)
+		if err != nil {
+			return nil, err
+		}
+		if err := controlplane.CheckReload(baseStatic, rawNext); err != nil {
+			return nil, err
+		}
+		next = rawNext
+	} else {
+		rawNext = baseStatic
+		next = baseStatic
 	}
-	next, err := controlplane.Load(gw.cfg.Path)
-	if err != nil {
-		return nil, err
+	var upRev, govRev string
+	if gw.store != nil && gw.store.Upstreams != nil {
+		var err error
+		if next, upRev, err = gw.applyUpstreamOverlay(ctx, next); err != nil {
+			return nil, err
+		}
 	}
-	if err := controlplane.CheckReload(*gw.rt().config, next); err != nil {
-		return nil, err
+	if gw.store != nil && gw.store.Governance != nil {
+		var err error
+		if next, govRev, err = gw.applyGovernanceOverlay(ctx, next); err != nil {
+			return nil, err
+		}
 	}
-	var revision string
+	var (
+		revision string
+		err      error
+	)
 	if len(next.Rules) > 0 {
 		if gw.ToolReviews == nil {
 			return nil, errors.New("adding exposure rules to a memory-store gateway requires a restart")
@@ -57,7 +79,9 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 	if err != nil {
 		return nil, err
 	}
+	staticCopy := rawNext
 	rt.config, rt.calls, rt.revision = &next, calls, revision
+	rt.upstreamsRev, rt.governanceRev, rt.staticCfg = upRev, govRev, &staticCopy
 	if env := gw.protocolEnv.Load(); env != nil {
 		if rt.protocols, err = gw.buildProtocols(*env, next, gw.protocols.Load()); err != nil {
 			gw.discard(rt)
@@ -156,9 +180,9 @@ func (gw *Gateway) bindServiceTarget(next broker.Handler) broker.Handler {
 			target := gw.callRuntime(ctx).upstreams[call.Binding.Connector]
 			data, err := json.Marshal(struct {
 				Upstream      controlplane.Upstream
-				CredentialEnv string
+				CredentialRef string
 				Environment   string
-			}{target, target.Secret.Env(), call.Environment()}, json.Deterministic(true))
+			}{target, target.SecretRef, call.Environment()}, json.Deterministic(true))
 			if err != nil {
 				return nil, fmt.Errorf("fingerprint approval target: %w", err)
 			}

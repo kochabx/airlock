@@ -22,7 +22,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
@@ -49,6 +48,7 @@ import (
 // OpenAPI configures transport openapi.
 type OpenAPI struct {
 	SpecFile string
+	SpecData []byte
 	// SHA256 pins the document; a different file is refused.
 	SHA256              string
 	AllowPrivateNetwork bool
@@ -73,7 +73,7 @@ const (
 var (
 	toolNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 	// ErrBlockedAddress is a dial the SSRF guard refused.
-	ErrBlockedAddress = errors.New("address blocked by the openapi network guard")
+	ErrBlockedAddress = netguard.ErrBlockedAddress
 	httpMethods       = []string{"get", "put", "post", "delete", "patch", "head", "options"}
 	reservedHeaders   = []string{
 		"Authorization", "Cookie", "Host", "Content-Length", "Content-Type", "Transfer-Encoding", "Proxy-Authorization",
@@ -124,31 +124,44 @@ func loadOpenAPI(cfg *OpenAPI) (map[string]*openapiOp, error) {
 	if cfg == nil {
 		return nil, errors.New("transport openapi needs openapi settings")
 	}
-	file, err := os.Open(cfg.SpecFile)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	raw, err := io.ReadAll(io.LimitReader(file, maxSpecBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) > maxSpecBytes {
-		return nil, fmt.Errorf("%s exceeds %d bytes", cfg.SpecFile, maxSpecBytes)
+	label := cfg.SpecFile
+	var raw []byte
+	if len(cfg.SpecData) > 0 {
+		if len(cfg.SpecData) > maxSpecBytes {
+			return nil, fmt.Errorf("inline openapi spec exceeds %d bytes", maxSpecBytes)
+		}
+		raw = cfg.SpecData
+		if label == "" {
+			label = "inline-openapi"
+		}
+	} else {
+		file, err := os.Open(cfg.SpecFile)
+		if err != nil {
+			return nil, err
+		}
+		defer file.Close()
+		var errRead error
+		raw, errRead = io.ReadAll(io.LimitReader(file, maxSpecBytes+1))
+		if errRead != nil {
+			return nil, errRead
+		}
+		if len(raw) > maxSpecBytes {
+			return nil, fmt.Errorf("%s exceeds %d bytes", cfg.SpecFile, maxSpecBytes)
+		}
 	}
 	if cfg.SHA256 != "" {
 		sum := sha256.Sum256(raw)
 		got := hex.EncodeToString(sum[:])
 		if subtle.ConstantTimeCompare([]byte(got), []byte(strings.ToLower(cfg.SHA256))) != 1 {
-			return nil, fmt.Errorf("%s: sha256 %s does not match the pinned %s", cfg.SpecFile, got, cfg.SHA256)
+			return nil, fmt.Errorf("%s: sha256 %s does not match the pinned %s", label, got, cfg.SHA256)
 		}
 	}
 	var doc map[string]any
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("%s: %w", cfg.SpecFile, err)
+		return nil, fmt.Errorf("%s: %w", label, err)
 	}
 	if v, _ := doc["openapi"].(string); !strings.HasPrefix(v, "3.") {
-		return nil, fmt.Errorf("%s: only OpenAPI 3.x documents are supported", cfg.SpecFile)
+		return nil, fmt.Errorf("%s: only OpenAPI 3.x documents are supported", label)
 	}
 	spec := &openapiDoc{root: doc}
 	ops := map[string]*openapiOp{}
@@ -509,8 +522,10 @@ func newOpenAPIServer(settings Upstream, provider SecretProvider, leases *leaseT
 		return nil, err
 	}
 	h := client.Transport.(headerTransport)
-	h.next.Proxy = nil // the guard must see the address actually dialed
-	h.next.DialContext = GuardedDialer(settings.OpenAPI.AllowPrivateNetwork)
+	if tr, ok := h.next.(*http.Transport); ok {
+		tr.Proxy = nil // the guard must see the address actually dialed
+		tr.DialContext = GuardedDialer(settings.OpenAPI.AllowPrivateNetwork)
+	}
 	o := &openapiServer{ops: ops, base: base, client: client, leases: leases}
 	o.server = mcp.NewServer(&mcp.Implementation{Name: "airlock-openapi", Version: "1"}, nil)
 	for _, name := range slices.Sorted(maps.Keys(ops)) {
@@ -523,18 +538,7 @@ func newOpenAPIServer(settings Upstream, provider SecretProvider, leases *leaseT
 // metadata addresses, and loopback and private ones unless allowPrivate.
 // The check runs on the resolved address being connected to.
 func GuardedDialer(allowPrivate bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
-	d.Control = func(_, address string, _ syscall.RawConn) error {
-		host, _, err := net.SplitHostPort(address)
-		if err != nil {
-			return err
-		}
-		if BlockedAddress(net.ParseIP(host), allowPrivate) {
-			return fmt.Errorf("%w: %s", ErrBlockedAddress, host)
-		}
-		return nil
-	}
-	return d.DialContext
+	return netguard.GuardedDialContext(allowPrivate)
 }
 
 // BlockedAddress reports whether the guard refuses ip.

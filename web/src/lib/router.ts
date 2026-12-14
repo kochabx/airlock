@@ -7,32 +7,36 @@ import { useSyncExternalStore } from "react";
 const listeners = new Set<() => void>();
 
 function notify() {
-  for (const f of listeners) f();
+	for (const f of listeners) f();
 }
 
 function subscribe(f: () => void) {
-  listeners.add(f);
-  if (listeners.size === 1) window.addEventListener("hashchange", notify);
-  return () => {
-    listeners.delete(f);
-    if (listeners.size === 0) window.removeEventListener("hashchange", notify);
-  };
+	listeners.add(f);
+	if (listeners.size === 1) window.addEventListener("hashchange", notify);
+	return () => {
+		listeners.delete(f);
+		if (listeners.size === 0) window.removeEventListener("hashchange", notify);
+	};
 }
 
 export function useHash(): string {
-  return useSyncExternalStore(subscribe, () => window.location.hash);
+	return useSyncExternalStore(subscribe, () => window.location.hash);
 }
 
 // navigate adds a history entry (the back button returns).
 export function navigate(hash: string) {
-  window.location.hash = hash;
+	window.location.hash = hash;
 }
 
 // replaceHash changes the hash without a history entry and tells every
 // subscriber; quiet skips the notification (the view stays as it is, only a
 // reload sees the new address).
 export function replaceHash(hash: string, quiet = false) {
-  const path = window.location.pathname + window.location.search;
-  history.replaceState(null, "", hash ? path + (hash.startsWith("#") ? hash : "#" + hash) : path);
-  if (!quiet) notify();
+	const path = window.location.pathname + window.location.search;
+	history.replaceState(
+		null,
+		"",
+		hash ? path + (hash.startsWith("#") ? hash : "#" + hash) : path,
+	);
+	if (!quiet) notify();
 }

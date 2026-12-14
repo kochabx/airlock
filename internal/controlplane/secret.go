@@ -96,18 +96,6 @@ func (s *SecretString) parse(text string) error {
 
 var secretType = reflect.TypeFor[SecretString]()
 
-// secretHook decodes ${VAR} into SecretString fields only; every other
-// string in the configuration is left exactly as written.
-func secretHook(from, to reflect.Type, data any) (any, error) {
-	if to != secretType {
-		return data, nil
-	}
-	if from.Kind() != reflect.String {
-		return nil, ErrPlaintextSecret
-	}
-	return ParseSecret(reflect.ValueOf(data).String())
-}
-
 // SecretEnvNames lists every environment variable the configuration reads
 // a gateway credential from (encryption keys, session keys, Vault and IdP
 // secrets). Tool secrets (secrets.env) may never point at these.

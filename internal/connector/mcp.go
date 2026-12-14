@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,10 +38,8 @@ var _ Downstream = (*MCP)(nil)
 type MCP struct {
 	httpClient *http.Client
 	slots      chan struct{}
-	process    *os.Process
 	Settings   Upstream
 	Secrets    SecretProvider
-	PluginEnv  map[string]string
 	// SchemaPins are the expected descriptor fingerprints set before Start;
 	// SetPins replaces them while the connector is running.
 	SchemaPins map[string]string
@@ -63,6 +60,8 @@ type MCP struct {
 	stopped     bool
 	nextStart   time.Time
 	failures    int
+	stateMu     sync.RWMutex
+	state       broker.UpstreamRuntimeState
 	workerOnce  sync.Once
 	dirty       chan struct{}
 	scanCtx     context.Context
@@ -80,11 +79,7 @@ type MCP struct {
 	Drift broker.DriftStore
 	// upstreamPaused stops every tool call until pins are replaced.
 	upstreamPaused atomic.Bool
-	// Logger and Scrub receive a stdio child's stderr: Scrub (injected
-	// egress DLP) redacts each line before it is logged or kept.
-	Logger *slog.Logger
-	Scrub  func(string) string
-	stderr atomic.Pointer[StderrLog]
+	Logger         *slog.Logger
 	// transport openapi: the in-process server and per-call credentials.
 	openapiOnce sync.Once
 	// openapiClient is openapiSrv's HTTP client once built, for Stop.
@@ -103,9 +98,6 @@ const (
 	controlTimeout = 15 * time.Second
 	// backoffBase is the first retry or reconnect delay; it doubles each time.
 	backoffBase = 100 * time.Millisecond
-	// terminateGrace lets a stdio server exit after stdin closes before it
-	// is killed.
-	terminateGrace = 250 * time.Millisecond
 )
 
 func NewMCP(settings Upstream) *MCP {
@@ -150,6 +142,15 @@ func (s *MCP) ListTools(ctx context.Context) (map[string]bool, error) {
 		names[tool.Name] = true
 	}
 	return names, nil
+}
+
+func (s *MCP) ListDescriptors(ctx context.Context) ([]broker.Descriptor, error) {
+	session, err := s.connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	_, descriptors, err := s.readTools(ctx, session, true)
+	return descriptors, err
 }
 
 // guarded runs fn on a session behind the breaker, a concurrency slot and

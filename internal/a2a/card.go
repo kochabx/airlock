@@ -183,6 +183,11 @@ func (g *Gateway) Close() {
 		g.cancel()
 	}
 	g.wg.Wait()
+	for _, agent := range g.agents {
+		if agent.client != nil {
+			agent.client.CloseIdleConnections()
+		}
+	}
 }
 
 // AggregatedCard builds the principal-filtered AgentCard for /.well-known/agent.json.

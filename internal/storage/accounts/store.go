@@ -771,7 +771,7 @@ func (s *Store) sealTOTP(username string, key []byte) (string, error) {
 
 func (s *Store) openTOTP(username, stored string) ([]byte, error) {
 	if s.sealer == nil {
-		return nil, errors.New("reading a TOTP key requires approval.encryptionKey")
+		return nil, errors.New("reading a TOTP key requires secretKey")
 	}
 	return s.sealer.Open("totp:"+username, stored)
 }

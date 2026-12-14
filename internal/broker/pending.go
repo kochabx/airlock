@@ -11,13 +11,15 @@ import (
 type PendingKind string
 
 const (
-	PendingPlans   PendingKind = "plans"
-	PendingGrants  PendingKind = "grants"
-	PendingExports PendingKind = "exports"
+	PendingPlans      PendingKind = "plans"
+	PendingGrants     PendingKind = "grants"
+	PendingExports    PendingKind = "exports"
+	PendingUpstreams  PendingKind = "upstreams"
+	PendingGovernance PendingKind = "governance"
 )
 
 // PendingKinds lists every kind, in the order listeners report them.
-var PendingKinds = []PendingKind{PendingPlans, PendingGrants, PendingExports}
+var PendingKinds = []PendingKind{PendingPlans, PendingGrants, PendingExports, PendingUpstreams, PendingGovernance}
 
 // PendingRelay carries change signals between replicas.
 type PendingRelay interface {

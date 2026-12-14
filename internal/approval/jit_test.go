@@ -128,13 +128,16 @@ func TestJITWindowLifecycle(t *testing.T) {
 			if len(list) != 2 || list[1].State != string(plans.GrantActive) {
 				t.Fatalf("list %+v", list)
 			}
-			if err := desk.RevokeGrant(t.Context(), id, alice); err != nil {
+			if err := desk.RevokeGrant(t.Context(), id, alice); !errors.Is(err, broker.ErrReviewDenied) {
+				t.Fatalf("revoke without approver role: %v", err)
+			}
+			if err := desk.RevokeGrant(t.Context(), id, bob); err != nil {
 				t.Fatal(err)
 			}
 			if waived(jitCall("sre-bot", "production", "orders")) {
 				t.Fatal("revoked window still waives approval")
 			}
-			if err := desk.RevokeGrant(t.Context(), id, alice); !errors.Is(err, broker.ErrPlanConflict) {
+			if err := desk.RevokeGrant(t.Context(), id, bob); !errors.Is(err, broker.ErrPlanConflict) {
 				t.Fatalf("double revoke: %v", err)
 			}
 			// A requester withdraws only its own windows.

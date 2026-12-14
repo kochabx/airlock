@@ -39,14 +39,13 @@ cp examples/kubernetes/helm/airlock-values.yaml /etc/airlock/
 
 ## 2. 创建运行时 Secret（`airlock-runtime`）
 
-生成加密密钥和控制台会话密钥；如使用外部数据库或 Grafana/Acorn MCP 入口令牌，一并写入：
+生成实例共享的加密密钥 `AIRLOCK_SECRET_KEY`；如使用外部数据库或 Grafana/Acorn MCP 入口令牌，一并写入：
 
 ```bash
 kubectl create namespace airlock --dry-run=client -o yaml | kubectl apply -f -
 
 kubectl -n airlock create secret generic airlock-runtime \
-  --from-literal=AIRLOCK_PLANS_KEY="$(openssl rand -base64 32)" \
-  --from-literal=AIRLOCK_CONSOLE_SESSION_KEY="$(openssl rand -base64 32)" \
+  --from-literal=AIRLOCK_SECRET_KEY="$(openssl rand -base64 32)" \
   --dry-run=client -o yaml | kubectl apply -f -
 ```
 
@@ -70,6 +69,8 @@ kubectl -n airlock get secret airlock-postgresql-tls airlock-redis-tls
 ```
 
 默认有效期 365 天（`CERT_DAYS`）。要 10 年不更换：`RENEW=1 CERT_DAYS=3650 AIRLOCK_RELEASE=airlock AIRLOCK_NAMESPACE=airlock deploy/mcp-servers/gateway/certs.sh data`，然后 `kubectl -n airlock rollout restart sts/airlock-postgresql deploy/airlock-redis` 让数据库加载新证书。
+
+如果集群使用自定义 DNS 域，在 Helm values 中设置 `clusterDomain`，并在运行 `certs.sh data` 时用 `CLUSTER_DOMAIN` 传入相同值。自定义 `config.airlock.yaml` 时，`storage.redis.address` 也要使用该域名。
 
 `data` 用 `certs.sh all` 创建的 `mcp-ca` 签发，要在同一台机器、同一个 `CERT_DIR`（默认 `/etc/airlock/certs`）上执行。已经装上但卡住时，补签后 Pod 会自动重试挂载，不用重装。
 
@@ -153,3 +154,7 @@ helm upgrade --install airlock ./charts \
    kubectl -n airlock exec deploy/airlock -- airlock exports approve -c /etc/airlock/airlock.yaml <id>...
    ```
 4. **签发 Agent Token**：在「账户管理」为 Agent 创建 `readonly` 角色的服务账户并签发 API Token，Agent 连接 `http://airlock.airlock.svc.cluster.local:8080/mcp`。
+
+### Runner 凭据
+
+使用 GitOps 时，在 Helm release 所在命名空间预先创建含 `token` 键的 Secret，并设置 `runner.existingSecret` 为其名称。网关与 Runner 引用同一个 Secret。轮换后重启两个 Deployment，确保它们重新读取环境变量。`runner.namespace` 指定 MCP 工作负载所在命名空间。

@@ -114,7 +114,6 @@ listen: 127.0.0.1:18080
 audit:
   file: %s
 storage:
-  mode: sqlite
   path: %s
 secrets:
   env:
@@ -133,7 +132,6 @@ tools:
       type: object
       additionalProperties: false
 a2a:
-  enabled: true
   maxHops: 3
   agents:
     ops:
@@ -141,7 +139,6 @@ a2a:
       access: read
       roles: [sre]
 llm:
-  enabled: true
   defaultRedactProfile: strict
   providers:
     pub:

@@ -38,14 +38,14 @@ func TestProductionProfileBoundaries(t *testing.T) {
 				t.Fatal("profile must isolate management")
 			}
 			for name, u := range cfg.Upstreams {
-				if !strings.HasPrefix(u.Endpoint, "https://") || u.CAFile == "" {
+				if !strings.HasPrefix(u.Endpoint, "https://") || u.TLS == nil || u.TLS.CAFile == "" {
 					t.Fatalf("upstream %s must use https with a pinned CA", name)
 				}
 			}
-			if cfg.Storage.Mode != StoragePostgres || cfg.Storage.Postgres == nil || !cfg.Approval.RequireEncryption || cfg.Approval.EncryptionKey.IsZero() || cfg.Console.SessionKey.IsZero() {
+			if !cfg.Storage.IsPostgres() || cfg.Storage.Postgres == nil || cfg.SecretKey.IsZero() {
 				t.Fatal("profile must persist and encrypt shared identity/approval state")
 			}
-			if r := cfg.Storage.Redis; r == nil || !r.TLS || r.Password.IsZero() {
+			if r := cfg.Storage.Redis; r == nil || r.TLS == nil || r.Password.IsZero() {
 				t.Fatal("profile must use authenticated TLS Redis")
 			}
 			for _, tool := range cfg.Tools {
@@ -92,7 +92,7 @@ func TestDeploymentConfigsLoad(t *testing.T) {
 	if strings.TrimSpace(document.Config["airlock.yaml"]) != "" {
 		t.Fatal("values.yaml config.airlock.yaml must stay empty so the profile's built-in file applies")
 	}
-	for profile, mode := range map[string]string{"ha": StoragePostgres, "standalone": StorageSQLite} {
+	for profile, wantPostgres := range map[string]bool{"ha": true, "standalone": false} {
 		t.Run(profile, func(t *testing.T) {
 			main, err := os.ReadFile(filepath.Join("..", "..", "charts", "files", "airlock-"+profile+".yaml"))
 			if err != nil {
@@ -104,8 +104,8 @@ func TestDeploymentConfigsLoad(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.Storage.Mode != mode || !cfg.Approval.RequireEncryption || cfg.Console.SessionKey.IsZero() || cfg.AdminListen == "" {
-				t.Fatal("deployment must configure persistent accounts, TOTP encryption, console sessions and a management port")
+			if cfg.Storage.IsPostgres() != wantPostgres || cfg.SecretKey.IsZero() || cfg.AdminListen == "" {
+				t.Fatal("deployment must configure persistent accounts, secretKey and a management port")
 			}
 			if profile == "standalone" && !strings.HasPrefix(cfg.Storage.Path, "/var/lib/airlock/") {
 				t.Fatalf("standalone database %q must be on the chart's volume", cfg.Storage.Path)
@@ -116,13 +116,14 @@ func TestDeploymentConfigsLoad(t *testing.T) {
 
 func TestServerRules(t *testing.T) {
 	for name, b := range map[string]Upstream{
-		"http credential over plain http": {Transport: "http", Endpoint: "http://x.example/mcp", Secret: SecretFromEnv("T")},
+		"http credential over plain http": {Transport: "http", Endpoint: "http://x.example/mcp", SecretRef: "env:T"},
 		"user info in URL":                {Transport: "http", Endpoint: "https://u:p@x.example/mcp"},
-		"relative stdio command":          {Transport: "stdio", Command: "server"},
+		"missing stdio container":         {Transport: "stdio"},
+		"empty stdio image":               {Transport: "stdio", Container: &Container{Image: " "}},
 		"header without credential":       {Transport: "http", Endpoint: "https://x.example/mcp", Header: "X-Token"},
 		"cookie header":                   {Transport: "http", Endpoint: "https://x.example/mcp", Header: "Cookie", SecretRef: "env:x"},
-		"cert without key":                {Transport: "http", Endpoint: "https://x.example/mcp", CertFile: "c.pem"},
-		"client cert over plain http":     {Transport: "http", Endpoint: "http://x.example/mcp", CertFile: "c.pem", KeyFile: "k.pem"},
+		"cert without key":                {Transport: "http", Endpoint: "https://x.example/mcp", TLS: &TLS{CertFile: "c.pem"}},
+		"client cert over plain http":     {Transport: "http", Endpoint: "http://x.example/mcp", TLS: &TLS{CertFile: "c.pem", KeyFile: "k.pem"}},
 	} {
 		if err := checkUpstream("/etc", name, &b, nil); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -131,8 +132,8 @@ func TestServerRules(t *testing.T) {
 }
 
 // tls in airlock.yaml is the default client TLS for https upstreams: one
-// that sets none of caFile/certFile/keyFile takes all three; one that sets
-// any keeps only its own; http and stdio upstreams never get them.
+// that sets no tls block takes all three; one that sets any keeps only its own;
+// http and stdio upstreams never get them.
 func TestUpstreamTLSDefaults(t *testing.T) {
 	defaults := &TLS{CAFile: "/etc/mcp/ca.crt", CertFile: "/etc/mcp/tls.crt", KeyFile: "/etc/mcp/tls.key"}
 	for _, c := range []struct {
@@ -143,12 +144,12 @@ func TestUpstreamTLSDefaults(t *testing.T) {
 	}{
 		{"https inherits all", Upstream{Transport: "http", Endpoint: "https://mcp.internal/mcp"}, defaults,
 			"/etc/mcp/ca.crt", "/etc/mcp/tls.crt", "/etc/mcp/tls.key"},
-		{"own CA wins whole", Upstream{Transport: "http", Endpoint: "https://other/mcp", CAFile: "/etc/other/ca.crt"}, defaults,
+		{"own CA wins whole", Upstream{Transport: "http", Endpoint: "https://other/mcp", TLS: &TLS{CAFile: "/etc/other/ca.crt"}}, defaults,
 			"/etc/other/ca.crt", "", ""},
-		{"own client cert wins whole", Upstream{Transport: "http", Endpoint: "https://other/mcp", CertFile: "c.pem", KeyFile: "k.pem"}, defaults,
+		{"own client cert wins whole", Upstream{Transport: "http", Endpoint: "https://other/mcp", TLS: &TLS{CertFile: "c.pem", KeyFile: "k.pem"}}, defaults,
 			"", "/etc/c.pem", "/etc/k.pem"},
 		{"http stays plaintext", Upstream{Transport: "http", Endpoint: "http://127.0.0.1:8080/mcp"}, defaults, "", "", ""},
-		{"stdio untouched", Upstream{Transport: "stdio", Command: "/bin/true"}, defaults, "", "", ""},
+		{"stdio untouched", Upstream{Transport: "stdio", Container: &Container{Image: "mcp/test:1"}}, defaults, "", "", ""},
 		{"no tls block", Upstream{Transport: "http", Endpoint: "https://mcp.internal/mcp"}, nil, "", "", ""},
 	} {
 		s := c.server
@@ -156,8 +157,12 @@ func TestUpstreamTLSDefaults(t *testing.T) {
 			t.Errorf("%s: %v", c.name, err)
 			continue
 		}
-		if s.CAFile != c.ca || s.CertFile != c.cert || s.KeyFile != c.key {
-			t.Errorf("%s: got %q %q %q", c.name, s.CAFile, s.CertFile, s.KeyFile)
+		var gotCA, gotCert, gotKey string
+		if s.TLS != nil {
+			gotCA, gotCert, gotKey = s.TLS.CAFile, s.TLS.CertFile, s.TLS.KeyFile
+		}
+		if gotCA != c.ca || gotCert != c.cert || gotKey != c.key {
+			t.Errorf("%s: got %q %q %q", c.name, gotCA, gotCert, gotKey)
 		}
 	}
 }
@@ -170,18 +175,22 @@ func TestRedisCADefault(t *testing.T) {
 		tls   *TLS
 		ca    string
 	}{
-		{"inherits tls.caFile", Redis{Address: "r:6379", TLS: true}, tls, "/etc/mcp/ca.crt"},
-		{"own caFile wins", Redis{Address: "r:6379", TLS: true, CAFile: "/etc/redis/ca.crt"}, tls, "/etc/redis/ca.crt"},
+		{"inherits tls.caFile", Redis{Address: "r:6379", TLS: &TLS{}}, tls, "/etc/mcp/ca.crt"},
+		{"own caFile wins", Redis{Address: "r:6379", TLS: &TLS{CAFile: "/etc/redis/ca.crt"}}, tls, "/etc/redis/ca.crt"},
 		{"plaintext stays plaintext", Redis{Address: "r:6379"}, tls, ""},
-		{"no tls block", Redis{Address: "r:6379", TLS: true}, nil, ""},
+		{"no tls block", Redis{Address: "r:6379", TLS: &TLS{}}, nil, ""},
 	} {
 		r := c.redis
-		cfg := &Config{TLS: c.tls, Storage: Storage{Mode: StoragePostgres, Postgres: &Postgres{DSN: SecretFromEnv("AIRLOCK_TEST_DSN")}, Redis: &r}}
+		cfg := &Config{TLS: c.tls, Storage: Storage{Postgres: &Postgres{DSN: SecretFromEnv("AIRLOCK_TEST_DSN")}, Redis: &r}}
 		if err := checkStorage(cfg); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
-		if r.CAFile != c.ca || r.CertFile != "" {
-			t.Errorf("%s: got ca %q cert %q", c.name, r.CAFile, r.CertFile)
+		var gotCA, gotCert string
+		if r.TLS != nil {
+			gotCA, gotCert = r.TLS.CAFile, r.TLS.CertFile
+		}
+		if gotCA != c.ca || gotCert != "" {
+			t.Errorf("%s: got ca %q cert %q", c.name, gotCA, gotCert)
 		}
 	}
 }
@@ -191,20 +200,19 @@ func TestRedisTLSRules(t *testing.T) {
 		redis string
 		ok    bool
 	}{
-		"tls with mtls":       {"  redis:\n    address: r.internal:6379\n    tls: true\n    caFile: ca.pem\n    certFile: c.pem\n    keyFile: k.pem\n", true},
-		"cert without key":    {"  redis:\n    address: r.internal:6379\n    tls: true\n    certFile: c.pem\n", false},
-		"files without tls":   {"  redis:\n    address: r.internal:6379\n    caFile: ca.pem\n", false},
+		"tls with mtls":       {"  redis:\n    address: r.internal:6379\n    tls:\n      caFile: ca.pem\n      certFile: c.pem\n      keyFile: k.pem\n", true},
+		"cert without key":    {"  redis:\n    address: r.internal:6379\n    tls:\n      certFile: c.pem\n", false},
 		"plain redis allowed": {"  redis:\n    address: r.internal:6379\n", true},
 	} {
 		t.Setenv("AIRLOCK_TEST_DSN", "postgres://db/airlock")
-		pg := "storage:\n  mode: postgres\n  postgres: {dsn: '${AIRLOCK_TEST_DSN}'}\n"
+		pg := "storage:\n  postgres: {dsn: '${AIRLOCK_TEST_DSN}'}\n"
 		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + pg + c.redis, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 		cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
 		if (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", name, err)
 		}
-		if err == nil && cfg.Storage.Redis.CAFile != "" && cfg.Storage.Redis.CAFile != filepath.Join(dir, "ca.pem") {
-			t.Errorf("%s: caFile not resolved: %s", name, cfg.Storage.Redis.CAFile)
+		if err == nil && cfg.Storage.Redis.TLS != nil && cfg.Storage.Redis.TLS.CAFile != "" && cfg.Storage.Redis.TLS.CAFile != filepath.Join(dir, "ca.pem") {
+			t.Errorf("%s: caFile not resolved: %s", name, cfg.Storage.Redis.TLS.CAFile)
 		}
 	}
 }
@@ -220,8 +228,8 @@ func TestRemovedIdentityKeys(t *testing.T) {
 		oidcGroups + "  ui:\n    clientId: console\n    redirectUrl: https://gw.example/ui/auth/callback\n    sessionKey: '${K}'\n",
 	} {
 		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
-		if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil || !strings.Contains(err.Error(), "was removed") {
-			t.Errorf("%q: %v", extra, err)
+		if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil {
+			t.Errorf("%q: expected unknown key error, got nil", extra)
 		}
 	}
 }
@@ -246,29 +254,25 @@ const oidcGroups = "oidc:\n  issuer: https://idp.example\n  audience: airlock\n 
 	"  groups:\n    ops: {roles: [sre]}\n"
 
 // sqliteStore satisfies HTTP mode's persistent account store.
-const sqliteStore = "storage: {mode: sqlite, path: plans.db}\n"
+const sqliteStore = "storage: {path: plans.db}\n"
 
 func TestConsoleSSOSettings(t *testing.T) {
-	const base = oidcGroups
 	for name, c := range map[string]struct {
 		extra string
 		ok    bool
 	}{
-		"no sso":               {"", true},
-		"https callback":       {"  ui:\n    clientId: console\n    redirectUrl: https://gw.example/ui/auth/callback\n    scopes: [profile]\n", true},
-		"loopback http":        {"  ui:\n    clientId: console\n    redirectUrl: http://127.0.0.1:8080/ui/auth/callback\n", true},
-		"remote http":          {"  ui:\n    clientId: console\n    redirectUrl: http://gw.example/ui/auth/callback\n", false},
-		"wrong path":           {"  ui:\n    clientId: console\n    redirectUrl: https://gw.example/callback\n", false},
-		"query in callback":    {"  ui:\n    clientId: console\n    redirectUrl: https://gw.example/ui/auth/callback?x=1\n", false},
-		"missing redirect":     {"  ui:\n    clientId: console\n", false},
-		"settings without id":  {"  ui:\n    scopes: [profile]\n", false},
-		"redirect without id":  {"  ui:\n    redirectUrl: https://gw.example/ui/auth/callback\n", false},
-		"empty scope":          {"  ui:\n    clientId: console\n    redirectUrl: https://gw.example/ui/auth/callback\n    scopes: ['']\n", false},
-		"mcp resource":         {"  resource: https://gw.example/mcp\n", true},
-		"remote http resource": {"  resource: http://gw.example/mcp\n", false},
-		"resource with query":  {"  resource: https://gw.example/mcp?x=1\n", false},
+		"no sso":              {oidcGroups, true},
+		"https callback":      {"consoleUrl: https://gw.example\n" + oidcGroups + "  ui:\n    clientId: console\n    scopes: [profile]\n", true},
+		"loopback http":       {"publicUrl: http://127.0.0.1:8080\n" + oidcGroups + "  ui:\n    clientId: console\n", true},
+		"remote http":         {"consoleUrl: http://gw.example\n" + oidcGroups + "  ui:\n    clientId: console\n", false},
+		"missing consoleUrl":  {oidcGroups + "  ui:\n    clientId: console\n", false},
+		"settings without id": {"consoleUrl: https://gw.example\n" + oidcGroups + "  ui:\n    scopes: [profile]\n", false},
+		"empty scope":         {"consoleUrl: https://gw.example\n" + oidcGroups + "  ui:\n    clientId: console\n    scopes: ['']\n", false},
+		"mcp resource":        {"publicUrl: https://gw.example\n" + oidcGroups, true},
+		"remote http url":     {"publicUrl: http://gw.example\n" + oidcGroups, false},
+		"url with query":      {"publicUrl: https://gw.example?x=1\n" + oidcGroups, false},
 	} {
-		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + base + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", name, err)
 		}
@@ -303,12 +307,27 @@ func TestAdminListen(t *testing.T) {
 	}
 }
 
+func TestJITMaxSeconds(t *testing.T) {
+	for value, ok := range map[string]bool{"0": true, "59": false, "60": true, "86400": true, "86401": false} {
+		t.Run(value, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{
+				"airlock.yaml":   mainFile + "approval: {jitMaxSeconds: " + value + "}\n",
+				"upstreams.yaml": upstreamsFile,
+				"exports.yaml":   exportsFile,
+			})
+			if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != ok {
+				t.Errorf("Load error = %v, want valid config: %t", err, ok)
+			}
+		})
+	}
+}
+
 func TestReviewURL(t *testing.T) {
 	for value, ok := range map[string]bool{
-		"https://gw.example:9443/ui/": true, "http://127.0.0.1:8081/ui/?tab=approvals": true,
-		"gw.example/ui/": false, "javascript:alert(1)": false, "ftp://gw.example/ui/": false, "https://user:pw@gw.example/ui/": false,
+		"https://gw.example:9443": true, "http://127.0.0.1:8081": true,
+		"gw.example": false, "javascript:alert(1)": false, "ftp://gw.example": false, "https://user:pw@gw.example": false,
 	} {
-		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + "approval: {reviewUrl: '" + value + "'}\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + "consoleUrl: '" + value + "'\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != ok {
 			t.Errorf("%s: err = %v", value, err)
 		}
@@ -348,7 +367,7 @@ func TestAgentSettings(t *testing.T) {
 		"search":                    {"agent: {discovery: {mode: search, alwaysList: ['k8s.pods_*'], maxResults: 10}}\n", true},
 		"full":                      {"agent: {discovery: {mode: full, compactDescriptions: true}}\n", true},
 		"artifact":                  {"agent: {responses: {largeResults: {mode: artifact, thresholdBytes: 8192}}}\n", true},
-		"loop guard":                {"agent: {calls: {loopGuard: true}}\n", true},
+		"loop guard":                {"limits: {loopGuard: true}\n", true},
 		"unknown mode":              {"agent: {discovery: {mode: lazy}}\n", false},
 		"alwaysList in full":        {"agent: {discovery: {alwaysList: ['k8s.*']}}\n", false},
 		"maxResults in full":        {"agent: {discovery: {mode: full, maxResults: 5}}\n", false},
@@ -375,7 +394,7 @@ func TestAgentDefaults(t *testing.T) {
 	}
 	a := cfg.Agent
 	if a.Discovery.Search() || a.Discovery.CompactDescriptions || a.Responses.LargeResults.Artifacts() ||
-		a.Responses.LargeResults.Threshold() != DefaultLargeResultBytes || a.Calls.LoopGuard || len(a.Calls.Composites) != 0 {
+		a.Responses.LargeResults.Threshold() != DefaultLargeResultBytes || len(a.Calls.Composites) != 0 {
 		t.Fatalf("omitted agent section is not all off: %+v", a)
 	}
 }
@@ -427,7 +446,7 @@ func TestProductionSharedReadLimits(t *testing.T) {
 // production upstreams inherit the client certificate, and a certificate
 // without its key is refused.
 func TestTLSBlock(t *testing.T) {
-	for _, v := range []string{"AIRLOCK_CONSOLE_SESSION_KEY", "AIRLOCK_PLANS_DSN", "AIRLOCK_PLANS_KEY", "AIRLOCK_REDIS_PASSWORD", "GRAFANA_MCP_TOKEN"} {
+	for _, v := range []string{"AIRLOCK_SECRET_KEY", "AIRLOCK_PLANS_DSN", "AIRLOCK_REDIS_PASSWORD", "GRAFANA_MCP_TOKEN"} {
 		t.Setenv(v, "x")
 	}
 	files := map[string]string{}
@@ -439,9 +458,9 @@ func TestTLSBlock(t *testing.T) {
 		files[name] = string(body)
 	}
 	base := files["airlock.yaml"]
-	start, end := strings.Index(base, "tls:\n"), strings.Index(base, "console:\n")
+	start, end := strings.Index(base, "tls:\n"), strings.Index(base, "upstreamsFile:")
 	if start < 0 || end < start {
-		t.Fatal("production example has no tls section before console")
+		t.Fatal("production example has no tls section before upstreamsFile")
 	}
 	for name, c := range map[string]struct {
 		tls  string
@@ -467,7 +486,11 @@ func TestTLSBlock(t *testing.T) {
 			if c.cert != "" {
 				want = filepath.Join(dir, c.cert)
 			}
-			if got := cfg.Upstreams["k8s"].CertFile; got != want {
+			var got string
+			if cfg.Upstreams["k8s"].TLS != nil {
+				got = cfg.Upstreams["k8s"].TLS.CertFile
+			}
+			if got != want {
 				t.Fatalf("k8s certFile = %q, want %q", got, want)
 			}
 		})
@@ -478,7 +501,7 @@ func TestTLSBlock(t *testing.T) {
 // Airlock off public interfaces, reach the Gateway with mTLS, and expose the
 // same tools as the production example.
 func TestHostBundle(t *testing.T) {
-	for _, v := range []string{"AIRLOCK_CONSOLE_SESSION_KEY", "AIRLOCK_PLANS_KEY", "GRAFANA_MCP_TOKEN"} {
+	for _, v := range []string{"AIRLOCK_SECRET_KEY", "GRAFANA_MCP_TOKEN"} {
 		t.Setenv(v, "x")
 	}
 	dir := filepath.Join("..", "..", "deploy", "airlock-host")
@@ -493,11 +516,11 @@ func TestHostBundle(t *testing.T) {
 		}
 	}
 	for name, u := range cfg.Upstreams {
-		if !strings.HasPrefix(u.Endpoint, "https://") || u.CAFile == "" || u.CertFile == "" {
+		if !strings.HasPrefix(u.Endpoint, "https://") || u.TLS == nil || u.TLS.CAFile == "" || u.TLS.CertFile == "" {
 			t.Fatalf("upstream %s must reach the Gateway with mTLS", name)
 		}
 	}
-	if cfg.Storage.Mode != StorageSQLite || !cfg.Approval.RequireEncryption || cfg.Console.SessionKey.IsZero() {
+	if !cfg.Storage.IsSQLite() || cfg.SecretKey.IsZero() {
 		t.Fatal("host bundle must persist and encrypt approval state")
 	}
 	ours, err := os.ReadFile(filepath.Join(dir, "exports.yaml"))
@@ -522,7 +545,7 @@ func TestDevSettings(t *testing.T) {
 		"localhost admin":     {sqliteStore + "listen: 127.0.0.1:8080\nadminListen: localhost:8081\ndev: {autoApproveRead: false}\n", true},
 		"public listen":       {sqliteStore + "listen: 0.0.0.0:8080\ndev: {autoApproveRead: true}\n", false},
 		"public admin listen": {sqliteStore + "listen: 127.0.0.1:8080\nadminListen: 10.0.0.1:8081\ndev: {autoApproveRead: false}\n", false},
-		"shared storage":      {"storage: {mode: postgres, postgres: {dsn: '${PG_DSN}'}, redis: {address: 'redis:6379'}}\ndev: {autoApproveRead: false}\n", false},
+		"shared storage":      {"storage: {postgres: {dsn: '${PG_DSN}'}, redis: {address: 'redis:6379'}}\ndev: {autoApproveRead: false}\n", false},
 	} {
 		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 		_, err := Load(filepath.Join(dir, "airlock.yaml"))
@@ -550,7 +573,7 @@ func TestOpenAPIUpstreamSettings(t *testing.T) {
 		"path needs name":  {api("", "[{id: 'GET /pets'}]"), false},
 		"bad method":       {api("", "[{id: 'FETCH /pets', name: p}]"), false},
 		"duplicate":        {api("", "[{id: a, name: x}, {id: b, name: x}]"), false},
-		"plaintext secret": {strings.Replace(api("    secret: ${API_TOKEN}\n", "[{id: a}]"), "https:", "http:", 1), false},
+		"plaintext secret": {strings.Replace(api("    secretRef: env:API_TOKEN\n", "[{id: a}]"), "https:", "http:", 1), false},
 		"missing block":    {"upstreams:\n  Api:\n    transport: openapi\n    endpoint: https://api.example\n", false},
 	} {
 		t.Setenv("API_TOKEN", "x")
@@ -566,69 +589,21 @@ func TestOpenAPIUpstreamSettings(t *testing.T) {
 	}
 }
 
-func TestRegistry(t *testing.T) {
-	builtin, err := LoadRegistry("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ids := []string{}
-	for _, tpl := range builtin.Templates {
-		ids = append(ids, tpl.ID)
-	}
-	for _, want := range []string{"kubernetes", "grafana", "postgres", "mysql", "gitlab", "github", "openapi"} {
-		if !slices.Contains(ids, want) {
-			t.Errorf("built-in catalog lacks %s: %v", want, ids)
-		}
-	}
-	up, rules, err := builtin.Templates[0].Snippets()
-	if err != nil || !strings.Contains(up, "upstreams:\n    kubernetes:") || !strings.Contains(rules, "upstream: kubernetes") {
-		t.Fatalf("snippets: %v\n%s\n%s", err, up, rules)
-	}
-	for name, c := range map[string]struct {
-		file string
-		ok   bool
-		ids  int
-	}{
-		"override":     {"templates: [{id: grafana, title: Our Grafana, protocol: http, risk: low, upstream: {transport: http, endpoint: 'https://g.example/mcp'}}]\nupstreams: {k8s: {team: platform}}\n", true, len(ids)},
-		"own only":     {"builtin: false\ntemplates: [{id: x, title: X, protocol: http, risk: low, upstream: {transport: http, endpoint: 'https://x.example/mcp'}}]\n", true, 1},
-		"bad upstream": {"templates: [{id: x, title: X, protocol: http, risk: low, upstream: {transport: http, endpiont: 'https://x'}}]\n", false, 0},
-		"bad rule":     {"templates: [{id: x, title: X, protocol: http, risk: low, upstream: {transport: http, endpoint: 'https://x'}, rules: [{match: [a], access: maybe}]}]\n", false, 0},
-		"bad id":       {"templates: [{id: X!, title: X, protocol: http, risk: low, upstream: {transport: http, endpoint: 'https://x'}}]\n", false, 0},
-		"unknown key":  {"templatez: []\n", false, 0},
-		"bad risk":     {"templates: [{id: x, title: X, protocol: http, risk: extreme, upstream: {transport: http, endpoint: 'https://x'}}]\n", false, 0},
-	} {
-		dir := writeFiles(t, map[string]string{"registry.yaml": c.file})
-		got, err := LoadRegistry(filepath.Join(dir, "registry.yaml"))
-		if (err == nil) != c.ok {
-			t.Errorf("%s: err = %v", name, err)
-			continue
-		}
-		if c.ok && len(got.Templates) != c.ids {
-			t.Errorf("%s: %d templates", name, len(got.Templates))
-		}
-	}
-}
-
 func TestAuthorizationServerSettings(t *testing.T) {
-	as := func(fields string) string {
-		return "authorizationServer:\n  issuer: https://gw.example\n  signingKey: '${AS_KEY}'\n" + fields
-	}
-	listen := "listen: 127.0.0.1:8080\n"
 	for name, c := range map[string]struct {
 		extra string
 		ok    bool
 	}{
-		"valid":               {sqliteStore + listen + as("  redirectUris: ['https://app.example/cb', 'http://127.0.0.1/cb']\n"), true},
-		"split console":       {sqliteStore + listen + "adminListen: 127.0.0.1:8081\n" + as("  consoleUrl: https://console.example\n"), true},
-		"needs consoleUrl":    {sqliteStore + listen + "adminListen: 127.0.0.1:8081\n" + as(""), false},
-		"memory store":        {"storage: {mode: memory}\n" + listen + as(""), false},
-		"needs listen":        {sqliteStore + as(""), false},
-		"issuer with path":    {sqliteStore + listen + "authorizationServer: {issuer: 'https://gw.example/as', signingKey: '${AS_KEY}'}\n", false},
-		"plain http issuer":   {sqliteStore + listen + "authorizationServer: {issuer: 'http://gw.example', signingKey: '${AS_KEY}'}\n", false},
-		"missing key":         {sqliteStore + listen + "authorizationServer: {issuer: 'https://gw.example'}\n", false},
-		"plain http redirect": {sqliteStore + listen + as("  redirectUris: ['http://app.example/cb']\n"), false},
-		"fragment redirect":   {sqliteStore + listen + as("  redirectUris: ['https://app.example/cb#x']\n"), false},
-		"with oidc resource":  {sqliteStore + listen + oidcGroups + "  resource: https://gw.example/mcp\n" + as(""), false},
+		"valid":               {sqliteStore + "listen: 127.0.0.1:8080\npublicUrl: https://gw.example\nsecretKey: '${AS_KEY}'\nauthorizationServer:\n  redirectUris: ['https://app.example/cb', 'http://127.0.0.1/cb']\n", true},
+		"split console":       {sqliteStore + "listen: 127.0.0.1:8080\nadminListen: 127.0.0.1:8081\npublicUrl: https://gw.example\nconsoleUrl: https://console.example\nsecretKey: '${AS_KEY}'\nauthorizationServer: {}\n", true},
+		"memory store":        {"storage: {memory: true}\nlisten: 127.0.0.1:8080\npublicUrl: https://gw.example\nsecretKey: '${AS_KEY}'\nauthorizationServer: {}\n", false},
+		"needs listen":        {sqliteStore + "publicUrl: https://gw.example\nsecretKey: '${AS_KEY}'\nauthorizationServer: {}\n", false},
+		"issuer with path":    {sqliteStore + "listen: 127.0.0.1:8080\npublicUrl: https://gw.example/as\nsecretKey: '${AS_KEY}'\nauthorizationServer: {}\n", false},
+		"plain http issuer":   {sqliteStore + "listen: 127.0.0.1:8080\npublicUrl: http://gw.example\nsecretKey: '${AS_KEY}'\nauthorizationServer: {}\n", false},
+		"missing key":         {sqliteStore + "listen: 127.0.0.1:8080\npublicUrl: https://gw.example\nauthorizationServer: {}\n", false},
+		"plain http redirect": {sqliteStore + "listen: 127.0.0.1:8080\npublicUrl: https://gw.example\nsecretKey: '${AS_KEY}'\nauthorizationServer:\n  redirectUris: ['http://app.example/cb']\n", false},
+		"fragment redirect":   {sqliteStore + "listen: 127.0.0.1:8080\npublicUrl: https://gw.example\nsecretKey: '${AS_KEY}'\nauthorizationServer:\n  redirectUris: ['https://app.example/cb#x']\n", false},
+		"with oidc":           {sqliteStore + "listen: 127.0.0.1:8080\npublicUrl: https://gw.example\nsecretKey: '${AS_KEY}'\n" + oidcGroups + "authorizationServer: {}\n", false},
 	} {
 		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != c.ok {

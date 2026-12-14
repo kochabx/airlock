@@ -60,6 +60,18 @@ Airlock 有三种部署位置。三种方式下，MCP Server 都留在被管集�
   - `upstreams.yaml` 的 `endpoint` 用这个地址对应的域名 `MCP_GATEWAY_HOST`。
 - **多个被管集群**：每个集群各自运行 `certs.sh`，用各自的 `CERT_DIR` 和 `MCP_GATEWAY_HOST`；在 `upstreams.yaml` 里每个集群一组上游，比如 `k8s-prod`、`k8s-staging`。
 
+## 容器型 MCP 与 Runner
+
+如果需要在控制台在线安装或运行 `transport: stdio` 容器型 MCP（无论单机还是多副本 HA），统一通过解耦的 `airlock runner` 执行面托管，Airlock Gateway 自身保持零宿主机 socket 挂载和零 K8s 权限：
+
+- **K8s HA（Helm 一键启动）**：
+  ```bash
+  helm upgrade --install airlock ./charts -n airlock --create-namespace --set profile=ha,runner.enabled=true
+  ```
+  Chart 默认生成并持久化 `<release>-runner-auth` 密钥。GitOps 部署设置 `runner.existingSecret` 以引用含 `token` 键的 Secret。Chart 会部署 `airlock-runner`（`--driver=kubernetes`）与命名空间级最小 `Role`、`NetworkPolicy`，并自动向 Gateway 注入 `AIRLOCK_RUNNER_ENDPOINT` 与 `AIRLOCK_RUNNER_TOKEN`。原版社区 stdio 镜像由 `initContainer` 自动注入 `airlock stdio-bridge` 转为 Streamable HTTP，无需修改镜像。
+- **非 K8s 主机（Docker Compose 一键启动）**：
+  [deploy/airlock-host/compose.yaml](../deploy/airlock-host/compose.yaml) 已内置 `airlock-runner` 服务（`--driver=docker`，基于纯 Go HTTP 客户端直连 Docker/Podman socket），配置 `airlock.env` 后运行 `docker compose --env-file airlock.env up -d` 即可同时启动网关与容器执行面。
+
 ## Gateway 对集群外暴露
 
 方式 B 和 C 都要让 Gateway 能从集群外访问：

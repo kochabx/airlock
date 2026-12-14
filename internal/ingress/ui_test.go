@@ -58,7 +58,7 @@ func consoleHandler(t *testing.T, ui bool, search func(context.Context, AuditQue
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
 		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre", broker.RoleApprover}}},
 		AdminAuth: Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}},
-		Admin:     fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
+		Admin:     fakeAdmin{}, Upstreams: fakeUpstreams{}, Governance: fakeGovernance{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: planstore.NewMemory(), TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: fakeGrants{}, Exports: fakeExports{}, Audit: &audit.JSONL{Writer: io.Discard},
 		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: ui, AuditSearch: search, OAuth: &oauth.Server{},
 	}.Handler()
@@ -189,7 +189,9 @@ func TestUICallsOnlyAuthenticatedRoutes(t *testing.T) {
 		path = strings.ReplaceAll(path, "//", "/")
 		if strings.HasSuffix(path, "/approvals/") || strings.HasSuffix(path, "/grants/") || strings.HasSuffix(path, "/upstreams/") ||
 			strings.HasSuffix(path, "/exports/") || strings.HasSuffix(path, "/access/") || strings.HasSuffix(path, "/tokens/") ||
-			strings.HasSuffix(path, "/users/") {
+			strings.HasSuffix(path, "/users/") || strings.HasSuffix(path, "/assets/") ||
+			strings.HasSuffix(path, "/routes/") || strings.HasSuffix(path, "/agents/") || strings.HasSuffix(path, "/composites/") ||
+			strings.HasSuffix(path, "/policies/") || strings.HasSuffix(path, "/governance/") || path == "/admin/" {
 			continue // prefix completed with an id at runtime
 		}
 		path = strings.TrimSuffix(path, "/")
@@ -242,7 +244,7 @@ func consoleSource(t *testing.T) string {
 	t.Helper()
 	var b strings.Builder
 	err := filepath.WalkDir(webSource, func(name string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || strings.HasSuffix(name, ".test.ts") || !strings.HasSuffix(name, ".ts") && !strings.HasSuffix(name, ".tsx") {
+		if err != nil || d.IsDir() || (strings.HasSuffix(name, ".test.ts") || strings.HasSuffix(name, ".test.tsx")) || !strings.HasSuffix(name, ".ts") && !strings.HasSuffix(name, ".tsx") {
 			return err
 		}
 		raw, err := os.ReadFile(name)

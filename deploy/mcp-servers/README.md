@@ -41,9 +41,9 @@ Airlock ──mTLS──▶ mcp Gateway（Envoy，校验 Airlock 客户端证书
 3. 安装并初始化 Airlock，审核工具：[Airlock Helm 部署](../airlock-k8s/README.md)（集群外主机见 [主机部署](../airlock-host/README.md)）。
 4. 按下面第 4 节验收 mTLS。
 
-**已有 MCP Server**：不用重装。照某个子目录的 `httproute.yaml` 给它加一条路由挂到 `mcp` Gateway，照 `networkpolicy.yaml` 把它改成只允许 Gateway 代理 Pod 访问；入口要 Bearer 时在 upstream 加 `secret`（见 [Bearer 令牌](#bearer-令牌)）。HTTPRoute 所在命名空间要加进 [gateway.yaml](gateway/gateway.yaml) 的 `allowedRoutes`。
+**已有 MCP Server**：不用重装。照某个子目录的 `httproute.yaml` 给它加一条路由挂到 `mcp` Gateway，照 `networkpolicy.yaml` 把它改成只允许 Gateway 代理 Pod 访问；入口要 Bearer 时在 upstream 配置 `secretRef`（见 [Bearer 令牌](#bearer-令牌)）。HTTPRoute 所在命名空间要加进 [gateway.yaml](gateway/gateway.yaml) 的 `allowedRoutes`。
 
-**只提供 stdio 的服务**：用 `transport: stdio`，把程序装进 Airlock 镜像，不经过 Gateway，参考 [local-stdio](../../examples/local-stdio/README.md)。
+**只提供 stdio 的服务**：容器镜像使用独立的 [Airlock Runner](../../docs/deployment.md#容器型-mcp-与-runner)。本机已有二进制时可以用 [stdio-bridge 示例](../../examples/local-stdio/README.md)。
 
 ## 3. 接入 Airlock
 
@@ -58,8 +58,8 @@ Airlock 的 upstream 以 [examples/kubernetes/upstreams.yaml](../../examples/kub
 
 Grafana MCP 和 Acorn 还会校验入口令牌，它和 Gateway 的 mTLS 是两道独立检查，都要配。
 
-1. 在 upstream 下写 `secret: "${XXX_MCP_TOKEN}"`。只能是整值的环境变量引用，写明文会加载失败。默认发送 `Authorization: Bearer <值>`；要别的 header 时设 `header`（不能是 `Host` 或 `Cookie`）。
-2. 把令牌追加进 Airlock 的运行时 Secret `airlock-runtime`。用 `patch` 只增改这几个键，**不要**用 `create secret ... --from-env-file | kubectl apply` 整体覆盖：那样会删掉 Secret 里已有的 `AIRLOCK_PLANS_KEY`、`AIRLOCK_CONSOLE_SESSION_KEY`，丢了 `AIRLOCK_PLANS_KEY` 已加密的审批计划就无法解密。令牌不经过终端输出、也不落盘：
+1. 在 upstream 下写 `secretRef: "env:XXX_MCP_TOKEN"`。令牌通过环境变量提供。默认发送 `Authorization: Bearer <值>`；要别的 header 时设 `header`（不能是 `Host` 或 `Cookie`）。
+2. 把令牌追加进 Airlock 的运行时 Secret `airlock-runtime`。用 `patch` 只增改这几个键，**不要**用 `create secret ... --from-env-file | kubectl apply` 整体覆盖：那样会删掉 Secret 里已有的 `AIRLOCK_SECRET_KEY`，丢了 `AIRLOCK_SECRET_KEY` 已加密的审批计划就无法解密。令牌不经过终端输出、也不落盘：
 
    - `GRAFANA_MCP_TOKEN`：Grafana MCP Chart 安装时自动生成的 Secret `mcp-system/grafana-mcp` 中的 `server-token`，无需手工创建（生成规则、自定义和轮换见 [grafana/README.md](grafana/README.md#入口令牌grafana_mcp_token)）。
 

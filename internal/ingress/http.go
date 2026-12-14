@@ -91,8 +91,10 @@ type HTTP struct {
 	Exports ExportReview
 	// Pending feeds GET /events, the console's live badge signals; nil
 	// disables the route (the console then refreshes on load and focus).
-	Pending *broker.PendingHub
-	Admin   AdminAPI
+	Pending    *broker.PendingHub
+	Admin      AdminAPI
+	Upstreams  UpstreamManager
+	Governance GovernanceManager
 	// AuditSearch backs GET /admin/audit; nil disables the route.
 	AuditSearch func(ctx context.Context, q AuditQuery) ([]broker.AuditEvent, error)
 	// Registry backs GET /registry for any signed-in user; nil disables it.
@@ -183,7 +185,7 @@ func problemTOTPInvalid(c *gin.Context, status int) {
 // problemTOTPUnavailable answers an enrollment the gateway cannot store.
 func problemTOTPUnavailable(c *gin.Context) {
 	problem(c, http.StatusServiceUnavailable, "totp_unavailable",
-		"TOTP enrollment is unavailable: the gateway has no approval.encryptionKey configured")
+		"TOTP enrollment is unavailable: the gateway has no secretKey configured")
 }
 
 func (h *HTTP) logger() *slog.Logger {
@@ -191,6 +193,13 @@ func (h *HTTP) logger() *slog.Logger {
 		return h.Logger
 	}
 	return slog.New(slog.DiscardHandler)
+}
+
+func (h *HTTP) writeAudit(ctx context.Context, event broker.AuditEvent) error {
+	if h.Audit == nil {
+		return nil
+	}
+	return h.Audit.Write(ctx, event)
 }
 
 // Handler serves every route on one engine (no adminListen: development).

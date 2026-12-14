@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/netguard"
 	"net/http"
 	"os"
 	"sync"
@@ -192,10 +193,10 @@ func (c *Chained) loadSize(file *os.File) error {
 func (c *Chained) awaitSync(file *os.File, mine uint64) error {
 	for {
 		switch {
-		case mine <= c.failedThrough:
-			return c.syncErr
 		case mine <= c.syncedThrough:
 			return nil
+		case mine <= c.failedThrough:
+			return c.syncErr
 		case c.syncing:
 			c.synced.Wait()
 			continue
@@ -393,12 +394,16 @@ var clickHouseTable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}(\.[A-Za-z
 
 // clickHouseClient is shared by every sink without its own client, so
 // inserts reuse keep-alive connections.
-var clickHouseClient = &http.Client{Timeout: clickHouseTimeout, Transport: &http.Transport{
-	Proxy:               http.ProxyFromEnvironment,
-	TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
-	MaxIdleConnsPerHost: 16,
-	IdleConnTimeout:     90 * time.Second,
-}}
+var clickHouseClient = &http.Client{
+	Timeout: clickHouseTimeout,
+	Transport: &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     90 * time.Second,
+	},
+	CheckRedirect: netguard.NoRedirect,
+}
 
 // NewClickHouse validates the endpoint and table name.
 func NewClickHouse(rawURL, table, user, password string) (ClickHouse, error) {

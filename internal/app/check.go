@@ -131,16 +131,13 @@ func (d *checker) report() Report {
 func (d *checker) environment() {
 	cfg := d.cfg
 	vars := map[string]string{
-		cfg.Console.SessionKey.Env(): "console.sessionKey",
+		cfg.SecretKey.Env(): "secretKey",
 	}
 	if pg := cfg.Storage.Postgres; pg != nil {
 		vars[pg.DSN.Env()] = "storage.postgres.dsn"
 	}
 	if cfg.Metrics != nil {
 		vars[cfg.Metrics.Token.Env()] = "metrics.token"
-	}
-	if a := cfg.AuthorizationServer; a != nil {
-		vars[a.SigningKey.Env()] = "authorizationServer.signingKey"
 	}
 	if r := cfg.Storage.Redis; r != nil {
 		vars[r.Password.Env()] = "storage.redis.password"
@@ -155,12 +152,8 @@ func (d *checker) environment() {
 		vars[n.URL.Env()] = "approval.notify." + n.Type + ".url"
 		vars[n.Secret.Env()] = "approval.notify." + n.Type + ".secret"
 	}
-	vars[cfg.Approval.EncryptionKey.Env()] = "approval.encryptionKey"
 	if l := cfg.Approval.Lark; l != nil {
 		vars[l.AppID.Env()], vars[l.AppSecret.Env()] = "approval.lark.appId", "approval.lark.appSecret"
-	}
-	for name, b := range cfg.Upstreams {
-		vars[b.Secret.Env()] = "upstreams." + name + ".secret"
 	}
 	for alias, name := range cfg.Secrets.Env {
 		vars[name] = "secrets.env." + alias
@@ -210,15 +203,44 @@ func (d *checker) files() {
 	if cfg.TLS != nil {
 		read["tls.caFile"], read["tls.certFile"], read["tls.keyFile"] = cfg.TLS.CAFile, cfg.TLS.CertFile, cfg.TLS.KeyFile
 	}
-	if cfg.Secrets.Vault != nil {
-		read["secrets.vault.caFile"] = cfg.Secrets.Vault.CAFile
+	if v := cfg.Secrets.Vault; v != nil && v.TLS != nil {
+		read["secrets.vault.tls.caFile"] = v.TLS.CAFile
+		read["secrets.vault.tls.certFile"] = v.TLS.CertFile
+		read["secrets.vault.tls.keyFile"] = v.TLS.KeyFile
 	}
 	for name, b := range cfg.Upstreams {
-		prefix := "upstreams." + name
-		read[prefix+".caFile"], read[prefix+".certFile"], read[prefix+".keyFile"] = b.CAFile, b.CertFile, b.KeyFile
+		if b.TLS != nil {
+			prefix := "upstreams." + name + ".tls"
+			read[prefix+".caFile"], read[prefix+".certFile"], read[prefix+".keyFile"] = b.TLS.CAFile, b.TLS.CertFile, b.TLS.KeyFile
+		}
 	}
-	if r := cfg.Storage.Redis; r != nil {
-		read["storage.redis.caFile"], read["storage.redis.certFile"], read["storage.redis.keyFile"] = r.CAFile, r.CertFile, r.KeyFile
+	if r := cfg.Storage.Redis; r != nil && r.TLS != nil {
+		read["storage.redis.tls.caFile"], read["storage.redis.tls.certFile"], read["storage.redis.tls.keyFile"] = r.TLS.CAFile, r.TLS.CertFile, r.TLS.KeyFile
+	}
+	if rt := cfg.Runtime; rt != nil && rt.TLS != nil {
+		read["runtime.tls.caFile"], read["runtime.tls.certFile"], read["runtime.tls.keyFile"] = rt.TLS.CAFile, rt.TLS.CertFile, rt.TLS.KeyFile
+	}
+	for name, oa := range cfg.Secrets.OAuth {
+		if oa.TLS != nil {
+			prefix := "secrets.oauth." + name + ".tls"
+			read[prefix+".caFile"], read[prefix+".certFile"], read[prefix+".keyFile"] = oa.TLS.CAFile, oa.TLS.CertFile, oa.TLS.KeyFile
+		}
+	}
+	if cfg.A2A != nil {
+		for name, ag := range cfg.A2A.Agents {
+			if ag.TLS != nil {
+				prefix := "a2a.agents." + name + ".tls"
+				read[prefix+".caFile"], read[prefix+".certFile"], read[prefix+".keyFile"] = ag.TLS.CAFile, ag.TLS.CertFile, ag.TLS.KeyFile
+			}
+		}
+	}
+	if cfg.LLM != nil {
+		for name, pc := range cfg.LLM.Providers {
+			if pc.TLS != nil {
+				prefix := "llm.providers." + name + ".tls"
+				read[prefix+".caFile"], read[prefix+".certFile"], read[prefix+".keyFile"] = pc.TLS.CAFile, pc.TLS.CertFile, pc.TLS.KeyFile
+			}
+		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(read)) {
 		p := resolve(read[key])
@@ -242,7 +264,7 @@ func (d *checker) files() {
 		"logFile":             resolve(cfg.LogFile),
 		"audit.forensicsFile": resolve(cfg.Audit.ForensicsFile),
 	}
-	if cfg.Storage.Mode == controlplane.StorageSQLite {
+	if cfg.Storage.IsSQLite() {
 		write["storage.path"] = resolve(cfg.Storage.Path)
 	}
 	for _, key := range slices.Sorted(maps.Keys(write)) {
@@ -287,17 +309,17 @@ func (d *checker) transport() {
 			"transport "+name,
 			checkWarn,
 			"plaintext http to "+endpoint.Host,
-			"Use https (tls in airlock.yaml, or caFile/certFile/keyFile on the upstream, for mTLS), or put the server behind the mTLS Gateway in deploy/mcp-servers.",
+			"Use https (tls in airlock.yaml, or tls.{caFile,certFile,keyFile} on the upstream, for mTLS), or put the server behind the mTLS Gateway in deploy/mcp-servers.",
 		)
 	}
 	d.managementPlane()
-	if r := d.cfg.Storage.Redis; r != nil && !r.TLS {
+	if r := d.cfg.Storage.Redis; r != nil && r.TLS == nil {
 		if host, _, _ := net.SplitHostPort(r.Address); !controlplane.Loopback(host) {
 			d.add(
 				"transport redis",
 				checkWarn,
 				"plaintext connection to "+r.Address,
-				"Set storage.redis.tls (and caFile/certFile/keyFile for mTLS).",
+				"Set storage.redis.tls (and tls.{caFile,certFile,keyFile} for mTLS).",
 			)
 		}
 	}
@@ -384,13 +406,17 @@ func (d *checker) credentials(ctx context.Context) {
 		func(s controlplane.SecretString) (string, error) { return s.RevealOrEmpty(), nil },
 	)
 	if err != nil {
-		d.add("credentials oauth", checkFail, err.Error(), "Check secrets.oauth caFile paths.")
+		d.add("credentials oauth", checkFail, err.Error(), "Check secrets.oauth.*.tls.caFile paths.")
 	}
 	b.OAuth = oauth
 	if v := cfg.Secrets.Vault; v != nil {
-		vault, err := secrets.NewVault(v.Address, v.Token.RevealOrEmpty(), v.CAFile)
+		var caFile string
+		if v.TLS != nil {
+			caFile = v.TLS.CAFile
+		}
+		vault, err := secrets.NewVault(v.Address, v.Token.RevealOrEmpty(), caFile)
 		if err != nil {
-			d.add("credentials vault", checkFail, err.Error(), "Check secrets.vault.caFile.")
+			d.add("credentials vault", checkFail, err.Error(), "Check secrets.vault.tls.caFile.")
 			return
 		}
 		b.Vault = vault
@@ -553,6 +579,30 @@ func (d *checker) servers(ctx context.Context) {
 	if len(cfg.Upstreams) == 0 {
 		return
 	}
+	var rc broker.RunnerClient
+	hasStdio := false
+	for _, u := range cfg.Upstreams {
+		if u.Transport == broker.TransportStdio {
+			hasStdio = true
+			break
+		}
+	}
+	if hasStdio {
+		var rerr error
+		rc, rerr = defaultRunnerClient(cfg)
+		if rerr != nil {
+			d.add("runner", checkFail, rerr.Error(), "Check runtime.endpoint / AIRLOCK_RUNNER_ENDPOINT and TLS settings.")
+		} else if rc == nil {
+			d.add("runner", checkFail, "container upstreams configured without runner endpoint", "Set AIRLOCK_RUNNER_ENDPOINT or runtime.endpoint.")
+		} else {
+			defer func() { _ = rc.Close() }()
+			if err := rc.Check(ctx); err != nil {
+				d.add("runner", checkFail, err.Error(), "Check that airlock runner is running and reachable.")
+			} else {
+				d.add("runner", checkOK, "reachable", "")
+			}
+		}
+	}
 	pins, err := Fingerprints(ctx, cfg)
 	byUpstream := map[string][]Pin{}
 	for _, p := range pins {
@@ -573,7 +623,7 @@ func (d *checker) servers(ctx context.Context) {
 			// No tool routes here yet: still prove the server answers.
 			d.result(
 				"upstream "+name,
-				connectOnly(ctx, cfg.Upstreams[name]),
+				connectOnly(ctx, cfg, name, cfg.Upstreams[name], rc),
 				"connected; no tools route to this server",
 				"Check that the upstream MCP server is running and reachable, and its credentials.",
 			)
@@ -619,9 +669,8 @@ func (d *checker) servers(ctx context.Context) {
 }
 
 // connectOnly starts an MCP session and lists the server's tools.
-func connectOnly(ctx context.Context, settings controlplane.Upstream) error {
-	source := connector.NewMCP(upstreamSettings(settings))
-	source.Scrub = egress.Processor{}.ScrubLine
+func connectOnly(ctx context.Context, cfg controlplane.Config, name string, settings controlplane.Upstream, rc broker.RunnerClient) error {
+	source := newRunnerAwareMCP(cfg, name, settings, rc)
 	start, cancel := context.WithTimeout(ctx, startupTimeout)
 	defer cancel()
 	err := source.Start(start)
@@ -629,13 +678,15 @@ func connectOnly(ctx context.Context, settings controlplane.Upstream) error {
 		_, err = source.ListTools(start)
 	}
 	_ = source.Stop()
-	if tail, ok := source.Stderr(); ok && err != nil && len(tail.Lines) > 0 {
-		lines := tail.Lines[max(0, len(tail.Lines)-3):]
-		texts := make([]string, len(lines))
-		for i, l := range lines {
-			texts[i] = l.Line
+	if err != nil && settings.Transport == broker.TransportStdio && rc != nil {
+		if logs, lerr := rc.Logs(ctx, name, 0); lerr == nil && len(logs.Lines) > 0 {
+			lines := logs.Lines[max(0, len(logs.Lines)-3):]
+			texts := make([]string, len(lines))
+			for i, l := range lines {
+				texts[i] = egress.Processor{}.ScrubLine(l.Line)
+			}
+			err = fmt.Errorf("%w; stderr: %s", err, strings.Join(texts, " | "))
 		}
-		err = fmt.Errorf("%w; stderr: %s", err, strings.Join(texts, " | "))
 	}
 	return err
 }
@@ -663,12 +714,12 @@ func (d *checker) accounts(ctx context.Context, db *sqldb.DB) {
 		users, _ := store.List(ctx)
 		d.add("accounts", checkOK, fmt.Sprintf("%d users", len(users)), "")
 	}
-	if d.cfg.Approval.EncryptionKey.IsZero() {
+	if d.cfg.SecretKey.IsZero() {
 		d.add(
 			"accounts totp",
 			checkWarn,
-			"approval.encryptionKey is not set: users cannot enroll TOTP, so nobody can approve plans or sign in to the console",
-			"Set approval.encryptionKey (32 random bytes, hex) to enable TOTP enrollment and seal plan documents at rest.",
+			"secretKey is not set: users cannot enroll TOTP, so nobody can approve plans or sign in to the console",
+			"Set secretKey (32 random bytes, hex or base64) to enable TOTP enrollment and seal plan documents at rest.",
 		)
 	}
 }
@@ -679,12 +730,12 @@ func (d *checker) state(ctx context.Context) {
 	sctx, cancel := context.WithTimeout(ctx, checkStoreTimeout)
 	defer cancel()
 	st := cfg.Storage
-	if st.Mode == controlplane.StorageMemory {
+	if !st.Durable() {
 		detail := "in-memory development mode: plans are lost on restart and there are no user accounts"
 		if len(cfg.Rules) > 0 {
 			detail += "; rule tools are exposed without review"
 		}
-		d.add("storage", checkWarn, detail, "Use storage.mode sqlite (one replica) or postgres (several) outside development.")
+		d.add("storage", checkWarn, detail, "Use storage.path (SQLite, one replica) or storage.postgres (several) outside development.")
 		return
 	}
 	db, err := OpenDB(sctx, st)
@@ -693,9 +744,11 @@ func (d *checker) state(ctx context.Context) {
 			_ = db.Close()
 		}
 	}
-	what := "sqlite " + st.Path
-	if st.Mode == controlplane.StoragePostgres {
+	var what string
+	if st.IsPostgres() {
 		what = "postgres"
+	} else {
+		what = "sqlite " + st.Path
 	}
 	d.result(
 		"storage",

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,7 +40,10 @@ type runtime struct {
 	config *controlplane.Config
 	// revision is the approved-set revision the catalog was expanded from;
 	// it is committed only once this runtime is live.
-	revision string
+	revision      string
+	upstreamsRev  string
+	governanceRev string
+	staticCfg     *controlplane.Config
 	// started are backends this generation created; retired are backends of
 	// the previous generation it no longer uses.
 	started, retired []string
@@ -78,12 +82,12 @@ func (rt *runtime) names() []string {
 		names = append(names, b.Meta.Name)
 	}
 	if rt.config != nil {
-		if rt.config.A2A != nil && rt.config.A2A.Enabled {
+		if rt.config.A2A != nil {
 			for name := range rt.config.A2A.Agents {
 				names = append(names, name)
 			}
 		}
-		if rt.config.LLM != nil && rt.config.LLM.Enabled {
+		if rt.config.LLM != nil {
 			for name := range rt.config.LLM.Routes {
 				names = append(names, name)
 			}
@@ -149,6 +153,18 @@ func (gw *Gateway) build(
 		}
 	}()
 	pluginBackends, used := collectPluginBackends(plugins)
+	if hasContainerUpstream(cfg.Upstreams) || (prev != nil && hasContainerUpstream(prev.upstreams)) {
+		reconcile := func(ctx context.Context) error {
+			return gw.reconcileRunner(ctx, cfg, pluginBackends)
+		}
+		if prev == nil {
+			if err := retryStartup(ctx, transientRunnerStartup, reconcile); err != nil {
+				return nil, fmt.Errorf("reconcile runner: %w", err)
+			}
+		} else if err := reconcile(ctx); err != nil {
+			gw.logger.Warn("runner reconcile failed during reload; keeping existing workloads", "error", err)
+		}
+	}
 	bindings := rt.bindings()
 	if err := collectRuntimePins(rt, bindings, used); err != nil {
 		return nil, err
@@ -163,6 +179,15 @@ func (gw *Gateway) build(
 		return nil, err
 	}
 	return rt, nil
+}
+
+func hasContainerUpstream(upstreams map[string]controlplane.Upstream) bool {
+	for _, u := range upstreams {
+		if u.Transport == broker.TransportStdio && u.Container != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func collectPluginBackends(plugins []plugin.Loaded) (map[string]plugin.Loaded, map[string]bool) {
@@ -239,7 +264,7 @@ func (gw *Gateway) startOrReuseUpstreams(
 				gw.watchMCP(ctx, rt, name, settings, pluginBackends)
 				return nil
 			}
-			if err := gw.startMCP(ctx, rt, name, settings, pluginBackends, bindings); err != nil {
+			if err := gw.startMCP(ctx, rt, name, settings, pluginBackends, bindings, prev == nil); err != nil {
 				return fmt.Errorf("upstream %q: %w", name, err)
 			}
 			return nil
@@ -311,28 +336,41 @@ func (gw *Gateway) startMCP(
 	settings controlplane.Upstream,
 	pluginBackends map[string]plugin.Loaded,
 	bindings []exports.Binding,
+	waitForRunner bool,
 ) error {
-	source := gw.newMCP(name, settings, pluginBackends)
-	source.SchemaPins = maps.Clone(rt.pins[name])
-	if source.SchemaPins == nil {
-		source.SchemaPins = map[string]string{}
-	}
 	startup, cancel := context.WithTimeout(ctx, startupTimeout)
 	defer cancel()
-	if err := source.Start(startup); err != nil {
-		_ = source.Stop()
-		return fmt.Errorf("start: %w", err)
+	var source *connector.MCP
+	var tools map[string]bool
+	var hashes map[string]string
+	connect := func(ctx context.Context) error {
+		source = gw.newMCP(name, settings, pluginBackends)
+		maps.Copy(source.SchemaPins, rt.pins[name])
+		if err := source.Start(ctx); err != nil {
+			_ = source.Stop()
+			return fmt.Errorf("start: %w", err)
+		}
+		// Inventory verifies pins on the same session that will serve calls.
+		var err error
+		tools, hashes, err = source.Inventory(ctx)
+		if err != nil {
+			_ = source.Stop()
+			return fmt.Errorf("discover: %w", err)
+		}
+		return nil
+	}
+	if waitForRunner && settings.Transport == broker.TransportStdio {
+		if err := retryStartup(ctx, transientRunnerStartup, connect); err != nil {
+			return err
+		}
+		// Drift checks get their usual per-operation deadline after retries.
+		cancel()
+		startup, cancel = context.WithTimeout(ctx, startupTimeout)
+		defer cancel()
+	} else if err := connect(startup); err != nil {
+		return err
 	}
 	rt.addDownstream(name, source, true)
-	// One tools/list both lists the tools and checks the pins. A descriptor
-	// that no longer matches its pin pauses the upstream (alerting and
-	// sharing the drift mark) instead of failing startup: the gateway stays
-	// up, so the console can review the new version, and approving it
-	// resumes the upstream on reload.
-	tools, hashes, err := source.Inventory(startup)
-	if err != nil {
-		return fmt.Errorf("discover: %w", err)
-	}
 	for tool := range source.SchemaPins {
 		gw.logger.Info("downstream descriptor recorded", "upstream", name, "tool", tool, "sha256", hashes[tool])
 	}
@@ -356,7 +394,30 @@ func (gw *Gateway) startMCP(
 
 // newMCP builds the connector for one MCP server. Discovery uses the serving runtime’s exposure rules.
 func (gw *Gateway) newMCP(name string, settings controlplane.Upstream, pluginBackends map[string]plugin.Loaded) *connector.MCP {
-	source := connector.NewMCP(upstreamSettings(settings))
+	u := upstreamSettings(settings)
+	var runnerToken string
+	if settings.Transport == broker.TransportStdio && gw.runner != nil {
+		u.Endpoint = gw.runner.Endpoint() + "/mcp/" + name
+		u.AllowPrivateNetwork = true
+		if gw.cfg.Runtime != nil && gw.cfg.Runtime.TLS != nil {
+			u.TLS = &connector.TLS{
+				CAFile:   gw.cfg.Runtime.TLS.CAFile,
+				CertFile: gw.cfg.Runtime.TLS.CertFile,
+				KeyFile:  gw.cfg.Runtime.TLS.KeyFile,
+			}
+		} else if gw.cfg.TLS != nil && strings.HasPrefix(u.Endpoint, "https://") {
+			u.TLS = &connector.TLS{
+				CAFile:   gw.cfg.TLS.CAFile,
+				CertFile: gw.cfg.TLS.CertFile,
+				KeyFile:  gw.cfg.TLS.KeyFile,
+			}
+		}
+		if tok := gw.runner.Token(); tok != "" {
+			u.StoreSecret = "runner"
+			runnerToken = tok
+		}
+	}
+	source := connector.NewMCP(u)
 	source.OnDrift = gw.driftAlert(name)
 	if gw.ToolReviews != nil {
 		source.Discover = gw.scanTools(name, source)
@@ -364,16 +425,19 @@ func (gw *Gateway) newMCP(name string, settings controlplane.Upstream, pluginBac
 	source.Name, source.Drift = name, gw.drift
 	// stdio stderr is scrubbed with the default egress DLP before it is
 	// logged or kept for `airlock status`.
-	source.Logger, source.Scrub = gw.logger, func(line string) string { return gw.scrubLine(line) }
-	if p, ok := pluginBackends[name]; ok {
+	source.Logger = gw.logger
+	if runnerToken != "" {
+		source.Secrets = staticSecretProvider(runnerToken)
+	} else if p, ok := pluginBackends[name]; ok {
 		source.Secrets = p.Secrets
-		if settings.Transport == broker.TransportStdio {
-			source.PluginEnv = p.Secrets
-		}
 	}
 	source.SchemaPins = map[string]string{}
 	return source
 }
+
+type staticSecretProvider string
+
+func (s staticSecretProvider) Get(string) (string, error) { return string(s), nil }
 
 // watchMCP connects to a server that only rules reference, for review. A
 // server that cannot be reached is retried by the discovery worker.
@@ -456,6 +520,15 @@ func (rt *runtime) validate() error {
 // activate runs after a runtime goes live: reused MCP backends adopt new
 // pins, and backends the runtime no longer uses drain and then stop.
 func (gw *Gateway) activate(rt *runtime) {
+	if rt.upstreamsRev != "" {
+		gw.upstreamsRev.Store(rt.upstreamsRev)
+	}
+	if rt.governanceRev != "" {
+		gw.governanceRev.Store(rt.governanceRev)
+	}
+	if rt.staticCfg != nil {
+		gw.staticCfgPtr.Store(rt.staticCfg)
+	}
 	gw.swapProtocols(rt)
 	for name, source := range rt.downstreams {
 		if want := rt.pins[name]; !maps.Equal(want, source.Pins()) && !slices.Contains(rt.started, name) {

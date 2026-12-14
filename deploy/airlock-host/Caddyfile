@@ -8,35 +8,35 @@
 # (RFC 9728 / RFC 8414) and the OAuth endpoints clients sign in with.
 {$AIRLOCK_HOST} {
 	handle /mcp* {
-		reverse_proxy 127.0.0.1:8080 {
+		reverse_proxy {$AIRLOCK_LISTEN:127.0.0.1:8080} {
 			flush_interval -1
 		}
 	}
 	handle /.well-known/oauth-protected-resource* {
-		reverse_proxy 127.0.0.1:8080
+		reverse_proxy {$AIRLOCK_LISTEN:127.0.0.1:8080}
 	}
 	handle /.well-known/oauth-authorization-server* {
-		reverse_proxy 127.0.0.1:8080
+		reverse_proxy {$AIRLOCK_LISTEN:127.0.0.1:8080}
 	}
 	handle /oauth/* {
-		reverse_proxy 127.0.0.1:8080
+		reverse_proxy {$AIRLOCK_LISTEN:127.0.0.1:8080}
 	}
 	# Optional modular A2A & LLM protocol routes (404 at Airlock when disabled).
 	handle /.well-known/agent.json {
-		reverse_proxy 127.0.0.1:8080
+		reverse_proxy {$AIRLOCK_LISTEN:127.0.0.1:8080}
 	}
 	handle /a2a* {
-		reverse_proxy 127.0.0.1:8080 {
+		reverse_proxy {$AIRLOCK_LISTEN:127.0.0.1:8080} {
 			flush_interval -1
 		}
 	}
 	handle /v1/* {
-		reverse_proxy 127.0.0.1:8080 {
+		reverse_proxy {$AIRLOCK_LISTEN:127.0.0.1:8080} {
 			flush_interval -1
 		}
 	}
 	handle /healthz {
-		reverse_proxy 127.0.0.1:8080
+		reverse_proxy {$AIRLOCK_LISTEN:127.0.0.1:8080}
 	}
 	respond 404
 }
@@ -48,7 +48,7 @@
 		redir / /ui/
 		# flush_interval -1: the console's badge stream (/events, SSE) must
 		# reach the browser unbuffered.
-		reverse_proxy 127.0.0.1:8081 {
+		reverse_proxy {$AIRLOCK_ADMIN_LISTEN:127.0.0.1:8081} {
 			flush_interval -1
 		}
 	}

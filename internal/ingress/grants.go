@@ -1,7 +1,6 @@
 package ingress
 
 import (
-	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"time"
@@ -39,7 +38,7 @@ func (h *HTTP) writeGrantAudit(c *gin.Context, actor broker.Principal, action, i
 		Reason:    reason,
 		Result:    result,
 	}
-	return h.Audit.Write(c.Request.Context(), event)
+	return h.writeAudit(c.Request.Context(), event)
 }
 
 func (h *HTTP) listGrants(c *gin.Context) {
@@ -61,9 +60,7 @@ func (h *HTTP) writeGrants(c *gin.Context, grants []broker.GrantView, err error)
 	if grants == nil {
 		grants = []broker.GrantView{}
 	}
-	c.Header("Content-Type", "application/json")
-	c.Status(http.StatusOK)
-	_ = json.MarshalWrite(c.Writer, map[string]any{"grants": grants})
+	writeJSON(c, http.StatusOK, map[string]any{"grants": grants})
 }
 
 // grantOptions lists the environments, upstreams and namespaces the caller

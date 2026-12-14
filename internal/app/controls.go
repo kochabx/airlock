@@ -27,13 +27,22 @@ type callControls struct {
 // newControls builds the controls cfg asks for. It needs the stores, salts
 // and post-call hooks, so it runs once those exist.
 func (gw *Gateway) newControls(cfg controlplane.Config) (*callControls, error) {
-	inventory, err := loadInventory(cfg.AssetsFile)
+	assets, err := gw.listGovernanceAssets(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	inventory, err := loadInventoryWithOverlay(cfg.AssetsFile, assets)
 	if err != nil {
 		return nil, err
 	}
 	var custom []egress.CustomRule
 	for _, r := range cfg.Egress.CustomRules {
-		custom = append(custom, egress.CustomRule{Name: r.Name, Pattern: r.Pattern, Profile: r.Profile})
+		custom = append(custom, egress.CustomRule{
+			Name:    r.Name,
+			Pattern: r.Pattern,
+			Profile: r.Profile,
+			Replace: r.Replace,
+		})
 	}
 	tuning, err := egress.NewTuning(custom, cfg.Egress.AllowKeys)
 	if err != nil {
@@ -48,7 +57,7 @@ func (gw *Gateway) newControls(cfg controlplane.Config) (*callControls, error) {
 	}
 	repeatLimit := cfg.Limits.RepeatFailureLimit
 	agentLoop := broker.Middleware(func(next broker.Handler) broker.Handler { return next })
-	if cfg.Agent.Calls.LoopGuard {
+	if cfg.Limits.LoopGuard {
 		repeatLimit = 0 // the agent loop guard counts repeated failures
 		agentLoop = (&connector.AgentLoop{Traces: gw.store.LoopTraces, Limit: cfg.Limits.RepeatFailureLimit}).Middleware()
 	}

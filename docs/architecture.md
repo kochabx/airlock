@@ -10,7 +10,7 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 4. **策略单调收紧**：下层策略和插件只能收紧；未知的必填义务 Fail-Closed。
 5. **控制面与数据面解耦**：单二进制（SQLite + 本地 YAML；内存仅开发）与多副本集群（Postgres + Redis + 签名 Bundle + Vault）共用同一套领域接口。
 6. **MCP-First**：上游接任意标准 MCP 客户端，下游只接 MCP Server；新增一类运维对象就是接入一个新的 MCP Server，网关代码不改。
-7. **配置走 GitOps**：控制台和 API 只读配置，不在线写入；改动经 Git 评审和热加载生效；规则匹配的下游工具描述是唯一在控制台审批的内容，因为它来自下游而不是配置。
+7. **声明式配置与运行治理**：静态配置通过 Git 审核与热加载更新。动态上游和治理配置通过管理 API 写入数据库并叠加到运行态。写操作要求管理员权限，按服务器配置校验 TOTP，并在变更前写审计。
 
 ## 数据面管道
 
@@ -23,7 +23,8 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 | 5 | 能力解析 | exports | 按调用者的租户和角色视图解析工具、资源、提示词；按 `paramLocks` 拒绝或覆写锁定参数后校验参数 Schema；`routeByArg` 工具解析目标 upstream、凭据和可信环境 |
 | 6 | 工具配额 | connector | 按工具限流（需要先解析出绑定） |
 | 7 | 规范化 | canonicalizer | Shell、MySQL、K8s Manifest/Patch、PromQL/LogQL、Redis 命令和 K8s GVR 转为结构化事实；从资产库补全环境与等级 |
-| 8 | 策略决策 | policy | 先附上本会话近期调用摘要（`facts.history`，不含参数值），再做四层 OPA 单调合并；执行 Obligations（强制参数；与静态 `paramLocks` 冲突或未知必填义务均 Fail-Closed） |
+| 8 | 策略决策 | runner | 独立容器执行面，通过 Docker 或 Kubernetes 协调上游工作负载，并将 stdio MCP 桥接为 Streamable HTTP |
+| policy | 先附上本会话近期调用摘要（`facts.history`，不含参数值），再做四层 OPA 单调合并；执行 Obligations（强制参数；与静态 `paramLocks` 冲突或未知必填义务均 Fail-Closed） |
 | 9 | 取证 | audit | 策略要求时，先把原始参数用 HPKE 封装写入取证库 |
 | 10 | 风险闸门 | approval | 写操作生成带 `plan_hash` 的计划（可附 Dry-Run 差异）；执行时校验哈希、会签、写意图审计、CAS 领取 |
 | 11 | 出口治理 | egress | 结构化脱敏（含多文档 YAML）、DLP、会话假名化、控制符清洗、提示词注入检测（打标或按义务扣留）与信封、首尾预算截断，以及 `post_call` Hook；进度消息经同一套脱敏后才转发 |
@@ -37,7 +38,7 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 
 | 包 | 职责 |
 |---|---|
-| app | 唯一组装根：按 `storage.mode` 打开存储（`internal/app/stores.go`）、装配网关、运行时快照与热重载、工具发现、指纹与审核、`check` 体检、策略 Shadow 与 Bundle 服务 |
+| app | 唯一组装根：按配置的存储块打开存储（`internal/app/stores.go`）、装配网关、运行时快照与热重载、工具发现、指纹与审核、`check` 体检、策略 Shadow 与 Bundle 服务 |
 | broker | 领域模型、Ports 接口（含 `CapabilityCatalog`、`PlanDesk`、共享状态端口 `Limiter`/`Counter`/`DriftStore`/`ReplayGuard`/`LoopTraces`/`SessionStore`/`SaltStore`）、Pipeline、描述指纹；只依赖标准库 |
 | broker/plans | 计划与 JIT 窗口领域模型：状态机规则（审批、驳回、破窗、领取、对账）与 `Store`/`GrantStore` 端口 |
 | exports | 工具、资源、提示词目录；租户视图；Schema 校验 |
@@ -46,7 +47,7 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 | policy | 平台红线、环境资产、租户 RBAC、自定义与插件四层；签名 Bundle、热切换、Shadow 对比、Rego 测试 |
 | approval | 审批工作流：Gate、会签、审批角色、紧急破窗（`Desk`）、JIT（`GrantDesk`）、TOTP；通知；Reconciler 对账 |
 | egress | 五阶段出口管道；会话盐；流式重叠窗口 |
-| connector | MCP（stdio / HTTP，含资源与提示词、进度转发）；指纹漂移；stdio 沙箱（命名空间、rlimit、no_new_privs、seccomp-BPF）；超时、重试、并发和四维配额 |
+| connector | MCP Streamable HTTP（含资源、提示词与进度转发）；OpenAPI；指纹漂移；超时、重试、并发和四维配额 |
 | secrets | 即时凭据：环境变量、凭据助手（KMS / STS / TokenRequest）、Vault KV 与动态租约 |
 | audit | Fail-Closed 审计、Hash 链、加密取证库、ClickHouse、Syslog（SIEM）、OTel 追踪与指标 |
 | plugin | 插件发现与授权、签名验签（Ed25519 / ML-DSA-65）、Pack 约束、插件 Rego、进程外 gRPC Hook |
@@ -96,7 +97,7 @@ YAML 配置、返回给 Agent 的结果信封、OPA `input`（含全部 `facts`�
 - 身份来自凭据（API Token、OIDC），每个 HTTP 请求单独解析；stdio 使用配置的固定身份。
 - 下游凭据只在调用期间以租约形式存在，不进入参数、审计或结果。Vault 动态租约在调用结束时撤销。
 - 下游返回内容一律视为不可信数据：经过脱敏/注入检测后的载荷直接内联返回，或超阈值时返回 `{artifact_id, structure, next_step}` 句柄；`kind`（`untrusted_tool_output`）、`tool`、`traceId`、`delivery` 及 `redactionsApplied`、`truncated`、`injectionSuspected` 等网关元数据随 MCP `_meta.airlock` 传递。
-- 本地 MCP 子进程环境变量清空，可置于独立命名空间（无网络）并受 seccomp 限制。文件系统视图由 `wrapper`（bwrap）或容器运行时提供。
+- 容器型 MCP 由独立 Runner 管理，容器运行环境和资源约束由 Docker 或 Kubernetes 驱动应用。
 - 热加载可以更新工具、资源、提示词、资产、策略、批准的指纹和后端。新批准的指纹会先和下游实际描述比对，不一致则拒绝重载。新增或修改的后端在切换前建好连接；被替换的旧连接留出宽限期（至少 30 秒），让在途请求完成后再关闭。只有插件变更仍需重启，因为 Hook 是独立进程。
 - 运行时快照（`internal/app/runtime.go`）一起持有目录、连接器、执行控制和提示词，随 `atomic.Pointer` 整体切换。热路径只读 map，取执行控制时没有内存分配。
 
@@ -130,10 +131,10 @@ HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的�
 - **指纹校验缓存**：一次校验在 `schemaCheckSeconds`（默认 30 秒）内有效，并发调用通过 `singleflight` 共用同一次 `tools/list`。收到下游的 `tools/list_changed` 通知时立即重新校验；后台也会低频巡检。设为 `-1` 则每次调用都校验。
 - **漂移暂停与多副本同步**：发现漂移后暂停整个 upstream（该 upstream 的所有工具调用都返回 `tool_paused`），并通过 `DriftStore` 广播：配置 Redis 时写入 `airlock:drift:upstream:<upstream>` 并在 `airlock:drift` 频道发布，其他副本收到后立即暂停同一 server；新启动的副本也会读取现有标记。标记记录它针对的批准指纹，批准新版本后旧标记自动作废并清除；管理员复核后可调用 `POST /admin/upstreams/{upstream}/resume` 清除标记，仍在漂移的工具会在下次校验时再次暂停。
 - **进度转发**：Agent 请求带 `progressToken` 时，连接器给下游发一个网关生成的 token，并把下游的 `notifications/progress` 经出口脱敏后转发给 Agent。SDK 会先交付响应、后处理排在它前面的通知，所以 token 在调用结束后再保留 2 秒，以免丢掉最后几条进度。
-- **并发与会话**：并发槽位由 `maxConcurrency` 配置（默认 32）。下游返回的 JSON-RPC 错误、单个 HTTP 请求超时都不会关闭共享会话；只有连接真正断开，或 stdio 子进程在超时后被强制结束时，才会重建会话。
+- **并发与会话**：并发槽位由 `maxConcurrency` 配置（默认 32）。下游返回的 JSON-RPC 错误、单个 HTTP 请求超时都不会关闭共享会话；只有连接真正断开，才会重建会话。
 - **按调用注入凭据**：HTTP MCP 后端把当次调用的 `SecretLease` 放进该请求的认证头，覆盖静态 `secret`。规则可以设置 `secretRef`，让同一个下游的读规则用只读 Token、写规则用写 Token。写凭据只在审批通过、进入执行时才申请。
 - **熔断器**：每个后端一个三态熔断器（`circuitBreaker: {failureThreshold, openSeconds, halfOpenMaxCalls}`，默认 5 / 30 / 1）。只有传输失败、超时和 HTTP 5xx 计数；下游正常返回的工具错误不计数。打开后直接返回 `backend_unavailable`，不占并发槽位；冷却后放行试探调用，成功即关闭。只作用于 `tools/call`。
-- **响应上限**：`maxResponseBytes`（默认 16 MiB）。超过上限的响应直接报错，不会把网关内存撑爆。
+- **响应上限**：`maxDownstreamBytes`（默认 16 MiB）。超过上限的响应直接报错，不会把网关内存撑爆。
 
 ## 密码学
 
@@ -143,7 +144,7 @@ HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的�
 - **ID**：`trace_id`、计划 ID 都使用按时间排序的 UUIDv7。
 - **内存擦除**：以 `GOEXPERIMENT=runtimesecret` 构建时，凭据签发在 `runtime/secret.Do` 内执行，返回后擦除用过的栈和寄存器（linux/amd64、linux/arm64）。默认构建只清零网关持有的字节缓冲；已转为 `string` 的值无法原地清零。
 - **日志**：设置 `logFile` 后，通过 `slog.NewMultiHandler` 同时写入 stderr 和该文件。
-- **stdio stderr**：`connector` 接管 stdio 子进程的 `stderr`，单行 4KB 截断、令牌桶限流（20 行/秒，突发 50），再调用注入的 `Scrub func(string) string`（由 `internal/app` 注入 `egress` 标准 DLP，`connector` 不依赖 `egress`）后写入 `slog.Warn`（`upstream` 标签）与每个 upstream 100 行的环形缓冲；未注入脱敏函数时整行扣留。每行带单调递增的 `seq`（环形缓冲回绕后仍连续），控制台据此增量追加并标出滚出缓冲区的缺口。缓冲经 `GET /admin/status` 的 `upstreams[].stderr` 与 `airlock status` 透出；子进程重启后保留，便于排查崩溃循环。
+- **stdio stderr**：Runner 采集容器日志，网关在输出到 `GET /admin/status`、控制台和 `airlock status` 前脱敏。
 
 ## 诊断
 
@@ -167,7 +168,7 @@ HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的�
 | 限流 | golang.org/x/time/rate | |
 | 可观测 | OpenTelemetry SDK + OTLP HTTP | 沿用组织已有 Collector |
 | 插件 Hook | grpc-go + Protobuf | 网关拉起进程，私有 Unix socket + 版本化 Describe 握手；未采用 HashiCorp go-plugin，需要远程重连或更完整协商时再评估 |
-| 控制台 | React 19 + TypeScript + Vite（npm，Node.js ≥ 24） | 只生成外部 JS/CSS（无内联代码，满足严格 CSP）；hash 路由；纯函数用 `node --test` 测试 |
+| 控制台 | React 19 + TypeScript + Vite（npm，Node.js ≥ 24） | 只生成外部 JS/CSS（无内联代码，满足严格 CSP）；hash 路由；使用 Vitest 运行工具函数和组件测试 |
 | 标准库 | slog、`encoding/json/v2`、`crypto/hpke`、`crypto/mldsa`、`testing/synctest`、goroutineleak profile | |
 
 作业平台（如 AWX）不内置客户端，通过它自己的 MCP Server 接入，模板和 inventory 由下游固定。

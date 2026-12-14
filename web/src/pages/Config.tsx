@@ -1,128 +1,369 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
-import { Badge, EmptyRow, PageHead, RefreshButton, SkeletonRows, Tags } from "../components/ui.tsx";
+import {
+	Badge,
+	EmptyRow,
+	Modal,
+	PageHead,
+	RefreshButton,
+	SkeletonRows,
+	Tags,
+	Tooltip,
+} from "../components/ui.tsx";
 import { get, peek } from "../lib/api.ts";
 import { useBusy } from "../lib/hooks.ts";
-import type { Snapshot } from "../lib/types.ts";
+import { useSession } from "../lib/session.tsx";
+import type {
+	DynamicUpstream,
+	Snapshot,
+	UpstreamCapabilities,
+	UpstreamHistoryEntry,
+} from "../lib/types.ts";
+import {
+	deleteUpstream,
+	getCapabilities,
+	listUpstreamHistory,
+	listUpstreams,
+	rollbackUpstream,
+	transportLabel,
+} from "../lib/upstreams.ts";
+import { Generator } from "./Generator.tsx";
+import { UpstreamWizard } from "./upstreams/UpstreamWizard.tsx";
 
-// Read-only view of the running configuration. Changes go through the
-// configuration files (GitOps) and a reload, never through the console.
-export function Config({ toggle }: { toggle?: ReactNode }) {
-  const { guard } = useFeedback();
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(() => peek<Snapshot>("/admin/snapshot"));
-  const [busy, run] = useBusy();
-  const load = useCallback(() => run(() => guard(async () => setSnapshot(await get<Snapshot>("/admin/snapshot")))), [run, guard]);
-  useEffect(() => {
-    void load();
-  }, [load]);
-  const s = snapshot ?? {};
-  return (
-    <section className="tab">
-      <PageHead title="配置概览">
-        {toggle}
-        <RefreshButton busy={busy} onClick={() => void load()} />
-      </PageHead>
-      <div className="card table-card">
-        <div className="card-head">
-          <h2>上游</h2>
-        </div>
-        <table>
-          <thead>
-            <tr>
-              <th>名称</th>
-              <th>传输</th>
-              <th>地址 / 命令</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(s.upstreams ?? []).map((u) => (
-              <tr key={u.name}>
-                <td>
-                  <span className="mono">{u.name}</span>
-                </td>
-                <td>
-                  <Badge tone="info">{u.transport}</Badge>
-                </td>
-                <td>
-                  <span className="mono">{u.endpoint || u.command || ""}</span>
-                </td>
-              </tr>
-            ))}
-            {snapshot === null && <SkeletonRows cols={3} rows={3} />}
-            {snapshot && !s.upstreams?.length && <EmptyRow cols={3} text="没有 upstream" />}
-          </tbody>
-        </table>
-      </div>
-      <div className="card table-card">
-        <div className="card-head">
-          <h2>导出工具</h2>
-        </div>
-        <table>
-          <thead>
-            <tr>
-              <th>名称</th>
-              <th>Upstream</th>
-              <th>风险</th>
-              <th>角色</th>
-              <th>参数锁</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(s.exports ?? []).map((t) => {
-              const locks = t.paramLocks
-                ? Object.entries(t.paramLocks)
-                    .map(([k, v]) => k + "=" + JSON.stringify(v))
-                    .join(", ") + " (" + t.paramLockMode + ")"
-                : "";
-              return (
-                <tr key={t.name}>
-                  <td>
-                    <span className="mono">{t.name}</span>
-                  </td>
-                  <td>{t.upstream}</td>
-                  <td>
-                    <Badge value={t.access} />
-                  </td>
-                  <td>
-                    <Tags values={t.roles} />
-                  </td>
-                  <td>{locks ? <span className="mono">{locks}</span> : <span className="dim">—</span>}</td>
-                </tr>
-              );
-            })}
-            {snapshot === null && <SkeletonRows cols={5} rows={4} />}
-            {snapshot && !s.exports?.length && <EmptyRow cols={5} text="没有导出工具" />}
-          </tbody>
-        </table>
-      </div>
-      <div className="card table-card">
-        <div className="card-head">
-          <h2>插件</h2>
-        </div>
-        <table>
-          <thead>
-            <tr>
-              <th>名称</th>
-              <th>类型</th>
-              <th>启用</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(s.plugins ?? []).map((p) => (
-              <tr key={p.name}>
-                <td>
-                  <span className="mono">{p.name}</span>
-                </td>
-                <td>{p.kind}</td>
-                <td>
-                  <Badge tone={p.enabled ? "success" : "neutral"}>{p.enabled ? "已启用" : "未启用"}</Badge>
-                </td>
-              </tr>
-            ))}
-            {snapshot && !s.plugins?.length && <EmptyRow cols={3} text="未安装插件" />}
-          </tbody>
-        </table>
-      </div>
-    </section>
-  );
+export function Config() {
+	const { hasRole } = useSession();
+	const isAdmin = hasRole("admin");
+	const { guard, notify, confirm, askTOTP } = useFeedback();
+	const [snapshot, setSnapshot] = useState<Snapshot | null>(() =>
+		peek<Snapshot>("/admin/snapshot"),
+	);
+	const [dynamic, setDynamic] = useState<DynamicUpstream[]>([]);
+	const [caps, setCaps] = useState<UpstreamCapabilities | null>(null);
+	const [wizardOpen, setWizardOpen] = useState(false);
+	const [generatorOpen, setGeneratorOpen] = useState(false);
+	const [editing, setEditing] = useState<DynamicUpstream | null>(null);
+	const [historyTarget, setHistoryTarget] = useState<string | null>(null);
+	const [history, setHistory] = useState<UpstreamHistoryEntry[]>([]);
+	const [busy, run] = useBusy();
+
+	const load = useCallback(
+		() =>
+			run(() =>
+				guard(async () => {
+					const [snap, c] = await Promise.all([
+						get<Snapshot>("/admin/snapshot"),
+						isAdmin
+							? getCapabilities().catch(() => null)
+							: Promise.resolve(null),
+					]);
+					setSnapshot(snap);
+					if (isAdmin) {
+						setCaps(c);
+						if (c?.enabled) {
+							setDynamic(await listUpstreams());
+						}
+					}
+				}),
+			),
+		[run, guard, isAdmin],
+	);
+	useEffect(() => {
+		void load();
+	}, [load]);
+
+	const handleDelete = (u: DynamicUpstream) =>
+		void guard(async () => {
+			if (
+				!(await confirm("删除上游", `确认删除动态上游「${u.name}」？`, "删除"))
+			)
+				return;
+			const done = await askTOTP(
+				"删除上游",
+				`请输入管理员 TOTP 验证码以删除「${u.name}」`,
+				(code) => deleteUpstream(u.name, code),
+				"删除",
+			);
+			if (done === null) return;
+			notify(`已删除 ${u.name}`);
+			await load();
+		});
+
+	const openHistory = (name: string) =>
+		void guard(async () => {
+			setHistory(await listUpstreamHistory(name));
+			setHistoryTarget(name);
+		});
+
+	const handleRollback = (name: string, version: number) =>
+		void guard(async () => {
+			if (
+				!(await confirm(
+					"回滚版本",
+					`确认将 ${name} 回滚至版本 ${version}？`,
+					"回滚",
+				))
+			)
+				return;
+			const done = await askTOTP(
+				"回滚版本",
+				`请输入管理员 TOTP 验证码以将 ${name} 回滚至 v${version}`,
+				(code) => rollbackUpstream(name, version, code),
+				"回滚",
+			);
+			if (done === null) return;
+			notify(`${name} 已回滚至版本 ${version}`);
+			setHistoryTarget(null);
+			await load();
+		});
+
+	const s = snapshot ?? {};
+	const effective = new Map(
+		(s.upstreams ?? []).map((upstream) => [upstream.name, upstream]),
+	);
+	const managed = new Map(
+		(isAdmin && caps?.enabled ? dynamic : []).map((upstream) => [
+			upstream.name,
+			upstream,
+		]),
+	);
+	const upstreamNames = [
+		...new Set([...effective.keys(), ...managed.keys()]),
+	].sort();
+	return (
+		<section className="tab">
+			<PageHead title="上游配置">
+				{isAdmin && (
+					<button
+						type="button"
+						className="secondary"
+						onClick={() => setGeneratorOpen(true)}
+					>
+						导出 YAML
+					</button>
+				)}
+				<RefreshButton busy={busy} onClick={() => void load()} />
+			</PageHead>
+			<div className="card table-card">
+				<div className="card-head">
+					<h2>上游</h2>
+					{isAdmin && caps?.enabled && (
+						<button
+							type="button"
+							className="small"
+							onClick={() => {
+								setEditing(null);
+								setWizardOpen(true);
+							}}
+						>
+							安装上游
+						</button>
+					)}
+				</div>
+				<table>
+					<thead>
+						<tr>
+							<th>名称</th>
+							<th>来源</th>
+							<th>协议</th>
+							<th>地址 / 镜像</th>
+							<th>状态</th>
+							<th>版本</th>
+							<th>凭据键</th>
+							<th>操作</th>
+						</tr>
+					</thead>
+					<tbody>
+						{upstreamNames.map((name) => {
+							const active = effective.get(name);
+							const u = managed.get(name);
+							const source = active?.source || (active ? "yaml" : "db");
+							return (
+								<tr key={name}>
+									<td>
+										<span className="mono">{name}</span>
+									</td>
+									<td>
+										<Badge tone={source === "db" ? "info" : "neutral"}>
+											{source === "db" ? "动态安装" : "静态配置"}
+										</Badge>
+									</td>
+									<td>
+										<Badge tone="info">
+											{transportLabel(
+												active?.transport ?? u?.upstream.transport,
+											)}
+										</Badge>
+									</td>
+									<td>
+										{(() => {
+											const target = active
+												? active.endpoint || active.image
+												: u?.upstream.endpoint || u?.upstream.container?.image;
+											return target ? (
+												<Tooltip content={target}>
+													<span className="mono truncate">{target}</span>
+												</Tooltip>
+											) : (
+												<span className="dim">—</span>
+											);
+										})()}
+									</td>
+									<td>
+										{active && <Badge tone="success">已生效</Badge>}
+										{u?.shadowed && (
+											<Badge tone="warning">动态配置被覆盖</Badge>
+										)}
+										{!active && !u?.shadowed && (
+											<Badge tone="neutral">
+												{u?.enabled ? "未生效" : "已禁用"}
+											</Badge>
+										)}
+									</td>
+									<td>
+										{u ? `v${u.version}` : <span className="dim">—</span>}
+									</td>
+									<td>
+										{u?.secretKeys?.length ? (
+											<Tags values={u.secretKeys} />
+										) : (
+											<span className="dim">—</span>
+										)}
+									</td>
+									<td>
+										{u ? (
+											<span className="actions">
+												<button
+													type="button"
+													className="ghost small"
+													onClick={() => {
+														setEditing(u);
+														setWizardOpen(true);
+													}}
+												>
+													编辑
+												</button>
+												<button
+													type="button"
+													className="ghost small"
+													onClick={() => openHistory(u.name)}
+												>
+													历史
+												</button>
+												<button
+													type="button"
+													className="danger-outline small"
+													onClick={() => handleDelete(u)}
+												>
+													删除
+												</button>
+											</span>
+										) : (
+											<span className="dim">—</span>
+										)}
+									</td>
+								</tr>
+							);
+						})}
+						{!upstreamNames.length && (busy || snapshot === null) && (
+							<SkeletonRows cols={8} rows={3} />
+						)}
+						{!upstreamNames.length && !busy && snapshot && (
+							<EmptyRow cols={8} text="暂无上游" />
+						)}
+					</tbody>
+				</table>
+			</div>
+			<UpstreamWizard
+				open={wizardOpen}
+				caps={caps}
+				editing={editing}
+				onClose={() => setWizardOpen(false)}
+				onSaved={() => void load()}
+			/>
+			<Modal
+				open={generatorOpen}
+				title="导出 YAML"
+				wide
+				onClose={() => setGeneratorOpen(false)}
+			>
+				<Generator />
+			</Modal>
+			<Modal
+				open={Boolean(historyTarget)}
+				title={`版本历史：${historyTarget ?? ""}`}
+				onClose={() => setHistoryTarget(null)}
+			>
+				<table>
+					<thead>
+						<tr>
+							<th>版本</th>
+							<th>更新人</th>
+							<th>镜像摘要</th>
+							<th />
+						</tr>
+					</thead>
+					<tbody>
+						{history.map((h) => (
+							<tr key={h.version}>
+								<td>v{h.version}</td>
+								<td>{h.updatedBy || <span className="dim">—</span>}</td>
+								<td>
+									{h.imageDigest ? (
+										<span className="mono">
+											{h.imageDigest.slice(0, 19) + "…"}
+										</span>
+									) : (
+										<span className="dim">—</span>
+									)}
+								</td>
+								<td>
+									{historyTarget && (
+										<button
+											type="button"
+											className="ghost small"
+											onClick={() => handleRollback(historyTarget, h.version)}
+										>
+											回滚到此版本
+										</button>
+									)}
+								</td>
+							</tr>
+						))}
+					</tbody>
+				</table>
+			</Modal>
+			<div className="card table-card">
+				<div className="card-head">
+					<h2>插件</h2>
+				</div>
+				<table>
+					<thead>
+						<tr>
+							<th>名称</th>
+							<th>类型</th>
+							<th>启用</th>
+						</tr>
+					</thead>
+					<tbody>
+						{(s.plugins ?? []).map((p) => (
+							<tr key={p.name}>
+								<td>
+									<span className="mono">{p.name}</span>
+								</td>
+								<td>{p.kind}</td>
+								<td>
+									<Badge tone={p.enabled ? "success" : "neutral"}>
+										{p.enabled ? "已启用" : "未启用"}
+									</Badge>
+								</td>
+							</tr>
+						))}
+						{snapshot && !s.plugins?.length && (
+							<EmptyRow cols={3} text="未安装插件" />
+						)}
+					</tbody>
+				</table>
+			</div>
+		</section>
+	);
 }

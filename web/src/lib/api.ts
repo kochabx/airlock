@@ -4,60 +4,66 @@
 
 // Server errors carry a stable code; the console shows them in Chinese.
 const errorText: Record<string, string> = {
-  review_changed: "工具版本或审核状态已变化，请刷新列表后重试",
-  unauthorized: "登录已失效，请重新登录",
-  invalid_credentials: "用户名或密码错误",
-  "invalid_credentials:403": "当前密码错误",
-  setup_token_invalid: "初始化令牌不正确，请使用网关日志中的 setupToken",
-  totp_invalid: "验证码错误或已被使用，请等待下一个验证码",
-  totp_unavailable: "无法绑定验证器：网关未配置 approval.encryptionKey",
-  rate_limited: "请求太频繁，请稍后再试",
-  forbidden: "没有权限执行此操作",
-  self_delete: "不能删除自己的账户",
-  cross_origin_rejected: "请求来源不被允许",
-  audit_unavailable: "审计服务不可用，操作未执行",
-  sso_unavailable: "身份提供方暂时不可用",
-  internal_error: "网关内部错误，请查看网关日志",
-  method_not_allowed: "不支持的请求方法",
-  reload_rejected: "配置重载被拒绝，请查看网关日志",
-  registry_unavailable: "工具目录暂不可用",
+	review_changed: "工具版本或审核状态已变化，请刷新列表后重试",
+	unauthorized: "登录已失效，请重新登录",
+	invalid_credentials: "用户名或密码错误",
+	"invalid_credentials:403": "当前密码错误",
+	setup_token_invalid: "初始化令牌不正确，请使用网关日志中的 setupToken",
+	totp_invalid: "验证码错误或已被使用，请等待下一个验证码",
+	totp_unavailable: "无法绑定验证器：网关未配置 secretKey",
+	rate_limited: "请求太频繁，请稍后再试",
+	forbidden: "没有权限执行此操作",
+	self_delete: "不能删除自己的账户",
+	cross_origin_rejected: "请求来源不被允许",
+	audit_unavailable: "审计服务不可用，操作未执行",
+	sso_unavailable: "身份提供方暂时不可用",
+	internal_error: "网关内部错误，请查看网关日志",
+	method_not_allowed: "不支持的请求方法",
+	reload_rejected: "配置重载被拒绝，请查看网关日志",
+	registry_unavailable: "工具目录暂不可用",
+	unavailable: "服务或依赖暂不可用",
 };
 const errorLabel: Record<string, string> = {
-  invalid_request: "请求无效",
-  conflict: "操作冲突",
-  not_found: "未找到",
-  sso_failed: "SSO 登录失败",
-  audit_unsearchable: "审计不可检索",
+	invalid_request: "请求无效",
+	conflict: "操作冲突",
+	not_found: "未找到",
+	sso_failed: "SSO 登录失败",
+	audit_unsearchable: "审计不可检索",
 };
 
 interface Problem {
-  error?: string;
-  message?: string;
+	error?: string;
+	message?: string;
 }
 
-export function describeError(status: number, data: Problem | null, fallback: string): string {
-  const code = data?.error ?? "";
-  const text = errorText[code + ":" + status] ?? errorText[code];
-  if (text) return text;
-  if (errorLabel[code]) return errorLabel[code] + (data?.message ? "：" + data.message : "");
-  return data?.message || code || fallback;
+export function describeError(
+	status: number,
+	data: Problem | null,
+	fallback: string,
+): string {
+	const code = data?.error ?? "";
+	const text = errorText[code + ":" + status] ?? errorText[code];
+	if (text) return text;
+	if (errorLabel[code])
+		return errorLabel[code] + (data?.message ? "：" + data.message : "");
+	return data?.message || code || fallback;
 }
 
 export class ApiError extends Error {
-  readonly status: number;
-  readonly code: string;
-  constructor(message: string, status: number, code: string) {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
+	readonly status: number;
+	readonly code: string;
+	constructor(message: string, status: number, code: string) {
+		super(message);
+		this.status = status;
+		this.code = code;
+	}
 }
 
 // onUnauthorized is set by the session provider: a 401 from any data call
 // re-checks the session once instead of every caller showing an error.
 let onUnauthorized: (() => void) | null = null;
 export function setUnauthorizedHandler(f: (() => void) | null) {
-  onUnauthorized = f;
+	onUnauthorized = f;
 }
 
 // In-memory GET response cache so tab switches render previous data at once
@@ -70,130 +76,177 @@ const inflight = new Map<string, Promise<unknown>>();
 let generation = 0;
 
 function remember(path: string, data: unknown) {
-  cache.delete(path);
-  cache.set(path, data);
-  while (cache.size > maxCacheEntries) {
-    const oldest = cache.keys().next().value;
-    if (oldest === undefined) break;
-    cache.delete(oldest);
-  }
+	cache.delete(path);
+	cache.set(path, data);
+	while (cache.size > maxCacheEntries) {
+		const oldest = cache.keys().next().value;
+		if (oldest === undefined) break;
+		cache.delete(oldest);
+	}
 }
 
 export function peek<T>(path: string): T | null {
-  if (!cache.has(path)) return null;
-  const data = cache.get(path) as T;
-  remember(path, data); // a read makes it recent
-  return data;
+	if (!cache.has(path)) return null;
+	const data = cache.get(path) as T;
+	remember(path, data); // a read makes it recent
+	return data;
 }
 
 // clearCache forgets every response, for example when the session ends, so
 // the next user never sees the previous one's data.
 export function clearCache() {
-  generation++;
-  cache.clear();
-  inflight.clear();
+	generation++;
+	cache.clear();
+	inflight.clear();
 }
 
 // invalidate drops cached and in-flight GETs under prefix, so the next read
 // after a write fetches fresh data.
 export function invalidate(prefix: string) {
-  for (const key of [...cache.keys()]) if (key.startsWith(prefix)) cache.delete(key);
-  for (const key of [...inflight.keys()]) if (key.startsWith(prefix)) inflight.delete(key);
+	const matches = (key: string) =>
+		key.split(/[?#]/, 1)[0] === prefix || key.startsWith(prefix + "/");
+	for (const key of cache.keys()) if (matches(key)) cache.delete(key);
+	for (const key of inflight.keys()) if (matches(key)) inflight.delete(key);
 }
 
-// resourcePrefix is the first path segment: a write to /approvals/x/approve
-// changes what /approvals?... lists.
-function resourcePrefix(path: string): string {
-  const match = /^\/[^/?#]*/.exec(path);
-  return match ? match[0] : path;
+// Invalidate the resource changed by a successful write and any derived views.
+function invalidateWrite(path: string) {
+	const segs = path.split(/[?#]/)[0].split("/").filter(Boolean);
+	if (segs[0] === "admin" && segs[1]) {
+		if (segs[1] === "governance" && segs[2]) {
+			if (
+				(segs[2] === "egress" && segs[3] === "preview") ||
+				(segs[2] === "notify" && segs[3] === "test")
+			)
+				return;
+			invalidate(
+				`/admin/governance/${segs.slice(2, segs[2] === "llm" || segs[2] === "a2a" ? 4 : 3).join("/")}`,
+			);
+		} else {
+			invalidate(`/admin/${segs[1]}`);
+		}
+		invalidate("/admin/snapshot");
+		invalidate("/admin/status");
+		return;
+	}
+	if (segs[0] === "exports") {
+		invalidate("/exports");
+		invalidate("/registry");
+		invalidate("/admin/snapshot");
+		return;
+	}
+	invalidate("/" + (segs[0] ?? ""));
 }
 
 export type Method = "GET" | "POST" | "PUT" | "DELETE";
 
 export interface RequestOptions {
-  signal?: AbortSignal;
+	signal?: AbortSignal;
+	totp?: string;
 }
 
 export function isAbort(err: unknown): boolean {
-  return err instanceof DOMException && err.name === "AbortError";
+	return err instanceof DOMException && err.name === "AbortError";
 }
 
 function abortError(): DOMException {
-  return new DOMException("The request was aborted", "AbortError");
+	return new DOMException("The request was aborted", "AbortError");
 }
 
-export async function api<T = unknown>(method: Method, path: string, body?: unknown, opts: RequestOptions = {}): Promise<T> {
-  const init: RequestInit = { method, headers: {}, credentials: "same-origin", cache: "no-store", signal: opts.signal };
-  if (body !== undefined) {
-    init.headers = { "Content-Type": "application/json" };
-    init.body = JSON.stringify(body);
-  }
-  const res = await fetch(path, init);
-  if (method !== "GET") invalidate(resourcePrefix(path));
-  if (res.status === 204) return null as T;
-  const text = await res.text();
-  let data: unknown = null;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    data = null;
-  }
-  if (!res.ok) {
-    const problem = (data ?? null) as Problem | null;
-    if (res.status === 401 && !path.startsWith("/ui/auth/")) {
-      clearCache();
-      onUnauthorized?.();
-    }
-    throw new ApiError(describeError(res.status, problem, res.status + " " + res.statusText), res.status, problem?.error ?? "");
-  }
-  return data as T;
+export async function api<T = unknown>(
+	method: Method,
+	path: string,
+	body?: unknown,
+	opts: RequestOptions = {},
+): Promise<T> {
+	const headers: Record<string, string> = {};
+	if (opts.totp) headers["X-Airlock-TOTP"] = opts.totp;
+	const init: RequestInit = {
+		method,
+		headers,
+		credentials: "same-origin",
+		cache: "no-store",
+		signal: opts.signal,
+	};
+	if (body !== undefined) {
+		headers["Content-Type"] = "application/json";
+		init.body = JSON.stringify(body);
+	}
+	const res = await fetch(path, init);
+	if (res.ok && method !== "GET") invalidateWrite(path);
+	if (res.status === 204) return null as T;
+	const text = await res.text();
+	let data: unknown = null;
+	try {
+		data = text ? JSON.parse(text) : null;
+	} catch {
+		data = null;
+	}
+	if (!res.ok) {
+		const problem = (data ?? null) as Problem | null;
+		if (res.status === 401 && !path.startsWith("/ui/auth/")) {
+			clearCache();
+			onUnauthorized?.();
+		}
+		throw new ApiError(
+			describeError(res.status, problem, res.status + " " + res.statusText),
+			res.status,
+			problem?.error ?? "",
+		);
+	}
+	return data as T;
 }
 
 // get reads path through the cache. Concurrent reads of one path share a
 // request; a caller's signal abandons only its own wait (the shared request
 // still completes and fills the cache for the others).
 export function get<T>(path: string, opts: RequestOptions = {}): Promise<T> {
-  let req = inflight.get(path) as Promise<T> | undefined;
-  if (!req) {
-    const started = generation;
-    const shared = api<T>("GET", path).then((data) => {
-      if (started === generation) remember(path, data);
-      return data;
-    });
-    req = shared;
-    inflight.set(path, shared);
-    const forget = () => {
-      if (inflight.get(path) === shared) inflight.delete(path);
-    };
-    shared.then(forget, forget);
-  }
-  const signal = opts.signal;
-  if (!signal) return req;
-  if (signal.aborted) return Promise.reject(abortError());
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(abortError());
-    signal.addEventListener("abort", onAbort, { once: true });
-    req.then(
-      (data) => {
-        signal.removeEventListener("abort", onAbort);
-        if (signal.aborted) reject(abortError());
-        else resolve(data);
-      },
-      (err: unknown) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(err);
-      },
-    );
-  });
+	let req = inflight.get(path) as Promise<T> | undefined;
+	if (!req) {
+		const started = generation;
+		const shared = api<T>("GET", path).then((data) => {
+			if (started === generation) remember(path, data);
+			return data;
+		});
+		req = shared;
+		inflight.set(path, shared);
+		const forget = () => {
+			if (inflight.get(path) === shared) inflight.delete(path);
+		};
+		shared.then(forget, forget);
+	}
+	const signal = opts.signal;
+	if (!signal) return req;
+	if (signal.aborted) return Promise.reject(abortError());
+	return new Promise<T>((resolve, reject) => {
+		const onAbort = () => reject(abortError());
+		signal.addEventListener("abort", onAbort, { once: true });
+		req.then(
+			(data) => {
+				signal.removeEventListener("abort", onAbort);
+				if (signal.aborted) reject(abortError());
+				else resolve(data);
+			},
+			(err: unknown) => {
+				signal.removeEventListener("abort", onAbort);
+				reject(err);
+			},
+		);
+	});
 }
 
 export function prefetch(path: string) {
-  if (!cache.has(path) && !inflight.has(path)) {
-    void get(path).catch(() => undefined);
-  }
+	if (!cache.has(path) && !inflight.has(path)) {
+		void get(path).catch(() => undefined);
+	}
 }
-export const post = <T,>(path: string, body?: unknown, opts?: RequestOptions) => api<T>("POST", path, body ?? {}, opts);
+export const post = <T>(path: string, body?: unknown, opts?: RequestOptions) =>
+	api<T>("POST", path, body ?? {}, opts);
+export const put = <T>(path: string, body?: unknown, opts?: RequestOptions) =>
+	api<T>("PUT", path, body ?? {}, opts);
+export const del = <T>(path: string, opts?: RequestOptions) =>
+	api<T>("DELETE", path, undefined, opts);
 
 export function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+	return err instanceof Error ? err.message : String(err);
 }

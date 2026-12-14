@@ -6,16 +6,15 @@
 
 审批方用独立的审批人凭据调用：控制台签发的 API Token（`alk_…`），或带 `approver` 角色的 OIDC access token；浏览器里的控制台则使用会话 Cookie。服务账户只能调用 `/mcp`，不能审批。所有请求体都是严格 JSON，多出的字段会以 `invalid_request` 拒绝；错误统一为 `{"error","message"}`。
 
-先按 [生产指南](kubernetes/README.md) 端口转发到管理端，准备可信 CA 和独立审批账号。令牌通过密码管理器注入 `REVIEWER_TOKEN`，TOTP 使用当前真实值：
+先按 [生产指南](kubernetes/README.md) 端口转发到本机管理端，并准备独立审批账号。通过公开反向代理访问时，改用控制台的 HTTPS 地址。令牌通过密码管理器注入 `REVIEWER_TOKEN`，TOTP 使用当前真实值：
 
 ```bash
-export ADMIN_URL=https://localhost:8081
-export CA_FILE=.local/production/ca.crt
+export ADMIN_URL=http://127.0.0.1:8081
 # PLAN_ID、REVIEWER_TOKEN 和 TOTP_CODE 由真实计划、审批人凭据与验证器提供。
-curl --fail-with-body --cacert "$CA_FILE" -H "Authorization: Bearer $REVIEWER_TOKEN" \
+curl --fail-with-body -H "Authorization: Bearer $REVIEWER_TOKEN" \
   "$ADMIN_URL/approvals/$PLAN_ID"
 # 确认目标、参数、影响及可用的预演结果后，再由不同于请求者的审批人批准。
-curl --fail-with-body --cacert "$CA_FILE" -X POST \
+curl --fail-with-body -X POST \
   -H "Authorization: Bearer $REVIEWER_TOKEN" -H 'Content-Type: application/json' \
   --data "{\"totp\":\"$TOTP_CODE\"}" "$ADMIN_URL/approvals/$PLAN_ID"
 ```
@@ -34,14 +33,14 @@ curl --fail-with-body --cacert "$CA_FILE" -X POST \
 ## CLI
 
 ```bash
-export AIRLOCK_URL=https://localhost:8081
+export AIRLOCK_URL=http://127.0.0.1:8081
 # 通过受控环境注入 AIRLOCK_REVIEWER_TOKEN，不在命令行参数中传令牌。
-airlock approval list --state planned --ca-file "$CA_FILE"
-airlock approval view "$PLAN_ID" --ca-file "$CA_FILE"
-airlock approval approve "$PLAN_ID" --totp "$TOTP_CODE" --ca-file "$CA_FILE"
-airlock approval reject "$PLAN_ID" --ca-file "$CA_FILE"
-airlock approval break-glass "$PLAN_ID" --reason INC-42 --totp "$TOTP_CODE" --ca-file "$CA_FILE"
-airlock approval resolve "$PLAN_ID" --state succeeded --execution-id "$EXEC_ID" --ca-file "$CA_FILE"
+airlock approval list --state planned
+airlock approval view "$PLAN_ID"
+airlock approval approve "$PLAN_ID" --totp "$TOTP_CODE"
+airlock approval reject "$PLAN_ID"
+airlock approval break-glass "$PLAN_ID" --reason INC-42 --totp "$TOTP_CODE"
+airlock approval resolve "$PLAN_ID" --state succeeded --execution-id "$EXEC_ID"
 ```
 
 ## 可选 JIT 窗口
@@ -50,9 +49,9 @@ airlock approval resolve "$PLAN_ID" --state succeeded --execution-id "$EXEC_ID" 
 
 ```bash
 airlock approval grant request --env production --namespace orders --ttl 1h \
-  --reason INC-42 --ca-file "$CA_FILE"
-airlock approval grant approve "$GRANT_ID" --totp "$TOTP_CODE" --ca-file "$CA_FILE"
-airlock approval grant revoke "$GRANT_ID" --ca-file "$CA_FILE"
+  --reason INC-42
+airlock approval grant approve "$GRANT_ID" --totp "$TOTP_CODE"
+airlock approval grant revoke "$GRANT_ID"
 ```
 
 ## 通知签名校验

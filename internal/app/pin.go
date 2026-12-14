@@ -37,10 +37,43 @@ func Fingerprints(ctx context.Context, cfg controlplane.Config) ([]Pin, error) {
 			byBackend[server] = append(byBackend[server], b)
 		}
 	}
+	rc, rerr := defaultRunnerClient(applied)
+	if rerr == nil && rc != nil {
+		defer func() { _ = rc.Close() }()
+		status, _ := rc.Status(ctx)
+		missing := false
+		var workloads []broker.RunnerWorkload
+		for _, name := range slices.Sorted(maps.Keys(byBackend)) {
+			u := applied.Upstreams[name]
+			if u.Transport == broker.TransportStdio && u.Container != nil {
+				if _, running := status[name]; !running {
+					missing = true
+				}
+				w := broker.RunnerWorkload{
+					Name:         name,
+					Image:        u.Container.Image,
+					PinnedDigest: u.PinnedDigest,
+					Args:         u.Container.Args,
+					Network:      u.Container.Network,
+					MemoryMB:     u.Container.MemoryMB,
+					CPUs:         u.Container.CPUs,
+					PidsLimit:    u.Container.PidsLimit,
+					Port:         u.Container.Port,
+					Path:         u.Container.Path,
+					Env:          u.Container.Env,
+				}
+				w.SpecHash = hashWorkloadSpec(w)
+				workloads = append(workloads, w)
+			}
+		}
+		if missing && len(workloads) > 0 {
+			_ = rc.Reconcile(ctx, 0, workloads)
+		}
+	}
 	var pins []Pin
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(byBackend)) {
-		source := connector.NewMCP(upstreamSettings(applied.Upstreams[name]))
+		source := newRunnerAwareMCP(applied, name, applied.Upstreams[name], rc)
 		source.SchemaPins = map[string]string{}
 		for _, b := range byBackend[name] {
 			source.SchemaPins[b.DownstreamID] = "unpinned"
@@ -85,10 +118,40 @@ func rulesByUpstream(rules []controlplane.Rule) map[string][]controlplane.Rule {
 	return out
 }
 
+// newRunnerAwareMCP builds a short-lived connector for CLI commands (check, pin, dev).
+func newRunnerAwareMCP(cfg controlplane.Config, name string, settings controlplane.Upstream, rc broker.RunnerClient) *connector.MCP {
+	u := upstreamSettings(settings)
+	var tok string
+	if settings.Transport == broker.TransportStdio && rc != nil {
+		u.Endpoint = rc.Endpoint() + "/mcp/" + name
+		u.AllowPrivateNetwork = true
+		if cfg.Runtime != nil && cfg.Runtime.TLS != nil {
+			u.TLS = &connector.TLS{CAFile: cfg.Runtime.TLS.CAFile, CertFile: cfg.Runtime.TLS.CertFile, KeyFile: cfg.Runtime.TLS.KeyFile}
+		} else if cfg.TLS != nil && strings.HasPrefix(u.Endpoint, "https://") {
+			u.TLS = &connector.TLS{CAFile: cfg.TLS.CAFile, CertFile: cfg.TLS.CertFile, KeyFile: cfg.TLS.KeyFile}
+		}
+		if t := rc.Token(); t != "" {
+			u.StoreSecret = "runner"
+			tok = t
+		}
+	}
+	source := connector.NewMCP(u)
+	if tok != "" {
+		source.Secrets = staticSecretProvider(tok)
+	}
+	return source
+}
+
 // discoverUpstream starts a short-lived connection to one downstream and
 // returns the fingerprinted descriptors its rules match.
-func discoverUpstream(ctx context.Context, settings controlplane.Upstream, rules []controlplane.Rule) ([]controlplane.ReviewedTool, error) {
-	source := connector.NewMCP(upstreamSettings(settings))
+func discoverUpstream(ctx context.Context, cfg controlplane.Config, name string, settings controlplane.Upstream, rules []controlplane.Rule, rc broker.RunnerClient) ([]controlplane.ReviewedTool, error) {
+	if settings.Transport == broker.TransportStdio && settings.Container != nil && rc == nil {
+		if c, rerr := defaultRunnerClient(cfg); rerr == nil && c != nil {
+			rc = c
+			defer func() { _ = rc.Close() }()
+		}
+	}
+	source := newRunnerAwareMCP(cfg, name, settings, rc)
 	start, cancel := context.WithTimeout(ctx, startupTimeout)
 	descriptors, err := func() ([]broker.Descriptor, error) {
 		if err := source.Start(start); err != nil {

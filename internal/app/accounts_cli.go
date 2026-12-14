@@ -28,7 +28,7 @@ const (
 // recovery action needs the TOTP encryption key: a password reset writes a
 // bcrypt hash and a TOTP reset clears the key.
 func OpenAccounts(ctx context.Context, cfg controlplane.Config) (*accounts.Store, func() error, error) {
-	if cfg.Storage.Mode == controlplane.StorageMemory {
+	if !cfg.Storage.Durable() {
 		return nil, nil, errors.New("memory storage keeps no accounts: nothing to recover")
 	}
 	db, err := OpenDB(ctx, cfg.Storage)

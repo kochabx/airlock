@@ -57,7 +57,7 @@ var (
 	ErrSetupDone         = errors.New("airlock is already initialized")
 	ErrAccountInvalid    = errors.New("invalid account data")
 	ErrTOTPEnrolled      = errors.New("TOTP is already enrolled")
-	ErrTOTPUnavailable   = errors.New("TOTP enrollment requires approval.encryptionKey")
+	ErrTOTPUnavailable   = errors.New("TOTP enrollment requires secretKey")
 	ErrAccountSource     = errors.New("a local user with this name exists")
 	ErrAPITokenInvalid   = errors.New("API token invalid, expired or revoked")
 	ErrAccountValueInUse = errors.New("value is already used by another user")

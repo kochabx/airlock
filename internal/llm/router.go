@@ -53,6 +53,10 @@ func NewRouter(cfg Config) (*Router, error) {
 		if cooldown <= 0 {
 			cooldown = 30
 		}
+		halfOpen := pc.HalfOpenMaxCalls
+		if halfOpen <= 0 {
+			halfOpen = 1
+		}
 		providers[name] = &providerState{
 			name:    name,
 			cfg:     pc,
@@ -63,7 +67,7 @@ func NewRouter(cfg Config) (*Router, error) {
 			breaker: broker.NewBreaker(broker.BreakerSettings{
 				FailureThreshold: maxFail,
 				OpenSeconds:      cooldown,
-				HalfOpenMaxCalls: 1,
+				HalfOpenMaxCalls: halfOpen,
 			}),
 		}
 	}

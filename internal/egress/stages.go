@@ -39,9 +39,11 @@ func keyPlaceholder(key string) string {
 	return redactedSecret
 }
 
+var redactedPlaceholder = regexp.MustCompile(`^\[redacted:[a-z0-9_]+\]$`)
+
 func isRedacted(v any) bool {
 	s, ok := v.(string)
-	return ok && strings.HasPrefix(s, redactedPrefix) && strings.HasSuffix(s, "]")
+	return ok && redactedPlaceholder.MatchString(s)
 }
 
 // sensitiveKeys are field-name fragments whose values are always withheld.
@@ -115,10 +117,14 @@ func (s *scrubber) value(v any) any {
 		}
 		for key, item := range v {
 			if sensitiveKey(key, s.fields) {
-				if !isRedacted(item) {
-					v[key] = keyPlaceholder(key)
-					s.count++
+				if isRedacted(item) {
+					if str, ok := item.(string); ok {
+						v[key] = sanitize(str)
+					}
+					continue
 				}
+				v[key] = keyPlaceholder(key)
+				s.count++
 				continue
 			}
 			v[key] = s.value(item)
@@ -237,7 +243,7 @@ func (s *scrubber) text(value string) string {
 		if r.minLevel > s.level || (r.pre != nil && !r.pre(value, f.lower())) {
 			return
 		}
-		replaced := replaceMatches(value, r.findAllFolded(f), r.pattern.NumSubexp(), func(groups []string) string {
+		replaced := replaceMatches(value, r.findAllFolded(f), r.pattern.NumSubexp(), func(groups []string, loc []int) string {
 			match := groups[0]
 			if r.validate != nil && !r.validate(match) {
 				return match
@@ -246,6 +252,9 @@ func (s *scrubber) text(value string) string {
 				return s.pseudonyms.replace(r.entity, match)
 			}
 			s.count++
+			if r.replace != "" {
+				return string(r.pattern.ExpandString(nil, r.replace, value, loc))
+			}
 			if r.keep > 0 && len(groups) > r.keep {
 				suffix := ""
 				if r.name == "dsn_password" {
@@ -260,19 +269,19 @@ func (s *scrubber) text(value string) string {
 			f.reset(value)
 		}
 	}
-	for i := range rules {
-		apply(&rules[i])
-	}
 	extra := s.tuning.extra()
 	for i := range extra {
 		apply(&extra[i])
+	}
+	for i := range rules {
+		apply(&rules[i])
 	}
 	threshold := 4.2
 	if s.level >= levelMaximum {
 		threshold = 3.5
 	}
 	return replaceSubmatches(assignment, value, func(groups []string) string {
-		if strings.Contains(groups[2], redactedPrefix) || entropy(groups[2]) < threshold ||
+		if redactedPlaceholder.MatchString(strings.TrimSpace(groups[2])) || entropy(groups[2]) < threshold ||
 			s.tuning.allowed(assignmentKey(groups[1])) {
 			return groups[0]
 		}
@@ -285,11 +294,13 @@ func (s *scrubber) text(value string) string {
 // finding matches and their groups in one pass. Unmatched groups are "".
 // It returns s itself when nothing matched.
 func replaceSubmatches(re *regexp.Regexp, s string, replace func(groups []string) string) string {
-	return replaceMatches(s, re.FindAllStringSubmatchIndex(s, -1), re.NumSubexp(), replace)
+	return replaceMatches(s, re.FindAllStringSubmatchIndex(s, -1), re.NumSubexp(), func(groups []string, _ []int) string {
+		return replace(groups)
+	})
 }
 
 // replaceMatches replaces the given submatch offsets of s.
-func replaceMatches(s string, matches [][]int, subexps int, replace func(groups []string) string) string {
+func replaceMatches(s string, matches [][]int, subexps int, replace func(groups []string, loc []int) string) string {
 	if len(matches) == 0 {
 		return s
 	}
@@ -305,7 +316,7 @@ func replaceMatches(s string, matches [][]int, subexps int, replace func(groups 
 			}
 		}
 		b.WriteString(s[last:m[0]])
-		b.WriteString(replace(groups))
+		b.WriteString(replace(groups, m))
 		last = m[1]
 	}
 	b.WriteString(s[last:])

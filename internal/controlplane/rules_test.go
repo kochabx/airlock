@@ -79,8 +79,8 @@ func TestLoadKeepsRulesForTheGateway(t *testing.T) {
 		t.Fatalf("expanded %v", got)
 	}
 	write("airlock.yaml", "stdio: {principal: p, agent: a}\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\nexportsLockFile: x.yaml\naudit: {stderr: true}\n")
-	if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil || !strings.Contains(err.Error(), "exportsLockFile was removed") {
-		t.Fatalf("removed exportsLockFile not explained: %v", err)
+	if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil {
+		t.Fatal("unknown exportsLockFile should be rejected")
 	}
 }
 
@@ -91,22 +91,20 @@ func TestDefaultStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Storage.Mode != StorageSQLite || cfg.Storage.Path != filepath.Join(os.Getenv("XDG_STATE_HOME"), "airlock", "airlock.db") {
-		t.Fatalf("default storage: %q %q", cfg.Storage.Mode, cfg.Storage.Path)
+	if !cfg.Storage.IsSQLite() || cfg.Storage.Path != filepath.Join(os.Getenv("XDG_STATE_HOME"), "airlock", "airlock.db") {
+		t.Fatalf("default storage: %q %q", cfg.Storage.ModeName(), cfg.Storage.Path)
 	}
 	const base = "stdio: {principal: p, agent: a}\nenvironment: staging\naudit: {stderr: true}\n"
 	t.Setenv("AIRLOCK_TEST_DSN", "postgres://db/airlock")
 	for extra, want := range map[string]string{
-		"storage: {redis: {address: 'r:6379'}}\n":                                                                     "mode: postgres",
-		"storage: {mode: postgres, redis: {address: 'r:6379'}}\n":                                                     "postgres.dsn",
-		"storage: {mode: postgres, postgres: {dsn: '${AIRLOCK_TEST_DSN}'}}\n":                                         "storage.redis",
-		"storage: {mode: postgres, path: x.db, postgres: {dsn: '${AIRLOCK_TEST_DSN}'}, redis: {address: 'r:6379'}}\n": "storage.path",
-		"storage: {mode: local}\n":                                                                                    "Mode",
-		"storage: {mode: shared}\n":                                                                                   "Mode",
-		"approval: {store: sqlite}\n":                                                                                 "storage.mode",
-		"redis: {address: 'r:6379'}\n":                                                                                "storage.redis",
-		"":                                                                                                            "",
-		"storage: {mode: postgres, postgres: {dsn: '${AIRLOCK_TEST_DSN}'}, redis: {address: 'r:6379'}}\n": "",
+		"storage: {redis: {address: 'r:6379'}}\n":                                                     "storage.postgres",
+		"storage: {postgres: {dsn: '${AIRLOCK_TEST_DSN}'}}\n":                                         "storage.redis",
+		"storage: {path: x.db, postgres: {dsn: '${AIRLOCK_TEST_DSN}'}, redis: {address: 'r:6379'}}\n": "storage.path",
+		"storage: {memory: true, path: x.db}\n":                                                       "storage.memory",
+		"approval: {store: sqlite}\n":                                                                 "unknown object member name",
+		"redis: {address: 'r:6379'}\n":                                                                "unknown object member name",
+		"":                                                                                            "",
+		"storage: {postgres: {dsn: '${AIRLOCK_TEST_DSN}'}, redis: {address: 'r:6379'}}\n": "",
 	} {
 		dir = writeFiles(t, map[string]string{"airlock.yaml": base + extra + upstreamsFile + exportsFile})
 		_, err = Load(filepath.Join(dir, "airlock.yaml"))

@@ -72,8 +72,11 @@ func (s *MCP) dial(ctx context.Context) (*mcp.ClientSession, error) {
 		case <-timer.C:
 		}
 	}
-	transport, err := s.transport()
+	tr, err := s.transport(ctx)
 	if err != nil {
+		s.mu.Lock()
+		s.recordFailureLocked(err)
+		s.mu.Unlock()
 		return nil, err
 	}
 	// A tools/list_changed notification invalidates the last pin check at once.
@@ -90,17 +93,17 @@ func (s *MCP) dial(ctx context.Context) (*mcp.ClientSession, error) {
 		ToolListChangedHandler: s.toolsChanged,
 	})
 	var httpClient *http.Client
-	if remote, ok := transport.(*mcp.StreamableClientTransport); ok {
+	if remote, ok := tr.(*mcp.StreamableClientTransport); ok {
 		httpClient = remote.HTTPClient
 	}
-	session, err := client.Connect(ctx, transport, nil)
+	session, err := client.Connect(ctx, tr, nil)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err != nil {
 		if httpClient != nil {
 			httpClient.CloseIdleConnections()
 		}
-		s.delay()
+		s.recordFailureLocked(err)
 		return nil, err
 	}
 	if s.stopped {
@@ -108,6 +111,9 @@ func (s *MCP) dial(ctx context.Context) (*mcp.ClientSession, error) {
 		return nil, errors.New("backend stopped")
 	}
 	s.session, s.httpClient = session, httpClient
+	s.failures = 0
+	s.nextStart = time.Time{}
+	s.setPhase("ready", 100, "")
 	if s.connected {
 		// A rebuilt session usually means the server restarted, perhaps
 		// upgraded: check its tools at once.
@@ -120,9 +126,6 @@ func (s *MCP) dial(ctx context.Context) (*mcp.ClientSession, error) {
 			_ = session.Wait()
 			s.invalidate(session, errors.New("session closed"))
 		}()
-	}
-	if local, ok := transport.(*mcp.CommandTransport); ok {
-		s.process = local.Command.Process
 	}
 	return session, nil
 }
@@ -186,7 +189,44 @@ func (s *MCP) scan(ctx context.Context) error {
 
 func (s *MCP) delay() {
 	s.failures = min(s.failures+1, 6)
-	s.nextStart = time.Now().Add(backoffBase << (s.failures - 1))
+	wait := backoffBase << (s.failures - 1)
+	if s.Settings.Transport == broker.TransportStdio {
+		wait = min(time.Second<<(s.failures-1), 60*time.Second)
+	}
+	s.nextStart = time.Now().Add(wait)
+}
+
+func (s *MCP) recordFailureLocked(err error) {
+	s.delay()
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	s.state.Phase = "backoff"
+	s.state.ConsecutiveFailures = s.failures
+	s.state.NextRetryAt = s.nextStart
+	if err != nil {
+		s.state.LastError = err.Error()
+	}
+}
+
+func (s *MCP) setPhase(phase string, progress int, errMsg string) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	s.state.Phase = phase
+	s.state.PullProgress = progress
+	if errMsg != "" {
+		s.state.LastError = errMsg
+	} else if phase == "ready" {
+		s.state.LastError = ""
+		s.state.ConsecutiveFailures = 0
+		s.state.NextRetryAt = time.Time{}
+	}
+}
+
+// RuntimeState returns the current container/connection lifecycle state.
+func (s *MCP) RuntimeState() broker.UpstreamRuntimeState {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	return s.state
 }
 
 func (s *MCP) Stop() error {
@@ -201,14 +241,11 @@ func (s *MCP) Stop() error {
 	s.stopped = true
 
 	defer s.closeIdle()
-	if s.session == nil {
-		return nil
+	var err error
+	if s.session != nil {
+		err = s.session.Close()
+		s.session = nil
 	}
-	err := s.session.Close()
-	if capture := s.stderr.Load(); capture != nil {
-		capture.Flush()
-	}
-	s.session = nil
 	return err
 }
 
@@ -227,14 +264,11 @@ func (s *MCP) Health(ctx context.Context) error {
 // broken reports whether an error means the shared session is unusable. A
 // JSON-RPC error is the downstream answering, and a timed-out HTTP request
 // affects only that request; neither may tear down other callers' session.
-// A stdio child that stops answering within the deadline is killed.
 func (s *MCP) broken(err error) bool {
 	var answered *jsonrpc.Error
 	switch {
-	case errors.As(err, &answered), errors.Is(err, context.Canceled):
+	case errors.As(err, &answered), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return false
-	case errors.Is(err, context.DeadlineExceeded):
-		return !s.remote()
 	}
 	return true
 }
@@ -260,17 +294,10 @@ func (s *MCP) invalidate(session *mcp.ClientSession, err error) {
 	if s.session != session {
 		return
 	}
-	if errors.Is(err, context.DeadlineExceeded) && s.process != nil {
-		_ = killGroup(s.process)
-	}
 	_ = session.Close()
-	if capture := s.stderr.Load(); capture != nil {
-		capture.Flush()
-	}
+	s.recordFailureLocked(err)
 	s.session = nil
-	s.process = nil
 	s.closeIdle()
-	s.delay()
 	if !s.stopped && s.Discover != nil {
 		s.Rescan()
 	}

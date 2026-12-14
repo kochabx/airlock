@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,6 +23,7 @@ import (
 	"github.com/kochabx/airlock/internal/ingress"
 	"github.com/kochabx/airlock/internal/plugin"
 	"github.com/kochabx/airlock/internal/policy"
+	"github.com/kochabx/airlock/internal/runner"
 	"github.com/kochabx/airlock/internal/secrets"
 	"github.com/kochabx/airlock/internal/storage/accounts"
 	"github.com/kochabx/airlock/internal/storage/auditstore"
@@ -77,7 +80,8 @@ type Gateway struct {
 	pendingDirty atomic.Uint32
 	pendingWake  chan struct{}
 
-	cfg controlplane.Config
+	cfg          controlplane.Config
+	staticCfgPtr atomic.Pointer[controlplane.Config]
 	// store is the opened storage backend.
 	store *Stores
 	// Audit receives events raised outside the call pipeline (console
@@ -123,6 +127,57 @@ type Gateway struct {
 	draining  map[uint64]func()
 	drainSeq  uint64
 	alerts    atomic.Value // audit.Sink for alerts raised outside a call
+
+	runner        broker.RunnerClient
+	upstreamsRev  atomic.Value
+	governanceRev atomic.Value
+	dynNotifier   dynamicNotifier
+	notifyClient  *http.Client
+}
+
+func (gw *Gateway) currentUpstreamsRev() string {
+	v, _ := gw.upstreamsRev.Load().(string)
+	return v
+}
+
+func (gw *Gateway) currentGovernanceRev() string {
+	v, _ := gw.governanceRev.Load().(string)
+	return v
+}
+
+func (gw *Gateway) currentStaticCfg() controlplane.Config {
+	if p := gw.staticCfgPtr.Load(); p != nil {
+		return *p
+	}
+	return gw.cfg
+}
+
+var defaultRunnerClient = func(cfg controlplane.Config) (broker.RunnerClient, error) {
+	if cfg.Runtime == nil || cfg.Runtime.Endpoint == "" {
+		return nil, nil
+	}
+	var tok string
+	if !cfg.Runtime.Token.IsZero() {
+		var err error
+		tok, err = cfg.Runtime.Token.Reveal()
+		if err != nil {
+			return nil, fmt.Errorf("runtime.token: %w", err)
+		}
+	}
+	opts := runner.ClientOptions{
+		Endpoint: cfg.Runtime.Endpoint,
+		Token:    tok,
+	}
+	tlsCfg := cfg.Runtime.TLS
+	if tlsCfg == nil && strings.HasPrefix(cfg.Runtime.Endpoint, "https://") {
+		tlsCfg = cfg.TLS
+	}
+	if tlsCfg != nil {
+		opts.CAFile = tlsCfg.CAFile
+		opts.CertFile = tlsCfg.CertFile
+		opts.KeyFile = tlsCfg.KeyFile
+	}
+	return runner.NewClient(opts)
 }
 
 // rt returns the live runtime.
@@ -135,6 +190,8 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 		cfg: cfg, logger: logger,
 		Principal: broker.Principal{Subject: cfg.Stdio.Principal, Agent: cfg.Stdio.Agent, Environment: cfg.Environment},
 	}
+	staticInit := cfg
+	gw.staticCfgPtr.Store(&staticInit)
 	gw.alerts.Store(alertSink{sink})
 	// gw is a local, not the named result, so `return nil, err` cannot hide
 	// it from this cleanup: a failed startup stops everything it started.
@@ -146,6 +203,17 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	if err := gw.openStorage(ctx, cfg); err != nil {
 		return nil, err
 	}
+	var upRev, govRev string
+	if gw.store != nil && gw.store.Upstreams != nil {
+		if cfg, upRev, err = gw.applyUpstreamOverlay(ctx, cfg); err != nil {
+			return nil, err
+		}
+	}
+	if gw.store != nil && gw.store.Governance != nil {
+		if cfg, govRev, err = gw.applyGovernanceOverlay(ctx, cfg); err != nil {
+			return nil, err
+		}
+	}
 	// Rules expand from the approved descriptors before plugins apply and
 	// the first runtime is built.
 	revision, err := gw.setupExportLocks(ctx, &cfg)
@@ -153,6 +221,16 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 		return nil, err
 	}
 	gw.cfg = cfg
+	if err := gw.setupSecrets(); err != nil {
+		return nil, err
+	}
+	if gw.runner == nil {
+		rc, rerr := defaultRunnerClient(cfg)
+		if rerr != nil {
+			return nil, rerr
+		}
+		gw.runner = rc
+	}
 	applied, plugins, err := ApplyPlugins(cfg)
 	if err != nil {
 		return nil, err
@@ -164,12 +242,14 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	}
 	served := cfg
 	initial.config, initial.revision = &served, revision
+	initial.upstreamsRev, initial.governanceRev = upRev, govRev
 	gw.Plane = controlplane.New(
 		&controlplane.Snapshot[*runtime]{Value: initial, Version: initial.catalog.Version(), Loaded: time.Now()},
 	)
 	gw.Plane.Logger = logger
 	gw.Plane.Build = gw.rebuild
 	gw.Plane.OnDiscard = func(s *controlplane.Snapshot[*runtime]) { gw.discard(s.Value) }
+	gw.activate(initial)
 	gw.published(initial)
 
 	if err := gw.setupPolicy(ctx, plugins); err != nil {
@@ -181,9 +261,6 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	gw.AuditLog = gw.store.Audit
 	sink = audit.Sinks{sink, gw.AuditLog}
 	gw.alerts.Store(alertSink{sink})
-	if err := gw.setupSecrets(); err != nil {
-		return nil, err
-	}
 	sink, postCall, err := gw.startHooks(ctx, sink)
 	if err != nil {
 		return nil, err
@@ -227,7 +304,12 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 // setupSecrets wires the secret broker: env, exec, OAuth and Vault sources.
 func (gw *Gateway) setupSecrets() (err error) {
 	cfg := gw.cfg
-	gw.Secrets = &secrets.Broker{Env: cfg.Secrets.Env, Exec: cfg.Secrets.Exec, Reserved: cfg.SecretEnvNames()}
+	gw.Secrets = &secrets.Broker{
+		Env:      cfg.Secrets.Env,
+		Exec:     cfg.Secrets.Exec,
+		Store:    gw.storeSecretProvider(),
+		Reserved: cfg.SecretEnvNames(),
+	}
 	if gw.Secrets.OAuth, err = oauthCredentials(cfg.Secrets.OAuth, controlplane.SecretString.Reveal); err != nil {
 		return err
 	}
@@ -236,7 +318,11 @@ func (gw *Gateway) setupSecrets() (err error) {
 		if err != nil {
 			return err
 		}
-		if gw.Secrets.Vault, err = secrets.NewVault(v.Address, token, v.CAFile); err != nil {
+		var caFile string
+		if v.TLS != nil {
+			caFile = v.TLS.CAFile
+		}
+		if gw.Secrets.Vault, err = secrets.NewVault(v.Address, token, caFile); err != nil {
 			return err
 		}
 	}
@@ -282,8 +368,6 @@ func (gw *Gateway) buildPipeline(cfg controlplane.Config, sink audit.Sink) error
 	if err != nil {
 		return err
 	}
-	limiter := gw.store.Limiter
-	view := func(ctx context.Context) exports.View { return gw.callRuntime(ctx).catalog }
 	middlewares := []broker.Middleware{gw.pinRuntime, audit.TelemetryMiddleware(calls)}
 	if fr := cfg.Audit.FlightRecorder; fr != nil {
 		recorder, err := audit.StartFlightRecorder(fr.Directory, time.Duration(fr.LatencyMS)*time.Millisecond, logger)
@@ -293,10 +377,18 @@ func (gw *Gateway) buildPipeline(cfg controlplane.Config, sink audit.Sink) error
 		gw.stops = append(gw.stops, recorder.Stop)
 		middlewares = append(middlewares, recorder.Middleware())
 	}
+	gw.authorize = gw.buildReadAuthorizationPipeline(cfg)
+	gw.metaGuard = gw.buildMetaToolPipeline()
+	gw.Pipeline = gw.buildCallPipeline(cfg, sink, middlewares, forensics)
+	return nil
+}
+
+func (gw *Gateway) buildReadAuthorizationPipeline(cfg controlplane.Config) *broker.Pipeline {
+	view := func(ctx context.Context) exports.View { return gw.callRuntime(ctx).catalog }
 	// AuthorizeRead re-checks a read against the live catalog, policy and
 	// access windows without running it: no audit record, loop count,
 	// history entry, egress or post-call hook.
-	gw.authorize = broker.NewPipeline(
+	return broker.NewPipeline(
 		func(context.Context, *broker.Call) (*broker.Result, error) { return &broker.Result{}, nil },
 		gw.pinRuntime,
 		exports.Middleware(view),
@@ -307,17 +399,29 @@ func (gw *Gateway) buildPipeline(cfg controlplane.Config, sink audit.Sink) error
 		gw.bindServiceTarget,
 		approval.JIT(gw.Grants, cfg.Approval.AlwaysReviewSubjects),
 	)
+}
+
+func (gw *Gateway) buildMetaToolPipeline() *broker.Pipeline {
 	// Meta tools (search, access requests, artifact reads) never reach a
 	// downstream but still spend the caller's quotas and session budget.
-	gw.metaGuard = broker.NewPipeline(
+	return broker.NewPipeline(
 		func(context.Context, *broker.Call) (*broker.Result, error) { return &broker.Result{}, nil },
 		gw.pinRuntime,
 		gw.perRuntime(func(c *callControls) broker.Middleware { return c.quota }),
 		gw.perRuntime(func(c *callControls) broker.Middleware { return c.loop }),
 	)
-	gw.Pipeline = broker.NewPipeline(gw.terminal, append(
+}
+
+func (gw *Gateway) buildCallPipeline(
+	cfg controlplane.Config,
+	sink audit.Sink,
+	middlewares []broker.Middleware,
+	forensics *audit.Forensics,
+) *broker.Pipeline {
+	view := func(ctx context.Context) exports.View { return gw.callRuntime(ctx).catalog }
+	return broker.NewPipeline(gw.terminal, append(
 		middlewares,
-		audit.Middleware(sink, cfg.Audit.Failure, logger),
+		audit.Middleware(sink, cfg.Audit.Failure, gw.logger),
 		// Coarse quotas run before any parsing, policy or database work, so a
 		// flood of requests cannot amplify into AST, OPA or plan-store load.
 		gw.perRuntime(func(c *callControls) broker.Middleware { return c.quota }),
@@ -329,7 +433,7 @@ func (gw *Gateway) buildPipeline(cfg controlplane.Config, sink audit.Sink) error
 		exports.Middleware(view),
 		broker.ReadOnlyExecutionGuard,
 		// Per-tool quotas need the resolved binding.
-		connector.QuotaMiddleware(limiter, connector.Quotas{PerTool: gw.toolRate}),
+		connector.QuotaMiddleware(gw.store.Limiter, connector.Quotas{PerTool: gw.toolRate}),
 		gw.perRuntime(func(c *callControls) broker.Middleware { return c.canonical }),
 		// Policy sees the session's recent calls (input.facts.history), so
 		// it can stop toxic flows such as a write after a secret was read.
@@ -339,14 +443,13 @@ func (gw *Gateway) buildPipeline(cfg controlplane.Config, sink audit.Sink) error
 		// An active access window waives single approvals and forces forensics.
 		approval.JIT(gw.Grants, cfg.Approval.AlwaysReviewSubjects),
 		audit.ForensicsMiddleware(forensics),
-		approval.Gate(gw.Plans, audit.Intent(sink), gw.dryRun, cfg.Approval.ReviewURL, gw.logger, gw.autoExecutes),
+		approval.Gate(gw.Plans, audit.Intent(sink), gw.dryRun, cfg.ReviewURL(), gw.logger, gw.autoExecutes),
 		gw.perRuntime(func(c *callControls) broker.Middleware { return c.egressMW }),
 		// Identical in-flight reads share one downstream request; with
 		// cacheSeconds the raw result is reused. Egress still runs per call.
 		gw.cacheReads,
 		connector.ResilienceMiddleware(gw.callControl),
 	)...)
-	return nil
 }
 
 // Ready reports whether a configuration is serving and the stores answer.
@@ -394,6 +497,10 @@ func (gw *Gateway) Close() error {
 	for _, c := range gw.closers {
 		errs = append(errs, c.Close())
 	}
+	if gw.runner != nil {
+		errs = append(errs, gw.runner.Close())
+		gw.runner = nil
+	}
 	gw.hooks, gw.closers, gw.stops = nil, nil, nil
 	return errors.Join(errs...)
 }
@@ -408,10 +515,14 @@ func (gw *Gateway) Server(logger *slog.Logger) *ingress.Server {
 		hasWrites,
 		logger,
 	)
-	if d := gw.cfg.Agent.Discovery; d.Search() {
+	cfg := gw.cfg
+	if rt := gw.rt(); rt != nil && rt.config != nil {
+		cfg = *rt.config
+	}
+	if d := cfg.Agent.Discovery; d.Search() {
 		s.Search = &ingress.ToolSearch{AlwaysList: d.AlwaysList, MaxResults: d.MaxResults}
 	}
-	gw.configureOptimization(s, &gw.cfg)
+	gw.configureOptimization(s, &cfg)
 	s.ArtifactAuthorize = gw.AuthorizeRead
 	s.MetaGuard = func(ctx context.Context, call *broker.Call) error {
 		_, err := gw.metaGuard.Execute(ctx, call)
@@ -473,7 +584,11 @@ func oauthCredentials(
 ) (map[string]*secrets.OAuth, error) {
 	out := map[string]*secrets.OAuth{}
 	for name, o := range configured {
-		client, err := secrets.NewOAuthClient(o.CAFile)
+		var caFile string
+		if o.TLS != nil {
+			caFile = o.TLS.CAFile
+		}
+		client, err := secrets.NewOAuthClient(caFile)
 		if err != nil {
 			return nil, fmt.Errorf("secrets.oauth.%s: %w", name, err)
 		}

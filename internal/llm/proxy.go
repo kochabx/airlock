@@ -3,13 +3,11 @@ package llm
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -130,10 +128,7 @@ func (p *Proxy) handleCompletion(w http.ResponseWriter, r *http.Request, princip
 		return
 	}
 
-	traceID := strings.TrimSpace(r.Header.Get(broker.HeaderTraceID))
-	if traceID == "" {
-		traceID = randomTraceID()
-	}
+	traceID := broker.SanitizeTraceID(r.Header.Get(broker.HeaderTraceID))
 	deny := func(status int, code, outcome, reason, message string) {
 		p.recordAudit(r.Context(), llmAuditEntry{
 			principal: principal, model: modelAlias, traceID: traceID,
@@ -191,38 +186,14 @@ func (p *Proxy) handleCompletion(w http.ResponseWriter, r *http.Request, princip
 		return
 	}
 
-	// Scrub request payload once before dispatching (using the primary compliant
-	// target's obligations or proxy defaults).
-	primaryDec := compliant[0].decision
-	scrubOpts := p.scrubOptionsFor(primaryDec, principal)
-
-	reqRedactions := 0
-	if p.Scrub != nil {
-		var blocked bool
-		reqRedactions, blocked, err = p.scrubRequestPayload(r.Context(), scrubOpts, payload)
-		if err != nil {
-			writeErr(w, http.StatusBadGateway, "egress_error", "request governance failed")
-			return
-		}
-		if blocked {
-			p.recordAudit(r.Context(), llmAuditEntry{
-				principal: principal, model: modelAlias, traceID: traceID,
-				decision: primaryDec.Kind, outcome: broker.OutcomeInjectionWithheld,
-				reason: "prompt_injection_input", redactions: reqRedactions,
-			})
-			writeErr(w, http.StatusForbidden, "prompt_injection", "request withheld: prompt injection detected")
-			return
-		}
-	}
-
 	streamRequested, _ := payload["stream"].(bool)
 	start := time.Now()
 	lastReason, lastProvider := "no_healthy_provider", ""
-	lastStatus, lastDecision := http.StatusBadGateway, primaryDec.Kind
+	lastStatus, lastDecision := http.StatusBadGateway, compliant[0].decision.Kind
 	for _, att := range compliant {
 		if p.attempt(w, r, att, attemptInput{
 			modelAlias: modelAlias, traceID: traceID, principal: principal, payload: payload,
-			scrubOpts: scrubOpts, reqRedactions: reqRedactions, start: start, stream: streamRequested,
+			start: start, stream: streamRequested,
 		}, &lastReason, &lastStatus) {
 			return
 		}
@@ -233,7 +204,7 @@ func (p *Proxy) handleCompletion(w http.ResponseWriter, r *http.Request, princip
 	p.recordAudit(r.Context(), llmAuditEntry{
 		principal: principal, model: modelAlias, provider: lastProvider, traceID: traceID,
 		decision: lastDecision, outcome: broker.OutcomeDownstreamError,
-		reason: lastReason, ms: time.Since(start).Milliseconds(), redactions: reqRedactions,
+		reason: lastReason, ms: time.Since(start).Milliseconds(),
 	})
 	if lastReason == "circuit_open" {
 		writeErr(w, http.StatusServiceUnavailable, broker.OutcomeCircuitOpen, "all LLM providers unavailable")
@@ -267,7 +238,26 @@ func (p *Proxy) attempt(
 		defer func() { prov.breaker.Done(ticket, health) }()
 	}
 
-	payload := maps.Clone(in.payload)
+	payload := deepClone(in.payload).(map[string]any)
+	in.scrubOpts = p.scrubOptionsFor(att.decision, in.principal)
+	if p.Scrub != nil {
+		var blocked bool
+		var err error
+		in.reqRedactions, blocked, err = p.scrubRequestPayload(r.Context(), in.scrubOpts, payload)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, "egress_error", "request governance failed")
+			return true
+		}
+		if blocked {
+			p.recordAudit(r.Context(), llmAuditEntry{
+				principal: in.principal, model: in.modelAlias, provider: att.provider.name, traceID: in.traceID,
+				decision: att.decision.Kind, outcome: broker.OutcomeInjectionWithheld,
+				reason: "prompt_injection_input", redactions: in.reqRedactions,
+			})
+			writeErr(w, http.StatusForbidden, "prompt_injection", "request withheld: prompt injection detected")
+			return true
+		}
+	}
 	payload["model"] = att.target.Model
 	reqBytes, err := json.Marshal(payload)
 	if err != nil {
@@ -308,6 +298,11 @@ func (p *Proxy) attempt(
 
 	resp, err := att.provider.client.Do(downReq)
 	if err != nil {
+		if errors.Is(r.Context().Err(), context.Canceled) {
+			health = broker.CallNeutral
+			*lastReason, *lastStatus = "client_canceled", http.StatusBadGateway
+			return true
+		}
 		health = broker.CallFailed
 		*lastReason, *lastStatus = "provider_unreachable", http.StatusBadGateway
 		return false
@@ -464,7 +459,7 @@ func (p *Proxy) handleStreamResponse(w http.ResponseWriter, r *http.Request, res
 		}
 	}
 	sum := forwardSSEStream(r.Context(), w, resp.Body, p.Scrub, in.scrubOpts, scrubDoc)
-	p.Quotas.RecordTokens(r.Context(), in.principal, sum.usage.TotalTokens)
+	p.Quotas.RecordTokens(context.WithoutCancel(r.Context()), in.principal, sum.usage.TotalTokens)
 	outcome := broker.OutcomeSuccess
 	reason := ""
 	switch {
@@ -598,7 +593,7 @@ func (p *Proxy) attachProviderAuth(
 
 func (p *Proxy) scrubRequestPayload(ctx context.Context, opts broker.TextScrubOptions, doc map[string]any) (int, bool, error) {
 	totalRed := 0
-	for _, field := range []string{"messages", "input", "system", "prompt"} {
+	for _, field := range []string{"messages", "input", "system", "prompt", "instructions", "tools", "functions"} {
 		v, exists := doc[field]
 		if !exists {
 			continue
@@ -739,12 +734,6 @@ func (p *Proxy) Close() {
 	for _, prov := range p.router.providers {
 		prov.client.CloseIdleConnections()
 	}
-}
-
-func randomTraceID() string {
-	var b [16]byte
-	_, _ = rand.Read(b[:])
-	return hex.EncodeToString(b[:])
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

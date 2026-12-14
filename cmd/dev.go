@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -94,15 +93,15 @@ func devUpstreams(httpSpecs, stdioSpecs []string) (map[string]controlplane.Upstr
 		if err := add(spec, func(line string) (controlplane.Upstream, error) {
 			fields := strings.Fields(line)
 			if len(fields) == 0 {
-				return controlplane.Upstream{}, errors.New("--stdio needs a command")
+				return controlplane.Upstream{}, errors.New("--stdio needs a container image")
 			}
-			// Resolve now: a typo fails here with a clear message instead of
-			// as an upstream that never starts.
-			command, err := exec.LookPath(fields[0])
-			if err != nil {
-				return controlplane.Upstream{}, fmt.Errorf("--stdio %q: %w", fields[0], err)
-			}
-			return controlplane.Upstream{Transport: "stdio", Command: command, Args: fields[1:]}, nil
+			return controlplane.Upstream{
+				Transport: "stdio",
+				Container: &controlplane.Container{
+					Image: fields[0],
+					Args:  fields[1:],
+				},
+			}, nil
 		}); err != nil {
 			return nil, err
 		}

@@ -41,7 +41,7 @@ func TestVisibleCommands(t *testing.T) {
 			names = append(names, c.Name())
 		}
 	}
-	if got := strings.Join(names, " "); got != "serve dev init check status exports policy approval audit account plugin" {
+	if got := strings.Join(names, " "); got != "serve runner stdio-bridge dev init check status exports policy approval audit account plugin" {
 		t.Errorf("commands: %s", got)
 	}
 }

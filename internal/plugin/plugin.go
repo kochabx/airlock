@@ -43,7 +43,7 @@ type PackTool struct {
 
 type Upstream struct {
 	Transport  string   `json:"transport"`
-	Command    string   `json:"command"`
+	Image      string   `json:"image"`
 	Args       []string `json:"args"`
 	Endpoint   string   `json:"endpoint"`
 	Credential string   `json:"credential"`
@@ -193,7 +193,7 @@ func loadManifest(root *os.Root, name string, grant *Grant, verify Verifier, dec
 	var aliases []string
 	switch out.Metadata.Kind {
 	case "Upstream":
-		aliases, err = checkUpstream(root, &out, require)
+		aliases, err = checkUpstream(&out, require)
 	case "Pack":
 		err = checkPack(root, &out, require)
 	case "Hook":
@@ -210,10 +210,9 @@ func loadManifest(root *os.Root, name string, grant *Grant, verify Verifier, dec
 
 // checkUpstream validates an Upstream plugin; its credential, if any, is
 // the one secret it may receive.
-func checkUpstream(root *os.Root, out *Loaded, require func(string) error) ([]string, error) {
+func checkUpstream(out *Loaded, require func(string) error) ([]string, error) {
 	spec := out.Spec
 	var aliases []string
-	var err error
 	if spec.Upstream == nil || spec.Hooks != nil || len(spec.Tools) > 0 || spec.Policy != "" ||
 		len(spec.Redact) > 0 {
 		return nil, errors.New("Upstream requires only spec.upstream")
@@ -222,9 +221,8 @@ func checkUpstream(root *os.Root, out *Loaded, require func(string) error) ([]st
 		return nil, err
 	}
 	if spec.Upstream.Transport == broker.TransportStdio {
-		spec.Upstream.Command, err = resolveCommand(root, spec.Upstream.Command)
-		if err != nil {
-			return nil, err
+		if strings.TrimSpace(spec.Upstream.Image) == "" {
+			return nil, errors.New("stdio upstream plugin requires image")
 		}
 	}
 	if err := validateUpstream(spec.Upstream); err != nil {

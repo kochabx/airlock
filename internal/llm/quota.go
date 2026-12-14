@@ -126,6 +126,11 @@ func (q *QuotaTracker) incrLocal(key string, delta int, ttl time.Duration) int64
 				delete(q.local, k)
 			}
 		}
+		if len(q.local) >= 8192 {
+			if _, exists := q.local[key]; !exists {
+				return int64(delta)
+			}
+		}
 	}
 	b := q.local[key]
 	if now.After(b.expires) {

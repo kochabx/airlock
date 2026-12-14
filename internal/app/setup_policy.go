@@ -104,7 +104,8 @@ func (gw *Gateway) setupPolicy(ctx context.Context, plugins []plugin.Loaded) err
 		Engine: gw.Policy, Tools: tools, Directory: gw.cfg.Policy.Directory,
 		BundleURL: gw.cfg.Policy.BundleURL, PublicKeyPEM: publicKey, MLDSAPublicKey: mldsaKey,
 		ShadowDir: gw.cfg.Policy.ShadowDir, DecodeData: controlplane.Decode,
-		Poll: time.Duration(gw.cfg.Policy.PollSeconds) * time.Second, Logger: gw.logger,
+		ExtraModules: gw.customPolicyModules,
+		Poll:         time.Duration(gw.cfg.Policy.PollSeconds) * time.Second, Logger: gw.logger,
 	}
 	gw.stops = append(gw.stops, gw.loader.Close)
 	return gw.loader.Load(ctx)

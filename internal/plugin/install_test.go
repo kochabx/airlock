@@ -16,7 +16,7 @@ metadata:
 spec:
   upstream:
     transport: stdio
-    command: ./bin/backend
+    image: ghcr.io/example/bundle:v1.0.0
     credential: PLUGIN_TOKEN
   requires: ["upstream", "secret:PLUGIN_TOKEN"]
 `
@@ -52,7 +52,7 @@ func TestInstallDirectoryPublishesWithoutCredentials(t *testing.T) {
 	}
 	t.Setenv("INSTALL_TEST_TOKEN", "fixture")
 	plugins, err = Discover(cfg, nil)
-	if err != nil || plugins[0].Spec.Upstream.Command != command {
+	if err != nil || plugins[0].Spec.Upstream.Image != "ghcr.io/example/bundle:v1.0.0" {
 		t.Fatalf("bundled executable did not resolve from installed directory: %v", err)
 	}
 	if _, err := Install(t.Context(), destination, source, nil, nil); err == nil {

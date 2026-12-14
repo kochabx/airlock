@@ -122,7 +122,7 @@ func openAPIBackend(t *testing.T, api http.Handler, cfg OpenAPI) *MCP {
 	}
 	backend := NewMCP(Upstream{
 		Transport: broker.TransportOpenAPI, Endpoint: srv.URL + "/v1/", Timeout: 5, OpenAPI: &cfg,
-		MaxResponseBytes: 1024, CircuitBreaker: &broker.BreakerSettings{FailureThreshold: -1},
+		MaxDownstreamBytes: 1024, CircuitBreaker: &broker.BreakerSettings{FailureThreshold: -1},
 	})
 	t.Cleanup(func() { _ = backend.Stop() })
 	return backend

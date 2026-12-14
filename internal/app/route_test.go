@@ -29,13 +29,9 @@ func TestRouteByArg(t *testing.T) {
     access: read
     scope: upstream
 `)
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	servers := "upstreams:\n" +
-		"  ops:\n    transport: stdio\n    command: " + executable + "\n    args: [\"-test.run=^TestMCPChild$\"]\n    passEnv: [AIRLOCK_TEST_CHILD_MARKER, GORACE, AIRLOCK_TEST_ID_DEV]\n" +
-		"  ops-prod:\n    transport: stdio\n    command: " + executable + "\n    args: [\"-test.run=^TestMCPChild$\"]\n    passEnv: [AIRLOCK_TEST_CHILD_MARKER, GORACE, AIRLOCK_TEST_ID_PROD]\n"
+		"  ops:\n    transport: stdio\n    container:\n      image: mock/ops:latest\n      args: [\"-test.run=^TestMCPChild$\"]\n" +
+		"  ops-prod:\n    transport: stdio\n    container:\n      image: mock/ops-prod:latest\n      args: [\"-test.run=^TestMCPChild$\"]\n"
 	if err := os.WriteFile(filepath.Join(dir, "upstreams.yaml"), []byte(servers), 0o600); err != nil {
 		t.Fatal(err)
 	}

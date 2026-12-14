@@ -1,0 +1,95 @@
+{{- if .Values.runner.enabled }}
+{{- $ns := .Values.runner.namespace | default .Release.Namespace }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-runner
+  labels: {{- include "airlock.labels" . | nindent 4 }}
+    app.kubernetes.io/component: runner
+spec:
+  replicas: {{ .Values.runner.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: runner
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: runner
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}-runner
+      automountServiceAccountToken: true
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: runner
+          image: "{{ include "airlock.image" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - "runner"
+            - "--driver=kubernetes"
+            - "--listen=0.0.0.0:8443"
+            - "--namespace={{ $ns }}"
+            - "--bridge-image={{ include "airlock.image" . }}"
+            - "--cluster-domain={{ .Values.clusterDomain }}"
+            {{- if .Values.runner.runtimeClassName }}
+            - "--runtime-class={{ .Values.runner.runtimeClassName }}"
+            {{- end }}
+            {{- if .Values.runner.allowHostNetwork }}
+            - "--allow-host-network"
+            {{- end }}
+            {{- if gt (int .Values.runner.replicaCount) 1 }}
+            - "--leader-election"
+            {{- end }}
+          ports:
+            - name: runner
+              containerPort: 8443
+          env:
+            - name: AIRLOCK_RUNNER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "airlock.runnerSecret" . }}
+                  key: token
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: runner
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: runner
+            periodSeconds: 20
+            timeoutSeconds: 3
+          resources: {{- toYaml .Values.runner.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-runner
+  labels: {{- include "airlock.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/component: runner
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: runner
+      port: 8443
+      targetPort: runner
+{{- end }}

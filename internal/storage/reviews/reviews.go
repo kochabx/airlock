@@ -351,15 +351,12 @@ func (s *Store) Approved(ctx context.Context) ([]broker.ToolReview, error) {
 func (s *Store) Revision(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	var revision int64
-	err := s.db.QueryRowContext(ctx, `SELECT revision FROM airlock_revisions WHERE name = 'tool_reviews'`).Scan(&revision)
-	return strconv.FormatInt(revision, 10), err
+	return schema.ReadRevision(ctx, s.db, "tool_reviews")
 }
 
 // bump advances the review revision inside tx.
 func (s *Store) bump(ctx context.Context, tx *sql.Tx) error {
-	_, err := tx.ExecContext(ctx, `UPDATE airlock_revisions SET revision = revision + 1 WHERE name = 'tool_reviews'`)
-	return err
+	return schema.BumpRevisionTx(ctx, tx, s.db, "tool_reviews")
 }
 
 // maxReviewList bounds one List: the console pages nothing larger.

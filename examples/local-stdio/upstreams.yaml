@@ -1,7 +1,4 @@
 upstreams:
   k8s:
-    transport: stdio
-    command: /opt/airlock/bin/kubernetes-mcp-server
-    args:
-      - "--config"
-      - "/etc/airlock/kubernetes-mcp.toml"
+    transport: http
+    endpoint: http://127.0.0.1:8088/mcp

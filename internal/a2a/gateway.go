@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -354,6 +352,17 @@ func (g *Gateway) handleRPC(w http.ResponseWriter, r *http.Request, principal br
 	defer resp.Body.Close()
 
 	if req.Method == "tasks/sendSubscribe" && strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+		if err := broker.RecordForensics(g.Forensics, decision, traceID, map[string]any{
+			"agent": target, "request": req, "response": "stream",
+		}); err != nil {
+			g.recordAudit(r.Context(), a2aAuditEntry{
+				principal: principal, target: target, traceID: traceID,
+				decision: decision.Kind, outcome: broker.OutcomeError, reason: "forensics_unavailable",
+				ms: time.Since(start).Milliseconds(),
+			})
+			writeRPCError(w, http.StatusServiceUnavailable, req.ID, -32000, "forensic record unavailable", nil)
+			return
+		}
 		g.forwardSSE(w, r, resp, principal, target, traceID, decision, scrubOpts, start)
 		return
 	}
@@ -488,6 +497,7 @@ func (g *Gateway) forwardSSE(
 	scrubOpts broker.TextScrubOptions,
 	start time.Time,
 ) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
@@ -650,6 +660,9 @@ func (s *a2aStream) frame(event, data string) bool {
 func (s *a2aStream) channel(name, event string, doc map[string]any) (*a2aChannel, error) {
 	ch := s.channels[name]
 	if ch == nil {
+		if len(s.channels) >= 256 {
+			return nil, errors.New("too many SSE stream channels")
+		}
 		ss, err := s.g.Scrub.NewStreamScrubber(s.ctx, s.opts)
 		if err != nil {
 			return nil, err
@@ -869,12 +882,7 @@ func buildDelegationChain(p broker.Principal, incomingHeader, target string) ([]
 }
 
 func traceIDFrom(r *http.Request) string {
-	if id := strings.TrimSpace(r.Header.Get(HeaderTraceID)); id != "" {
-		return id
-	}
-	var b [16]byte
-	_, _ = rand.Read(b[:])
-	return hex.EncodeToString(b[:])
+	return broker.SanitizeTraceID(r.Header.Get(HeaderTraceID))
 }
 
 func leaseToken(lease broker.SecretLease) string {

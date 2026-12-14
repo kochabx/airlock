@@ -17,7 +17,7 @@ func TestApplyPluginsRefusesGatewayCredentials(t *testing.T) {
 	for _, source := range []string{"VAULT_TOKEN", "AIRLOCK_SOMETHING"} {
 		var cfg controlplane.Config
 		cfg.Secrets.Vault = &controlplane.Vault{Address: "https://vault", Token: token}
-		cfg.Plugins.Grant = map[string]controlplane.PluginGrant{"p": {Credentials: map[string]string{"X": source}}}
+		cfg.Plugins.Items = map[string]controlplane.PluginGrant{"p": {Credentials: map[string]string{"X": source}}}
 		if _, _, err := ApplyPlugins(cfg); err == nil || !strings.Contains(err.Error(), "cannot be granted") {
 			t.Fatalf("%s: err = %v", source, err)
 		}

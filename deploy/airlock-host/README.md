@@ -77,7 +77,7 @@ deploy/mcp-servers/gateway/certs.sh export
    cp caddy.env.example caddy.env
    ```
 
-   `airlock.env` 里的两个密钥用 `openssl rand -base64 32` 生成。
+   `airlock.env` 里的 `AIRLOCK_SECRET_KEY` 和 `AIRLOCK_RUNNER_TOKEN` 分别用 `openssl rand -base64 32` 生成。把 `stat -c %g /var/run/docker.sock` 的输出填入 `AIRLOCK_DOCKER_GID`。
 
    `GRAFANA_MCP_TOKEN` 不要自己生成，它必须等于集群里 Grafana MCP 的入口令牌：Chart 安装时自动生成在 Secret `mcp-system/grafana-mcp` 的 `server-token` 键里（见 [Grafana MCP 入口令牌](../mcp-servers/grafana/README.md#入口令牌grafana_mcp_token)）。在能访问集群的机器上取出后填进 `airlock.env`，不经过终端输出：
 
@@ -95,21 +95,23 @@ deploy/mcp-servers/gateway/certs.sh export
 docker login ghcr.io -u kochabx
 ```
 
-`<tag>` 写版本号（如 `1.2.3`）或 `sha-<短 commit>`。
+在 `airlock.env` 中设置 `AIRLOCK_IMAGE_TAG`，可用发布版本号或 `sha-<短 commit>`。
 
 ```bash
-AIRLOCK_IMAGE_TAG=<tag> docker compose up -d
+docker compose --env-file airlock.env up -d
 ```
 
 ```bash
-docker compose logs -f airlock
+docker compose --env-file airlock.env logs -f airlock
 ```
 
 改过代码要自己构建时，用 `docker build -t ghcr.io/kochabx/airlock:<tag> ../..` 构建出同名镜像即可。
 
 首次启动时，日志里会打印一次性 setup token。打开 `https://<AIRLOCK_CONSOLE_HOST>/ui/` 创建管理员并绑定 TOTP，然后到「工具」页审批导出。
 
-主机上已经有 Caddy 的话，只需要启动 `airlock` 服务（`docker compose up -d airlock`），再把 `Caddyfile` 里的两个站点合并进现有配置。
+通过 Compose 部署时，在 `airlock.env` 或启动 Compose 的 shell 中设置 `AIRLOCK_LISTEN` 和 `AIRLOCK_ADMIN_LISTEN` 即可修改监听地址。请使用环回地址，例如 `127.0.0.1:9080` 和 `127.0.0.1:9081`。Compose 将相同的值传给 Airlock、健康检查和 Caddy，并覆盖 `airlock.yaml` 中的监听地址。
+
+主机上已经有 Caddy 的话，启动 `airlock` 和 `airlock-runner` 服务（`docker compose --env-file airlock.env up -d airlock airlock-runner`），再把 `Caddyfile` 里的两个站点合并进现有配置。使用自定义端口时，也要给现有 Caddy 进程传入相同的监听地址变量。
 
 ## 4. 运维
 

@@ -15,7 +15,7 @@ metadata:
     argocd.argoproj.io/sync-options: Prune=false
 type: Opaque
 data:
-  {{- range $key := list "AIRLOCK_CONSOLE_SESSION_KEY" "AIRLOCK_PLANS_KEY" }}
+  {{- range $key := list "AIRLOCK_SECRET_KEY" }}
   {{- if and $live (hasKey $live.data $key) }}
   {{ $key }}: {{ index $live.data $key }}
   {{- else if $.Release.IsUpgrade }}

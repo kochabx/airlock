@@ -25,8 +25,13 @@ airlock 是面向运维场景的通用 MCP 安全网关。任何标准 MCP 客�
 airlock dev --upstream k8s=http://127.0.0.1:8088/mcp
 ```
 
+使用容器型 MCP 时，先启动 Runner：
+
 ```bash
-airlock dev --stdio "everything=npx -y @modelcontextprotocol/server-everything" --auto-approve-read
+export AIRLOCK_RUNNER_TOKEN="$(openssl rand -hex 32)"
+airlock runner --driver=docker --listen=127.0.0.1:8443 &
+export AIRLOCK_RUNNER_ENDPOINT=http://127.0.0.1:8443
+airlock dev --stdio "everything=mcp/everything" --auto-approve-read
 ```
 
 - 声明了 `readOnlyHint` 的工具会进入读规则，其余工具都要在控制台审批后才能执行。

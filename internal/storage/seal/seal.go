@@ -28,7 +28,7 @@ const (
 	sealInfo   = "airlock plan document v1"
 )
 
-var errSealed = errors.New("plan document cannot be decrypted (wrong key, tampered, or moved to another plan)")
+var errSealed = errors.New("sealed record cannot be decrypted (wrong key, tampered, or moved to another record)")
 
 // Sealer encrypts plan documents with one master key.
 type Sealer struct{ master []byte }
@@ -48,6 +48,37 @@ func ParseEncryptionKey(text string) (*Sealer, error) {
 	return nil, errors.New("encryption key must be 32 bytes, base64 or hex encoded")
 }
 
+// Derive returns a new Sealer whose key is domain-separated from s's master
+// key via HKDF-SHA256.
+func (s *Sealer) Derive(domain string) (*Sealer, error) {
+	if s == nil {
+		return nil, errors.New("sealer is nil")
+	}
+	key, err := DeriveKey(s.master, domain)
+	if err != nil {
+		return nil, err
+	}
+	return &Sealer{master: key}, nil
+}
+
+// DeriveKey derives a 32-byte subkey from master for domain via HKDF-SHA256.
+func DeriveKey(master []byte, domain string) ([]byte, error) {
+	if len(master) != 32 {
+		return nil, errors.New("master key must be 32 bytes")
+	}
+	return hkdf.Key(sha256.New, master, nil, domain, 32)
+}
+
+// MasterBytes returns a copy of the underlying 32-byte key.
+func (s *Sealer) MasterBytes() []byte {
+	if s == nil {
+		return nil
+	}
+	out := make([]byte, len(s.master))
+	copy(out, s.master)
+	return out
+}
+
 func (s *Sealer) aead(salt []byte) (cipher.AEAD, error) {
 	key, err := hkdf.Key(sha256.New, s.master, salt, sealInfo, 32)
 	if err != nil {
@@ -60,8 +91,8 @@ func (s *Sealer) aead(salt []byte) (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
-// Seal encrypts a document bound to planID.
-func (s *Sealer) Seal(planID string, plain []byte) (string, error) {
+// Seal encrypts a document bound to recordID.
+func (s *Sealer) Seal(recordID string, plain []byte) (string, error) {
 	salt := make([]byte, saltSize)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
@@ -74,12 +105,12 @@ func (s *Sealer) Seal(planID string, plain []byte) (string, error) {
 	if _, err := rand.Read(nonce); err != nil {
 		return "", err
 	}
-	out := append(append(salt, nonce...), aead.Seal(nil, nonce, plain, []byte(planID))...)
+	out := append(append(salt, nonce...), aead.Seal(nil, nonce, plain, []byte(recordID))...)
 	return sealPrefix + base64.StdEncoding.EncodeToString(out), nil
 }
 
-// Open decrypts a document sealed for planID.
-func (s *Sealer) Open(planID, stored string) ([]byte, error) {
+// Open decrypts a document sealed for recordID.
+func (s *Sealer) Open(recordID, stored string) ([]byte, error) {
 	payload, ok := strings.CutPrefix(stored, sealPrefix)
 	if !ok {
 		return nil, errSealed
@@ -93,7 +124,7 @@ func (s *Sealer) Open(planID, stored string) ([]byte, error) {
 		return nil, err
 	}
 	nonce := raw[saltSize : saltSize+aead.NonceSize()]
-	plain, err := aead.Open(nil, nonce, raw[saltSize+aead.NonceSize():], []byte(planID))
+	plain, err := aead.Open(nil, nonce, raw[saltSize+aead.NonceSize():], []byte(recordID))
 	if err != nil {
 		return nil, errSealed
 	}

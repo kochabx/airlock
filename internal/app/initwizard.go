@@ -91,7 +91,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		}
 		match := []string{initPlaceholder}
 		if !opts.Offline {
-			found, err := discoverUpstream(ctx, controlplane.Upstream{Transport: "http", Endpoint: endpoint}, []controlplane.Rule{{Match: []string{"*"}}})
+			found, err := discoverUpstream(ctx, controlplane.Config{}, name, controlplane.Upstream{Transport: "http", Endpoint: endpoint}, []controlplane.Rule{{Match: []string{"*"}}}, nil)
 			if err != nil {
 				res.Unreachable[name] = err.Error()
 			} else {
@@ -195,8 +195,8 @@ func initMain(opts InitOptions) (main, env []byte) {
 	e := strings.Builder{}
 	e.WriteString("# Copy to .env, fill in, and load it before starting airlock\n")
 	e.WriteString("# (set -a; . ./.env; set +a). Never commit the filled-in file.\n\n")
-	e.WriteString("# 32-byte keys: openssl rand -base64 32\n")
-	e.WriteString("AIRLOCK_CONSOLE_SESSION_KEY=\nAIRLOCK_PLANS_KEY=\n")
+	e.WriteString("# 32-byte key: openssl rand -base64 32\n")
+	e.WriteString("AIRLOCK_SECRET_KEY=\n")
 	switch opts.Profile {
 	case ProfileStandalone:
 		b.WriteString(`listen: 0.0.0.0:8080
@@ -204,7 +204,6 @@ func initMain(opts InitOptions) (main, env []byte) {
 adminListen: 0.0.0.0:8081
 # One replica: plans, users, tool reviews and the audit index live in SQLite.
 storage:
-  mode: sqlite
   path: data/airlock.db
 `)
 	case ProfileHA:
@@ -218,28 +217,23 @@ tls:
   certFile: certs/client.crt
   keyFile: certs/client.key
 storage:
-  mode: postgres
   postgres:
     dsn: "${AIRLOCK_PLANS_DSN}"
   redis:
     address: redis:6379
     password: "${AIRLOCK_REDIS_PASSWORD}"
-    tls: true
+    tls: {}
 `)
 		e.WriteString("\n# postgres://airlock:PASSWORD@postgres:5432/airlock?sslmode=verify-full\nAIRLOCK_PLANS_DSN=\n")
 		e.WriteString("AIRLOCK_REDIS_PASSWORD=\n")
 	}
-	b.WriteString(`console:
-  sessionKey: "${AIRLOCK_CONSOLE_SESSION_KEY}"
+	b.WriteString(`secretKey: "${AIRLOCK_SECRET_KEY}"
 upstreamsFile: upstreams.yaml
 exportsFile: exports.yaml
 audit:
   stderr: true
   failure: block
   hashChain: true
-approval:
-  encryptionKey: "${AIRLOCK_PLANS_KEY}"
-  requireEncryption: true
 limits:
   perPrincipal: 10
   perTenant: 30

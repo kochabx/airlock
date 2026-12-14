@@ -220,6 +220,7 @@ func TestShellWrapperAndPathBypasses(t *testing.T) {
 		"watch -n 1 'rm -rf /tmp/x'":     "rm",
 		"flock /tmp/lock rm x":           "rm",
 		"sudo -u root -- timeout 1 rm x": "rm",
+		"sudo -iu root rm -rf /":         "rm",
 	} {
 		facts, err := Shell(cmd)
 		if err != nil {
@@ -250,5 +251,30 @@ func TestShellWrapperAndPathBypasses(t *testing.T) {
 		if facts, err := Shell(cmd); err != nil || !facts.HasInterpreter {
 			t.Errorf("%s: interpreter not detected (%v)", cmd, err)
 		}
+	}
+}
+
+func TestCanonicalizeK8sKind(t *testing.T) {
+	c := Canonicalizer{}
+	call := &broker.Call{
+		Args: map[string]any{"ns": "prod", "name": "api"},
+	}
+	facts, err := c.Canonicalize(t.Context(), call, broker.BindingMeta{
+		Canonical: broker.CanonicalSpec{
+			Kind:         "k8s",
+			Group:        "apps",
+			Version:      "v1",
+			Resource:     "deployments",
+			Verb:         "patch",
+			NamespaceArg: "ns",
+			NameArg:      "name",
+		},
+	})
+	if err != nil {
+		t.Fatalf("k8s canonicalize failed: %v", err)
+	}
+	k8s, ok := facts["k8s"].(map[string]any)
+	if !ok || k8s["namespace"] != "prod" || k8s["name"] != "api" || k8s["verb"] != "patch" {
+		t.Fatalf("unexpected k8s facts: %+v", facts)
 	}
 }

@@ -8,7 +8,6 @@ import (
 	"os"
 
 	"github.com/kochabx/airlock/internal/app"
-	"github.com/kochabx/airlock/internal/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
 
 	"github.com/spf13/cobra"
@@ -45,6 +44,8 @@ Run without a command to start the gateway (same as "airlock serve").`,
 		BoolVar(&opts.UI, "ui", false, "Mount the embedded management console at /ui (HTTP mode; off by default)")
 	root.AddCommand(
 		serve,
+		runnerCommand(logger),
+		stdioBridgeCommand(logger),
 		devCommand(logger),
 		initCommand(),
 		checkCommand(&path),
@@ -59,7 +60,6 @@ Run without a command to start the gateway (same as "airlock serve").`,
 		accountCommand(&path),
 		pluginCommand(&path, logger),
 	)
-	root.AddCommand(sandboxCommand())
 	return root
 }
 
@@ -68,12 +68,4 @@ func loadConfig(path *string) (controlplane.Config, error) {
 		return controlplane.Config{}, fmt.Errorf("set AIRLOCK_CONFIG or --config")
 	}
 	return controlplane.Load(*path)
-}
-
-// sandboxCommand is the hidden helper the stdio sandbox re-executes.
-func sandboxCommand() *cobra.Command {
-	return &cobra.Command{
-		Use: connector.SandboxHelper, Hidden: true, DisableFlagParsing: true,
-		RunE: func(_ *cobra.Command, args []string) error { return connector.SandboxMain(args) },
-	}
 }

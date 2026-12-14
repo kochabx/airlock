@@ -32,7 +32,7 @@ func (s *SQL) decode(id, stored string) ([]byte, error) {
 // Encrypt configures document encryption. require rejects a missing key.
 func (s *SQL) Encrypt(sealer *seal.Sealer, require bool) error {
 	if require && sealer == nil {
-		return errors.New("approval.requireEncryption needs an encryption key")
+		return errors.New("plan encryption requires secretKey")
 	}
 	s.sealer = sealer
 	return nil

@@ -87,6 +87,28 @@ func TestCustomRulesAndAllowKeys(t *testing.T) {
 	}
 }
 
+func TestCustomRulePartialMasking(t *testing.T) {
+	tuning, err := NewTuning([]CustomRule{
+		{Name: "card", Pattern: `(\b[0-9]{4})[0-9]{4}([0-9]{4}\b)`, Replace: "$1****$2"},
+		{Name: "phone", Pattern: `(\b1[0-9]{2})[0-9]{4}([0-9]{4}\b)`, Replace: "$1****$2"},
+		{Name: "corp", Pattern: `(CORP-)[0-9]{4}`, Replace: "$1****"},
+		{Name: "email", Pattern: `([a-zA-Z0-9._%+-]{2})[a-zA-Z0-9._%+-]*(@[a-zA-Z0-9.-]+)`, Replace: "$1****$2"},
+		{Name: "full", Pattern: `SECRET-[0-9]{4}`},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Processor{Tuning: tuning}
+	out := data(process(t, p, &broker.Call{}, &broker.Result{
+		Content: []string{"card=112399992345 phone=13812345678 corp=CORP-1234 email=alice@example.com full=SECRET-9999"},
+	}))
+	for _, want := range []string{"card=1123****2345", "phone=138****5678", "corp=CORP-****", "email=al****@example.com", "full=[redacted:secret]"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in output, got %q", want, out)
+		}
+	}
+}
+
 func TestSlimEnvelope(t *testing.T) {
 	call := &broker.Call{TraceID: "019a-trace", Binding: broker.BindingMeta{Name: "k8s.logs"}}
 	meta := process(t, Processor{}, call, &broker.Result{Content: []string{"all good"}}).Metadata

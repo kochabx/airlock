@@ -18,8 +18,8 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- /* Built-in data stores (postgresql.enabled / redis.enabled). */ -}}
 {{- define "airlock.postgresql.fullname" -}}{{ .Release.Name }}-postgresql{{- end -}}
 {{- define "airlock.redis.fullname" -}}{{ .Release.Name }}-redis{{- end -}}
-{{- define "airlock.postgresql.host" -}}{{ include "airlock.postgresql.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local{{- end -}}
-{{- define "airlock.redis.host" -}}{{ include "airlock.redis.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local{{- end -}}
+{{- define "airlock.postgresql.host" -}}{{ include "airlock.postgresql.fullname" . }}.{{ .Release.Namespace }}.svc.{{ .Values.clusterDomain }}{{- end -}}
+{{- define "airlock.redis.host" -}}{{ include "airlock.redis.fullname" . }}.{{ .Release.Namespace }}.svc.{{ .Values.clusterDomain }}{{- end -}}
 {{- define "airlock.postgresql.secret" -}}{{ .Values.postgresql.existingSecret | default (include "airlock.postgresql.fullname" .) }}{{- end -}}
 {{- define "airlock.redis.secret" -}}{{ .Values.redis.existingSecret | default (include "airlock.redis.fullname" .) }}{{- end -}}
 {{- define "airlock.postgresql.tlsSecret" -}}{{ .Values.postgresql.tlsSecret | default (printf "%s-tls" (include "airlock.postgresql.fullname" .)) }}{{- end -}}
@@ -47,6 +47,7 @@ app.kubernetes.io/part-of: airlock
 {{- end -}}
 {{- define "airlock.serviceAccountName" -}}{{ .Values.serviceAccount.name | default .Release.Name }}{{- end -}}
 {{- define "airlock.keysSecret" -}}{{ .Values.standalone.keysSecret | default (printf "%s-keys" .Release.Name) }}{{- end -}}
+{{- define "airlock.runnerSecret" -}}{{ .Values.runner.existingSecret | default (printf "%s-runner-auth" .Release.Name) }}{{- end -}}
 {{- define "airlock.dataClaim" -}}{{ .Values.standalone.persistence.existingClaim | default (printf "%s-data" .Release.Name) }}{{- end -}}
 {{- /* "true" or "" (templates return strings). */ -}}
 {{- define "airlock.standalone" -}}{{ if eq .Values.profile "standalone" }}true{{ end }}{{- end -}}
@@ -63,14 +64,26 @@ app.kubernetes.io/part-of: airlock
 {{- $body := index .Values.config "airlock.yaml" | default "" -}}
 {{- if not (trim $body) -}}
 {{- $body = .Files.Get (printf "files/airlock-%s.yaml" .Values.profile) -}}
+{{- if and (eq .Values.profile "ha") (or .Values.postgresql.enabled .Values.redis.enabled) -}}
+{{- $cfg := fromYaml $body -}}
 {{- if .Values.postgresql.enabled -}}
-{{- $body = replace "    dsn: \"${AIRLOCK_PLANS_DSN}\"\n" "    dsn: \"${AIRLOCK_PLANS_DSN}\"\n    password: \"${AIRLOCK_POSTGRES_PASSWORD}\"\n" $body -}}
+{{- $_ := set $cfg.storage.postgres "password" "${AIRLOCK_POSTGRES_PASSWORD}" -}}
 {{- end -}}
 {{- if .Values.redis.enabled -}}
-{{- $body = replace "redis.airlock-data.svc.cluster.local:6379" (printf "%s:6379" (include "airlock.redis.host" .)) $body -}}
+{{- $_ := set $cfg.storage.redis "address" (printf "%s:6379" (include "airlock.redis.host" .)) -}}
+{{- end -}}
+{{- $body = toYaml $cfg -}}
 {{- end -}}
 {{- end -}}
 {{- $body -}}
+{{- end -}}
+{{- /* Extract the port from a configured host:port, including bracketed IPv6. */ -}}
+{{- define "airlock.listenerPort" -}}
+{{- $port := regexFind ":[0-9]+$" .address | trimPrefix ":" | atoi -}}
+{{- if or (lt $port 1) (gt $port 65535) -}}
+{{- fail (printf "config.airlock.yaml: %s must end in a port between 1 and 65535" .key) -}}
+{{- end -}}
+{{- $port -}}
 {{- end -}}
 {{- /* Refuses values that would start a broken or unsafe gateway. Every
      message names config.airlock.yaml or the value to change. */ -}}
@@ -82,7 +95,9 @@ app.kubernetes.io/part-of: airlock
 {{- if hasKey $cfg "Error" }}
 {{- fail (printf "invalid config.airlock.yaml: %s" (get $cfg "Error")) }}
 {{- end }}
-{{- $mode := dig "storage" "mode" "" $cfg | toString }}
+{{- $storage := dig "storage" (dict) $cfg }}
+{{- $hasPostgres := hasKey $storage "postgres" }}
+{{- $isMemory := eq (dig "memory" false $storage | toString) "true" }}
 {{- if include "airlock.standalone" . }}
 {{- if .Values.autoscaling.enabled }}
 {{- fail "profile standalone runs one replica (replicaCount is ignored): set autoscaling.enabled: false, or use profile ha" }}
@@ -90,22 +105,23 @@ app.kubernetes.io/part-of: airlock
 {{- if or .Values.postgresql.enabled .Values.redis.enabled }}
 {{- fail "profile standalone keeps state in SQLite: turn off postgresql.enabled and redis.enabled, or use profile ha" }}
 {{- end }}
-{{- if ne $mode "sqlite" }}
-{{- fail "profile standalone needs storage.mode: sqlite with storage.path under /var/lib/airlock in config.airlock.yaml" }}
+{{- if or $hasPostgres $isMemory }}
+{{- fail "profile standalone needs SQLite storage (no storage.postgres or storage.memory) with storage.path under /var/lib/airlock in config.airlock.yaml" }}
 {{- end }}
 {{- end }}
-{{- if and (include "airlock.replicated" .) (ne $mode "postgres") }}
-{{- fail "more than one replica (replicaCount > 1 or autoscaling.enabled) needs storage.mode: postgres (postgres + redis) in config.airlock.yaml: local storage keeps users, plans and tool reviews per pod" }}
+{{- if and (include "airlock.replicated" .) (or (not $hasPostgres) $isMemory) }}
+{{- fail "more than one replica (replicaCount > 1 or autoscaling.enabled) needs storage.postgres + storage.redis in config.airlock.yaml: local storage keeps users, plans and tool reviews per pod" }}
 {{- end }}
 {{- if .Values.postgresql.enabled }}
-{{- if or (ne $mode "postgres") (ne (dig "storage" "postgres" "dsn" "" $cfg | toString) "${AIRLOCK_PLANS_DSN}") (ne (dig "storage" "postgres" "password" "" $cfg | toString) "${AIRLOCK_POSTGRES_PASSWORD}") }}
-{{- fail "postgresql.enabled: set storage.mode: postgres, storage.postgres.dsn: \"${AIRLOCK_PLANS_DSN}\" and storage.postgres.password: \"${AIRLOCK_POSTGRES_PASSWORD}\" in config.airlock.yaml; the chart injects both" }}
+{{- if or (not $hasPostgres) (ne (dig "storage" "postgres" "dsn" "" $cfg | toString) "${AIRLOCK_PLANS_DSN}") (ne (dig "storage" "postgres" "password" "" $cfg | toString) "${AIRLOCK_POSTGRES_PASSWORD}") }}
+{{- fail "postgresql.enabled: set storage.postgres.dsn: \"${AIRLOCK_PLANS_DSN}\" and storage.postgres.password: \"${AIRLOCK_POSTGRES_PASSWORD}\" in config.airlock.yaml; the chart injects both" }}
 {{- end }}
 {{- end }}
 {{- if .Values.redis.enabled }}
 {{- $want := printf "%s:6379" (include "airlock.redis.host" .) }}
-{{- if or (ne (dig "storage" "redis" "address" "" $cfg | toString) $want) (ne (dig "storage" "redis" "password" "" $cfg | toString) "${AIRLOCK_REDIS_PASSWORD}") (not (dig "storage" "redis" "tls" false $cfg)) }}
-{{- fail (printf "redis.enabled: set storage.redis to address: %s, password: \"${AIRLOCK_REDIS_PASSWORD}\", tls: true in config.airlock.yaml (caFile defaults to tls.caFile)" $want) }}
+{{- $redisTLS := dig "storage" "redis" "tls" nil $cfg }}
+{{- if or (ne (dig "storage" "redis" "address" "" $cfg | toString) $want) (ne (dig "storage" "redis" "password" "" $cfg | toString) "${AIRLOCK_REDIS_PASSWORD}") (not (kindIs "map" $redisTLS)) }}
+{{- fail (printf "redis.enabled: set storage.redis to address: %s, password: \"${AIRLOCK_REDIS_PASSWORD}\", tls: {} in config.airlock.yaml (caFile defaults to tls.caFile)" $want) }}
 {{- end }}
 {{- end }}
 {{- end -}}

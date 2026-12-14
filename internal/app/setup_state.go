@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/kochabx/airlock/internal/approval"
@@ -34,7 +35,7 @@ func (gw *Gateway) openStorage(ctx context.Context, cfg controlplane.Config) err
 		return err
 	}
 	b, err := openBackend(ctx, cfg.Storage, StoreOptions{
-		Sealer: sealer, RequireEncryption: cfg.Approval.RequireEncryption, Timeout: startupTimeout,
+		Sealer: sealer, Timeout: startupTimeout,
 	})
 	if err != nil {
 		return err
@@ -52,9 +53,9 @@ func (gw *Gateway) openStorage(ctx context.Context, cfg controlplane.Config) err
 	return nil
 }
 
-// encryptionKey parses approval.encryptionKey (nil when unset).
+// encryptionKey parses secretKey (nil when unset).
 func encryptionKey(cfg controlplane.Config) (*seal.Sealer, error) {
-	key := cfg.Approval.EncryptionKey
+	key := cfg.SecretKey
 	if key.IsZero() {
 		return nil, nil
 	}
@@ -64,9 +65,25 @@ func encryptionKey(cfg controlplane.Config) (*seal.Sealer, error) {
 	}
 	sealer, err := seal.ParseEncryptionKey(text)
 	if err != nil {
-		return nil, fmt.Errorf("approval.encryptionKey: %w", err)
+		return nil, fmt.Errorf("secretKey: %w", err)
 	}
 	return sealer, nil
+}
+
+type dynamicNotifier struct {
+	list atomic.Pointer[[]approval.Notifier]
+}
+
+func (d *dynamicNotifier) set(list []approval.Notifier) {
+	cp := append([]approval.Notifier(nil), list...)
+	d.list.Store(&cp)
+}
+
+func (d *dynamicNotifier) current() []approval.Notifier {
+	if p := d.list.Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 // setupState wraps plan storage with notification channels and sets up
@@ -77,19 +94,17 @@ func (gw *Gateway) setupState() error {
 		gw.Grants = approval.PendingGrants{GrantStore: grants, Notify: gw.notifyPending}
 	}
 	store = approval.PendingPlans{Store: store, Notify: gw.notifyPending}
-	var notifiers []approval.Notifier
-	for _, n := range gw.cfg.Approval.Notify {
-		url, err := n.URL.Reveal()
-		if err != nil {
-			return err
-		}
-		secret := ""
-		if !n.Secret.IsZero() {
-			if secret, err = n.Secret.Reveal(); err != nil {
-				return err
-			}
-		}
-		notifiers = append(notifiers, approval.Webhook{Kind: n.Type, URL: url, Events: n.Events, Secret: secret})
+	var (
+		notifiers []approval.Notifier
+		err       error
+	)
+	if items, ok := gw.loadStoredNotify(context.Background()); ok {
+		notifiers, err = gw.buildNotifiersFromStored(items)
+	} else {
+		notifiers, err = gw.buildNotifiers(gw.cfg.Approval.Notify)
+	}
+	if err != nil {
+		return err
 	}
 	if l := gw.cfg.Approval.Lark; l != nil {
 		if err := gw.setupLark(l); err != nil {
@@ -97,22 +112,21 @@ func (gw *Gateway) setupState() error {
 		}
 		notifiers = append(notifiers, gw.lark)
 	}
-	if len(notifiers) > 0 {
-		queue := approval.NewQueue(notifyWorkers, notifyBacklog)
-		gw.stops = append(gw.stops, func() {
-			ctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
-			defer cancel()
-			if err := queue.Close(ctx); err != nil {
-				gw.logger.Warn("pending approval notifications dropped at shutdown", "error", err)
-			}
-		})
-		store = approval.Notifying{
-			Store:     store,
-			Notifiers: notifiers,
-			ReviewURL: gw.cfg.Approval.ReviewURL,
-			Logger:    gw.logger,
-			Queue:     queue,
+	gw.dynNotifier.set(notifiers)
+	queue := approval.NewQueue(notifyWorkers, notifyBacklog)
+	gw.stops = append(gw.stops, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+		defer cancel()
+		if err := queue.Close(ctx); err != nil {
+			gw.logger.Warn("pending approval notifications dropped at shutdown", "error", err)
 		}
+	})
+	store = approval.Notifying{
+		Store:         store,
+		NotifiersFunc: gw.dynNotifier.current,
+		ReviewURL:     gw.cfg.ReviewURL(),
+		Logger:        gw.logger,
+		Queue:         queue,
 	}
 	gw.Plans = store
 	totp, err := gw.totp()
@@ -132,7 +146,7 @@ func (gw *Gateway) setupState() error {
 // shared through Redis when replicas share one.
 func (gw *Gateway) totp() (*approval.TOTP, error) {
 	if gw.Accounts == nil {
-		if gw.cfg.Storage.Mode == controlplane.StorageMemory {
+		if gw.cfg.Storage.IsMemory() {
 			// Development mode has no accounts to enroll: it opts out of
 			// the second factor explicitly. Any other mode fails closed.
 			gw.logger.Warn("memory storage: approvals do not require TOTP (development only)")

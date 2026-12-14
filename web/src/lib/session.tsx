@@ -1,4 +1,12 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+	createContext,
+	useCallback,
+	useContext,
+	useEffect,
+	useMemo,
+	useState,
+	type ReactNode,
+} from "react";
 import { ApiError, get, setUnauthorizedHandler } from "./api.ts";
 import type { Me, Role } from "./types.ts";
 
@@ -6,68 +14,76 @@ import type { Me, Role } from "./types.ts";
 // learns who is signed in from /ui/auth/me.
 
 export type SessionState =
-  | { status: "loading" }
-  | { status: "signed-out"; pending: Me | null }
-  | { status: "active"; me: Me };
+	| { status: "loading" }
+	| { status: "signed-out"; pending: Me | null }
+	| { status: "active"; me: Me };
 
 interface Session {
-  state: SessionState;
-  refresh: () => Promise<void>;
-  hasRole: (...roles: Role[]) => boolean;
+	state: SessionState;
+	refresh: () => Promise<void>;
+	hasRole: (...roles: Role[]) => boolean;
 }
 
 const SessionContext = createContext<Session | null>(null);
 
 export function useSession(): Session {
-  const s = useContext(SessionContext);
-  if (!s) throw new Error("SessionProvider missing");
-  return s;
+	const s = useContext(SessionContext);
+	if (!s) throw new Error("SessionProvider missing");
+	return s;
 }
 
 // useMe is the signed-in user; only call it below the sign-in gate.
 export function useMe(): Me {
-  const { state } = useSession();
-  if (state.status !== "active") throw new Error("not signed in");
-  return state.me;
+	const { state } = useSession();
+	if (state.status !== "active") throw new Error("not signed in");
+	return state.me;
 }
 
 export function SessionProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<SessionState>({ status: "loading" });
-  const refresh = useCallback(async () => {
-    let me: Me | null = null;
-    try {
-      me = await get<Me>("/ui/auth/me");
-    } catch (err) {
-      if (!(err instanceof ApiError && err.status === 401)) throw err;
-    }
-    setState(me?.stage === "active" ? { status: "active", me } : { status: "signed-out", pending: me });
-  }, []);
-  useEffect(() => {
-    refresh().catch(() => setState({ status: "signed-out", pending: null }));
-  }, [refresh]);
-  // A 401 from a data call means the session ended (expired, signed out in
-  // another tab, reset by an admin): re-check once and show sign-in,
-  // instead of every request raising its own error.
-  useEffect(() => {
-    let checking = false;
-    setUnauthorizedHandler(() => {
-      if (checking) return;
-      checking = true;
-      refresh()
-        .catch(() => setState({ status: "signed-out", pending: null }))
-        .finally(() => {
-          checking = false;
-        });
-    });
-    return () => setUnauthorizedHandler(null);
-  }, [refresh]);
-  const value = useMemo<Session>(
-    () => ({
-      state,
-      refresh,
-      hasRole: (...roles) => state.status === "active" && roles.some((r) => state.me.roles?.includes(r)),
-    }),
-    [state, refresh],
-  );
-  return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
+	const [state, setState] = useState<SessionState>({ status: "loading" });
+	const refresh = useCallback(async () => {
+		let me: Me | null = null;
+		try {
+			me = await get<Me>("/ui/auth/me");
+		} catch (err) {
+			if (!(err instanceof ApiError && err.status === 401)) throw err;
+		}
+		setState(
+			me?.stage === "active"
+				? { status: "active", me }
+				: { status: "signed-out", pending: me },
+		);
+	}, []);
+	useEffect(() => {
+		refresh().catch(() => setState({ status: "signed-out", pending: null }));
+	}, [refresh]);
+	// A 401 from a data call means the session ended (expired, signed out in
+	// another tab, reset by an admin): re-check once and show sign-in,
+	// instead of every request raising its own error.
+	useEffect(() => {
+		let checking = false;
+		setUnauthorizedHandler(() => {
+			if (checking) return;
+			checking = true;
+			refresh()
+				.catch(() => setState({ status: "signed-out", pending: null }))
+				.finally(() => {
+					checking = false;
+				});
+		});
+		return () => setUnauthorizedHandler(null);
+	}, [refresh]);
+	const value = useMemo<Session>(
+		() => ({
+			state,
+			refresh,
+			hasRole: (...roles) =>
+				state.status === "active" &&
+				roles.some((r) => state.me.roles?.includes(r)),
+		}),
+		[state, refresh],
+	);
+	return (
+		<SessionContext.Provider value={value}>{children}</SessionContext.Provider>
+	);
 }

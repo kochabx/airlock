@@ -36,20 +36,24 @@ func newOAuthServer(
 	if gw.store == nil || gw.store.DB == nil || gw.Accounts == nil {
 		return nil, errors.New("authorizationServer needs the account database")
 	}
-	raw, err := a.SigningKey.Reveal()
+	sealer, err := encryptionKey(cfg)
 	if err != nil {
 		return nil, err
 	}
-	key, err := sessionKey(raw)
-	if err != nil {
-		return nil, fmt.Errorf("authorizationServer.signingKey: %w", err)
+	if sealer == nil {
+		return nil, errors.New("authorizationServer requires secretKey")
 	}
+	derived, err := sealer.Derive("airlock:oauth-jwt:v1")
+	if err != nil {
+		return nil, err
+	}
+	key := derived.MasterBytes()
 	store, err := oauthstore.Open(ctx, gw.store.DB)
 	if err != nil {
 		return nil, err
 	}
 	s := &oauth.Server{
-		Issuer: a.Issuer, ConsoleURL: a.ConsoleURL, Key: key,
+		Issuer: cfg.OAuthIssuer(), ConsoleURL: cfg.ConsoleOrigin(), Key: key,
 		AccessTTL:    time.Duration(a.AccessTokenSeconds) * time.Second,
 		RefreshTTL:   time.Duration(a.RefreshTokenDays) * 24 * time.Hour,
 		RedirectURIs: a.RedirectURIs, MaxClients: a.MaxClients,

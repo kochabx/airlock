@@ -40,8 +40,7 @@ const (
 	devEnvFile     = "dev.env"
 	devTokenFile   = "agent.token"
 	devTokenTTL    = 30 * 24 * time.Hour
-	devSessionVar  = "AIRLOCK_DEV_SESSION_KEY"
-	devSealVar     = "AIRLOCK_DEV_ENCRYPTION_KEY"
+	devSecretVar   = "AIRLOCK_DEV_SECRET_KEY"
 )
 
 // DevOptions describes the gateway to prepare.
@@ -102,7 +101,7 @@ func PrepareDev(ctx context.Context, opts DevOptions, logger *slog.Logger) (DevS
 		}
 	} else {
 		for name, settings := range opts.Upstreams {
-			tools, err := discoverUpstream(ctx, settings, []controlplane.Rule{{Match: []string{"*"}}})
+			tools, err := discoverUpstream(ctx, controlplane.Config{}, name, settings, []controlplane.Rule{{Match: []string{"*"}}}, nil)
 			if err != nil {
 				session.Unreachable[name] = err.Error()
 				logger.Warn("dev: upstream unreachable; all its tools will need approval", "upstream", name, "error", err)
@@ -146,10 +145,9 @@ type devRule struct {
 }
 
 type devUpstream struct {
-	Transport string   `yaml:"transport"`
-	Endpoint  string   `yaml:"endpoint,omitempty"`
-	Command   string   `yaml:"command,omitempty"`
-	Args      []string `yaml:"args,omitempty"`
+	Transport string                  `yaml:"transport"`
+	Endpoint  string                  `yaml:"endpoint,omitempty"`
+	Container *controlplane.Container `yaml:"container,omitempty"`
 }
 
 // DevConfig renders the development configuration: per upstream a read
@@ -160,7 +158,7 @@ func DevConfig(opts DevOptions, dir string, readOnly map[string][]string) ([]byt
 	var rules []devRule
 	for _, name := range slices.Sorted(maps.Keys(opts.Upstreams)) {
 		u := opts.Upstreams[name]
-		upstreams[name] = devUpstream{Transport: u.Transport, Endpoint: u.Endpoint, Command: u.Command, Args: u.Args}
+		upstreams[name] = devUpstream{Transport: u.Transport, Endpoint: u.Endpoint, Container: u.Container}
 		prefix := name + "."
 		if names := readOnly[name]; len(names) > 0 {
 			match := make([]string, len(names))
@@ -179,9 +177,8 @@ func DevConfig(opts DevOptions, dir string, readOnly map[string][]string) ([]byt
 	doc := map[string]any{
 		"environment": DevEnvironment,
 		"listen":      opts.Listen,
-		"console":     map[string]any{"sessionKey": "${" + devSessionVar + "}"},
-		"approval":    map[string]any{"encryptionKey": "${" + devSealVar + "}"},
-		"storage":     map[string]any{"mode": controlplane.StorageSQLite, "path": filepath.Join(dir, "airlock.db")},
+		"secretKey":   "${" + devSecretVar + "}",
+		"storage":     map[string]any{"path": filepath.Join(dir, "airlock.db")},
 		"audit":       map[string]any{"file": filepath.Join(dir, "audit.jsonl"), "hashChain": true, "failure": "block"},
 		"dev":         map[string]any{"autoApproveRead": opts.AutoApproveRead},
 		"upstreams":   upstreams,
@@ -216,7 +213,7 @@ func loadDevKeys(path string) error {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		var b strings.Builder
-		for _, name := range []string{devSessionVar, devSealVar} {
+		for _, name := range []string{devSecretVar} {
 			key := make([]byte, 32)
 			_, _ = rand.Read(key)
 			fmt.Fprintf(&b, "%s=%s\n", name, base64.StdEncoding.EncodeToString(key))

@@ -1,7 +1,6 @@
 package controlplane
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -41,56 +40,36 @@ func Load(path string) (Config, error) {
 	if err := checkConfig(&cfg); err != nil {
 		return cfg, err
 	}
-	if cfg.Registry, err = LoadRegistry(cfg.RegistryFile); err != nil {
-		return cfg, err
-	}
 	return cfg, nil
-}
-
-// removedKeys explain configuration that moved elsewhere.
-var removedKeys = []struct{ key, hint string }{
-	{"identities", "callers are users now; create them in the console (serve --ui) and issue API tokens"},
-	{"reviewers", "reviewers are console users with the approver role; TOTP and larkOpenId are in their profile"},
-	{"adminToken", "sign in as a user with the admin role, or use that user's API token"},
-	{"approval.requireTotp", "every user enrolls TOTP at first login and approvals always need it"},
-	{"oidc.rolesClaim", "map roles in oidc.groups; groupsClaim may point at a roles claim such as realm_access.roles"},
-	{"oidc.environmentsClaim", "grant environments in oidc.groups"},
-	{"oidc.tenantClaim", "grant the tenant in oidc.groups"},
-	{"oidc.ui.sessionKey", "moved to console.sessionKey"},
-	{"approval.store", "moved to storage.mode: sqlite, postgres (with Redis) or memory"},
-	{"approval.path", "moved to storage.path"},
-	{"approval.dsn", "moved to storage.postgres.dsn"},
-	{"redis", "moved to storage.redis (with storage.mode: postgres)"},
-	{"exportsLockFile", "downstream tools are reviewed in the console (or `airlock exports approve`) and kept in the approval database"},
 }
 
 // readMain decodes the main file with defaults and environment overrides;
 // unknown keys are rejected.
 func readMain(path string) (Config, error) {
 	var cfg Config
-	main := newViper(false)
-	main.SetDefault("audit.failure", "block")
-	// A local SQLite file is the default; memory is for development only.
-	main.SetDefault("storage.mode", StorageSQLite)
-	for key, env := range envBindings {
-		if err := main.BindEnv(key, env); err != nil {
-			return cfg, err
-		}
-	}
 	raw, err := readRooted(path)
 	if err != nil {
 		return cfg, err
 	}
-	if err := main.ReadConfig(bytes.NewReader(raw)); err != nil {
+	if err := Decode(raw, &cfg); err != nil {
 		return cfg, fmt.Errorf("%s: %w", path, err)
 	}
-	for _, m := range removedKeys {
-		if main.IsSet(m.key) {
-			return cfg, fmt.Errorf("%s: %s was removed: %s", path, m.key, m.hint)
+	if cfg.Audit.Failure == "" {
+		cfg.Audit.Failure = "block"
+	}
+	if err := applyEnvOverrides(&cfg); err != nil {
+		return cfg, fmt.Errorf("%s: %w", path, err)
+	}
+	if ep := os.Getenv("AIRLOCK_RUNNER_ENDPOINT"); ep != "" {
+		if cfg.Runtime == nil {
+			cfg.Runtime = &Runtime{}
 		}
-	}
-	if err := main.UnmarshalExact(&cfg, decoderOptions); err != nil {
-		return cfg, fmt.Errorf("%s: %w", path, err)
+		if cfg.Runtime.Endpoint == "" {
+			cfg.Runtime.Endpoint = ep
+		}
+		if cfg.Runtime.Token.IsZero() && os.Getenv("AIRLOCK_RUNNER_TOKEN") != "" {
+			cfg.Runtime.Token = SecretFromEnv("AIRLOCK_RUNNER_TOKEN")
+		}
 	}
 	if cfg.Plugins.Directory == "" {
 		cfg.Plugins.Directory = "plugins"
@@ -106,11 +85,11 @@ func loadSources(cfg *Config, base string, validate *validator.Validate) error {
 	switch {
 	case cfg.UpstreamsFile != "" && inlineServers:
 		return errors.New("set either upstreamsFile or inline upstreams, not both")
-	case cfg.UpstreamsFile == "" && !inlineServers:
+	case cfg.UpstreamsFile == "" && !inlineServers && cfg.Storage.IsMemory():
 		return errors.New("configure upstreamsFile or inline upstreams")
 	case cfg.ExportsFile != "" && inlineTools:
 		return errors.New("set either exportsFile or inline tools/rules/resources/prompts, not both")
-	case cfg.ExportsFile == "" && !inlineTools:
+	case cfg.ExportsFile == "" && !inlineTools && cfg.Storage.IsMemory():
 		return errors.New("configure exportsFile or inline tools, rules, resources or prompts")
 	}
 	if cfg.UpstreamsFile != "" {
@@ -151,12 +130,12 @@ func loadSources(cfg *Config, base string, validate *validator.Validate) error {
 // resolvePaths makes every file setting absolute against the directory of
 // the main file.
 func resolvePaths(cfg *Config, base string) {
-	if cfg.Storage.Mode == StorageSQLite && cfg.Storage.Path == "" {
+	if cfg.Storage.IsSQLite() && cfg.Storage.Path == "" {
 		cfg.Storage.Path = DefaultStatePath()
 	}
 	fields := []*string{
 		&cfg.Plugins.Directory, &cfg.Plugins.PublicKeyFile, &cfg.Audit.File,
-		&cfg.AssetsFile, &cfg.RegistryFile, &cfg.Policy.Directory, &cfg.Policy.PublicKeyFile, &cfg.Policy.MLDSAPublicKeyFile,
+		&cfg.AssetsFile, &cfg.Policy.Directory, &cfg.Policy.PublicKeyFile, &cfg.Policy.MLDSAPublicKeyFile,
 		&cfg.Policy.ShadowDir, &cfg.Storage.Path, &cfg.LogFile, &cfg.Audit.ForensicsFile, &cfg.Audit.ForensicsPublicKeyFile,
 	}
 	if cfg.Audit.FlightRecorder != nil {
@@ -165,11 +144,14 @@ func resolvePaths(cfg *Config, base string) {
 	if t := cfg.TLS; t != nil {
 		fields = append(fields, &t.CAFile, &t.CertFile, &t.KeyFile)
 	}
-	if r := cfg.Storage.Redis; r != nil {
-		fields = append(fields, &r.CAFile, &r.CertFile, &r.KeyFile)
+	if r := cfg.Storage.Redis; r != nil && r.TLS != nil {
+		fields = append(fields, &r.TLS.CAFile, &r.TLS.CertFile, &r.TLS.KeyFile)
 	}
-	if v := cfg.Secrets.Vault; v != nil {
-		fields = append(fields, &v.CAFile)
+	if v := cfg.Secrets.Vault; v != nil && v.TLS != nil {
+		fields = append(fields, &v.TLS.CAFile, &v.TLS.CertFile, &v.TLS.KeyFile)
+	}
+	if rt := cfg.Runtime; rt != nil && rt.TLS != nil {
+		fields = append(fields, &rt.TLS.CAFile, &rt.TLS.CertFile, &rt.TLS.KeyFile)
 	}
 	for _, field := range fields {
 		if *field != "" {
@@ -177,9 +159,14 @@ func resolvePaths(cfg *Config, base string) {
 		}
 	}
 	for name, o := range cfg.Secrets.OAuth {
-		for _, field := range []*string{&o.SubjectTokenFile, &o.CAFile} {
-			if *field != "" {
-				*field = relative(base, *field)
+		if o.SubjectTokenFile != "" {
+			o.SubjectTokenFile = relative(base, o.SubjectTokenFile)
+		}
+		if o.TLS != nil {
+			for _, field := range []*string{&o.TLS.CAFile, &o.TLS.CertFile, &o.TLS.KeyFile} {
+				if *field != "" {
+					*field = relative(base, *field)
+				}
 			}
 		}
 		cfg.Secrets.OAuth[name] = o
@@ -196,7 +183,7 @@ func relative(base, path string) string {
 // Files lists every file the configuration was assembled from.
 func (c Config) Files() []string {
 	files := []string{c.Path}
-	for _, f := range []string{c.UpstreamsFile, c.ExportsFile, c.RegistryFile} {
+	for _, f := range []string{c.UpstreamsFile, c.ExportsFile} {
 		if f != "" {
 			files = append(files, f)
 		}

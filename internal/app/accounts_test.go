@@ -24,16 +24,12 @@ func TestAPITokenActsAsItsOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	dir := t.TempDir()
 	t.Setenv("AIRLOCK_TEST_CHILD_MARKER", filepath.Join(dir, "closed"))
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
-	cfg.Storage = controlplane.Storage{Mode: controlplane.StorageSQLite, Path: filepath.Join(dir, "plans.db")}
+	cfg.Storage = controlplane.Storage{Path: filepath.Join(dir, "plans.db")}
 	t.Setenv("AIRLOCK_TEST_ENCRYPTION_KEY", strings.Repeat("ab", 32))
-	cfg.Approval.EncryptionKey = controlplane.SecretFromEnv("AIRLOCK_TEST_ENCRYPTION_KEY")
+	cfg.SecretKey = controlplane.SecretFromEnv("AIRLOCK_TEST_ENCRYPTION_KEY")
 	public, _, err := audit.GenerateForensicsKey()
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +38,7 @@ func TestAPITokenActsAsItsOwner(t *testing.T) {
 	if err := os.WriteFile(cfg.Audit.ForensicsPublicKeyFile, []byte(public), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg.Upstreams["k8s"] = controlplane.Upstream{Command: executable, Args: []string{"-test.run=^TestMCPChild$"}, PassEnv: []string{"AIRLOCK_TEST_CHILD_MARKER", "GORACE"}}
+	cfg.Upstreams["k8s"] = controlplane.Upstream{Transport: "stdio", Container: &controlplane.Container{Image: "mock/k8s:latest", Args: []string{"-test.run=^TestMCPChild$"}}}
 	cfg.Tools = append(cfg.Tools, controlplane.Tool{
 		Name: "k8s.scale", Description: "Scale a deployment.", Upstream: "k8s", Tool: "scale_deployment", Access: "write", Impact: "Changes replica count.", Approval: true,
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"namespace": map[string]any{"type": "string"}}, "additionalProperties": false},

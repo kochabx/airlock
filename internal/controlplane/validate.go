@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/go-playground/validator/v10"
 	"github.com/kochabx/airlock/internal/broker"
 )
 
@@ -20,7 +21,7 @@ import (
 // step covers one section; the first failure is returned.
 func checkConfig(cfg *Config) error {
 	for _, step := range []func(*Config) error{
-		checkAudit, checkPlugins, checkUpstreams, checkRules, checkAccounts,
+		checkAudit, checkPlugins, checkRuntime, checkUpstreams, checkRules, checkAccounts,
 		checkListeners, checkStdio, checkOIDC, checkAgent, checkApproval, checkSecrets, checkStorage, checkDev, checkAuthorizationServer,
 		checkA2A, checkLLM,
 	} {
@@ -55,6 +56,17 @@ func checkAudit(cfg *Config) error {
 }
 
 var clickHouseTable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}(\.[A-Za-z_][A-Za-z0-9_]{0,63})?$`)
+
+func checkRuntime(cfg *Config) error {
+	if cfg.Runtime == nil {
+		return nil
+	}
+	u, err := url.Parse(cfg.Runtime.Endpoint)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return fmt.Errorf("runtime.endpoint must be an http or https URL")
+	}
+	return checkTLSPaths(filepath.Dir(cfg.Path), "runtime.tls", cfg.Runtime.TLS)
+}
 
 func checkPlugins(cfg *Config) error {
 	if cfg.Plugins.RequireSignature && cfg.Plugins.PublicKeyFile == "" {
@@ -101,7 +113,7 @@ func checkRules(cfg *Config) error {
 func checkAccounts(cfg *Config) error {
 	if cfg.Listen != "" && !cfg.Storage.Durable() {
 		return errors.New(
-			"HTTP mode keeps users and API tokens in the database: set storage.mode to sqlite or postgres",
+			"HTTP mode keeps users and API tokens in the database: set storage.path or storage.postgres",
 		)
 	}
 	return nil
@@ -113,7 +125,7 @@ func checkDev(cfg *Config) error {
 	if cfg.Dev == nil {
 		return nil
 	}
-	if cfg.Storage.Mode == StoragePostgres {
+	if cfg.Storage.IsPostgres() {
 		return fmt.Errorf("dev is for one local gateway; it cannot be used with postgres storage")
 	}
 	for _, addr := range []string{cfg.Listen, cfg.AdminListen} {
@@ -152,19 +164,23 @@ func checkOIDC(cfg *Config) error {
 	if o == nil {
 		return nil
 	}
-	if o.Resource != "" {
-		u, err := url.Parse(o.Resource)
+	if r := cfg.OIDCResource(); r != "" {
+		u, err := url.Parse(r)
 		if err != nil || !secureURL(u) || u.RawQuery != "" || u.Fragment != "" {
 			return fmt.Errorf(
-				"oidc.resource must be the https URL of /mcp without query or fragment (http only for localhost)",
+				"publicUrl must be an https origin without query or fragment (http only for localhost)",
 			)
 		}
 	}
 	if o.UI != nil {
-		u, err := url.Parse(o.UI.RedirectURL)
-		if err != nil || !secureURL(u) || u.Path != "/ui/auth/callback" || u.RawQuery != "" || u.Fragment != "" {
+		redir := cfg.OIDCRedirectURL()
+		if redir == "" {
+			return fmt.Errorf("oidc.ui requires consoleUrl or publicUrl")
+		}
+		u, err := url.Parse(redir)
+		if err != nil || !secureURL(u) || u.RawQuery != "" || u.Fragment != "" {
 			return fmt.Errorf(
-				"oidc.ui.redirectUrl must be https://<gateway>/ui/auth/callback (http only for localhost)",
+				"consoleUrl/publicUrl must be an https origin (http only for localhost)",
 			)
 		}
 	}
@@ -196,14 +212,11 @@ func checkAgent(cfg *Config) error {
 
 func checkApproval(cfg *Config) error {
 	a := cfg.Approval
-	if r := a.ReviewURL; r != "" {
+	if r := cfg.ReviewURL(); r != "" {
 		if u, err := url.Parse(r); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" ||
 			u.User != nil {
-			return fmt.Errorf("approval.reviewUrl must be an http(s) URL such as https://airlock.example/ui/")
+			return fmt.Errorf("consoleUrl/publicUrl must be an http(s) URL such as https://airlock.example")
 		}
-	}
-	if a.RequireEncryption && a.EncryptionKey.IsZero() {
-		return fmt.Errorf("approval.requireEncryption needs approval.encryptionKey")
 	}
 	if l := a.Lark; l != nil {
 		if l.AppID.IsZero() || l.AppSecret.IsZero() {
@@ -215,6 +228,15 @@ func checkApproval(cfg *Config) error {
 		}
 	}
 	for i, n := range a.Notify {
+		if n.Type == "telegram" {
+			if n.Secret.IsZero() {
+				return fmt.Errorf("approval.notify[%d]: bot token secret is required for telegram", i)
+			}
+			if strings.TrimSpace(n.ChatID) == "" {
+				return fmt.Errorf("approval.notify[%d]: chatId is required for telegram", i)
+			}
+			continue
+		}
 		if n.URL.IsZero() {
 			return fmt.Errorf("approval.notify[%d]: url is required", i)
 		}
@@ -260,35 +282,34 @@ func checkSecrets(cfg *Config) error {
 	return nil
 }
 
-// checkStorage: shared needs both PostgreSQL and Redis, and the other
-// modes take neither, so a replicated setup can never half-share state.
+// checkStorage: postgres needs Redis, and non-postgres modes take neither,
+// so a replicated setup can never half-share state.
 func checkStorage(cfg *Config) error {
 	s := cfg.Storage
-	shared := s.Mode == StoragePostgres
+	shared := s.IsPostgres()
 	switch {
-	case shared && (s.Postgres == nil || s.Postgres.DSN.IsZero()):
-		return errors.New("storage.mode postgres needs storage.postgres.dsn")
+	case s.Memory && (s.Postgres != nil || s.Redis != nil || s.Path != ""):
+		return errors.New("storage.memory cannot be combined with postgres, redis or path")
+	case shared && s.Postgres.DSN.IsZero():
+		return errors.New("storage.postgres.dsn is required")
 	case shared && s.Redis == nil:
-		return errors.New("storage.mode postgres needs storage.redis")
-	case !shared && (s.Postgres != nil || s.Redis != nil):
-		return fmt.Errorf("storage.postgres and storage.redis need storage.mode: postgres (mode is %q)", s.Mode)
+		return errors.New("storage.postgres requires storage.redis")
+	case !shared && s.Redis != nil:
+		return errors.New("storage.redis requires storage.postgres")
 	case shared && s.Path != "":
-		return errors.New("storage.path is the local SQLite file; remove it with storage.mode: postgres")
+		return errors.New("storage.path is for sqlite; remove it when using storage.postgres")
 	}
 	r := s.Redis
-	if r == nil {
+	if r == nil || r.TLS == nil {
 		return nil
 	}
-	if (r.CertFile == "") != (r.KeyFile == "") {
-		return fmt.Errorf("storage.redis certFile and keyFile must be set together")
-	}
-	if !r.TLS && r.CAFile+r.CertFile != "" {
-		return fmt.Errorf("storage.redis caFile and certFile require tls: true")
+	if err := checkTLSPaths(filepath.Dir(cfg.Path), "storage.redis.tls", r.TLS); err != nil {
+		return err
 	}
 	// Only the CA is shared: the tls client certificate is Airlock's identity
 	// towards MCP servers, not towards Redis.
-	if r.TLS && r.CAFile == "" && cfg.TLS != nil {
-		r.CAFile = cfg.TLS.CAFile
+	if r.TLS.CAFile == "" && cfg.TLS != nil {
+		r.TLS.CAFile = cfg.TLS.CAFile
 	}
 	return nil
 }
@@ -300,26 +321,26 @@ func checkAuthorizationServer(cfg *Config) error {
 	if a == nil {
 		return nil
 	}
-	for name, raw := range map[string]string{"issuer": a.Issuer, "consoleUrl": a.ConsoleURL} {
+	for name, raw := range map[string]string{"publicUrl": cfg.PublicURL, "consoleUrl": cfg.ConsoleURL} {
 		if raw == "" {
 			continue
 		}
 		u, err := url.Parse(raw)
 		if err != nil || !secureURL(u) || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Trim(u.Path, "/") != "" {
-			return fmt.Errorf("authorizationServer.%s must be an https origin (or http on loopback) without a path", name)
+			return fmt.Errorf("%s must be an https origin (or http on loopback) without a path", name)
 		}
 	}
 	switch {
-	case a.SigningKey.IsZero():
-		return errors.New("authorizationServer.signingKey is required (32 bytes, base64 or hex)")
+	case cfg.PublicURL == "":
+		return errors.New("authorizationServer requires publicUrl")
+	case cfg.SecretKey.IsZero():
+		return errors.New("authorizationServer requires secretKey (32 bytes, base64 or hex)")
 	case cfg.Listen == "":
 		return errors.New("authorizationServer needs HTTP mode (listen)")
-	case cfg.Storage.Mode == StorageMemory:
-		return errors.New("authorizationServer keeps clients and tokens in the database: use storage.mode sqlite or postgres")
-	case cfg.OIDC != nil && cfg.OIDC.Resource != "":
-		return errors.New("oidc.resource and authorizationServer both publish /mcp's authorization server: keep one")
-	case cfg.AdminListen != "" && a.ConsoleURL == "":
-		return errors.New("authorizationServer.consoleUrl is required with adminListen: consent happens in the console")
+	case cfg.Storage.IsMemory():
+		return errors.New("authorizationServer keeps clients and tokens in the database: disable storage.memory")
+	case cfg.OIDC != nil:
+		return errors.New("oidc and authorizationServer both publish /mcp's authorization server: keep one")
 	}
 	for _, r := range a.RedirectURIs {
 		u, err := url.Parse(r)
@@ -337,7 +358,12 @@ func checkOpenAPI(base, name string, o *OpenAPI) error {
 	if o == nil {
 		return nil
 	}
-	o.SpecFile = relative(base, o.SpecFile)
+	if o.SpecFile == "" && len(o.SpecData) == 0 {
+		return fmt.Errorf("upstream %q: openapi requires specFile or inline spec", name)
+	}
+	if o.SpecFile != "" {
+		o.SpecFile = relative(base, o.SpecFile)
+	}
 	names := map[string]bool{}
 	for _, op := range o.Operations {
 		if method, path, ok := strings.Cut(op.ID, " "); ok {
@@ -374,52 +400,119 @@ func secureURL(u *url.URL) bool {
 	return u.Scheme == "https" || u.Scheme == "http" && Loopback(u.Hostname())
 }
 
-// checkUpstream validates transport-specific endpoint rules, gives an https
+var (
+	envVarNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	secretRefPrefixes = []string{"store:", "env:", "vault:", "oauth:", "exec:"}
+)
+
+func validSecretRef(ref string) bool {
+	for _, p := range secretRefPrefixes {
+		if strings.HasPrefix(ref, p) && len(ref) > len(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkUpstream validates transport-specific endpoint/container rules, gives an https
 // upstream that sets no TLS files of its own the shared tls defaults, and
 // resolves paths.
 func checkUpstream(base, name string, source *Upstream, defaults *TLS) error {
 	if source.Transport == broker.TransportStdio {
-		if !source.Secret.IsZero() {
-			return fmt.Errorf(
-				"upstream %q: secret is for http upstreams; stdio servers get credentials through passEnv",
-				name,
-			)
+		c := source.Container
+		if c == nil || strings.TrimSpace(c.Image) == "" || strings.ContainsAny(c.Image, " \t\r\n") {
+			return fmt.Errorf("upstream %q: container.image is required and cannot contain whitespace", name)
 		}
-		if !filepath.IsAbs(source.Command) {
-			return fmt.Errorf("upstream %q command must be absolute", name)
+		if c.Path != "" && !strings.HasPrefix(c.Path, "/") {
+			return fmt.Errorf("upstream %q: container.path must start with /", name)
+		}
+		for k := range c.Env {
+			if !envVarNamePattern.MatchString(k) || ReservedEnv(k) {
+				return fmt.Errorf("upstream %q: invalid container env key %q", name, k)
+			}
+		}
+		for k, ref := range c.SecretEnv {
+			if !envVarNamePattern.MatchString(k) || ReservedEnv(k) {
+				return fmt.Errorf("upstream %q: invalid container secretEnv key %q", name, k)
+			}
+			if !validSecretRef(ref) {
+				return fmt.Errorf("upstream %q: invalid container secretEnv reference %q", name, ref)
+			}
 		}
 		return nil
 	}
 	if err := checkOpenAPI(base, name, source.OpenAPI); err != nil {
 		return err
 	}
-	if (source.CertFile == "") != (source.KeyFile == "") {
-		return fmt.Errorf("upstream %q certFile and keyFile must be set together", name)
-	}
-	for _, field := range []*string{&source.CAFile, &source.CertFile, &source.KeyFile} {
-		if *field != "" {
-			*field = relative(base, *field)
-		}
+	if err := checkTLSPaths(base, "upstream "+name+".tls", source.TLS); err != nil {
+		return err
 	}
 	endpoint, err := url.Parse(source.Endpoint)
 	if err != nil || endpoint.User != nil || endpoint.Fragment != "" {
 		return fmt.Errorf("invalid endpoint for upstream %q", name)
 	}
-	credential := !source.Secret.IsZero() || source.SecretRef != ""
-	plainAllowed := endpoint.Scheme == "http" && !credential && source.CAFile == "" && source.CertFile == ""
+	credential := source.SecretRef != ""
+	hasTLS := source.TLS != nil && (source.TLS.CAFile != "" || source.TLS.CertFile != "" || source.TLS.KeyFile != "")
+	plainAllowed := endpoint.Scheme == "http" && !credential && !hasTLS
 	if endpoint.Hostname() == "" || (endpoint.Scheme != "https" && !plainAllowed) {
 		return fmt.Errorf("invalid endpoint for upstream %q", name)
 	}
 	// The shared defaults apply as a whole, so an upstream's own CA is never
 	// combined with another server's client certificate.
-	if defaults != nil && endpoint.Scheme == "https" && source.CAFile+source.CertFile+source.KeyFile == "" {
-		source.CAFile, source.CertFile, source.KeyFile = defaults.CAFile, defaults.CertFile, defaults.KeyFile
+	if defaults != nil && endpoint.Scheme == "https" && !hasTLS {
+		source.TLS = &TLS{CAFile: defaults.CAFile, CertFile: defaults.CertFile, KeyFile: defaults.KeyFile}
 	}
 	reserved := source.Header == "Host" || source.Header == "Cookie"
 	if source.Header != "" && (!credential || http.CanonicalHeaderKey(source.Header) != source.Header || reserved) {
 		return fmt.Errorf("invalid auth header for upstream %q", name)
 	}
 	return nil
+}
+
+var dynamicUpstreamName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+
+var dynamicValidator = validator.New(validator.WithRequiredStructEnabled())
+
+// ValidateDynamicUpstream checks a DB-managed upstream and its rules before
+// persistence or overlay merge.
+func ValidateDynamicUpstream(cfg Config, name string, u *Upstream, rules []Rule) error {
+	if !dynamicUpstreamName.MatchString(name) {
+		return fmt.Errorf("invalid upstream name %q", name)
+	}
+	if u == nil {
+		return errors.New("upstream configuration is required")
+	}
+	if err := dynamicValidator.Struct(u); err != nil {
+		return err
+	}
+	if u.TLS != nil && (u.TLS.CAFile != "" || u.TLS.CertFile != "" || u.TLS.KeyFile != "") {
+		return errors.New("dynamic upstreams cannot configure host TLS file paths")
+	}
+	if u.OpenAPI != nil && u.OpenAPI.SpecFile != "" {
+		return errors.New("dynamic OpenAPI upstreams must use inline specData, not specFile")
+	}
+	if u.Transport == broker.TransportOpenAPI && (u.OpenAPI == nil || len(u.OpenAPI.SpecData) == 0) {
+		return errors.New("openapi spec content is required")
+	}
+	if err := checkUpstream("", name, u, cfg.TLS); err != nil {
+		return err
+	}
+	tmp := Config{
+		Upstreams: map[string]Upstream{name: *u},
+		Rules:     rules,
+	}
+	for i, r := range rules {
+		if err := dynamicValidator.Struct(r); err != nil {
+			return fmt.Errorf("rule %d: %w", i+1, err)
+		}
+		if r.RouteByArg != nil || r.Upstream != name {
+			return fmt.Errorf("rule %d must target upstream %q without routeByArg", i+1, name)
+		}
+		if r.Access == string(broker.AccessWrite) && strings.TrimSpace(r.Impact) == "" {
+			return fmt.Errorf("rule %d: write access requires impact", i+1)
+		}
+	}
+	return checkRules(&tmp)
 }
 
 // SameSocket reports whether two host:port addresses would collide: the
@@ -459,8 +552,14 @@ func checkTLSPaths(base, label string, t *TLS) error {
 }
 
 func checkA2A(cfg *Config) error {
-	if cfg.A2A == nil || !cfg.A2A.Enabled {
+	if cfg.A2A == nil {
 		return nil
+	}
+	if cfg.PublicURL != "" {
+		u, err := url.Parse(cfg.PublicURL)
+		if err != nil || !secureURL(u) {
+			return errors.New("publicUrl must be https (http only for localhost)")
+		}
 	}
 	base := filepath.Dir(cfg.Path)
 	for _, name := range slices.Sorted(maps.Keys(cfg.A2A.Agents)) {
@@ -477,7 +576,7 @@ func checkA2A(cfg *Config) error {
 }
 
 func checkLLM(cfg *Config) error {
-	if cfg.LLM == nil || !cfg.LLM.Enabled {
+	if cfg.LLM == nil {
 		return nil
 	}
 	base := filepath.Dir(cfg.Path)

@@ -5,6 +5,9 @@ package schema
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"strconv"
 
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
@@ -17,6 +20,9 @@ func Migrate(ctx context.Context, db *sqldb.DB) error {
 var migrations = []sqldb.Migration{
 	{Version: 1, Statements: v1},
 	{Version: 2, Statements: v2, Postgres: v2Postgres},
+	{Version: 3, Statements: v3},
+	{Version: 4, Statements: v4},
+	{Version: 5, Statements: v5},
 }
 
 // v2 adds the indexes expiry sweeps and plan listings filter on.
@@ -181,4 +187,114 @@ var v1 = []string{
 		expires_unix BIGINT NOT NULL
 	)`,
 	`CREATE INDEX airlock_oauth_refresh_family ON airlock_oauth_refresh (family)`,
+}
+
+var v3 = []string{
+	`CREATE TABLE airlock_upstreams (
+    name TEXT PRIMARY KEY,
+    enabled BIGINT NOT NULL,
+    version BIGINT NOT NULL,
+    image_digest TEXT NOT NULL DEFAULT '',
+    upstream_json TEXT NOT NULL,
+    rules_json TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
+    created_unix BIGINT NOT NULL,
+    updated_unix BIGINT NOT NULL
+)`,
+	`CREATE TABLE airlock_upstream_secrets (
+    name TEXT PRIMARY KEY,
+    ciphertext TEXT NOT NULL,
+    secret_keys TEXT NOT NULL DEFAULT '[]',
+    version BIGINT NOT NULL,
+    updated_by TEXT NOT NULL,
+    updated_unix BIGINT NOT NULL
+)`,
+	`CREATE TABLE airlock_upstream_history (
+    name TEXT NOT NULL,
+    version BIGINT NOT NULL,
+    image_digest TEXT NOT NULL DEFAULT '',
+    upstream_json TEXT NOT NULL,
+    rules_json TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
+    updated_unix BIGINT NOT NULL,
+    PRIMARY KEY (name, version)
+)`,
+	`INSERT INTO airlock_revisions (name, revision) VALUES ('upstreams', 1)`,
+}
+
+var v4 = []string{
+	`CREATE TABLE airlock_settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    version BIGINT NOT NULL,
+    updated_by TEXT NOT NULL,
+    updated_unix BIGINT NOT NULL
+)`,
+	`CREATE TABLE airlock_assets (
+    name TEXT PRIMARY KEY,
+    environment TEXT NOT NULL,
+    owner_team TEXT NOT NULL DEFAULT '',
+    criticality TEXT NOT NULL DEFAULT '',
+    labels_json TEXT NOT NULL DEFAULT '{}',
+    updated_by TEXT NOT NULL,
+    updated_unix BIGINT NOT NULL
+)`,
+	`CREATE TABLE airlock_llm_routes (
+    name TEXT PRIMARY KEY,
+    route_json TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
+    updated_unix BIGINT NOT NULL
+)`,
+	`CREATE TABLE airlock_a2a_agents (
+    name TEXT PRIMARY KEY,
+    agent_json TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
+    updated_unix BIGINT NOT NULL
+)`,
+	`CREATE TABLE airlock_composites (
+    name TEXT PRIMARY KEY,
+    composite_json TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
+    updated_unix BIGINT NOT NULL
+)`,
+	`CREATE TABLE airlock_custom_policies (
+    name TEXT PRIMARY KEY,
+    rego TEXT NOT NULL,
+    test_rego TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL DEFAULT 'enforce',
+    enabled BIGINT NOT NULL,
+    version BIGINT NOT NULL,
+    updated_by TEXT NOT NULL,
+    updated_unix BIGINT NOT NULL
+)`,
+	`INSERT INTO airlock_revisions (name, revision) VALUES ('governance', 1)`,
+}
+
+// Existing records retain their versions. All subsequent writes use the
+// governance revision as the row version so a deleted version is never reused.
+var v5 = []string{
+	`ALTER TABLE airlock_assets ADD COLUMN version BIGINT NOT NULL DEFAULT 1`,
+	`ALTER TABLE airlock_llm_routes ADD COLUMN version BIGINT NOT NULL DEFAULT 1`,
+	`ALTER TABLE airlock_a2a_agents ADD COLUMN version BIGINT NOT NULL DEFAULT 1`,
+	`ALTER TABLE airlock_composites ADD COLUMN version BIGINT NOT NULL DEFAULT 1`,
+}
+
+// ReadRevision returns the monotonic revision counter for a named module.
+func ReadRevision(ctx context.Context, db *sqldb.DB, name string) (string, error) {
+	var rev int64
+	err := db.QueryRowContext(ctx, db.Rebind(`SELECT revision FROM airlock_revisions WHERE name = $1`), name).Scan(&rev)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "0", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return strconv.FormatInt(rev, 10), nil
+}
+
+// BumpRevisionTx increments the monotonic revision counter for name inside tx.
+func BumpRevisionTx(ctx context.Context, tx *sql.Tx, db *sqldb.DB, name string) error {
+	_, err := tx.ExecContext(ctx, db.Rebind(`UPDATE airlock_revisions SET revision = revision + 1 WHERE name = $1`), name)
+	return err
 }

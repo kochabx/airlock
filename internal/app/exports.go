@@ -9,7 +9,6 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/connector"
@@ -26,9 +25,6 @@ import (
 // database whose discoveries are accepted at once.
 
 const (
-	// exportsPoll is how often a replica checks whether another replica
-	// changed the approved set.
-	exportsPoll = 15 * time.Second
 	// discoverParallel bounds how many upstreams one discovery run fetches
 	// at once.
 	discoverParallel = 8
@@ -57,7 +53,7 @@ func (gw *Gateway) setupExportLocks(ctx context.Context, cfg *controlplane.Confi
 	gw.exports.approve = DevApprover(cfg)
 	switch {
 	case len(cfg.Rules) == 0:
-	case cfg.Storage.Mode == controlplane.StorageMemory:
+	case !cfg.Storage.Durable():
 		gw.logger.Warn("development mode (memory storage): downstream tools matched by rules are exposed without review")
 	case gw.exports.approve != nil:
 		gw.logger.Warn("development mode: read-only tools matched by read rules are exposed without review")
@@ -100,26 +96,6 @@ func (gw *Gateway) expandFromStore(ctx context.Context, cfg *controlplane.Config
 
 // watchExports reloads when another replica's decision changed the
 // approved set. Discovery is triggered separately by connector events.
-func (gw *Gateway) watchExports(ctx context.Context) {
-	poll := time.NewTicker(exportsPoll)
-	defer poll.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-poll.C:
-			revision, err := gw.ToolReviews.Revision(ctx)
-			if err != nil || revision == gw.exports.revision.Load() {
-				continue
-			}
-			if _, err := gw.Plane.Reload(ctx); err != nil {
-				gw.logger.Warn("reload after tool review change failed", "error", err)
-				gw.exports.revision.Store("") // retry on the next poll
-			}
-		}
-	}
-}
-
 // scanTools publishes observations only from connectors in the serving runtime.
 func (gw *Gateway) scanTools(
 	name string,
@@ -242,6 +218,39 @@ func Discover(
 	}
 	byUpstream := rulesByUpstream(cfg.Rules)
 	names := slices.Sorted(maps.Keys(byUpstream))
+	rc, rerr := defaultRunnerClient(cfg)
+	if rerr == nil && rc != nil {
+		defer func() { _ = rc.Close() }()
+		status, _ := rc.Status(ctx)
+		missing := false
+		var workloads []broker.RunnerWorkload
+		for _, name := range names {
+			u := cfg.Upstreams[name]
+			if u.Transport == broker.TransportStdio && u.Container != nil {
+				if _, running := status[name]; !running {
+					missing = true
+				}
+				w := broker.RunnerWorkload{
+					Name:         name,
+					Image:        u.Container.Image,
+					PinnedDigest: u.PinnedDigest,
+					Args:         u.Container.Args,
+					Network:      u.Container.Network,
+					MemoryMB:     u.Container.MemoryMB,
+					CPUs:         u.Container.CPUs,
+					PidsLimit:    u.Container.PidsLimit,
+					Port:         u.Container.Port,
+					Path:         u.Container.Path,
+					Env:          u.Container.Env,
+				}
+				w.SpecHash = hashWorkloadSpec(w)
+				workloads = append(workloads, w)
+			}
+		}
+		if missing && len(workloads) > 0 {
+			_ = rc.Reconcile(ctx, 0, workloads)
+		}
+	}
 	// Upstreams are fetched in parallel, so one slow or unreachable upstream
 	// does not hold up the rest; records are written in a stable order.
 	fetched := make([]struct {
@@ -259,7 +268,7 @@ func Discover(
 			if fetched[i].err != nil {
 				return
 			}
-			fetched[i].tools, fetched[i].err = discoverUpstream(ctx, cfg.Upstreams[name], byUpstream[name])
+			fetched[i].tools, fetched[i].err = discoverUpstream(ctx, cfg, name, cfg.Upstreams[name], byUpstream[name], rc)
 		})
 	}
 	group.Wait()
@@ -420,7 +429,7 @@ func (gw *Gateway) reloadExports(ctx context.Context) error {
 // the CLI. The memory store has none: development mode accepts tools on
 // discovery inside the gateway.
 func OpenReviews(ctx context.Context, cfg controlplane.Config) (*reviews.Store, func() error, error) {
-	if cfg.Storage.Mode == controlplane.StorageMemory {
+	if !cfg.Storage.Durable() {
 		return nil, nil, errors.New("memory storage keeps no tool reviews (development mode exposes rule tools without review)")
 	}
 	db, err := OpenDB(ctx, cfg.Storage)
@@ -463,7 +472,7 @@ type ReviewStore = reviews.Store
 // descriptor only when it declares readOnlyHint and the rule that exposes it
 // grants read access; anything else waits for review as usual.
 func DevApprover(cfg *controlplane.Config) Approver {
-	if cfg.Storage.Mode == controlplane.StorageMemory {
+	if !cfg.Storage.Durable() {
 		return func(string, broker.Descriptor) bool { return true }
 	}
 	if cfg.Dev == nil || !cfg.Dev.AutoApproveRead {

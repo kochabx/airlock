@@ -1,233 +1,352 @@
-import { Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+	Suspense,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+	type ReactNode,
+} from "react";
 import { SignIn } from "./components/Auth.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import { GatewayCard } from "./components/GatewayCard.tsx";
 import { Logo } from "./components/Logo.tsx";
-import { ApprovalsSwitch, ConfigSwitch, ToolsSwitch } from "./components/Switches.tsx";
+import { ApprovalsSwitch, ToolsSwitch } from "./components/Switches.tsx";
 import { Icon, icons } from "./components/ui.tsx";
 import { UserMenu } from "./components/UserMenu.tsx";
 import { prefetch } from "./lib/api.ts";
-import { pendingPlanKey, planFromSearch, searchWithoutPlan } from "./lib/deeplink.ts";
+import {
+	pendingPlanKey,
+	planFromSearch,
+	searchWithoutPlan,
+} from "./lib/deeplink.ts";
 import { isConsentHash } from "./lib/oauth.ts";
 import { replaceHash, useHash } from "./lib/router.ts";
 import { useMe, useSession } from "./lib/session.tsx";
 import { canOpen, go, tabs, useHashTab, type Tab } from "./lib/tabs.ts";
 import { usePendingCounts } from "./lib/usePendingCounts.ts";
-import { Account, Audit, OAuthConsent, Status, Users } from "./pages/lazy.ts";
+import {
+	Account,
+	Audit,
+	Config,
+	Governance,
+	OAuthConsent,
+	Status,
+	Users,
+} from "./pages/lazy.ts";
 
-const navGroups: { label: string; items: { tab: Tab; label: string; icon: ReactNode }[] }[] = [
-  {
-    label: "审批",
-    items: [{ tab: "approvals", label: "审批中心", icon: <><circle cx="12" cy="12" r="9" /><path d="m8.5 12 2.5 2.5 4.5-5" /></> }],
-  },
-  {
-    label: "观测",
-    items: [
-      { tab: "status", label: "运行观测", icon: <path d="M3 12h4l3-8 4 16 3-8h4" /> },
-      { tab: "audit", label: "审计检索", icon: <><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></> },
-    ],
-  },
-  {
-    label: "管理",
-    items: [
-      {
-        tab: "config",
-        label: "配置",
-        icon: <><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12" /><circle cx="16" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="18" cy="18" r="2" /></>,
-      },
-      { tab: "registry", label: "工具", icon: <><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3Z" /><path d="m9 12 2 2 4-4" /></> },
-      {
-        tab: "users",
-        label: "用户",
-        icon: <path d="M9 11.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM2.5 20c1.2-3.4 3.7-5 6.5-5s5.3 1.6 6.5 5M16 4.5a3.5 3.5 0 0 1 0 7M18 15c1.8.6 3 2.2 3.5 5" />,
-      },
-    ],
-  },
+const navGroups: {
+	label: string;
+	items: { tab: Tab; label: string; icon: ReactNode }[];
+}[] = [
+	{
+		label: "审批",
+		items: [
+			{
+				tab: "approvals",
+				label: "审批中心",
+				icon: (
+					<>
+						<circle cx="12" cy="12" r="9" />
+						<path d="m8.5 12 2.5 2.5 4.5-5" />
+					</>
+				),
+			},
+		],
+	},
+	{
+		label: "观测",
+		items: [
+			{
+				tab: "status",
+				label: "运行观测",
+				icon: <path d="M3 12h4l3-8 4 16 3-8h4" />,
+			},
+			{
+				tab: "audit",
+				label: "审计检索",
+				icon: (
+					<>
+						<circle cx="11" cy="11" r="7" />
+						<path d="m20 20-4-4" />
+					</>
+				),
+			},
+		],
+	},
+	{
+		label: "管理",
+		items: [
+			{
+				tab: "config",
+				label: "上游配置",
+				icon: (
+					<>
+						<rect x="3" y="4" width="18" height="6" rx="2" />
+						<rect x="3" y="14" width="18" height="6" rx="2" />
+						<path d="M7 7h.01M7 17h.01" />
+					</>
+				),
+			},
+			{
+				tab: "governance",
+				label: "运行治理",
+				icon: (
+					<>
+						<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12" />
+						<circle cx="16" cy="6" r="2" />
+						<circle cx="10" cy="12" r="2" />
+						<circle cx="18" cy="18" r="2" />
+					</>
+				),
+			},
+			{
+				tab: "registry",
+				label: "工具目录",
+				icon: (
+					<>
+						<path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3Z" />
+						<path d="m9 12 2 2 4-4" />
+					</>
+				),
+			},
+			{
+				tab: "users",
+				label: "账户管理",
+				icon: (
+					<path d="M9 11.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM2.5 20c1.2-3.4 3.7-5 6.5-5s5.3 1.6 6.5 5M16 4.5a3.5 3.5 0 0 1 0 7M18 15c1.8.6 3 2.2 3.5 5" />
+				),
+			},
+		],
+	},
 ];
 
 const navPrefetch: Partial<Record<Tab, string[]>> = {
-  approvals: ["/approvals?limit=200"],
-  status: ["/admin/status"],
-  audit: ["/admin/audit?limit=50"],
-  config: ["/admin/snapshot"],
-  registry: ["/registry"],
-  users: ["/admin/users", "/admin/tokens"],
+	approvals: ["/approvals?limit=200"],
+	status: ["/admin/status"],
+	audit: ["/admin/audit?limit=50"],
+	config: ["/admin/snapshot"],
+	governance: ["/admin/governance/egress", "/admin/governance/limits"],
+	registry: ["/registry"],
+	users: ["/admin/users", "/admin/tokens"],
 };
 
 function prefetchTab(tab: Tab) {
-  for (const path of navPrefetch[tab] ?? []) prefetch(path);
+	for (const path of navPrefetch[tab] ?? []) prefetch(path);
 }
 
 export function App() {
-  const { state } = useSession();
-  const hash = useHash();
-  // Capture ?plan=<id> before anything else and drop it from the address.
-  useEffect(() => {
-    const linked = planFromSearch(window.location.search);
-    if (!linked) return;
-    sessionStorage.setItem(pendingPlanKey, linked);
-    history.replaceState(null, "", window.location.pathname + searchWithoutPlan(window.location.search));
-    replaceHash("/approvals");
-  }, []);
-  // Nothing renders until the session is known: no flash of the console
-  // for a signed-out visitor and no flash of sign-in for a signed-in one.
-  if (state.status === "loading") return <div className="boot" aria-busy="true" />;
-  if (state.status === "signed-out") return <SignIn pending={state.pending} />;
-  // An MCP client's authorization request: consent after sign-in.
-  if (isConsentHash(hash)) {
-    return (
-      <Suspense fallback={<div className="boot" aria-busy="true" />}>
-        <OAuthConsent />
-      </Suspense>
-    );
-  }
-  return <Console />;
+	const { state } = useSession();
+	const hash = useHash();
+	// Capture ?plan=<id> before anything else and drop it from the address.
+	useEffect(() => {
+		const linked = planFromSearch(window.location.search);
+		if (!linked) return;
+		sessionStorage.setItem(pendingPlanKey, linked);
+		history.replaceState(
+			null,
+			"",
+			window.location.pathname + searchWithoutPlan(window.location.search),
+		);
+		replaceHash("/approvals");
+	}, []);
+	// Nothing renders until the session is known: no flash of the console
+	// for a signed-out visitor and no flash of sign-in for a signed-in one.
+	if (state.status === "loading")
+		return <div className="boot" aria-busy="true" />;
+	if (state.status === "signed-out") return <SignIn pending={state.pending} />;
+	// An MCP client's authorization request: consent after sign-in.
+	if (isConsentHash(hash)) {
+		return (
+			<Suspense fallback={<div className="boot" aria-busy="true" />}>
+				<OAuthConsent />
+			</Suspense>
+		);
+	}
+	return <Console />;
 }
 
 function Console() {
-  const me = useMe();
-  const { hasRole } = useSession();
-  const allowed = useCallback((t: Tab) => canOpen(t, hasRole), [hasRole]);
-  const hashTab = useHashTab();
-  const fallback: Tab = allowed("approvals") ? "approvals" : allowed("status") ? "status" : "registry";
-  const tab: Tab = hashTab && allowed(hashTab) ? hashTab : fallback;
-  useEffect(() => {
-    if (hashTab !== tab) replaceHash("/" + tab);
-  }, [hashTab, tab]);
-  const [search, setSearch] = useState("");
-  const searchRef = useRef<HTMLInputElement>(null);
-  const counts = usePendingCounts(allowed("approvals"), allowed("exports"), allowed("grants"));
-  const approvalsHint = [counts.plans > 0 && `${counts.plans}${counts.plansAtLimit ? "+" : ""} 个计划待审批`, counts.grants > 0 && `${counts.grants} 个提权申请待批准`]
-    .filter(Boolean)
-    .join("，");
-  // landing sends a badged nav item to the list that holds the pending work.
-  const landing = (t: Tab): Tab => {
-    if (t === "registry" && counts.exports > 0 && allowed("exports")) return "exports";
-    if (t === "approvals" && counts.plans === 0 && counts.grants > 0 && allowed("grants")) return "grants";
-    return t;
-  };
+	const me = useMe();
+	const { hasRole } = useSession();
+	const allowed = useCallback((t: Tab) => canOpen(t, hasRole), [hasRole]);
+	const hashTab = useHashTab();
+	const fallback: Tab = allowed("approvals")
+		? "approvals"
+		: allowed("status")
+			? "status"
+			: "registry";
+	const tab: Tab = hashTab && allowed(hashTab) ? hashTab : fallback;
+	useEffect(() => {
+		if (hashTab !== tab) replaceHash("/" + tab);
+	}, [hashTab, tab]);
+	const [search, setSearch] = useState("");
+	const searchRef = useRef<HTMLInputElement>(null);
+	const counts = usePendingCounts(
+		allowed("approvals"),
+		allowed("exports"),
+		allowed("grants"),
+	);
+	const approvalsHint = [
+		counts.plans > 0 &&
+			`${counts.plans}${counts.plansAtLimit ? "+" : ""} 个计划待审批`,
+		counts.grants > 0 && `${counts.grants} 个提权申请待批准`,
+	]
+		.filter(Boolean)
+		.join("，");
+	// landing sends a badged nav item to the list that holds the pending work.
+	const landing = (t: Tab): Tab => {
+		if (t === "registry" && counts.exports > 0 && allowed("exports"))
+			return "exports";
+		if (
+			t === "approvals" &&
+			counts.plans === 0 &&
+			counts.grants > 0 &&
+			allowed("grants")
+		)
+			return "grants";
+		return t;
+	};
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        searchRef.current?.focus();
-        searchRef.current?.select();
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, []);
+	useEffect(() => {
+		const onKey = (e: KeyboardEvent) => {
+			if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+				e.preventDefault();
+				searchRef.current?.focus();
+				searchRef.current?.select();
+			}
+		};
+		document.addEventListener("keydown", onKey);
+		return () => document.removeEventListener("keydown", onKey);
+	}, []);
 
-  const navTab: Tab = tab === "grants" ? "approvals" : tab === "generator" ? "config" : tab === "exports" ? "registry" : tab;
-  const crumbGroup = navGroups.find((g) => g.items.some((i) => i.tab === navTab))?.label;
-  return (
-    <>
-      <aside className="sidebar">
-        <div className="brand">
-          <Logo />
-          <div className="brand-name">airlock</div>
-        </div>
-        <nav aria-label="控制台" className="nav">
-          {navGroups.map((group) => {
-            const items = group.items.filter((i) => allowed(i.tab));
-            if (!items.length) return null;
-            return (
-              <div key={group.label} className="nav-group">
-                <span className="nav-label" aria-hidden="true">
-                  {group.label}
-                </span>
-                {items.map((item) => (
-                  <button
-                    key={item.tab}
-                    type="button"
-                    className={item.tab === navTab ? "active" : ""}
-                    aria-current={item.tab === navTab ? "page" : undefined}
-                    onMouseEnter={() => prefetchTab(item.tab)}
-                    onFocus={() => prefetchTab(item.tab)}
-                    onClick={() => go(landing(item.tab))}
-                  >
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      {item.icon}
-                    </svg>
-                    <span>{item.label}</span>
-                    {item.tab === "approvals" && approvalsHint && (
-                      <span className="nav-count" title={approvalsHint}>
-                        {counts.plans + counts.grants}{counts.plansAtLimit ? "+" : ""}
-                      </span>
-                    )}
-                    {item.tab === "registry" && counts.exports > 0 && (
-                      <span className="nav-count" title={`${counts.exports} 个工具版本待审核`}>
-                        {counts.exports}
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            );
-          })}
-        </nav>
-        {hasRole("admin", "auditor") && <GatewayCard />}
-      </aside>
-      <div className="shell">
-        <header className="topbar">
-          <div className="crumbs">
-            {crumbGroup && (
-              <>
-                <span className="crumb-muted">{crumbGroup}</span>
-                <span className="crumb-sep">/</span>
-              </>
-            )}
-            <span>{tabs[tab].title}</span>
-          </div>
-          {allowed("approvals") && (
-            <label className="search">
-              <Icon d={icons.search} />
-              <input
-                ref={searchRef}
-                type="search"
-                placeholder="搜索计划、工具、发起人、traceId…"
-                aria-label="搜索计划"
-                autoComplete="off"
-                value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
-                  if (tab !== "approvals") go("approvals");
-                }}
-              />
-              <kbd>{/Mac|iPhone|iPad/.test(navigator.userAgent) ? "⌘K" : "Ctrl K"}</kbd>
-            </label>
-          )}
-          <div className="topbar-actions">
-            <UserMenu subject={me.subject} roles={me.roles ?? []} />
-          </div>
-        </header>
-        <main>
-          <ErrorBoundary resetKey={tab}>
-            <Suspense fallback={<div className="view-loading" aria-busy="true" />}>
-              {(tab === "approvals" || tab === "grants") && (
-                <ApprovalsSwitch
-                  tab={tab}
-                  canReviewGrants={allowed("grants")}
-                  search={search}
-                  plans={counts.plans}
-                  grants={counts.grants}
-                  plansAtLimit={counts.plansAtLimit}
-                  onGrants={counts.setGrants}
-                />
-              )}
-              {(tab === "registry" || tab === "exports") && (
-                <ToolsSwitch tab={tab} canReview={allowed("exports")} pending={counts.exports} onPending={counts.setExports} />
-              )}
-              {tab === "status" && <Status />}
-              {tab === "audit" && <Audit />}
-              {(tab === "config" || tab === "generator") && <ConfigSwitch tab={tab} canGenerate={allowed("generator")} />}
-              {tab === "account" && <Account />}
-              {tab === "users" && <Users />}
-            </Suspense>
-          </ErrorBoundary>
-        </main>
-      </div>
-    </>
-  );
+	const navTab: Tab =
+		tab === "grants" ? "approvals" : tab === "exports" ? "registry" : tab;
+	const crumbGroup = navGroups.find((g) =>
+		g.items.some((i) => i.tab === navTab),
+	)?.label;
+	return (
+		<>
+			<aside className="sidebar">
+				<div className="brand">
+					<Logo />
+					<div className="brand-name">airlock</div>
+				</div>
+				<nav aria-label="控制台" className="nav">
+					{navGroups.map((group) => {
+						const items = group.items.filter((i) => allowed(i.tab));
+						if (!items.length) return null;
+						return (
+							<div key={group.label} className="nav-group">
+								<span className="nav-label" aria-hidden="true">
+									{group.label}
+								</span>
+								{items.map((item) => (
+									<button
+										key={item.tab}
+										type="button"
+										className={item.tab === navTab ? "active" : ""}
+										aria-current={item.tab === navTab ? "page" : undefined}
+										onMouseEnter={() => prefetchTab(item.tab)}
+										onFocus={() => prefetchTab(item.tab)}
+										onClick={() => go(landing(item.tab))}
+									>
+										<svg viewBox="0 0 24 24" aria-hidden="true">
+											{item.icon}
+										</svg>
+										<span>{item.label}</span>
+										{item.tab === "approvals" && approvalsHint && (
+											<span className="nav-count" title={approvalsHint}>
+												{counts.plans + counts.grants}
+												{counts.plansAtLimit ? "+" : ""}
+											</span>
+										)}
+										{item.tab === "registry" && counts.exports > 0 && (
+											<span
+												className="nav-count"
+												title={`${counts.exports} 个工具版本待审核`}
+											>
+												{counts.exports}
+											</span>
+										)}
+									</button>
+								))}
+							</div>
+						);
+					})}
+				</nav>
+				{hasRole("admin", "auditor") && <GatewayCard />}
+			</aside>
+			<div className="shell">
+				<header className="topbar">
+					<div className="crumbs">
+						{crumbGroup && (
+							<>
+								<span className="crumb-muted">{crumbGroup}</span>
+								<span className="crumb-sep">/</span>
+							</>
+						)}
+						<span>{tabs[tab].title}</span>
+					</div>
+					{allowed("approvals") && (
+						<label className="search">
+							<Icon d={icons.search} />
+							<input
+								ref={searchRef}
+								type="search"
+								placeholder="搜索计划、工具、发起人、traceId…"
+								aria-label="搜索计划"
+								autoComplete="off"
+								value={search}
+								onChange={(e) => {
+									setSearch(e.target.value);
+									if (tab !== "approvals") go("approvals");
+								}}
+							/>
+							<kbd>
+								{/Mac|iPhone|iPad/.test(navigator.userAgent) ? "⌘K" : "Ctrl K"}
+							</kbd>
+						</label>
+					)}
+					<div className="topbar-actions">
+						<UserMenu subject={me.subject} roles={me.roles ?? []} />
+					</div>
+				</header>
+				<main>
+					<ErrorBoundary resetKey={tab}>
+						<Suspense
+							fallback={<div className="view-loading" aria-busy="true" />}
+						>
+							{(tab === "approvals" || tab === "grants") && (
+								<ApprovalsSwitch
+									tab={tab}
+									canReviewGrants={allowed("grants")}
+									search={search}
+									plans={counts.plans}
+									grants={counts.grants}
+									plansAtLimit={counts.plansAtLimit}
+									onGrants={counts.setGrants}
+								/>
+							)}
+							{(tab === "registry" || tab === "exports") && (
+								<ToolsSwitch
+									tab={tab}
+									canReview={allowed("exports")}
+									pending={counts.exports}
+									onPending={counts.setExports}
+								/>
+							)}
+							{tab === "status" && <Status />}
+							{tab === "audit" && <Audit />}
+							{tab === "config" && <Config />}
+							{tab === "governance" && (
+								<Governance readOnly={!me.roles?.includes("admin")} />
+							)}
+							{tab === "account" && <Account />}
+							{tab === "users" && <Users />}
+						</Suspense>
+					</ErrorBoundary>
+				</main>
+			</div>
+		</>
+	);
 }

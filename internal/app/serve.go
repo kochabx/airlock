@@ -4,8 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
-	"encoding/base64"
-	"encoding/hex"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"os"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/kochabx/airlock/internal/approval"
@@ -246,7 +245,7 @@ func RunHTTP(
 	}
 	defer func() { err = errors.Join(err, gw.Close()) }()
 	if gw.Accounts == nil {
-		return errors.New("HTTP mode keeps users in the approval database: set approval.store to sqlite or postgres")
+		return errors.New("HTTP mode keeps users in the approval database: set storage.path or storage.postgres")
 	}
 	// Console and access events go to the database audit log as well.
 	sink = gw.Audit
@@ -255,7 +254,7 @@ func RunHTTP(
 	h := ingress.HTTP{
 		Agent: agent, Reviewer: management, AdminAuth: management, Requester: management,
 		Directory: gw.Accounts, APITokens: gw.Accounts, Security: gw.Accounts, UserOptions: gw.userOptions,
-		Admin: adminAPI{gw}, Server: server.MCP, Plans: gw.Desk(), Audit: sink, Ready: gw.Ready, Logger: logger,
+		Admin: adminAPI{gw}, Upstreams: upstreamAPI{gw}, Governance: governanceAPI{gw}, Server: server.MCP, Plans: gw.Desk(), Audit: sink, Ready: gw.Ready, Logger: logger,
 		UI: opts.UI, AuditSearch: AuditSearcher(gw.AuditLog, cfg.Audit.File), TrustedProxies: cfg.TrustedProxies,
 		Registry: gw.RegistryFor,
 	}
@@ -298,7 +297,7 @@ func RunHTTP(
 		if err != nil {
 			return err
 		}
-		h.OAuth, h.OAuthConsoleURL = server, a.ConsoleURL
+		h.OAuth, h.OAuthConsoleURL = server, cfg.ConsoleOrigin()
 		// Access tokens are tried first: they have their own shape and
 		// never reach the other authenticators.
 		h.Agent = ingress.Chain{server, agent}
@@ -309,11 +308,11 @@ func RunHTTP(
 			BearerMethods:        []string{"header"},
 			ResourceName:         "airlock",
 		}
-		logger.Info("built-in OAuth authorization server enabled", "issuer", a.Issuer, "resource", server.Resource())
+		logger.Info("built-in OAuth authorization server enabled", "issuer", cfg.OAuthIssuer(), "resource", server.Resource())
 	}
-	if o := cfg.OIDC; o != nil && o.Resource != "" {
+	if o := cfg.OIDC; o != nil && cfg.OIDCResource() != "" {
 		h.Resource = &ingress.ProtectedResource{
-			Resource:             o.Resource,
+			Resource:             cfg.OIDCResource(),
 			AuthorizationServers: []string{o.Issuer},
 			BearerMethods:        []string{"header"},
 			ResourceName:         "airlock",
@@ -324,7 +323,11 @@ func RunHTTP(
 	}
 	// Routes are mounted for what is enabled at start; a reload swaps the
 	// gateway or proxy behind them (enabling or disabling needs a restart).
-	protos, err := gw.startProtocols(protocolEnv{ctx: ctx, sink: sink, logger: logger}, cfg)
+	protoCfg := cfg
+	if rt := gw.rt(); rt != nil && rt.config != nil {
+		protoCfg = *rt.config
+	}
+	protos, err := gw.startProtocols(protocolEnv{ctx: ctx, sink: sink, logger: logger}, protoCfg)
 	if err != nil {
 		return err
 	}
@@ -354,8 +357,9 @@ func consoleAuth(
 		TOTP: gw.TOTP, Audit: sink, Logger: logger, NewTOTP: newTOTP,
 		TrustedProxies: ingress.NewProxyTrust(cfg.TrustedProxies)}
 	if o := cfg.OIDC; o != nil && o.UI != nil {
+		redirectURL := cfg.OIDCRedirectURL()
 		auth.SSO = &ingress.SSO{
-			OIDC: newOIDC(o), ClientID: o.UI.ClientID, RedirectURL: o.UI.RedirectURL, Scopes: o.UI.Scopes,
+			OIDC: newOIDC(o), ClientID: o.UI.ClientID, RedirectURL: redirectURL, Scopes: o.UI.Scopes,
 		}
 		if !o.UI.ClientSecret.IsZero() {
 			secret, err := o.UI.ClientSecret.Reveal()
@@ -364,23 +368,23 @@ func consoleAuth(
 			}
 			auth.SSO.ClientSecret = secret
 		}
-		logger.Info("console SSO enabled", "issuer", o.Issuer, "redirect", o.UI.RedirectURL)
+		logger.Info("console SSO enabled", "issuer", o.Issuer, "redirect", redirectURL)
 	}
-	if key := cfg.Console.SessionKey; !key.IsZero() {
-		raw, err := key.Reveal()
+	if sealer, err := encryptionKey(cfg); err != nil {
+		return nil, err
+	} else if sealer != nil {
+		derived, err := sealer.Derive("airlock:console-session:v1")
 		if err != nil {
 			return nil, err
 		}
-		if auth.SessionKey, err = sessionKey(raw); err != nil {
-			return nil, fmt.Errorf("console.sessionKey: %w", err)
-		}
+		auth.SessionKey = derived.MasterBytes()
 	} else if gw.store != nil && gw.store.Shared() {
 		// Replicas behind one load balancer must read each other's cookies.
-		return nil, errors.New("storage.mode postgres with --ui needs console.sessionKey shared by every replica")
+		return nil, errors.New("storage.postgres with --ui needs secretKey shared by every replica")
 	} else {
 		auth.SessionKey = make([]byte, 32)
 		_, _ = rand.Read(auth.SessionKey)
-		logger.Warn("console sessions use a random per-process key; set console.sessionKey when running several replicas")
+		logger.Warn("console sessions use a random per-process key; set secretKey when running several replicas")
 	}
 	if gw.store != nil && gw.store.Shared() {
 		auth.SharedLimits = gw.store.Counter
@@ -418,21 +422,6 @@ func newTOTP(account string, key []byte) (ingress.TOTPOffer, error) {
 	return ingress.TOTPOffer{Key: key, URI: uri, QR: qr}, nil
 }
 
-// sessionKey decodes a 32-byte key given as base64 (standard or URL) or hex.
-func sessionKey(raw string) ([]byte, error) {
-	raw = strings.TrimSpace(raw)
-	for _, decode := range []func(string) ([]byte, error){
-		hex.DecodeString,
-		base64.StdEncoding.DecodeString, base64.RawStdEncoding.DecodeString,
-		base64.URLEncoding.DecodeString, base64.RawURLEncoding.DecodeString,
-	} {
-		if key, err := decode(raw); err == nil && len(key) == 32 {
-			return key, nil
-		}
-	}
-	return nil, errors.New("expected 32 bytes as base64 or hex")
-}
-
 // adminAPI exposes the control plane to the admin routes.
 type adminAPI struct{ gw *Gateway }
 
@@ -461,9 +450,13 @@ func (a adminAPI) Snapshot(context.Context) map[string]any {
 	upstreams := []map[string]any{}
 	for _, name := range slices.Sorted(maps.Keys(s.Value.upstreams)) {
 		u := s.Value.upstreams[name]
-		item := map[string]any{"name": name, "transport": u.Transport}
-		if u.Transport == broker.TransportStdio {
-			item["command"] = u.Command
+		src := u.Source
+		if src == "" {
+			src = "yaml"
+		}
+		item := map[string]any{"name": name, "transport": u.Transport, "source": src}
+		if u.Transport == broker.TransportStdio && u.Container != nil {
+			item["image"] = u.Container.Image
 		} else {
 			item["endpoint"] = u.Endpoint
 		}
@@ -594,3 +587,203 @@ func Serve(ctx context.Context, path string, logger *slog.Logger, opts ServeOpti
 
 // exportDesk adapts the gateway's tool review to ingress.ExportReview.
 type exportDesk struct{ *Gateway }
+
+type upstreamAPI struct{ gw *Gateway }
+
+func (a upstreamAPI) Capabilities(ctx context.Context) broker.UpstreamCapabilities {
+	return a.gw.UpstreamCapabilities(ctx)
+}
+
+func (a upstreamAPI) List(ctx context.Context) ([]broker.UpstreamRecord, error) {
+	return a.gw.ListDynamicUpstreams(ctx)
+}
+
+func (a upstreamAPI) Get(ctx context.Context, name string) (broker.UpstreamRecord, error) {
+	return a.gw.GetDynamicUpstream(ctx, name)
+}
+
+func (a upstreamAPI) Create(ctx context.Context, req ingress.UpstreamCreateRequest, actor string) (broker.UpstreamRecord, error) {
+	u, err := unmarshalDynamicUpstream(req.Upstream, json.RejectUnknownMembers(true))
+	if err != nil {
+		return broker.UpstreamRecord{}, fmt.Errorf("%w: invalid upstream JSON: %v", broker.ErrUpstreamInvalid, err)
+	}
+	var rules []controlplane.Rule
+	if len(req.Rules) > 0 {
+		if err := json.Unmarshal(req.Rules, &rules, json.RejectUnknownMembers(true)); err != nil {
+			return broker.UpstreamRecord{}, fmt.Errorf("%w: invalid rules JSON: %v", broker.ErrUpstreamInvalid, err)
+		}
+	}
+	return a.gw.CreateDynamicUpstream(ctx, req.Name, req.Enabled, u, rules, req.Secrets, actor)
+}
+
+func (a upstreamAPI) Update(ctx context.Context, name string, req ingress.UpstreamUpdateRequest, actor string) (broker.UpstreamRecord, error) {
+	u, err := unmarshalDynamicUpstream(req.Upstream, json.RejectUnknownMembers(true))
+	if err != nil {
+		return broker.UpstreamRecord{}, fmt.Errorf("%w: invalid upstream JSON: %v", broker.ErrUpstreamInvalid, err)
+	}
+	var rules []controlplane.Rule
+	if len(req.Rules) > 0 {
+		if err := json.Unmarshal(req.Rules, &rules, json.RejectUnknownMembers(true)); err != nil {
+			return broker.UpstreamRecord{}, fmt.Errorf("%w: invalid rules JSON: %v", broker.ErrUpstreamInvalid, err)
+		}
+	}
+	return a.gw.UpdateDynamicUpstream(ctx, name, req.Version, req.Enabled, u, rules, req.SecretAction, req.Secrets, req.SecretDeletes, actor)
+}
+
+func (a upstreamAPI) Delete(ctx context.Context, name, actor string) error {
+	return a.gw.DeleteDynamicUpstream(ctx, name, actor)
+}
+
+func (a upstreamAPI) Probe(ctx context.Context, name string) (broker.UpstreamProbeResult, error) {
+	return a.gw.ProbeUpstream(ctx, name)
+}
+
+func (a upstreamAPI) Upgrade(ctx context.Context, name string, req ingress.UpstreamUpgradeRequest, actor string) (broker.UpstreamRecord, error) {
+	return a.gw.UpgradeUpstream(ctx, name, req.Image, actor)
+}
+
+func (a upstreamAPI) History(ctx context.Context, name string) ([]broker.UpstreamHistoryEntry, error) {
+	return a.gw.ListUpstreamHistory(ctx, name)
+}
+
+func (a upstreamAPI) Rollback(ctx context.Context, name string, req ingress.UpstreamRollbackRequest, actor string) (broker.UpstreamRecord, error) {
+	return a.gw.RollbackUpstream(ctx, name, req.Version, actor)
+}
+
+type governanceAPI struct{ gw *Gateway }
+
+func (a governanceAPI) GetEgress(ctx context.Context) (jsontext.Value, error) {
+	v, err := a.gw.GetEgressConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(v)
+}
+
+func (a governanceAPI) UpdateEgress(ctx context.Context, raw jsontext.Value, actor string) (jsontext.Value, error) {
+	var eg controlplane.Egress
+	if err := json.Unmarshal(raw, &eg, json.RejectUnknownMembers(true)); err != nil {
+		return nil, fmt.Errorf("%w: %v", broker.ErrGovernanceInvalid, err)
+	}
+	out, err := a.gw.UpdateEgressConfig(ctx, eg, actor)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(out)
+}
+
+func (a governanceAPI) PreviewEgress(ctx context.Context, text string) broker.EgressPreviewResult {
+	return a.gw.PreviewEgress(ctx, text)
+}
+
+func (a governanceAPI) GetEnvironment(ctx context.Context) (string, error) {
+	return a.gw.GetEnvironment(ctx)
+}
+
+func (a governanceAPI) UpdateEnvironment(ctx context.Context, env, actor string) (string, error) {
+	return a.gw.UpdateEnvironment(ctx, env, actor)
+}
+
+func (a governanceAPI) ListAssets(ctx context.Context) ([]broker.AssetRecord, error) {
+	return a.gw.ListAssets(ctx)
+}
+
+func (a governanceAPI) PutAsset(ctx context.Context, rec broker.AssetRecord, actor string) error {
+	return a.gw.PutAsset(ctx, rec, actor)
+}
+
+func (a governanceAPI) DeleteAsset(ctx context.Context, name, actor string) error {
+	return a.gw.DeleteAsset(ctx, name, actor)
+}
+
+func (a governanceAPI) GetLimits(ctx context.Context) (jsontext.Value, error) {
+	v, err := a.gw.GetLimits(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(v)
+}
+
+func (a governanceAPI) UpdateLimits(ctx context.Context, raw jsontext.Value, actor string) (jsontext.Value, error) {
+	var lim controlplane.Limits
+	if err := json.Unmarshal(raw, &lim, json.RejectUnknownMembers(true)); err != nil {
+		return nil, fmt.Errorf("%w: %v", broker.ErrGovernanceInvalid, err)
+	}
+	out, err := a.gw.UpdateLimits(ctx, lim, actor)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(out)
+}
+
+func (a governanceAPI) ListLLMRoutes(ctx context.Context) ([]broker.NamedJSONRecord, error) {
+	return a.gw.ListLLMRoutes(ctx)
+}
+
+func (a governanceAPI) PutLLMRoute(ctx context.Context, name string, spec jsontext.Value, actor string) error {
+	return a.gw.PutLLMRoute(ctx, name, spec, actor)
+}
+
+func (a governanceAPI) DeleteLLMRoute(ctx context.Context, name, actor string) error {
+	return a.gw.DeleteLLMRoute(ctx, name, actor)
+}
+
+func (a governanceAPI) ListA2AAgents(ctx context.Context) ([]broker.NamedJSONRecord, error) {
+	return a.gw.ListA2AAgents(ctx)
+}
+
+func (a governanceAPI) PutA2AAgent(ctx context.Context, name string, spec jsontext.Value, actor string) error {
+	return a.gw.PutA2AAgent(ctx, name, spec, actor)
+}
+
+func (a governanceAPI) DeleteA2AAgent(ctx context.Context, name, actor string) error {
+	return a.gw.DeleteA2AAgent(ctx, name, actor)
+}
+
+func (a governanceAPI) ListComposites(ctx context.Context) ([]broker.NamedJSONRecord, error) {
+	return a.gw.ListComposites(ctx)
+}
+
+func (a governanceAPI) PutComposite(ctx context.Context, name string, spec jsontext.Value, actor string) error {
+	return a.gw.PutComposite(ctx, name, spec, actor)
+}
+
+func (a governanceAPI) DeleteComposite(ctx context.Context, name, actor string) error {
+	return a.gw.DeleteComposite(ctx, name, actor)
+}
+
+func (a governanceAPI) GetNotify(ctx context.Context) (jsontext.Value, error) {
+	v, err := a.gw.GetNotifyDTOs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(v)
+}
+
+func (a governanceAPI) UpdateNotify(ctx context.Context, raw jsontext.Value, actor string) (jsontext.Value, error) {
+	var dtos []notifyDTO
+	if err := json.Unmarshal(raw, &dtos, json.RejectUnknownMembers(true)); err != nil {
+		return nil, fmt.Errorf("%w: %v", broker.ErrGovernanceInvalid, err)
+	}
+	out, err := a.gw.UpdateNotifyDTOs(ctx, dtos, actor)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(out)
+}
+
+func (a governanceAPI) TestNotify(ctx context.Context, msg string) broker.NotifyTestResult {
+	return a.gw.TestNotify(ctx, msg)
+}
+
+func (a governanceAPI) ListPolicies(ctx context.Context) ([]broker.CustomPolicyRecord, error) {
+	return a.gw.ListCustomPolicies(ctx)
+}
+
+func (a governanceAPI) PutPolicy(ctx context.Context, rec broker.CustomPolicyRecord, actor string) (broker.CustomPolicyRecord, error) {
+	return a.gw.PutCustomPolicy(ctx, rec, actor)
+}
+
+func (a governanceAPI) DeletePolicy(ctx context.Context, name, actor string) error {
+	return a.gw.DeleteCustomPolicy(ctx, name, actor)
+}

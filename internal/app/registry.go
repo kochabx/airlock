@@ -3,7 +3,10 @@ package app
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
+	"strings"
+	"sync"
 
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/controlplane"
@@ -11,58 +14,94 @@ import (
 	"github.com/kochabx/airlock/internal/ingress"
 )
 
-// RegistryFor lists the live tools and the onboarding templates p may see:
-// tools p's roles allow (administrators see every tool, marked by whether
-// they could call it themselves) and templates for p's roles.
-func (gw *Gateway) RegistryFor(_ context.Context, p broker.Principal) (ingress.RegistryView, error) {
+// RegistryFor lists the live tools p may see; administrators and auditors also
+// see discovered downstream tools that are pending review, rejected, or not yet
+// exposed by an export rule.
+func (gw *Gateway) RegistryFor(ctx context.Context, p broker.Principal) (ingress.RegistryView, error) {
 	rt := gw.rt()
 	if rt == nil || rt.config == nil {
 		return ingress.RegistryView{}, errors.New("no configuration is serving")
 	}
 	cfg := rt.config
-	admin := slices.Contains(p.Roles, broker.RoleAdmin)
-	view := ingress.RegistryView{Tools: []ingress.RegistryTool{}, Templates: []ingress.RegistryTemplate{}}
+	canInspectAll := slices.Contains(p.Roles, broker.RoleAdmin) || slices.Contains(p.Roles, broker.RoleAuditor)
+	view := ingress.RegistryView{Tools: []ingress.RegistryTool{}}
+	seen := map[string]bool{}
 	for b := range rt.catalog.Each(exports.KindTool) {
 		meta := b.Meta
 		available := broker.Visible(meta, p)
-		if !available && !admin {
+		if !available && !canInspectAll {
 			continue
+		}
+		seen[meta.Connector+"\x00"+meta.Downstream] = true
+		status := "available"
+		if !available {
+			status = "restricted"
 		}
 		tool := ingress.RegistryTool{
 			Name: meta.Name, Description: meta.Description, Upstream: meta.Connector,
 			Protocol: upstreamProtocol(cfg.Upstreams[meta.Connector]), Access: string(meta.Access), Scope: meta.Scope,
-			Impact: meta.Impact, Approval: meta.Approval, Roles: meta.Roles, InputSchema: meta.InputSchema, Available: available,
+			Impact: meta.Impact, Approval: meta.Approval, Roles: meta.Roles, InputSchema: meta.InputSchema,
+			Available: available, Status: status,
 		}
 		if tool.Roles == nil {
 			tool.Roles = []string{}
 		}
-		if cfg.Registry != nil {
-			owner := cfg.Registry.Upstreams[meta.Connector]
-			tool.Team, tool.Category = owner.Team, owner.Category
-		}
 		view.Tools = append(view.Tools, tool)
 	}
-	if cfg.Registry == nil {
-		return view, nil
+	if canInspectAll {
+		reviewState := map[string]broker.ReviewState{}
+		if gw.ToolReviews != nil {
+			if reviews, err := gw.ToolReviews.List(ctx, ""); err == nil {
+				for _, r := range reviews {
+					reviewState[r.Upstream+"\x00"+r.Tool] = r.State
+				}
+			}
+		}
+		names := slices.Sorted(maps.Keys(rt.downstreams))
+		discovered := make([][]broker.Descriptor, len(names))
+		probeCtx, cancel := context.WithTimeout(ctx, statusProbeTimeout)
+		defer cancel()
+		var wg sync.WaitGroup
+		for i, name := range names {
+			source := rt.downstreams[name]
+			wg.Go(func() {
+				if descs, err := source.ListDescriptors(probeCtx); err == nil {
+					discovered[i] = descs
+				}
+			})
+		}
+		wg.Wait()
+		for i, upstream := range names {
+			proto := upstreamProtocol(cfg.Upstreams[upstream])
+			for _, desc := range discovered[i] {
+				key := upstream + "\x00" + desc.Name
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				status := "unexported"
+				switch reviewState[key] {
+				case broker.ReviewPending:
+					status = "pending"
+				case broker.ReviewRejected:
+					status = "rejected"
+				}
+				view.Tools = append(view.Tools, ingress.RegistryTool{
+					Name:        upstream + "." + desc.Name,
+					Description: desc.Description,
+					Upstream:    upstream,
+					Protocol:    proto,
+					Roles:       []string{},
+					InputSchema: desc.InputSchema,
+					Available:   false,
+					Status:      status,
+				})
+			}
+		}
 	}
-	for _, t := range cfg.Registry.Templates {
-		if len(t.Roles) > 0 && !admin && !slices.ContainsFunc(t.Roles, func(r string) bool { return slices.Contains(p.Roles, r) }) {
-			continue
-		}
-		upstreams, rules, err := t.Snippets()
-		if err != nil {
-			return ingress.RegistryView{}, err
-		}
-		credentials := t.Credentials
-		if credentials == nil {
-			credentials = []string{}
-		}
-		view.Templates = append(view.Templates, ingress.RegistryTemplate{
-			ID: t.ID, Title: t.Title, Category: t.Category, Protocol: t.Protocol, Risk: t.Risk, Team: t.Team,
-			Description: t.Description, Docs: t.Docs, Credentials: credentials,
-			UpstreamSnippet: upstreams, ExportsSnippet: rules, Policy: t.Policy,
-		})
-	}
+	slices.SortFunc(view.Tools, func(a, b ingress.RegistryTool) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 	return view, nil
 }
 

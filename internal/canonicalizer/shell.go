@@ -423,7 +423,7 @@ func innerCommand(wrapper string, args []string) []string {
 			}
 			return args
 		case strings.HasPrefix(arg, "-") && arg != "-":
-			if slices.Contains(valueFlags, arg) {
+			if hasValueFlag(arg, valueFlags) {
 				i++
 			}
 		case wrapper == "env" && strings.Contains(arg, "="):
@@ -434,6 +434,22 @@ func innerCommand(wrapper string, args []string) []string {
 		}
 	}
 	return nil
+}
+
+func hasValueFlag(arg string, valueFlags []string) bool {
+	if slices.Contains(valueFlags, arg) {
+		return true
+	}
+	if strings.HasPrefix(arg, "--") || len(arg) <= 2 || strings.Contains(arg, "=") {
+		return false
+	}
+	short := arg[1:]
+	for i := 0; i < len(short); i++ {
+		if slices.Contains(valueFlags, "-"+short[i:i+1]) {
+			return i == len(short)-1
+		}
+	}
+	return false
 }
 
 func appendUnique(list []string, value string) []string {

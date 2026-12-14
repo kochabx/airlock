@@ -5,11 +5,7 @@
 ```yaml
 plugins:
   directory: plugins
-  enabled:
-    - grafana_ext
-    - hardening
-    - observer
-  grant:
+  items:
     grafana_ext:
       capabilities:
         - upstream
@@ -44,7 +40,7 @@ spec:
     - "secret:GRAFANA_TOKEN"
 ```
 
-stdio Upstream 插件使用 `transport: stdio`、绝对路径 `command` 和可选 `args`。HTTP credential 以 Bearer Token 注入，要求 HTTPS。stdio 将获授别名作为环境变量注入。
+stdio Upstream 插件使用 `transport: stdio`、OCI 镜像 `image` 和可选 `args`，并通过 Airlock Runner 执行。HTTP credential 以 Bearer Token 注入，要求 HTTPS。stdio 将获授别名作为环境变量注入。
 
 
 ## 安装本地插件
@@ -54,9 +50,9 @@ airlock plugin install ./my-plugin --config airlock.yaml
 airlock plugin install ./my-plugin.tar.gz --config airlock.yaml
 ```
 
-目录或归档的根层包含 `plugin.yaml`。可以用 `tar -czf my-plugin.tar.gz -C my-plugin .` 打包。包内运行文件使用清单中的 `command: ./bin/server` 形式，并在打包前设置可执行权限。远程 Upstream 插件可以只含清单。安装器校验清单和可选 Rego，把文件发布到 `plugins.directory/<metadata.name>`。已安装的同名插件会报错。
+目录或归档的根层包含 `plugin.yaml`。可以用 `tar -czf my-plugin.tar.gz -C my-plugin .` 打包。上游插件可只包含清单。声明本地可执行文件的 Hook 插件应设置文件的可执行权限。安装器校验清单和可选 Rego，把文件发布到 `plugins.directory/<metadata.name>`。已安装的同名插件会报错。
 
-安装完成后，再按需配置 `plugins.enabled`、`grant` 和 `exports.yaml`，然后运行 `plugin status` 对账。安装期间无需提供凭据。凭据在插件启用并加载时由网关注入。`plugin list` 列出已启用项。`plugin list --installed` 显示插件目录中的已安装项及启用状态。
+安装完成后，再按需配置 `plugins.items` 和 `exports.yaml`，然后运行 `plugin status` 对账。安装期间无需提供凭据。凭据在插件启用并加载时由网关注入。`plugin list` 列出已启用项。`plugin list --installed` 显示插件目录中的已安装项及启用状态。
 
 ## 远程安装（HTTPS / GitHub Release）
 
@@ -75,13 +71,13 @@ airlock plugin install github:acme/grafana_ext@v1.4.0 -c airlock.yaml
 ```sh
 airlock plugin upgrade ./grafana_ext-1.5.0.tar.gz -c airlock.yaml
 airlock plugin upgrade github:acme/grafana_ext@v1.5.0 -c airlock.yaml
-airlock plugin uninstall grafana_ext -c airlock.yaml            # 仍在 plugins.enabled 中时拒绝
+airlock plugin uninstall grafana_ext -c airlock.yaml            # 仍在 plugins.items 中时拒绝
 airlock plugin uninstall grafana_ext --force -c airlock.yaml
 ```
 
 - `upgrade` 先把新版本解压到插件目录下的 staging 目录，完成验签（Ed25519 / ML-DSA-65）、清单校验和 Rego 预编译；任何一步失败，已安装版本都不会被改动。随后把旧版本改名为备份、把新版本原子改名到位，失败则自动改回旧版本；成功后删除备份。新版本需要重载或重启网关后生效。
 - `upgrade` 只替换同名的已安装插件；`install` 遇到同名插件会提示改用 `upgrade`。
-- `uninstall` 默认拒绝删除仍在 `plugins.enabled` 中的插件，先从配置移除或传 `--force`。删除时先在锁保护下把目录改名移走再清理，不会留下半删除的插件。
+- `uninstall` 默认拒绝删除仍在 `plugins.items` 中的插件，先从配置移除或传 `--force`。删除时先在锁保护下把目录改名移走再清理，不会留下半删除的插件。
 - `install`、`upgrade`、`uninstall` 共用每个插件的文件锁（`plugins.directory/.install-<name>.lock`），并发操作同一插件时后来者直接报错。
 
 ## 工具暴露与策略

@@ -17,7 +17,7 @@ func TestCheckReload(t *testing.T) {
 	}
 	restart := base
 	restart.Listen = "0.0.0.0:8080"
-	restart.Storage.Mode = StoragePostgres
+	restart.Storage.Memory = true
 	restart.Agent.Discovery.Mode = "search"
 	err := CheckReload(base, restart)
 	if err == nil || !strings.Contains(err.Error(), "listen") || !strings.Contains(err.Error(), "storage") || !strings.Contains(err.Error(), "agent") {

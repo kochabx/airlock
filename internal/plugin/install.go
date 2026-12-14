@@ -93,7 +93,7 @@ func Upgrade(ctx context.Context, directory, source string, verify Verifier, dec
 var upgradeSwap = func(dir *os.Root, staging, name string) error { return dir.Rename(staging, name) }
 
 // Uninstall removes an installed plugin. A plugin still listed in
-// plugins.enabled is kept unless force is set, so a running configuration
+// plugins.items is kept unless force is set, so a running configuration
 // does not lose a dependency by accident. The directory is first renamed
 // away under the plugin lock, so it disappears atomically.
 func Uninstall(directory, name string, enabled []string, force bool) error {
@@ -102,7 +102,7 @@ func Uninstall(directory, name string, enabled []string, force bool) error {
 	}
 	if slices.Contains(enabled, name) && !force {
 		return fmt.Errorf(
-			"plugin %q is enabled in plugins.enabled; remove it from the configuration first or pass --force",
+			"plugin %q is enabled in plugins.items; remove it from the configuration first or pass --force",
 			name,
 		)
 	}

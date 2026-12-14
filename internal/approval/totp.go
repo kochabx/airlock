@@ -121,12 +121,17 @@ func (m *MemoryReplay) Claim(_ context.Context, key string, ttl time.Duration) (
 	if m.used == nil {
 		m.used = map[string]time.Time{}
 	}
-	for k, expires := range m.used {
-		if now.After(expires) {
-			delete(m.used, k)
+	if len(m.used) > 1024 {
+		for k, expires := range m.used {
+			if now.After(expires) {
+				delete(m.used, k)
+			}
+		}
+		if len(m.used) >= 8192 {
+			return false, fmt.Errorf("totp replay cache capacity reached")
 		}
 	}
-	if _, ok := m.used[key]; ok {
+	if exp, ok := m.used[key]; ok && !now.After(exp) {
 		return false, nil
 	}
 	m.used[key] = now.Add(ttl)

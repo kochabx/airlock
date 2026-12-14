@@ -42,7 +42,7 @@ func startDevMCP(t *testing.T) string {
 }
 
 func TestPrepareDevWritesGovernedConfig(t *testing.T) {
-	for _, name := range []string{devSessionVar, devSealVar} {
+	for _, name := range []string{devSecretVar} {
 		t.Setenv(name, "") // registers cleanup; PrepareDev fills them in
 		os.Unsetenv(name)
 	}
@@ -75,7 +75,7 @@ func TestPrepareDevWritesGovernedConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Dev == nil || !cfg.Dev.AutoApproveRead || cfg.Environment != DevEnvironment || cfg.Storage.Mode != controlplane.StorageSQLite {
+	if cfg.Dev == nil || !cfg.Dev.AutoApproveRead || cfg.Environment != DevEnvironment || !cfg.Storage.IsSQLite() {
 		t.Fatalf("config: %+v", cfg)
 	}
 	names := []string{}
@@ -154,7 +154,7 @@ func TestDevApprover(t *testing.T) {
 	if DevApprover(cfg) != nil {
 		t.Error("approver without dev")
 	}
-	if DevApprover(&controlplane.Config{Storage: controlplane.Storage{Mode: controlplane.StorageMemory}}) == nil {
+	if DevApprover(&controlplane.Config{Storage: controlplane.Storage{Memory: true}}) == nil {
 		t.Error("memory store approves everything")
 	}
 }
@@ -163,7 +163,7 @@ func TestDevApprover(t *testing.T) {
 // ready, so approvals and the console keep serving and a startup probe on
 // /readyz does not restart it in a loop.
 func TestReadyIgnoresUnreachableUpstream(t *testing.T) {
-	for _, name := range []string{devSessionVar, devSealVar} {
+	for _, name := range []string{devSecretVar} {
 		t.Setenv(name, "")
 		os.Unsetenv(name)
 	}

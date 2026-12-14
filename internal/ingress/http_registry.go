@@ -9,11 +9,9 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// RegistryView is the tool registry as one caller sees it: the tools that
-// are live and the templates a team can onboard through a pull request.
+// RegistryView is the tool registry as one caller sees it: the tools that are live.
 type RegistryView struct {
-	Tools     []RegistryTool     `json:"tools"`
-	Templates []RegistryTemplate `json:"templates"`
+	Tools []RegistryTool `json:"tools"`
 }
 
 // RegistryTool is one live tool. Available is whether the caller may call it
@@ -32,22 +30,7 @@ type RegistryTool struct {
 	Category    string         `json:"category,omitempty"`
 	InputSchema map[string]any `json:"inputSchema,omitempty"`
 	Available   bool           `json:"available"`
-}
-
-// RegistryTemplate is one onboarding template with its GitOps snippets.
-type RegistryTemplate struct {
-	ID              string   `json:"id"`
-	Title           string   `json:"title"`
-	Category        string   `json:"category,omitempty"`
-	Protocol        string   `json:"protocol"`
-	Risk            string   `json:"risk"`
-	Team            string   `json:"team,omitempty"`
-	Description     string   `json:"description,omitempty"`
-	Docs            string   `json:"docs,omitempty"`
-	Credentials     []string `json:"credentials"`
-	UpstreamSnippet string   `json:"upstreamSnippet"`
-	ExportsSnippet  string   `json:"exportsSnippet,omitempty"`
-	Policy          string   `json:"policy,omitempty"`
+	Status      string         `json:"status,omitempty"`
 }
 
 // RegistrySource builds the registry for a caller.

@@ -28,15 +28,15 @@ import (
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/egress"
 	"github.com/kochabx/airlock/internal/storage/accounts"
+	"github.com/kochabx/airlock/internal/storage/governance"
 	"github.com/kochabx/airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/storage/upstreams"
 )
 
 // StoreOptions are the parts of the gateway configuration the stores need.
 type StoreOptions struct {
-	// Sealer encrypts plan documents and TOTP keys (nil: plaintext).
+	// Sealer derives domain-separated encryption keys (nil: plaintext).
 	Sealer *seal.Sealer
-	// RequireEncryption refuses plaintext plan documents.
-	RequireEncryption bool
 	// Timeout bounds connecting to Redis (default 15 * time.Second).
 	Timeout time.Duration
 	// DB replaces the configured database (tests that run replicas without
@@ -52,9 +52,12 @@ type Stores struct {
 	// Plans holds plans and JIT windows (also an plans.GrantStore).
 	Plans plans.Store
 	// Accounts are users and API tokens (nil in memory mode).
-	Accounts *accounts.Store
-	Reviews  *reviews.Store
-	Audit    *auditstore.Store
+	Accounts     *accounts.Store
+	Reviews      *reviews.Store
+	Audit        *auditstore.Store
+	Upstreams    *upstreams.Store
+	Governance   *governance.Store
+	NotifySealer *seal.Sealer
 
 	Limiter broker.Limiter
 	Counter broker.Counter
@@ -73,7 +76,7 @@ type Stores struct {
 
 // Open opens the stores cfg selects.
 func OpenStores(ctx context.Context, cfg controlplane.Storage, opts StoreOptions) (*Stores, error) {
-	b := &Stores{Mode: cfg.Mode}
+	b := &Stores{Mode: cfg.ModeName()}
 	if err := b.open(ctx, cfg, opts); err != nil {
 		_ = b.Close()
 		return nil, err
@@ -83,7 +86,7 @@ func OpenStores(ctx context.Context, cfg controlplane.Storage, opts StoreOptions
 
 func (b *Stores) open(ctx context.Context, cfg controlplane.Storage, opts StoreOptions) (err error) {
 	if b.DB = opts.DB; b.DB == nil {
-		if b.DB, err = OpenDB(ctx, cfg); err != nil {
+		if b.DB, err = openDB(ctx, cfg, true); err != nil {
 			return err
 		}
 		b.closers = append(b.closers, b.DB)
@@ -94,26 +97,47 @@ func (b *Stores) open(ctx context.Context, cfg controlplane.Storage, opts StoreO
 	if b.Audit, err = auditstore.Open(ctx, b.DB); err != nil {
 		return fmt.Errorf("audit store: %w", err)
 	}
-	if cfg.Mode == controlplane.StorageMemory {
+	if !cfg.Durable() {
 		b.Plans = planstore.NewMemory()
 	} else {
+		var (
+			plansSealer    *seal.Sealer
+			totpSealer     accounts.Sealer
+			upstreamSealer *seal.Sealer
+		)
+		if opts.Sealer != nil {
+			if plansSealer, err = opts.Sealer.Derive("airlock:plans:v1"); err != nil {
+				return err
+			}
+			if totpSealer, err = opts.Sealer.Derive("airlock:totp:v1"); err != nil {
+				return err
+			}
+			if upstreamSealer, err = opts.Sealer.Derive("airlock:upstream-secrets:v1"); err != nil {
+				return err
+			}
+			if b.NotifySealer, err = opts.Sealer.Derive("airlock:governance-notify:v1"); err != nil {
+				return err
+			}
+		}
 		sqlPlans, err := planstore.OpenSQL(ctx, b.DB)
 		if err != nil {
 			return err
 		}
-		if err := sqlPlans.Encrypt(opts.Sealer, opts.RequireEncryption); err != nil {
+		if err := sqlPlans.Encrypt(plansSealer, opts.Sealer != nil); err != nil {
 			return err
 		}
 		b.Plans = sqlPlans
-		var sealer accounts.Sealer
-		if opts.Sealer != nil {
-			sealer = opts.Sealer
+		if b.Accounts, err = accounts.Open(ctx, b.DB, totpSealer); err != nil {
+			return err
 		}
-		if b.Accounts, err = accounts.Open(ctx, b.DB, sealer); err != nil {
+		if b.Upstreams, err = upstreams.Open(ctx, b.DB, upstreamSealer); err != nil {
+			return err
+		}
+		if b.Governance, err = governance.Open(ctx, b.DB); err != nil {
 			return err
 		}
 	}
-	if cfg.Mode == controlplane.StoragePostgres {
+	if cfg.IsPostgres() {
 		if b.redis, err = ConnectRedis(ctx, cfg.Redis, opts.Timeout); err != nil {
 			return err
 		}
@@ -141,12 +165,16 @@ func (b *Stores) open(ctx context.Context, cfg controlplane.Storage, opts StoreO
 // OpenDB opens only the durable database (the CLI's recovery and review
 // commands). Memory mode gets a private in-memory SQLite database.
 func OpenDB(ctx context.Context, cfg controlplane.Storage) (*sqldb.DB, error) {
-	switch cfg.Mode {
-	case controlplane.StorageMemory:
+	return openDB(ctx, cfg, false)
+}
+
+func openDB(ctx context.Context, cfg controlplane.Storage, waitForPostgres bool) (*sqldb.DB, error) {
+	switch {
+	case cfg.IsMemory():
 		return sqldb.OpenSQLite(ctx, ":memory:")
-	case controlplane.StoragePostgres:
+	case cfg.IsPostgres():
 		if cfg.Postgres == nil {
-			return nil, errors.New("storage.mode postgres needs storage.postgres.dsn")
+			return nil, errors.New("storage.postgres is required")
 		}
 		dsn, err := cfg.Postgres.DSN.Reveal()
 		if err != nil {
@@ -161,17 +189,28 @@ func OpenDB(ctx context.Context, cfg controlplane.Storage) (*sqldb.DB, error) {
 				return nil, fmt.Errorf("storage.postgres.dsn: %w", err)
 			}
 		}
-		db, err := sqldb.OpenPostgres(ctx, dsn, sqldb.Pool{
+		pool := sqldb.Pool{
 			MaxOpen:     cfg.Postgres.MaxOpenConns,
 			MaxIdle:     cfg.Postgres.MaxIdleConns,
 			MaxLifetime: time.Duration(cfg.Postgres.ConnMaxLifetimeSec) * time.Second,
 			MaxIdleTime: time.Duration(cfg.Postgres.ConnMaxIdleSec) * time.Second,
-		})
+		}
+		var db *sqldb.DB
+		connect := func(ctx context.Context) error {
+			var err error
+			db, err = sqldb.OpenPostgres(ctx, dsn, pool)
+			return err
+		}
+		if waitForPostgres {
+			err = retryStartup(ctx, transientStartupNetwork, connect)
+		} else {
+			err = connect(ctx)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("postgres: %w", err)
 		}
 		return db, nil
-	case controlplane.StorageSQLite, "":
+	case cfg.IsSQLite():
 		if cfg.Path == "" {
 			return nil, errors.New("storage.path is empty")
 		}
@@ -181,14 +220,14 @@ func OpenDB(ctx context.Context, cfg controlplane.Storage) (*sqldb.DB, error) {
 		}
 		return db, nil
 	default:
-		return nil, fmt.Errorf("invalid storage.mode %q", cfg.Mode)
+		return nil, fmt.Errorf("invalid storage mode %q", cfg.ModeName())
 	}
 }
 
 // ConnectRedis connects to r and pings it within timeout.
 func ConnectRedis(ctx context.Context, r *controlplane.Redis, timeout time.Duration) (*redisstore.Conn, error) {
 	if r == nil {
-		return nil, errors.New("storage.mode postgres needs storage.redis")
+		return nil, errors.New("storage.postgres needs storage.redis")
 	}
 	cfg := redisstore.Config{Address: r.Address, DB: r.DB}
 	if !r.Password.IsZero() {
@@ -197,8 +236,8 @@ func ConnectRedis(ctx context.Context, r *controlplane.Redis, timeout time.Durat
 			return nil, err
 		}
 	}
-	if r.TLS {
-		config, err := broker.ClientTLS(r.CAFile, r.CertFile, r.KeyFile)
+	if r.TLS != nil {
+		config, err := broker.ClientTLS(r.TLS.CAFile, r.TLS.CertFile, r.TLS.KeyFile)
 		if err != nil {
 			return nil, fmt.Errorf("redis tls: %w", err)
 		}

@@ -30,16 +30,17 @@ type Config struct {
 
 // ProviderConfig describes one downstream LLM backend.
 type ProviderConfig struct {
-	Kind        string
-	BaseURL     string
-	SecretRef   string
-	CAFile      string
-	CertFile    string
-	KeyFile     string
-	Sensitivity string
-	Timeout     time.Duration
-	MaxFailures int
-	Cooldown    time.Duration
+	Kind             string
+	BaseURL          string
+	SecretRef        string
+	CAFile           string
+	CertFile         string
+	KeyFile          string
+	Sensitivity      string
+	Timeout          time.Duration
+	MaxFailures      int
+	Cooldown         time.Duration
+	HalfOpenMaxCalls int
 }
 
 // RouteConfig maps a logical model alias to candidate provider targets.

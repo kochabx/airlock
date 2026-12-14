@@ -18,6 +18,7 @@ type rule struct {
 	name     string
 	pattern  *regexp.Regexp
 	keep     int
+	replace  string
 	validate func(string) bool
 	entity   string // non-empty when the value can be pseudonymized instead
 	tag      string // category placeholder, defaults to redactedSecret

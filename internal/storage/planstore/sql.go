@@ -296,6 +296,7 @@ func (s *SQL) Expire(ctx context.Context, now time.Time) ([]plans.Plan, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	_ = rows.Close()
 	// All conditional updates share one transaction: one commit (one
 	// fsync on SQLite) per sweep instead of one per plan. Each update still
 	// checks its version, so racing replicas move each plan once.
@@ -303,7 +304,6 @@ func (s *SQL) Expire(ctx context.Context, now time.Time) ([]plans.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
 	defer func() { _ = tx.Rollback() }()
 	update := s.db.Rebind(
 		`UPDATE airlock_plans SET document = $1, state = 'expired', version = version + 1 WHERE id = $2 AND version = $3 AND state = $4`,
@@ -394,7 +394,6 @@ func (s *SQL) List(ctx context.Context, filter plans.Filter) ([]plans.Plan, erro
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	defer rows.Close()
 	var out []plans.Plan
 	for rows.Next() && len(out) < filter.Cap() {
 		var id, doc, lark string
@@ -560,7 +559,6 @@ func (s *SQL) Grants(ctx context.Context, subject string) ([]plans.Grant, error)
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	defer rows.Close()
 	var out []plans.Grant
 	for rows.Next() {
 		var id, doc string

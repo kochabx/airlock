@@ -6,6 +6,8 @@ import (
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/plans"
 	"github.com/kochabx/airlock/internal/storage/planstore"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -104,6 +106,46 @@ func TestWebhookEventFilter(t *testing.T) {
 	}
 	if p := (Webhook{Kind: "feishu"}).payload(Notice{Event: EventUnknown, Tool: "t"}).(map[string]any); !strings.Contains(p["card"].(map[string]any)["header"].(map[string]any)["title"].(map[string]any)["content"].(string), "UNKNOWN") {
 		t.Fatalf("lifecycle title missing: %v", p)
+	}
+	if p := (Webhook{Kind: "lark"}).payload(Notice{Event: EventUnknown, Tool: "t"}).(map[string]any); !strings.Contains(p["card"].(map[string]any)["header"].(map[string]any)["title"].(map[string]any)["content"].(string), "UNKNOWN") {
+		t.Fatalf("lark lifecycle title missing: %v", p)
+	}
+}
+
+func TestLarkAndTelegramWebhook(t *testing.T) {
+	var gotPath string
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_ = json.UnmarshalRead(r.Body, &gotBody)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	n := Notice{Event: EventApprovalRequested, Tool: "k8s.pods_delete", Impact: "prod"}
+	if err := (Webhook{Kind: "lark", URL: srv.URL, Secret: "sec", Client: srv.Client()}).Notify(t.Context(), n); err != nil {
+		t.Fatalf("lark notify: %v", err)
+	}
+	if gotBody["msg_type"] != "interactive" || gotBody["sign"] == "" || gotBody["timestamp"] == "" {
+		t.Fatalf("unexpected lark payload: %v", gotBody)
+	}
+
+	gotBody = nil
+	if err := (Webhook{Kind: "telegram", URL: srv.URL, Secret: "123:abc", ChatID: "-100999", Client: srv.Client()}).Notify(t.Context(), n); err != nil {
+		t.Fatalf("telegram notify: %v", err)
+	}
+	if gotPath != "/bot123:abc/sendMessage" || gotBody["chat_id"] != "-100999" || !strings.Contains(gotBody["text"].(string), "k8s.pods_delete") {
+		t.Fatalf("unexpected telegram call path=%q body=%v", gotPath, gotBody)
+	}
+
+	// Lark returns HTTP 200 with a JSON error code on signature mismatch.
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":19021,"msg":"sign match fail"}`))
+	}))
+	t.Cleanup(errSrv.Close)
+	if err := (Webhook{Kind: "lark", URL: errSrv.URL, Secret: "bad", Client: errSrv.Client()}).Notify(t.Context(), n); err == nil || !strings.Contains(err.Error(), "sign match fail") {
+		t.Fatalf("expected lark API error on HTTP 200, got %v", err)
 	}
 }
 

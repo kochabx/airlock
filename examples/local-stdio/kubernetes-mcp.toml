@@ -2,5 +2,4 @@
 read_only = true
 toolsets = ["core"]
 kubeconfig = "/etc/airlock/kubeconfig"
-cluster_auth_mode = "kubeconfig"
 denied_resources = [{group = "", version = "v1", kind = "Secret"}]

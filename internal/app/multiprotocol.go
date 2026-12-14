@@ -57,7 +57,7 @@ func newA2AGateway(
 	sink broker.AuditSink,
 	logger *slog.Logger,
 ) (*a2a.Gateway, error) {
-	if cfg.A2A == nil || !cfg.A2A.Enabled {
+	if cfg.A2A == nil {
 		return nil, nil
 	}
 	agents := make(map[string]a2a.AgentConfig, len(cfg.A2A.Agents))
@@ -82,7 +82,7 @@ func newA2AGateway(
 		}
 	}
 	a2aGW, err := a2a.NewGateway(a2a.Config{
-		PublicURL:       cfg.A2A.PublicURL,
+		PublicURL:       cfg.A2APublicURL(),
 		MaxHops:         cfg.A2A.MaxHops,
 		CardPollSeconds: cfg.A2A.CardPollSeconds,
 		Agents:          agents,
@@ -114,7 +114,7 @@ func newLLMProxy(
 	sink broker.AuditSink,
 	logger *slog.Logger,
 ) (*llm.Proxy, error) {
-	if cfg.LLM == nil || !cfg.LLM.Enabled {
+	if cfg.LLM == nil {
 		return nil, nil
 	}
 	providers := make(map[string]llm.ProviderConfig, len(cfg.LLM.Providers))
@@ -123,17 +123,24 @@ func newLLMProxy(
 		if pc.TLS != nil {
 			ca, cert, key = pc.TLS.CAFile, pc.TLS.CertFile, pc.TLS.KeyFile
 		}
+		var maxFailures, cooldownSec, halfOpen int
+		if pc.CircuitBreaker != nil {
+			maxFailures = pc.CircuitBreaker.FailureThreshold
+			cooldownSec = pc.CircuitBreaker.OpenSeconds
+			halfOpen = pc.CircuitBreaker.HalfOpenMaxCalls
+		}
 		providers[name] = llm.ProviderConfig{
-			Kind:        pc.Kind,
-			BaseURL:     pc.BaseURL,
-			SecretRef:   pc.SecretRef,
-			CAFile:      ca,
-			CertFile:    cert,
-			KeyFile:     key,
-			Sensitivity: pc.Sensitivity,
-			Timeout:     time.Duration(pc.TimeoutSeconds) * time.Second,
-			MaxFailures: pc.MaxFailures,
-			Cooldown:    time.Duration(pc.CooldownSeconds) * time.Second,
+			Kind:             pc.Kind,
+			BaseURL:          pc.BaseURL,
+			SecretRef:        pc.SecretRef,
+			CAFile:           ca,
+			CertFile:         cert,
+			KeyFile:          key,
+			Sensitivity:      pc.Sensitivity,
+			Timeout:          time.Duration(pc.TimeoutSeconds) * time.Second,
+			MaxFailures:      maxFailures,
+			Cooldown:         time.Duration(cooldownSec) * time.Second,
+			HalfOpenMaxCalls: halfOpen,
 		}
 	}
 	routes := make(map[string]llm.RouteConfig, len(cfg.LLM.Routes))

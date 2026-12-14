@@ -7,82 +7,108 @@ import { SessionProvider, useSession } from "../lib/session.tsx";
 import { Users } from "./Users.tsx";
 
 function ActiveGate({ children }: { children: ReactNode }) {
-  const { state } = useSession();
-  return state.status === "active" ? children : null;
+	const { state } = useSession();
+	return state.status === "active" ? children : null;
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
+	return new Response(JSON.stringify(body), {
+		status,
+		headers: { "Content-Type": "application/json" },
+	});
 }
 
 describe("Users", () => {
-  beforeEach(() => {
-    clearCache();
-  });
+	beforeEach(() => {
+		clearCache();
+	});
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    clearCache();
-  });
+	afterEach(() => {
+		vi.restoreAllMocks();
+		clearCache();
+	});
 
-  it("switches between user and service accounts and opens UserEditor", async () => {
-    const fetchMock = vi.fn().mockImplementation((url: string) => {
-      if (url === "/ui/auth/me") {
-        return Promise.resolve(
-          jsonResponse({
-            username: "admin1",
-            subject: "admin1",
-            source: "local",
-            stage: "active",
-            roles: ["admin"],
-          }),
-        );
-      }
-      if (url === "/admin/users") {
-        return Promise.resolve(
-          jsonResponse({
-            users: [
-              { username: "alice", source: "local", kind: "user", roles: ["approver"] },
-              { username: "ci-bot", source: "local", kind: "service", roles: [] },
-            ],
-          }),
-        );
-      }
-      if (url === "/admin/tokens") {
-        return Promise.resolve(jsonResponse({ tokens: [] }));
-      }
-      if (url === "/admin/users/options") {
-        return Promise.resolve(jsonResponse({ roles: ["readonly"], environments: ["prod"], namespaces: ["default"], staffRoles: ["approver", "admin"] }));
-      }
-      return Promise.resolve(jsonResponse({}, 404));
-    });
-    vi.stubGlobal("fetch", fetchMock);
+	it("switches between user and service accounts and opens UserEditor", async () => {
+		const fetchMock = vi.fn().mockImplementation((url: string) => {
+			if (url === "/ui/auth/me") {
+				return Promise.resolve(
+					jsonResponse({
+						username: "admin1",
+						subject: "admin1",
+						source: "local",
+						stage: "active",
+						roles: ["admin"],
+					}),
+				);
+			}
+			if (url === "/admin/users") {
+				return Promise.resolve(
+					jsonResponse({
+						users: [
+							{
+								username: "alice",
+								source: "local",
+								kind: "user",
+								roles: ["approver"],
+							},
+							{
+								username: "ci-bot",
+								source: "local",
+								kind: "service",
+								roles: [],
+							},
+						],
+					}),
+				);
+			}
+			if (url === "/admin/tokens") {
+				return Promise.resolve(jsonResponse({ tokens: [] }));
+			}
+			if (url === "/admin/users/options") {
+				return Promise.resolve(
+					jsonResponse({
+						roles: ["readonly"],
+						environments: ["prod"],
+						namespaces: ["default"],
+						staffRoles: ["approver", "admin"],
+					}),
+				);
+			}
+			return Promise.resolve(jsonResponse({}, 404));
+		});
+		vi.stubGlobal("fetch", fetchMock);
 
-    render(
-      <SessionProvider>
-        <ActiveGate>
-          <FeedbackProvider>
-            <Users />
-          </FeedbackProvider>
-        </ActiveGate>
-      </SessionProvider>,
-    );
+		render(
+			<SessionProvider>
+				<ActiveGate>
+					<FeedbackProvider>
+						<Users />
+					</FeedbackProvider>
+				</ActiveGate>
+			</SessionProvider>,
+		);
 
-    await waitFor(() => {
-      expect(screen.getByText("alice")).toBeTruthy();
-    });
-    expect(screen.queryByText("ci-bot")).toBeNull();
+		await waitFor(() => {
+			expect(screen.getByText("alice")).toBeTruthy();
+		});
+		expect(screen.queryByText("ci-bot")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /服务账户/ }));
-    expect(screen.getByText("ci-bot")).toBeTruthy();
-    expect(screen.queryByText("alice")).toBeNull();
+		fireEvent.keyDown(screen.getByRole("tab", { name: /用户账户/ }), {
+			key: "ArrowRight",
+		});
+		expect(
+			screen
+				.getByRole("tab", { name: /服务账户/ })
+				.getAttribute("aria-selected"),
+		).toBe("true");
+		expect(screen.getByText("ci-bot")).toBeTruthy();
+		expect(screen.queryByText("alice")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "新建服务账户" }));
-    await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "新建服务账户" })).toBeTruthy();
-    });
-  });
+		fireEvent.click(screen.getByRole("button", { name: "新建服务账户" }));
+		await waitFor(() => {
+			expect(
+				screen.getByRole("heading", { name: "新建服务账户" }),
+			).toBeTruthy();
+		});
+	});
 });

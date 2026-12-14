@@ -64,17 +64,17 @@ Release 名必须是 `acorn`：Service 名 `acorn-acorn`、HTTPRoute 的 `backen
 
 ## 接入 Airlock
 
-- upstream：`endpoint: https://$MCP_GATEWAY_HOST/acorn/mcp`，`secret: "${ACORN_MCP_TOKEN}"`（值为 `API_TOKEN_AI`，见 [Bearer 令牌](../README.md#bearer-令牌)）。`maxConcurrency` 等于副本数乘以 `server.mcp.concurrency`。
+- upstream：`endpoint: https://$MCP_GATEWAY_HOST/acorn/mcp`，`secretRef: "env:ACORN_MCP_TOKEN"`（值为 `API_TOKEN_AI`，见 [Bearer 令牌](../README.md#bearer-令牌)）。`maxConcurrency` 等于副本数乘以 `server.mcp.concurrency`。
 
   ```yaml
   # 追加到 upstreams.yaml 的 upstreams: 下
     acorn:
       transport: http
       endpoint: https://mcp.internal.example/acorn/mcp
-      secret: "${ACORN_MCP_TOKEN}"
+      secretRef: "env:ACORN_MCP_TOKEN"
       timeoutSeconds: 30
       maxConcurrency: 8
-      maxResponseBytes: 2097152
+      maxDownstreamBytes: 2097152
       circuitBreaker:
         failureThreshold: 5
         openSeconds: 30

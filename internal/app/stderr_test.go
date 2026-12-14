@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/controlplane"
 )
 
@@ -17,7 +18,17 @@ func TestStdioStderrScrubbedByEgress(t *testing.T) {
 	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	err := connectOnly(t.Context(), controlplane.Upstream{Transport: "stdio", Command: script})
+	rc, err := defaultRunnerClient(controlplane.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rc.Close() }()
+	if err := rc.Reconcile(t.Context(), 1, []broker.RunnerWorkload{{
+		Name: "crash", Image: script, SpecHash: "crash-1",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	err = connectOnly(t.Context(), controlplane.Config{}, "crash", controlplane.Upstream{Transport: "stdio", Container: &controlplane.Container{Image: script}}, rc)
 	if err == nil {
 		t.Fatal("crashing child connected")
 	}

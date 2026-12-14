@@ -24,11 +24,7 @@ func TestJITWindowEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Storage = controlplane.Storage{Mode: controlplane.StorageMemory} // development mode: no enrolled TOTP
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg.Storage = controlplane.Storage{Memory: true} // development mode: no enrolled TOTP
 	dir := t.TempDir()
 	t.Setenv("AIRLOCK_TEST_CHILD_MARKER", filepath.Join(dir, "closed"))
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
@@ -40,7 +36,7 @@ func TestJITWindowEndToEnd(t *testing.T) {
 	if err := os.WriteFile(cfg.Audit.ForensicsPublicKeyFile, []byte(public), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg.Upstreams["k8s"] = controlplane.Upstream{Command: executable, Args: []string{"-test.run=^TestMCPChild$"}, PassEnv: []string{"AIRLOCK_TEST_CHILD_MARKER", "GORACE"}}
+	cfg.Upstreams["k8s"] = controlplane.Upstream{Transport: "stdio", Container: &controlplane.Container{Image: "mock/k8s:latest", Args: []string{"-test.run=^TestMCPChild$"}}}
 	cfg.Tools = append(cfg.Tools, controlplane.Tool{
 		Name: "k8s.scale", Description: "Scale a deployment.", Upstream: "k8s", Tool: "scale_deployment", Access: "write", Impact: "Changes replica count.", Approval: true,
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"namespace": map[string]any{"type": "string"}}, "additionalProperties": false},
@@ -94,7 +90,7 @@ func TestJITWindowEndToEnd(t *testing.T) {
 	}
 	// A plan made inside the window cannot run after revocation.
 	pending := plan()["plan_id"].(string)
-	if err := desk.RevokeGrant(t.Context(), id, broker.Principal{Subject: "alice"}); err != nil {
+	if err := desk.RevokeGrant(t.Context(), id, broker.Principal{Subject: "alice", Roles: []string{broker.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := run(broker.ExecutePlanTool, `{"plan_id":"`+pending+`"}`); err == nil {

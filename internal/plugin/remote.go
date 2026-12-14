@@ -193,9 +193,6 @@ func remoteClient(base *http.Client, origin string) *http.Client {
 		trusted := map[string]bool{}
 		if u, err := url.Parse(origin); err == nil && u.Host != "" {
 			trusted[u.Hostname()] = true
-			if proxy, err := http.ProxyFromEnvironment(&http.Request{URL: u}); err == nil && proxy != nil {
-				trusted[proxy.Hostname()] = true
-			}
 		}
 		plain := transport.DialContext
 		if plain == nil {

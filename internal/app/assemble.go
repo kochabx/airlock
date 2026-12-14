@@ -22,11 +22,11 @@ import (
 func PluginSettings(p controlplane.Plugins) plugin.Settings {
 	s := plugin.Settings{
 		Directory: p.Directory,
-		Enabled:   p.Enabled,
+		Enabled:   p.EnabledNames(),
 		Grant:     map[string]plugin.Grant{},
 		Decode:    controlplane.Decode,
 	}
-	for name, g := range p.Grant {
+	for name, g := range p.Items {
 		s.Grant[name] = plugin.Grant{Capabilities: g.Capabilities, Credentials: g.Credentials}
 	}
 	return s
@@ -59,7 +59,7 @@ func ApplyPlugins(cfg controlplane.Config) (controlplane.Config, []plugin.Loaded
 	for _, name := range cfg.SecretEnvNames() {
 		reserved[name] = true
 	}
-	for _, grant := range cfg.Plugins.Grant {
+	for _, grant := range cfg.Plugins.Items {
 		for _, source := range grant.Credentials {
 			if source != "" && (reserved[source] || controlplane.ReservedEnv(source)) {
 				return cfg, nil, errors.New("gateway identity credentials cannot be granted to plugins")
@@ -97,18 +97,22 @@ func ApplyPlugins(cfg controlplane.Config) (controlplane.Config, []plugin.Loaded
 	for name, b := range backends {
 		upstream := controlplane.Upstream{
 			Transport: b.Transport,
-			Command:   b.Command,
-			Args:      b.Args,
 			Endpoint:  b.Endpoint,
+		}
+		if b.Transport == broker.TransportStdio {
+			upstream.Container = &controlplane.Container{
+				Image: b.Image,
+				Args:  b.Args,
+			}
 		}
 		if b.Credential != "" {
 			// The manifest names an alias; the operator's grant maps it to
 			// the environment variable that actually holds the credential.
-			source := cfg.Plugins.Grant[name].Credentials[b.Credential]
+			source := cfg.Plugins.Items[name].Credentials[b.Credential]
 			if source == "" {
 				return cfg, nil, fmt.Errorf("plugin %s: credential %q is not granted", name, b.Credential)
 			}
-			upstream.Secret = controlplane.SecretFromEnv(source)
+			upstream.SecretRef = "env:" + source
 		}
 		cfg.Upstreams[name] = upstream
 	}
@@ -231,24 +235,39 @@ func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
 
 func upstreamSettings(b controlplane.Upstream) connector.Upstream {
 	out := connector.Upstream{
-		CAFile: b.CAFile, CertFile: b.CertFile, KeyFile: b.KeyFile, Timeout: b.Timeout,
-		Transport: b.Transport, Endpoint: b.Endpoint, SecretEnv: b.Secret.Env(), Header: b.Header,
-		Command: b.Command, Args: b.Args, PassEnv: b.PassEnv,
-		MaxConcurrency: b.MaxConcurrency, SchemaCheckSeconds: b.SchemaCheckSeconds, MaxResponseBytes: b.MaxResponseBytes,
+		Timeout: b.Timeout, Transport: b.Transport, Endpoint: b.Endpoint,
+		SecretRef: b.SecretRef, Header: b.Header,
+		MaxConcurrency: b.MaxConcurrency, SchemaCheckSeconds: b.SchemaCheckSeconds, MaxDownstreamBytes: b.MaxDownstreamBytes,
+		FromDB: b.Source == "db", AllowPrivateNetwork: b.AllowPrivateNetwork, PinnedDigest: b.PinnedDigest,
 	}
-	if s := b.Sandbox; s != nil {
-		out.Sandbox = &connector.Sandbox{
-			Namespaces:   s.Namespaces,
-			Network:      s.Network,
-			Wrapper:      s.Wrapper,
-			MaxMemoryMB:  s.MaxMemoryMB,
-			MaxProcesses: s.MaxProcesses,
-			MaxOpenFiles: s.MaxOpenFiles,
-			WorkDir:      s.WorkDir,
+	if b.TLS != nil {
+		out.TLS = &connector.TLS{
+			CAFile:   b.TLS.CAFile,
+			CertFile: b.TLS.CertFile,
+			KeyFile:  b.TLS.KeyFile,
+		}
+	}
+	if c := b.Container; c != nil {
+		out.Container = &connector.Container{
+			Image:     c.Image,
+			Args:      c.Args,
+			Network:   c.Network,
+			MemoryMB:  c.MemoryMB,
+			CPUs:      c.CPUs,
+			PidsLimit: c.PidsLimit,
+			Port:      c.Port,
+			Path:      c.Path,
+			Env:       c.Env,
+			SecretEnv: c.SecretEnv,
 		}
 	}
 	if o := b.OpenAPI; o != nil {
-		out.OpenAPI = &connector.OpenAPI{SpecFile: o.SpecFile, SHA256: o.SHA256, AllowPrivateNetwork: o.AllowPrivateNetwork}
+		out.OpenAPI = &connector.OpenAPI{
+			SpecFile:            o.SpecFile,
+			SpecData:            o.SpecData,
+			SHA256:              o.SHA256,
+			AllowPrivateNetwork: o.AllowPrivateNetwork,
+		}
 		for _, op := range o.Operations {
 			out.OpenAPI.Operations = append(out.OpenAPI.Operations,
 				connector.OpenAPIOperation{ID: op.ID, Name: op.Name, ReadOnly: op.ReadOnly})
@@ -272,20 +291,26 @@ type assetEntry struct {
 	Labels      map[string]string `json:"labels"`
 }
 
-// loadInventory reads the trusted asset inventory with the shared loader.
-func loadInventory(path string) (*canonicalizer.FileInventory, error) {
-	if path == "" {
-		return canonicalizer.NewInventory(nil)
+func loadInventoryWithOverlay(path string, extra []broker.AssetRecord) (*canonicalizer.FileInventory, error) {
+	assets := map[string]canonicalizer.Asset{}
+	if path != "" {
+		var document struct {
+			Assets map[string]assetEntry `json:"assets"`
+		}
+		if err := controlplane.DecodeFile(path, &document); err != nil {
+			return nil, err
+		}
+		for id, a := range document.Assets {
+			assets[id] = canonicalizer.Asset{
+				Environment: a.Environment,
+				OwnerTeam:   a.OwnerTeam,
+				Criticality: a.Criticality,
+				Labels:      a.Labels,
+			}
+		}
 	}
-	var document struct {
-		Assets map[string]assetEntry `json:"assets"`
-	}
-	if err := controlplane.DecodeFile(path, &document); err != nil {
-		return nil, err
-	}
-	assets := make(map[string]canonicalizer.Asset, len(document.Assets))
-	for id, a := range document.Assets {
-		assets[id] = canonicalizer.Asset{
+	for _, a := range extra {
+		assets[a.Name] = canonicalizer.Asset{
 			Environment: a.Environment,
 			OwnerTeam:   a.OwnerTeam,
 			Criticality: a.Criticality,

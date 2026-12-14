@@ -12,15 +12,15 @@ import "./app.css";
 // is rendered by React; no HTML string is ever parsed.
 const root = document.getElementById("root");
 if (root) {
-  createRoot(root).render(
-    <StrictMode>
-      <ErrorBoundary full>
-        <SessionProvider>
-          <FeedbackProvider>
-            <App />
-          </FeedbackProvider>
-        </SessionProvider>
-      </ErrorBoundary>
-    </StrictMode>,
-  );
+	createRoot(root).render(
+		<StrictMode>
+			<ErrorBoundary full>
+				<SessionProvider>
+					<FeedbackProvider>
+						<App />
+					</FeedbackProvider>
+				</SessionProvider>
+			</ErrorBoundary>
+		</StrictMode>,
+	);
 }

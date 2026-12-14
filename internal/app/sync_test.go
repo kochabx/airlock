@@ -104,7 +104,7 @@ func TestRulesReviewAndDrift(t *testing.T) {
 func TestDevelopmentModeAcceptsOnDiscovery(t *testing.T) {
 	_, path := writeConfig(t, "rules:\n  - {upstream: ops, match: [\"events_*\"], access: read, scope: upstream}\n")
 	raw, _ := os.ReadFile(path)
-	if err := os.WriteFile(path, append(raw, "storage: {mode: memory}\n"...), 0o600); err != nil {
+	if err := os.WriteFile(path, append(raw, "storage: {memory: true}\n"...), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("AIRLOCK_TEST_DESCRIPTION", "Fixture tool.")
@@ -187,7 +187,7 @@ func TestBatchApproveUsesOneCode(t *testing.T) {
 	t.Setenv("AIRLOCK_TEST_DESCRIPTION", "Fixture tool.")
 	t.Setenv("AIRLOCK_TEST_ENCRYPTION_KEY", strings.Repeat("ab", 32))
 	raw, _ := os.ReadFile(path)
-	if err := os.WriteFile(path, append(raw, "approval: {encryptionKey: \"${AIRLOCK_TEST_ENCRYPTION_KEY}\"}\n"...), 0o600); err != nil {
+	if err := os.WriteFile(path, append(raw, "secretKey: \"${AIRLOCK_TEST_ENCRYPTION_KEY}\"\n"...), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	gw, session, _ := start(t, path)

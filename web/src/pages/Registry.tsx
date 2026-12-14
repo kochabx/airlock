@@ -1,195 +1,268 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+	useCallback,
+	useEffect,
+	useMemo,
+	useState,
+	type ReactNode,
+} from "react";
 import { useFeedback } from "../components/feedback.tsx";
-import { Badge, EmptyRow, PageHead, RefreshButton, Select, SkeletonRows, Tags, Tooltip } from "../components/ui.tsx";
+import {
+	Badge,
+	EmptyRow,
+	Modal,
+	PageHead,
+	RefreshButton,
+	Select,
+	SkeletonRows,
+	Tags,
+	Tooltip,
+} from "../components/ui.tsx";
 import { get, peek } from "../lib/api.ts";
-import { categories, emptyFilter, filterTemplates, type RegistryFilter } from "../lib/registry.ts";
 import type { Tone } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
-import type { RegistryTemplate, RegistryView } from "../lib/types.ts";
+import {
+	emptyFilter,
+	filterTools,
+	type RegistryFilter,
+	toolRisk,
+	toolStatus,
+} from "../lib/registry.ts";
+import { useSession } from "../lib/session.tsx";
+import type { RegistryTool, RegistryView, Snapshot } from "../lib/types.ts";
+import { transportLabel, transportOptions } from "../lib/upstreams.ts";
 
-// Tool catalog. Live tools the caller may see, and onboarding templates.
-// Onboarding stays GitOps: a template becomes upstreams.yaml / exports.yaml
-// snippets for a pull request, and a tool reserved for other roles is
-// reached through a JIT window, never by changing live configuration here.
-
-const protocols = [
-  { value: "", label: "全部协议" },
-  { value: "http", label: "MCP HTTP" },
-  { value: "stdio", label: "进程 stdio" },
-  { value: "openapi", label: "OpenAPI" },
-];
-const protocolLabel = (p: string) => protocols.find((o) => o.value === p)?.label ?? p;
+const protocols = [{ value: "", label: "全部协议" }, ...transportOptions];
 
 const risks = [
-  { value: "", label: "全部风险" },
-  { value: "low", label: "低" },
-  { value: "medium", label: "中" },
-  { value: "high", label: "高" },
-  { value: "critical", label: "严重" },
+	{ value: "", label: "全部风险" },
+	{ value: "low", label: "低" },
+	{ value: "medium", label: "中" },
+	{ value: "high", label: "高" },
+	{ value: "critical", label: "严重" },
 ];
-const riskTone: Record<string, Tone> = { low: "success", medium: "neutral", high: "warning", critical: "danger" };
+const riskTone: Record<string, Tone> = {
+	low: "success",
+	medium: "neutral",
+	high: "warning",
+	critical: "danger",
+};
 function Risk({ value }: { value: string }) {
-  return <Badge tone={riskTone[value] ?? "neutral"}>{risks.find((r) => r.value === value)?.label ?? value}</Badge>;
+	return (
+		<Badge tone={riskTone[value] ?? "neutral"}>
+			{risks.find((r) => r.value === value)?.label ?? value}
+		</Badge>
+	);
+}
+
+const statuses = [
+	{ value: "", label: "全部状态" },
+	{ value: "available", label: "可调用" },
+	{ value: "restricted", label: "受限" },
+	{ value: "pending", label: "待审核" },
+	{ value: "rejected", label: "已拒绝" },
+	{ value: "unexported", label: "未暴露" },
+];
+const statusTone: Record<string, Tone> = {
+	available: "success",
+	restricted: "violet",
+	pending: "warning",
+	rejected: "danger",
+	unexported: "neutral",
+};
+function StatusBadge({ value }: { value: string }) {
+	return (
+		<Badge tone={statusTone[value] ?? "neutral"}>
+			{statuses.find((s) => s.value === value)?.label ?? value}
+		</Badge>
+	);
 }
 
 export function Registry({ toggle }: { toggle?: ReactNode } = {}) {
-  const { guard } = useFeedback();
-  const [view, setView] = useState<RegistryView | null>(() => peek<RegistryView>("/registry"));
-  const [filter, setFilter] = useState<RegistryFilter>(emptyFilter);
-  const [selected, setSelected] = useState<RegistryTemplate | null>(null);
-  const [loading, run] = useBusy();
+	const { hasRole } = useSession();
+	const canViewLocks = hasRole("admin", "auditor");
+	const [selected, setSelected] = useState<RegistryTool | null>(null);
+	const [exports, setExports] = useState<Snapshot["exports"] | null>(null);
+	const [locksError, setLocksError] = useState(false);
+	const { guard } = useFeedback();
+	const [view, setView] = useState<RegistryView | null>(() =>
+		peek<RegistryView>("/registry"),
+	);
+	const [filter, setFilter] = useState<RegistryFilter>(emptyFilter);
+	const [loading, run] = useBusy();
 
-  const load = useCallback(
-    () =>
-      run(() =>
-        guard(async () => {
-          setView(await get<RegistryView>("/registry"));
-        }),
-      ),
-    [run, guard],
-  );
-  useEffect(() => {
-    void load();
-  }, [load]);
+	const load = useCallback(
+		() =>
+			run(() =>
+				guard(async () => {
+					setView(await get<RegistryView>("/registry"));
+				}),
+			),
+		[run, guard],
+	);
+	useEffect(() => {
+		void load();
+	}, [load]);
 
-  const templates = useMemo(() => filterTemplates(view?.templates ?? [], filter), [view, filter]);
-  const categoryOptions = useMemo(
-    () => [{ value: "", label: "全部分类" }, ...categories([], view?.templates ?? []).map((c) => ({ value: c, label: c }))],
-    [view],
-  );
-  const set = (patch: Partial<RegistryFilter>) => setFilter((f) => ({ ...f, ...patch }));
+	useEffect(() => {
+		if (!selected || !canViewLocks) return;
+		const request = new AbortController();
+		void get<Snapshot>("/admin/snapshot", { signal: request.signal }).then(
+			(snapshot) => setExports(snapshot.exports ?? []),
+			() => {
+				if (!request.signal.aborted) setLocksError(true);
+			},
+		);
+		return () => request.abort();
+	}, [selected, canViewLocks]);
 
-  return (
-    <section className="tab">
-      <PageHead title="工具市场">
-        {toggle}
-        <RefreshButton busy={loading} onClick={() => void load()} />
-      </PageHead>
-      <div className="card filters">
-        <label className="field">
-          搜索 <input placeholder="名称、描述、团队…" maxLength={128} value={filter.text} onChange={(e) => set({ text: e.target.value })} />
-        </label>
-        <Select label="协议" value={filter.protocol} options={protocols} onChange={(protocol) => set({ protocol })} />
-        <Select label="分类" value={filter.category} options={categoryOptions} onChange={(category) => set({ category })} />
-        <Select label="风险" value={filter.risk} options={risks} onChange={(risk) => set({ risk })} />
-      </div>
+	const openDetails = (tool: RegistryTool) => {
+		setExports(null);
+		setLocksError(false);
+		setSelected(tool);
+	};
+	const exportedTool = exports?.find((tool) => tool.name === selected?.name);
+	const locks = Object.entries(exportedTool?.paramLocks ?? {});
 
-      <div className="card table-card">
-        <div className="card-head">
-          <h2>接入模板</h2>
-        </div>
-        <table>
-          <thead>
-            <tr>
-              <th>模板</th>
-              <th>分类</th>
-              <th>协议</th>
-              <th>风险</th>
-              <th>团队</th>
-              <th>所需凭据</th>
-            </tr>
-          </thead>
-          <tbody>
-            {templates.map((t) => (
-              <tr key={t.id} className={selected?.id === t.id ? "selected" : ""}>
-                <td>
-                  <Tooltip content={t.description}>
-                    <button type="button" className="link" onClick={() => setSelected(t)}>
-                      {t.title}
-                    </button>
-                  </Tooltip>
-                </td>
-                <td>{t.category || <span className="dim">—</span>}</td>
-                <td>{protocolLabel(t.protocol)}</td>
-                <td>
-                  <Risk value={t.risk} />
-                </td>
-                <td>{t.team || <span className="dim">—</span>}</td>
-                <td>
-                  <Tags values={t.credentials} />
-                </td>
-              </tr>
-            ))}
-            {view === null && <SkeletonRows cols={6} rows={4} />}
-            {view !== null && !templates.length && <EmptyRow cols={6} text="没有符合条件的模板" />}
-          </tbody>
-        </table>
-      </div>
+	const tools = useMemo(
+		() => filterTools(view?.tools ?? [], filter),
+		[view, filter],
+	);
+	const set = (patch: Partial<RegistryFilter>) =>
+		setFilter((f) => ({ ...f, ...patch }));
 
-      {selected && <TemplateDetail template={selected} />}
-    </section>
-  );
-}
+	return (
+		<section className="tab">
+			<PageHead title="工具目录">
+				{toggle}
+				<RefreshButton busy={loading} onClick={() => void load()} />
+			</PageHead>
+			<div className="card filters">
+				<label className="field">
+					搜索{" "}
+					<input
+						placeholder="名称、描述、上游…"
+						maxLength={128}
+						value={filter.text}
+						onChange={(e) => set({ text: e.target.value })}
+					/>
+				</label>
+				<Select
+					label="协议"
+					value={filter.protocol}
+					options={protocols}
+					onChange={(protocol) => set({ protocol })}
+				/>
+				<Select
+					label="风险"
+					value={filter.risk}
+					options={risks}
+					onChange={(risk) => set({ risk })}
+				/>
+				<Select
+					label="状态"
+					value={filter.status}
+					options={statuses}
+					onChange={(status) => set({ status })}
+				/>
+			</div>
 
-function defaultEndpoint(snippet: string): string {
-  const match = snippet.match(/^\s*endpoint:\s*(.+)$/m);
-  return match ? match[1].trim().replace(/^["']|["']$/g, "") : "";
-}
+			<div className="card table-card">
+				<table>
+					<thead>
+						<tr>
+							<th>名称</th>
+							<th>上游</th>
+							<th>协议</th>
+							<th>风险</th>
+							<th>角色</th>
+							<th>状态</th>
+						</tr>
+					</thead>
+					<tbody>
+						{tools.map((t) => (
+							<tr key={t.name}>
+								<td>
+									<Tooltip content={t.description}>
+										<button
+											type="button"
+											className="ghost small mono"
+											onClick={() => openDetails(t)}
+										>
+											{t.name}
+										</button>
+									</Tooltip>
+								</td>
+								<td>{t.upstream}</td>
+								<td>{transportLabel(t.protocol)}</td>
+								<td>
+									{t.access ? (
+										<Risk value={toolRisk(t)} />
+									) : (
+										<span className="dim">—</span>
+									)}
+								</td>
+								<td>
+									{t.roles.length ? (
+										<Tags values={t.roles} />
+									) : (
+										<span className="dim">—</span>
+									)}
+								</td>
+								<td>
+									<StatusBadge value={toolStatus(t)} />
+								</td>
+							</tr>
+						))}
+						{view === null && <SkeletonRows cols={6} rows={4} />}
+						{view !== null && !tools.length && (
+							<EmptyRow cols={6} text="没有符合条件的工具" />
+						)}
+					</tbody>
+				</table>
+			</div>
 
-function replaceEndpoint(snippet: string, endpoint: string): string {
-  const trimmed = endpoint.trim();
-  if (!trimmed) return snippet;
-  return snippet.replace(/^(\s*endpoint:\s*)(.+)$/m, `$1${trimmed}`);
-}
-
-function TemplateDetail({ template: t }: { template: RegistryTemplate }) {
-  const { copy } = useFeedback();
-  const initialEndpoint = useMemo(() => defaultEndpoint(t.upstreamSnippet), [t.upstreamSnippet]);
-  const [endpoint, setEndpoint] = useState(initialEndpoint);
-  useEffect(() => {
-    setEndpoint(initialEndpoint);
-  }, [initialEndpoint]);
-
-  const upstreamBody = useMemo(() => replaceEndpoint(t.upstreamSnippet, endpoint), [t.upstreamSnippet, endpoint]);
-  const snippet = (title: string, body: string) => (
-    <div className="card">
-      <div className="card-head">
-        <h2 className="mono">{title}</h2>
-        <button type="button" className="ghost" onClick={() => void copy(body)}>
-          复制
-        </button>
-      </div>
-      <pre className="code">{body}</pre>
-    </div>
-  );
-  return (
-    <div className="output-stack static">
-      <div className="card">
-        <div className="card-head">
-          <h2>{t.title}</h2>
-          <Risk value={t.risk} />
-        </div>
-        {t.description && <p className="detail-line">{t.description}</p>}
-        {t.docs && (
-          <p className="detail-line">
-            文档：<span className="mono">{t.docs}</span>
-          </p>
-        )}
-        {initialEndpoint && (
-          <label className="field">
-            远程地址
-            <input
-              type="url"
-              placeholder={initialEndpoint}
-              value={endpoint}
-              onChange={(e) => setEndpoint(e.target.value)}
-            />
-          </label>
-        )}
-        <div className="callout warn">
-          <p>
-            填写远程 MCP 地址后复制下方配置到 <code>upstreams.yaml</code> / <code>exports.yaml</code>，重载配置并在「版本审核」中批准发现的工具即可使用。
-          </p>
-          {t.credentials.length > 0 && (
-            <p>
-              需要在网关环境中设置：<code>{t.credentials.join("、")}</code>
-            </p>
-          )}
-        </div>
-      </div>
-      {snippet("upstreams.yaml", upstreamBody)}
-      {t.exportsSnippet && snippet("exports.yaml", t.exportsSnippet)}
-      {t.policy && snippet("policy.rego", t.policy)}
-    </div>
-  );
+			<Modal
+				open={selected !== null}
+				title={selected?.name ?? ""}
+				onClose={() => setSelected(null)}
+			>
+				{selected?.description && (
+					<p className="detail-line">{selected.description}</p>
+				)}
+				{selected && (
+					<p className="detail-line">
+						{selected.upstream} · {transportLabel(selected.protocol)}
+					</p>
+				)}
+				{canViewLocks && (
+					<>
+						<h3>参数锁</h3>
+						{locksError && (
+							<p role="alert">读取参数锁失败，请重新打开工具详情。</p>
+						)}
+						{!locksError && exports === null && (
+							<p role="status">正在读取参数锁…</p>
+						)}
+						{exports !== null && locks.length === 0 && (
+							<p className="detail-line">未配置参数锁</p>
+						)}
+						{locks.length > 0 && (
+							<>
+								{exportedTool?.paramLockMode && (
+									<p className="detail-line">
+										模式 · {exportedTool.paramLockMode}
+									</p>
+								)}
+								{locks.map(([key, value]) => (
+									<p className="detail-line mono" key={key}>
+										{key} = {JSON.stringify(value)}
+									</p>
+								))}
+							</>
+						)}
+					</>
+				)}
+			</Modal>
+		</section>
+	);
 }

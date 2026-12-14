@@ -1,7 +1,7 @@
-// Package connector reaches downstream MCP servers over stdio (in a sandbox)
-// or Streamable HTTP. Every operations system (Kubernetes, SSH, databases,
-// cloud APIs, job runners) is reached through its own MCP server. The
-// package also bounds every call with timeouts, retries, concurrency,
+// Package connector reaches downstream MCP servers over containerized stdio,
+// Streamable HTTP, or OpenAPI. Every operations system (Kubernetes, SSH,
+// databases, cloud APIs, job runners) is reached through its own MCP server.
+// The package also bounds every call with timeouts, retries, concurrency,
 // circuit breaking and cluster-wide quotas.
 package connector
 
@@ -12,41 +12,45 @@ import (
 	"github.com/kochabx/airlock/internal/broker"
 )
 
-// Server configures one downstream.
-type Upstream struct {
-	CAFile string
-	// CertFile/KeyFile present a reloading client certificate (mTLS).
-	CertFile, KeyFile string
-	Timeout           int
-	Transport         string // stdio | http | openapi
-	Endpoint          string
-	SecretEnv         string
-	Header            string
-	Command           string
-	Args              []string
-	PassEnv           []string
-	Sandbox           *Sandbox
-	// OpenAPI configures transport openapi (Endpoint is the base URL).
-	OpenAPI *OpenAPI
-	// MCP backends: in-flight call slots (default 32), how long a pin check
-	// stays valid (default 30s; negative checks every call), and the largest
-	// HTTP response body accepted (default 16 MiB).
-	MaxConcurrency     int
-	SchemaCheckSeconds int
-	MaxResponseBytes   int64
-	// CircuitBreaker tunes fast-fail for an unhealthy MCP backend (nil uses defaults).
-	CircuitBreaker *broker.BreakerSettings
+// TLS configures outbound mTLS/CA verification.
+type TLS struct {
+	CAFile, CertFile, KeyFile string
 }
 
-// Sandbox isolates a local stdio MCP server through the re-exec process helper.
-type Sandbox struct {
-	Namespaces   bool
-	Network      string
-	Wrapper      []string
-	MaxMemoryMB  int
-	MaxProcesses int
-	MaxOpenFiles int
-	WorkDir      string
+// Container configures a runner-managed container MCP server.
+type Container struct {
+	Image     string
+	Args      []string
+	Network   string
+	MemoryMB  int
+	CPUs      float64
+	PidsLimit int
+	Port      int
+	Path      string
+	Env       map[string]string
+	SecretEnv map[string]string
+}
+
+// Upstream configures one downstream.
+type Upstream struct {
+	TLS                *TLS
+	Timeout            int
+	Transport          string // stdio | http | openapi
+	Endpoint           string
+	SecretRef          string
+	Header             string
+	Container          *Container
+	OpenAPI            *OpenAPI
+	MaxConcurrency     int
+	SchemaCheckSeconds int
+	MaxDownstreamBytes int64
+	CircuitBreaker     *broker.BreakerSettings
+
+	// Runtime metadata from DB overlay.
+	FromDB              bool
+	AllowPrivateNetwork bool
+	PinnedDigest        string
+	StoreSecret         string
 }
 
 // SecretProvider resolves a named credential.

@@ -28,10 +28,10 @@ config:
       grafana:
         transport: http
         endpoint: https://grafana-mcp.monitoring.svc.cluster.local/mcp
-        secret: "${GRAFANA_MCP_TOKEN}"
+        secretRef: "env:GRAFANA_MCP_TOKEN"
         timeoutSeconds: 30
         maxConcurrency: 8
-        maxResponseBytes: 2097152
+        maxDownstreamBytes: 2097152
   exports.yaml: |
     # Named read tools only; each enters review before agents can see it.
     rules:

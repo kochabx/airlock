@@ -20,16 +20,12 @@ import (
 // as an MCP server (TestMCPChild).
 func writeConfig(t *testing.T, tools string) (string, string) {
 	dir := t.TempDir()
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Setenv("AIRLOCK_TEST_CHILD_MARKER", filepath.Join(dir, "closed"))
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	t.Setenv("XDG_STATE_HOME", dir) // default sqlite store, one per test
 	files := map[string]string{
 		"airlock.yaml":   "stdio: {principal: sre-bot, agent: test}\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\nassetsFile: assets.yaml\naudit:\n  file: audit.jsonl\n  hashChain: true\n",
-		"upstreams.yaml": "upstreams:\n  ops:\n    transport: stdio\n    command: " + executable + "\n    args: [\"-test.run=^TestMCPChild$\"]\n    passEnv: [AIRLOCK_TEST_CHILD_MARKER, GORACE, AIRLOCK_TEST_DESCRIPTION]\n",
+		"upstreams.yaml": "upstreams:\n  ops:\n    transport: stdio\n    container:\n      image: mock/ops:latest\n      args: [\"-test.run=^TestMCPChild$\"]\n",
 		"assets.yaml":    "assets:\n  web-prod: {environment: prod, ownerTeam: sre, criticality: P1}\n  web-stg: {environment: staging, ownerTeam: sre, criticality: P3}\n",
 		"exports.yaml":   tools,
 	}
@@ -226,7 +222,7 @@ resources:`, 1)
 	// A reload that changes backends is refused and keeps the running snapshot.
 	backends := filepath.Join(dir, "upstreams.yaml")
 	raw, _ := os.ReadFile(backends)
-	_ = os.WriteFile(backends, bytes.Replace(raw, []byte("passEnv"), []byte("argsExtra: [x]\n    passEnv"), 1), 0600)
+	_ = os.WriteFile(backends, bytes.Replace(raw, []byte("args:"), []byte("argsExtra: [x]\n      args:"), 1), 0600)
 	current := gw.Plane.Current().Version
 	if _, err := gw.Plane.Reload(t.Context()); err == nil || gw.Plane.Current().Version != current {
 		t.Fatal("invalid reload replaced the snapshot")

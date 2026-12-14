@@ -118,21 +118,25 @@ func parse(args map[string]any, spec broker.CanonicalSpec) (string, any, error) 
 	case "k8s_manifest":
 		return parseValue(args, spec.Arg, "k8s_manifest", Manifest)
 	case "k8s":
-		k8s := map[string]any{
-			"group":    spec.Group,
-			"version":  spec.Version,
-			"resource": spec.Resource,
-			"verb":     spec.Verb,
+		k8s := K8sFacts{
+			Group:    spec.Group,
+			Version:  spec.Version,
+			Resource: spec.Resource,
+			Verb:     spec.Verb,
 		}
-		for key, arg := range map[string]string{"namespace": spec.NamespaceArg, "name": spec.NameArg} {
-			if arg == "" {
-				continue
-			}
-			value, err := stringArg(args, arg)
+		if spec.NamespaceArg != "" {
+			value, err := stringArg(args, spec.NamespaceArg)
 			if err != nil {
 				return "", nil, err
 			}
-			k8s[key] = value
+			k8s.Namespace = value
+		}
+		if spec.NameArg != "" {
+			value, err := stringArg(args, spec.NameArg)
+			if err != nil {
+				return "", nil, err
+			}
+			k8s.Name = value
 		}
 		return "k8s", k8s, nil
 	default:

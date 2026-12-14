@@ -8,6 +8,8 @@
 #               needed. See examples/standalone/.
 # Start with examples/kubernetes/README.md for the full ha walkthrough.
 profile: ha
+# DNS suffix for the built-in PostgreSQL and Redis services.
+clusterDomain: cluster.local
 image:
   repository: ghcr.io/kochabx/airlock
   tag: 0.2.0
@@ -45,7 +47,7 @@ standalone:
     storageClass: ''
     # Use an existing claim instead of creating <release>-data.
     existingClaim: ''
-  # Secret with AIRLOCK_CONSOLE_SESSION_KEY and AIRLOCK_PLANS_KEY; empty
+  # Secret with AIRLOCK_SECRET_KEY; empty
   # creates <release>-keys once and keeps it across upgrades and uninstall
   # (plans and TOTP keys in the database are sealed with it).
   keysSecret: ''
@@ -63,7 +65,7 @@ config:
         endpoint: https://mcp.mcp-gateway.svc.cluster.local/k8s/mcp
         timeoutSeconds: 30
         maxConcurrency: 16
-        maxResponseBytes: 2097152
+        maxDownstreamBytes: 2097152
         circuitBreaker:
           failureThreshold: 5
           openSeconds: 30
@@ -71,10 +73,10 @@ config:
       grafana:
         transport: http
         endpoint: https://mcp.mcp-gateway.svc.cluster.local/grafana/mcp
-        secret: "${GRAFANA_MCP_TOKEN}"
+        secretRef: "env:GRAFANA_MCP_TOKEN"
         timeoutSeconds: 30
         maxConcurrency: 8
-        maxResponseBytes: 2097152
+        maxDownstreamBytes: 2097152
         circuitBreaker:
           failureThreshold: 5
           openSeconds: 30
@@ -150,8 +152,8 @@ ingress:
   # forwards plaintext to Airlock.
   tlsSecret: airlock-tls
   annotations: {}
-# Namespaces allowed to reach the agent port (8080; include the ingress
-# controller's) and the admin port (8081). An empty list admits no one.
+# Namespaces allowed to reach the agent and admin listeners. Include the
+# ingress controller namespace if applicable. An empty list admits no one.
 networkPolicy:
   enabled: true
   ingressNamespaces:
@@ -237,4 +239,21 @@ controlPlane:
       cpu: 50m
       memory: 64Mi
     limits:
+      memory: 256Mi
+# Decoupled MCP container execution plane (airlock runner).
+runner:
+  enabled: false
+  # Secret containing the token key in the release namespace. Set for GitOps.
+  existingSecret: ''
+  replicaCount: 1
+  # Target namespace for MCP workloads; empty uses the release namespace.
+  namespace: ''
+  runtimeClassName: ''
+  allowHostNetwork: false
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
       memory: 256Mi

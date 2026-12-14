@@ -13,6 +13,11 @@ services:
     network_mode: host
     restart: unless-stopped
     env_file: airlock.env
+    environment:
+      AIRLOCK_LISTEN: ${AIRLOCK_LISTEN:-127.0.0.1:8080}
+      AIRLOCK_ADMIN_LISTEN: ${AIRLOCK_ADMIN_LISTEN:-127.0.0.1:8081}
+      AIRLOCK_RUNNER_ENDPOINT: ${AIRLOCK_RUNNER_ENDPOINT:-http://127.0.0.1:8443}
+      AIRLOCK_RUNNER_TOKEN: ${AIRLOCK_RUNNER_TOKEN:?set AIRLOCK_RUNNER_TOKEN}
     read_only: true
     cap_drop:
       - ALL
@@ -28,7 +33,31 @@ services:
       # SQLite: accounts, plans, reviews and the audit chain. Back it up.
       - /var/lib/airlock:/var/lib/airlock
     healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/healthz"]
+      test: ["CMD-SHELL", 'wget -q --spider "http://$$AIRLOCK_LISTEN/healthz"']
+      interval: 15s
+      timeout: 3s
+      retries: 3
+  airlock-runner:
+    image: ghcr.io/kochabx/airlock:${AIRLOCK_IMAGE_TAG:?set AIRLOCK_IMAGE_TAG}
+    command:
+      - "runner"
+      - "--driver=docker"
+      - "--listen=127.0.0.1:8443"
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      AIRLOCK_RUNNER_TOKEN: ${AIRLOCK_RUNNER_TOKEN:?set AIRLOCK_RUNNER_TOKEN}
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    group_add:
+      - "${AIRLOCK_DOCKER_GID:?set AIRLOCK_DOCKER_GID}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD-SHELL", 'wget -q --spider "http://127.0.0.1:8443/healthz"']
       interval: 15s
       timeout: 3s
       retries: 3
@@ -37,6 +66,9 @@ services:
     network_mode: host
     restart: unless-stopped
     env_file: caddy.env
+    environment:
+      AIRLOCK_LISTEN: ${AIRLOCK_LISTEN:-127.0.0.1:8080}
+      AIRLOCK_ADMIN_LISTEN: ${AIRLOCK_ADMIN_LISTEN:-127.0.0.1:8081}
     read_only: true
     cap_drop:
       - ALL

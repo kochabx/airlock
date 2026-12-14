@@ -32,6 +32,7 @@ usage() {
   AIRLOCK_NAMESPACE  Airlock 所在命名空间，默认 airlock；Airlock 在集群外时设为 none
   AIRLOCK_CONTEXT    Airlock 所在集群的 kubectl 上下文，默认当前上下文（独立管理集群时设置）
   AIRLOCK_RELEASE    Airlock 的 Helm release 名，默认 airlock（data 用它确定服务名）
+  CLUSTER_DOMAIN     内置数据库服务的 DNS 后缀，默认 cluster.local（与 Helm clusterDomain 一致）
   CERT_DIR           证书目录，默认 /etc/airlock/certs
   CERT_DAYS          服务端证书有效天数，默认 365
   CLIENT_DAYS        客户端证书有效天数，默认 90
@@ -50,6 +51,7 @@ CERT_DAYS=${CERT_DAYS:-365}
 CLIENT_DAYS=${CLIENT_DAYS:-90}
 AIRLOCK_NAMESPACE=${AIRLOCK_NAMESPACE:-airlock}
 AIRLOCK_RELEASE=${AIRLOCK_RELEASE:-airlock}
+CLUSTER_DOMAIN=${CLUSTER_DOMAIN:-cluster.local}
 MCP_GATEWAY_HOST=${MCP_GATEWAY_HOST:-mcp.mcp-gateway.svc.cluster.local}
 
 log() { printf '==> %s\n' "$*"; }
@@ -186,7 +188,7 @@ data() {
   kubectl "${ctx[@]}" create namespace "$ns" --dry-run=client -o yaml | kubectl "${ctx[@]}" apply -f - >/dev/null
   for store in postgresql redis; do
     name=$AIRLOCK_RELEASE-$store
-    fqdn=$name.$ns.svc.cluster.local
+    fqdn=$name.$ns.svc.$CLUSTER_DOMAIN
     if expiring "data-$store.crt" || ! openssl x509 -noout -checkhost "$fqdn" -in "data-$store.crt" | grep -q 'does match'; then
       [[ -s data-$store.key ]] || openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "data-$store.key"
       openssl req -new -key "data-$store.key" -subj "/CN=$fqdn" -out "data-$store.csr"

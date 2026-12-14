@@ -2,6 +2,7 @@ package ingress
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"maps"
 	"net/http"
@@ -148,7 +149,7 @@ func TestOpenAPICoversRoutes(t *testing.T) {
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
 		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{broker.RoleApprover}}},
 		AdminAuth: Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}},
-		Admin:     fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
+		Admin:     fakeAdmin{}, Upstreams: fakeUpstreams{}, Governance: fakeGovernance{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: planstore.NewMemory(), TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: fakeGrants{}, Exports: fakeExports{}, Pending: &broker.PendingHub{},
 		Audit: &audit.JSONL{Writer: io.Discard}, UI: true,
 		AuditSearch: func(context.Context, AuditQuery) ([]broker.AuditEvent, error) { return nil, nil },
@@ -234,3 +235,90 @@ func TestOpenAPIProblemCodes(t *testing.T) {
 		}
 	}
 }
+
+type fakeUpstreams struct{}
+
+func (fakeUpstreams) Capabilities(context.Context) broker.UpstreamCapabilities {
+	return broker.UpstreamCapabilities{}
+}
+func (fakeUpstreams) List(context.Context) ([]broker.UpstreamRecord, error) { return nil, nil }
+func (fakeUpstreams) Get(context.Context, string) (broker.UpstreamRecord, error) {
+	return broker.UpstreamRecord{}, nil
+}
+func (fakeUpstreams) Create(context.Context, UpstreamCreateRequest, string) (broker.UpstreamRecord, error) {
+	return broker.UpstreamRecord{}, nil
+}
+func (fakeUpstreams) Update(context.Context, string, UpstreamUpdateRequest, string) (broker.UpstreamRecord, error) {
+	return broker.UpstreamRecord{}, nil
+}
+func (fakeUpstreams) Delete(context.Context, string, string) error { return nil }
+func (fakeUpstreams) Probe(context.Context, string) (broker.UpstreamProbeResult, error) {
+	return broker.UpstreamProbeResult{}, nil
+}
+func (fakeUpstreams) Upgrade(context.Context, string, UpstreamUpgradeRequest, string) (broker.UpstreamRecord, error) {
+	return broker.UpstreamRecord{}, nil
+}
+func (fakeUpstreams) History(context.Context, string) ([]broker.UpstreamHistoryEntry, error) {
+	return nil, nil
+}
+func (fakeUpstreams) Rollback(context.Context, string, UpstreamRollbackRequest, string) (broker.UpstreamRecord, error) {
+	return broker.UpstreamRecord{}, nil
+}
+
+type fakeGovernance struct{}
+
+func (fakeGovernance) GetEgress(context.Context) (json.RawMessage, error) {
+	return json.RawMessage(`{}`), nil
+}
+func (fakeGovernance) UpdateEgress(context.Context, json.RawMessage, string) (json.RawMessage, error) {
+	return json.RawMessage(`{}`), nil
+}
+func (fakeGovernance) PreviewEgress(context.Context, string) broker.EgressPreviewResult {
+	return broker.EgressPreviewResult{}
+}
+func (fakeGovernance) GetEnvironment(context.Context) (string, error) { return "", nil }
+func (fakeGovernance) UpdateEnvironment(context.Context, string, string) (string, error) {
+	return "", nil
+}
+func (fakeGovernance) ListAssets(context.Context) ([]broker.AssetRecord, error)   { return nil, nil }
+func (fakeGovernance) PutAsset(context.Context, broker.AssetRecord, string) error { return nil }
+func (fakeGovernance) DeleteAsset(context.Context, string, string) error          { return nil }
+func (fakeGovernance) GetLimits(context.Context) (json.RawMessage, error) {
+	return json.RawMessage(`{}`), nil
+}
+func (fakeGovernance) UpdateLimits(context.Context, json.RawMessage, string) (json.RawMessage, error) {
+	return json.RawMessage(`{}`), nil
+}
+func (fakeGovernance) ListLLMRoutes(context.Context) ([]broker.NamedJSONRecord, error) {
+	return nil, nil
+}
+func (fakeGovernance) PutLLMRoute(context.Context, string, json.RawMessage, string) error { return nil }
+func (fakeGovernance) DeleteLLMRoute(context.Context, string, string) error               { return nil }
+func (fakeGovernance) ListA2AAgents(context.Context) ([]broker.NamedJSONRecord, error) {
+	return nil, nil
+}
+func (fakeGovernance) PutA2AAgent(context.Context, string, json.RawMessage, string) error { return nil }
+func (fakeGovernance) DeleteA2AAgent(context.Context, string, string) error               { return nil }
+func (fakeGovernance) ListComposites(context.Context) ([]broker.NamedJSONRecord, error) {
+	return nil, nil
+}
+func (fakeGovernance) PutComposite(context.Context, string, json.RawMessage, string) error {
+	return nil
+}
+func (fakeGovernance) DeleteComposite(context.Context, string, string) error { return nil }
+func (fakeGovernance) GetNotify(context.Context) (json.RawMessage, error) {
+	return json.RawMessage(`[]`), nil
+}
+func (fakeGovernance) UpdateNotify(context.Context, json.RawMessage, string) (json.RawMessage, error) {
+	return json.RawMessage(`[]`), nil
+}
+func (fakeGovernance) TestNotify(context.Context, string) broker.NotifyTestResult {
+	return broker.NotifyTestResult{}
+}
+func (fakeGovernance) ListPolicies(context.Context) ([]broker.CustomPolicyRecord, error) {
+	return nil, nil
+}
+func (fakeGovernance) PutPolicy(context.Context, broker.CustomPolicyRecord, string) (broker.CustomPolicyRecord, error) {
+	return broker.CustomPolicyRecord{}, nil
+}
+func (fakeGovernance) DeletePolicy(context.Context, string, string) error { return nil }

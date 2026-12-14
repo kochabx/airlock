@@ -8,7 +8,7 @@ Airlock 需要哪些依赖，取决于部署方式（见 [部署方式](../../do
 | Helm + Chart 内置数据库 | Chart 自带的 PostgreSQL | Chart 自带的 Redis | 打开 `postgresql.enabled` / `redis.enabled` |
 | Helm + 外部数据库 | 托管或已有的 PostgreSQL | 托管或已有的 Redis | 自行准备，见[第 2 节](#2-外部-postgresql-与-redis生产) |
 
-Chart 只要 `replicaCount` 大于 1 或开启了 HPA，就必须用 `storage.mode: postgres`，也就是 PostgreSQL 和 Redis 都要有。
+Chart 只要 `replicaCount` 大于 1 或开启了 HPA，就必须配置 PostgreSQL 和 Redis。
 
 ## 1. Chart 内置数据库（验收、小规模）
 
@@ -54,14 +54,14 @@ config:
   airlock.yaml: |
     # ……其余配置不变……
     storage:
-      mode: postgres
       postgres:
         dsn: "${AIRLOCK_PLANS_DSN}"           # 由 Chart 注入
         password: "${AIRLOCK_POSTGRES_PASSWORD}"  # 由 Chart 注入，必填
       redis:
         address: airlock-redis.airlock.svc.cluster.local:6379   # <release>-redis.<namespace>.svc.cluster.local
         password: "${AIRLOCK_REDIS_PASSWORD}"  # 由 Chart 注入
-        tls: true                              # CA 沿用顶层 tls.caFile（/etc/airlock-trust/ca.crt）
+        tls:
+          caFile: /etc/airlock-trust/ca.crt
 ```
 
 如果 `storage` 写得和内置数据库对不上，`helm template` / `helm upgrade` 会直接失败，并给出正确的写法，不会装出一个连不上数据库的 Airlock。Chart 的 `mtls`（ha 模式默认开启）会把 `airlock-trust` 挂载到 `/etc/airlock-trust`，DSN 里的 `sslrootcert` 用的就是这个路径（`postgresql.caFile`）。
@@ -150,19 +150,18 @@ DSN 和密码写进 `existingSecret`（默认 `airlock-runtime`），`airlock.ya
 kubectl -n airlock create secret generic airlock-runtime \
   --from-literal=AIRLOCK_PLANS_DSN='postgres://airlock:URL_ENCODED_PASSWORD@pg.example.internal:5432/airlock?sslmode=verify-full&sslrootcert=/etc/airlock-trust/ca.crt' \
   --from-literal=AIRLOCK_REDIS_PASSWORD='…' \
-  --from-literal=AIRLOCK_PLANS_KEY="$(openssl rand -base64 32)" \
-  --from-literal=AIRLOCK_CONSOLE_SESSION_KEY="$(openssl rand -base64 32)"
+  --from-literal=AIRLOCK_SECRET_KEY="$(openssl rand -base64 32)"
 ```
 
 ```yaml
 storage:
-  mode: postgres
   postgres:
     dsn: "${AIRLOCK_PLANS_DSN}"
   redis:
     address: redis.example.internal:6379
     password: "${AIRLOCK_REDIS_PASSWORD}"
-    tls: true
+    tls:
+      caFile: /etc/airlock-trust/ca.crt
 ```
 
 `airlock.yaml` 里明文写的 DSN 或密码会被拒绝加载，只能写 `${VAR}` 形式的环境变量引用。命名空间如果开了默认拒绝出站，要放行到数据库地址的出站流量。

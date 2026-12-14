@@ -181,8 +181,8 @@ func TestToolErrorKeepsSharedSession(t *testing.T) {
 	if f.source.session != session {
 		t.Fatal("a JSON-RPC error closed the shared session")
 	}
-	if !f.source.broken(errors.New("connection closed")) || f.source.broken(context.DeadlineExceeded) == false {
-		t.Fatal("transport failures must still rebuild a stdio session")
+	if !f.source.broken(errors.New("connection closed")) || f.source.broken(context.DeadlineExceeded) {
+		t.Fatal("transport failures must rebuild session while a single timeout must keep it")
 	}
 	httpSource := NewMCP(Upstream{Transport: "http"})
 	if httpSource.broken(context.DeadlineExceeded) {
@@ -209,7 +209,7 @@ func TestPerCallLeaseAndResponseLimit(t *testing.T) {
 	}))
 	defer httpServer.Close()
 	t.Setenv("STATIC_TOKEN", "static")
-	source := NewMCP(Upstream{Transport: "http", Endpoint: httpServer.URL, SecretEnv: "STATIC_TOKEN", MaxResponseBytes: 32 << 10})
+	source := NewMCP(Upstream{Transport: "http", Endpoint: httpServer.URL, SecretRef: "env:STATIC_TOKEN", MaxDownstreamBytes: 32 << 10})
 	if err := source.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}

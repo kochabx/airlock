@@ -1,7 +1,6 @@
 package ingress
 
 import (
-	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"strings"
@@ -75,6 +74,8 @@ func (h *HTTP) mountManagement(engine *gin.Engine) {
 		admin := engine.Group("/admin", guards(h.AdminAuth, planeAdmin)...)
 		admin.POST("/upstreams/:upstream/resume", h.resumeUpstream)
 		admin.POST("/reload", h.reload)
+		h.mountUpstreams(observe, admin)
+		h.mountGovernance(observe, admin)
 	}
 	if h.OAuth != nil && h.Requester != nil && h.UI {
 		h.mountOAuthConsole(engine, guards)
@@ -87,9 +88,7 @@ func (h *HTTP) mountManagement(engine *gin.Engine) {
 
 // adminStatus streams the runtime status document.
 func (h *HTTP) adminStatus(c *gin.Context) {
-	c.Header("Content-Type", "application/json")
-	c.Status(http.StatusOK)
-	_ = json.MarshalWrite(c.Writer, h.Admin.Status(c.Request.Context()))
+	writeJSON(c, http.StatusOK, h.Admin.Status(c.Request.Context()))
 }
 
 // resumeUpstream clears an upstream paused by schema drift.
@@ -159,9 +158,7 @@ func (h *HTTP) searchAudit(c *gin.Context) {
 	if events == nil {
 		events = []broker.AuditEvent{}
 	}
-	c.Header("Content-Type", "application/json")
-	c.Status(http.StatusOK)
-	_ = json.MarshalWrite(c.Writer, map[string]any{"events": events})
+	writeJSON(c, http.StatusOK, map[string]any{"events": events})
 }
 
 // reload rebuilds the runtime from the configuration files.
@@ -278,25 +275,60 @@ func (b *buckets) allow(keys ...string) bool {
 		}
 		b.swept = now
 	}
-	ok := true
+	limiters := make([]*rate.Limiter, 0, len(keys))
 	for _, key := range keys {
 		l, found := b.table[key]
 		if !found {
 			if len(b.table) >= maxBuckets {
-				ok = false
-				continue
+				return false
 			}
 			l = rate.NewLimiter(b.every, b.burst)
 			b.table[key] = l
 		}
-		ok = l.AllowN(now, 1) && ok
+		if l.TokensAt(now) < 1 {
+			return false
+		}
+		limiters = append(limiters, l)
 	}
-	return ok
+	for _, l := range limiters {
+		l.AllowN(now, 1)
+	}
+	return true
 }
 
 func noStore(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.Next()
+}
+
+func (h *HTTP) adminGuard(c *gin.Context, action, target string) bool {
+	p := actor(c)
+	ctx := c.Request.Context()
+	event := broker.AuditEvent{
+		Time:      time.Now().UTC(),
+		TraceID:   uuid.NewV7().String(),
+		Principal: p.Subject,
+		Agent:     planeAdmin,
+		Tool:      action,
+		Decision:  string(broker.DecisionAllow),
+		Reason:    target,
+		Result:    "admin_intent",
+	}
+	if err := h.writeAudit(ctx, event); err != nil {
+		problem(c, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
+		return false
+	}
+	if h.TOTP != nil {
+		code := strings.TrimSpace(c.GetHeader("X-Airlock-TOTP"))
+		if err := h.TOTP.Verify(ctx, p.Subject, code); err != nil {
+			event.Decision, event.Result = string(broker.DecisionDeny), "totp_rejected"
+			event.Time = time.Now().UTC()
+			_ = h.writeAudit(ctx, event)
+			problemTOTPInvalid(c, http.StatusForbidden)
+			return false
+		}
+	}
+	return true
 }
 
 func (h *HTTP) listPlans(c *gin.Context) {
@@ -321,9 +353,7 @@ func (h *HTTP) listPlans(c *gin.Context) {
 	if plans == nil {
 		plans = []broker.PlanView{}
 	}
-	c.Header("Content-Type", "application/json")
-	c.Status(http.StatusOK)
-	_ = json.MarshalWrite(c.Writer, map[string]any{"plans": plans})
+	writeJSON(c, http.StatusOK, map[string]any{"plans": plans})
 }
 
 func (h *HTTP) viewPlan(c *gin.Context) {
@@ -337,9 +367,7 @@ func (h *HTTP) viewPlan(c *gin.Context) {
 		problem(c, http.StatusNotFound, "not_found", "plan not found")
 		return
 	}
-	c.Header("Content-Type", "application/json")
-	c.Status(http.StatusOK)
-	_ = json.MarshalWrite(c.Writer, plan)
+	writeJSON(c, http.StatusOK, plan)
 }
 
 func (h *HTTP) review(action string) gin.HandlerFunc {
@@ -391,7 +419,7 @@ func (h *HTTP) review(action string) gin.HandlerFunc {
 			Reason:    reason,
 			Result:    broker.OutcomeReviewIntent,
 		}
-		if err := h.Audit.Write(ctx, event); err != nil {
+		if err := h.writeAudit(ctx, event); err != nil {
 			problem(c, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
 			return
 		}
@@ -409,7 +437,7 @@ func (h *HTTP) review(action string) gin.HandlerFunc {
 			// Record the failed second factor; the code itself is never logged.
 			event.Decision, event.Result, event.Reason = string(broker.DecisionDeny), "totp_rejected", ""
 			event.Time = time.Now().UTC()
-			_ = h.Audit.Write(ctx, event)
+			_ = h.writeAudit(ctx, event)
 		}
 		switch {
 		case errors.Is(err, broker.ErrTOTPInvalid):

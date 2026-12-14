@@ -33,7 +33,7 @@ func TestWebhookToWebApproval(t *testing.T) {
 	defer hook.Close()
 	store := approval.Notifying{
 		Store:     planstore.NewMemory(),
-		Notifiers: []approval.Notifier{approval.Webhook{Kind: "webhook", URL: hook.URL, Events: []string{approval.EventApprovalRequested, approval.EventApproved}}},
+		Notifiers: []approval.Notifier{approval.Webhook{Kind: "webhook", URL: hook.URL, Client: hook.Client(), Events: []string{approval.EventApprovalRequested, approval.EventApproved}}},
 		ReviewURL: "https://gw.example:9443/ui/",
 	}
 	plan, err := store.Create(t.Context(), plans.Plan{Owner: "agent", Tool: "k8s.scale", Impact: "orders/web replicas 3→5", DryRun: "replicas: 3 -> 5", NeedsApproval: true, Hash: "h", Expires: time.Now().Add(time.Minute)})

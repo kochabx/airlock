@@ -60,7 +60,7 @@ func (h *HTTP) exportAction(action string) gin.HandlerFunc {
 			Reason:    body.Reason,
 			Result:    broker.OutcomeReviewIntent,
 		}
-		if err := h.Audit.Write(ctx, event); err != nil {
+		if err := h.writeAudit(ctx, event); err != nil {
 			problem(c, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
 			return
 		}
@@ -74,7 +74,7 @@ func (h *HTTP) exportAction(action string) gin.HandlerFunc {
 		if errors.Is(err, broker.ErrTOTPInvalid) {
 			event.Decision, event.Result, event.Reason = string(broker.DecisionDeny), "totp_rejected", ""
 			event.Time = time.Now().UTC()
-			_ = h.Audit.Write(ctx, event)
+			_ = h.writeAudit(ctx, event)
 		}
 		switch {
 		case errors.Is(err, broker.ErrTOTPInvalid):
@@ -117,7 +117,7 @@ func (h *HTTP) approveExports(c *gin.Context) {
 			Decision:  string(broker.DecisionAllow),
 			Result:    broker.OutcomeReviewIntent,
 		}
-		if err := h.Audit.Write(ctx, events[i]); err != nil {
+		if err := h.writeAudit(ctx, events[i]); err != nil {
 			problem(c, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
 			return
 		}
@@ -127,7 +127,7 @@ func (h *HTTP) approveExports(c *gin.Context) {
 	case errors.Is(err, broker.ErrTOTPInvalid):
 		event := events[0]
 		event.Decision, event.Result, event.Time, event.PlanID = string(broker.DecisionDeny), "totp_rejected", time.Now().UTC(), ""
-		_ = h.Audit.Write(ctx, event)
+		_ = h.writeAudit(ctx, event)
 		problemTOTPInvalid(c, http.StatusForbidden)
 	case errors.Is(err, broker.ErrReviewSaved):
 		h.logger().Warn("tool reviews saved but not live yet", "error", err)

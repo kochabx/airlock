@@ -2,15 +2,14 @@
 environment: production
 listen: 0.0.0.0:8080
 adminListen: 0.0.0.0:8081
+secretKey: "${AIRLOCK_SECRET_KEY}"
 # mTLS towards the MCP Gateway: every https upstream without its own
-# caFile/certFile/keyFile uses these, and Redis uses caFile. Airlock itself
+# tls settings uses these, and Redis uses tls.caFile. Airlock itself
 # listens in plaintext; the Ingress (or Caddy) terminates HTTPS.
 tls:
   caFile: /etc/airlock-trust/ca.crt
   certFile: /etc/airlock-client/tls.crt
   keyFile: /etc/airlock-client/tls.key
-console:
-  sessionKey: "${AIRLOCK_CONSOLE_SESSION_KEY}"
 upstreamsFile: upstreams.yaml
 exportsFile: exports.yaml
 audit:
@@ -18,16 +17,13 @@ audit:
   failure: block
   hashChain: true
 storage:
-  mode: postgres
   postgres:
     dsn: "${AIRLOCK_PLANS_DSN}"
   redis:
     address: redis.airlock-data.svc.cluster.local:6379
     password: "${AIRLOCK_REDIS_PASSWORD}"
-    tls: true
+    tls: {}
 approval:
-  encryptionKey: "${AIRLOCK_PLANS_KEY}"
-  requireEncryption: true
   reconcileSeconds: 60
   autoExecute: false
 limits:

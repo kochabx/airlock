@@ -20,6 +20,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/kochabx/airlock/internal/broker/netguard"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -279,7 +280,7 @@ func (a *UIAuth) redeem(ctx context.Context, m *providerMetadata, code, verifier
 		req.SetBasicAuth(url.QueryEscape(a.SSO.ClientID), url.QueryEscape(a.SSO.ClientSecret))
 	}
 	client := *a.SSO.OIDC.client()
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client.CheckRedirect = netguard.NoRedirect
 	resp, err := client.Do(req)
 	if err != nil {
 		return tokenResponse{}, err
@@ -318,7 +319,7 @@ func (a *UIAuth) checkIDToken(ctx context.Context, raw, nonce string) (subject s
 	if claim == "" {
 		claim = "sub"
 	}
-	subject, _ = claims[claim].(string)
+	subject, _ = claimPath(claims, claim).(string)
 	if subject == "" {
 		return "", time.Time{}, errors.New("ID token has no subject")
 	}

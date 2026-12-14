@@ -127,11 +127,66 @@ func (gw *Gateway) announceDirty(ctx context.Context) {
 // pendingAnnounceTimeout bounds relaying one change signal.
 const pendingAnnounceTimeout = 2 * time.Second
 
+// Poll as a fallback when a replica misses a change notification.
+const revisionPollInterval = 15 * time.Second
+
+func (gw *Gateway) watchRevisions(ctx context.Context) {
+	poll := time.NewTicker(revisionPollInterval)
+	defer poll.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-poll.C:
+			gw.reloadRevisions(ctx)
+		}
+	}
+}
+
+// reloadRevisions checks database revisions after a notification or poll.
+// A successful reload publishes all revisions alongside the new runtime.
+func (gw *Gateway) reloadRevisions(ctx context.Context) {
+	changed := func(expected broker.PendingKind, read func(context.Context) (string, error), current func() string) bool {
+		revision, err := read(ctx)
+		if err != nil {
+			gw.logger.Warn("read database revision failed", "kind", expected, "error", err)
+			return false
+		}
+		return revision != current()
+	}
+	exportsChanged := gw.ToolReviews != nil &&
+		changed(broker.PendingExports, gw.ToolReviews.Revision, func() string {
+			revision, _ := gw.exports.revision.Load().(string)
+			return revision
+		})
+	upstreamsChanged := gw.store != nil && gw.store.Upstreams != nil &&
+		changed(broker.PendingUpstreams, gw.store.Upstreams.Revision, gw.currentUpstreamsRev)
+	governanceChanged := gw.store != nil && gw.store.Governance != nil &&
+		changed(broker.PendingGovernance, gw.store.Governance.Revision, gw.currentGovernanceRev)
+	if governanceChanged {
+		if err := gw.refreshNotifiers(ctx); err != nil {
+			gw.logger.Warn("refresh after governance change failed", "error", err)
+			return
+		}
+	}
+	if exportsChanged || upstreamsChanged || governanceChanged {
+		if _, err := gw.Plane.Reload(ctx); err != nil {
+			gw.logger.Warn("reload after database revision failed", "error", err)
+		}
+	}
+}
+
 // watchPending feeds the local hub from the replicas' shared channel and
 // resubscribes when the subscription drops.
 func (gw *Gateway) watchPending(ctx context.Context) {
 	for ctx.Err() == nil {
-		err := gw.store.Pending.Watch(ctx, gw.pendingHub.Publish)
+		err := gw.store.Pending.Watch(ctx, func(kind broker.PendingKind) {
+			gw.pendingHub.Publish(kind)
+			switch kind {
+			case broker.PendingExports, broker.PendingUpstreams, broker.PendingGovernance:
+				gw.reloadRevisions(ctx)
+			}
+		})
 		if err != nil && ctx.Err() == nil {
 			gw.logger.Warn("pending change subscription failed; retrying", "error", err)
 		}
@@ -169,8 +224,8 @@ func (gw *Gateway) startBackground(ctx context.Context) {
 		run(gw.watchPending)
 		run(gw.relayPending)
 	}
-	if gw.ToolReviews != nil {
-		run(gw.watchExports)
+	if gw.ToolReviews != nil || (gw.store != nil && (gw.store.Upstreams != nil || gw.store.Governance != nil)) {
+		run(gw.watchRevisions)
 	}
 	if gw.Accounts != nil || gw.cfg.Approval.AutoExecute {
 		run(gw.resumeApprovedPlans)

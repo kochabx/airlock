@@ -111,7 +111,7 @@ func (h *HTTP) accountAudit(c *gin.Context, action, target string) bool {
 		Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: actor(c).Subject, Agent: "console",
 		Tool: action, Decision: string(broker.DecisionAllow), Reason: target, Result: "account_intent",
 	}
-	if err := h.Audit.Write(c.Request.Context(), event); err != nil {
+	if err := h.writeAudit(c.Request.Context(), event); err != nil {
 		problem(c, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
 		return false
 	}
@@ -431,7 +431,7 @@ func (h *HTTP) confirmReset(c *gin.Context, action string) (string, bool) {
 			Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: self.Subject, Agent: "console",
 			Tool: action, Decision: string(broker.DecisionDeny), Reason: uri.Name, Result: "totp_rejected",
 		}
-		_ = h.Audit.Write(c.Request.Context(), event)
+		_ = h.writeAudit(c.Request.Context(), event)
 		problemTOTPInvalid(c, http.StatusForbidden)
 		return "", false
 	}

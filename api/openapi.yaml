@@ -36,7 +36,7 @@ tags:
   - name: account
     description: Own profile and API tokens
   - name: admin
-    description: Runtime administration (admin)
+    description: Runtime administration (admin writes and auditor read access to observability and governance)
   - name: users
     description: User and token administration (admin)
   - name: console
@@ -67,6 +67,13 @@ components:
         management route in place of a bearer token, never on /mcp.
         State-changing requests must be same-origin (cross_origin_rejected).
   parameters:
+    AdminTOTP:
+      name: X-Airlock-TOTP
+      in: header
+      description: Administrator verification code when TOTP is configured.
+      required: false
+      schema:
+        $ref: "#/components/schemas/TOTPCode"
     ID:
       name: id
       in: path
@@ -365,6 +372,248 @@ components:
         created: {type: string, format: date-time}
         lastUsed: {type: string, format: date-time}
         expires: {type: string, format: date-time}
+    UpstreamRuntimeState:
+      type: object
+      additionalProperties: false
+      required: [phase]
+      properties:
+        phase: {type: string, enum: [pulling, starting, ready, backoff, failed]}
+        pullProgress: {type: integer, minimum: 0, maximum: 100}
+        lastExitCode: {type: integer}
+        consecutiveFailures: {type: integer, minimum: 0}
+        nextRetryAt: {type: string, format: date-time}
+        lastError: {type: string}
+    GovernanceEgressRule:
+      type: object
+      additionalProperties: false
+      required: [name, pattern]
+      properties:
+        name: {type: string, maxLength: 64}
+        pattern: {type: string, maxLength: 1024}
+        replace: {type: string, maxLength: 256}
+        profile: {type: string}
+    GovernanceEgress:
+      type: object
+      additionalProperties: false
+      properties:
+        pseudonymTtlSeconds: {type: integer, minimum: 0}
+        customRules: {type: array, items: {$ref: "#/components/schemas/GovernanceEgressRule"}}
+        allowKeys: {type: array, items: {type: string}}
+    GovernancePreviewRequest:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text: {type: string}
+    GovernancePreviewResult:
+      type: object
+      additionalProperties: false
+      required: [scrubbed, changed]
+      properties:
+        scrubbed: {type: string}
+        changed: {type: boolean}
+    GovernanceEnvironment:
+      type: object
+      additionalProperties: false
+      required: [environment]
+      properties:
+        environment: {type: string}
+    GovernanceAssetInput:
+      type: object
+      additionalProperties: false
+      required: [environment]
+      properties:
+        version: {type: integer, minimum: 1}
+        name: {type: string}
+        environment: {type: string}
+        ownerTeam: {type: string}
+        criticality: {type: string}
+        labels: {type: object, additionalProperties: {type: string}}
+    GovernanceAsset:
+      type: object
+      additionalProperties: false
+      required: [name, environment]
+      properties:
+        version: {type: integer, minimum: 1}
+        name: {type: string}
+        environment: {type: string}
+        ownerTeam: {type: string}
+        criticality: {type: string}
+        labels: {type: object, additionalProperties: {type: string}}
+        updatedBy: {type: string}
+        updatedAt: {type: string, format: date-time}
+    GovernanceAssets:
+      type: object
+      additionalProperties: false
+      required: [assets]
+      properties:
+        assets: {type: array, items: {$ref: "#/components/schemas/GovernanceAsset"}}
+    GovernanceLimits:
+      type: object
+      additionalProperties: false
+      properties:
+        perPrincipal: {type: integer, minimum: 0}
+        perTenant: {type: integer, minimum: 0}
+        global: {type: integer, minimum: 0}
+        maxCallsPerSession: {type: integer, minimum: 0}
+        repeatFailureLimit: {type: integer, minimum: 0, maximum: 100}
+        loopGuard: {type: boolean}
+    GovernanceNotifyTarget:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        id: {type: string}
+        type: {type: string, enum: [webhook, feishu, lark, dingtalk, wecom, slack, telegram]}
+        urlEnv: {type: string}
+        url: {type: string, writeOnly: true}
+        hasUrl: {type: boolean}
+        secretEnv: {type: string}
+        secret: {type: string, writeOnly: true}
+        hasSecret: {type: boolean}
+        chatId: {type: string}
+        events: {type: array, items: {type: string}}
+    GovernanceNotifyTestRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        message: {type: string}
+    GovernanceNotifyTestResult:
+      type: object
+      additionalProperties: false
+      required: [sent]
+      properties:
+        sent: {type: integer, minimum: 0}
+        errors: {type: array, items: {type: string}}
+    GovernancePolicyInput:
+      type: object
+      additionalProperties: false
+      required: [rego, mode, enabled]
+      properties:
+        name: {type: string}
+        rego: {type: string}
+        testRego: {type: string}
+        mode: {type: string, enum: [enforce, shadow]}
+        enabled: {type: boolean}
+        version: {type: integer, minimum: 0, description: Use 0 for creation or the last read version for updates.}
+    GovernancePolicy:
+      type: object
+      additionalProperties: false
+      required: [name, rego, mode, enabled, version]
+      properties:
+        name: {type: string}
+        rego: {type: string}
+        testRego: {type: string}
+        mode: {type: string, enum: [enforce, shadow]}
+        enabled: {type: boolean}
+        version: {type: integer, minimum: 0}
+        updatedBy: {type: string}
+        updatedAt: {type: string, format: date-time}
+    GovernancePolicies:
+      type: object
+      additionalProperties: false
+      required: [policies]
+      properties:
+        policies: {type: array, items: {$ref: "#/components/schemas/GovernancePolicy"}}
+    GovernanceLLMTarget:
+      type: object
+      additionalProperties: false
+      required: [provider, model]
+      properties:
+        provider: {type: string}
+        model: {type: string}
+        weight: {type: integer, minimum: 0, maximum: 1000}
+        priority: {type: integer, minimum: 0, maximum: 100}
+    GovernanceLLMRoute:
+      type: object
+      additionalProperties: false
+      required: [targets]
+      properties:
+        targets: {type: array, minItems: 1, items: {$ref: "#/components/schemas/GovernanceLLMTarget"}}
+        roles: {type: array, items: {type: string}}
+        tenants: {type: array, items: {type: string}}
+    GovernanceA2AAgent:
+      type: object
+      additionalProperties: false
+      required: [endpoint]
+      properties:
+        endpoint: {type: string, format: uri}
+        secretRef: {type: string}
+        tls: {type: [object, "null"]}
+        roles: {type: array, items: {type: string}}
+        tenants: {type: array, items: {type: string}}
+        access: {type: string, enum: [read, write, destructive]}
+        approval: {type: boolean}
+        impact: {type: string}
+        pinnedCardHash: {type: string}
+        timeoutSeconds: {type: integer, minimum: 0}
+    GovernanceCompositeStep:
+      type: object
+      additionalProperties: false
+      required: [id, tool]
+      properties:
+        id: {type: string}
+        tool: {type: string}
+        dependsOn: {type: array, items: {type: string}}
+        arguments: {type: object}
+    GovernanceComposite:
+      type: object
+      additionalProperties: false
+      required: [description, inputSchema, steps]
+      properties:
+        name: {type: string}
+        description: {type: string}
+        inputSchema: {type: object}
+        steps: {type: array, items: {$ref: "#/components/schemas/GovernanceCompositeStep"}}
+        output: {}
+    GovernanceLLMRouteRecord:
+      type: object
+      additionalProperties: false
+      required: [name, spec]
+      properties:
+        version: {type: integer, minimum: 1}
+        name: {type: string}
+        spec: {$ref: "#/components/schemas/GovernanceLLMRoute"}
+        updatedBy: {type: string}
+        updatedAt: {type: string, format: date-time}
+    GovernanceLLMRouteList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/GovernanceLLMRouteRecord"}}
+    GovernanceA2AAgentRecord:
+      type: object
+      additionalProperties: false
+      required: [name, spec]
+      properties:
+        version: {type: integer, minimum: 1}
+        name: {type: string}
+        spec: {$ref: "#/components/schemas/GovernanceA2AAgent"}
+        updatedBy: {type: string}
+        updatedAt: {type: string, format: date-time}
+    GovernanceA2AAgentList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/GovernanceA2AAgentRecord"}}
+    GovernanceCompositeRecord:
+      type: object
+      additionalProperties: false
+      required: [name, spec]
+      properties:
+        version: {type: integer, minimum: 1}
+        name: {type: string}
+        spec: {$ref: "#/components/schemas/GovernanceComposite"}
+        updatedBy: {type: string}
+        updatedAt: {type: string, format: date-time}
+    GovernanceCompositeList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/GovernanceCompositeRecord"}}
     RegistryTool:
       type: object
       description: A live tool. available says whether the caller may call it; administrators also see tools reserved for other roles.
@@ -375,7 +624,7 @@ components:
         upstream: {type: string}
         protocol:
           type: string
-          enum: [http, stdio, container, openapi]
+          enum: [http, stdio, openapi]
         access: {type: string, enum: [read, write]}
         scope: {type: string}
         impact: {type: string}
@@ -385,40 +634,15 @@ components:
         category: {type: string}
         inputSchema: {type: object, additionalProperties: true}
         available: {type: boolean}
-    RegistryTemplate:
-      type: object
-      description: An onboarding template with the upstreams.yaml and exports.yaml snippets for a pull request.
-      required: [id, title, protocol, risk, credentials, upstreamSnippet]
-      properties:
-        id: {type: string}
-        title: {type: string}
-        category: {type: string}
-        protocol:
-          type: string
-          enum: [http, stdio, container, openapi]
-        risk: {type: string, enum: [low, medium, high, critical]}
-        team: {type: string}
-        description: {type: string}
-        docs: {type: string}
-        credentials:
-          type: array
-          description: Variables the snippet's ${VAR} references need
-          items: {type: string}
-        upstreamSnippet: {type: string}
-        exportsSnippet: {type: string}
-        policy: {type: string}
+        status: {type: string}
     RegistryView:
       type: object
-      required: [tools, templates]
+      required: [tools]
       properties:
         tools:
           type: array
           items:
             $ref: "#/components/schemas/RegistryTool"
-        templates:
-          type: array
-          items:
-            $ref: "#/components/schemas/RegistryTemplate"
     Grant:
       type: object
       required:
@@ -820,6 +1044,229 @@ components:
           type: integer
         jit_grant:
           type: string
+    DynamicUpstreamTLS:
+      type: object
+      additionalProperties: false
+      properties:
+        caFile: {type: string}
+        certFile: {type: string}
+        keyFile: {type: string}
+    DynamicUpstreamCircuitBreaker:
+      type: object
+      additionalProperties: false
+      properties:
+        failureThreshold: {type: integer, minimum: -1, maximum: 1000}
+        openSeconds: {type: integer, minimum: 0}
+        halfOpenMaxCalls: {type: integer, minimum: 0}
+    DynamicUpstreamContainer:
+      type: object
+      additionalProperties: false
+      required: [image]
+      properties:
+        image: {type: string, maxLength: 512}
+        args: {type: array, items: {type: string}}
+        network: {type: string, enum: ["", none, isolated, host]}
+        memoryMb: {type: integer, minimum: 0, maximum: 8192}
+        cpus: {type: number, minimum: 0, maximum: 16}
+        pidsLimit: {type: integer, minimum: 0}
+        port: {type: integer, minimum: 0, maximum: 65535}
+        path: {type: string}
+        env: {type: object, additionalProperties: {type: string}}
+        secretEnv: {type: object, additionalProperties: {type: string}}
+    DynamicUpstreamOperation:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        readOnly: {type: boolean}
+    DynamicUpstreamOpenAPI:
+      type: object
+      additionalProperties: false
+      required: [operations]
+      properties:
+        specFile: {type: string}
+        specData: {type: string}
+        sha256: {type: string}
+        allowPrivateNetwork: {type: boolean}
+        operations: {type: array, minItems: 1, maxItems: 512, items: {$ref: "#/components/schemas/DynamicUpstreamOperation"}}
+    DynamicUpstreamConfig:
+      type: object
+      additionalProperties: false
+      required: [transport]
+      properties:
+        transport: {type: string, enum: [http, stdio, openapi]}
+        endpoint: {type: string}
+        secretRef: {type: string}
+        header: {type: string}
+        tls: {anyOf: [{$ref: "#/components/schemas/DynamicUpstreamTLS"}, {type: "null"}]}
+        timeoutSeconds: {type: integer, minimum: 0, maximum: 300}
+        allowPrivateNetwork: {type: boolean}
+        container: {anyOf: [{$ref: "#/components/schemas/DynamicUpstreamContainer"}, {type: "null"}]}
+        openapi: {anyOf: [{$ref: "#/components/schemas/DynamicUpstreamOpenAPI"}, {type: "null"}]}
+        maxConcurrency: {type: integer, minimum: 0}
+        schemaCheckSeconds: {type: integer, minimum: -1, maximum: 86400}
+        maxDownstreamBytes: {type: integer, minimum: 0}
+        circuitBreaker: {anyOf: [{$ref: "#/components/schemas/DynamicUpstreamCircuitBreaker"}, {type: "null"}]}
+    DynamicUpstreamCanonical:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind: {type: string, enum: [shell, sql, k8s, k8s_manifest, promql, logql, redis]}
+        arg: {type: string}
+        dialect: {type: string}
+        assetArg: {type: string}
+        namespaceArg: {type: string}
+        nameArg: {type: string}
+        group: {type: string}
+        version: {type: string}
+        resource: {type: string}
+        verb: {type: string}
+        requiredLabels: {type: array, items: {type: string}}
+        readOnlyCommands: {type: array, items: {type: string}}
+    DynamicUpstreamRule:
+      type: object
+      additionalProperties: false
+      required: [match, access]
+      properties:
+        name: {type: string}
+        upstream: {type: string}
+        routeByArg: {type: [object, "null"]}
+        prefix: {type: string}
+        match: {type: array, items: {type: string}}
+        exclude: {type: array, items: {type: string}}
+        access: {type: string, enum: [deny, read, write]}
+        impact: {type: string}
+        scope: {type: string, enum: ["", namespace, upstream]}
+        aliases: {type: array, items: {type: string}}
+        keywords: {type: array, items: {type: string}}
+        roles: {type: array, items: {type: string}}
+        tenants: {type: array, items: {type: string}}
+        redactFields: {type: array, items: {type: string}}
+        contextArgs: {type: object, additionalProperties: {type: string}}
+        approval: {type: boolean}
+        timeoutSeconds: {type: integer, minimum: 0}
+        retries: {type: integer, minimum: 0}
+        concurrency: {type: integer, minimum: 0}
+        ratePerSecond: {type: integer, minimum: 0}
+        maxBytes: {type: integer, minimum: 0}
+        maxLines: {type: integer, minimum: 0}
+        cacheSeconds: {type: integer, minimum: 0}
+        maxTokens: {type: integer, minimum: 0}
+        canonical: {anyOf: [{$ref: "#/components/schemas/DynamicUpstreamCanonical"}, {type: "null"}]}
+        secretRef: {type: string}
+        dryRunTool: {type: string}
+        statusTool: {type: string}
+        paramLockMode: {type: string}
+        dryRunArgs: {type: object}
+        paramLocks: {type: object}
+    DynamicUpstreamCreate:
+      type: object
+      additionalProperties: false
+      required: [name, upstream, rules]
+      properties:
+        name: {type: string, maxLength: 64}
+        enabled: {type: boolean}
+        upstream: {$ref: "#/components/schemas/DynamicUpstreamConfig"}
+        rules: {type: array, items: {$ref: "#/components/schemas/DynamicUpstreamRule"}}
+        secrets: {type: object, writeOnly: true, additionalProperties: {type: string}}
+    DynamicUpstreamUpdate:
+      type: object
+      additionalProperties: false
+      required: [version, upstream, rules]
+      properties:
+        enabled: {type: boolean}
+        upstream: {$ref: "#/components/schemas/DynamicUpstreamConfig"}
+        rules: {type: array, items: {$ref: "#/components/schemas/DynamicUpstreamRule"}}
+        version: {type: integer, minimum: 0}
+        secretAction: {type: string, enum: [keep, set, clear]}
+        secrets: {type: object, writeOnly: true, additionalProperties: {type: string}}
+        secretDeletes: {type: array, items: {type: string}}
+    DynamicUpstreamRecord:
+      type: object
+      additionalProperties: false
+      required: [name, enabled, upstream, rules, hasSecret, secretVersion, version, createdBy, updatedBy, createdAt, updatedAt]
+      properties:
+        name: {type: string}
+        enabled: {type: boolean}
+        upstream: {$ref: "#/components/schemas/DynamicUpstreamConfig"}
+        rules: {type: array, items: {$ref: "#/components/schemas/DynamicUpstreamRule"}}
+        shadowed: {type: boolean}
+        imageDigest: {type: string}
+        hasSecret: {type: boolean}
+        secretKeys: {type: array, items: {type: string}}
+        secretVersion: {type: integer, minimum: 0}
+        secretUpdatedAt: {type: string, format: date-time}
+        version: {type: integer, minimum: 0}
+        createdBy: {type: string}
+        updatedBy: {type: string}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    DynamicUpstreamList:
+      type: object
+      additionalProperties: false
+      required: [upstreams]
+      properties:
+        upstreams: {type: array, items: {$ref: "#/components/schemas/DynamicUpstreamRecord"}}
+    DynamicUpstreamCapabilities:
+      type: object
+      additionalProperties: false
+      properties:
+        enabled: {type: boolean}
+        containerEnabled: {type: boolean}
+        runnerDriver: {type: string, enum: [docker, kubernetes]}
+        isolatedNetwork: {type: boolean}
+        allowHostNetwork: {type: boolean}
+        encryptionEnabled: {type: boolean}
+        maxUpstreams: {type: integer, minimum: 0}
+    DynamicUpstreamProbeTool:
+      type: object
+      additionalProperties: false
+      required: [name, readOnly]
+      properties:
+        name: {type: string}
+        description: {type: string}
+        readOnly: {type: boolean}
+    DynamicUpstreamProbe:
+      type: object
+      additionalProperties: false
+      required: [healthy, latencyMs, tools]
+      properties:
+        healthy: {type: boolean}
+        latencyMs: {type: integer, minimum: 0}
+        imageDigest: {type: string}
+        tools: {type: array, items: {$ref: "#/components/schemas/DynamicUpstreamProbeTool"}}
+        error: {type: string}
+    DynamicUpstreamUpgrade:
+      type: object
+      additionalProperties: false
+      properties:
+        image: {type: string}
+    DynamicUpstreamRollback:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: {type: integer, minimum: 1}
+    DynamicUpstreamHistoryEntry:
+      type: object
+      additionalProperties: false
+      required: [version, upstream, rules, updatedBy, updatedAt]
+      properties:
+        version: {type: integer, minimum: 0}
+        imageDigest: {type: string}
+        upstream: {$ref: "#/components/schemas/DynamicUpstreamConfig"}
+        rules: {type: array, items: {$ref: "#/components/schemas/DynamicUpstreamRule"}}
+        updatedBy: {type: string}
+        updatedAt: {type: string, format: date-time}
+    DynamicUpstreamHistory:
+      type: object
+      additionalProperties: false
+      required: [history]
+      properties:
+        history: {type: array, items: {$ref: "#/components/schemas/DynamicUpstreamHistoryEntry"}}
     GatewayStatus:
       type: object
       properties:
@@ -866,6 +1313,10 @@ components:
                 type: boolean
               pins:
                 type: integer
+              source: {type: string, enum: [yaml, db]}
+              fingerprint: {type: string}
+              runtime:
+                $ref: "#/components/schemas/UpstreamRuntimeState"
               stderr:
                 type: object
                 description: Scrubbed tail of a stdio upstream's stderr
@@ -978,7 +1429,7 @@ paths:
       description: |
         JSON-RPC messages per the MCP specification. Agents authenticate with a
         bearer token; a 401 carries WWW-Authenticate with resource_metadata
-        when oidc.resource is set. Failed tool calls return a ToolError in
+        when OAuth protected-resource metadata is configured. Failed tool calls return a ToolError in
         structuredContent.
       security:
         - bearer: []
@@ -998,7 +1449,7 @@ paths:
       tags:
         - agents
       operationId: protectedResource
-      summary: RFC 9728 metadata for /mcp (oidc.resource or authorizationServer set)
+      summary: RFC 9728 metadata for /mcp (when OAuth is configured)
       security: []
       responses:
         "200":
@@ -2020,6 +2471,638 @@ paths:
                 $ref: "#/components/schemas/GatewayStatus"
         "401":
           $ref: "#/components/responses/Unauthorized"
+  /admin/governance/egress:
+    get:
+      tags: [admin]
+      operationId: getGovernanceEgress
+      summary: Get effective egress DLP configuration
+      responses:
+        "200":
+          description: Egress configuration
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GovernanceEgress"}
+    put:
+      tags: [admin]
+      operationId: updateGovernanceEgress
+      summary: Update egress DLP configuration in database overlay
+      parameters:
+        - $ref: "#/components/parameters/AdminTOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/GovernanceEgress"}
+      responses:
+        "409":
+          description: Governance version conflict. Reload the record before trying again.
+        "200":
+          description: Updated egress configuration
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GovernanceEgress"}
+        "400":
+          $ref: "#/components/responses/Invalid"
+  /admin/governance/egress/preview:
+    post:
+      tags: [admin]
+      operationId: previewGovernanceEgress
+      summary: Test egress DLP redaction against sample text
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/GovernancePreviewRequest"}
+      responses:
+        "200":
+          description: Preview result
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GovernancePreviewResult"}
+        "400":
+          $ref: "#/components/responses/Invalid"
+  /admin/governance/environment:
+    get:
+      tags: [admin]
+      operationId: getGovernanceEnvironment
+      summary: Get effective gateway environment
+      responses:
+        "200":
+          description: Environment
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GovernanceEnvironment"}
+    put:
+      tags: [admin]
+      operationId: updateGovernanceEnvironment
+      summary: Update gateway environment in database overlay
+      parameters:
+        - $ref: "#/components/parameters/AdminTOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/GovernanceEnvironment"}
+      responses:
+        "409":
+          description: Governance version conflict. Reload the record before trying again.
+        "200":
+          description: Updated environment
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GovernanceEnvironment"}
+        "400":
+          $ref: "#/components/responses/Invalid"
+  /admin/governance/assets:
+    get:
+      tags: [admin]
+      operationId: listGovernanceAssets
+      summary: List dynamic asset inventory entries
+      responses:
+        "200":
+          description: Assets list
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GovernanceAssets"}
+  /admin/governance/assets/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+    put:
+      tags: [admin]
+      operationId: putGovernanceAsset
+      summary: Create or update an asset inventory entry
+      parameters:
+        - $ref: "#/components/parameters/AdminTOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/GovernanceAssetInput"}
+      responses:
+        "409":
+          description: Governance version conflict. Reload the record before trying again.
+        "200":
+          description: Saved asset
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GovernanceAsset"}
+        "400":
+          $ref: "#/components/responses/Invalid"
+    delete:
+      tags: [admin]
+      operationId: deleteGovernanceAsset
+      summary: Delete an asset inventory entry
+      parameters:
+        - $ref: "#/components/parameters/AdminTOTP"
+      responses:
+        "409":
+          description: Governance version conflict. Reload the record before trying again.
+        "204":
+          $ref: "#/components/responses/NoContent"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /admin/governance/limits:
+    get:
+      tags: [admin]
+      operationId: getGovernanceLimits
+      summary: Get effective rate and loop-guard limits
+      responses:
+        "200":
+          description: Limits
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GovernanceLimits"}
+    put:
+      tags: [admin]
+      operationId: updateGovernanceLimits
+      summary: Update limits in database overlay
+      parameters:
+        - $ref: "#/components/parameters/AdminTOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/GovernanceLimits"}
+      responses:
+        "409":
+          description: Governance version conflict. Reload the record before trying again.
+        "200":
+          description: Updated limits
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GovernanceLimits"}
+        "400":
+          $ref: "#/components/responses/Invalid"
+  /admin/governance/llm/routes:
+    get:
+      tags: [admin]
+      operationId: listGovernanceLLMRoutes
+      summary: List dynamic LLM routes
+      responses:
+        "200":
+          description: LLM routes list
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GovernanceLLMRouteList"}
+  /admin/governance/llm/routes/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+    put:
+      tags: [admin]
+      operationId: putGovernanceLLMRoute
+      summary: Create or update a dynamic LLM route
+      parameters:
+        - $ref: "#/components/parameters/AdminTOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/GovernanceLLMRoute"}
+      responses:
+        "409":
+          description: Governance version conflict. Reload the record before trying again.
+        "200":
+          description: Saved LLM route
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GovernanceLLMRouteRecord"}
+        "400":
+          $ref: "#/components/responses/Invalid"
+    delete:
+      tags: [admin]
+      operationId: deleteGovernanceLLMRoute
+      summary: Delete a dynamic LLM route
+      parameters:
+        - $ref: "#/components/parameters/AdminTOTP"
+      responses:
+        "409":
+          description: Governance version conflict. Reload the record before trying again.
+        "204":
+          $ref: "#/components/responses/NoContent"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /admin/governance/a2a/agents:
+    get:
+      tags: [admin]
+      operationId: listGovernanceA2AAgents
+      summary: List dynamic A2A agents
+      responses:
+        "200":
+          description: A2A agents list
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GovernanceA2AAgentList"}
+  /admin/governance/a2a/agents/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+    put:
+      tags: [admin]
+      operationId: putGovernanceA2AAgent
+      summary: Create or update a dynamic A2A agent
+      parameters:
+        - $ref: "#/components/parameters/AdminTOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/GovernanceA2AAgent"}
+      responses:
+        "409":
+          description: Governance version conflict. Reload the record before trying again.
+        "200":
+          description: Saved A2A agent
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GovernanceA2AAgentRecord"}
+        "400":
+          $ref: "#/components/responses/Invalid"
+    delete:
+      tags: [admin]
+      operationId: deleteGovernanceA2AAgent
+      summary: Delete a dynamic A2A agent
+      parameters:
+        - $ref: "#/components/parameters/AdminTOTP"
+      responses:
+        "409":
+          description: Governance version conflict. Reload the record before trying again.
+        "204":
+          $ref: "#/components/responses/NoContent"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /admin/governance/composites:
+    get:
+      tags: [admin]
+      operationId: listGovernanceComposites
+      summary: List dynamic composite tools
+      responses:
+        "200":
+          description: Composites list
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GovernanceCompositeList"}
+  /admin/governance/composites/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+    put:
+      tags: [admin]
+      operationId: putGovernanceComposite
+      summary: Create or update a dynamic composite tool
+      parameters:
+        - $ref: "#/components/parameters/AdminTOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/GovernanceComposite"}
+      responses:
+        "409":
+          description: Governance version conflict. Reload the record before trying again.
+        "200":
+          description: Saved composite tool
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GovernanceCompositeRecord"}
+        "400":
+          $ref: "#/components/responses/Invalid"
+    delete:
+      tags: [admin]
+      operationId: deleteGovernanceComposite
+      summary: Delete a dynamic composite tool
+      parameters:
+        - $ref: "#/components/parameters/AdminTOTP"
+      responses:
+        "409":
+          description: Governance version conflict. Reload the record before trying again.
+        "204":
+          $ref: "#/components/responses/NoContent"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /admin/governance/notify:
+    get:
+      tags: [admin]
+      operationId: getGovernanceNotify
+      summary: Get effective approval webhook notification targets
+      responses:
+        "200":
+          description: Notification targets
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: "#/components/schemas/GovernanceNotifyTarget"}}
+    put:
+      tags: [admin]
+      operationId: updateGovernanceNotify
+      summary: Hot-reload approval webhook notification targets
+      parameters:
+        - $ref: "#/components/parameters/AdminTOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: array, items: {$ref: "#/components/schemas/GovernanceNotifyTarget"}}
+      responses:
+        "409":
+          description: Governance version conflict. Reload the record before trying again.
+        "200":
+          description: Updated notification targets
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: "#/components/schemas/GovernanceNotifyTarget"}}
+        "400":
+          $ref: "#/components/responses/Invalid"
+  /admin/governance/notify/test:
+    post:
+      tags: [admin]
+      operationId: testGovernanceNotify
+      summary: Send a test notification through active notifiers
+      parameters:
+        - $ref: "#/components/parameters/AdminTOTP"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/GovernanceNotifyTestRequest"}
+      responses:
+        "200":
+          description: Test notification result
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GovernanceNotifyTestResult"}
+  /admin/governance/policies:
+    get:
+      tags: [admin]
+      operationId: listGovernancePolicies
+      summary: List custom OPA policies stored in the database
+      responses:
+        "200":
+          description: Custom policies list
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GovernancePolicies"}
+  /admin/governance/policies/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+    put:
+      tags: [admin]
+      operationId: putGovernancePolicy
+      summary: Compile, test, and save a custom OPA policy
+      parameters:
+        - $ref: "#/components/parameters/AdminTOTP"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/GovernancePolicyInput"}
+      responses:
+        "409":
+          description: Governance version conflict. Reload the record before trying again.
+        "200":
+          description: Saved custom policy
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GovernancePolicy"}
+        "400":
+          $ref: "#/components/responses/Invalid"
+    delete:
+      tags: [admin]
+      operationId: deleteGovernancePolicy
+      summary: Delete a custom OPA policy
+      parameters:
+        - $ref: "#/components/parameters/AdminTOTP"
+      responses:
+        "409":
+          description: Governance version conflict. Reload the record before trying again.
+        "204":
+          $ref: "#/components/responses/NoContent"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /admin/upstreams/capabilities:
+    get:
+      tags:
+        - admin
+      operationId: upstreamCapabilities
+      summary: Report dynamic upstream and container runtime capabilities
+      responses:
+        "200":
+          description: Capabilities
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DynamicUpstreamCapabilities"
+  /admin/upstreams:
+    get:
+      tags:
+        - admin
+      operationId: listDynamicUpstreams
+      summary: List dynamic upstreams stored in the database
+      responses:
+        "200":
+          description: Dynamic upstreams list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DynamicUpstreamList"
+    post:
+      tags:
+        - admin
+      operationId: createDynamicUpstream
+      summary: Create and hot-reload a dynamic upstream
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DynamicUpstreamCreate"
+      responses:
+        "201":
+          description: Created dynamic upstream
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DynamicUpstreamRecord"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "409":
+          description: Conflict
+  /admin/upstreams/{upstream}:
+    parameters:
+      - name: upstream
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 64
+    get:
+      tags:
+        - admin
+      operationId: getDynamicUpstream
+      summary: Get one dynamic upstream record
+      responses:
+        "200":
+          description: Dynamic upstream record
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DynamicUpstreamRecord"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      tags:
+        - admin
+      operationId: updateDynamicUpstream
+      summary: Update a dynamic upstream with optimistic concurrency
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DynamicUpstreamUpdate"
+      responses:
+        "200":
+          description: Updated dynamic upstream
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DynamicUpstreamRecord"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "409":
+          description: Conflict
+    delete:
+      tags:
+        - admin
+      operationId: deleteDynamicUpstream
+      summary: Delete a dynamic upstream
+      responses:
+        "204":
+          $ref: "#/components/responses/NoContent"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Conflict
+  /admin/upstreams/{upstream}/probe:
+    parameters:
+      - name: upstream
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 64
+    post:
+      tags:
+        - admin
+      operationId: probeUpstream
+      summary: Probe health and list tools for a live upstream
+      responses:
+        "200":
+          description: Probe result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DynamicUpstreamProbe"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /admin/upstreams/{upstream}/upgrade:
+    parameters:
+      - name: upstream
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 64
+    post:
+      tags:
+        - admin
+      operationId: upgradeUpstream
+      summary: Pull and pin a new container image digest for a stdio upstream
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DynamicUpstreamUpgrade"
+      responses:
+        "200":
+          description: Upgraded dynamic upstream
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DynamicUpstreamRecord"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /admin/upstreams/{upstream}/history:
+    parameters:
+      - name: upstream
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 64
+    get:
+      tags:
+        - admin
+      operationId: listUpstreamHistory
+      summary: List version history for a dynamic upstream
+      responses:
+        "200":
+          description: History entries
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DynamicUpstreamHistory"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /admin/upstreams/{upstream}/rollback:
+    parameters:
+      - name: upstream
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 64
+    post:
+      tags:
+        - admin
+      operationId: rollbackUpstream
+      summary: Roll back a dynamic upstream to a previous version
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DynamicUpstreamRollback"
+      responses:
+        "200":
+          description: Rolled-back dynamic upstream
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DynamicUpstreamRecord"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /admin/upstreams/{upstream}/resume:
     parameters:
       - name: upstream

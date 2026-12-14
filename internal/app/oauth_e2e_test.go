@@ -46,20 +46,16 @@ func TestOAuthEndToEnd(t *testing.T) {
 	dir := t.TempDir()
 	key := func() string { b := make([]byte, 32); _, _ = rand.Read(b); return base64.StdEncoding.EncodeToString(b) }
 	t.Setenv("E2E_SESSION_KEY", key())
-	t.Setenv("E2E_PLANS_KEY", key())
-	t.Setenv("E2E_OAUTH_KEY", key())
 	files := map[string]string{
 		"airlock.yaml": `listen: ` + addr + `
+publicUrl: ` + base + `
 environment: development
-storage: {mode: sqlite, path: airlock.db}
-console: {sessionKey: "${E2E_SESSION_KEY}"}
-approval: {encryptionKey: "${E2E_PLANS_KEY}"}
+storage: {path: airlock.db}
+secretKey: "${E2E_SESSION_KEY}"
 audit: {file: audit.jsonl}
 upstreamsFile: upstreams.yaml
 exportsFile: exports.yaml
-authorizationServer:
-  issuer: ` + base + `
-  signingKey: "${E2E_OAUTH_KEY}"
+authorizationServer: {}
 `,
 		"upstreams.yaml": "upstreams:\n  dev:\n    transport: http\n    endpoint: " + upstream + "\n",
 		"exports.yaml": `tools:
@@ -168,7 +164,7 @@ authorizationServer:
 	query := authorize(verifier, "xyz")
 	resp = do(t, browser, http.MethodGet, base+"/oauth/authorize?"+query.Encode(), "", "", nil)
 	_ = resp.Body.Close()
-	if loc := resp.Header.Get("Location"); resp.StatusCode != http.StatusFound || !strings.HasPrefix(loc, "/ui/#/oauth?") {
+	if loc := resp.Header.Get("Location"); resp.StatusCode != http.StatusFound || (!strings.HasPrefix(loc, "/ui/#/oauth?") && !strings.HasPrefix(loc, base+"/ui/#/oauth?")) {
 		t.Fatalf("authorize: %d %q", resp.StatusCode, loc)
 	}
 	// Without PKCE the client gets an error at its redirect URI.

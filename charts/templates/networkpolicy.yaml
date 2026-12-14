@@ -1,5 +1,10 @@
 {{- if .Values.networkPolicy.enabled }}
 {{- $np := .Values.networkPolicy }}
+{{- $cfg := fromYaml (include "airlock.mainConfig" .) }}
+{{- $listeners := dict "http" $np.ingressNamespaces }}
+{{- if $cfg.adminListen }}
+{{- $_ := set $listeners "admin" $np.adminNamespaces }}
+{{- end }}
 # Default deny: only the listed namespaces reach each port, and an empty
 # list admits no one (a rule with an empty "from" would admit everyone).
 apiVersion: networking.k8s.io/v1
@@ -16,7 +21,7 @@ spec:
     - Egress
     {{- end }}
   ingress:
-    {{- range $port, $namespaces := dict "8080" $np.ingressNamespaces "8081" $np.adminNamespaces }}
+    {{- range $port, $namespaces := $listeners }}
     {{- if $namespaces }}
     - from:
         {{- range $namespaces }}
@@ -70,6 +75,15 @@ spec:
       ports:
         - port: 8181
     {{- end }}
+    {{- if $.Values.runner.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: runner
+              app.kubernetes.io/instance: {{ $.Release.Name }}
+      ports:
+        - port: 8443
+    {{- end }}
     {{- with $np.egress.rules }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
@@ -118,5 +132,27 @@ spec:
             matchLabels: {{- include "airlock.selector" $ | nindent 14 }}
       ports:
         - port: 8181
+{{- end }}
+{{- if $.Values.runner.enabled }}
+---
+# Only Airlock reaches the MCP runner.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $.Release.Name }}-runner
+  labels: {{- include "airlock.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: runner
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {{- include "airlock.selector" $ | nindent 14 }}
+      ports:
+        - port: 8443
 {{- end }}
 {{- end }}

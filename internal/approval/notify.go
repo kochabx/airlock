@@ -10,6 +10,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/netguard"
 	"github.com/kochabx/airlock/internal/broker/plans"
 	"io"
 	"log/slog"
@@ -117,15 +118,15 @@ type Notifier interface {
 
 // Webhook posts a notice in the payload format of a chat platform.
 type Webhook struct {
-	Kind   string // slack | feishu | dingtalk | wecom | webhook
+	Kind   string // slack | lark | feishu | telegram | dingtalk | wecom | webhook
 	URL    string
-	Client *http.Client
+	ChatID string
 	// Events this channel receives; empty means DefaultEvents.
 	Events []string
-	// Secret signs each request: an X-Airlock-Signature header for webhook,
-	// the platform's own bot signature for feishu and dingtalk. Empty sends
-	// unsigned requests.
+	// Secret signs each request (X-Airlock-Signature for webhook, bot signature
+	// for lark/feishu/dingtalk) or holds the Bot Token for telegram.
 	Secret string
+	Client *http.Client
 	// Now is the signing clock (time.Now when nil).
 	Now func() time.Time
 }
@@ -146,7 +147,7 @@ func (w Webhook) payload(n Notice) any {
 			"text":   text,
 			"blocks": []any{map[string]any{"type": "section", "text": map[string]any{"type": "mrkdwn", "text": text}}},
 		}
-	case "feishu":
+	case "feishu", "lark":
 		return map[string]any{"msg_type": "interactive", "card": map[string]any{
 			"header": map[string]any{
 				"title":    map[string]any{"tag": "plain_text", "content": n.title()},
@@ -154,6 +155,12 @@ func (w Webhook) payload(n Notice) any {
 			},
 			"elements": []any{map[string]any{"tag": "div", "text": map[string]any{"tag": "lark_md", "content": text}}},
 		}}
+	case "telegram":
+		return map[string]any{
+			"chat_id":                  w.ChatID,
+			"text":                     n.title() + "\n\n" + text,
+			"disable_web_page_preview": true,
+		}
 	case "dingtalk":
 		return map[string]any{
 			"msgtype":  "markdown",
@@ -216,9 +223,15 @@ func (w Webhook) Notify(ctx context.Context, n Notice) error {
 	}
 	payload := w.payload(n)
 	target := w.URL
-	if w.Secret != "" {
+	if w.Kind == "telegram" {
+		base := strings.TrimRight(w.URL, "/")
+		if base == "" {
+			base = "https://api.telegram.org"
+		}
+		target = base + "/bot" + w.Secret + "/sendMessage"
+	} else if w.Secret != "" {
 		switch w.Kind {
-		case "feishu":
+		case "feishu", "lark":
 			ts := now.Unix()
 			payload.(map[string]any)["timestamp"] = strconv.FormatInt(ts, 10)
 			payload.(map[string]any)["sign"] = FeishuSign(w.Secret, ts)
@@ -258,10 +271,40 @@ func (w Webhook) Notify(ctx context.Context, n Notice) error {
 		return err
 	}
 	// Drain so the connection is reused; a webhook answer is small.
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	_ = resp.Body.Close()
 	if resp.StatusCode >= 300 {
+		if msg := strings.TrimSpace(string(body)); msg != "" {
+			return fmt.Errorf("%s notification returned HTTP %d: %s", w.Kind, resp.StatusCode, msg)
+		}
 		return fmt.Errorf("%s notification returned HTTP %d", w.Kind, resp.StatusCode)
+	}
+	if len(body) > 0 {
+		switch w.Kind {
+		case "lark", "feishu":
+			var res struct {
+				Code          int    `json:"code"`
+				Msg           string `json:"msg"`
+				StatusCode    int    `json:"StatusCode"`
+				StatusMessage string `json:"StatusMessage"`
+			}
+			if err := json.Unmarshal(body, &res); err == nil {
+				if res.Code != 0 {
+					return fmt.Errorf("lark notification failed (code=%d): %s", res.Code, res.Msg)
+				}
+				if res.StatusCode != 0 {
+					return fmt.Errorf("lark notification failed (status=%d): %s", res.StatusCode, res.StatusMessage)
+				}
+			}
+		case "telegram":
+			var res struct {
+				OK          *bool  `json:"ok"`
+				Description string `json:"description"`
+			}
+			if err := json.Unmarshal(body, &res); err == nil && res.OK != nil && !*res.OK {
+				return fmt.Errorf("telegram notification failed: %s", res.Description)
+			}
+		}
 	}
 	return nil
 }
@@ -270,7 +313,8 @@ func (w Webhook) Notify(ctx context.Context, n Notice) error {
 // redirect, which could carry a signed notice to another host.
 var webhookClient = &http.Client{
 	Timeout:       webhookTimeout,
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	Transport:     netguard.NewTransport(netguard.TransportOptions{Guard: true}),
+	CheckRedirect: netguard.NoRedirect,
 }
 
 // ReviewLink is the deep link a notice carries: base with plan=<id> added to
@@ -292,7 +336,8 @@ func ReviewLink(base, planID string) string {
 // stored and never block or undo it.
 type Notifying struct {
 	plans.Store
-	Notifiers []Notifier
+	Notifiers     []Notifier
+	NotifiersFunc func() []Notifier
 	// ReviewURL is the console (or any review page) that opens one plan;
 	// notices link to ReviewLink(ReviewURL, plan ID).
 	ReviewURL string
@@ -325,7 +370,11 @@ func (n Notifying) send(plan plans.Plan, event string) {
 	if queue == nil {
 		queue = defaultQueue()
 	}
-	for i, notifier := range n.Notifiers {
+	notifiers := n.Notifiers
+	if n.NotifiersFunc != nil {
+		notifiers = n.NotifiersFunc()
+	}
+	for i, notifier := range notifiers {
 		if s, ok := notifier.(subscriber); ok && !s.Wants(event) {
 			continue
 		}

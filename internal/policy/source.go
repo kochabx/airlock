@@ -174,9 +174,11 @@ type Loader struct {
 	ShadowDir      string
 	// DecodeData reads data.yaml documents (nil uses yaml.v3).
 	DecodeData DataDecoder
-	Poll       time.Duration
-	Client     *http.Client
-	Logger     *slog.Logger
+	// ExtraModules supplies additional Rego modules (e.g. from DB governance store).
+	ExtraModules func(context.Context) (enforce, shadow map[string]string, err error)
+	Poll         time.Duration
+	Client       *http.Client
+	Logger       *slog.Logger
 
 	// client is built once from Client, so each poll reuses its pool.
 	clientOnce sync.Once
@@ -272,6 +274,27 @@ func (l *Loader) prepare(ctx context.Context, tools []string) (*Prepared, error)
 		}
 		shadow = &loaded
 	}
+	if l.ExtraModules != nil {
+		extraEnforce, extraShadow, err := l.ExtraModules(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if len(extraEnforce) > 0 {
+			if src.Modules == nil {
+				src.Modules = map[string]string{}
+			}
+			maps.Copy(src.Modules, extraEnforce)
+		}
+		if len(extraShadow) > 0 {
+			if shadow == nil {
+				shadow = &Source{Modules: map[string]string{}}
+			}
+			if shadow.Modules == nil {
+				shadow.Modules = map[string]string{}
+			}
+			maps.Copy(shadow.Modules, extraShadow)
+		}
+	}
 	if p.inputs, err = digestInputs(tools, src, shadow); err != nil {
 		return nil, err
 	}
@@ -309,11 +332,11 @@ func (l *Loader) install(p *Prepared) {
 	if p.compiled.Version() != l.lastSignature {
 		l.Engine.Swap(p.compiled)
 		l.lastSignature = p.compiled.Version()
-		l.Logger.Info("policy loaded", "version", p.compiled.Version())
+		if l.Logger != nil {
+			l.Logger.Info("policy loaded", "version", p.compiled.Version())
+		}
 	}
-	if p.shadow != nil {
-		l.Engine.SetShadow(p.shadow)
-	}
+	l.Engine.SetShadow(p.shadow)
 }
 
 // older reports whether revision is older than last. Numeric revisions
@@ -387,6 +410,7 @@ func (l *Loader) httpClient() *http.Client {
 
 // Close releases the bundle client's idle connections.
 func (l *Loader) Close() {
+	l.clientOnce.Do(func() {})
 	if l.client != nil {
 		l.client.CloseIdleConnections()
 	}
@@ -479,7 +503,9 @@ func (l *Loader) Run(ctx context.Context) {
 			return
 		case <-ticker.C:
 			if err := l.Load(ctx); err != nil {
-				l.Logger.Warn("policy reload failed; keeping previous policy", "error", err)
+				if l.Logger != nil {
+					l.Logger.Warn("policy reload failed; keeping previous policy", "error", err)
+				}
 			}
 		}
 	}

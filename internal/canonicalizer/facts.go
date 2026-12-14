@@ -139,3 +139,29 @@ func (f ManifestFacts) policyInput() map[string]any {
 		"namespaceMissing":         f.NamespaceMissing,
 	}
 }
+
+// K8sFacts holds structured facts for a canonical.kind == "k8s" tool call.
+type K8sFacts struct {
+	Group     string
+	Version   string
+	Resource  string
+	Verb      string
+	Namespace string
+	Name      string
+}
+
+func (f K8sFacts) policyInput() map[string]any {
+	m := map[string]any{
+		"group":    f.Group,
+		"version":  f.Version,
+		"resource": f.Resource,
+		"verb":     f.Verb,
+	}
+	if f.Namespace != "" {
+		m["namespace"] = f.Namespace
+	}
+	if f.Name != "" {
+		m["name"] = f.Name
+	}
+	return m
+}
