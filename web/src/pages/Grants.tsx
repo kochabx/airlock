@@ -117,6 +117,7 @@ export function MyGrants() {
 				{options && (
 					<form
 						id="grant-form"
+						noValidate
 						onSubmit={(e) => {
 							e.preventDefault();
 							void request();

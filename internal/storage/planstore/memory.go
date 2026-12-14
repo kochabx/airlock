@@ -42,6 +42,21 @@ func (m *Memory) Get(ctx context.Context, id string) (plans.Plan, error) {
 	return m.active(id)
 }
 
+// Inspect returns any stored plan for read-only review, including rejected and
+// expired plans that List still surfaces until sweep removes them.
+func (m *Memory) Inspect(ctx context.Context, id string) (plans.Plan, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	plan, ok := m.plans[id]
+	if !ok {
+		return plans.Plan{}, plans.ErrUnavailable
+	}
+	if plan.ExpiredAt(m.Clock.Now()) {
+		plan.State = plans.Expired
+	}
+	return plan, nil
+}
+
 // active returns a live plan. Expiry applies only before execution starts.
 func (m *Memory) active(id string) (plans.Plan, error) {
 	plan, ok := m.plans[id]

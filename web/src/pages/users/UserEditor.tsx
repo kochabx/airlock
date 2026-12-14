@@ -79,6 +79,7 @@ export function UserEditor({
 	const save = () =>
 		run(() =>
 			guard(async () => {
+				if (!user && !username.trim()) throw new Error("请输入用户名");
 				if (service && (!roles.length || !environments.length))
 					throw new Error("服务账户至少选择一个工具角色和一个环境");
 				const body = {
@@ -119,6 +120,7 @@ export function UserEditor({
 			</div>
 			<form
 				id="user-form"
+				noValidate
 				onSubmit={(e) => {
 					e.preventDefault();
 					void save();

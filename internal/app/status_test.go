@@ -1,10 +1,12 @@
 package app
 
 import (
+	"context"
 	"io"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/ingress"
@@ -49,5 +51,51 @@ func TestStatusReportsCircuitAndDrift(t *testing.T) {
 	raw, _ := io.ReadAll(resp.Body)
 	if body := string(raw); resp.StatusCode != 200 || !strings.Contains(body, `"driftPaused":true`) || !strings.Contains(body, `"circuit":"open"`) {
 		t.Fatalf("admin status %d: %s", resp.StatusCode, body)
+	}
+}
+
+type stubStatusRunner struct {
+	broker.RunnerClient
+	states map[string]broker.UpstreamRuntimeState
+}
+
+func (s stubStatusRunner) Status(context.Context) (map[string]broker.UpstreamRuntimeState, error) {
+	return s.states, nil
+}
+
+func (s stubStatusRunner) Logs(context.Context, string, uint64) (broker.RunnerLogs, error) {
+	return broker.RunnerLogs{}, nil
+}
+
+func TestStatusReportsRunnerBackoffDetail(t *testing.T) {
+	_, path := writeConfig(t, opsTools)
+	gw, _, _ := start(t, path)
+	exitCode := 1
+	gw.runner = stubStatusRunner{
+		RunnerClient: gw.runner,
+		states: map[string]broker.UpstreamRuntimeState{
+			"ops": {
+				Phase:               "backoff",
+				ConsecutiveFailures: 3,
+				LastExitCode:        &exitCode,
+				LastError:           "container exited with code 1",
+			},
+		},
+	}
+
+	started := time.Now()
+	st := gw.Status(t.Context())
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("Status took %v while runner is in backoff, want immediate return", elapsed)
+	}
+	ops := st.Upstreams[0]
+	if ops.Healthy {
+		t.Fatalf("expected unhealthy upstream while in backoff: %+v", ops)
+	}
+	if ops.Error != "backoff" {
+		t.Fatalf("Error = %q, want backoff", ops.Error)
+	}
+	if !strings.Contains(ops.Detail, "container exited with code 1") {
+		t.Fatalf("Detail = %q, want container exit message", ops.Detail)
 	}
 }

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Tooltip } from "./Tooltip.tsx";
 
 export interface SegmentOption<T extends string> {
 	value: T;
@@ -54,9 +55,11 @@ export function SegmentedSwitch<T extends string>({
 					{o.label}
 					{o.badge || (o.showZeroBadge && o.badge === 0) ? (
 						o.badgeTitle ? (
-							<span className="nav-count" title={o.badgeTitle}>
-								{o.badge}
-							</span>
+							<Tooltip content={o.badgeTitle}>
+								<span className="nav-count" aria-label={o.badgeTitle}>
+									{o.badge}
+								</span>
+							</Tooltip>
 						) : (
 							<em>{o.badge}</em>
 						)

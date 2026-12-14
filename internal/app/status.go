@@ -93,6 +93,9 @@ func (gw *Gateway) Status(ctx context.Context) Status {
 		}
 		if source.Settings.Transport == broker.TransportStdio && gw.runner != nil {
 			if st, ok := runnerStates[name]; ok && st.Phase != "" {
+				st.LastError = gw.scrubLine(st.LastError)
+				out.Upstreams[i].Runtime = &st
+			} else if st := source.RuntimeState(); st.Phase != "" {
 				out.Upstreams[i].Runtime = &st
 			}
 			if logs, err := gw.runner.Logs(ctx, name, 0); err == nil && len(logs.Lines) > 0 {
@@ -116,6 +119,13 @@ func (gw *Gateway) Status(ctx context.Context) Status {
 			}
 		}
 		wg.Go(func() {
+			if source.Settings.Transport == broker.TransportStdio && gw.runner != nil {
+				if st, ok := runnerStates[name]; ok && st.Phase != "" && st.Phase != "ready" {
+					out.Upstreams[i].Error = st.Phase
+					out.Upstreams[i].Detail = sanitizeStatusMessage(gw.scrubLine(runtimeStatusDetail(st)))
+					return
+				}
+			}
 			probe, cancel := context.WithTimeout(ctx, statusProbeTimeout)
 			defer cancel()
 			if err := source.Health(probe); err != nil {
@@ -134,11 +144,28 @@ func (gw *Gateway) Status(ctx context.Context) Status {
 }
 
 func sanitizeStatusError(err error) string {
-	s := strings.Join(strings.Fields(err.Error()), " ")
+	return sanitizeStatusMessage(err.Error())
+}
+
+func sanitizeStatusMessage(raw string) string {
+	s := strings.Join(strings.Fields(raw), " ")
 	if len(s) > 512 {
 		return s[:512] + "…"
 	}
 	return s
+}
+
+func runtimeStatusDetail(st broker.UpstreamRuntimeState) string {
+	if msg := strings.TrimSpace(st.LastError); msg != "" {
+		return msg
+	}
+	if st.LastExitCode != nil {
+		return fmt.Sprintf("container exited with code %d", *st.LastExitCode)
+	}
+	if st.Phase == "pulling" && st.PullProgress > 0 {
+		return fmt.Sprintf("pulling image (%d%%)", st.PullProgress)
+	}
+	return "container " + st.Phase
 }
 
 func upstreamFingerprint(pins map[string]string) string {

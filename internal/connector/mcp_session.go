@@ -32,9 +32,7 @@ func (s *MCP) connect(ctx context.Context) (*mcp.ClientSession, error) {
 	}
 	s.mu.Unlock()
 	ch := s.dials.DoChan("dial", func() (any, error) {
-		dialCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dialTimeout)
-		defer cancel()
-		return s.dial(dialCtx)
+		return s.dial(context.WithoutCancel(ctx))
 	})
 	select {
 	case <-ctx.Done():
@@ -62,6 +60,10 @@ func (s *MCP) dial(ctx context.Context) (*mcp.ClientSession, error) {
 		return session, nil
 	}
 	wait := time.Until(s.nextStart)
+	var stopCh <-chan struct{}
+	if s.scanCtx != nil {
+		stopCh = s.scanCtx.Done()
+	}
 	s.mu.Unlock()
 	if wait > 0 {
 		timer := time.NewTimer(wait)
@@ -69,10 +71,15 @@ func (s *MCP) dial(ctx context.Context) (*mcp.ClientSession, error) {
 		case <-ctx.Done():
 			timer.Stop()
 			return nil, ctx.Err()
+		case <-stopCh:
+			timer.Stop()
+			return nil, errors.New("backend stopped")
 		case <-timer.C:
 		}
 	}
-	tr, err := s.transport(ctx)
+	dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
+	defer cancel()
+	tr, err := s.transport(dialCtx)
 	if err != nil {
 		s.mu.Lock()
 		s.recordFailureLocked(err)
@@ -96,7 +103,7 @@ func (s *MCP) dial(ctx context.Context) (*mcp.ClientSession, error) {
 	if remote, ok := tr.(*mcp.StreamableClientTransport); ok {
 		httpClient = remote.HTTPClient
 	}
-	session, err := client.Connect(ctx, tr, nil)
+	session, err := client.Connect(dialCtx, tr, nil)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err != nil {
@@ -250,6 +257,9 @@ func (s *MCP) Stop() error {
 }
 
 func (s *MCP) Health(ctx context.Context) error {
+	if err := s.backoffError(ctx); err != nil {
+		return err
+	}
 	session, err := s.connect(ctx)
 	if err != nil {
 		return err
@@ -259,6 +269,30 @@ func (s *MCP) Health(ctx context.Context) error {
 		s.invalidate(session, err)
 	}
 	return err
+}
+
+// backoffError returns the last dial error immediately when no session is open
+// and the reconnect backoff extends past ctx's deadline, so short status probes
+// surface the actual cause instead of timing out on the backoff timer.
+func (s *MCP) backoffError(ctx context.Context) error {
+	s.mu.Lock()
+	stopped := s.stopped
+	hasSession := s.session != nil
+	nextStart := s.nextStart
+	s.mu.Unlock()
+	if stopped {
+		return errors.New("backend stopped")
+	}
+	if hasSession || !time.Now().Before(nextStart) {
+		return nil
+	}
+	if deadline, ok := ctx.Deadline(); ok && nextStart.After(deadline) {
+		if last := s.RuntimeState().LastError; last != "" {
+			return errors.New(last)
+		}
+		return fmt.Errorf("reconnecting in %s", time.Until(nextStart).Round(time.Second))
+	}
+	return nil
 }
 
 // broken reports whether an error means the shared session is unusable. A

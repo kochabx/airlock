@@ -110,7 +110,12 @@ export function Audit() {
 							"since",
 							new Date(Date.now() - Number(win) * 60_000).toISOString(),
 						);
-					if (limit.trim()) params.set("limit", limit.trim());
+					if (limit.trim()) {
+						const n = Number(limit.trim());
+						if (!Number.isInteger(n) || n < 1 || n > 500)
+							throw new Error("条数需为 1 到 500 之间的整数");
+						params.set("limit", String(n));
+					}
 					const data = await get<{ events?: AuditEvent[] }>(
 						"/admin/audit?" + params.toString(),
 						{ signal },
@@ -144,6 +149,7 @@ export function Audit() {
 			<PageHead title="审计检索" />
 			<form
 				className="card filters"
+				noValidate
 				onSubmit={(e) => {
 					e.preventDefault();
 					void search();

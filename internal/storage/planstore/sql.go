@@ -115,6 +115,21 @@ func (s *SQL) Get(ctx context.Context, id string) (plans.Plan, error) {
 	return plan, nil
 }
 
+// Inspect returns any stored plan for read-only review, including rejected and
+// expired plans that List still surfaces until Sweep removes them.
+func (s *SQL) Inspect(ctx context.Context, id string) (plans.Plan, error) {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	plan, _, err := s.load(ctx, id)
+	if err != nil {
+		return plans.Plan{}, err
+	}
+	if plan.ExpiredAt(s.Clock.Now()) {
+		plan.State = plans.Expired
+	}
+	return plan, nil
+}
+
 // update reads, applies and writes back with a version check, retrying on
 // concurrent modification. live requires the plan to be unexpired.
 func (s *SQL) update(ctx context.Context, id string, live bool, apply func(*plans.Plan) error) (plans.Plan, error) {

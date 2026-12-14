@@ -524,7 +524,22 @@ func (k *k8sDriver) Status(ctx context.Context) map[string]broker.UpstreamRuntim
 				Labels map[string]string `json:"labels"`
 			} `json:"metadata"`
 			Status struct {
-				Phase             string `json:"phase"`
+				Phase                 string `json:"phase"`
+				InitContainerStatuses []struct {
+					Name  string `json:"name"`
+					Ready bool   `json:"ready"`
+					State struct {
+						Waiting *struct {
+							Reason  string `json:"reason"`
+							Message string `json:"message"`
+						} `json:"waiting"`
+						Terminated *struct {
+							ExitCode int    `json:"exitCode"`
+							Reason   string `json:"reason"`
+							Message  string `json:"message"`
+						} `json:"terminated"`
+					} `json:"state"`
+				} `json:"initContainerStatuses"`
 				ContainerStatuses []struct {
 					Ready        bool `json:"ready"`
 					RestartCount int  `json:"restartCount"`
@@ -536,11 +551,14 @@ func (k *k8sDriver) Status(ctx context.Context) map[string]broker.UpstreamRuntim
 						Terminated *struct {
 							ExitCode int    `json:"exitCode"`
 							Reason   string `json:"reason"`
+							Message  string `json:"message"`
 						} `json:"terminated"`
 					} `json:"state"`
 					LastState struct {
 						Terminated *struct {
-							ExitCode int `json:"exitCode"`
+							ExitCode int    `json:"exitCode"`
+							Reason   string `json:"reason"`
+							Message  string `json:"message"`
 						} `json:"terminated"`
 					} `json:"lastState"`
 				} `json:"containerStatuses"`
@@ -570,15 +588,54 @@ func (k *k8sDriver) Status(ctx context.Context) map[string]broker.UpstreamRuntim
 			case cs.State.Waiting != nil:
 				reason := cs.State.Waiting.Reason
 				st.LastError = cs.State.Waiting.Message
+				if st.LastError == "" {
+					st.LastError = reason
+				}
 				if strings.Contains(reason, "ImagePull") || reason == "Pulling" {
 					st.Phase = "pulling"
 				} else if reason == "CrashLoopBackOff" {
 					st.Phase = "backoff"
+					if cs.LastState.Terminated != nil && cs.LastState.Terminated.Message != "" {
+						st.LastError = cs.LastState.Terminated.Message
+					}
 				}
 			case cs.State.Terminated != nil:
 				code := cs.State.Terminated.ExitCode
 				st.LastExitCode = &code
 				st.Phase = "backoff"
+				st.LastError = cs.State.Terminated.Message
+				if st.LastError == "" && cs.State.Terminated.Reason != "" {
+					st.LastError = fmt.Sprintf("%s (exit code %d)", cs.State.Terminated.Reason, code)
+				}
+			}
+		}
+		if st.Phase == "starting" {
+			for _, ics := range pod.Status.InitContainerStatuses {
+				if ics.Ready {
+					continue
+				}
+				if ics.State.Waiting != nil {
+					reason := ics.State.Waiting.Reason
+					msg := ics.State.Waiting.Message
+					if msg == "" {
+						msg = reason
+					}
+					if strings.Contains(reason, "ImagePull") || reason == "Pulling" {
+						st.Phase = "pulling"
+						st.LastError = msg
+					} else if reason == "CrashLoopBackOff" {
+						st.Phase = "backoff"
+						st.LastError = msg
+					}
+				} else if ics.State.Terminated != nil && ics.State.Terminated.ExitCode != 0 {
+					code := ics.State.Terminated.ExitCode
+					st.LastExitCode = &code
+					st.Phase = "backoff"
+					st.LastError = ics.State.Terminated.Message
+					if st.LastError == "" {
+						st.LastError = fmt.Sprintf("init container %s exited with code %d", ics.Name, code)
+					}
+				}
 			}
 		}
 		out[up] = st

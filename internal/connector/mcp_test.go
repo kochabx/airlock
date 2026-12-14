@@ -384,3 +384,78 @@ func TestNotificationsDuringDiscoveryCoalesce(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 }
+
+func TestHealthFastFailsDuringBackoff(t *testing.T) {
+	source := NewMCP(Upstream{Transport: broker.TransportStdio, Endpoint: "http://127.0.0.1:1/mcp/test"})
+	defer source.Stop()
+
+	source.mu.Lock()
+	source.failures = 3
+	source.recordFailureLocked(errors.New("container exited with code 1"))
+	source.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	err := source.Health(ctx)
+	elapsed := time.Since(started)
+	if err == nil || !strings.Contains(err.Error(), "container exited with code 1") {
+		t.Fatalf("Health during backoff = %v, want recorded error", err)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Health during backoff returned DeadlineExceeded")
+	}
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("Health during backoff took %v, want immediate return", elapsed)
+	}
+}
+
+func TestHTTPClientStandaloneSSEIgnoresRequestTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+			flusher := w.(http.Flusher)
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			flusher.Flush()
+			select {
+			case <-time.After(1200 * time.Millisecond):
+				_, _ = w.Write([]byte("event: message\ndata: {}\n\n"))
+				flusher.Flush()
+			case <-r.Context().Done():
+			}
+			return
+		}
+		select {
+		case <-time.After(1200 * time.Millisecond):
+			w.WriteHeader(http.StatusOK)
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+
+	client, err := HTTPClient(Upstream{Timeout: 1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Normal POST must still respect the 1s timeout.
+	postReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL, nil)
+	if resp, err := client.Do(postReq); err == nil {
+		resp.Body.Close()
+		t.Fatal("POST did not time out after 1s")
+	}
+
+	// Standalone SSE GET must NOT be killed by the 1s request timeout.
+	sseReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
+	sseReq.Header.Set("Accept", "text/event-stream")
+	resp, err := client.Do(sseReq)
+	if err != nil {
+		t.Fatalf("SSE GET failed: %v", err)
+	}
+	defer resp.Body.Close()
+	buf := make([]byte, 64)
+	n, err := resp.Body.Read(buf)
+	if err != nil || !strings.Contains(string(buf[:n]), "event: message") {
+		t.Fatalf("SSE read after request timeout: n=%d err=%v body=%q", n, err, string(buf[:n]))
+	}
+}

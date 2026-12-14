@@ -71,6 +71,7 @@ export function Account() {
 	const issue = () =>
 		runIssue(() =>
 			guard(async () => {
+				if (!name.trim()) throw new Error("请输入令牌名称");
 				setSecret("");
 				const issued = await post<{ secret: string }>("/account/tokens", {
 					name: name.trim(),
@@ -90,6 +91,9 @@ export function Account() {
 		});
 	const change = () =>
 		runChange(async () => {
+			if (!current) return fail(new Error("请输入当前密码"));
+			if (password.length < 10)
+				return fail(new Error("新密码至少需要 10 个字符"));
 			if (password !== confirm) return fail(new Error("两次密码不一致"));
 			await guard(async () => {
 				await post("/ui/auth/password/change", { current, password });
@@ -146,6 +150,7 @@ export function Account() {
 							</div>
 							<form
 								className="form-stack"
+								noValidate
 								onSubmit={(e) => {
 									e.preventDefault();
 									void change();
@@ -208,6 +213,7 @@ export function Account() {
 						</div>
 						<form
 							className="token-form"
+							noValidate
 							onSubmit={(e) => {
 								e.preventDefault();
 								void issue();

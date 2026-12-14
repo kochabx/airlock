@@ -126,6 +126,7 @@ func startFakeDocker(t *testing.T) (string, *fakeDockerDaemon) {
 				_, _ = conn.Write(hdr)
 				_, _ = io.WriteString(conn, resp)
 			}
+			_ = sc.Err()
 		}()
 	})
 	mux.HandleFunc("/containers/ctr-1/start", func(w http.ResponseWriter, _ *http.Request) {

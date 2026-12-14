@@ -243,6 +243,7 @@ function ConfirmDialog({
 		>
 			<form
 				method="dialog"
+				noValidate
 				onSubmit={(e) => {
 					e.preventDefault();
 					const submitter = (e.nativeEvent as SubmitEvent)
@@ -315,6 +316,7 @@ function TOTPDialog({
 			}}
 		>
 			<form
+				noValidate
 				onSubmit={(e) => {
 					e.preventDefault();
 					void submit();

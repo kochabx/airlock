@@ -1,6 +1,7 @@
 package planstore
 
 import (
+	"context"
 	"errors"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/plans"
@@ -264,6 +265,53 @@ func TestListByToolAndRequesterAndExpire(t *testing.T) {
 			expired, err := store.Expire(t.Context(), now)
 			if err != nil || len(expired) != 1 || expired[0].Owner != "alice" {
 				t.Fatalf("expire: %+v %v", expired, err)
+			}
+		})
+	}
+}
+
+func TestInspectRejectedAndExpiredPlans(t *testing.T) {
+	for name, pair := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			store := pair[0]
+			inspector, ok := store.(interface {
+				Inspect(context.Context, string) (plans.Plan, error)
+			})
+			if !ok {
+				t.Fatalf("%s does not implement Inspect", name)
+			}
+			now := time.Now()
+			// Rejected plan whose approval window later passed.
+			rej, err := store.Create(t.Context(), plans.Plan{
+				Owner: "alice", Tool: "sql.exec", Hash: "h1", NeedsApproval: true, Quorum: 1,
+				Expires: now.Add(time.Minute),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Reject(t.Context(), rej.ID, plans.Reviewer{Subject: "rev", Roles: []string{broker.RoleApprover}}); err != nil {
+				t.Fatal(err)
+			}
+			// Expired plan (already past Expires).
+			exp, err := store.Create(t.Context(), plans.Plan{
+				Owner: "bob", Tool: "k8s.apply", Hash: "h2", NeedsApproval: true, Quorum: 1,
+				Expires: now.Add(-time.Minute),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Get still treats expired plans as unavailable.
+			if _, err := store.Get(t.Context(), exp.ID); !errors.Is(err, plans.ErrUnavailable) {
+				t.Fatalf("Get expired plan = %v, want ErrUnavailable", err)
+			}
+			// Inspect returns both rejected and expired plans with the same state as List.
+			gotRej, err := inspector.Inspect(t.Context(), rej.ID)
+			if err != nil || gotRej.State != plans.Rejected {
+				t.Fatalf("Inspect rejected = %+v %v", gotRej, err)
+			}
+			gotExp, err := inspector.Inspect(t.Context(), exp.ID)
+			if err != nil || gotExp.State != plans.Expired {
+				t.Fatalf("Inspect expired = %+v %v", gotExp, err)
 			}
 		})
 	}

@@ -22,6 +22,7 @@ export function ServiceTokenEditor({
 	const issue = () =>
 		run(() =>
 			guard(async () => {
+				if (!name.trim()) throw new Error("请输入令牌名称");
 				setSecret("");
 				const issued = await post<{ secret: string }>(
 					"/admin/users/" + encodeURIComponent(owner) + "/tokens",
@@ -41,6 +42,7 @@ export function ServiceTokenEditor({
 				</button>
 			</div>
 			<form
+				noValidate
 				onSubmit={(e) => {
 					e.preventDefault();
 					void issue();

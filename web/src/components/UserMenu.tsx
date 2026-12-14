@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { clearCache, post } from "../lib/api.ts";
 import { go } from "../lib/tabs.ts";
 import { useFeedback } from "./feedback.tsx";
-import { Avatar, Icon, icons } from "./ui.tsx";
+import { Avatar, Icon, icons, Tooltip } from "./ui.tsx";
 
 export function UserMenu({
 	subject,
@@ -37,20 +37,21 @@ export function UserMenu({
 		});
 	return (
 		<div id="me" ref={wrap}>
-			<button
-				type="button"
-				className="user-chip"
-				aria-haspopup="menu"
-				aria-expanded={open}
-				title={roles.join(" · ")}
-				onClick={() => setOpen(!open)}
-			>
-				<Avatar name={subject} />
-				<span className="user-text">
-					<b>{subject}</b>
-				</span>
-				<Icon d={icons.chevronDown} className="chev" />
-			</button>
+			<Tooltip content={roles.join(" · ")}>
+				<button
+					type="button"
+					className="user-chip"
+					aria-haspopup="menu"
+					aria-expanded={open}
+					onClick={() => setOpen(!open)}
+				>
+					<Avatar name={subject} />
+					<span className="user-text">
+						<b>{subject}</b>
+					</span>
+					<Icon d={icons.chevronDown} className="chev" />
+				</button>
+			</Tooltip>
 			{open && (
 				<div className="me-menu" role="menu">
 					<button

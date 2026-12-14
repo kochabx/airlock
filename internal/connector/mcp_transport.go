@@ -71,7 +71,11 @@ func HTTPClient(settings Upstream, provider SecretProvider) (*http.Client, error
 	if limit <= 0 {
 		limit = defaultMaxResponseBytes
 	}
-	h := headerTransport{next: base, limit: limit}
+	timeout := time.Duration(settings.Timeout) * time.Second
+	if timeout <= 0 {
+		timeout = defaultHTTPTimeout
+	}
+	h := headerTransport{next: base, limit: limit, timeout: timeout}
 	secretKey := settings.StoreSecret
 	if secretKey == "" && strings.HasPrefix(settings.SecretRef, "env:") {
 		secretKey = strings.TrimPrefix(settings.SecretRef, "env:")
@@ -89,37 +93,64 @@ func HTTPClient(settings Upstream, provider SecretProvider) (*http.Client, error
 			h.header, h.value = "Authorization", "Bearer "+token
 		}
 	}
-	timeout := time.Duration(settings.Timeout) * time.Second
-	if timeout <= 0 {
-		timeout = defaultHTTPTimeout
-	}
 	return &http.Client{
 		Transport:     h,
-		Timeout:       timeout,
 		CheckRedirect: netguard.NoRedirect,
 	}, nil
 }
 
 // headerTransport adds the call's lease credential (or the static backend
-// credential) and bounds how much of a response body is read.
+// credential), enforces per-request timeouts for non-SSE exchanges, and bounds
+// how much of a response body is read.
 type headerTransport struct {
 	header, value string
 	next          http.RoundTripper
 	limit         int64
+	timeout       time.Duration
+}
+
+func isStandaloneSSE(r *http.Request) bool {
+	return r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/event-stream")
 }
 
 func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	req := r.Clone(r.Context())
-	if c, ok := r.Context().Value(credentialKey{}).(credential); ok {
+	ctx := r.Context()
+	var cancel context.CancelFunc
+	standaloneSSE := isStandaloneSSE(r)
+	if !standaloneSSE && h.timeout > 0 {
+		ctx, cancel = context.WithTimeout(ctx, h.timeout)
+	}
+	req := r.Clone(ctx)
+	if c, ok := ctx.Value(credentialKey{}).(credential); ok {
 		req.Header.Set(c.header, c.value)
 	} else if h.header != "" {
 		req.Header.Set(h.header, h.value)
 	}
 	resp, err := h.next.RoundTrip(req)
-	if err == nil && h.limit > 0 {
+	if err != nil {
+		if cancel != nil {
+			cancel()
+		}
+		return nil, err
+	}
+	if !standaloneSSE && h.limit > 0 {
 		resp.Body = &limitedBody{ReadCloser: resp.Body, remaining: h.limit}
 	}
-	return resp, err
+	if cancel != nil {
+		resp.Body = &cancelOnCloseBody{ReadCloser: resp.Body, cancel: cancel}
+	}
+	return resp, nil
+}
+
+type cancelOnCloseBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *cancelOnCloseBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.cancel()
+	return err
 }
 
 func (h headerTransport) CloseIdleConnections() {

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -54,6 +55,9 @@ func startFakeStdioMCP(t *testing.T, rawToolsJSON string) (*StdioBridge, func())
 			}
 			line := fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":%s}`+"\n", string(req.ID), res)
 			_, _ = io.WriteString(s2cW, line)
+		}
+		if err := sc.Err(); err != nil && !errors.Is(err, io.ErrClosedPipe) {
+			t.Errorf("fake stdio mcp scanner: %v", err)
 		}
 	}()
 

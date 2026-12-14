@@ -4,6 +4,7 @@ import { fmtTime } from "../lib/format.ts";
 import { useInterval } from "../lib/hooks.ts";
 import { go } from "../lib/tabs.ts";
 import type { GatewayStatus } from "../lib/types.ts";
+import { Tooltip } from "./Tooltip.tsx";
 
 // GatewayCard summarizes upstream health in the sidebar (admins only).
 // Polling stops only when the gateway refuses (401/403); a network blip or
@@ -46,7 +47,7 @@ export function GatewayCard() {
 		<button
 			className="gw-card"
 			type="button"
-			title="查看运行观测"
+			aria-label="查看运行观测"
 			onClick={() => go("status")}
 		>
 			<span className="gw-top">
@@ -58,10 +59,10 @@ export function GatewayCard() {
 			</span>
 			<span className="gw-bars" aria-hidden="true">
 				{ups.map((u) => (
-					<i
+					<Tooltip
 						key={u.name}
-						className={!u.healthy ? "bad" : u.driftPaused ? "paused" : ""}
-						title={
+						className="gw-bar-anchor"
+						content={
 							u.name +
 							(u.healthy
 								? u.driftPaused
@@ -69,22 +70,28 @@ export function GatewayCard() {
 									: " · 正常"
 								: " · 异常")
 						}
-					/>
+					>
+						<i
+							className={!u.healthy ? "bad" : u.driftPaused ? "paused" : ""}
+						/>
+					</Tooltip>
 				))}
 			</span>
 			<span className="gw-meta">
-				<span title={versions}>
-					{status ? (
-						<>
-							<b>
-								{ok}/{ups.length}
-							</b>{" "}
-							上游正常
-						</>
-					) : (
-						"状态不可用"
-					)}
-				</span>
+				<Tooltip content={versions || "查看运行观测"}>
+					<span>
+						{status ? (
+							<>
+								<b>
+									{ok}/{ups.length}
+								</b>{" "}
+								上游正常
+							</>
+						) : (
+							"状态不可用"
+						)}
+					</span>
+				</Tooltip>
 			</span>
 		</button>
 	);

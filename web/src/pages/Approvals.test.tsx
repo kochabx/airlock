@@ -120,14 +120,14 @@ describe("Approvals", () => {
 			const total = count === 200 ? "201+" : "2";
 			expect(
 				(
-					await screen.findByTitle(
+					await screen.findByLabelText(
 						`${planCount} 个计划待审批，1 个提权申请待批准`,
 					)
 				).textContent,
 			).toBe(total);
-			expect(screen.getByTitle(`${planCount} 个计划待审批`).textContent).toBe(
-				planCount,
-			);
+			expect(
+				screen.getByLabelText(`${planCount} 个计划待审批`).textContent,
+			).toBe(planCount);
 		},
 	);
 

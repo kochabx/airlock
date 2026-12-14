@@ -11,7 +11,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import { GatewayCard } from "./components/GatewayCard.tsx";
 import { Logo } from "./components/Logo.tsx";
 import { ApprovalsSwitch, ToolsSwitch } from "./components/Switches.tsx";
-import { Icon, icons } from "./components/ui.tsx";
+import { Icon, icons, Tooltip } from "./components/ui.tsx";
 import { UserMenu } from "./components/UserMenu.tsx";
 import { prefetch } from "./lib/api.ts";
 import {
@@ -255,18 +255,22 @@ function Console() {
 										</svg>
 										<span>{item.label}</span>
 										{item.tab === "approvals" && approvalsHint && (
-											<span className="nav-count" title={approvalsHint}>
-												{counts.plans + counts.grants}
-												{counts.plansAtLimit ? "+" : ""}
-											</span>
+											<Tooltip content={approvalsHint}>
+												<span className="nav-count" aria-label={approvalsHint}>
+													{counts.plans + counts.grants}
+													{counts.plansAtLimit ? "+" : ""}
+												</span>
+											</Tooltip>
 										)}
 										{item.tab === "registry" && counts.exports > 0 && (
-											<span
-												className="nav-count"
-												title={`${counts.exports} 个工具版本待审核`}
-											>
-												{counts.exports}
-											</span>
+											<Tooltip content={`${counts.exports} 个工具版本待审核`}>
+												<span
+													className="nav-count"
+													aria-label={`${counts.exports} 个工具版本待审核`}
+												>
+													{counts.exports}
+												</span>
+											</Tooltip>
 										)}
 									</button>
 								))}

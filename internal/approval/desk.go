@@ -66,7 +66,7 @@ func (d Desk) List(ctx context.Context, q broker.PlanQuery) ([]broker.PlanView, 
 }
 
 func (d Desk) View(ctx context.Context, id string, actor broker.Principal) (broker.PlanView, error) {
-	plan, err := d.Store.Get(ctx, id)
+	plan, err := d.Store.Inspect(ctx, id)
 	if err != nil {
 		return broker.PlanView{}, reviewError(err)
 	}

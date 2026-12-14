@@ -105,7 +105,12 @@ export function SignIn({ pending }: { pending: Me | null }) {
 		location.reload();
 	};
 	const submitCode = (value = code) => {
-		if (/^[0-9]{6}$/.test(value)) void send("totp", { code: value });
+		if (!/^[0-9]{6}$/.test(value)) {
+			setError("请输入 6 位数字验证码");
+			replay();
+			return;
+		}
+		void send("totp", { code: value });
 	};
 
 	if (!step) return <div className="auth" aria-busy="true" />;
@@ -134,6 +139,7 @@ export function SignIn({ pending }: { pending: Me | null }) {
 						busy={busy}
 						sso={Boolean(methods?.sso)}
 						onSubmit={(b) => send("password", b)}
+						onError={setError}
 					/>
 				)}
 				{step === "change_password" && (
@@ -160,6 +166,7 @@ export function SignIn({ pending }: { pending: Me | null }) {
 				{(step === "totp" || step === "enroll_totp") && (
 					<form
 						className="form-stack"
+						noValidate
 						onSubmit={(e) => {
 							e.preventDefault();
 							submitCode();
@@ -259,6 +266,7 @@ function Form({
 	return (
 		<form
 			className="form-stack"
+			noValidate
 			onSubmit={(e: FormEvent) => {
 				e.preventDefault();
 				onSubmit();
@@ -289,15 +297,17 @@ function SetupForm({
 		<Form
 			busy={busy}
 			action="创建管理员"
-			onSubmit={() =>
-				password !== confirm
-					? onError("两次密码不一致")
-					: onSubmit({
-							token: token.trim(),
-							username: username.trim(),
-							password,
-						})
-			}
+			onSubmit={() => {
+				if (!token.trim()) return onError("请输入初始化令牌");
+				if (!username.trim()) return onError("请输入管理员用户名");
+				if (password.length < 10) return onError("密码至少需要 10 个字符");
+				if (password !== confirm) return onError("两次密码不一致");
+				onSubmit({
+					token: token.trim(),
+					username: username.trim(),
+					password,
+				});
+			}}
 		>
 			<label className="field">
 				初始化令牌{" "}
@@ -347,10 +357,12 @@ function LoginForm({
 	busy,
 	sso,
 	onSubmit,
+	onError,
 }: {
 	busy: boolean;
 	sso: boolean;
 	onSubmit: (b: unknown) => void;
+	onError: (m: string) => void;
 }) {
 	const [username, setUsername] = useState("");
 	const [password, setPassword] = useState("");
@@ -359,7 +371,11 @@ function LoginForm({
 			<Form
 				busy={busy}
 				action="登录"
-				onSubmit={() => onSubmit({ username: username.trim(), password })}
+				onSubmit={() => {
+					if (!username.trim()) return onError("请输入用户名");
+					if (!password) return onError("请输入密码");
+					onSubmit({ username: username.trim(), password });
+				}}
 			>
 				<label className="field">
 					用户名{" "}
@@ -408,11 +424,11 @@ function ChangeForm({
 		<Form
 			busy={busy}
 			action="设置密码"
-			onSubmit={() =>
-				password !== confirm
-					? onError("两次密码不一致")
-					: onSubmit({ password })
-			}
+			onSubmit={() => {
+				if (password.length < 10) return onError("新密码至少需要 10 个字符");
+				if (password !== confirm) return onError("两次密码不一致");
+				onSubmit({ password });
+			}}
 		>
 			<PasswordField
 				label="新密码"

@@ -220,7 +220,8 @@ func (b *StdioBridge) Close() error {
 
 func (b *StdioBridge) readLoop() {
 	defer close(b.done)
-	defer b.failAllPending(errors.New("stdio stream closed"))
+	exitErr := errors.New("stdio stream closed")
+	defer func() { b.failAllPending(exitErr) }()
 
 	scanner := bufio.NewScanner(b.stdout)
 	scanner.Buffer(make([]byte, 64*1024), 16<<20)
@@ -282,6 +283,9 @@ func (b *StdioBridge) readLoop() {
 		if ok {
 			ch <- msg
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		exitErr = fmt.Errorf("stdio stream closed: %w", err)
 	}
 }
 

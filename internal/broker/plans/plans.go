@@ -161,6 +161,9 @@ func (f Filter) Cap() int {
 type Store interface {
 	Create(ctx context.Context, plan Plan) (Plan, error)
 	Get(ctx context.Context, id string) (Plan, error)
+	// Inspect returns any stored plan by id for read-only review, including
+	// rejected or expired plans that are still retained before Sweep.
+	Inspect(ctx context.Context, id string) (Plan, error)
 	// Approve records one approval; the plan becomes Approved at its quorum.
 	Approve(ctx context.Context, id string, reviewer Reviewer) (Plan, error)
 	Reject(ctx context.Context, id string, reviewer Reviewer) error

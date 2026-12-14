@@ -229,27 +229,88 @@ func resolveOCIImage(ctx context.Context, client *http.Client, scheme, imageRef 
 
 	meta := broker.RunnerImageMeta{Digest: digest}
 	if manifest.Config.Digest != "" {
-		cresp, err := doReq(base+"/blobs/"+manifest.Config.Digest, "")
-		if err == nil {
-			cbody, _ := io.ReadAll(io.LimitReader(cresp.Body, 2<<20))
-			cresp.Body.Close()
-			if cresp.StatusCode < 300 {
-				var imgCfg struct {
-					Config struct {
-						Entrypoint []string `json:"Entrypoint"`
-						Cmd        []string `json:"Cmd"`
-						User       string   `json:"User"`
-					} `json:"config"`
-				}
-				if json.Unmarshal(cbody, &imgCfg) == nil {
-					meta.Entrypoint = imgCfg.Config.Entrypoint
-					meta.Cmd = imgCfg.Config.Cmd
-					meta.User = imgCfg.Config.User
-				}
-			}
+		cbody, err := fetchOCIBlob(ctx, client, scheme, doReq, base+"/blobs/"+manifest.Config.Digest)
+		if err != nil {
+			return broker.RunnerImageMeta{}, fmt.Errorf("fetch config blob %q: %w", manifest.Config.Digest, err)
 		}
+		var imgCfg struct {
+			Config struct {
+				Entrypoint []string `json:"Entrypoint"`
+				Cmd        []string `json:"Cmd"`
+				User       string   `json:"User"`
+			} `json:"config"`
+		}
+		if err := json.Unmarshal(cbody, &imgCfg); err != nil {
+			return broker.RunnerImageMeta{}, fmt.Errorf("decode config blob %q: %w", manifest.Config.Digest, err)
+		}
+		meta.Entrypoint = imgCfg.Config.Entrypoint
+		meta.Cmd = imgCfg.Config.Cmd
+		meta.User = imgCfg.Config.User
 	}
 	return meta, nil
+}
+
+// fetchOCIBlob fetches a registry blob while safely following up to 5 HTTP
+// redirects (e.g. Docker Hub / GHCR 307 to CDN/S3) without leaking registry
+// Authorization headers across hosts. The underlying client.Transport still
+// enforces netguard SSRF rules on every hop.
+func fetchOCIBlob(
+	ctx context.Context,
+	client *http.Client,
+	defaultScheme string,
+	doReq func(u, hdrAccept string) (*http.Response, error),
+	blobURL string,
+) ([]byte, error) {
+	resp, err := doReq(blobURL, "")
+	if err != nil {
+		return nil, err
+	}
+	curURL, _ := url.Parse(blobURL)
+	for range 5 {
+		if resp.StatusCode != http.StatusMovedPermanently &&
+			resp.StatusCode != http.StatusFound &&
+			resp.StatusCode != http.StatusSeeOther &&
+			resp.StatusCode != http.StatusTemporaryRedirect &&
+			resp.StatusCode != http.StatusPermanentRedirect {
+			break
+		}
+		loc := resp.Header.Get("Location")
+		resp.Body.Close()
+		if loc == "" {
+			return nil, fmt.Errorf("HTTP %d without Location header", resp.StatusCode)
+		}
+		nextURL, err := url.Parse(loc)
+		if err != nil {
+			return nil, fmt.Errorf("invalid redirect Location %q: %w", loc, err)
+		}
+		if !nextURL.IsAbs() && curURL != nil {
+			nextURL = curURL.ResolveReference(nextURL)
+		}
+		if nextURL.Host == "" || nextURL.User != nil {
+			return nil, fmt.Errorf("invalid redirect target %q", loc)
+		}
+		if nextURL.Scheme != "https" && !(defaultScheme == "http" && nextURL.Scheme == "http") {
+			return nil, fmt.Errorf("disallowed redirect scheme %q", nextURL.Scheme)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, nextURL.String(), nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err = client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		curURL = nextURL
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	resp.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return body, nil
 }
 
 func fetchBearerToken(ctx context.Context, client *http.Client, defaultScheme, wwwAuth, registry string, auths dockerAuthConfig) (string, error) {

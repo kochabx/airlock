@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/netguard"
 )
 
 func TestK8sDriverReconcileAndOCI(t *testing.T) {
@@ -143,5 +144,49 @@ func TestK8sDriverReconcileAndOCI(t *testing.T) {
 	st := k.Status(ctx)
 	if st["demo"].Phase != "ready" {
 		t.Fatalf("expected ready status, got %+v", st["demo"])
+	}
+}
+
+func TestResolveOCIImageFollowsBlobRedirect(t *testing.T) {
+	cdnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Errorf("registry Authorization leaked to CDN: %q", r.Header.Get("Authorization"))
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"config": map[string]any{
+				"Entrypoint": []string{"/app/docker-entrypoint.sh", "postgres-mcp"},
+				"Cmd":        []string{"--transport=stdio"},
+				"User":       "1000",
+			},
+		})
+	}))
+	defer cdnSrv.Close()
+
+	regSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/crystaldba/postgres-mcp/manifests/latest":
+			w.Header().Set("Docker-Content-Digest", "sha256:deadbeef")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"config": map[string]any{"digest": "sha256:cfg999"},
+			})
+		case "/v2/crystaldba/postgres-mcp/blobs/sha256:cfg999":
+			http.Redirect(w, r, cdnSrv.URL+"/signed-blob", http.StatusTemporaryRedirect)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer regSrv.Close()
+
+	client := &http.Client{CheckRedirect: netguard.NoRedirect}
+	regHost := strings.TrimPrefix(regSrv.URL, "http://")
+	meta, err := resolveOCIImage(context.Background(), client, "http", regHost+"/crystaldba/postgres-mcp:latest", dockerAuthConfig{})
+	if err != nil {
+		t.Fatalf("resolveOCIImage: %v", err)
+	}
+	if len(meta.Entrypoint) != 2 || meta.Entrypoint[0] != "/app/docker-entrypoint.sh" || meta.Entrypoint[1] != "postgres-mcp" {
+		t.Fatalf("Entrypoint = %v, want [/app/docker-entrypoint.sh postgres-mcp]", meta.Entrypoint)
+	}
+	if meta.User != "1000" {
+		t.Fatalf("User = %q, want 1000", meta.User)
 	}
 }
