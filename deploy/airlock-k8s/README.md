@@ -10,7 +10,9 @@
 ./deploy/airlock-k8s/install.sh
 ```
 
-先准备 Grafana Viewer 服务账户令牌、镜像及可用于 Agent 和运维的命名空间。私有镜像需要在 `airlock` 命名空间预先创建镜像拉取 Secret（见下文）。选 `external` 时，准备启用 TLS 的 PostgreSQL、Redis 与签发 CA。选 `builtin` 时，集群需有默认 StorageClass。脚本在重跑时沿用证书和已有的加密密钥。备份 `.local/production/<context>/certs/` 和运行时 Secret 中的加密密钥。
+目标 context 默认使用当前 kubeconfig context，直接回车即可。如需手动输入，填 `kubectl config get-contexts` 的 `NAME` 列。
+
+先准备 Grafana Viewer 服务账户令牌、镜像。Agent 和运维默认共用 `airlock` 命名空间，安装会自动创建它。选择其他命名空间时需要提前创建。共用命名空间中的 Pod 可访问 Agent 端口 8080 和控制台端口 8081，控制台仍需登录。私有镜像需要在 `airlock` 命名空间预先创建镜像拉取 Secret（见下文）。选 `external` 时，准备启用 TLS 的 PostgreSQL、Redis 与签发 CA。选 `builtin` 时，集群需有默认 StorageClass。脚本在重跑时沿用证书和已有的加密密钥。备份 `.local/production/<context>/certs/` 和运行时 Secret 中的加密密钥。
 
 安装通过后按 [初始化和验收](#5-初始化和验收) 操作。已有自定义 Ingress、OIDC 或其他 Helm 参数的环境，按下文分步执行并沿用站点参数。
 
@@ -21,18 +23,22 @@
 ```bash
 set -euo pipefail
 umask 077
-read -rp '目标 Kubernetes context: ' EXPECTED_CONTEXT
+current_context=$(kubectl config current-context)
+read -rp "目标 Kubernetes context（NAME）[$current_context]，回车使用默认值: " EXPECTED_CONTEXT
+EXPECTED_CONTEXT=${EXPECTED_CONTEXT:-$current_context}
 test "$(kubectl config current-context)" = "$EXPECTED_CONTEXT"
 kubectl --context "$EXPECTED_CONTEXT" get nodes
 read -rp 'Airlock 镜像仓库（不含 tag）: ' AIRLOCK_IMAGE_REPOSITORY
 read -rp 'Airlock 固定镜像 tag: ' AIRLOCK_IMAGE_TAG
 read -rp 'Grafana URL（MCP Pod 可访问）: ' GRAFANA_URL
-read -rp 'Agent 所在命名空间: ' AGENT_NAMESPACE
-read -rp '运维所在命名空间: ' OPS_NAMESPACE
+read -rp 'Agent 和运维共用的命名空间 [airlock]: ' ACCESS_NAMESPACE
+ACCESS_NAMESPACE=${ACCESS_NAMESPACE:-airlock}
 test -n "$AIRLOCK_IMAGE_REPOSITORY"
 test -n "$AIRLOCK_IMAGE_TAG"
 test -n "$GRAFANA_URL"
-kubectl get namespace "$AGENT_NAMESPACE" "$OPS_NAMESPACE"
+if [[ "$ACCESS_NAMESPACE" != airlock ]]; then
+  kubectl get namespace "$ACCESS_NAMESPACE"
+fi
 export EXPECTED_CONTEXT GRAFANA_URL
 export SITE_DIR="$PWD/.local/production/$EXPECTED_CONTEXT"
 export CERT_DIR="$SITE_DIR/certs"
@@ -156,8 +162,8 @@ helm upgrade --install airlock ./charts --kube-context "$EXPECTED_CONTEXT" -n ai
   "${DATA_FLAGS[@]}" "${PULL_FLAGS[@]}" \
   --set-string image.repository="$AIRLOCK_IMAGE_REPOSITORY" \
   --set-string image.tag="$AIRLOCK_IMAGE_TAG" \
-  --set-string "networkPolicy.ingressNamespaces[0]=$AGENT_NAMESPACE" \
-  --set-string "networkPolicy.adminNamespaces[0]=$OPS_NAMESPACE" \
+  --set-string "networkPolicy.ingressNamespaces[0]=$ACCESS_NAMESPACE" \
+  --set-string "networkPolicy.adminNamespaces[0]=$ACCESS_NAMESPACE" \
   --set-file "config.upstreams\.yaml=$SITE_DIR/upstreams.yaml" \
   --set-file "config.exports\.yaml=examples/kubernetes/exports.yaml" \
   --wait --timeout 10m

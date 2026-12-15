@@ -8,11 +8,18 @@ mcp_dir=deploy/airlock-k8s/mcp-servers
 for tool in kubectl helm openssl envsubst; do
   command -v "$tool" >/dev/null || { echo "缺少命令：$tool" >&2; exit 1; }
 done
+current_context=$(command kubectl config current-context 2>/dev/null) || {
+  echo 'kubeconfig 没有当前 context，请先执行 kubectl config use-context 并指定 NAME 列的值。' >&2
+  exit 1
+}
 if [[ -z ${EXPECTED_CONTEXT:-} ]]; then
-  read -rp '目标 Kubernetes context: ' EXPECTED_CONTEXT
+  read -rp "目标 Kubernetes context（NAME）[$current_context]，回车使用默认值: " EXPECTED_CONTEXT
+  EXPECTED_CONTEXT=${EXPECTED_CONTEXT:-$current_context}
 fi
-[[ -n $EXPECTED_CONTEXT && "$(command kubectl config current-context)" == "$EXPECTED_CONTEXT" ]] ||
-  { echo "当前 kubeconfig context 与目标不一致。" >&2; exit 1; }
+if [[ "$EXPECTED_CONTEXT" != "$current_context" ]]; then
+  printf '输入的 context 是 "%s"，当前 context 是 "%s"。请使用 NAME 列的完整名称。\n'     "$EXPECTED_CONTEXT" "$current_context" >&2
+  exit 1
+fi
 kubectl() { command kubectl --context "$EXPECTED_CONTEXT" "$@"; }
 
 export EXPECTED_CONTEXT

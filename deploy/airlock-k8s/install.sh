@@ -13,12 +13,17 @@ for tool in kubectl helm openssl envsubst base64; do
   command -v "$tool" >/dev/null || { echo "缺少命令：$tool" >&2; exit 1; }
 done
 
-kubectl config get-contexts
-read -rp '目标 Kubernetes context: ' EXPECTED_CONTEXT
-[[ -n "$EXPECTED_CONTEXT" && "$(command kubectl config current-context)" == "$EXPECTED_CONTEXT" ]] || {
-  echo '当前 kubeconfig context 与目标不一致。' >&2
+current_context=$(kubectl config current-context 2>/dev/null) || {
+  echo 'kubeconfig 没有当前 context，请先执行 kubectl config use-context 并指定 NAME 列的值。' >&2
   exit 1
 }
+kubectl config get-contexts
+read -rp "目标 Kubernetes context（NAME）[$current_context]，回车使用默认值: " EXPECTED_CONTEXT
+EXPECTED_CONTEXT=${EXPECTED_CONTEXT:-$current_context}
+if [[ "$EXPECTED_CONTEXT" != "$current_context" ]]; then
+  printf '输入的 context 是 "%s"，当前 context 是 "%s"。请使用 NAME 列的完整名称。\n'     "$EXPECTED_CONTEXT" "$current_context" >&2
+  exit 1
+fi
 kubectl() { command kubectl --context "$EXPECTED_CONTEXT" "$@"; }
 kubectl get nodes
 
@@ -26,11 +31,11 @@ read -rp 'Airlock 镜像仓库（不含 tag）[ghcr.io/kochabx/airlock]: ' image
 image_repository=${image_repository:-ghcr.io/kochabx/airlock}
 read -rp 'Airlock 固定镜像 tag: ' image_tag
 test -n "$image_tag"
-read -rp 'Agent 所在命名空间: ' agent_namespace
-read -rp '运维所在命名空间: ' ops_namespace
-test -n "$agent_namespace"
-test -n "$ops_namespace"
-kubectl get namespace "$agent_namespace" "$ops_namespace"
+read -rp 'Agent 和运维共用的命名空间 [airlock]: ' access_namespace
+access_namespace=${access_namespace:-airlock}
+if [[ "$access_namespace" != airlock ]]; then
+  kubectl get namespace "$access_namespace"
+fi
 
 read -rp '存储模式 external（生产） / builtin [external]: ' storage_mode
 storage_mode=${storage_mode:-external}
@@ -124,8 +129,8 @@ sed "s|mcp.internal.example|$MCP_GATEWAY_HOST|g" "$examples/upstreams.yaml" > "$
 helm upgrade --install airlock ./charts --kube-context "$EXPECTED_CONTEXT" -n airlock \
   -f "$examples/helm/airlock-values.yaml" "${storage_flags[@]}" "${pull_flags[@]}" \
   --set-string image.repository="$image_repository" --set-string image.tag="$image_tag" \
-  --set-string "networkPolicy.ingressNamespaces[0]=$agent_namespace" \
-  --set-string "networkPolicy.adminNamespaces[0]=$ops_namespace" \
+  --set-string "networkPolicy.ingressNamespaces[0]=$access_namespace" \
+  --set-string "networkPolicy.adminNamespaces[0]=$access_namespace" \
   --set-file "config.upstreams\.yaml=$work_dir/upstreams.yaml" \
   --set-file "config.exports\.yaml=$examples/exports.yaml"
 

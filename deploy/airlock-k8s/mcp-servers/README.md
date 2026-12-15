@@ -16,7 +16,9 @@
 ```bash
 if [[ -z ${EXPECTED_CONTEXT:-} ]]; then
   kubectl config get-contexts
-  read -rp '目标 Kubernetes context: ' EXPECTED_CONTEXT
+  current_context=$(kubectl config current-context)
+  read -rp "目标 Kubernetes context（NAME）[$current_context]，回车使用默认值: " EXPECTED_CONTEXT
+  EXPECTED_CONTEXT=${EXPECTED_CONTEXT:-$current_context}
 fi
 export EXPECTED_CONTEXT
 export CERT_DIR="${CERT_DIR:-$PWD/.local/mcp/$EXPECTED_CONTEXT/certs}"
