@@ -51,12 +51,16 @@ function RuleCell({ r }: { r: ToolReview }) {
 	const [text, t] = accessLabel(r.rule.access);
 	const renamed =
 		r.rule.access !== "deny" && r.rule.exposed !== key(r).replace("/", ".");
+	const tip = [
+		r.rule.name ? "规则 " + r.rule.name : "",
+		renamed ? "暴露为 " + r.rule.exposed : "",
+	]
+		.filter(Boolean)
+		.join(" · ");
 	return (
-		<Tooltip content={renamed ? "暴露为 " + r.rule.exposed : undefined}>
+		<Tooltip content={tip || undefined}>
 			<span className="rule-cell">
-				<span className="mono">
-					{"#" + r.rule.index + (r.rule.name ? " " + r.rule.name : "")}
-				</span>{" "}
+				<span className="mono">{"#" + r.rule.index}</span>{" "}
 				<Badge tone={t}>{text}</Badge>
 				{r.rule.approval && (
 					<>

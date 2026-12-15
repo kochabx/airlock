@@ -2,6 +2,7 @@
 package audit
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -67,13 +68,48 @@ func DecisionName(call *broker.Call) string {
 func newEvent(call *broker.Call, requested, outcome, reason string) Event {
 	return Event{
 		Time: call.Timestamp, TraceID: call.TraceID, Principal: call.Principal.Subject, Agent: call.Principal.Agent,
-		Tool: ToolName(call, requested), PolicyVersion: call.Decision.PolicyVersion, ArgumentCount: len(call.Args),
-		Decision: DecisionName(
-			call,
-		), Reason: reason, Result: outcome, PlanID: call.PlanID, ExecutionID: call.ExecutionID,
-		Approved: call.Approved, DownstreamMS: call.DownstreamMS, Injection: call.Injection, EstimatedTokens: call.EstimatedTokens,
-		JITGrant: call.JITGrant,
+		Tool: ToolName(call, requested), Decision: DecisionName(call), Result: outcome, Reason: reason,
+		Environment: call.Environment(), Tenant: call.Principal.Tenant, Upstream: callUpstream(call), Scopes: callScopes(call),
+		PlanID: call.PlanID, ExecutionID: call.ExecutionID, Approved: call.Approved, JITGrant: call.JITGrant,
+		PolicyVersion: call.Decision.PolicyVersion, ArgumentCount: len(call.Args),
+		DownstreamMS: call.DownstreamMS, EstimatedTokens: call.EstimatedTokens, Injection: call.Injection,
 	}
+}
+
+func callUpstream(call *broker.Call) string {
+	if route, ok := call.Facts["route"].(map[string]any); ok {
+		if server, ok := route["upstream"].(string); ok && server != "" {
+			return server
+		}
+	}
+	return call.Binding.Connector
+}
+
+func callScopes(call *broker.Call) map[string][]string {
+	key := call.Binding.Scope
+	if !broker.IsScoped(key) {
+		return nil
+	}
+	if key == "namespace" {
+		if facts, ok := call.Facts["k8s"].(map[string]any); ok {
+			if ns, ok := facts["namespace"].(string); ok && ns != "" {
+				return map[string][]string{key: {ns}}
+			}
+		}
+		if facts, ok := call.Facts["k8s_manifest"].(map[string]any); ok {
+			if nss, ok := facts["namespaces"].([]string); ok && len(nss) > 0 {
+				return map[string][]string{key: nss}
+			}
+			if ns, ok := facts["namespace"].(string); ok && ns != "" {
+				return map[string][]string{key: {ns}}
+			}
+		}
+	}
+	arg := cmp.Or(call.Binding.ScopeArg, key)
+	if v, ok := call.Args[arg].(string); ok && v != "" {
+		return map[string][]string{key: {v}}
+	}
+	return nil
 }
 
 func reason(call *broker.Call, err error) string {
@@ -95,6 +131,9 @@ func Middleware(sink Sink, failure string, logger *slog.Logger) broker.Middlewar
 			requested := call.Name
 			result, err := next(ctx, call)
 			event := newEvent(call, requested, broker.Outcome(result, err), reason(call, err))
+			if event.ClientIP == "" {
+				event.ClientIP = broker.ClientIPFromContext(ctx)
+			}
 			// The downstream change has happened: record it even when the
 			// caller disconnected, within a bounded time.
 			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditWriteTimeout)

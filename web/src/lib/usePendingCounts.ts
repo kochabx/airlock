@@ -70,7 +70,7 @@ export function usePendingCounts(
 			source = new EventSource("/events", { withCredentials: true });
 			source.onopen = () => {
 				delay = streamRetryMin;
-				refetchAll(opened);
+				if (opened) refetchAll(true);
 				opened = true;
 			};
 			source.onerror = () => {

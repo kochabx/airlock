@@ -8,7 +8,7 @@ import {
 import { errorMessage, get, post } from "../lib/api.ts";
 import { useSession } from "../lib/session.tsx";
 import type { Me } from "../lib/types.ts";
-import { Logo } from "./Logo.tsx";
+import { Logo, Wordmark } from "./Logo.tsx";
 import { OTPInput, useShake } from "./ui.tsx";
 
 type Step = "setup" | "login" | "change_password" | "enroll_totp" | "totp";
@@ -119,7 +119,7 @@ export function SignIn({ pending }: { pending: Me | null }) {
 			<div className="auth-card">
 				<div className="auth-brand">
 					<Logo />
-					<span>airlock</span>
+					<Wordmark />
 				</div>
 				<h1>{titles[step]}</h1>
 				{error && (

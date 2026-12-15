@@ -163,3 +163,50 @@ func TestPendingEventsOutliveReadTimeoutAndEndOnShutdown(t *testing.T) {
 		t.Fatal("stream outlived Shutdown")
 	}
 }
+
+func TestAdminStatusStream(t *testing.T) {
+	srv := httptest.NewServer(HTTP{
+		Agent:     Tokens{"agent-token": {Subject: "agent"}},
+		AdminAuth: Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}},
+		Admin:     fakeAdmin{},
+		Server:    mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
+		Audit:     &audit.JSONL{Writer: io.Discard},
+	}.Handler())
+	defer srv.Close()
+
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/admin/status/stream", nil)
+	req.Header.Set("Authorization", "Bearer admin-token")
+	res, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("status stream: %d %q", res.StatusCode, res.Header.Get("Content-Type"))
+	}
+
+	lines, _ := scanEventLines(res.Body)
+	next := func() string {
+		t.Helper()
+		select {
+		case l, ok := <-lines:
+			if !ok {
+				t.Fatal("stream closed unexpectedly")
+			}
+			return l
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for status stream line")
+			return ""
+		}
+	}
+	if got := next(); !strings.HasPrefix(got, "retry: ") {
+		t.Fatalf("expected retry line, got %q", got)
+	}
+	_ = next() // blank separator
+	if got := next(); got != "event: status" {
+		t.Fatalf("expected event: status, got %q", got)
+	}
+	if got := next(); !strings.HasPrefix(got, "data: ") || !strings.Contains(got, `"upstreams"`) {
+		t.Fatalf("expected status JSON payload, got %q", got)
+	}
+}

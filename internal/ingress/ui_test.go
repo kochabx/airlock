@@ -84,8 +84,11 @@ func TestUIServesWithStrictHeaders(t *testing.T) {
 	paths := map[string]string{"/ui/": "text/html", "/ui/index.html": "text/html"}
 	for _, asset := range consoleBundle(t) {
 		kind := "javascript"
-		if strings.HasSuffix(asset, ".css") {
+		switch {
+		case strings.HasSuffix(asset, ".css"):
 			kind = "text/css"
+		case strings.HasSuffix(asset, ".svg"):
+			kind = "image/svg+xml"
 		}
 		paths["/ui/"+asset] = kind
 	}

@@ -68,6 +68,7 @@ func (h *HTTP) mountManagement(engine *gin.Engine) {
 		observe := engine.Group("/admin", guards(h.AdminAuth, planeObserve)...)
 		observe.GET("/snapshot", func(c *gin.Context) { writeJSON(c, http.StatusOK, h.Admin.Snapshot(c.Request.Context())) })
 		observe.GET("/status", h.adminStatus)
+		observe.GET("/status/stream", h.adminStatusStream())
 		if h.AuditSearch != nil {
 			observe.GET("/audit", h.searchAudit)
 		}

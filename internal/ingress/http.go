@@ -199,6 +199,9 @@ func (h *HTTP) writeAudit(ctx context.Context, event broker.AuditEvent) error {
 	if h.Audit == nil {
 		return nil
 	}
+	if event.ClientIP == "" {
+		event.ClientIP = broker.ClientIPFromContext(ctx)
+	}
 	return h.Audit.Write(ctx, event)
 }
 
@@ -244,7 +247,10 @@ func (h *HTTP) engine() *gin.Engine {
 	engine.Use(gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, recovered any) {
 		logger.Error("http handler panic", "path", c.FullPath(), "panic", recovered)
 		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
-	}), accessLog(logger))
+	}), accessLog(logger), func(c *gin.Context) {
+		c.Request = c.Request.WithContext(broker.WithClientIP(c.Request.Context(), c.ClientIP()))
+		c.Next()
+	})
 
 	engine.GET("/healthz", func(c *gin.Context) { c.Status(http.StatusOK) })
 	engine.GET("/readyz", func(c *gin.Context) {

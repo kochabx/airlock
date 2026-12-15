@@ -79,6 +79,7 @@ type Gateway struct {
 	// is not yet relayed; pendingWake (capacity 1) wakes relayPending.
 	pendingDirty atomic.Uint32
 	pendingWake  chan struct{}
+	statusCache  statusHealthCache
 
 	cfg          controlplane.Config
 	staticCfgPtr atomic.Pointer[controlplane.Config]

@@ -1,6 +1,9 @@
 package ingress
 
 import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
 	"net/http"
 	"strconv"
 	"strings"
@@ -130,6 +133,99 @@ func (h *HTTP) pendingEvents(hub *broker.PendingHub, authn broker.AuthN) gin.Han
 					b.WriteString("\n\n")
 				}
 				if b.Len() > 0 && !write(b.String()) {
+					return
+				}
+			}
+		}
+	}
+}
+
+const (
+	statusStreamTick     = 2 * time.Second
+	statusProbeCacheAge  = 15 * time.Second
+)
+
+// adminStatusStream pushes runtime status snapshots as Server-Sent Events
+// whenever the serialized status (health, circuit, runtime or stderr logs)
+// changes. Credentials are re-checked on every heartbeat.
+func (h *HTTP) adminStatusStream() gin.HandlerFunc {
+	streams := &eventStreams{}
+	return func(c *gin.Context) {
+		principal := c.MustGet(principalCtxKeyName).(broker.Principal)
+		if !streams.acquire(principal.Subject) {
+			problem(c, http.StatusTooManyRequests, "rate_limited", "too many open event streams")
+			return
+		}
+		defer streams.release(principal.Subject)
+
+		rc := http.NewResponseController(c.Writer)
+		write := func(s string) bool {
+			_ = rc.SetWriteDeadline(time.Now().Add(eventsWriteGrace))
+			if _, err := c.Writer.WriteString(s); err != nil {
+				return false
+			}
+			if rc.Flush() != nil {
+				return false
+			}
+			_ = rc.SetWriteDeadline(time.Time{})
+			return true
+		}
+		stillAllowed := func() bool {
+			p, err := h.resolvePrincipal(c.Request.Context(), c.Request, h.AdminAuth, planeObserve, planeRoles(planeObserve))
+			return err == nil && p.Subject == principal.Subject
+		}
+		readStatus := func(ctx context.Context) ([]byte, error) {
+			var v any
+			if cached, ok := h.Admin.(interface {
+				CachedStatus(context.Context, time.Duration) any
+			}); ok {
+				v = cached.CachedStatus(ctx, statusProbeCacheAge)
+			} else {
+				v = h.Admin.Status(ctx)
+			}
+			return json.Marshal(v)
+		}
+
+		c.Header("Content-Type", "text/event-stream")
+		c.Header("Cache-Control", "no-cache")
+		c.Header("X-Accel-Buffering", "no")
+		c.Status(http.StatusOK)
+		if !write("retry: " + strconv.FormatInt(eventsRetry.Milliseconds(), 10) + "\n\n") {
+			return
+		}
+
+		ctx := c.Request.Context()
+		var last []byte
+		if payload, err := readStatus(ctx); err == nil {
+			last = payload
+			if !write("event: status\ndata: " + string(payload) + "\n\n") {
+				return
+			}
+		}
+
+		tick := time.NewTicker(statusStreamTick)
+		defer tick.Stop()
+		heartbeat := time.NewTicker(eventsHeartbeat)
+		defer heartbeat.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-heartbeat.C:
+				if !stillAllowed() {
+					return
+				}
+				if !write(": ping\n\n") {
+					return
+				}
+			case <-tick.C:
+				payload, err := readStatus(ctx)
+				if err != nil || bytes.Equal(payload, last) {
+					continue
+				}
+				last = payload
+				if !write("event: status\ndata: " + string(payload) + "\n\n") {
 					return
 				}
 			}

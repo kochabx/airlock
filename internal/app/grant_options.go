@@ -83,6 +83,7 @@ func (gw *Gateway) userOptions() ingress.UserOptions {
 	roles := slices.Clone(broker.StaffRoles)
 	envs := append([]string{gw.cfg.Environment}, gw.rt().calls.assetEnvs...)
 	scopes := map[string][]string{}
+	roleScopes := map[string][]string{}
 	for _, b := range gw.rt().catalog.All(broker.KindTool) {
 		roles = append(roles, b.Roles...)
 		if r := b.Route; r != nil {
@@ -97,6 +98,13 @@ func (gw *Gateway) userOptions() ingress.UserOptions {
 			arg := cmp.Or(b.ScopeArg, b.Scope)
 			if val, ok := b.ParamLocks[arg].(string); ok {
 				scopes[b.Scope] = append(scopes[b.Scope], val)
+			}
+			if len(b.Roles) == 0 {
+				roleScopes["*"] = append(roleScopes["*"], b.Scope)
+			} else {
+				for _, r := range b.Roles {
+					roleScopes[r] = append(roleScopes[r], b.Scope)
+				}
 			}
 		}
 	}
@@ -117,10 +125,15 @@ func (gw *Gateway) userOptions() ingress.UserOptions {
 		}
 		cleanScopes[key] = cleaned
 	}
+	cleanRoleScopes := make(map[string][]string, len(roleScopes))
+	for role, keys := range roleScopes {
+		cleanRoleScopes[role] = unique(keys)
+	}
 	return ingress.UserOptions{
 		Roles:        unique(roles),
 		StaffRoles:   broker.StaffRoles,
 		Environments: unique(envs),
 		Scopes:       cleanScopes,
+		RoleScopes:   cleanRoleScopes,
 	}
 }

@@ -2471,6 +2471,21 @@ paths:
                 $ref: "#/components/schemas/GatewayStatus"
         "401":
           $ref: "#/components/responses/Unauthorized"
+  /admin/status/stream:
+    get:
+      tags:
+        - admin
+      operationId: statusStream
+      summary: Stream runtime state snapshots when status or stderr logs change (Server-Sent Events)
+      responses:
+        "200":
+          description: Event stream (open until the client disconnects)
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
   /admin/governance/egress:
     get:
       tags: [admin]

@@ -49,9 +49,31 @@ type Status struct {
 
 const statusProbeTimeout = 3 * time.Second
 
+type cachedUpstreamHealth struct {
+	healthy bool
+	err     string
+	detail  string
+}
+
+type statusHealthCache struct {
+	mu     sync.Mutex
+	at     time.Time
+	byName map[string]cachedUpstreamHealth
+}
+
 // Status probes every upstream in parallel. Probes never change pins, drift
 // marks or breaker state beyond what a normal ping does.
 func (gw *Gateway) Status(ctx context.Context) Status {
+	return gw.statusWithMaxAge(ctx, 0)
+}
+
+// CachedStatus returns runtime status, reusing health probe results when
+// they are newer than maxAge so streaming viewers do not flood upstreams with pings.
+func (gw *Gateway) CachedStatus(ctx context.Context, maxAge time.Duration) Status {
+	return gw.statusWithMaxAge(ctx, maxAge)
+}
+
+func (gw *Gateway) statusWithMaxAge(ctx context.Context, maxAge time.Duration) Status {
 	snapshot := gw.Plane.Current()
 	rt := snapshot.Value
 	out := Status{
@@ -74,6 +96,26 @@ func (gw *Gateway) Status(ctx context.Context) Status {
 	if gw.runner != nil {
 		runnerStates, _ = gw.runner.Status(ctx)
 	}
+	needProbe := maxAge <= 0
+	var cached map[string]cachedUpstreamHealth
+	if !needProbe {
+		gw.statusCache.mu.Lock()
+		if len(gw.statusCache.byName) == 0 || time.Since(gw.statusCache.at) >= maxAge {
+			needProbe = true
+		} else {
+			for _, name := range names {
+				if _, ok := gw.statusCache.byName[name]; !ok {
+					needProbe = true
+					break
+				}
+			}
+		}
+		if !needProbe {
+			cached = maps.Clone(gw.statusCache.byName)
+		}
+		gw.statusCache.mu.Unlock()
+	}
+
 	var wg sync.WaitGroup
 	for i, name := range names {
 		source := rt.downstreams[name]
@@ -118,6 +160,13 @@ func (gw *Gateway) Status(ctx context.Context) Status {
 				out.Upstreams[i].Runtime = &st
 			}
 		}
+		if !needProbe {
+			h := cached[name]
+			out.Upstreams[i].Healthy = h.healthy
+			out.Upstreams[i].Error = h.err
+			out.Upstreams[i].Detail = h.detail
+			continue
+		}
 		wg.Go(func() {
 			if source.Settings.Transport == broker.TransportStdio && gw.runner != nil {
 				if st, ok := runnerStates[name]; ok && st.Phase != "" && st.Phase != "ready" {
@@ -140,6 +189,16 @@ func (gw *Gateway) Status(ctx context.Context) Status {
 		})
 	}
 	wg.Wait()
+	if needProbe {
+		next := make(map[string]cachedUpstreamHealth, len(out.Upstreams))
+		for _, u := range out.Upstreams {
+			next[u.Name] = cachedUpstreamHealth{healthy: u.Healthy, err: u.Error, detail: u.Detail}
+		}
+		gw.statusCache.mu.Lock()
+		gw.statusCache.byName = next
+		gw.statusCache.at = time.Now()
+		gw.statusCache.mu.Unlock()
+	}
 	return out
 }
 

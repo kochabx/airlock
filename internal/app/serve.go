@@ -518,6 +518,10 @@ func AuditSearcher(store *auditstore.Store, file string) func(context.Context, i
 
 func (a adminAPI) Status(ctx context.Context) any { return a.gw.Status(ctx) }
 
+func (a adminAPI) CachedStatus(ctx context.Context, maxAge time.Duration) any {
+	return a.gw.CachedStatus(ctx, maxAge)
+}
+
 func (a adminAPI) ResumeUpstream(ctx context.Context, server string) error {
 	return a.gw.ResumeUpstream(ctx, server)
 }

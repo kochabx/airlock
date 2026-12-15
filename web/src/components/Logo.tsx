@@ -1,10 +1,38 @@
 export function Logo() {
 	return (
 		<div className="logo" aria-hidden="true">
-			<svg viewBox="0 0 24 24" aria-hidden="true">
-				<path d="M12 2.5 4 5.5v6.2c0 4.7 3.3 8.6 8 9.8 4.7-1.2 8-5.1 8-9.8V5.5l-8-3Z" />
-				<path className="logo-check" d="m8.5 12 2.5 2.5 4.5-5" />
+			<svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
+				<path
+					className="logo-door-left"
+					d="M6 7h7v5h-2v8h2v5H6V7Z"
+					fill="currentColor"
+				/>
+				<path
+					className="logo-door-right"
+					d="M26 7h-7v5h2v8h-2v5h7V7Z"
+					fill="currentColor"
+				/>
+				<line
+					className="logo-seal"
+					x1="16"
+					y1="6"
+					x2="16"
+					y2="26"
+					stroke="#10b981"
+					strokeWidth="2"
+					strokeLinecap="round"
+				/>
+				<circle className="logo-core" cx="16" cy="16" r="2.2" fill="#10b981" />
 			</svg>
 		</div>
+	);
+}
+
+export function Wordmark() {
+	return (
+		<span className="brand-name">
+			<span className="brand-air">AIR</span>
+			<span className="brand-lock">LOCK</span>
+		</span>
 	);
 }

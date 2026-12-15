@@ -1,10 +1,10 @@
 import { SegmentedSwitch } from "../../components/SegmentedSwitch.tsx";
 import type { Editing, Kind } from "./types.ts";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useFeedback } from "../../components/feedback.tsx";
 import { Choices, Tooltip } from "../../components/ui.tsx";
 import { api, post } from "../../lib/api.ts";
-import { coreStaffRoles, staffRoleMeta } from "../../lib/format.ts";
+import { coreStaffRoles, list, staffRoleMeta } from "../../lib/format.ts";
 import { useBusy } from "../../lib/hooks.ts";
 
 export function UserEditor({
@@ -28,13 +28,20 @@ export function UserEditor({
 	// "*" means no limit, the same as selecting nothing, so it is not a choice.
 	const initial = (field: "roles" | "environments") =>
 		(user?.[field] ?? []).filter((v) => v !== "*");
-	const initialScopes = (): Record<string, string[]> => {
-		const out: Record<string, string[]> = {};
+	const nextRowId = useRef(1);
+	const initialScopeRows = () => {
+		const rows: { id: number; key: string; value: string }[] = [];
 		for (const [k, vals] of Object.entries(user?.scopes ?? {})) {
-			const clean = vals.filter((v) => v !== "*");
-			if (clean.length) out[k] = clean;
+			const clean = vals.filter((v) => v && v !== "*");
+			if (clean.length) {
+				rows.push({
+					id: nextRowId.current++,
+					key: k,
+					value: clean.join(", "),
+				});
+			}
 		}
-		return out;
+		return rows;
 	};
 	const [username, setUsername] = useState(user?.username ?? "");
 	const [tenant, setTenant] = useState(user?.tenant ?? "");
@@ -42,8 +49,7 @@ export function UserEditor({
 	const [disabled, setDisabled] = useState(Boolean(user?.disabled));
 	const [roles, setRoles] = useState(initial("roles"));
 	const [environments, setEnvironments] = useState(initial("environments"));
-	const [scopes, setScopes] = useState<Record<string, string[]>>(initialScopes);
-	const [scopeDrafts, setScopeDrafts] = useState<Record<string, string>>({});
+	const [scopeRows, setScopeRows] = useState(initialScopeRows);
 	const available = (field: "roles" | "environments", picked: string[]) => [
 		...new Set([...(options[field] ?? []), ...picked]),
 	];
@@ -57,10 +63,11 @@ export function UserEditor({
 	const noRoles = service && toolChoices.length === 0;
 	const hasApprover = roles.includes("approver");
 	const permsLocked = oidc || self;
-	const scopeKeys = [
+	const relevantScopeKeys = [
 		...new Set([
-			...Object.keys(options.scopes ?? {}),
-			...Object.keys(scopes),
+			...(options.roleScopes?.["*"] ?? []),
+			...selectedTool.flatMap((r) => options.roleScopes?.[r] ?? []),
+			...scopeRows.map((r) => r.key.trim()).filter(Boolean),
 		]),
 	].sort();
 	const envChoices = available("environments", environments);
@@ -68,19 +75,28 @@ export function UserEditor({
 		service ||
 		selectedTool.length > 0 ||
 		environments.length > 0 ||
-		Object.values(scopes).some((v) => v.length > 0);
+		scopeRows.length > 0;
 	const showEnvironments =
 		showScope && (envChoices.length > 1 || environments.length > 0);
-	const showScopes = showScope && scopeKeys.length > 0;
 
-	const addScopeValue = (key: string) => {
-		const val = (scopeDrafts[key] ?? "").trim();
-		if (!val || permsLocked) return;
-		const cur = scopes[key] ?? [];
-		if (!cur.includes(val)) {
-			setScopes({ ...scopes, [key]: [...cur, val] });
-		}
-		setScopeDrafts({ ...scopeDrafts, [key]: "" });
+	const addScopeRow = () => {
+		const used = new Set(scopeRows.map((r) => r.key.trim()));
+		const nextKey = relevantScopeKeys.find((k) => !used.has(k)) ?? "";
+		setScopeRows((prev) => [
+			...prev,
+			{ id: nextRowId.current++, key: nextKey, value: "" },
+		]);
+	};
+	const updateScopeRow = (
+		id: number,
+		patch: Partial<{ key: string; value: string }>,
+	) => {
+		setScopeRows((prev) =>
+			prev.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+		);
+	};
+	const removeScopeRow = (id: number) => {
+		setScopeRows((prev) => prev.filter((r) => r.id !== id));
 	};
 
 	const toggleStaff = (role: string, checked: boolean) => {
@@ -102,8 +118,21 @@ export function UserEditor({
 				if (service && !roles.length)
 					throw new Error("服务账户至少选择一个工具角色");
 				const cleanScopes: Record<string, string[]> = {};
-				for (const [k, vals] of Object.entries(scopes)) {
-					if (vals.length) cleanScopes[k] = vals;
+				for (const row of scopeRows) {
+					const key = row.key.trim();
+					const vals = list(row.value);
+					if (!key && vals.length === 0) continue;
+					if (!key) throw new Error("请填写作用域维度名");
+					if (!/^[a-z][a-z0-9_-]{0,63}$/.test(key) || key === "upstream") {
+						throw new Error(
+							"作用域维度名只能包含小写字母、数字、_、-，且不能为 upstream",
+						);
+					}
+					if (vals.length > 0) {
+						cleanScopes[key] = [
+							...new Set([...(cleanScopes[key] ?? []), ...vals]),
+						];
+					}
 				}
 				const body = {
 					kind,
@@ -282,62 +311,72 @@ export function UserEditor({
 								/>
 							</div>
 						)}
-						{showScopes &&
-							scopeKeys.map((key) => {
-								const selected = scopes[key] ?? [];
-								const opts = [
-									...new Set([
-										...(options.scopes?.[key] ?? []),
-										...selected,
-									]),
-								];
-								const draft = scopeDrafts[key] ?? "";
-								return (
-									<div key={key} className="field choice-field">
-										作用域：{key}（不选即不限）{" "}
-										{opts.length > 0 && (
-											<Choices
-												label={key}
-												options={opts}
-												selected={selected}
-												onChange={(next) =>
-													setScopes({ ...scopes, [key]: next })
-												}
+						{(relevantScopeKeys.length > 0 || scopeRows.length > 0) && (
+							<div className="field choice-field">
+								作用域限制（不选即不限）
+								<datalist id="user-scope-keys">
+									{relevantScopeKeys.map((k) => (
+										<option key={k} value={k} />
+									))}
+								</datalist>
+								{scopeRows.map((row) => {
+									const key = row.key.trim();
+									const suggestions = key ? (options.scopes?.[key] ?? []) : [];
+									const listId = `user-scope-vals-${row.id}`;
+									return (
+										<div key={row.id} className="inline-row scope-row">
+											<input
+												className="scope-key"
+												list="user-scope-keys"
+												maxLength={64}
+												placeholder="维度（如 namespace / database）"
+												value={row.key}
 												disabled={permsLocked}
+												onChange={(e) =>
+													updateScopeRow(row.id, { key: e.target.value })
+												}
 											/>
-										)}
-										{!permsLocked && (
-											<div className="inline-add">
-												<input
-													maxLength={63}
-													placeholder={`输入 ${key} 名称后回车或点添加`}
-													value={draft}
-													onChange={(e) =>
-														setScopeDrafts({
-															...scopeDrafts,
-															[key]: e.target.value,
-														})
-													}
-													onKeyDown={(e) => {
-														if (e.key === "Enter") {
-															e.preventDefault();
-															addScopeValue(key);
-														}
-													}}
-												/>
+											<input
+												list={suggestions.length ? listId : undefined}
+												placeholder="允许的值，逗号分隔（如 orders, payments）"
+												value={row.value}
+												disabled={permsLocked}
+												onChange={(e) =>
+													updateScopeRow(row.id, { value: e.target.value })
+												}
+											/>
+											{suggestions.length > 0 && (
+												<datalist id={listId}>
+													{suggestions.map((v) => (
+														<option key={v} value={v} />
+													))}
+												</datalist>
+											)}
+											{!permsLocked && (
 												<button
 													type="button"
-													className="secondary"
-													disabled={!draft.trim()}
-													onClick={() => addScopeValue(key)}
+													className="danger-outline small"
+													onClick={() => removeScopeRow(row.id)}
 												>
-													添加
+													删除
 												</button>
-											</div>
-										)}
+											)}
+										</div>
+									);
+								})}
+								{!permsLocked && (
+									<div className="actions">
+										<button
+											type="button"
+											className="secondary"
+											onClick={addScopeRow}
+										>
+											+ 添加作用域
+										</button>
 									</div>
-								);
-							})}
+								)}
+							</div>
+						)}
 					</>
 				) : (
 					<p className="dim choice-field">

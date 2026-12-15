@@ -346,6 +346,16 @@ function UpstreamForm({
 				fail(new Error(`写规则「${r.name}」必须填写影响说明（impact）`));
 				return;
 			}
+			const scopeVal = r.scope?.trim() ?? "";
+			if (scopeVal && !/^[a-z][a-z0-9_-]{0,63}$/.test(scopeVal)) {
+				setTab("rules");
+				fail(
+					new Error(
+						`规则「${r.name}」的 scope 只能包含小写字母、数字、_、-，且以字母开头`,
+					),
+				);
+				return;
+			}
 		}
 		const secretsMap: Record<string, string> = {};
 		const secretDeletes: string[] = [];
@@ -430,10 +440,16 @@ function UpstreamForm({
 		void guard(async () => {
 			try {
 				const upstream = buildUpstreamConfig(submitDraft);
-				const rules = draft.rules.map((r) => ({
-					...r,
-					upstream: upstreamName,
-				}));
+				const rules = draft.rules.map((r) => {
+					const scope = r.scope?.trim() || undefined;
+					const scopeArg = scope ? r.scopeArg?.trim() || undefined : undefined;
+					return {
+						...r,
+						upstream: upstreamName,
+						scope,
+						scopeArg,
+					};
+				});
 				let saved: DynamicUpstream | true | null;
 				if (editing) {
 					const hasUpdates =
@@ -1149,6 +1165,40 @@ function UpstreamForm({
 													}
 												/>
 											</label>
+										)}
+										{r.access !== "deny" && (
+											<div className="form-pair">
+												<label className="field">
+													作用域维度 (scope，可选)
+													<input
+														maxLength={64}
+														placeholder="留空即不限，如 namespace / database"
+														value={r.scope ?? ""}
+														onChange={(e) => {
+															const nextScope = e.target.value;
+															updateRule(idx, {
+																scope: nextScope,
+																scopeArg: nextScope.trim()
+																	? r.scopeArg
+																	: undefined,
+															});
+														}}
+													/>
+												</label>
+												{Boolean(r.scope?.trim()) && (
+													<label className="field">
+														参数名 (scopeArg，可选)
+														<input
+															maxLength={64}
+															placeholder="默认同 scope，如 dbname"
+															value={r.scopeArg ?? ""}
+															onChange={(e) =>
+																updateRule(idx, { scopeArg: e.target.value })
+															}
+														/>
+													</label>
+												)}
+											</div>
 										)}
 										{upstreamTools.length > 0 && r.match.length > 0 && (
 											<div className="rule-chips">

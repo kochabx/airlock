@@ -18,25 +18,13 @@ func Migrate(ctx context.Context, db *sqldb.DB) error {
 }
 
 var migrations = []sqldb.Migration{
-	{Version: 1, Statements: v1},
-	{Version: 2, Statements: v2, Postgres: v2Postgres},
-	{Version: 3, Statements: v3},
-	{Version: 4, Statements: v4},
-	{Version: 5, Statements: v5},
-	{Version: 6, Statements: v6},
+	{Version: 1, Statements: v1, Postgres: v1Postgres},
 }
 
-// v2 adds the indexes expiry sweeps and plan listings filter on.
-var v2 = []string{
-	`CREATE INDEX airlock_oauth_families_expires ON airlock_oauth_families (expires_unix)`,
-	`CREATE INDEX airlock_oauth_refresh_expires ON airlock_oauth_refresh (expires_unix)`,
-	`CREATE INDEX airlock_plans_state_expires ON airlock_plans (state, expires_unix)`,
-}
-
-// v2Postgres gives airlock_audit a primary key, which PostgreSQL logical
+// v1Postgres gives airlock_audit a primary key, which PostgreSQL logical
 // replication needs to publish deletes (retention). SQLite tables already
 // have a rowid.
-var v2Postgres = []string{
+var v1Postgres = []string{
 	`ALTER TABLE airlock_audit ADD COLUMN id BIGSERIAL PRIMARY KEY`,
 }
 
@@ -58,6 +46,7 @@ var v1 = []string{
 	)`,
 	`CREATE INDEX airlock_plans_expires ON airlock_plans (expires_unix)`,
 	`CREATE INDEX airlock_plans_state_owner ON airlock_plans (state, owner, created_unix)`,
+	`CREATE INDEX airlock_plans_state_expires ON airlock_plans (state, expires_unix)`,
 	`CREATE INDEX airlock_plans_created ON airlock_plans (created_unix)`,
 
 	`CREATE TABLE airlock_grants (
@@ -181,6 +170,7 @@ var v1 = []string{
 	)`,
 	`CREATE INDEX airlock_oauth_families_subject ON airlock_oauth_families (subject, created_unix)`,
 	`CREATE INDEX airlock_oauth_families_client ON airlock_oauth_families (client_id)`,
+	`CREATE INDEX airlock_oauth_families_expires ON airlock_oauth_families (expires_unix)`,
 	`CREATE TABLE airlock_oauth_refresh (
 		hash TEXT PRIMARY KEY,
 		family TEXT NOT NULL,
@@ -188,109 +178,89 @@ var v1 = []string{
 		expires_unix BIGINT NOT NULL
 	)`,
 	`CREATE INDEX airlock_oauth_refresh_family ON airlock_oauth_refresh (family)`,
-}
+	`CREATE INDEX airlock_oauth_refresh_expires ON airlock_oauth_refresh (expires_unix)`,
 
-var v3 = []string{
 	`CREATE TABLE airlock_upstreams (
-    name TEXT PRIMARY KEY,
-    enabled BIGINT NOT NULL,
-    version BIGINT NOT NULL,
-    image_digest TEXT NOT NULL DEFAULT '',
-    upstream_json TEXT NOT NULL,
-    rules_json TEXT NOT NULL,
-    created_by TEXT NOT NULL,
-    updated_by TEXT NOT NULL,
-    created_unix BIGINT NOT NULL,
-    updated_unix BIGINT NOT NULL
-)`,
-	`CREATE TABLE airlock_upstream_secrets (
-    name TEXT PRIMARY KEY,
-    ciphertext TEXT NOT NULL,
-    secret_keys TEXT NOT NULL DEFAULT '[]',
-    version BIGINT NOT NULL,
-    updated_by TEXT NOT NULL,
-    updated_unix BIGINT NOT NULL
-)`,
-	`CREATE TABLE airlock_upstream_history (
-    name TEXT NOT NULL,
-    version BIGINT NOT NULL,
-    image_digest TEXT NOT NULL DEFAULT '',
-    upstream_json TEXT NOT NULL,
-    rules_json TEXT NOT NULL,
-    updated_by TEXT NOT NULL,
-    updated_unix BIGINT NOT NULL,
-    PRIMARY KEY (name, version)
-)`,
-	`INSERT INTO airlock_revisions (name, revision) VALUES ('upstreams', 1)`,
-}
-
-var v4 = []string{
-	`CREATE TABLE airlock_settings (
-    key TEXT PRIMARY KEY,
-    value_json TEXT NOT NULL,
-    version BIGINT NOT NULL,
-    updated_by TEXT NOT NULL,
-    updated_unix BIGINT NOT NULL
-)`,
-	`CREATE TABLE airlock_assets (
-    name TEXT PRIMARY KEY,
-    environment TEXT NOT NULL,
-    owner_team TEXT NOT NULL DEFAULT '',
-    criticality TEXT NOT NULL DEFAULT '',
-    labels_json TEXT NOT NULL DEFAULT '{}',
-    updated_by TEXT NOT NULL,
-    updated_unix BIGINT NOT NULL
-)`,
-	`CREATE TABLE airlock_llm_routes (
-    name TEXT PRIMARY KEY,
-    route_json TEXT NOT NULL,
-    updated_by TEXT NOT NULL,
-    updated_unix BIGINT NOT NULL
-)`,
-	`CREATE TABLE airlock_a2a_agents (
-    name TEXT PRIMARY KEY,
-    agent_json TEXT NOT NULL,
-    updated_by TEXT NOT NULL,
-    updated_unix BIGINT NOT NULL
-)`,
-	`CREATE TABLE airlock_composites (
-    name TEXT PRIMARY KEY,
-    composite_json TEXT NOT NULL,
-    updated_by TEXT NOT NULL,
-    updated_unix BIGINT NOT NULL
-)`,
-	`CREATE TABLE airlock_custom_policies (
-    name TEXT PRIMARY KEY,
-    rego TEXT NOT NULL,
-    test_rego TEXT NOT NULL DEFAULT '',
-    mode TEXT NOT NULL DEFAULT 'enforce',
-    enabled BIGINT NOT NULL,
-    version BIGINT NOT NULL,
-    updated_by TEXT NOT NULL,
-    updated_unix BIGINT NOT NULL
-)`,
-	`INSERT INTO airlock_revisions (name, revision) VALUES ('governance', 1)`,
-}
-
-// Existing records retain their versions. All subsequent writes use the
-// governance revision as the row version so a deleted version is never reused.
-var v5 = []string{
-	`ALTER TABLE airlock_assets ADD COLUMN version BIGINT NOT NULL DEFAULT 1`,
-	`ALTER TABLE airlock_llm_routes ADD COLUMN version BIGINT NOT NULL DEFAULT 1`,
-	`ALTER TABLE airlock_a2a_agents ADD COLUMN version BIGINT NOT NULL DEFAULT 1`,
-	`ALTER TABLE airlock_composites ADD COLUMN version BIGINT NOT NULL DEFAULT 1`,
-}
-
-// Prune existing upstream configuration history to at most 3 newest versions per upstream.
-var v6 = []string{
-	`DELETE FROM airlock_upstream_history
-	WHERE version NOT IN (
-		SELECT h2.version
-		FROM airlock_upstream_history h2
-		WHERE h2.name = airlock_upstream_history.name
-		ORDER BY h2.version DESC
-		LIMIT 3
+		name TEXT PRIMARY KEY,
+		enabled BIGINT NOT NULL,
+		version BIGINT NOT NULL,
+		image_digest TEXT NOT NULL DEFAULT '',
+		upstream_json TEXT NOT NULL,
+		rules_json TEXT NOT NULL,
+		created_by TEXT NOT NULL,
+		updated_by TEXT NOT NULL,
+		created_unix BIGINT NOT NULL,
+		updated_unix BIGINT NOT NULL
 	)`,
+	`CREATE TABLE airlock_upstream_secrets (
+		name TEXT PRIMARY KEY,
+		ciphertext TEXT NOT NULL,
+		secret_keys TEXT NOT NULL DEFAULT '[]',
+		version BIGINT NOT NULL,
+		updated_by TEXT NOT NULL,
+		updated_unix BIGINT NOT NULL
+	)`,
+	`CREATE TABLE airlock_upstream_history (
+		name TEXT NOT NULL,
+		version BIGINT NOT NULL,
+		image_digest TEXT NOT NULL DEFAULT '',
+		upstream_json TEXT NOT NULL,
+		rules_json TEXT NOT NULL,
+		updated_by TEXT NOT NULL,
+		updated_unix BIGINT NOT NULL,
+		PRIMARY KEY (name, version)
+	)`,
+	`INSERT INTO airlock_revisions (name, revision) VALUES ('upstreams', 1)`,
+
+	`CREATE TABLE airlock_settings (
+		key TEXT PRIMARY KEY,
+		value_json TEXT NOT NULL,
+		version BIGINT NOT NULL,
+		updated_by TEXT NOT NULL,
+		updated_unix BIGINT NOT NULL
+	)`,
+	`CREATE TABLE airlock_assets (
+		name TEXT PRIMARY KEY,
+		environment TEXT NOT NULL,
+		owner_team TEXT NOT NULL DEFAULT '',
+		criticality TEXT NOT NULL DEFAULT '',
+		labels_json TEXT NOT NULL DEFAULT '{}',
+		version BIGINT NOT NULL DEFAULT 1,
+		updated_by TEXT NOT NULL,
+		updated_unix BIGINT NOT NULL
+	)`,
+	`CREATE TABLE airlock_llm_routes (
+		name TEXT PRIMARY KEY,
+		route_json TEXT NOT NULL,
+		version BIGINT NOT NULL DEFAULT 1,
+		updated_by TEXT NOT NULL,
+		updated_unix BIGINT NOT NULL
+	)`,
+	`CREATE TABLE airlock_a2a_agents (
+		name TEXT PRIMARY KEY,
+		agent_json TEXT NOT NULL,
+		version BIGINT NOT NULL DEFAULT 1,
+		updated_by TEXT NOT NULL,
+		updated_unix BIGINT NOT NULL
+	)`,
+	`CREATE TABLE airlock_composites (
+		name TEXT PRIMARY KEY,
+		composite_json TEXT NOT NULL,
+		version BIGINT NOT NULL DEFAULT 1,
+		updated_by TEXT NOT NULL,
+		updated_unix BIGINT NOT NULL
+	)`,
+	`CREATE TABLE airlock_custom_policies (
+		name TEXT PRIMARY KEY,
+		rego TEXT NOT NULL,
+		test_rego TEXT NOT NULL DEFAULT '',
+		mode TEXT NOT NULL DEFAULT 'enforce',
+		enabled BIGINT NOT NULL,
+		version BIGINT NOT NULL,
+		updated_by TEXT NOT NULL,
+		updated_unix BIGINT NOT NULL
+	)`,
+	`INSERT INTO airlock_revisions (name, revision) VALUES ('governance', 1)`,
 }
 
 // ReadRevision returns the monotonic revision counter for a named module.

@@ -76,6 +76,7 @@ func (a *UIAuth) audit(ctx context.Context, user, step string, decision broker.D
 	err := a.Audit.Write(ctx, broker.AuditEvent{
 		Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: user, Agent: "console",
 		Tool: "console_" + step, Decision: string(decision), Result: result,
+		ClientIP: broker.ClientIPFromContext(ctx),
 	})
 	if err != nil {
 		a.logger().Error("console sign-in audit failed", "error", err)

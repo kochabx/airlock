@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Logo } from "../components/Logo.tsx";
+import { Logo, Wordmark } from "../components/Logo.tsx";
 import { errorMessage, get, post } from "../lib/api.ts";
 import { parseAuthorize, safeRedirect, type Consent } from "../lib/oauth.ts";
 import { replaceHash } from "../lib/router.ts";
@@ -67,7 +67,7 @@ export function OAuthConsent() {
 			<div className="auth-card wide">
 				<div className="auth-brand">
 					<Logo />
-					airlock
+					<Wordmark />
 				</div>
 				<h1>授权 MCP 客户端</h1>
 				{error && <p className="auth-error">{error}</p>}

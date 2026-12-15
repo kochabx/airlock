@@ -1,13 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
-import {
-	Badge,
-	EmptyRow,
-	PageHead,
-	Select,
-	SkeletonRows,
-	Tooltip,
-} from "../components/ui.tsx";
+import { Badge, EmptyRow, PageHead, Select, SkeletonRows, Tags, Tooltip } from "../components/ui.tsx";
 import { get, peek } from "../lib/api.ts";
 import { byNewest, fmtTime, isIntent, label } from "../lib/format.ts";
 import { useLatest } from "../lib/hooks.ts";
@@ -29,17 +22,6 @@ type Field = (typeof fields)[number][0];
 // (the call only created a plan). They are shown apart from real results.
 const preLabels: Record<string, string> = { planned: "已提交审批" };
 const isPreRecord = (result = "") => isIntent(result) || result in preLabels;
-
-const isKnownOutcome = (value = "") =>
-	Boolean(label(value) || isPreRecord(value));
-
-function resolveOutcome(e: AuditEvent): string | undefined {
-	if (e.result && !isKnownOutcome(e.result)) {
-		if (e.reason && isKnownOutcome(e.reason)) return e.reason;
-		return undefined;
-	}
-	return e.result;
-}
 
 function Result({ result }: { result?: string }) {
 	if (!result) return <span className="dim">—</span>;
@@ -75,7 +57,7 @@ const fmtMS = (ms?: number) =>
 	!ms ? "—" : ms >= 1000 ? (ms / 1000).toFixed(2) + " s" : ms + " ms";
 
 export function Audit() {
-	const { guard } = useFeedback();
+	const { guard, copy } = useFeedback();
 	const [query, setQuery] = useState<Record<Field, string>>({
 		traceId: "",
 		tool: "",
@@ -134,7 +116,7 @@ export function Audit() {
 	}, []);
 
 	const shown = (events ?? []).filter(
-		(e) => !hidePre || !isPreRecord(resolveOutcome(e)),
+		(e) => !hidePre || !isPreRecord(e.result),
 	);
 	const rowKeys = new Map<AuditEvent, string>();
 	const seenKeys = new Map<string, number>();
@@ -256,7 +238,7 @@ export function Audit() {
 									)}
 								</td>
 								<td>
-									<Result result={resolveOutcome(e)} />
+									<Result result={e.result} />
 								</td>
 								<td className="mono">
 									{e.downstream_ms ? (
@@ -289,9 +271,198 @@ export function Audit() {
 					</tbody>
 				</table>
 			</div>
-			{selected && (
-				<pre className="code card">{JSON.stringify(selected, null, 2)}</pre>
-			)}
+			{selected && <AuditDetail event={selected} onClose={() => setSelected(null)} onCopy={(text) => void copy(text)} />}
 		</section>
+	);
+}
+
+function compactEvent(e: AuditEvent): Record<string, unknown> {
+	const out: Record<string, unknown> = {};
+	for (const [k, v] of Object.entries(e)) {
+		if (v === undefined || v === null || v === "" || v === 0 || v === false) continue;
+		if (Array.isArray(v) && v.length === 0) continue;
+		if (typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 0) continue;
+		out[k] = v;
+	}
+	return out;
+}
+
+function AuditDetail({
+	event: e,
+	onClose,
+	onCopy,
+}: {
+	event: AuditEvent;
+	onClose: () => void;
+	onCopy: (text: string) => void;
+}) {
+	const compact = compactEvent(e);
+	const rawJSON = JSON.stringify(compact, null, 2);
+	const scopeTags = Object.entries(e.scopes ?? {}).flatMap(([k, vs]) =>
+		vs.map((v) => `${k}:${v}`),
+	);
+	const outcome = e.result;
+	return (
+		<div className="card">
+			<div className="card-head">
+				<h2>事件详情</h2>
+				<span className="toolbar">
+					<button type="button" className="secondary" onClick={() => onCopy(rawJSON)}>
+						复制 JSON
+					</button>
+					<button type="button" className="ghost" onClick={onClose}>
+						关闭
+					</button>
+				</span>
+			</div>
+			<dl className="kv">
+				<div>
+					<dt>时间</dt>
+					<dd className="mono">{fmtTime(e.time)}</dd>
+				</div>
+				{e.trace_id && (
+					<div>
+						<dt>Trace ID</dt>
+						<dd className="mono">{e.trace_id}</dd>
+					</div>
+				)}
+				{e.principal && (
+					<div>
+						<dt>主体</dt>
+						<dd>{e.principal}</dd>
+					</div>
+				)}
+				{e.agent && (
+					<div>
+						<dt>代理</dt>
+						<dd>{e.agent}</dd>
+					</div>
+				)}
+				{e.tool && (
+					<div>
+						<dt>工具 / 动作</dt>
+						<dd className="mono">{e.tool}</dd>
+					</div>
+				)}
+				{e.decision && (
+					<div>
+						<dt>决策</dt>
+						<dd>
+							<Badge value={e.decision} />
+						</dd>
+					</div>
+				)}
+				{outcome && (
+					<div>
+						<dt>结果</dt>
+						<dd>
+							<Result result={outcome} />
+						</dd>
+					</div>
+				)}
+				{e.reason && (
+					<div>
+						<dt>原因</dt>
+						<dd className="mono">{e.reason}</dd>
+					</div>
+				)}
+				{e.environment && (
+					<div>
+						<dt>环境</dt>
+						<dd>{e.environment}</dd>
+					</div>
+				)}
+				{e.tenant && (
+					<div>
+						<dt>租户</dt>
+						<dd>{e.tenant}</dd>
+					</div>
+				)}
+				{e.upstream && (
+					<div>
+						<dt>上游</dt>
+						<dd className="mono">{e.upstream}</dd>
+					</div>
+				)}
+				{scopeTags.length > 0 && (
+					<div>
+						<dt>作用域</dt>
+						<dd>
+							<Tags values={scopeTags} />
+						</dd>
+					</div>
+				)}
+				{e.client_ip && (
+					<div>
+						<dt>来源 IP</dt>
+						<dd className="mono">{e.client_ip}</dd>
+					</div>
+				)}
+				{e.plan_id && (
+					<div>
+						<dt>计划 ID</dt>
+						<dd className="mono">{e.plan_id}</dd>
+					</div>
+				)}
+				{e.execution_id && (
+					<div>
+						<dt>执行 ID</dt>
+						<dd className="mono">{e.execution_id}</dd>
+					</div>
+				)}
+				{e.approved && (
+					<div>
+						<dt>已审批</dt>
+						<dd>是</dd>
+					</div>
+				)}
+				{e.jit_grant && (
+					<div>
+						<dt>JIT 窗口</dt>
+						<dd className="mono">{e.jit_grant}</dd>
+					</div>
+				)}
+				{e.policy_version && (
+					<div>
+						<dt>策略版本</dt>
+						<dd className="mono">{e.policy_version}</dd>
+					</div>
+				)}
+				{Boolean(e.argument_count) && (
+					<div>
+						<dt>参数数</dt>
+						<dd className="mono">{e.argument_count}</dd>
+					</div>
+				)}
+				{Boolean(e.downstream_ms) && (
+					<div>
+						<dt>耗时</dt>
+						<dd className="mono">{fmtMS(e.downstream_ms)}</dd>
+					</div>
+				)}
+				{Boolean(e.estimated_tokens) && (
+					<div>
+						<dt>估算 Token</dt>
+						<dd className="mono">{e.estimated_tokens?.toLocaleString()}</dd>
+					</div>
+				)}
+				{e.injection && e.injection.length > 0 && (
+					<div>
+						<dt>注入信号</dt>
+						<dd>
+							<Tags values={e.injection} />
+						</dd>
+					</div>
+				)}
+			</dl>
+			<details style={{ marginTop: "12px" }}>
+				<summary className="dim" style={{ cursor: "pointer", fontSize: "12.5px" }}>
+					原始 JSON
+				</summary>
+				<pre className="code" style={{ marginTop: "8px" }}>
+					{rawJSON}
+				</pre>
+			</details>
+		</div>
 	);
 }

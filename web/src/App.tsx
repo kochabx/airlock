@@ -2,6 +2,7 @@ import {
 	Suspense,
 	useCallback,
 	useEffect,
+	useLayoutEffect,
 	useRef,
 	useState,
 	type ReactNode,
@@ -9,7 +10,7 @@ import {
 import { SignIn } from "./components/Auth.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import { GatewayCard } from "./components/GatewayCard.tsx";
-import { Logo } from "./components/Logo.tsx";
+import { Logo, Wordmark } from "./components/Logo.tsx";
 import { ApprovalsSwitch, ToolsSwitch } from "./components/Switches.tsx";
 import { Icon, icons, Tooltip } from "./components/ui.tsx";
 import { UserMenu } from "./components/UserMenu.tsx";
@@ -221,6 +222,49 @@ function Console() {
 
 	const navTab: Tab =
 		tab === "grants" ? "approvals" : tab === "exports" ? "registry" : tab;
+	const navRef = useRef<HTMLElement>(null);
+	const navMountedRef = useRef(false);
+	const [navIndicator, setNavIndicator] = useState<{
+		left: number;
+		top: number;
+		width: number;
+		height: number;
+	} | null>(null);
+	const [navAnimate, setNavAnimate] = useState(false);
+
+	const measureNav = useCallback(() => {
+		const nav = navRef.current;
+		if (!nav) return;
+		const active = nav.querySelector<HTMLButtonElement>("button.active");
+		if (!active || active.offsetWidth === 0 || active.offsetHeight === 0) {
+			setNavIndicator(null);
+			return;
+		}
+		setNavIndicator({
+			left: active.offsetLeft,
+			top: active.offsetTop,
+			width: active.offsetWidth,
+			height: active.offsetHeight,
+		});
+	}, []);
+
+	useLayoutEffect(() => {
+		measureNav();
+		if (navMountedRef.current) {
+			setNavAnimate(true);
+		} else {
+			navMountedRef.current = true;
+		}
+	}, [navTab, measureNav]);
+
+	useLayoutEffect(() => {
+		const nav = navRef.current;
+		if (!nav || typeof ResizeObserver === "undefined") return;
+		const ro = new ResizeObserver(measureNav);
+		ro.observe(nav);
+		return () => ro.disconnect();
+	}, [measureNav]);
+
 	const crumbGroup = navGroups.find((g) =>
 		g.items.some((i) => i.tab === navTab),
 	)?.label;
@@ -229,9 +273,30 @@ function Console() {
 			<aside className="sidebar">
 				<div className="brand">
 					<Logo />
-					<div className="brand-name">airlock</div>
+					<Wordmark />
 				</div>
-				<nav aria-label="控制台" className="nav">
+				<nav
+					ref={navRef}
+					aria-label="控制台"
+					className={[
+						"nav",
+						navIndicator ? "has-indicator" : "",
+						navAnimate ? "nav-animate" : "",
+					]
+						.filter(Boolean)
+						.join(" ")}
+				>
+					{navIndicator && (
+						<span
+							className="nav-indicator"
+							aria-hidden="true"
+							style={{
+								width: navIndicator.width,
+								height: navIndicator.height,
+								transform: `translate3d(${navIndicator.left}px, ${navIndicator.top}px, 0)`,
+							}}
+						/>
+					)}
 					{navGroups.map((group) => {
 						const items = group.items.filter((i) => allowed(i.tab));
 						if (!items.length) return null;

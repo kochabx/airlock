@@ -137,13 +137,25 @@ export interface AuditEvent {
 	time: string;
 	trace_id?: string;
 	principal?: string;
+	agent?: string;
 	tool?: string;
 	decision?: string;
 	result?: string;
 	reason?: string;
+	environment?: string;
+	tenant?: string;
+	upstream?: string;
+	scopes?: Record<string, string[]>;
+	client_ip?: string;
 	plan_id?: string;
+	execution_id?: string;
+	approved?: boolean;
+	jit_grant?: string;
+	policy_version?: string;
+	argument_count?: number;
 	downstream_ms?: number;
 	estimated_tokens?: number;
+	injection?: string[];
 	[key: string]: unknown;
 }
 
@@ -167,6 +179,7 @@ export interface UserOptions {
 	roles?: string[];
 	environments?: string[];
 	scopes?: Record<string, string[]>;
+	roleScopes?: Record<string, string[]>;
 	staffRoles?: string[];
 }
 
@@ -234,6 +247,8 @@ export interface UpstreamRule {
 	upstream: string;
 	match: string[];
 	access: "read" | "write" | "deny";
+	scope?: string;
+	scopeArg?: string;
 	impact?: string;
 	approval?: boolean;
 	prefix?: string;

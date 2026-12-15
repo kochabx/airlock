@@ -82,8 +82,8 @@ func TestGrantOptionsWithoutNamespaceTools(t *testing.T) {
 func TestUserOptionsScopes(t *testing.T) {
 	_, path := writeConfig(t, strings.Replace(grantTools, "    scope: namespace\n", "", 1))
 	gw, _, _ := start(t, path)
-	if got := gw.userOptions(); len(got.Scopes) != 0 {
-		t.Fatalf("expected empty userOptions.Scopes when no scoped tools exist, got %+v", got.Scopes)
+	if got := gw.userOptions(); len(got.Scopes) != 0 || len(got.RoleScopes) != 0 {
+		t.Fatalf("expected empty userOptions Scopes/RoleScopes when no scoped tools exist, got %+v", got)
 	}
 
 	_, path2 := writeConfig(t, grantTools)
@@ -91,5 +91,8 @@ func TestUserOptionsScopes(t *testing.T) {
 	got2 := gw2.userOptions()
 	if vals, ok := got2.Scopes["namespace"]; !ok || !slices.Equal(vals, []string{"payments"}) {
 		t.Fatalf("expected namespace=[payments] in userOptions.Scopes, got %+v", got2.Scopes)
+	}
+	if rvals, ok := got2.RoleScopes["sre"]; !ok || !slices.Equal(rvals, []string{"namespace"}) {
+		t.Fatalf("expected sre=[namespace] in userOptions.RoleScopes, got %+v", got2.RoleScopes)
 	}
 }

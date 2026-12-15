@@ -89,30 +89,54 @@ type EgressProcessor interface {
 }
 
 type AuditEvent struct {
-	PlanID        string    `json:"plan_id,omitempty"`
-	ExecutionID   string    `json:"execution_id,omitempty"`
-	Approved      bool      `json:"approved"`
-	Time          time.Time `json:"time"`
-	TraceID       string    `json:"trace_id"`
-	Principal     string    `json:"principal"`
-	Agent         string    `json:"agent"`
-	Tool          string    `json:"tool"`
-	PolicyVersion string    `json:"policy_version"`
-	ArgumentCount int       `json:"argument_count"`
-	Decision      string    `json:"decision"`
-	Reason        string    `json:"reason"`
-	Result        string    `json:"result"`
-	DownstreamMS  int64     `json:"downstream_ms"`
-	// Injection lists prompt-injection signals found in the output.
-	Injection []string `json:"injection,omitempty"`
-	// EstimatedTokens is the estimated size of the output returned to the model.
-	EstimatedTokens int `json:"estimated_tokens,omitempty"`
+	Time      time.Time `json:"time"`
+	TraceID   string    `json:"trace_id"`
+	Principal string    `json:"principal"`
+	Agent     string    `json:"agent"`
+	Tool      string    `json:"tool"`
+	Decision  string    `json:"decision"`
+	Result    string    `json:"result"`
+	Reason    string    `json:"reason,omitzero"`
+
+	Environment string              `json:"environment,omitzero"`
+	Tenant      string              `json:"tenant,omitzero"`
+	Upstream    string              `json:"upstream,omitzero"`
+	Scopes      map[string][]string `json:"scopes,omitzero"`
+	ClientIP    string              `json:"client_ip,omitzero"`
+
+	PlanID      string `json:"plan_id,omitzero"`
+	ExecutionID string `json:"execution_id,omitzero"`
+	Approved    bool   `json:"approved,omitzero"`
 	// JITGrant is the access window that waived per-call approval.
-	JITGrant string `json:"jit_grant,omitempty"`
+	JITGrant string `json:"jit_grant,omitzero"`
+
+	PolicyVersion string `json:"policy_version,omitzero"`
+	ArgumentCount int    `json:"argument_count,omitzero"`
+	DownstreamMS  int64  `json:"downstream_ms,omitzero"`
+	// EstimatedTokens is the estimated size of the output returned to the model.
+	EstimatedTokens int `json:"estimated_tokens,omitzero"`
+	// Injection lists prompt-injection signals found in the output.
+	Injection []string `json:"injection,omitzero"`
 }
 
 type AuditSink interface {
 	Write(ctx context.Context, event AuditEvent) error
+}
+
+type clientIPCtxKey struct{}
+
+// WithClientIP attaches the caller's IP address to ctx for audit logging.
+func WithClientIP(ctx context.Context, ip string) context.Context {
+	if ip == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, clientIPCtxKey{}, ip)
+}
+
+// ClientIPFromContext returns the caller's IP address attached to ctx, or "".
+func ClientIPFromContext(ctx context.Context) string {
+	ip, _ := ctx.Value(clientIPCtxKey{}).(string)
+	return ip
 }
 
 // Review errors let a transport map plan-review failures to responses.

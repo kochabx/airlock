@@ -17,16 +17,15 @@ import {
 } from "../components/ui.tsx";
 import { get, peek, post } from "../lib/api.ts";
 import { clock, fmtTime } from "../lib/format.ts";
-import { useBusy, useInterval, useNow } from "../lib/hooks.ts";
+import { useBusy, useNow } from "../lib/hooks.ts";
 import { useSession } from "../lib/session.tsx";
 import type { GatewayStatus, UpstreamStatus } from "../lib/types.ts";
 import { transportLabel } from "../lib/upstreams.ts";
 
-// Runtime status. While "实时" is on it polls every 5 s (one request in
-// flight at a time, paused while the page is hidden) and prepends only stderr
-// lines whose seq is newer than the last one shown (newest first).
+// Runtime status. While "实时" is on it subscribes to GET /admin/status/stream
+// (SSE) and prepends only stderr lines whose seq is newer than the last one
+// shown (newest first). Manual refresh calls GET /admin/status directly.
 
-const livePeriod = 5000;
 const maxStderrLines = 500;
 
 interface LogItem {
@@ -109,30 +108,48 @@ export function Status() {
 		);
 	}, []);
 
+	const applyStatus = useCallback(
+		(s: GatewayStatus) => {
+			setStatus(s);
+			setAt(Date.now());
+			merge(s.upstreams ?? [], seen.current.size === 0);
+		},
+		[merge],
+	);
 	const fetchStatus = useCallback(async () => {
 		if (inFlight.current) return;
 		inFlight.current = true;
 		try {
-			const s = await get<GatewayStatus>("/admin/status");
-			setStatus(s);
-			setAt(Date.now());
-			merge(s.upstreams ?? [], seen.current.size === 0);
+			applyStatus(await get<GatewayStatus>("/admin/status"));
 		} finally {
 			inFlight.current = false;
 		}
-	}, [merge]);
+	}, [applyStatus]);
 	useEffect(() => {
-		void guard(fetchStatus);
-	}, [guard, fetchStatus]);
-	useInterval(
-		() =>
-			void fetchStatus().catch((err) => {
-				setLive(false); // one error, not one every period
-				fail(new Error("实时刷新已暂停：" + (err as Error).message));
-			}),
-		livePeriod,
-		live,
-	);
+		if (!status) {
+			void guard(fetchStatus);
+		}
+	}, [status, guard, fetchStatus]);
+	useEffect(() => {
+		if (!live || typeof EventSource === "undefined") return;
+		const source = new EventSource("/admin/status/stream", {
+			withCredentials: true,
+		});
+		source.addEventListener("status", (ev) => {
+			try {
+				applyStatus(JSON.parse((ev as MessageEvent).data) as GatewayStatus);
+			} catch {
+				// Ignore malformed frames.
+			}
+		});
+		source.addEventListener("error", () => {
+			if (source.readyState === EventSource.CLOSED) {
+				setLive(false);
+				fail(new Error("实时状态连接已断开，可点击恢复"));
+			}
+		});
+		return () => source.close();
+	}, [live, applyStatus, fail]);
 
 	const reload = () =>
 		runReload(() =>
@@ -174,7 +191,7 @@ export function Status() {
 			<PageHead title="运行观测">
 				<div className="live-group">
 					<Tooltip
-						content={live ? "每 5 秒自动刷新，点击暂停" : "点击恢复实时刷新"}
+						content={live ? "SSE 实时推送中，点击暂停" : "点击恢复实时推送"}
 					>
 						<button
 							type="button"

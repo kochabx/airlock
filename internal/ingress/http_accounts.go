@@ -20,6 +20,7 @@ type UserOptions struct {
 	StaffRoles   []string            `json:"staffRoles"`
 	Environments []string            `json:"environments"`
 	Scopes       map[string][]string `json:"scopes"`
+	RoleScopes   map[string][]string `json:"roleScopes"`
 }
 
 // UserRequest creates (with username) or updates a user.
@@ -275,7 +276,7 @@ func (h *HTTP) listUsers(c *gin.Context) {
 }
 
 func (h *HTTP) userOptions(c *gin.Context) {
-	opts := UserOptions{Roles: []string{}, StaffRoles: broker.StaffRoles, Environments: []string{}, Scopes: map[string][]string{}}
+	opts := UserOptions{Roles: []string{}, StaffRoles: broker.StaffRoles, Environments: []string{}, Scopes: map[string][]string{}, RoleScopes: map[string][]string{}}
 	if h.UserOptions != nil {
 		opts = h.UserOptions()
 	}

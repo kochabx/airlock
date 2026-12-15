@@ -231,11 +231,6 @@ func (gw *Gateway) readStoredNotify(ctx context.Context) ([]storedNotifyDTO, int
 	if err := json.Unmarshal(s.Value, &items); err != nil {
 		return nil, 0, fmt.Errorf("decode stored notifications: %w", err)
 	}
-	for i := range items {
-		if items[i].ID == "" {
-			items[i].ID = fmt.Sprintf("legacy-%d", i)
-		}
-	}
 	return items, s.Version, nil
 }
 

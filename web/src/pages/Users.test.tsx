@@ -70,6 +70,7 @@ describe("Users", () => {
 						roles: ["readonly"],
 						environments: ["prod"],
 						scopes: { namespace: ["default"] },
+						roleScopes: { readonly: ["namespace"] },
 						staffRoles: ["approver", "admin"],
 					}),
 				);
