@@ -347,8 +347,16 @@ install_mcp() (
 )
 
 uninstall_release() {
-  local name=$1 namespace=$2 release
-  release=$(helm list --all --short --filter "^$name$" --kube-context "$EXPECTED_CONTEXT" -n "$namespace")
+  local name=$1 namespace=$2 release list_help
+  local -a list_flags=()
+  list_help=$(helm list --help) || die '无法读取 Helm list 支持的参数。'
+  # Helm 3 needs --all; Helm 4 lists all statuses by default.
+  if [[ $list_help =~ (^|[[:space:]])--all[[:space:]] ]]; then
+    list_flags+=(--all)
+  fi
+  release=$(helm list "${list_flags[@]}" --short --filter "^$name$" \
+    --kube-context "$EXPECTED_CONTEXT" -n "$namespace") ||
+    die "无法查询命名空间 $namespace 中的 Helm release $name，卸载已停止。"
   if [[ -n $release ]]; then
     helm uninstall "$name" --kube-context "$EXPECTED_CONTEXT" -n "$namespace" --wait --timeout 5m
   fi
