@@ -7,10 +7,9 @@ tools:
     tool: pods_log
     description: >-
       读取 Pod 容器的 console 日志（stdout/stderr，等同 kubectl logs）。查看某个现存 Pod
-      的最新日志、报错或启动输出时首选此工具；容器重启过、要看上一次退出前的日志时设
-      previous=true。Pod 已删除、需要按时间范围或关键字检索历史日志文件时改用
-      acorn.search_content。Read a pod container's console logs (kubectl logs); first choice
-      for the latest output of an existing pod.
+      的最新日志、报错或启动输出时首选此工具；tail 范围为 1-2000（单次最多返回最近 2000 行，勿传更大值）。
+      仅当容器 restartCount > 0 且需要看上一次退出前的日志时才设 previous=true。Pod 已删除、需要按时间范围或关键字检索历史日志文件时改用
+      acorn.search_content。Read a pod container's console logs (kubectl logs); tail max 2000, set previous=true only when restartCount > 0.
     access: read
     scope: namespace
     roles:
@@ -29,7 +28,7 @@ tools:
     timeoutSeconds: 20
     retries: 1
     maxBytes: 262144
-    maxLines: 500
+    maxLines: 2000
     inputSchema:
       type: object
       additionalProperties: false
@@ -48,7 +47,7 @@ tools:
         tail:
           type: integer
           minimum: 1
-          maximum: 500
+          maximum: 2000
           description: 从末尾读取的行数，默认 100
         previous:
           type: boolean

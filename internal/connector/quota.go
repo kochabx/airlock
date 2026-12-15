@@ -22,12 +22,12 @@ type LocalLimiter struct {
 	swept   time.Time
 }
 
-const defaultLimiterKeys = 100000
+const (
+	defaultLimiterKeys = 100000
+	readQuotaMaxWait   = time.Second
+)
 
-func (l *LocalLimiter) Allow(_ context.Context, key string, perSecond int) (bool, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := time.Now()
+func (l *LocalLimiter) bucketLocked(key string, perSecond int, now time.Time) (*rate.Limiter, bool) {
 	if l.buckets == nil {
 		l.buckets, l.swept = map[string]*rate.Limiter{}, now
 	}
@@ -44,14 +44,67 @@ func (l *LocalLimiter) Allow(_ context.Context, key string, perSecond int) (bool
 		}
 		l.swept = now
 		if len(l.buckets) >= limit {
-			return false, nil
+			return nil, false
 		}
 	}
 	if !ok || bucket.Limit() != rate.Limit(perSecond) {
 		bucket = rate.NewLimiter(rate.Limit(perSecond), perSecond)
 		l.buckets[key] = bucket
 	}
+	return bucket, true
+}
+
+func (l *LocalLimiter) Allow(_ context.Context, key string, perSecond int) (bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	bucket, ok := l.bucketLocked(key, perSecond, now)
+	if !ok {
+		return false, nil
+	}
 	return bucket.AllowN(now, 1), nil
+}
+
+// AllowWait reserves one token if it can be granted within maxWait, smoothing
+// short read-only bursts instead of failing immediately.
+func (l *LocalLimiter) AllowWait(ctx context.Context, key string, perSecond int, maxWait time.Duration) (bool, error) {
+	l.mu.Lock()
+	now := time.Now()
+	bucket, ok := l.bucketLocked(key, perSecond, now)
+	if !ok {
+		l.mu.Unlock()
+		return false, nil
+	}
+	r := bucket.ReserveN(now, 1)
+	if !r.OK() {
+		l.mu.Unlock()
+		return false, nil
+	}
+	delay := r.DelayFrom(now)
+	if delay <= 0 {
+		l.mu.Unlock()
+		return true, nil
+	}
+	if delay > maxWait {
+		r.CancelAt(now)
+		l.mu.Unlock()
+		return false, nil
+	}
+	l.mu.Unlock()
+
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		r.Cancel()
+		return false, ctx.Err()
+	case <-timer.C:
+		return true, nil
+	}
+}
+
+type waitLimiter interface {
+	AllowWait(ctx context.Context, key string, perSecond int, maxWait time.Duration) (bool, error)
 }
 
 // Quotas are cluster-wide limits per second on four dimensions. Zero
@@ -81,12 +134,25 @@ func QuotaMiddleware(limiter broker.Limiter, quotas Quotas) broker.Middleware {
 					limit int
 				}{"tool:" + call.Binding.Name, quotas.PerTool(ctx, call.Binding.Name)})
 			}
+			wl, canWait := limiter.(waitLimiter)
+			allowReadWait := canWait && call.Binding.Access == broker.AccessRead
 			for _, check := range checks {
 				if check.limit <= 0 {
 					continue
 				}
-				ok, err := limiter.Allow(ctx, check.key, check.limit)
+				var (
+					ok  bool
+					err error
+				)
+				if allowReadWait {
+					ok, err = wl.AllowWait(ctx, check.key, check.limit, readQuotaMaxWait)
+				} else {
+					ok, err = limiter.Allow(ctx, check.key, check.limit)
+				}
 				if err != nil {
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
 					return nil, &broker.Rejection{
 						Outcome: broker.OutcomeRateLimited,
 						Reason:  "limiter_unavailable",

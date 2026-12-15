@@ -21,7 +21,7 @@ type code struct {
 }
 
 var (
-	rateLimited = code{"rate_limited", "Too many requests; wait and retry with backoff.", true}
+	rateLimited = code{"rate_limited", "Too many concurrent requests; reduce parallel calls and retry with backoff.", true}
 	guardrail   = code{
 		"platform_guardrail",
 		"This operation is never allowed through the gateway in this environment; do not retry it.",

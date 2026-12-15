@@ -3,7 +3,6 @@ package exports
 import (
 	"encoding/json/v2"
 	"fmt"
-	"slices"
 
 	"github.com/google/jsonschema-go/jsonschema"
 )
@@ -43,40 +42,7 @@ func (b Binding) Validate(args map[string]any) error {
 		return nil
 	}
 	if err := b.schema.Validate(args); err != nil {
-		properties, _ := b.InputSchema["properties"].(map[string]any)
-		missing := []string{}
-		switch required := b.InputSchema["required"].(type) {
-		case []string:
-			for _, key := range required {
-				if _, ok := args[key]; !ok {
-					missing = append(missing, key)
-				}
-			}
-		case []any:
-			for _, value := range required {
-				if key, ok := value.(string); ok {
-					if _, present := args[key]; !present {
-						missing = append(missing, key)
-					}
-				}
-			}
-		}
-		if len(missing) > 0 {
-			slices.Sort(missing)
-			return fmt.Errorf("missing required argument fields %q; supply values matching the input schema", missing)
-		}
-		if b.InputSchema["additionalProperties"] == false {
-			unknown := []string{}
-			for key := range args {
-				if _, ok := properties[key]; !ok {
-					unknown = append(unknown, key)
-				}
-			}
-			if len(unknown) > 0 {
-				return fmt.Errorf("undeclared arguments supplied; use only fields from the input schema")
-			}
-		}
-		return fmt.Errorf("tool arguments failed schema validation; check field types, enum values and constraints against the input schema")
+		return fmt.Errorf("schema validation failed: %w", err)
 	}
 	return nil
 }
