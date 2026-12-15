@@ -1,5 +1,6 @@
 {{- if .Values.networkPolicy.enabled }}
 {{- $np := .Values.networkPolicy }}
+{{- if $np.airlockEnabled }}
 {{- $cfg := fromYaml (include "airlock.mainConfig" .) }}
 {{- $listeners := dict "http" $np.ingressNamespaces }}
 {{- if $cfg.adminListen }}
@@ -88,6 +89,7 @@ spec:
     {{- toYaml . | nindent 4 }}
     {{- end }}
   {{- end }}
+{{- end }}
 {{- range $store := list "postgresql" "redis" }}
 {{- if (index $.Values $store).enabled }}
 ---

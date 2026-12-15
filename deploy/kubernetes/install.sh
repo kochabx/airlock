@@ -80,7 +80,7 @@ install_all() {
   select_context
   kubectl get nodes
 
-  local image_repository image_tag access_namespace storage_mode
+  local image_repository image_tag storage_mode
   local -a storage_flags pull_flags image_flags
   read -rp 'Airlock 镜像仓库（不含 tag）[ghcr.io/kochabx/airlock]: ' image_repository
   image_repository=${image_repository:-ghcr.io/kochabx/airlock}
@@ -103,14 +103,6 @@ install_all() {
     [[ $image_tag =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]] || die '请输入有效的镜像 tag。'
     image_flags=(--set-string "image.tag=$image_tag")
   fi
-  read -rp 'Agent 命名空间 [airlock]: ' access_namespace
-  access_namespace=${access_namespace:-airlock}
-  [[ ${#access_namespace} -le 63 && $access_namespace =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] ||
-    die 'Agent 命名空间格式无效。'
-  if [[ "$access_namespace" != airlock ]]; then
-    kubectl get namespace "$access_namespace"
-  fi
-
   read -rp '存储模式 builtin / external（生产） [builtin]: ' storage_mode
   storage_mode=${storage_mode:-builtin}
   case "$storage_mode" in
@@ -205,8 +197,6 @@ install_all() {
   helm upgrade --install airlock "$chart" --kube-context "$EXPECTED_CONTEXT" -n airlock \
     -f "$examples/helm/airlock-values.yaml" "${storage_flags[@]}" "${pull_flags[@]}" \
     --set runner.enabled=true --set-string image.repository="$image_repository" "${image_flags[@]}" \
-    --set-string "networkPolicy.ingressNamespaces[0]=$access_namespace" \
-    --set-string "networkPolicy.adminNamespaces[0]=$access_namespace" \
     --set-file "config.upstreams\.yaml=$work_dir/upstreams.yaml" \
     --set-file "config.exports\.yaml=$examples/exports.yaml"
 

@@ -4,7 +4,7 @@
 
 ## 一键安装
 
-以下命令以仓库根目录为例。也可以从其他目录用脚本的绝对路径执行。脚本会按提示读取目标集群、镜像、命名空间、存储和 Grafana 凭据，安装 MCP Gateway、两个 MCP Server、Airlock 和 Airlock Runner，然后等待两个 Deployment 就绪并运行 `airlock check`。
+以下命令以仓库根目录为例。也可以从其他目录用脚本的绝对路径执行。脚本会按提示读取目标集群、镜像、存储和 Grafana 凭据，安装 MCP Gateway、两个 MCP Server、Airlock 和 Airlock Runner，然后等待两个 Deployment 就绪并运行 `airlock check`。
 
 ```bash
 ./deploy/kubernetes/install.sh
@@ -22,7 +22,7 @@
 
 目标 context 默认使用当前 kubeconfig context，直接回车即可。如需手动输入，填 `kubectl config get-contexts` 的 `NAME` 列。
 
-先准备 Grafana Viewer 服务账户令牌、镜像。Agent 和运维默认共用 `airlock` 命名空间，安装会自动创建它。选择其他命名空间时需要提前创建。共用命名空间中的 Pod 可访问 Agent 端口 8080 和控制台端口 8081，控制台仍需登录。私有镜像需要在 `airlock` 命名空间预先创建镜像拉取 Secret（见下文）。选 `external` 时，准备启用 TLS 的 PostgreSQL、Redis 与签发 CA。一键安装的存储默认值为 `builtin`，集群需有默认 StorageClass。脚本在重跑时沿用证书和已有的加密密钥。备份 `/etc/airlock/certs/` 和运行时 Secret 中的加密密钥。
+先准备 Grafana Viewer 服务账户令牌、镜像。安装会创建 `airlock` 命名空间。Airlock 的 ClusterIP Service 提供 Agent 端口 8080 和控制台端口 8081，控制台仍需登录。此部署不为 Airlock Pod 创建 NetworkPolicy。MCP 后端仍只允许 Gateway 访问，Airlock 通过 mTLS 访问 Gateway。私有镜像需要在 `airlock` 命名空间预先创建镜像拉取 Secret（见下文）。选 `external` 时，准备启用 TLS 的 PostgreSQL、Redis 与签发 CA。一键安装的存储默认值为 `builtin`，集群需有默认 StorageClass。脚本在重跑时沿用证书和已有的加密密钥。备份 `/etc/airlock/certs/` 和运行时 Secret 中的加密密钥。
 
 安装通过后按 [初始化和验收](#5-初始化和验收) 操作。已有自定义 Ingress、OIDC 或其他 Helm 参数的环境，按下文分步执行并沿用站点参数。
 
@@ -41,14 +41,9 @@ kubectl --context "$EXPECTED_CONTEXT" get nodes
 read -rp 'Airlock 镜像仓库（不含 tag）: ' AIRLOCK_IMAGE_REPOSITORY
 read -rp 'Airlock 固定镜像 tag: ' AIRLOCK_IMAGE_TAG
 read -rp 'Grafana URL（MCP Pod 可访问）: ' GRAFANA_URL
-read -rp 'Agent 命名空间 [airlock]: ' ACCESS_NAMESPACE
-ACCESS_NAMESPACE=${ACCESS_NAMESPACE:-airlock}
 test -n "$AIRLOCK_IMAGE_REPOSITORY"
 test -n "$AIRLOCK_IMAGE_TAG"
 test -n "$GRAFANA_URL"
-if [[ "$ACCESS_NAMESPACE" != airlock ]]; then
-  kubectl get namespace "$ACCESS_NAMESPACE"
-fi
 export EXPECTED_CONTEXT GRAFANA_URL
 export SITE_DIR="$PWD/.local/production/$EXPECTED_CONTEXT"
 export CERT_DIR="$SITE_DIR/certs"
@@ -169,8 +164,6 @@ helm upgrade --install airlock ./charts --kube-context "$EXPECTED_CONTEXT" -n ai
   --set runner.enabled=true \
   --set-string image.repository="$AIRLOCK_IMAGE_REPOSITORY" \
   --set-string image.tag="$AIRLOCK_IMAGE_TAG" \
-  --set-string "networkPolicy.ingressNamespaces[0]=$ACCESS_NAMESPACE" \
-  --set-string "networkPolicy.adminNamespaces[0]=$ACCESS_NAMESPACE" \
   --set-file "config.upstreams\.yaml=$SITE_DIR/upstreams.yaml" \
   --set-file "config.exports\.yaml=examples/kubernetes/exports.yaml" \
   --wait --timeout 10m
@@ -189,7 +182,7 @@ kubectl -n airlock port-forward svc/airlock 8081:8081
 
 浏览器打开 `http://localhost:8081/ui/`，使用 setup token 创建管理员并绑定 TOTP。已有管理员时跳过生成 token。打开「工具」的版本审核页，逐项检查工具描述与 Schema，再批准上线。创建独立 Agent 账户，授予 `readonly`、`production` 环境及实际需要的命名空间，然后签发 API Token。
 
-Agent 从获准的命名空间连接 `http://airlock.airlock.svc.cluster.local:8080/mcp`，使用 `Authorization: Bearer`。用该身份确认允许范围内的 Pod、事件和日志以及 Grafana 指标能读取，受限命名空间和写工具不可用。跨网络访问时按 [HTTPS 入口](../README.md#https-入口) 配置。部署失败先看 Pod 事件和应用日志。
+Agent 在集群内连接 `http://airlock.airlock.svc.cluster.local:8080/mcp`，使用 `Authorization: Bearer`。用该身份确认允许范围内的 Pod、事件和日志以及 Grafana 指标能读取，受限命名空间和写工具不可用。跨网络访问时按 [HTTPS 入口](../README.md#https-入口) 配置。部署失败先看 Pod 事件和应用日志。
 
 ```bash
 kubectl -n airlock get pods,pvc

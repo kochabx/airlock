@@ -156,6 +156,8 @@ ingress:
 # ingress controller namespace if applicable. An empty list admits no one.
 networkPolicy:
   enabled: true
+  # Control the policy selecting Airlock Pods separately from dependency policies.
+  airlockEnabled: true
   ingressNamespaces:
   - agents
   adminNamespaces:
