@@ -12,6 +12,9 @@ tls:
   keyFile: /etc/airlock-client/tls.key
 upstreamsFile: upstreams.yaml
 exportsFile: exports.yaml
+secrets:
+  env:
+    GRAFANA_MCP_TOKEN: GRAFANA_MCP_TOKEN
 # Few exported tools: list them all so agents call them directly
 # (mode: search adds a model round per new tool).
 agent:
@@ -32,9 +35,9 @@ approval:
   reconcileSeconds: 60
   autoExecute: false
 limits:
-  perPrincipal: 10
-  perTenant: 30
-  global: 100
-  maxCallsPerSession: 1000
-  repeatFailureLimit: 3
+  perPrincipal: 100
+  perTenant: 200
+  global: 1000
+  maxCallsPerSession: 5000
+  repeatFailureLimit: 10
 telemetry: false

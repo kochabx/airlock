@@ -19,8 +19,8 @@ storage:
 approval:
   reconcileSeconds: 60
 limits:
-  perPrincipal: 10
-  perTenant: 30
-  global: 100
-  maxCallsPerSession: 1000
-  repeatFailureLimit: 3
+  perPrincipal: 100
+  perTenant: 200
+  global: 1000
+  maxCallsPerSession: 5000
+  repeatFailureLimit: 10

@@ -236,9 +236,9 @@ audit:
   failure: block
   hashChain: true
 limits:
-  perPrincipal: 10
-  perTenant: 30
-  global: 100
+  perPrincipal: 100
+  perTenant: 200
+  global: 1000
 `)
 	return []byte(b.String()), []byte(e.String())
 }
