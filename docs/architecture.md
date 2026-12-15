@@ -148,7 +148,7 @@ HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的�
 
 ## 诊断
 
-被拒绝或失败的工具调用在 `structuredContent` 中返回稳定的拒因码（如 `schema_validation_failed`、`change_window_closed`、`requires_approval`、`namespace_not_allowed`、`backend_unavailable`）、修复提示和 `retryable`，让 Agent 区分该改参数、等待还是放弃。拒因码不暴露 Rego 规则或内部错误。
+被拒绝或失败的工具调用在 `structuredContent` 中返回稳定的拒因码（如 `schema_validation_failed`、`change_window_closed`、`requires_approval`、`scope_not_allowed`、`backend_unavailable`）、修复提示和 `retryable`，让 Agent 区分该改参数、等待还是放弃。拒因码不暴露 Rego 规则或内部错误。
 
 `airlock check` 在上线前检查配置、凭据、策略、下游、状态存储和可写路径，失败时退出码非零，可用 `--json` 接入 CI。
 

@@ -9,6 +9,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"time"
 )
@@ -57,9 +58,30 @@ const (
 // ScopeUpstream describes tools whose target is the entire upstream.
 const ScopeUpstream = "upstream"
 
-// ScopeNamespace describes tools whose target is one Kubernetes namespace,
-// subject to the caller's namespace limit.
-const ScopeNamespace = "namespace"
+var scopeKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+
+// ValidScopeKey reports whether key is a valid custom resource scope dimension (not "upstream").
+func ValidScopeKey(key string) bool { return scopeKeyPattern.MatchString(key) && key != ScopeUpstream }
+
+// ValidToolScope reports whether scope is valid on a tool or rule (empty, "upstream", or a valid scope key).
+func ValidToolScope(scope string) bool {
+	return scope == "" || scope == ScopeUpstream || ValidScopeKey(scope)
+}
+
+// IsScoped reports whether scope names a resource dimension (not empty or "upstream").
+func IsScoped(scope string) bool { return scope != "" && scope != ScopeUpstream }
+
+// CloneScopes returns a deep copy of scopes (nil if input is nil).
+func CloneScopes(scopes map[string][]string) map[string][]string {
+	if scopes == nil {
+		return nil
+	}
+	out := make(map[string][]string, len(scopes))
+	for k, v := range scopes {
+		out[k] = slices.Clone(v)
+	}
+	return out
+}
 
 // ExecutePlanTool is the gateway-owned tool that runs an authorized plan.
 const ExecutePlanTool = "gateway.execute_plan"
@@ -81,9 +103,9 @@ type Principal struct {
 	Environment string
 	Roles       []string
 	AllowedEnvs []string
-	// AllowedNamespaces limits namespace-scoped tools to these namespaces;
-	// empty, or containing "*", places no limit.
-	AllowedNamespaces []string
+	// AllowedScopes limits scoped tools per dimension (e.g. "namespace", "database");
+	// an omitted/empty slice or one containing "*" places no limit for that dimension.
+	AllowedScopes map[string][]string
 	SessionID         string
 	// EphemeralSession: SessionID lives for one request only (stateless HTTP
 	// without a session header), so it cannot carry per-session counters.
@@ -136,6 +158,7 @@ type BindingMeta struct {
 	Description       string
 	Access            AccessLevel
 	Scope             string
+	ScopeArg          string
 	Impact            string
 	Approval          bool
 	Connector         string // backend that serves the capability

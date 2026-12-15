@@ -38,7 +38,23 @@ var valuePattern = regexp.MustCompile(`^[A-Za-z0-9*][A-Za-z0-9._:@/*-]{0,127}$`)
 func validPassword(p string) bool { return len(p) >= MinPassword && len(p) <= MaxPassword }
 
 func validProfile(p Profile) bool {
-	for _, list := range [][]string{p.Roles, p.Environments, p.Namespaces} {
+	for _, list := range [][]string{p.Roles, p.Environments} {
+		if len(list) > 64 {
+			return false
+		}
+		for _, v := range list {
+			if !valuePattern.MatchString(v) {
+				return false
+			}
+		}
+	}
+	if len(p.Scopes) > 32 {
+		return false
+	}
+	for k, list := range p.Scopes {
+		if !broker.ValidScopeKey(k) {
+			return false
+		}
 		if len(list) > 64 {
 			return false
 		}
@@ -52,7 +68,7 @@ func validProfile(p Profile) bool {
 		(p.LarkOpenID == "" || valuePattern.MatchString(p.LarkOpenID))
 }
 
-// normalized drops duplicates and keeps nil lists out of JSON.
+// normalized drops duplicates and keeps nil lists/maps out of JSON.
 func normalized(p Profile) Profile {
 	clean := func(in []string) []string {
 		out := []string{}
@@ -64,9 +80,17 @@ func normalized(p Profile) Profile {
 		return out
 	}
 	p.Roles, p.Environments = clean(p.Roles), clean(p.Environments)
-	p.Namespaces = clean(p.Namespaces)
-	if slices.Contains(p.Namespaces, "*") {
-		p.Namespaces = []string{"*"}
+	scopes := make(map[string][]string, len(p.Scopes))
+	for k, list := range p.Scopes {
+		cleaned := clean(list)
+		if len(cleaned) == 0 {
+			continue
+		}
+		if slices.Contains(cleaned, "*") {
+			cleaned = []string{"*"}
+		}
+		scopes[k] = cleaned
 	}
+	p.Scopes = scopes
 	return p
 }

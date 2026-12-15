@@ -91,7 +91,7 @@ var byReason = map[string]code{
 	"canonicalize_error":     {"command_rejected", "The command could not be analyzed; simplify it.", false},
 	"change_freeze":          changeWindow,
 	"night_write_block":      changeWindow,
-	"namespace_not_allowed":  {"namespace_not_allowed", "Use a namespace you are allowed to access.", false},
+	"scope_not_allowed":      {"scope_not_allowed", "Use a resource scope value you are allowed to access.", false},
 	"outside_read_allowlist": {"not_authorized", "You are not allowed to use this tool with these arguments.", false},
 	"plugin_policy_denied":   {"plugin_denied", "A policy extension denied this request.", false},
 	"command_not_granted": {

@@ -20,5 +20,6 @@ oidc:
       tenant: platform
       environments:
         - production
-      namespaces:
-        - orders
+      scopes:
+        namespace:
+          - orders

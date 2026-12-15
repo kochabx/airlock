@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
 import { go, type Tab } from "../lib/tabs.ts";
 import type { Grant } from "../lib/types.ts";
-import { Approvals, Exports, GrantReview, Registry } from "../pages/lazy.ts";
+import { Approvals, Exports, GrantReview, preloadTab, Registry } from "../pages/lazy.ts";
 import { SegmentedSwitch } from "./SegmentedSwitch.tsx";
 
 // Pages that share one navigation entry switch between their views with a
-// segmented control in the page head.
+// segmented control in a shared stable page head so only the body swaps.
 
 function TabSwitch<T extends Tab>({
 	label,
@@ -27,6 +27,7 @@ function TabSwitch<T extends Tab>({
 			value={tab}
 			options={options}
 			onChange={go}
+			onHover={preloadTab}
 		/>
 	);
 }
@@ -70,10 +71,27 @@ export function ApprovalsSwitch({
 			]}
 		/>
 	);
-	return tab === "approvals" ? (
-		<Approvals search={search} toggle={toggle} />
-	) : (
-		<GrantReview toggle={toggle} onPending={onGrants} />
+	return (
+		<section className="tab">
+			<div className="page-head">
+				<div>
+					<h1>{tab === "approvals" ? "审批中心" : "提权审批"}</h1>
+					<p>
+						{tab === "approvals"
+							? "核对写操作计划的 Dry-Run 和影响范围，同意后才会执行。"
+							: "审批团队成员申请的临时提权窗口，批准后在窗口期内免逐条审批。"}
+					</p>
+				</div>
+				<div className="head-actions">{toggle}</div>
+			</div>
+			<div key={tab} className="tab-pane">
+				{tab === "approvals" ? (
+					<Approvals search={search} embedded />
+				) : (
+					<GrantReview onPending={onGrants} embedded />
+				)}
+			</div>
+		</section>
 	);
 }
 
@@ -104,9 +122,21 @@ export function ToolsSwitch({
 			]}
 		/>
 	);
-	return tab === "registry" ? (
-		<Registry toggle={toggle} />
-	) : (
-		<Exports onPending={onPending} toggle={toggle} />
+	return (
+		<section className="tab">
+			<div className="page-head">
+				<div>
+					<h1>{tab === "registry" ? "工具目录" : "工具版本审核"}</h1>
+				</div>
+				<div className="head-actions">{toggle}</div>
+			</div>
+			<div key={tab} className="tab-pane">
+				{tab === "registry" ? (
+					<Registry embedded />
+				) : (
+					<Exports onPending={onPending} embedded />
+				)}
+			</div>
+		</section>
 	);
 }

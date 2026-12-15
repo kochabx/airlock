@@ -70,8 +70,8 @@ type AccountProfile struct {
 	Roles        []string `json:"roles"`
 	Tenant       string   `json:"tenant"`
 	Environments []string `json:"environments"`
-	// Namespaces limits namespace-scoped tools; empty or "*" places no limit.
-	Namespaces []string `json:"namespaces"`
+	// Scopes limits scoped tools per dimension; empty or "*" places no limit.
+	Scopes map[string][]string `json:"scopes"`
 	// LarkOpenID is the Feishu/Lark open_id whose card clicks act as this user.
 	LarkOpenID string `json:"larkOpenId"`
 }
@@ -98,7 +98,7 @@ func (u Account) Principal(agent string) Principal {
 	p := Principal{
 		Subject: u.Username, Agent: agent, Tenant: u.Tenant, AccountKind: u.Kind,
 		Roles:       slices.Clone(u.Roles),
-		AllowedEnvs: slices.Clone(u.Environments), AllowedNamespaces: slices.Clone(u.Namespaces),
+		AllowedEnvs: slices.Clone(u.Environments), AllowedScopes: CloneScopes(u.Scopes),
 	}
 	if p.Agent == "" {
 		p.Agent = u.Username

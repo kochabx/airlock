@@ -35,7 +35,7 @@ func Fingerprint(d Descriptor) (string, error) { return broker.Fingerprint(d) }
 type Tool struct {
 	Aliases, Keywords                                        []string
 	ContextArgs                                              map[string]string
-	Name, Description, Upstream, Tool, Access, Scope, Impact string
+	Name, Description, Upstream, Tool, Access, Scope, ScopeArg, Impact string
 	Approval                                                 bool
 	SchemaSHA256, SecretRef                                  string
 	Roles, Tenants                                           []string
@@ -203,9 +203,14 @@ func compileTool(cfg Spec, tool Tool, existing map[string]Binding) (Binding, boo
 	if err != nil {
 		return Binding{}, false, err
 	}
+	scope := cmp.Or(tool.Scope, broker.ScopeUpstream)
+	scopeArg := tool.ScopeArg
+	if broker.IsScoped(scope) && scopeArg == "" {
+		scopeArg = scope
+	}
 	meta := broker.BindingMeta{
 		Aliases: tool.Aliases, Keywords: tool.Keywords, ContextArgs: maps.Clone(tool.ContextArgs),
-		Kind: KindTool, Name: tool.Name, Description: tool.Description, Access: access, Scope: cmp.Or(tool.Scope, broker.ScopeUpstream),
+		Kind: KindTool, Name: tool.Name, Description: tool.Description, Access: access, Scope: scope, ScopeArg: scopeArg,
 		Impact: tool.Impact, Approval: tool.Approval, Connector: tool.Upstream, Downstream: tool.Tool,
 		SecretRef: tool.SecretRef, Roles: tool.Roles, Tenants: tool.Tenants, InputSchema: tool.InputSchema,
 		DryRunTool: tool.DryRunTool, DryRunArgs: tool.DryRunArgs, StatusTool: tool.StatusTool,
@@ -365,7 +370,7 @@ func bindingFingerprint(b Binding) (string, error) {
 		"canonical": b.Meta.Canonical, "secret": b.Meta.SecretRef, "roles": b.Meta.Roles, "tenants": b.Meta.Tenants,
 		"dryRunTool": b.Meta.DryRunTool, "dryRunArgs": b.Meta.DryRunArgs, "statusTool": b.Meta.StatusTool,
 		"route": b.Meta.Route, "paramLocks": b.Meta.ParamLocks, "paramLockMode": b.Meta.ParamLockMode,
-		"access": b.Meta.Access, "impact": b.Meta.Impact, "approval": b.Meta.Approval, "scope": b.Meta.Scope,
+		"access": b.Meta.Access, "impact": b.Meta.Impact, "approval": b.Meta.Approval, "scope": b.Meta.Scope, "scopeArg": b.Meta.ScopeArg,
 		"limits": b.Limits,
 	}
 	if len(b.allow) > 0 {

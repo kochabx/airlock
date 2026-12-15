@@ -99,12 +99,15 @@ func (d GrantDesk) GrantOptions(ctx context.Context, requester broker.Principal)
 		opts.MaxTTLSeconds = int(d.maxTTL() / time.Second)
 	}
 	lists := []*[]string{&opts.Environments, &opts.Upstreams}
-	if opts.Kubernetes != nil {
-		lists = append(lists, &opts.Kubernetes.Namespaces)
-	}
 	for _, list := range lists {
 		if *list == nil {
 			*list = []string{}
+		}
+	}
+	for key, s := range opts.Scopes {
+		if s.Values == nil {
+			s.Values = []string{}
+			opts.Scopes[key] = s
 		}
 	}
 	return opts, nil
@@ -112,6 +115,7 @@ func (d GrantDesk) GrantOptions(ctx context.Context, requester broker.Principal)
 
 // namespaceName is a Kubernetes namespace name (RFC 1123 label).
 var namespaceName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
+var scopeValuePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:@/*-]{0,127}$`)
 
 // RequestGrant opens a pending window for the requester. Every value must
 // come from the requester's GrantOptions; the server never trusts the form.
@@ -124,6 +128,12 @@ func (d GrantDesk) RequestGrant(ctx context.Context, r broker.GrantRequest, requ
 	conflict := func(format string, args ...any) error {
 		return fmt.Errorf("%w: "+format, append([]any{broker.ErrPlanConflict}, args...)...)
 	}
+	nonEmptyScopes := 0
+	for _, vals := range r.Scopes {
+		if len(vals) > 0 {
+			nonEmptyScopes++
+		}
+	}
 	switch {
 	case requester.Subject == "":
 		return "", conflict("the requester has no subject")
@@ -133,10 +143,10 @@ func (d GrantDesk) RequestGrant(ctx context.Context, r broker.GrantRequest, requ
 		return "", conflict("environment %q is not available to %s", r.Environment, requester.Subject)
 	case len(opts.Upstreams) == 0:
 		return "", conflict("no upstream with available write tools")
-	case len(r.Namespaces) == 0 && len(r.Upstreams) == 0:
-		return "", conflict("a window must name namespaces or upstreams")
-	case len(r.Namespaces) > 0 && opts.Kubernetes == nil:
-		return "", conflict("no namespace-scoped write tools: name upstreams instead")
+	case nonEmptyScopes == 0 && len(r.Upstreams) == 0:
+		return "", conflict("a window must name scopes or upstreams")
+	case nonEmptyScopes > 0 && len(opts.Scopes) == 0:
+		return "", conflict("no scoped write tools: name upstreams instead")
 	case ttl < time.Minute || ttl > time.Duration(opts.MaxTTLSeconds)*time.Second:
 		return "", conflict("ttl must be between 60 s and %d s", opts.MaxTTLSeconds)
 	}
@@ -148,19 +158,36 @@ func (d GrantDesk) RequestGrant(ctx context.Context, r broker.GrantRequest, requ
 			return "", conflict("upstream %q is not available to %s", u, requester.Subject)
 		}
 	}
-	for _, ns := range r.Namespaces {
-		k8s := opts.Kubernetes
-		if k8s.Open && !namespaceName.MatchString(ns) {
-			return "", conflict("%q is not a valid namespace name", ns)
-		}
-		if !k8s.Open && !slices.Contains(k8s.Namespaces, ns) {
-			return "", conflict("namespace %q is not available to %s", ns, requester.Subject)
+	var cleanScopes map[string][]string
+	if nonEmptyScopes > 0 {
+		cleanScopes = make(map[string][]string, nonEmptyScopes)
+		for key, vals := range r.Scopes {
+			if len(vals) == 0 {
+				continue
+			}
+			opt, ok := opts.Scopes[key]
+			if !ok {
+				return "", conflict("scope %q has no scoped write tools", key)
+			}
+			for _, v := range vals {
+				if opt.Open {
+					if key == "namespace" && !namespaceName.MatchString(v) {
+						return "", conflict("%q is not a valid namespace name", v)
+					}
+					if key != "namespace" && !scopeValuePattern.MatchString(v) {
+						return "", conflict("%q is not a valid %s value", v, key)
+					}
+				} else if !slices.Contains(opt.Values, v) {
+					return "", conflict("%s %q is not available to %s", key, v, requester.Subject)
+				}
+			}
+			cleanScopes[key] = slices.Compact(slices.Sorted(slices.Values(vals)))
 		}
 	}
 	now := d.Clock.Now()
 	g, err := d.Store.CreateGrant(ctx, plans.Grant{
 		ID: uuid.NewV7().String(), State: plans.GrantPending, Subject: requester.Subject, Environment: r.Environment,
-		Namespaces: slices.Compact(slices.Sorted(slices.Values(r.Namespaces))),
+		Scopes:     cleanScopes,
 		Upstreams:  slices.Compact(slices.Sorted(slices.Values(r.Upstreams))),
 		TTLSeconds: r.TTLSeconds, Reason: r.Reason, RequestedBy: requester.Subject,
 		Created: now, Expires: now.Add(pendingGrantTTL),

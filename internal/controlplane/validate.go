@@ -88,8 +88,23 @@ func checkUpstreams(cfg *Config) error {
 	return nil
 }
 
+func checkScope(label, scope string) error {
+	if !broker.ValidToolScope(scope) {
+		return fmt.Errorf("%s: invalid scope %q", label, scope)
+	}
+	return nil
+}
+
 func checkRules(cfg *Config) error {
+	for _, tool := range cfg.Tools {
+		if err := checkScope(fmt.Sprintf("tool %q", tool.Name), tool.Scope); err != nil {
+			return err
+		}
+	}
 	for i, rule := range cfg.Rules {
+		if err := checkScope(fmt.Sprintf("rule %d", i+1), rule.Scope); err != nil {
+			return err
+		}
 		for _, server := range rule.Upstreams() {
 			if _, ok := cfg.Upstreams[server]; !ok {
 				return fmt.Errorf("rule %d references unknown upstream %q", i+1, server)
@@ -182,6 +197,13 @@ func checkOIDC(cfg *Config) error {
 			return fmt.Errorf(
 				"consoleUrl/publicUrl must be an https origin (http only for localhost)",
 			)
+		}
+	}
+	for name, g := range o.Groups {
+		for key := range g.Scopes {
+			if !broker.ValidScopeKey(key) {
+				return fmt.Errorf("oidc.groups.%s.scopes: invalid scope key %q", name, key)
+			}
 		}
 	}
 	return nil

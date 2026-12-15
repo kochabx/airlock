@@ -143,7 +143,7 @@ export function Generator() {
 					{field("match", "match（逗号分隔）")}
 					<div className="form-pair">
 						{select("access", "access", ["read", "write", "deny"])}
-						{select("scope", "scope", ["namespace", "upstream"])}
+						{field("scope", "scope（如 upstream / namespace / database）")}
 					</div>
 					{field("roles", "roles（逗号分隔）")}
 					<div className="form-pair">

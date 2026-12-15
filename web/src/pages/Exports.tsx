@@ -72,9 +72,11 @@ function RuleCell({ r }: { r: ToolReview }) {
 export function Exports({
 	onPending,
 	toggle,
+	embedded,
 }: {
 	onPending: (n: number) => void;
 	toggle?: ReactNode;
+	embedded?: boolean;
 }) {
 	const { guard, notify, fail, askTOTP } = useFeedback();
 	const [state, setState] = useState("pending");
@@ -193,22 +195,35 @@ export function Exports({
 			);
 		});
 
-	return (
-		<section className="tab">
-			<PageHead title="工具版本审核">
-				{toggle}
-				<Select
-					label="审核状态"
-					value={state}
-					options={states}
-					onChange={setState}
-				/>
-				<RefreshButton busy={loading} onClick={() => void load()} />
-			</PageHead>
+	const content = (
+		<>
+			{!embedded && (
+				<PageHead title="工具版本审核">
+					{toggle}
+					<Select
+						label="审核状态"
+						value={state}
+						options={states}
+						onChange={setState}
+					/>
+					<RefreshButton busy={loading} onClick={() => void load()} />
+				</PageHead>
+			)}
 			<div className="card table-card">
 				<div className="card-head">
 					<h2>工具描述</h2>
 					<span className="toolbar">
+						{embedded && (
+							<>
+								<Select
+									label="审核状态"
+									value={state}
+									options={states}
+									onChange={setState}
+								/>
+								<RefreshButton busy={loading} onClick={() => void load()} />
+							</>
+						)}
 						<button
 							type="button"
 							className="success"
@@ -342,8 +357,9 @@ export function Exports({
 			{detail && (
 				<ReviewDetail review={detail} current={approved.get(key(detail))} />
 			)}
-		</section>
+		</>
 	);
+	return embedded ? content : <section className="tab">{content}</section>;
 }
 
 function ReviewDetail({

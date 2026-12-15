@@ -17,7 +17,7 @@ import (
 )
 
 func accessOptions(p broker.Principal) broker.GrantOptions {
-	return broker.GrantOptions{Environments: []string{"staging"}, Upstreams: []string{"k8s"}, Kubernetes: &broker.KubernetesGrantOptions{Namespaces: []string{"orders"}}}
+	return broker.GrantOptions{Environments: []string{"staging"}, Upstreams: []string{"k8s"}, Scopes: map[string]broker.ScopeGrantOptions{"namespace": {Values: []string{"orders"}}}}
 }
 
 // TestAccessIsSelfService: any signed-in requester sees its own options and
@@ -40,7 +40,7 @@ func TestAccessIsSelfService(t *testing.T) {
 	if w := send(h, "", "GET", "/access/options", ""); w.Code != http.StatusUnauthorized {
 		t.Fatalf("anonymous options: %d", w.Code)
 	}
-	body := `{"environment":"staging","namespaces":["orders"],"ttlSeconds":600,"reason":"INC-1"}`
+	body := `{"environment":"staging","scopes":{"namespace":["orders"]},"ttlSeconds":600,"reason":"INC-1"}`
 	if w := send(h, "dev-token", "POST", "/access", strings.Replace(body, "{", `{"subject":"someone-else",`, 1)); w.Code != http.StatusBadRequest {
 		t.Fatalf("subject in body accepted: %d", w.Code)
 	}

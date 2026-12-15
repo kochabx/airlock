@@ -44,10 +44,10 @@ test_unscoped_short_query_allowed if {
 	decision.decision == "allow" with input as {"env": "prod", "access": "read", "time": "2026-12-03T12:00:00Z", "facts": {"query": {"maxRangeSeconds": 300, "hasRequiredLabels": false, "subqueryDepth": 0}}}
 }
 
-ns_call(allowed, extra) := object.union({"env": "dev", "access": "read", "scope": "namespace", "time": "2026-12-03T12:00:00Z", "allowedNamespaces": allowed}, extra)
+ns_call(allowed, extra) := object.union({"env": "dev", "access": "read", "scope": "namespace", "time": "2026-12-03T12:00:00Z", "allowedScopes": {"namespace": allowed}}, extra)
 
 test_namespace_isolation_blocks_other_namespace if {
-	"namespace_not_allowed" in decision.reasons with input as ns_call(["team-a"], {"args": {"namespace": "team-b"}})
+	"scope_not_allowed" in decision.reasons with input as ns_call(["team-a"], {"args": {"namespace": "team-b"}})
 }
 
 test_namespace_isolation_allows_own_namespace if {
@@ -56,16 +56,16 @@ test_namespace_isolation_allows_own_namespace if {
 
 test_namespace_isolation_prefers_canonical_target if {
 	# The canonicalized K8s target wins over a misleading argument.
-	"namespace_not_allowed" in decision.reasons with input as ns_call(["team-a"], {"args": {"namespace": "team-a"}, "facts": {"k8s": {"namespace": "kube-system"}}})
+	"scope_not_allowed" in decision.reasons with input as ns_call(["team-a"], {"args": {"namespace": "team-a"}, "facts": {"k8s": {"namespace": "kube-system"}}})
 }
 
 test_namespace_isolation_checks_every_manifest_namespace if {
-	"namespace_not_allowed" in decision.reasons with input as ns_call(["team-a"], {"facts": {"k8s_manifest": {"namespaces": ["team-a", "team-b"]}}})
+	"scope_not_allowed" in decision.reasons with input as ns_call(["team-a"], {"facts": {"k8s_manifest": {"namespaces": ["team-a", "team-b"]}}})
 	decision.decision == "allow" with input as ns_call(["team-a"], {"facts": {"k8s_manifest": {"namespaces": ["team-a"]}}})
 }
 
 test_namespace_isolation_requires_a_target if {
-	"namespace_not_allowed" in decision.reasons with input as ns_call(["team-a"], {})
+	"scope_not_allowed" in decision.reasons with input as ns_call(["team-a"], {})
 }
 
 test_namespace_isolation_wildcard_and_unlimited if {
@@ -75,6 +75,13 @@ test_namespace_isolation_wildcard_and_unlimited if {
 
 test_namespace_isolation_ignores_upstream_scope if {
 	decision.decision == "allow" with input as object.union(ns_call(["team-a"], {}), {"scope": "upstream"})
+}
+
+test_generic_scope_isolation if {
+	db_call := {"env": "dev", "access": "read", "scope": "database", "scopeArg": "dbname", "time": "2026-12-03T12:00:00Z", "allowedScopes": {"database": ["analytics"]}}
+	decision.decision == "allow" with input as object.union(db_call, {"args": {"dbname": "analytics"}})
+	"scope_not_allowed" in decision.reasons with input as object.union(db_call, {"args": {"dbname": "billing"}})
+	"scope_not_allowed" in decision.reasons with input as db_call
 }
 
 # A same-day window (1 -> 5) blocks only inside it, not all day.

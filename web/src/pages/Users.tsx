@@ -181,7 +181,7 @@ export function Users() {
 							<th>账户</th>
 							<th>来源</th>
 							<th>角色</th>
-							<th>环境</th>
+							<th>范围</th>
 							<th>TOTP</th>
 							<th>状态</th>
 							<th>操作</th>
@@ -202,7 +202,16 @@ export function Users() {
 										<RoleTags roles={u.roles} />
 									</td>
 									<td>
-										<Scope values={u.environments} />
+										<Scope
+											values={[
+												...(u.environments ?? []),
+												...Object.entries(u.scopes ?? {}).flatMap(([k, vs]) =>
+													vs
+														.filter((v) => v && v !== "*")
+														.map((v) => `${k}:${v}`),
+												),
+											]}
+										/>
 									</td>
 									<td>
 										{service ? (

@@ -1,4 +1,5 @@
 /* airlock console. System fonts only (no external assets under the CSP). */
+html { scrollbar-gutter: stable; }
 :root {
   color-scheme: light dark;
   --bg: #f5f6f8;
@@ -189,12 +190,14 @@ body.drawer-open .toast { right: calc(min(580px, 100vw) + 24px); }
 
 /* Page */
 main { padding: 28px 32px 64px; width: 100%; max-width: 1400px; margin: 0 auto; }
-.tab { display: grid; gap: 20px; animation: fade .25s ease-out; }
-@keyframes fade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-.reveal { animation: rise .55s cubic-bezier(.2, .8, .2, 1) backwards; }
-.stats .reveal:nth-child(1) { animation-delay: .05s; } .stats .reveal:nth-child(2) { animation-delay: .1s; }
-.stats .reveal:nth-child(3) { animation-delay: .15s; } .stats .reveal:nth-child(4) { animation-delay: .2s; }
-.panel.reveal { animation-delay: .25s; }
+.tab { display: grid; gap: 20px; animation: fade .16s cubic-bezier(.22, 1, .36, 1); }
+.tab-pane { display: grid; gap: 20px; animation: pane-in .16s cubic-bezier(.22, 1, .36, 1); }
+@keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes pane-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.reveal { animation: rise .32s cubic-bezier(.2, .8, .2, 1) backwards; }
+.stats .reveal:nth-child(1) { animation-delay: .02s; } .stats .reveal:nth-child(2) { animation-delay: .04s; }
+.stats .reveal:nth-child(3) { animation-delay: .06s; } .stats .reveal:nth-child(4) { animation-delay: .08s; }
+.panel.reveal { animation-delay: 0s; }
 @keyframes rise { from { opacity: 0; transform: translateY(10px) scale(.99); } to { opacity: 1; transform: none; } }
 .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .page-head h1 { margin: 0 0 4px; font-size: 24px; font-weight: 700; letter-spacing: -.02em; }
@@ -230,9 +233,12 @@ main { padding: 28px 32px 64px; width: 100%; max-width: 1400px; margin: 0 auto; 
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow); overflow: hidden; }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
 .segmented { position: relative; display: inline-flex; padding: 3px; border-radius: 10px; background: var(--sunken); border: 1px solid var(--border); max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.segmented-thumb { position: absolute; top: 3px; bottom: 3px; left: 0; border-radius: 7px; background: var(--surface); box-shadow: var(--shadow), 0 0 0 1px var(--info-line); pointer-events: none; z-index: 0; }
+.segmented.thumb-animate .segmented-thumb { transition: transform .2s cubic-bezier(.22, 1, .36, 1), width .2s cubic-bezier(.22, 1, .36, 1); }
 .segmented button { position: relative; z-index: 1; height: 30px; padding: 0 12px; border: 0; border-radius: 7px; background: none; box-shadow: none; color: var(--muted); font-weight: 550; font-size: 13px; transition: color .2s; }
 .segmented button:hover { background: none; color: var(--text); }
 .segmented button.on { color: var(--accent); font-weight: 600; }
+.segmented:not(.has-thumb) button.on { background: var(--surface); box-shadow: var(--shadow), 0 0 0 1px var(--info-line); }
 .segmented button:active { transform: none; }
 .segmented em { font-style: normal; font-size: 11px; font-weight: 700; min-width: 18px; padding: 0 6px; line-height: 17px; border-radius: 999px; background: var(--neutral-soft); color: var(--neutral); }
 .segmented em:empty { display: none; }
@@ -570,7 +576,7 @@ button.lg { height: 40px; padding: 0 18px; }
 
 /* Account and users */
 .account-head { padding-bottom: 4px; flex-wrap: wrap; }
-.account-switch button.on { background: var(--surface); color: var(--accent); font-weight: 600; box-shadow: var(--shadow), 0 0 0 1px var(--info-line); }
+.account-switch:not(.has-thumb) button.on { background: var(--surface); color: var(--accent); font-weight: 600; box-shadow: var(--shadow), 0 0 0 1px var(--info-line); }
 .account-switch em { margin-left: 6px; }
 /* A field whose control keeps its natural width instead of stretching. */
 .field-compact { margin: 0 0 16px; }

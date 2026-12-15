@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { startTransition, useSyncExternalStore } from "react";
 
 // Hash routing: #/approvals. The hash never reaches the server.
 // history.replaceState does not fire hashchange, so replaceHash notifies
@@ -7,7 +7,9 @@ import { useSyncExternalStore } from "react";
 const listeners = new Set<() => void>();
 
 function notify() {
-	for (const f of listeners) f();
+	startTransition(() => {
+		for (const f of listeners) f();
+	});
 }
 
 function subscribe(f: () => void) {

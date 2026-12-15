@@ -26,20 +26,27 @@ export function UserEditor({
 	const service = kind === "service";
 	const oidc = user?.source === "oidc";
 	// "*" means no limit, the same as selecting nothing, so it is not a choice.
-	const initial = (field: "roles" | "environments" | "namespaces") =>
+	const initial = (field: "roles" | "environments") =>
 		(user?.[field] ?? []).filter((v) => v !== "*");
+	const initialScopes = (): Record<string, string[]> => {
+		const out: Record<string, string[]> = {};
+		for (const [k, vals] of Object.entries(user?.scopes ?? {})) {
+			const clean = vals.filter((v) => v !== "*");
+			if (clean.length) out[k] = clean;
+		}
+		return out;
+	};
 	const [username, setUsername] = useState(user?.username ?? "");
 	const [tenant, setTenant] = useState(user?.tenant ?? "");
 	const [lark, setLark] = useState(user?.larkOpenId ?? "");
 	const [disabled, setDisabled] = useState(Boolean(user?.disabled));
 	const [roles, setRoles] = useState(initial("roles"));
 	const [environments, setEnvironments] = useState(initial("environments"));
-	const [namespaces, setNamespaces] = useState(initial("namespaces"));
-	const [nsDraft, setNsDraft] = useState("");
-	const available = (
-		field: "roles" | "environments" | "namespaces",
-		picked: string[],
-	) => [...new Set([...(options[field] ?? []), ...picked])];
+	const [scopes, setScopes] = useState<Record<string, string[]>>(initialScopes);
+	const [scopeDrafts, setScopeDrafts] = useState<Record<string, string>>({});
+	const available = (field: "roles" | "environments", picked: string[]) => [
+		...new Set([...(options[field] ?? []), ...picked]),
+	];
 	// Split built-in staff roles from policy-defined tool roles; service accounts hold tool roles only.
 	const staffSet = new Set(
 		options.staffRoles ?? [...coreStaffRoles, "break-glass"],
@@ -50,18 +57,30 @@ export function UserEditor({
 	const noRoles = service && toolChoices.length === 0;
 	const hasApprover = roles.includes("approver");
 	const permsLocked = oidc || self;
+	const scopeKeys = [
+		...new Set([
+			...Object.keys(options.scopes ?? {}),
+			...Object.keys(scopes),
+		]),
+	].sort();
+	const envChoices = available("environments", environments);
 	const showScope =
 		service ||
 		selectedTool.length > 0 ||
 		environments.length > 0 ||
-		namespaces.length > 0;
-	const nsOptions = available("namespaces", namespaces);
+		Object.values(scopes).some((v) => v.length > 0);
+	const showEnvironments =
+		showScope && (envChoices.length > 1 || environments.length > 0);
+	const showScopes = showScope && scopeKeys.length > 0;
 
-	const addNamespace = () => {
-		const val = nsDraft.trim();
+	const addScopeValue = (key: string) => {
+		const val = (scopeDrafts[key] ?? "").trim();
 		if (!val || permsLocked) return;
-		if (!namespaces.includes(val)) setNamespaces([...namespaces, val]);
-		setNsDraft("");
+		const cur = scopes[key] ?? [];
+		if (!cur.includes(val)) {
+			setScopes({ ...scopes, [key]: [...cur, val] });
+		}
+		setScopeDrafts({ ...scopeDrafts, [key]: "" });
 	};
 
 	const toggleStaff = (role: string, checked: boolean) => {
@@ -80,8 +99,12 @@ export function UserEditor({
 		run(() =>
 			guard(async () => {
 				if (!user && !username.trim()) throw new Error("请输入用户名");
-				if (service && (!roles.length || !environments.length))
-					throw new Error("服务账户至少选择一个工具角色和一个环境");
+				if (service && !roles.length)
+					throw new Error("服务账户至少选择一个工具角色");
+				const cleanScopes: Record<string, string[]> = {};
+				for (const [k, vals] of Object.entries(scopes)) {
+					if (vals.length) cleanScopes[k] = vals;
+				}
 				const body = {
 					kind,
 					username: username.trim(),
@@ -90,7 +113,7 @@ export function UserEditor({
 					disabled,
 					roles,
 					environments,
-					namespaces,
+					scopes: cleanScopes,
 				};
 				const result = await (user
 					? api<{ password?: string }>(
@@ -247,56 +270,78 @@ export function UserEditor({
 				</div>
 				{showScope ? (
 					<>
-						<div className="field choice-field">
-							环境{" "}
-							<Choices
-								label="环境"
-								options={available("environments", environments)}
-								selected={environments}
-								onChange={setEnvironments}
-								disabled={permsLocked}
-							/>
-						</div>
-						<div className="field choice-field">
-							命名空间（不选即不限）{" "}
-							{nsOptions.length > 0 && (
+						{showEnvironments && (
+							<div className="field choice-field">
+								环境（不选即不限）{" "}
 								<Choices
-									label="命名空间"
-									options={nsOptions}
-									selected={namespaces}
-									onChange={setNamespaces}
+									label="环境"
+									options={envChoices}
+									selected={environments}
+									onChange={setEnvironments}
 									disabled={permsLocked}
 								/>
-							)}
-							{!permsLocked && (
-								<div className="inline-add">
-									<input
-										maxLength={63}
-										placeholder="输入命名空间名称后回车或点添加，如 orders"
-										value={nsDraft}
-										onChange={(e) => setNsDraft(e.target.value)}
-										onKeyDown={(e) => {
-											if (e.key === "Enter") {
-												e.preventDefault();
-												addNamespace();
-											}
-										}}
-									/>
-									<button
-										type="button"
-										className="secondary"
-										disabled={!nsDraft.trim()}
-										onClick={addNamespace}
-									>
-										添加
-									</button>
-								</div>
-							)}
-						</div>
+							</div>
+						)}
+						{showScopes &&
+							scopeKeys.map((key) => {
+								const selected = scopes[key] ?? [];
+								const opts = [
+									...new Set([
+										...(options.scopes?.[key] ?? []),
+										...selected,
+									]),
+								];
+								const draft = scopeDrafts[key] ?? "";
+								return (
+									<div key={key} className="field choice-field">
+										作用域：{key}（不选即不限）{" "}
+										{opts.length > 0 && (
+											<Choices
+												label={key}
+												options={opts}
+												selected={selected}
+												onChange={(next) =>
+													setScopes({ ...scopes, [key]: next })
+												}
+												disabled={permsLocked}
+											/>
+										)}
+										{!permsLocked && (
+											<div className="inline-add">
+												<input
+													maxLength={63}
+													placeholder={`输入 ${key} 名称后回车或点添加`}
+													value={draft}
+													onChange={(e) =>
+														setScopeDrafts({
+															...scopeDrafts,
+															[key]: e.target.value,
+														})
+													}
+													onKeyDown={(e) => {
+														if (e.key === "Enter") {
+															e.preventDefault();
+															addScopeValue(key);
+														}
+													}}
+												/>
+												<button
+													type="button"
+													className="secondary"
+													disabled={!draft.trim()}
+													onClick={() => addScopeValue(key)}
+												>
+													添加
+												</button>
+											</div>
+										)}
+									</div>
+								);
+							})}
 					</>
 				) : (
 					<p className="dim choice-field">
-						勾选工具角色后，可按需配置该用户的工具调用环境与命名空间。
+						勾选工具角色后，可按需配置该用户的访问范围。
 					</p>
 				)}
 				<div className="form-grid choice-field">
@@ -327,7 +372,7 @@ export function UserEditor({
 				)}
 				{oidc && (
 					<p className="callout">
-						SSO 用户：角色、租户、环境和命名空间来自 oidc.groups，只能修改 Lark
+						SSO 用户：角色、租户、环境和作用域来自 oidc.groups，只能修改 Lark
 						open_id 和禁用状态。
 					</p>
 				)}

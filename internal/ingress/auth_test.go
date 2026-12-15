@@ -70,9 +70,9 @@ func TestClaimPath(t *testing.T) {
 
 func TestApplyGroups(t *testing.T) {
 	grants := map[string]GroupGrant{
-		"team-a":    {Roles: []string{"dev"}, Tenant: "orders", Environments: []string{"staging"}, Namespaces: []string{"team-a"}},
-		"team-b":    {Roles: []string{"dev", "observer"}, Tenant: "payments", Environments: []string{"staging", "prod"}, Namespaces: []string{"team-b"}},
-		"platform":  {Roles: []string{"sre"}, Namespaces: []string{"*"}},
+		"team-a":    {Roles: []string{"dev"}, Tenant: "orders", Environments: []string{"staging"}, Scopes: map[string][]string{"namespace": {"team-a"}}},
+		"team-b":    {Roles: []string{"dev", "observer"}, Tenant: "payments", Environments: []string{"staging", "prod"}, Scopes: map[string][]string{"namespace": {"team-b"}}},
+		"platform":  {Roles: []string{"sre"}, Scopes: map[string][]string{"namespace": {"*"}}},
 		"no-tenant": {Roles: []string{"observer"}},
 	}
 	for name, c := range map[string]struct {
@@ -90,7 +90,7 @@ func TestApplyGroups(t *testing.T) {
 	} {
 		var p broker.Principal
 		matched := applyGroups(&p, c.groups, grants)
-		if matched != c.matched || !slices.Equal(p.Roles, c.roles) || p.Tenant != c.tenant || !slices.Equal(p.AllowedEnvs, c.envs) || !slices.Equal(p.AllowedNamespaces, c.nses) {
+		if matched != c.matched || !slices.Equal(p.Roles, c.roles) || p.Tenant != c.tenant || !slices.Equal(p.AllowedEnvs, c.envs) || !slices.Equal(p.AllowedScopes["namespace"], c.nses) {
 			t.Errorf("%s: %+v matched=%v", name, p, matched)
 		}
 	}
@@ -104,8 +104,8 @@ func TestOIDCGroupsEndToEnd(t *testing.T) {
 		Issuer: "https://idp.example", Audience: "airlock", JWKSURL: jwksURL,
 		GroupsClaim: "realm_access.groups",
 		Groups: map[string]GroupGrant{
-			"/team-a": {Roles: []string{"dev"}, Tenant: "orders", Namespaces: []string{"team-a"}},
-			"/sre":    {Roles: []string{"sre"}, Namespaces: []string{"*"}},
+			"/team-a": {Roles: []string{"dev"}, Tenant: "orders", Scopes: map[string][]string{"namespace": {"team-a"}}},
+			"/sre":    {Roles: []string{"sre"}, Scopes: map[string][]string{"namespace": {"*"}}},
 		},
 	}
 	p, err := o.Authenticate(t.Context(), sign(jwt.MapClaims{
@@ -113,7 +113,7 @@ func TestOIDCGroupsEndToEnd(t *testing.T) {
 		"realm_access": map[string]any{"groups": []any{"/team-a", "/other"}},
 		"roles":        []any{"admin"},
 	}), nil)
-	if err != nil || !slices.Equal(p.Roles, []string{"dev"}) || p.Tenant != "orders" || !slices.Equal(p.AllowedNamespaces, []string{"team-a"}) {
+	if err != nil || !slices.Equal(p.Roles, []string{"dev"}) || p.Tenant != "orders" || !slices.Equal(p.AllowedScopes["namespace"], []string{"team-a"}) {
 		t.Fatalf("group grant: %+v %v", p, err)
 	}
 	if _, err := o.Authenticate(t.Context(), sign(jwt.MapClaims{"sub": "mallory", "realm_access": map[string]any{"groups": []any{"/other"}}, "roles": []any{"admin"}}), nil); err == nil {

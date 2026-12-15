@@ -24,9 +24,9 @@ type Grant struct {
 	ID          string     `json:"id"`
 	State       GrantState `json:"state"`
 	Subject     string     `json:"subject"`
-	Environment string     `json:"environment"`
-	Namespaces  []string   `json:"namespaces,omitempty"`
-	Upstreams   []string   `json:"upstreams,omitempty"`
+	Environment string              `json:"environment"`
+	Scopes      map[string][]string `json:"scopes,omitempty"`
+	Upstreams   []string            `json:"upstreams,omitempty"`
 	TTLSeconds  int        `json:"ttlSeconds"`
 	Reason      string     `json:"reason"`
 	RequestedBy string     `json:"requestedBy"`
@@ -56,22 +56,47 @@ func (g Grant) Covers(call *broker.Call, now time.Time) bool {
 	if g.Effective(now) != GrantActive || g.Subject != call.Principal.Subject || g.Environment != call.Environment() {
 		return false
 	}
-	if len(g.Namespaces) > 0 && !slices.Contains(g.Namespaces, callNamespace(call)) {
-		return false
+	for key, allowed := range g.Scopes {
+		if len(allowed) == 0 {
+			continue
+		}
+		vals := callScopeValues(call, key)
+		if len(vals) == 0 {
+			return false
+		}
+		for _, v := range vals {
+			if !slices.Contains(allowed, v) {
+				return false
+			}
+		}
 	}
 	return len(g.Upstreams) == 0 || slices.Contains(g.Upstreams, callUpstream(call))
 }
 
-// callNamespace is the namespace the canonicalizer resolved for the call.
-func callNamespace(call *broker.Call) string {
-	for _, kind := range []string{"k8s", "k8s_manifest"} {
-		if facts, ok := call.Facts[kind].(map[string]any); ok {
+func callScopeValues(call *broker.Call, key string) []string {
+	if key == "namespace" {
+		if facts, ok := call.Facts["k8s"].(map[string]any); ok {
 			if ns, ok := facts["namespace"].(string); ok && ns != "" {
-				return ns
+				return []string{ns}
+			}
+		}
+		if facts, ok := call.Facts["k8s_manifest"].(map[string]any); ok {
+			if nss, ok := facts["namespaces"].([]string); ok && len(nss) > 0 {
+				return nss
+			}
+			if ns, ok := facts["namespace"].(string); ok && ns != "" {
+				return []string{ns}
 			}
 		}
 	}
-	return ""
+	arg := key
+	if call.Binding.Scope == key && call.Binding.ScopeArg != "" {
+		arg = call.Binding.ScopeArg
+	}
+	if v, ok := call.Args[arg].(string); ok && v != "" {
+		return []string{v}
+	}
+	return nil
 }
 
 // callUpstream is the server the call goes to (the route target if routed).
@@ -120,7 +145,7 @@ const ExecutingGrace = 15 * time.Minute
 func (g Grant) View(now time.Time) broker.GrantView {
 	return broker.GrantView{
 		ID: g.ID, State: string(g.Effective(now)), Subject: g.Subject, Environment: g.Environment,
-		Namespaces: g.Namespaces, Upstreams: g.Upstreams, TTLSeconds: g.TTLSeconds, Reason: g.Reason,
+		Scopes: g.Scopes, Upstreams: g.Upstreams, TTLSeconds: g.TTLSeconds, Reason: g.Reason,
 		RequestedBy: g.RequestedBy, ApprovedBy: g.ApprovedBy, RevokedBy: g.RevokedBy,
 		Created: g.Created, Expires: g.Expires,
 	}

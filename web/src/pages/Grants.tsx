@@ -26,7 +26,12 @@ import type { Grant, GrantOptions } from "../lib/types.ts";
 // JIT grants split into self-service (MyGrants in Account) and approver
 // review (GrantReview in Approvals).
 
-const scope = (g: Grant) => [...(g.namespaces ?? []), ...(g.upstreams ?? [])];
+const scope = (g: Grant) => [
+	...Object.entries(g.scopes ?? {}).flatMap(([k, vs]) =>
+		vs.map((v) => `${k}:${v}`),
+	),
+	...(g.upstreams ?? []),
+];
 
 export function MyGrants() {
 	const { guard, notify } = useFeedback();
@@ -44,8 +49,10 @@ export function MyGrants() {
 	const [ttl, setTTL] = useState("");
 	const [reason, setReason] = useState("");
 	const [upstreams, setUpstreams] = useState<string[]>([]);
-	const [namespaces, setNamespaces] = useState<string[]>([]);
-	const [nsText, setNsText] = useState("");
+	const [scopeSelected, setScopeSelected] = useState<Record<string, string[]>>(
+		{},
+	);
+	const [scopeText, setScopeText] = useState<Record<string, string>>({});
 
 	const load = useCallback(
 		() =>
@@ -74,23 +81,33 @@ export function MyGrants() {
 		void load();
 	}, [load]);
 
-	const k8s = options?.kubernetes;
+	const scopeOpts = options?.scopes ?? {};
+	const scopeEntries = Object.entries(scopeOpts);
 	const noWriteTools = !options?.upstreams?.length;
 	const noEnvironment = !options?.environments?.length;
 
 	const request = () =>
 		submitRun(() =>
 			guard(async () => {
+				const reqScopes: Record<string, string[]> = {};
+				for (const [key, opt] of scopeEntries) {
+					const vals = opt.open
+						? list(scopeText[key] ?? "")
+						: (scopeSelected[key] ?? []);
+					if (vals.length) reqScopes[key] = vals;
+				}
 				const body = {
 					environment,
-					namespaces: !k8s ? [] : k8s.open ? list(nsText) : namespaces,
+					scopes: reqScopes,
 					upstreams,
 					ttlSeconds: Number(ttl),
 					reason: reason.trim(),
 				};
-				if (!body.namespaces.length && !body.upstreams.length)
+				if (!Object.keys(reqScopes).length && !body.upstreams.length)
 					throw new Error(
-						k8s ? "至少选择一个 upstream 或命名空间" : "至少选择一个 upstream",
+						scopeEntries.length
+							? "至少选择一个 upstream 或作用域"
+							: "至少选择一个 upstream",
 					);
 				if (!body.reason) throw new Error("请填写理由");
 				await post("/access", body);
@@ -169,34 +186,39 @@ export function MyGrants() {
 								/>
 							</div>
 						)}
-						{!noWriteTools && k8s && (
-							<div className="field choice-field">
-								命名空间
-								{k8s.open ? (
-									<>
-										<input
-											id="grant-ns-input"
-											list="grant-ns-list"
-											placeholder="orders, payments"
-											value={nsText}
-											onChange={(e) => setNsText(e.target.value)}
+						{!noWriteTools &&
+							scopeEntries.map(([key, opt]) => (
+								<div key={key} className="field choice-field">
+									作用域：{key}
+									{opt.open ? (
+										<>
+											<input
+												id={`grant-scope-${key}`}
+												list={`grant-scope-list-${key}`}
+												placeholder="用逗号分隔，如 orders, payments"
+												value={scopeText[key] ?? ""}
+												onChange={(e) =>
+													setScopeText({ ...scopeText, [key]: e.target.value })
+												}
+											/>
+											<datalist id={`grant-scope-list-${key}`}>
+												{opt.values.map((v) => (
+													<option key={v} value={v} />
+												))}
+											</datalist>
+										</>
+									) : (
+										<Choices
+											label={key}
+											options={opt.values}
+											selected={scopeSelected[key] ?? []}
+											onChange={(next) =>
+												setScopeSelected({ ...scopeSelected, [key]: next })
+											}
 										/>
-										<datalist id="grant-ns-list">
-											{k8s.namespaces.map((n) => (
-												<option key={n} value={n} />
-											))}
-										</datalist>
-									</>
-								) : (
-									<Choices
-										label="命名空间"
-										options={k8s.namespaces}
-										selected={namespaces}
-										onChange={setNamespaces}
-									/>
-								)}
-							</div>
-						)}
+									)}
+								</div>
+							))}
 						<div className="card-foot">
 							<span className="foot-status" role="status">
 								{noWriteTools
@@ -283,9 +305,11 @@ export function MyGrants() {
 export function GrantReview({
 	toggle,
 	onPending,
+	embedded,
 }: {
 	toggle?: ReactNode;
 	onPending?: (grants: Grant[]) => void;
+	embedded?: boolean;
 }) {
 	const { guard, notify, askTOTP } = useFeedback();
 	const [all, setAll] = useState<Grant[] | null>(() => {
@@ -341,13 +365,21 @@ export function GrantReview({
 			await load();
 		});
 
-	return (
-		<section className="tab">
-			<PageHead title="提权审批">
-				{toggle}
-				<RefreshButton busy={loading} onClick={() => void load()} />
-			</PageHead>
+	const content = (
+		<>
+			{!embedded && (
+				<PageHead title="提权审批">
+					{toggle}
+					<RefreshButton busy={loading} onClick={() => void load()} />
+				</PageHead>
+			)}
 			<div className="card table-card">
+				{embedded && (
+					<div className="card-head">
+						<h2>提权申请</h2>
+						<RefreshButton busy={loading} onClick={() => void load()} />
+					</div>
+				)}
 				<table>
 					<thead>
 						<tr>
@@ -424,6 +456,7 @@ export function GrantReview({
 					</tbody>
 				</table>
 			</div>
-		</section>
+		</>
 	);
+	return embedded ? content : <section className="tab">{content}</section>;
 }

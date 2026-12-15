@@ -135,12 +135,14 @@ export function Account() {
 									<Scope values={account.environments} />
 								</dd>
 							</div>
-							<div>
-								<dt>命名空间</dt>
-								<dd>
-									<Scope values={account.namespaces} />
-								</dd>
-							</div>
+							{Object.entries(account.scopes ?? {}).map(([key, vals]) => (
+								<div key={key}>
+									<dt>作用域 ({key})</dt>
+									<dd>
+										<Scope values={vals} />
+									</dd>
+								</div>
+							))}
 						</dl>
 					)}
 					{account?.source === "local" && (

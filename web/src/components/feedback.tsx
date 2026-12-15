@@ -8,6 +8,7 @@ import {
 	useState,
 	type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import { ApiError, errorMessage, isAbort } from "../lib/api.ts";
 import { copyText } from "../lib/format.ts";
 import { Icon, icons, OTPInput, useShake } from "./ui.tsx";
@@ -67,6 +68,21 @@ interface TOTPState {
 	reject: (err: unknown) => void;
 }
 
+type FormField = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+
+function fieldMessage(field: FormField): string {
+	const label = field.getAttribute("aria-label") || field.labels?.[0]?.textContent?.trim();
+	const name = label ? `「${label}」` : "此字段";
+	const validity = field.validity;
+	if (validity.valueMissing) return `请填写${name}`;
+	if (validity.tooShort) return `${name}至少需要 ${field.getAttribute("minlength")} 个字符`;
+	if (validity.tooLong) return `${name}最多允许 ${field.getAttribute("maxlength")} 个字符`;
+	if (validity.rangeUnderflow) return `${name}不能小于 ${field.getAttribute("min")}`;
+	if (validity.rangeOverflow) return `${name}不能大于 ${field.getAttribute("max")}`;
+	if (validity.customError) return field.validationMessage;
+	return `请检查${name}的格式`;
+}
+
 export function FeedbackProvider({ children }: { children: ReactNode }) {
 	const [toast, setToast] = useState<Toast | null>(null);
 	const [confirmState, setConfirm] = useState<ConfirmState | null>(null);
@@ -91,6 +107,32 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
 			title: "操作失败",
 			error: true,
 		});
+	}, []);
+	useEffect(() => {
+		let reported = false;
+		const onInvalid = (event: Event) => {
+			const field = event.target;
+			if (
+				!(field instanceof HTMLInputElement) &&
+				!(field instanceof HTMLSelectElement) &&
+				!(field instanceof HTMLTextAreaElement)
+			) return;
+			event.preventDefault();
+			// The browser dispatches one event per invalid field in a submit.
+			if (reported) return;
+			reported = true;
+			queueMicrotask(() => { reported = false; });
+			field.closest("details")?.setAttribute("open", "");
+			field.focus();
+			setToast({
+				id: ++seq.current,
+				message: fieldMessage(field),
+				title: "请检查表单",
+				error: true,
+			});
+		};
+		document.addEventListener("invalid", onInvalid, true);
+		return () => document.removeEventListener("invalid", onInvalid, true);
 	}, []);
 	const guard = useCallback(
 		async <T,>(f: () => Promise<T>) => {
@@ -162,7 +204,7 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
 	return (
 		<FeedbackContext.Provider value={value}>
 			{children}
-			{toast && (
+			{toast && createPortal(
 				<div
 					id="notice"
 					key={toast.id}
@@ -186,7 +228,10 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
 						<Icon d={icons.close} />
 					</button>
 					<span className="toast-life" aria-hidden="true" />
-				</div>
+				</div>,
+				document.activeElement?.closest("dialog[open]") ??
+					Array.from(document.querySelectorAll("dialog[open]")).at(-1) ??
+					document.body,
 			)}
 			{confirmState && (
 				<ConfirmDialog

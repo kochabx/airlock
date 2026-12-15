@@ -69,7 +69,7 @@ describe("Users", () => {
 					jsonResponse({
 						roles: ["readonly"],
 						environments: ["prod"],
-						namespaces: ["default"],
+						scopes: { namespace: ["default"] },
 						staffRoles: ["approver", "admin"],
 					}),
 				);

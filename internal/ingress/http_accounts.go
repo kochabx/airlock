@@ -17,26 +17,26 @@ import (
 type UserOptions struct {
 	Roles []string `json:"roles"`
 	// StaffRoles are the management roles a service account cannot hold.
-	StaffRoles   []string `json:"staffRoles"`
-	Environments []string `json:"environments"`
-	Namespaces   []string `json:"namespaces"`
+	StaffRoles   []string            `json:"staffRoles"`
+	Environments []string            `json:"environments"`
+	Scopes       map[string][]string `json:"scopes"`
 }
 
 // UserRequest creates (with username) or updates a user.
 type UserRequest struct {
-	Username     string             `json:"username" binding:"max=128"`
-	Kind         broker.AccountKind `json:"kind" binding:"omitempty,oneof=user service"`
-	Roles        []string           `json:"roles" binding:"max=64,dive,required,max=128"`
-	Tenant       string             `json:"tenant" binding:"max=128"`
-	Environments []string           `json:"environments" binding:"max=64,dive,required,max=128"`
-	Namespaces   []string           `json:"namespaces" binding:"max=64,dive,required,max=128"`
-	LarkOpenID   string             `json:"larkOpenId" binding:"max=128"`
-	Disabled     bool               `json:"disabled"`
+	Username     string              `json:"username" binding:"max=128"`
+	Kind         broker.AccountKind  `json:"kind" binding:"omitempty,oneof=user service"`
+	Roles        []string            `json:"roles" binding:"max=64,dive,required,max=128"`
+	Tenant       string              `json:"tenant" binding:"max=128"`
+	Environments []string            `json:"environments" binding:"max=64,dive,required,max=128"`
+	Scopes       map[string][]string `json:"scopes" binding:"max=32,dive,keys,required,max=64,endkeys,max=64,dive,required,max=128"`
+	LarkOpenID   string              `json:"larkOpenId" binding:"max=128"`
+	Disabled     bool                `json:"disabled"`
 }
 
 func (r UserRequest) profile() broker.AccountProfile {
 	return broker.AccountProfile{Roles: r.Roles, Tenant: r.Tenant, Environments: r.Environments,
-		Namespaces: r.Namespaces, LarkOpenID: r.LarkOpenID}
+		Scopes: r.Scopes, LarkOpenID: r.LarkOpenID}
 }
 
 // TokenCreateRequest issues an API token; ttlDays 0 never expires.
@@ -275,7 +275,7 @@ func (h *HTTP) listUsers(c *gin.Context) {
 }
 
 func (h *HTTP) userOptions(c *gin.Context) {
-	opts := UserOptions{Roles: []string{}, StaffRoles: broker.StaffRoles, Environments: []string{}, Namespaces: []string{}}
+	opts := UserOptions{Roles: []string{}, StaffRoles: broker.StaffRoles, Environments: []string{}, Scopes: map[string][]string{}}
 	if h.UserOptions != nil {
 		opts = h.UserOptions()
 	}
@@ -356,7 +356,7 @@ func (h *HTTP) updateUser(c *gin.Context) {
 	if isSelf && (body.Disabled ||
 		!sameSet(existing.Roles, body.Roles, false) ||
 		!sameSet(existing.Environments, body.Environments, true) ||
-		!sameSet(existing.Namespaces, body.Namespaces, true)) {
+		!sameScopeMap(existing.Scopes, body.Scopes)) {
 		problem(c, http.StatusConflict, "conflict", "you cannot modify your own roles, scope, or disabled state")
 		return
 	}
@@ -436,4 +436,32 @@ func (h *HTTP) confirmReset(c *gin.Context, action string) (string, bool) {
 		return "", false
 	}
 	return uri.Name, true
+}
+
+func sameScopeMap(a, b map[string][]string) bool {
+	norm := func(m map[string][]string) map[string][]string {
+		out := map[string][]string{}
+		for k, v := range m {
+			if len(v) == 0 {
+				continue
+			}
+			if slices.Contains(v, "*") {
+				out[k] = []string{"*"}
+				continue
+			}
+			out[k] = v
+		}
+		return out
+	}
+	na, nb := norm(a), norm(b)
+	if len(na) != len(nb) {
+		return false
+	}
+	for k, va := range na {
+		vb, ok := nb[k]
+		if !ok || !sameSet(va, vb, true) {
+			return false
+		}
+	}
+	return true
 }

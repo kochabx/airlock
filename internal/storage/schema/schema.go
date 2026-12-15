@@ -23,6 +23,7 @@ var migrations = []sqldb.Migration{
 	{Version: 3, Statements: v3},
 	{Version: 4, Statements: v4},
 	{Version: 5, Statements: v5},
+	{Version: 6, Statements: v6},
 }
 
 // v2 adds the indexes expiry sweeps and plan listings filter on.
@@ -278,6 +279,18 @@ var v5 = []string{
 	`ALTER TABLE airlock_llm_routes ADD COLUMN version BIGINT NOT NULL DEFAULT 1`,
 	`ALTER TABLE airlock_a2a_agents ADD COLUMN version BIGINT NOT NULL DEFAULT 1`,
 	`ALTER TABLE airlock_composites ADD COLUMN version BIGINT NOT NULL DEFAULT 1`,
+}
+
+// Prune existing upstream configuration history to at most 3 newest versions per upstream.
+var v6 = []string{
+	`DELETE FROM airlock_upstream_history
+	WHERE version NOT IN (
+		SELECT h2.version
+		FROM airlock_upstream_history h2
+		WHERE h2.name = airlock_upstream_history.name
+		ORDER BY h2.version DESC
+		LIMIT 3
+	)`,
 }
 
 // ReadRevision returns the monotonic revision counter for a named module.

@@ -28,9 +28,11 @@ function matches(p: Plan, q: string): boolean {
 export function Approvals({
 	search,
 	toggle,
+	embedded,
 }: {
 	search: string;
 	toggle?: ReactNode;
+	embedded?: boolean;
 }) {
 	const { guard, notify, fail } = useFeedback();
 	const { state } = useSession();
@@ -107,17 +109,19 @@ export function Approvals({
 	// Countdown bars tick only while some visible row has one.
 	const now = useNow(1000, hasExpiring);
 
-	return (
-		<section className="tab">
-			<div className="page-head reveal">
-				<div>
-					<h1>审批中心</h1>
-					<p>核对写操作计划的 Dry-Run 和影响范围，同意后才会执行。</p>
+	const content = (
+		<>
+			{!embedded && (
+				<div className="page-head">
+					<div>
+						<h1>审批中心</h1>
+						<p>核对写操作计划的 Dry-Run 和影响范围，同意后才会执行。</p>
+					</div>
+					{toggle && <div className="head-actions">{toggle}</div>}
 				</div>
-				{toggle && <div className="head-actions">{toggle}</div>}
-			</div>
+			)}
 			<Stats plans={list} />
-			<div className="panel reveal">
+			<div className="panel">
 				<div className="panel-head">
 					<SegmentedSwitch
 						label="计划状态"
@@ -212,6 +216,7 @@ export function Approvals({
 					}}
 				/>
 			)}
-		</section>
+		</>
 	);
+	return embedded ? content : <section className="tab">{content}</section>;
 }

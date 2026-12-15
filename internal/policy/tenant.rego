@@ -13,8 +13,8 @@ decision := {"decision": "allow", "reason": "read_allowlist", "obligations": {}}
 	environment_allowed
 }
 
-# Namespace limits of scope: namespace tools are per principal
-# (allowedNamespaces) and enforced by the environment layer.
+# Scope limits of scoped tools are per principal
+# (allowedScopes) and enforced by the environment layer.
 
 # Principals limited to some environments may not act on others.
 environment_allowed if count(object.get(input, "allowedEnvs", [])) == 0

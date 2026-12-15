@@ -155,7 +155,7 @@ func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
 	for _, t := range cfg.Tools {
 		tool := exports.Tool{
 			Name: t.Name, Description: t.Description, Upstream: t.Upstream, Tool: t.Tool,
-			Access: t.Access, Scope: t.Scope, Impact: t.Impact,
+			Access: t.Access, Scope: t.Scope, ScopeArg: t.ScopeArg, Impact: t.Impact,
 			Approval: t.Approval, SchemaSHA256: t.SchemaSHA256, SecretRef: t.SecretRef,
 			Roles: t.Roles, Tenants: t.Tenants, InputSchema: t.InputSchema,
 			DryRunTool: t.DryRunTool, DryRunArgs: t.DryRunArgs, StatusTool: t.StatusTool,

@@ -162,17 +162,25 @@ func approvalCommand() *cobra.Command {
 func grantCommand(call func(cmd *cobra.Command, method, path string, body any) ([]byte, error)) *cobra.Command {
 	grant := &cobra.Command{Use: "grant", Short: "Time-boxed write windows that waive per-call approval (JIT access)"}
 	var environment, reason string
-	var namespaces, servers []string
+	var scopePairs, servers []string
 	var ttl time.Duration
 	request := &cobra.Command{
 		Use: "request", Short: "Request a window for yourself (OIDC token); a reviewer must approve it", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			scopes := map[string][]string{}
+			for _, pair := range scopePairs {
+				key, val, ok := strings.Cut(pair, "=")
+				if !ok || key == "" || val == "" {
+					return fmt.Errorf("invalid --scope %q (expected key=value)", pair)
+				}
+				scopes[key] = append(scopes[key], val)
+			}
 			raw, err := call(
 				cmd,
 				http.MethodPost,
 				"/access",
 				map[string]any{"environment": environment,
-					"namespaces": namespaces, "upstreams": servers, "ttlSeconds": int(ttl.Seconds()), "reason": reason},
+					"scopes": scopes, "upstreams": servers, "ttlSeconds": int(ttl.Seconds()), "reason": reason},
 			)
 			if err != nil {
 				return err
@@ -188,7 +196,7 @@ func grantCommand(call func(cmd *cobra.Command, method, path string, body any) (
 		},
 	}
 	request.Flags().StringVar(&environment, "env", "", "Environment the window covers")
-	request.Flags().StringSliceVar(&namespaces, "namespace", nil, "Namespace in scope (repeatable)")
+	request.Flags().StringSliceVar(&scopePairs, "scope", nil, "Resource scope as key=value (repeatable)")
 	request.Flags().StringSliceVar(&servers, "upstream", nil, "Upstream in scope (repeatable)")
 	request.Flags().DurationVar(&ttl, "ttl", time.Hour, "Window length")
 	request.Flags().StringVar(&reason, "reason", "", "Incident or ticket reference")
@@ -235,9 +243,9 @@ func grantCommand(call func(cmd *cobra.Command, method, path string, body any) (
 					Subject     string    `json:"subject"`
 					Environment string    `json:"environment"`
 					Reason      string    `json:"reason"`
-					Namespaces  []string  `json:"namespaces"`
-					Upstreams   []string  `json:"upstreams"`
-					Expires     time.Time `json:"expires"`
+					Scopes      map[string][]string `json:"scopes"`
+					Upstreams   []string            `json:"upstreams"`
+					Expires     time.Time           `json:"expires"`
 				} `json:"grants"`
 			}
 			if err := json.Unmarshal(raw, &body); err != nil {
@@ -246,7 +254,14 @@ func grantCommand(call func(cmd *cobra.Command, method, path string, body any) (
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
 			fmt.Fprintln(w, "ID\tSTATE\tSUBJECT\tENV\tSCOPE\tEXPIRES\tREASON")
 			for _, g := range body.Grants {
-				scope := strings.Join(append(slices.Clone(g.Namespaces), g.Upstreams...), ",")
+				var scopeItems []string
+				for key, vals := range g.Scopes {
+					for _, val := range vals {
+						scopeItems = append(scopeItems, key+":"+val)
+					}
+				}
+				slices.Sort(scopeItems)
+				scope := strings.Join(append(scopeItems, g.Upstreams...), ",")
 				fmt.Fprintf(
 					w,
 					"%s\t%s\t%s\t%s\t%s\t%s\t%s\n",

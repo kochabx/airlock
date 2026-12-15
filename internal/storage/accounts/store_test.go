@@ -3,6 +3,7 @@ package accounts
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -49,7 +50,7 @@ func TestBootstrapOnce(t *testing.T) {
 
 func TestPasswordLifecycle(t *testing.T) {
 	s := newStore(t, nil)
-	u, temp, err := s.Create(t.Context(), "alice", Profile{Roles: []string{"sre", "sre"}, Environments: []string{"staging"}, Namespaces: []string{"orders"}})
+	u, temp, err := s.Create(t.Context(), "alice", Profile{Roles: []string{"sre", "sre"}, Environments: []string{"staging"}, Scopes: map[string][]string{"namespace": {"orders"}}})
 	if err != nil || !u.MustChangePassword || len(temp) != 20 || len(u.Roles) != 1 {
 		t.Fatalf("create: %+v %q %v", u, temp, err)
 	}
@@ -82,8 +83,32 @@ func TestPasswordLifecycle(t *testing.T) {
 		t.Fatal("disabled user signed in")
 	}
 	p := u.Principal("")
-	if p.Subject != "alice" || p.Agent != "alice" || p.Environment != "staging" || p.AllowedNamespaces[0] != "orders" {
+	if p.Subject != "alice" || p.Agent != "alice" || p.Environment != "staging" || p.AllowedScopes["namespace"][0] != "orders" {
 		t.Fatalf("principal: %+v", p)
+	}
+}
+
+func TestServiceAccountWithoutEnvironments(t *testing.T) {
+	s := newStore(t, nil)
+	svc, err := s.CreateService(t.Context(), "db-bot", Profile{
+		Roles:  []string{"readonly"},
+		Scopes: map[string][]string{"database": {"analytics"}},
+	}, false)
+	if err != nil {
+		t.Fatalf("CreateService without environments failed: %v", err)
+	}
+	if len(svc.Environments) != 0 || !slices.Equal(svc.Scopes["database"], []string{"analytics"}) {
+		t.Fatalf("unexpected service account: %+v", svc)
+	}
+	updated, err := s.Update(t.Context(), "db-bot", Profile{
+		Roles:  []string{"readonly", "observer"},
+		Scopes: map[string][]string{"database": {"analytics", "reporting"}},
+	}, false)
+	if err != nil {
+		t.Fatalf("Update service account without environments failed: %v", err)
+	}
+	if !slices.Equal(updated.Scopes["database"], []string{"analytics", "reporting"}) {
+		t.Fatalf("unexpected updated scopes: %+v", updated.Scopes)
 	}
 }
 

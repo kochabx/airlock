@@ -75,7 +75,7 @@ func TestOldKeysAndMultipleDocumentsRejected(t *testing.T) {
 		"old servers key":          {"airlock.yaml": mainFile, "upstreams.yaml": strings.Replace(upstreamsFile, "upstreams:", "servers:", 1), "exports.yaml": exportsFile},
 		"old url key":              {"airlock.yaml": mainFile, "upstreams.yaml": strings.Replace(upstreamsFile, "endpoint:", "url:", 1), "exports.yaml": exportsFile},
 		"old server key":           {"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile, "exports.yaml": strings.Replace(exportsFile, "upstream: Grafana-Prod", "server: Grafana-Prod", 1)},
-		"old backend scope":        {"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile, "exports.yaml": strings.Replace(exportsFile, "scope: upstream", "scope: backend", 1)},
+		"invalid scope":            {"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile, "exports.yaml": strings.Replace(exportsFile, "scope: upstream", "scope: BAD_SCOPE", 1)},
 		"old risk key":             {"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile, "exports.yaml": strings.Replace(exportsFile, "access: read", "risk: read", 1)},
 		"old unknown access":       {"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile, "exports.yaml": strings.Replace(exportsFile, "access: read", "access: unknown", 1)},
 		"old authToken":            {"airlock.yaml": mainFile + "authToken: '${T}'\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile},
@@ -101,7 +101,7 @@ const oidcBase = "oidc:\n  issuer: https://idp.example\n  audience: airlock\n  j
 func TestHTTPModeNeedsNoStdioIdentity(t *testing.T) {
 	const httpMain = "environment: production\nlisten: 127.0.0.1:8080\naudit: {stderr: true}\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\n" +
 		"storage: {path: plans.db}\n" + oidcBase +
-		"  groups:\n    sre: {roles: [sre], namespaces: ['*']}\n"
+		"  groups:\n    sre: {roles: [sre], scopes: {namespace: ['*']}}\n"
 	dir := writeFiles(t, map[string]string{"airlock.yaml": httpMain, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 	if _, err := Load(filepath.Join(dir, "airlock.yaml")); err != nil {
 		t.Fatalf("http+oidc without principal/agent/namespaces: %v", err)
@@ -111,7 +111,7 @@ func TestHTTPModeNeedsNoStdioIdentity(t *testing.T) {
 	if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil || !strings.Contains(err.Error(), "storage") {
 		t.Fatalf("HTTP mode with the memory store: %v", err)
 	}
-	noGroups := strings.Replace(httpMain, "  groups:\n    sre: {roles: [sre], namespaces: ['*']}\n", "", 1)
+	noGroups := strings.Replace(httpMain, "  groups:\n    sre: {roles: [sre], scopes: {namespace: ['*']}}\n", "", 1)
 	dir = writeFiles(t, map[string]string{"airlock.yaml": noGroups, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 	if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil {
 		t.Fatal("oidc without groups accepted")

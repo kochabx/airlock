@@ -86,7 +86,7 @@ func (h *HTTP) requestGrant(c *gin.Context) {
 	}
 	id, err := h.Grants.RequestGrant(
 		c.Request.Context(),
-		broker.GrantRequest{Environment: body.Environment, Namespaces: body.Namespaces,
+		broker.GrantRequest{Environment: body.Environment, Scopes: body.Scopes,
 			Upstreams: body.Upstreams, TTLSeconds: body.TTLSeconds, Reason: body.Reason},
 		requester,
 	)

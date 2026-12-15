@@ -175,7 +175,7 @@ func newOIDC(o *controlplane.OIDC) *ingress.OIDC {
 			Roles:        g.Roles,
 			Tenant:       g.Tenant,
 			Environments: g.Environments,
-			Namespaces:   g.Namespaces,
+			Scopes:       g.Scopes,
 		}
 	}
 	return &ingress.OIDC{

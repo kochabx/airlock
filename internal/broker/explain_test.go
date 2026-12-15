@@ -15,7 +15,7 @@ func TestExplain(t *testing.T) {
 	}{
 		{&Call{}, Deny("rejected", "invalid_arguments", "tool arguments failed schema validation"), "schema_validation_failed", false},
 		{&Call{Decision: Decision{Reasons: []string{"change_freeze"}}}, Reject("rejected", "request denied by policy"), "change_window_closed", true},
-		{&Call{Decision: Decision{Reasons: []string{"namespace_not_allowed"}}}, Reject("rejected", "request denied by policy"), "namespace_not_allowed", false},
+		{&Call{Decision: Decision{Reasons: []string{"scope_not_allowed"}}}, Reject("rejected", "request denied by policy"), "scope_not_allowed", false},
 		{&Call{Decision: Decision{Reasons: []string{"prod_destructive_command"}}}, Reject("rejected", "request denied by policy"), "platform_guardrail", false},
 		{&Call{Executing: true, Decision: Decision{Kind: DecisionRequireApproval}}, &Rejection{Outcome: OutcomeRejected, Message: MessagePlanNotAuthorized, Err: ErrAwaitingApproval}, "requires_approval", true},
 		// The same text without the marker (policy denied an executing plan) is not "get approval".

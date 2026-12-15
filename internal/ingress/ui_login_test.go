@@ -388,7 +388,7 @@ func TestAdminCannotResetThemselves(t *testing.T) {
 func TestAPITokensActAsTheirOwner(t *testing.T) {
 	f := newConsole(t)
 	admin := []*http.Cookie{f.setupAdmin(t)}
-	w := f.send("POST", "/admin/users", `{"username":"carol","roles":["sre"],"namespaces":["orders"]}`, admin)
+	w := f.send("POST", "/admin/users", `{"username":"carol","roles":["sre"],"scopes":{"namespace":["orders"]}}`, admin)
 	temp := decodeJSON[struct {
 		Password string `json:"password"`
 	}](t, w).Password
@@ -412,7 +412,7 @@ func TestAPITokensActAsTheirOwner(t *testing.T) {
 		t.Fatalf("token as its owner: %d %s", w.Code, w.Body)
 	}
 	p, err := accounts.TokenAuth{Store: f.store}.Authenticate(t.Context(), issued.Secret, nil)
-	if err != nil || p.Subject != "carol" || p.Agent != "ci-agent" || p.AllowedNamespaces[0] != "orders" {
+	if err != nil || p.Subject != "carol" || p.Agent != "ci-agent" || p.AllowedScopes["namespace"][0] != "orders" {
 		t.Fatalf("principal: %+v %v", p, err)
 	}
 	for _, path := range []string{"/admin/users", "/admin/tokens"} {

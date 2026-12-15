@@ -96,9 +96,9 @@ paramLocks:
 - **stdio**：使用配置中的固定身份，适合同机开发或由 MCP 客户端启动的专用进程。stdout 专用于 MCP 协议。
 - **HTTP**：`/mcp` 走 Streamable HTTP，接受账户签发的 API Token 或 `oidc` JWT。`tools/list` 只返回调用者可见的工具。`GET /healthz` 检查进程。`GET /readyz` 检查配置已生效、存储可达（PostgreSQL 和 Redis，或 SQLite）。它故意不看下游：某个 MCP Server 不可用时，只有它的工具失败（熔断，`/admin/status` 可见），网关照常服务其他工具、审批和控制台。
 - **OIDC 声明映射**：`subjectClaim`、`agentClaim`、`tenantClaim`、`rolesClaim`、`environmentsClaim`、`groupsClaim` 都可写点分路径读取嵌套 Claim（如 `realm_access.roles`、`resource_access.airlock.roles`），取值可以是字符串数组或空格分隔的字符串，无需改造 IdP。
-- **群组授权（`oidc.groups`）**：`groupsClaim`（默认 `groups`）给出调用方所在的 IdP 群组，`groups` 以群组名为键声明 `{roles, tenant, environments, namespaces}`。命中多个群组时 `roles`、`environments`、`namespaces` 去重取并集（任一组含 `"*"` 即不限命名空间），`tenant` 优先取 Token 自身的租户 Claim，否则取按 Token 中群组顺序首个命中的非空值。配置了 `groups` 时，未命中任何群组且 Token 本身不带角色的调用方按未认证拒绝（401，Fail-Closed，零工具可见）；不按空角色放行，因为未设 `roles` 的工具对任何已认证主体可见。
-- **`scope`**：工具或规则上的 `scope` 默认 `upstream`，表示资源范围由下游凭据兜底，Grafana、数据库、作业平台等没有命名空间的下游无需配置；只有参数里带命名空间的工具（如 Kubernetes）才写 `scope: namespace`。
-- **命名空间隔离**：调用方的 `allowedNamespaces`（来自账户资料或 `oidc.groups`）进入 `broker.Principal` 与 OPA `input.allowedNamespaces`。对 `scope: namespace` 的工具，名单非空且不含 `"*"` 时（为空或含 `"*"` 表示不限），内置策略要求目标命名空间（优先取规范化结果，否则取 `args.namespace`）在名单内，否则拒绝（`namespace_not_allowed`）。不同业务组可共用同一个工具名（如 `k8s.pods_log`），无需按组复制工具或手写 Rego。
+- **群组授权（`oidc.groups`）**：`groupsClaim`（默认 `groups`）给出调用方所在的 IdP 群组，`groups` 以群组名为键声明 `{roles, tenant, environments, scopes}`。命中多个群组时 `roles`、`environments` 与 `scopes` 的各维度分别去重取并集（某维度含 `"*"` 即不限该维度），`tenant` 优先取 Token 自身的租户 Claim，否则取按 Token 中群组顺序首个命中的非空值。配置了 `groups` 时，未命中任何群组且 Token 本身不带角色的调用方按未认证拒绝（401，Fail-Closed，零工具可见）；不按空角色放行，因为未设 `roles` 的工具对任何已认证主体可见。
+- **`scope` 与 `scopeArg`**：工具或规则上的 `scope` 默认 `upstream`，表示资源范围由下游凭据兜底；需要按资源维度隔离时，可声明任意合法标识符（如 `namespace`、`database`、`repo`），并用可选的 `scopeArg` 指定参数名（默认与 `scope` 同名）。
+- **作用域隔离**：调用方的 `allowedScopes`（来自账户资料的 `scopes` 或 `oidc.groups.*.scopes`）进入 `broker.Principal` 与 OPA `input.allowedScopes`。对声明了非 `upstream` `scope` 的工具，若该维度名单非空且不含 `"*"`（为空或含 `"*"` 表示不限），内置策略要求目标值（`scope == "namespace"` 时优先取规范化 K8s 结果，否则取 `args[scopeArg]`）在名单内，否则拒绝（`scope_not_allowed`）。不同业务组可共用同一个工具名（如 `k8s.pods_log`、`db.query`），无需按组复制工具或手写 Rego。
 - **授权发现（RFC 9728）**：同时配置 `oidc` 和对外 HTTPS origin `publicUrl` 后，网关在 `/.well-known/oauth-protected-resource/mcp`（及不带路径的 `/.well-known/oauth-protected-resource`）发布受保护资源元数据，授权服务器为 `oidc.issuer`；`/mcp` 返回 401 时 `WWW-Authenticate` 带 `resource_metadata`，按 MCP 授权规范实现的客户端可以自动发现登录入口。网关只做资源服务器；JWT 仍按 `oidc.audience` 校验，通常把它设为 `<publicUrl>/mcp`。
 - **内置授权服务器（OAuth 2.1，`authorizationServer`）**：MCP 客户端（Claude Desktop、IDE 插件等）按 MCP 授权规范自助登录，无需管理员发 API Token。
   - 端点：网关在 `listen` 上发布 `/.well-known/oauth-authorization-server`（RFC 8414）、`/oauth/register`（RFC 7591 动态注册）、`/oauth/authorize`、`/oauth/token`、`/oauth/revoke`，受保护资源元数据（RFC 9728）的授权服务器指向 `issuer`。
@@ -165,7 +165,7 @@ paramLocks:
 
 窗口只能为自己申请，主体就是认证后的申请人。入口有两个：控制台 JIT 页（任何 SSO 登录的 OIDC 用户，不需要 `approver` 角色，对应 `GET /access/options`、`POST /access`），以及 MCP 元工具 `gateway.access_options` / `gateway.request_access`（HTTP 模式下有写工具时出现，Token、证书、OIDC 身份的 Agent 都能为自己申请）。审批人不能再替别人开窗口。
 
-可选值全部从现有配置推出，不新增配置项，服务端对每个请求重新校验：环境取 `environment`、路由目标和资产库中的环境，再与主体的可用环境取交集；upstream 取主体可见的写工具所在的 upstream；命名空间是 Kubernetes 概念，只在主体可见的写工具中有 `scope: namespace` 的工具时出现在选项的 `kubernetes` 字段下（否则窗口只按 upstream 划定范围，带命名空间的申请被拒绝），主体受限时只能从 账户允许的命名空间或 `oidc.groups.*.namespaces` 中选，不受限（为空或含 `"*"`）时可填任意合法名称（RFC 1123），`paramLocks` 固定的命名空间作为候选；时长 60 秒到 `approval.jitMaxSeconds`（默认 4 小时）。至少要选一个命名空间或 upstream。
+可选值全部从现有配置推出，不新增配置项，服务端对每个请求重新校验：环境取 `environment`、路由目标和资产库中的环境，再与主体的可用环境取交集；upstream 取主体可见的写工具所在的 upstream；资源作用域只在主体可见的写工具声明了非 `upstream` `scope` 时出现在选项的 `scopes` 字段下（否则窗口只按 upstream 划定范围，带作用域的申请被拒绝），主体受限时只能从账户或 `oidc.groups.*.scopes` 允许的值中选，不受限（为空或含 `"*"`）时可填合法名称（`namespace` 校验 RFC 1123），`paramLocks` 固定的值作为候选；时长 60 秒到 `approval.jitMaxSeconds`（默认 4 小时）。至少要选一个作用域或 upstream。
 
 另一名持 `approver` 角色的审批人批准（TOTP 规则同上），申请人自己不能批准，待批准申请 10 分钟失效；申请人可随时撤回自己的窗口（`POST /access/{id}/revoke`），审批人可吊销任何窗口。窗口内命中范围的写调用跳过逐条审批，但强制 `recordForensics`（未配置或写入失败即拒绝），审计带 `jit_grant`。窗口不放行策略拒绝，也不绕过两人以上会签。吊销或到期后立即恢复逐条审批，窗口内创建但未执行的计划需重新审批。
 

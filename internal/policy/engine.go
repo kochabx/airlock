@@ -210,9 +210,9 @@ func Input(call *broker.Call) map[string]any {
 	out := map[string]any{
 		"subject": call.Principal.Subject, "agent": call.Principal.Agent, "session": call.Principal.SessionID,
 		"tenant": call.Principal.Tenant, "roles": orEmpty(call.Principal.Roles), "allowedEnvs": orEmpty(call.Principal.AllowedEnvs),
-		"allowedNamespaces": orEmpty(call.Principal.AllowedNamespaces),
-		"env":               env, "principalEnv": call.Principal.Environment, "kind": call.Kind,
-		"tool": call.Binding.Name, "access": string(call.Binding.Access), "scope": call.Binding.Scope, "args": call.Args, "facts": facts,
+		"allowedScopes": orEmptyScopeMap(call.Principal.AllowedScopes),
+		"env":           env, "principalEnv": call.Principal.Environment, "kind": call.Kind,
+		"tool": call.Binding.Name, "access": string(call.Binding.Access), "scope": call.Binding.Scope, "scopeArg": call.Binding.ScopeArg, "args": call.Args, "facts": facts,
 		"time": call.Timestamp.UTC().
 			Format(time.RFC3339Nano),
 		"impact": call.Binding.Impact, "approval": call.Binding.Approval,
@@ -228,6 +228,17 @@ func orEmpty(values []string) []string {
 		return []string{}
 	}
 	return values
+}
+
+func orEmptyScopeMap(m map[string][]string) map[string][]string {
+	if m == nil {
+		return map[string][]string{}
+	}
+	out := make(map[string][]string, len(m))
+	for k, v := range m {
+		out[k] = orEmpty(v)
+	}
+	return out
 }
 
 func (e *Engine) Evaluate(ctx context.Context, call *broker.Call) (broker.Decision, error) {

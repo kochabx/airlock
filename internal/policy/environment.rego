@@ -44,38 +44,50 @@ deny_reasons contains "night_write_block" if {
 	night
 }
 
-# Namespace isolation: a principal limited to some namespaces (oidc.groups
-# or identities[].namespaces) may use a namespace-scoped tool only on those.
-# The target comes from the canonicalized K8s call, then the manifest, then
-# the namespace argument; a call naming no namespace is refused.
-deny_reasons contains "namespace_not_allowed" if {
+# Generic resource scope isolation: a principal limited on input.scope
+# (via allowedScopes[input.scope]) may use a scoped tool only on those
+# targets. For "namespace", the target comes from the canonicalized K8s call,
+# then the manifest, then args[scope_arg]; for other scopes, from args[scope_arg].
+# A call naming no target is refused when limited.
+deny_reasons contains "scope_not_allowed" if {
+	scope_limited
+	some v in target_scope_values
+	not v in allowed_scope_values
+}
+
+deny_reasons contains "scope_not_allowed" if {
+	scope_limited
+	count(target_scope_values) == 0
+}
+
+allowed_scope_values := object.get(object.get(input, "allowedScopes", {}), input.scope, [])
+
+scope_limited if {
+	is_string(input.scope)
+	input.scope != ""
+	input.scope != "upstream"
+	count(allowed_scope_values) > 0
+	not "*" in allowed_scope_values
+}
+
+scope_arg := arg if {
+	arg := input.scopeArg
+	is_string(arg)
+	arg != ""
+} else := input.scope
+
+target_scope_values := {ns} if {
 	input.scope == "namespace"
-	namespace_limited
-	some ns in target_namespaces
-	not ns in input.allowedNamespaces
-}
-
-deny_reasons contains "namespace_not_allowed" if {
-	input.scope == "namespace"
-	namespace_limited
-	count(target_namespaces) == 0
-}
-
-namespace_limited if {
-	count(object.get(input, "allowedNamespaces", [])) > 0
-	not "*" in input.allowedNamespaces
-}
-
-target_namespaces := {ns} if {
 	ns := input.facts.k8s.namespace
 	is_string(ns)
 	ns != ""
 } else := {ns | some ns in input.facts.k8s_manifest.namespaces} if {
+	input.scope == "namespace"
 	count(object.get(object.get(input.facts, "k8s_manifest", {}), "namespaces", [])) > 0
-} else := {ns} if {
-	ns := input.args.namespace
-	is_string(ns)
-	ns != ""
+} else := {val} if {
+	val := object.get(object.get(input, "args", {}), scope_arg, "")
+	is_string(val)
+	val != ""
 } else := set()
 
 # The night window runs from startHour to endHour. It wraps midnight when

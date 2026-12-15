@@ -281,8 +281,8 @@ type GroupGrant struct {
 	Roles        []string `json:"roles" validate:"dive,required"`
 	Tenant       string   `json:"tenant"`
 	Environments []string `json:"environments" validate:"dive,required"`
-	// Namespaces for namespace-scoped tools; "*" means all.
-	Namespaces []string `json:"namespaces" validate:"dive,required"`
+	// Scopes limits scoped tools per dimension (e.g. "namespace", "database"); "*" means all.
+	Scopes map[string][]string `json:"scopes" validate:"dive,dive,required"`
 }
 
 // TLS is the client TLS Airlock uses towards https MCP servers. Every https
@@ -584,10 +584,12 @@ type ToolSpec struct {
 	Keywords    []string          `json:"keywords"`
 	ContextArgs map[string]string `json:"contextArgs"`
 	Approval    bool              `json:"approval"`
-	// Scope namespace makes the call subject to the caller's namespace
-	// limits (account namespaces or oidc.groups.*.namespaces); upstream,
+	// Scope names a resource dimension (e.g. "namespace", "database") whose
+	// target is checked against the caller's allowedScopes[scope]; "upstream",
 	// the default, leaves resource limits to the downstream credential.
-	Scope       string   `json:"scope" validate:"omitempty,oneof=namespace upstream"`
+	Scope string `json:"scope" validate:"omitempty,max=64"`
+	// ScopeArg is the tool argument holding the scope target (defaults to Scope).
+	ScopeArg string `json:"scopeArg" validate:"omitempty,max=64"`
 	Roles       []string `json:"roles"`
 	Tenants     []string `json:"tenants"`
 	Timeout     int      `json:"timeoutSeconds" validate:"min=0,max=300"`

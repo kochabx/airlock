@@ -52,7 +52,7 @@ export interface Grant {
 	state: "pending" | "active" | "revoked" | "expired";
 	subject: string;
 	environment: string;
-	namespaces?: string[];
+	scopes?: Record<string, string[]>;
 	upstreams?: string[];
 	ttlSeconds: number;
 	reason: string;
@@ -63,11 +63,16 @@ export interface Grant {
 	expires: string;
 }
 
+export interface ScopeGrantOptions {
+	values: string[];
+	open: boolean;
+}
+
 export interface GrantOptions {
 	subject: string;
 	environments: string[];
 	upstreams: string[];
-	kubernetes?: { namespaces: string[]; open: boolean };
+	scopes?: Record<string, ScopeGrantOptions>;
 	maxTtlSeconds: number;
 }
 
@@ -147,7 +152,7 @@ export interface Account {
 	source: string;
 	roles?: string[];
 	environments?: string[];
-	namespaces?: string[];
+	scopes?: Record<string, string[]>;
 	larkOpenId?: string;
 }
 
@@ -161,7 +166,7 @@ export interface User extends Account {
 export interface UserOptions {
 	roles?: string[];
 	environments?: string[];
-	namespaces?: string[];
+	scopes?: Record<string, string[]>;
 	staffRoles?: string[];
 }
 

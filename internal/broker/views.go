@@ -42,9 +42,9 @@ type GrantView struct {
 	ID          string    `json:"id"`
 	State       string    `json:"state"`
 	Subject     string    `json:"subject"`
-	Environment string    `json:"environment"`
-	Namespaces  []string  `json:"namespaces,omitzero"`
-	Upstreams   []string  `json:"upstreams,omitzero"`
+	Environment string              `json:"environment"`
+	Scopes      map[string][]string `json:"scopes,omitzero"`
+	Upstreams   []string            `json:"upstreams,omitzero"`
 	TTLSeconds  int       `json:"ttlSeconds"`
 	Reason      string    `json:"reason"`
 	RequestedBy string    `json:"requestedBy"`

@@ -29,9 +29,9 @@ type Access struct {
 func (s *Server) registerAccess() {
 	s.addTool(&mcp.Tool{
 		Name: AccessOptionsTool,
-		Description: "List the environments, upstreams and namespaces you may request a JIT write window for, " +
-			"and your own windows with their state. Namespace choices appear under kubernetes only when a " +
-			"namespace-scoped write tool exists; otherwise name upstreams. Call this before " + RequestAccessTool + ".",
+		Description: "List the environments, upstreams and resource scopes you may request a JIT write window for, " +
+			"and your own windows with their state. Scope choices appear under scopes only when a " +
+			"scoped write tool exists; otherwise name upstreams. Call this before " + RequestAccessTool + ".",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		InputSchema: map[string]any{"type": "object", "additionalProperties": false},
 	})
@@ -45,15 +45,19 @@ func (s *Server) registerAccess() {
 		Name: RequestAccessTool,
 		Description: "Request a time-boxed JIT window for your own write calls: while a reviewer-approved window " +
 			"is active, writes in its environment and scope skip per-call approval (they are still policy-checked " +
-			"and recorded). Pick values from " + AccessOptionsTool + "; name namespaces, upstreams or both.",
+			"and recorded). Pick values from " + AccessOptionsTool + "; name scopes, upstreams or both.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"environment": map[string]any{"type": "string", "minLength": 1, "maxLength": 64},
-				"namespaces":  list(253),
-				"upstreams":   list(64),
-				"ttlSeconds":  map[string]any{"type": "integer", "minimum": 60, "maximum": 86400},
-				"reason":      map[string]any{"type": "string", "minLength": 1, "maxLength": 500},
+				"scopes": map[string]any{
+					"type":                 "object",
+					"maxProperties":        32,
+					"additionalProperties": list(253),
+				},
+				"upstreams":  list(64),
+				"ttlSeconds": map[string]any{"type": "integer", "minimum": 60, "maximum": 86400},
+				"reason":     map[string]any{"type": "string", "minLength": 1, "maxLength": 500},
 			},
 			"required":             []string{"environment", "ttlSeconds", "reason"},
 			"additionalProperties": false,
@@ -83,11 +87,11 @@ func (s *Server) callAccess(ctx context.Context, request *mcp.CallToolRequest) (
 		return jsonResult(map[string]any{"options": opts, "windows": mine}), true
 	}
 	var in struct {
-		Environment string   `json:"environment"`
-		Namespaces  []string `json:"namespaces"`
-		Upstreams   []string `json:"upstreams"`
-		TTLSeconds  int      `json:"ttlSeconds"`
-		Reason      string   `json:"reason"`
+		Environment string              `json:"environment"`
+		Scopes      map[string][]string `json:"scopes"`
+		Upstreams   []string            `json:"upstreams"`
+		TTLSeconds  int                 `json:"ttlSeconds"`
+		Reason      string              `json:"reason"`
 	}
 	if err := json.Unmarshal(request.Params.Arguments, &in, json.RejectUnknownMembers(true)); err != nil {
 		return toolError(RequestAccessTool + " arguments do not match its schema"), true
@@ -101,7 +105,7 @@ func (s *Server) callAccess(ctx context.Context, request *mcp.CallToolRequest) (
 		return toolError("audit unavailable; the request was not recorded"), true
 	}
 	id, err := s.Access.Desk.RequestGrant(ctx, broker.GrantRequest{
-		Environment: in.Environment, Namespaces: in.Namespaces, Upstreams: in.Upstreams,
+		Environment: in.Environment, Scopes: in.Scopes, Upstreams: in.Upstreams,
 		TTLSeconds: in.TTLSeconds, Reason: in.Reason,
 	}, principal)
 	switch {

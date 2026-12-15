@@ -42,7 +42,7 @@ func compile(t *testing.T, src Source) *Compiled {
 func call(tool string, access broker.AccessLevel, args map[string]any, facts map[string]any) *broker.Call {
 	return &broker.Call{
 		Timestamp: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC),
-		Principal: broker.Principal{Subject: "observer", Agent: "agent", Environment: "staging", AllowedNamespaces: []string{"orders"}},
+		Principal: broker.Principal{Subject: "observer", Agent: "agent", Environment: "staging", AllowedScopes: map[string][]string{"namespace": {"orders"}}},
 		Binding:   broker.BindingMeta{Name: tool, Access: access, Scope: "namespace", Impact: "change"},
 		Access:    access, Args: args, Facts: facts,
 	}

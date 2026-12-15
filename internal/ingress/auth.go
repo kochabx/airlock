@@ -138,12 +138,13 @@ func (o *OIDC) Authenticate(ctx context.Context, rawToken string, _ map[string]s
 
 // GroupGrant is what membership of one IdP group grants.
 type GroupGrant struct {
-	Roles, Environments, Namespaces []string
-	Tenant                          string
+	Roles, Environments []string
+	Scopes              map[string][]string
+	Tenant              string
 }
 
 // applyGroups merges the grants of every configured group the caller is in:
-// roles, environments and namespaces are unions (a "*" namespace means all),
+// roles, environments and scopes are unions (a "*" value in a scope dimension means all),
 // and the tenant is that of the first matching group with one, in token
 // order. It reports whether any group matched.
 func applyGroups(p *broker.Principal, groups []string, grants map[string]GroupGrant) bool {
@@ -156,13 +157,23 @@ func applyGroups(p *broker.Principal, groups []string, grants map[string]GroupGr
 		matched = true
 		p.Roles = union(p.Roles, g.Roles)
 		p.AllowedEnvs = union(p.AllowedEnvs, g.Environments)
-		p.AllowedNamespaces = union(p.AllowedNamespaces, g.Namespaces)
+		for key, vals := range g.Scopes {
+			if len(vals) == 0 {
+				continue
+			}
+			if p.AllowedScopes == nil {
+				p.AllowedScopes = map[string][]string{}
+			}
+			p.AllowedScopes[key] = union(p.AllowedScopes[key], vals)
+		}
 		if p.Tenant == "" {
 			p.Tenant = g.Tenant
 		}
 	}
-	if slices.Contains(p.AllowedNamespaces, "*") {
-		p.AllowedNamespaces = []string{"*"}
+	for key, vals := range p.AllowedScopes {
+		if slices.Contains(vals, "*") {
+			p.AllowedScopes[key] = []string{"*"}
+		}
 	}
 	return matched
 }

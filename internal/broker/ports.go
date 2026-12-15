@@ -132,7 +132,7 @@ var (
 // listed namespaces and upstreams, while forensics recording is forced.
 type GrantRequest struct {
 	Environment string
-	Namespaces  []string
+	Scopes      map[string][]string
 	Upstreams   []string
 	TTLSeconds  int
 	Reason      string
@@ -160,18 +160,18 @@ type GrantOptions struct {
 	Subject      string   `json:"subject"`
 	Environments []string `json:"environments"`
 	Upstreams    []string `json:"upstreams"`
-	// Kubernetes is set only when a visible write tool is namespace-scoped
-	// (scope: namespace); without it a window is bounded by upstreams alone.
-	Kubernetes    *KubernetesGrantOptions `json:"kubernetes,omitempty"`
-	MaxTTLSeconds int                     `json:"maxTtlSeconds"`
+	// Scopes is set per scope key when a visible write tool is scoped
+	// (scope != "" && scope != "upstream"); without it a window is bounded by upstreams alone.
+	Scopes        map[string]ScopeGrantOptions `json:"scopes,omitempty"`
+	MaxTTLSeconds int                            `json:"maxTtlSeconds"`
 }
 
-// KubernetesGrantOptions are the namespace choices for a window. Open means
-// the requester has no namespace limit: Namespaces are then only
-// suggestions and any valid namespace name is accepted.
-type KubernetesGrantOptions struct {
-	Namespaces []string `json:"namespaces"`
-	Open       bool     `json:"open"`
+// ScopeGrantOptions are the choices for one scope dimension in a window. Open
+// means the requester has no limit for that dimension: Values are then only
+// suggestions and any valid value is accepted.
+type ScopeGrantOptions struct {
+	Values []string `json:"values"`
+	Open   bool     `json:"open"`
 }
 
 // PlanQuery filters a review queue. Empty fields match everything.

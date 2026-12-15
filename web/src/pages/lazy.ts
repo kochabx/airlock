@@ -35,3 +35,20 @@ export const Status = lazy(() =>
 export const Users = lazy(() =>
 	import("./Users.tsx").then((m) => ({ default: m.Users })),
 );
+
+const preloaders: Record<string, () => Promise<unknown>> = {
+	account: () => import("./Account.tsx"),
+	approvals: () => import("./Approvals.tsx"),
+	audit: () => import("./Audit.tsx"),
+	config: () => import("./Config.tsx"),
+	exports: () => import("./Exports.tsx"),
+	governance: () => import("./Governance.tsx"),
+	grants: () => import("./Grants.tsx"),
+	registry: () => import("./Registry.tsx"),
+	status: () => import("./Status.tsx"),
+	users: () => import("./Users.tsx"),
+};
+
+export function preloadTab(tab: string) {
+	void preloaders[tab]?.();
+}

@@ -32,11 +32,11 @@ var ErrAuditUnsearchable = errors.New("audit log is not searchable on this gatew
 // Request contracts, validated by ShouldBind.
 // GrantCreateRequest asks for a JIT access window for the caller itself.
 type GrantCreateRequest struct {
-	Environment string   `json:"environment" binding:"required,max=64"`
-	Namespaces  []string `json:"namespaces" binding:"max=32,dive,required,max=253"`
-	Upstreams   []string `json:"upstreams" binding:"max=32,dive,required,max=64"`
-	TTLSeconds  int      `json:"ttlSeconds" binding:"required,min=60,max=86400"`
-	Reason      string   `json:"reason" binding:"required,min=1,max=500"`
+	Environment string              `json:"environment" binding:"required,max=64"`
+	Scopes      map[string][]string `json:"scopes" binding:"max=32,dive,keys,required,max=64,endkeys,max=32,dive,required,max=253"`
+	Upstreams   []string            `json:"upstreams" binding:"max=32,dive,required,max=64"`
+	TTLSeconds  int                 `json:"ttlSeconds" binding:"required,min=60,max=86400"`
+	Reason      string              `json:"reason" binding:"required,min=1,max=500"`
 }
 
 // ResetRequest is the body of a password or TOTP reset: the

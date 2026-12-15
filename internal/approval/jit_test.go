@@ -46,12 +46,12 @@ func TestJITWindowLifecycle(t *testing.T) {
 			alice := broker.Principal{Subject: "alice", Roles: []string{"sre"}}
 			bob := broker.Principal{Subject: "bob", Roles: []string{"sre", broker.RoleApprover}}
 			bot := broker.Principal{Subject: "sre-bot"}
-			request := broker.GrantRequest{Environment: "production", Namespaces: []string{"orders"}, TTLSeconds: 3600, Reason: "INC-42"}
+			request := broker.GrantRequest{Environment: "production", Scopes: map[string][]string{"namespace": {"orders"}}, TTLSeconds: 3600, Reason: "INC-42"}
 
 			for name, bad := range map[string]broker.GrantRequest{
 				"no scope":  {Environment: "production", TTLSeconds: 3600, Reason: "x"},
-				"no reason": {Environment: "production", Namespaces: []string{"orders"}, TTLSeconds: 3600},
-				"ttl long":  {Environment: "production", Namespaces: []string{"orders"}, TTLSeconds: 5 * 3600, Reason: "x"},
+				"no reason": {Environment: "production", Scopes: map[string][]string{"namespace": {"orders"}}, TTLSeconds: 3600},
+				"ttl long":  {Environment: "production", Scopes: map[string][]string{"namespace": {"orders"}}, TTLSeconds: 5 * 3600, Reason: "x"},
 			} {
 				if _, err := desk.RequestGrant(t.Context(), bad, bot); err == nil {
 					t.Errorf("%s accepted", name)
@@ -176,18 +176,18 @@ func TestJITServerScope(t *testing.T) {
 func openOptions(broker.Principal) broker.GrantOptions {
 	return broker.GrantOptions{
 		Environments: []string{"production", "staging"}, Upstreams: []string{"k8s-prod"},
-		Kubernetes: &broker.KubernetesGrantOptions{Namespaces: []string{"orders"}, Open: true}, MaxTTLSeconds: 14400,
+		Scopes: map[string]broker.ScopeGrantOptions{"namespace": {Values: []string{"orders"}, Open: true}}, MaxTTLSeconds: 14400,
 	}
 }
 
 func TestJITRequestStaysWithinOptions(t *testing.T) {
 	limited := func(broker.Principal) broker.GrantOptions {
-		return broker.GrantOptions{Environments: []string{"staging"}, Upstreams: []string{"k8s-prod"}, Kubernetes: &broker.KubernetesGrantOptions{Namespaces: []string{"orders"}}}
+		return broker.GrantOptions{Environments: []string{"staging"}, Upstreams: []string{"k8s-prod"}, Scopes: map[string]broker.ScopeGrantOptions{"namespace": {Values: []string{"orders"}}}}
 	}
 	upstreamOnly := func(broker.Principal) broker.GrantOptions {
 		return broker.GrantOptions{Environments: []string{"staging"}, Upstreams: []string{"k8s-prod"}}
 	}
-	ok := broker.GrantRequest{Environment: "staging", Namespaces: []string{"orders"}, Upstreams: []string{"k8s-prod"}, TTLSeconds: 600, Reason: "x"}
+	ok := broker.GrantRequest{Environment: "staging", Scopes: map[string][]string{"namespace": {"orders"}}, Upstreams: []string{"k8s-prod"}, TTLSeconds: 600, Reason: "x"}
 	dev := broker.Principal{Subject: "dev"}
 	for name, c := range map[string]struct {
 		options func(broker.Principal) broker.GrantOptions
@@ -197,12 +197,12 @@ func TestJITRequestStaysWithinOptions(t *testing.T) {
 		"within options":       {limited, func(*broker.GrantRequest) {}, true},
 		"other environment":    {limited, func(r *broker.GrantRequest) { r.Environment = "production" }, false},
 		"other upstream":       {limited, func(r *broker.GrantRequest) { r.Upstreams = []string{"db"} }, false},
-		"other namespace":      {limited, func(r *broker.GrantRequest) { r.Namespaces = []string{"payments"} }, false},
-		"open namespace":       {openOptions, func(r *broker.GrantRequest) { r.Namespaces = []string{"payments"} }, true},
-		"invalid namespace":    {openOptions, func(r *broker.GrantRequest) { r.Namespaces = []string{"Kube_System"} }, false},
+		"other namespace":      {limited, func(r *broker.GrantRequest) { r.Scopes = map[string][]string{"namespace": {"payments"}} }, false},
+		"open namespace":       {openOptions, func(r *broker.GrantRequest) { r.Scopes = map[string][]string{"namespace": {"payments"}} }, true},
+		"invalid namespace":    {openOptions, func(r *broker.GrantRequest) { r.Scopes = map[string][]string{"namespace": {"Kube_System"}} }, false},
 		"no options":           {nil, func(*broker.GrantRequest) {}, false},
-		"no namespace tools":   {upstreamOnly, func(*broker.GrantRequest) {}, false},
-		"upstreams only":       {upstreamOnly, func(r *broker.GrantRequest) { r.Namespaces = nil }, true},
+		"no scope tools":       {upstreamOnly, func(*broker.GrantRequest) {}, false},
+		"upstreams only":       {upstreamOnly, func(r *broker.GrantRequest) { r.Scopes = nil }, true},
 		"ttl over the options": {openOptions, func(r *broker.GrantRequest) { r.Environment, r.TTLSeconds = "production", 20000 }, false},
 	} {
 		desk := GrantDesk{Store: planstore.NewMemory(), Options: c.options}

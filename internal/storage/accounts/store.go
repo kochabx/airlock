@@ -427,8 +427,6 @@ func checkServiceProfile(p Profile) error {
 		return broker.ErrAccountInvalid
 	case len(p.Roles) == 0:
 		return fmt.Errorf("%w: a service account needs at least one tool role (declared by roles: on export rules)", broker.ErrAccountInvalid)
-	case len(p.Environments) == 0:
-		return fmt.Errorf("%w: a service account needs at least one environment", broker.ErrAccountInvalid)
 	case p.LarkOpenID != "":
 		return fmt.Errorf("%w: service accounts take no Lark open_id", broker.ErrAccountInvalid)
 	}
@@ -482,7 +480,7 @@ func (s *Store) Update(ctx context.Context, username string, p Profile, disabled
 			}
 		}
 		if r.Source == SourceOIDC {
-			p.Roles, p.Tenant, p.Environments, p.Namespaces = r.Roles, r.Tenant, r.Environments, r.Namespaces
+			p.Roles, p.Tenant, p.Environments, p.Scopes = r.Roles, r.Tenant, r.Environments, r.Scopes
 		}
 		if disabled && !r.Disabled {
 			r.Generation++
@@ -800,8 +798,8 @@ func (s *Store) upsertOIDC(ctx context.Context, username string, grants Profile)
 		if r.Source != SourceOIDC {
 			return broker.ErrAccountSource
 		}
-		r.Roles, r.Tenant, r.Environments, r.Namespaces = grants.Roles, grants.Tenant, grants.Environments,
-			grants.Namespaces
+		r.Roles, r.Tenant, r.Environments, r.Scopes = grants.Roles, grants.Tenant, grants.Environments,
+			grants.Scopes
 		r.AccountProfile = normalized(r.AccountProfile)
 		return nil
 	})

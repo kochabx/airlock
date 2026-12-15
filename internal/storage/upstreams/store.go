@@ -21,7 +21,7 @@ import (
 
 const (
 	queryTimeout   = 5 * time.Second
-	maxHistoryKeep = 20
+	maxHistoryKeep = 3
 	secretAADPref  = "upstream-secret:"
 )
 
@@ -305,7 +305,8 @@ func (s *Store) ListHistory(ctx context.Context, name string) ([]broker.Upstream
 		SELECT version, image_digest, upstream_json, rules_json, updated_by, updated_unix
 		FROM airlock_upstream_history
 		WHERE name = $1
-		ORDER BY version DESC`), name)
+		ORDER BY version DESC
+		LIMIT $2`), name, maxHistoryKeep)
 	if err != nil {
 		return nil, err
 	}

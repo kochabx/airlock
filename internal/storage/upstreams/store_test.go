@@ -96,6 +96,13 @@ func TestStoreCRUDAndKVSecrets(t *testing.T) {
 	if err != nil || rolled.Version != 4 || rolled.ImageDigest != "" {
 		t.Fatalf("rollback = %+v, %v", rolled, err)
 	}
+	hist, err = st.ListHistory(ctx, "github")
+	if err != nil || len(hist) != 3 || hist[0].Version != 4 || hist[1].Version != 3 || hist[2].Version != 2 {
+		t.Fatalf("history after rollback = %+v, err = %v", hist, err)
+	}
+	if _, err := st.Rollback(ctx, "github", 1, "alice"); !errors.Is(err, broker.ErrUpstreamHistoryNotFound) {
+		t.Fatalf("expected ErrUpstreamHistoryNotFound for pruned v1, got %v", err)
+	}
 
 	// Delete
 	if err := st.Delete(ctx, "github"); err != nil {
@@ -103,6 +110,54 @@ func TestStoreCRUDAndKVSecrets(t *testing.T) {
 	}
 	if _, err := st.Get(ctx, "github"); !errors.Is(err, broker.ErrUpstreamNotFound) {
 		t.Fatalf("expected not found after delete, got %v", err)
+	}
+}
+
+func TestStoreHistoryRetention(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t, false)
+
+	rec := broker.UpstreamRecord{
+		Name:     "pgsql",
+		Enabled:  true,
+		Upstream: json.RawMessage(`{"transport":"stdio","container":{"image":"ghcr.io/example/pgsql:v1"}}`),
+	}
+	cur, err := st.Create(ctx, rec, nil, "admin", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		cur, err = st.Update(ctx, cur, cur.Version, broker.SecretKeep, nil, nil, "admin")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if cur.Version != 5 {
+		t.Fatalf("expected version 5, got %d", cur.Version)
+	}
+
+	hist, err := st.ListHistory(ctx, "pgsql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hist) != 3 || hist[0].Version != 5 || hist[1].Version != 4 || hist[2].Version != 3 {
+		t.Fatalf("unexpected history versions: %+v", hist)
+	}
+
+	if _, err := st.Rollback(ctx, "pgsql", 2, "admin"); !errors.Is(err, broker.ErrUpstreamHistoryNotFound) {
+		t.Fatalf("expected ErrUpstreamHistoryNotFound for pruned v2, got %v", err)
+	}
+
+	rolled, err := st.Rollback(ctx, "pgsql", 3, "admin")
+	if err != nil || rolled.Version != 6 {
+		t.Fatalf("rollback to v3 = %+v, %v", rolled, err)
+	}
+	hist, err = st.ListHistory(ctx, "pgsql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hist) != 3 || hist[0].Version != 6 || hist[1].Version != 5 || hist[2].Version != 4 {
+		t.Fatalf("unexpected history after rollback: %+v", hist)
 	}
 }
 

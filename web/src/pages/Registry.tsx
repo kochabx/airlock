@@ -77,7 +77,13 @@ function StatusBadge({ value }: { value: string }) {
 	);
 }
 
-export function Registry({ toggle }: { toggle?: ReactNode } = {}) {
+export function Registry({
+	toggle,
+	embedded,
+}: {
+	toggle?: ReactNode;
+	embedded?: boolean;
+} = {}) {
 	const { hasRole } = useSession();
 	const canViewLocks = hasRole("admin", "auditor");
 	const [selected, setSelected] = useState<RegistryTool | null>(null);
@@ -130,12 +136,14 @@ export function Registry({ toggle }: { toggle?: ReactNode } = {}) {
 	const set = (patch: Partial<RegistryFilter>) =>
 		setFilter((f) => ({ ...f, ...patch }));
 
-	return (
-		<section className="tab">
-			<PageHead title="工具目录">
-				{toggle}
-				<RefreshButton busy={loading} onClick={() => void load()} />
-			</PageHead>
+	const content = (
+		<>
+			{!embedded && (
+				<PageHead title="工具目录">
+					{toggle}
+					<RefreshButton busy={loading} onClick={() => void load()} />
+				</PageHead>
+			)}
 			<div className="card filters">
 				<label className="field">
 					搜索{" "}
@@ -164,6 +172,9 @@ export function Registry({ toggle }: { toggle?: ReactNode } = {}) {
 					options={statuses}
 					onChange={(status) => set({ status })}
 				/>
+				{embedded && (
+					<RefreshButton busy={loading} onClick={() => void load()} />
+				)}
 			</div>
 
 			<div className="card table-card">
@@ -263,6 +274,7 @@ export function Registry({ toggle }: { toggle?: ReactNode } = {}) {
 					</>
 				)}
 			</Modal>
-		</section>
+		</>
 	);
+	return embedded ? content : <section className="tab">{content}</section>;
 }
