@@ -57,6 +57,20 @@ select_context() {
   export EXPECTED_CONTEXT
 }
 
+resolve_public_airlock_digest() {
+  local token headers digest
+  token=$(curl -fsS --connect-timeout 5 --max-time 15 \
+    'https://ghcr.io/token?service=ghcr.io&scope=repository:kochabx/airlock:pull' |
+    jq -er '.token | strings | select(length > 0)') || return 1
+  headers=$(curl -fsSI --connect-timeout 5 --max-time 15 \
+    -H "Authorization: Bearer $token" \
+    -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+    'https://ghcr.io/v2/kochabx/airlock/manifests/latest') || return 1
+  digest=$(awk 'tolower($1) == "docker-content-digest:" { sub(/\r$/, "", $2); print $2 }' <<< "$headers")
+  [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
+  printf '%s\n' "$digest"
+}
+
 install_all() {
   [[ -d "$mcp_dir" && -x "$certs" && -f "$chart/Chart.yaml" ]] || {
     echo '找不到部署脚本或 Helm Chart，请使用完整的仓库检出。' >&2
@@ -67,13 +81,28 @@ install_all() {
   kubectl get nodes
 
   local image_repository image_tag access_namespace storage_mode
-  local -a storage_flags pull_flags
+  local -a storage_flags pull_flags image_flags
   read -rp 'Airlock 镜像仓库（不含 tag）[ghcr.io/kochabx/airlock]: ' image_repository
   image_repository=${image_repository:-ghcr.io/kochabx/airlock}
-  read -rp 'Airlock 固定镜像 tag: ' image_tag
-  [[ $image_tag =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]] || die '请输入有效的镜像 tag。'
   [[ $image_repository =~ ^[a-zA-Z0-9][a-zA-Z0-9./_:-]*$ && ${image_repository##*/} != *:* ]] ||
     die '镜像仓库格式无效，请填写不含 tag 的仓库路径。'
+  if [[ $image_repository == ghcr.io/kochabx/airlock ]]; then
+    read -rp 'Airlock 镜像 tag [回车查找 latest 并锁定 digest]: ' image_tag
+    if [[ -z $image_tag ]]; then
+      require_tools curl jq
+      local digest
+      digest=$(resolve_public_airlock_digest) ||
+        die '无法解析公开镜像的 latest。请检查包可见性、发布状态和网络，或重跑并指定已有的镜像 tag。'
+      image_flags=(--set-string "image.digest=$digest")
+      printf '使用镜像 %s@%s（latest）\n' "$image_repository" "$digest"
+    fi
+  else
+    read -rp 'Airlock 镜像 tag: ' image_tag
+  fi
+  if [[ -n $image_tag || $image_repository != ghcr.io/kochabx/airlock ]]; then
+    [[ $image_tag =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]] || die '请输入有效的镜像 tag。'
+    image_flags=(--set-string "image.tag=$image_tag")
+  fi
   read -rp 'Agent 命名空间 [airlock]: ' access_namespace
   access_namespace=${access_namespace:-airlock}
   [[ ${#access_namespace} -le 63 && $access_namespace =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] ||
@@ -175,7 +204,7 @@ install_all() {
   sed "s|mcp.internal.example|$MCP_GATEWAY_HOST|g" "$examples/upstreams.yaml" > "$work_dir/upstreams.yaml"
   helm upgrade --install airlock "$chart" --kube-context "$EXPECTED_CONTEXT" -n airlock \
     -f "$examples/helm/airlock-values.yaml" "${storage_flags[@]}" "${pull_flags[@]}" \
-    --set runner.enabled=true --set-string image.repository="$image_repository" --set-string image.tag="$image_tag" \
+    --set runner.enabled=true --set-string image.repository="$image_repository" "${image_flags[@]}" \
     --set-string "networkPolicy.ingressNamespaces[0]=$access_namespace" \
     --set-string "networkPolicy.adminNamespaces[0]=$access_namespace" \
     --set-file "config.upstreams\.yaml=$work_dir/upstreams.yaml" \

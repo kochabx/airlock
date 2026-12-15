@@ -10,6 +10,8 @@
 ./deploy/kubernetes/install.sh
 ```
 
+默认使用 `ghcr.io/kochabx/airlock`。镜像 tag 留空时，脚本用 curl 和 jq 查询公开包的 `latest`，并把解析出的 digest 固定到本次部署。也可以直接填写已发布的 tag。
+
 如需卸载，执行：
 
 ```bash
