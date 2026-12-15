@@ -35,17 +35,17 @@
 deploy/airlock-k8s/mcp-servers/gateway/certs.sh all
 ```
 
-如果想要长期不更换（直接签发 10 年有效期，已签发过也可重签覆盖）：
+本地签发的证书默认有效 10 年（3650 天）。如需立即重签已签发的 Gateway 和客户端证书：
 
 ```bash
-RENEW=1 CERT_DAYS=3650 CLIENT_DAYS=3650 deploy/airlock-k8s/mcp-servers/gateway/certs.sh all
+RENEW=1 deploy/airlock-k8s/mcp-servers/gateway/certs.sh all
 ```
 
 依次执行：
 
 1. `request`：生成 Gateway 私钥和 CSR，SAN 为 `$MCP_GATEWAY_HOST`。
-2. `sign`：首次运行时创建本地 CA `mcp-ca`（10 年）并追加到 `ca.crt`，签发 Gateway 证书（默认 365 天，`CERT_DAYS`）。
-3. `client`：创建专用客户端 CA `client-ca`，签发 Airlock 客户端证书（默认 90 天，`CLIENT_DAYS`；需要长期不更换时可传 `CERT_DAYS=3650 CLIENT_DAYS=3650`）。
+2. `sign`：首次运行时创建本地 CA `mcp-ca`（10 年）并追加到 `ca.crt`，签发 Gateway 证书（默认 3650 天，可用 `CERT_DAYS` 覆盖）。
+3. `client`：创建专用客户端 CA `client-ca`（10 年），签发 Airlock 客户端证书（默认 3650 天，可用 `CLIENT_DAYS` 覆盖）。
 4. `apply`：校验证书链、用途和 SAN，创建 Secret 和 ConfigMap。
 
 **用内部 CA 签 Gateway 证书**：

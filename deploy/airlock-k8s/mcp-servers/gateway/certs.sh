@@ -34,21 +34,21 @@ usage() {
   AIRLOCK_RELEASE    Airlock 的 Helm release 名，默认 airlock（data 用它确定服务名）
   CLUSTER_DOMAIN     内置数据库服务的 DNS 后缀，默认 cluster.local（与 Helm clusterDomain 一致）
   CERT_DIR           证书目录，默认 /etc/airlock/certs
-  CERT_DAYS          服务端证书有效天数，默认 365
-  CLIENT_DAYS        客户端证书有效天数，默认 90
+  CERT_DAYS          服务端证书有效天数，默认 3650
+  CLIENT_DAYS        客户端证书有效天数，默认 3650
   RENEW=1            sign/client 忽略到期检查，强制重新签发
 
 使用内部 CA:  certs.sh request → 把 mcp-gateway.csr 交给 CA → 保存为 mcp-gateway.crt，CA 合并进 ca.crt
               → certs.sh client → certs.sh apply
 没有内部 CA:  certs.sh all
-长期不更换（10 年）:  RENEW=1 CERT_DAYS=3650 CLIENT_DAYS=3650 certs.sh all
+立即重签:  RENEW=1 certs.sh all
 Airlock 在集群外主机:  AIRLOCK_NAMESPACE=none certs.sh all，再 certs.sh export
 EOF
 }
 
 CERT_DIR=${CERT_DIR:-/etc/airlock/certs}
-CERT_DAYS=${CERT_DAYS:-365}
-CLIENT_DAYS=${CLIENT_DAYS:-90}
+CERT_DAYS=${CERT_DAYS:-3650}
+CLIENT_DAYS=${CLIENT_DAYS:-3650}
 AIRLOCK_NAMESPACE=${AIRLOCK_NAMESPACE:-airlock}
 AIRLOCK_RELEASE=${AIRLOCK_RELEASE:-airlock}
 CLUSTER_DOMAIN=${CLUSTER_DOMAIN:-cluster.local}
