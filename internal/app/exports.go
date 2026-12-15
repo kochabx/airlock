@@ -484,7 +484,7 @@ func DevApprover(cfg *controlplane.Config) Approver {
 			return false
 		}
 		index := controlplane.MatchingRule(rules, upstream, d.Name)
-		return index > 0 && rules[index-1].Access == "read"
+		return index > 0 && rules[index-1].Access == string(broker.AccessRead)
 	}
 }
 

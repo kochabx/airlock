@@ -109,7 +109,7 @@ func sameSet(a, b []string, wildcard bool) bool {
 // record it refuses the change.
 func (h *HTTP) accountAudit(c *gin.Context, action, target string) bool {
 	event := broker.AuditEvent{
-		Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: actor(c).Subject, Agent: "console",
+		Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: actor(c).Subject, Agent: broker.AgentConsole,
 		Tool: action, Decision: string(broker.DecisionAllow), Reason: target, Result: "account_intent",
 	}
 	if err := h.writeAudit(c.Request.Context(), event); err != nil {
@@ -429,7 +429,7 @@ func (h *HTTP) confirmReset(c *gin.Context, action string) (string, bool) {
 	}
 	if err != nil {
 		event := broker.AuditEvent{
-			Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: self.Subject, Agent: "console",
+			Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: self.Subject, Agent: broker.AgentConsole,
 			Tool: action, Decision: string(broker.DecisionDeny), Reason: uri.Name, Result: "totp_rejected",
 		}
 		_ = h.writeAudit(c.Request.Context(), event)

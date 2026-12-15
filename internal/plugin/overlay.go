@@ -87,11 +87,11 @@ func Overlay(existing map[string]bool, tools []ToolRef, plugins []Loaded) (map[s
 
 func validateUpstream(source *Upstream) error {
 	switch source.Transport {
-	case "stdio":
+	case broker.TransportStdio:
 		if strings.TrimSpace(source.Image) == "" || source.Endpoint != "" {
 			return fmt.Errorf("invalid stdio server")
 		}
-	case "http":
+	case broker.TransportHTTP:
 		endpoint, err := url.Parse(source.Endpoint)
 		if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.Fragment != "" ||
 			source.Image != "" ||

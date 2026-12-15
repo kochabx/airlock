@@ -82,9 +82,9 @@ func (gw *Gateway) RegistryFor(ctx context.Context, p broker.Principal) (ingress
 				status := "unexported"
 				switch reviewState[key] {
 				case broker.ReviewPending:
-					status = "pending"
+					status = string(broker.ReviewPending)
 				case broker.ReviewRejected:
-					status = "rejected"
+					status = string(broker.ReviewRejected)
 				}
 				view.Tools = append(view.Tools, ingress.RegistryTool{
 					Name:        upstream + "." + desc.Name,

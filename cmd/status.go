@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/app"
+	"github.com/kochabx/airlock/internal/broker"
 	"github.com/spf13/cobra"
 )
 
@@ -25,7 +26,7 @@ func statusCommand() *cobra.Command {
 				base:     base,
 				tokenEnv: tokenEnv,
 				caFile:   caFile,
-				role:     "admin",
+				role:     broker.RoleAdmin,
 			}.call(
 				cmd,
 				http.MethodGet,
@@ -52,7 +53,7 @@ func statusCommand() *cobra.Command {
 				status.PolicyVersion,
 			)
 			if r := status.ToolReviews; r != nil {
-				fmt.Fprintf(out, "tools   %d approved, %d pending review\n", r["approved"], r["pending"])
+				fmt.Fprintf(out, "tools   %d approved, %d pending review\n", r[string(broker.ReviewApproved)], r[string(broker.ReviewPending)])
 			}
 			fmt.Fprintln(out)
 			w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)

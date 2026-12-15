@@ -12,7 +12,7 @@ import {
 	SkeletonRows,
 	Tooltip,
 } from "../components/ui.tsx";
-import { api, get, peek, post } from "../lib/api.ts";
+import { API, api, get, peek, post } from "../lib/api.ts";
 import { useLatest } from "../lib/hooks.ts";
 import { useMe } from "../lib/session.tsx";
 import type { APIToken, User, UserOptions } from "../lib/types.ts";
@@ -27,10 +27,10 @@ export function Users() {
 	const me = useMe();
 	const { guard, notify, confirm, askTOTP, copy } = useFeedback();
 	const [users, setUsers] = useState<User[] | null>(
-		() => peek<{ users?: User[] }>("/admin/users")?.users ?? null,
+		() => peek<{ users?: User[] }>(API.users)?.users ?? null,
 	);
 	const [tokens, setTokens] = useState<APIToken[] | null>(
-		() => peek<{ tokens?: APIToken[] }>("/admin/tokens")?.tokens ?? null,
+		() => peek<{ tokens?: APIToken[] }>(API.tokens)?.tokens ?? null,
 	);
 	const [kind, setKind] = useState<Kind>("user");
 	const [editing, setEditing] = useState<Editing | null>(null);
@@ -43,8 +43,8 @@ export function Users() {
 			run((signal) =>
 				guard(async () => {
 					const [u, t] = await Promise.all([
-						get<{ users?: User[] }>("/admin/users", { signal }),
-						get<{ tokens?: APIToken[] }>("/admin/tokens", { signal }),
+						get<{ users?: User[] }>(API.users, { signal }),
+						get<{ tokens?: APIToken[] }>(API.tokens, { signal }),
 					]);
 					setUsers(u.users ?? []);
 					setTokens(t.tokens ?? []);
@@ -58,14 +58,14 @@ export function Users() {
 
 	const edit = (user: User | null, k: Kind = user?.kind ?? "user") =>
 		guard(async () => {
-			const options = await get<UserOptions>("/admin/users/options");
+			const options = await get<UserOptions>(API.userOptions);
 			setEditing({ user, kind: k, options });
 			setTokenOwner("");
 		});
 
 	const all = users ?? [];
 	const shown = all.filter((u) => u.kind === kind);
-	const path = (u: User) => "/admin/users/" + encodeURIComponent(u.username);
+	const path = (u: User) => API.users + "/" + encodeURIComponent(u.username);
 
 	const resetPassword = (u: User) =>
 		guard(async () => {

@@ -15,7 +15,7 @@ import {
 	SkeletonRows,
 	Tooltip,
 } from "../components/ui.tsx";
-import { get, peek, post } from "../lib/api.ts";
+import { API, get, peek, post } from "../lib/api.ts";
 import { clock, fmtTime } from "../lib/format.ts";
 import { useBusy, useNow } from "../lib/hooks.ts";
 import { useSession } from "../lib/session.tsx";
@@ -48,7 +48,7 @@ export function Status() {
 	const isAdmin = hasRole("admin");
 	const { guard, notify, fail, confirm, copy } = useFeedback();
 	const [status, setStatus] = useState<GatewayStatus | null>(() =>
-		peek<GatewayStatus>("/admin/status"),
+		peek<GatewayStatus>(API.status),
 	);
 	const [selected, setSelected] = useState<string | null>(null);
 	const [live, setLive] = useState(true);
@@ -120,7 +120,7 @@ export function Status() {
 		if (inFlight.current) return;
 		inFlight.current = true;
 		try {
-			applyStatus(await get<GatewayStatus>("/admin/status"));
+			applyStatus(await get<GatewayStatus>(API.status));
 		} finally {
 			inFlight.current = false;
 		}
@@ -132,7 +132,7 @@ export function Status() {
 	}, [status, guard, fetchStatus]);
 	useEffect(() => {
 		if (!live || typeof EventSource === "undefined") return;
-		const source = new EventSource("/admin/status/stream", {
+		const source = new EventSource(API.statusStream, {
 			withCredentials: true,
 		});
 		source.addEventListener("status", (ev) => {
@@ -162,7 +162,7 @@ export function Status() {
 					))
 				)
 					return;
-				const res = await post<{ version: string }>("/admin/reload");
+				const res = await post<{ version: string }>(API.reload);
 				notify("当前配置版本 " + (res.version || "—"), "配置已重载");
 				await fetchStatus();
 			}),

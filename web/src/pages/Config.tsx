@@ -10,7 +10,7 @@ import {
 	Tags,
 	Tooltip,
 } from "../components/ui.tsx";
-import { get, peek } from "../lib/api.ts";
+import { API, get, peek } from "../lib/api.ts";
 import { useBusy } from "../lib/hooks.ts";
 import { useSession } from "../lib/session.tsx";
 import type {
@@ -35,7 +35,7 @@ export function Config() {
 	const isAdmin = hasRole("admin");
 	const { guard, notify, confirm, askTOTP } = useFeedback();
 	const [snapshot, setSnapshot] = useState<Snapshot | null>(() =>
-		peek<Snapshot>("/admin/snapshot"),
+		peek<Snapshot>(API.snapshot),
 	);
 	const [dynamic, setDynamic] = useState<DynamicUpstream[]>([]);
 	const [caps, setCaps] = useState<UpstreamCapabilities | null>(null);
@@ -51,7 +51,7 @@ export function Config() {
 			run(() =>
 				guard(async () => {
 					const [snap, c] = await Promise.all([
-						get<Snapshot>("/admin/snapshot"),
+						get<Snapshot>(API.snapshot),
 						isAdmin
 							? getCapabilities().catch(() => null)
 							: Promise.resolve(null),

@@ -94,7 +94,7 @@ func (h *HTTP) pendingEvents(hub *broker.PendingHub, authn broker.AuthN) gin.Han
 			p, err := h.resolvePrincipal(c.Request.Context(), c.Request, authn, planeReviewer, planeRoles(planeReviewer))
 			return err == nil && p.Subject == principal.Subject
 		}
-		c.Header("Content-Type", "text/event-stream")
+		c.Header("Content-Type", contentTypeSSE)
 		c.Header("Cache-Control", "no-cache")
 		c.Header("X-Accel-Buffering", "no")
 		c.Status(http.StatusOK)
@@ -128,7 +128,7 @@ func (h *HTTP) pendingEvents(hub *broker.PendingHub, authn broker.AuthN) gin.Han
 				}
 				var b strings.Builder
 				for _, kind := range listener.Take() {
-					b.WriteString("event: pending\ndata: ")
+					b.WriteString("event: " + sseEventPending + "\ndata: ")
 					b.WriteString(string(kind))
 					b.WriteString("\n\n")
 				}
@@ -141,8 +141,10 @@ func (h *HTTP) pendingEvents(hub *broker.PendingHub, authn broker.AuthN) gin.Han
 }
 
 const (
-	statusStreamTick     = 2 * time.Second
-	statusProbeCacheAge  = 15 * time.Second
+	statusStreamTick    = 2 * time.Second
+	statusProbeCacheAge = 15 * time.Second
+	sseEventPending     = "pending"
+	sseEventStatus      = "status"
 )
 
 // adminStatusStream pushes runtime status snapshots as Server-Sent Events
@@ -186,7 +188,7 @@ func (h *HTTP) adminStatusStream() gin.HandlerFunc {
 			return json.Marshal(v)
 		}
 
-		c.Header("Content-Type", "text/event-stream")
+		c.Header("Content-Type", contentTypeSSE)
 		c.Header("Cache-Control", "no-cache")
 		c.Header("X-Accel-Buffering", "no")
 		c.Status(http.StatusOK)
@@ -198,7 +200,7 @@ func (h *HTTP) adminStatusStream() gin.HandlerFunc {
 		var last []byte
 		if payload, err := readStatus(ctx); err == nil {
 			last = payload
-			if !write("event: status\ndata: " + string(payload) + "\n\n") {
+			if !write("event: " + sseEventStatus + "\ndata: " + string(payload) + "\n\n") {
 				return
 			}
 		}
@@ -225,7 +227,7 @@ func (h *HTTP) adminStatusStream() gin.HandlerFunc {
 					continue
 				}
 				last = payload
-				if !write("event: status\ndata: " + string(payload) + "\n\n") {
+				if !write("event: " + sseEventStatus + "\ndata: " + string(payload) + "\n\n") {
 					return
 				}
 			}

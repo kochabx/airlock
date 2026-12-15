@@ -275,7 +275,7 @@ func (a *UIAuth) principalFromCookie(ctx context.Context, r *http.Request) (brok
 	if err != nil || s.Stage != stageActive {
 		return broker.Principal{}, ErrUISession
 	}
-	return u.Principal("console"), nil
+	return u.Principal(broker.AgentConsole), nil
 }
 
 // methods tells the sign-in page what to offer.

@@ -284,14 +284,14 @@ func evaluate(ctx context.Context, compiled *Compiled, input map[string]any) (br
 		return denied, err
 	}
 	var docs []layerDecision
-	for _, name := range []string{"platform", "environment", "tenant"} {
+	for _, name := range builtinLayers {
 		doc, err := parseLayer(layers[name])
 		if err != nil {
 			return denied, fmt.Errorf("layer %s: %w", name, err)
 		}
 		docs = append(docs, doc)
 	}
-	custom, _ := layers["custom"].(map[string]any)
+	custom, _ := layers[layerCustom].(map[string]any)
 	// A custom package that produced no decision (a typo in the rule name,
 	// an undefined rule for this input) denies instead of being skipped.
 	for _, name := range compiled.customs {
@@ -494,7 +494,7 @@ func Merge(layers ...layerDecision) (broker.Decision, error) {
 		out.Reasons = allowReasons
 	}
 	if out.Kind == broker.DecisionDeny && len(out.Reasons) == 0 {
-		out.Reasons = []string{"outside_read_allowlist"}
+		out.Reasons = []string{"not_authorized"}
 	}
 	return out, nil
 }

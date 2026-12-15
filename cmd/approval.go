@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/plans"
 	"net/http"
 	"net/url"
 	"os"
@@ -80,7 +81,7 @@ func approvalCommand() *cobra.Command {
 			return w.Flush()
 		},
 	}
-	list.Flags().StringVar(&state, "state", "planned", "Plan state (planned, approved, unknown, ...; empty for all)")
+	list.Flags().StringVar(&state, "state", string(plans.Planned), "Plan state (planned, approved, unknown, ...; empty for all)")
 	list.Flags().StringVar(&owner, "owner", "", "Only plans requested by this subject")
 	list.Flags().StringVar(&tool, "tool", "", "Only plans for this tool")
 	list.Flags().IntVar(&limit, "limit", 0, "Maximum plans to list (1-200)")
@@ -153,7 +154,7 @@ func approvalCommand() *cobra.Command {
 	root.AddCommand(list, view,
 		review("approve", "Approve a plan (one vote toward its quorum)", "", false, true),
 		review("reject", "Reject a plan", "/reject", false, false),
-		review("break-glass", "Emergency approval without quorum (break-glass role)", "/break-glass", true, true),
+		review(broker.RoleBreakGlass, "Emergency approval without quorum (break-glass role)", "/break-glass", true, true),
 		resolve)
 	return root
 }

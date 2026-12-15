@@ -74,7 +74,7 @@ func (a *UIAuth) audit(ctx context.Context, user, step string, decision broker.D
 		return true
 	}
 	err := a.Audit.Write(ctx, broker.AuditEvent{
-		Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: user, Agent: "console",
+		Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: user, Agent: broker.AgentConsole,
 		Tool: "console_" + step, Decision: string(decision), Result: result,
 		ClientIP: broker.ClientIPFromContext(ctx),
 	})

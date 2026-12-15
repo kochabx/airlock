@@ -14,7 +14,7 @@ import { Logo, Wordmark } from "./components/Logo.tsx";
 import { ApprovalsSwitch, ToolsSwitch } from "./components/Switches.tsx";
 import { Icon, icons, Tooltip } from "./components/ui.tsx";
 import { UserMenu } from "./components/UserMenu.tsx";
-import { prefetch } from "./lib/api.ts";
+import { API, prefetch } from "./lib/api.ts";
 import {
 	pendingPlanKey,
 	planFromSearch,
@@ -123,12 +123,12 @@ const navGroups: {
 
 const navPrefetch: Partial<Record<Tab, string[]>> = {
 	approvals: ["/approvals?limit=200"],
-	status: ["/admin/status"],
-	audit: ["/admin/audit?limit=50"],
-	config: ["/admin/snapshot"],
-	governance: ["/admin/governance/egress", "/admin/governance/limits"],
+	status: [API.status],
+	audit: [API.auditRecent],
+	config: [API.snapshot],
+	governance: [API.governanceEgress, API.governanceLimits],
 	registry: ["/registry"],
-	users: ["/admin/users", "/admin/tokens"],
+	users: [API.users, API.tokens],
 };
 
 function prefetchTab(tab: Tab) {

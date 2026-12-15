@@ -1,5 +1,5 @@
 // Package policy is the gateway's layered OPA decision point. Four layers are
-// evaluated for every call and merged monotonically: platform guardrails,
+// evaluated for every call and merged monotonically: guardrails,
 // environment and asset policy, the tenant/RBAC allow-list, and custom or
 // plugin layers. Lower layers can only deny or tighten obligations.
 package policy
@@ -19,7 +19,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/storage/inmem"
 )
 
-//go:embed platform.rego environment.rego tenant.rego
+//go:embed guardrails.rego environment.rego tenant.rego
 var embedded embed.FS
 
 // Source is a set of custom policy modules and data from a directory or bundle.
@@ -39,8 +39,17 @@ type Compiled struct {
 
 func (c *Compiled) Version() string { return c.version }
 
+const (
+	layerGuardrails  = "guardrails"
+	layerEnvironment = "environment"
+	layerTenant      = "tenant"
+	layerCustom      = "custom"
+)
+
+var builtinLayers = []string{layerGuardrails, layerEnvironment, layerTenant}
+
 const layerQuery = `x := {
-	"platform": data.airlock.platform.decision,
+	"guardrails": data.airlock.guardrails.decision,
 	"environment": data.airlock.environment.decision,
 	"tenant": data.airlock.tenant.decision,
 	"custom": {name: d | d := data.airlock.custom[name].decision},
@@ -65,7 +74,8 @@ func Compile(ctx context.Context, tools []string, src Source) (*Compiled, error)
 		rego.StrictBuiltinErrors(true),
 	}
 	embeddedModules := make(map[string]string)
-	for _, name := range []string{"platform.rego", "environment.rego", "tenant.rego"} {
+	for _, layer := range builtinLayers {
+		name := layer + ".rego"
 		raw, err := embedded.ReadFile(name)
 		if err != nil {
 			return nil, err

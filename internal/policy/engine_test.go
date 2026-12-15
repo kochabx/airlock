@@ -54,7 +54,7 @@ func TestLayersMergeMonotonically(t *testing.T) {
 	if d, err := engine.Evaluate(t.Context(), read); err != nil || d.Kind != broker.DecisionAllow {
 		t.Fatalf("expected allow: %v %v", d, err)
 	}
-	// Platform guardrail beats the tenant allow-list; the asset decides the environment.
+	// Guardrails beat the tenant allow-list; the asset decides the environment.
 	shell := call("k8s.list", broker.AccessRead, map[string]any{"namespace": "orders", "env": "dev"}, map[string]any{
 		"asset": map[string]any{"environment": "prod"}, "shell": map[string]any{"programs": []any{"rm"}},
 	})
@@ -81,9 +81,9 @@ decision := {"decision": "allow", "reasons": ["anything goes"], "obligations": {
 	if d.Kind != broker.DecisionAllow || d.Obligations.MaxOutputLines != 5 {
 		t.Fatalf("custom obligation not merged: %+v", d)
 	}
-	hijack := Source{Modules: map[string]string{"x.rego": "package airlock.platform\nimport rego.v1\ndecision := {}"}}
+	hijack := Source{Modules: map[string]string{"x.rego": "package airlock.guardrails\nimport rego.v1\ndecision := {}"}}
 	if _, err := Compile(t.Context(), nil, hijack); err == nil {
-		t.Fatal("custom source replaced the platform layer")
+		t.Fatal("custom source replaced the guardrails layer")
 	}
 	if _, err := Compile(t.Context(), nil, Source{Data: map[string]any{"airlock": map[string]any{"allowedTools": []any{"x"}}}}); err == nil {
 		t.Fatal("custom data overrode the allow-list")

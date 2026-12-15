@@ -81,9 +81,9 @@ YAML 配置、返回给 Agent 的结果信封、OPA `input`（含全部 `facts`�
 
 ## 策略分层
 
-1. **平台红线**（`internal/policy/platform.rego`）：生产环境破坏性命令、管道送入解释器、无 WHERE 的 UPDATE / DELETE、生产 DDL、只读工具里的写 SQL、读取 K8s Secret。
+1. **平台红线**（`internal/policy/guardrails.rego`）：生产环境破坏性命令、管道送入解释器、无 WHERE 的 UPDATE / DELETE、生产 DDL、只读工具里的写 SQL、读取 K8s Secret。
 2. **环境与资产**（`environment.rego`，数据来自 `data.settings.environment`）：封网窗口、夜间禁写、P0 资产会签。
-3. **租户 RBAC**（`tenant.rego`）：默认拒绝的工具白名单、主体环境限制；`scope: namespace` 工具的按主体命名空间隔离在环境层（`environment.rego`）。
+3. **租户 RBAC**（`tenant.rego`）：默认拒绝的工具白名单、主体环境隔离（`allowedEnvs`）以及作用域隔离（`allowedScopes`）。
 4. **自定义与插件**：`package airlock.custom.<name>` 模块，以及插件 Rego。示例 `examples/kubernetes/policy/command_grants.rego` 用模板授权 Shell 命令：按角色、环境、资产通配符、程序、子命令、参数模式和允许的 flag 匹配；只接受单条简单命令（不允许链式、管道、重定向、子 Shell、通配符或环境变量覆盖）。
 
 合并规则：取最严格的决策；输出上限取最小，会签人数取最大，脱敏级别取最严格，冲突的强制参数直接拒绝；未知的 Obligation 字段视为策略错误并拒绝。策略可来自目录或签名 Bundle（必须验签），失败时保留旧策略。Shadow 策略只记录差异，不影响结果。环境以资产库为准，不采信模型传入的 `env`。

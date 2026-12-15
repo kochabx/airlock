@@ -99,7 +99,7 @@ func (h *HTTP) mountData(engine *gin.Engine) {
 		}
 		r := c.Request.WithContext(context.WithValue(c.Request.Context(), principalCtxKey{}, principal))
 		// Replace the credential so it never travels further than this check.
-		r.Header.Set("Authorization", "Bearer authenticated")
+		r.Header.Set(headerAuthorization, bearerPrefix+"authenticated")
 		verified.ServeHTTP(c.Writer, r)
 		if size := c.Writer.Size(); size >= 0 {
 			mcpHTTPResponseBytes.Record(r.Context(), int64(size))

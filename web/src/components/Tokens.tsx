@@ -1,6 +1,6 @@
 import { useFeedback } from "./feedback.tsx";
 import { EmptyRow } from "./ui.tsx";
-import { api } from "../lib/api.ts";
+import { API, api } from "../lib/api.ts";
 import { byNewest, fmtTime } from "../lib/format.ts";
 import type { APIToken } from "../lib/types.ts";
 
@@ -16,7 +16,7 @@ export function TokenTable({
 	onChanged: () => Promise<unknown>;
 }) {
 	const { guard, confirm, notify } = useFeedback();
-	const base = admin ? "/admin/tokens" : "/account/tokens";
+	const base = admin ? API.tokens : API.accountTokens;
 	const now = Date.now();
 	const rows = byNewest(tokens ?? [], (t) => t.created);
 	const act = (t: APIToken, kind: "revoke" | "delete") =>

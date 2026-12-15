@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -57,6 +58,20 @@ const (
 
 // ScopeUpstream describes tools whose target is the entire upstream.
 const ScopeUpstream = "upstream"
+
+// AgentConsole is the agent identifier used by management console operations.
+const AgentConsole = "console"
+
+// Environment names recognized by built-in policies and checks.
+const (
+	EnvProduction = "production"
+	EnvProd       = "prod"
+)
+
+// IsProduction reports whether env names a production environment ("prod" or "production", case-insensitive).
+func IsProduction(env string) bool {
+	return strings.EqualFold(env, EnvProduction) || strings.EqualFold(env, EnvProd)
+}
 
 var scopeKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 

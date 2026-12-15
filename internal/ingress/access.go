@@ -9,6 +9,7 @@ import (
 	"uuid"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/plans"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -115,7 +116,7 @@ func (s *Server) callAccess(ctx context.Context, request *mcp.CallToolRequest) (
 		return toolError("access window could not be requested"), true
 	}
 	return jsonResult(map[string]any{
-		"id": id, "state": "pending",
+		"id": id, "state": string(plans.GrantPending),
 		"next": fmt.Sprintf("Ask a reviewer to approve window %s in the console; it applies to your writes once active.", id),
 	}), true
 }

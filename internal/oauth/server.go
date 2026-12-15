@@ -639,7 +639,7 @@ func (s *Server) refresh(ctx context.Context, req TokenRequest) (TokenResponse, 
 	rotated, err := s.Store.Rotate(ctx, hash(req.RefreshToken), successor, now)
 	switch {
 	case errors.Is(err, broker.ErrOAuthReplay):
-		_ = s.audit(ctx, family.Subject, "refresh", family.ClientName, broker.DecisionDeny, "revoked", "refresh_token_replay")
+		_ = s.audit(ctx, family.Subject, "refresh", family.ClientName, broker.DecisionDeny, broker.OutcomeRevoked, "refresh_token_replay")
 		return TokenResponse{}, invalidGrant("refresh token reused; the authorization was revoked")
 	case errors.Is(err, broker.ErrOAuthNotFound):
 		return TokenResponse{}, s.refuse(ctx, family.Subject, family.ClientName, "authorization_ended",
@@ -708,7 +708,7 @@ func (s *Server) Revoke(ctx context.Context, token, clientID string) error {
 	if err := s.Store.RevokeFamily(ctx, family.ID, "", now); err != nil && !errors.Is(err, broker.ErrOAuthNotFound) {
 		return errServer
 	}
-	_ = s.audit(ctx, family.Subject, "revoke", family.ClientName, broker.DecisionAllow, "revoked", family.ID)
+	_ = s.audit(ctx, family.Subject, "revoke", family.ClientName, broker.DecisionAllow, broker.OutcomeRevoked, family.ID)
 	return nil
 }
 
@@ -755,7 +755,7 @@ func (s *Server) Sessions(ctx context.Context, subject string) ([]broker.OAuthFa
 // RevokeSession ends one of the user's authorizations.
 func (s *Server) RevokeSession(ctx context.Context, subject, id string) error {
 	// Audit first: a revocation that cannot be recorded does not happen.
-	if err := s.audit(ctx, subject, "revoke", "console", broker.DecisionAllow, "revoked", id); err != nil {
+	if err := s.audit(ctx, subject, "revoke", broker.AgentConsole, broker.DecisionAllow, broker.OutcomeRevoked, id); err != nil {
 		return err
 	}
 	return s.Store.RevokeFamily(ctx, id, subject, s.now())

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/controlplane"
 
 	"go.yaml.in/yaml/v3"
@@ -73,7 +74,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		return res, fmt.Errorf("profile must be %s or %s", ProfileStandalone, ProfileHA)
 	}
 	if opts.Environment == "" {
-		opts.Environment = "production"
+		opts.Environment = broker.EnvProduction
 	}
 	if len(opts.Upstreams) == 0 {
 		opts.Upstreams = map[string]string{"example": "https://mcp.internal.example/mcp"}
@@ -86,12 +87,12 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	for _, name := range names {
 		endpoint := opts.Upstreams[name]
 		upstreams[name] = map[string]any{
-			"transport": "http", "endpoint": endpoint, "timeoutSeconds": 30, "maxConcurrency": 16,
+			"transport": broker.TransportHTTP, "endpoint": endpoint, "timeoutSeconds": 30, "maxConcurrency": 16,
 			"circuitBreaker": map[string]any{"failureThreshold": 5, "openSeconds": 30, "halfOpenMaxCalls": 1},
 		}
 		match := []string{initPlaceholder}
 		if !opts.Offline {
-			found, err := discoverUpstream(ctx, controlplane.Config{}, name, controlplane.Upstream{Transport: "http", Endpoint: endpoint}, []controlplane.Rule{{Match: []string{"*"}}}, nil)
+			found, err := discoverUpstream(ctx, controlplane.Config{}, name, controlplane.Upstream{Transport: broker.TransportHTTP, Endpoint: endpoint}, []controlplane.Rule{{Match: []string{"*"}}}, nil)
 			if err != nil {
 				res.Unreachable[name] = err.Error()
 			} else {
@@ -113,7 +114,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		}
 		rules = append(rules, map[string]any{
 			"name": name + "-read", "upstream": name, "prefix": name + ".", "match": match,
-			"access": "read", "scope": "upstream", "roles": []string{"readonly"},
+			"access": string(broker.AccessRead), "scope": broker.ScopeUpstream, "roles": []string{"readonly"},
 		})
 	}
 	var err error

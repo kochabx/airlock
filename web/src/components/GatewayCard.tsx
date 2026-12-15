@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, get } from "../lib/api.ts";
+import { API, ApiError, get } from "../lib/api.ts";
 import { fmtTime } from "../lib/format.ts";
 import { useInterval } from "../lib/hooks.ts";
 import { go } from "../lib/tabs.ts";
@@ -14,7 +14,7 @@ export function GatewayCard() {
 	const [denied, setDenied] = useState(false);
 	const load = useCallback(() => {
 		if (denied) return;
-		get<GatewayStatus>("/admin/status")
+		get<GatewayStatus>(API.status)
 			.then(setStatus)
 			.catch((err: unknown) => {
 				setStatus(null);

@@ -1,5 +1,5 @@
-# Layer 1: platform guardrails. Nothing below this layer can relax them.
-package airlock.platform
+# Layer 1: guardrails. Nothing below this layer can relax them.
+package airlock.guardrails
 
 import rego.v1
 
@@ -11,6 +11,7 @@ prod if lower(input.env) in {"prod", "production"}
 
 destructive_programs := {
 	"rm", "dd", "shred", "wipefs", "fdisk", "sfdisk", "parted", "mkswap",
+	"blkdiscard", "lvremove", "vgremove", "zpool",
 	"reboot", "shutdown", "halt", "poweroff", "init", "telinit",
 }
 
@@ -21,6 +22,12 @@ destructive(p) if startswith(p, "mkfs")
 sensitive_path(t) if startswith(t, "/etc/")
 
 sensitive_path(t) if startswith(t, "/boot/")
+
+sensitive_path(t) if startswith(t, "/root/")
+
+sensitive_path(t) if startswith(t, "/sys/")
+
+sensitive_path(t) if startswith(t, "/var/spool/cron/")
 
 sensitive_path(t) if startswith(t, "/dev/sd")
 
@@ -77,8 +84,30 @@ reasons contains "secret_read" if {
 	input.facts.k8s.verb in {"get", "list", "watch"}
 }
 
+k8s_mutating_verbs := {"create", "update", "patch", "delete", "deletecollection"}
+
+reasons contains "read_tool_mutates" if {
+	input.access == "read"
+	lower(input.facts.k8s.verb) in k8s_mutating_verbs
+}
+
 # Container escapes through manifests or patches (any environment).
 reasons contains "privileged_container" if input.facts.k8s_manifest.privileged
+
+reasons contains "privilege_escalation" if input.facts.k8s_manifest.allowPrivilegeEscalation
+
+reasons contains "secret_read" if input.facts.k8s_manifest.readsSecret
+
+cluster_privileged_kinds := {
+	"ClusterRole", "ClusterRoleBinding",
+	"ValidatingWebhookConfiguration", "MutatingWebhookConfiguration",
+}
+
+reasons contains "cluster_rbac_change" if {
+	prod
+	some k in input.facts.k8s_manifest.kinds
+	k in cluster_privileged_kinds
+}
 
 reasons contains "host_namespace" if input.facts.k8s_manifest.hostNetwork
 
@@ -142,6 +171,12 @@ reasons contains "redis_blocking_command" if redis.isBlocking
 reasons contains "read_tool_mutates" if {
 	input.access == "read"
 	redis.isWrite
+}
+
+reasons contains "redis_wildcard_write" if {
+	prod
+	redis.isWrite
+	redis.hasWildcardKey
 }
 
 # A2A delegation guardrails: prevent delegation loops and unbounded hop chains.

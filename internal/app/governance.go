@@ -831,7 +831,7 @@ func (gw *Gateway) TestNotify(ctx context.Context, msg string) broker.NotifyTest
 		Event:   "test",
 		Tool:    "airlock/test",
 		Impact:  msg,
-		Owner:   "console",
+		Owner:   broker.AgentConsole,
 		Expires: time.Now().UTC().Add(5 * time.Minute),
 	}
 	res := broker.NotifyTestResult{}

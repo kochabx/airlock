@@ -17,7 +17,7 @@ import {
 	Tags,
 	Tooltip,
 } from "../components/ui.tsx";
-import { get, peek } from "../lib/api.ts";
+import { API, get, peek } from "../lib/api.ts";
 import type { Tone } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
 import {
@@ -112,7 +112,7 @@ export function Registry({
 	useEffect(() => {
 		if (!selected || !canViewLocks) return;
 		const request = new AbortController();
-		void get<Snapshot>("/admin/snapshot", { signal: request.signal }).then(
+		void get<Snapshot>(API.snapshot, { signal: request.signal }).then(
 			(snapshot) => setExports(snapshot.exports ?? []),
 			() => {
 				if (!request.signal.aborted) setLocksError(true);

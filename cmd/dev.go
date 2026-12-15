@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/kochabx/airlock/internal/app"
+	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/controlplane"
 
 	"github.com/spf13/cobra"
@@ -84,7 +85,7 @@ func devUpstreams(httpSpecs, stdioSpecs []string) (map[string]controlplane.Upstr
 	}
 	for _, spec := range httpSpecs {
 		if err := add(spec, func(url string) (controlplane.Upstream, error) {
-			return controlplane.Upstream{Transport: "http", Endpoint: url}, nil
+			return controlplane.Upstream{Transport: broker.TransportHTTP, Endpoint: url}, nil
 		}); err != nil {
 			return nil, err
 		}
@@ -96,7 +97,7 @@ func devUpstreams(httpSpecs, stdioSpecs []string) (map[string]controlplane.Upstr
 				return controlplane.Upstream{}, errors.New("--stdio needs a container image")
 			}
 			return controlplane.Upstream{
-				Transport: "stdio",
+				Transport: broker.TransportStdio,
 				Container: &controlplane.Container{
 					Image: fields[0],
 					Args:  fields[1:],

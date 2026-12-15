@@ -3,7 +3,7 @@ import type { Editing, Kind } from "./types.ts";
 import { useRef, useState } from "react";
 import { useFeedback } from "../../components/feedback.tsx";
 import { Choices, Tooltip } from "../../components/ui.tsx";
-import { api, post } from "../../lib/api.ts";
+import { API, api, post } from "../../lib/api.ts";
 import { coreStaffRoles, list, staffRoleMeta } from "../../lib/format.ts";
 import { useBusy } from "../../lib/hooks.ts";
 
@@ -147,10 +147,10 @@ export function UserEditor({
 				const result = await (user
 					? api<{ password?: string }>(
 							"PUT",
-							"/admin/users/" + encodeURIComponent(user.username),
+							API.users + "/" + encodeURIComponent(user.username),
 							body,
 						)
-					: post<{ password?: string }>("/admin/users", body));
+					: post<{ password?: string }>(API.users, body));
 				notify(user ? "账户已保存" : "账户已创建");
 				await onSaved(result?.password, kind);
 			}),

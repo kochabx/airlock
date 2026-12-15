@@ -166,11 +166,11 @@ func DevConfig(opts DevOptions, dir string, readOnly map[string][]string) ([]byt
 				match[i] = globLiteral(n)
 			}
 			rules = append(rules, devRule{
-				Name: name + "-read", Upstream: name, Prefix: prefix, Match: match, Access: "read", Roles: []string{DevRole},
+				Name: name + "-read", Upstream: name, Prefix: prefix, Match: match, Access: string(broker.AccessRead), Roles: []string{DevRole},
 			})
 		}
 		rules = append(rules, devRule{
-			Name: name + "-write", Upstream: name, Prefix: prefix, Match: []string{"*"}, Access: "write",
+			Name: name + "-write", Upstream: name, Prefix: prefix, Match: []string{"*"}, Access: string(broker.AccessWrite),
 			Roles: []string{DevRole}, Approval: true,
 		})
 	}

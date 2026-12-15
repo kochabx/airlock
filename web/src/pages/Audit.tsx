@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
 import { Badge, EmptyRow, PageHead, Select, SkeletonRows, Tags, Tooltip } from "../components/ui.tsx";
-import { get, peek } from "../lib/api.ts";
+import { API, get, peek } from "../lib/api.ts";
 import { byNewest, fmtTime, isIntent, label } from "../lib/format.ts";
 import { useLatest } from "../lib/hooks.ts";
 import type { AuditEvent } from "../lib/types.ts";
@@ -72,7 +72,7 @@ export function Audit() {
 	// module variable that would outlive a sign-out and show the next user
 	// someone else's audit trail.
 	const [events, setEvents] = useState<AuditEvent[] | null>(() => {
-		const prefetched = peek<{ events?: AuditEvent[] }>("/admin/audit?limit=50");
+		const prefetched = peek<{ events?: AuditEvent[] }>(API.auditRecent);
 		return prefetched ? byNewest(prefetched.events ?? [], (e) => e.time) : null;
 	});
 	const [selected, setSelected] = useState<AuditEvent | null>(null);

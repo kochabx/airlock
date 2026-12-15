@@ -20,6 +20,7 @@ const (
 	OutcomeHookRejected      = "hook_rejected"
 	OutcomeAuditFailed       = "audit_failed"
 	OutcomeReviewIntent      = "review_intent"
+	OutcomeRevoked           = "revoked"
 )
 
 // Rejection stops a call. Message is safe to return to the agent; Outcome and

@@ -1,4 +1,4 @@
-import { del, get, post, put } from "./api.ts";
+import { API, del, get, post, put } from "./api.ts";
 
 export interface EgressRule {
 	name: string;
@@ -59,9 +59,9 @@ export interface NotifyDTO {
 	events?: string[];
 }
 
-export const getEgress = () => get<EgressConfig>("/admin/governance/egress");
+export const getEgress = () => get<EgressConfig>(API.governanceEgress);
 export const putEgress = (cfg: EgressConfig, totp?: string) =>
-	put<EgressConfig>("/admin/governance/egress", cfg, { totp });
+	put<EgressConfig>(API.governanceEgress, cfg, { totp });
 export const previewEgress = (text: string) =>
 	post<{ scrubbed: string; changed: boolean }>(
 		"/admin/governance/egress/preview",
@@ -86,9 +86,9 @@ export const putAsset = (name: string, rec: AssetRecord) =>
 export const deleteAsset = (name: string) =>
 	del<void>(`/admin/governance/assets/${encodeURIComponent(name)}`);
 
-export const getLimits = () => get<LimitsConfig>("/admin/governance/limits");
+export const getLimits = () => get<LimitsConfig>(API.governanceLimits);
 export const putLimits = (cfg: LimitsConfig, totp?: string) =>
-	put<LimitsConfig>("/admin/governance/limits", cfg, { totp });
+	put<LimitsConfig>(API.governanceLimits, cfg, { totp });
 
 export const listNamed = (kind: "llm/routes" | "a2a/agents" | "composites") =>
 	get<{ items: NamedJSONRecord[] }>(`/admin/governance/${kind}`).then(

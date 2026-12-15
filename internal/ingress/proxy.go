@@ -51,14 +51,14 @@ func (t ProxyTrust) Trusted(r *http.Request) bool {
 
 // forwardedProto is the request scheme as the client saw it.
 func (t ProxyTrust) https(r *http.Request) bool {
-	return r.TLS != nil || t.Trusted(r) && strings.EqualFold(firstValue(r.Header.Get("X-Forwarded-Proto")), "https")
+	return r.TLS != nil || t.Trusted(r) && strings.EqualFold(firstValue(r.Header.Get(headerForwardedProto)), "https")
 }
 
 // host is the host the client addressed: X-Forwarded-Host from a trusted
 // proxy, the Host header otherwise.
 func (t ProxyTrust) host(r *http.Request) string {
 	if t.Trusted(r) {
-		if h := firstValue(r.Header.Get("X-Forwarded-Host")); h != "" {
+		if h := firstValue(r.Header.Get(headerForwardedHost)); h != "" {
 			return h
 		}
 	}

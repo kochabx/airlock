@@ -1,4 +1,4 @@
-package airlock.platform
+package airlock.guardrails
 
 import rego.v1
 
@@ -28,6 +28,13 @@ test_read_tool_write_sql_denied if {
 
 test_secret_read_denied if {
 	decision.decision == "deny" with input as {"env": "dev", "facts": {"k8s": {"resource": "secrets", "verb": "get"}}}
+}
+
+test_read_tool_k8s_mutate_denied if {
+	"read_tool_mutates" in decision.reasons with input as {"env": "dev", "access": "read", "facts": {"k8s": {"resource": "pods", "verb": "delete"}}}
+	"read_tool_mutates" in decision.reasons with input as {"env": "dev", "access": "read", "facts": {"k8s": {"resource": "pods", "verb": "PATCH"}}}
+	decision.decision == "allow" with input as {"env": "dev", "access": "read", "facts": {"k8s": {"resource": "pods", "verb": "get"}}}
+	decision.decision == "allow" with input as {"env": "dev", "access": "write", "facts": {"k8s": {"resource": "pods", "verb": "delete"}}}
 }
 
 test_plain_call_allowed if {
@@ -116,4 +123,27 @@ test_llm_public_model_tainted_session_denied if {
 
 test_llm_internal_model_p0_allowed if {
 	decision.decision == "allow" with input as {"env": "prod", "kind": "llm", "facts": {"llm": {"providerSensitivity": "internal", "dataSensitivity": "P0", "sessionTainted": true}}}
+}
+
+test_manifest_reads_secret_denied if {
+	"secret_read" in decision.reasons with input as {"env": "dev", "facts": {"k8s_manifest": {"readsSecret": true}}}
+}
+
+test_manifest_privilege_escalation_denied if {
+	"privilege_escalation" in decision.reasons with input as {"env": "dev", "facts": {"k8s_manifest": {"allowPrivilegeEscalation": true}}}
+}
+
+test_cluster_rbac_change_prod_denied if {
+	"cluster_rbac_change" in decision.reasons with input as {"env": "prod", "facts": {"k8s_manifest": {"kinds": ["ClusterRoleBinding"]}}}
+	decision.decision == "allow" with input as {"env": "dev", "facts": {"k8s_manifest": {"kinds": ["ClusterRoleBinding"]}}}
+}
+
+test_shell_extra_paths_and_destructive_programs if {
+	"sensitive_redirect" in decision.reasons with input as {"env": "dev", "facts": {"shell": {"redirectTargets": ["/root/.ssh/authorized_keys"]}}}
+	"prod_destructive_command" in decision.reasons with input as {"env": "prod", "facts": {"shell": {"programs": ["lvremove"]}}}
+}
+
+test_redis_prod_wildcard_write_denied if {
+	"redis_wildcard_write" in decision.reasons with input as {"env": "prod", "facts": {"redis": {"command": "DEL", "isWrite": true, "hasWildcardKey": true}}}
+	decision.decision == "allow" with input as {"env": "dev", "facts": {"redis": {"command": "DEL", "isWrite": true, "hasWildcardKey": true}}}
 }

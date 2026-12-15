@@ -333,7 +333,7 @@ func (d *checker) managementPlane() {
 		return
 	}
 	host, _, _ := net.SplitHostPort(cfg.Listen)
-	production := strings.EqualFold(cfg.Environment, "production") || !controlplane.Loopback(host)
+	production := broker.IsProduction(cfg.Environment) || !controlplane.Loopback(host)
 	if !production {
 		return
 	}
@@ -524,7 +524,7 @@ func (d *checker) policy(ctx context.Context) {
 		return
 	case dir == "":
 		_, err := policy.Compile(ctx, names, policy.Source{})
-		d.result("policy", err, "built-in platform guardrails", "")
+		d.result("policy", err, "built-in guardrails", "")
 		return
 	}
 	src, err := policy.LoadDirectoryWith(dir, controlplane.Decode)
@@ -746,9 +746,9 @@ func (d *checker) state(ctx context.Context) {
 	}
 	var what string
 	if st.IsPostgres() {
-		what = "postgres"
+		what = controlplane.StorageModePostgres
 	} else {
-		what = "sqlite " + st.Path
+		what = controlplane.StorageModeSQLite + " " + st.Path
 	}
 	d.result(
 		"storage",

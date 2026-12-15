@@ -147,7 +147,7 @@ type formBinding struct{}
 func (formBinding) Name() string { return "oauth-form" }
 
 func (formBinding) Bind(r *http.Request, obj any) error {
-	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), contentTypeForm) {
 		return errors.New("form body required")
 	}
 	if err := r.ParseForm(); err != nil {
@@ -188,7 +188,7 @@ func (h *HTTP) authorizeEntry(c *gin.Context) {
 // consoleOnly admits only the console session cookie: consent must come
 // from a person who signed in with both factors, never from an API token.
 func consoleOnly(c *gin.Context) {
-	if c.Request.Header.Get("Authorization") != "" {
+	if c.Request.Header.Get(headerAuthorization) != "" {
 		problem(c, http.StatusForbidden, "forbidden", "authorize clients from the console")
 		return
 	}

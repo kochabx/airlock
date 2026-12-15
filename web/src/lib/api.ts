@@ -1,3 +1,18 @@
+// Shared API endpoints used across prefetch, cache invalidation and pages.
+export const API = {
+	status: "/admin/status",
+	statusStream: "/admin/status/stream",
+	snapshot: "/admin/snapshot",
+	reload: "/admin/reload",
+	auditRecent: "/admin/audit?limit=50",
+	users: "/admin/users",
+	userOptions: "/admin/users/options",
+	tokens: "/admin/tokens",
+	accountTokens: "/account/tokens",
+	governanceEgress: "/admin/governance/egress",
+	governanceLimits: "/admin/governance/limits",
+} as const;
+
 // API client for the console's JSON endpoints. Every call goes to this
 // gateway's own authenticated routes with the session cookie; no token is
 // ever stored in the browser.
@@ -125,14 +140,14 @@ function invalidateWrite(path: string) {
 		} else {
 			invalidate(`/admin/${segs[1]}`);
 		}
-		invalidate("/admin/snapshot");
-		invalidate("/admin/status");
+		invalidate(API.snapshot);
+		invalidate(API.status);
 		return;
 	}
 	if (segs[0] === "exports") {
 		invalidate("/exports");
 		invalidate("/registry");
-		invalidate("/admin/snapshot");
+		invalidate(API.snapshot);
 		return;
 	}
 	invalidate("/" + (segs[0] ?? ""));

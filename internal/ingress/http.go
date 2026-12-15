@@ -145,12 +145,23 @@ type HTTP struct {
 
 var ginInit sync.Once
 
+// Shared HTTP headers, content types and auth scheme constants.
+const (
+	headerAuthorization  = "Authorization"
+	bearerPrefix         = "Bearer "
+	headerForwardedProto = "X-Forwarded-Proto"
+	headerForwardedHost  = "X-Forwarded-Host"
+	contentTypeForm      = "application/x-www-form-urlencoded"
+	contentTypeJSON      = "application/json"
+	contentTypeSSE       = "text/event-stream"
+)
+
 const principalCtxKeyName = "airlock.principal"
 
 type principalCtxKey struct{}
 
 func bearer(r *http.Request) string {
-	value, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	value, _ := strings.CutPrefix(r.Header.Get(headerAuthorization), bearerPrefix)
 	return value
 }
 

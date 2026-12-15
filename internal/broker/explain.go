@@ -92,7 +92,12 @@ var byReason = map[string]code{
 	"change_freeze":          changeWindow,
 	"night_write_block":      changeWindow,
 	"scope_not_allowed":      {"scope_not_allowed", "Use a resource scope value you are allowed to access.", false},
-	"outside_read_allowlist": {"not_authorized", "You are not allowed to use this tool with these arguments.", false},
+	"not_authorized":         {"not_authorized", "You are not allowed to use this tool with these arguments.", false},
+	"missing_principal":      {"not_authorized", "Authenticate with a valid principal and agent before calling this tool.", false},
+	"tool_not_allowed":       {"not_authorized", "This tool is not on your allowed list.", false},
+	"invalid_access":         {"not_authorized", "This tool call has an invalid access mode.", false},
+	"env_not_allowed":        {"not_authorized", "You are not allowed to act in this environment.", false},
+	"missing_impact":         {"invalid_arguments", "Provide a non-empty impact description for write tool calls.", false},
 	"plugin_policy_denied":   {"plugin_denied", "A policy extension denied this request.", false},
 	"command_not_granted": {
 		"command_not_granted",
@@ -123,6 +128,7 @@ var byReason = map[string]code{
 	"prod_destructive_command": guardrail, "pipe_to_interpreter": guardrail, "prod_interpreter": guardrail,
 	"prod_env_override": guardrail, "sensitive_redirect": guardrail, "unbounded_sql_write": guardrail,
 	"prod_ddl": guardrail, "read_tool_mutates": guardrail, "secret_read": guardrail,
+	"privilege_escalation": guardrail, "cluster_rbac_change": guardrail, "redis_wildcard_write": guardrail,
 	"unbounded_query": {
 		"query_too_expensive",
 		"Add a metric name and a namespace/service label instead of a match-everything selector.",

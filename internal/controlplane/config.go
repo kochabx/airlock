@@ -333,15 +333,22 @@ func (s Storage) IsSQLite() bool { return !s.Memory && s.Postgres == nil }
 // Durable reports whether records survive a restart (not memory).
 func (s Storage) Durable() bool { return !s.Memory }
 
-// ModeName returns "memory", "postgres", or "sqlite".
+// StorageMode names returned by Storage.ModeName.
+const (
+	StorageModeMemory   = "memory"
+	StorageModePostgres = "postgres"
+	StorageModeSQLite   = "sqlite"
+)
+
+// ModeName returns StorageModeMemory, StorageModePostgres, or StorageModeSQLite.
 func (s Storage) ModeName() string {
 	switch {
 	case s.Memory:
-		return "memory"
+		return StorageModeMemory
 	case s.Postgres != nil:
-		return "postgres"
+		return StorageModePostgres
 	default:
-		return "sqlite"
+		return StorageModeSQLite
 	}
 }
 

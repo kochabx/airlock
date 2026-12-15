@@ -274,8 +274,8 @@ func (a *UIAuth) redeem(ctx context.Context, m *providerMetadata, code, verifier
 	if err != nil {
 		return tokenResponse{}, err
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", contentTypeForm)
+	req.Header.Set("Accept", contentTypeJSON)
 	if a.SSO.ClientSecret != "" {
 		req.SetBasicAuth(url.QueryEscape(a.SSO.ClientID), url.QueryEscape(a.SSO.ClientSecret))
 	}
