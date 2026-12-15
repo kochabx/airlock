@@ -12,16 +12,12 @@ import (
 )
 
 func TestExampleConfigsLoad(t *testing.T) {
-	for _, name := range []string{"local-stdio", "kubernetes"} {
-		t.Run(name, func(t *testing.T) {
-			cfg, err := Load(filepath.Join("..", "..", "examples", name, "airlock.yaml"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(cfg.Tools)+len(cfg.Rules) == 0 || len(cfg.Files()) < 3 {
-				t.Fatalf("incomplete config %+v", cfg.Files())
-			}
-		})
+	cfg, err := Load(filepath.Join("..", "..", "examples", "kubernetes", "airlock.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Tools)+len(cfg.Rules) == 0 || len(cfg.Files()) < 3 {
+		t.Fatalf("incomplete config %+v", cfg.Files())
 	}
 }
 
@@ -498,14 +494,25 @@ func TestTLSBlock(t *testing.T) {
 }
 
 // The host bundle (Airlock outside Kubernetes, behind Caddy) must load, keep
-// Airlock off public interfaces, reach the Gateway with mTLS, and expose the
-// same tools as the production example.
+// Airlock off public interfaces, and reach the Gateway with mTLS.
 func TestHostBundle(t *testing.T) {
 	for _, v := range []string{"AIRLOCK_SECRET_KEY", "GRAFANA_MCP_TOKEN"} {
 		t.Setenv(v, "x")
 	}
-	dir := filepath.Join("..", "..", "deploy", "airlock-host")
-	cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
+	examples := filepath.Join("..", "..", "examples")
+	files := map[string]string{}
+	for name, example := range map[string]string{
+		"airlock.yaml":   "airlock-host/airlock.yaml",
+		"upstreams.yaml": "kubernetes/upstreams.yaml",
+		"exports.yaml":   "kubernetes/exports.yaml",
+	} {
+		raw, err := os.ReadFile(filepath.Join(examples, example))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = string(raw)
+	}
+	cfg, err := Load(filepath.Join(writeFiles(t, files), "airlock.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,17 +529,6 @@ func TestHostBundle(t *testing.T) {
 	}
 	if !cfg.Storage.IsSQLite() || cfg.SecretKey.IsZero() {
 		t.Fatal("host bundle must persist and encrypt approval state")
-	}
-	ours, err := os.ReadFile(filepath.Join(dir, "exports.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	theirs, err := os.ReadFile(filepath.Join("..", "..", "examples", "kubernetes", "exports.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(ours) != string(theirs) {
-		t.Fatal("deploy/airlock-host/exports.yaml drifted from examples/kubernetes/exports.yaml")
 	}
 }
 

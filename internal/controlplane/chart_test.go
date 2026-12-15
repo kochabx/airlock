@@ -77,8 +77,8 @@ func TestChartRenders(t *testing.T) {
 			has:    []string{"kind: PersistentVolumeClaim", "name: rel-keys", "type: Recreate", "claimName: rel-data", "path: /var/lib/airlock/airlock.db"},
 			hasNot: []string{"kind: PodDisruptionBudget", "airlock-trust", "postgres:"},
 		},
-		"standalone example": {
-			args:   []string{"-f", filepath.Join("..", "..", "examples", "standalone", "values.yaml")},
+		"standalone custom config": {
+			args:   []string{"-f", filepath.Join("testdata", "standalone-values.yaml")},
 			has:    []string{"kind: PersistentVolumeClaim", "grafana-read", "path: /var/lib/airlock/airlock.db"},
 			hasNot: []string{"kind: PodDisruptionBudget", "postgres:"},
 		},

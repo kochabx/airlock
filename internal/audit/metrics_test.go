@@ -49,7 +49,7 @@ type failWriter struct{}
 func (failWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
 
 func TestAlertRulesParseAndMatchMetrics(t *testing.T) {
-	raw, err := os.ReadFile("../../deploy/monitoring/alerts.prometheus.yaml")
+	raw, err := os.ReadFile("testdata/alerts.prometheus.yaml")
 	if err != nil {
 		t.Fatalf("read alerts: %v", err)
 	}

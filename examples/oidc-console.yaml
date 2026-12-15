@@ -1,0 +1,23 @@
+# airlock.yaml 片段：管理控制台 SSO 登录（serve --ui）。
+# 规则见 docs/configuration.md「管理控制台」。
+consoleUrl: https://console.airlock.example         # 代理上控制台的 HTTPS 地址
+oidc:
+  issuer: https://idp.example/realms/ops
+  audience: airlock
+  jwksUrl: https://idp.example/realms/ops/protocol/openid-connect/certs
+  ui:
+    clientId: airlock-console                       # IdP 中的 Web 客户端
+    # clientSecret: "${AIRLOCK_UI_CLIENT_SECRET}"  # 机密客户端可启用
+    scopes:  # 自动追加 openid
+      - profile
+  groups:                                           # 必填：IdP 组 → 角色等授权
+    sre-oncall:
+      roles:
+        - readonly
+        - approver
+      tenant: platform
+      environments:
+        - production
+      scopes:
+        namespace:
+          - orders

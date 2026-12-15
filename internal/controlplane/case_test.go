@@ -12,7 +12,7 @@ func TestCaseSensitiveKeys(t *testing.T) {
 	var exposure struct {
 		Tools []Tool `json:"tools"`
 	}
-	if err := DecodeFile("../../examples/snippets/k8s-write.yaml", &exposure); err != nil {
+	if err := DecodeFile("testdata/k8s-write.yaml", &exposure); err != nil {
 		t.Fatal(err)
 	}
 	if len(exposure.Tools) != 1 {

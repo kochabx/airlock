@@ -1,160 +1,197 @@
-# Airlock Helm 部署（Kubernetes）
+# Kubernetes 生产部署
 
-在 Kubernetes 集群中使用 `./charts` 安装或升级 Airlock。全部命令在仓库根目录执行，默认使用 `/etc/airlock/` 存放本机配置文件，不依赖 `site.env`。
+本流程安装两个 Airlock 副本，通过 mTLS 接入只读 Kubernetes MCP 和 Grafana MCP。生产环境使用已有的 TLS PostgreSQL 和 Redis。验收或接受数据库单点的小规模环境可以选择 Chart 内置数据库。
 
-前置依赖：
+## 一键安装
 
-- **MCP Gateway 与下游 MCP Server**：见 [deploy/mcp-servers/README.md](../mcp-servers/README.md)（完成 Envoy Gateway、证书签发和所需的 MCP Server 安装）。
-- **PostgreSQL 与 Redis**：见 [deploy/airlock-deps/README.md](../airlock-deps/README.md)（可直接开启 Chart 内置数据库，或连接外部数据库）。
-
-## 1. 准备配置文件
-
-> **Agent 所在命名空间**：示例 `airlock-values.yaml` 的 `networkPolicy.ingressNamespaces: [agents]` 只放行 `agents` 命名空间访问 8080（MCP 入口），`adminNamespaces: [ops]` 只放行 `ops` 访问 8081（控制台）。部署前改成 Agent 和运维工具实际所在的命名空间，否则 Agent 连接会超时；`kubectl port-forward` 不受影响。
->
-> **telemetry**：示例 `airlock.yaml` 开启了 `telemetry: true`，未配置 OTLP 地址时默认发往 `localhost:4318`，日志会反复出现 `connection refused` 的 WARN，不影响功能。没有 OpenTelemetry Collector 时改成 `telemetry: false`，有则通过 `OTEL_EXPORTER_OTLP_ENDPOINT` 等 OpenTelemetry 环境变量（写进 `airlock-runtime`）指定 Collector，见 [配置说明](../../docs/configuration.md)。
-
-把示例配置复制到 `/etc/airlock/` 并按需调整：
+在仓库根目录执行。脚本会按提示读取目标集群、镜像、命名空间、存储和 Grafana 凭据，安装 MCP Gateway、两个 MCP Server 和 Airlock，然后等待 Airlock 就绪并运行 `airlock check`。
 
 ```bash
-mkdir -p /etc/airlock
-cp examples/kubernetes/airlock.yaml examples/kubernetes/upstreams.yaml examples/kubernetes/exports.yaml /etc/airlock/
-cp examples/kubernetes/helm/airlock-values.yaml /etc/airlock/
+./deploy/airlock-k8s/install.sh
 ```
 
-- `/etc/airlock/upstreams.yaml`：**必须**把 `mcp.internal.example` 换成 Gateway 地址（与 Gateway 证书 SAN 一致），否则 Airlock 启动时报 `lookup mcp.internal.example ... no such host` 并退出。同集群部署：
+先准备 Grafana Viewer 服务账户令牌、镜像及可用于 Agent 和运维的命名空间。私有镜像需要在 `airlock` 命名空间预先创建镜像拉取 Secret（见下文）。选 `external` 时，准备启用 TLS 的 PostgreSQL、Redis 与签发 CA。选 `builtin` 时，集群需有默认 StorageClass。脚本在重跑时沿用证书和已有的加密密钥。备份 `.local/production/<context>/certs/` 和运行时 Secret 中的加密密钥。
 
-  ```bash
-  sed -i 's/mcp\.internal\.example/mcp.mcp-gateway.svc.cluster.local/g' /etc/airlock/upstreams.yaml
-  grep endpoint /etc/airlock/upstreams.yaml
-  ```
-- `/etc/airlock/airlock.yaml`：
-  - 使用 Chart **内置 PostgreSQL / Redis** 时，在 `airlock-values.yaml` 中开启 `postgresql.enabled: true`、`redis.enabled: true`，并按 [airlock-deps/README.md](../airlock-deps/README.md#12-helm-values) 配置 `storage`：`storage.postgres` 下加 `password: "${AIRLOCK_POSTGRES_PASSWORD}"`，`storage.redis.address` 改为 `airlock-redis.airlock.svc.cluster.local:6379`（缺任一项 `helm` 渲染直接失败）：
+安装通过后按 [初始化和验收](#5-初始化和验收) 操作。已有自定义 Ingress、OIDC 或其他 Helm 参数的环境，按下文分步执行并沿用站点参数。
 
-    ```bash
-    sed -i 's#^    dsn: "${AIRLOCK_PLANS_DSN}"$#&\n    password: "${AIRLOCK_POSTGRES_PASSWORD}"#' /etc/airlock/airlock.yaml
-    sed -i 's#redis.airlock-data.svc.cluster.local:6379#airlock-redis.airlock.svc.cluster.local:6379#' /etc/airlock/airlock.yaml
-    printf 'postgresql:\n  enabled: true\nredis:\n  enabled: true\n' >> /etc/airlock/airlock-values.yaml
-    ```
-  - 使用 **外部 PostgreSQL / Redis** 时，在 `airlock.yaml` 中填写 `storage.redis.address` 等地址，DSN 和密码通过环境变量引用 `${AIRLOCK_PLANS_DSN}` / `${AIRLOCK_REDIS_PASSWORD}`。
+## 1. 确认目标和参数
 
-## 2. 创建运行时 Secret（`airlock-runtime`）
+从已检出待部署版本的仓库根目录，在同一个 Bash 会话按顺序运行。需要 Helm 3.10+ 或 4、kubectl、openssl、envsubst、base64 和可访问镜像仓库的网络。集群需要至少两个可调度节点、支持 NetworkPolicy 的 CNI、部署所需的 CRD 和 RBAC 权限。命令使用标准 Kubernetes DNS 后缀 `cluster.local`。内置数据库还需要默认 StorageClass。Grafana 需配置 Prometheus 数据源，并准备 Viewer 服务账户令牌。
 
-生成实例共享的加密密钥 `AIRLOCK_SECRET_KEY`；如使用外部数据库或 Grafana/Acorn MCP 入口令牌，一并写入：
+```bash
+set -euo pipefail
+umask 077
+read -rp '目标 Kubernetes context: ' EXPECTED_CONTEXT
+test "$(kubectl config current-context)" = "$EXPECTED_CONTEXT"
+kubectl --context "$EXPECTED_CONTEXT" get nodes
+read -rp 'Airlock 镜像仓库（不含 tag）: ' AIRLOCK_IMAGE_REPOSITORY
+read -rp 'Airlock 固定镜像 tag: ' AIRLOCK_IMAGE_TAG
+read -rp 'Grafana URL（MCP Pod 可访问）: ' GRAFANA_URL
+read -rp 'Agent 所在命名空间: ' AGENT_NAMESPACE
+read -rp '运维所在命名空间: ' OPS_NAMESPACE
+test -n "$AIRLOCK_IMAGE_REPOSITORY"
+test -n "$AIRLOCK_IMAGE_TAG"
+test -n "$GRAFANA_URL"
+kubectl get namespace "$AGENT_NAMESPACE" "$OPS_NAMESPACE"
+export EXPECTED_CONTEXT GRAFANA_URL
+export SITE_DIR="$PWD/.local/production/$EXPECTED_CONTEXT"
+export CERT_DIR="$SITE_DIR/certs"
+export MCP_GATEWAY_HOST="${MCP_GATEWAY_HOST:-mcp.mcp-gateway.svc.cluster.local}"
+install -d -m 700 "$SITE_DIR" "$CERT_DIR"
+```
+
+镜像可从已有仓库拉取。使用 CI 镜像时填写 `ghcr.io/kochabx/airlock`，tag 填发布版本号或 `sha-短提交号`。现有 CI 构建 linux/amd64。自建镜像时，先登录你的镜像仓库，再执行下面两条命令。部署节点架构需与镜像匹配。
+
+```bash
+docker build -t "$AIRLOCK_IMAGE_REPOSITORY:$AIRLOCK_IMAGE_TAG" .
+docker push "$AIRLOCK_IMAGE_REPOSITORY:$AIRLOCK_IMAGE_TAG"
+```
+
+## 2. 准备存储
+
+以下两段只执行对应的一段。已有部署要切换存储时，先迁移数据并验证备份。外部数据库地址需能从目标集群访问，数据库证书必须与连接时使用的主机名匹配。
+
+### 外部数据库（生产）
+
+预先创建 Airlock 专用 PostgreSQL 数据库和具备建表、迁移及读写权限的账户，准备开启 TLS 的 Redis。预先准备两者的签发 CA 的 PEM 信任包。PostgreSQL 连接串中将密码做 URL 编码，并带上以下查询参数。
+
+```text
+sslmode=verify-full&sslrootcert=/etc/airlock-trust/ca.crt
+```
+
+```bash
+AIRLOCK_DATA=external
+DATA_FLAGS=(--set postgresql.enabled=false --set redis.enabled=false)
+read -rp '数据库 PEM 信任包的绝对路径: ' DATA_CA
+test -s "$DATA_CA"
+if ! cmp -s "$DATA_CA" "$SITE_DIR/database-ca.crt"; then
+  { printf '\n'; cat "$DATA_CA"; } >> "$CERT_DIR/ca.crt"
+  install -m 600 "$DATA_CA" "$SITE_DIR/database-ca.crt"
+fi
+read -rp 'Redis TLS 地址（主机名:端口）: ' REDIS_ADDRESS
+read -rsp 'PostgreSQL 完整 DSN: ' AIRLOCK_PLANS_DSN; printf '\n'
+read -rsp 'Redis 密码: ' AIRLOCK_REDIS_PASSWORD; printf '\n'
+test -n "$REDIS_ADDRESS"
+test -n "$AIRLOCK_PLANS_DSN"
+test -n "$AIRLOCK_REDIS_PASSWORD"
+sed "s|redis.airlock-data.svc.cluster.local:6379|$REDIS_ADDRESS|" \
+  examples/kubernetes/airlock.yaml > "$SITE_DIR/airlock.yaml"
+DATA_FLAGS+=(--set-file "config.airlock\.yaml=$SITE_DIR/airlock.yaml")
+```
+
+### 内置数据库
+
+```bash
+AIRLOCK_DATA=builtin
+DATA_FLAGS=(--set postgresql.enabled=true --set redis.enabled=true)
+```
+
+Chart 自动配置连接地址和生成密码。证书在下一步签发。配置、备份和续期见 [PostgreSQL 与 Redis](../airlock-deps/README.md)。
+
+## 3. 安装 Gateway 和 MCP
+
+保持第一节的 Bash 会话。按提示输入 Grafana Viewer 服务账户令牌。命令安装 Envoy Gateway、签发 mTLS 证书、部署两个 MCP Server，并等待两条路由就绪。前置条件和实际握手测试见 [MCP 部署指南](mcp-servers/README.md)。
+
+```bash
+deploy/airlock-k8s/mcp-servers/install.sh
+if [[ "$AIRLOCK_DATA" == builtin ]]; then
+  deploy/airlock-k8s/mcp-servers/gateway/certs.sh data
+fi
+```
+
+## 4. 写入凭据并安装 Airlock
+
+命令从 Grafana MCP 的 Secret 读取令牌。首次安装生成加密密钥，重跑时沿用现有密钥。与数据库一起备份这把密钥。
+
+```bash
+test "$(kubectl config current-context)" = "$EXPECTED_CONTEXT"
+(
+  set -euo pipefail
+  runtime_env=$(mktemp "$SITE_DIR/runtime.XXXXXX")
+  trap 'rm -f "$runtime_env"' EXIT
+  existing=$(kubectl -n airlock get secret airlock-runtime --ignore-not-found \
+    -o jsonpath='{.metadata.name}')
+  if [[ -n "$existing" ]]; then
+    key=$(kubectl -n airlock get secret airlock-runtime \
+      -o jsonpath='{.data.AIRLOCK_SECRET_KEY}' | base64 -d)
+    test -n "$key"
+  else
+    key=$(openssl rand -hex 32)
+  fi
+  grafana_token=$(kubectl --context "${MCP_SOURCE_CONTEXT:-$EXPECTED_CONTEXT}" -n mcp-system get secret grafana-mcp \
+    -o jsonpath='{.data.server-token}' | base64 -d)
+  test -n "$grafana_token"
+  printf 'AIRLOCK_SECRET_KEY=%s\nGRAFANA_MCP_TOKEN=%s\n' "$key" "$grafana_token" > "$runtime_env"
+  if [[ "$AIRLOCK_DATA" == external ]]; then
+    printf 'AIRLOCK_PLANS_DSN=%s\nAIRLOCK_REDIS_PASSWORD=%s\n' \
+      "$AIRLOCK_PLANS_DSN" "$AIRLOCK_REDIS_PASSWORD" >> "$runtime_env"
+  fi
+  kubectl -n airlock create secret generic airlock-runtime --from-env-file="$runtime_env" \
+    --dry-run=client -o yaml | kubectl apply --server-side --field-manager=airlock-deploy -f -
+)
+unset AIRLOCK_PLANS_DSN AIRLOCK_REDIS_PASSWORD
+```
+
+私有仓库可在安装前执行下面这段创建镜像拉取 Secret，然后运行一键脚本并填写 `airlock-pull`。分步部署时也可以在此处创建。GHCR 用户名填具有包访问权限的 GitHub 用户，密码填具备 `read:packages` 的 classic PAT。公开仓库直接继续。
 
 ```bash
 kubectl create namespace airlock --dry-run=client -o yaml | kubectl apply -f -
-
-kubectl -n airlock create secret generic airlock-runtime \
-  --from-literal=AIRLOCK_SECRET_KEY="$(openssl rand -base64 32)" \
-  --dry-run=client -o yaml | kubectl apply -f -
+read -rp '镜像仓库域名: ' REGISTRY_HOST
+read -rp '镜像仓库用户名: ' REGISTRY_USER
+read -rsp '镜像仓库密码或令牌: ' REGISTRY_TOKEN; printf '\n'
+kubectl -n airlock create secret docker-registry airlock-pull \
+  --docker-server="$REGISTRY_HOST" --docker-username="$REGISTRY_USER" \
+  --docker-password="$REGISTRY_TOKEN" --dry-run=client -o yaml | kubectl apply -f -
+unset REGISTRY_TOKEN
 ```
-
-> 接入 Grafana MCP 时，`GRAFANA_MCP_TOKEN` 取自 Chart 生成的 Secret：`--from-literal=GRAFANA_MCP_TOKEN="$(kubectl -n mcp-system get secret grafana-mcp -o jsonpath='{.data.server-token}' | base64 -d)"`。
->
-> 使用外部 PostgreSQL/Redis 时补充 `--from-literal=AIRLOCK_PLANS_DSN=...` 与 `--from-literal=AIRLOCK_REDIS_PASSWORD=...`；接入 Grafana / Acorn MCP 时补充 `GRAFANA_MCP_TOKEN` / `ACORN_MCP_TOKEN`（见 [Bearer 令牌](../mcp-servers/README.md#bearer-令牌)）。
-
-## 3. 确认证书 Secret
-
-确认 [certs.sh](../mcp-servers/gateway/certs.sh) 已在 `airlock` 命名空间创建以下 Secret：
 
 ```bash
-kubectl -n airlock get secret airlock-trust airlock-mcp-client airlock-runtime
+PULL_FLAGS=()
+if [[ -n "$(kubectl -n airlock get secret airlock-pull --ignore-not-found -o name)" ]]; then
+  PULL_FLAGS=(--set-string 'imagePullSecrets[0].name=airlock-pull')
+fi
+sed "s|mcp.internal.example|$MCP_GATEWAY_HOST|g" examples/kubernetes/upstreams.yaml > "$SITE_DIR/upstreams.yaml"
+helm upgrade --install airlock ./charts --kube-context "$EXPECTED_CONTEXT" -n airlock \
+  -f examples/kubernetes/helm/airlock-values.yaml \
+  "${DATA_FLAGS[@]}" "${PULL_FLAGS[@]}" \
+  --set-string image.repository="$AIRLOCK_IMAGE_REPOSITORY" \
+  --set-string image.tag="$AIRLOCK_IMAGE_TAG" \
+  --set-string "networkPolicy.ingressNamespaces[0]=$AGENT_NAMESPACE" \
+  --set-string "networkPolicy.adminNamespaces[0]=$OPS_NAMESPACE" \
+  --set-file "config.upstreams\.yaml=$SITE_DIR/upstreams.yaml" \
+  --set-file "config.exports\.yaml=examples/kubernetes/exports.yaml" \
+  --wait --timeout 10m
+# 重跑安装且只修改了运行时 Secret 时，确保 Pod 重新读取凭据。
+kubectl -n airlock rollout restart deploy/airlock
+kubectl -n airlock rollout status deploy/airlock --timeout=5m
 ```
 
-开启了 Chart 内置数据库（`postgresql.enabled` / `redis.enabled`）时，**安装前必须**签发数据库证书，否则 `airlock-postgresql-0` 会一直卡在 `ContainerCreating`，事件里是 `secret "airlock-postgresql-tls" not found`。release 名和命名空间要与第 4 节一致：
+## 5. 初始化和验收
 
 ```bash
-AIRLOCK_RELEASE=airlock AIRLOCK_NAMESPACE=airlock deploy/mcp-servers/gateway/certs.sh data
-kubectl -n airlock get secret airlock-postgresql-tls airlock-redis-tls
+kubectl -n airlock exec deploy/airlock -- airlock check -c /etc/airlock/airlock.yaml
+kubectl -n airlock exec deploy/airlock -- airlock account setup-token -c /etc/airlock/airlock.yaml
+kubectl -n airlock port-forward svc/airlock 8081:8081
 ```
 
-默认有效期 365 天（`CERT_DAYS`）。要 10 年不更换：`RENEW=1 CERT_DAYS=3650 AIRLOCK_RELEASE=airlock AIRLOCK_NAMESPACE=airlock deploy/mcp-servers/gateway/certs.sh data`，然后 `kubectl -n airlock rollout restart sts/airlock-postgresql deploy/airlock-redis` 让数据库加载新证书。
+浏览器打开 `http://localhost:8081/ui/`，使用 setup token 创建管理员并绑定 TOTP。已有管理员时跳过生成 token。打开「工具」的版本审核页，逐项检查工具描述与 Schema，再批准上线。创建独立 Agent 账户，授予 `readonly`、`production` 环境及实际需要的命名空间，然后签发 API Token。
 
-如果集群使用自定义 DNS 域，在 Helm values 中设置 `clusterDomain`，并在运行 `certs.sh data` 时用 `CLUSTER_DOMAIN` 传入相同值。自定义 `config.airlock.yaml` 时，`storage.redis.address` 也要使用该域名。
-
-`data` 用 `certs.sh all` 创建的 `mcp-ca` 签发，要在同一台机器、同一个 `CERT_DIR`（默认 `/etc/airlock/certs`）上执行。已经装上但卡住时，补签后 Pod 会自动重试挂载，不用重装。
-
-## 4. 安装或升级 Airlock
-
-### 方式 A：从镜像仓库拉取
+Agent 从获准的命名空间连接 `http://airlock.airlock.svc.cluster.local:8080/mcp`，使用 `Authorization: Bearer`。用该身份确认允许范围内的 Pod、事件和日志以及 Grafana 指标能读取，受限命名空间和写工具不可用。跨网络访问时按 [HTTPS 入口](../README.md#https-入口) 配置。部署失败先看 Pod 事件和应用日志。
 
 ```bash
-helm upgrade --install airlock ./charts \
-  --namespace airlock --create-namespace \
-  -f /etc/airlock/airlock-values.yaml \
-  --set-string image.repository=ghcr.io/kochabx/airlock \
-  --set-string image.tag=sha-5acedfc \
-  --set-string existingSecret=airlock-runtime \
-  --set-file "config.airlock\.yaml=/etc/airlock/airlock.yaml" \
-  --set-file "config.upstreams\.yaml=/etc/airlock/upstreams.yaml" \
-  --set-file "config.exports\.yaml=/etc/airlock/exports.yaml" \
-  --wait --timeout 5m
+kubectl -n airlock get pods,pvc
+kubectl -n airlock get events --sort-by=.lastTimestamp
+kubectl -n airlock logs deploy/airlock --tail=100
 ```
 
-`image.tag` 换成要部署的版本：CI（`.github/workflows/image.yml`）给 main 的提交打 `main` 和 `sha-<短提交>` 标签，例如 `sha-5acedfc`，不是裸的 `5acedfc`（会报 `NotFound`）；发版标签 `v1.2.3` 对应 `1.2.3`。拉取报 `failed to resolve reference` 时（标签不存在或镜像为私有，私有时需 `imagePullSecrets`），改用方式 B。
+## 升级和回滚
 
-### 方式 B：本地源码构建并导入 k3s
+升级时备份数据库和密钥，更新镜像版本，重新执行第 4 节的 Helm 命令，再跑第 5 节的检查。以下命令查看备选版本。需要回滚时先确认数据库迁移与目标版本兼容。
 
 ```bash
-docker build -t airlock:local .
-docker save airlock:local | k3s ctr images import -
-
-helm upgrade --install airlock ./charts \
-  --namespace airlock --create-namespace \
-  -f /etc/airlock/airlock-values.yaml \
-  --set-string image.repository=airlock \
-  --set-string image.tag=local \
-  --set-string image.pullPolicy=Never \
-  --set-string existingSecret=airlock-runtime \
-  --set-file "config.airlock\.yaml=/etc/airlock/airlock.yaml" \
-  --set-file "config.upstreams\.yaml=/etc/airlock/upstreams.yaml" \
-  --set-file "config.exports\.yaml=/etc/airlock/exports.yaml" \
-  --wait --timeout 5m
+helm history airlock -n airlock
+read -rp '要回滚到的 Helm revision: ' AIRLOCK_REVISION
+helm rollback airlock "$AIRLOCK_REVISION" -n airlock --wait --timeout 10m
 ```
 
-仅修改配置后也可直接带上 `--reuse-values` 升级滚动生效。
-
-## 5. 初始化与验收
-
-1. **检查 Pod 状态与连通性**：
-
-   ```bash
-   kubectl -n airlock rollout status deployment/airlock --timeout=120s
-   kubectl -n airlock exec deployment/airlock -- airlock check -c /etc/airlock/airlock.yaml
-   ```
-
-   各 upstream 应为 `connected`，`storage`、`redis` 为 `OK`。`grafana` 显示 `no tools route to this server`、`k8s` 提示 `k8s.pods_log` 未 pin 都不影响使用。
-
-   新 Pod 首次启动时可能重启一次，上一次日志是 `postgres: ... connect: connection refused`：新 Pod 的 IP 加入 NetworkPolicy 放行规则前，首个数据库连接会被拒绝，Airlock 退出后由 kubelet 重启即恢复。重启次数持续增长才需要排查（PostgreSQL 是否就绪、`airlock-postgresql` NetworkPolicy）。
-
-2. **创建管理员并绑定 TOTP**：
-
-   ```bash
-   kubectl -n airlock port-forward svc/airlock 8081:8081
-   ```
-
-   另开一个终端生成一次性 setup token：
-
-   ```bash
-   kubectl -n airlock exec deploy/airlock -- airlock account setup-token -c /etc/airlock/airlock.yaml
-   ```
-
-   浏览器打开 `http://localhost:8081/ui/`，填入 token，设置管理员用户名、密码并绑定 TOTP。
-
-   - token 有效期 24 小时。每执行一次都会生成新的 token，之前的随即失效（包括 Pod 启动时写在日志里的那个）。
-   - 报 `an administrator exists already`：管理员已经创建过，setup token 不再可用，用下面的 `reset-password` 找回登录。
-   - 不要靠重启 Pod 换 token：token 由所有副本共享，有效期内重启不会生成新的，日志里只会出现 `use the setup token another replica logged`。
-   - 密码只保存哈希，无法查看。忘记密码：`kubectl -n airlock exec deploy/airlock -- airlock account reset-password -c /etc/airlock/airlock.yaml <用户名>`，会输出一个临时密码；TOTP 设备丢失：`airlock account reset-totp`。
-
-3. **审核上线工具**：进入控制台「工具」→「版本审核」批准已发现的下游工具，之后 Agent 即可调用。也可以用命令行：
-
-   ```bash
-   kubectl -n airlock exec deploy/airlock -- airlock exports sync -c /etc/airlock/airlock.yaml
-   kubectl -n airlock exec deploy/airlock -- airlock exports review -c /etc/airlock/airlock.yaml
-   kubectl -n airlock exec deploy/airlock -- airlock exports approve -c /etc/airlock/airlock.yaml <id>...
-   ```
-4. **签发 Agent Token**：在「账户管理」为 Agent 创建 `readonly` 角色的服务账户并签发 API Token，Agent 连接 `http://airlock.airlock.svc.cluster.local:8080/mcp`。
-
-### Runner 凭据
-
-使用 GitOps 时，在 Helm release 所在命名空间预先创建含 `token` 键的 Secret，并设置 `runner.existingSecret` 为其名称。网关与 Runner 引用同一个 Secret。轮换后重启两个 Deployment，确保它们重新读取环境变量。`runner.namespace` 指定 MCP 工作负载所在命名空间。
+将 stderr 的审计 JSONL 交给现有日志采集器持久化，配置访问权限和保留期。多副本的哈希链各自独立。证书维护见 [Gateway 指南](mcp-servers/gateway/README.md#4-证书维护)。

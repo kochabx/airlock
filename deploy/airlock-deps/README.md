@@ -1,6 +1,6 @@
 # Airlock 依赖：PostgreSQL 与 Redis
 
-Airlock 需要哪些依赖，取决于部署方式（见 [部署方式](../../docs/deployment.md)）：
+Airlock 需要哪些依赖，取决于部署方式（见 [部署方式](../README.md)）：
 
 | 部署方式 | 持久数据（账户、审批计划、工具审核、审计） | 共享计数（限流、TOTP 防重放等） | 需要额外安装吗 |
 |---|---|---|---|
@@ -25,64 +25,18 @@ Chart 只要 `replicaCount` 大于 1 或开启了 HPA，就必须配置 PostgreS
 
 Airlock 连接 PostgreSQL 用的 DSN（`sslmode=verify-full`）和两个密码（`AIRLOCK_POSTGRES_PASSWORD`、`AIRLOCK_REDIS_PASSWORD`），都由 Chart 以环境变量的形式注入，不用写进 `existingSecret`。
 
-### 1.1 签发证书
+### 安装与验收
 
-在仓库根目录执行。`data` 用 `mcp-ca` 签发两张服务端证书。`mcp-ca` 已经在 Airlock 挂载的信任包 `ca.crt` 里，Airlock 能直接校验，不需要再改信任包。
-
-```bash
-deploy/mcp-servers/gateway/certs.sh sign
-```
-
-```bash
-AIRLOCK_RELEASE=airlock AIRLOCK_NAMESPACE=airlock deploy/mcp-servers/gateway/certs.sh data
-```
-
-- `sign`：创建 `mcp-ca`，并把它加入 `ca.crt`。已经跑过 `certs.sh all` 的话可以跳过这一步。
-- `data`：证书的 SAN 是 `<release>-postgresql.<namespace>.svc.cluster.local` 和 `<release>-redis.<namespace>.svc.cluster.local`，所以 release 名和命名空间要和实际安装时一致。
-
-### 1.2 Helm values
-
-```yaml
-postgresql:
-  enabled: true
-  persistence:
-    size: 10Gi
-    storageClass: ""
-redis:
-  enabled: true
-config:
-  airlock.yaml: |
-    # ……其余配置不变……
-    storage:
-      postgres:
-        dsn: "${AIRLOCK_PLANS_DSN}"           # 由 Chart 注入
-        password: "${AIRLOCK_POSTGRES_PASSWORD}"  # 由 Chart 注入，必填
-      redis:
-        address: airlock-redis.airlock.svc.cluster.local:6379   # <release>-redis.<namespace>.svc.cluster.local
-        password: "${AIRLOCK_REDIS_PASSWORD}"  # 由 Chart 注入
-        tls:
-          caFile: /etc/airlock-trust/ca.crt
-```
-
-如果 `storage` 写得和内置数据库对不上，`helm template` / `helm upgrade` 会直接失败，并给出正确的写法，不会装出一个连不上数据库的 Airlock。Chart 的 `mtls`（ha 模式默认开启）会把 `airlock-trust` 挂载到 `/etc/airlock-trust`，DSN 里的 `sslrootcert` 用的就是这个路径（`postgresql.caFile`）。
-
-### 1.3 安装与验收
-
-```bash
-helm upgrade --install airlock ./charts -n airlock --values /etc/airlock/airlock-values.yaml
-```
+使用 [生产部署里的内置数据库分支](../airlock-k8s/README.md#内置数据库)。Chart 依据 release、命名空间与 `clusterDomain` 自动填充连接。自定义主配置时，启用内置 PostgreSQL 需引用 `${AIRLOCK_PLANS_DSN}` 和 `${AIRLOCK_POSTGRES_PASSWORD}`，Redis 使用 Chart 生成的服务名和 `${AIRLOCK_REDIS_PASSWORD}`。自定义集群 DNS 域需要同时设置 Chart 的 `clusterDomain` 和签发证书时的 `CLUSTER_DOMAIN`。
 
 ```bash
 kubectl -n airlock get pods -l app.kubernetes.io/part-of=airlock
-```
-
-```bash
 kubectl -n airlock exec sts/airlock-postgresql -- psql -U airlock -d airlock -Atc "select ssl, version from pg_stat_ssl join pg_stat_activity using (pid) where usename='airlock' and client_addr is not null"
 ```
 
-最后一条命令每个 Airlock 连接返回一行，`ssl` 列应该是 `t`。在 Airlock 日志里确认没有出现 `postgres:` 或 `redis:` 开头的报错。
+最后一条命令的每个 Airlock 连接应显示 `t`。
 
-### 1.4 备份与恢复
+### 备份与恢复
 
 内置 PostgreSQL 只有一个副本，**没有自动备份**。审批记录、账户和审计链都存在里面，至少要定期导出一份，放到集群外：
 
@@ -99,7 +53,7 @@ kubectl -n airlock exec -i sts/airlock-postgresql -- pg_restore -U airlock -d ai
 - 卸载 Release 时，StatefulSet 的 PVC 和密码 Secret 都会保留，重新安装后能接上原来的数据。要彻底清除，需要手动删除这两样。
 - PostgreSQL 大版本升级（比如 18 → 19）不能只改镜像标签，要先导出，换新版本后再导入。
 
-### 1.5 Redis 重启的影响
+### Redis 重启的影响
 
 Redis 里只存可以重建的共享状态，不落盘。重启后：
 
@@ -109,7 +63,7 @@ Redis 里只存可以重建的共享状态，不落盘。重启后：
 - 会话里按需激活的工具和临时查询结果要重新获取。
 - 工具漂移不受影响：Airlock 会拿 PostgreSQL 里已审核的指纹重新比对，下次检查时会再次发现漂移并暂停对应工具。
 
-### 1.6 证书续签
+### 证书续签
 
 和其他证书一样，到期前 30 天内重新运行 `certs.sh data` 即可续签。更新 Secret 后，重启两个数据库让它们读取新证书：
 
@@ -117,7 +71,7 @@ Redis 里只存可以重建的共享状态，不落盘。重启后：
 kubectl -n airlock rollout restart sts/airlock-postgresql deploy/airlock-redis
 ```
 
-### 1.7 什么时候换成外部数据库
+### 迁移到外部数据库
 
 出现以下任何一种情况，就该换成外部数据库：
 
@@ -140,28 +94,6 @@ kubectl -n airlock rollout restart sts/airlock-postgresql deploy/airlock-redis
 **Redis**
 
 - 开启 TLS 和密码（或 ACL 用户）。签发证书的 CA 同样放进 `ca.crt`；`storage.redis.caFile` 不写时沿用 `airlock.yaml` 顶层 `tls.caFile`，也就是这个 `ca.crt`。
-- 不需要持久化，原因见 1.5。
+- 不需要持久化，见 [Redis 重启的影响](#redis-重启的影响)。
 
-**连接配置**
-
-DSN 和密码写进 `existingSecret`（默认 `airlock-runtime`），`airlock.yaml` 里只用变量引用：
-
-```bash
-kubectl -n airlock create secret generic airlock-runtime \
-  --from-literal=AIRLOCK_PLANS_DSN='postgres://airlock:URL_ENCODED_PASSWORD@pg.example.internal:5432/airlock?sslmode=verify-full&sslrootcert=/etc/airlock-trust/ca.crt' \
-  --from-literal=AIRLOCK_REDIS_PASSWORD='…' \
-  --from-literal=AIRLOCK_SECRET_KEY="$(openssl rand -base64 32)"
-```
-
-```yaml
-storage:
-  postgres:
-    dsn: "${AIRLOCK_PLANS_DSN}"
-  redis:
-    address: redis.example.internal:6379
-    password: "${AIRLOCK_REDIS_PASSWORD}"
-    tls:
-      caFile: /etc/airlock-trust/ca.crt
-```
-
-`airlock.yaml` 里明文写的 DSN 或密码会被拒绝加载，只能写 `${VAR}` 形式的环境变量引用。命名空间如果开了默认拒绝出站，要放行到数据库地址的出站流量。
+连接参数和 Secret 按 [生产部署里的外部数据库分支](../airlock-k8s/README.md#外部数据库生产) 配置。开启默认拒绝出站的命名空间需放行到数据库地址的流量。

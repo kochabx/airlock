@@ -23,8 +23,7 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 | 5 | 能力解析 | exports | 按调用者的租户和角色视图解析工具、资源、提示词；按 `paramLocks` 拒绝或覆写锁定参数后校验参数 Schema；`routeByArg` 工具解析目标 upstream、凭据和可信环境 |
 | 6 | 工具配额 | connector | 按工具限流（需要先解析出绑定） |
 | 7 | 规范化 | canonicalizer | Shell、MySQL、K8s Manifest/Patch、PromQL/LogQL、Redis 命令和 K8s GVR 转为结构化事实；从资产库补全环境与等级 |
-| 8 | 策略决策 | runner | 独立容器执行面，通过 Docker 或 Kubernetes 协调上游工作负载，并将 stdio MCP 桥接为 Streamable HTTP |
-| policy | 先附上本会话近期调用摘要（`facts.history`，不含参数值），再做四层 OPA 单调合并；执行 Obligations（强制参数；与静态 `paramLocks` 冲突或未知必填义务均 Fail-Closed） |
+| 8 | 策略决策 | policy | 先附上本会话近期调用摘要（`facts.history`，不含参数值），再做四层 OPA 单调合并；执行 Obligations（强制参数；与静态 `paramLocks` 冲突或未知必填义务均 Fail-Closed） |
 | 9 | 取证 | audit | 策略要求时，先把原始参数用 HPKE 封装写入取证库 |
 | 10 | 风险闸门 | approval | 写操作生成带 `plan_hash` 的计划（可附 Dry-Run 差异）；执行时校验哈希、会签、写意图审计、CAS 领取 |
 | 11 | 出口治理 | egress | 结构化脱敏（含多文档 YAML）、DLP、会话假名化、控制符清洗、提示词注入检测（打标或按义务扣留）与信封、首尾预算截断，以及 `post_call` Hook；进度消息经同一套脱敏后才转发 |
@@ -48,6 +47,7 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 | approval | 审批工作流：Gate、会签、审批角色、紧急破窗（`Desk`）、JIT（`GrantDesk`）、TOTP；通知；Reconciler 对账 |
 | egress | 五阶段出口管道；会话盐；流式重叠窗口 |
 | connector | MCP Streamable HTTP（含资源、提示词与进度转发）；OpenAPI；指纹漂移；超时、重试、并发和四维配额 |
+| runner | 独立容器执行面，通过 Docker 或 Kubernetes 协调上游工作负载，并将 stdio MCP 桥接为 Streamable HTTP |
 | secrets | 即时凭据：环境变量、凭据助手（KMS / STS / TokenRequest）、Vault KV 与动态租约 |
 | audit | Fail-Closed 审计、Hash 链、加密取证库、ClickHouse、Syslog（SIEM）、OTel 追踪与指标 |
 | plugin | 插件发现与授权、签名验签（Ed25519 / ML-DSA-65）、Pack 约束、插件 Rego、进程外 gRPC Hook |
@@ -84,7 +84,7 @@ YAML 配置、返回给 Agent 的结果信封、OPA `input`（含全部 `facts`�
 1. **平台红线**（`internal/policy/guardrails.rego`）：生产环境破坏性命令、管道送入解释器、无 WHERE 的 UPDATE / DELETE、生产 DDL、只读工具里的写 SQL、读取 K8s Secret。
 2. **环境与资产**（`environment.rego`，数据来自 `data.settings.environment`）：封网窗口、夜间禁写、P0 资产会签。
 3. **租户 RBAC**（`tenant.rego`）：默认拒绝的工具白名单、主体环境隔离（`allowedEnvs`）以及作用域隔离（`allowedScopes`）。
-4. **自定义与插件**：`package airlock.custom.<name>` 模块，以及插件 Rego。示例 `examples/kubernetes/policy/command_grants.rego` 用模板授权 Shell 命令：按角色、环境、资产通配符、程序、子命令、参数模式和允许的 flag 匹配；只接受单条简单命令（不允许链式、管道、重定向、子 Shell、通配符或环境变量覆盖）。
+4. **自定义与插件**：`package airlock.custom.<name>` 模块，以及插件 Rego。自定义策略可用模板授权 Shell 命令：按角色、环境、资产通配符、程序、子命令、参数模式和允许的 flag 匹配；只接受单条简单命令（不允许链式、管道、重定向、子 Shell、通配符或环境变量覆盖）。
 
 合并规则：取最严格的决策；输出上限取最小，会签人数取最大，脱敏级别取最严格，冲突的强制参数直接拒绝；未知的 Obligation 字段视为策略错误并拒绝。策略可来自目录或签名 Bundle（必须验签），失败时保留旧策略。Shadow 策略只记录差异，不影响结果。环境以资产库为准，不采信模型传入的 `env`。
 
@@ -152,7 +152,7 @@ HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的�
 
 `airlock check` 在上线前检查配置、凭据、策略、下游、状态存储和可写路径，失败时退出码非零，可用 `--json` 接入 CI。
 
-`metrics.listen` 在独立端口提供 Prometheus `/metrics`（可用 Bearer 保护），包括工具调用、审计事件、break-glass、审计写入失败、`unknown` 计划数和各后端熔断状态。告警规则模板在 `deploy/monitoring/alerts.prometheus.yaml`。
+`metrics.listen` 在独立端口提供 Prometheus `/metrics`（可用 Bearer 保护），包括工具调用、审计事件、break-glass、审计写入失败、`unknown` 计划数和各后端熔断状态。
 
 `audit.flightRecorder` 启用 `runtime/trace.FlightRecorder`，在内存中保留最近约 10 秒的运行轨迹。调用超过 `latencyMs`，或以 `error`、`schema_paused`、`launch_failed_or_unknown`、`audit_failed` 结束时，把轨迹快照写入目录（每分钟最多一次），可用 `go tool trace` 分析。
 
@@ -184,7 +184,7 @@ make build       # 编译控制台，再 CGO_ENABLED=0 全量编译
 make vet
 make lint        # golangci-lint（.golangci.yml）零告警
 make test        # 编译控制台后 go test -race ./...（含 OpenAPI 路由覆盖、Chart 渲染）
-make policy-test # Rego 测试（internal/policy 与 examples/kubernetes/policy）
+make policy-test # 内置和自定义 Rego 测试
 helm lint charts # ha 与 standalone 两档
 ```
 

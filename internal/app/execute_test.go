@@ -29,7 +29,7 @@ func TestAutoExecuteAfterApproval(t *testing.T) {
 
 func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 	t.Helper()
-	cfg, err := controlplane.Load("../../examples/local-stdio/airlock.yaml")
+	cfg, err := controlplane.Load("testdata/stdio/airlock.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

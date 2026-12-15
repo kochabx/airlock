@@ -93,7 +93,7 @@ func TestMCPChild(t *testing.T) {
 }
 
 func TestGatewayStdioChild(t *testing.T) {
-	cfg, err := controlplane.Load("../../examples/local-stdio/airlock.yaml")
+	cfg, err := controlplane.Load("testdata/stdio/airlock.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestGatewayStdioChild(t *testing.T) {
 // TestNonAWXWritePlan checks that a write tool on an ordinary MCP backend goes
 // through the plan and execute flow.
 func TestNonAWXWritePlan(t *testing.T) {
-	cfg, err := controlplane.Load("../../examples/local-stdio/airlock.yaml")
+	cfg, err := controlplane.Load("testdata/stdio/airlock.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

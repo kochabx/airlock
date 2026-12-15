@@ -1,5 +1,0 @@
-# Deploy with a kubeconfig restricted by RBAC to read pods/events in orders.
-read_only = true
-toolsets = ["core"]
-kubeconfig = "/etc/airlock/kubeconfig"
-denied_resources = [{group = "", version = "v1", kind = "Secret"}]

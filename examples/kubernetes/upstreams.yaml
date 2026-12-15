@@ -1,6 +1,6 @@
 # Every MCP server is reached through the mcp Gateway with mTLS
-# (deploy/mcp-servers/gateway), using the tls defaults in airlock.yaml. Replace mcp.internal.example with
-# MCP_GATEWAY_HOST from site.env; it must resolve to the Gateway address and
+# (deploy/airlock-k8s/mcp-servers/gateway), using the tls defaults in airlock.yaml. Replace mcp.internal.example with
+# the value of MCP_GATEWAY_HOST; it must resolve to the Gateway address and
 # match the Gateway certificate's SAN.
 upstreams:
   k8s:

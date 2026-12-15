@@ -2,11 +2,11 @@
 #   ha          several replicas on PostgreSQL + Redis, a separate management
 #               port and mTLS towards the MCP Gateway (production default).
 #               Supply the image, the trust bundle and client certificate
-#               (deploy/mcp-servers/gateway/certs.sh) and the runtime Secret.
+#               (deploy/airlock-k8s/mcp-servers/gateway/certs.sh) and the runtime Secret.
 #   standalone  one replica, SQLite on a PersistentVolumeClaim, keys generated
 #               and kept by the chart; no PostgreSQL, Redis or MCP Gateway
-#               needed. See examples/standalone/.
-# Start with examples/kubernetes/README.md for the full ha walkthrough.
+#               needed.
+# Start with deploy/airlock-k8s/README.md for the full ha walkthrough.
 profile: ha
 # DNS suffix for the built-in PostgreSQL and Redis services.
 clusterDomain: cluster.local
@@ -56,7 +56,7 @@ standalone:
 config:
   airlock.yaml: ''
   upstreams.yaml: |
-    # Every MCP server sits behind the mcp Gateway (deploy/mcp-servers), reached
+    # Every MCP server sits behind the mcp Gateway (deploy/airlock-k8s/mcp-servers), reached
     # by its in-cluster name, the default MCP_GATEWAY_HOST and certificate SAN.
     # Override in your site copy if you use another MCP_GATEWAY_HOST.
     upstreams:
@@ -176,7 +176,7 @@ networkPolicy:
 # should use operated PostgreSQL and Redis with backups. Turning one on
 # injects its credentials (AIRLOCK_PLANS_DSN / AIRLOCK_REDIS_PASSWORD) and
 # requires config.airlock.yaml to point at it. Server certificates come from
-# deploy/mcp-servers/gateway/certs.sh data. See deploy/airlock-deps/README.md.
+# deploy/airlock-k8s/mcp-servers/gateway/certs.sh data. See deploy/airlock-deps/README.md.
 postgresql:
   enabled: false
   image:

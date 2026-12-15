@@ -1,121 +1,125 @@
-# Airlock 主机部署（集群外 + Caddy）
+# Linux 主机部署
 
-Airlock 跑在被管集群外的一台独立主机上，用 docker compose 启动。另外两种部署方式的对比见 [docs/deployment.md](../../docs/deployment.md)。
+Docker Compose 启动单实例 Airlock 和 Caddy。Airlock 用 SQLite 持久化账户、审批和审计状态，经 mTLS 访问被管集群中的只读 Kubernetes 和 Grafana MCP。默认 Airlock 只监听主机回环地址，Caddy 管理 Web HTTPS。
 
-```
-用户 / Agent ──HTTPS(Web 证书)──▶ Caddy :443 ──▶ Airlock 127.0.0.1:8080 (/mcp)
-                                              ──▶ Airlock 127.0.0.1:8081 (控制台，限办公网)
-Airlock ──mTLS(客户端证书 /etc/airlock/mcp)──▶ 被管集群 Gateway ──▶ MCP
-```
+准备一台 Linux 主机，安装 Docker Engine、Compose 插件、OpenSSL、curl 并具备 sudo 权限。Airlock 镜像须匹配主机架构。Agent 与控制台使用不同域名，DNS 均需指向这台主机。Caddy 自动签发公网证书时，域名须能由公网解析，且 ACME 能访问主机的 TCP 80/443。先确认这两个端口可由 Caddy 使用。
 
-| 文件 | 作用 |
-|---|---|
-| `compose.yaml` | Airlock 和 Caddy，都用主机网络；Airlock 只读运行，去掉了全部 capabilities |
-| `Caddyfile` | 两个站点：Agent 入口开放 `/mcp`、OAuth 发现与授权（`/.well-known/oauth-*`、`/oauth/*`）及可选多协议路径（`/.well-known/agent.json`、`/a2a*`、`/v1/*`，未启用时由 Airlock 返回 404）；控制台只允许 `CONSOLE_ALLOWED_RANGES` 里的网段访问 |
-| `airlock.yaml` | 只监听本机，使用 SQLite；`tls` 是访问 Gateway 的 mTLS 证书（`/etc/airlock/mcp`），所有上游共用 |
-| `upstreams.yaml` | 通过 Gateway 访问 k8s 和 Grafana MCP，证书沿用 `airlock.yaml` 的 `tls` |
-| `exports.yaml` | 和 [examples/kubernetes/exports.yaml](../../examples/kubernetes/exports.yaml) 完全一致，由测试保证 |
-| `airlock.env.example`、`caddy.env.example` | 密钥和域名模板。复制后的 `.env` 文件已加入 git 忽略 |
+## 1. 从部署机安装下游
 
-主机上有两类证书，互不相关：
-
-| 证书 | 用途 | 来源 |
-|---|---|---|
-| **Web 证书** | 用户和 Agent 访问 Airlock | 只在 Caddy 里，Caddy 自动申请和续期 |
-| **mTLS 证书** | Airlock 访问 Gateway | 只在 `/etc/airlock/mcp`，由 `certs.sh` 签发，`airlock.yaml` 的 `tls` 引用 |
-
-## 1. 被管集群：Gateway 和证书
-
-在能访问被管集群的机器上，于仓库根目录执行（先把 `MCP_GATEWAY_HOST` 设为集群外访问 Gateway 用的域名）：
+在能访问被管集群的部署机上进入仓库根目录，确认目标集群，然后准备证书。
 
 ```bash
-export MCP_GATEWAY_HOST=<Gateway 对外域名>
+set -euo pipefail
+umask 077
+read -rp '被管集群 context: ' EXPECTED_CONTEXT
+test "$(kubectl config current-context)" = "$EXPECTED_CONTEXT"
+read -rp 'Gateway 内网域名: ' MCP_GATEWAY_HOST
+read -rp 'Grafana URL（MCP Pod 可访问）: ' GRAFANA_URL
+export EXPECTED_CONTEXT MCP_GATEWAY_HOST GRAFANA_URL
+export CERT_DIR="$PWD/.local/host/certs" AIRLOCK_NAMESPACE=none
+test -n "$MCP_GATEWAY_HOST"
+install -d -m 700 "$CERT_DIR"
 ```
+
+执行以下命令安装 Gateway 和两个 MCP Server，并按提示输入 Grafana Viewer 令牌。安装后按 [Gateway 集群外暴露](../README.md#gateway-对集群外暴露) 配置内网入口、DNS 和来源限制。如果使用 NodePort，安装前设置 `GRAFANA_MCP_AUTHORITY` 为客户端访问的 `域名:NodePort`，让 Grafana MCP 接受带端口的 Host 头。
 
 ```bash
-AIRLOCK_NAMESPACE=none deploy/mcp-servers/gateway/certs.sh all
+deploy/airlock-k8s/mcp-servers/install.sh
 ```
+
+将客户端材料和 Grafana 入口令牌通过 SSH 复制到主机。
 
 ```bash
-deploy/mcp-servers/gateway/certs.sh export
+deploy/airlock-k8s/mcp-servers/gateway/certs.sh export
+kubectl -n mcp-system get secret grafana-mcp -o jsonpath='{.data.server-token}' \
+  | base64 -d > "$CERT_DIR/airlock-host/grafana-token"
+test -s "$CERT_DIR/airlock-host/grafana-token"
+read -rp 'Airlock 主机 SSH 目标（用户@主机）: ' AIRLOCK_SSH
+ssh "$AIRLOCK_SSH" 'umask 077; mkdir -p .airlock-transfer'
+scp "$CERT_DIR"/airlock-host/{ca.crt,tls.crt,tls.key,grafana-token} "$AIRLOCK_SSH:.airlock-transfer/"
+rm "$CERT_DIR/airlock-host/grafana-token"
 ```
 
-- `all` 只在被管集群里创建 Gateway 的服务端证书和客户端 CA。
-- `export` 把 Airlock 侧的 `ca.crt`、`tls.crt`、`tls.key` 写到 `/etc/airlock/certs/airlock-host/`（`$CERT_DIR/airlock-host/`）。
+只传以上四个文件。签发 CA 的私钥保存在部署机，用于续期。
 
-然后安装 Gateway、路由和 MCP（见 [MCP 部署指南](../mcp-servers/README.md#2-部署顺序)）。最后让 Gateway 能被这台主机访问：分配内网地址、只允许本机 IP 访问，具体见 [Gateway 对集群外暴露](../../docs/deployment.md#gateway-对集群外暴露)。
+## 2. 准备主机配置并启动
 
-## 2. 主机：证书、配置、状态目录
-
-1. 把 `export` 导出的三个文件拷到主机。容器以 UID 65532 运行，文件只允许它读取：
-
-   ```bash
-   sudo install -d -o 65532 -g 65532 -m 700 /etc/airlock/mcp /var/lib/airlock
-   ```
-
-   ```bash
-   sudo install -o 65532 -g 65532 -m 600 airlock-host/ca.crt airlock-host/tls.crt airlock-host/tls.key /etc/airlock/mcp/
-   ```
-
-2. 让主机能解析 Gateway 域名：DNS 或 `/etc/hosts` 里把 `MCP_GATEWAY_HOST` 指向 Gateway 的对外地址。确认握手能通过：
-
-   ```bash
-   sudo curl --cacert /etc/airlock/mcp/ca.crt --cert /etc/airlock/mcp/tls.crt --key /etc/airlock/mcp/tls.key -so /dev/null -w '%{http_code}\n' "https://$MCP_GATEWAY_HOST/k8s/mcp"
-   ```
-
-   返回任意 HTTP 状态码（比如 405 或 406）就说明 mTLS 握手成功了。如果报 TLS 错误，检查域名解析、SAN 和客户端 CA。
-
-3. 准备配置：
-   - 在 `upstreams.yaml` 里把 `mcp.internal.example` 改成 `MCP_GATEWAY_HOST`。
-   - 按模板写好 `airlock.env` 和 `caddy.env`：
-
-   ```bash
-   cp airlock.env.example airlock.env && chmod 600 airlock.env
-   ```
-
-   ```bash
-   cp caddy.env.example caddy.env
-   ```
-
-   `airlock.env` 里的 `AIRLOCK_SECRET_KEY` 和 `AIRLOCK_RUNNER_TOKEN` 分别用 `openssl rand -base64 32` 生成。把 `stat -c %g /var/run/docker.sock` 的输出填入 `AIRLOCK_DOCKER_GID`。
-
-   `GRAFANA_MCP_TOKEN` 不要自己生成，它必须等于集群里 Grafana MCP 的入口令牌：Chart 安装时自动生成在 Secret `mcp-system/grafana-mcp` 的 `server-token` 键里（见 [Grafana MCP 入口令牌](../mcp-servers/grafana/README.md#入口令牌grafana_mcp_token)）。在能访问集群的机器上取出后填进 `airlock.env`，不经过终端输出：
-
-   ```bash
-   printf 'GRAFANA_MCP_TOKEN=%s\n' "$(kubectl -n mcp-system get secret grafana-mcp -o jsonpath='{.data.server-token}' | base64 -d)" > grafana.env.tmp
-   ```
-
-   把 `grafana.env.tmp` 的内容替换进 `airlock.env` 里的 `GRAFANA_MCP_TOKEN=` 那行，然后删除临时文件。这个变量留空时 Airlock 启动会报 `missing secret environment variable "GRAFANA_MCP_TOKEN"`；不接 Grafana MCP 的话，把 `upstreams.yaml` 里的 `grafana` 整段删掉即可。
-
-## 3. 启动
-
-镜像来自私有的 `ghcr.io/kochabx/airlock`。用运行 `docker compose` 的同一个用户，拿只勾选 `read:packages` 的 GitHub classic PAT 登录一次（凭据保存在该用户的 `~/.docker/config.json`，密码提示时粘贴 PAT）：
+SSH 登录 Airlock 主机，在待部署版本的仓库根目录按顺序执行。私有 GHCR 镜像先用 `docker login ghcr.io` 登录，输入有 `read:packages` 的账号和 PAT。使用执行 Compose 的同一个用户登录。
 
 ```bash
-docker login ghcr.io -u kochabx
+set -euo pipefail
+umask 077
+read -rp 'Airlock 完整镜像名（包含固定 tag 或 digest）: ' AIRLOCK_IMAGE
+read -rp 'Gateway 内网域名（如使用 NodePort 则带端口）: ' MCP_GATEWAY_ADDRESS
+read -rp 'Agent HTTPS 域名: ' AIRLOCK_HOST
+read -rp '管理控制台 HTTPS 域名: ' AIRLOCK_CONSOLE_HOST
+read -rp 'ACME 邮箱: ' ACME_EMAIL
+read -rp '允许访问控制台的办公网或 VPN CIDR（空格分隔）: ' CONSOLE_ALLOWED_RANGES
+test -n "$AIRLOCK_IMAGE"
+test -n "$CONSOLE_ALLOWED_RANGES"
+test "$AIRLOCK_HOST" != "$AIRLOCK_CONSOLE_HOST"
+SITE_DIR="$PWD/.local/host"
+install -d -m 700 "$SITE_DIR"
+sudo install -d -o 65532 -g 65532 -m 700 /etc/airlock/mcp /var/lib/airlock
+sudo install -o 65532 -g 65532 -m 600 "$HOME"/.airlock-transfer/{ca.crt,tls.crt,tls.key} /etc/airlock/mcp/
+sudo curl --cacert /etc/airlock/mcp/ca.crt --cert /etc/airlock/mcp/tls.crt \
+  --key /etc/airlock/mcp/tls.key --max-time 15 --silent --show-error \
+  -o /dev/null -w '%{http_code}\n' "https://$MCP_GATEWAY_ADDRESS/k8s/mcp"
+install -m 644 examples/airlock-host/{compose.yaml,Caddyfile,airlock.yaml} "$SITE_DIR/"
+install -m 644 examples/kubernetes/exports.yaml "$SITE_DIR/exports.yaml"
+sed "s|mcp.internal.example|$MCP_GATEWAY_ADDRESS|g" examples/kubernetes/upstreams.yaml > "$SITE_DIR/upstreams.yaml"
+chmod 644 "$SITE_DIR/upstreams.yaml"
+if [[ -s "$SITE_DIR/airlock.env" ]]; then
+  key=$(sed -n 's/^AIRLOCK_SECRET_KEY=//p' "$SITE_DIR/airlock.env")
+  test -n "$key"
+else
+  key=$(openssl rand -hex 32)
+fi
+grafana_token=$(cat "$HOME/.airlock-transfer/grafana-token")
+test -n "$grafana_token"
+(
+  printf 'AIRLOCK_IMAGE=%s\nAIRLOCK_SECRET_KEY=%s\nGRAFANA_MCP_TOKEN=%s\n' \
+    "$AIRLOCK_IMAGE" "$key" "$grafana_token"
+  if [[ -f "$SITE_DIR/airlock.env" ]]; then
+    sed -n '/^AIRLOCK_RUNNER_/p; /^AIRLOCK_DOCKER_GID=/p' "$SITE_DIR/airlock.env"
+  fi
+) > "$SITE_DIR/airlock.env.new"
+mv "$SITE_DIR/airlock.env.new" "$SITE_DIR/airlock.env"
+printf 'ACME_EMAIL=%s\nAIRLOCK_HOST=%s\nAIRLOCK_CONSOLE_HOST=%s\nCONSOLE_ALLOWED_RANGES=%s\n' \
+  "$ACME_EMAIL" "$AIRLOCK_HOST" "$AIRLOCK_CONSOLE_HOST" "$CONSOLE_ALLOWED_RANGES" > "$SITE_DIR/caddy.env"
+unset key grafana_token
+cd "$SITE_DIR"
+docker compose --env-file airlock.env config --quiet
+docker compose --env-file airlock.env up -d --wait
+docker compose --env-file airlock.env ps
+curl -fsS --retry 12 --retry-delay 5 --retry-all-errors "https://$AIRLOCK_HOST/healthz"
+rm "$HOME"/.airlock-transfer/{ca.crt,tls.crt,tls.key,grafana-token}
 ```
 
-在 `airlock.env` 中设置 `AIRLOCK_IMAGE_TAG`，可用发布版本号或 `sha-<短 commit>`。
+## 3. 初始化和运维
 
 ```bash
-docker compose --env-file airlock.env up -d
+docker compose --env-file airlock.env exec airlock airlock check -c /etc/airlock/airlock.yaml
+docker compose --env-file airlock.env exec airlock airlock account setup-token -c /etc/airlock/airlock.yaml
+printf '控制台地址 https://%s/ui/\n' "$AIRLOCK_CONSOLE_HOST"
 ```
+
+从获准的网段打开控制台，创建管理员、绑定 TOTP，再审核工具和签发 Agent 凭据。Agent 使用 `https://` 下 Agent 域名的 `/mcp`，携带自身的 Bearer 令牌。
+
+- 升级时备份 SQLite 和 `airlock.env`，在 `airlock.env` 更新镜像名，然后执行 `docker compose --env-file airlock.env up -d --wait`。备份 SQLite 请用 `sqlite3 .backup`，或停 Airlock 后备份整个状态目录。
+- 证书续期时在部署机沿用相同的 `CERT_DIR`、上下文和域名执行 `certs.sh all` 和 `certs.sh export`，重新复制并安装客户端证书。
+- Caddy 排错使用 `docker compose --env-file airlock.env logs --tail=100 caddy`。检查 DNS、80/443、ACME 和允许网段。
+
+## 可选启用 Runner
+
+在 `.local/host` 中执行。Runner 需要访问 Docker socket，启用前确认接受其宿主机权限。令牌只生成一次。
 
 ```bash
-docker compose --env-file airlock.env logs -f airlock
+if ! grep -q '^AIRLOCK_RUNNER_TOKEN=' airlock.env; then
+  printf 'AIRLOCK_RUNNER_ENDPOINT=http://127.0.0.1:8443\nAIRLOCK_RUNNER_TOKEN=%s\nAIRLOCK_DOCKER_GID=%s\n' \
+    "$(openssl rand -hex 32)" "$(stat -c %g /var/run/docker.sock)" >> airlock.env
+fi
+docker compose --env-file airlock.env --profile runner up -d --wait
 ```
 
-改过代码要自己构建时，用 `docker build -t ghcr.io/kochabx/airlock:<tag> ../..` 构建出同名镜像即可。
-
-首次启动时，日志里会打印一次性 setup token。打开 `https://<AIRLOCK_CONSOLE_HOST>/ui/` 创建管理员并绑定 TOTP，然后到「工具」页审批导出。
-
-通过 Compose 部署时，在 `airlock.env` 或启动 Compose 的 shell 中设置 `AIRLOCK_LISTEN` 和 `AIRLOCK_ADMIN_LISTEN` 即可修改监听地址。请使用环回地址，例如 `127.0.0.1:9080` 和 `127.0.0.1:9081`。Compose 将相同的值传给 Airlock、健康检查和 Caddy，并覆盖 `airlock.yaml` 中的监听地址。
-
-主机上已经有 Caddy 的话，启动 `airlock` 和 `airlock-runner` 服务（`docker compose --env-file airlock.env up -d airlock airlock-runner`），再把 `Caddyfile` 里的两个站点合并进现有配置。使用自定义端口时，也要给现有 Caddy 进程传入相同的监听地址变量。
-
-## 4. 运维
-
-- **客户端证书续签**：证书默认 90 天到期（需要长期不更换时可在签发时传 `CLIENT_DAYS=3650`）。在仓库里运行 `deploy/mcp-servers/gateway/certs.sh client`，再运行 `certs.sh export`，然后替换 `/etc/airlock/mcp/` 下的文件。Airlock 在下一次握手时会自动读取新证书，不用重启。
-- **备份**：`/var/lib/airlock/airlock.db` 里有账户、审批计划、工具审核记录和审计链，要定期备份。备份时先停 Airlock，或者用 `sqlite3 .backup`。
-- **改配置**：修改 `exports.yaml` 或 `upstreams.yaml` 后，Airlock 会自动热加载。这台主机和这几个文件就是 Airlock 的权限边界，只给审批负责人登录权限。
-- **扩容**：SQLite 只支持一个实例。需要多副本时，改用 PostgreSQL + Redis，并换成[方式 C](../../docs/deployment.md#c-独立管理集群)。
+后续升级沿用 `--profile runner`。

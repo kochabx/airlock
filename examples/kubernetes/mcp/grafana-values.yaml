@@ -1,0 +1,42 @@
+# Plain HTTP on :8000; TLS and client-certificate checks happen on the mcp
+# Gateway (deploy/airlock-k8s/mcp-servers/gateway), and NetworkPolicy admits only it.
+disableWrite: true
+extraArgs:
+  - --transport=streamable-http
+  - --address=:8000
+  - --enabled-tools=datasource,prometheus
+# Bearer token callers (Airlock) must send. Empty = the chart generates a
+# random 40-char token into Secret grafana-mcp, key server-token, and keeps it
+# on upgrade. Never null: that disables caller authentication.
+serverAuth:
+  token: ""
+envValueFrom:
+  GRAFANA_SERVICE_ACCOUNT_TOKEN:
+    secretKeyRef:
+      name: grafana-mcp-backend
+      key: token
+# Hardened pod: non-root, read-only root filesystem, no privileges.
+# Chart 0.41.0 keys: securityContext is the pod level, containerSecurityContext the container.
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  capabilities:
+    drop:
+      - ALL
+serviceAccount:
+  automountServiceAccountToken: false
+automountServiceAccountToken: false
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi

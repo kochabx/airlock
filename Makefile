@@ -55,7 +55,7 @@ fix-check:
 
 # OPA policy gate: every *_test.rego suite, including bypass cases.
 policy-test:
-	$(GO) run . policy test internal/policy examples/kubernetes/policy
+	$(GO) run . policy test internal/policy internal/policy/testdata/custom
 
 bench:
 	$(GO) test ./internal/app/ -run '^$$' -bench BenchmarkPipelineOverhead -benchtime 3s -cpu 1,4,8

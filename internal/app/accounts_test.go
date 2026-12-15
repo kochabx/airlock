@@ -20,7 +20,7 @@ import (
 // the user who issued it (with that user's roles), and a JIT window granted
 // to the user covers the token's calls.
 func TestAPITokenActsAsItsOwner(t *testing.T) {
-	cfg, err := controlplane.Load("../../examples/local-stdio/airlock.yaml")
+	cfg, err := controlplane.Load("testdata/stdio/airlock.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

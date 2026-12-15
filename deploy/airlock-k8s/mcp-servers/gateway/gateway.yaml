@@ -1,0 +1,69 @@
+# MCP entry point: one Gateway terminates TLS for every MCP server and admits
+# only clients whose certificate chains to the Airlock client CA (mTLS).
+#
+# Requires Gateway API v1.6+ CRDs (spec.tls.frontend is in the standard
+# channel since v1.6) and Envoy Gateway with the envoy-mcp GatewayClass
+# (envoy-gateway.yaml, MCP_GATEWAY_CLASS=envoy-mcp). Render with envsubst (defaults:
+# MCP_GATEWAY_CLASS=envoy-mcp, MCP_GATEWAY_HOST=mcp.mcp-gateway.svc.cluster.local):
+#
+#   envsubst '$MCP_GATEWAY_CLASS $MCP_GATEWAY_HOST' < deploy/airlock-k8s/mcp-servers/gateway/gateway.yaml | kubectl apply -f -
+#
+# Secrets come from deploy/airlock-k8s/mcp-servers/gateway/certs.sh apply:
+#   mcp-gateway/mcp-gateway-tls       server certificate, SAN ${MCP_GATEWAY_HOST}
+#   mcp-gateway/airlock-client-ca     ConfigMap, key ca.crt: the dedicated Airlock client CA
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mcp-gateway
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: mcp
+  namespace: mcp-gateway
+spec:
+  gatewayClassName: ${MCP_GATEWAY_CLASS}
+  listeners:
+    - name: mcp-https
+      port: 443
+      protocol: HTTPS
+      hostname: ${MCP_GATEWAY_HOST}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: mcp-gateway-tls
+      allowedRoutes:
+        kinds:
+          - kind: HTTPRoute
+        namespaces:
+          from: Selector
+          selector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values:
+                  - mcp-system
+                  - acorn
+  tls:
+    frontend:
+      default:
+        validation:
+          # Only Airlock holds certificates from this CA, so no subject check is needed.
+          caCertificateRefs:
+            - group: ""
+              kind: ConfigMap
+              name: airlock-client-ca
+          mode: AllowValidOnly
+---
+# In-cluster name for the Gateway: mcp.mcp-gateway.svc.cluster.local, the
+# default MCP_GATEWAY_HOST (and the Gateway certificate's SAN). It points at
+# the proxy Service named in envoy-gateway.yaml (envoyService.name).
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp
+  namespace: mcp-gateway
+spec:
+  type: ExternalName
+  externalName: mcp-gateway.envoy-gateway-system.svc.cluster.local

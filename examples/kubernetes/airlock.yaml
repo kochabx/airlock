@@ -32,4 +32,4 @@ limits:
   global: 100
   maxCallsPerSession: 1000
   repeatFailureLimit: 3
-telemetry: true
+telemetry: false

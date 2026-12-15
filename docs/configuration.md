@@ -12,7 +12,7 @@
 ## Upstream
 
 - 三种下游：`transport: stdio`（由独立 Runner 托管容器）、`transport: http`（Streamable HTTP）和 `transport: openapi`（把 OpenAPI 文档中声明的 REST 操作作为虚拟 MCP 工具，见下）。网关不内置原生驱动，Kubernetes、SSH、数据库、云 API、作业平台（如 AWX）都通过各自的 MCP Server 接入，资源级权限由下游自己的最小权限身份兜底。
-- 远程 MCP 支持 HTTPS、Bearer、指定认证 header、附加 CA 和出站 mTLS（`caFile`、`certFile`、`keyFile`）。证书文件变化后在下一次握手自动重载。`airlock.yaml` 的 `tls`（`caFile`、`certFile`、`keyFile`）是访问 MCP 的默认 TLS：`https://` 上游如果三项都没写，就整体沿用它；写了任何一项则只用自己的，不与默认值混用；`http://` 和 stdio 上游不受影响。配了就加密，没配就按 `endpoint` 走，没有强制开关。`tls.caFile` 也是 `storage.redis`（`tls: {}` 或未在 Redis TLS 块中指定 `caFile` 时）的默认 CA；客户端证书不会用于 Redis。`tls` 与网关自己的 HTTPS 无关：网关只监听明文 HTTP，HTTPS 由 Ingress 或 Caddy 等反向代理提供，见 [部署方式](deployment.md)。不支持 mTLS 的 MCP Server 统一放在 [mTLS Gateway](../deploy/mcp-servers/README.md) 后面，由 Gateway 终止 mTLS。
+- 远程 MCP 支持 HTTPS、Bearer、指定认证 header、附加 CA 和出站 mTLS（`caFile`、`certFile`、`keyFile`）。证书文件变化后在下一次握手自动重载。`airlock.yaml` 的 `tls`（`caFile`、`certFile`、`keyFile`）是访问 MCP 的默认 TLS：`https://` 上游如果三项都没写，就整体沿用它；写了任何一项则只用自己的，不与默认值混用；`http://` 和 stdio 上游不受影响。配了就加密，没配就按 `endpoint` 走，没有强制开关。`tls.caFile` 也是 `storage.redis`（`tls: {}` 或未在 Redis TLS 块中指定 `caFile` 时）的默认 CA；客户端证书不会用于 Redis。`tls` 与网关自己的 HTTPS 无关：网关只监听明文 HTTP，HTTPS 由 Ingress 或 Caddy 等反向代理提供，见 [部署方式](../deploy/README.md)。不支持 mTLS 的 MCP Server 统一放在 [mTLS Gateway](../deploy/airlock-k8s/mcp-servers/README.md) 后面，由 Gateway 终止 mTLS。
 - 读调用合并：同一主体、租户、凭据、参数完全相同的只读调用若同时进行，只向下游发一次请求；规则或工具上设 `cacheSeconds`（仅读工具，最大 300）后，结果在这段时间内复用。合并发生在出口之后，每次调用仍单独脱敏、裁剪和审计；写操作、计划执行和失败结果不缓存。
 - 执行控制：`timeoutSeconds`、`retries`（仅读工具）、`concurrency`、`ratePerSecond`、`upstreams.<name>.maxDownstreamBytes`（默认 16 MiB）、`circuitBreaker`（默认 5 次失败 / 打开 30 秒 / 半开 1 次试探）。连接断开后按退避重连。
 - 容器型上游通过 `container.env` 注入普通环境变量，通过 `container.secretEnv` 引用凭据，并由 Runner 应用网络和资源限制。
@@ -68,8 +68,6 @@
 
 ### 多集群路由（`routeByArg`）
 
-示例：[snippets/route-by-arg.yaml](../examples/snippets/route-by-arg.yaml)。
-
 - 路由参数作为必填枚举注入暴露的 `inputSchema`，非法值在 Schema 校验阶段被拒绝。
 - OPA 的 `input.env` 取自命中目标的 `environment`，路由信息记录在 `input.facts.route`。
 - `strip: true` 时转发前去掉路由参数。
@@ -124,14 +122,14 @@ paramLocks:
 ## 策略
 
 - 四层 OPA 单调合并：平台红线、环境与资产、租户 RBAC、自定义与插件（`package airlock.custom.<name>`）。取最严格的决策，输出上限取最小，会签人数取最大，脱敏级别取最严格，冲突的强制参数和未知的义务字段均拒绝。
-- `policy.directory` 放自定义 Rego 和 `data.json`（封网窗口、夜间禁写、P0 会签、命令授权，示例见 [examples/kubernetes/policy](../examples/kubernetes/policy/)）；`policy.bundleUrl` 拉取签名 Bundle 并热切换，失败保留旧策略；`policy.mldsaPublicKeyFile` 额外要求 ML-DSA-65 分离签名；`policy.shadowDirectory` 只记录差异。
+- `policy.directory` 放自定义 Rego 和 `data.json`（封网窗口、夜间禁写、P0 会签、命令授权）；`policy.bundleUrl` 拉取签名 Bundle 并热切换，失败保留旧策略；`policy.mldsaPublicKeyFile` 额外要求 ML-DSA-65 分离签名；`policy.shadowDirectory` 只记录差异。
 - 运维语言规范化（在请求到达下游前拦截）：
   - `shell`：Shell 语法树（破坏性命令、管道到解释器、敏感重定向等）。
   - `sql`：MySQL 8.0 语法（TiDB parser），只允许单条语句；无 `WHERE` 的写、生产 DDL、读工具执行写语句被拒绝。`dialect` 默认 `mysql`。
   - `k8s_manifest`：YAML / JSON、合并补丁和 JSON Patch；拒绝 `privileged`、`hostNetwork` / `hostPID` / `hostIPC`、敏感 `hostPath` 和危险 capability。
   - `promql` / `logql`：拒绝匹配全部序列的选择器；时间窗超过 `maxQueryRangeSeconds`（默认 7 天）、子查询嵌套超过 `maxSubqueryDepth`（默认 1）、或不带 `requiredLabels`（默认 `namespace`/`service`/`job`/`app`）且时间窗超过 1 小时的查询被拒绝。
   - `redis`：规范化命令名、空白和引号；拒绝 `KEYS`、`FLUSHALL`、`FLUSHDB`、`CONFIG SET`、`EVAL`、`DEBUG`、`SHUTDOWN`、`REPLICAOF`、`MODULE`、`MONITOR` 等及读工具里的写命令。
-- **会话链路**：策略输入带 `input.facts.history`：本会话（同一主体、同一会话 ID）最近 32 次调用的工具、风险、结果，以及出口是否脱敏过（`redacted`）、是否检测到注入（`injection`），不含参数和结果内容。两个同名汇总标志在会话内一旦置位就保持，1 小时无调用后清空。没有持续会话的调用方（stdio，或不带 `X-Airlock-Session` 的无状态 HTTP）按主体共用一份历史，所以不发会话头也甩不掉之前的记录；记录只在本副本内存中。示例 [session_taint.rego](../examples/kubernetes/policy/session_taint.rego)：会话里出现过注入就禁止写操作，出现过脱敏数据则写操作一律转人工审批，只读调用不受影响。
+- **会话链路**：策略输入带 `input.facts.history`：本会话（同一主体、同一会话 ID）最近 32 次调用的工具、风险、结果，以及出口是否脱敏过（`redacted`）、是否检测到注入（`injection`），不含参数和结果内容。两个同名汇总标志在会话内一旦置位就保持，1 小时无调用后清空。没有持续会话的调用方（stdio，或不带 `X-Airlock-Session` 的无状态 HTTP）按主体共用一份历史，所以不发会话头也甩不掉之前的记录；记录只在本副本内存中。可用自定义策略实现以下规则：会话里出现过注入就禁止写操作，出现过脱敏数据则写操作一律转人工审批，只读调用不受影响。
 - **死循环熔断**：`limits.maxCallsPerSession` 限制单个 MCP 会话的调用总数（1 小时无调用清零；stdio 进程算一个会话）。`limits.repeatFailureLimit` 在同一会话里同一工具、同一组参数连续失败达到阈值后直接拒绝（`repeated_failure`），成功一次清零，15 分钟无新失败过期；检查位于参数校验之前，因此重复的 `invalid_arguments`、`unknown_tool`、`param_locked` 拒绝同样会计数并拦截。审计结果为 `loop_blocked`。配置 `storage.postgres` 和 `storage.redis` 时计数经 Redis 跨副本共享，计数器不可用时拒绝调用。
 
 ## 审批
@@ -146,7 +144,7 @@ paramLocks:
 
 ### 审批入口
 
-- **Headless API**：`GET /approvals/{id}`、`POST /approvals/{id}`、`/reject`、`/break-glass`、`/resolve`，列表 `GET /approvals?state=&owner=&tool=&limit=`（返回最新的 `limit` 条，按创建时间从旧到新排列；`limit` 1–200，默认 100）。示例见 [examples/approval-api.md](../examples/approval-api.md)。返回码：`204` 成功；`400` 请求体不符（含未知字段），返回 `{"error":"invalid_request","message":...}`；`403` 自审、缺角色、跨站或 `totp_invalid`；`404` 不存在、过期或 ID 非法；`409` 状态不允许；`429` 超出频率限制。
+- **Headless API**：`GET /approvals/{id}`、`POST /approvals/{id}`、`/reject`、`/break-glass`、`/resolve`，列表 `GET /approvals?state=&owner=&tool=&limit=`（返回最新的 `limit` 条，按创建时间从旧到新排列；`limit` 1–200，默认 100）。接口定义见 [OpenAPI](../api/openapi.yaml)。返回码：`204` 成功；`400` 请求体不符（含未知字段），返回 `{"error":"invalid_request","message":...}`；`403` 自审、缺角色、跨站或 `totp_invalid`；`404` 不存在、过期或 ID 非法；`409` 状态不允许；`429` 超出频率限制。
 - **Web 审批**：网关优先用 `consoleUrl`，其次用 `publicUrl`，生成 `/ui/?plan=<UUID>` 深链。通知和需要审批的 MCP 结果通过 `review_url` 返回链接。反向代理分开暴露 MCP 和控制台时，应显式设置两个公开 origin。
 - **飞书 / Lark 卡片**：`approval.lark`（`domain`、`appId`、`appSecret`、`receiveIdType`、`receiveId`）配合账户中绑定的飞书 Open ID。卡片 JSON 2.0 只显示计划 ID、工具、影响、发起人、会签进度和过期时间，不含参数；表单带 6 位 TOTP 输入。网关用自建应用的 WebSocket 长连接收回调，不需要公网地址。结果原地更新同一张卡片。不配置就不启动。
 - **CLI**：`airlock approval list | view | approve | reject | break-glass | resolve`，令牌只从环境变量读取。
@@ -213,7 +211,7 @@ storage:
 - JSONL 默认写入配置目录下的 `audit.jsonl`，可启用 `audit.stderr`。事件记录参数数量和状态，不记原始参数和结果。默认写入失败即扣留结果；`audit.failure: warn` 改为放行并告警。
 - `audit.hashChain` 防篡改链；`forensicsFile` + `forensicsPublicKeyFile` 用 HPKE（ML-KEM-768 + X25519）加密取证，网关只持公钥；ClickHouse、Syslog 外送；`logFile` 让日志同时写 stderr 和文件；`audit.flightRecorder` 在慢调用或异常结束时落盘运行轨迹。
 - 日志只写 stderr：终端上默认彩色文本（`NO_COLOR` 去色），非终端自动 JSON；`--log-format=auto|text|json` 或 `AIRLOCK_LOG_FORMAT` 强制格式，`logFile` 始终 JSON。
-- `telemetry: true` 启用 OTLP HTTP 指标和追踪（按 OpenTelemetry 环境变量配置）。`metrics: {listen, token}` 在独立端口提供 Prometheus `/metrics`；告警规则模板见 [deploy/monitoring/alerts.prometheus.yaml](../deploy/monitoring/alerts.prometheus.yaml)。
+- `telemetry: true` 启用 OTLP HTTP 指标和追踪（按 OpenTelemetry 环境变量配置）。`metrics: {listen, token}` 在独立端口提供 Prometheus `/metrics`。
 - 用 `GOEXPERIMENT=runtimesecret` 构建时，凭据签发在 `runtime/secret.Do` 中执行，返回后擦除用过的栈和寄存器。
 
 ## 共享状态
@@ -250,7 +248,7 @@ consoleUrl: https://airlock.example
 
 - 控制台通过登录会话调用管理 API，服务端按账户角色校验权限。
 - 响应带严格 CSP（`default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'`）、`X-Frame-Options: DENY`、`nosniff`、`no-store`；编译产物里不能有内联脚本和样式，也不能引用外部来源（由 `TestUIBuildSelfContained` 保证）；`web/src` 里不能出现 `dangerouslySetInnerHTML`、`innerHTML`、`eval`、`localStorage`、`document.cookie`（由 `TestUISourceAvoidsDangerousSinks` 保证）。写接口一律经过 `http.CrossOriginProtection`。
-- **SSO 登录**（示例：[snippets/oidc-console.yaml](../examples/snippets/oidc-console.yaml)）：配置 `oidc.ui`（`clientId`，可选 `clientSecret` 和 `scopes`）后启用。网关作为 BFF 走 Authorization Code + PKCE（S256，带 `state`、`nonce`），校验 `id_token` 后把 access token 放进 AES-256-GCM 加密的 `HttpOnly; SameSite=Strict` Cookie（HTTPS 时 `Secure`，不超过 Token 的 `exp`）；浏览器脚本读不到 Token，`GET /ui/auth/me` 只返回 `subject` 与 `roles`。每个请求用 Cookie 中的 Token 重新走与 Bearer 相同的验签和角色过滤；Cookie 只对 `/approvals`、`/grants`、`/exports`、`/access`、`/account`、`/admin` 生效，`/mcp` 不接受。IdP 须签发 JWT access token，`aud` 含 `oidc.audience`，审批和管理需带 `approver` / `admin` 角色（为自己申请 JIT 窗口不需要）；回调地址仅 localhost 允许 http。回调地址从 `consoleUrl` 或 `publicUrl` 派生，会话密钥从 `secretKey` 派生。
+- **SSO 登录**（示例：[OIDC 配置](../examples/oidc-console.yaml)）：配置 `oidc.ui`（`clientId`，可选 `clientSecret` 和 `scopes`）后启用。网关作为 BFF 走 Authorization Code + PKCE（S256，带 `state`、`nonce`），校验 `id_token` 后把 access token 放进 AES-256-GCM 加密的 `HttpOnly; SameSite=Strict` Cookie（HTTPS 时 `Secure`，不超过 Token 的 `exp`）；浏览器脚本读不到 Token，`GET /ui/auth/me` 只返回 `subject` 与 `roles`。每个请求用 Cookie 中的 Token 重新走与 Bearer 相同的验签和角色过滤；Cookie 只对 `/approvals`、`/grants`、`/exports`、`/access`、`/account`、`/admin` 生效，`/mcp` 不接受。IdP 须签发 JWT access token，`aud` 含 `oidc.audience`，审批和管理需带 `approver` / `admin` 角色（为自己申请 JIT 窗口不需要）；回调地址仅 localhost 允许 http。回调地址从 `consoleUrl` 或 `publicUrl` 派生，会话密钥从 `secretKey` 派生。
 
 
 ## 工具目录与治理接口
@@ -258,7 +256,7 @@ consoleUrl: https://airlock.example
 `GET /registry` 列出可见工具与运行状态，控制台从「工具目录」查看。静态工具声明与审核见本页的导出配置说明。
 动态上游由 `/admin/upstreams` 管理，治理配置由 `/admin/governance` 管理。管理员写操作需要 TOTP 和写前审计；审计员可以只读访问这两个配置域。具体请求和响应见 [OpenAPI 契约](../api/openapi.yaml)。
 
-动态配置存入数据库并叠加到静态配置，同名静态上游优先。容器型上游需要 [独立 Runner](deployment.md#容器型-mcp-与-runner)。审计策略、监听与认证、存储、签名公钥和主密钥通过静态配置或部署 Secret 管理。
+动态配置存入数据库并叠加到静态配置，同名静态上游优先。容器型上游需要 [独立 Runner](../deploy/README.md#容器型-mcp-与-runner)。审计策略、监听与认证、存储、签名公钥和主密钥通过静态配置或部署 Secret 管理。
 
 ## 插件
 
@@ -288,12 +286,12 @@ Upstream 插件、Pack 和进程外 gRPC Hook 的安装、签名与 CLI 见 [plu
 
 ## 运维命令
 
-常用运维入口如下。完整参数可以运行 `airlock <子命令> --help` 查看。审批请求示例见 [审批 API](../examples/approval-api.md)，插件命令见 [插件指南](plugins.md)。
+常用运维入口如下。完整参数可以运行 `airlock <子命令> --help` 查看。插件命令见 [插件指南](plugins.md)。
 
 - `check`：一次检查配置、环境变量、凭据签发、策略编译与 `*_test.rego`、下游连通性与固定指纹、存储（SQLite / PostgreSQL 可连且已迁移、Redis 可达）、工具审核（已批准与待审核数量），以及审计、日志和取证路径是否可写；每个失败项附修复建议，有失败时非零退出，`--json` 供 CI 使用。
 - `status`：调用 `GET /admin/status`，并行探测每个下游（MCP ping，3 秒超时），列出健康、熔断状态（`closed` / `open` / `half_open`）、漂移暂停、已锁定工具数、配置 / 策略版本、工具审核计数和 stdio stderr 尾部。
 - `exports pin`：查看下游工具描述指纹。审核与灾备命令见[工具审核](#工具审核)。
-- `policy test internal/policy examples/kubernetes/policy`：运行内置和示例 Rego 测试。Bundle 的签名与发布参数见 `airlock policy build --help` 和 `airlock policy serve --help`。
+- `make policy-test`：运行内置和自定义 Rego 测试。Bundle 的签名与发布参数见 `airlock policy build --help` 和 `airlock policy serve --help`。
 - `audit query`：按 `--trace`、`--tool`、`--subject`、`--outcome`、`--plan`、`--since` / `--until` 筛选，普通和 Hash 链格式都能读；只读不校验链（校验用 `audit verify`）。
 - **热加载**：`kill -HUP`、修改配置文件（10 秒内生效，监视列表跟随最新配置）或 `POST /admin/reload`。可热加载：工具/资源/提示词与 `rules`、下游 `upstreams`、策略内容、工具审核结果、资产清单（`assetsFile`）、出口脱敏调优（`egress.customRules`/`allowKeys`）、粗粒度 `limits` 与 `agent.calls.composites`。重载“先编后切”：新运行时、策略编译全部成功后才原子切换，任一步失败则旧版本继续服务、零断流；旧下游留出宽限期后关闭。
 - **需要重启的设置**：`listen`、`adminListen`、`trustedProxies`、`stdio`、`environment`、`logFile`、`tls`、`console`、`oidc`、`authorizationServer`、`secrets`、`storage`、`audit`、`approval`、`policy`（来源与密钥）、`plugins`、`telemetry`、`metrics` 及 `agent` 中除 `calls.composites` 以外的设置。修改它们的重载会被拒绝并在错误中列出字段名。
@@ -321,14 +319,7 @@ Helm Chart 用 `profile` 选择两档预设：
 - **Ingress**：除 `/mcp` 外，还放行 `/.well-known/oauth-protected-resource`、`/.well-known/oauth-authorization-server` 和 `/oauth/`。
 - **内置 Redis**：密码写进私有卷上的配置文件，不出现在命令行；只允许 TLS 1.2 以上，设置 `maxmemory` 并使用 `noeviction`。
 
-单副本落地见 [standalone 示例](../examples/standalone/README.md)。生产环境推荐按 [生产快速部署](../examples/kubernetes/README.md) 安装，配置文件、Helm values、Secret 创建与身份投射均有完整示例。默认部署 airlock、Kubernetes MCP 和 Grafana MCP，不依赖 Vault、OIDC、飞书或签名 Bundle 服务。
-
-- 网关两副本必须共享 PostgreSQL 和 Redis，账户/工具审核/审批记录使用 PostgreSQL；配置共享的 `AIRLOCK_SECRET_KEY`。默认不开 HPA；数据库、Redis 的高可用、备份恢复与 TLS 由现有平台提供。
-- 网关只监听明文 HTTP，Agent 和控制台的 HTTPS 由 Ingress（`ingress.tlsSecret`）或集群外的 Caddy 提供；8080/8081 只对代理和受控网络开放，由 NetworkPolicy 限制。到 MCP、PostgreSQL、Redis 的连接使用 TLS，证书和 trust bundle 通过 Secret 挂载。
-- Kubernetes MCP 使用专用 ServiceAccount `mcp-system:k8s-ro`，只有 Pod、事件、Pod 日志和命名空间的只读权限，Token 自动轮换；可见的命名空间由 `exports.yaml` 的规则再收窄。写权限通过独立清单和配置显式启用。
-- 管理端口 8081 仅允许受控运维网络，Agent 端口 8080 仅允许接入命名空间；不要将两者同时公开。初始化时用 `kubectl exec deploy/<release> -- airlock account setup-token` 生成 setup token（所有副本共享，端口转发到任一 Pod 都可用）。
-- 日志通过 stderr 接入持久采集系统，Hash 链按进程而非跨副本建立。不要依赖容器临时文件保存审计或取证记录。
-- [airlock Chart](../charts/) 是配置载体，部署必须提供环境实际 values；[MCP 部署说明](../deploy/mcp-servers/README.md) 提供第三方 MCP 上游 Chart 的直接安装命令，本仓库 `charts/` 只维护 airlock。
+安装、初始化和升级见 [部署指南](../deploy/README.md)。
 
 ### Agent 调用设置
 

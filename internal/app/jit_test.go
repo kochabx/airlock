@@ -20,7 +20,7 @@ import (
 // approval runs without it and is recorded for forensics; after revocation
 // the same write needs approval again.
 func TestJITWindowEndToEnd(t *testing.T) {
-	cfg, err := controlplane.Load("../../examples/local-stdio/airlock.yaml")
+	cfg, err := controlplane.Load("testdata/stdio/airlock.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
