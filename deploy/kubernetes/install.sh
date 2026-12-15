@@ -111,8 +111,8 @@ install_all() {
     kubectl get namespace "$access_namespace"
   fi
 
-  read -rp '存储模式 external（生产） / builtin [external]: ' storage_mode
-  storage_mode=${storage_mode:-external}
+  read -rp '存储模式 builtin / external（生产） [builtin]: ' storage_mode
+  storage_mode=${storage_mode:-builtin}
   case "$storage_mode" in
     external) storage_flags=(--set postgresql.enabled=false --set redis.enabled=false) ;;
     builtin) storage_flags=(--set postgresql.enabled=true --set redis.enabled=true) ;;
