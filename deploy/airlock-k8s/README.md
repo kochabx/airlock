@@ -4,7 +4,7 @@
 
 ## 一键安装
 
-在仓库根目录执行。脚本会按提示读取目标集群、镜像、命名空间、存储和 Grafana 凭据，安装 MCP Gateway、两个 MCP Server 和 Airlock，然后等待 Airlock 就绪并运行 `airlock check`。
+在仓库根目录执行。脚本会按提示读取目标集群、镜像、命名空间、存储和 Grafana 凭据，安装 MCP Gateway、两个 MCP Server、Airlock 和 Airlock Runner，然后等待两个 Deployment 就绪并运行 `airlock check`。
 
 ```bash
 ./deploy/airlock-k8s/install.sh
@@ -16,7 +16,7 @@
 ./deploy/airlock-k8s/install.sh uninstall
 ```
 
-卸载会移除所有已安装组件，包括 Airlock、持久化数据与凭据（`airlock-runtime`、内置 PostgreSQL PVC 及密码 Secret）、MCP Server、MCP Gateway、Envoy Gateway、相关 CRD（无其他 Gateway 使用时）以及本地证书目录（`$CERT_DIR`）。如需保留数据或密钥，请先备份。
+卸载会移除 Airlock、Runner、MCP Server、MCP Gateway 和 Envoy Gateway。命名空间、CRD、内置 PostgreSQL PVC 和密码、运行时 Secret、Runner token 及 `$CERT_DIR` 都会保留，以便重装或由运维单独清理。
 
 目标 context 默认使用当前 kubeconfig context，直接回车即可。如需手动输入，填 `kubectl config get-contexts` 的 `NAME` 列。
 
@@ -39,7 +39,7 @@ kubectl --context "$EXPECTED_CONTEXT" get nodes
 read -rp 'Airlock 镜像仓库（不含 tag）: ' AIRLOCK_IMAGE_REPOSITORY
 read -rp 'Airlock 固定镜像 tag: ' AIRLOCK_IMAGE_TAG
 read -rp 'Grafana URL（MCP Pod 可访问）: ' GRAFANA_URL
-read -rp 'Agent 和运维共用的命名空间 [airlock]: ' ACCESS_NAMESPACE
+read -rp 'Agent 命名空间 [airlock]: ' ACCESS_NAMESPACE
 ACCESS_NAMESPACE=${ACCESS_NAMESPACE:-airlock}
 test -n "$AIRLOCK_IMAGE_REPOSITORY"
 test -n "$AIRLOCK_IMAGE_TAG"
@@ -77,11 +77,7 @@ sslmode=verify-full&sslrootcert=/etc/airlock-trust/ca.crt
 AIRLOCK_DATA=external
 DATA_FLAGS=(--set postgresql.enabled=false --set redis.enabled=false)
 read -rp '数据库 PEM 信任包的绝对路径: ' DATA_CA
-test -s "$DATA_CA"
-if ! cmp -s "$DATA_CA" "$SITE_DIR/database-ca.crt"; then
-  { printf '\n'; cat "$DATA_CA"; } >> "$CERT_DIR/ca.crt"
-  install -m 600 "$DATA_CA" "$SITE_DIR/database-ca.crt"
-fi
+deploy/airlock-k8s/pki/certs.sh database-ca "$DATA_CA"
 read -rp 'Redis TLS 地址（主机名:端口）: ' REDIS_ADDRESS
 read -rsp 'PostgreSQL 完整 DSN: ' AIRLOCK_PLANS_DSN; printf '\n'
 read -rsp 'Redis 密码: ' AIRLOCK_REDIS_PASSWORD; printf '\n'
@@ -109,7 +105,7 @@ Chart 自动配置连接地址和生成密码。证书在下一步签发。配�
 ```bash
 deploy/airlock-k8s/mcp-servers/install.sh
 if [[ "$AIRLOCK_DATA" == builtin ]]; then
-  deploy/airlock-k8s/mcp-servers/gateway/certs.sh data
+  deploy/airlock-k8s/pki/certs.sh data
 fi
 ```
 
@@ -168,6 +164,7 @@ sed "s|mcp.internal.example|$MCP_GATEWAY_HOST|g" examples/kubernetes/upstreams.y
 helm upgrade --install airlock ./charts --kube-context "$EXPECTED_CONTEXT" -n airlock \
   -f examples/kubernetes/helm/airlock-values.yaml \
   "${DATA_FLAGS[@]}" "${PULL_FLAGS[@]}" \
+  --set runner.enabled=true \
   --set-string image.repository="$AIRLOCK_IMAGE_REPOSITORY" \
   --set-string image.tag="$AIRLOCK_IMAGE_TAG" \
   --set-string "networkPolicy.ingressNamespaces[0]=$ACCESS_NAMESPACE" \

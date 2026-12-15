@@ -8,7 +8,7 @@
 #
 #   envsubst '$MCP_GATEWAY_CLASS $MCP_GATEWAY_HOST' < deploy/airlock-k8s/mcp-servers/gateway/gateway.yaml | kubectl apply -f -
 #
-# Secrets come from deploy/airlock-k8s/mcp-servers/gateway/certs.sh apply:
+# Secrets come from deploy/airlock-k8s/pki/certs.sh apply:
 #   mcp-gateway/mcp-gateway-tls       server certificate, SAN ${MCP_GATEWAY_HOST}
 #   mcp-gateway/airlock-client-ca     ConfigMap, key ca.crt: the dedicated Airlock client CA
 apiVersion: v1

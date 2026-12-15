@@ -30,7 +30,7 @@ deploy/airlock-k8s/mcp-servers/install.sh
 将客户端材料和 Grafana 入口令牌通过 SSH 复制到主机。
 
 ```bash
-deploy/airlock-k8s/mcp-servers/gateway/certs.sh export
+deploy/airlock-k8s/pki/certs.sh export
 kubectl -n mcp-system get secret grafana-mcp -o jsonpath='{.data.server-token}' \
   | base64 -d > "$CERT_DIR/airlock-host/grafana-token"
 test -s "$CERT_DIR/airlock-host/grafana-token"

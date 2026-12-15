@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Install or uninstall the Gateway and both MCP servers. Run from the repository root.
-set -euo pipefail
+set -Eeuo pipefail
+trap 'printf "MCP 部署脚本失败（第 %s 行）。\n" "$LINENO" >&2' ERR
 umask 077
 
 mcp_dir=deploy/airlock-k8s/mcp-servers
+certs=deploy/airlock-k8s/pki/certs.sh
 
 usage() {
   cat <<'EOF'
@@ -11,7 +13,7 @@ usage() {
 
 命令:
   install    安装 Envoy Gateway、MCP Gateway 和两个 MCP Server（默认）
-  uninstall  卸载 MCP Server、MCP Gateway、Envoy Gateway 及相关 CRD
+  uninstall  卸载 MCP Server、MCP Gateway 和 Envoy Gateway（保留命名空间和 CRD）
 EOF
 }
 
@@ -46,19 +48,8 @@ select_context() {
   export EXPECTED_CONTEXT
 }
 
-delete_namespace_if_empty() {
-  local ns=$1 remaining
-  kubectl get namespace "$ns" >/dev/null 2>&1 || return 0
-  remaining=$(kubectl -n "$ns" get pods,deployments,statefulsets,daemonsets,jobs,cronjobs,services,pvc --no-headers 2>/dev/null || true)
-  if [[ -z "$remaining" ]]; then
-    kubectl delete namespace "$ns" --ignore-not-found
-  else
-    printf '命名空间 %s 仍有其他资源，已保留。\n' "$ns"
-  fi
-}
-
 install_mcp() {
-  [[ -x "$mcp_dir/gateway/certs.sh" ]] || { echo "请从仓库根目录运行。" >&2; exit 1; }
+  [[ -x "$certs" ]] || { echo "请从仓库根目录运行。" >&2; exit 1; }
   require_tools kubectl helm openssl envsubst
   select_context
 
@@ -116,7 +107,7 @@ install_mcp() {
   kubectl wait gatewayclass/envoy-mcp --for=condition=Accepted --timeout=2m
 
   echo '签发证书并安装 MCP Gateway'
-  "$mcp_dir/gateway/certs.sh" all
+  "$certs" all
   envsubst "\$MCP_GATEWAY_CLASS \$MCP_GATEWAY_HOST" < "$mcp_dir/gateway/gateway.yaml" | kubectl apply -f -
   kubectl -n mcp-gateway wait gateway/mcp --for=condition=Programmed --timeout=5m
 
@@ -172,8 +163,18 @@ install_mcp() {
     --for='jsonpath={.status.parents[0].conditions[?(@.type=="Accepted")].status}=True' --timeout=2m
   kubectl -n mcp-system wait httproute/kubernetes-mcp httproute/grafana-mcp \
     --for='jsonpath={.status.parents[0].conditions[?(@.type=="ResolvedRefs")].status}=True' --timeout=2m
-  test -n "$(kubectl -n mcp-system get secret grafana-mcp -o jsonpath='{.data.server-token}')"
+  local server_token
+  server_token=$(kubectl -n mcp-system get secret grafana-mcp -o jsonpath='{.data.server-token}')
+  [[ -n $server_token ]] || { echo 'grafana-mcp Secret 缺少 server-token。' >&2; exit 1; }
   printf 'Gateway 和两个 MCP 路由已就绪。证书目录：%s\n' "$CERT_DIR"
+}
+
+uninstall_release() {
+  local name=$1 namespace=$2 release
+  release=$(helm list --all --short --filter "^$name$" --kube-context "$EXPECTED_CONTEXT" -n "$namespace")
+  if [[ -n $release ]]; then
+    helm uninstall "$name" --kube-context "$EXPECTED_CONTEXT" -n "$namespace" --wait --timeout 5m
+  fi
 }
 
 uninstall_mcp() {
@@ -182,68 +183,46 @@ uninstall_mcp() {
   select_context
 
   if [[ "${SKIP_CONFIRM:-0}" != "1" ]]; then
-    if ! confirm_yes "确认从集群 $EXPECTED_CONTEXT 卸载 MCP Server、MCP Gateway、Envoy Gateway 及相关 CRD？"; then
+    if ! confirm_yes "确认从集群 $EXPECTED_CONTEXT 卸载 MCP Server、MCP Gateway 和 Envoy Gateway（保留命名空间和 CRD）？"; then
       echo '已取消卸载。'
       return 0
     fi
   fi
 
+  local crd
   echo '卸载 Kubernetes MCP 和 Grafana MCP'
-  if kubectl get crd httproutes.gateway.networking.k8s.io >/dev/null 2>&1; then
+  crd=$(kubectl get crd httproutes.gateway.networking.k8s.io --ignore-not-found -o name)
+  if [[ -n $crd ]]; then
     kubectl -n mcp-system delete httproute kubernetes-mcp grafana-mcp --ignore-not-found
   fi
-  if helm status grafana-mcp --kube-context "$EXPECTED_CONTEXT" -n mcp-system >/dev/null 2>&1; then
-    helm uninstall grafana-mcp --kube-context "$EXPECTED_CONTEXT" -n mcp-system --wait --timeout 5m
-  fi
-  if helm status kubernetes-mcp --kube-context "$EXPECTED_CONTEXT" -n mcp-system >/dev/null 2>&1; then
-    helm uninstall kubernetes-mcp --kube-context "$EXPECTED_CONTEXT" -n mcp-system --wait --timeout 5m
-  fi
+  uninstall_release grafana-mcp mcp-system
+  uninstall_release kubernetes-mcp mcp-system
   kubectl -n mcp-system delete networkpolicy kubernetes-mcp-only-mcp-gateway grafana-mcp-only-mcp-gateway --ignore-not-found
   kubectl -n mcp-system delete secret grafana-mcp-backend grafana-mcp --ignore-not-found
   kubectl -n mcp-system delete configmap kubernetes-mcp-connection --ignore-not-found
   kubectl -n mcp-system delete serviceaccount k8s-ro --ignore-not-found
   kubectl delete clusterrolebinding mcp-readonly --ignore-not-found
   kubectl delete clusterrole mcp-readonly --ignore-not-found
-  delete_namespace_if_empty mcp-system
 
   echo '卸载 MCP Gateway'
-  if kubectl get crd gateways.gateway.networking.k8s.io >/dev/null 2>&1; then
+  crd=$(kubectl get crd gateways.gateway.networking.k8s.io --ignore-not-found -o name)
+  if [[ -n $crd ]]; then
     kubectl -n mcp-gateway delete gateway mcp --ignore-not-found --wait=true --timeout=2m
   fi
   kubectl -n mcp-gateway delete service mcp --ignore-not-found
   kubectl -n mcp-gateway delete secret mcp-gateway-tls --ignore-not-found
   kubectl -n mcp-gateway delete configmap airlock-client-ca --ignore-not-found
-  if kubectl get crd gatewayclasses.gateway.networking.k8s.io >/dev/null 2>&1; then
+  crd=$(kubectl get crd gatewayclasses.gateway.networking.k8s.io --ignore-not-found -o name)
+  if [[ -n $crd ]]; then
     kubectl delete gatewayclass envoy-mcp --ignore-not-found
   fi
-  if kubectl get crd envoyproxies.gateway.envoyproxy.io >/dev/null 2>&1; then
+  crd=$(kubectl get crd envoyproxies.gateway.envoyproxy.io --ignore-not-found -o name)
+  if [[ -n $crd ]]; then
     kubectl -n envoy-gateway-system delete envoyproxy mcp-gateway --ignore-not-found
   fi
-  delete_namespace_if_empty mcp-gateway
 
   echo '卸载 Envoy Gateway'
-  if helm status eg --kube-context "$EXPECTED_CONTEXT" -n envoy-gateway-system >/dev/null 2>&1; then
-    helm uninstall eg --kube-context "$EXPECTED_CONTEXT" -n envoy-gateway-system --wait --timeout 5m
-  fi
-  delete_namespace_if_empty envoy-gateway-system
-
-  echo '清理 Envoy Gateway 与 Gateway API CRD'
-  local -a eg_crds gw_crds
-  mapfile -t eg_crds < <(kubectl get crd -o name 2>/dev/null | grep -E '\.gateway\.envoyproxy\.io$' || true)
-  if ((${#eg_crds[@]})); then
-    kubectl delete "${eg_crds[@]}" --ignore-not-found
-  fi
-
-  mapfile -t gw_crds < <(kubectl get crd -o name 2>/dev/null | grep -E '\.gateway\.networking\.k8s\.io$' || true)
-  if ((${#gw_crds[@]})); then
-    local remaining_gw
-    remaining_gw=$(kubectl get gateway,gatewayclass -A --no-headers 2>/dev/null || true)
-    if [[ -z "$remaining_gw" ]]; then
-      kubectl delete "${gw_crds[@]}" --ignore-not-found
-    else
-      echo '集群中仍有其他 Gateway 资源，已保留 Gateway API CRD。'
-    fi
-  fi
+  uninstall_release eg envoy-gateway-system
 }
 
 main() {

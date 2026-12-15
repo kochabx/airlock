@@ -2,7 +2,7 @@
 #   ha          several replicas on PostgreSQL + Redis, a separate management
 #               port and mTLS towards the MCP Gateway (production default).
 #               Supply the image, the trust bundle and client certificate
-#               (deploy/airlock-k8s/mcp-servers/gateway/certs.sh) and the runtime Secret.
+#               (deploy/airlock-k8s/pki/certs.sh) and the runtime Secret.
 #   standalone  one replica, SQLite on a PersistentVolumeClaim, keys generated
 #               and kept by the chart; no PostgreSQL, Redis or MCP Gateway
 #               needed.
@@ -176,7 +176,7 @@ networkPolicy:
 # should use operated PostgreSQL and Redis with backups. Turning one on
 # injects its credentials (AIRLOCK_PLANS_DSN / AIRLOCK_REDIS_PASSWORD) and
 # requires config.airlock.yaml to point at it. Server certificates come from
-# deploy/airlock-k8s/mcp-servers/gateway/certs.sh data. See deploy/airlock-deps/README.md.
+# deploy/airlock-k8s/pki/certs.sh data. See deploy/airlock-deps/README.md.
 postgresql:
   enabled: false
   image:

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Install or uninstall Airlock and its MCP dependencies from the repository root.
-set -euo pipefail
+set -Eeuo pipefail
+trap 'printf "Airlock 部署脚本失败（第 %s 行）。\n" "$LINENO" >&2' ERR
 umask 077
 
 mcp_dir=deploy/airlock-k8s/mcp-servers
+certs=deploy/airlock-k8s/pki/certs.sh
 examples=examples/kubernetes
 
 usage() {
@@ -11,10 +13,12 @@ usage() {
 用法: deploy/airlock-k8s/install.sh [install|uninstall]
 
 命令:
-  install    安装 Airlock 及其 MCP 依赖（默认）
-  uninstall  卸载所有已安装的 Airlock、MCP 依赖、数据、凭据与本地证书
+  install    安装 Airlock、Airlock Runner 及其 MCP 依赖（默认）
+  uninstall  卸载 Airlock、Runner 和 MCP 组件（保留命名空间、数据库数据和本地证书）
 EOF
 }
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
 
 confirm_yes() {
   local reply
@@ -46,19 +50,8 @@ select_context() {
   export EXPECTED_CONTEXT
 }
 
-delete_namespace_if_empty() {
-  local ns=$1 remaining
-  kubectl get namespace "$ns" >/dev/null 2>&1 || return 0
-  remaining=$(kubectl -n "$ns" get pods,deployments,statefulsets,daemonsets,jobs,cronjobs,services,pvc --no-headers 2>/dev/null || true)
-  if [[ -z "$remaining" ]]; then
-    kubectl delete namespace "$ns" --ignore-not-found
-  else
-    printf '命名空间 %s 仍有其他资源，已保留。\n' "$ns"
-  fi
-}
-
 install_all() {
-  [[ -x "$mcp_dir/install.sh" && -f charts/Chart.yaml ]] || {
+  [[ -x "$mcp_dir/install.sh" && -x "$certs" && -f charts/Chart.yaml ]] || {
     echo '请从仓库根目录运行。' >&2
     exit 1
   }
@@ -71,9 +64,13 @@ install_all() {
   read -rp 'Airlock 镜像仓库（不含 tag）[ghcr.io/kochabx/airlock]: ' image_repository
   image_repository=${image_repository:-ghcr.io/kochabx/airlock}
   read -rp 'Airlock 固定镜像 tag: ' image_tag
-  test -n "$image_tag"
-  read -rp 'Agent 和运维共用的命名空间 [airlock]: ' access_namespace
+  [[ $image_tag =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]] || die '请输入有效的镜像 tag。'
+  [[ $image_repository =~ ^[a-zA-Z0-9][a-zA-Z0-9./_:-]*$ && ${image_repository##*/} != *:* ]] ||
+    die '镜像仓库格式无效，请填写不含 tag 的仓库路径。'
+  read -rp 'Agent 命名空间 [airlock]: ' access_namespace
   access_namespace=${access_namespace:-airlock}
+  [[ ${#access_namespace} -le 63 && $access_namespace =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] ||
+    die 'Agent 命名空间格式无效。'
   if [[ "$access_namespace" != airlock ]]; then
     kubectl get namespace "$access_namespace"
   fi
@@ -112,9 +109,11 @@ install_all() {
   local database_ca redis_address postgres_dsn redis_password
   if [[ "$storage_mode" == external ]]; then
     read -rp '数据库 PEM 信任包路径: ' database_ca
-    test -s "$database_ca"
     read -rp 'Redis TLS 地址（主机名:端口）: ' redis_address
-    [[ "$redis_address" =~ ^[A-Za-z0-9.-]+:[0-9]+$ ]]
+    if [[ ! $redis_address =~ ^[A-Za-z0-9.-]+:[0-9]{1,5}$ ]] ||
+      ((10#${redis_address##*:} < 1 || 10#${redis_address##*:} > 65535)); then
+      die 'Redis TLS 地址需使用主机名和 1–65535 范围内的端口。'
+    fi
     read -rsp 'PostgreSQL 完整 DSN（sslmode=verify-full，sslrootcert=/etc/airlock-trust/ca.crt）: ' postgres_dsn
     printf '\n'
     read -rsp 'Redis 密码: ' redis_password
@@ -124,11 +123,8 @@ install_all() {
       echo 'PostgreSQL DSN 需配置 sslmode=verify-full 和 sslrootcert=/etc/airlock-trust/ca.crt。' >&2
       exit 1
     fi
-    test -n "$redis_password"
-    if ! cmp -s "$database_ca" "$CERT_DIR/database-ca.crt"; then
-      { printf '\n'; cat "$database_ca"; } >> "$CERT_DIR/ca.crt"
-      install -m 600 "$database_ca" "$CERT_DIR/database-ca.crt"
-    fi
+    [[ -n $redis_password ]] || die 'Redis 密码不能为空。'
+    "$certs" database-ca "$database_ca"
     sed "s|redis.airlock-data.svc.cluster.local:6379|$redis_address|" \
       "$examples/airlock.yaml" > "$work_dir/airlock.yaml"
     storage_flags+=(--set-file "config.airlock\.yaml=$work_dir/airlock.yaml")
@@ -138,13 +134,14 @@ install_all() {
   pull_flags=()
   read -rp '镜像拉取 Secret（airlock 命名空间，公开镜像留空）: ' pull_secret
   if [[ -n "$pull_secret" ]]; then
+    [[ $pull_secret =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || die '镜像拉取 Secret 名称格式无效。'
     kubectl -n airlock get secret "$pull_secret" -o name
     pull_flags=(--set-string "imagePullSecrets[0].name=$pull_secret")
   fi
 
   "$mcp_dir/install.sh"
   if [[ "$storage_mode" == builtin ]]; then
-    "$mcp_dir/gateway/certs.sh" data
+    "$certs" data
   fi
   kubectl create namespace airlock --dry-run=client -o yaml | kubectl apply -f -
 
@@ -152,12 +149,12 @@ install_all() {
   existing_runtime=$(kubectl -n airlock get secret airlock-runtime --ignore-not-found -o name)
   if [[ -n "$existing_runtime" ]]; then
     key=$(kubectl -n airlock get secret airlock-runtime -o jsonpath='{.data.AIRLOCK_SECRET_KEY}' | base64 -d)
-    test -n "$key"
+    [[ -n $key ]] || die '现有 airlock-runtime 缺少 AIRLOCK_SECRET_KEY，请恢复原密钥后重试。'
   else
     key=$(openssl rand -hex 32)
   fi
   grafana_token=$(kubectl -n mcp-system get secret grafana-mcp -o jsonpath='{.data.server-token}' | base64 -d)
-  test -n "$grafana_token"
+  [[ -n $grafana_token ]] || die 'grafana-mcp Secret 缺少 server-token。'
   printf 'AIRLOCK_SECRET_KEY=%s\nGRAFANA_MCP_TOKEN=%s\n' "$key" "$grafana_token" > "$work_dir/runtime.env"
   if [[ "$storage_mode" == external ]]; then
     printf 'AIRLOCK_PLANS_DSN=%s\nAIRLOCK_REDIS_PASSWORD=%s\n' "$postgres_dsn" "$redis_password" >> "$work_dir/runtime.env"
@@ -171,7 +168,7 @@ install_all() {
   sed "s|mcp.internal.example|$MCP_GATEWAY_HOST|g" "$examples/upstreams.yaml" > "$work_dir/upstreams.yaml"
   helm upgrade --install airlock ./charts --kube-context "$EXPECTED_CONTEXT" -n airlock \
     -f "$examples/helm/airlock-values.yaml" "${storage_flags[@]}" "${pull_flags[@]}" \
-    --set-string image.repository="$image_repository" --set-string image.tag="$image_tag" \
+    --set runner.enabled=true --set-string image.repository="$image_repository" --set-string image.tag="$image_tag" \
     --set-string "networkPolicy.ingressNamespaces[0]=$access_namespace" \
     --set-string "networkPolicy.adminNamespaces[0]=$access_namespace" \
     --set-file "config.upstreams\.yaml=$work_dir/upstreams.yaml" \
@@ -181,6 +178,7 @@ install_all() {
   if [[ -n "$existing_airlock" ]]; then
     kubectl -n airlock rollout restart deployment/airlock
   fi
+  kubectl -n airlock rollout status deployment/airlock-runner --timeout=10m
   kubectl -n airlock rollout status deployment/airlock --timeout=10m
   kubectl -n airlock exec deployment/airlock -- airlock check -c /etc/airlock/airlock.yaml
   printf '\n部署通过检查。首次登录按 deploy/airlock-k8s/README.md 的初始化步骤创建管理员、绑定 TOTP 和审核工具。\n'
@@ -194,29 +192,20 @@ uninstall_all() {
   require_tools kubectl helm
   select_context
 
-  local cert_dir="${CERT_DIR:-/etc/airlock/certs}"
-  if ! confirm_yes "确认从集群 $EXPECTED_CONTEXT 卸载所有已安装的 Airlock、MCP 依赖、数据、凭据及本地证书（$cert_dir）？"; then
+  if ! confirm_yes "确认从集群 $EXPECTED_CONTEXT 卸载 Airlock、Runner 和 MCP 组件？"; then
     echo '已取消卸载。'
     return 0
   fi
 
   echo '卸载 Airlock'
-  if helm status airlock --kube-context "$EXPECTED_CONTEXT" -n airlock >/dev/null 2>&1; then
+  local release
+  release=$(helm list --all --short --filter '^airlock$' --kube-context "$EXPECTED_CONTEXT" -n airlock)
+  if [[ -n $release ]]; then
     helm uninstall airlock --kube-context "$EXPECTED_CONTEXT" -n airlock --wait --timeout 5m
   fi
   kubectl -n airlock delete secret \
-    airlock-mcp-client airlock-trust airlock-postgresql-tls airlock-redis-tls \
-    airlock-runtime airlock-postgresql --ignore-not-found
-  kubectl -n airlock delete pvc -l app.kubernetes.io/instance=airlock --ignore-not-found
-  kubectl -n airlock delete pvc data-airlock-postgresql-0 --ignore-not-found
-  delete_namespace_if_empty airlock
-
+    airlock-mcp-client airlock-trust airlock-postgresql-tls airlock-redis-tls --ignore-not-found
   SKIP_CONFIRM=1 "$mcp_dir/install.sh" uninstall
-
-  if [[ -n "$cert_dir" && "$cert_dir" != "/" && -d "$cert_dir" ]]; then
-    rm -rf "$cert_dir"
-    printf '已删除本地证书目录：%s\n' "$cert_dir"
-  fi
 
   printf '\n卸载完成。\n'
 }
