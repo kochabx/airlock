@@ -10,9 +10,17 @@
 ./deploy/airlock-k8s/install.sh
 ```
 
+如需卸载，执行：
+
+```bash
+./deploy/airlock-k8s/install.sh uninstall
+```
+
+卸载会移除所有已安装组件，包括 Airlock、持久化数据与凭据（`airlock-runtime`、内置 PostgreSQL PVC 及密码 Secret）、MCP Server、MCP Gateway、Envoy Gateway、相关 CRD（无其他 Gateway 使用时）以及本地证书目录（`$CERT_DIR`）。如需保留数据或密钥，请先备份。
+
 目标 context 默认使用当前 kubeconfig context，直接回车即可。如需手动输入，填 `kubectl config get-contexts` 的 `NAME` 列。
 
-先准备 Grafana Viewer 服务账户令牌、镜像。Agent 和运维默认共用 `airlock` 命名空间，安装会自动创建它。选择其他命名空间时需要提前创建。共用命名空间中的 Pod 可访问 Agent 端口 8080 和控制台端口 8081，控制台仍需登录。私有镜像需要在 `airlock` 命名空间预先创建镜像拉取 Secret（见下文）。选 `external` 时，准备启用 TLS 的 PostgreSQL、Redis 与签发 CA。选 `builtin` 时，集群需有默认 StorageClass。脚本在重跑时沿用证书和已有的加密密钥。备份 `.local/production/<context>/certs/` 和运行时 Secret 中的加密密钥。
+先准备 Grafana Viewer 服务账户令牌、镜像。Agent 和运维默认共用 `airlock` 命名空间，安装会自动创建它。选择其他命名空间时需要提前创建。共用命名空间中的 Pod 可访问 Agent 端口 8080 和控制台端口 8081，控制台仍需登录。私有镜像需要在 `airlock` 命名空间预先创建镜像拉取 Secret（见下文）。选 `external` 时，准备启用 TLS 的 PostgreSQL、Redis 与签发 CA。选 `builtin` 时，集群需有默认 StorageClass。脚本在重跑时沿用证书和已有的加密密钥。备份 `/etc/airlock/certs/` 和运行时 Secret 中的加密密钥。
 
 安装通过后按 [初始化和验收](#5-初始化和验收) 操作。已有自定义 Ingress、OIDC 或其他 Helm 参数的环境，按下文分步执行并沿用站点参数。
 
