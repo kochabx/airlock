@@ -502,7 +502,7 @@ func TestHostBundle(t *testing.T) {
 	examples := filepath.Join("..", "..", "examples")
 	files := map[string]string{}
 	for name, example := range map[string]string{
-		"airlock.yaml":   "airlock-host/airlock.yaml",
+		"airlock.yaml":   "host/airlock.yaml",
 		"upstreams.yaml": "kubernetes/upstreams.yaml",
 		"exports.yaml":   "kubernetes/exports.yaml",
 	} {

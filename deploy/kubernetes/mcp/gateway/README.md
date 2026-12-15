@@ -32,13 +32,13 @@
 **没有内部 CA**：一条命令完成。
 
 ```bash
-deploy/airlock-k8s/pki/certs.sh all
+deploy/kubernetes/pki/certs.sh all
 ```
 
 本地签发的证书默认有效 10 年（3650 天）。如需立即重签已签发的 Gateway 和客户端证书：
 
 ```bash
-RENEW=1 deploy/airlock-k8s/pki/certs.sh all
+RENEW=1 deploy/kubernetes/pki/certs.sh all
 ```
 
 依次执行：
@@ -50,20 +50,20 @@ RENEW=1 deploy/airlock-k8s/pki/certs.sh all
 
 **用内部 CA 签 Gateway 证书**：
 
-1. `deploy/airlock-k8s/pki/certs.sh request`，把 `mcp-gateway.csr` 交给证书管理员申请 TLS 服务端证书。
+1. `deploy/kubernetes/pki/certs.sh request`，把 `mcp-gateway.csr` 交给证书管理员申请 TLS 服务端证书。
 2. 签回的 PEM 链存为 `mcp-gateway.crt`（服务端证书在前，后跟中间证书），签发 CA 的公共证书保存到同目录的 `gateway-ca.crt`，脚本会按本地 CA、Gateway CA 和外部数据库 CA 文件生成 `ca.crt`。
 3. 依次执行 `certs.sh client`、`certs.sh apply`。
 
 > 客户端证书始终由脚本的专用 CA 签发。Gateway API 不能按证书 CN 过滤，所以这个 CA 必须只给 Airlock 签证书，不要用企业通用 CA 代替。
 
-**检查点：** `deploy/airlock-k8s/pki/certs.sh status` 显示各证书的主题、SAN、到期时间符合预期。
+**检查点：** `deploy/kubernetes/pki/certs.sh status` 显示各证书的主题、SAN、到期时间符合预期。
 
 ## 3. 安装 Gateway
 
 ```bash
 MCP_GATEWAY_CLASS=${MCP_GATEWAY_CLASS:-envoy-mcp} \
 MCP_GATEWAY_HOST=${MCP_GATEWAY_HOST:-mcp.mcp-gateway.svc.cluster.local} \
-envsubst '$MCP_GATEWAY_CLASS $MCP_GATEWAY_HOST' < deploy/airlock-k8s/mcp-servers/gateway/gateway.yaml | kubectl apply -f -
+envsubst '$MCP_GATEWAY_CLASS $MCP_GATEWAY_HOST' < deploy/kubernetes/mcp/gateway/gateway.yaml | kubectl apply -f -
 kubectl -n mcp-gateway wait gateway/mcp --for=condition=Programmed --timeout=5m
 ```
 

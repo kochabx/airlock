@@ -1,11 +1,11 @@
-# https://${MCP_GATEWAY_HOST}/k8s/mcp -> mcp-system/kubernetes-mcp:8080/mcp on the mcp Gateway.
-# Render with: envsubst '$MCP_GATEWAY_HOST' < deploy/airlock-k8s/mcp-servers/kubernetes/httproute.yaml | kubectl apply -f -
+# https://${MCP_GATEWAY_HOST}/grafana/mcp -> mcp-system/grafana-mcp:8000/mcp on the mcp Gateway.
+# Render with: envsubst '$MCP_GATEWAY_HOST' < deploy/kubernetes/mcp/grafana/httproute.yaml | kubectl apply -f -
 # The request timeout covers Streamable HTTP (SSE) responses; keep it above
 # the upstream timeoutSeconds in Airlock.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
-  name: kubernetes-mcp
+  name: grafana-mcp
   namespace: mcp-system
 spec:
   parentRefs:
@@ -18,7 +18,7 @@ spec:
     - matches:
         - path:
             type: PathPrefix
-            value: /k8s/mcp
+            value: /grafana/mcp
       filters:
         - type: URLRewrite
           urlRewrite:
@@ -26,7 +26,7 @@ spec:
               type: ReplacePrefixMatch
               replacePrefixMatch: /mcp
       backendRefs:
-        - name: kubernetes-mcp
-          port: 8080
+        - name: grafana-mcp
+          port: 8000
       timeouts:
         request: 300s

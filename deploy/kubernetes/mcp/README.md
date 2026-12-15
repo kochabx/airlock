@@ -1,6 +1,6 @@
 # 部署 Kubernetes MCP 和 Grafana MCP
 
-安装会部署 Envoy Gateway、签发 mTLS 证书、安装两个 MCP Server 并检查路由。Airlock 本身随后按 [Kubernetes 部署](../README.md#4-写入凭据并安装-airlock) 或 [主机部署](../../airlock-host/README.md) 安装。
+安装会部署 Envoy Gateway、签发 mTLS 证书、安装两个 MCP Server 并检查路由。Airlock 本身随后按 [Kubernetes 部署](../README.md#4-写入凭据并安装-airlock) 或 [主机部署](../../host/README.md) 安装。
 
 ## 准备
 
@@ -24,12 +24,12 @@ export EXPECTED_CONTEXT
 export CERT_DIR="${CERT_DIR:-$PWD/.local/mcp/$EXPECTED_CONTEXT/certs}"
 export MCP_GATEWAY_HOST="${MCP_GATEWAY_HOST:-mcp.mcp-gateway.svc.cluster.local}"
 printf '部署目标：%s\n' "$EXPECTED_CONTEXT"
-kubectl --context "$EXPECTED_CONTEXT" get nodes && deploy/airlock-k8s/mcp-servers/install.sh
+kubectl --context "$EXPECTED_CONTEXT" get nodes && deploy/kubernetes/install.sh mcp-install
 ```
 
 默认使用 Envoy Gateway `v1.10.0`、Kubernetes MCP Chart `0.1.3` 和 Grafana MCP Chart `0.41.0`。集群没有 Gateway API CRD 时一并安装。已有兼容 CRD 时保留它们的管理权，只应用 Envoy Gateway CRD。若提示已有 CRD 缺少字段，需要先按所属平台的流程升级。Gateway API CRD 的安装方式见 [Envoy Gateway Helm 文档](https://gateway.envoyproxy.io/v1.10/install/install-helm/#installing-crds-separately)。
 
-重复执行时沿用原 `CERT_DIR`。它保存签发私钥，请和部署凭据一起持久保存。集群外主机沿用 [主机部署指南](../../airlock-host/README.md#1-从部署机安装下游) 提供的域名、证书目录和命名空间设置。
+重复执行时沿用原 `CERT_DIR`。它保存签发私钥，请和部署凭据一起持久保存。集群外主机沿用 [主机部署指南](../../host/README.md#1-从部署机安装下游) 提供的域名、证书目录和命名空间设置。
 
 ## 验收
 

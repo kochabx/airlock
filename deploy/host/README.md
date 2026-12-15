@@ -24,13 +24,13 @@ install -d -m 700 "$CERT_DIR"
 执行以下命令安装 Gateway 和两个 MCP Server，并按提示输入 Grafana Viewer 令牌。安装后按 [Gateway 集群外暴露](../README.md#gateway-对集群外暴露) 配置内网入口、DNS 和来源限制。如果使用 NodePort，安装前设置 `GRAFANA_MCP_AUTHORITY` 为客户端访问的 `域名:NodePort`，让 Grafana MCP 接受带端口的 Host 头。
 
 ```bash
-deploy/airlock-k8s/mcp-servers/install.sh
+deploy/kubernetes/install.sh mcp-install
 ```
 
 将客户端材料和 Grafana 入口令牌通过 SSH 复制到主机。
 
 ```bash
-deploy/airlock-k8s/pki/certs.sh export
+deploy/kubernetes/pki/certs.sh export
 kubectl -n mcp-system get secret grafana-mcp -o jsonpath='{.data.server-token}' \
   | base64 -d > "$CERT_DIR/airlock-host/grafana-token"
 test -s "$CERT_DIR/airlock-host/grafana-token"
@@ -65,7 +65,7 @@ sudo install -o 65532 -g 65532 -m 600 "$HOME"/.airlock-transfer/{ca.crt,tls.crt,
 sudo curl --cacert /etc/airlock/mcp/ca.crt --cert /etc/airlock/mcp/tls.crt \
   --key /etc/airlock/mcp/tls.key --max-time 15 --silent --show-error \
   -o /dev/null -w '%{http_code}\n' "https://$MCP_GATEWAY_ADDRESS/k8s/mcp"
-install -m 644 examples/airlock-host/{compose.yaml,Caddyfile,airlock.yaml} "$SITE_DIR/"
+install -m 644 examples/host/{compose.yaml,Caddyfile,airlock.yaml} "$SITE_DIR/"
 install -m 644 examples/kubernetes/exports.yaml "$SITE_DIR/exports.yaml"
 sed "s|mcp.internal.example|$MCP_GATEWAY_ADDRESS|g" examples/kubernetes/upstreams.yaml > "$SITE_DIR/upstreams.yaml"
 chmod 644 "$SITE_DIR/upstreams.yaml"

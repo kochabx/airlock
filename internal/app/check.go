@@ -309,7 +309,7 @@ func (d *checker) transport() {
 			"transport "+name,
 			checkWarn,
 			"plaintext http to "+endpoint.Host,
-			"Use https (tls in airlock.yaml, or tls.{caFile,certFile,keyFile} on the upstream, for mTLS), or put the server behind the mTLS Gateway in deploy/airlock-k8s/mcp-servers.",
+			"Use https (tls in airlock.yaml, or tls.{caFile,certFile,keyFile} on the upstream, for mTLS), or put the server behind the mTLS Gateway in deploy/kubernetes/mcp.",
 		)
 	}
 	d.managementPlane()

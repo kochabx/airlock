@@ -30,6 +30,6 @@ kubectl -n mcp-system get secret grafana-mcp -o go-template='{{range $k, $v := .
 ## 接入 Airlock
 
 - upstream：`endpoint: https://$MCP_GATEWAY_HOST/grafana/mcp`，`secretRef: "env:GRAFANA_MCP_TOKEN"`。模板见 [examples/kubernetes/upstreams.yaml](../../../../examples/kubernetes/upstreams.yaml)。
-- `GRAFANA_MCP_TOKEN` 取自 Chart 创建的 Secret `grafana-mcp` 的 `server-token`，用 `kubectl patch` 追加进 `airlock-runtime`（命令见 [Bearer 令牌](../README.md#bearer-令牌)）。主机部署时写进 `airlock.env`，见 [airlock-host](../../../airlock-host/README.md)。
+- `GRAFANA_MCP_TOKEN` 取自 Chart 创建的 Secret `grafana-mcp` 的 `server-token`，用 `kubectl patch` 追加进 `airlock-runtime`（命令见 [Bearer 令牌](../README.md#bearer-令牌)）。主机部署时写进 `airlock.env`，见 [主机部署](../../../host/README.md)。
 - 导出规则：`list_datasources`、`query_prometheus`（PromQL 规范化），见 [examples/kubernetes/exports.yaml](../../../../examples/kubernetes/exports.yaml)。PromQL 校验不提供租户隔离，数据范围由 Grafana 服务账户和 Prometheus 后端保证。
 - `grafana-mcp-backend` 是 MCP 访问 Grafana 用的，不要写进 Airlock。

@@ -1,4 +1,4 @@
-# Airlock on a host outside Kubernetes, behind Caddy (see deploy/airlock-host/README.md).
+# Airlock on a host outside Kubernetes, behind Caddy (see deploy/host/README.md).
 # Caddy terminates the web TLS for agents and the console; Airlock listens on
 # loopback only and reaches the MCP Gateway with its own mTLS client
 # certificate (tls below). One instance, so SQLite holds accounts, plans and audit.

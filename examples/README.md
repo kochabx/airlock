@@ -2,8 +2,8 @@
 
 | 场景 | 配置 | 步骤 |
 |---|---|---|
-| Kubernetes | [Helm 和 MCP 配置](kubernetes/) | [Kubernetes 部署](../deploy/airlock-k8s/README.md) |
-| Linux 主机 | [Compose 与 Caddy 配置](airlock-host/) | [主机部署](../deploy/airlock-host/README.md) |
+| Kubernetes | [Helm 和 MCP 配置](kubernetes/) | [Kubernetes 部署](../deploy/kubernetes/README.md) |
+| Linux 主机 | [Compose 与 Caddy 配置](host/) | [主机部署](../deploy/host/README.md) |
 
 ## OIDC 控制台登录
 

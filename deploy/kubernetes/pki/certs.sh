@@ -4,7 +4,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-用法: deploy/airlock-k8s/pki/certs.sh <命令>
+用法: deploy/kubernetes/pki/certs.sh <命令>
 
 命令:
   request  为 Gateway 生成私钥和 CSR（SAN 为 $MCP_GATEWAY_HOST），交给内部 CA 签发

@@ -4,12 +4,12 @@
 
 | 场景 | 部署指南 |
 |---|---|
-| 两个 Airlock 副本，带 PostgreSQL、Redis、mTLS 及只读 Kubernetes 和 Grafana MCP | [Kubernetes 生产部署](airlock-k8s/README.md) |
-| 集群外 Linux 主机，Docker Compose + Caddy 自动签发 Web 证书 | [主机部署](airlock-host/README.md) |
+| 两个 Airlock 副本，带 PostgreSQL、Redis、mTLS 及只读 Kubernetes 和 Grafana MCP | [Kubernetes 生产部署](kubernetes/README.md) |
+| 集群外 Linux 主机，Docker Compose + Caddy 自动签发 Web 证书 | [主机部署](host/README.md) |
 
-[存储与备份](airlock-deps/README.md) · [MCP Server 与 Gateway 部署](airlock-k8s/mcp-servers/README.md) · [OIDC 控制台配置](../examples/README.md#oidc-控制台登录)
+[存储与备份](deps/README.md) · [MCP Server 与 Gateway 部署](kubernetes/mcp/README.md) · [OIDC 控制台配置](../examples/README.md#oidc-控制台登录)
 
-Kubernetes 整套安装可直接运行 [一键部署脚本](airlock-k8s/install.sh)。操作前先核对 [前置条件](airlock-k8s/README.md#一键安装)。
+Kubernetes 整套安装可直接运行 [一键部署脚本](kubernetes/install.sh)。操作前先核对 [前置条件](kubernetes/README.md#一键安装)。
 
 ## HTTPS 入口
 
@@ -40,7 +40,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' "https://$AGENT_HOST/mcp"
 
 ## Gateway 对集群外暴露
 
-Gateway 代理 Service 为 `envoy-gateway-system/mcp-gateway`。按云平台配置 [EnvoyProxy 清单](airlock-k8s/mcp-servers/gateway/envoy-gateway.yaml)，使用内网 LoadBalancer 并通过 `loadBalancerSourceRanges` 或防火墙只允许 Airlock 的出口地址。部署或更新该清单后查询 Service 地址，将内部 DNS 指向它。若平台使用 NodePort，Airlock 上游 URL 还需带上对应端口。
+Gateway 代理 Service 为 `envoy-gateway-system/mcp-gateway`。按云平台配置 [EnvoyProxy 清单](kubernetes/mcp/gateway/envoy-gateway.yaml)，使用内网 LoadBalancer 并通过 `loadBalancerSourceRanges` 或防火墙只允许 Airlock 的出口地址。部署或更新该清单后查询 Service 地址，将内部 DNS 指向它。若平台使用 NodePort，Airlock 上游 URL 还需带上对应端口。
 
 ```bash
 kubectl -n envoy-gateway-system get svc mcp-gateway -o wide
@@ -48,4 +48,4 @@ kubectl -n envoy-gateway-system get svc mcp-gateway -o wide
 
 ## 容器型 MCP 与 Runner
 
-Helm 部署时在安装命令追加 `--set runner.enabled=true`。Chart 自动创建 Runner 身份和 token，给网关注入 Runner 地址；GitOps 可通过 `runner.existingSecret` 引用已有且含 `token` 键的 Secret。主机部署的 Runner 启用命令见 [主机部署](airlock-host/README.md#可选启用-runner)。
+Helm 部署时在安装命令追加 `--set runner.enabled=true`。Chart 自动创建 Runner 身份和 token，给网关注入 Runner 地址；GitOps 可通过 `runner.existingSecret` 引用已有且含 `token` 键的 Secret。主机部署的 Runner 启用命令见 [主机部署](host/README.md#可选启用-runner)。

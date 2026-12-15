@@ -4,16 +4,16 @@
 
 ## 一键安装
 
-在仓库根目录执行。脚本会按提示读取目标集群、镜像、命名空间、存储和 Grafana 凭据，安装 MCP Gateway、两个 MCP Server、Airlock 和 Airlock Runner，然后等待两个 Deployment 就绪并运行 `airlock check`。
+以下命令以仓库根目录为例。也可以从其他目录用脚本的绝对路径执行。脚本会按提示读取目标集群、镜像、命名空间、存储和 Grafana 凭据，安装 MCP Gateway、两个 MCP Server、Airlock 和 Airlock Runner，然后等待两个 Deployment 就绪并运行 `airlock check`。
 
 ```bash
-./deploy/airlock-k8s/install.sh
+./deploy/kubernetes/install.sh
 ```
 
 如需卸载，执行：
 
 ```bash
-./deploy/airlock-k8s/install.sh uninstall
+./deploy/kubernetes/install.sh uninstall
 ```
 
 卸载会移除 Airlock、Runner、MCP Server、MCP Gateway 和 Envoy Gateway。命名空间、CRD、内置 PostgreSQL PVC 和密码、运行时 Secret、Runner token 及 `$CERT_DIR` 都会保留，以便重装或由运维单独清理。
@@ -77,7 +77,7 @@ sslmode=verify-full&sslrootcert=/etc/airlock-trust/ca.crt
 AIRLOCK_DATA=external
 DATA_FLAGS=(--set postgresql.enabled=false --set redis.enabled=false)
 read -rp '数据库 PEM 信任包的绝对路径: ' DATA_CA
-deploy/airlock-k8s/pki/certs.sh database-ca "$DATA_CA"
+deploy/kubernetes/pki/certs.sh database-ca "$DATA_CA"
 read -rp 'Redis TLS 地址（主机名:端口）: ' REDIS_ADDRESS
 read -rsp 'PostgreSQL 完整 DSN: ' AIRLOCK_PLANS_DSN; printf '\n'
 read -rsp 'Redis 密码: ' AIRLOCK_REDIS_PASSWORD; printf '\n'
@@ -96,16 +96,16 @@ AIRLOCK_DATA=builtin
 DATA_FLAGS=(--set postgresql.enabled=true --set redis.enabled=true)
 ```
 
-Chart 自动配置连接地址和生成密码。证书在下一步签发。配置、备份和续期见 [PostgreSQL 与 Redis](../airlock-deps/README.md)。
+Chart 自动配置连接地址和生成密码。证书在下一步签发。配置、备份和续期见 [PostgreSQL 与 Redis](../deps/README.md)。
 
 ## 3. 安装 Gateway 和 MCP
 
-保持第一节的 Bash 会话。按提示输入 Grafana Viewer 服务账户令牌。命令安装 Envoy Gateway、签发 mTLS 证书、部署两个 MCP Server，并等待两条路由就绪。前置条件和实际握手测试见 [MCP 部署指南](mcp-servers/README.md)。
+保持第一节的 Bash 会话。按提示输入 Grafana Viewer 服务账户令牌。命令安装 Envoy Gateway、签发 mTLS 证书、部署两个 MCP Server，并等待两条路由就绪。前置条件和实际握手测试见 [MCP 部署指南](mcp/README.md)。
 
 ```bash
-deploy/airlock-k8s/mcp-servers/install.sh
+deploy/kubernetes/install.sh mcp-install
 if [[ "$AIRLOCK_DATA" == builtin ]]; then
-  deploy/airlock-k8s/pki/certs.sh data
+  deploy/kubernetes/pki/certs.sh data
 fi
 ```
 
@@ -205,4 +205,4 @@ read -rp '要回滚到的 Helm revision: ' AIRLOCK_REVISION
 helm rollback airlock "$AIRLOCK_REVISION" -n airlock --wait --timeout 10m
 ```
 
-将 stderr 的审计 JSONL 交给现有日志采集器持久化，配置访问权限和保留期。多副本的哈希链各自独立。证书维护见 [Gateway 指南](mcp-servers/gateway/README.md#4-证书维护)。
+将 stderr 的审计 JSONL 交给现有日志采集器持久化，配置访问权限和保留期。多副本的哈希链各自独立。证书维护见 [Gateway 指南](mcp/gateway/README.md#4-证书维护)。

@@ -1,5 +1,5 @@
 # Every MCP server is reached through the mcp Gateway with mTLS
-# (deploy/airlock-k8s/mcp-servers/gateway), using the tls defaults in airlock.yaml. Replace mcp.internal.example with
+# (deploy/kubernetes/mcp/gateway), using the tls defaults in airlock.yaml. Replace mcp.internal.example with
 # the value of MCP_GATEWAY_HOST; it must resolve to the Gateway address and
 # match the Gateway certificate's SAN.
 upstreams:

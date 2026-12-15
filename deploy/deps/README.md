@@ -4,7 +4,7 @@ Airlock 需要哪些依赖，取决于部署方式（见 [部署方式](../READM
 
 | 部署方式 | 持久数据（账户、审批计划、工具审核、审计） | 共享计数（限流、TOTP 防重放等） | 需要额外安装吗 |
 |---|---|---|---|
-| 集群外主机 + docker compose（[airlock-host](../airlock-host/README.md)） | SQLite 文件 | 进程内存 | **不需要**，单实例 |
+| 集群外主机 + docker compose（[主机部署](../host/README.md)） | SQLite 文件 | 进程内存 | **不需要**，单实例 |
 | Helm + Chart 内置数据库 | Chart 自带的 PostgreSQL | Chart 自带的 Redis | 打开 `postgresql.enabled` / `redis.enabled` |
 | Helm + 外部数据库 | 托管或已有的 PostgreSQL | 托管或已有的 Redis | 自行准备，见[第 2 节](#2-外部-postgresql-与-redis生产) |
 
@@ -27,7 +27,7 @@ Airlock 连接 PostgreSQL 用的 DSN（`sslmode=verify-full`）和两个密码�
 
 ### 安装与验收
 
-使用 [生产部署里的内置数据库分支](../airlock-k8s/README.md#内置数据库)。Chart 依据 release、命名空间与 `clusterDomain` 自动填充连接。自定义主配置时，启用内置 PostgreSQL 需引用 `${AIRLOCK_PLANS_DSN}` 和 `${AIRLOCK_POSTGRES_PASSWORD}`，Redis 使用 Chart 生成的服务名和 `${AIRLOCK_REDIS_PASSWORD}`。自定义集群 DNS 域需要同时设置 Chart 的 `clusterDomain` 和签发证书时的 `CLUSTER_DOMAIN`。
+使用 [生产部署里的内置数据库分支](../kubernetes/README.md#内置数据库)。Chart 依据 release、命名空间与 `clusterDomain` 自动填充连接。自定义主配置时，启用内置 PostgreSQL 需引用 `${AIRLOCK_PLANS_DSN}` 和 `${AIRLOCK_POSTGRES_PASSWORD}`，Redis 使用 Chart 生成的服务名和 `${AIRLOCK_REDIS_PASSWORD}`。自定义集群 DNS 域需要同时设置 Chart 的 `clusterDomain` 和签发证书时的 `CLUSTER_DOMAIN`。
 
 ```bash
 kubectl -n airlock get pods -l app.kubernetes.io/part-of=airlock
@@ -96,4 +96,4 @@ kubectl -n airlock rollout restart sts/airlock-postgresql deploy/airlock-redis
 - 开启 TLS 和密码（或 ACL 用户）。签发证书的 CA 同样放进 `ca.crt`；`storage.redis.caFile` 不写时沿用 `airlock.yaml` 顶层 `tls.caFile`，也就是这个 `ca.crt`。
 - 不需要持久化，见 [Redis 重启的影响](#redis-重启的影响)。
 
-连接参数和 Secret 按 [生产部署里的外部数据库分支](../airlock-k8s/README.md#外部数据库生产) 配置。开启默认拒绝出站的命名空间需放行到数据库地址的流量。
+连接参数和 Secret 按 [生产部署里的外部数据库分支](../kubernetes/README.md#外部数据库生产) 配置。开启默认拒绝出站的命名空间需放行到数据库地址的流量。
