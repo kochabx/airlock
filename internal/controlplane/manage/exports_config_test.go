@@ -125,6 +125,35 @@ func TestSeedKubernetesExamples(t *testing.T) {
 	if err != nil || len(ups) != 2 {
 		t.Fatalf("expected 2 upstreams (k8s, grafana), got %d (err=%v)", len(ups), err)
 	}
+	for _, rec := range ups {
+		u, err := manage.UnmarshalDynamicUpstream(rec.Upstream)
+		if err != nil {
+			t.Fatalf("UnmarshalDynamicUpstream(%s): %v", rec.Name, err)
+		}
+		if !u.AllowPrivateNetwork {
+			t.Fatalf("upstream %q: expected allowPrivateNetwork=true after seeding", rec.Name)
+		}
+	}
+	exported, err := svc.ExportYAML(ctx)
+	if err != nil {
+		t.Fatalf("ExportYAML: %v", err)
+	}
+	if _, err := svc.ImportYAML(ctx, exported, "replace", "admin"); err != nil {
+		t.Fatalf("ImportYAML(exported): %v", err)
+	}
+	upsAfter, err := upStore.List(ctx)
+	if err != nil || len(upsAfter) != 2 {
+		t.Fatalf("expected 2 upstreams after round-trip, got %d (err=%v)", len(upsAfter), err)
+	}
+	for _, rec := range upsAfter {
+		u, err := manage.UnmarshalDynamicUpstream(rec.Upstream)
+		if err != nil {
+			t.Fatalf("UnmarshalDynamicUpstream(%s) after round-trip: %v", rec.Name, err)
+		}
+		if !u.AllowPrivateNetwork {
+			t.Fatalf("upstream %q: allowPrivateNetwork lost during ExportYAML/ImportYAML round-trip", rec.Name)
+		}
+	}
 	ov := &manage.ExportsOverlay{Store: expStore}
 	cfg, _, err := ov.Apply(ctx, controlplane.Config{Environment: "production"}, true)
 	if err != nil {
@@ -172,5 +201,91 @@ func TestBatchPutTools(t *testing.T) {
 	}
 	if len(recs) != 2 {
 		t.Fatalf("expected 2 records, got %d", len(recs))
+	}
+}
+
+func TestSeedAllowsPrivateNetworkByDefault(t *testing.T) {
+	ctx := t.Context()
+	db, err := sqldb.OpenSQLite(ctx, filepath.Join(t.TempDir(), "seed-private.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	upStore, err := upstreams.Open(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expStore, err := exportstore.Open(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &manage.ExportsConfigService{
+		Store:     expStore,
+		Upstreams: upStore,
+	}
+
+	seedYAML := `
+upstreams:
+  petstore:
+    transport: openapi
+    endpoint: https://petstore.internal.svc/v1
+    openapi:
+      specData: |
+        openapi: "3.0.0"
+        info: {title: Pet, version: "1.0"}
+        paths:
+          /pets:
+            get:
+              operationId: listPets
+              responses:
+                "200": {description: ok}
+      operations:
+        - id: listPets
+          readOnly: true
+`
+	seedFile := filepath.Join(t.TempDir(), "seed.yaml")
+	if err := os.WriteFile(seedFile, []byte(seedYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SeedIfNeeded(ctx, seedFile); err != nil {
+		t.Fatalf("SeedIfNeeded: %v", err)
+	}
+
+	rec, err := upStore.Get(ctx, "petstore")
+	if err != nil {
+		t.Fatalf("Get(petstore): %v", err)
+	}
+	u, err := manage.UnmarshalDynamicUpstream(rec.Upstream)
+	if err != nil {
+		t.Fatalf("UnmarshalDynamicUpstream(petstore): %v", err)
+	}
+	if !u.AllowPrivateNetwork {
+		t.Fatal("expected SeedIfNeeded to set u.AllowPrivateNetwork=true")
+	}
+	if u.OpenAPI == nil || !u.OpenAPI.AllowPrivateNetwork {
+		t.Fatal("expected SeedIfNeeded to set u.OpenAPI.AllowPrivateNetwork=true")
+	}
+
+	// Direct ImportYAML without allowPrivateNetwork must leave it false.
+	importYAML := `
+upstreams:
+  external:
+    transport: http
+    endpoint: https://api.example.com/mcp
+`
+	if _, err := svc.ImportYAML(ctx, []byte(importYAML), "create-only", "admin"); err != nil {
+		t.Fatalf("ImportYAML: %v", err)
+	}
+	extRec, err := upStore.Get(ctx, "external")
+	if err != nil {
+		t.Fatalf("Get(external): %v", err)
+	}
+	extU, err := manage.UnmarshalDynamicUpstream(extRec.Upstream)
+	if err != nil {
+		t.Fatalf("UnmarshalDynamicUpstream(external): %v", err)
+	}
+	if extU.AllowPrivateNetwork {
+		t.Fatal("expected direct ImportYAML without allowPrivateNetwork to keep AllowPrivateNetwork=false")
 	}
 }

@@ -515,12 +515,14 @@ type Upstream struct {
 	MaxConcurrency     int             `json:"maxConcurrency" validate:"min=0,max=4096"`
 	SchemaCheckSeconds int             `json:"schemaCheckSeconds" validate:"min=-1,max=86400"`
 	MaxDownstreamBytes int64           `json:"maxDownstreamBytes" validate:"min=0"`
-	CircuitBreaker     *CircuitBreaker `json:"circuitBreaker"`
+	CircuitBreaker *CircuitBreaker `json:"circuitBreaker"`
+	// AllowPrivateNetwork permits loopback and private addresses for HTTP
+	// upstreams; link-local and cloud metadata addresses are always refused.
+	AllowPrivateNetwork bool `json:"allowPrivateNetwork,omitempty"`
 	// Runtime metadata injected by DB overlay (never set in YAML).
-	Source              string `json:"-"` // "yaml" | "db"
-	SecretVersion       int64  `json:"-"`
-	AllowPrivateNetwork bool   `json:"-"`
-	PinnedDigest        string `json:"-"`
+	Source        string `json:"-"` // "yaml" | "db"
+	SecretVersion int64  `json:"-"`
+	PinnedDigest  string `json:"-"`
 }
 
 // Runtime configures the decoupled airlock runner execution plane for

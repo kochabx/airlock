@@ -352,17 +352,21 @@ func (s *ExportsConfigService) Preview(ctx context.Context, kind brokercp.Export
 }
 
 type exportBundle struct {
-	Upstreams map[string]controlplane.Upstream `json:"upstreams,omitempty" yaml:"upstreams,omitempty"`
-	Tools     []controlplane.Tool              `json:"tools,omitempty" yaml:"tools,omitempty"`
-	Rules     []controlplane.Rule              `json:"rules,omitempty" yaml:"rules,omitempty"`
-	Resources []controlplane.Resource          `json:"resources,omitempty" yaml:"resources,omitempty"`
-	Prompts   []controlplane.Prompt            `json:"prompts,omitempty" yaml:"prompts,omitempty"`
+	Upstreams map[string]dynamicUpstreamEnvelope `json:"upstreams,omitempty" yaml:"upstreams,omitempty"`
+	Tools     []controlplane.Tool                `json:"tools,omitempty" yaml:"tools,omitempty"`
+	Rules     []controlplane.Rule                `json:"rules,omitempty" yaml:"rules,omitempty"`
+	Resources []controlplane.Resource            `json:"resources,omitempty" yaml:"resources,omitempty"`
+	Prompts   []controlplane.Prompt              `json:"prompts,omitempty" yaml:"prompts,omitempty"`
 }
 
 // ImportYAML decodes a YAML (supporting anchors/aliases) or JSON bundle and
 // persists upstreams, tools, rules, resources and prompts into the DB stores.
 // mode must be "create-only" or "replace".
 func (s *ExportsConfigService) ImportYAML(ctx context.Context, raw []byte, mode, actor string) (int, error) {
+	return s.importYAML(ctx, raw, mode, actor, false)
+}
+
+func (s *ExportsConfigService) importYAML(ctx context.Context, raw []byte, mode, actor string, allowPrivateByDefault bool) (int, error) {
 	if err := s.checkStore(); err != nil {
 		return 0, err
 	}
@@ -378,8 +382,15 @@ func (s *ExportsConfigService) ImportYAML(ctx context.Context, raw []byte, mode,
 	}
 	applied := 0
 	if s.Upstreams != nil && len(bundle.Upstreams) > 0 {
-		for name, u := range bundle.Upstreams {
-			spec, err := json.Marshal(u)
+		for name, env := range bundle.Upstreams {
+			u := env.toUpstream()
+			if allowPrivateByDefault {
+				u.AllowPrivateNetwork = true
+				if u.OpenAPI != nil {
+					u.OpenAPI.AllowPrivateNetwork = true
+				}
+			}
+			spec, err := MarshalDynamicUpstream(u)
 			if err != nil {
 				return applied, err
 			}
@@ -516,10 +527,10 @@ func (s *ExportsConfigService) ExportYAML(ctx context.Context) ([]byte, error) {
 			return nil, err
 		}
 		if len(ups) > 0 {
-			bundle.Upstreams = make(map[string]controlplane.Upstream, len(ups))
+			bundle.Upstreams = make(map[string]dynamicUpstreamEnvelope, len(ups))
 			for _, rec := range ups {
 				if u, err := UnmarshalDynamicUpstream(rec.Upstream); err == nil {
-					bundle.Upstreams[rec.Name] = u
+					bundle.Upstreams[rec.Name] = toDynamicUpstreamEnvelope(u)
 				}
 			}
 		}
@@ -581,7 +592,7 @@ func (s *ExportsConfigService) SeedIfNeeded(ctx context.Context, seedPath string
 	if err != nil {
 		return fmt.Errorf("read seed file %q: %w", seedPath, err)
 	}
-	if _, err := s.ImportYAML(ctx, raw, "create-only", "bootstrap"); err != nil {
+	if _, err := s.importYAML(ctx, raw, "create-only", "bootstrap", true); err != nil {
 		return fmt.Errorf("seed file %q: %w", seedPath, err)
 	}
 	_, err = s.Store.SetMetaOnce(ctx, bootstrapSeedMetaKey, "true")
