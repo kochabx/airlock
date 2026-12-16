@@ -241,6 +241,7 @@ export interface UpstreamContainerConfig {
 	image: string;
 	args?: string[];
 	network?: "none" | "isolated" | "host";
+	egressAllow?: string[];
 	memoryMb?: number;
 	cpus?: number;
 	pidsLimit?: number;

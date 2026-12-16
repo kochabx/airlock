@@ -31,6 +31,7 @@ export interface UpstreamDraft {
 	image: string;
 	argsText: string;
 	network: "none" | "isolated" | "host";
+	egressAllowText: string;
 	memoryMb: number;
 	cpus: number;
 	pidsLimit: number;
@@ -54,6 +55,7 @@ export function emptyDraft(): UpstreamDraft {
 		image: "",
 		argsText: "",
 		network: "none",
+		egressAllowText: "",
 		memoryMb: 512,
 		cpus: 1,
 		pidsLimit: 128,
@@ -79,6 +81,7 @@ export function draftFromRecord(rec: DynamicUpstream): UpstreamDraft {
 		image: u.container?.image ?? "",
 		argsText: (u.container?.args ?? []).join(" "),
 		network: u.container?.network ?? "none",
+		egressAllowText: (u.container?.egressAllow ?? []).join("\n"),
 		memoryMb: u.container?.memoryMb || 512,
 		cpus: u.container?.cpus || 1,
 		pidsLimit: u.container?.pidsLimit || 128,
@@ -127,6 +130,13 @@ export function parseKVLines(text: string): Record<string, string> {
 	return out;
 }
 
+export function parseLines(text: string): string[] {
+	return text
+		.split(/\r?\n/)
+		.map((s) => s.trim())
+		.filter((s) => s.length > 0 && !s.startsWith("#"));
+}
+
 export function formatKVLines(kv?: Record<string, string>): string {
 	if (!kv) return "";
 	return Object.entries(kv)
@@ -140,10 +150,13 @@ export function buildUpstreamConfig(d: UpstreamDraft): UpstreamConfig {
 		transport: d.transport,
 	};
 	if (d.transport === "stdio") {
+		const egressAllow =
+			d.network === "isolated" ? parseLines(d.egressAllowText) : [];
 		base.container = {
 			image: d.image.trim(),
 			args: parseArgsLine(d.argsText),
 			network: d.network,
+			...(egressAllow.length > 0 ? { egressAllow } : {}),
 			memoryMb: d.memoryMb,
 			cpus: d.cpus,
 			pidsLimit: d.pidsLimit,

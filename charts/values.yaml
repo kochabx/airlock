@@ -184,7 +184,7 @@ runner:
   # Target namespace for MCP workloads; empty uses the release namespace.
   namespace: ''
   runtimeClassName: ''
-  allowHostNetwork: false
+  allowHostNetwork: true
   resources:
     requests:
       cpu: 50m

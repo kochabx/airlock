@@ -535,7 +535,8 @@ type Runtime struct {
 type Container struct {
 	Image     string            `json:"image" validate:"required,max=512"`
 	Args      []string          `json:"args" validate:"max=64,dive,max=1024"`
-	Network   string            `json:"network" validate:"omitempty,oneof=none isolated host"`
+	Network     string            `json:"network" validate:"omitempty,oneof=none isolated host"`
+	EgressAllow []string          `json:"egressAllow,omitempty" validate:"max=32,dive,max=64"`
 	MemoryMB  int               `json:"memoryMb" validate:"min=0,max=8192"`
 	CPUs      float64           `json:"cpus" validate:"min=0,max=16"`
 	PidsLimit int               `json:"pidsLimit" validate:"min=0,max=4096"`

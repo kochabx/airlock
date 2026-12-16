@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-playground/validator/v10"
 	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
 )
 
@@ -444,6 +445,16 @@ func checkUpstream(base, name string, source *Upstream, defaults *TLS) error {
 			}
 			if !validSecretRef(ref) {
 				return fmt.Errorf("upstream %q: invalid container secretEnv reference %q", name, ref)
+			}
+		}
+		if len(c.EgressAllow) > 0 {
+			if c.Network != "isolated" {
+				return fmt.Errorf("upstream %q: container.egressAllow is only supported when network is isolated", name)
+			}
+			for _, entry := range c.EgressAllow {
+				if _, err := brokercp.ParseEgressRule(entry); err != nil {
+					return fmt.Errorf("upstream %q: container.egressAllow %w", name, err)
+				}
 			}
 		}
 		return nil

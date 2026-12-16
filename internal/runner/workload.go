@@ -36,6 +36,19 @@ func validateWorkloads(workloads []controlplane.RunnerWorkload, allowHostNetwork
 		if w.Network == "host" && !allowHostNetwork {
 			return fmt.Errorf("workload %q: network=host is disabled by runner policy", w.Name)
 		}
+		if len(w.EgressAllow) > 0 {
+			if w.Network != "isolated" {
+				return fmt.Errorf("workload %q: egressAllow is only supported when network=isolated", w.Name)
+			}
+			if len(w.EgressAllow) > 32 {
+				return fmt.Errorf("workload %q: too many egressAllow entries (%d > 32)", w.Name, len(w.EgressAllow))
+			}
+			for _, raw := range w.EgressAllow {
+				if _, err := controlplane.ParseEgressRule(raw); err != nil {
+					return fmt.Errorf("workload %q: %w", w.Name, err)
+				}
+			}
+		}
 	}
 	return nil
 }

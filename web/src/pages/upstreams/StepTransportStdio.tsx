@@ -18,10 +18,10 @@ export function StepTransportStdio({
 }) {
 	const networkOptions = [
 		{ value: "none", label: "none（无网络，推荐）" },
-		...(caps?.isolatedNetwork
+		...(caps?.isolatedNetwork !== false
 			? [{ value: "isolated", label: "isolated（隔离网络）" }]
 			: []),
-		...(caps?.allowHostNetwork
+		...(caps?.allowHostNetwork !== false
 			? [{ value: "host", label: "host（宿主机网络）" }]
 			: []),
 	];
@@ -98,6 +98,33 @@ export function StepTransportStdio({
 						/>
 					</label>
 				</div>
+				{draft.network === "isolated" && (
+					<label className="field" style={{ marginTop: 12 }}>
+						私网出站白名单（每行一条，可选）
+						<textarea
+							rows={3}
+							className="mono"
+							placeholder={"10.10.1.20:27017\n10.10.2.0/24:27017"}
+							value={draft.egressAllowText}
+							onChange={(e) => set("egressAllowText", e.target.value)}
+						/>
+						<span className="dim">
+							isolated 模式默认允许公网并封锁全部私网段（10/8、172.16/12、192.168/16、100.64/10、169.254/16）；在此填写需放行的内网 IP 或 CIDR（可附带 :端口），仅 Kubernetes 执行器生效。
+						</span>
+						{caps?.runnerDriver && caps.runnerDriver !== "kubernetes" && (
+							<span className="dim">
+								当前执行器为 {caps.runnerDriver}，egressAllow 仅在 Kubernetes 执行器上生效。
+							</span>
+						)}
+					</label>
+				)}
+				{draft.network === "host" && (
+					<div className="callout warn" style={{ marginTop: 12 }}>
+						<p>
+							host 模式将共享宿主机网络命名空间且不限制出站；同一节点运行多个 host 模式的 Stdio 上游可能冲突 :8080 端口。访问内网服务建议优先使用 isolated 模式配合私网出站白名单。
+						</p>
+					</div>
+				)}
 			</details>
 			<div className="subcard">
 				<div className="card-head">

@@ -71,6 +71,9 @@ func HashWorkloadSpec(w brokercp.RunnerWorkload) string {
 	for _, a := range w.Args {
 		_, _ = fmt.Fprintf(h, "arg:%s\n", a)
 	}
+	for _, e := range w.EgressAllow {
+		_, _ = fmt.Fprintf(h, "egress:%s\n", e)
+	}
 	for _, k := range slices.Sorted(maps.Keys(w.Env)) {
 		_, _ = fmt.Fprintf(h, "env:%s=%s\n", k, w.Env[k])
 	}

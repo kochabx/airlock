@@ -1102,6 +1102,7 @@ components:
         image: {type: string, maxLength: 512}
         args: {type: array, items: {type: string}}
         network: {type: string, enum: ["", none, isolated, host]}
+        egressAllow: {type: array, maxItems: 32, items: {type: string, maxLength: 64}}
         memoryMb: {type: integer, minimum: 0, maximum: 8192}
         cpus: {type: number, minimum: 0, maximum: 16}
         pidsLimit: {type: integer, minimum: 0}

@@ -202,6 +202,7 @@ func BuildRunnerWorkloads(
 			PinnedDigest: u.PinnedDigest,
 			Args:         u.Container.Args,
 			Network:      u.Container.Network,
+			EgressAllow:  slices.Clone(u.Container.EgressAllow),
 			MemoryMB:     u.Container.MemoryMB,
 			CPUs:         u.Container.CPUs,
 			PidsLimit:    u.Container.PidsLimit,

@@ -2,6 +2,11 @@ package controlplane
 
 import (
 	"context"
+	"fmt"
+	"net"
+	"net/netip"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -13,6 +18,7 @@ type RunnerWorkload struct {
 	PinnedDigest string            `json:"pinnedDigest,omitempty"`
 	Args         []string          `json:"args,omitempty"`
 	Network      string            `json:"network,omitempty"` // none (default) | isolated | host
+	EgressAllow  []string          `json:"egressAllow,omitempty"`
 	MemoryMB     int               `json:"memoryMb,omitempty"`
 	CPUs         float64           `json:"cpus,omitempty"`
 	PidsLimit    int               `json:"pidsLimit,omitempty"`
@@ -20,6 +26,76 @@ type RunnerWorkload struct {
 	Path         string            `json:"path,omitempty"` // HTTP path when Port > 0 (default "/mcp")
 	Env          map[string]string `json:"env,omitempty"`
 	SpecHash     string            `json:"specHash"`
+}
+
+// EgressRule represents a parsed IPv4 CIDR and optional TCP port for isolated network allowlisting.
+type EgressRule struct {
+	CIDR string
+	Port int
+}
+
+var linkLocalPrefix = netip.MustParsePrefix("169.254.0.0/16")
+
+// ParseEgressRule validates and normalizes an egress allowlist entry (IP, CIDR, IP:port, or CIDR:port).
+func ParseEgressRule(raw string) (EgressRule, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return EgressRule{}, fmt.Errorf("empty egress rule")
+	}
+
+	var hostPart, portStr string
+	if slash := strings.IndexByte(s, '/'); slash >= 0 {
+		if colon := strings.IndexByte(s[slash:], ':'); colon >= 0 {
+			hostPart = s[:slash+colon]
+			portStr = s[slash+colon+1:]
+		} else {
+			hostPart = s
+		}
+	} else if h, p, err := net.SplitHostPort(s); err == nil {
+		hostPart = h
+		portStr = p
+	} else {
+		hostPart = s
+	}
+
+	var port int
+	if portStr != "" {
+		p, err := strconv.Atoi(portStr)
+		if err != nil || p < 1 || p > 65535 {
+			return EgressRule{}, fmt.Errorf("invalid egress port %q in %q", portStr, raw)
+		}
+		port = p
+	}
+
+	var prefix netip.Prefix
+	if strings.Contains(hostPart, "/") {
+		p, err := netip.ParsePrefix(hostPart)
+		if err != nil {
+			return EgressRule{}, fmt.Errorf("invalid egress CIDR %q: %w", raw, err)
+		}
+		prefix = p
+	} else {
+		addr, err := netip.ParseAddr(hostPart)
+		if err != nil {
+			return EgressRule{}, fmt.Errorf("invalid egress IP %q: %w", raw, err)
+		}
+		prefix = netip.PrefixFrom(addr, addr.BitLen())
+	}
+
+	if !prefix.Addr().Is4() {
+		return EgressRule{}, fmt.Errorf("only IPv4 egress rules are supported: %q", raw)
+	}
+	if prefix.Bits() == 0 {
+		return EgressRule{}, fmt.Errorf("egress rule %q is too broad", raw)
+	}
+	if prefix.Overlaps(linkLocalPrefix) {
+		return EgressRule{}, fmt.Errorf("egress rule %q overlaps reserved link-local range 169.254.0.0/16", raw)
+	}
+
+	return EgressRule{
+		CIDR: prefix.Masked().String(),
+		Port: port,
+	}, nil
 }
 
 // RunnerImageMeta holds immutable OCI image metadata resolved by a runner.

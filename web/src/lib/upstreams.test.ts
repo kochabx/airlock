@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import {
 	buildUpstreamConfig,
+	draftFromRecord,
 	emptyDraft,
 	formatKVLines,
 	parseArgsLine,
@@ -43,4 +44,37 @@ test("buildUpstreamConfig builds containerized stdio config", () => {
 		GITHUB_TOKEN: "store:github#token",
 		DATABASE_URI: "env:PG_STDIO_TEST_DSN",
 	});
+});
+
+test("buildUpstreamConfig includes egressAllow only when network is isolated and round-trips", () => {
+	const d = emptyDraft();
+	d.name = "mongo";
+	d.image = "mongodb/mongodb-mcp-server:latest";
+	d.network = "isolated";
+	d.egressAllowText = "# primary\n10.10.1.20:27017\n\n10.10.2.0/24:27017\n";
+
+	const isolatedCfg = buildUpstreamConfig(d);
+	expect(isolatedCfg.container?.egressAllow).toEqual([
+		"10.10.1.20:27017",
+		"10.10.2.0/24:27017",
+	]);
+
+	d.network = "none";
+	const noneCfg = buildUpstreamConfig(d);
+	expect(noneCfg.container?.egressAllow).toBeUndefined();
+
+	const roundTripped = draftFromRecord({
+		name: "mongo",
+		enabled: true,
+		version: 1,
+		upstream: isolatedCfg,
+		rules: [],
+		hasSecret: false,
+		secretVersion: 0,
+		createdBy: "admin",
+		updatedBy: "admin",
+		createdAt: "2026-12-16T00:00:00Z",
+		updatedAt: "2026-12-16T00:00:00Z",
+	});
+	expect(roundTripped.egressAllowText).toBe("10.10.1.20:27017\n10.10.2.0/24:27017");
 });

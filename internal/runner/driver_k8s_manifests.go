@@ -208,11 +208,28 @@ func (k *k8sDriver) buildNetworkPolicyManifest(w controlplane.RunnerWorkload, re
 					{
 						"ipBlock": map[string]any{
 							"cidr":   "0.0.0.0/0",
-							"except": []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"},
+							"except": []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10"},
 						},
 					},
 				},
 			},
+		}
+		for _, raw := range w.EgressAllow {
+			rule, err := controlplane.ParseEgressRule(raw)
+			if err != nil {
+				continue
+			}
+			entry := map[string]any{
+				"to": []map[string]any{
+					{"ipBlock": map[string]any{"cidr": rule.CIDR}},
+				},
+			}
+			if rule.Port > 0 {
+				entry["ports"] = []map[string]any{
+					{"protocol": "TCP", "port": rule.Port},
+				}
+			}
+			egress = append(egress, entry)
 		}
 	default:
 		egress = []map[string]any{}

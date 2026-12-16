@@ -190,3 +190,53 @@ func TestResolveOCIImageFollowsBlobRedirect(t *testing.T) {
 		t.Fatalf("User = %q, want 1000", meta.User)
 	}
 }
+
+func TestBuildNetworkPolicyIsolatedEgressAllow(t *testing.T) {
+	k := &k8sDriver{namespace: "airlock", runnerNamespace: "airlock"}
+	w := controlplane.RunnerWorkload{
+		Name:        "mongo",
+		Image:       "mongodb/mongodb-mcp-server:latest",
+		Network:     "isolated",
+		EgressAllow: []string{"10.10.1.20:27017", "10.10.2.0/24"},
+	}
+	np := k.buildNetworkPolicyManifest(w, "airlock-mcp-mongo", 8080, map[string]string{"app": "airlock"})
+	spec := np["spec"].(map[string]any)
+	egress := spec["egress"].([]map[string]any)
+	if len(egress) != 4 {
+		t.Fatalf("expected 4 egress rules (DNS, public, 2 allowlist), got %d", len(egress))
+	}
+
+	// Verify 100.64.0.0/10 is included in the default except list.
+	publicRule := egress[1]["to"].([]map[string]any)[0]["ipBlock"].(map[string]any)
+	except := publicRule["except"].([]string)
+	hasCGNAT := false
+	for _, c := range except {
+		if c == "100.64.0.0/10" {
+			hasCGNAT = true
+		}
+	}
+	if !hasCGNAT {
+		t.Fatalf("expected 100.64.0.0/10 in except list, got %v", except)
+	}
+
+	// Verify 10.10.1.20:27017 rule.
+	r1 := egress[2]
+	r1CIDR := r1["to"].([]map[string]any)[0]["ipBlock"].(map[string]any)["cidr"].(string)
+	if r1CIDR != "10.10.1.20/32" {
+		t.Fatalf("rule 1 cidr = %q, want 10.10.1.20/32", r1CIDR)
+	}
+	r1Ports := r1["ports"].([]map[string]any)
+	if len(r1Ports) != 1 || r1Ports[0]["protocol"] != "TCP" || r1Ports[0]["port"] != 27017 {
+		t.Fatalf("rule 1 ports = %v, want TCP 27017", r1Ports)
+	}
+
+	// Verify 10.10.2.0/24 rule (no port restriction).
+	r2 := egress[3]
+	r2CIDR := r2["to"].([]map[string]any)[0]["ipBlock"].(map[string]any)["cidr"].(string)
+	if r2CIDR != "10.10.2.0/24" {
+		t.Fatalf("rule 2 cidr = %q, want 10.10.2.0/24", r2CIDR)
+	}
+	if _, hasPorts := r2["ports"]; hasPorts {
+		t.Fatalf("rule 2 should not set ports, got %v", r2["ports"])
+	}
+}
