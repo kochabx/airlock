@@ -284,14 +284,18 @@ type GroupGrant struct {
 // TLS is the client TLS Airlock uses towards https MCP servers. Every https
 // upstream that sets none of caFile/certFile/keyFile takes these: caFile
 // verifies the server, certFile/keyFile present a client certificate (mTLS).
-// Omitted, https upstreams use the system roots and no client certificate;
-// http and stdio upstreams are unaffected. caFile is also the default CA of
-// storage.redis with tls: true. Airlock itself listens in
-// plaintext: a reverse proxy (Caddy, an Ingress) terminates HTTPS.
+// On top-level tls, hosts optionally restricts which HTTPS upstream hostnames
+// inherit this block (exact match or leading "*.suffix", case-insensitive;
+// empty means all HTTPS upstreams). Omitted, https upstreams use the system
+// roots and no client certificate; http and stdio upstreams are unaffected.
+// caFile is also the default CA of storage.redis with tls: true. Airlock
+// itself listens in plaintext: a reverse proxy (Caddy, an Ingress) terminates
+// HTTPS.
 type TLS struct {
-	CAFile   string `json:"caFile"`
-	CertFile string `json:"certFile" validate:"required_with=KeyFile"`
-	KeyFile  string `json:"keyFile" validate:"required_with=CertFile"`
+	CAFile   string   `json:"caFile"`
+	CertFile string   `json:"certFile" validate:"required_with=KeyFile"`
+	KeyFile  string   `json:"keyFile" validate:"required_with=CertFile"`
+	Hosts    []string `json:"hosts,omitempty" validate:"max=64,dive,required,max=253"`
 }
 
 // Policy configures layered OPA policy sources beyond the embedded platform layers.

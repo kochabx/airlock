@@ -23,7 +23,7 @@ import (
 // step covers one section; the first failure is returned.
 func checkConfig(cfg *Config) error {
 	for _, step := range []func(*Config) error{
-		checkAudit, checkPlugins, checkRuntime, checkUpstreams, checkRules, checkAccounts,
+		checkAudit, checkPlugins, checkRuntime, checkDefaultTLS, checkUpstreams, checkRules, checkAccounts,
 		checkListeners, checkStdio, checkRoles, checkOIDC, checkAgent, checkApproval, checkSecrets, checkStorage, checkAuthorizationServer,
 		checkA2A, checkLLM,
 	} {
@@ -75,6 +75,78 @@ func checkPlugins(cfg *Config) error {
 		return errors.New("plugins.requireSignature needs plugins.publicKeyFile")
 	}
 	return nil
+}
+
+func checkDefaultTLS(cfg *Config) error {
+	if cfg.TLS == nil {
+		return nil
+	}
+	for i, raw := range cfg.TLS.Hosts {
+		p := normalizeTLSHostPattern(raw)
+		if p == "" || strings.ContainsAny(p, " \t\r\n/:") {
+			return fmt.Errorf("tls.hosts[%d] %q must be a hostname or *.domain pattern", i, raw)
+		}
+		if strings.Contains(p, "*") {
+			if !strings.HasPrefix(p, "*.") || len(p) <= 2 || strings.Contains(p[2:], "*") {
+				return fmt.Errorf("tls.hosts[%d] %q must be a hostname or *.domain pattern", i, raw)
+			}
+		}
+		cfg.TLS.Hosts[i] = p
+	}
+	return nil
+}
+
+func normalizeTLSHostPattern(s string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s)), ".")
+}
+
+func matchTLSHost(host string, patterns []string) bool {
+	if len(patterns) == 0 {
+		return true
+	}
+	h := normalizeTLSHostPattern(host)
+	if h == "" {
+		return false
+	}
+	for _, raw := range patterns {
+		p := normalizeTLSHostPattern(raw)
+		if p == "" {
+			continue
+		}
+		if strings.HasPrefix(p, "*.") {
+			suffix := p[1:] // ".domain"
+			if len(h) > len(suffix) && strings.HasSuffix(h, suffix) {
+				return true
+			}
+			continue
+		}
+		if h == p {
+			return true
+		}
+	}
+	return false
+}
+
+// ApplyDefaultTLS copies defaults onto u when u is a non-stdio HTTPS upstream
+// without its own TLS files and its endpoint host matches defaults.Hosts.
+func ApplyDefaultTLS(u *Upstream, defaults *TLS) {
+	if u == nil || defaults == nil || u.Transport == broker.TransportStdio {
+		return
+	}
+	if u.TLS != nil && (u.TLS.CAFile != "" || u.TLS.CertFile != "" || u.TLS.KeyFile != "") {
+		return
+	}
+	if defaults.CAFile == "" && defaults.CertFile == "" && defaults.KeyFile == "" {
+		return
+	}
+	ep, err := url.Parse(u.Endpoint)
+	if err != nil || ep.Scheme != "https" {
+		return
+	}
+	if !matchTLSHost(ep.Hostname(), defaults.Hosts) {
+		return
+	}
+	u.TLS = &TLS{CAFile: defaults.CAFile, CertFile: defaults.CertFile, KeyFile: defaults.KeyFile}
 }
 
 // checkUpstreams validates every upstream and resolves its file paths.
@@ -472,11 +544,7 @@ func checkUpstream(base, name string, source *Upstream, defaults *TLS) error {
 	if endpoint.Hostname() == "" || (endpoint.Scheme != "https" && !plainAllowed) {
 		return fmt.Errorf("invalid endpoint for upstream %q", name)
 	}
-	// The shared defaults apply as a whole, so an upstream's own CA is never
-	// combined with another server's client certificate.
-	if defaults != nil && endpoint.Scheme == "https" && !hasTLS {
-		source.TLS = &TLS{CAFile: defaults.CAFile, CertFile: defaults.CertFile, KeyFile: defaults.KeyFile}
-	}
+	ApplyDefaultTLS(source, defaults)
 	reserved := source.Header == "Host" || source.Header == "Cookie"
 	if source.Header != "" && (!credential || http.CanonicalHeaderKey(source.Header) != source.Header || reserved) {
 		return fmt.Errorf("invalid auth header for upstream %q", name)
@@ -509,7 +577,7 @@ func ValidateDynamicUpstream(cfg Config, name string, u *Upstream, rules []Rule)
 	if u.Transport == broker.TransportOpenAPI && (u.OpenAPI == nil || len(u.OpenAPI.SpecData) == 0) {
 		return errors.New("openapi spec content is required")
 	}
-	if err := checkUpstream("", name, u, cfg.TLS); err != nil {
+	if err := checkUpstream("", name, u, nil); err != nil {
 		return err
 	}
 	tmp := Config{
@@ -554,6 +622,9 @@ func Loopback(host string) bool {
 func checkTLSPaths(base, label string, t *TLS) error {
 	if t == nil {
 		return nil
+	}
+	if len(t.Hosts) > 0 {
+		return fmt.Errorf("%s: hosts is only supported on top-level tls", label)
 	}
 	if (t.CertFile == "") != (t.KeyFile == "") {
 		return fmt.Errorf("%s: certFile and keyFile must be set together", label)

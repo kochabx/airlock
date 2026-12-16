@@ -595,3 +595,96 @@ func TestAuthorizationServerSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultTLSHostScopingAndValidation(t *testing.T) {
+	defaults := &TLS{
+		CAFile:   "/etc/airlock/ca.crt",
+		CertFile: "/etc/airlock/tls.crt",
+		KeyFile:  "/etc/airlock/tls.key",
+	}
+	for name, tc := range map[string]struct {
+		hosts    []string
+		endpoint string
+		wantTLS  bool
+	}{
+		"empty hosts matches any https":       {nil, "https://api.example.com/mcp", true},
+		"exact host matches":                  {[]string{"mcp.internal.example"}, "https://mcp.internal.example:8443/mcp", true},
+		"case and trailing dot normalized":    {[]string{"MCP.Internal.Example."}, "https://mcp.internal.example./mcp", true},
+		"wildcard matches subdomain":          {[]string{"*.svc.cluster.local"}, "https://mcp.mcp-gateway.svc.cluster.local/k8s/mcp", true},
+		"wildcard does not match bare suffix": {[]string{"*.svc.cluster.local"}, "https://svc.cluster.local/mcp", false},
+		"non-matching public host skipped":    {[]string{"*.svc.cluster.local"}, "https://api.example.com/mcp", false},
+		"plain http skipped":                  {nil, "http://mcp.internal.example/mcp", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := *defaults
+			d.Hosts = tc.hosts
+			u := Upstream{Transport: "http", Endpoint: tc.endpoint}
+			ApplyDefaultTLS(&u, &d)
+			if (u.TLS != nil) != tc.wantTLS {
+				t.Fatalf("ApplyDefaultTLS(%q, hosts=%v): got TLS=%+v, wantTLS=%v", tc.endpoint, tc.hosts, u.TLS, tc.wantTLS)
+			}
+		})
+	}
+
+	// Validation: valid top-level tls.hosts vs invalid patterns vs non-top-level hosts.
+	for name, tc := range map[string]struct {
+		extra string
+		ok    bool
+	}{
+		"valid top-level hosts": {
+			"tls:\n  caFile: ca.pem\n  hosts: ['mcp.internal.example', '*.svc.cluster.local']\n",
+			true,
+		},
+		"rejects scheme in tls.hosts": {
+			"tls:\n  caFile: ca.pem\n  hosts: ['https://mcp.internal.example']\n",
+			false,
+		},
+		"rejects port in tls.hosts": {
+			"tls:\n  caFile: ca.pem\n  hosts: ['mcp.internal.example:8443']\n",
+			false,
+		},
+		"rejects bare star in tls.hosts": {
+			"tls:\n  caFile: ca.pem\n  hosts: ['*']\n",
+			false,
+		},
+		"rejects mid-label wildcard": {
+			"tls:\n  caFile: ca.pem\n  hosts: ['mcp.*.cluster.local']\n",
+			false,
+		},
+		"rejects hosts on upstream tls": {
+			"upstreams:\n  k8s:\n    transport: http\n    endpoint: https://k8s.example/mcp\n    tls:\n      caFile: ca.pem\n      hosts: ['k8s.example']\n",
+			false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{
+				"airlock.yaml":   mainFile + tc.extra,
+				"upstreams.yaml": upstreamsFile,
+				"exports.yaml":   exportsFile,
+			})
+			if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != tc.ok {
+				t.Errorf("%s: err = %v (want ok=%v)", name, err, tc.ok)
+			}
+		})
+	}
+}
+
+func TestValidateDynamicUpstreamDoesNotMutateTLS(t *testing.T) {
+	cfg := Config{
+		TLS: &TLS{
+			CAFile:   "/etc/airlock-trust/ca.crt",
+			CertFile: "/etc/airlock-client/tls.crt",
+			KeyFile:  "/etc/airlock-client/tls.key",
+		},
+	}
+	u := Upstream{
+		Transport: "http",
+		Endpoint:  "https://mcp.mcp-gateway.svc.cluster.local/k8s/mcp",
+	}
+	if err := ValidateDynamicUpstream(cfg, "k8s", &u, nil); err != nil {
+		t.Fatalf("ValidateDynamicUpstream: %v", err)
+	}
+	if u.TLS != nil {
+		t.Fatalf("ValidateDynamicUpstream must not persist host cfg.TLS into upstream, got %+v", u.TLS)
+	}
+}

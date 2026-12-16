@@ -289,3 +289,103 @@ upstreams:
 		t.Fatal("expected direct ImportYAML without allowPrivateNetwork to keep AllowPrivateNetwork=false")
 	}
 }
+
+func TestUpstreamsOverlayInheritsDefaultTLS(t *testing.T) {
+	ctx := t.Context()
+	db, err := sqldb.OpenSQLite(ctx, filepath.Join(t.TempDir(), "overlay-tls.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	upStore, err := upstreams.Open(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expStore, err := exportstore.Open(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &manage.ExportsConfigService{
+		Store:     expStore,
+		Upstreams: upStore,
+	}
+
+	seedPath := filepath.Join("..", "..", "..", "examples", "kubernetes", "seed.yaml")
+	if err := svc.SeedIfNeeded(ctx, seedPath); err != nil {
+		t.Fatalf("SeedIfNeeded: %v", err)
+	}
+	extraYAML := `
+upstreams:
+  plain-http:
+    transport: http
+    endpoint: http://plain.internal.svc/mcp
+  public-https:
+    transport: http
+    endpoint: https://api.example.com/mcp
+  local-stdio:
+    transport: stdio
+    container:
+      image: ghcr.io/example/mcp:latest
+`
+	if _, err := svc.ImportYAML(ctx, []byte(extraYAML), "create-only", "admin"); err != nil {
+		t.Fatalf("ImportYAML(extra): %v", err)
+	}
+	stdioRec, err := upStore.Get(ctx, "local-stdio")
+	if err != nil {
+		t.Fatalf("Get(local-stdio): %v", err)
+	}
+	if err := upStore.ResolveDigest(ctx, stdioRec, "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"); err != nil {
+		t.Fatalf("ResolveDigest(local-stdio): %v", err)
+	}
+
+	baseCfg := controlplane.Config{
+		TLS: &controlplane.TLS{
+			CAFile:   "/etc/airlock-trust/ca.crt",
+			CertFile: "/etc/airlock-client/tls.crt",
+			KeyFile:  "/etc/airlock-client/tls.key",
+		},
+	}
+	ov := &manage.UpstreamsOverlay{Store: upStore}
+	cfg, _, err := ov.Apply(ctx, baseCfg, false)
+	if err != nil {
+		t.Fatalf("UpstreamsOverlay.Apply: %v", err)
+	}
+
+	for _, name := range []string{"k8s", "grafana"} {
+		u, ok := cfg.Upstreams[name]
+		if !ok {
+			t.Fatalf("missing upstream %q", name)
+		}
+		if u.TLS == nil || u.TLS.CAFile != baseCfg.TLS.CAFile || u.TLS.CertFile != baseCfg.TLS.CertFile || u.TLS.KeyFile != baseCfg.TLS.KeyFile {
+			t.Fatalf("upstream %q did not inherit default TLS: %+v", name, u.TLS)
+		}
+	}
+	if u := cfg.Upstreams["plain-http"]; u.TLS != nil {
+		t.Fatalf("plain-http upstream should not inherit TLS, got %+v", u.TLS)
+	}
+	if u := cfg.Upstreams["local-stdio"]; u.TLS != nil {
+		t.Fatalf("stdio upstream should not inherit TLS, got %+v", u.TLS)
+	}
+	if u := cfg.Upstreams["public-https"]; u.TLS == nil {
+		t.Fatal("public-https should inherit default TLS when Hosts is empty")
+	}
+
+	// With Hosts scoped to internal endpoints, public-https must not receive default TLS.
+	scopedCfg := baseCfg
+	scopedTLS := *baseCfg.TLS
+	scopedTLS.Hosts = []string{"mcp.internal.example", "*.svc.cluster.local"}
+	scopedCfg.TLS = &scopedTLS
+	scopedOut, _, err := ov.Apply(ctx, scopedCfg, false)
+	if err != nil {
+		t.Fatalf("UpstreamsOverlay.Apply(scoped): %v", err)
+	}
+	for _, name := range []string{"k8s", "grafana"} {
+		if u := scopedOut.Upstreams[name]; u.TLS == nil || u.TLS.CertFile != baseCfg.TLS.CertFile {
+			t.Fatalf("scoped upstream %q did not inherit default TLS: %+v", name, u.TLS)
+		}
+	}
+	if u := scopedOut.Upstreams["public-https"]; u.TLS != nil {
+		t.Fatalf("public-https must not inherit default TLS when excluded by tls.hosts, got %+v", u.TLS)
+	}
+}

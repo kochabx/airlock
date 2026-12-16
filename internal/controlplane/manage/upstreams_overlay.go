@@ -88,6 +88,7 @@ func (o *UpstreamsOverlay) Apply(ctx context.Context, cfg controlplane.Config, s
 		if rec.HasSecret && u.SecretRef == "" && u.Transport != broker.TransportStdio {
 			u.SecretRef = "store:" + rec.Name
 		}
+		controlplane.ApplyDefaultTLS(&u, cfg.TLS)
 		out.Upstreams[rec.Name] = u
 
 		if len(rec.Rules) > 0 {
