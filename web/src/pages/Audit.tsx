@@ -298,22 +298,22 @@ export function Audit() {
 						onChange={(e) => setLimit(e.target.value)}
 					/>
 				</label>
-				<Tooltip
-					content={hidePre ? "已隐藏事前记录（点击显示）" : "隐藏事前记录"}
-				>
-					<button
-						type="button"
-						className={
-							hidePre ? "audit-icon-toggle active" : "audit-icon-toggle"
-						}
-						aria-label="隐藏事前记录"
-						aria-pressed={hidePre}
-						onClick={() => setHidePre((v) => !v)}
-					>
-						<Icon d={hidePre ? icons.eyeOff : icons.eye} />
-					</button>
-				</Tooltip>
 				<div className="audit-filter-actions">
+					<Tooltip
+						content={hidePre ? "已隐藏事前记录（点击显示）" : "隐藏事前记录"}
+					>
+						<button
+							type="button"
+							className={
+								hidePre ? "audit-icon-toggle active" : "audit-icon-toggle"
+							}
+							aria-label="隐藏事前记录"
+							aria-pressed={hidePre}
+							onClick={() => setHidePre((v) => !v)}
+						>
+							<Icon d={hidePre ? icons.eyeOff : icons.eye} />
+						</button>
+					</Tooltip>
 					<button type="button" className="ghost small" onClick={resetFilters}>
 						重置
 					</button>

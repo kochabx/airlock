@@ -2055,6 +2055,7 @@ select {
 .audit-filters .field input,
 .audit-filters .select-trigger {
 	height: 34px;
+	min-height: 34px;
 	font-size: 13px;
 }
 .audit-filters .field.time-field {
@@ -2064,8 +2065,9 @@ select {
 	flex: 0 0 64px;
 }
 .audit-icon-toggle {
-	display: inline-grid;
-	place-items: center;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
 	width: 34px;
 	height: 34px;
 	padding: 0;
@@ -2078,14 +2080,14 @@ select {
 	cursor: pointer;
 }
 .audit-icon-toggle:hover:where(:not(:disabled)) {
-	background: var(--surface-2);
+	background: var(--sunken);
 	color: var(--text);
 	border-color: var(--border-strong);
 }
 .audit-icon-toggle.active {
-	background: var(--accent-soft);
-	border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-	color: var(--accent);
+	background: var(--surface-2);
+	border-color: var(--border-strong);
+	color: var(--text-2);
 }
 .audit-filter-actions {
 	display: inline-flex;
@@ -2094,6 +2096,11 @@ select {
 	height: 34px;
 	flex: 0 0 auto;
 	margin-left: auto;
+}
+.audit-filter-actions button:not(.audit-icon-toggle) {
+	height: 34px;
+	padding: 0 12px;
+	font-size: 13px;
 }
 .filters button[type="submit"] {
 	flex: none;
