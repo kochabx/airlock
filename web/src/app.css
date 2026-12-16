@@ -3695,14 +3695,22 @@ html:has(dialog:modal) {
 		background-color 0.14s ease,
 		color 0.14s ease;
 }
-.secret-pill-btn:hover {
+.secret-pill-btn:hover:not(:disabled) {
 	color: var(--text);
+	background: color-mix(in srgb, var(--surface) 65%, transparent);
+	box-shadow: none;
 }
-.secret-pill-btn.active {
+.secret-pill-btn:active {
+	transform: none;
+}
+.secret-pill-btn.active,
+.secret-pill-btn.active:hover:not(:disabled) {
 	background: var(--surface);
 	color: var(--accent);
 	font-weight: 600;
-	box-shadow: 0 1px 2px rgb(16 24 40 / 8%);
+	box-shadow:
+		0 1px 2px rgb(16 24 40 / 6%),
+		0 0 0 1px var(--info-line);
 }
 .secret-card-body {
 	display: flex;
@@ -4409,12 +4417,19 @@ fieldset.role-permission {
 }
 .code-editor-lang-btn:hover:not(:disabled) {
 	color: var(--text);
-	background: color-mix(in srgb, var(--surface) 60%, transparent);
+	background: color-mix(in srgb, var(--surface) 65%, transparent);
+	box-shadow: none;
 }
-.code-editor-lang-btn.active {
+.code-editor-lang-btn:active {
+	transform: none;
+}
+.code-editor-lang-btn.active,
+.code-editor-lang-btn.active:hover:not(:disabled) {
 	background: var(--surface);
 	color: var(--accent);
-	box-shadow: 0 1px 2px rgb(16 24 40 / 8%);
+	box-shadow:
+		0 1px 2px rgb(16 24 40 / 6%),
+		0 0 0 1px var(--info-line);
 }
 .code-editor-actions {
 	margin-left: auto;
