@@ -31,7 +31,7 @@ import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
 const fields = [
 	["tool", "工具", "k8s.pods_list"],
 	["subject", "主体", "sre-agent"],
-	["outcome", "结果", "denied"],
+	["outcome", "结果", "rejected"],
 	["traceId", "traceId", "任意"],
 	["planId", "计划 ID", "计划 ID"],
 ] as const;
@@ -162,16 +162,34 @@ export function Audit() {
 			});
 		};
 		const outcomes = [
-			"ok",
-			"denied",
-			"error",
-			"rate_limited",
-			"planned",
-			"approved",
+			"success",
 			"rejected",
-			"executed",
-			"failed",
-			"timeout",
+			"error",
+			"downstream_error",
+			"rate_limited",
+			"loop_blocked",
+			"planned",
+			"circuit_open",
+			"schema_paused",
+			"injection_withheld",
+			"hook_rejected",
+			"audit_failed",
+			"signed_in",
+			"totp_enrolled",
+			"totp_rejected",
+			"first_factor_ok",
+			"password_rejected",
+			"account_disabled",
+			"sso_rejected",
+			"revoked",
+			"role.create",
+			"role.update",
+			"role.delete",
+			"upstream.create",
+			"upstream.update",
+			"upstream.upgrade",
+			"upstream.rollback",
+			"upstream.delete",
 		];
 		return {
 			traceId: dedup(
@@ -195,13 +213,13 @@ export function Audit() {
 					.map((e) => ({ value: String(e.subject ?? "") })),
 			),
 			outcome: dedup([
-				...outcomes.map((v) => ({ value: v, hint: label(v) || undefined })),
 				...events
 					.filter((e) => e.result)
 					.map((e) => ({
 						value: e.result ?? "",
 						hint: label(e.result ?? "") || undefined,
 					})),
+				...outcomes.map((v) => ({ value: v, hint: label(v) || undefined })),
 			]),
 			planId: dedup(
 				events
