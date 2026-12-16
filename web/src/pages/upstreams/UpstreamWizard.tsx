@@ -2,7 +2,11 @@ import { type FormEvent, useRef, useState } from "react";
 import { useFeedback } from "../../components/feedback.tsx";
 import { SegmentedSwitch } from "../../components/SegmentedSwitch.tsx";
 import { Badge, Modal, Select } from "../../components/ui.tsx";
-import type { DynamicUpstream, UpstreamCapabilities } from "../../lib/types.ts";
+import type {
+	DynamicUpstream,
+	UpstreamCapabilities,
+	UpstreamContainerSecret,
+} from "../../lib/types.ts";
 import {
 	buildUpstreamConfig,
 	createUpstream,
@@ -19,11 +23,11 @@ import { StepTransportHTTP } from "./StepTransportHTTP.tsx";
 import { StepTransportOpenAPI } from "./StepTransportOpenAPI.tsx";
 import { StepTransportStdio } from "./StepTransportStdio.tsx";
 import {
+	type ContainerSecretRow,
 	type EnvRow,
+	initContainerSecretRows,
 	initHttpAuth,
-	initSecretEnvRows,
 	nextRowKey,
-	type SecretEnvRow,
 	validateWizardDraft,
 	type WizardTab,
 } from "./wizardSchema.ts";
@@ -59,13 +63,21 @@ function UpstreamForm({
 			value,
 		})),
 	);
-	const [secretEnvRows, setSecretEnvRows] = useState<SecretEnvRow[]>(() =>
-		initSecretEnvRows(draft.secretEnvText, draft.name, editing?.secretKeys),
+	const [secretRows, setSecretRows] = useState<ContainerSecretRow[]>(() =>
+		initContainerSecretRows(
+			draft.containerSecrets,
+			draft.name,
+			editing?.secretKeys,
+		),
 	);
 	const [initialStoreKeys] = useState<string[]>(() =>
-		initSecretEnvRows(draft.secretEnvText, draft.name, editing?.secretKeys)
+		initContainerSecretRows(
+			draft.containerSecrets,
+			draft.name,
+			editing?.secretKeys,
+		)
 			.filter(
-				(r): r is SecretEnvRow & { storeKey: string } =>
+				(r): r is ContainerSecretRow & { storeKey: string } =>
 					r.mode === "store" && r.hasSaved && Boolean(r.storeKey),
 			)
 			.map((r) => r.storeKey),
@@ -116,31 +128,68 @@ function UpstreamForm({
 				if (k) envMap[k] = row.value;
 			}
 			submitDraft.envText = formatKVLines(envMap);
-			const secretEnvMap: Record<string, string> = {};
+			const containerSecrets: UpstreamContainerSecret[] = [];
 			const activeStoreKeys = new Set<string>();
-			for (const row of secretEnvRows) {
-				const envName = row.envName.trim();
-				if (!envName) continue;
-				if (row.mode === "store") {
-					if (!row.hasSaved && !row.value) {
-						setTab("auth");
-						fail(new Error(`请输入加密环境变量 ${envName} 的凭据值`));
-						return;
+			for (const row of secretRows) {
+				if (row.kind === "env") {
+					const envName = row.envName.trim();
+					if (!envName) continue;
+					let ref: string;
+					if (row.mode === "store") {
+						if (!row.hasSaved && !row.value) {
+							setTab("auth");
+							fail(new Error(`请输入加密环境变量 ${envName} 的凭据值`));
+							return;
+						}
+						const key = row.storeKey || envName;
+						ref = `store:${upstreamName}#${key}`;
+						activeStoreKeys.add(key);
+						if (row.value) secretsMap[key] = row.value;
+					} else {
+						if (!row.externalRef.trim()) {
+							setTab("auth");
+							fail(new Error(`请输入环境变量 ${envName} 的外部凭据引用`));
+							return;
+						}
+						ref = row.externalRef.trim();
 					}
-					const key = row.storeKey || envName;
-					secretEnvMap[envName] = `store:${upstreamName}#${key}`;
-					activeStoreKeys.add(key);
-					if (row.value) secretsMap[key] = row.value;
+					containerSecrets.push({ env: envName, ref });
 				} else {
-					if (!row.externalRef.trim()) {
+					const mountPath = row.mountPath.trim();
+					if (!mountPath) continue;
+					if (!mountPath.startsWith("/")) {
 						setTab("auth");
-						fail(new Error(`请输入环境变量 ${envName} 的外部凭据引用`));
+						fail(new Error(`凭据挂载路径 ${mountPath} 必须以 / 开头`));
 						return;
 					}
-					secretEnvMap[envName] = row.externalRef.trim();
+					const envName = row.envName.trim();
+					let ref: string;
+					if (row.mode === "store") {
+						if (!row.hasSaved && !row.value) {
+							setTab("auth");
+							fail(new Error(`请输入加密文件 ${mountPath} 的内容`));
+							return;
+						}
+						const key = row.storeKey || `file:${mountPath}`;
+						ref = `store:${upstreamName}#${key}`;
+						activeStoreKeys.add(key);
+						if (row.value) secretsMap[key] = row.value;
+					} else {
+						if (!row.externalRef.trim()) {
+							setTab("auth");
+							fail(new Error(`请输入文件 ${mountPath} 的外部凭据引用`));
+							return;
+						}
+						ref = row.externalRef.trim();
+					}
+					containerSecrets.push({
+						file: mountPath,
+						...(envName ? { env: envName } : {}),
+						ref,
+					});
 				}
 			}
-			submitDraft.secretEnvText = formatKVLines(secretEnvMap);
+			submitDraft.containerSecrets = containerSecrets;
 			for (const oldKey of initialStoreKeys) {
 				if (!activeStoreKeys.has(oldKey)) secretDeletes.push(oldKey);
 			}
@@ -362,8 +411,8 @@ function UpstreamForm({
 						<StepAuth
 							transport={draft.transport}
 							caps={caps}
-							secretEnvRows={secretEnvRows}
-							setSecretEnvRows={setSecretEnvRows}
+							secretRows={secretRows}
+							setSecretRows={setSecretRows}
 							httpAuthMode={httpAuthMode}
 							setHttpAuthMode={setHttpAuthMode}
 							httpHasSaved={httpHasSaved}

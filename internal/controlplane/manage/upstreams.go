@@ -3,7 +3,9 @@ package manage
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 	"uuid"
 
@@ -16,6 +18,7 @@ import (
 // UpstreamsService manages dynamic upstreams, validation, history, and runner integration.
 type UpstreamsService struct {
 	Store        brokercp.UpstreamStore
+	Exports      brokercp.ExportsStore
 	StaticCfg    func() controlplane.Config
 	BootCfg      controlplane.Config
 	HasRunner    func() bool
@@ -226,7 +229,8 @@ func (s *UpstreamsService) Update(
 	return updated, nil
 }
 
-// Delete deletes a DB-managed upstream.
+// Delete deletes a DB-managed upstream and cascades to any DB-managed exports
+// referencing it. Static configuration references are rejected.
 func (s *UpstreamsService) Delete(ctx context.Context, name, actor string) error {
 	if err := s.ensureStore(); err != nil {
 		return err
@@ -234,12 +238,83 @@ func (s *UpstreamsService) Delete(ctx context.Context, name, actor string) error
 	if s.isStatic(name) {
 		return brokercp.ErrUpstreamStaticConflict
 	}
+	if s.staticReferencesUpstream(name) {
+		return fmt.Errorf("%w: static configuration references upstream %q", brokercp.ErrUpstreamStaticConflict, name)
+	}
 	if err := s.Store.Delete(ctx, name); err != nil {
 		return err
 	}
-	s.auditChange(ctx, actor, broker.OutcomeUpstreamDeleted, name, "")
-	s.syncAfterChange()
-	return nil
+	deletedExports, cascadeErr := s.deleteUpstreamExports(ctx, name)
+	detail := ""
+	if deletedExports > 0 {
+		detail = fmt.Sprintf("exports_deleted=%d", deletedExports)
+	}
+	s.auditChange(ctx, actor, broker.OutcomeUpstreamDeleted, name, detail)
+	if deletedExports > 0 && s.RequestSync != nil {
+		s.RequestSync("upstreams", brokercp.PendingUpstreams, brokercp.PendingExports)
+	} else {
+		s.syncAfterChange()
+	}
+	return cascadeErr
+}
+
+func (s *UpstreamsService) staticReferencesUpstream(name string) bool {
+	if s.StaticCfg == nil {
+		return false
+	}
+	cfg := s.StaticCfg()
+	for _, t := range cfg.Tools {
+		if t.Upstream == name {
+			return true
+		}
+	}
+	for _, r := range cfg.Rules {
+		if slices.Contains(r.Upstreams(), name) {
+			return true
+		}
+	}
+	for _, r := range cfg.Resources {
+		if r.Upstream == name {
+			return true
+		}
+	}
+	for _, p := range cfg.Prompts {
+		if p.Upstream == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *UpstreamsService) deleteUpstreamExports(ctx context.Context, upstream string) (int, error) {
+	if s.Exports == nil {
+		return 0, nil
+	}
+	records, err := s.Exports.List(ctx, "")
+	if err != nil {
+		return 0, err
+	}
+	var (
+		deleted int
+		errs    []error
+	)
+	for _, rec := range records {
+		var ref struct {
+			Upstream string `json:"upstream"`
+		}
+		if err := json.Unmarshal(rec.Spec, &ref); err != nil || ref.Upstream != upstream {
+			continue
+		}
+		if err := s.Exports.Delete(ctx, rec.Kind, rec.ID, 0); err != nil {
+			if errors.Is(err, brokercp.ErrExportNotFound) {
+				continue
+			}
+			errs = append(errs, err)
+			continue
+		}
+		deleted++
+	}
+	return deleted, errors.Join(errs...)
 }
 
 // Upgrade records the desired image and schedules digest resolution.

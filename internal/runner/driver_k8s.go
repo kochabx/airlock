@@ -272,6 +272,15 @@ func (k *k8sDriver) reconcileOne(ctx context.Context, w controlplane.RunnerWorkl
 	if err := k.upsert(ctx, fmt.Sprintf("/api/v1/namespaces/%s/secrets", url.PathEscape(k.namespace)), resName, secretObj); err != nil {
 		return err
 	}
+	filesSecretName := resName + "-files"
+	if len(w.Files) > 0 {
+		filesSecretObj := k.buildFilesSecretManifest(w, resName, labels)
+		if err := k.upsert(ctx, fmt.Sprintf("/api/v1/namespaces/%s/secrets", url.PathEscape(k.namespace)), filesSecretName, filesSecretObj); err != nil {
+			return err
+		}
+	} else {
+		_, _, _ = k.k8sDo(ctx, http.MethodDelete, fmt.Sprintf("/api/v1/namespaces/%s/secrets/%s", url.PathEscape(k.namespace), url.PathEscape(filesSecretName)), nil)
+	}
 
 	port := w.Port
 	if port == 0 {

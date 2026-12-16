@@ -59,6 +59,14 @@ func validateWorkloads(workloads []controlplane.RunnerWorkload, allowHostNetwork
 				}
 			}
 		}
+		if len(w.Files) > 16 {
+			return fmt.Errorf("workload %q: too many secret files (%d > 16)", w.Name, len(w.Files))
+		}
+		for p := range w.Files {
+			if err := controlplane.ValidateSecretFilePath(p); err != nil {
+				return fmt.Errorf("workload %q: %w", w.Name, err)
+			}
+		}
 	}
 	return nil
 }

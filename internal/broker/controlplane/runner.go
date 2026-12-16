@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -25,7 +26,24 @@ type RunnerWorkload struct {
 	Port         int               `json:"port,omitempty"` // 0 = stdio via bridge; >0 = native Streamable HTTP port
 	Path         string            `json:"path,omitempty"` // HTTP path when Port > 0 (default "/mcp")
 	Env          map[string]string `json:"env,omitempty"`
+	Files        map[string]string `json:"files,omitempty"`
 	SpecHash     string            `json:"specHash"`
+}
+
+// ValidateSecretFilePath validates a container mount path for a secret file.
+func ValidateSecretFilePath(p string) error {
+	if p == "" || len(p) > 256 || strings.ContainsAny(p, " \t\r\n\x00") {
+		return fmt.Errorf("secret file path must be non-empty, <=256 chars, and contain no whitespace or NUL")
+	}
+	if !strings.HasPrefix(p, "/") || path.Clean(p) != p || p == "/" {
+		return fmt.Errorf("secret file path %q must be a clean absolute file path", p)
+	}
+	for _, blocked := range []string{"/proc", "/sys", "/dev", "/airlock-bin", "/etc/passwd", "/etc/shadow"} {
+		if p == blocked || strings.HasPrefix(p, blocked+"/") {
+			return fmt.Errorf("secret file path %q targets a protected path", p)
+		}
+	}
+	return nil
 }
 
 // EgressRule represents a parsed IPv4 CIDR and optional TCP port for isolated network allowlisting.

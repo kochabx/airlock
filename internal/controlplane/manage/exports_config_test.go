@@ -2,14 +2,19 @@ package manage_test
 
 import (
 	"encoding/json/jsontext"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
+	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane/manage"
 	"github.com/kochabx/airlock/internal/storage/exportstore"
 	"github.com/kochabx/airlock/internal/storage/reviews"
+	"github.com/kochabx/airlock/internal/storage/seal"
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 	"github.com/kochabx/airlock/internal/storage/upstreams"
 )
@@ -76,7 +81,9 @@ rules:
 
 	// Overlay should apply 1 tool + 1 rule (with anchored timeoutSeconds=20).
 	ov := &manage.ExportsOverlay{Store: expStore}
-	cfg, _, err := ov.Apply(ctx, controlplane.Config{}, true)
+	cfg, _, err := ov.Apply(ctx, controlplane.Config{
+		Upstreams: map[string]controlplane.Upstream{"k8s": {}},
+	}, true)
 	if err != nil {
 		t.Fatalf("ExportsOverlay.Apply: %v", err)
 	}
@@ -155,7 +162,13 @@ func TestSeedKubernetesExamples(t *testing.T) {
 		}
 	}
 	ov := &manage.ExportsOverlay{Store: expStore}
-	cfg, _, err := ov.Apply(ctx, controlplane.Config{Environment: "production"}, true)
+	cfg, _, err := ov.Apply(ctx, controlplane.Config{
+		Environment: "production",
+		Upstreams: map[string]controlplane.Upstream{
+			"k8s":     {},
+			"grafana": {},
+		},
+	}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,5 +400,257 @@ upstreams:
 	}
 	if u := scopedOut.Upstreams["public-https"]; u.TLS != nil {
 		t.Fatalf("public-https must not inherit default TLS when excluded by tls.hosts, got %+v", u.TLS)
+	}
+}
+
+func seedTestExportsForUpstream(t *testing.T, expStore *exportstore.Store, upstream string) {
+	t.Helper()
+	ctx := t.Context()
+	items := []brokercp.ExportRecord{
+		{
+			Kind:    brokercp.ExportKindTool,
+			ID:      upstream + ".tool",
+			Enabled: true,
+			Spec:    jsontext.Value(`{"name":"` + upstream + `.tool","upstream":"` + upstream + `","tool":"t1","access":"read"}`),
+		},
+		{
+			Kind:    brokercp.ExportKindRule,
+			ID:      upstream + "-rule",
+			Enabled: true,
+			Spec:    jsontext.Value(`{"name":"` + upstream + `-rule","upstream":"` + upstream + `","match":["*"],"access":"read"}`),
+		},
+		{
+			Kind:    brokercp.ExportKindResource,
+			ID:      upstream + ".res",
+			Enabled: true,
+			Spec:    jsontext.Value(`{"name":"` + upstream + `.res","upstream":"` + upstream + `","uriTemplate":"res://` + upstream + `/{id}","allow":["*"]}`),
+		},
+		{
+			Kind:    brokercp.ExportKindPrompt,
+			ID:      upstream + ".prompt",
+			Enabled: true,
+			Spec:    jsontext.Value(`{"name":"` + upstream + `.prompt","upstream":"` + upstream + `","prompt":"p1"}`),
+		},
+	}
+	for _, rec := range items {
+		if _, err := expStore.Put(ctx, rec, "admin", 0); err != nil {
+			t.Fatalf("Put(%s/%s): %v", rec.Kind, rec.ID, err)
+		}
+	}
+}
+
+func TestExportsOverlaySkipsUnavailableUpstreams(t *testing.T) {
+	ctx := t.Context()
+	db, err := sqldb.OpenSQLite(ctx, filepath.Join(t.TempDir(), "overlay-skip.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	expStore, err := exportstore.Open(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedTestExportsForUpstream(t, expStore, "k8s")
+	seedTestExportsForUpstream(t, expStore, "mongo")
+
+	ov := &manage.ExportsOverlay{Store: expStore}
+	cfg, _, err := ov.Apply(ctx, controlplane.Config{
+		Upstreams: map[string]controlplane.Upstream{"k8s": {}},
+	}, false)
+	if err != nil {
+		t.Fatalf("ExportsOverlay.Apply: %v", err)
+	}
+	if len(cfg.Tools) != 1 || cfg.Tools[0].Upstream != "k8s" {
+		t.Fatalf("expected only k8s tool, got %+v", cfg.Tools)
+	}
+	if len(cfg.Rules) != 1 || cfg.Rules[0].Upstream != "k8s" {
+		t.Fatalf("expected only k8s rule, got %+v", cfg.Rules)
+	}
+	if len(cfg.Resources) != 1 || cfg.Resources[0].Upstream != "k8s" {
+		t.Fatalf("expected only k8s resource, got %+v", cfg.Resources)
+	}
+	if len(cfg.Prompts) != 1 || cfg.Prompts[0].Upstream != "k8s" {
+		t.Fatalf("expected only k8s prompt, got %+v", cfg.Prompts)
+	}
+}
+
+func TestUpstreamsServiceDeleteCascadesExports(t *testing.T) {
+	ctx := t.Context()
+	db, err := sqldb.OpenSQLite(ctx, filepath.Join(t.TempDir(), "cascade.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	upStore, err := upstreams.Open(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expStore, err := exportstore.Open(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"k8s", "mongo"} {
+		if _, err := upStore.Create(ctx, brokercp.UpstreamRecord{
+			Name:     name,
+			Enabled:  true,
+			Upstream: jsontext.Value(`{"transport":"streamable_http","endpoint":"https://example.com/` + name + `"}`),
+		}, nil, "admin", 0); err != nil {
+			t.Fatalf("Create(%s): %v", name, err)
+		}
+		seedTestExportsForUpstream(t, expStore, name)
+	}
+
+	var syncKinds []brokercp.PendingKind
+	svc := &manage.UpstreamsService{
+		Store:   upStore,
+		Exports: expStore,
+		RequestSync: func(_ string, kinds ...brokercp.PendingKind) {
+			syncKinds = append(syncKinds, kinds...)
+		},
+	}
+
+	if err := svc.Delete(ctx, "mongo", "admin"); err != nil {
+		t.Fatalf("Delete(mongo): %v", err)
+	}
+
+	ups, err := upStore.List(ctx)
+	if err != nil || len(ups) != 1 || ups[0].Name != "k8s" {
+		t.Fatalf("expected only k8s upstream remaining, got %+v (err=%v)", ups, err)
+	}
+	exps, err := expStore.List(ctx, "")
+	if err != nil || len(exps) != 4 {
+		t.Fatalf("expected 4 k8s exports remaining, got %d (err=%v)", len(exps), err)
+	}
+	for _, rec := range exps {
+		if rec.ID[:3] != "k8s" {
+			t.Fatalf("unexpected non-k8s export remaining: %+v", rec)
+		}
+	}
+	if !slices.Contains(syncKinds, brokercp.PendingUpstreams) || !slices.Contains(syncKinds, brokercp.PendingExports) {
+		t.Fatalf("expected PendingUpstreams and PendingExports sync, got %+v", syncKinds)
+	}
+}
+
+func TestUpstreamsServiceDeleteRejectsStaticReference(t *testing.T) {
+	ctx := t.Context()
+	db, err := sqldb.OpenSQLite(ctx, filepath.Join(t.TempDir(), "static-ref.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	upStore, err := upstreams.Open(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expStore, err := exportstore.Open(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := upStore.Create(ctx, brokercp.UpstreamRecord{
+		Name:     "mongo",
+		Enabled:  true,
+		Upstream: jsontext.Value(`{"transport":"streamable_http","endpoint":"https://example.com/mongo"}`),
+	}, nil, "admin", 0); err != nil {
+		t.Fatal(err)
+	}
+	seedTestExportsForUpstream(t, expStore, "mongo")
+
+	svc := &manage.UpstreamsService{
+		Store:   upStore,
+		Exports: expStore,
+		StaticCfg: func() controlplane.Config {
+			return controlplane.Config{
+				Tools: []controlplane.Tool{{Name: "mongo.static", Upstream: "mongo"}},
+			}
+		},
+	}
+
+	err = svc.Delete(ctx, "mongo", "admin")
+	if !errors.Is(err, brokercp.ErrUpstreamStaticConflict) {
+		t.Fatalf("expected ErrUpstreamStaticConflict, got %v", err)
+	}
+	if _, err := upStore.Get(ctx, "mongo"); err != nil {
+		t.Fatalf("mongo upstream should still exist: %v", err)
+	}
+	exps, err := expStore.List(ctx, "")
+	if err != nil || len(exps) != 4 {
+		t.Fatalf("mongo exports should still exist, got %d (err=%v)", len(exps), err)
+	}
+}
+
+func TestBuildRunnerWorkloadsSecretFiles(t *testing.T) {
+	ctx := t.Context()
+	db, err := sqldb.OpenSQLite(ctx, filepath.Join(t.TempDir(), "workload-files.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	sealer, err := seal.ParseEncryptionKey("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upStore, err := upstreams.Open(ctx, db, sealer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := upStore.Create(ctx, brokercp.UpstreamRecord{
+		Name:     "k8s-mcp",
+		Enabled:  true,
+		Upstream: jsontext.Value(`{"transport":"stdio","container":{"image":"ghcr.io/example/k8s:v1","secrets":[{"env":"API_TOKEN","ref":"store:k8s-mcp#API_TOKEN"},{"file":"/run/secrets/kubeconfig","env":"KUBECONFIG","ref":"store:k8s-mcp#file:/run/secrets/kubeconfig"},{"file":"/etc/ssl/ca.pem","ref":"store:k8s-mcp#file:/etc/ssl/ca.pem"}]}}`),
+	}, map[string]string{
+		"API_TOKEN":                    "tok-123",
+		"file:/run/secrets/kubeconfig": "apiVersion: v1\nkind: Config\n",
+		"file:/etc/ssl/ca.pem":         "---CERT---",
+	}, "admin", 0); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	cfg := controlplane.Config{
+		Upstreams: map[string]controlplane.Upstream{
+			"k8s-mcp": {
+				Source: "db",
+				Container: &controlplane.Container{
+					Image: "ghcr.io/example/k8s:v1",
+					Secrets: []controlplane.ContainerSecret{
+						{Env: "API_TOKEN", Ref: "store:k8s-mcp#API_TOKEN"},
+						{File: "/run/secrets/kubeconfig", Env: "KUBECONFIG", Ref: "store:k8s-mcp#file:/run/secrets/kubeconfig"},
+						{File: "/etc/ssl/ca.pem", Ref: "store:k8s-mcp#file:/etc/ssl/ca.pem"},
+					},
+				},
+				Transport: "stdio",
+			},
+		},
+	}
+	workloads, err := manage.BuildRunnerWorkloads(ctx, cfg, upStore, nil, broker.Principal{}, nil)
+	if err != nil {
+		t.Fatalf("BuildRunnerWorkloads: %v", err)
+	}
+	if len(workloads) != 1 {
+		t.Fatalf("expected 1 workload, got %d", len(workloads))
+	}
+	w := workloads[0]
+	if w.Files["/run/secrets/kubeconfig"] != "apiVersion: v1\nkind: Config\n" || w.Files["/etc/ssl/ca.pem"] != "---CERT---" {
+		t.Fatalf("unexpected w.Files: %+v", w.Files)
+	}
+	if _, leaked := w.Env["file:/run/secrets/kubeconfig"]; leaked {
+		t.Fatalf("file-only secret key leaked into w.Env: %+v", w.Env)
+	}
+	if _, leaked := w.Env["file:/etc/ssl/ca.pem"]; leaked {
+		t.Fatalf("file-only secret key leaked into w.Env: %+v", w.Env)
+	}
+	if w.Env["API_TOKEN"] != "tok-123" || w.Env["KUBECONFIG"] != "/run/secrets/kubeconfig" {
+		t.Fatalf("unexpected w.Env: %+v", w.Env)
+	}
+
+	w2 := w
+	w2.Files = map[string]string{"/run/secrets/kubeconfig": "changed"}
+	if manage.HashWorkloadSpec(w) == manage.HashWorkloadSpec(w2) {
+		t.Fatal("HashWorkloadSpec should change when Files changes")
 	}
 }

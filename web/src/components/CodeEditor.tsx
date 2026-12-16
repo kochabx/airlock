@@ -1,9 +1,9 @@
 import { type ReactNode, useMemo, useRef } from "react";
 import { useFeedback } from "./feedback.tsx";
 
-type Language = "yaml" | "json" | "rego" | "text";
+export type CodeLanguage = "text" | "json" | "yaml" | "rego";
 
-function tokenizeLine(line: string, lang: Language): ReactNode[] {
+function tokenizeLine(line: string, lang: CodeLanguage): ReactNode[] {
 	if (!line) return [" "];
 	if (lang === "text") {
 		return [line];
@@ -145,6 +145,8 @@ export function CodeEditor({
 	value,
 	onChange,
 	language,
+	languages,
+	onLanguageChange,
 	label,
 	placeholder,
 	rows = 8,
@@ -155,7 +157,9 @@ export function CodeEditor({
 }: {
 	value: string;
 	onChange: (next: string) => void;
-	language: Language;
+	language: CodeLanguage;
+	languages?: CodeLanguage[];
+	onLanguageChange?: (next: CodeLanguage) => void;
 	label?: string;
 	placeholder?: string;
 	rows?: number;
@@ -261,15 +265,35 @@ export function CodeEditor({
 	};
 
 	const sizeClass = rows <= 4 ? "sm" : rows >= 10 ? "lg" : "md";
+	const langOptions: CodeLanguage[] = languages?.length
+		? languages
+		: ["text", "json", "yaml", "rego"];
 
 	return (
 		<div
 			className={`code-editor code-editor-${sizeClass}${error ? " invalid" : ""}`}
 		>
 			<div className="code-editor-bar">
-				<span className="code-editor-lang">
-					{label ?? language.toUpperCase()}
-				</span>
+				{onLanguageChange ? (
+					<div className="code-editor-lang-group">
+						{langOptions.map((lang) => (
+							<button
+								key={lang}
+								type="button"
+								className={`code-editor-lang-btn${language === lang ? " active" : ""}`}
+								aria-pressed={language === lang}
+								disabled={disabled}
+								onClick={() => onLanguageChange(lang)}
+							>
+								{lang.toUpperCase()}
+							</button>
+						))}
+					</div>
+				) : (
+					<span className="code-editor-lang">
+						{label ?? language.toUpperCase()}
+					</span>
+				)}
 				<span className="dim small">{lines.length} 行</span>
 				<span className="code-editor-actions">
 					{language === "json" && value.trim() && !readOnly && (

@@ -1,5 +1,7 @@
+import type { CodeLanguage } from "../../components/CodeEditor.tsx";
+import type { UpstreamContainerSecret } from "../../lib/types.ts";
 import type { UpstreamDraft } from "../../lib/upstreams.ts";
-import { parseKVLines, validateUpstreamName } from "../../lib/upstreams.ts";
+import { validateUpstreamName } from "../../lib/upstreams.ts";
 
 export type WizardTab = "basic" | "auth";
 
@@ -12,46 +14,52 @@ export interface EnvRow {
 	value: string;
 }
 
-export interface SecretEnvRow {
+export interface ContainerSecretRow {
 	id: string;
+	kind: "env" | "file";
 	envName: string;
+	mountPath: string;
 	mode: "store" | "ref";
+	format?: CodeLanguage;
 	storeKey?: string;
 	hasSaved: boolean;
 	value: string;
 	externalRef: string;
 }
 
-export function initSecretEnvRows(
-	secretEnvText: string,
+export function initContainerSecretRows(
+	secrets: UpstreamContainerSecret[],
 	upstreamName: string,
 	savedKeys?: string[],
-): SecretEnvRow[] {
+): ContainerSecretRow[] {
 	const storePrefix = upstreamName ? `store:${upstreamName}#` : "";
-	return Object.entries(parseKVLines(secretEnvText)).map(
-		([envName, refVal]) => {
-			if (storePrefix && refVal.startsWith(storePrefix)) {
-				const storeKey = refVal.slice(storePrefix.length);
-				return {
-					id: nextRowKey(),
-					envName,
-					mode: "store",
-					storeKey,
-					hasSaved: Boolean(savedKeys?.includes(storeKey)),
-					value: "",
-					externalRef: "",
-				};
-			}
+	return secrets.map((item) => {
+		const kind: "env" | "file" = item.file ? "file" : "env";
+		if (storePrefix && item.ref.startsWith(storePrefix)) {
+			const storeKey = item.ref.slice(storePrefix.length);
 			return {
 				id: nextRowKey(),
-				envName,
-				mode: "ref",
-				hasSaved: false,
+				kind,
+				envName: item.env ?? "",
+				mountPath: item.file ?? "",
+				mode: "store",
+				storeKey,
+				hasSaved: Boolean(savedKeys?.includes(storeKey)),
 				value: "",
-				externalRef: refVal,
+				externalRef: "",
 			};
-		},
-	);
+		}
+		return {
+			id: nextRowKey(),
+			kind,
+			envName: item.env ?? "",
+			mountPath: item.file ?? "",
+			mode: "ref",
+			hasSaved: false,
+			value: "",
+			externalRef: item.ref,
+		};
+	});
 }
 
 export function initHttpAuth(

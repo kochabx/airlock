@@ -1102,6 +1102,18 @@ components:
         path: {type: string}
         env: {type: object, additionalProperties: {type: string}}
         secretEnv: {type: object, additionalProperties: {type: string}}
+        secrets:
+          type: array
+          maxItems: 32
+          items: {$ref: '#/components/schemas/DynamicUpstreamContainerSecret'}
+    DynamicUpstreamContainerSecret:
+      type: object
+      additionalProperties: false
+      required: [ref]
+      properties:
+        env: {type: string}
+        file: {type: string}
+        ref: {type: string}
     DynamicUpstreamOperation:
       type: object
       additionalProperties: false

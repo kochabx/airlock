@@ -508,12 +508,46 @@ func checkUpstream(base, name string, source *Upstream, defaults *TLS) error {
 				return fmt.Errorf("upstream %q: invalid container env key %q", name, k)
 			}
 		}
+		seenEnvs := make(map[string]bool, len(c.SecretEnv))
 		for k, ref := range c.SecretEnv {
 			if !envVarNamePattern.MatchString(k) || ReservedEnv(k) {
 				return fmt.Errorf("upstream %q: invalid container secretEnv key %q", name, k)
 			}
 			if !validSecretRef(ref) {
 				return fmt.Errorf("upstream %q: invalid container secretEnv reference %q", name, ref)
+			}
+			seenEnvs[k] = true
+		}
+		seenFiles := make(map[string]bool)
+		fileCount := 0
+		for i, s := range c.Secrets {
+			if s.Env == "" && s.File == "" {
+				return fmt.Errorf("upstream %q: container.secrets[%d] must specify env or file", name, i)
+			}
+			if s.Env != "" {
+				if !envVarNamePattern.MatchString(s.Env) || ReservedEnv(s.Env) {
+					return fmt.Errorf("upstream %q: invalid container secrets[%d] env key %q", name, i, s.Env)
+				}
+				if seenEnvs[s.Env] {
+					return fmt.Errorf("upstream %q: duplicate container secret env key %q", name, s.Env)
+				}
+				seenEnvs[s.Env] = true
+			}
+			if s.File != "" {
+				fileCount++
+				if fileCount > 16 {
+					return fmt.Errorf("upstream %q: too many container secret files (%d > 16)", name, fileCount)
+				}
+				if err := brokercp.ValidateSecretFilePath(s.File); err != nil {
+					return fmt.Errorf("upstream %q: invalid container secrets[%d] file path %q: %w", name, i, s.File, err)
+				}
+				if seenFiles[s.File] {
+					return fmt.Errorf("upstream %q: duplicate container secret file path %q", name, s.File)
+				}
+				seenFiles[s.File] = true
+			}
+			if !validSecretRef(s.Ref) {
+				return fmt.Errorf("upstream %q: invalid container secrets[%d] reference %q", name, i, s.Ref)
 			}
 		}
 		if len(c.EgressAllow) > 0 {

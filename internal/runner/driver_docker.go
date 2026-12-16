@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -215,7 +219,23 @@ func (d *dockerDriver) runOnce(ctx context.Context, dw *dockerWorkload) error {
 		}
 	}
 
-	cid, err := d.createContainer(ctx, ref, spec)
+	var binds []string
+	if len(spec.Files) > 0 {
+		secretDir, err := os.MkdirTemp("", "airlock-secrets-*")
+		if err != nil {
+			return fmt.Errorf("create secret temp dir: %w", err)
+		}
+		defer os.RemoveAll(secretDir)
+		for i, p := range slices.Sorted(maps.Keys(spec.Files)) {
+			hostFile := filepath.Join(secretDir, fmt.Sprintf("f%d", i))
+			if err := os.WriteFile(hostFile, []byte(spec.Files[p]), 0o444); err != nil {
+				return fmt.Errorf("write secret file %q: %w", p, err)
+			}
+			binds = append(binds, hostFile+":"+p+":ro")
+		}
+	}
+
+	cid, err := d.createContainer(ctx, ref, spec, binds)
 	if err != nil {
 		return err
 	}

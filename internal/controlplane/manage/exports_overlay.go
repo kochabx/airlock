@@ -78,6 +78,9 @@ func (o *ExportsOverlay) Apply(ctx context.Context, cfg controlplane.Config, _ b
 			if t.Name == "" {
 				t.Name = rec.ID
 			}
+			if !o.upstreamAvailable(cfg.Upstreams, rec, t.Upstream) {
+				continue
+			}
 			if idx, ok := toolIdx[t.Name]; ok {
 				out.Tools[idx] = t
 			} else {
@@ -95,6 +98,9 @@ func (o *ExportsOverlay) Apply(ctx context.Context, cfg controlplane.Config, _ b
 			if r.Name == "" {
 				r.Name = rec.ID
 			}
+			if !o.upstreamAvailable(cfg.Upstreams, rec, r.Upstream) {
+				continue
+			}
 			out.Rules = append(out.Rules, r)
 		case brokercp.ExportKindResource:
 			var r controlplane.Resource
@@ -106,6 +112,9 @@ func (o *ExportsOverlay) Apply(ctx context.Context, cfg controlplane.Config, _ b
 			}
 			if r.Name == "" {
 				r.Name = rec.ID
+			}
+			if !o.upstreamAvailable(cfg.Upstreams, rec, r.Upstream) {
+				continue
 			}
 			if idx, ok := resIdx[r.Name]; ok {
 				out.Resources[idx] = r
@@ -124,6 +133,9 @@ func (o *ExportsOverlay) Apply(ctx context.Context, cfg controlplane.Config, _ b
 			if p.Name == "" {
 				p.Name = rec.ID
 			}
+			if !o.upstreamAvailable(cfg.Upstreams, rec, p.Upstream) {
+				continue
+			}
 			if idx, ok := promptIdx[p.Name]; ok {
 				out.Prompts[idx] = p
 			} else {
@@ -133,4 +145,15 @@ func (o *ExportsOverlay) Apply(ctx context.Context, cfg controlplane.Config, _ b
 		}
 	}
 	return out, rev, nil
+}
+
+func (o *ExportsOverlay) upstreamAvailable(upstreams map[string]controlplane.Upstream, rec brokercp.ExportRecord, upstream string) bool {
+	if _, ok := upstreams[upstream]; ok {
+		return true
+	}
+	if o.Logger != nil {
+		o.Logger.Warn("skipping dynamic export referencing unavailable upstream",
+			"kind", rec.Kind, "id", rec.ID, "upstream", upstream)
+	}
+	return false
 }

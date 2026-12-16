@@ -3,6 +3,7 @@ import type {
 	DynamicUpstream,
 	UpstreamCapabilities,
 	UpstreamConfig,
+	UpstreamContainerSecret,
 	UpstreamHistoryEntry,
 	UpstreamProbeResult,
 	UpstreamRule,
@@ -36,7 +37,7 @@ export interface UpstreamDraft {
 	cpus: number;
 	pidsLimit: number;
 	envText: string;
-	secretEnvText: string;
+	containerSecrets: UpstreamContainerSecret[];
 	endpoint: string;
 	secretRef: string;
 	header: string;
@@ -60,7 +61,7 @@ export function emptyDraft(): UpstreamDraft {
 		cpus: 1,
 		pidsLimit: 128,
 		envText: "",
-		secretEnvText: "",
+		containerSecrets: [],
 		endpoint: "",
 		secretRef: "",
 		header: "",
@@ -74,6 +75,15 @@ export function emptyDraft(): UpstreamDraft {
 
 export function draftFromRecord(rec: DynamicUpstream): UpstreamDraft {
 	const u = rec.upstream;
+	const secrets: UpstreamContainerSecret[] = [...(u.container?.secrets ?? [])];
+	const existingEnvs = new Set(
+		secrets.map((s) => s.env).filter((v): v is string => Boolean(v)),
+	);
+	for (const [env, ref] of Object.entries(u.container?.secretEnv ?? {})) {
+		if (!existingEnvs.has(env)) {
+			secrets.push({ env, ref });
+		}
+	}
 	return {
 		name: rec.name,
 		enabled: rec.enabled,
@@ -86,7 +96,7 @@ export function draftFromRecord(rec: DynamicUpstream): UpstreamDraft {
 		cpus: u.container?.cpus || 1,
 		pidsLimit: u.container?.pidsLimit || 128,
 		envText: formatKVLines(u.container?.env),
-		secretEnvText: formatKVLines(u.container?.secretEnv),
+		containerSecrets: secrets,
 		endpoint: u.endpoint ?? "",
 		secretRef: u.secretRef ?? "",
 		header: u.header ?? "",
@@ -161,7 +171,7 @@ export function buildUpstreamConfig(d: UpstreamDraft): UpstreamConfig {
 			cpus: d.cpus,
 			pidsLimit: d.pidsLimit,
 			env: parseKVLines(d.envText),
-			secretEnv: parseKVLines(d.secretEnvText),
+			...(d.containerSecrets.length > 0 ? { secrets: d.containerSecrets } : {}),
 		};
 	} else if (d.transport === "http") {
 		base.endpoint = d.endpoint.trim();

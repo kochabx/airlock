@@ -227,6 +227,12 @@ export interface Snapshot {
 
 export type RegistryProtocol = "http" | "stdio" | "openapi";
 
+export interface UpstreamContainerSecret {
+	env?: string;
+	file?: string;
+	ref: string;
+}
+
 export interface UpstreamContainerConfig {
 	image: string;
 	args?: string[];
@@ -237,6 +243,7 @@ export interface UpstreamContainerConfig {
 	pidsLimit?: number;
 	env?: Record<string, string>;
 	secretEnv?: Record<string, string>;
+	secrets?: UpstreamContainerSecret[];
 }
 
 export interface UpstreamConfig {

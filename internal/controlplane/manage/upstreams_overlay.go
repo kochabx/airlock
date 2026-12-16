@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
@@ -176,12 +177,37 @@ func BuildRunnerWorkloads(
 			maps.Copy(env, p.Secrets)
 		}
 		maps.Copy(env, u.Container.Env)
+
+		storePrefix := "store:" + name + "#"
+		envStoreKeys := make(map[string]bool)
+		for _, ref := range u.Container.SecretEnv {
+			if k, ok := strings.CutPrefix(ref, storePrefix); ok {
+				envStoreKeys[k] = true
+			}
+		}
+		fileStoreKeys := make(map[string]bool)
+		for _, s := range u.Container.Secrets {
+			if k, ok := strings.CutPrefix(s.Ref, storePrefix); ok {
+				if s.File != "" {
+					fileStoreKeys[k] = true
+				} else {
+					envStoreKeys[k] = true
+				}
+			}
+		}
+
+		var dbSecrets map[string]string
 		if u.Source == "db" && store != nil {
 			kv, err := store.ResolveSecretMap(ctx, name)
 			if err != nil {
 				return nil, fmt.Errorf("upstream %q secrets: %w", name, err)
 			}
-			maps.Copy(env, kv)
+			dbSecrets = kv
+			for k, v := range kv {
+				if !fileStoreKeys[k] || envStoreKeys[k] {
+					env[k] = v
+				}
+			}
 		}
 		if len(u.Container.SecretEnv) > 0 && sec != nil {
 			for envName, ref := range u.Container.SecretEnv {
@@ -197,6 +223,45 @@ func BuildRunnerWorkloads(
 				env[envName] = val
 			}
 		}
+		var files map[string]string
+		for _, s := range u.Container.Secrets {
+			var val string
+			var resolved bool
+			if key, ok := strings.CutPrefix(s.Ref, storePrefix); ok {
+				if v, found := dbSecrets[key]; found {
+					val = v
+					resolved = true
+				} else if sec == nil {
+					return nil, fmt.Errorf("upstream %q secret %q: key %q not found", name, s.Ref, key)
+				}
+			}
+			if !resolved && sec != nil {
+				lease, err := sec.Lease(ctx, principal, s.Ref)
+				if err != nil {
+					return nil, fmt.Errorf("upstream %q secret %q: %w", name, s.Ref, err)
+				}
+				val = lease.Values["value"]
+				if val == "" {
+					val = lease.Values["token"]
+				}
+				_ = lease.Release(ctx)
+				resolved = true
+			}
+			if !resolved {
+				continue
+			}
+			if s.File != "" {
+				if files == nil {
+					files = make(map[string]string)
+				}
+				files[s.File] = val
+				if s.Env != "" {
+					env[s.Env] = s.File
+				}
+			} else if s.Env != "" {
+				env[s.Env] = val
+			}
+		}
 		w := brokercp.RunnerWorkload{
 			Name:         name,
 			Image:        u.Container.Image,
@@ -210,6 +275,7 @@ func BuildRunnerWorkloads(
 			Port:         u.Container.Port,
 			Path:         u.Container.Path,
 			Env:          env,
+			Files:        files,
 		}
 		w.SpecHash = HashWorkloadSpec(w)
 		workloads = append(workloads, w)

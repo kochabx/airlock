@@ -68,6 +68,7 @@ func (gw *Gateway) initServices(cfg controlplane.Config) {
 	}
 	gw.upstreamsSvc = &manage.UpstreamsService{
 		Store:     upStore,
+		Exports:   expStore,
 		StaticCfg: gw.currentStaticCfg,
 		BootCfg:   cfg,
 		HasRunner: func() bool { return gw.runner != nil },

@@ -112,7 +112,11 @@ export function Config() {
 	const handleDelete = (u: DynamicUpstream) =>
 		void guard(async () => {
 			if (
-				!(await confirm("删除上游", `确认删除动态上游「${u.name}」？`, "删除"))
+				!(await confirm(
+					"删除上游",
+					`确认删除动态上游「${u.name}」？关联的动态导出配置（工具、规则、资源、提示词）也将一并删除。`,
+					"删除",
+				))
 			)
 				return;
 			const done = await askTOTP(
@@ -216,6 +220,9 @@ export function Config() {
 							const active = effective.get(name);
 							const u = managed.get(name);
 							const source = active?.source || (active ? "yaml" : "db");
+							const orphanedDynamic = Boolean(
+								active && source === "db" && !u && isAdmin && managedEnabled,
+							);
 							return (
 								<tr key={name}>
 									<td>
@@ -248,7 +255,12 @@ export function Config() {
 										})()}
 									</td>
 									<td>
-										{active && <Badge tone="success">已生效</Badge>}
+										{orphanedDynamic && (
+											<Badge tone="warning">已删除，等待同步</Badge>
+										)}
+										{active && !orphanedDynamic && (
+											<Badge tone="success">已生效</Badge>
+										)}
 										{u?.shadowed && (
 											<Badge tone="warning">动态配置被覆盖</Badge>
 										)}
