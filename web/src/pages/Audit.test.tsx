@@ -1,9 +1,9 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { createQueryClient } from "../lib/query.ts";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FeedbackProvider } from "../components/feedback.tsx";
 import { clearCache } from "../lib/api.ts";
+import { createQueryClient } from "../lib/query.ts";
 import { SessionProvider } from "../lib/session.tsx";
 import { Audit } from "./Audit.tsx";
 
@@ -37,7 +37,7 @@ describe("Audit", () => {
 						subject: "auditor1",
 						source: "local",
 						stage: "active",
-						staffRoles: ["auditor"],
+						systemRoles: ["auditor"],
 					}),
 				);
 			}
@@ -82,11 +82,11 @@ describe("Audit", () => {
 
 		render(
 			<QueryClientProvider client={createQueryClient()}>
-			<SessionProvider>
-				<FeedbackProvider>
-					<Audit />
-				</FeedbackProvider>
-			</SessionProvider>
+				<SessionProvider>
+					<FeedbackProvider>
+						<Audit />
+					</FeedbackProvider>
+				</SessionProvider>
 			</QueryClientProvider>,
 		);
 
@@ -97,7 +97,9 @@ describe("Audit", () => {
 		const toolInput = screen.getByPlaceholderText("k8s.pods_list");
 		fireEvent.change(toolInput, { target: { value: "sql.exec" } });
 		fireEvent.click(screen.getByRole("button", { name: "检索" }));
-		expect(screen.getByRole("button", { name: "检索" }).getAttribute("aria-busy")).toBe("true");
+		expect(
+			screen.getByRole("button", { name: "检索" }).getAttribute("aria-busy"),
+		).toBe("true");
 		expect(screen.getByText("k8s.list")).toBeTruthy();
 		releaseSearch();
 
@@ -120,7 +122,7 @@ describe("Audit", () => {
 						subject: "auditor1",
 						source: "local",
 						stage: "active",
-						staffRoles: ["auditor"],
+						systemRoles: ["auditor"],
 					}),
 				);
 			}

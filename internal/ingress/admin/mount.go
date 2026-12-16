@@ -55,8 +55,9 @@ type Config struct {
 	Pending     *controlplane.PendingHub
 	Admin       AdminAPI
 	Upstreams   UpstreamManager
-	Roles       RoleManager
-	Governance  GovernanceManager
+	Roles         RoleManager
+	Governance    GovernanceManager
+	ExportsConfig ExportsConfigManager
 	AuditSearch func(ctx context.Context, q AuditQuery) ([]broker.AuditEvent, error)
 	Registry    RegistrySource
 	Directory   iam.AccountDirectory
@@ -143,6 +144,7 @@ func Mount(engine *gin.Engine, rt *httpserver.Runtime, cfg Config) {
 		h.mountUpstreams(observe, adminGroup)
 		h.mountRoles(observe, adminGroup)
 		h.mountGovernance(observe, adminGroup)
+		mountExportsConfig(observe, adminGroup, h)
 	}
 	if h.OAuth != nil && h.Requester != nil && h.UI {
 		h.mountOAuthConsole(engine, guards)

@@ -1,11 +1,11 @@
 import {
+	type ReactNode,
 	Suspense,
 	useCallback,
 	useEffect,
 	useLayoutEffect,
 	useRef,
 	useState,
-	type ReactNode,
 } from "react";
 import { useNavigate } from "react-router";
 import { SignIn } from "./components/Auth.tsx";
@@ -13,8 +13,8 @@ import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import { GatewayCard } from "./components/GatewayCard.tsx";
 import { Logo, Wordmark } from "./components/Logo.tsx";
 import { ApprovalsSwitch, ToolsSwitch } from "./components/Switches.tsx";
-import { Icon, icons, Tooltip } from "./components/ui.tsx";
 import { UserMenu } from "./components/UserMenu.tsx";
+import { Icon, icons, Tooltip } from "./components/ui.tsx";
 import { API, prefetch } from "./lib/api.ts";
 import {
 	pendingPlanKey,
@@ -22,9 +22,10 @@ import {
 	searchWithoutPlan,
 } from "./lib/deeplink.ts";
 import { isConsentHash } from "./lib/oauth.ts";
+import { queryKeys } from "./lib/query.ts";
 import { replaceHash, useHash } from "./lib/router.ts";
 import { useMe, useSession } from "./lib/session.tsx";
-import { canOpen, go, tabs, useHashTab, type Tab } from "./lib/tabs.ts";
+import { canOpen, go, type Tab, tabs, useHashTab } from "./lib/tabs.ts";
 import { usePendingCounts } from "./lib/usePendingCounts.ts";
 import {
 	Account,
@@ -33,7 +34,7 @@ import {
 	Governance,
 	OAuthConsent,
 	preloadTab,
- Roles,
+	Roles,
 	Status,
 	Users,
 } from "./pages/lazy.ts";
@@ -115,11 +116,13 @@ const navGroups: {
 			},
 			{
 				tab: "roles",
- label: "角色管理",
- icon: <path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3ZM9 12l2 2 4-4" />,
- },
- {
- tab: "users",
+				label: "角色管理",
+				icon: (
+					<path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3ZM9 12l2 2 4-4" />
+				),
+			},
+			{
+				tab: "users",
 				label: "账户管理",
 				icon: (
 					<path d="M9 11.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM2.5 20c1.2-3.4 3.7-5 6.5-5s5.3 1.6 6.5 5M16 4.5a3.5 3.5 0 0 1 0 7M18 15c1.8.6 3 2.2 3.5 5" />
@@ -129,22 +132,24 @@ const navGroups: {
 	},
 ];
 
-const navPrefetch: Partial<Record<Tab, string[]>> = {
-	approvals: [API.recentApprovals],
-	status: [API.status],
-	audit: [API.auditRecent],
-	config: [API.snapshot],
-	governance: [API.governanceEgress, API.governanceLimits],
-	registry: [API.registry],
-	roles: [API.roles],
- users: [API.users, API.tokens],
+const navPrefetch: Partial<Record<Tab, [readonly unknown[], string][]>> = {
+	approvals: [[queryKeys.approvals, API.recentApprovals]],
+	status: [[queryKeys.status, API.status]],
+	audit: [[queryKeys.audit, API.auditRecent]],
+	governance: [
+		[queryKeys.governance, API.governanceEgress],
+		[queryKeys.governance, API.governanceLimits],
+	],
+	registry: [[queryKeys.registry, API.registry]],
+	roles: [[queryKeys.roles, API.roles]],
+	users: [[queryKeys.users, API.users]],
 };
 
 function prefetchTab(tab: Tab, isAdmin: boolean) {
 	preloadTab(tab);
-	for (const path of navPrefetch[tab] ?? []) prefetch(path);
+	for (const [key, path] of navPrefetch[tab] ?? []) prefetch(key, path);
 	if (tab === "config" && isAdmin) {
-		prefetch(API.upstreams);
+		prefetch([...queryKeys.upstreams, isAdmin], API.upstreams);
 	}
 }
 
@@ -343,7 +348,11 @@ function Console() {
 										<span>{item.label}</span>
 										{item.tab === "approvals" && approvalsHint && (
 											<Tooltip content={approvalsHint}>
-												<span className="nav-count" role="status" aria-label={approvalsHint}>
+												<span
+													className="nav-count"
+													role="status"
+													aria-label={approvalsHint}
+												>
 													{counts.plans + counts.grants}
 													{counts.plansAtLimit ? "+" : ""}
 												</span>
@@ -435,7 +444,7 @@ function Console() {
 							)}
 							{tab === "account" && <Account />}
 							{tab === "roles" && <Roles readOnly={!hasRole("admin")} />}
- {tab === "users" && <Users />}
+							{tab === "users" && <Users />}
 						</Suspense>
 					</ErrorBoundary>
 				</main>

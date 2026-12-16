@@ -201,13 +201,13 @@ func TestBatchApproveUsesOneCode(t *testing.T) {
 		t.Fatalf("want several pending tools, got %d", len(pending))
 	}
 	key := []byte("12345678901234567890")
-	if _, _, err := gw.Accounts.Create(t.Context(), "alice", accounts.Profile{StaffRoles: []string{iam.RoleApprover}}); err != nil {
+	if _, _, err := gw.Accounts.Create(t.Context(), "alice", accounts.Profile{SystemRoles: []string{iam.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Accounts.EnrollTOTP(t.Context(), "alice", key); err != nil {
 		t.Fatal(err)
 	}
-	alice := broker.Principal{Subject: "alice", StaffRoles: []string{iam.RoleApprover}}
+	alice := broker.Principal{Subject: "alice", SystemRoles: []string{iam.RoleApprover}}
 	if _, err := gw.ApproveExports(t.Context(), []string{pending[0].ID}, alice, "000000"); !errors.Is(err, broker.ErrTOTPInvalid) {
 		t.Fatalf("wrong code accepted: %v", err)
 	}

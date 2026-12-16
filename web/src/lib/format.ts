@@ -131,7 +131,7 @@ export interface RoleMeta {
 	tone: Tone;
 }
 
-export const staffRoleMeta: Record<string, RoleMeta> = {
+export const systemRoleMeta: Record<string, RoleMeta> = {
 	admin: {
 		label: "系统管理员",
 		desc: "配置、用户、运行观测与审计",
@@ -154,7 +154,7 @@ export const staffRoleMeta: Record<string, RoleMeta> = {
 	},
 };
 
-export const coreStaffRoles = ["admin", "approver", "auditor"] as const;
+export const coreSystemRoles = ["admin", "approver", "auditor"] as const;
 
 export const isIntent = (text: string | undefined) =>
 	/_intent$/.test(text || "");

@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
-import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import { defineConfig, type Plugin } from "vite";
 
 // The console is embedded in the gateway binary and served under /ui with a
 // strict CSP (script-src 'self'; style-src 'self'): the build must emit only

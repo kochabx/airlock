@@ -1,19 +1,19 @@
-import { SegmentedSwitch } from "../components/SegmentedSwitch.tsx";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { pendingPlanKey } from "../lib/deeplink.ts";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
+import { SegmentedSwitch } from "../components/SegmentedSwitch.tsx";
 import { Badge, Icon, icons, Tooltip } from "../components/ui.tsx";
-import { API, get, peek } from "../lib/api.ts";
+import { API, get } from "../lib/api.ts";
+import { pendingPlanKey } from "../lib/deeplink.ts";
 import { byNewest, label, shortID } from "../lib/format.ts";
 import { useLatest, useNow } from "../lib/hooks.ts";
 import { queryKeys } from "../lib/query.ts";
-import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
 import { useSession } from "../lib/session.tsx";
 import type { Plan } from "../lib/types.ts";
+import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
+import { type Filter, filterLabels, filters } from "./approvals/filters.ts";
 import { PlanDrawer } from "./approvals/PlanDrawer.tsx";
 import { Expiry, PlanIcon, Quorum } from "./approvals/parts.tsx";
 import { Stats } from "./approvals/Stats.tsx";
-import { filterLabels, filters, type Filter } from "./approvals/filters.ts";
 
 // Approvals. One list call (all states, newest 200) feeds the stat cards,
 // the filter counts and the rows; filtering and search are local.
@@ -38,10 +38,15 @@ export function Approvals({
 }) {
 	const { guard, notify, fail } = useFeedback();
 	const { state } = useSession();
-	const { data, isFetching: loading, isError, refetch: load } = useConsoleQuery({
+	const {
+		data,
+		isFetching: loading,
+		isError,
+		refetch: load,
+	} = useConsoleQuery({
 		queryKey: queryKeys.approvals,
-		initialData: () => peek<{ plans?: Plan[] }>(API.recentApprovals) ?? undefined,
-		queryFn: ({ signal }) => get<{ plans?: Plan[] }>(API.recentApprovals, { signal }),
+		queryFn: ({ signal }) =>
+			get<{ plans?: Plan[] }>(API.recentApprovals, { signal }),
 	});
 	const plans = data ? byNewest(data.plans ?? [], (p) => p.created) : null;
 	const [filter, setFilter] = useState<Filter>("planned");
@@ -54,9 +59,12 @@ export function Approvals({
 	const open = useCallback(
 		(id: string) =>
 			runOpen(async (signal) => {
-				const plan = await get<Plan>(API.approvals + "/" + encodeURIComponent(id), {
-					signal,
-				});
+				const plan = await get<Plan>(
+					API.approvals + "/" + encodeURIComponent(id),
+					{
+						signal,
+					},
+				);
 				setSelected(plan);
 				return plan;
 			}),
@@ -78,7 +86,7 @@ export function Approvals({
 				);
 				notify(
 					plan.state === "planned"
-						? "请核对 Dry-Run 后填写 TOTP 审批"
+						? "请核对 Dry Run 后填写 TOTP 审批"
 						: "当前状态：" + (label(plan.state) || plan.state),
 					"已定位计划 " + shortID(id),
 				);
@@ -135,8 +143,11 @@ export function Approvals({
 					</button>
 				</div>
 				<div className="plan-list">
-					{plans === null && isError && <div className="empty">加载失败，请刷新重试</div>}
-					{plans === null && !isError &&
+					{plans === null && isError && (
+						<div className="empty">加载失败，请刷新重试</div>
+					)}
+					{plans === null &&
+						!isError &&
 						[0, 1, 2].map((i) => (
 							<div key={i} className="plan-row skeleton">
 								<span className="sk block" />

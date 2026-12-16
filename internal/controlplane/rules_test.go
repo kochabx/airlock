@@ -118,63 +118,15 @@ func TestDefaultStore(t *testing.T) {
 	}
 }
 
-func TestRouteByArgExpansion(t *testing.T) {
-	lock := testLock()
-	lock.Upstreams["k8s-prod"] = lock.Upstreams["k8s-ro"]
-	route := &RouteByArg{Arg: "cluster", Strip: true, Targets: map[string]RouteTarget{
-		"dev":  {Upstream: "k8s-ro", Environment: "dev"},
-		"prod": {Upstream: "k8s-prod", Environment: "production", SecretRef: "exec:prod-ro"},
-	}}
-	rule := Rule{RouteByArg: route, Prefix: "k8s.", Match: []string{"pods_*"}, Access: "read"}
-	tools, _, err := ExpandRules([]Rule{rule}, lock, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(tools) != 1 || tools[0].Route != route || tools[0].Upstream != "k8s-ro" {
-		t.Fatalf("routed tools wrong: %+v", tools)
-	}
-	cluster := tools[0].InputSchema["properties"].(map[string]any)["cluster"].(map[string]any)
-	if !slices.Equal(cluster["enum"].([]any), []any{"dev", "prod"}) || !slices.Contains(tools[0].InputSchema["required"].([]any), any("cluster")) {
-		t.Fatalf("routing argument not injected: %v", tools[0].InputSchema)
-	}
-
-	drifted := testLock()
-	prod := slices.Clone(drifted.Upstreams["k8s-ro"].Tools)
-	prod[0].Description = "changed"
-	prod[0].SHA256 = strings.Repeat("0", 64)
-	drifted.Upstreams["k8s-prod"] = ReviewedUpstream{Tools: prod}
-	if tools, skipped, err := ExpandRules([]Rule{rule}, drifted, nil); err != nil || len(tools) != 0 || len(skipped) != 1 {
-		t.Fatalf("diverging descriptors across targets exposed: %v %v %v", tools, skipped, err)
-	}
-	missing := testLock()
-	missing.Upstreams["k8s-prod"] = ReviewedUpstream{}
-	if tools, skipped, err := ExpandRules([]Rule{rule}, missing, nil); err != nil || len(tools) != 0 || !strings.Contains(strings.Join(skipped, ""), "k8s-prod") {
-		t.Fatalf("tool missing on one target exposed: %v %v %v", tools, skipped, err)
-	}
-
-	for name, bad := range map[string]Rule{
-		"no prefix":         {RouteByArg: route, Match: []string{"*"}, Access: "read"},
-		"rule-level secret": {RouteByArg: route, Prefix: "k8s.", SecretRef: "env:x", Match: []string{"*"}, Access: "read"},
-		"odd argument":      {RouteByArg: &RouteByArg{Arg: "a.b", Targets: route.Targets}, Prefix: "k8s.", Match: []string{"*"}, Access: "read"},
-	} {
-		if bad.checkRoute() == nil {
-			t.Errorf("%s: accepted", name)
-		}
-	}
-	if _, err := routedSchema(map[string]any{"properties": map[string]any{"cluster": map[string]any{"type": "string"}}}, route); err == nil {
-		t.Error("stripped routing argument collides with a downstream argument")
-	}
-}
-
 func TestRuleParamLocksExpand(t *testing.T) {
-	rules := []Rule{{Upstream: "k8s-ro", Match: []string{"pods_*"}, Access: "read", ParamLocks: map[string]any{"namespace": "production"}, ParamLockMode: "override"}}
+	rules := []Rule{{Upstream: "k8s-ro", Match: []string{"pods_*"}, Access: "read", ParamLocks: map[string]any{"namespace": "production"}}}
 	tools, _, err := ExpandRules(rules, testLock(), nil)
 	if err != nil || len(tools) == 0 {
 		t.Fatal(tools, err)
 	}
 	for _, tool := range tools {
-		if tool.ParamLocks["namespace"] != "production" || tool.ParamLockMode != "override" {
-			t.Fatalf("%s: locks not inherited: %v %q", tool.Name, tool.ParamLocks, tool.ParamLockMode)
+		if tool.ParamLocks["namespace"] != "production" {
+			t.Fatalf("%s: locks not inherited: %v", tool.Name, tool.ParamLocks)
 		}
 	}
 }

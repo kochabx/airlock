@@ -52,7 +52,7 @@ func TestStatusCLI(t *testing.T) {
 		Data: httpserver.DataPlaneConfig{Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil)},
 		Admin: httpserver.AdminPlaneConfig{Mount: func(e *gin.Engine, rt *httpserver.Runtime) {
 			admin.Mount(e, rt, admin.Config{
-				AdminAuth: httpserver.Tokens{"adm": {Subject: "admin", StaffRoles: []string{iam.RoleAdmin}}},
+				AdminAuth: httpserver.Tokens{"adm": {Subject: "admin", SystemRoles: []string{iam.RoleAdmin}}},
 				Admin:     statusAdmin{},
 			})
 		}},

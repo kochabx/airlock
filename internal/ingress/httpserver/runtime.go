@@ -185,7 +185,7 @@ func RequireRole(role string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		p, _ := c.Get(principalCtxKeyName)
 		principal, _ := p.(broker.Principal)
-		if !slices.Contains(principal.StaffRoles, role) {
+		if !slices.Contains(principal.SystemRoles, role) {
 			Problem(c, http.StatusForbidden, CodeForbidden, "missing role "+role)
 			return
 		}

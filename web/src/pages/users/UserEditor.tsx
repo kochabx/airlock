@@ -1,11 +1,16 @@
-import { SegmentedSwitch } from "../../components/SegmentedSwitch.tsx";
-import type { Editing, Kind } from "./types.ts";
 import { useRef, useState } from "react";
 import { useFeedback } from "../../components/feedback.tsx";
+import { SegmentedSwitch } from "../../components/SegmentedSwitch.tsx";
+import {
+	SuggestInput,
+	type SuggestOption,
+} from "../../components/SuggestInput.tsx";
+import { TagInput } from "../../components/TagInput.tsx";
 import { Choices, Tooltip } from "../../components/ui.tsx";
 import { API, api, post } from "../../lib/api.ts";
-import { coreStaffRoles, list, staffRoleMeta } from "../../lib/format.ts";
+import { coreSystemRoles, list, systemRoleMeta } from "../../lib/format.ts";
 import { useBusy } from "../../lib/hooks.ts";
+import type { Editing, Kind } from "./types.ts";
 
 export function UserEditor({
 	editing,
@@ -47,8 +52,10 @@ export function UserEditor({
 	const [tenant, setTenant] = useState(user?.tenant ?? "");
 	const [lark, setLark] = useState(user?.larkOpenId ?? "");
 	const [disabled, setDisabled] = useState(Boolean(user?.disabled));
-	const [staffRoles, setStaffRoles] = useState<string[]>(user?.staffRoles ?? []);
- const [roles, setRoles] = useState(initial("roles"));
+	const [systemRoles, setSystemRoles] = useState<string[]>(
+		user?.systemRoles ?? [],
+	);
+	const [roles, setRoles] = useState(initial("roles"));
 	const [environments, setEnvironments] = useState(initial("environments"));
 	const [scopeRows, setScopeRows] = useState(initialScopeRows);
 	const available = (field: "roles" | "environments", picked: string[]) => [
@@ -56,7 +63,7 @@ export function UserEditor({
 	];
 	const toolChoices = available("roles", roles);
 	const noRoles = service && toolChoices.length === 0;
-	const hasApprover = staffRoles.includes("approver");
+	const hasApprover = systemRoles.includes("approver");
 	const permsLocked = oidc || self;
 	const relevantScopeKeys = [
 		...new Set([
@@ -95,7 +102,7 @@ export function UserEditor({
 
 	const toggleStaff = (role: string, checked: boolean) => {
 		if (permsLocked) return;
-		setStaffRoles((prev) => {
+		setSystemRoles((prev) => {
 			const next = checked
 				? [...new Set([...prev, role])]
 				: prev.filter((r) => r !== role);
@@ -110,7 +117,7 @@ export function UserEditor({
 			guard(async () => {
 				if (!user && !username.trim()) throw new Error("请输入用户名");
 				if (service && !roles.length)
-					throw new Error("服务账户至少选择一个业务能力角色");
+					throw new Error("服务账户至少选择一个访问角色");
 				const cleanScopes: Record<string, string[]> = {};
 				for (const row of scopeRows) {
 					const key = row.key.trim();
@@ -134,7 +141,7 @@ export function UserEditor({
 					tenant: tenant.trim(),
 					larkOpenId: lark.trim(),
 					disabled,
-     staffRoles: service ? [] : staffRoles,
+					systemRoles: service ? [] : systemRoles,
 					roles,
 					environments,
 					scopes: cleanScopes,
@@ -228,10 +235,10 @@ export function UserEditor({
 				</div>
 				{!service && (
 					<div className="field choice-field">
-						平台管理角色
-						<fieldset className="choices" aria-label="平台管理角色">
-							{coreStaffRoles.map((r) => {
-								const meta = staffRoleMeta[r];
+						控制台角色
+						<fieldset className="choices" aria-label="控制台角色">
+							{coreSystemRoles.map((r) => {
+								const meta = systemRoleMeta[r];
 								return (
 									<Tooltip
 										key={r}
@@ -245,7 +252,7 @@ export function UserEditor({
 										<label className="choice">
 											<input
 												type="checkbox"
-												checked={staffRoles.includes(r)}
+												checked={systemRoles.includes(r)}
 												disabled={permsLocked}
 												onChange={(e) => toggleStaff(r, e.target.checked)}
 											/>
@@ -258,10 +265,10 @@ export function UserEditor({
 								content={
 									<>
 										<div className="tip-title">
-											{staffRoleMeta["break-glass"].label}
+											{systemRoleMeta["break-glass"].label}
 										</div>
 										<div className="tip-desc">
-											{staffRoleMeta["break-glass"].desc}
+											{systemRoleMeta["break-glass"].desc}
 											{!hasApprover ? "（需先选中 approver）" : ""}
 										</div>
 									</>
@@ -270,7 +277,7 @@ export function UserEditor({
 								<label className="choice">
 									<input
 										type="checkbox"
-										checked={staffRoles.includes("break-glass")}
+										checked={systemRoles.includes("break-glass")}
 										disabled={permsLocked || !hasApprover}
 										onChange={(e) =>
 											toggleStaff("break-glass", e.target.checked)
@@ -283,17 +290,17 @@ export function UserEditor({
 					</div>
 				)}
 				<div className="field choice-field">
-					业务能力角色{" "}
+					访问角色{" "}
 					{toolChoices.length ? (
 						<Choices
-							label="业务能力角色"
+							label="访问角色"
 							options={toolChoices}
 							selected={roles}
 							onChange={setRoles}
 							disabled={permsLocked}
 						/>
 					) : (
-						<span className="dim">暂无已配置的业务能力角色</span>
+						<span className="dim">暂无已配置的访问角色</span>
 					)}
 				</div>
 				{showScope ? (
@@ -313,52 +320,74 @@ export function UserEditor({
 						{(relevantScopeKeys.length > 0 || scopeRows.length > 0) && (
 							<div className="field choice-field">
 								作用域限制（不选即不限）
-								<datalist id="user-scope-keys">
-									{relevantScopeKeys.map((k) => (
-										<option key={k} value={k} />
-									))}
-								</datalist>
 								{scopeRows.map((row) => {
 									const key = row.key.trim();
-									const suggestions = key ? (options.scopes?.[key] ?? []) : [];
-									const listId = `user-scope-vals-${row.id}`;
+									const knownVals = key ? (options.scopes?.[key] ?? []) : [];
+									const keySuggestions: SuggestOption[] = [
+										...new Set([
+											...relevantScopeKeys,
+											"namespace",
+											"database",
+											"cluster",
+										]),
+									].map((k) => ({ value: k }));
 									return (
 										<div key={row.id} className="inline-row scope-row">
-											<input
-												className="scope-key"
-												list="user-scope-keys"
-												maxLength={64}
-												placeholder="维度（如 namespace / database）"
-												value={row.key}
-												disabled={permsLocked}
-												onChange={(e) =>
-													updateScopeRow(row.id, { key: e.target.value })
-												}
-											/>
-											<input
-												list={suggestions.length ? listId : undefined}
-												placeholder="允许的值，逗号分隔（如 orders, payments）"
-												value={row.value}
-												disabled={permsLocked}
-												onChange={(e) =>
-													updateScopeRow(row.id, { value: e.target.value })
-												}
-											/>
-											{suggestions.length > 0 && (
-												<datalist id={listId}>
-													{suggestions.map((v) => (
-														<option key={v} value={v} />
-													))}
-												</datalist>
-											)}
-											{!permsLocked && (
-												<button
-													type="button"
-													className="danger-outline small"
-													onClick={() => removeScopeRow(row.id)}
-												>
-													删除
-												</button>
+											{permsLocked ? (
+												<>
+													<input
+														className="scope-key"
+														aria-label="作用域维度"
+														maxLength={64}
+														placeholder="维度（如 namespace / database）"
+														value={row.key}
+														disabled
+													/>
+													<input
+														aria-label="作用域允许值"
+														placeholder="允许的值"
+														value={row.value}
+														disabled
+													/>
+												</>
+											) : (
+												<>
+													<div className="scope-key">
+														<SuggestInput
+															ariaLabel="作用域维度"
+															maxLength={64}
+															placeholder="维度（如 namespace / database）"
+															value={row.key}
+															suggestions={keySuggestions}
+															onChange={(next) =>
+																updateScopeRow(row.id, { key: next })
+															}
+														/>
+													</div>
+													<div className="scope-vals">
+														<TagInput
+															ariaLabel="作用域允许值"
+															placeholder={
+																knownVals.length
+																	? `回车添加（如 ${knownVals.slice(0, 2).join(", ")}）`
+																	: "回车添加允许值（如 orders, *）"
+															}
+															values={list(row.value)}
+															onChange={(vals) =>
+																updateScopeRow(row.id, {
+																	value: vals.join(", "),
+																})
+															}
+														/>
+													</div>
+													<button
+														type="button"
+														className="danger-outline small"
+														onClick={() => removeScopeRow(row.id)}
+													>
+														删除
+													</button>
+												</>
 											)}
 										</div>
 									);
@@ -379,7 +408,7 @@ export function UserEditor({
 					</>
 				) : (
 					<p className="dim choice-field">
-						勾选业务能力角色后，可按需配置该用户的访问范围。
+						勾选访问角色后，可按需配置该用户的访问范围。
 					</p>
 				)}
 				<div className="form-grid choice-field">
@@ -395,7 +424,7 @@ export function UserEditor({
 				</div>
 				{noRoles && (
 					<div className="callout warn">
-						<b>还没有可分配的业务能力角色</b>
+						<b>还没有可分配的访问角色</b>
 						<p>请在「角色管理」中创建业务角色，再分配给服务账户。</p>
 					</div>
 				)}

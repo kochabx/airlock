@@ -129,7 +129,7 @@ func newSSO(t *testing.T) *ssoFixture {
 	idp := newMockIdP(t)
 	f := &ssoFixture{idp: idp, now: time.Now(), totpKeys: map[string][]byte{}}
 	oidc := &OIDC{Issuer: idp.URL, Audience: "airlock", JWKSURL: idp.URL + "/jwks", Client: idp.Client(),
-		Groups: map[string]GroupGrant{"approver": {StaffRoles: []string{"approver"}}, "admin": {StaffRoles: []string{"admin"}}}}
+		Groups: map[string]GroupGrant{"approver": {SystemRoles: []string{"approver"}}, "admin": {SystemRoles: []string{"admin"}}}}
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
 	f.store = newAccounts(t)
@@ -141,8 +141,8 @@ func newSSO(t *testing.T) *ssoFixture {
 	}
 	f.handler = HTTP{
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
-		Reviewer:  Chain{Tokens{"rev-token": {Subject: "bob", StaffRoles: []string{iam.RoleApprover}}}, oidc},
-		AdminAuth: Chain{Tokens{"admin-token": {Subject: "admin", StaffRoles: []string{iam.RoleAdmin}}}, oidc},
+		Reviewer:  Chain{Tokens{"rev-token": {Subject: "bob", SystemRoles: []string{iam.RoleApprover}}}, oidc},
+		AdminAuth: Chain{Tokens{"admin-token": {Subject: "admin", SystemRoles: []string{iam.RoleAdmin}}}, oidc},
 		Requester: Chain{Tokens{"rev-token": {Subject: "bob"}}, oidc},
 		Admin:     fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: planstore.NewMemory(), TOTP: approval.InsecureAcceptAnyTOTP()}, Audit: &audit.JSONL{Writer: io.Discard},
@@ -241,9 +241,9 @@ func TestSSOLoginFlow(t *testing.T) {
 	me := f.do("GET", "/ui/auth/me", cookies)
 	var who struct {
 		Subject    string   `json:"subject"`
-		StaffRoles []string `json:"staffRoles"`
+		SystemRoles []string `json:"systemRoles"`
 	}
-	if me.Code != http.StatusOK || json.Unmarshal(me.Body.Bytes(), &who) != nil || who.Subject != "alice" || len(who.StaffRoles) != 2 {
+	if me.Code != http.StatusOK || json.Unmarshal(me.Body.Bytes(), &who) != nil || who.Subject != "alice" || len(who.SystemRoles) != 2 {
 		t.Fatalf("me: %d %s", me.Code, me.Body)
 	}
 	if strings.Contains(me.Body.String(), "eyJ") || strings.Contains(me.Body.String(), "token") {

@@ -32,22 +32,45 @@ func (p Processor) newTextScrubber(ctx context.Context, opts protocol.TextScrubO
 	return p.scrubber(ctx, call, Limits{})
 }
 
-// ScrubText applies DLP redaction, optional session pseudonymization, and
-// prompt-injection detection to arbitrary text outside the MCP envelope.
-func (p Processor) ScrubText(ctx context.Context, opts protocol.TextScrubOptions, text string) (protocol.TextScrubResult, error) {
+// NewTextScrubber creates a reusable text scrubber that resolves session
+// pseudonymization state once for an entire request or stream.
+func (p Processor) NewTextScrubber(ctx context.Context, opts protocol.TextScrubOptions) (protocol.TextScrubber, error) {
 	s, err := p.newTextScrubber(ctx, opts)
 	if err != nil {
-		return protocol.TextScrubResult{}, err
+		return nil, err
 	}
+	return &textScrubber{
+		scrubber: s,
+		blockInj: opts.BlockPromptInjection,
+	}, nil
+}
+
+type textScrubber struct {
+	scrubber *scrubber
+	blockInj bool
+}
+
+func (ts *textScrubber) Scrub(text string) protocol.TextScrubResult {
+	before := ts.scrubber.count
 	cleaned := sanitize(text)
-	redacted := sanitize(s.document(cleaned))
+	redacted := sanitize(ts.scrubber.document(cleaned))
 	signals := detectInjection(redacted)
 	return protocol.TextScrubResult{
 		Text:      redacted,
-		Redacted:  s.count,
+		Redacted:  ts.scrubber.count - before,
 		Injection: signals,
-		Blocked:   opts.BlockPromptInjection && len(signals) > 0,
-	}, nil
+		Blocked:   ts.blockInj && len(signals) > 0,
+	}
+}
+
+// ScrubText applies DLP redaction, optional session pseudonymization, and
+// prompt-injection detection to arbitrary text outside the MCP envelope.
+func (p Processor) ScrubText(ctx context.Context, opts protocol.TextScrubOptions, text string) (protocol.TextScrubResult, error) {
+	ts, err := p.NewTextScrubber(ctx, opts)
+	if err != nil {
+		return protocol.TextScrubResult{}, err
+	}
+	return ts.Scrub(text), nil
 }
 
 // NewStreamScrubber creates a bounded sliding-window scrubber for SSE/delta

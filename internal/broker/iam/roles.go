@@ -44,7 +44,7 @@ type RoleReferenced struct{ Accounts []string }
 
 func (e *RoleReferenced) Error() string { return "role is assigned to accounts" }
 
-func ValidRoleName(name string) bool { return roleName.MatchString(name) && !IsStaffRole(name) }
+func ValidRoleName(name string) bool { return roleName.MatchString(name) && !IsSystemRole(name) }
 
 func ValidateRolePermissions(permissions []RolePermission) error {
 	for i, p := range permissions {

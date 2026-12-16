@@ -231,7 +231,7 @@ func (a *UIAuth) callback(c *gin.Context) {
 	if exp, ok := tokenExpiry(tokens.AccessToken); ok && exp.Before(notAfter) {
 		notAfter = exp
 	}
-	grants := iam.AccountProfile{StaffRoles: p.StaffRoles, Roles: p.Roles, Tenant: p.Tenant, Environments: p.AllowedEnvs, Scopes: p.AllowedScopes}
+	grants := iam.AccountProfile{SystemRoles: p.SystemRoles, Roles: p.Roles, Tenant: p.Tenant, Environments: p.AllowedEnvs, Scopes: p.AllowedScopes}
 	u, err := a.Accounts.UpsertOIDC(ctx, p.Subject, grants)
 	if err != nil {
 		_ = a.audit(ctx, p.Subject, "sso", broker.DecisionDeny, "sso_rejected")

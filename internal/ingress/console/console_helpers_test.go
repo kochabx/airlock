@@ -116,7 +116,7 @@ func (h HTTP) Handler() http.Handler {
 func consoleHandler(t *testing.T, ui bool, search func(context.Context, AuditQuery) ([]broker.AuditEvent, error)) http.Handler {
 	return HTTP{
 		Requester: Tokens{"alice": {Subject: "alice"}},
-		AdminAuth: Tokens{"admin-token": {Subject: "admin", StaffRoles: []string{iam.RoleAdmin}}},
+		AdminAuth: Tokens{"admin-token": {Subject: "admin", SystemRoles: []string{iam.RoleAdmin}}},
 		Admin:     fakeAdmin{},
 		Server:    mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Limits:    RateLimits{Review: 1000, Admin: 1000},

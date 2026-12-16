@@ -85,6 +85,7 @@ type HTTP struct {
 	Upstreams       admin.UpstreamManager
 	Roles           admin.RoleManager
 	Governance      admin.GovernanceManager
+	ExportsConfig   admin.ExportsConfigManager
 	AuditSearch     func(ctx context.Context, q admin.AuditQuery) ([]broker.AuditEvent, error)
 	Registry        admin.RegistrySource
 	Directory       iam.AccountDirectory
@@ -139,8 +140,9 @@ func (h HTTP) toServer() httpserver.Server {
 					Pending:     h.Pending,
 					Admin:       h.Admin,
 					Upstreams:   h.Upstreams,
-					Roles:       h.Roles,
-					Governance:  h.Governance,
+					Roles:         h.Roles,
+					Governance:    h.Governance,
+					ExportsConfig: h.ExportsConfig,
 					AuditSearch: h.AuditSearch,
 					Registry:    h.Registry,
 					Directory:   h.Directory,

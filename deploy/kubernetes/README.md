@@ -180,15 +180,14 @@ PULL_FLAGS=()
 if [[ -n "$(kubectl -n airlock get secret airlock-pull --ignore-not-found -o name)" ]]; then
   PULL_FLAGS=(--set-string 'imagePullSecrets[0].name=airlock-pull')
 fi
-sed "s|mcp.internal.example|$MCP_GATEWAY_HOST|g" examples/kubernetes/upstreams.yaml > "$SITE_DIR/upstreams.yaml"
+sed "s|mcp.internal.example|$MCP_GATEWAY_HOST|g" examples/kubernetes/seed.yaml > "$SITE_DIR/seed.yaml"
 helm upgrade --install airlock ./charts --kube-context "$EXPECTED_CONTEXT" -n airlock \
   -f examples/kubernetes/helm/airlock-values.yaml \
   "${DATA_FLAGS[@]}" "${PULL_FLAGS[@]}" \
   --set runner.enabled=true \
   --set-string image.repository="$AIRLOCK_IMAGE_REPOSITORY" \
   --set-string image.tag="$AIRLOCK_IMAGE_TAG" \
-  --set-file "config.upstreams\.yaml=$SITE_DIR/upstreams.yaml" \
-  --set-file "config.exports\.yaml=examples/kubernetes/exports.yaml" \
+  --set-file "config.seed\.yaml=$SITE_DIR/seed.yaml" \
   --wait --timeout 10m
 # 重跑安装且只修改了运行时 Secret 时，确保 Pod 重新读取凭据。
 kubectl -n airlock rollout restart deploy/airlock
@@ -212,7 +211,7 @@ kubectl -n airlock port-forward svc/airlock 8081:8081
    | 工具 | `read` | `k8s` | `pods_log, namespaces_list, pods_list, pods_list_in_namespace, pods_get, events_list` |
    | 工具 | `read` | `grafana` | `list_datasources, query_prometheus` |
 
-4. 在「账户管理」创建独立服务账户，选择 `readonly` 作为业务能力角色。需要按命名空间限制 Kubernetes 访问时，在「作用域限制」添加 `namespace`，填写允许的命名空间，例如 `orders`。保存账户并签发 API Token。
+4. 在「账户管理」创建独立服务账户，选择 `readonly` 作为访问角色。需要按命名空间限制 Kubernetes 访问时，在「作用域限制」添加 `namespace`，填写允许的命名空间，例如 `orders`。保存账户并签发 API Token。
 
 Agent 在集群内连接 `http://airlock.airlock.svc.cluster.local:8080/mcp`，使用 `Authorization: Bearer`。用该身份确认允许范围内的 Pod、事件和日志以及 Grafana 指标能读取，受限命名空间和写工具不可用。跨网络访问时按 [HTTPS 入口](../README.md#https-入口) 配置。部署失败先看 Pod 事件和应用日志。
 

@@ -1,7 +1,13 @@
 import type { ReactNode } from "react";
 import { go, type Tab } from "../lib/tabs.ts";
 import type { Grant } from "../lib/types.ts";
-import { Approvals, Exports, GrantReview, preloadTab, Registry } from "../pages/lazy.ts";
+import {
+	Approvals,
+	Exports,
+	GrantReview,
+	preloadTab,
+	Registry,
+} from "../pages/lazy.ts";
 import { SegmentedSwitch } from "./SegmentedSwitch.tsx";
 
 // Pages that share one navigation entry switch between their views with a
@@ -78,7 +84,7 @@ export function ApprovalsSwitch({
 					<h1>{tab === "approvals" ? "审批中心" : "提权审批"}</h1>
 					<p>
 						{tab === "approvals"
-							? "核对写操作计划的 Dry-Run 和影响范围，同意后才会执行。"
+							? "核对写操作计划的 Dry Run 和影响范围，同意后才会执行。"
 							: "审批团队成员申请的临时提权窗口，批准后在窗口期内免逐条审批。"}
 					</p>
 				</div>

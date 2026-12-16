@@ -154,10 +154,18 @@ func (g *Gateway) forwardJSONResponse(
 	}
 
 	var signals []string
-	if g.Scrub != nil && rpcResp.Error != nil {
-		msg, sig, blocked, err := g.scrubAny(r.Context(), scrubOpts, rpcResp.Error.Message)
-		data, sig2, blocked2, err2 := g.scrubAny(r.Context(), scrubOpts, rpcResp.Error.Data)
-		if err != nil || err2 != nil || blocked || blocked2 {
+	var ts protocol.TextScrubber
+	if g.Scrub != nil && (rpcResp.Error != nil || rpcResp.Result != nil) {
+		ts, err = g.Scrub.NewTextScrubber(r.Context(), scrubOpts)
+		if err != nil {
+			writeRPCError(w, http.StatusBadGateway, reqID, -32000, "egress scrub failed", nil)
+			return
+		}
+	}
+	if ts != nil && rpcResp.Error != nil {
+		msg, sig, blocked := scrubAnyWith(ts, rpcResp.Error.Message)
+		data, sig2, blocked2 := scrubAnyWith(ts, rpcResp.Error.Data)
+		if blocked || blocked2 {
 			writeRPCError(w, http.StatusBadGateway, reqID, -32000, "downstream error withheld by egress", nil)
 			return
 		}
@@ -166,10 +174,10 @@ func (g *Gateway) forwardJSONResponse(
 		signals = append(signals, sig...)
 		signals = append(signals, sig2...)
 	}
-	if g.Scrub != nil && rpcResp.Result != nil {
+	if ts != nil && rpcResp.Result != nil {
 		var blocked bool
 		var sig []string
-		rpcResp.Result, sig, blocked, err = g.scrubAny(r.Context(), scrubOpts, rpcResp.Result)
+		rpcResp.Result, sig, blocked = scrubAnyWith(ts, rpcResp.Result)
 		signals = append(signals, sig...)
 		if err != nil {
 			writeRPCError(w, http.StatusBadGateway, reqID, -32000, "egress scrub failed", nil)
@@ -273,6 +281,7 @@ type a2aStream struct {
 	w         http.ResponseWriter
 	flusher   http.Flusher
 	opts      protocol.TextScrubOptions
+	ts        protocol.TextScrubber
 	requestID any
 	channels  map[string]*a2aChannel
 	order     []string
@@ -397,9 +406,17 @@ func (s *a2aStream) frame(doc map[string]any) bool {
 		texts[i] = p.text
 		p.set("")
 	}
-	gov, sig, blocked, err := s.g.scrubAny(s.ctx, s.opts, doc)
+	if s.ts == nil {
+		var err error
+		s.ts, err = s.g.Scrub.NewTextScrubber(s.ctx, s.opts)
+		if err != nil {
+			s.withhold()
+			return true
+		}
+	}
+	gov, sig, blocked := scrubAnyWith(s.ts, doc)
 	s.signals = append(s.signals, sig...)
-	if err != nil || blocked {
+	if blocked {
 		s.withhold()
 		return true
 	}

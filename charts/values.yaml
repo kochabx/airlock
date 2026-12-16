@@ -55,6 +55,9 @@ standalone:
 # profile's built-in files/airlock-<profile>.yaml.
 config:
   airlock.yaml: ''
+  # Optional first-boot DB seed (tools, rules, resources, prompts). Seeded
+  # once via --seed-file without overwriting console edits on upgrade.
+  seed.yaml: ''
 # Secret whose keys become environment variables (AIRLOCK_PLANS_DSN,
 # AIRLOCK_REDIS_PASSWORD, tool credentials, ...). Required for ha; optional
 # for standalone, whose keys come from standalone.keysSecret.

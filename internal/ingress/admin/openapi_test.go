@@ -3,6 +3,7 @@ package admin_test
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"io"
 	"maps"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/kochabx/airlock/internal/audit"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/controlplane/manage"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/ingress/console"
 	"github.com/kochabx/airlock/internal/oauth"
@@ -150,9 +152,9 @@ func TestOpenAPICoversRoutes(t *testing.T) {
 		Directory: accounts, APITokens: accounts, Security: accounts,
 		Requester: Tokens{"alice": {Subject: "alice"}},
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
-		Reviewer:  Tokens{"alice": {Subject: "alice", StaffRoles: []string{iam.RoleApprover}}},
-		AdminAuth: Tokens{"admin-token": {Subject: "admin", StaffRoles: []string{iam.RoleAdmin}}},
-		Admin:     fakeAdmin{}, Upstreams: fakeUpstreams{}, Roles: struct{ RoleManager }{}, Governance: fakeGovernance{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
+		Reviewer:  Tokens{"alice": {Subject: "alice", SystemRoles: []string{iam.RoleApprover}}},
+		AdminAuth: Tokens{"admin-token": {Subject: "admin", SystemRoles: []string{iam.RoleAdmin}}},
+		Admin:     fakeAdmin{}, Upstreams: fakeUpstreams{}, Roles: struct{ RoleManager }{}, Governance: fakeGovernance{}, ExportsConfig: fakeExportsConfig{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: planstore.NewMemory(), TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: fakeGrants{}, Exports: fakeExports{}, Pending: &controlplane.PendingHub{},
 		Audit: &audit.JSONL{Writer: io.Discard}, UI: true,
 		AuditSearch: func(context.Context, AuditQuery) ([]broker.AuditEvent, error) { return nil, nil },
@@ -342,3 +344,38 @@ func (fakeGovernance) PutPolicy(context.Context, controlplane.CustomPolicyRecord
 	return controlplane.CustomPolicyRecord{}, nil
 }
 func (fakeGovernance) DeletePolicy(context.Context, string, string) error { return nil }
+
+type fakeExportsConfig struct{}
+
+func (fakeExportsConfig) List(context.Context, controlplane.ExportKind) ([]controlplane.ExportRecord, error) {
+	return nil, nil
+}
+func (fakeExportsConfig) PutTool(context.Context, string, jsontext.Value, bool, int64, string) (controlplane.ExportRecord, error) {
+	return controlplane.ExportRecord{}, nil
+}
+func (fakeExportsConfig) BatchPutTools(context.Context, []manage.ExportToolBatchItem, string) ([]controlplane.ExportRecord, error) {
+	return nil, nil
+}
+func (fakeExportsConfig) Delete(context.Context, controlplane.ExportKind, string, int64) error {
+	return nil
+}
+func (fakeExportsConfig) CreateRule(context.Context, jsontext.Value, bool, string) (controlplane.ExportRecord, error) {
+	return controlplane.ExportRecord{}, nil
+}
+func (fakeExportsConfig) UpdateRule(context.Context, string, jsontext.Value, bool, int64, int64, string) (controlplane.ExportRecord, error) {
+	return controlplane.ExportRecord{}, nil
+}
+func (fakeExportsConfig) ReorderRules(context.Context, []string, string) error { return nil }
+func (fakeExportsConfig) PutResource(context.Context, string, jsontext.Value, bool, int64, string) (controlplane.ExportRecord, error) {
+	return controlplane.ExportRecord{}, nil
+}
+func (fakeExportsConfig) PutPrompt(context.Context, string, jsontext.Value, bool, int64, string) (controlplane.ExportRecord, error) {
+	return controlplane.ExportRecord{}, nil
+}
+func (fakeExportsConfig) Preview(context.Context, controlplane.ExportKind, jsontext.Value) (controlplane.ExportPreviewResult, error) {
+	return controlplane.ExportPreviewResult{}, nil
+}
+func (fakeExportsConfig) ImportYAML(context.Context, []byte, string, string) (int, error) {
+	return 0, nil
+}
+func (fakeExportsConfig) ExportYAML(context.Context) ([]byte, error) { return nil, nil }

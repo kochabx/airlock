@@ -1,8 +1,8 @@
-import { useFeedback } from "./feedback.tsx";
-import { EmptyRow } from "./ui.tsx";
 import { API, api } from "../lib/api.ts";
 import { byNewest, fmtTime } from "../lib/format.ts";
 import type { APIToken } from "../lib/types.ts";
+import { useFeedback } from "./feedback.tsx";
+import { EmptyRow } from "./ui.tsx";
 
 // TokenTable lists API tokens (the caller's own or, for admins, everyone's)
 // with revoke and delete actions.

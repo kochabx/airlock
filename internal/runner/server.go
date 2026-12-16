@@ -213,7 +213,7 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) mcpProxy(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	h, err := s.driver.Handler(name)
+	h, err := s.driver.Handler(r.Context(), name)
 	if err != nil {
 		if errors.Is(err, controlplane.ErrUpstreamNotFound) {
 			http.Error(w, err.Error(), http.StatusNotFound)

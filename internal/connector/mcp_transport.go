@@ -64,6 +64,9 @@ func HTTPClient(settings Upstream, provider SecretProvider) (*http.Client, error
 		})
 	} else {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.MaxIdleConns = 128
+		tr.MaxIdleConnsPerHost = 64
+		tr.IdleConnTimeout = 90 * time.Second
 		tr.TLSClientConfig = tlsCfg
 		base = tr
 	}

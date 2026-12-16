@@ -142,13 +142,13 @@ func (s *Store) GetSetting(ctx context.Context, key string) (controlplane.Govern
 		Value:     jsontext.Value(val),
 		Version:   version,
 		UpdatedBy: by,
-		UpdatedAt: time.Unix(ts, 0).UTC(),
+		UpdatedAt: sqldb.FromUnixNano(ts),
 	}, nil
 }
 
 // PutSetting creates or updates a setting at the expected version.
 func (s *Store) PutSetting(ctx context.Context, key string, value jsontext.Value, actor string, expected int64) (controlplane.GovernanceSetting, error) {
-	now := s.now().Truncate(time.Second)
+	now := s.now().UTC()
 	version, err := s.mutate(ctx, Settings, key, expected, false, func(ctx context.Context, tx *sql.Tx, next int64) error {
 		_, err := tx.ExecContext(ctx, s.db.Rebind(`
 			INSERT INTO airlock_settings (key, value_json, version, updated_by, updated_unix)
@@ -156,7 +156,7 @@ func (s *Store) PutSetting(ctx context.Context, key string, value jsontext.Value
 			ON CONFLICT (key) DO UPDATE SET
 				value_json = excluded.value_json, version = excluded.version,
 				updated_by = excluded.updated_by, updated_unix = excluded.updated_unix`),
-			key, string(value), next, actor, now.Unix())
+			key, string(value), next, actor, sqldb.UnixNano(now))
 		return err
 	})
 	if err != nil {
@@ -189,7 +189,7 @@ func (s *Store) ListAssets(ctx context.Context) ([]controlplane.AssetRecord, err
 		if labelsJSON != "" && labelsJSON != "{}" {
 			_ = json.Unmarshal([]byte(labelsJSON), &r.Labels)
 		}
-		r.UpdatedAt = time.Unix(ts, 0).UTC()
+		r.UpdatedAt = sqldb.FromUnixNano(ts)
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -213,7 +213,7 @@ func (s *Store) PutAsset(ctx context.Context, r controlplane.AssetRecord, actor 
 				environment = excluded.environment, owner_team = excluded.owner_team,
 				criticality = excluded.criticality, labels_json = excluded.labels_json,
 				version = excluded.version, updated_by = excluded.updated_by, updated_unix = excluded.updated_unix`),
-			r.Name, r.Environment, r.OwnerTeam, r.Criticality, labels, next, actor, s.now().Unix())
+			r.Name, r.Environment, r.OwnerTeam, r.Criticality, labels, next, actor, sqldb.UnixNano(s.now()))
 		return err
 	})
 	return err
@@ -244,7 +244,7 @@ func (s *Store) listNamed(ctx context.Context, table, idCol, jsonCol string) ([]
 			return nil, err
 		}
 		rec.Spec = jsontext.Value(spec)
-		rec.UpdatedAt = time.Unix(ts, 0).UTC()
+		rec.UpdatedAt = sqldb.FromUnixNano(ts)
 		out = append(out, rec)
 	}
 	return out, rows.Err()
@@ -259,7 +259,7 @@ func (s *Store) putNamed(ctx context.Context, resource Resource, jsonCol, name s
 			ON CONFLICT (name) DO UPDATE SET
 				%s = excluded.%s, version = excluded.version,
 				updated_by = excluded.updated_by, updated_unix = excluded.updated_unix`, resource, jsonCol, jsonCol, jsonCol)
-		_, err := tx.ExecContext(ctx, s.db.Rebind(q), name, string(spec), next, actor, s.now().Unix())
+		_, err := tx.ExecContext(ctx, s.db.Rebind(q), name, string(spec), next, actor, sqldb.UnixNano(s.now()))
 		return err
 	})
 	return err
@@ -327,7 +327,7 @@ func (s *Store) ListPolicies(ctx context.Context) ([]controlplane.CustomPolicyRe
 			return nil, err
 		}
 		p.Enabled = enabled != 0
-		p.UpdatedAt = time.Unix(ts, 0).UTC()
+		p.UpdatedAt = sqldb.FromUnixNano(ts)
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -342,7 +342,7 @@ func (s *Store) PutPolicy(ctx context.Context, p controlplane.CustomPolicyRecord
 	if p.Mode == "" {
 		p.Mode = "enforce"
 	}
-	p.UpdatedAt = s.now().Truncate(time.Second)
+	p.UpdatedAt = s.now().UTC()
 	p.UpdatedBy = actor
 	version, err := s.mutate(ctx, Policies, p.Name, p.Version, false, func(ctx context.Context, tx *sql.Tx, next int64) error {
 		_, err := tx.ExecContext(ctx, s.db.Rebind(`
@@ -352,7 +352,7 @@ func (s *Store) PutPolicy(ctx context.Context, p controlplane.CustomPolicyRecord
 				rego = excluded.rego, test_rego = excluded.test_rego, mode = excluded.mode,
 				enabled = excluded.enabled, version = excluded.version,
 				updated_by = excluded.updated_by, updated_unix = excluded.updated_unix`),
-			p.Name, p.Rego, p.TestRego, p.Mode, enabled, next, actor, p.UpdatedAt.Unix())
+			p.Name, p.Rego, p.TestRego, p.Mode, enabled, next, actor, sqldb.UnixNano(p.UpdatedAt))
 		return err
 	})
 	if err != nil {

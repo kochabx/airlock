@@ -125,15 +125,19 @@ func (p *Proxy) attachProviderAuth(
 }
 
 func (p *Proxy) scrubRequestPayload(ctx context.Context, opts protocol.TextScrubOptions, doc map[string]any) (int, bool, error) {
+	ts, err := p.Scrub.NewTextScrubber(ctx, opts)
+	if err != nil {
+		return 0, false, err
+	}
 	totalRed := 0
 	for _, field := range []string{"messages", "input", "system", "prompt", "instructions", "tools", "functions"} {
 		v, exists := doc[field]
 		if !exists {
 			continue
 		}
-		gov, red, _, blocked, err := p.scrubValue(ctx, opts, v)
-		if err != nil || blocked {
-			return totalRed + red, blocked, err
+		gov, red, _, blocked := scrubWith(ts, v)
+		if blocked {
+			return totalRed + red, blocked, nil
 		}
 		totalRed += red
 		doc[field] = gov
@@ -142,6 +146,10 @@ func (p *Proxy) scrubRequestPayload(ctx context.Context, opts protocol.TextScrub
 }
 
 func (p *Proxy) scrubResponsePayload(ctx context.Context, opts protocol.TextScrubOptions, doc map[string]any) (int, []string, bool, error) {
+	ts, err := p.Scrub.NewTextScrubber(ctx, opts)
+	if err != nil {
+		return 0, nil, false, err
+	}
 	totalRed := 0
 	var allSig []string
 	for _, field := range []string{"choices", "content", "output", "output_text"} {
@@ -149,25 +157,22 @@ func (p *Proxy) scrubResponsePayload(ctx context.Context, opts protocol.TextScru
 		if !exists {
 			continue
 		}
-		gov, red, sig, blocked, err := p.scrubValue(ctx, opts, v)
+		gov, red, sig, blocked := scrubWith(ts, v)
 		totalRed += red
 		allSig = append(allSig, sig...)
-		if err != nil || blocked {
-			return totalRed, allSig, blocked, err
+		if blocked {
+			return totalRed, allSig, blocked, nil
 		}
 		doc[field] = gov
 	}
 	return totalRed, allSig, false, nil
 }
 
-func (p *Proxy) scrubValue(ctx context.Context, opts protocol.TextScrubOptions, v any) (any, int, []string, bool, error) {
+func scrubWith(ts protocol.TextScrubber, v any) (any, int, []string, bool) {
 	switch val := v.(type) {
 	case string:
-		res, err := p.Scrub.ScrubText(ctx, opts, val)
-		if err != nil {
-			return nil, 0, nil, false, err
-		}
-		return res.Text, res.Redacted, res.Injection, res.Blocked, nil
+		res := ts.Scrub(val)
+		return res.Text, res.Redacted, res.Injection, res.Blocked
 	case map[string]any:
 		out := make(map[string]any, len(val))
 		totalRed := 0
@@ -177,31 +182,31 @@ func (p *Proxy) scrubValue(ctx context.Context, opts protocol.TextScrubOptions, 
 				out[k] = item
 				continue
 			}
-			sub, red, sig, blocked, err := p.scrubValue(ctx, opts, item)
+			sub, red, sig, blocked := scrubWith(ts, item)
 			totalRed += red
 			allSig = append(allSig, sig...)
-			if err != nil || blocked {
-				return nil, totalRed, allSig, blocked, err
+			if blocked {
+				return nil, totalRed, allSig, blocked
 			}
 			out[k] = sub
 		}
-		return out, totalRed, allSig, false, nil
+		return out, totalRed, allSig, false
 	case []any:
 		out := make([]any, len(val))
 		totalRed := 0
 		var allSig []string
 		for i, item := range val {
-			sub, red, sig, blocked, err := p.scrubValue(ctx, opts, item)
+			sub, red, sig, blocked := scrubWith(ts, item)
 			totalRed += red
 			allSig = append(allSig, sig...)
-			if err != nil || blocked {
-				return nil, totalRed, allSig, blocked, err
+			if blocked {
+				return nil, totalRed, allSig, blocked
 			}
 			out[i] = sub
 		}
-		return out, totalRed, allSig, false, nil
+		return out, totalRed, allSig, false
 	default:
-		return v, 0, nil, false, nil
+		return v, 0, nil, false
 	}
 }
 

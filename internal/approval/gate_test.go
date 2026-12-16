@@ -61,7 +61,7 @@ func TestPlanApprovalExecutionAndAudit(t *testing.T) {
 	if _, err := execute(p); err == nil || launches != 0 {
 		t.Fatal("unapproved plan launched")
 	}
-	if _, err := store.Approve(t.Context(), id, plans.Reviewer{Subject: "reviewer", StaffRoles: []string{iam.RoleApprover}}); err != nil {
+	if _, err := store.Approve(t.Context(), id, plans.Reviewer{Subject: "reviewer", SystemRoles: []string{iam.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
 	blocked := pipeline(store, &decision, func(context.Context, *broker.Call) error { return errors.New("sink down") }, &launches)
@@ -136,10 +136,10 @@ func TestQuorumAndDryRun(t *testing.T) {
 	if data["dry_run"] != "replicas: 2 -> 5" || data["approvals_required"] != 2 || data["requires_approval"] != true {
 		t.Fatalf("plan missing quorum or preview: %v", data)
 	}
-	if _, err := store.Approve(t.Context(), id, plans.Reviewer{Subject: "dev", StaffRoles: []string{iam.RoleApprover, "dev"}}); !errors.Is(err, plans.ErrRole) {
+	if _, err := store.Approve(t.Context(), id, plans.Reviewer{Subject: "dev", SystemRoles: []string{iam.RoleApprover, "dev"}}); !errors.Is(err, plans.ErrRole) {
 		t.Fatalf("reviewer without role approved: %v", err)
 	}
-	if _, err := store.Approve(t.Context(), id, plans.Reviewer{Subject: "alice", StaffRoles: []string{iam.RoleApprover, "sre"}}); err != nil {
+	if _, err := store.Approve(t.Context(), id, plans.Reviewer{Subject: "alice", SystemRoles: []string{iam.RoleApprover, "sre"}}); err != nil {
 		t.Fatal(err)
 	}
 	exec := func() error {
@@ -149,10 +149,10 @@ func TestQuorumAndDryRun(t *testing.T) {
 	if exec() == nil || launches != 0 {
 		t.Fatal("plan ran with one of two approvals")
 	}
-	if _, err := store.Approve(t.Context(), id, plans.Reviewer{Subject: "alice", StaffRoles: []string{iam.RoleApprover, "sre"}}); err == nil {
+	if _, err := store.Approve(t.Context(), id, plans.Reviewer{Subject: "alice", SystemRoles: []string{iam.RoleApprover, "sre"}}); err == nil {
 		t.Fatal("same reviewer counted twice")
 	}
-	if _, err := store.Approve(t.Context(), id, plans.Reviewer{Subject: "bob", StaffRoles: []string{iam.RoleApprover, "sre"}}); err != nil {
+	if _, err := store.Approve(t.Context(), id, plans.Reviewer{Subject: "bob", SystemRoles: []string{iam.RoleApprover, "sre"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := exec(); err != nil || launches != 1 {
@@ -181,7 +181,7 @@ func TestBreakGlassSatisfiesQuorum(t *testing.T) {
 	}
 
 	single := plan()
-	if _, err := store.Approve(t.Context(), single, plans.Reviewer{Subject: "alice", StaffRoles: []string{iam.RoleApprover}}); err != nil {
+	if _, err := store.Approve(t.Context(), single, plans.Reviewer{Subject: "alice", SystemRoles: []string{iam.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := execute(single); !errors.Is(err, broker.ErrAwaitingApproval) || launches != 0 {
@@ -189,7 +189,7 @@ func TestBreakGlassSatisfiesQuorum(t *testing.T) {
 	}
 
 	urgent := plan()
-	if _, err := store.BreakGlass(t.Context(), urgent, plans.Reviewer{Subject: "oncall", StaffRoles: []string{iam.RoleBreakGlass}}, "SEV1"); err != nil {
+	if _, err := store.BreakGlass(t.Context(), urgent, plans.Reviewer{Subject: "oncall", SystemRoles: []string{iam.RoleBreakGlass}}, "SEV1"); err != nil {
 		t.Fatal(err)
 	}
 	drifted := decision
@@ -270,7 +270,7 @@ func TestFailedExecutionKeepsCauseAndStatusIsAllowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := planned.Data.(map[string]any)["plan_id"].(string)
-	if _, err := store.Approve(t.Context(), id, plans.Reviewer{Subject: "reviewer", StaffRoles: []string{iam.RoleApprover}}); err != nil {
+	if _, err := store.Approve(t.Context(), id, plans.Reviewer{Subject: "reviewer", SystemRoles: []string{iam.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
 	_, err = p.Execute(t.Context(), call(broker.ExecutePlanTool, `{"plan_id":"`+id+`"}`))

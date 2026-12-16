@@ -61,6 +61,10 @@ spec:
             {{- end }}
             - "--config"
             - "/etc/airlock/airlock.yaml"
+            {{- if trim (index .Values.config "seed.yaml" | default "") }}
+            - "--seed-file"
+            - "/etc/airlock/seed.yaml"
+            {{- end }}
           ports:
             - name: http
               containerPort: {{ include "airlock.listenerPort" (dict "key" "listen" "address" (default ":8080" $cfg.listen)) }}

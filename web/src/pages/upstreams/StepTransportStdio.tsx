@@ -1,7 +1,7 @@
 import { Select } from "../../components/ui.tsx";
 import type { UpstreamCapabilities } from "../../lib/types.ts";
 import type { UpstreamDraft } from "../../lib/upstreams.ts";
-import { nextRowKey, type EnvRow } from "./wizardSchema.ts";
+import { type EnvRow, nextRowKey } from "./wizardSchema.ts";
 
 export function StepTransportStdio({
 	draft,
@@ -109,11 +109,14 @@ export function StepTransportStdio({
 							onChange={(e) => set("egressAllowText", e.target.value)}
 						/>
 						<span className="dim">
-							isolated 模式默认允许公网并封锁全部私网段（10/8、172.16/12、192.168/16、100.64/10、169.254/16）；在此填写需放行的内网 IP 或 CIDR（可附带 :端口），仅 Kubernetes 执行器生效。
+							isolated
+							模式默认允许公网并封锁全部私网段（10/8、172.16/12、192.168/16、100.64/10、169.254/16）；在此填写需放行的内网
+							IP 或 CIDR（可附带 :端口），仅 Kubernetes 执行器生效。
 						</span>
 						{caps?.runnerDriver && caps.runnerDriver !== "kubernetes" && (
 							<span className="dim">
-								当前执行器为 {caps.runnerDriver}，egressAllow 仅在 Kubernetes 执行器上生效。
+								当前执行器为 {caps.runnerDriver}，egressAllow 仅在 Kubernetes
+								执行器上生效。
 							</span>
 						)}
 					</label>
@@ -121,7 +124,9 @@ export function StepTransportStdio({
 				{draft.network === "host" && (
 					<div className="callout warn" style={{ marginTop: 12 }}>
 						<p>
-							host 模式将共享宿主机网络命名空间且不限制出站；同一节点运行多个 host 模式的 Stdio 上游可能冲突 :8080 端口。访问内网服务建议优先使用 isolated 模式配合私网出站白名单。
+							host 模式将共享宿主机网络命名空间且不限制出站；同一节点运行多个
+							host 模式的 Stdio 上游可能冲突 :8080
+							端口。访问内网服务建议优先使用 isolated 模式配合私网出站白名单。
 						</p>
 					</div>
 				)}

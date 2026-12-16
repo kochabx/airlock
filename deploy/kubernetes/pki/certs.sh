@@ -233,7 +233,7 @@ data() {
 }
 
 # export writes Airlock's side for a host outside Kubernetes. The file names
-# match the Kubernetes mounts (tls.crt, tls.key, ca.crt), so upstreams.yaml
+# match the Kubernetes mounts (tls.crt, tls.key, ca.crt), so seed.yaml
 # only changes its directory.
 export_host() {
   host

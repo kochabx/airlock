@@ -1,7 +1,8 @@
+import { CodeEditor } from "../../components/CodeEditor.tsx";
+import { ExamplePopover } from "../../components/ExamplePopover.tsx";
 import { useFeedback } from "../../components/feedback.tsx";
 import { copyText } from "../../lib/format.ts";
 import type { EgressConfig, EgressRule } from "../../lib/governance.ts";
-import { ExamplePopover } from "../../components/ExamplePopover.tsx";
 
 export type KeyedEgressRule = EgressRule & { _key: string };
 
@@ -142,9 +143,7 @@ export function EgressPanel({
 										type="button"
 										className="danger-outline small"
 										onClick={() =>
-											setEgressRules((prev) =>
-												prev.filter((_, i) => i !== idx),
-											)
+											setEgressRules((prev) => prev.filter((_, i) => i !== idx))
 										}
 									>
 										删除
@@ -164,9 +163,7 @@ export function EgressPanel({
 								/>
 							</div>
 						))}
-						{egressRules.length === 0 && (
-							<p className="dim">暂无自定义规则</p>
-						)}
+						{egressRules.length === 0 && <p className="dim">暂无自定义规则</p>}
 					</div>
 				</div>
 				<div className="card-foot">
@@ -185,15 +182,16 @@ export function EgressPanel({
 					<h2>实时脱敏预览</h2>
 				</div>
 				<div className="form-stack">
-					<label className="field">
-						测试输入文本
-						<textarea
+					<div className="field">
+						<span>测试输入文本</span>
+						<CodeEditor
+							language="text"
 							rows={4}
-							className="mono"
+							ariaLabel="测试输入文本"
 							value={previewInput}
-							onChange={(e) => setPreviewInput(e.target.value)}
+							onChange={setPreviewInput}
 						/>
-					</label>
+					</div>
 					{previewOutput !== null && (
 						<div className="field">
 							脱敏输出

@@ -1,5 +1,5 @@
-import { test } from "vitest";
 import assert from "node:assert/strict";
+import { test } from "vitest";
 import { isConsentHash, parseAuthorize, safeRedirect } from "./oauth.ts";
 
 test("parseAuthorize reads the request from the console hash", () => {

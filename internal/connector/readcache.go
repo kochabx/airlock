@@ -2,6 +2,7 @@ package connector
 
 import (
 	"cmp"
+	"container/heap"
 	"context"
 	"encoding/json/v2"
 	"maps"
@@ -34,8 +35,9 @@ type ReadCache struct {
 	MaxBytes int
 
 	flight  singleflight.Group
-	mu      sync.Mutex
-	entries map[string]cached
+	mu      sync.RWMutex
+	entries map[string]*cached
+	heap    expiryHeap
 	bytes   int
 }
 
@@ -53,9 +55,35 @@ type readOutcome struct {
 }
 
 type cached struct {
+	key     string
 	result  *broker.Result
 	expires time.Time
 	size    int
+	index   int
+}
+
+type expiryHeap []*cached
+
+func (h expiryHeap) Len() int           { return len(h) }
+func (h expiryHeap) Less(i, j int) bool { return h[i].expires.Before(h[j].expires) }
+func (h expiryHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].index = i
+	h[j].index = j
+}
+func (h *expiryHeap) Push(x any) {
+	item := x.(*cached)
+	item.index = len(*h)
+	*h = append(*h, item)
+}
+func (h *expiryHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	old[n-1] = nil
+	item.index = -1
+	*h = old[:n-1]
+	return item
 }
 
 func (c *ReadCache) Middleware() broker.Middleware {
@@ -141,17 +169,15 @@ func readKey(call *broker.Call) (string, bool) {
 }
 
 func (c *ReadCache) get(key string, now time.Time) (*broker.Result, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
 	e, ok := c.entries[key]
-	if !ok {
+	if !ok || !now.Before(e.expires) {
+		c.mu.RUnlock()
 		return nil, false
 	}
-	if !now.Before(e.expires) {
-		c.remove(key)
-		return nil, false
-	}
-	return clone(e.result), true
+	r := e.result
+	c.mu.RUnlock()
+	return clone(r), true
 }
 
 // size estimates what a cached result holds in memory.
@@ -172,6 +198,9 @@ func (c *ReadCache) remove(key string) {
 	if e, ok := c.entries[key]; ok {
 		c.bytes -= e.size
 		delete(c.entries, key)
+		if e.index >= 0 && e.index < len(c.heap) {
+			heap.Remove(&c.heap, e.index)
+		}
 	}
 }
 
@@ -184,30 +213,29 @@ func (c *ReadCache) put(key string, r *broker.Result, expires time.Time) {
 		return
 	}
 	maxEntries := cmp.Or(c.MaxEntries, defaultCacheEntries)
+	stored := clone(r)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil {
-		c.entries = map[string]cached{}
+		c.entries = map[string]*cached{}
 	}
 	c.remove(key)
 	if len(c.entries) >= maxEntries || c.bytes+n > maxBytes {
 		now := time.Now()
-		for k, e := range c.entries {
-			if !now.Before(e.expires) {
-				c.remove(k)
-			}
+		for len(c.heap) > 0 && !now.Before(c.heap[0].expires) {
+			top := heap.Pop(&c.heap).(*cached)
+			c.bytes -= top.size
+			delete(c.entries, top.key)
 		}
-		for len(c.entries) >= maxEntries || c.bytes+n > maxBytes {
-			oldest, at := "", time.Time{}
-			for k, e := range c.entries {
-				if oldest == "" || e.expires.Before(at) {
-					oldest, at = k, e.expires
-				}
-			}
-			c.remove(oldest)
+		for len(c.heap) > 0 && (len(c.entries) >= maxEntries || c.bytes+n > maxBytes) {
+			top := heap.Pop(&c.heap).(*cached)
+			c.bytes -= top.size
+			delete(c.entries, top.key)
 		}
 	}
-	c.entries[key] = cached{result: clone(r), expires: expires, size: n}
+	e := &cached{key: key, result: stored, expires: expires, size: n}
+	c.entries[key] = e
+	heap.Push(&c.heap, e)
 	c.bytes += n
 }
 

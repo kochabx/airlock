@@ -29,4 +29,8 @@ export const queryKeys = {
 	account: ["account"] as const,
 	audit: ["audit"] as const,
 	registry: ["registry"] as const,
+	exportTools: ["exportTools"] as const,
+	exportRules: ["exportRules"] as const,
+	exportResources: ["exportResources"] as const,
+	exportPrompts: ["exportPrompts"] as const,
 };

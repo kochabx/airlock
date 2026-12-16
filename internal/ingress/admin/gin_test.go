@@ -75,8 +75,8 @@ func (a fakeAdmin) Sync(_ context.Context, wait bool) (string, controlplane.Sync
 func ginHandler(t *testing.T, ps plans.Store, admin AdminAPI) http.Handler {
 	return HTTP{
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
-		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre"}, StaffRoles: []string{iam.RoleApprover}}, "bob": {Subject: "bob", StaffRoles: []string{"break-glass", iam.RoleApprover}}},
-		AdminAuth: Tokens{"admin-token": {Subject: "admin", StaffRoles: []string{iam.RoleAdmin}}},
+		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre"}, SystemRoles: []string{iam.RoleApprover}}, "bob": {Subject: "bob", SystemRoles: []string{"break-glass", iam.RoleApprover}}},
+		AdminAuth: Tokens{"admin-token": {Subject: "admin", SystemRoles: []string{iam.RoleAdmin}}},
 		Admin:     admin,
 		Server:    mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans:     approval.Desk{Store: ps, TOTP: approval.InsecureAcceptAnyTOTP()}, Audit: &audit.JSONL{Writer: io.Discard},
@@ -152,7 +152,7 @@ func TestCrossOriginAndRateLimit(t *testing.T) {
 	if got, _ := ps.Get(t.Context(), plan.ID); got.State != plans.Planned {
 		t.Fatal("cross-site request changed the plan")
 	}
-	limited := HTTP{Reviewer: Tokens{"alice": {Subject: "alice", StaffRoles: []string{iam.RoleApprover}}}, Plans: approval.Desk{Store: ps, TOTP: approval.InsecureAcceptAnyTOTP()}, Audit: &audit.JSONL{Writer: io.Discard}, Limits: RateLimits{Review: 1}}.Handler()
+	limited := HTTP{Reviewer: Tokens{"alice": {Subject: "alice", SystemRoles: []string{iam.RoleApprover}}}, Plans: approval.Desk{Store: ps, TOTP: approval.InsecureAcceptAnyTOTP()}, Audit: &audit.JSONL{Writer: io.Discard}, Limits: RateLimits{Review: 1}}.Handler()
 	codes := map[int]int{}
 	for range 5 {
 		codes[send(limited, "alice", "GET", "/approvals/"+plan.ID, "").Code]++
@@ -290,7 +290,7 @@ func TestProtectedResourceMetadata(t *testing.T) {
 func TestAdminRateSharedAcrossGroups(t *testing.T) {
 	accounts := newAccounts(t)
 	h := HTTP{
-		AdminAuth: Tokens{"admin-token": {Subject: "admin", StaffRoles: []string{iam.RoleAdmin}}},
+		AdminAuth: Tokens{"admin-token": {Subject: "admin", SystemRoles: []string{iam.RoleAdmin}}},
 		Admin:     fakeAdmin{}, Directory: accounts, APITokens: accounts, Security: accounts, Audit: &audit.JSONL{Writer: io.Discard}, Limits: RateLimits{Admin: 1},
 	}.Handler()
 	codes := map[int]int{}
@@ -307,8 +307,8 @@ func TestAuditorReadOnlyAccess(t *testing.T) {
 	accounts := newAccounts(t)
 	h := HTTP{
 		AdminAuth: Tokens{
-			"admin-token":   {Subject: "admin", StaffRoles: []string{iam.RoleAdmin}},
-			"auditor-token": {Subject: "aud", StaffRoles: []string{iam.RoleAuditor}},
+			"admin-token":   {Subject: "admin", SystemRoles: []string{iam.RoleAdmin}},
+			"auditor-token": {Subject: "aud", SystemRoles: []string{iam.RoleAuditor}},
 		},
 		Admin:       fakeAdmin{},
 		AuditSearch: func(context.Context, AuditQuery) ([]broker.AuditEvent, error) { return []broker.AuditEvent{}, nil },

@@ -4,11 +4,7 @@ import { go } from "../lib/tabs.ts";
 import { useFeedback } from "./feedback.tsx";
 import { Avatar, Icon, icons } from "./ui.tsx";
 
-export function UserMenu({
-	subject,
-}: {
-	subject: string;
-}) {
+export function UserMenu({ subject }: { subject: string }) {
 	const [open, setOpen] = useState(false);
 	const { guard } = useFeedback();
 	const wrap = useRef<HTMLDivElement>(null);

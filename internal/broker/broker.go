@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"fmt"
 	"reflect"
 	"regexp"
 	"slices"
@@ -119,7 +118,7 @@ const (
 
 // Principal is resolved by ingress from trusted credentials, never from model input.
 type Principal struct {
-	StaffRoles  []string
+	SystemRoles  []string
 	Subject     string
 	AccountKind AccountKind
 	Agent       string
@@ -190,20 +189,16 @@ type BindingMeta struct {
 	Fingerprint       string // hash of everything the binding exposes and targets
 	SecretRef         string // credential the connector receives per call
 	Roles             []string
-	Tenants           []string
 	Canonical         CanonicalSpec
 	InputSchema       map[string]any // schema exposed to clients (tools and prompts)
 	// MCP write tools: how to preview a change and check its outcome.
 	DryRunTool string
 	DryRunArgs map[string]any
 	StatusTool string
-	// Route sends calls to one of several upstreams by an argument value.
-	Route *Route
 	// ParamLocks are static argument values the administrator pinned; they
 	// are enforced before canonicalization and policy, and an OPA forcedArgs
 	// obligation that disagrees with one fails closed.
-	ParamLocks    map[string]any
-	ParamLockMode string // reject (default) | override
+	ParamLocks map[string]any
 }
 
 // SameValue compares two decoded JSON values, so 3 and 3.0 (or an int
@@ -219,65 +214,6 @@ func SameValue(a, b any) bool {
 		return false
 	}
 	return reflect.DeepEqual(na, nb)
-}
-
-// Param lock modes.
-const (
-	ParamLockReject   = "reject"
-	ParamLockOverride = "override"
-)
-
-// Route picks a server per call from a trusted, administrator-defined table
-// keyed by the value of one argument (for example cluster: dev | prod).
-type Route struct {
-	Arg     string
-	Strip   bool // remove Arg before forwarding to the downstream
-	Targets map[string]RouteTarget
-}
-
-// RouteTarget is where one routing value leads. Environment, when set,
-// replaces the caller's environment in policy input.
-type RouteTarget struct {
-	Upstream    string `json:"upstream"`
-	Environment string `json:"environment,omitempty"`
-	SecretRef   string `json:"secretRef,omitempty"`
-}
-
-// Routed resolves the route for args: the returned binding names the target
-// server and credential. It returns the routing value as well. Bindings
-// without a route are returned unchanged.
-func (m BindingMeta) Routed(args map[string]any) (BindingMeta, string, RouteTarget, error) {
-	if m.Route == nil {
-		return m, "", RouteTarget{}, nil
-	}
-	value, _ := args[m.Route.Arg].(string)
-	target, ok := m.Route.Targets[value]
-	if !ok {
-		return m, "", RouteTarget{}, fmt.Errorf("argument %q must name a configured target", m.Route.Arg)
-	}
-	m.Connector = target.Upstream
-	if target.SecretRef != "" {
-		m.SecretRef = target.SecretRef
-	}
-	return m, value, target, nil
-}
-
-// DownstreamArgs returns the arguments sent to the downstream tool: the
-// routing argument is removed when the route strips it.
-func (m BindingMeta) DownstreamArgs(args map[string]any) map[string]any {
-	if m.Route == nil || !m.Route.Strip {
-		return args
-	}
-	if _, ok := args[m.Route.Arg]; !ok {
-		return args
-	}
-	out := make(map[string]any, len(args))
-	for k, v := range args {
-		if k != m.Route.Arg {
-			out[k] = v
-		}
-	}
-	return out
 }
 
 // Exposed returns the descriptor clients see for a binding.

@@ -10,13 +10,13 @@ import {
 	Select,
 	Tooltip,
 } from "../components/ui.tsx";
-import { API, ApiError, get, peek, post } from "../lib/api.ts";
+import { API, ApiError, get, post } from "../lib/api.ts";
 import { byNewest, fmtTime } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
-import { queryKeys } from "../lib/query.ts";
-import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
 import type { OAuthSession } from "../lib/oauth.ts";
+import { queryKeys } from "../lib/query.ts";
 import type { Account as AccountInfo, APIToken } from "../lib/types.ts";
+import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
 import { MyGrants } from "./Grants.tsx";
 
 // My account: profile, password change and personal API tokens.
@@ -33,29 +33,29 @@ export function Account() {
 
 	const { data, refetch: load } = useConsoleQuery({
 		queryKey: queryKeys.account,
-		initialData: () => {
-			const account = peek<AccountInfo>(API.account);
-			const tokens = peek<{ tokens?: APIToken[] }>(API.accountTokens);
-			const sessions = peek<{ sessions?: OAuthSession[] }>(API.accountOAuth);
-			return account && tokens && sessions
-				? { account, tokens: tokens.tokens ?? [], sessions: sessions.sessions ?? [] }
-				: undefined;
-		},
 		queryFn: async ({ signal }) => {
 			const [account, tokens, sessions] = await Promise.all([
 				get<AccountInfo>(API.account, { signal }),
 				get<{ tokens?: APIToken[] }>(API.accountTokens, { signal }),
-				get<{ sessions?: OAuthSession[] }>(API.accountOAuth, { signal }).catch((error: unknown) => {
-					if (error instanceof ApiError && error.status === 404) return null;
-					throw error;
-				}),
+				get<{ sessions?: OAuthSession[] }>(API.accountOAuth, { signal }).catch(
+					(error: unknown) => {
+						if (error instanceof ApiError && error.status === 404) return null;
+						throw error;
+					},
+				),
 			]);
-			return { account, tokens: tokens.tokens ?? [], sessions: sessions ? sessions.sessions ?? [] : null };
+			return {
+				account,
+				tokens: tokens.tokens ?? [],
+				sessions: sessions ? (sessions.sessions ?? []) : null,
+			};
 		},
 	});
 	const account = data?.account ?? null;
 	const tokens = data?.tokens ?? null;
-	const sessions = data?.sessions ? byNewest(data.sessions, (s) => s.created) : null;
+	const sessions = data?.sessions
+		? byNewest(data.sessions, (s) => s.created)
+		: null;
 
 	const issue = () =>
 		runIssue(() =>
@@ -115,7 +115,12 @@ export function Account() {
 							<div>
 								<dt>角色</dt>
 								<dd>
-									<RoleTags roles={[...(account.staffRoles ?? []), ...(account.roles ?? [])]} />
+									<RoleTags
+										roles={[
+											...(account.systemRoles ?? []),
+											...(account.roles ?? []),
+										]}
+									/>
 								</dd>
 							</div>
 							<div>

@@ -194,19 +194,55 @@ func (c Config) Files() []string {
 	return files
 }
 
-// ExpandFromStore expands rules from descriptors approved in the console.
+// ExpandFromStore expands rules and hydrates dynamic tool exports that omit
+// description or inputSchema from descriptors approved in the console.
 // It returns what it had to withhold.
 func ExpandFromStore(cfg *Config, reviewed *ReviewedSet) ([]string, error) {
 	explicit := map[string]bool{}
+	var hydrated []Tool
+	var preSkipped []string
 	for _, t := range cfg.Tools {
 		explicit[t.Name] = true
+		if t.InputSchema != nil && t.Description != "" {
+			hydrated = append(hydrated, t)
+			continue
+		}
+		var found *ReviewedTool
+		if reviewed != nil {
+			for i := range reviewed.Upstreams[t.Upstream].Tools {
+				if reviewed.Upstreams[t.Upstream].Tools[i].Name == t.Tool {
+					found = &reviewed.Upstreams[t.Upstream].Tools[i]
+					break
+				}
+			}
+		}
+		if found == nil {
+			preSkipped = append(preSkipped, fmt.Sprintf("tool %s: %s.%s is not approved yet", t.Name, t.Upstream, t.Tool))
+			continue
+		}
+		if t.Description == "" {
+			t.Description = found.Description
+			if t.Description == "" {
+				t.Description = found.Name
+			}
+		}
+		if t.InputSchema == nil {
+			t.InputSchema = closedSchema(found.InputSchema)
+		}
+		if t.SchemaSHA256 == "" {
+			t.SchemaSHA256 = found.SHA256
+		}
+		if t.Access == "write" && t.Impact == "" {
+			t.Impact = fmt.Sprintf("Runs %s on %s", t.Tool, t.Upstream)
+		}
+		hydrated = append(hydrated, t)
 	}
 	expanded, skipped, err := ExpandRules(cfg.Rules, reviewed, explicit)
 	if err != nil {
 		return nil, err
 	}
-	cfg.Tools = append(cfg.Tools, expanded...)
-	return skipped, nil
+	cfg.Tools = append(hydrated, expanded...)
+	return append(preSkipped, skipped...), nil
 }
 
 // DefaultStatePath is the SQLite database used when storage.path is not

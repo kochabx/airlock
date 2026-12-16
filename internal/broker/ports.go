@@ -23,11 +23,11 @@ type CapabilityCatalog interface {
 	All(kind string) []BindingMeta
 }
 
-// Visible requires a matching business role and tenant eligibility.
+// Visible requires a matching business role.
 func Visible(meta BindingMeta, principal Principal) bool {
 	return slices.ContainsFunc(meta.Roles, func(role string) bool {
 		return slices.Contains(principal.Roles, role)
-	}) && (len(meta.Tenants) == 0 || slices.Contains(meta.Tenants, principal.Tenant))
+	})
 }
 
 type Canonicalizer interface {

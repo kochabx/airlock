@@ -336,7 +336,7 @@ func (a *UIAuth) verifyTOTP(c *gin.Context) {
 		httpserver.ProblemInternal(c)
 		return
 	}
-	httpserver.WriteJSON(c, http.StatusOK, gin.H{"username": u.Username, "roles": u.Roles, "staffRoles": u.StaffRoles})
+	httpserver.WriteJSON(c, http.StatusOK, gin.H{"username": u.Username, "roles": u.Roles, "systemRoles": u.SystemRoles})
 }
 
 // passwordBytesOK checks a new password's length in UTF-8 bytes.

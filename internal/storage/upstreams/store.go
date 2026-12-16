@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/storage/schema"
 	"github.com/kochabx/airlock/internal/storage/seal"
@@ -28,16 +29,19 @@ const (
 // Store manages airlock_upstreams, airlock_upstream_secrets, and airlock_upstream_history.
 type Store struct {
 	db     *sqldb.DB
-	sealer *seal.Sealer
+	sealer broker.Sealer
 	Clock  func() time.Time
 }
 
 var _ controlplane.UpstreamStore = (*Store)(nil)
 
 // Open migrates the database and returns an upstreams Store.
-func Open(ctx context.Context, db *sqldb.DB, sealer *seal.Sealer) (*Store, error) {
+func Open(ctx context.Context, db *sqldb.DB, sealer broker.Sealer) (*Store, error) {
 	if err := schema.Migrate(ctx, db); err != nil {
 		return nil, err
+	}
+	if v, ok := sealer.(*seal.Sealer); ok && v == nil {
+		sealer = nil
 	}
 	return &Store{db: db, sealer: sealer}, nil
 }
@@ -114,61 +118,55 @@ func (s *Store) Create(
 ) (controlplane.UpstreamRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		if s.db.Postgres() {
+			if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('airlock_upstreams_create'))`); err != nil {
+				return err
+			}
+		}
+		if maxUpstreams > 0 {
+			var count int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM airlock_upstreams`).Scan(&count); err != nil {
+				return err
+			}
+			if count >= maxUpstreams {
+				return controlplane.ErrUpstreamLimitReached
+			}
+		}
+		var existing int
+		if err := tx.QueryRowContext(ctx, s.db.Rebind(`SELECT COUNT(*) FROM airlock_upstreams WHERE name = $1`), rec.Name).Scan(&existing); err != nil {
+			return err
+		}
+		if existing > 0 {
+			return controlplane.ErrUpstreamConflict
+		}
+		nowUnix := sqldb.UnixNano(s.now())
+		enabled := int64(0)
+		if rec.Enabled {
+			enabled = 1
+		}
+		rulesJSON := rec.Rules
+		if len(rulesJSON) == 0 {
+			rulesJSON = jsontext.Value("[]")
+		}
+		if _, err := tx.ExecContext(ctx, s.db.Rebind(`
+			INSERT INTO airlock_upstreams
+			(name, enabled, version, image_digest, upstream_json, rules_json, created_by, updated_by, created_unix, updated_unix)
+			VALUES ($1, $2, 1, $3, $4, $5, $6, $6, $7, $7)`),
+			rec.Name, enabled, rec.ImageDigest, string(rec.Upstream), string(rulesJSON), actor, nowUnix); err != nil {
+			return err
+		}
+		if len(secretKV) > 0 {
+			if err := s.writeSecretTx(ctx, tx, rec.Name, secretKV, 1, actor, nowUnix); err != nil {
+				return err
+			}
+		}
+		if err := s.insertHistoryTx(ctx, tx, rec.Name, 1, rec.ImageDigest, rec.Upstream, rulesJSON, actor, nowUnix); err != nil {
+			return err
+		}
+		return bumpRevisionTx(ctx, tx, s.db)
+	})
 	if err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if s.db.Postgres() {
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('airlock_upstreams_create'))`); err != nil {
-			return controlplane.UpstreamRecord{}, err
-		}
-	}
-	if maxUpstreams > 0 {
-		var count int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM airlock_upstreams`).Scan(&count); err != nil {
-			return controlplane.UpstreamRecord{}, err
-		}
-		if count >= maxUpstreams {
-			return controlplane.UpstreamRecord{}, controlplane.ErrUpstreamLimitReached
-		}
-	}
-	var existing int
-	if err := tx.QueryRowContext(ctx, s.db.Rebind(`SELECT COUNT(*) FROM airlock_upstreams WHERE name = $1`), rec.Name).Scan(&existing); err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
-	if existing > 0 {
-		return controlplane.UpstreamRecord{}, controlplane.ErrUpstreamConflict
-	}
-	nowUnix := s.now().Unix()
-	enabled := int64(0)
-	if rec.Enabled {
-		enabled = 1
-	}
-	rulesJSON := rec.Rules
-	if len(rulesJSON) == 0 {
-		rulesJSON = jsontext.Value("[]")
-	}
-	if _, err := tx.ExecContext(ctx, s.db.Rebind(`
-		INSERT INTO airlock_upstreams
-		(name, enabled, version, image_digest, upstream_json, rules_json, created_by, updated_by, created_unix, updated_unix)
-		VALUES ($1, $2, 1, $3, $4, $5, $6, $6, $7, $7)`),
-		rec.Name, enabled, rec.ImageDigest, string(rec.Upstream), string(rulesJSON), actor, nowUnix); err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
-	if len(secretKV) > 0 {
-		if err := s.writeSecretTx(ctx, tx, rec.Name, secretKV, 1, actor, nowUnix); err != nil {
-			return controlplane.UpstreamRecord{}, err
-		}
-	}
-	if err := s.insertHistoryTx(ctx, tx, rec.Name, 1, rec.ImageDigest, rec.Upstream, rulesJSON, actor, nowUnix); err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
-	if err := bumpRevisionTx(ctx, tx, s.db); err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
-	if err := tx.Commit(); err != nil {
 		return controlplane.UpstreamRecord{}, err
 	}
 	return s.Get(ctx, rec.Name)
@@ -212,65 +210,51 @@ func (s *Store) update(
 ) (controlplane.UpstreamRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		var curVersion int64
+		var curDigest string
+		err := tx.QueryRowContext(ctx, s.db.Rebind(`SELECT version, image_digest FROM airlock_upstreams WHERE name = $1`), rec.Name).Scan(&curVersion, &curDigest)
+		if errors.Is(err, sql.ErrNoRows) {
+			return controlplane.ErrUpstreamNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if curVersion != expectedVersion {
+			return controlplane.ErrUpstreamConflict
+		}
 
-	var curVersion int64
-	var curDigest string
-	err = tx.QueryRowContext(ctx, s.db.Rebind(`SELECT version, image_digest FROM airlock_upstreams WHERE name = $1`), rec.Name).Scan(&curVersion, &curDigest)
-	if errors.Is(err, sql.ErrNoRows) {
-		return controlplane.UpstreamRecord{}, controlplane.ErrUpstreamNotFound
-	}
+		nextVersion := curVersion + 1
+		nowUnix := sqldb.UnixNano(s.now())
+		enabled := int64(0)
+		if rec.Enabled {
+			enabled = 1
+		}
+		rulesJSON := rec.Rules
+		if len(rulesJSON) == 0 {
+			rulesJSON = jsontext.Value("[]")
+		}
+		digest := rec.ImageDigest
+		if digest == "" && !replaceDigest {
+			digest = curDigest
+		}
+		if err := s.db.ExecCAS(ctx, tx, `
+			UPDATE airlock_upstreams
+			SET enabled = $1, version = $2, image_digest = $3, upstream_json = $4, rules_json = $5, updated_by = $6, updated_unix = $7
+			WHERE name = $8 AND version = $9`,
+			controlplane.ErrUpstreamConflict,
+			enabled, nextVersion, digest, string(rec.Upstream), string(rulesJSON), actor, nowUnix, rec.Name, expectedVersion); err != nil {
+			return err
+		}
+		if err := s.applySecretActionTx(ctx, tx, rec.Name, secretAction, secretUpdates, secretDeletes, actor, nowUnix); err != nil {
+			return err
+		}
+		if err := s.insertHistoryTx(ctx, tx, rec.Name, nextVersion, digest, rec.Upstream, rulesJSON, actor, nowUnix); err != nil {
+			return err
+		}
+		return bumpRevisionTx(ctx, tx, s.db)
+	})
 	if err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
-	if curVersion != expectedVersion {
-		return controlplane.UpstreamRecord{}, controlplane.ErrUpstreamConflict
-	}
-
-	nextVersion := curVersion + 1
-	nowUnix := s.now().Unix()
-	enabled := int64(0)
-	if rec.Enabled {
-		enabled = 1
-	}
-	rulesJSON := rec.Rules
-	if len(rulesJSON) == 0 {
-		rulesJSON = jsontext.Value("[]")
-	}
-	digest := rec.ImageDigest
-	if digest == "" && !replaceDigest {
-		digest = curDigest
-	}
-	res, err := tx.ExecContext(ctx, s.db.Rebind(`
-		UPDATE airlock_upstreams
-		SET enabled = $1, version = $2, image_digest = $3, upstream_json = $4, rules_json = $5, updated_by = $6, updated_unix = $7
-		WHERE name = $8 AND version = $9`),
-		enabled, nextVersion, digest, string(rec.Upstream), string(rulesJSON), actor, nowUnix, rec.Name, expectedVersion)
-	if err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
-	if affected == 0 {
-		return controlplane.UpstreamRecord{}, controlplane.ErrUpstreamConflict
-	}
-
-	if err := s.applySecretActionTx(ctx, tx, rec.Name, secretAction, secretUpdates, secretDeletes, actor, nowUnix); err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
-	if err := s.insertHistoryTx(ctx, tx, rec.Name, nextVersion, digest, rec.Upstream, rulesJSON, actor, nowUnix); err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
-	if err := bumpRevisionTx(ctx, tx, s.db); err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
-	if err := tx.Commit(); err != nil {
 		return controlplane.UpstreamRecord{}, err
 	}
 	return s.Get(ctx, rec.Name)
@@ -301,46 +285,36 @@ func (s *Store) ResolveDigest(ctx context.Context, record controlplane.UpstreamR
 func (s *Store) UpgradeDigest(ctx context.Context, name, newDigest, actor string) (controlplane.UpstreamRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		var version int64
+		var upstreamJSON, rulesJSON string
+		query := `SELECT version, upstream_json, rules_json FROM airlock_upstreams WHERE name = $1`
+		if s.db.Postgres() {
+			query += ` FOR UPDATE`
+		}
+		err := tx.QueryRowContext(ctx, s.db.Rebind(query), name).Scan(&version, &upstreamJSON, &rulesJSON)
+		if errors.Is(err, sql.ErrNoRows) {
+			return controlplane.ErrUpstreamNotFound
+		}
+		if err != nil {
+			return err
+		}
+		nextVersion := version + 1
+		nowUnix := sqldb.UnixNano(s.now())
+		if err := s.db.ExecCAS(ctx, tx, `
+			UPDATE airlock_upstreams
+			SET version = $1, image_digest = $2, updated_by = $3, updated_unix = $4
+			WHERE name = $5 AND version = $6`,
+			controlplane.ErrUpstreamConflict,
+			nextVersion, newDigest, actor, nowUnix, name, version); err != nil {
+			return err
+		}
+		if err := s.insertHistoryTx(ctx, tx, name, nextVersion, newDigest, jsontext.Value(upstreamJSON), jsontext.Value(rulesJSON), actor, nowUnix); err != nil {
+			return err
+		}
+		return bumpRevisionTx(ctx, tx, s.db)
+	})
 	if err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var version int64
-	var upstreamJSON, rulesJSON string
-	query := `SELECT version, upstream_json, rules_json FROM airlock_upstreams WHERE name = $1`
-	if s.db.Postgres() {
-		query += ` FOR UPDATE`
-	}
-	err = tx.QueryRowContext(ctx, s.db.Rebind(query), name).Scan(&version, &upstreamJSON, &rulesJSON)
-	if errors.Is(err, sql.ErrNoRows) {
-		return controlplane.UpstreamRecord{}, controlplane.ErrUpstreamNotFound
-	}
-	if err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
-	nextVersion := version + 1
-	nowUnix := s.now().Unix()
-	res, err := tx.ExecContext(ctx, s.db.Rebind(`
-		UPDATE airlock_upstreams
-		SET version = $1, image_digest = $2, updated_by = $3, updated_unix = $4
-		WHERE name = $5 AND version = $6`), nextVersion, newDigest, actor, nowUnix, name, version)
-	if err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
-	if affected, err := res.RowsAffected(); err != nil {
-		return controlplane.UpstreamRecord{}, err
-	} else if affected == 0 {
-		return controlplane.UpstreamRecord{}, controlplane.ErrUpstreamConflict
-	}
-	if err := s.insertHistoryTx(ctx, tx, name, nextVersion, newDigest, jsontext.Value(upstreamJSON), jsontext.Value(rulesJSON), actor, nowUnix); err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
-	if err := bumpRevisionTx(ctx, tx, s.db); err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
-	if err := tx.Commit(); err != nil {
 		return controlplane.UpstreamRecord{}, err
 	}
 	return s.Get(ctx, name)
@@ -370,7 +344,7 @@ func (s *Store) ListHistory(ctx context.Context, name string) ([]controlplane.Up
 		}
 		e.Upstream = jsontext.Value(up)
 		e.Rules = jsontext.Value(rules)
-		e.UpdatedAt = time.Unix(ts, 0).UTC()
+		e.UpdatedAt = sqldb.FromUnixNano(ts)
 		out = append(out, e)
 	}
 	return out, rows.Err()
@@ -381,58 +355,48 @@ func (s *Store) ListHistory(ctx context.Context, name string) ([]controlplane.Up
 func (s *Store) Rollback(ctx context.Context, name string, targetVersion int64, actor string) (controlplane.UpstreamRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		var curVersion int64
+		curQuery := `SELECT version FROM airlock_upstreams WHERE name = $1`
+		if s.db.Postgres() {
+			curQuery += ` FOR UPDATE`
+		}
+		err := tx.QueryRowContext(ctx, s.db.Rebind(curQuery), name).Scan(&curVersion)
+		if errors.Is(err, sql.ErrNoRows) {
+			return controlplane.ErrUpstreamNotFound
+		}
+		if err != nil {
+			return err
+		}
 
-	var curVersion int64
-	curQuery := `SELECT version FROM airlock_upstreams WHERE name = $1`
-	if s.db.Postgres() {
-		curQuery += ` FOR UPDATE`
-	}
-	err = tx.QueryRowContext(ctx, s.db.Rebind(curQuery), name).Scan(&curVersion)
-	if errors.Is(err, sql.ErrNoRows) {
-		return controlplane.UpstreamRecord{}, controlplane.ErrUpstreamNotFound
-	}
-	if err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
+		var digest, upstreamJSON, rulesJSON string
+		err = tx.QueryRowContext(ctx, s.db.Rebind(`
+			SELECT image_digest, upstream_json, rules_json
+			FROM airlock_upstream_history
+			WHERE name = $1 AND version = $2`), name, targetVersion).Scan(&digest, &upstreamJSON, &rulesJSON)
+		if errors.Is(err, sql.ErrNoRows) {
+			return controlplane.ErrUpstreamHistoryNotFound
+		}
+		if err != nil {
+			return err
+		}
 
-	var digest, upstreamJSON, rulesJSON string
-	err = tx.QueryRowContext(ctx, s.db.Rebind(`
-		SELECT image_digest, upstream_json, rules_json
-		FROM airlock_upstream_history
-		WHERE name = $1 AND version = $2`), name, targetVersion).Scan(&digest, &upstreamJSON, &rulesJSON)
-	if errors.Is(err, sql.ErrNoRows) {
-		return controlplane.UpstreamRecord{}, controlplane.ErrUpstreamHistoryNotFound
-	}
+		nextVersion := curVersion + 1
+		nowUnix := sqldb.UnixNano(s.now())
+		if err := s.db.ExecCAS(ctx, tx, `
+			UPDATE airlock_upstreams
+			SET version = $1, image_digest = $2, upstream_json = $3, rules_json = $4, updated_by = $5, updated_unix = $6
+			WHERE name = $7 AND version = $8`,
+			controlplane.ErrUpstreamConflict,
+			nextVersion, digest, upstreamJSON, rulesJSON, actor, nowUnix, name, curVersion); err != nil {
+			return err
+		}
+		if err := s.insertHistoryTx(ctx, tx, name, nextVersion, digest, jsontext.Value(upstreamJSON), jsontext.Value(rulesJSON), actor, nowUnix); err != nil {
+			return err
+		}
+		return bumpRevisionTx(ctx, tx, s.db)
+	})
 	if err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
-
-	nextVersion := curVersion + 1
-	nowUnix := s.now().Unix()
-	res, err := tx.ExecContext(ctx, s.db.Rebind(`
-		UPDATE airlock_upstreams
-		SET version = $1, image_digest = $2, upstream_json = $3, rules_json = $4, updated_by = $5, updated_unix = $6
-		WHERE name = $7 AND version = $8`), nextVersion, digest, upstreamJSON, rulesJSON, actor, nowUnix, name, curVersion)
-	if err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
-	if affected, err := res.RowsAffected(); err != nil {
-		return controlplane.UpstreamRecord{}, err
-	} else if affected == 0 {
-		return controlplane.UpstreamRecord{}, controlplane.ErrUpstreamConflict
-	}
-	if err := s.insertHistoryTx(ctx, tx, name, nextVersion, digest, jsontext.Value(upstreamJSON), jsontext.Value(rulesJSON), actor, nowUnix); err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
-	if err := bumpRevisionTx(ctx, tx, s.db); err != nil {
-		return controlplane.UpstreamRecord{}, err
-	}
-	if err := tx.Commit(); err != nil {
 		return controlplane.UpstreamRecord{}, err
 	}
 	return s.Get(ctx, name)
@@ -645,12 +609,12 @@ func scanRecord(row scanner) (controlplane.UpstreamRecord, error) {
 	rec.Enabled = enabled != 0
 	rec.Upstream = jsontext.Value(upstreamJSON)
 	rec.Rules = jsontext.Value(rulesJSON)
-	rec.CreatedAt = time.Unix(createdUnix, 0).UTC()
-	rec.UpdatedAt = time.Unix(updatedUnix, 0).UTC()
+	rec.CreatedAt = sqldb.FromUnixNano(createdUnix)
+	rec.UpdatedAt = sqldb.FromUnixNano(updatedUnix)
 	rec.HasSecret = rec.SecretVersion > 0
 	if rec.HasSecret {
 		_ = json.Unmarshal([]byte(keysJSON), &rec.SecretKeys)
-		rec.SecretUpdatedAt = time.Unix(secretUpdatedUnix, 0).UTC()
+		rec.SecretUpdatedAt = sqldb.FromUnixNano(secretUpdatedUnix)
 	}
 	return rec, nil
 }

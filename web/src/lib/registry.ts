@@ -5,15 +5,17 @@ import type { RegistryTool } from "./types.ts";
 
 export interface RegistryFilter {
 	text: string;
+	upstream: string;
 	protocol: string;
 	category: string;
 	risk: string;
 	status: string;
- role?: string;
+	role?: string;
 }
 
 export const emptyFilter: RegistryFilter = {
 	text: "",
+	upstream: "",
 	protocol: "",
 	category: "",
 	risk: "",
@@ -46,11 +48,12 @@ export function filterTools(
 ): RegistryTool[] {
 	return tools.filter(
 		(t) =>
+			(!f.upstream || t.upstream === f.upstream) &&
 			(!f.protocol || t.protocol === f.protocol) &&
 			(!f.category || t.category === f.category) &&
 			(!f.risk || toolRisk(t) === f.risk) &&
 			(!f.status || toolStatus(t) === f.status) &&
- (!f.role || t.roles.includes(f.role)) &&
+			(!f.role || t.roles.includes(f.role)) &&
 			has([t.name, t.description, t.upstream, t.team, t.category], f.text),
 	);
 }

@@ -1,18 +1,21 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
-import { SegmentedSwitch } from "../components/SegmentedSwitch.tsx";
 import { useFeedback } from "../components/feedback.tsx";
+import { SegmentedSwitch } from "../components/SegmentedSwitch.tsx";
 import { PageHead, RefreshButton } from "../components/ui.tsx";
-import { useBusy, useLatest } from "../lib/hooks.ts";
-import { queryKeys } from "../lib/query.ts";
 import {
+	type CustomPolicyRecord,
 	deleteNamed,
 	deletePolicy,
+	type EgressConfig,
 	getEgress,
 	getLimits,
 	getNotify,
+	type LimitsConfig,
 	listNamed,
 	listPolicies,
+	type NamedJSONRecord,
+	type NotifyDTO,
 	parseCSVList,
 	previewEgress,
 	putEgress,
@@ -21,19 +24,19 @@ import {
 	putNotify,
 	putPolicy,
 	testNotify,
-	type CustomPolicyRecord,
-	type EgressConfig,
-	type LimitsConfig,
-	type NamedJSONRecord,
-	type NotifyDTO,
 } from "../lib/governance.ts";
-import { EgressPanel, type KeyedEgressRule } from "./governance/EgressPanel.tsx";
+import { useBusy, useLatest } from "../lib/hooks.ts";
+import { queryKeys } from "../lib/query.ts";
 import {
-	ExtensionsPanel,
+	EgressPanel,
+	type KeyedEgressRule,
+} from "./governance/EgressPanel.tsx";
+import {
 	type ExtensionKind,
+	ExtensionsPanel,
 } from "./governance/ExtensionsPanel.tsx";
 import { LimitsPanel } from "./governance/LimitsPanel.tsx";
-import { NotifyPanel, type KeyedNotifyDTO } from "./governance/NotifyPanel.tsx";
+import { type KeyedNotifyDTO, NotifyPanel } from "./governance/NotifyPanel.tsx";
 import { PoliciesPanel } from "./governance/PoliciesPanel.tsx";
 
 type Section = "egress" | "limits" | "notify" | "policies" | "extensions";
@@ -163,7 +166,13 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 					const [eg, lim, ntf, pols] = await queryClient.fetchQuery({
 						queryKey: [...queryKeys.governance, "settings"],
 						staleTime: force ? 0 : undefined,
-						queryFn: () => Promise.all([getEgress(), getLimits(), getNotify(), listPolicies()]),
+						queryFn: () =>
+							Promise.all([
+								getEgress(),
+								getLimits(),
+								getNotify(),
+								listPolicies(),
+							]),
 					});
 					if (signal.aborted) return;
 					setEgress(eg);
@@ -225,7 +234,11 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 					"请输入管理员 TOTP 验证码",
 					(code) =>
 						putEgress(
-							{ ...egress, customRules, allowKeys: parseCSVList(allowKeysText) },
+							{
+								...egress,
+								customRules,
+								allowKeys: parseCSVList(allowKeysText),
+							},
 							code,
 						),
 					"保存",
@@ -245,8 +258,7 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 			guard(async () => {
 				if (
 					Object.values(limits).some(
-						(v) =>
-							typeof v === "number" && (!Number.isSafeInteger(v) || v < 0),
+						(v) => typeof v === "number" && (!Number.isSafeInteger(v) || v < 0),
 					) ||
 					(limits.repeatFailureLimit ?? 0) > 100
 				)

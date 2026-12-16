@@ -1,8 +1,9 @@
+import { CodeEditor } from "../../components/CodeEditor.tsx";
+import { ExamplePopover } from "../../components/ExamplePopover.tsx";
 import { useFeedback } from "../../components/feedback.tsx";
 import { EmptyRow, Select } from "../../components/ui.tsx";
 import { copyText } from "../../lib/format.ts";
 import type { NamedJSONRecord } from "../../lib/governance.ts";
-import { ExamplePopover } from "../../components/ExamplePopover.tsx";
 
 export type ExtensionKind = "llm/routes" | "a2a/agents" | "composites";
 
@@ -137,22 +138,20 @@ export function ExtensionsPanel({
 							/>
 						</label>
 					</div>
-					<label className="field">
-						配置 JSON
-						<textarea
+					<div className="field">
+						<span>配置 JSON</span>
+						<CodeEditor
+							language="json"
 							rows={7}
-							className="mono"
+							ariaLabel="配置 JSON"
+							readOnly={readOnly}
 							value={extSpec}
-							onChange={(e) => setExtSpec(e.target.value)}
+							onChange={setExtSpec}
 						/>
-					</label>
+					</div>
 				</div>
 				<div className="card-foot">
-					<button
-						type="button"
-						disabled={readOnly || busy}
-						onClick={saveExt}
-					>
+					<button type="button" disabled={readOnly || busy} onClick={saveExt}>
 						保存
 					</button>
 				</div>

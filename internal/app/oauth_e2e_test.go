@@ -90,11 +90,11 @@ roles:
 	if _, err := users.Bootstrap(t.Context(), "alice", password); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := users.Update(t.Context(), "alice", accounts.Profile{StaffRoles: []string{"admin", "approver", "break-glass"}, Roles: []string{"reader"}}, false); err != nil {
+	if _, err := users.Update(t.Context(), "alice", accounts.Profile{SystemRoles: []string{"admin", "approver", "break-glass"}, Roles: []string{"reader"}}, false); err != nil {
 		t.Fatal(err)
 	}
 	// Keep a second active admin so disabling alice later is allowed.
-	if _, _, err := users.Create(t.Context(), "bob", accounts.Profile{StaffRoles: []string{"admin"}}); err != nil {
+	if _, _, err := users.Create(t.Context(), "bob", accounts.Profile{SystemRoles: []string{"admin"}}); err != nil {
 		t.Fatal(err)
 	}
 

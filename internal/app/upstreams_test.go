@@ -50,13 +50,13 @@ func TestDynamicUpstreamsEndToEnd(t *testing.T) {
 	}
 	defer func() { _ = gw.Close() }()
 
-	caps := gw.UpstreamCapabilities(t.Context())
+	caps := gw.upstreamsSvc.Capabilities(t.Context())
 	if !caps.Enabled || !caps.ContainerEnabled || !caps.EncryptionEnabled || !caps.IsolatedNetwork {
 		t.Fatalf("unexpected capabilities: %+v", caps)
 	}
 
 	// Cannot overwrite static YAML upstream.
-	_, err = gw.CreateDynamicUpstream(t.Context(), "static-http", true, controlplane.Upstream{
+	_, err = gw.upstreamsSvc.Create(t.Context(), "static-http", true, controlplane.Upstream{
 		Transport: broker.TransportHTTP, Endpoint: httpSrv.URL,
 	}, nil, nil, "admin")
 	if err != brokercp.ErrUpstreamStaticConflict {
@@ -75,7 +75,7 @@ func TestDynamicUpstreamsEndToEnd(t *testing.T) {
 	rules := []controlplane.Rule{
 		{Name: "dyn-ops-read", Upstream: "dyn-ops", Match: []string{"*"}, Access: "read"},
 	}
-	created, err := gw.CreateDynamicUpstream(t.Context(), "dyn-ops", true, u, rules, map[string]string{"token": "s3cret-val"}, "admin")
+	created, err := gw.upstreamsSvc.Create(t.Context(), "dyn-ops", true, u, rules, map[string]string{"token": "s3cret-val"}, "admin")
 	if err != nil {
 		t.Fatalf("CreateDynamicUpstream: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestDynamicUpstreamsEndToEnd(t *testing.T) {
 	}
 	_ = lease.Release(t.Context())
 
-	list, err := gw.ListDynamicUpstreams(t.Context())
+	list, err := gw.upstreamsSvc.List(t.Context())
 	if err != nil || len(list) != 1 || list[0].Name != "dyn-ops" {
 		t.Fatalf("ListDynamicUpstreams: %v %+v", err, list)
 	}
@@ -109,7 +109,7 @@ func TestDynamicUpstreamsEndToEnd(t *testing.T) {
 	}
 
 	// Upgrade image & verify digest changed and history recorded.
-	upgraded, err := gw.UpgradeUpstream(t.Context(), "dyn-ops", "mock/dyn-ops:v2", "admin")
+	upgraded, err := gw.upstreamsSvc.Upgrade(t.Context(), "dyn-ops", "mock/dyn-ops:v2", "admin")
 	if err != nil {
 		t.Fatalf("UpgradeUpstream: %v", err)
 	}
@@ -125,19 +125,19 @@ func TestDynamicUpstreamsEndToEnd(t *testing.T) {
 		t.Fatalf("resolved image: %+v %v", applied, err)
 	}
 
-	hist, err := gw.ListUpstreamHistory(t.Context(), "dyn-ops")
+	hist, err := gw.upstreamsSvc.ListHistory(t.Context(), "dyn-ops")
 	if err != nil || len(hist) < 2 {
 		t.Fatalf("ListUpstreamHistory: %v %+v", err, hist)
 	}
 
 	// Rollback to version 1.
-	rolled, err := gw.RollbackUpstream(t.Context(), "dyn-ops", 1, "admin")
+	rolled, err := gw.upstreamsSvc.Rollback(t.Context(), "dyn-ops", 1, "admin")
 	if err != nil || rolled.Version <= upgraded.Version {
 		t.Fatalf("RollbackUpstream: %v %+v", err, rolled)
 	}
 
 	// Delete dynamic upstream and confirm it is gone from runtime.
-	if err := gw.DeleteDynamicUpstream(t.Context(), "dyn-ops", "admin"); err != nil {
+	if err := gw.upstreamsSvc.Delete(t.Context(), "dyn-ops", "admin"); err != nil {
 		t.Fatalf("DeleteDynamicUpstream: %v", err)
 	}
 	if err := gw.WaitSync(t.Context()); err != nil {
@@ -153,7 +153,7 @@ func TestDynamicUpstreamsEndToEnd(t *testing.T) {
 			admin.Mount(e, rt, admin.Config{
 				AdminAuth: staticAdminAuth{},
 				Admin:     adminAPI{gw},
-				Upstreams: upstreamAPI{gw},
+				Upstreams: upstreamAPI{gw: gw, svc: gw.upstreamsSvc},
 			})
 		}},
 		Shared: httpserver.SharedInfraConfig{Logger: slog.New(slog.DiscardHandler)},
@@ -173,7 +173,7 @@ type staticAdminAuth struct{}
 
 func (staticAdminAuth) Authenticate(_ context.Context, token string, _ map[string]string) (broker.Principal, error) {
 	if token == "admin-token" {
-		return broker.Principal{Subject: "admin", StaffRoles: []string{iam.RoleAdmin}}, nil
+		return broker.Principal{Subject: "admin", SystemRoles: []string{iam.RoleAdmin}}, nil
 	}
 	return broker.Principal{}, errors.New("unauthenticated")
 }
@@ -195,7 +195,7 @@ func TestDynamicUpstreamSurvivesRestartNotShadowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	u := controlplane.Upstream{Transport: broker.TransportHTTP, Endpoint: httpSrv.URL, AllowPrivateNetwork: true}
-	created, err := gw1.CreateDynamicUpstream(t.Context(), "dyn-restart", true, u, nil, nil, "admin")
+	created, err := gw1.upstreamsSvc.Create(t.Context(), "dyn-restart", true, u, nil, nil, "admin")
 	if err != nil {
 		_ = gw1.Close()
 		t.Fatal(err)
@@ -209,18 +209,105 @@ func TestDynamicUpstreamSurvivesRestartNotShadowed(t *testing.T) {
 	}
 	defer func() { _ = gw2.Close() }()
 
-	list, err := gw2.ListDynamicUpstreams(t.Context())
+	list, err := gw2.upstreamsSvc.List(t.Context())
 	if err != nil || len(list) != 1 {
 		t.Fatalf("ListDynamicUpstreams after restart: %v %+v", err, list)
 	}
 	if list[0].Shadowed {
 		t.Fatalf("dynamic upstream falsely marked shadowed after restart: %+v", list[0])
 	}
-	updated, err := gw2.UpdateDynamicUpstream(t.Context(), "dyn-restart", created.Version, true, u, nil, brokercp.SecretKeep, nil, nil, "admin")
+	updated, err := gw2.upstreamsSvc.Update(t.Context(), "dyn-restart", created.Version, true, u, nil, brokercp.SecretKeep, nil, nil, "admin")
 	if err != nil {
 		t.Fatalf("UpdateDynamicUpstream after restart failed: %v", err)
 	}
 	if updated.Version != created.Version+1 {
 		t.Fatalf("unexpected version: got %d, want %d", updated.Version, created.Version+1)
+	}
+}
+
+func TestDynamicUpstreamActiveWithoutRules(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+
+	dynSrv := mcp.NewServer(&mcp.Implementation{Name: "dyn", Version: "1.0"}, nil)
+	type pingArgs struct{}
+	mcp.AddTool(dynSrv, &mcp.Tool{Name: "ping", Description: "Ping tool"}, func(context.Context, *mcp.CallToolRequest, pingArgs) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "pong"}}}, nil, nil
+	})
+	httpSrv := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return dynSrv }, nil))
+	t.Cleanup(httpSrv.Close)
+
+	cfg := controlplane.Config{
+		Environment: "development",
+		Storage:     controlplane.Storage{Path: filepath.Join(dir, "airlock.db")},
+	}
+	gw, err := New(t.Context(), cfg, &audit.JSONL{Writer: io.Discard}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = gw.Close() }()
+
+	u := controlplane.Upstream{Transport: broker.TransportHTTP, Endpoint: httpSrv.URL, AllowPrivateNetwork: true}
+	created, err := gw.upstreamsSvc.Create(t.Context(), "dyn-no-rules", true, u, nil, nil, "admin")
+	if err != nil {
+		t.Fatalf("Create dynamic upstream: %v", err)
+	}
+	if err := gw.WaitSync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := gw.rt()
+	if _, ok := rt.upstreams["dyn-no-rules"]; !ok {
+		t.Fatalf("upstream dyn-no-rules missing from rt.upstreams")
+	}
+	if _, ok := rt.downstreams["dyn-no-rules"]; !ok {
+		t.Fatalf("upstream dyn-no-rules missing from rt.downstreams")
+	}
+
+	snap := adminAPI{gw}.Snapshot(t.Context())
+	upstreams, _ := snap["upstreams"].([]map[string]any)
+	foundSnap := false
+	for _, item := range upstreams {
+		if item["name"] == "dyn-no-rules" {
+			foundSnap = true
+			break
+		}
+	}
+	if !foundSnap {
+		t.Fatalf("upstream dyn-no-rules missing from admin snapshot: %+v", upstreams)
+	}
+
+	adminPrincipal := broker.Principal{Subject: "admin", SystemRoles: []string{iam.RoleAdmin}}
+	reg, err := gw.RegistryFor(t.Context(), adminPrincipal)
+	if err != nil {
+		t.Fatalf("RegistryFor: %v", err)
+	}
+	foundTool := false
+	for _, tool := range reg.Tools {
+		if tool.Upstream == "dyn-no-rules" && tool.Name == "dyn-no-rules.ping" {
+			if tool.Status != "unexported" {
+				t.Fatalf("expected unexported status for dyn-no-rules.ping, got %q", tool.Status)
+			}
+			foundTool = true
+			break
+		}
+	}
+	if !foundTool {
+		t.Fatalf("expected dyn-no-rules.ping in registry tools, got %+v", reg.Tools)
+	}
+
+	// Disabling removes it from active runtime upstreams/downstreams.
+	if _, err := gw.upstreamsSvc.Update(t.Context(), "dyn-no-rules", created.Version, false, u, nil, brokercp.SecretKeep, nil, nil, "admin"); err != nil {
+		t.Fatalf("disable dynamic upstream: %v", err)
+	}
+	if err := gw.WaitSync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	rt = gw.rt()
+	if _, ok := rt.upstreams["dyn-no-rules"]; ok {
+		t.Fatalf("disabled upstream still present in rt.upstreams")
+	}
+	if _, ok := rt.downstreams["dyn-no-rules"]; ok {
+		t.Fatalf("disabled upstream still present in rt.downstreams")
 	}
 }

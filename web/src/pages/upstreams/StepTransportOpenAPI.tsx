@@ -1,4 +1,5 @@
 import { useId, useRef, useState } from "react";
+import { CodeEditor } from "../../components/CodeEditor.tsx";
 import { useFeedback } from "../../components/feedback.tsx";
 import type { UpstreamDraft } from "../../lib/upstreams.ts";
 import { nextRowKey } from "./wizardSchema.ts";
@@ -22,6 +23,7 @@ export function StepTransportOpenAPI({
 	const specPicker = useRef<HTMLInputElement>(null);
 	const specFileStatus = useId();
 	const [specFileName, setSpecFileName] = useState("");
+	const [dragging, setDragging] = useState(false);
 
 	const handleOpenAPIFile = async (file: File | undefined) => {
 		if (!file) return;
@@ -39,7 +41,20 @@ export function StepTransportOpenAPI({
 	return (
 		<fieldset className="spec-import">
 			<legend>OpenAPI 规范</legend>
-			<div className="spec-import-picker">
+			<section
+				aria-label="上传 OpenAPI 文件"
+				className={`file-dropzone${dragging ? " dragging" : ""}`}
+				onDragOver={(e) => {
+					e.preventDefault();
+					setDragging(true);
+				}}
+				onDragLeave={() => setDragging(false)}
+				onDrop={(e) => {
+					e.preventDefault();
+					setDragging(false);
+					void handleOpenAPIFile(e.dataTransfer.files?.[0]);
+				}}
+			>
 				<button
 					type="button"
 					className="secondary small"
@@ -47,16 +62,12 @@ export function StepTransportOpenAPI({
 					disabled={readingSpec}
 					onClick={() => specPicker.current?.click()}
 				>
-					{specFileName ? "更换文件" : "选择文件"}
+					{specFileName ? "更换文件" : "选择 OpenAPI 文件"}
 				</button>
-				<span
-					id={specFileStatus}
-					className="spec-import-status"
-					role="status"
-				>
+				<span id={specFileStatus} className="spec-import-status" role="status">
 					{readingSpec
 						? "正在读取…"
-						: specFileName || "支持 .json、.yaml、.yml"}
+						: specFileName || "支持 .json、.yaml、.yml，也可拖拽文件到此处"}
 				</span>
 				<input
 					ref={specPicker}
@@ -69,18 +80,20 @@ export function StepTransportOpenAPI({
 						void handleOpenAPIFile(file);
 					}}
 				/>
-			</div>
-			<label className="field">
-				规范内容
-				<textarea
-					rows={4}
-					className="mono"
+			</section>
+			<div className="field">
+				<span>规范内容</span>
+				<CodeEditor
+					language="yaml"
+					label="OPENAPI"
+					rows={6}
+					ariaLabel="OpenAPI 规范内容"
 					placeholder="可直接粘贴 JSON 或 YAML"
 					value={draft.openapiSpecData}
 					readOnly={readingSpec}
-					onChange={(e) => set("openapiSpecData", e.target.value)}
+					onChange={(next) => set("openapiSpecData", next)}
 				/>
-			</label>
+			</div>
 			<div className="subcard">
 				<div className="card-head">
 					<h2>暴露操作 (operations)</h2>

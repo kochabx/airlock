@@ -48,7 +48,7 @@ func TestSnapshotReadOnlyView(t *testing.T) {
 		t.Fatalf("upstreams: %v", ups)
 	}
 	exported := snap["exports"].([]map[string]any)
-	if len(exported) != 1 || exported[0]["paramLockMode"] != "reject" || exported[0]["upstream"] != "ops" {
+	if len(exported) != 1 || exported[0]["upstream"] != "ops" {
 		t.Fatalf("exports: %v", exported)
 	}
 	if _, ok := snap["plugins"].([]map[string]any); !ok {

@@ -1,8 +1,7 @@
-import { filters } from "./filters.ts";
-
 import { Icon, icons, Tooltip } from "../../components/ui.tsx";
 import { fmtDuration } from "../../lib/format.ts";
 import type { Plan } from "../../lib/types.ts";
+import { filters } from "./filters.ts";
 
 export const day = 24 * 3600 * 1000;
 
@@ -156,7 +155,7 @@ export function Stats({ plans }: { plans: Plan[] }) {
 				kind="info"
 				title="平均审批耗时（7 天）"
 				icon="M3 12h4l3-8 4 16 3-8h4"
-				value={fmtDuration(avg)}
+				value={avg > 0 ? fmtDuration(avg) : "0"}
 				hint={
 					all.length ? "近 7 天 " + all.length + " 个计划" : "近 7 天没有审批"
 				}

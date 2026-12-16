@@ -8,8 +8,8 @@ import (
 )
 
 // TestParamLocksEndToEnd: a locked argument is hidden from tools/list,
-// a foreign value is rejected (reject) or overwritten (override), and the
-// upstream and the audit log see the effective arguments.
+// a foreign value is rejected, and omitted locked arguments are filled in so
+// the upstream and the audit log see the effective arguments.
 func TestParamLocksEndToEnd(t *testing.T) {
 	_, path := writeConfig(t, `tools:
   - name: ops.strict
@@ -18,20 +18,6 @@ func TestParamLocksEndToEnd(t *testing.T) {
     tool: run_command
     access: read
     scope: namespace
-    paramLocks: {namespace: orders}
-    inputSchema:
-      type: object
-      properties:
-        namespace: {type: string}
-        pod: {type: string}
-      additionalProperties: false
-  - name: ops.forced
-    description: Locked, override.
-    upstream: ops
-    tool: run_command
-    access: read
-    scope: namespace
-    paramLockMode: override
     paramLocks: {namespace: orders}
     inputSchema:
       type: object
@@ -64,12 +50,5 @@ func TestParamLocksEndToEnd(t *testing.T) {
 	}
 	if r := call("ops.strict", map[string]any{"pod": "x"}); r.IsError || !strings.Contains(text(r), `"namespace":"orders"`) {
 		t.Fatalf("omitted locked argument not filled in: %s", text(r))
-	}
-	r := call("ops.forced", map[string]any{"namespace": "kube-system", "pod": "x"})
-	if r.IsError || !strings.Contains(text(r), `"namespace":"orders"`) || strings.Contains(text(r), "kube-system") {
-		t.Fatalf("override mode did not overwrite: %s", text(r))
-	}
-	if !strings.Contains(auditLog(), `"tool":"ops.forced"`) || strings.Contains(auditLog(), "kube-system") {
-		t.Fatalf("audit does not reflect the effective call: %s", auditLog())
 	}
 }

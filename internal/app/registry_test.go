@@ -39,7 +39,7 @@ resources:
 		t.Errorf("observer sees %v", names)
 	}
 
-	admin := broker.Principal{Subject: "root", StaffRoles: []string{iam.RoleAdmin}}
+	admin := broker.Principal{Subject: "root", SystemRoles: []string{iam.RoleAdmin}}
 	view, err = gw.RegistryFor(t.Context(), admin)
 	if err != nil {
 		t.Fatal(err)

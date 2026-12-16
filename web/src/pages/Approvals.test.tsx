@@ -6,9 +6,9 @@ import {
 	screen,
 	waitFor,
 } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { HashRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReactNode } from "react";
 import { App } from "../App.tsx";
 import { FeedbackProvider } from "../components/feedback.tsx";
 import { clearCache } from "../lib/api.ts";
@@ -88,7 +88,7 @@ describe("Approvals", () => {
 							subject: "reviewer",
 							source: "local",
 							stage: "active",
-							staffRoles: ["approver"],
+							systemRoles: ["approver"],
 						});
 					}
 					if (url === "/approvals?limit=200")
@@ -153,7 +153,7 @@ describe("Approvals", () => {
 							subject: "reviewer",
 							source: "local",
 							stage: "active",
-							staffRoles: ["approver"],
+							systemRoles: ["approver"],
 						}),
 					);
 				}
@@ -199,13 +199,13 @@ describe("Approvals", () => {
 		const client = createQueryClient();
 		const view = (search: string) => (
 			<QueryClientProvider client={client}>
-			<SessionProvider>
-				<ActiveGate>
-					<FeedbackProvider>
-						<Approvals search={search} />
-					</FeedbackProvider>
-				</ActiveGate>
-			</SessionProvider>
+				<SessionProvider>
+					<ActiveGate>
+						<FeedbackProvider>
+							<Approvals search={search} />
+						</FeedbackProvider>
+					</ActiveGate>
+				</SessionProvider>
 			</QueryClientProvider>
 		);
 		const { rerender } = render(view(""));

@@ -172,7 +172,7 @@ func (s *Server) resolvePrincipal(
 	if err != nil ||
 		(plane != PlaneAgent && principal.AccountKind == broker.AccountKindService) ||
 		(len(requiredRoles) > 0 &&
-			!slices.ContainsFunc(requiredRoles, func(r string) bool { return slices.Contains(principal.StaffRoles, r) })) {
+			!slices.ContainsFunc(requiredRoles, func(r string) bool { return slices.Contains(principal.SystemRoles, r) })) {
 		return broker.Principal{}, errUnauthorized
 	}
 	return principal, nil

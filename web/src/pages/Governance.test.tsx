@@ -1,5 +1,4 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { createQueryClient } from "../lib/query.ts";
 import {
 	cleanup,
 	fireEvent,
@@ -10,6 +9,7 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { FeedbackProvider } from "../components/feedback.tsx";
 import { clearCache } from "../lib/api.ts";
+import { createQueryClient } from "../lib/query.ts";
 import { Governance } from "./Governance.tsx";
 
 afterEach(() => {
@@ -38,9 +38,9 @@ function openGovernance(readOnly = false) {
 	vi.stubGlobal("fetch", fetchMock);
 	render(
 		<QueryClientProvider client={createQueryClient()}>
-		<FeedbackProvider>
-			<Governance readOnly={readOnly} />
-		</FeedbackProvider>
+			<FeedbackProvider>
+				<Governance readOnly={readOnly} />
+			</FeedbackProvider>
 		</QueryClientProvider>,
 	);
 	return fetchMock;

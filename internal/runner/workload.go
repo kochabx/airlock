@@ -3,12 +3,22 @@ package runner
 import (
 	"fmt"
 	"maps"
+	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/kochabx/airlock/internal/broker/controlplane"
 )
+
+var sharedProxyTransport = func() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConns = 128
+	tr.MaxIdleConnsPerHost = 64
+	tr.IdleConnTimeout = 90 * time.Second
+	return tr
+}()
 
 func pinnedImageRef(image, digest string) string {
 	if digest == "" || strings.Contains(image, "@sha256:") {
@@ -73,6 +83,7 @@ func newReverseProxy(targetURL, path, bearerToken string) (*httputil.ReverseProx
 		path = "/mcp"
 	}
 	return &httputil.ReverseProxy{
+		Transport: sharedProxyTransport,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			pr.Out.URL.Path = path

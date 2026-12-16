@@ -19,14 +19,18 @@ test("modal selects keep their listbox inside the dialog and accept a choice", (
 	);
 	fireEvent.click(screen.getByRole("button", { name: "添加工具" }));
 	const menu = screen.getByRole("listbox", { name: "添加工具" });
-	expect(menu.parentElement).toBe(screen.getByRole("dialog", { name: "编辑上游" }));
+	expect(menu.parentElement).toBe(
+		screen.getByRole("dialog", { name: "编辑上游" }),
+	);
 	fireEvent.click(screen.getByRole("option", { name: "list_schemas" }));
 	expect(onChange).toHaveBeenCalledWith("list_schemas");
 	expect(screen.queryByRole("listbox")).toBeNull();
 });
 
 test("selects outside a dialog keep the body portal", () => {
-	render(<Select value="" options={options} onChange={vi.fn()} label="添加工具" />);
+	render(
+		<Select value="" options={options} onChange={vi.fn()} label="添加工具" />,
+	);
 	fireEvent.click(screen.getByRole("button", { name: "添加工具" }));
 	expect(screen.getByRole("listbox").parentElement).toBe(document.body);
 });

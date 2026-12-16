@@ -44,6 +44,7 @@ type runtime struct {
 	// it is committed only once this runtime is live.
 	revision        string
 	upstreamsRev    string
+	exportsRev      string
 	rolesRev        string
 	governanceRev   string
 	staticCfg       *controlplane.Config
@@ -246,18 +247,13 @@ func collectRuntimePins(rt *runtime, bindings []exports.Binding, used map[string
 	return nil
 }
 
-// collectWatchedUpstreams records servers that rules reference without an
-// approved tool yet; their tools are discovered for review without failing build.
+// collectWatchedUpstreams records enabled servers without an exported binding yet;
+// they connect without failing build so their tools can be discovered for review.
 func (gw *Gateway) collectWatchedUpstreams(cfg controlplane.Config, used map[string]bool) map[string]bool {
 	watched := map[string]bool{}
-	if gw.ToolReviews == nil {
-		return watched
-	}
-	for _, r := range cfg.Rules {
-		for _, server := range r.Upstreams() {
-			if !used[server] {
-				watched[server], used[server] = true, true
-			}
+	for _, server := range slices.Sorted(maps.Keys(cfg.Upstreams)) {
+		if !used[server] {
+			watched[server], used[server] = true, true
 		}
 	}
 	return watched
@@ -467,8 +463,9 @@ type staticSecretProvider string
 
 func (s staticSecretProvider) Get(string) (string, error) { return string(s), nil }
 
-// watchMCP connects to a server that only rules reference, for review. A
-// server that cannot be reached is retried by the discovery worker.
+// watchMCP connects to an enabled server that has no exported binding yet so
+// its tools can be discovered. A server that cannot be reached is retried by the
+// discovery worker.
 func (gw *Gateway) watchMCP(
 	ctx context.Context,
 	rt *runtime,
@@ -523,22 +520,13 @@ func (gw *Gateway) discoverPrompts(
 func (rt *runtime) validate() error {
 	for _, kind := range []string{exports.KindTool, exports.KindResource, exports.KindPrompt} {
 		for _, b := range rt.catalog.Bindings(kind) {
-			metas := []broker.BindingMeta{b.Meta}
-			if r := b.Meta.Route; r != nil {
-				metas = nil
-				for _, value := range slices.Sorted(maps.Keys(r.Targets)) {
-					routed, _, _, _ := b.Meta.Routed(map[string]any{r.Arg: value})
-					metas = append(metas, routed)
-				}
+			meta := b.Meta
+			source, ok := rt.downstreams[meta.Connector]
+			if !ok {
+				return fmt.Errorf("upstream %q for %s %q is not running", meta.Connector, kind, b.Meta.Name)
 			}
-			for _, meta := range metas {
-				source, ok := rt.downstreams[meta.Connector]
-				if !ok {
-					return fmt.Errorf("upstream %q for %s %q is not running", meta.Connector, kind, b.Meta.Name)
-				}
-				if err := source.CheckBinding(meta); err != nil {
-					return err
-				}
+			if err := source.CheckBinding(meta); err != nil {
+				return err
 			}
 		}
 	}

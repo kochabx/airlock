@@ -1,13 +1,13 @@
-import { test } from "vitest";
 import assert from "node:assert/strict";
+import { test } from "vitest";
 import {
 	byNewest,
 	fmtSeconds,
 	label,
+	shortID,
 	tone,
 	ttlChoices,
 	yamlScalar,
-	shortID,
 } from "./format.ts";
 
 test("role audit outcomes show the completed action", () => {

@@ -1,8 +1,8 @@
+import { ExamplePopover } from "../../components/ExamplePopover.tsx";
 import { useFeedback } from "../../components/feedback.tsx";
 import { Badge, Select } from "../../components/ui.tsx";
 import { copyText } from "../../lib/format.ts";
 import type { NotifyDTO } from "../../lib/governance.ts";
-import { ExamplePopover } from "../../components/ExamplePopover.tsx";
 
 export type KeyedNotifyDTO = NotifyDTO & {
 	_key: string;
@@ -13,9 +13,6 @@ const notifyTypeOptions = [
 	{ value: "lark", label: "Lark" },
 	{ value: "slack", label: "Slack" },
 	{ value: "telegram", label: "Telegram" },
-	{ value: "dingtalk", label: "钉钉" },
-	{ value: "wecom", label: "企业微信" },
-	{ value: "webhook", label: "Webhook" },
 ];
 
 const notifyCredentialModes = [
@@ -273,9 +270,7 @@ export function NotifyPanel({
 									type="button"
 									className="danger-outline small"
 									onClick={() =>
-										setNotifyTargets((prev) =>
-											prev.filter((_, i) => i !== idx),
-										)
+										setNotifyTargets((prev) => prev.filter((_, i) => i !== idx))
 									}
 								>
 									删除

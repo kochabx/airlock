@@ -31,6 +31,7 @@ import (
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/egress"
 	"github.com/kochabx/airlock/internal/storage/accounts"
+	"github.com/kochabx/airlock/internal/storage/exportstore"
 	"github.com/kochabx/airlock/internal/storage/governance"
 	"github.com/kochabx/airlock/internal/storage/roles"
 	"github.com/kochabx/airlock/internal/storage/sqldb"
@@ -60,6 +61,7 @@ type Stores struct {
 	Reviews      brokercp.ReviewStore
 	Audit        broker.AuditStore
 	Upstreams    brokercp.UpstreamStore
+	Exports      brokercp.ExportsStore
 	Governance   brokercp.GovernanceStore
 	Roles        iam.RoleStore
 	NotifySealer broker.Sealer
@@ -117,8 +119,9 @@ func (b *Stores) open(ctx context.Context, cfg controlplane.Storage, opts StoreO
 	} else {
 		var (
 			plansSealer    *seal.Sealer
-			totpSealer     accounts.Sealer
+			totpSealer     broker.Sealer
 			upstreamSealer *seal.Sealer
+			exportsSealer  *seal.Sealer
 		)
 		if opts.Sealer != nil {
 			if plansSealer, err = opts.Sealer.Derive("airlock:plans:v1"); err != nil {
@@ -128,6 +131,9 @@ func (b *Stores) open(ctx context.Context, cfg controlplane.Storage, opts StoreO
 				return err
 			}
 			if upstreamSealer, err = opts.Sealer.Derive("airlock:upstream-secrets:v1"); err != nil {
+				return err
+			}
+			if exportsSealer, err = opts.Sealer.Derive("airlock:exports:v1"); err != nil {
 				return err
 			}
 			ns, err := opts.Sealer.Derive("airlock:governance-notify:v1")
@@ -166,6 +172,13 @@ func (b *Stores) open(ctx context.Context, cfg controlplane.Storage, opts StoreO
 		}
 		if gov != nil {
 			b.Governance = gov
+		}
+		exp, err := exportstore.Open(ctx, b.DB, exportsSealer)
+		if err != nil {
+			return err
+		}
+		if exp != nil {
+			b.Exports = exp
 		}
 	}
 	if cfg.IsPostgres() {

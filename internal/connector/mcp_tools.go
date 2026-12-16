@@ -136,7 +136,7 @@ func (s *MCP) DryRun(ctx context.Context, call *broker.Call, lease broker.Secret
 	if tool == "" {
 		tool = b.Downstream
 	}
-	args := maps.Clone(b.DownstreamArgs(call.Args))
+	args := maps.Clone(call.Args)
 	if args == nil {
 		args = map[string]any{}
 	}
@@ -218,7 +218,7 @@ func (s *MCP) forward(ctx context.Context, call *broker.Call) (*broker.Result, e
 	case broker.KindPrompt:
 		return s.getPrompt(ctx, call)
 	}
-	response, err := s.Call(ctx, call.Binding.Downstream, call.Binding.DownstreamArgs(call.Args))
+	response, err := s.Call(ctx, call.Binding.Downstream, call.Args)
 	if rej := pauseRejection(err, "tool"); rej != nil {
 		return nil, rej
 	}

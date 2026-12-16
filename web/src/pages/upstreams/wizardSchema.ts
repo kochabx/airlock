@@ -1,8 +1,7 @@
-import { z } from "zod";
 import type { UpstreamDraft } from "../../lib/upstreams.ts";
 import { parseKVLines, validateUpstreamName } from "../../lib/upstreams.ts";
 
-export type WizardTab = "basic" | "auth" | "rules";
+export type WizardTab = "basic" | "auth";
 
 let rowSeq = 1;
 export const nextRowKey = () => `row-${rowSeq++}`;
@@ -87,24 +86,27 @@ export function initHttpAuth(
 	};
 }
 
-const stdioSchema = z.object({
-	image: z.string().trim().min(1, "请输入 OCI 镜像地址"),
-	memoryMb: z
-		.number()
-		.finite()
-		.min(64, "内存上限须在 64 ~ 8192 MB 之间")
-		.max(8192, "内存上限须在 64 ~ 8192 MB 之间"),
-	cpus: z
-		.number()
-		.finite()
-		.min(0.1, "CPU 核数须在 0.1 ~ 16 之间")
-		.max(16, "CPU 核数须在 0.1 ~ 16 之间"),
-	pidsLimit: z
-		.number()
-		.finite()
-		.min(16, "PID 上限须在 16 ~ 4096 之间")
-		.max(4096, "PID 上限须在 16 ~ 4096 之间"),
-});
+function validateStdio(draft: UpstreamDraft): string | null {
+	if (!draft.image.trim()) return "请输入 OCI 镜像地址";
+	if (
+		!Number.isFinite(draft.memoryMb) ||
+		draft.memoryMb < 64 ||
+		draft.memoryMb > 8192
+	) {
+		return "内存上限须在 64 ~ 8192 MB 之间";
+	}
+	if (!Number.isFinite(draft.cpus) || draft.cpus < 0.1 || draft.cpus > 16) {
+		return "CPU 核数须在 0.1 ~ 16 之间";
+	}
+	if (
+		!Number.isFinite(draft.pidsLimit) ||
+		draft.pidsLimit < 16 ||
+		draft.pidsLimit > 4096
+	) {
+		return "PID 上限须在 16 ~ 4096 之间";
+	}
+	return null;
+}
 
 export function validateWizardDraft(
 	draft: UpstreamDraft,
@@ -115,12 +117,9 @@ export function validateWizardDraft(
 		if (nameErr) return { tab: "basic", message: nameErr };
 	}
 	if (draft.transport === "stdio") {
-		const res = stdioSchema.safeParse(draft);
-		if (!res.success) {
-			return {
-				tab: "basic",
-				message: res.error.issues[0]?.message ?? "基础配置无效",
-			};
+		const msg = validateStdio(draft);
+		if (msg) {
+			return { tab: "basic", message: msg };
 		}
 	} else {
 		if (!draft.endpoint.trim()) {
@@ -139,28 +138,6 @@ export function validateWizardDraft(
 					message: "请至少配置一条有效的 OpenAPI 操作（如 GET /pets）",
 				};
 			}
-		}
-	}
-	for (let i = 0; i < draft.rules.length; i++) {
-		const r = draft.rules[i];
-		if (!r.name.trim()) {
-			return { tab: "rules", message: `第 ${i + 1} 条规则缺少名称` };
-		}
-		if (r.match.length === 0) {
-			return { tab: "rules", message: `规则「${r.name}」至少需要匹配一个工具` };
-		}
-		if (r.access === "write" && !r.impact?.trim()) {
-			return {
-				tab: "rules",
-				message: `写规则「${r.name}」必须填写影响说明（impact）`,
-			};
-		}
-		const scopeVal = r.scope?.trim() ?? "";
-		if (scopeVal && !/^[a-z][a-z0-9_-]{0,63}$/.test(scopeVal)) {
-			return {
-				tab: "rules",
-				message: `规则「${r.name}」的 scope 只能包含小写字母、数字、_、-，且以字母开头`,
-			};
 		}
 	}
 	return null;

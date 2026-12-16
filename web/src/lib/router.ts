@@ -4,7 +4,9 @@ import { useLocation } from "react-router";
 export function useHash(): string {
 	const location = useLocation();
 	const path = location.pathname === "/" ? "" : location.pathname;
-	return (path || location.search ? `#${location.pathname}${location.search}` : "");
+	return path || location.search
+		? `#${location.pathname}${location.search}`
+		: "";
 }
 
 // navigate adds a history entry (the back button returns).

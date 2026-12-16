@@ -3,6 +3,8 @@ import { useFeedback } from "../components/feedback.tsx";
 import {
 	Badge,
 	EmptyRow,
+	Icon,
+	icons,
 	Modal,
 	PageHead,
 	RefreshButton,
@@ -10,8 +12,9 @@ import {
 	Tags,
 	Tooltip,
 } from "../components/ui.tsx";
-import { API, ApiError, get, peek } from "../lib/api.ts";
+import { API, ApiError, get } from "../lib/api.ts";
 import { usePending } from "../lib/hooks.ts";
+import { queryKeys } from "../lib/query.ts";
 import { useSession } from "../lib/session.tsx";
 import type {
 	DynamicUpstream,
@@ -25,8 +28,8 @@ import {
 	rollbackUpstream,
 	transportLabel,
 } from "../lib/upstreams.ts";
-import { queryKeys } from "../lib/query.ts";
 import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
+
 const Generator = lazy(() =>
 	import("./Generator.tsx").then((module) => ({ default: module.Generator })),
 );
@@ -51,30 +54,38 @@ export function Config() {
 	const [editing, setEditing] = useState<DynamicUpstream | null>(null);
 	const [historyTarget, setHistoryTarget] = useState<string | null>(null);
 	const [history, setHistory] = useState<UpstreamHistoryEntry[]>([]);
-	const { data: view, isFetching: busy, isError, refetch: load } = useConsoleQuery<ConfigView>({
+	const {
+		data: view,
+		isFetching: busy,
+		isError,
+		refetch: load,
+	} = useConsoleQuery<ConfigView>({
 		queryKey: [...queryKeys.upstreams, isAdmin],
-		initialData: () => {
-			const snapshot = peek<Snapshot>(API.snapshot);
-			if (!snapshot) return undefined;
-			if (!isAdmin) return { snapshot, managedEnabled: false, dynamic: [] };
-			const managed = peek<{ upstreams?: DynamicUpstream[] }>(API.upstreams);
-			return managed ? { snapshot, managedEnabled: true, dynamic: managed.upstreams ?? [] } : undefined;
-		},
 		queryFn: async ({ signal }) => {
 			const [snapshot, managed] = await Promise.all([
 				get<Snapshot>(API.snapshot, { signal }),
 				isAdmin
-					? get<{ upstreams?: DynamicUpstream[] }>(API.upstreams, { signal }).catch(async (error: unknown) => {
-						if (error instanceof ApiError && error.status === 404) return null;
-						if (error instanceof ApiError && error.status === 503) {
-							const caps = await get<UpstreamCapabilities>(API.upstreamCapabilities, { signal });
-							if (!caps.enabled) return null;
-						}
-						throw error;
-					})
+					? get<{ upstreams?: DynamicUpstream[] }>(API.upstreams, {
+							signal,
+						}).catch(async (error: unknown) => {
+							if (error instanceof ApiError && error.status === 404)
+								return null;
+							if (error instanceof ApiError && error.status === 503) {
+								const caps = await get<UpstreamCapabilities>(
+									API.upstreamCapabilities,
+									{ signal },
+								);
+								if (!caps.enabled) return null;
+							}
+							throw error;
+						})
 					: Promise.resolve(null),
 			]);
-			return { snapshot, managedEnabled: managed !== null, dynamic: managed?.upstreams ?? [] };
+			return {
+				snapshot,
+				managedEnabled: managed !== null,
+				dynamic: managed?.upstreams ?? [],
+			};
 		},
 	});
 	const { snapshot, dynamic = [], managedEnabled = false } = view ?? {};
@@ -85,7 +96,8 @@ export function Config() {
 		refetch: loadCaps,
 	} = useConsoleQuery({
 		queryKey: [...queryKeys.upstreams, "capabilities"],
-		queryFn: ({ signal }) => get<UpstreamCapabilities>(API.upstreamCapabilities, { signal }),
+		queryFn: ({ signal }) =>
+			get<UpstreamCapabilities>(API.upstreamCapabilities, { signal }),
 		enabled: isAdmin && wizardOpen,
 	});
 	const wizardTitle = editing ? `编辑上游：${editing.name}` : "安装动态上游";
@@ -161,9 +173,10 @@ export function Config() {
 				{isAdmin && (
 					<button
 						type="button"
-						className="secondary"
+						className="secondary btn-icon-label"
 						onClick={() => setGeneratorOpen(true)}
 					>
+						<Icon d={icons.download} />
 						导出 YAML
 					</button>
 				)}
@@ -293,7 +306,9 @@ export function Config() {
 						{!upstreamNames.length && !view && !isError && (
 							<SkeletonRows cols={8} rows={3} />
 						)}
-						{!view && isError && <EmptyRow cols={8} text="加载失败，请刷新重试" />}
+						{!view && isError && (
+							<EmptyRow cols={8} text="加载失败，请刷新重试" />
+						)}
 						{!upstreamNames.length && view && (
 							<EmptyRow cols={8} text="暂无上游" />
 						)}
@@ -311,11 +326,17 @@ export function Config() {
 							onSaved={() => void load()}
 						/>
 					) : capsError && !capsLoading ? (
-						<Modal open title={wizardTitle} onClose={() => setWizardOpen(false)}>
+						<Modal
+							open
+							title={wizardTitle}
+							onClose={() => setWizardOpen(false)}
+						>
 							<p role="alert">无法读取上游安装能力。</p>
 							<RefreshButton onClick={() => void loadCaps()} label="重试" />
 						</Modal>
-					) : wizardLoading}
+					) : (
+						wizardLoading
+					)}
 				</Suspense>
 			)}
 			<Modal
@@ -404,7 +425,9 @@ export function Config() {
 							<EmptyRow cols={3} text="未安装插件" />
 						)}
 						{!view && !isError && <SkeletonRows cols={3} rows={1} />}
-						{!view && isError && <EmptyRow cols={3} text="加载失败，请刷新重试" />}
+						{!view && isError && (
+							<EmptyRow cols={3} text="加载失败，请刷新重试" />
+						)}
 					</tbody>
 				</table>
 			</div>

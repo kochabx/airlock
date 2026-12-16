@@ -1,7 +1,10 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { FeedbackProvider } from "../components/feedback.tsx";
 import { clearCache } from "../lib/api.ts";
+import { createQueryClient } from "../lib/query.ts";
 import { SessionProvider, useSession } from "../lib/session.tsx";
 import { OAuthConsent } from "./OAuthConsent.tsx";
 
@@ -37,7 +40,7 @@ describe("OAuthConsent", () => {
 						subject: "alice",
 						source: "local",
 						stage: "active",
-						staffRoles: ["approver"],
+						systemRoles: ["approver"],
 					}),
 				);
 			}
@@ -56,15 +59,21 @@ describe("OAuthConsent", () => {
 		const replaceSpy = vi.spyOn(window.history, "replaceState");
 
 		render(
-			<SessionProvider>
-				<ActiveGate>
-					<OAuthConsent />
-				</ActiveGate>
-			</SessionProvider>,
+			<QueryClientProvider client={createQueryClient()}>
+				<SessionProvider>
+					<ActiveGate>
+						<FeedbackProvider>
+							<OAuthConsent />
+						</FeedbackProvider>
+					</ActiveGate>
+				</SessionProvider>
+			</QueryClientProvider>,
 		);
 
 		await waitFor(() => {
-			expect(screen.getByText(/bad client|请求无效/)).toBeTruthy();
+			expect(screen.getAllByText(/bad client|请求无效/).length).toBeGreaterThan(
+				0,
+			);
 		});
 		expect(replaceSpy).toHaveBeenCalledWith(
 			null,

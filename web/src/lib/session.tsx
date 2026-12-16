@@ -1,15 +1,15 @@
 import {
 	createContext,
+	type ReactNode,
 	useCallback,
 	useContext,
 	useEffect,
 	useMemo,
 	useRef,
 	useState,
-	type ReactNode,
 } from "react";
 import { ApiError, clearCache, get, setUnauthorizedHandler } from "./api.ts";
-import type { Me, StaffRole } from "./types.ts";
+import type { Me, SystemRole } from "./types.ts";
 
 // The console session lives in an encrypted HttpOnly cookie; the page only
 // learns who is signed in from /ui/auth/me.
@@ -22,7 +22,7 @@ export type SessionState =
 interface Session {
 	state: SessionState;
 	refresh: () => Promise<void>;
-	hasRole: (...roles: StaffRole[]) => boolean;
+	hasRole: (...roles: SystemRole[]) => boolean;
 }
 
 const SessionContext = createContext<Session | null>(null);
@@ -50,10 +50,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 		} catch (err) {
 			if (!(err instanceof ApiError && err.status === 401)) throw err;
 		}
-		const nextIdentity = me?.stage === "active"
-			? JSON.stringify([me.source, me.subject, [...(me.staffRoles ?? [])].sort()])
-			: null;
-		if (identity.current !== null && identity.current !== nextIdentity) clearCache();
+		const nextIdentity =
+			me?.stage === "active"
+				? JSON.stringify([
+						me.source,
+						me.subject,
+						[...(me.systemRoles ?? [])].sort(),
+					])
+				: null;
+		if (identity.current !== null && identity.current !== nextIdentity)
+			clearCache();
 		identity.current = nextIdentity;
 		setState(
 			me?.stage === "active"
@@ -86,7 +92,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 			refresh,
 			hasRole: (...roles) =>
 				state.status === "active" &&
-				roles.some((r) => state.me.staffRoles?.includes(r)),
+				roles.some((r) => state.me.systemRoles?.includes(r)),
 		}),
 		[state, refresh],
 	);

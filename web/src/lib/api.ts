@@ -26,12 +26,21 @@ export const API = {
 	sync: "/admin/sync",
 	auditRecent: "/admin/audit?limit=50",
 	users: "/admin/users",
- roles: "/admin/roles",
+	roles: "/admin/roles",
 	userOptions: "/admin/users/options",
 	tokens: "/admin/tokens",
 	accountTokens: "/account/tokens",
 	governanceEgress: "/admin/governance/egress",
 	governanceLimits: "/admin/governance/limits",
+	exportTools: "/admin/exports/tools",
+	exportToolsBatch: "/admin/exports/tools/batch",
+	exportRules: "/admin/exports/rules",
+	exportRulesReorder: "/admin/exports/rules/reorder",
+	exportResources: "/admin/exports/resources",
+	exportPrompts: "/admin/exports/prompts",
+	exportPreview: "/admin/exports/preview",
+	configImport: "/admin/config/import",
+	configExport: "/admin/config/export",
 } as const;
 
 // API client for the console's JSON endpoints. Every call goes to this
@@ -65,9 +74,9 @@ const errorText: Record<string, string> = {
 };
 const errorLabel: Record<string, string> = {
 	invalid_request: "请求无效",
- invalid_role: "角色配置无效",
- role_conflict: "角色已存在、来自静态配置或版本已变化，请刷新后重试",
- role_not_found: "角色不存在",
+	invalid_role: "角色配置无效",
+	role_conflict: "角色已存在、来自静态配置或版本已变化，请刷新后重试",
+	role_not_found: "角色不存在",
 	conflict: "操作冲突",
 	not_found: "未找到",
 	sso_failed: "SSO 登录失败",
@@ -77,7 +86,7 @@ const errorLabel: Record<string, string> = {
 interface Problem {
 	error?: string;
 	message?: string;
- accounts?: string[];
+	accounts?: string[];
 }
 
 export function describeError(
@@ -86,7 +95,8 @@ export function describeError(
 	fallback: string,
 ): string {
 	const code = data?.error ?? "";
- if (code === "role_referenced") return `请先解除以下账户的角色绑定：${data?.accounts?.join("、") ?? ""}`;
+	if (code === "role_referenced")
+		return `请先解除以下账户的角色绑定：${data?.accounts?.join("、") ?? ""}`;
 	const text = errorText[code + ":" + status] ?? errorText[code];
 	if (text) return text;
 	if (errorLabel[code])
@@ -142,53 +152,18 @@ export function setUnauthorizedHandler(f: (() => void) | null) {
 	onUnauthorized = f;
 }
 
-// In-memory GET response cache so tab switches render previous data at once
-// while refreshing in the background. It is bounded (least recently used
-// entries go first) and belongs to one session: clearCache starts a new
-// generation, and a request begun in an older one never fills the cache.
-export const maxCacheEntries = 64;
-const cache = new Map<string, unknown>();
-const inflight = new Map<string, Promise<unknown>>();
 let generation = 0;
-
-function remember(path: string, data: unknown) {
-	cache.delete(path);
-	cache.set(path, data);
-	while (cache.size > maxCacheEntries) {
-		const oldest = cache.keys().next().value;
-		if (oldest === undefined) break;
-		cache.delete(oldest);
-	}
-}
-
-export function peek<T>(path: string): T | null {
-	if (!cache.has(path)) return null;
-	const data = cache.get(path) as T;
-	remember(path, data); // a read makes it recent
-	return data;
-}
 
 // clearCache forgets every response, for example when the session ends, so
 // the next user never sees the previous one's data.
 export function clearCache() {
 	generation++;
 	queryClient.clear();
-	cache.clear();
-	inflight.clear();
-}
-
-// invalidate drops cached and in-flight GETs under prefix, so the next read
-// after a write fetches fresh data.
-export function invalidate(prefix: string) {
-	const matches = (key: string) =>
-		key.split(/[?#]/, 1)[0] === prefix || key.startsWith(prefix + "/");
-	for (const key of cache.keys()) if (matches(key)) cache.delete(key);
-	for (const key of inflight.keys()) if (matches(key)) inflight.delete(key);
 }
 
 // Invalidate the resource changed by a successful write and any derived views.
 function invalidateWrite(path: string) {
-	if (path === API.roles + "/preview") return;
+	if (path === API.roles + "/preview" || path === API.exportPreview) return;
 	const changed = path.split(/[?#]/, 1)[0];
 	const affected = [
 		[API.approvals, queryKeys.approvals],
@@ -205,6 +180,18 @@ function invalidateWrite(path: string) {
 		[API.grants, queryKeys.grants],
 		[API.access, queryKeys.grants],
 		["/admin/governance", queryKeys.governance],
+		["/admin/exports/tools", queryKeys.exportTools],
+		["/admin/exports/tools", queryKeys.registry],
+		["/admin/exports/rules", queryKeys.exportRules],
+		["/admin/exports/rules", queryKeys.registry],
+		["/admin/exports/resources", queryKeys.exportResources],
+		["/admin/exports/prompts", queryKeys.exportPrompts],
+		[API.configImport, queryKeys.exportTools],
+		[API.configImport, queryKeys.exportRules],
+		[API.configImport, queryKeys.exportResources],
+		[API.configImport, queryKeys.exportPrompts],
+		[API.configImport, queryKeys.upstreams],
+		[API.configImport, queryKeys.registry],
 	] as const;
 	for (const [prefix, queryKey] of affected) {
 		if (changed === prefix || changed.startsWith(prefix + "/")) {
@@ -212,37 +199,17 @@ function invalidateWrite(path: string) {
 		}
 	}
 	if (!changed.startsWith("/ui/auth/")) {
-		void queryClient.invalidateQueries({ queryKey: queryKeys.audit, refetchType: "none" });
+		void queryClient.invalidateQueries({
+			queryKey: queryKeys.audit,
+			refetchType: "none",
+		});
 	}
- if (path === API.roles || path.startsWith(API.roles + "/")) {
- invalidate(API.userOptions);
- invalidate(API.registry);
- }
- const segs = path.split(/[?#]/)[0].split("/").filter(Boolean);
-	if (segs[0] === "admin" && segs[1]) {
-		if (segs[1] === "governance" && segs[2]) {
-			if (
-				(segs[2] === "egress" && segs[3] === "preview") ||
-				(segs[2] === "notify" && segs[3] === "test")
-			)
-				return;
-			invalidate(
-				`/admin/governance/${segs.slice(2, segs[2] === "llm" || segs[2] === "a2a" ? 4 : 3).join("/")}`,
-			);
-		} else {
-			invalidate(`/admin/${segs[1]}`);
-		}
-		invalidate(API.snapshot);
-		invalidate(API.status);
-		return;
+	if (changed.startsWith("/admin/")) {
+		void queryClient.invalidateQueries({
+			queryKey: queryKeys.status,
+			refetchType: "none",
+		});
 	}
-	if (segs[0] === "exports") {
-		invalidate(API.exports);
-		invalidate(API.registry);
-		invalidate(API.snapshot);
-		return;
-	}
-	invalidate("/" + (segs[0] ?? ""));
 }
 
 export type Method = "GET" | "POST" | "PUT" | "DELETE";
@@ -282,8 +249,11 @@ export async function api<T = unknown>(
 		headers["Content-Type"] = "application/json";
 		init.body = JSON.stringify(body);
 	}
+	if (opts.signal?.aborted) throw abortError();
 	const res = await fetch(path, init);
-	if (res.ok && method !== "GET" && sessionGeneration === generation) invalidateWrite(path);
+	if (opts.signal?.aborted) throw abortError();
+	if (res.ok && method !== "GET" && sessionGeneration === generation)
+		invalidateWrite(path);
 	if (res.status === 204) return null as T;
 	const text = await res.text();
 	let data: unknown = null;
@@ -312,50 +282,15 @@ export async function api<T = unknown>(
 	return data as T;
 }
 
-// get reads path through the cache. Concurrent reads of one path share a
-// request; a caller's signal abandons only its own wait (the shared request
-// still completes and fills the cache for the others).
 export function get<T>(path: string, opts: RequestOptions = {}): Promise<T> {
-	let req = inflight.get(path) as Promise<T> | undefined;
-	if (!req) {
-		const started = generation;
-		const shared = api<T>("GET", path).then((data) => {
-			if (started === generation && inflight.get(path) === shared) {
-				remember(path, data);
-			}
-			return data;
-		});
-		req = shared;
-		inflight.set(path, shared);
-		const forget = () => {
-			if (inflight.get(path) === shared) inflight.delete(path);
-		};
-		shared.then(forget, forget);
-	}
-	const signal = opts.signal;
-	if (!signal) return req;
-	if (signal.aborted) return Promise.reject(abortError());
-	return new Promise<T>((resolve, reject) => {
-		const onAbort = () => reject(abortError());
-		signal.addEventListener("abort", onAbort, { once: true });
-		req.then(
-			(data) => {
-				signal.removeEventListener("abort", onAbort);
-				if (signal.aborted) reject(abortError());
-				else resolve(data);
-			},
-			(err: unknown) => {
-				signal.removeEventListener("abort", onAbort);
-				reject(err);
-			},
-		);
-	});
+	return api<T>("GET", path, undefined, opts);
 }
 
-export function prefetch(path: string) {
-	if (!cache.has(path) && !inflight.has(path)) {
-		void get(path).catch(() => undefined);
-	}
+export function prefetch(queryKey: readonly unknown[], path: string) {
+	void queryClient.prefetchQuery({
+		queryKey,
+		queryFn: ({ signal }) => get(path, { signal }),
+	});
 }
 export const post = <T>(path: string, body?: unknown, opts?: RequestOptions) =>
 	api<T>("POST", path, body ?? {}, opts);

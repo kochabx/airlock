@@ -11,13 +11,30 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-func TestExampleConfigsLoad(t *testing.T) {
-	cfg, err := Load(filepath.Join("..", "..", "examples", "kubernetes", "airlock.yaml"))
+func loadKubernetesExampleWithSeed(t *testing.T) Config {
+	t.Helper()
+	base, err := os.ReadFile(filepath.Join("..", "..", "examples", "kubernetes", "airlock.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Tools)+len(cfg.Rules) == 0 || len(cfg.Files()) < 3 {
-		t.Fatalf("incomplete config %+v", cfg.Files())
+	seed, err := os.ReadFile(filepath.Join("..", "..", "examples", "kubernetes", "seed.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := writeFiles(t, map[string]string{
+		"airlock.yaml": string(base) + "\n" + string(seed),
+	})
+	cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func TestExampleConfigsLoad(t *testing.T) {
+	cfg := loadKubernetesExampleWithSeed(t)
+	if len(cfg.Tools)+len(cfg.Rules) == 0 || len(cfg.Upstreams) < 2 {
+		t.Fatalf("incomplete config: tools=%d rules=%d upstreams=%d", len(cfg.Tools), len(cfg.Rules), len(cfg.Upstreams))
 	}
 }
 
@@ -26,10 +43,7 @@ func TestExampleConfigsLoad(t *testing.T) {
 func TestProductionProfileBoundaries(t *testing.T) {
 	for _, name := range []string{"kubernetes"} {
 		t.Run(name, func(t *testing.T) {
-			cfg, err := Load(filepath.Join("..", "..", "examples", name, "airlock.yaml"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			cfg := loadKubernetesExampleWithSeed(t)
 			if cfg.Environment != "production" || cfg.Listen == cfg.AdminListen {
 				t.Fatal("profile must isolate management")
 			}
@@ -45,7 +59,7 @@ func TestProductionProfileBoundaries(t *testing.T) {
 				t.Fatal("profile must use authenticated TLS Redis")
 			}
 			for _, tool := range cfg.Tools {
-				if tool.Access != "read" || !cfg.Roles["readonly"].Enabled {
+				if tool.Access != "read" {
 					t.Fatalf("explicit tool %s must be an authorized read tool", tool.Name)
 				}
 				if tool.Upstream == "k8s" && tool.Scope != "namespace" {
@@ -53,7 +67,7 @@ func TestProductionProfileBoundaries(t *testing.T) {
 				}
 			}
 			for _, rule := range cfg.Rules {
-				if rule.Access != "read" || !cfg.Roles["readonly"].Enabled {
+				if rule.Access != "read" {
 					t.Fatal("baseline must only expose explicitly authorized read tools")
 				}
 				for _, match := range rule.Match {
@@ -411,10 +425,7 @@ func TestStdioIdentity(t *testing.T) {
 }
 
 func TestProductionSharedReadLimits(t *testing.T) {
-	cfg, err := Load(filepath.Join("..", "..", "examples", "kubernetes", "airlock.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := loadKubernetesExampleWithSeed(t)
 	expected := map[string]string{"k8s": "namespace", "grafana": "upstream"}
 	seen := map[string]bool{}
 	for _, rule := range cfg.Rules {
@@ -428,7 +439,7 @@ func TestProductionSharedReadLimits(t *testing.T) {
 			concurrency = 4
 		}
 		if rule.Timeout != 20 || rule.Retries != 1 || rule.MaxBytes != 262144 || rule.MaxLines != 0 || rule.CacheSeconds != 5 ||
-			rule.Access != "read" || !cfg.Roles["readonly"].Enabled ||
+			rule.Access != "read" ||
 			rule.Scope != want || rule.Concurrency != concurrency || rule.Rate != 0 {
 			t.Errorf("unexpected %s rule: %+v", rule.Upstream, rule)
 		}
@@ -445,18 +456,18 @@ func TestTLSBlock(t *testing.T) {
 	for _, v := range []string{"AIRLOCK_SECRET_KEY", "AIRLOCK_PLANS_DSN", "AIRLOCK_REDIS_PASSWORD", "GRAFANA_MCP_TOKEN"} {
 		t.Setenv(v, "x")
 	}
-	files := map[string]string{}
-	for _, name := range []string{"airlock.yaml", "upstreams.yaml", "exports.yaml"} {
-		body, err := os.ReadFile(filepath.Join("..", "..", "examples", "kubernetes", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		files[name] = string(body)
+	airlockRaw, err := os.ReadFile(filepath.Join("..", "..", "examples", "kubernetes", "airlock.yaml"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	base := files["airlock.yaml"]
-	start, end := strings.Index(base, "tls:\n"), strings.Index(base, "upstreamsFile:")
+	seedRaw, err := os.ReadFile(filepath.Join("..", "..", "examples", "kubernetes", "seed.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := string(airlockRaw)
+	start, end := strings.Index(base, "tls:\n"), strings.Index(base, "secrets:")
 	if start < 0 || end < start {
-		t.Fatal("production example has no tls section before upstreamsFile")
+		t.Fatal("production example has no tls section before secrets")
 	}
 	for name, c := range map[string]struct {
 		tls  string
@@ -468,9 +479,9 @@ func TestTLSBlock(t *testing.T) {
 		"cert without key": {tls: "tls:\n  certFile: tls.crt\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			set := maps.Clone(files)
-			set["airlock.yaml"] = base[:start] + c.tls + base[end:]
-			dir := writeFiles(t, set)
+			dir := writeFiles(t, map[string]string{
+				"airlock.yaml": base[:start] + c.tls + base[end:] + "\n" + string(seedRaw),
+			})
 			cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
 			if (err == nil) != c.ok {
 				t.Fatalf("err = %v", err)
@@ -500,17 +511,16 @@ func TestHostBundle(t *testing.T) {
 		t.Setenv(v, "x")
 	}
 	examples := filepath.Join("..", "..", "examples")
-	files := map[string]string{}
-	for name, example := range map[string]string{
-		"airlock.yaml":   "host/airlock.yaml",
-		"upstreams.yaml": "kubernetes/upstreams.yaml",
-		"exports.yaml":   "kubernetes/exports.yaml",
-	} {
-		raw, err := os.ReadFile(filepath.Join(examples, example))
-		if err != nil {
-			t.Fatal(err)
-		}
-		files[name] = string(raw)
+	hostRaw, err := os.ReadFile(filepath.Join(examples, "host", "airlock.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedRaw, err := os.ReadFile(filepath.Join(examples, "kubernetes", "seed.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"airlock.yaml": string(hostRaw) + "\n" + string(seedRaw),
 	}
 	cfg, err := Load(filepath.Join(writeFiles(t, files), "airlock.yaml"))
 	if err != nil {

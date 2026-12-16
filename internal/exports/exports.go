@@ -38,32 +38,18 @@ type Tool struct {
 	Name, Description, Upstream, Tool, Access, Scope, ScopeArg, Impact string
 	Approval                                                           bool
 	SchemaSHA256, SecretRef                                            string
-	Tenants                                                            []string
 	Canonical                                                          *broker.CanonicalSpec
 	DryRunTool, StatusTool                                             string
 	DryRunArgs                                                         map[string]any
 	InputSchema                                                        map[string]any
 	Limits                                                             Limits
-	// Route sends calls to one of several upstreams by an argument value;
-	// Upstream is then the first target, used for defaults only.
-	Route *broker.Route
 	// ParamLocks pin argument values (see broker.BindingMeta.ParamLocks).
-	ParamLocks    map[string]any
-	ParamLockMode string
+	ParamLocks map[string]any
 }
 
-// Servers returns every server a binding can reach.
+// Upstreams returns every server a binding can reach.
 func (b Binding) Upstreams() []string {
-	if b.Meta.Route == nil {
-		return []string{b.ConnectorID}
-	}
-	var out []string
-	for _, key := range slices.Sorted(maps.Keys(b.Meta.Route.Targets)) {
-		if server := b.Meta.Route.Targets[key].Upstream; !slices.Contains(out, server) {
-			out = append(out, server)
-		}
-	}
-	return out
+	return []string{b.ConnectorID}
 }
 
 // Resource exposes downstream resources whose URIs match Allow.
@@ -71,13 +57,11 @@ type Resource struct {
 	Name, Description, Upstream, URITemplate string
 	Allow                                    []string
 	MaxBytes                                 int
-	Tenants                                  []string
 }
 
 // Prompt exposes one downstream prompt.
 type Prompt struct {
 	Name, Description, Upstream, Prompt string
-	Tenants                             []string
 }
 
 // Spec is everything Compile needs. Servers names the configured servers.
@@ -212,7 +196,7 @@ func compileTool(cfg Spec, tool Tool, existing map[string]Binding) (Binding, boo
 		Aliases: tool.Aliases, Keywords: tool.Keywords, ContextArgs: maps.Clone(tool.ContextArgs),
 		Kind: KindTool, Name: tool.Name, Description: tool.Description, Access: access, Scope: scope, ScopeArg: scopeArg,
 		Impact: tool.Impact, Approval: tool.Approval, Connector: tool.Upstream, Downstream: tool.Tool,
-		SecretRef: tool.SecretRef, Tenants: tool.Tenants, InputSchema: tool.InputSchema,
+		SecretRef: tool.SecretRef, InputSchema: tool.InputSchema,
 		DryRunTool: tool.DryRunTool, DryRunArgs: tool.DryRunArgs, StatusTool: tool.StatusTool,
 	}
 	if err := applyToolContextArgs(tool, &meta); err != nil {
@@ -220,12 +204,6 @@ func compileTool(cfg Spec, tool Tool, existing map[string]Binding) (Binding, boo
 	}
 	if err := applyToolParamLocks(tool, &meta); err != nil {
 		return Binding{}, false, err
-	}
-	if r := tool.Route; r != nil {
-		if err := checkRoute(cfg, tool, r); err != nil {
-			return Binding{}, false, err
-		}
-		meta.Route = r
 	}
 	if access != broker.AccessWrite &&
 		(tool.DryRunTool != "" || len(tool.DryRunArgs) > 0 || tool.StatusTool != "") {
@@ -274,9 +252,6 @@ func applyToolContextArgs(tool Tool, meta *broker.BindingMeta) error {
 		if _, ok := tool.ParamLocks[key]; ok {
 			return fmt.Errorf("tool %q: context argument conflicts with lock", tool.Name)
 		}
-		if tool.Route != nil && tool.Route.Arg == key {
-			return fmt.Errorf("tool %q: context argument conflicts with route", tool.Name)
-		}
 		hidden[key] = nil
 	}
 	if err := checkHideable(tool.Name, tool.InputSchema, hidden); err != nil {
@@ -294,22 +269,7 @@ func applyToolParamLocks(tool Tool, meta *broker.BindingMeta) error {
 	// agents see it without the locked arguments, which the gateway
 	// fills in.
 	meta.InputSchema = hideLocked(meta.InputSchema, tool.ParamLocks)
-	meta.ParamLocks, meta.ParamLockMode = maps.Clone(tool.ParamLocks), tool.ParamLockMode
-	if meta.ParamLockMode == "" {
-		meta.ParamLockMode = broker.ParamLockReject
-	}
-	if meta.ParamLockMode != broker.ParamLockReject && meta.ParamLockMode != broker.ParamLockOverride {
-		return fmt.Errorf("tool %q: paramLockMode must be reject or override", tool.Name)
-	}
-	if r := tool.Route; r != nil {
-		if _, ok := tool.ParamLocks[r.Arg]; ok {
-			return fmt.Errorf(
-				"tool %q: routing argument %q cannot be locked; drop the other routeByArg targets instead",
-				tool.Name,
-				r.Arg,
-			)
-		}
-	}
+	meta.ParamLocks = maps.Clone(tool.ParamLocks)
 	return nil
 }
 
@@ -328,35 +288,6 @@ func (c *Catalog) finalize() {
 	c.version = fmt.Sprintf("%x", sum.Sum(nil))[:16]
 }
 
-// checkRoute verifies a route against the configured servers and the schema
-// the agent sees: the routing argument must be a required string enum of
-// exactly the target names, so invalid targets fail schema validation.
-func checkRoute(cfg Spec, tool Tool, r *broker.Route) error {
-	if r.Arg == "" || len(r.Targets) == 0 {
-		return fmt.Errorf("tool %q: route needs an argument and targets", tool.Name)
-	}
-	for key, target := range r.Targets {
-		if key == "" || !cfg.Upstreams[target.Upstream] {
-			return fmt.Errorf("tool %q: route target %q names unknown upstream %q", tool.Name, key, target.Upstream)
-		}
-	}
-	properties, _ := tool.InputSchema["properties"].(map[string]any)
-	property, _ := properties[r.Arg].(map[string]any)
-	enum, _ := property["enum"].([]any)
-	var values []string
-	for _, v := range enum {
-		if s, ok := v.(string); ok {
-			values = append(values, s)
-		}
-	}
-	slices.Sort(values)
-	required, _ := tool.InputSchema["required"].([]any)
-	if !slices.Equal(values, slices.Sorted(maps.Keys(r.Targets))) || !slices.Contains(required, any(r.Arg)) {
-		return fmt.Errorf("tool %q: schema must require %q as an enum of the route targets", tool.Name, r.Arg)
-	}
-	return nil
-}
-
 // Exposed returns the descriptor the gateway publishes for a binding.
 func (b Binding) Exposed() Descriptor { return b.Meta.Exposed() }
 
@@ -367,9 +298,9 @@ func bindingFingerprint(b Binding) (string, error) {
 	}
 	facts := map[string]any{
 		"exposed": exposed, "connector": b.ConnectorID, "downstream": b.DownstreamID, "pin": b.PinnedSHA256,
-		"canonical": b.Meta.Canonical, "secret": b.Meta.SecretRef, "roles": b.Meta.Roles, "tenants": b.Meta.Tenants,
+		"canonical": b.Meta.Canonical, "secret": b.Meta.SecretRef, "roles": b.Meta.Roles,
 		"dryRunTool": b.Meta.DryRunTool, "dryRunArgs": b.Meta.DryRunArgs, "statusTool": b.Meta.StatusTool,
-		"route": b.Meta.Route, "paramLocks": b.Meta.ParamLocks, "paramLockMode": b.Meta.ParamLockMode,
+		"paramLocks": b.Meta.ParamLocks,
 		"access": b.Meta.Access, "impact": b.Meta.Impact, "approval": b.Meta.Approval, "scope": b.Meta.Scope, "scopeArg": b.Meta.ScopeArg,
 		"limits": b.Limits,
 	}
@@ -468,8 +399,6 @@ func (c *Catalog) compileResources(cfg Spec) error {
 				Scope:       broker.ScopeUpstream,
 				Connector:   r.Upstream,
 				Downstream:  r.URITemplate,
-
-				Tenants: r.Tenants,
 			},
 			ConnectorID: r.Upstream, DownstreamID: r.URITemplate, Limits: Limits{MaxBytes: r.MaxBytes},
 		}
@@ -503,8 +432,6 @@ func (c *Catalog) compilePrompts(cfg Spec) error {
 				Scope:       broker.ScopeUpstream,
 				Connector:   p.Upstream,
 				Downstream:  p.Prompt,
-
-				Tenants: p.Tenants,
 			},
 			ConnectorID: p.Upstream, DownstreamID: p.Prompt,
 		}
@@ -551,30 +478,6 @@ func (c *Catalog) ListVisible(
 	return out, nil
 }
 
-// route resolves a routed binding to its target server, credential and
-// trusted environment. The environment is recorded as a fact that policy
-// prefers over the caller's own.
-func route(call *broker.Call) error {
-	if call.Binding.Route == nil {
-		return nil
-	}
-	routed, value, target, err := call.Binding.Routed(call.Args)
-	if err != nil {
-		return broker.Deny(broker.OutcomeRejected, "invalid_arguments", err.Error())
-	}
-	call.Binding = routed
-	if call.Facts == nil {
-		call.Facts = map[string]any{}
-	}
-	call.Facts["route"] = map[string]any{
-		"arg":         routed.Route.Arg,
-		"target":      value,
-		"upstream":    target.Upstream,
-		"environment": target.Environment,
-	}
-	return nil
-}
-
 // Middleware resolves the requested capability for the caller's view and
 // validates its arguments. current returns the active catalog snapshot.
 func Middleware(current func(context.Context) View) broker.Middleware {
@@ -604,9 +507,6 @@ func Middleware(current func(context.Context) View) broker.Middleware {
 				if err := decodeAndValidateToolArgs(binding, call); err != nil {
 					return nil, err
 				}
-			}
-			if err := route(call); err != nil {
-				return nil, err
 			}
 			return next(ctx, call)
 		}

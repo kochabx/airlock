@@ -22,14 +22,6 @@ export interface LimitsConfig {
 	loopGuard?: boolean;
 }
 
-export interface AssetRecord {
-	name: string;
-	environment: string;
-	ownerTeam?: string;
-	criticality?: string;
-	labels?: Record<string, string>;
-}
-
 export interface NamedJSONRecord {
 	name: string;
 	spec: unknown;
@@ -67,24 +59,6 @@ export const previewEgress = (text: string) =>
 		"/admin/governance/egress/preview",
 		{ text },
 	);
-
-export const getEnvironment = () =>
-	get<{ environment: string }>("/admin/governance/environment").then(
-		(r) => r.environment,
-	);
-export const putEnvironment = (environment: string) =>
-	put<{ environment: string }>("/admin/governance/environment", {
-		environment,
-	}).then((r) => r.environment);
-
-export const listAssets = () =>
-	get<{ assets: AssetRecord[] }>("/admin/governance/assets").then(
-		(r) => r.assets ?? [],
-	);
-export const putAsset = (name: string, rec: AssetRecord) =>
-	put<AssetRecord>(`/admin/governance/assets/${encodeURIComponent(name)}`, rec);
-export const deleteAsset = (name: string) =>
-	del<void>(`/admin/governance/assets/${encodeURIComponent(name)}`);
 
 export const getLimits = () => get<LimitsConfig>(API.governanceLimits);
 export const putLimits = (cfg: LimitsConfig, totp?: string) =>

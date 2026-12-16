@@ -1,9 +1,9 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { createQueryClient } from "../lib/query.ts";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FeedbackProvider } from "../components/feedback.tsx";
 import { clearCache } from "../lib/api.ts";
+import { createQueryClient } from "../lib/query.ts";
 import { SessionProvider } from "../lib/session.tsx";
 import { Exports } from "./Exports.tsx";
 
@@ -36,7 +36,7 @@ describe("Exports filter race", () => {
 						subject: "admin1",
 						source: "local",
 						stage: "active",
-						staffRoles: ["admin"],
+						systemRoles: ["admin"],
 					}),
 				);
 			}
@@ -57,11 +57,11 @@ describe("Exports filter race", () => {
 
 		render(
 			<QueryClientProvider client={createQueryClient()}>
-			<SessionProvider>
-				<FeedbackProvider>
-					<Exports onPending={() => undefined} />
-				</FeedbackProvider>
-			</SessionProvider>
+				<SessionProvider>
+					<FeedbackProvider>
+						<Exports onPending={() => undefined} />
+					</FeedbackProvider>
+				</SessionProvider>
 			</QueryClientProvider>,
 		);
 

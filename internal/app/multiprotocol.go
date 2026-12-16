@@ -48,6 +48,10 @@ func (d dynamicScrubber) ScrubText(ctx context.Context, opts protocol.TextScrubO
 	return d.get().ScrubText(ctx, opts, text)
 }
 
+func (d dynamicScrubber) NewTextScrubber(ctx context.Context, opts protocol.TextScrubOptions) (protocol.TextScrubber, error) {
+	return d.get().NewTextScrubber(ctx, opts)
+}
+
 func (d dynamicScrubber) NewStreamScrubber(ctx context.Context, opts protocol.TextScrubOptions) (protocol.StreamScrubber, error) {
 	return d.get().NewStreamScrubber(ctx, opts)
 }

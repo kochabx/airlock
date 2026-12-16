@@ -36,7 +36,7 @@
 
 ## 能力暴露
 
-- `exports.yaml` 的 `rules` 用通配符（`match` / `exclude`）按 upstream 批量暴露下游工具，说明和 Schema 来自审核通过的下游描述。暴露名为 `<upstream>.<下游工具名>`，可用 `prefix` 改。
+- 业务暴露配置存储在控制面数据库中，支持通过 `--seed-file` 传入 `seed.yaml` 首次导入，并在控制台「工具目录」批量或单条审核暴露（也支持通过 YAML 导入/导出）；若配置了 `rules`，则用通配符（`match` / `exclude`）按 upstream 批量暴露下游工具，说明和 Schema 来自审核通过的下游描述，暴露名为 `<upstream>.<下游工具名>`，可用 `prefix` 改。
 - 合并顺序：同名的显式 `tools:` 条目优先；多条规则命中同一工具时排在前面的生效（所以永不暴露和写工具的规则写在前面）；`access: deny` 表示永不暴露；未命中任何规则的工具一律隐藏。规则暴露的工具拒绝 Schema 之外的参数。
 - `secretRef` 写在规则上，让同一下游的读规则用只读凭据、写规则用写凭据；支持 `env:`、`exec:`（KMS / STS 助手，如 `kubectl create token`）、`vault:`（含动态租约撤销）、`oauth:`（见下），按调用作为 Bearer 发给 HTTP 下游。写凭据只在审批通过、进入执行时才申请。
 - `secrets.oauth.<name>` 定义 `oauth:<name>`：配置 `subjectTokenFile` 时做 RFC 8693 Token Exchange，用网关自己的工作负载 Token（如投射的 ServiceAccount Token，每次交换时重新读取）换取只对该下游有效的 Token（`audience` / `resource` / `scope`）；不配则用 client credentials。`tokenUrl` 必须是 https（仅 localhost 可用 http），`clientSecret` 写成 `${ENV}`，`caFile` 可选。Token 签发给网关而非调用者，缓存到过期前 30 秒；Agent 的 Token 从不转发给下游。需要下游看到调用者身份时改用 `exec:`。
@@ -50,7 +50,7 @@
 
 | | 暴露策略 | 下游契约审核记录 |
 |---|---|---|
-| 在哪 | `exports.yaml` 的 `rules` | 审批库 `airlock_tool_reviews` 表 |
+| 在哪 | 控制台「工具目录」/ `seed.yaml`（`tools` / `rules`） | 审批库 `airlock_tool_reviews` 表 |
 | 回答什么 | 哪些下游工具**可以**暴露、以什么权限、要不要审批 | 下游给出的哪个描述版本（说明 + Schema 的 SHA-256）**值得信任** |
 | 谁来改 | Git 评审 + 热加载 | 审批人在控制台或命令行批准 / 拒绝 |
 | 性质 | 配置（Policy） | 信任状态（Trust State），不是配置文件 |
@@ -66,27 +66,18 @@
 - **开发模式**：`storage.memory: true` 时审核记录只在进程内，发现的工具立即生效、不经审核，仅用于本地开发。
 - **快照（冷启动、多环境、灾备）**：`airlock exports snapshot export -o reviews.json` 导出全部已批准的描述及批准人；在目标环境先 `airlock exports snapshot import reviews.json` 查看变化（`new` / `replace` / `unchanged` / `rejected` / `no-rule`），复核后用 `--approve` 直接批准，或 `--pending` 只记为待审核、再到控制台逐条审批。导入前会校验所有条目的描述与指纹是否一致。指纹用于校验内容一致性，无法证明快照来源。只对来源可信且已复核的快照使用 `--approve`。目标环境没有规则命中的条目会跳过，新写入的描述会重新做注入检测。快照用于迁移和恢复审核记录。
 
-### 多集群路由（`routeByArg`）
-
-- 路由参数作为必填枚举注入暴露的 `inputSchema`，非法值在 Schema 校验阶段被拒绝。
-- OPA 的 `input.env` 取自命中目标的 `environment`，路由信息记录在 `input.facts.route`。
-- `strip: true` 时转发前去掉路由参数。
-- 每个目标分别审核；同名工具在各目标上批准的描述必须完全一致，否则该工具暂不暴露（网关日志说明原因）。
-- 路由规则必须设置 `prefix`；凭据写在各目标的 `secretRef` 上。
-
 ### 参数锁（`paramLocks`）
 
-给 Kubernetes 读规则加上以下字段，可以把所有调用固定到 `orders` 命名空间。完整规则见 [Kubernetes 导出配置](../examples/kubernetes/exports.yaml)。
+给 Kubernetes 读工具或规则加上以下字段，可以把所有调用固定到 `orders` 命名空间。完整规则见 [Kubernetes 种子配置](../examples/kubernetes/seed.yaml)（可通过 `--seed-file` 首次导入并在控制台可视化修改）。
 
 ```yaml
 scope: namespace
-paramLockMode: reject
 paramLocks:
   namespace: orders
 ```
 
-- Agent 看到的 `inputSchema` 不含锁定字段（也从 `required` 中去掉），调用时由网关补上；网关内部仍按锁定值（`const`）校验参数。锁定值必须满足字段自身的 Schema，且不能锁定 `routeByArg` 的路由参数。不同角色要锁不同值时，为每组锁定值配置独立的暴露名称，并在各角色中匹配对应名称。
-- 在 Schema 校验、规范化和 OPA 之前处理：`reject`（默认）模式下传入其他值即拒绝（`param_locked`），`override` 模式下强制覆写；省略的字段自动补上锁定值。
+- Agent 看到的 `inputSchema` 不含锁定字段（也从 `required` 中去掉），调用时由网关补上；网关内部仍按锁定值（`const`）校验参数。锁定值必须满足字段自身的 Schema。不同角色要锁不同值时，为每组锁定值配置独立的暴露名称，并在各角色中匹配对应名称。
+- 在 Schema 校验、规范化和 OPA 之前处理：传入其他值即拒绝（`param_locked`），省略的字段自动补上锁定值。
 - 只收紧不放宽：OPA 义务 `forcedArgs` 与静态锁冲突时 Fail-Closed（`forced_args_conflict`）。
 
 ## 身份与接入
@@ -95,7 +86,7 @@ paramLocks:
 - **HTTP**：`/mcp` 支持 MCP `2026-07-28` 的无状态 Streamable HTTP，接受账户签发的 API Token 或 `oidc` JWT。`tools/list` 只返回调用者可见的工具。`GET /healthz` 检查进程。`GET /readyz` 检查配置已生效、存储可达（PostgreSQL 和 Redis，或 SQLite）。它故意不看下游：某个 MCP Server 不可用时，只有它的工具失败（熔断，`/admin/status` 可见），网关照常服务其他工具、审批和控制台。
 - **Runner 容器兼容性**：`transport: stdio` 优先使用 `server/discover` 探测容器是否支持 MCP `2026-07-28`。仅支持握手协议的容器会继续通过 `initialize` 协商版本，例如 `2025-03-26`。不同上游可使用不同协议版本。
 - **OIDC 声明映射**：`subjectClaim`、`agentClaim` 和 `groupsClaim` 支持点分路径，例如 `realm_access.roles`。群组声明可使用字符串数组或空格分隔的字符串。
-- **群组授权（`oidc.groups`）**：`groupsClaim`（默认 `groups`）给出调用方所在的 IdP 群组，`groups` 以群组名为键声明 `{staffRoles, roles, tenant, environments, scopes}`。命中多个群组时 `staffRoles`、`roles`、`environments` 与 `scopes` 的各维度分别去重取并集（某维度含 `"*"` 即不限该维度），`tenant` 取按 Token 中群组顺序首个命中的非空值。未命中任何已配置群组时返回 401。
+- **群组授权（`oidc.groups`）**：`groupsClaim`（默认 `groups`）给出调用方所在的 IdP 群组，`groups` 以群组名为键声明 `{systemRoles, roles, tenant, environments, scopes}`。命中多个群组时 `systemRoles`、`roles`、`environments` 与 `scopes` 的各维度分别去重取并集（某维度含 `"*"` 即不限该维度），`tenant` 取按 Token 中群组顺序首个命中的非空值。未命中任何已配置群组时返回 401。
 - **`scope` 与 `scopeArg`**：工具或规则上的 `scope` 默认 `upstream`，表示资源范围由下游凭据兜底；需要按资源维度隔离时，可声明任意合法标识符（如 `namespace`、`database`、`repo`），并用可选的 `scopeArg` 指定参数名（默认与 `scope` 同名）。
 - **作用域隔离**：调用方的 `allowedScopes`（来自账户资料的 `scopes` 或 `oidc.groups.*.scopes`）进入 `broker.Principal` 与 OPA `input.allowedScopes`。对声明了非 `upstream` `scope` 的工具，若该维度名单非空且不含 `"*"`（为空或含 `"*"` 表示不限），内置策略要求目标值（`scope == "namespace"` 时优先取规范化 K8s 结果，否则取 `args[scopeArg]`）在名单内，否则拒绝（`scope_not_allowed`）。不同业务组可共用同一个工具名（如 `k8s.pods_log`、`db.query`），无需按组复制工具或手写 Rego。
 - **授权发现（RFC 9728）**：同时配置 `oidc` 和对外 HTTPS origin `publicUrl` 后，网关在 `/.well-known/oauth-protected-resource/mcp`（及不带路径的 `/.well-known/oauth-protected-resource`）发布受保护资源元数据，授权服务器为 `oidc.issuer`；`/mcp` 返回 401 时 `WWW-Authenticate` 带 `resource_metadata`，按 MCP 授权规范实现的客户端可以自动发现登录入口。网关只做资源服务器；JWT 仍按 `oidc.audience` 校验，通常把它设为 `<publicUrl>/mcp`。
@@ -239,7 +230,7 @@ consoleUrl: https://airlock.example
 
 导航按账户角色显示：审批中心需要 `approver` 或 `break-glass`，工具审核与 JIT 审批需要 `approver`，运行观测、审计和配置概览对 `admin` 和 `auditor` 开放（`auditor` 只读），YAML 生成和用户管理需要 `admin`；JIT 申请和个人中心对所有人开放。会话失效时只重新检查一次，不会循环弹窗；会话确认前显示启动页，不会闪出未登录内容。
 
-- **审批中心**：计划统计、按状态筛选与搜索，详情抽屉含影响、会签进度、Dry-Run 差异、时间线和 6 位 TOTP 表单；持有 `break-glass` 的审批人可以填理由加 TOTP 紧急放行；执行结果未知的计划可由审批人对账（`succeeded` / `failed` 加 `executionId`）。提交期间按钮锁定，防止重复提交。`?plan=<id>` 深链直接打开计划。
+- **审批中心**：计划统计、按状态筛选与搜索，详情抽屉含影响、会签进度、Dry Run 差异、时间线和 6 位 TOTP 表单；持有 `break-glass` 的审批人可以填理由加 TOTP 紧急放行；执行结果未知的计划可由审批人对账（`succeeded` / `failed` 加 `executionId`）。提交期间按钮锁定，防止重复提交。`?plan=<id>` 深链直接打开计划。
 - **JIT 窗口**：为自己申请（环境、upstream、命名空间只能从可选项中选，时长选项按 `approval.jitMaxSeconds` 生成）、查看与撤回自己的窗口；审批人看到申请理由、时长和到期时间后批准或吊销。
 - **运行观测**：「同步配置」按钮调用 `POST /admin/sync`，返回 `202 Accepted` 后由副本后台处理。自动化可用 `?wait=true` 等待接收请求的副本，成功返回配置版本，失败返回 `422`。运行观测显示已同步副本数、每个副本的状态及同步错误。状态流同时推送上游健康、熔断、漂移暂停和脱敏 stderr。stderr 按 `seq` 追加，跳过的行显示为缺口，最多保留 500 行。
 - **审计检索**：`GET /admin/audit?traceId=&tool=&subject=&outcome=&planId=&limit=`，返回最新的匹配事件（默认 100 条、最多 500 条）。审计事件同时写入存储库的 `airlock_audit` 表并从中检索，多副本共用 PostgreSQL 时任一副本都能查到全部事件；保留 `audit.retentionDays` 天（默认 90），每小时清理一次（`memory` 模式下随进程清空）。
@@ -249,7 +240,7 @@ consoleUrl: https://airlock.example
 
 - 控制台通过登录会话调用管理 API，服务端按账户角色校验权限。
 - 响应带严格 CSP（`default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'`）、`X-Frame-Options: DENY`、`nosniff`、`no-store`；编译产物里不能有内联脚本和样式，也不能引用外部来源（由 `TestUIBuildSelfContained` 保证）；`web/src` 里不能出现 `dangerouslySetInnerHTML`、`innerHTML`、`eval`、`localStorage`、`document.cookie`（由 `TestUISourceAvoidsDangerousSinks` 保证）。写接口一律经过 `http.CrossOriginProtection`。
-- **SSO 登录**（示例：[OIDC 配置](../examples/oidc-console.yaml)）：配置 `oidc.ui`（`clientId`，可选 `clientSecret` 和 `scopes`）后启用。网关作为 BFF 走 Authorization Code + PKCE（S256，带 `state`、`nonce`），校验 `id_token` 后把 access token 放进 AES-256-GCM 加密的 `HttpOnly; SameSite=Strict` Cookie（HTTPS 时 `Secure`，不超过 Token 的 `exp`）；浏览器脚本读不到 Token，`GET /ui/auth/me` 返回身份和会话状态，已登录会话同时返回 `staffRoles` 和 `roles`。每个请求用 Cookie 中的 Token 重新走与 Bearer 相同的验签和角色过滤；Cookie 只对 `/approvals`、`/grants`、`/exports`、`/access`、`/account`、`/admin` 生效，`/mcp` 不接受。IdP 须签发 JWT access token，`aud` 含 `oidc.audience`，审批和管理需带 `approver` / `admin` 角色（为自己申请 JIT 窗口不需要）；回调地址仅 localhost 允许 http。回调地址从 `consoleUrl` 或 `publicUrl` 派生，会话密钥从 `secretKey` 派生。
+- **SSO 登录**（示例：[OIDC 配置](../examples/oidc-console.yaml)）：配置 `oidc.ui`（`clientId`，可选 `clientSecret` 和 `scopes`）后启用。网关作为 BFF 走 Authorization Code + PKCE（S256，带 `state`、`nonce`），校验 `id_token` 后把 access token 放进 AES-256-GCM 加密的 `HttpOnly; SameSite=Strict` Cookie（HTTPS 时 `Secure`，不超过 Token 的 `exp`）；浏览器脚本读不到 Token，`GET /ui/auth/me` 返回身份和会话状态，已登录会话同时返回 `systemRoles` 和 `roles`。每个请求用 Cookie 中的 Token 重新走与 Bearer 相同的验签和角色过滤；Cookie 只对 `/approvals`、`/grants`、`/exports`、`/access`、`/account`、`/admin` 生效，`/mcp` 不接受。IdP 须签发 JWT access token，`aud` 含 `oidc.audience`，审批和管理需带 `approver` / `admin` 角色（为自己申请 JIT 窗口不需要）；回调地址仅 localhost 允许 http。回调地址从 `consoleUrl` 或 `publicUrl` 派生，会话密钥从 `secretKey` 派生。
 
 
 ## 工具目录与治理接口
@@ -276,7 +267,7 @@ Upstream 插件、Pack 和进程外 gRPC Hook 的安装、签名与 CLI 见 [plu
   - 写规则只以注释示例给出。
   - `ha` 档还会在 `certs/` 下生成开发用的 CA 和客户端证书（私钥 0600）。上线前请换成自己的 CA，并把 `ca.key` 移出主机。
   
-  已有文件时不会覆盖，除非加 `--force`。默认不预置业务能力角色，需由管理员在控制台或 YAML 中显式创建。
+  已有文件时不会覆盖，除非加 `--force`。默认不预置访问角色，需由管理员在控制台或 YAML 中显式创建。
 - **高危 IAM 变更服务器侧签名**：新建/修改/删除账户、签发服务账户令牌，以及修改已绑定账户的动态角色时，控制台请求会返回 `428 iam_signature_required` 并生成一次性挑战 ID；操作员须在网关主机执行 `airlock iam sign --id <chg_...>` 核对变更摘要与负载哈希并取得签名后提交。默认使用由 `secretKey` 派生的 HMAC 密钥；也可通过 `airlock iam keygen` 生成 Ed25519 密钥对并在配置中设置 `iamSignPublicKey`（32 字节 hex 或 base64 公钥），签名时传入 `--key-file`。未配置任何签名密钥时默认 fail-closed（返回 `503 iam_signature_unavailable`）。
 
 ## 运维命令
@@ -353,7 +344,7 @@ agent:
       - "k8s.pods_get"
 ```
 
-最小只读导出规则写入 `exports.yaml`：
+最小只读导出配置写入 `seed.yaml`（或在控制台「工具目录」直接审核暴露）：
 
 ```yaml
 rules:
@@ -510,7 +501,7 @@ Agent 请求和复合步骤使用 `source` 区分；缓存事件使用 `outcome`
 原始下游响应与既有出口预算处理后的字节对照由
 `airlock.egress.response.bytes` 的 `raw` 和 `returned` 阶段记录。
 
-## 业务角色与平台管理角色
+## 业务角色与控制台角色
 
 在主配置 `airlock.yaml` 的顶层定义业务角色，也可以在控制台「角色管理」中创建动态角色。静态配置优先于同名动态角色。启用的角色按权限条目授予 MCP 工具、资源、提示词、LLM 路由和 A2A 代理权限。用户和服务账户需要持有至少一个匹配的业务角色才能查看或调用能力。
 
@@ -533,11 +524,11 @@ roles:
 ```
 
 - 角色名称为 1–64 个小写字母、数字或短横线，以字母或数字开头。
-- `staffRoles` 只授予用户账户，支持 `admin`、`auditor`、`approver` 和 `break-glass`。账户的 `roles` 引用业务角色，OIDC 群组也使用这两个独立字段。直接通过 Stdio 调用时，在 `stdio.roles` 中指定本地身份的业务角色。
+- `systemRoles` 只授予用户账户，支持 `admin`、`auditor`、`approver` 和 `break-glass`。账户的 `roles` 引用业务角色，OIDC 群组也使用这两个独立字段。直接通过 Stdio 调用时，在 `stdio.roles` 中指定本地身份的业务角色。
 - 单条权限内，`kind`、`upstreams`、`access` 和名称模式必须同时匹配。省略 `upstreams` 或 `access` 表示该维度不限。`match` 至少填写一项，命中任一 `exclude` 时此条权限失效。多条权限满足其一即可授权。
 - 模式使用 Go `path.Match` 语法，可匹配 MCP 暴露名或下游原始名。LLM 按逻辑路由名匹配，A2A 按代理名匹配。多后端工具和 LLM 路由要求同一角色覆盖全部可选后端，LLM 也可直接用逻辑路由名覆盖整条路由。通配符 `*` 不跨越 `/`。
 - 部署动态上游后，在角色管理按上游和能力名称预览授权，再将该角色分配给账户。工具版本审批决定哪些工具可暴露，角色权限决定哪些账户可使用已暴露能力。
-- 升级旧配置时，将工具、资源、提示词、暴露规则、LLM 路由和 A2A 代理里的 `roles` 改为顶层角色定义。账户数据和 `oidc.groups` 中的管理角色迁入 `staffRoles` 后再启用新版；原有账户角色数据不会自动迁移。Rego 使用 `input.staffRoles` 检查管理角色，`input.roles` 检查业务角色。
+- 升级旧配置时，将工具、资源、提示词、暴露规则、LLM 路由和 A2A 代理里的 `roles` 改为顶层角色定义。账户数据和 `oidc.groups` 中的管理角色迁入 `systemRoles` 后再启用新版；原有账户角色数据不会自动迁移。Rego 使用 `input.systemRoles` 检查管理角色，`input.roles` 检查业务角色。
 
 ## 模块化多协议网关（`a2a` 与 `llm`）
 

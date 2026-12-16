@@ -298,7 +298,7 @@ func (d *testSubprocessDriver) Logs(_ context.Context, name string, sinceSeq uin
 	return w.ring.Snapshot(sinceSeq), nil
 }
 
-func (d *testSubprocessDriver) Handler(name string) (http.Handler, error) {
+func (d *testSubprocessDriver) Handler(_ context.Context, name string) (http.Handler, error) {
 	d.mu.RLock()
 	w, ok := d.workloads[name]
 	d.mu.RUnlock()

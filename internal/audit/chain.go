@@ -490,7 +490,7 @@ func DialSyslog(target string) (*Syslog, error) {
 	}
 	if network == "tcp" {
 		t := &tcpSyslog{address: address}
-		if err := t.dial(); err != nil {
+		if _, err := t.dial(context.Background()); err != nil {
 			return nil, err
 		}
 		return &Syslog{tcp: t, Reliable: true}, nil
@@ -502,13 +502,13 @@ func DialSyslog(target string) (*Syslog, error) {
 	return &Syslog{writer: w}, nil
 }
 
-func (s *Syslog) Write(_ context.Context, event Event) error {
+func (s *Syslog) Write(ctx context.Context, event Event) error {
 	raw, err := json.Marshal(event)
 	if err != nil {
 		return err
 	}
 	if s.tcp != nil {
-		return s.tcp.write(raw)
+		return s.tcp.write(ctx, raw)
 	}
 	return s.writer.Info(string(raw))
 }
@@ -527,36 +527,67 @@ type tcpSyslog struct {
 	conn    net.Conn
 }
 
-func (t *tcpSyslog) dial() error {
-	dialer := net.Dialer{Timeout: syslogWriteTimeout}
-	conn, err := dialer.DialContext(context.Background(), "tcp", t.address)
-	if err != nil {
-		return err
+func (t *tcpSyslog) dial(ctx context.Context) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	t.conn = conn
-	return nil
-}
+	t.mu.Lock()
+	if t.conn != nil {
+		conn := t.conn
+		t.mu.Unlock()
+		return conn, nil
+	}
+	t.mu.Unlock()
 
-func (t *tcpSyslog) write(msg []byte) error {
+	dialer := net.Dialer{Timeout: syslogWriteTimeout}
+	conn, err := dialer.DialContext(ctx, "tcp", t.address)
+	if err != nil {
+		return nil, err
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.conn != nil {
+		_ = conn.Close()
+		return t.conn, nil
+	}
+	t.conn = conn
+	return conn, nil
+}
+
+func (t *tcpSyslog) write(ctx context.Context, msg []byte) error {
 	host, _ := os.Hostname()
 	// PRI 38 = facility auth (4) * 8 + severity info (6).
 	frame := fmt.Sprintf("<38>1 %s %s airlock %d - - %s", time.Now().UTC().Format(time.RFC3339Nano), cmpHost(host), os.Getpid(), msg)
 	payload := fmt.Appendf(nil, "%d %s", len(frame), frame)
 	for attempt := range 2 {
-		if t.conn == nil {
-			if err := t.dial(); err != nil {
-				return err
-			}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		_ = t.conn.SetWriteDeadline(time.Now().Add(syslogWriteTimeout))
-		_, err := t.conn.Write(payload)
+		if _, err := t.dial(ctx); err != nil {
+			return err
+		}
+		deadline := time.Now().Add(syslogWriteTimeout)
+		if cd, ok := ctx.Deadline(); ok && cd.Before(deadline) {
+			deadline = cd
+		}
+		t.mu.Lock()
+		conn := t.conn
+		if conn == nil {
+			t.mu.Unlock()
+			if attempt == 1 {
+				return net.ErrClosed
+			}
+			continue
+		}
+		_ = conn.SetWriteDeadline(deadline)
+		_, err := conn.Write(payload)
 		if err == nil {
+			t.mu.Unlock()
 			return nil
 		}
-		_ = t.conn.Close()
+		_ = conn.Close()
 		t.conn = nil
+		t.mu.Unlock()
 		if attempt == 1 {
 			return err
 		}

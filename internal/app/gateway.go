@@ -85,8 +85,9 @@ type Gateway struct {
 	overlays     *manage.OverlayPipeline
 	rolesSvc     *manage.RolesService
 	upstreamsSvc *manage.UpstreamsService
-	govSvc       *manage.GovernanceService
-	exportsSvc   *manage.ReviewService
+	govSvc        *manage.GovernanceService
+	exportsSvc    *manage.ReviewService
+	exportsCfgSvc *manage.ExportsConfigService
 
 	cfg          controlplane.Config
 	staticCfgPtr atomic.Pointer[controlplane.Config]
@@ -211,7 +212,7 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	if cfg, rev, err = gw.overlays.Apply(ctx, cfg, true); err != nil {
 		return nil, err
 	}
-	upRev, govRev, rolesRev := rev.Upstreams, rev.Governance, rev.Roles
+	upRev, expRev, govRev, rolesRev := rev.Upstreams, rev.Exports, rev.Governance, rev.Roles
 	// Rules expand from the approved descriptors before plugins apply and
 	// the first runtime is built.
 	revision, err := gw.setupExportLocks(ctx, &cfg)
@@ -245,7 +246,7 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	}
 	served := cfg
 	initial.config, initial.revision = &served, revision
-	initial.upstreamsRev, initial.governanceRev, initial.rolesRev = upRev, govRev, rolesRev
+	initial.upstreamsRev, initial.exportsRev, initial.governanceRev, initial.rolesRev = upRev, expRev, govRev, rolesRev
 	if initial.policyModules, err = gw.readCustomPolicyModules(ctx); err != nil {
 		gw.discard(initial)
 		return nil, err

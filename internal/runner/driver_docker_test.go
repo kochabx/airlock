@@ -241,7 +241,7 @@ func TestDockerDriverHardeningAndLifecycle(t *testing.T) {
 	}
 
 	// Verify handler exists and responds.
-	h, err := d.Handler("demo")
+	h, err := d.Handler(context.Background(), "demo")
 	if err != nil || h == nil {
 		t.Fatalf("Handler: %v", err)
 	}

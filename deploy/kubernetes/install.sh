@@ -208,12 +208,11 @@ install_all() {
     --dry-run=client -o yaml | kubectl apply --server-side --field-manager=airlock-deploy -f -
   rm -f "$work_dir/runtime.env"
 
-  sed "s|mcp.internal.example|$MCP_GATEWAY_HOST|g" "$examples/upstreams.yaml" > "$work_dir/upstreams.yaml"
+  sed "s|mcp.internal.example|$MCP_GATEWAY_HOST|g" "$examples/seed.yaml" > "$work_dir/seed.yaml"
   helm upgrade --install airlock "$chart" --kube-context "$EXPECTED_CONTEXT" -n airlock \
     -f "$examples/helm/airlock-values.yaml" "${storage_flags[@]}" "${pull_flags[@]}" \
     --set runner.enabled=true "${image_flags[@]}" \
-    --set-file "config.upstreams\.yaml=$work_dir/upstreams.yaml" \
-    --set-file "config.exports\.yaml=$examples/exports.yaml"
+    --set-file "config.seed\.yaml=$work_dir/seed.yaml"
 
   # Restart an existing release even if only runtime Secret contents changed.
   if [[ -n "$existing_airlock" ]]; then

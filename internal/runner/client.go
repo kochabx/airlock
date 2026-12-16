@@ -44,6 +44,9 @@ func NewClient(opts ClientOptions) (*Client, error) {
 		return nil, fmt.Errorf("runner tls: %w", err)
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConns = 128
+	tr.MaxIdleConnsPerHost = 64
+	tr.IdleConnTimeout = 90 * time.Second
 	tr.TLSClientConfig = tlsCfg
 	return &Client{
 		endpoint: ep,

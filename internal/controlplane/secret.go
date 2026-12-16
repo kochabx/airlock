@@ -7,6 +7,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"strings"
 )
 
 type SecretProvider interface{ Get(string) (string, error) }
@@ -137,4 +138,99 @@ func (c Config) SecretEnvNames() []string {
 		out = append(out, name)
 	}
 	return out
+}
+
+// NamedTLS pairs a config path prefix with a TLS block.
+type NamedTLS struct {
+	Path string
+	TLS  *TLS
+}
+
+// NamedEnv pairs an environment variable name with the config path that reads it.
+type NamedEnv struct {
+	Env  string
+	Path string
+}
+
+var tlsPtrType = reflect.TypeFor[*TLS]()
+
+// TLSConfigs returns every non-nil *TLS block in the configuration with its dot-separated path.
+func (c Config) TLSConfigs() []NamedTLS {
+	var out []NamedTLS
+	walkConfig(reflect.ValueOf(c), "", func(path string, v reflect.Value) bool {
+		if v.Type() == tlsPtrType {
+			if t := v.Interface().(*TLS); t != nil {
+				out = append(out, NamedTLS{Path: path, TLS: t})
+			}
+			return true
+		}
+		return false
+	})
+	return out
+}
+
+// SecretEnvRefs returns every environment variable referenced by SecretString
+// fields or secrets.env aliases along with its config path.
+func (c Config) SecretEnvRefs() []NamedEnv {
+	var out []NamedEnv
+	walkConfig(reflect.ValueOf(c), "", func(path string, v reflect.Value) bool {
+		if v.Type() == secretType {
+			if s := v.Interface().(SecretString); s.env != "" {
+				out = append(out, NamedEnv{Env: s.env, Path: path})
+			}
+			return true
+		}
+		return false
+	})
+	for alias, name := range c.Secrets.Env {
+		if name != "" {
+			out = append(out, NamedEnv{Env: name, Path: "secrets.env." + alias})
+		}
+	}
+	return out
+}
+
+func walkConfig(v reflect.Value, path string, visit func(string, reflect.Value) bool) {
+	if !v.IsValid() {
+		return
+	}
+	if visit(path, v) {
+		return
+	}
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if !v.IsNil() {
+			walkConfig(v.Elem(), path, visit)
+		}
+	case reflect.Struct:
+		t := v.Type()
+		for i := range v.NumField() {
+			f := t.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+			if name == "" || name == "-" {
+				name = f.Name
+			}
+			next := name
+			if path != "" {
+				next = path + "." + name
+			}
+			walkConfig(v.Field(i), next, visit)
+		}
+	case reflect.Slice, reflect.Array:
+		for i := range v.Len() {
+			walkConfig(v.Index(i), path, visit)
+		}
+	case reflect.Map:
+		for iter := v.MapRange(); iter.Next(); {
+			k := fmt.Sprint(iter.Key().Interface())
+			next := k
+			if path != "" {
+				next = path + "." + k
+			}
+			walkConfig(iter.Value(), next, visit)
+		}
+	}
 }

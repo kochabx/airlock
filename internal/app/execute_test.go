@@ -59,7 +59,7 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 	}
 	defer gw.Close()
 	requester := gw.Principal
-	reviewer := broker.Principal{Subject: "alice", StaffRoles: []string{iam.RoleApprover}}
+	reviewer := broker.Principal{Subject: "alice", SystemRoles: []string{iam.RoleApprover}}
 	var code string
 	if service {
 		u, err := gw.Accounts.CreateService(t.Context(), "multica", accounts.Profile{
@@ -77,10 +77,10 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reviewer.StaffRoles = []string{iam.RoleApprover}
+		reviewer.SystemRoles = []string{iam.RoleApprover}
 		reviewer.AllowedEnvs = []string{cfg.Environment}
 		key := []byte("12345678901234567890")
-		if _, _, err := gw.Accounts.Create(t.Context(), reviewer.Subject, accounts.Profile{StaffRoles: reviewer.StaffRoles}); err != nil {
+		if _, _, err := gw.Accounts.Create(t.Context(), reviewer.Subject, accounts.Profile{SystemRoles: reviewer.SystemRoles}); err != nil {
 			t.Fatal(err)
 		}
 		if err := gw.Accounts.EnrollTOTP(t.Context(), reviewer.Subject, key); err != nil {
@@ -178,7 +178,7 @@ func TestBackgroundExecutionAbortsWithoutRequester(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gw.Plans.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "alice", StaffRoles: []string{iam.RoleApprover}}); err != nil {
+	if _, err := gw.Plans.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "alice", SystemRoles: []string{iam.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.executePlan(t.Context(), plan.ID); err != nil {
@@ -209,7 +209,7 @@ func TestBackgroundExecutionKeepsPlanOnTransientRejection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gw.Plans.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "alice", StaffRoles: []string{iam.RoleApprover}}); err != nil {
+	if _, err := gw.Plans.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "alice", SystemRoles: []string{iam.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
 	// Spend the principal's only token for this second.

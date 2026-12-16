@@ -1,7 +1,6 @@
-import { SegmentedSwitch } from "../../components/SegmentedSwitch.tsx";
-import { PlanIcon, ratioLeft } from "./parts.tsx";
 import { useEffect, useEffectEvent, useMemo, useState } from "react";
 import { useFeedback } from "../../components/feedback.tsx";
+import { SegmentedSwitch } from "../../components/SegmentedSwitch.tsx";
 import {
 	Badge,
 	Icon,
@@ -16,6 +15,7 @@ import { fmtClock, fmtTime, label, shortID } from "../../lib/format.ts";
 import { useBusy, useNow } from "../../lib/hooks.ts";
 import { useMe, useSession } from "../../lib/session.tsx";
 import type { Plan } from "../../lib/types.ts";
+import { PlanIcon, ratioLeft } from "./parts.tsx";
 
 export function Timeline({ plan }: { plan: Plan }) {
 	const steps: [string, string, string?][] = [];
@@ -187,7 +187,7 @@ export function PlanDrawer({
 	const [left, ratio, level] = ratioLeft(plan, now);
 	const dryRun = useMemo(
 		() =>
-			String(plan.dryRun || "（无 Dry-Run 结果）")
+			String(plan.dryRun || "（无 Dry Run 结果）")
 				.split("\n")
 				.map((text, i) => ({ id: `dr-${i}`, text })),
 		[plan.dryRun],
@@ -269,7 +269,7 @@ export function PlanDrawer({
 						</div>
 					</dl>
 					<div>
-						<h3 className="section-label">Dry-Run</h3>
+						<h3 className="section-label">Dry Run</h3>
 						<pre className="code diff">
 							{dryRun.map(({ id, text: line }) => (
 								<span key={id} className={dryRunClass(line)}>

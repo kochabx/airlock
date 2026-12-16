@@ -86,7 +86,7 @@ func (d *DB) migrate(ctx context.Context, migrations []Migration) error {
 			}
 		}
 		if _, err := tx.ExecContext(ctx, d.Rebind(`INSERT INTO airlock_schema_migrations (version, applied_unix) VALUES ($1, $2)`),
-			m.Version, time.Now().Unix()); err != nil {
+			m.Version, UnixNano(time.Now())); err != nil {
 			return fmt.Errorf("schema v%d: %w", m.Version, err)
 		}
 	}

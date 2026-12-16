@@ -3,7 +3,14 @@ package sqldb
 import (
 	"context"
 	"database/sql"
+	"time"
 )
+
+// UnixNano encodes t as UTC nanoseconds since the Unix epoch.
+func UnixNano(t time.Time) int64 { return t.UnixNano() }
+
+// FromUnixNano decodes a UTC nanosecond epoch timestamp.
+func FromUnixNano(ns int64) time.Time { return time.Unix(0, ns).UTC() }
 
 // Execer is the minimal interface satisfied by *sql.DB and *sql.Tx for writes.
 type Execer interface {

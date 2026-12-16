@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { API, ApiError, get, invalidate } from "../lib/api.ts";
+import { API, ApiError, get } from "../lib/api.ts";
 import { fmtTime } from "../lib/format.ts";
 import { useInterval, usePending } from "../lib/hooks.ts";
+import { queryClient, queryKeys } from "../lib/query.ts";
 import { go } from "../lib/tabs.ts";
 import type { GatewayStatus } from "../lib/types.ts";
 import { Tooltip } from "./Tooltip.tsx";
@@ -32,7 +33,10 @@ export function GatewayCard() {
 	}, [denied]);
 	useEffect(load, [load]);
 	usePending("sync", () => {
-		invalidate(API.status);
+		void queryClient.invalidateQueries({
+			queryKey: queryKeys.status,
+			refetchType: "none",
+		});
 		load();
 	});
 	useInterval(load, 45000, !denied);

@@ -104,28 +104,55 @@ func (s *Store) CountClients(ctx context.Context) (int, error) {
 	return n, err
 }
 
+const pruneBatch = 5000
+
 // PruneClients removes idle registered clients without a live
 // authorization, and expired codes, refresh tokens and families.
 func (s *Store) PruneClients(ctx context.Context, idleBefore, now time.Time) (int, error) {
 	ctx, cancel := timeout(ctx)
 	defer cancel()
 	for _, q := range []string{
-		`DELETE FROM airlock_oauth_codes WHERE expires_unix < $1`,
-		`DELETE FROM airlock_oauth_refresh WHERE expires_unix < $1`,
-		`DELETE FROM airlock_oauth_families WHERE expires_unix < $1`,
+		`DELETE FROM airlock_oauth_codes WHERE hash IN (SELECT hash FROM airlock_oauth_codes WHERE expires_unix < $1 LIMIT 5000)`,
+		`DELETE FROM airlock_oauth_refresh WHERE hash IN (SELECT hash FROM airlock_oauth_refresh WHERE expires_unix < $1 LIMIT 5000)`,
+		`DELETE FROM airlock_oauth_families WHERE id IN (SELECT id FROM airlock_oauth_families WHERE expires_unix < $1 LIMIT 5000)`,
 	} {
-		if _, err := s.db.ExecContext(ctx, s.db.Rebind(q), unix(now)); err != nil {
-			return 0, err
+		rebound := s.db.Rebind(q)
+		for {
+			res, err := s.db.ExecContext(ctx, rebound, unix(now))
+			if err != nil {
+				return 0, err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return 0, err
+			}
+			if n < pruneBatch || ctx.Err() != nil {
+				break
+			}
 		}
 	}
-	res, err := s.db.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_oauth_clients WHERE kind IN ($1, $2) AND last_used_unix < $3
-		AND NOT EXISTS (SELECT 1 FROM airlock_oauth_families f WHERE f.client_id = airlock_oauth_clients.id AND f.revoked_unix = 0)`),
-		iam.OAuthClientDCR, iam.OAuthClientCIMD, unix(idleBefore))
-	if err != nil {
-		return 0, err
+	rebound := s.db.Rebind(`DELETE FROM airlock_oauth_clients WHERE id IN (
+		SELECT id FROM airlock_oauth_clients
+		WHERE kind IN ($1, $2) AND last_used_unix < $3
+			AND NOT EXISTS (SELECT 1 FROM airlock_oauth_families f WHERE f.client_id = airlock_oauth_clients.id AND f.revoked_unix = 0)
+		LIMIT 5000
+	)`)
+	total := 0
+	for {
+		res, err := s.db.ExecContext(ctx, rebound, iam.OAuthClientDCR, iam.OAuthClientCIMD, unix(idleBefore))
+		if err != nil {
+			return total, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, err
+		}
+		total += int(n)
+		if n < pruneBatch || ctx.Err() != nil {
+			break
+		}
 	}
-	n, err := res.RowsAffected()
-	return int(n), err
+	return total, nil
 }
 
 // codeDocument is the stored part of a code beyond its hash and expiry.

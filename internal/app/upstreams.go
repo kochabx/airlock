@@ -21,52 +21,9 @@ func (gw *Gateway) storeSecretProvider() func(ctx context.Context, name, key str
 	}
 }
 
-func (gw *Gateway) UpstreamCapabilities(ctx context.Context) brokercp.UpstreamCapabilities {
-	return gw.upstreamsSvc.Capabilities(ctx)
-}
-
 func (gw *Gateway) isStaticUpstream(name string) bool {
 	_, ok := gw.currentStaticCfg().Upstreams[name]
 	return ok
-}
-
-func (gw *Gateway) ListDynamicUpstreams(ctx context.Context) ([]brokercp.UpstreamRecord, error) {
-	return gw.upstreamsSvc.List(ctx)
-}
-
-func (gw *Gateway) GetDynamicUpstream(ctx context.Context, name string) (brokercp.UpstreamRecord, error) {
-	return gw.upstreamsSvc.Get(ctx, name)
-}
-
-func (gw *Gateway) CreateDynamicUpstream(
-	ctx context.Context,
-	name string,
-	enabled bool,
-	u controlplane.Upstream,
-	rules []controlplane.Rule,
-	secretKV map[string]string,
-	actor string,
-) (brokercp.UpstreamRecord, error) {
-	return gw.upstreamsSvc.Create(ctx, name, enabled, u, rules, secretKV, actor)
-}
-
-func (gw *Gateway) UpdateDynamicUpstream(
-	ctx context.Context,
-	name string,
-	expectedVersion int64,
-	enabled bool,
-	u controlplane.Upstream,
-	rules []controlplane.Rule,
-	secretAction brokercp.UpstreamSecretAction,
-	secretUpdates map[string]string,
-	secretDeletes []string,
-	actor string,
-) (brokercp.UpstreamRecord, error) {
-	return gw.upstreamsSvc.Update(ctx, name, expectedVersion, enabled, u, rules, secretAction, secretUpdates, secretDeletes, actor)
-}
-
-func (gw *Gateway) DeleteDynamicUpstream(ctx context.Context, name, actor string) error {
-	return gw.upstreamsSvc.Delete(ctx, name, actor)
 }
 
 func (gw *Gateway) ProbeUpstream(ctx context.Context, name string) (brokercp.UpstreamProbeResult, error) {
@@ -126,10 +83,6 @@ func (gw *Gateway) ProbeUpstream(ctx context.Context, name string) (brokercp.Ups
 	}, nil
 }
 
-func (gw *Gateway) UpgradeUpstream(ctx context.Context, name, newImage, actor string) (brokercp.UpstreamRecord, error) {
-	return gw.upstreamsSvc.Upgrade(ctx, name, newImage, actor)
-}
-
 func (gw *Gateway) resolveUpstreamImages(ctx context.Context) error {
 	var upStore brokercp.UpstreamStore
 	if gw.store != nil {
@@ -146,12 +99,4 @@ func (gw *Gateway) runnerWorkloads(ctx context.Context, cfg controlplane.Config,
 		upStore = gw.store.Upstreams
 	}
 	return manage.BuildRunnerWorkloads(ctx, cfg, upStore, gw.Secrets, gw.Principal, pluginBackends)
-}
-
-func (gw *Gateway) ListUpstreamHistory(ctx context.Context, name string) ([]brokercp.UpstreamHistoryEntry, error) {
-	return gw.upstreamsSvc.ListHistory(ctx, name)
-}
-
-func (gw *Gateway) RollbackUpstream(ctx context.Context, name string, targetVersion int64, actor string) (brokercp.UpstreamRecord, error) {
-	return gw.upstreamsSvc.Rollback(ctx, name, targetVersion, actor)
 }

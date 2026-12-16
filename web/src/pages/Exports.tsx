@@ -1,9 +1,4 @@
-import {
-	useEffect,
-	useMemo,
-	useState,
-	type ReactNode,
-} from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
 import {
 	Badge,
@@ -14,12 +9,12 @@ import {
 	SkeletonRows,
 	Tooltip,
 } from "../components/ui.tsx";
-import { API, get, peek, post } from "../lib/api.ts";
-import { diffLines, pretty, summarize, type DiffLine } from "../lib/diff.ts";
+import { API, get, post } from "../lib/api.ts";
+import { type DiffLine, diffLines, pretty, summarize } from "../lib/diff.ts";
 import { byNewest, fmtTime, type Tone } from "../lib/format.ts";
 import { queryKeys } from "../lib/query.ts";
-import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
 import type { ReviewBatch, ToolReview } from "../lib/types.ts";
+import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
 
 // Tool review. Approvers accept the downstream descriptors that exposure
 // rules match; the detail panel shows a pending descriptor against the
@@ -84,20 +79,22 @@ export function Exports({
 }) {
 	const { guard, notify, fail, askTOTP } = useFeedback();
 	const [state, setState] = useState("pending");
-	const path = API.exports + (state ? "?state=" + encodeURIComponent(state) : "");
+	const path =
+		API.exports + (state ? "?state=" + encodeURIComponent(state) : "");
 	const approvedPath = API.exports + "?state=approved";
-	const { data, isFetching: loading, isError, refetch: load } = useConsoleQuery({
+	const {
+		data,
+		isFetching: loading,
+		isError,
+		refetch: load,
+	} = useConsoleQuery({
 		queryKey: [...queryKeys.exports, state],
-		initialData: () => {
-			const shown = peek<{ reviews?: ToolReview[] }>(path);
-			const live = peek<{ reviews?: ToolReview[] }>(approvedPath);
-			return shown && live ? { shown, live } : undefined;
-		},
 		queryFn: async ({ signal }) => {
-			const [shown, live] = await Promise.all([
-				get<{ reviews?: ToolReview[] }>(path, { signal }),
-				get<{ reviews?: ToolReview[] }>(approvedPath, { signal }),
-			]);
+			const shown = await get<{ reviews?: ToolReview[] }>(path, { signal });
+			const live =
+				state === "approved"
+					? shown
+					: await get<{ reviews?: ToolReview[] }>(approvedPath, { signal });
 			return { shown, live };
 		},
 	});
@@ -161,8 +158,7 @@ export function Exports({
 			setSelected(new Set());
 			const failed = Object.keys(res.failed ?? {}).length;
 			let message = "已批准 " + res.approved.length + " 个工具";
-			if (failed)
-				message += "；" + failed + " 个工具未批准";
+			if (failed) message += "；" + failed + " 个工具未批准";
 			if (res.live === false && res.approved.length) message += "，后台同步中";
 			await finish(message, failed > 0);
 		});
@@ -343,7 +339,9 @@ export function Exports({
 							</tr>
 						))}
 						{!data && !isError && <SkeletonRows cols={8} rows={4} />}
-						{!data && isError && <EmptyRow cols={8} text="加载失败，请刷新重试" />}
+						{!data && isError && (
+							<EmptyRow cols={8} text="加载失败，请刷新重试" />
+						)}
 						{data && !list.length && (
 							<EmptyRow
 								cols={8}

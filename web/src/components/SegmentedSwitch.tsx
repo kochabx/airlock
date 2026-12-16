@@ -1,4 +1,10 @@
-import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+	type ReactNode,
+	useCallback,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { Tooltip } from "./Tooltip.tsx";
 
 export interface SegmentOption<T extends string> {
@@ -115,7 +121,11 @@ export function SegmentedSwitch<T extends string>({
 					{o.badge || (o.showZeroBadge && o.badge === 0) ? (
 						o.badgeTitle ? (
 							<Tooltip content={o.badgeTitle}>
-								<span className="nav-count" role="status" aria-label={o.badgeTitle}>
+								<span
+									className="nav-count"
+									role="status"
+									aria-label={o.badgeTitle}
+								>
 									{o.badge}
 								</span>
 							</Tooltip>

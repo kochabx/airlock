@@ -41,7 +41,7 @@ func TestVisibleCommands(t *testing.T) {
 			names = append(names, c.Name())
 		}
 	}
-	if got := strings.Join(names, " "); got != "serve runner stdio-bridge init check status exports policy approval audit account iam plugin" {
+	if got := strings.Join(names, " "); got != "serve runner stdio-bridge init check status config exports policy approval audit account iam plugin" {
 		t.Errorf("commands: %s", got)
 	}
 }

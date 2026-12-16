@@ -64,9 +64,8 @@ sudo curl --cacert /etc/airlock/mcp/ca.crt --cert /etc/airlock/mcp/tls.crt \
   --key /etc/airlock/mcp/tls.key --max-time 15 --silent --show-error \
   -o /dev/null -w '%{http_code}\n' "https://$MCP_GATEWAY_ADDRESS/k8s/mcp"
 install -m 644 examples/host/{compose.yaml,Caddyfile,airlock.yaml} "$SITE_DIR/"
-install -m 644 examples/kubernetes/exports.yaml "$SITE_DIR/exports.yaml"
-sed "s|mcp.internal.example|$MCP_GATEWAY_ADDRESS|g" examples/kubernetes/upstreams.yaml > "$SITE_DIR/upstreams.yaml"
-chmod 644 "$SITE_DIR/upstreams.yaml"
+sed "s|mcp.internal.example|$MCP_GATEWAY_ADDRESS|g" examples/kubernetes/seed.yaml > "$SITE_DIR/seed.yaml"
+chmod 644 "$SITE_DIR/seed.yaml"
 if [[ -s "$SITE_DIR/airlock.env" ]]; then
   key=$(sed -n 's/^AIRLOCK_SECRET_KEY=//p' "$SITE_DIR/airlock.env")
   test -n "$key"

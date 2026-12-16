@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -116,31 +117,53 @@ func leaseWriteResult(operation string, status int) (bool, error) {
 	return true, nil
 }
 
-func (k *k8sDriver) getOrCreateBridgeToken(ctx context.Context, name string) string {
+var errBridgeTokenMissing = errors.New("bridge token secret not found")
+
+func (k *k8sDriver) lookupBridgeToken(ctx context.Context, name string) (string, error) {
 	k.mu.RLock()
 	tok := k.bridgeToks[name]
 	k.mu.RUnlock()
 	if tok != "" {
-		return tok
+		return tok, nil
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
 	}
 	path := fmt.Sprintf("/api/v1/namespaces/%s/secrets/airlock-mcp-%s", url.PathEscape(k.namespace), url.PathEscape(name))
-	if body, status, err := k.k8sDo(ctx, http.MethodGet, path, nil); err == nil && status == http.StatusOK {
-		var s struct {
-			Data map[string]string `json:"data"`
-		}
-		if json.Unmarshal(body, &s) == nil {
-			if raw, err := base64.StdEncoding.DecodeString(s.Data[k8sBridgeTokenKey]); err == nil && len(raw) > 0 {
-				tok = string(raw)
-			}
-		}
+	body, status, err := k.k8sDo(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return "", fmt.Errorf("read bridge token secret: %w", err)
 	}
-	if tok == "" {
-		return randomHex(24)
+	if status == http.StatusNotFound {
+		return "", errBridgeTokenMissing
 	}
+	if status != http.StatusOK {
+		return "", fmt.Errorf("read bridge token secret: unexpected status %d", status)
+	}
+	var s struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := json.Unmarshal(body, &s); err != nil {
+		return "", fmt.Errorf("decode bridge token secret: %w", err)
+	}
+	raw, err := base64.StdEncoding.DecodeString(s.Data[k8sBridgeTokenKey])
+	if err != nil || len(raw) == 0 {
+		return "", errBridgeTokenMissing
+	}
+	tok = string(raw)
 	k.mu.Lock()
 	k.bridgeToks[name] = tok
 	k.mu.Unlock()
-	return tok
+	return tok, nil
+}
+
+func (k *k8sDriver) getOrCreateBridgeToken(ctx context.Context, name string) string {
+	if tok, err := k.lookupBridgeToken(ctx, name); err == nil && tok != "" {
+		return tok
+	}
+	return randomHex(24)
 }
 
 func (k *k8sDriver) upsert(ctx context.Context, collectionPath, name string, obj map[string]any) error {

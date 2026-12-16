@@ -1,21 +1,39 @@
-import { keepPreviousData, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import {
+	keepPreviousData,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
-import { Badge, EmptyRow, PageHead, Select, SkeletonRows, Tags, Tooltip } from "../components/ui.tsx";
-import { API, get, peek } from "../lib/api.ts";
-import { queryKeys } from "../lib/query.ts";
+import {
+	SuggestInput,
+	type SuggestOption,
+} from "../components/SuggestInput.tsx";
+import {
+	Badge,
+	EmptyRow,
+	Icon,
+	icons,
+	PageHead,
+	Select,
+	SkeletonRows,
+	Tags,
+	Tooltip,
+} from "../components/ui.tsx";
+import { API, get } from "../lib/api.ts";
 import { byNewest, fmtTime, isIntent, label } from "../lib/format.ts";
+import { queryKeys } from "../lib/query.ts";
+import type { AuditEvent, RegistryView } from "../lib/types.ts";
 import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
-import type { AuditEvent } from "../lib/types.ts";
 
 // Audit search, newest first.
 
 const fields = [
+	["tool", "工具", "k8s.pods_list"],
+	["subject", "主体", "sre-agent"],
+	["outcome", "结果", "denied"],
 	["traceId", "traceId", "任意"],
-	["tool", "tool", "k8s.pods_list"],
-	["subject", "subject", "sre-agent"],
-	["outcome", "outcome", "denied"],
-	["planId", "planId", "计划 ID"],
+	["planId", "计划 ID", "计划 ID"],
 ] as const;
 type Field = (typeof fields)[number][0];
 
@@ -73,21 +91,35 @@ export function Audit() {
 	const [path, setPath] = useState<string>(API.auditRecent);
 	const queryClient = useQueryClient();
 	const [selectedKey, setSelectedKey] = useState<string | null>(null);
-	const [lastSuccessfulPath, setLastSuccessfulPath] = useState<string | null>(null);
-	const { data, isFetching: busy, isError, isPlaceholderData, refetch } = useConsoleQuery({
+	const [lastSuccessfulPath, setLastSuccessfulPath] = useState<string | null>(
+		null,
+	);
+	const {
+		data,
+		isFetching: busy,
+		isError,
+		isPlaceholderData,
+		refetch,
+	} = useConsoleQuery({
 		queryKey: [...queryKeys.audit, path],
 		queryFn: ({ signal }) => get<{ events?: AuditEvent[] }>(path, { signal }),
-		initialData: () => peek<{ events?: AuditEvent[] }>(path) ?? undefined,
 		placeholderData: keepPreviousData,
 	});
 	useEffect(() => {
 		if (data && !isPlaceholderData && !isError) setLastSuccessfulPath(path);
 	}, [data, isError, isPlaceholderData, path]);
-	const previous = isError && lastSuccessfulPath
-		? queryClient.getQueryData<{ events?: AuditEvent[] }>([...queryKeys.audit, lastSuccessfulPath])
-		: undefined;
+	const previous =
+		isError && lastSuccessfulPath
+			? queryClient.getQueryData<{ events?: AuditEvent[] }>([
+					...queryKeys.audit,
+					lastSuccessfulPath,
+				])
+			: undefined;
 	const visibleData = data ?? previous;
-	const search = (override?: Partial<Record<Field, string>>, overrideWindow?: string) =>
+	const search = (
+		override?: Partial<Record<Field, string>>,
+		overrideWindow?: string,
+	) =>
 		guard(async () => {
 			const q = { ...query, ...override };
 			const win = overrideWindow ?? windowMin;
@@ -95,7 +127,11 @@ export function Audit() {
 			for (const [key, value] of Object.entries(q)) {
 				if (value.trim()) params.set(key, value.trim());
 			}
-			if (win) params.set("since", new Date(Date.now() - Number(win) * 60_000).toISOString());
+			if (win)
+				params.set(
+					"since",
+					new Date(Date.now() - Number(win) * 60_000).toISOString(),
+				);
 			if (limit.trim()) {
 				const n = Number(limit.trim());
 				if (!Number.isInteger(n) || n < 1 || n > 500)
@@ -110,6 +146,70 @@ export function Audit() {
 	const shown = byNewest(visibleData?.events ?? [], (e) => e.time).filter(
 		(e) => !hidePre || !isPreRecord(e.result),
 	);
+	const { data: registryData } = useQuery({
+		queryKey: queryKeys.registry,
+		queryFn: ({ signal }) => get<RegistryView>(API.registry, { signal }),
+		retry: false,
+	});
+	const suggestions = useMemo(() => {
+		const events = visibleData?.events ?? [];
+		const dedup = (items: SuggestOption[]): SuggestOption[] => {
+			const seen = new Set<string>();
+			return items.filter((item) => {
+				if (!item.value || seen.has(item.value)) return false;
+				seen.add(item.value);
+				return true;
+			});
+		};
+		const outcomes = [
+			"ok",
+			"denied",
+			"error",
+			"rate_limited",
+			"planned",
+			"approved",
+			"rejected",
+			"executed",
+			"failed",
+			"timeout",
+		];
+		return {
+			traceId: dedup(
+				events
+					.filter((e) => e.trace_id)
+					.map((e) => ({
+						value: e.trace_id ?? "",
+						hint: [e.subject, e.tool].filter(Boolean).join(" · "),
+					})),
+			),
+			tool: dedup([
+				...(registryData?.tools ?? []).map((t) => ({
+					value: t.name,
+					hint: t.upstream,
+				})),
+				...events.filter((e) => e.tool).map((e) => ({ value: e.tool ?? "" })),
+			]),
+			subject: dedup(
+				events
+					.filter((e) => Boolean(e.subject))
+					.map((e) => ({ value: String(e.subject ?? "") })),
+			),
+			outcome: dedup([
+				...outcomes.map((v) => ({ value: v, hint: label(v) || undefined })),
+				...events
+					.filter((e) => e.result)
+					.map((e) => ({
+						value: e.result ?? "",
+						hint: label(e.result ?? "") || undefined,
+					})),
+			]),
+			planId: dedup(
+				events
+					.filter((e) => e.plan_id)
+					.map((e) => ({ value: e.plan_id ?? "", hint: e.tool })),
+			),
+		} satisfies Record<Field, SuggestOption[]>;
+	}, [registryData, visibleData]);
 	const rowKeys = new Map<AuditEvent, string>();
 	const seenKeys = new Map<string, number>();
 	for (const e of shown) {
@@ -119,11 +219,26 @@ export function Audit() {
 		rowKeys.set(e, `${base}#${n}`);
 	}
 	const selected = shown.find((event) => rowKeys.get(event) === selectedKey);
+	const resetFilters = () => {
+		const empty: Record<Field, string> = {
+			traceId: "",
+			tool: "",
+			subject: "",
+			outcome: "",
+			planId: "",
+		};
+		setQuery(empty);
+		setWindowMin("");
+		setLimit("50");
+		setHidePre(true);
+		setPath(API.auditRecent);
+	};
+
 	return (
 		<section className="tab audit-tab">
 			<PageHead title="审计检索" />
 			<form
-				className="card filters"
+				className="card audit-filters"
 				noValidate
 				onSubmit={(e) => {
 					e.preventDefault();
@@ -131,18 +246,20 @@ export function Audit() {
 				}}
 			>
 				{fields.map(([key, text, placeholder]) => (
-					<label key={key} className="field">
-						{text}{" "}
-						<input
+					<div key={key} className="field">
+						<label htmlFor={`audit-${key}`}>{text}</label>
+						<SuggestInput
+							id={`audit-${key}`}
 							placeholder={placeholder}
 							maxLength={128}
 							value={query[key]}
-							onChange={(e) => setQuery({ ...query, [key]: e.target.value })}
+							suggestions={suggestions[key]}
+							onChange={(next) => setQuery({ ...query, [key]: next })}
 						/>
-					</label>
+					</div>
 				))}
 				<div className="field time-field">
-					时间范围{" "}
+					<span>时间范围</span>
 					<Select
 						label="时间范围"
 						value={windowMin}
@@ -154,7 +271,7 @@ export function Audit() {
 					/>
 				</div>
 				<label className="field narrow">
-					条数{" "}
+					<span>条数</span>
 					<input
 						type="number"
 						min={1}
@@ -163,21 +280,41 @@ export function Audit() {
 						onChange={(e) => setLimit(e.target.value)}
 					/>
 				</label>
-				<Tooltip content="隐藏操作前写入的意图记录和只创建了待审批计划的调用">
-					<label className="choice toggle">
-						<input
-							type="checkbox"
-							checked={hidePre}
-							onChange={(e) => setHidePre(e.target.checked)}
-						/>
-						<span>隐藏事前记录</span>
-					</label>
+				<Tooltip
+					content={hidePre ? "已隐藏事前记录（点击显示）" : "隐藏事前记录"}
+				>
+					<button
+						type="button"
+						className={
+							hidePre ? "audit-icon-toggle active" : "audit-icon-toggle"
+						}
+						aria-label="隐藏事前记录"
+						aria-pressed={hidePre}
+						onClick={() => setHidePre((v) => !v)}
+					>
+						<Icon d={hidePre ? icons.eyeOff : icons.eye} />
+					</button>
 				</Tooltip>
-				<button type="submit" disabled={busy} aria-busy={busy}>
-					检索
-				</button>
+				<div className="audit-filter-actions">
+					<button type="button" className="ghost small" onClick={resetFilters}>
+						重置
+					</button>
+					<button
+						type="submit"
+						className="small btn-icon-label"
+						disabled={busy}
+						aria-busy={busy}
+					>
+						<Icon d={icons.search} />
+						检索
+					</button>
+				</div>
 			</form>
-			{isError && visibleData && <p role="status" className="dim">检索失败，仍显示上次结果。</p>}
+			{isError && visibleData && (
+				<p role="status" className="dim">
+					检索失败，仍显示上次结果。
+				</p>
+			)}
 			<div className="card table-card">
 				<table aria-busy={busy}>
 					<thead>
@@ -265,14 +402,22 @@ export function Audit() {
 							</tr>
 						))}
 						{!visibleData && !isError && <SkeletonRows cols={8} rows={5} />}
-						{!visibleData && isError && <EmptyRow cols={8} text="检索失败，请重试" />}
+						{!visibleData && isError && (
+							<EmptyRow cols={8} text="检索失败，请重试" />
+						)}
 						{visibleData && !shown.length && (
 							<EmptyRow cols={8} text="没有匹配的事件" />
 						)}
 					</tbody>
 				</table>
 			</div>
-			{selected && <AuditDetail event={selected} onClose={() => setSelectedKey(null)} onCopy={(text) => void copy(text)} />}
+			{selected && (
+				<AuditDetail
+					event={selected}
+					onClose={() => setSelectedKey(null)}
+					onCopy={(text) => void copy(text)}
+				/>
+			)}
 		</section>
 	);
 }
@@ -280,9 +425,15 @@ export function Audit() {
 function compactEvent(e: AuditEvent): Record<string, unknown> {
 	const out: Record<string, unknown> = {};
 	for (const [k, v] of Object.entries(e)) {
-		if (v === undefined || v === null || v === "" || v === 0 || v === false) continue;
+		if (v === undefined || v === null || v === "" || v === 0 || v === false)
+			continue;
 		if (Array.isArray(v) && v.length === 0) continue;
-		if (typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 0) continue;
+		if (
+			typeof v === "object" &&
+			!Array.isArray(v) &&
+			Object.keys(v).length === 0
+		)
+			continue;
 		out[k] = v;
 	}
 	return out;
@@ -308,7 +459,11 @@ function AuditDetail({
 			<div className="card-head">
 				<h2>事件详情</h2>
 				<span className="toolbar">
-					<button type="button" className="secondary" onClick={() => onCopy(rawJSON)}>
+					<button
+						type="button"
+						className="secondary"
+						onClick={() => onCopy(rawJSON)}
+					>
 						复制 JSON
 					</button>
 					<button type="button" className="ghost" onClick={onClose}>
@@ -463,7 +618,10 @@ function AuditDetail({
 				)}
 			</dl>
 			<details style={{ marginTop: "12px" }}>
-				<summary className="dim" style={{ cursor: "pointer", fontSize: "12.5px" }}>
+				<summary
+					className="dim"
+					style={{ cursor: "pointer", fontSize: "12.5px" }}
+				>
 					原始 JSON
 				</summary>
 				<pre className="code" style={{ marginTop: "8px" }}>

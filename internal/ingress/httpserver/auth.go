@@ -144,7 +144,7 @@ func (o *OIDC) Authenticate(ctx context.Context, rawToken string, _ map[string]s
 
 // GroupGrant is what membership of one IdP group grants.
 type GroupGrant struct {
-	StaffRoles          []string
+	SystemRoles          []string
 	Roles, Environments []string
 	Scopes              map[string][]string
 	Tenant              string
@@ -162,7 +162,7 @@ func applyGroups(p *broker.Principal, groups []string, grants map[string]GroupGr
 			continue
 		}
 		matched = true
-		p.StaffRoles = union(p.StaffRoles, g.StaffRoles)
+		p.SystemRoles = union(p.SystemRoles, g.SystemRoles)
 		p.Roles = union(p.Roles, g.Roles)
 		p.AllowedEnvs = union(p.AllowedEnvs, g.Environments)
 		for key, vals := range g.Scopes {

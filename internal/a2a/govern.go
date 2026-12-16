@@ -144,11 +144,12 @@ func (g *Gateway) governRequest(
 }
 
 func (g *Gateway) scrubParams(ctx context.Context, opts protocol.TextScrubOptions, params map[string]any) error {
+	ts, err := g.Scrub.NewTextScrubber(ctx, opts)
+	if err != nil {
+		return err
+	}
 	for k, v := range params {
-		governed, _, blocked, err := g.scrubAny(ctx, opts, v)
-		if err != nil {
-			return err
-		}
+		governed, _, blocked := scrubAnyWith(ts, v)
 		if blocked {
 			return fmt.Errorf("request withheld: prompt injection detected")
 		}
@@ -157,40 +158,37 @@ func (g *Gateway) scrubParams(ctx context.Context, opts protocol.TextScrubOption
 	return nil
 }
 
-func (g *Gateway) scrubAny(ctx context.Context, opts protocol.TextScrubOptions, v any) (any, []string, bool, error) {
+func scrubAnyWith(ts protocol.TextScrubber, v any) (any, []string, bool) {
 	switch val := v.(type) {
 	case string:
-		res, err := g.Scrub.ScrubText(ctx, opts, val)
-		if err != nil {
-			return nil, nil, false, err
-		}
-		return res.Text, res.Injection, res.Blocked, nil
+		res := ts.Scrub(val)
+		return res.Text, res.Injection, res.Blocked
 	case map[string]any:
 		out := make(map[string]any, len(val))
 		var allSig []string
 		for k, item := range val {
-			sub, sig, blocked, err := g.scrubAny(ctx, opts, item)
-			if err != nil || blocked {
-				return nil, sig, blocked, err
+			sub, sig, blocked := scrubAnyWith(ts, item)
+			if blocked {
+				return nil, sig, blocked
 			}
 			allSig = append(allSig, sig...)
 			out[k] = sub
 		}
-		return out, allSig, false, nil
+		return out, allSig, false
 	case []any:
 		out := make([]any, len(val))
 		var allSig []string
 		for i, item := range val {
-			sub, sig, blocked, err := g.scrubAny(ctx, opts, item)
-			if err != nil || blocked {
-				return nil, sig, blocked, err
+			sub, sig, blocked := scrubAnyWith(ts, item)
+			if blocked {
+				return nil, sig, blocked
 			}
 			allSig = append(allSig, sig...)
 			out[i] = sub
 		}
-		return out, allSig, false, nil
+		return out, allSig, false
 	default:
-		return v, nil, false, nil
+		return v, nil, false
 	}
 }
 

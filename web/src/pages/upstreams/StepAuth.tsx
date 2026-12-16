@@ -69,9 +69,7 @@ export function StepAuth({
 									onChange={(e) =>
 										setSecretEnvRows((prev) =>
 											prev.map((r) =>
-												r.id === row.id
-													? { ...r, envName: e.target.value }
-													: r,
+												r.id === row.id ? { ...r, envName: e.target.value } : r,
 											),
 										)
 									}
@@ -103,9 +101,7 @@ export function StepAuth({
 										onChange={(e) =>
 											setSecretEnvRows((prev) =>
 												prev.map((r) =>
-													r.id === row.id
-														? { ...r, value: e.target.value }
-														: r,
+													r.id === row.id ? { ...r, value: e.target.value } : r,
 												),
 											)
 										}

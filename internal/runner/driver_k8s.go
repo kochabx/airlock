@@ -58,6 +58,7 @@ type k8sDriver struct {
 	bridgeToks  map[string]string
 	desiredPort map[string]int
 	desiredPath map[string]string
+	proxies     map[string]http.Handler
 }
 
 func newK8sDriver(opts DriverOptions) (*k8sDriver, error) {
@@ -127,6 +128,9 @@ func newK8sDriver(opts DriverOptions) (*k8sDriver, error) {
 		client: &http.Client{
 			Timeout: 15 * time.Second,
 			Transport: &http.Transport{
+				MaxIdleConns:        128,
+				MaxIdleConnsPerHost: 64,
+				IdleConnTimeout:     90 * time.Second,
 				TLSClientConfig: &tls.Config{
 					MinVersion: tls.VersionTLS12,
 					RootCAs:    pool,
@@ -143,6 +147,7 @@ func newK8sDriver(opts DriverOptions) (*k8sDriver, error) {
 		bridgeToks:  make(map[string]string),
 		desiredPort: make(map[string]int),
 		desiredPath: make(map[string]string),
+		proxies:     make(map[string]http.Handler),
 	}, nil
 }
 
@@ -210,9 +215,13 @@ func (k *k8sDriver) Reconcile(ctx context.Context, workloads []controlplane.Runn
 			delete(k.desiredPort, name)
 			delete(k.desiredPath, name)
 			delete(k.bridgeToks, name)
+			delete(k.proxies, name)
 		}
 	}
 	for _, w := range workloads {
+		if k.desiredPort[w.Name] != w.Port || k.desiredPath[w.Name] != w.Path {
+			delete(k.proxies, w.Name)
+		}
 		k.desiredPort[w.Name] = w.Port
 		k.desiredPath[w.Name] = w.Path
 	}
@@ -282,24 +291,42 @@ func (k *k8sDriver) reconcileOne(ctx context.Context, w controlplane.RunnerWorkl
 	return k.upsert(ctx, fmt.Sprintf("/apis/networking.k8s.io/v1/namespaces/%s/networkpolicies", url.PathEscape(k.namespace)), resName, npObj)
 }
 
-func (k *k8sDriver) Handler(name string) (http.Handler, error) {
+func (k *k8sDriver) Handler(ctx context.Context, name string) (http.Handler, error) {
 	if !validWorkloadName.MatchString(name) {
 		return nil, controlplane.ErrUpstreamNotFound
 	}
 	k.mu.RLock()
 	port, exists := k.desiredPort[name]
 	path := k.desiredPath[name]
+	cached := k.proxies[name]
 	k.mu.RUnlock()
 	if !exists {
 		return nil, controlplane.ErrUpstreamNotFound
+	}
+	if cached != nil {
+		return cached, nil
 	}
 	var tok string
 	if port == 0 {
 		port = 8080
 		path = "/mcp"
-		tok = k.getOrCreateBridgeToken(context.Background(), name)
+		var err error
+		tok, err = k.lookupBridgeToken(ctx, name)
+		if err != nil {
+			return nil, err
+		}
 	}
-	return newReverseProxy(fmt.Sprintf("http://airlock-mcp-%s.%s.svc.%s:%d", name, k.namespace, k.clusterDomain, port), path, tok)
+	h, err := newReverseProxy(fmt.Sprintf("http://airlock-mcp-%s.%s.svc.%s:%d", name, k.namespace, k.clusterDomain, port), path, tok)
+	if err != nil {
+		return nil, err
+	}
+	k.mu.Lock()
+	if k.proxies == nil {
+		k.proxies = make(map[string]http.Handler)
+	}
+	k.proxies[name] = h
+	k.mu.Unlock()
+	return h, nil
 }
 
 func (k *k8sDriver) Close() error { return nil }

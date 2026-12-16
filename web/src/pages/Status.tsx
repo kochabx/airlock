@@ -15,9 +15,10 @@ import {
 	SkeletonRows,
 	Tooltip,
 } from "../components/ui.tsx";
-import { API, get, peek, post } from "../lib/api.ts";
+import { API, get, post } from "../lib/api.ts";
 import { clock, fmtTime } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
+import { queryClient, queryKeys } from "../lib/query.ts";
 import { useSession } from "../lib/session.tsx";
 import type {
 	GatewayStatus,
@@ -52,8 +53,8 @@ export function Status() {
 	const { hasRole } = useSession();
 	const isAdmin = hasRole("admin");
 	const { guard, notify, fail, confirm, copy } = useFeedback();
-	const [status, setStatus] = useState<GatewayStatus | null>(() =>
-		peek<GatewayStatus>(API.status),
+	const [status, setStatus] = useState<GatewayStatus | null>(
+		() => queryClient.getQueryData<GatewayStatus>(queryKeys.status) ?? null,
 	);
 	const [selected, setSelected] = useState<string | null>(null);
 	const [live, setLive] = useState(true);

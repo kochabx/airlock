@@ -16,22 +16,25 @@ var (
 )
 
 func revisionsOf(rt *runtime) brokercp.RevisionVector {
-	return brokercp.RevisionVector{Upstreams: rt.upstreamsRev, Exports: rt.revision, Governance: rt.governanceRev, Roles: rt.rolesRev}
+	return brokercp.RevisionVector{Upstreams: rt.upstreamsRev, Exports: rt.exportsRev, Governance: rt.governanceRev, Roles: rt.rolesRev}
 }
 
 func (gw *Gateway) initServices(cfg controlplane.Config) {
 	var (
 		upStore  brokercp.UpstreamStore
+		expStore brokercp.ExportsStore
 		govStore brokercp.GovernanceStore
 		sealer   = gw.store.NotifySealer
 	)
 	if gw.store != nil {
 		upStore = gw.store.Upstreams
+		expStore = gw.store.Exports
 		govStore = gw.store.Governance
 	}
 	gw.overlays = &manage.OverlayPipeline{
 		Providers: []manage.OverlayProvider{
 			&manage.UpstreamsOverlay{Store: upStore, Logger: gw.logger},
+			&manage.ExportsOverlay{Store: expStore, Logger: gw.logger},
 			&manage.GovernanceOverlay{Store: govStore, Logger: gw.logger},
 			&manage.RolesOverlay{Store: gw.store.Roles, Logger: gw.logger},
 		},
@@ -88,6 +91,19 @@ func (gw *Gateway) initServices(cfg controlplane.Config) {
 		LiveRules:   func() []controlplane.Rule { return gw.exports.config.Load().Rules },
 		RequestSync: func(reason string, kinds ...brokercp.PendingKind) { gw.requestSync(reason, kinds...) },
 		Logger:      gw.logger,
+	}
+	gw.exportsCfgSvc = &manage.ExportsConfigService{
+		Store:     expStore,
+		Reviews:   gw.ToolReviews,
+		Upstreams: upStore,
+		Roles:     gw.store.Roles,
+		LiveCfg: func() *controlplane.Config {
+			if rt := gw.rt(); rt != nil {
+				return rt.config
+			}
+			return nil
+		},
+		RequestSync: func(reason string, kinds ...brokercp.PendingKind) { gw.requestSync(reason, kinds...) },
 	}
 }
 

@@ -54,7 +54,7 @@ func TestAPITokenActsAsItsOwner(t *testing.T) {
 	if _, _, err := gw.Accounts.Create(t.Context(), "alice", accounts.Profile{Roles: []string{"fixture"}, Environments: []string{cfg.Environment}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := gw.Accounts.Create(t.Context(), "bob", accounts.Profile{StaffRoles: []string{"approver", "break-glass"}}); err != nil {
+	if _, _, err := gw.Accounts.Create(t.Context(), "bob", accounts.Profile{SystemRoles: []string{"approver", "break-glass"}}); err != nil {
 		t.Fatal(err)
 	}
 	_, secret, err := gw.Accounts.IssueToken(t.Context(), "alice", "sre-agent", time.Hour)

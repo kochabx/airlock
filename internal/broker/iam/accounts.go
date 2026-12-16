@@ -26,11 +26,11 @@ const (
 	RoleBreakGlass = "break-glass"
 )
 
-// StaffRoles are the management roles; service accounts never hold them.
-var StaffRoles = []string{RoleAdmin, RoleApprover, RoleAuditor, RoleBreakGlass}
+// SystemRoles are the management roles; service accounts never hold them.
+var SystemRoles = []string{RoleAdmin, RoleApprover, RoleAuditor, RoleBreakGlass}
 
-// IsStaffRole reports whether role is one of StaffRoles.
-func IsStaffRole(role string) bool { return slices.Contains(StaffRoles, role) }
+// IsSystemRole reports whether role is one of SystemRoles.
+func IsSystemRole(role string) bool { return slices.Contains(SystemRoles, role) }
 
 type AccountKind = broker.AccountKind
 
@@ -69,7 +69,7 @@ var (
 
 // AccountProfile is what a user may do: the same fields an OIDC group grants.
 type AccountProfile struct {
-	StaffRoles   []string `json:"staffRoles"`
+	SystemRoles   []string `json:"systemRoles"`
 	Roles        []string `json:"roles"`
 	Tenant       string   `json:"tenant"`
 	Environments []string `json:"environments"`
@@ -104,7 +104,7 @@ func (u Account) Principal(agent string) broker.Principal {
 		AllowedEnvs: slices.Clone(u.Environments), AllowedScopes: broker.CloneScopes(u.Scopes),
 	}
 	if u.Kind != AccountKindService {
-		p.StaffRoles = slices.Clone(u.StaffRoles)
+		p.SystemRoles = slices.Clone(u.SystemRoles)
 	}
 	if p.Agent == "" {
 		p.Agent = u.Username
@@ -117,8 +117,8 @@ func (u Account) Principal(agent string) broker.Principal {
 
 // HasRole reports whether the user holds role.
 func (u Account) HasRole(role string) bool {
-	if IsStaffRole(role) {
-		return u.Kind != AccountKindService && slices.Contains(u.StaffRoles, role)
+	if IsSystemRole(role) {
+		return u.Kind != AccountKindService && slices.Contains(u.SystemRoles, role)
 	}
 	return slices.Contains(u.Roles, role)
 }

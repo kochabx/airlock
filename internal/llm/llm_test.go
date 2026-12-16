@@ -65,6 +65,20 @@ type stubStreamScrubber struct {
 	blockInj bool
 }
 
+func (s stubScrubber) NewTextScrubber(_ context.Context, opts protocol.TextScrubOptions) (protocol.TextScrubber, error) {
+	return stubTextScrubber{s: s, opts: opts}, nil
+}
+
+type stubTextScrubber struct {
+	s    stubScrubber
+	opts protocol.TextScrubOptions
+}
+
+func (t stubTextScrubber) Scrub(text string) protocol.TextScrubResult {
+	res, _ := t.s.ScrubText(context.Background(), t.opts, text)
+	return res
+}
+
 func (stubScrubber) NewStreamScrubber(_ context.Context, opts protocol.TextScrubOptions) (protocol.StreamScrubber, error) {
 	return &stubStreamScrubber{blockInj: opts.BlockPromptInjection}, nil
 }

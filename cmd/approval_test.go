@@ -30,7 +30,7 @@ func TestApprovalCLI(t *testing.T) {
 		Data: httpserver.DataPlaneConfig{Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil)},
 		Admin: httpserver.AdminPlaneConfig{Mount: func(e *gin.Engine, rt *httpserver.Runtime) {
 			admin.Mount(e, rt, admin.Config{
-				Reviewer: httpserver.Tokens{"rev": {Subject: "oncall", StaffRoles: []string{iam.RoleApprover}}},
+				Reviewer: httpserver.Tokens{"rev": {Subject: "oncall", SystemRoles: []string{iam.RoleApprover}}},
 				Plans:    approval.Desk{Store: ps, TOTP: approval.InsecureAcceptAnyTOTP()},
 			})
 		}},
@@ -92,7 +92,7 @@ func TestApprovalCLITOTP(t *testing.T) {
 		Data: httpserver.DataPlaneConfig{Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil)},
 		Admin: httpserver.AdminPlaneConfig{Mount: func(e *gin.Engine, rt *httpserver.Runtime) {
 			admin.Mount(e, rt, admin.Config{
-				Reviewer: httpserver.Tokens{"rev": {Subject: "oncall", StaffRoles: []string{iam.RoleApprover}}},
+				Reviewer: httpserver.Tokens{"rev": {Subject: "oncall", SystemRoles: []string{iam.RoleApprover}}},
 				Plans:    approval.Desk{Store: ps, TOTP: totp},
 			})
 		}},
@@ -130,7 +130,7 @@ func TestApprovalCLITOTP(t *testing.T) {
 func TestGrantCLI(t *testing.T) {
 	store := planstore.NewMemory()
 	var trail bytes.Buffer
-	alice := broker.Principal{Subject: "alice", Roles: []string{"sre"}, StaffRoles: []string{iam.RoleApprover}}
+	alice := broker.Principal{Subject: "alice", Roles: []string{"sre"}, SystemRoles: []string{iam.RoleApprover}}
 	options := func(broker.Principal) broker.GrantOptions {
 		return broker.GrantOptions{Environments: []string{"production"}, Upstreams: []string{"k8s"}, Scopes: map[string]broker.ScopeGrantOptions{"namespace": {Open: true}}}
 	}
@@ -138,7 +138,7 @@ func TestGrantCLI(t *testing.T) {
 		Data: httpserver.DataPlaneConfig{Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil)},
 		Admin: httpserver.AdminPlaneConfig{Mount: func(e *gin.Engine, rt *httpserver.Runtime) {
 			admin.Mount(e, rt, admin.Config{
-				Reviewer:  httpserver.Tokens{"alice-token": alice, "bob-token": {Subject: "bob", StaffRoles: []string{"break-glass", iam.RoleApprover}}},
+				Reviewer:  httpserver.Tokens{"alice-token": alice, "bob-token": {Subject: "bob", SystemRoles: []string{"break-glass", iam.RoleApprover}}},
 				Requester: httpserver.Tokens{"alice-token": alice},
 				Plans:     approval.Desk{Store: store, TOTP: approval.InsecureAcceptAnyTOTP()},
 				Grants:    approval.GrantDesk{Store: store, Options: options, TOTP: approval.InsecureAcceptAnyTOTP()},

@@ -10,9 +10,8 @@ import (
 	"github.com/kochabx/airlock/internal/broker"
 )
 
-// ApplyParamLocks enforces a binding's static argument locks. In reject
-// mode a call that passes a different value is refused; in override mode the
-// value is replaced. Omitted locked arguments are filled in either way, so
+// ApplyParamLocks enforces a binding's static argument locks. Calls that pass
+// a different value are refused. Omitted locked arguments are filled in so
 // everything after this point sees the effective arguments.
 func ApplyParamLocks(meta broker.BindingMeta, args map[string]any) (map[string]any, error) {
 	if len(meta.ParamLocks) == 0 {
@@ -24,8 +23,7 @@ func ApplyParamLocks(meta broker.BindingMeta, args map[string]any) (map[string]a
 	}
 	for _, key := range slices.Sorted(maps.Keys(meta.ParamLocks)) {
 		locked := meta.ParamLocks[key]
-		if value, ok := out[key]; ok && !broker.SameValue(value, locked) &&
-			meta.ParamLockMode != broker.ParamLockOverride {
+		if value, ok := out[key]; ok && !broker.SameValue(value, locked) {
 			return nil, broker.Deny(
 				broker.OutcomeRejected,
 				"param_locked",

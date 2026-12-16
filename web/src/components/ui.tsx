@@ -1,11 +1,11 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import {
 	avatarSlot,
 	initials,
 	label,
-	staffRoleMeta,
-	tone,
+	systemRoleMeta,
 	type Tone,
+	tone,
 } from "../lib/format.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -64,7 +64,7 @@ export function RoleTags({ roles }: { roles?: string[] }) {
 	return (
 		<span className="role-tags">
 			{roles.map((r) => {
-				const meta = staffRoleMeta[r];
+				const meta = systemRoleMeta[r];
 				if (meta) {
 					return (
 						<Tooltip

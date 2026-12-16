@@ -323,6 +323,5 @@ func (a *agentState) bindingMeta(name string) broker.BindingMeta {
 		Connector: driftUpstreamPrefix + name,
 		SecretRef: a.cfg.SecretRef,
 		Roles:     a.cfg.Roles,
-		Tenants:   a.cfg.Tenants,
 	}
 }

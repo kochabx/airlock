@@ -98,6 +98,9 @@ type TransportOptions struct {
 // and applies opts.
 func NewTransport(opts TransportOptions) *http.Transport {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConns = 128
+	tr.MaxIdleConnsPerHost = 64
+	tr.IdleConnTimeout = 90 * time.Second
 	cfg := opts.TLS
 	if cfg == nil {
 		cfg = &tls.Config{}

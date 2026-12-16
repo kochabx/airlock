@@ -9,8 +9,8 @@ import {
 } from "@testing-library/react";
 import { HashRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FeedbackProvider } from "./components/feedback.tsx";
 import { App } from "./App.tsx";
+import { FeedbackProvider } from "./components/feedback.tsx";
 import { clearCache } from "./lib/api.ts";
 import { createQueryClient } from "./lib/query.ts";
 import { SessionProvider } from "./lib/session.tsx";
@@ -45,7 +45,7 @@ describe("App RBAC", () => {
 						subject: "auditor1",
 						source: "local",
 						stage: "active",
-						staffRoles: ["auditor"],
+						systemRoles: ["auditor"],
 					}),
 				);
 			}
@@ -103,7 +103,7 @@ describe("App RBAC", () => {
 						subject: "admin1",
 						source: "local",
 						stage: "active",
-						staffRoles: ["admin"],
+						systemRoles: ["admin"],
 					}),
 				);
 			}
@@ -146,34 +146,48 @@ describe("App RBAC", () => {
 		);
 
 		await waitFor(() => {
-			expect(fetchMock.mock.calls.some(([path]) => path === "/admin/upstreams")).toBe(true);
+			expect(
+				fetchMock.mock.calls.some(([path]) => path === "/admin/upstreams"),
+			).toBe(true);
 		});
 		expect(screen.queryByText("mongo")).toBeNull();
 		resolveManaged(
 			jsonResponse({
-				upstreams: [{
-					name: "mongo",
-					upstream: { transport: "stdio" },
-					enabled: true,
-					version: 2,
-					secretKeys: ["MONGO_CONNECTION"],
-				}],
+				upstreams: [
+					{
+						name: "mongo",
+						upstream: { transport: "stdio" },
+						enabled: true,
+						version: 2,
+						secretKeys: ["MONGO_CONNECTION"],
+					},
+				],
 			}),
 		);
 		expect(await screen.findByRole("button", { name: "编辑" })).toBeTruthy();
 		expect(screen.getByText("mongo")).toBeTruthy();
 		expect(screen.getByText("MONGO_CONNECTION")).toBeTruthy();
-		expect(fetchMock.mock.calls.some(([path]) => path === "/admin/upstreams/capabilities")).toBe(false);
+		expect(
+			fetchMock.mock.calls.some(
+				([path]) => path === "/admin/upstreams/capabilities",
+			),
+		).toBe(false);
 		expect(screen.getByRole("button", { name: "运行治理" })).toBeTruthy();
 		const exportBtn = screen.getByRole("button", { name: "导出 YAML" });
 		fireEvent.click(exportBtn);
 		const exportDialog = screen.getByRole("dialog", { name: "导出 YAML" });
-		expect(await within(exportDialog).findByRole("heading", { name: "Upstream" })).toBeTruthy();
+		expect(
+			await within(exportDialog).findByRole("heading", { name: "Upstream" }),
+		).toBeTruthy();
 		fireEvent.click(within(exportDialog).getByRole("button", { name: "关闭" }));
 
 		fireEvent.click(screen.getByRole("button", { name: "编辑" }));
 		await waitFor(() => {
-			expect(fetchMock.mock.calls.some(([path]) => path === "/admin/upstreams/capabilities")).toBe(true);
+			expect(
+				fetchMock.mock.calls.some(
+					([path]) => path === "/admin/upstreams/capabilities",
+				),
+			).toBe(true);
 		});
 		resolveCapabilities(jsonResponse({ enabled: true }));
 		expect(await screen.findByDisplayValue("mongo")).toBeTruthy();

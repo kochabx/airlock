@@ -46,7 +46,7 @@ func TestStatusReportsCircuitAndDrift(t *testing.T) {
 		Data: httpserver.DataPlaneConfig{Server: gw.Server(nil).MCP},
 		Admin: httpserver.AdminPlaneConfig{Mount: func(e *gin.Engine, rt *httpserver.Runtime) {
 			admin.Mount(e, rt, admin.Config{
-				AdminAuth: httpserver.Tokens{"admin": {Subject: "admin", StaffRoles: []string{iam.RoleAdmin}}},
+				AdminAuth: httpserver.Tokens{"admin": {Subject: "admin", SystemRoles: []string{iam.RoleAdmin}}},
 				Admin:     adminAPI{gw},
 			})
 		}},

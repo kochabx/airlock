@@ -129,7 +129,7 @@ func TestNotificationsAndReconciler(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("no approval notification")
 	}
-	if _, err := store.BreakGlass(t.Context(), plan.ID, plans.Reviewer{Subject: "oncall", StaffRoles: []string{iam.RoleBreakGlass}}, "outage"); err != nil {
+	if _, err := store.BreakGlass(t.Context(), plan.ID, plans.Reviewer{Subject: "oncall", SystemRoles: []string{iam.RoleBreakGlass}}, "outage"); err != nil {
 		t.Fatal(err)
 	}
 	select {

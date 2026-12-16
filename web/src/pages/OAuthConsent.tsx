@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { Logo, Wordmark } from "../components/Logo.tsx";
 import { API, errorMessage, get, post } from "../lib/api.ts";
-import { parseAuthorize, safeRedirect, type Consent } from "../lib/oauth.ts";
+import { type Consent, parseAuthorize, safeRedirect } from "../lib/oauth.ts";
 import { replaceHash } from "../lib/router.ts";
 import { useMe } from "../lib/session.tsx";
+import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
 
 // OAuth consent: an MCP client (Claude, Cursor…) asks to act as the
 // signed-in user on /mcp. The user has already passed password or SSO and
@@ -17,32 +18,39 @@ export function OAuthConsent() {
 	const [busy, setBusy] = useState(false);
 
 	const query = parsed?.query ?? "";
+	const consentQuery = useConsoleQuery<{
+		consent: Consent;
+		redirectTo?: string;
+	}>({
+		queryKey: ["oauthConsent", query],
+		enabled: Boolean(query),
+		queryFn: ({ signal }) =>
+			get<{ consent: Consent; redirectTo?: string }>(
+				API.oauthConsent + "?" + query,
+				{ signal },
+			),
+	});
+
 	useEffect(() => {
-		if (!query) return;
-		let live = true;
-		get<{ consent: Consent; redirectTo?: string }>(API.oauthConsent + "?" + query)
-			.then((res) => {
-				if (!live) return;
-				if (res.redirectTo && safeRedirect(res.redirectTo)) {
-					// Leave no consent request in the address: going back must not
-					// replay it.
-					replaceHash("", true);
-					window.location.assign(res.redirectTo);
-					return;
-				}
-				setConsent(res.consent);
-			})
-			.catch((err) => {
-				if (!live) return;
-				setError(errorMessage(err));
-				// The request is unusable: a reload opens the console, not this
-				// error again. The error stays on screen until then.
-				replaceHash("", true);
-			});
-		return () => {
-			live = false;
-		};
-	}, [query]);
+		const res = consentQuery.data;
+		if (!res) return;
+		if (res.redirectTo && safeRedirect(res.redirectTo)) {
+			// Leave no consent request in the address: going back must not
+			// replay it.
+			replaceHash("", true);
+			window.location.assign(res.redirectTo);
+			return;
+		}
+		setConsent(res.consent);
+	}, [consentQuery.data]);
+
+	useEffect(() => {
+		if (!consentQuery.error) return;
+		setError(errorMessage(consentQuery.error));
+		// The request is unusable: a reload opens the console, not this
+		// error again. The error stays on screen until then.
+		replaceHash("", true);
+	}, [consentQuery.error]);
 
 	const decide = async (approve: boolean) => {
 		if (!parsed || busy) return;

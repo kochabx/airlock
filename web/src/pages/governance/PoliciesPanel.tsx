@@ -1,8 +1,9 @@
+import { CodeEditor } from "../../components/CodeEditor.tsx";
+import { ExamplePopover } from "../../components/ExamplePopover.tsx";
 import { useFeedback } from "../../components/feedback.tsx";
 import { Badge, EmptyRow, Select } from "../../components/ui.tsx";
 import { copyText } from "../../lib/format.ts";
 import type { CustomPolicyRecord } from "../../lib/governance.ts";
-import { ExamplePopover } from "../../components/ExamplePopover.tsx";
 
 const policyExample = `package airlock.custom.require_ticket
 
@@ -123,28 +124,29 @@ export function PoliciesPanel({
 						</label>
 					</div>
 					<div className="form-pair">
-						<label className="field">
-							Rego 策略源码
-							<textarea
-								rows={8}
-								className="mono"
+						<div className="field">
+							<span>Rego 策略源码</span>
+							<CodeEditor
+								language="rego"
+								rows={9}
+								ariaLabel="Rego 策略源码"
+								readOnly={readOnly}
 								value={polDraft.rego}
-								onChange={(e) =>
-									setPolDraft({ ...polDraft, rego: e.target.value })
-								}
+								onChange={(rego) => setPolDraft({ ...polDraft, rego })}
 							/>
-						</label>
-						<label className="field">
-							单元测试
-							<textarea
-								rows={8}
-								className="mono"
+						</div>
+						<div className="field">
+							<span>单元测试</span>
+							<CodeEditor
+								language="rego"
+								label="REGO TEST"
+								rows={9}
+								ariaLabel="单元测试"
+								readOnly={readOnly}
 								value={polDraft.testRego ?? ""}
-								onChange={(e) =>
-									setPolDraft({ ...polDraft, testRego: e.target.value })
-								}
+								onChange={(testRego) => setPolDraft({ ...polDraft, testRego })}
 							/>
-						</label>
+						</div>
 					</div>
 				</div>
 				<div className="card-foot">

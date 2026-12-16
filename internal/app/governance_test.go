@@ -34,7 +34,7 @@ func TestGovernanceEndToEnd(t *testing.T) {
 	defer func() { _ = gw.Close() }()
 
 	// Phase 2: Egress + Preview
-	if _, err := gw.UpdateEgressConfig(t.Context(), controlplane.Egress{
+	if _, err := gw.govSvc.UpdateEgress(t.Context(), controlplane.Egress{
 		CustomRules: []controlplane.EgressRule{{Name: "corp_token", Pattern: `CORP-[0-9]{4}`, Profile: "strict"}},
 	}, "admin"); err != nil {
 		t.Fatalf("UpdateEgressConfig: %v", err)
@@ -42,19 +42,19 @@ func TestGovernanceEndToEnd(t *testing.T) {
 	if err := gw.WaitSync(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	prev := gw.PreviewEgress(t.Context(), "token=CORP-1234")
+	prev := gw.govSvc.PreviewEgress(t.Context(), "token=CORP-1234")
 	if !prev.Changed || strings.Contains(prev.Scrubbed, "CORP-1234") {
 		t.Fatalf("PreviewEgress did not redact custom rule: %+v", prev)
 	}
 
 	// Phase 2: Environment & Assets
-	if _, err := gw.UpdateEnvironment(t.Context(), "production", "admin"); err != nil {
+	if _, err := gw.govSvc.UpdateEnvironment(t.Context(), "production", "admin"); err != nil {
 		t.Fatalf("UpdateEnvironment: %v", err)
 	}
-	if env, err := gw.GetEnvironment(t.Context()); err != nil || env != "production" {
+	if env, err := gw.govSvc.GetEnvironment(t.Context()); err != nil || env != "production" {
 		t.Fatalf("GetEnvironment: %q %v", env, err)
 	}
-	if err := gw.PutAsset(t.Context(), brokercp.AssetRecord{Name: "db-prod", Environment: "production", OwnerTeam: "sre", Criticality: "P1"}, "admin"); err != nil {
+	if err := gw.govSvc.PutAsset(t.Context(), brokercp.AssetRecord{Name: "db-prod", Environment: "production", OwnerTeam: "sre", Criticality: "P1"}, "admin"); err != nil {
 		t.Fatalf("PutAsset: %v", err)
 	}
 	if err := gw.WaitSync(t.Context()); err != nil {
@@ -65,7 +65,7 @@ func TestGovernanceEndToEnd(t *testing.T) {
 	}
 
 	// Phase 2: Limits
-	if _, err := gw.UpdateLimits(t.Context(), controlplane.Limits{PerPrincipal: 42, LoopGuard: true, RepeatFailureLimit: 3}, "admin"); err != nil {
+	if _, err := gw.govSvc.UpdateLimits(t.Context(), controlplane.Limits{PerPrincipal: 42, LoopGuard: true, RepeatFailureLimit: 3}, "admin"); err != nil {
 		t.Fatalf("UpdateLimits: %v", err)
 	}
 	if err := gw.WaitSync(t.Context()); err != nil {
@@ -82,19 +82,19 @@ func TestGovernanceEndToEnd(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(srv.Close)
-	gw.notifyClient = srv.Client()
-	if _, err := gw.UpdateNotifyDTOs(t.Context(), []notifyDTO{
+	gw.govSvc.NotifyClient = srv.Client()
+	if _, err := gw.govSvc.UpdateNotifyDTOs(t.Context(), []notifyDTO{
 		{Type: "webhook", URLEnv: "AIRLOCK_TEST_WEBHOOK_URL"},
 	}, "admin"); err == nil {
 		t.Fatal("expected an unresolved notification environment variable to fail")
 	}
 	t.Setenv("AIRLOCK_TEST_WEBHOOK_URL", srv.URL)
-	if _, err := gw.UpdateNotifyDTOs(t.Context(), []notifyDTO{
+	if _, err := gw.govSvc.UpdateNotifyDTOs(t.Context(), []notifyDTO{
 		{Type: "webhook", URLEnv: "AIRLOCK_TEST_WEBHOOK_URL"},
 	}, "admin"); err != nil {
 		t.Fatalf("UpdateNotifyDTOs: %v", err)
 	}
-	testRes := gw.TestNotify(t.Context(), "hello governance")
+	testRes := gw.govSvc.TestNotify(t.Context(), "hello governance")
 	if testRes.Sent != 1 || len(testRes.Errors) != 0 || webhookHits.Load() != 1 {
 		t.Fatalf("TestNotify: %+v hits=%d", testRes, webhookHits.Load())
 	}
@@ -109,7 +109,7 @@ func TestGovernanceEndToEnd(t *testing.T) {
 	}))
 	t.Cleanup(tgSrv.Close)
 
-	savedDTOs, err := gw.UpdateNotifyDTOs(t.Context(), []notifyDTO{
+	savedDTOs, err := gw.govSvc.UpdateNotifyDTOs(t.Context(), []notifyDTO{
 		{Type: "lark", URL: srv.URL, Secret: "lark-signing-sec", Events: []string{"approval_requested"}},
 		{Type: "telegram", URL: tgSrv.URL, Secret: "999:tok", ChatID: "-10042", Events: []string{"approval_requested"}},
 	}, "admin")
@@ -119,16 +119,16 @@ func TestGovernanceEndToEnd(t *testing.T) {
 	if len(savedDTOs) != 2 || !savedDTOs[0].HasURL || !savedDTOs[0].HasSecret || savedDTOs[0].URL != "" || savedDTOs[0].Secret != "" {
 		t.Fatalf("expected sanitized sealed DTOs, got %+v", savedDTOs)
 	}
-	loadedDTOs, err := gw.GetNotifyDTOs(t.Context())
+	loadedDTOs, err := gw.govSvc.GetNotifyDTOs(t.Context())
 	if err != nil || len(loadedDTOs) != 2 || !loadedDTOs[1].HasSecret || loadedDTOs[1].Secret != "" {
 		t.Fatalf("GetNotifyDTOs: %v %+v", err, loadedDTOs)
 	}
 	// Update events while leaving sealed credentials blank -> preserved.
 	loadedDTOs[0].Events = []string{"approval_requested", "break_glass"}
-	if _, err := gw.UpdateNotifyDTOs(t.Context(), loadedDTOs, "admin"); err != nil {
+	if _, err := gw.govSvc.UpdateNotifyDTOs(t.Context(), loadedDTOs, "admin"); err != nil {
 		t.Fatalf("UpdateNotifyDTOs preserve sealed: %v", err)
 	}
-	testRes = gw.TestNotify(t.Context(), "sealed notify")
+	testRes = gw.govSvc.TestNotify(t.Context(), "sealed notify")
 	if testRes.Sent != 2 || len(testRes.Errors) != 0 || webhookHits.Load() != 2 || tgHits.Load() != 1 {
 		t.Fatalf("TestNotify sealed: %+v webhook=%d tg=%d", testRes, webhookHits.Load(), tgHits.Load())
 	}
@@ -142,19 +142,19 @@ func TestGovernanceEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = gw2.Close() }()
-	gw2.notifyClient = srv.Client()
-	testRes2 := gw2.TestNotify(t.Context(), "restarted notify")
+	gw2.govSvc.NotifyClient = srv.Client()
+	testRes2 := gw2.govSvc.TestNotify(t.Context(), "restarted notify")
 	if testRes2.Sent != 2 || len(testRes2.Errors) != 0 || webhookHits.Load() != 3 || tgHits.Load() != 2 {
 		t.Fatalf("TestNotify after restart: %+v webhook=%d tg=%d", testRes2, webhookHits.Load(), tgHits.Load())
 	}
 
 	// Phase 3: Custom OPA Policy compile/test gate + shadow & enforce
-	if _, err := gw.PutCustomPolicy(t.Context(), brokercp.CustomPolicyRecord{
+	if _, err := gw.govSvc.PutCustomPolicy(t.Context(), brokercp.CustomPolicyRecord{
 		Name: "broken", Rego: "package airlock.custom.broken\nthis is invalid rego {{{", Mode: "enforce", Enabled: true,
 	}, "admin"); !errors.Is(err, brokercp.ErrGovernanceInvalid) {
 		t.Fatalf("expected compile gate rejection, got %v", err)
 	}
-	if _, err := gw.PutCustomPolicy(t.Context(), brokercp.CustomPolicyRecord{
+	if _, err := gw.govSvc.PutCustomPolicy(t.Context(), brokercp.CustomPolicyRecord{
 		Name:     "failing_test",
 		Rego:     "package airlock.custom.ft\nimport rego.v1\ndefault decision := {\"decision\": \"allow\", \"reasons\": [], \"obligations\": {}}\n",
 		TestRego: "package airlock.custom.ft\nimport rego.v1\ntest_fail if { 1 == 2 }\n",
@@ -164,7 +164,7 @@ func TestGovernanceEndToEnd(t *testing.T) {
 		t.Fatalf("expected rego test gate rejection, got %v", err)
 	}
 	v0 := gw.Policy.Version()
-	savedPol, err := gw.PutCustomPolicy(t.Context(), brokercp.CustomPolicyRecord{
+	savedPol, err := gw.govSvc.PutCustomPolicy(t.Context(), brokercp.CustomPolicyRecord{
 		Name:     "require_ticket",
 		Rego:     "package airlock.custom.ticket\nimport rego.v1\ndefault decision := {\"decision\": \"allow\", \"reasons\": [], \"obligations\": {}}\n",
 		TestRego: "package airlock.custom.ticket\nimport rego.v1\ntest_allow if { decision.decision == \"allow\" }\n",
@@ -177,14 +177,14 @@ func TestGovernanceEndToEnd(t *testing.T) {
 	// Promote to enforce and verify active policy version advances.
 	shadowVersion := savedPol.Version
 	savedPol.Mode = "enforce"
-	savedPol, err = gw.PutCustomPolicy(t.Context(), savedPol, "admin")
+	savedPol, err = gw.govSvc.PutCustomPolicy(t.Context(), savedPol, "admin")
 	if err != nil || savedPol.Version <= shadowVersion {
 		t.Fatalf("PutCustomPolicy enforce: %v %+v", err, savedPol)
 	}
 	stale := savedPol
 	stale.Version = shadowVersion
 	stale.Mode = "shadow"
-	if _, err := gw.PutCustomPolicy(t.Context(), stale, "admin"); !errors.Is(err, brokercp.ErrGovernanceConflict) {
+	if _, err := gw.govSvc.PutCustomPolicy(t.Context(), stale, "admin"); !errors.Is(err, brokercp.ErrGovernanceConflict) {
 		t.Fatalf("expected a stale policy edit to conflict, got %v", err)
 	}
 	if err := gw.WaitSync(t.Context()); err != nil {
@@ -208,10 +208,10 @@ func TestGovernanceWithFileConfigReload(t *testing.T) {
 	}
 	defer func() { _ = gw.Close() }()
 
-	if _, err := gw.UpdateEnvironment(t.Context(), "production", "admin"); err != nil {
+	if _, err := gw.govSvc.UpdateEnvironment(t.Context(), "production", "admin"); err != nil {
 		t.Fatalf("UpdateEnvironment with file config: %v", err)
 	}
-	if _, err := gw.UpdateEgressConfig(t.Context(), controlplane.Egress{
+	if _, err := gw.govSvc.UpdateEgress(t.Context(), controlplane.Egress{
 		CustomRules: []controlplane.EgressRule{{Name: "corp_token", Pattern: `CORP-[0-9]{4}`, Profile: "standard"}},
 	}, "admin"); err != nil {
 		t.Fatalf("UpdateEgressConfig after UpdateEnvironment: %v", err)
@@ -219,7 +219,7 @@ func TestGovernanceWithFileConfigReload(t *testing.T) {
 	if err := gw.WaitSync(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if prev := gw.PreviewEgress(t.Context(), "token=CORP-1234"); !prev.Changed || strings.Contains(prev.Scrubbed, "CORP-1234") {
+	if prev := gw.govSvc.PreviewEgress(t.Context(), "token=CORP-1234"); !prev.Changed || strings.Contains(prev.Scrubbed, "CORP-1234") {
 		t.Fatalf("PreviewEgress did not apply custom rule: %+v", prev)
 	}
 }
@@ -258,13 +258,13 @@ func TestGovernanceStaticBaselineConflict(t *testing.T) {
 	}}
 	gw.staticCfgPtr.Store(&staticWithComp)
 
-	if err := gw.PutLLMRoute(t.Context(), "static-route", []byte(`{"targets":[{"provider":"p1"}]}`), "admin"); !errors.Is(err, brokercp.ErrGovernanceConflict) {
+	if err := gw.govSvc.PutLLMRoute(t.Context(), "static-route", []byte(`{"targets":[{"provider":"p1"}]}`), "admin"); !errors.Is(err, brokercp.ErrGovernanceConflict) {
 		t.Fatalf("PutLLMRoute static conflict: got %v, want ErrGovernanceConflict", err)
 	}
-	if err := gw.PutA2AAgent(t.Context(), "static-agent", []byte(`{"endpoint":"https://other.example.com"}`), "admin"); !errors.Is(err, brokercp.ErrGovernanceConflict) {
+	if err := gw.govSvc.PutA2AAgent(t.Context(), "static-agent", []byte(`{"endpoint":"https://other.example.com"}`), "admin"); !errors.Is(err, brokercp.ErrGovernanceConflict) {
 		t.Fatalf("PutA2AAgent static conflict: got %v, want ErrGovernanceConflict", err)
 	}
-	if err := gw.PutComposite(t.Context(), "gateway.composite.static", []byte(`{"inputSchema":{"type":"object"},"steps":[{"id":"s1","tool":"t1"}]}`), "admin"); !errors.Is(err, brokercp.ErrGovernanceConflict) {
+	if err := gw.govSvc.PutComposite(t.Context(), "gateway.composite.static", []byte(`{"inputSchema":{"type":"object"},"steps":[{"id":"s1","tool":"t1"}]}`), "admin"); !errors.Is(err, brokercp.ErrGovernanceConflict) {
 		t.Fatalf("PutComposite static conflict: got %v, want ErrGovernanceConflict", err)
 	}
 }

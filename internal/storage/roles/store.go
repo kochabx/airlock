@@ -45,7 +45,7 @@ func scan(row interface{ Scan(...any) error }) (iam.Role, error) {
 	}
 	role.Source = "db"
 	role.Enabled = enabled != 0
-	role.Created, role.Updated = time.Unix(created, 0).UTC(), time.Unix(updated, 0).UTC()
+	role.Created, role.Updated = sqldb.FromUnixNano(created), sqldb.FromUnixNano(updated)
 	err = json.Unmarshal([]byte(permissions), &role.Permissions)
 	return role, err
 }
@@ -106,7 +106,7 @@ func (s *Store) put(ctx context.Context, role iam.Role, actor string) (iam.Role,
 	}
 	var record iam.Role
 	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
-		now := time.Now().Unix()
+		now := sqldb.UnixNano(time.Now())
 		var enabled int64
 		if role.Enabled {
 			enabled = 1

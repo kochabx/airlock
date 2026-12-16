@@ -18,7 +18,7 @@ import (
 // assigns roles, environments and namespaces.
 type UserOptions struct {
 	Roles        []string            `json:"roles"`
-	StaffRoles   []string            `json:"staffRoles"`
+	SystemRoles   []string            `json:"systemRoles"`
 	Environments []string            `json:"environments"`
 	Scopes       map[string][]string `json:"scopes"`
 	RoleScopes   map[string][]string `json:"roleScopes"`
@@ -26,7 +26,7 @@ type UserOptions struct {
 
 // UserRequest creates (with username) or updates a user.
 type UserRequest struct {
-	StaffRoles   []string            `json:"staffRoles" binding:"max=4,dive,required,max=16"`
+	SystemRoles   []string            `json:"systemRoles" binding:"max=4,dive,required,max=16"`
 	Username     string              `json:"username" binding:"max=128"`
 	Kind         broker.AccountKind  `json:"kind" binding:"omitempty,oneof=user service"`
 	Roles        []string            `json:"roles" binding:"max=64,dive,required,max=128"`
@@ -38,7 +38,7 @@ type UserRequest struct {
 }
 
 func (r UserRequest) profile() iam.AccountProfile {
-	return iam.AccountProfile{StaffRoles: r.StaffRoles, Roles: r.Roles, Tenant: r.Tenant, Environments: r.Environments,
+	return iam.AccountProfile{SystemRoles: r.SystemRoles, Roles: r.Roles, Tenant: r.Tenant, Environments: r.Environments,
 		Scopes: r.Scopes, LarkOpenID: r.LarkOpenID}
 }
 
@@ -95,7 +95,7 @@ func (h *Handler) listUsers(c *gin.Context) {
 }
 
 func (h *Handler) userOptions(c *gin.Context) {
-	opts := UserOptions{Roles: []string{}, StaffRoles: iam.StaffRoles, Environments: []string{}, Scopes: map[string][]string{}, RoleScopes: map[string][]string{}}
+	opts := UserOptions{Roles: []string{}, SystemRoles: iam.SystemRoles, Environments: []string{}, Scopes: map[string][]string{}, RoleScopes: map[string][]string{}}
 	if h.UserOptions != nil {
 		var err error
 		opts, err = h.UserOptions(c.Request.Context())
@@ -129,8 +129,8 @@ func (h *Handler) createUser(c *gin.Context) {
 	if kind == "" {
 		kind = string(broker.AccountKindUser)
 	}
-	summary := fmt.Sprintf("create %s %s (staff=%s, roles=%s, envs=%s)",
-		kind, body.Username, strings.Join(body.StaffRoles, ","), strings.Join(body.Roles, ","), strings.Join(body.Environments, ","))
+	summary := fmt.Sprintf("create %s %s (system=%s, roles=%s, envs=%s)",
+		kind, body.Username, strings.Join(body.SystemRoles, ","), strings.Join(body.Roles, ","), strings.Join(body.Environments, ","))
 	if !h.requireIAMSign(c, "user.create", body.Username, body, summary) {
 		return
 	}
@@ -183,15 +183,15 @@ func (h *Handler) updateUser(c *gin.Context) {
 		}
 	}
 	if isSelf && (body.Disabled ||
-		!sameSet(existing.StaffRoles, body.StaffRoles, false) ||
+		!sameSet(existing.SystemRoles, body.SystemRoles, false) ||
 		!sameSet(existing.Roles, body.Roles, false) ||
 		!sameSet(existing.Environments, body.Environments, true) ||
 		!sameScopeMap(existing.Scopes, body.Scopes)) {
 		httpserver.Problem(c, http.StatusConflict, httpserver.CodeConflict, "you cannot modify your own roles, scope, or disabled state")
 		return
 	}
-	summary := fmt.Sprintf("update %s (staff=%s, roles=%s, envs=%s, disabled=%t)",
-		uri.Name, strings.Join(body.StaffRoles, ","), strings.Join(body.Roles, ","), strings.Join(body.Environments, ","), body.Disabled)
+	summary := fmt.Sprintf("update %s (system=%s, roles=%s, envs=%s, disabled=%t)",
+		uri.Name, strings.Join(body.SystemRoles, ","), strings.Join(body.Roles, ","), strings.Join(body.Environments, ","), body.Disabled)
 	if !h.requireIAMSign(c, "user.update", uri.Name, body, summary) {
 		return
 	}

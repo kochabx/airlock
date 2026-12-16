@@ -864,7 +864,7 @@ components:
         source:
           type: string
           description: local, or the SSO issuer
-        staffRoles: {type: array, items: {type: string, enum: [admin, approver, auditor, break-glass]}}
+        systemRoles: {type: array, items: {type: string, enum: [admin, approver, auditor, break-glass]}}
         roles:
           type: array
           items:
@@ -906,7 +906,7 @@ components:
           enum:
             - user
             - service
-        staffRoles: {type: array, items: {type: string, enum: [admin, approver, auditor, break-glass]}}
+        systemRoles: {type: array, items: {type: string, enum: [admin, approver, auditor, break-glass]}}
         roles:
           type: array
           maxItems: 64
@@ -1170,16 +1170,15 @@ components:
       properties:
         name: {type: string}
         upstream: {type: string}
-        routeByArg: {type: [object, "null"]}
         prefix: {type: string}
         match: {type: array, items: {type: string}}
         exclude: {type: array, items: {type: string}}
         access: {type: string, enum: [deny, read, write]}
         impact: {type: string}
         scope: {type: string, enum: ["", namespace, upstream]}
+        scopeArg: {type: string}
         aliases: {type: array, items: {type: string}}
         keywords: {type: array, items: {type: string}}
-        tenants: {type: array, items: {type: string}}
         redactFields: {type: array, items: {type: string}}
         contextArgs: {type: object, additionalProperties: {type: string}}
         approval: {type: boolean}
@@ -1195,7 +1194,6 @@ components:
         secretRef: {type: string}
         dryRunTool: {type: string}
         statusTool: {type: string}
-        paramLockMode: {type: string}
         dryRunArgs: {type: object}
         paramLocks: {type: object}
     DynamicUpstreamCreate:
@@ -1403,6 +1401,92 @@ components:
         replicas:
           type: array
           items: {$ref: "#/components/schemas/ReplicaSyncStatus"}
+    ExportRecord:
+      type: object
+      additionalProperties: false
+      required: [kind, id, priority, enabled, spec, version, createdAt, updatedAt]
+      properties:
+        kind: {type: string, enum: [tool, rule, resource, prompt]}
+        id: {type: string}
+        priority: {type: integer}
+        enabled: {type: boolean}
+        spec: {type: object}
+        version: {type: integer, minimum: 0}
+        createdBy: {type: string}
+        updatedBy: {type: string}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    ExportListResponse:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/ExportRecord"}
+    ExportMutationRequest:
+      type: object
+      additionalProperties: false
+      required: [spec]
+      properties:
+        enabled: {type: boolean}
+        priority: {type: integer}
+        version: {type: integer, minimum: 0}
+        spec: {type: object}
+    ExportToolBatchItem:
+      type: object
+      additionalProperties: false
+      required: [name, spec]
+      properties:
+        name: {type: string, minLength: 1}
+        enabled: {type: boolean}
+        version: {type: integer, minimum: 0}
+        spec: {type: object}
+    ExportToolsBatchRequest:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          items: {$ref: "#/components/schemas/ExportToolBatchItem"}
+    ExportRuleReorderRequest:
+      type: object
+      additionalProperties: false
+      required: [ids]
+      properties:
+        ids: {type: array, items: {type: string}}
+    ExportPreviewRequest:
+      type: object
+      additionalProperties: false
+      required: [kind, spec]
+      properties:
+        kind: {type: string, enum: [tool, rule, resource, prompt]}
+        spec: {type: object}
+    ExportPreviewItem:
+      type: object
+      additionalProperties: false
+      required: [exposedName, upstream, downstream, access, source, reviewState]
+      properties:
+        exposedName: {type: string}
+        upstream: {type: string}
+        downstream: {type: string}
+        access: {type: string}
+        source: {type: string}
+        reviewState: {type: string}
+        shadowedBy: {type: string}
+    ExportPreviewResult:
+      type: object
+      additionalProperties: false
+      required: [matched]
+      properties:
+        matched:
+          type: array
+          items: {$ref: "#/components/schemas/ExportPreviewItem"}
+        warnings:
+          type: array
+          items: {type: string}
     GatewayStatus:
       type: object
       properties:
@@ -3656,7 +3740,7 @@ paths:
                     type: array
                     items:
                       type: string
-                  staffRoles:
+                  systemRoles:
                     type: array
                     description: Management roles a service account cannot hold
                     items:
@@ -3905,7 +3989,7 @@ paths:
                     enum:
                       - pending
                       - active
-                  staffRoles: {type: array, items: {type: string, enum: [admin, approver, auditor, break-glass]}}
+                  systemRoles: {type: array, items: {type: string, enum: [admin, approver, auditor, break-glass]}}
                   roles:
                     type: array
                     items:
@@ -4124,7 +4208,7 @@ paths:
                 properties:
                   username:
                     type: string
-                  staffRoles: {type: array, items: {type: string, enum: [admin, approver, auditor, break-glass]}}
+                  systemRoles: {type: array, items: {type: string, enum: [admin, approver, auditor, break-glass]}}
                   roles:
                     type: array
                     items:
@@ -4268,3 +4352,250 @@ paths:
       responses:
         "200":
           description: Anthropic message JSON or SSE stream
+  /admin/exports/tools:
+    get:
+      tags: [exports]
+      operationId: listDynamicExportTools
+      summary: List dynamic tool export overrides
+      responses:
+        "200":
+          description: Dynamic tool export list
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ExportListResponse"}
+  /admin/exports/tools/batch:
+    post:
+      tags: [exports]
+      operationId: batchPutDynamicExportTools
+      summary: Batch create or update dynamic tool exports
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ExportToolsBatchRequest"}
+      responses:
+        "200":
+          description: Saved dynamic tool export list
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ExportListResponse"}
+  /admin/exports/tools/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema: {type: string}
+    put:
+      tags: [exports]
+      operationId: putDynamicExportTool
+      summary: Create or update a dynamic tool export
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ExportMutationRequest"}
+      responses:
+        "200":
+          description: Saved dynamic tool export
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ExportRecord"}
+    delete:
+      tags: [exports]
+      operationId: deleteDynamicExportTool
+      summary: Delete a dynamic tool export
+      responses:
+        "204":
+          description: Deleted
+  /admin/exports/rules:
+    get:
+      tags: [exports]
+      operationId: listDynamicExportRules
+      summary: List dynamic exposure rules
+      responses:
+        "200":
+          description: Dynamic exposure rule list
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ExportListResponse"}
+    post:
+      tags: [exports]
+      operationId: createDynamicExportRule
+      summary: Create a dynamic exposure rule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ExportMutationRequest"}
+      responses:
+        "201":
+          description: Created dynamic exposure rule
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ExportRecord"}
+  /admin/exports/rules/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+    put:
+      tags: [exports]
+      operationId: updateDynamicExportRule
+      summary: Update a dynamic exposure rule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ExportMutationRequest"}
+      responses:
+        "200":
+          description: Updated dynamic exposure rule
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ExportRecord"}
+    delete:
+      tags: [exports]
+      operationId: deleteDynamicExportRule
+      summary: Delete a dynamic exposure rule
+      responses:
+        "204":
+          description: Deleted
+  /admin/exports/rules/reorder:
+    post:
+      tags: [exports]
+      operationId: reorderDynamicExportRules
+      summary: Reorder dynamic exposure rules
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ExportRuleReorderRequest"}
+      responses:
+        "204":
+          description: Reordered
+  /admin/exports/resources:
+    get:
+      tags: [exports]
+      operationId: listDynamicExportResources
+      summary: List dynamic resource exports
+      responses:
+        "200":
+          description: Dynamic resource export list
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ExportListResponse"}
+  /admin/exports/resources/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema: {type: string}
+    put:
+      tags: [exports]
+      operationId: putDynamicExportResource
+      summary: Create or update a dynamic resource export
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ExportMutationRequest"}
+      responses:
+        "200":
+          description: Saved dynamic resource export
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ExportRecord"}
+    delete:
+      tags: [exports]
+      operationId: deleteDynamicExportResource
+      summary: Delete a dynamic resource export
+      responses:
+        "204":
+          description: Deleted
+  /admin/exports/prompts:
+    get:
+      tags: [exports]
+      operationId: listDynamicExportPrompts
+      summary: List dynamic prompt exports
+      responses:
+        "200":
+          description: Dynamic prompt export list
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ExportListResponse"}
+  /admin/exports/prompts/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema: {type: string}
+    put:
+      tags: [exports]
+      operationId: putDynamicExportPrompt
+      summary: Create or update a dynamic prompt export
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ExportMutationRequest"}
+      responses:
+        "200":
+          description: Saved dynamic prompt export
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ExportRecord"}
+    delete:
+      tags: [exports]
+      operationId: deleteDynamicExportPrompt
+      summary: Delete a dynamic prompt export
+      responses:
+        "204":
+          description: Deleted
+  /admin/exports/preview:
+    post:
+      tags: [exports]
+      operationId: previewDynamicExport
+      summary: Dry-run preview a draft tool or rule against discovered downstream tools
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ExportPreviewRequest"}
+      responses:
+        "200":
+          description: Preview result
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ExportPreviewResult"}
+  /admin/config/import:
+    post:
+      tags: [admin]
+      operationId: importConfigBundle
+      summary: Import a YAML or JSON configuration bundle into the control-plane database
+      parameters:
+        - name: mode
+          in: query
+          required: false
+          schema: {type: string, enum: [create-only, replace], default: create-only}
+      responses:
+        "200":
+          description: Import summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  imported: {type: integer}
+                  mode: {type: string}
+  /admin/config/export:
+    get:
+      tags: [admin]
+      operationId: exportConfigBundle
+      summary: Export current dynamic upstreams and exports as YAML
+      responses:
+        "200":
+          description: YAML configuration bundle
+          content:
+            application/yaml:
+              schema: {type: string}

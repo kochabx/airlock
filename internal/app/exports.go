@@ -48,7 +48,7 @@ func (gw *Gateway) setupExportLocks(ctx context.Context, cfg *controlplane.Confi
 		gw.logger.Warn("memory storage mode: downstream tools matched by rules are exposed without review")
 	}
 	gw.exports.config.Store(cfg)
-	if len(cfg.Rules) == 0 {
+	if len(cfg.Rules) == 0 && !hasHydratableTool(cfg.Tools) {
 		return "", nil
 	}
 	if gw.exports.approve != nil {
@@ -57,6 +57,15 @@ func (gw *Gateway) setupExportLocks(ctx context.Context, cfg *controlplane.Confi
 		}
 	}
 	return gw.expandFromStore(ctx, cfg)
+}
+
+func hasHydratableTool(tools []controlplane.Tool) bool {
+	for _, t := range tools {
+		if t.InputSchema == nil || t.Description == "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (gw *Gateway) expandFromStore(ctx context.Context, cfg *controlplane.Config) (string, error) {

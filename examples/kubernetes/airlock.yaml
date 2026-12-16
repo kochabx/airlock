@@ -10,8 +10,6 @@ tls:
   caFile: /etc/airlock-trust/ca.crt
   certFile: /etc/airlock-client/tls.crt
   keyFile: /etc/airlock-client/tls.key
-upstreamsFile: upstreams.yaml
-exportsFile: exports.yaml
 secrets:
   env:
     GRAFANA_MCP_TOKEN: GRAFANA_MCP_TOKEN
@@ -28,7 +26,7 @@ storage:
     tls: {}
 approval:
   reconcileSeconds: 60
-  autoExecute: false
+  autoExecute: true
 limits:
   perPrincipal: 100
   perTenant: 200

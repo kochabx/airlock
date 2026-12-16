@@ -236,8 +236,14 @@ func (p *Proxy) forwardClientError(w http.ResponseWriter, r *http.Request, resp 
 	if p.Scrub != nil {
 		var doc any
 		if json.Unmarshal(errBody, &doc) == nil {
-			gov, red, sig, blocked, err := p.scrubValue(r.Context(), in.scrubOpts, doc)
-			if err != nil || blocked {
+			ts, err := p.Scrub.NewTextScrubber(r.Context(), in.scrubOpts)
+			if err != nil {
+				p.recordAudit(r.Context(), entry)
+				writeErr(w, resp.StatusCode, "provider_error", "upstream LLM provider rejected the request")
+				return
+			}
+			gov, red, sig, blocked := scrubWith(ts, doc)
+			if blocked {
 				p.recordAudit(r.Context(), entry)
 				writeErr(w, resp.StatusCode, "provider_error", "upstream LLM provider rejected the request")
 				return
@@ -267,8 +273,17 @@ func (p *Proxy) forwardClientError(w http.ResponseWriter, r *http.Request, resp 
 func (p *Proxy) handleStreamResponse(w http.ResponseWriter, r *http.Request, resp *http.Response, att targetAttempt, in attemptInput) {
 	var scrubDoc func(context.Context, any) (any, int, []string, bool, error)
 	if p.Scrub != nil {
+		var ts protocol.TextScrubber
 		scrubDoc = func(ctx context.Context, v any) (any, int, []string, bool, error) {
-			return p.scrubValue(ctx, in.scrubOpts, v)
+			if ts == nil {
+				var err error
+				ts, err = p.Scrub.NewTextScrubber(ctx, in.scrubOpts)
+				if err != nil {
+					return nil, 0, nil, false, err
+				}
+			}
+			gov, red, sig, blocked := scrubWith(ts, v)
+			return gov, red, sig, blocked, nil
 		}
 	}
 	sum := forwardSSEStream(r.Context(), w, resp.Body, p.Scrub, in.scrubOpts, scrubDoc)

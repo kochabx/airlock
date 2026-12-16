@@ -1,6 +1,15 @@
 // Response shapes of the management API (camelCase DTOs).
+import type { components } from "./openapi.gen.ts";
 
-export type StaffRole = "admin" | "approver" | "auditor" | "break-glass";
+export type ApiSchemas = components["schemas"];
+export type ExportKind = ApiSchemas["ExportRecord"]["kind"];
+export type ExportRecord = ApiSchemas["ExportRecord"];
+export type ExportPreviewItem = ApiSchemas["ExportPreviewItem"];
+export type ExportPreviewResult = ApiSchemas["ExportPreviewResult"];
+export type ReplicaSyncStatus = ApiSchemas["ReplicaSyncStatus"];
+export type SyncStatus = ApiSchemas["SyncStatus"];
+
+export type SystemRole = "admin" | "approver" | "auditor" | "break-glass";
 
 export interface Me {
 	username: string;
@@ -8,7 +17,7 @@ export interface Me {
 	source: string;
 	method?: string;
 	stage: "active" | "pending";
- staffRoles?: StaffRole[];
+	systemRoles?: SystemRole[];
 	roles?: string[];
 	next?: "change_password" | "enroll_totp" | "totp";
 }
@@ -129,22 +138,6 @@ export interface UpstreamStatus {
 
 export type SyncState = "synced" | "pending" | "syncing" | "failed";
 
-export interface ReplicaSyncStatus {
-	replicaId: string;
-	state: SyncState;
-	configVersion?: string;
-	lastError?: string;
-}
-
-export interface SyncStatus {
-	state: SyncState;
-	totalReplicas: number;
-	syncedReplicas: number;
-	failedReplicas: number;
-	lastError?: string;
-	replicas?: ReplicaSyncStatus[];
-}
-
 export interface GatewayStatus {
 	configVersion?: string;
 	policyVersion?: string;
@@ -182,7 +175,7 @@ export interface AuditEvent {
 }
 
 export interface Account {
- staffRoles?: StaffRole[];
+	systemRoles?: SystemRole[];
 	username: string;
 	source: string;
 	roles?: string[];
@@ -203,7 +196,7 @@ export interface UserOptions {
 	environments?: string[];
 	scopes?: Record<string, string[]>;
 	roleScopes?: Record<string, string[]>;
-	staffRoles?: string[];
+	systemRoles?: string[];
 }
 
 export interface APIToken {
@@ -230,7 +223,6 @@ export interface Snapshot {
 		access: string;
 		roles?: string[];
 		paramLocks?: Record<string, unknown>;
-		paramLockMode?: string;
 	}[];
 	plugins?: { name: string; kind: string; enabled: boolean }[];
 }
@@ -369,9 +361,17 @@ export interface Role {
 	source?: "yaml" | "db";
 	version?: number;
 }
-export type RoleMatchGroup = "tools" | "resources" | "prompts" | "llmRoutes" | "a2aAgents";
+export type RoleMatchGroup =
+	| "tools"
+	| "resources"
+	| "prompts"
+	| "llmRoutes"
+	| "a2aAgents";
 export interface RolePreview {
-	matched: Record<RoleMatchGroup, { name: string; upstream: string; access: string }[]>;
+	matched: Record<
+		RoleMatchGroup,
+		{ name: string; upstream: string; access: string }[]
+	>;
 	counts: Record<RoleMatchGroup, number>;
 }
 export interface RoleView extends Role, RolePreview {

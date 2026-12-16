@@ -1,13 +1,11 @@
 package controlplane
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -20,71 +18,19 @@ import (
 // earlier rules win over later ones; unmatched tools stay hidden.
 type Rule struct {
 	// Name labels the rule in errors and logs.
-	Name       string      `json:"name"`
-	Upstream   string      `json:"upstream" validate:"required_without=RouteByArg,excluded_with=RouteByArg"`
-	RouteByArg *RouteByArg `json:"routeByArg"`
-	Prefix     string      `json:"prefix"`
-	Match      []string    `json:"match" validate:"required,min=1,dive,required"`
-	Exclude    []string    `json:"exclude"`
-	Access     string      `json:"access" validate:"oneof=deny read write"`
-	Impact     string      `json:"impact"`
+	Name     string   `json:"name"`
+	Upstream string   `json:"upstream" validate:"required"`
+	Prefix   string   `json:"prefix"`
+	Match    []string `json:"match" validate:"required,min=1,dive,required"`
+	Exclude  []string `json:"exclude"`
+	Access   string   `json:"access" validate:"oneof=deny read write"`
+	Impact   string   `json:"impact"`
 	ToolSpec
 }
 
-// RouteByArg exposes one tool per downstream tool name and sends each call
-// to the server named by the value of Arg, for example cluster: dev | prod.
-// The gateway adds Arg to the exposed schema as a required enum of the
-// target names, takes the environment for policy from the target (never
-// from the model), and with Strip removes Arg before forwarding.
-type RouteByArg struct {
-	Arg     string                 `json:"arg" validate:"required,max=64"`
-	Strip   bool                   `json:"strip"`
-	Targets map[string]RouteTarget `json:"targets" validate:"required,min=1,dive,keys,required,max=64,endkeys"`
-}
-
-// RouteTarget is where one routing value leads.
-type RouteTarget struct {
-	Upstream    string `json:"upstream" validate:"required"`
-	Environment string `json:"environment"`
-	SecretRef   string `json:"secretRef"`
-}
-
-var routeArg = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
-
-// Servers returns every server the rule reads from.
+// Upstreams returns the server the rule reads from.
 func (r Rule) Upstreams() []string {
-	if r.RouteByArg == nil {
-		return []string{r.Upstream}
-	}
-	var out []string
-	for _, key := range slices.Sorted(maps.Keys(r.RouteByArg.Targets)) {
-		if server := r.RouteByArg.Targets[key].Upstream; !slices.Contains(out, server) {
-			out = append(out, server)
-		}
-	}
-	return out
-}
-
-func (r Rule) checkRoute() error {
-	route := r.RouteByArg
-	if route == nil {
-		return nil
-	}
-	if !routeArg.MatchString(route.Arg) {
-		return fmt.Errorf("routeByArg.arg %q must be a plain identifier", route.Arg)
-	}
-	if r.Prefix == "" {
-		return errors.New("routeByArg needs a prefix for the exposed tool names")
-	}
-	if r.SecretRef != "" {
-		return errors.New("set secretRef on each routeByArg target, not on the rule")
-	}
-	for key := range route.Targets {
-		if !routeArg.MatchString(strings.ReplaceAll(key, "-", "_")) {
-			return fmt.Errorf("routeByArg target %q must be a plain name", key)
-		}
-	}
-	return nil
+	return []string{r.Upstream}
 }
 
 // ExposedName is the name agents see for a downstream tool.
@@ -241,12 +187,6 @@ func ExpandRules(rules []Rule, reviewed *ReviewedSet, explicit map[string]bool) 
 				continue
 			}
 			schema := closedSchema(downstream.InputSchema)
-			if rule.RouteByArg != nil {
-				var err error
-				if schema, err = routedSchema(schema, rule.RouteByArg); err != nil {
-					return nil, nil, fmt.Errorf("rule %d: %s: %w", i+1, downstream.Name, err)
-				}
-			}
 			description := downstream.Description
 			if description == "" {
 				description = downstream.Name
@@ -254,59 +194,16 @@ func ExpandRules(rules []Rule, reviewed *ReviewedSet, explicit map[string]bool) 
 			impact := rule.Impact
 			if broker.AccessLevel(rule.Access) == broker.AccessWrite && impact == "" {
 				first, _, _ := strings.Cut(description, "\n")
-				// A routed rule has no single upstream: name its targets.
-				target := rule.Upstream
-				if rule.RouteByArg != nil {
-					target = strings.Join(servers, ", ")
-				}
-				impact = fmt.Sprintf("Runs %s on %s: %s", downstream.Name, target, truncate(first, 200))
+				impact = fmt.Sprintf("Runs %s on %s: %s", downstream.Name, rule.Upstream, truncate(first, 200))
 			}
 			tools = append(tools, Tool{
-				Name: name, Description: description, Upstream: servers[0], Tool: downstream.Name, Route: rule.RouteByArg,
+				Name: name, Description: description, Upstream: servers[0], Tool: downstream.Name,
 				Access: rule.Access, Impact: impact, ToolSpec: rule.ToolSpec,
 				InputSchema: schema, SchemaSHA256: downstream.SHA256,
 			})
 		}
 	}
 	return tools, skipped, nil
-}
-
-// routedSchema adds the routing argument as a required enum of the target
-// names. A stripped argument must not collide with a downstream argument.
-func routedSchema(schema map[string]any, route *RouteByArg) (map[string]any, error) {
-	properties, _ := schema["properties"].(map[string]any)
-	properties = maps.Clone(properties)
-	if properties == nil {
-		properties = map[string]any{}
-	}
-	existing, collides := properties[route.Arg].(map[string]any)
-	if collides && route.Strip {
-		return nil, fmt.Errorf(
-			"routing argument %q is also a downstream argument; set strip: false to forward it",
-			route.Arg,
-		)
-	}
-	keys := slices.Sorted(maps.Keys(route.Targets))
-	enum := make([]any, len(keys))
-	for i, k := range keys {
-		enum[i] = k
-	}
-	property := map[string]any{
-		"type":        "string",
-		"enum":        enum,
-		"description": "Target to run against: " + strings.Join(keys, ", ") + ".",
-	}
-	if description, ok := existing["description"].(string); ok && description != "" {
-		property["description"] = description
-	}
-	properties[route.Arg] = property
-	schema["properties"] = properties
-	required, _ := schema["required"].([]any)
-	if !slices.Contains(required, any(route.Arg)) {
-		required = append(slices.Clone(required), route.Arg)
-	}
-	schema["required"] = required
-	return schema, nil
 }
 
 // truncate keeps at most n runes, so multi-byte text is never cut inside

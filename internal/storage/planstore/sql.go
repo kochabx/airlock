@@ -428,6 +428,8 @@ func (s *SQL) List(ctx context.Context, filter plans.Filter) ([]plans.Plan, erro
 	return out, rows.Err()
 }
 
+const sweepBatch = 5000
+
 // Sweep deletes plans and windows that ended more than plans.Retention
 // before now (a background task; the request path never deletes). Plans
 // still executing or of unknown outcome are kept until reconciled.
@@ -437,18 +439,24 @@ func (s *SQL) Sweep(ctx context.Context, now time.Time) (int, error) {
 	cutoff := now.Add(-plans.Retention).UnixNano()
 	removed := 0
 	for _, stmt := range []string{
-		`DELETE FROM airlock_plans WHERE expires_unix < $1 AND state IN ('planned','approved','rejected','expired','succeeded','failed')`,
-		`DELETE FROM airlock_grants WHERE expires_unix < $1`,
+		`DELETE FROM airlock_plans WHERE id IN (SELECT id FROM airlock_plans WHERE expires_unix < $1 AND state IN ('planned','approved','rejected','expired','succeeded','failed') LIMIT 5000)`,
+		`DELETE FROM airlock_grants WHERE id IN (SELECT id FROM airlock_grants WHERE expires_unix < $1 LIMIT 5000)`,
 	} {
-		result, err := s.db.ExecContext(ctx, s.db.Rebind(stmt), cutoff)
-		if err != nil {
-			return removed, err
+		rebound := s.db.Rebind(stmt)
+		for {
+			result, err := s.db.ExecContext(ctx, rebound, cutoff)
+			if err != nil {
+				return removed, err
+			}
+			n, err := result.RowsAffected()
+			if err != nil {
+				return removed, err
+			}
+			removed += int(n)
+			if n < sweepBatch || ctx.Err() != nil {
+				break
+			}
 		}
-		n, err := result.RowsAffected()
-		if err != nil {
-			return removed, err
-		}
-		removed += int(n)
 	}
 	return removed, nil
 }
@@ -561,13 +569,22 @@ func (s *SQL) UpdateGrant(ctx context.Context, id string, apply func(*plans.Gran
 func (s *SQL) Grants(ctx context.Context, subject string) ([]plans.Grant, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	rows, err := s.db.QueryContext(
-		ctx,
-		s.db.Rebind(`SELECT id, document FROM airlock_grants WHERE ($1 = '' OR subject = $1)
-			ORDER BY CASE WHEN expires_unix > $2 THEN 0 ELSE 1 END, created_unix DESC LIMIT 200`),
-		subject,
-		s.Clock.Now().UnixNano(),
+	var (
+		rows *sql.Rows
+		err  error
 	)
+	if subject != "" {
+		rows, err = s.db.QueryContext(
+			ctx,
+			s.db.Rebind(`SELECT id, document FROM airlock_grants WHERE subject = $1 ORDER BY created_unix DESC LIMIT 200`),
+			subject,
+		)
+	} else {
+		rows, err = s.db.QueryContext(
+			ctx,
+			`SELECT id, document FROM airlock_grants ORDER BY created_unix DESC LIMIT 200`,
+		)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -1,5 +1,5 @@
 import { navigate, useHash } from "./router.ts";
-import type { StaffRole } from "./types.ts";
+import type { SystemRole } from "./types.ts";
 
 export type Tab =
 	| "approvals"
@@ -11,13 +11,13 @@ export type Tab =
 	| "governance"
 	| "exports"
 	| "roles"
- | "users"
+	| "users"
 	| "account";
 
 interface TabSpec {
 	title: string;
 	// roles that may open the tab; empty means any signed-in user.
-	roles: StaffRole[];
+	roles: SystemRole[];
 }
 
 // Tabs and the roles that may open them; navigation shows only what the
@@ -32,12 +32,15 @@ export const tabs: Record<Tab, TabSpec> = {
 	governance: { title: "运行治理", roles: ["admin", "auditor"] },
 	exports: { title: "工具版本审核", roles: ["approver"] },
 	roles: { title: "角色管理", roles: ["admin", "auditor"] },
- users: { title: "账户管理", roles: ["admin"] },
+	users: { title: "账户管理", roles: ["admin"] },
 	account: { title: "我的账号", roles: [] },
 };
 
 // canOpen reports whether a user holding roles may open tab.
-export function canOpen(tab: Tab, has: (...roles: StaffRole[]) => boolean): boolean {
+export function canOpen(
+	tab: Tab,
+	has: (...roles: SystemRole[]) => boolean,
+): boolean {
 	return tabs[tab].roles.length === 0 || has(...tabs[tab].roles);
 }
 

@@ -122,7 +122,7 @@ func setupIAMSignAdmin(t *testing.T, hmacKey []byte, roles *stubRoleManager) (ht
 	srv := httpserver.Server{
 		Admin: httpserver.AdminPlaneConfig{Mount: func(e *gin.Engine, rt *httpserver.Runtime) {
 			admin.Mount(e, rt, admin.Config{
-				AdminAuth: httpserver.Tokens{"admin": {Subject: "root", StaffRoles: []string{iam.RoleAdmin}}},
+				AdminAuth: httpserver.Tokens{"admin": {Subject: "root", SystemRoles: []string{iam.RoleAdmin}}},
 				Admin:     stubAdminAPI{},
 				Directory: store,
 				APITokens: store,
@@ -183,7 +183,7 @@ func TestAdminIAMSignFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	sig := intent.ID + "." + iam.SignHMAC(hmacKey, intent)
-	rec = doAdminReq(t, h, http.MethodPost, "/admin/users", `{"username":"alice","kind":"user","staffRoles":["admin"]}`, "", sig)
+	rec = doAdminReq(t, h, http.MethodPost, "/admin/users", `{"username":"alice","kind":"user","systemRoles":["admin"]}`, "", sig)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("tampered payload = %d, want 403: %s", rec.Code, rec.Body.String())
 	}

@@ -15,8 +15,8 @@
 
 ## 接入 Airlock
 
-- upstream：`endpoint: https://$MCP_GATEWAY_HOST/k8s/mcp`，不需要 `secret`（这个 MCP 不校验入口令牌，靠 mTLS 和 NetworkPolicy）。模板见 [examples/kubernetes/upstreams.yaml](../../../../examples/kubernetes/upstreams.yaml)。
-- 导出规则见 [examples/kubernetes/exports.yaml](../../../../examples/kubernetes/exports.yaml)：规则导出 `namespaces_list`、`pods_list`、`pods_list_in_namespace`、`pods_get`、`events_list`，另用显式 `tools:` 声明 `k8s.pods_log`。
+- upstream：`endpoint: https://$MCP_GATEWAY_HOST/k8s/mcp`，不需要 `secret`（这个 MCP 不校验入口令牌，靠 mTLS 和 NetworkPolicy）。模板见 [examples/kubernetes/seed.yaml](../../../../examples/kubernetes/seed.yaml)。
+- 导出规则见 [examples/kubernetes/seed.yaml](../../../../examples/kubernetes/seed.yaml)：规则导出 `namespaces_list`、`pods_list`、`pods_list_in_namespace`、`pods_get`、`events_list`，另用显式 `tools:` 声明 `k8s.pods_log`。
 - **命名空间**：RBAC 是集群级只读，规则不锁命名空间。`scope: namespace` 仍按账户授权过滤：授权为 `*`（或不设）可看全部；只授权部分命名空间的账户只能查那些，也不能调用不带命名空间的 `pods_list`、`namespaces_list`。要把某个工具固定在一个命名空间，在规则上加 `paramLocks: {namespace: <名称>}`，并把 RBAC 收窄为对应的 Role。
 
 **让 Agent 选对日志工具。** 规则导出的工具沿用上游描述、不能改写，所以 `k8s.pods_log` 用显式声明，自带 `description` 和 `inputSchema`（与规则同名时显式声明优先）：

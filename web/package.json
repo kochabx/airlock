@@ -12,15 +12,15 @@
     "check": "tsc -p tsconfig.app.json && tsc -p tsconfig.node.json && tsc -p tsconfig.test.json",
     "lint": "biome check --error-on-warnings src vite.config.ts vitest.config.ts",
     "lint:fix": "biome check --write src vite.config.ts vitest.config.ts",
-    "test": "vitest run"
+    "test": "vitest run",
+    "gen:types": "node scripts/gen-openapi-types.mjs src/lib/openapi.gen.ts",
+    "check:types": "node scripts/gen-openapi-types.mjs src/lib/openapi.gen.ts --check"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.7",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "react-hook-form": "^7.93.0",
-    "react-router": "^8.5.4",
-    "zod": "^4.6.7"
+    "react-router": "^8.5.4"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
@@ -31,6 +31,7 @@
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
     "happy-dom": "21.0.4",
+    "js-yaml": "^5.6.0",
     "typescript": "7.0.2",
     "vite": "8.4.1",
     "vitest": "5.1.2"

@@ -33,9 +33,9 @@ func checkRoles(cfg *Config) error {
 	}
 	if cfg.OIDC != nil {
 		for group, grants := range cfg.OIDC.Groups {
-			for _, role := range grants.StaffRoles {
-				if !iam.IsStaffRole(role) {
-					return fmt.Errorf("oidc.groups.%s.staffRoles: unknown staff role %q", group, role)
+			for _, role := range grants.SystemRoles {
+				if !iam.IsSystemRole(role) {
+					return fmt.Errorf("oidc.groups.%s.systemRoles: unknown system role %q", group, role)
 				}
 			}
 			for _, role := range grants.Roles {

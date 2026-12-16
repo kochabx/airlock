@@ -1,11 +1,11 @@
-import { test } from "vitest";
 import assert from "node:assert/strict";
+import { test } from "vitest";
 import {
+	type DiffLine,
 	diffLines,
 	maxDiffCells,
 	maxRenderedLines,
 	summarize,
-	type DiffLine,
 } from "./diff.ts";
 
 test("diffLines finds the minimal edit", () => {

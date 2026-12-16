@@ -1,6 +1,6 @@
-import { SegmentedSwitch } from "../components/SegmentedSwitch.tsx";
 import { useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
+import { SegmentedSwitch } from "../components/SegmentedSwitch.tsx";
 import { TokenTable } from "../components/Tokens.tsx";
 import {
 	EmptyRow,
@@ -12,14 +12,14 @@ import {
 	SkeletonRows,
 	Tooltip,
 } from "../components/ui.tsx";
-import { API, api, get, peek, post } from "../lib/api.ts";
+import { API, api, get, post } from "../lib/api.ts";
 import { queryKeys } from "../lib/query.ts";
-import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
 import { useMe } from "../lib/session.tsx";
 import type { APIToken, User, UserOptions } from "../lib/types.ts";
+import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
 import { ServiceTokenEditor } from "./users/ServiceTokenEditor.tsx";
-import { UserEditor } from "./users/UserEditor.tsx";
 import type { Editing, Kind } from "./users/types.ts";
+import { UserEditor } from "./users/UserEditor.tsx";
 
 // Account administration: user accounts sign in and review, service
 // accounts call tools with API tokens.
@@ -31,15 +31,13 @@ export function Users() {
 	const [editing, setEditing] = useState<Editing | null>(null);
 	const [tempPassword, setTempPassword] = useState("");
 	const [tokenOwner, setTokenOwner] = useState("");
-	const { data, isFetching: busy, isError, refetch: load } = useConsoleQuery({
+	const {
+		data,
+		isFetching: busy,
+		isError,
+		refetch: load,
+	} = useConsoleQuery({
 		queryKey: queryKeys.users,
-		initialData: () => {
-			const users = peek<{ users?: User[] }>(API.users);
-			const tokens = peek<{ tokens?: APIToken[] }>(API.tokens);
-			return users && tokens
-				? { users: users.users ?? [], tokens: tokens.tokens ?? [] }
-				: undefined;
-		},
 		queryFn: async ({ signal }) => {
 			const [users, tokens] = await Promise.all([
 				get<{ users?: User[] }>(API.users, { signal }),
@@ -197,7 +195,9 @@ export function Users() {
 									</td>
 									<td>{u.source || <span className="dim">—</span>}</td>
 									<td>
-										<RoleTags roles={[...(u.staffRoles ?? []), ...(u.roles ?? [])]} />
+										<RoleTags
+											roles={[...(u.systemRoles ?? []), ...(u.roles ?? [])]}
+										/>
 									</td>
 									<td>
 										<Scope
@@ -291,7 +291,9 @@ export function Users() {
 								</tr>
 							);
 						})}
-						{isError && !users && <EmptyRow cols={7} text="加载失败，请刷新重试" />}
+						{isError && !users && (
+							<EmptyRow cols={7} text="加载失败，请刷新重试" />
+						)}
 						{users === null && !isError && <SkeletonRows cols={7} rows={3} />}
 						{users !== null && !shown.length && (
 							<EmptyRow

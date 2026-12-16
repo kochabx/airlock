@@ -159,9 +159,9 @@ func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
 			Name: t.Name, Description: t.Description, Upstream: t.Upstream, Tool: t.Tool,
 			Access: t.Access, Scope: t.Scope, ScopeArg: t.ScopeArg, Impact: t.Impact,
 			Approval: t.Approval, SchemaSHA256: t.SchemaSHA256, SecretRef: t.SecretRef,
-			Tenants: t.Tenants, InputSchema: t.InputSchema,
+			InputSchema: t.InputSchema,
 			DryRunTool: t.DryRunTool, DryRunArgs: t.DryRunArgs, StatusTool: t.StatusTool,
-			ParamLocks: t.ParamLocks, ParamLockMode: t.ParamLockMode,
+			ParamLocks: t.ParamLocks,
 			Limits: exports.Limits{
 				Timeout:      t.Timeout,
 				Retries:      t.Retries,
@@ -175,17 +175,6 @@ func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
 			},
 		}
 		tool.Aliases, tool.Keywords, tool.ContextArgs = t.Aliases, t.Keywords, t.ContextArgs
-		if r := t.Route; r != nil {
-			route := &broker.Route{Arg: r.Arg, Strip: r.Strip, Targets: map[string]broker.RouteTarget{}}
-			for key, target := range r.Targets {
-				route.Targets[key] = broker.RouteTarget{
-					Upstream:    target.Upstream,
-					Environment: target.Environment,
-					SecretRef:   target.SecretRef,
-				}
-			}
-			tool.Route = route
-		}
 		if c := t.Canonical; c != nil {
 			tool.Canonical = &broker.CanonicalSpec{
 				Kind:             c.Kind,
@@ -214,8 +203,6 @@ func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
 				URITemplate: r.URITemplate,
 				Allow:       r.Allow,
 				MaxBytes:    r.MaxBytes,
-
-				Tenants: r.Tenants,
 			},
 		)
 	}
@@ -227,8 +214,6 @@ func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
 				Description: p.Description,
 				Upstream:    p.Upstream,
 				Prompt:      p.Prompt,
-
-				Tenants: p.Tenants,
 			},
 		)
 	}

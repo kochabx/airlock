@@ -45,11 +45,6 @@ func (gw *Gateway) grantOptions(p broker.Principal) broker.GrantOptions {
 				suggested[b.Meta.Scope] = append(suggested[b.Meta.Scope], val)
 			}
 		}
-		if r := b.Meta.Route; r != nil {
-			for _, target := range r.Targets {
-				envs = append(envs, target.Environment)
-			}
-		}
 	}
 	for _, env := range unique(envs) {
 		if len(p.AllowedEnvs) == 0 ||
@@ -96,11 +91,6 @@ func (gw *Gateway) userOptions(ctx context.Context) (admin.UserOptions, error) {
 	scopes := map[string][]string{}
 	roleScopes := map[string][]string{}
 	for _, b := range rt.catalog.All(broker.KindTool) {
-		if r := b.Route; r != nil {
-			for _, target := range r.Targets {
-				envs = append(envs, target.Environment)
-			}
-		}
 		if broker.IsScoped(b.Scope) {
 			if _, ok := scopes[b.Scope]; !ok {
 				scopes[b.Scope] = nil
@@ -136,7 +126,7 @@ func (gw *Gateway) userOptions(ctx context.Context) (admin.UserOptions, error) {
 	}
 	return admin.UserOptions{
 		Roles:        unique(roles),
-		StaffRoles:   iam.StaffRoles,
+		SystemRoles:   iam.SystemRoles,
 		Environments: unique(envs),
 		Scopes:       cleanScopes,
 		RoleScopes:   cleanRoleScopes,

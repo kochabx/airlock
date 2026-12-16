@@ -40,8 +40,8 @@ func TestDynamicUpstreamBusinessRole(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = gw.Close() })
 	roleManager := roleAPI{gw}
-	adminPrincipal := broker.Principal{Subject: "admin", StaffRoles: []string{iam.RoleAdmin}}
-	auditor := broker.Principal{Subject: "auditor", StaffRoles: []string{iam.RoleAuditor}}
+	adminPrincipal := broker.Principal{Subject: "admin", SystemRoles: []string{iam.RoleAdmin}}
+	auditor := broker.Principal{Subject: "auditor", SystemRoles: []string{iam.RoleAuditor}}
 	key := make([]byte, 20)
 	now := time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC)
 	code := approval.TOTPCode(key, now.Unix()/30)
@@ -91,7 +91,7 @@ func TestDynamicUpstreamBusinessRole(t *testing.T) {
 		Container: &controlplane.Container{Image: "mock/ops:v1", Args: []string{"-test.run=^TestMCPChild$"}},
 	}
 	rule := controlplane.Rule{Name: "pods", Upstream: "ops", Match: []string{"pods_get"}, Access: "read"}
-	_, err = gw.CreateDynamicUpstream(ctx, "ops", true, upstream, []controlplane.Rule{rule}, nil, "admin")
+	_, err = gw.upstreamsSvc.Create(ctx, "ops", true, upstream, []controlplane.Rule{rule}, nil, "admin")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,12 +131,12 @@ func TestDynamicUpstreamBusinessRole(t *testing.T) {
 			t.Fatalf("%s registry: %+v (%v)", kind, registry, err)
 		}
 	}
-	live, err := gw.GetDynamicUpstream(ctx, "ops")
+	live, err := gw.upstreamsSvc.Get(ctx, "ops")
 	if err != nil {
 		t.Fatal(err)
 	}
 	rule.Prefix = "support."
-	if _, err := gw.UpdateDynamicUpstream(ctx, "ops", live.Version, true, upstream, []controlplane.Rule{rule}, brokercp.SecretKeep, nil, nil, "admin"); err != nil {
+	if _, err := gw.upstreamsSvc.Update(ctx, "ops", live.Version, true, upstream, []controlplane.Rule{rule}, brokercp.SecretKeep, nil, nil, "admin"); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.WaitSync(ctx); err != nil {

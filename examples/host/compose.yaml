@@ -18,6 +18,7 @@ services:
       AIRLOCK_ADMIN_LISTEN: ${AIRLOCK_ADMIN_LISTEN:-127.0.0.1:8081}
       AIRLOCK_RUNNER_ENDPOINT: ${AIRLOCK_RUNNER_ENDPOINT:-}
       AIRLOCK_RUNNER_TOKEN: ${AIRLOCK_RUNNER_TOKEN:-}
+      AIRLOCK_SEED_FILE: /etc/airlock/seed.yaml
     read_only: true
     cap_drop:
       - ALL
@@ -27,8 +28,7 @@ services:
       - /tmp
     volumes:
       - ./airlock.yaml:/etc/airlock/airlock.yaml:ro
-      - ./upstreams.yaml:/etc/airlock/upstreams.yaml:ro
-      - ./exports.yaml:/etc/airlock/exports.yaml:ro
+      - ./seed.yaml:/etc/airlock/seed.yaml:ro
       - /etc/airlock/mcp:/etc/airlock/mcp:ro
       # SQLite: accounts, plans, reviews and the audit chain. Back it up.
       - /var/lib/airlock:/var/lib/airlock
@@ -48,6 +48,7 @@ services:
     restart: unless-stopped
     environment:
       AIRLOCK_RUNNER_TOKEN: ${AIRLOCK_RUNNER_TOKEN:-}
+      AIRLOCK_SEED_FILE: /etc/airlock/seed.yaml
     read_only: true
     cap_drop:
       - ALL

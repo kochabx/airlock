@@ -4,7 +4,6 @@ import (
 	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	"context"
 	"encoding/json/jsontext"
-	"errors"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -286,9 +285,8 @@ func (h *Handler) mountNamedJSON(
 		httpserver.WriteJSON(c, http.StatusOK, map[string]any{"items": items})
 	})
 	admin.PUT(base+"/:name", httpserver.LimitBody(256<<10), func(c *gin.Context) {
-		var spec jsontext.Value
-		if err := c.ShouldBindWith(&spec, httpserver.StrictJSON{}); err != nil {
-			httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid JSON body")
+		spec, ok := bindStrictJSON[jsontext.Value](c, "invalid JSON body")
+		if !ok {
 			return
 		}
 		name := c.Param("name")
@@ -317,17 +315,11 @@ func (h *Handler) mountNamedJSON(
 }
 
 func (h *Handler) govError(c *gin.Context, err error) {
-	switch {
-	case errors.Is(err, controlplane.ErrGovernanceNotFound):
-		httpserver.Problem(c, http.StatusNotFound, httpserver.CodeNotFound, err.Error())
-	case errors.Is(err, controlplane.ErrGovernanceConflict):
-		httpserver.Problem(c, http.StatusConflict, httpserver.CodeConflict, err.Error())
-	case errors.Is(err, controlplane.ErrGovernanceInvalid):
-		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, err.Error())
-	case errors.Is(err, controlplane.ErrGovernanceDisabled):
-		httpserver.Problem(c, http.StatusServiceUnavailable, httpserver.CodeUnavailable, err.Error())
-	default:
-		h.logger().Error("governance operation failed", "error", err)
-		httpserver.Problem(c, http.StatusInternalServerError, httpserver.CodeUnavailable, "governance operation failed")
-	}
+	mapDomainError(c, h.logger(), err,
+		"governance operation failed", "governance operation failed",
+		errorMapping{controlplane.ErrGovernanceNotFound, http.StatusNotFound, httpserver.CodeNotFound},
+		errorMapping{controlplane.ErrGovernanceConflict, http.StatusConflict, httpserver.CodeConflict},
+		errorMapping{controlplane.ErrGovernanceInvalid, http.StatusBadRequest, httpserver.CodeInvalidRequest},
+		errorMapping{controlplane.ErrGovernanceDisabled, http.StatusServiceUnavailable, httpserver.CodeUnavailable},
+	)
 }

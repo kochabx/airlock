@@ -19,7 +19,6 @@ interface Form {
 	scope: string;
 	roles: string;
 	locks: string;
-	lockMode: string;
 }
 
 const initial: Form = {
@@ -35,7 +34,6 @@ const initial: Form = {
 	scope: "namespace",
 	roles: "sre, dev",
 	locks: "namespace=production",
-	lockMode: "reject",
 };
 
 export function upstreamYAML(f: Form): string {
@@ -73,7 +71,6 @@ export function exportsYAML(f: Form): string {
 		.map((pair) => pair.split("="))
 		.filter((kv) => kv.length === 2 && kv[0].trim());
 	if (locks.length) {
-		rule.push("    paramLockMode: " + f.lockMode);
 		rule.push("    paramLocks:");
 		for (const [k, v] of locks)
 			rule.push("      " + yamlScalar(k.trim()) + ": " + lockValue(v.trim()));
@@ -146,10 +143,7 @@ export function Generator() {
 						{field("scope", "scope（如 upstream / namespace / database）")}
 					</div>
 					{field("roles", "roles（逗号分隔）")}
-					<div className="form-pair">
-						{field("locks", "paramLocks（key=value）")}
-						{select("lockMode", "paramLockMode", ["reject", "override"])}
-					</div>
+					{field("locks", "paramLocks（key=value）")}
 				</div>
 			</div>
 			<div className="output-stack">

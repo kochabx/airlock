@@ -16,7 +16,7 @@ test: ui-build test-go
 test-go:
 	CGO_ENABLED=1 AIRLOCK_UI_REQUIRED=1 $(GO) test -race ./...
 
-# Management console (web/, React + Vite, Node >= 24). The bundle is
+# Management console (web/, React + Vite, Node >= 26.15.0). The bundle is
 # embedded from internal/ingress/ui/dist and is not committed.
 NPM ?= npm
 web/node_modules/.package-lock.json: web/package.json web/package-lock.json
@@ -28,15 +28,23 @@ ui-build: ui-install
 
 # Type check, lint, and unit tests of the console.
 ui-check: ui-install
-	cd web && $(NPM) run check && $(NPM) run lint && $(NPM) test
+	cd web && $(NPM) run check && $(NPM) run check:types && $(NPM) run lint && $(NPM) test
 
 # Store tests against a throwaway PostgreSQL in Docker.
-PG_IMAGE ?= postgres:16-alpine
+PG_IMAGE ?= postgres:18.6-alpine
 test-pg:
-	@docker rm -f airlock-test-pg >/dev/null 2>&1 || true
-	docker run -d --rm --name airlock-test-pg -e POSTGRES_USER=airlock -e POSTGRES_PASSWORD=airlock -e POSTGRES_DB=airlock -p 127.0.0.1:55432:5432 $(PG_IMAGE) >/dev/null
-	@for i in $$(seq 1 30); do docker exec airlock-test-pg pg_isready -h 127.0.0.1 -U airlock -q && break; sleep 1; done
-	CGO_ENABLED=1 AIRLOCK_TEST_POSTGRES_DSN='postgres://airlock:airlock@127.0.0.1:55432/airlock?sslmode=disable' $(GO) test -race -count=1 ./internal/approval/ ./internal/storage/...; status=$$?; docker rm -f airlock-test-pg >/dev/null; exit $$status
+	@set -eu; \
+	cleanup() { docker rm -f airlock-test-pg >/dev/null 2>&1 || true; }; \
+	trap cleanup EXIT INT TERM; \
+	cleanup; \
+	docker run -d --rm --name airlock-test-pg -e POSTGRES_USER=airlock -e POSTGRES_PASSWORD=airlock -e POSTGRES_DB=airlock -p 127.0.0.1:55432:5432 $(PG_IMAGE) >/dev/null; \
+	ready=0; \
+	for i in $$(seq 1 30); do \
+		if docker exec airlock-test-pg pg_isready -h 127.0.0.1 -U airlock -q; then ready=1; break; fi; \
+		sleep 1; \
+	done; \
+	if [ "$$ready" -ne 1 ]; then echo "PostgreSQL did not become ready in time" >&2; exit 1; fi; \
+	CGO_ENABLED=1 AIRLOCK_TEST_POSTGRES_DSN='postgres://airlock:airlock@127.0.0.1:55432/airlock?sslmode=disable' $(GO) test -race -count=1 ./internal/approval/ ./internal/storage/...
 
 vet:
 	$(GO) vet ./...

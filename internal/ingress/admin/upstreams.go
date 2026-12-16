@@ -4,7 +4,6 @@ import (
 	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	"context"
 	"encoding/json/jsontext"
-	"errors"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -201,19 +200,15 @@ func (h *Handler) rollbackUpstream(c *gin.Context) {
 }
 
 func (h *Handler) upstreamError(c *gin.Context, err error) {
-	switch {
-	case errors.Is(err, controlplane.ErrUpstreamNotFound), errors.Is(err, controlplane.ErrUpstreamHistoryNotFound):
-		httpserver.Problem(c, http.StatusNotFound, httpserver.CodeNotFound, err.Error())
-	case errors.Is(err, controlplane.ErrUpstreamConflict), errors.Is(err, controlplane.ErrUpstreamStaticConflict):
-		httpserver.Problem(c, http.StatusConflict, httpserver.CodeConflict, err.Error())
-	case errors.Is(err, controlplane.ErrUpstreamInvalid), errors.Is(err, controlplane.ErrUpstreamEncryptionRequired):
-		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, err.Error())
-	case errors.Is(err, controlplane.ErrUpstreamLimitReached):
-		httpserver.Problem(c, http.StatusTooManyRequests, httpserver.CodeConflict, err.Error())
-	case errors.Is(err, controlplane.ErrUpstreamDisabled):
-		httpserver.Problem(c, http.StatusServiceUnavailable, httpserver.CodeUnavailable, err.Error())
-	default:
-		h.logger().Error("dynamic upstream operation failed", "error", err)
-		httpserver.Problem(c, http.StatusInternalServerError, httpserver.CodeUnavailable, "upstream operation failed")
-	}
+	mapDomainError(c, h.logger(), err,
+		"dynamic upstream operation failed", "upstream operation failed",
+		errorMapping{controlplane.ErrUpstreamNotFound, http.StatusNotFound, httpserver.CodeNotFound},
+		errorMapping{controlplane.ErrUpstreamHistoryNotFound, http.StatusNotFound, httpserver.CodeNotFound},
+		errorMapping{controlplane.ErrUpstreamConflict, http.StatusConflict, httpserver.CodeConflict},
+		errorMapping{controlplane.ErrUpstreamStaticConflict, http.StatusConflict, httpserver.CodeConflict},
+		errorMapping{controlplane.ErrUpstreamInvalid, http.StatusBadRequest, httpserver.CodeInvalidRequest},
+		errorMapping{controlplane.ErrUpstreamEncryptionRequired, http.StatusBadRequest, httpserver.CodeInvalidRequest},
+		errorMapping{controlplane.ErrUpstreamLimitReached, http.StatusTooManyRequests, httpserver.CodeConflict},
+		errorMapping{controlplane.ErrUpstreamDisabled, http.StatusServiceUnavailable, httpserver.CodeUnavailable},
+	)
 }

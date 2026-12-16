@@ -33,7 +33,7 @@ func RegistryFor(
 	if cfg == nil || catalog == nil {
 		return brokercp.RegistryView{}, errors.New("no configuration is serving")
 	}
-	canInspectAll := slices.Contains(p.StaffRoles, iam.RoleAdmin) || slices.Contains(p.StaffRoles, iam.RoleAuditor)
+	canInspectAll := slices.Contains(p.SystemRoles, iam.RoleAdmin) || slices.Contains(p.SystemRoles, iam.RoleAuditor)
 	view := brokercp.RegistryView{Tools: []brokercp.RegistryTool{}}
 	seen := map[string]bool{}
 	for b := range catalog.Each(exports.KindTool) {

@@ -138,8 +138,8 @@ func TestReviewEndpoints(t *testing.T) {
 	}
 	plan, rejected, urgent := create(2), create(1), create(3)
 	reviewers := Tokens{
-		"alice": {Subject: "alice", Roles: []string{"sre"}, StaffRoles: []string{iam.RoleApprover}},
-		"bob":   {Subject: "bob", Roles: []string{"sre"}, StaffRoles: []string{"break-glass", iam.RoleApprover}},
+		"alice": {Subject: "alice", Roles: []string{"sre"}, SystemRoles: []string{iam.RoleApprover}},
+		"bob":   {Subject: "bob", Roles: []string{"sre"}, SystemRoles: []string{"break-glass", iam.RoleApprover}},
 		"agent": {Subject: "agent"},
 	}
 	serve := HTTP{Agent: Tokens{"agent-token": {Subject: "agent"}}, Reviewer: reviewers, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil), Plans: approval.Desk{Store: ps, TOTP: approval.InsecureAcceptAnyTOTP()}, Audit: &audit.JSONL{Writer: io.Discard}}.Handler()

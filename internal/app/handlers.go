@@ -46,7 +46,7 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 	if err != nil {
 		return nil, err
 	}
-	upRev, govRev, rolesRev := rev.Upstreams, rev.Governance, rev.Roles
+	upRev, expRev, govRev, rolesRev := rev.Upstreams, rev.Exports, rev.Governance, rev.Roles
 	var revision string
 	if len(next.Rules) > 0 {
 		if gw.ToolReviews == nil {
@@ -79,7 +79,7 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 	rt.policyModules = modules
 	staticCopy := rawNext
 	rt.config, rt.calls, rt.revision = &next, calls, revision
-	rt.upstreamsRev, rt.governanceRev, rt.rolesRev, rt.staticCfg = upRev, govRev, rolesRev, &staticCopy
+	rt.upstreamsRev, rt.exportsRev, rt.governanceRev, rt.rolesRev, rt.staticCfg = upRev, expRev, govRev, rolesRev, &staticCopy
 	if env := gw.protocolEnv.Load(); env != nil {
 		if rt.protocols, err = gw.buildProtocols(*env, next, gw.protocols.Load()); err != nil {
 			gw.discard(rt)

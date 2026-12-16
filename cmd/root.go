@@ -44,6 +44,8 @@ Run without a command to start the gateway (same as "airlock serve").`,
 	serve := &cobra.Command{Use: "serve", Short: "Start the MCP gateway", Args: cobra.NoArgs, RunE: runGateway}
 	serve.Flags().
 		BoolVar(&opts.UI, "ui", false, "Mount the embedded management console at /ui (HTTP mode; off by default)")
+	serve.Flags().
+		StringVar(&opts.SeedFile, "seed-file", os.Getenv("AIRLOCK_SEED_FILE"), "One-time YAML/JSON seed file imported on first empty-database startup")
 	root.AddCommand(
 		serve,
 		runnerCommand(logger),
@@ -51,6 +53,7 @@ Run without a command to start the gateway (same as "airlock serve").`,
 		initCommand(),
 		checkCommand(&path),
 		statusCommand(),
+		configCommand(&path),
 		exportsCommand(
 			&path,
 			logger,

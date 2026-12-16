@@ -1,6 +1,7 @@
 package app
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -12,9 +13,23 @@ import (
 // tools appear only once reviewed; kubernetes declares k8s.pods_log
 // explicitly, so it starts with that one.
 func TestExampleCatalogs(t *testing.T) {
+	k8sDir := t.TempDir()
+	k8sBase, err := os.ReadFile(filepath.Join("..", "..", "examples", "kubernetes", "airlock.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	k8sSeed, err := os.ReadFile(filepath.Join("..", "..", "examples", "kubernetes", "seed.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	k8sConfig := filepath.Join(k8sDir, "airlock.yaml")
+	if err := os.WriteFile(k8sConfig, append(append(k8sBase, '\n'), k8sSeed...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	for config, tools := range map[string]int{
-		filepath.Join("testdata", "stdio", "airlock.yaml"):                  3,
-		filepath.Join("..", "..", "examples", "kubernetes", "airlock.yaml"): 1,
+		filepath.Join("testdata", "stdio", "airlock.yaml"): 3,
+		k8sConfig: 1,
 	} {
 		cfg, err := controlplane.Load(config)
 		if err != nil {

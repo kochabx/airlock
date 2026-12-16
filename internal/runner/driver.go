@@ -39,7 +39,7 @@ type Driver interface {
 	Reconcile(ctx context.Context, workloads []controlplane.RunnerWorkload) error
 	Status(ctx context.Context) map[string]controlplane.UpstreamRuntimeState
 	Logs(ctx context.Context, name string, sinceSeq uint64) (controlplane.RunnerLogs, error)
-	Handler(name string) (http.Handler, error)
+	Handler(ctx context.Context, name string) (http.Handler, error)
 	Check(ctx context.Context) error
 	Close() error
 }

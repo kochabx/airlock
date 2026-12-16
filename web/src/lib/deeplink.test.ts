@@ -1,5 +1,5 @@
-import { test } from "vitest";
 import assert from "node:assert/strict";
+import { test } from "vitest";
 import { planFromSearch, searchWithoutPlan } from "./deeplink.ts";
 
 const id = "0190c8e2-7b3a-7c1d-9e4f-0123456789ab";

@@ -235,7 +235,9 @@ func (f *sseForwarder) rawText(event, text string) bool {
 func (f *sseForwarder) channelFor(name, event string, doc map[string]any) (*channel, error) {
 	if ch := f.channels[name]; ch != nil {
 		if doc != nil {
-			ch.template = template(doc)
+			if ch.template == nil {
+				ch.template = template(doc)
+			}
 			ch.event = event
 		}
 		return ch, nil

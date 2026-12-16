@@ -34,7 +34,8 @@ test("buildUpstreamConfig builds containerized stdio config", () => {
 	d.image = "ghcr.io/github/mcp-server:v1";
 	d.argsText = "stdio";
 	d.network = "isolated";
-	d.secretEnvText = "GITHUB_TOKEN=store:github#token\nDATABASE_URI=env:PG_STDIO_TEST_DSN";
+	d.secretEnvText =
+		"GITHUB_TOKEN=store:github#token\nDATABASE_URI=env:PG_STDIO_TEST_DSN";
 	const cfg = buildUpstreamConfig(d);
 	expect(cfg.transport).toBe("stdio");
 	expect(cfg.container?.image).toBe("ghcr.io/github/mcp-server:v1");
@@ -76,5 +77,7 @@ test("buildUpstreamConfig includes egressAllow only when network is isolated and
 		createdAt: "2026-12-16T00:00:00Z",
 		updatedAt: "2026-12-16T00:00:00Z",
 	});
-	expect(roundTripped.egressAllowText).toBe("10.10.1.20:27017\n10.10.2.0/24:27017");
+	expect(roundTripped.egressAllowText).toBe(
+		"10.10.1.20:27017\n10.10.2.0/24:27017",
+	);
 });

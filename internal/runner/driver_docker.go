@@ -327,7 +327,7 @@ func (d *dockerDriver) Logs(_ context.Context, name string, sinceSeq uint64) (co
 	return dw.stderr.Snapshot(sinceSeq), nil
 }
 
-func (d *dockerDriver) Handler(name string) (http.Handler, error) {
+func (d *dockerDriver) Handler(_ context.Context, name string) (http.Handler, error) {
 	d.mu.RLock()
 	dw, ok := d.workloads[name]
 	d.mu.RUnlock()

@@ -7,7 +7,7 @@ data:
   airlock.yaml: |
 {{ include "airlock.mainConfig" . | indent 4 }}
 {{- range $name, $body := .Values.config }}
-{{- if ne $name "airlock.yaml" }}
+{{- if and (ne $name "airlock.yaml") (trim $body) }}
   {{ $name }}: |
 {{ $body | indent 4 }}
 {{- end }}

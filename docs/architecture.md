@@ -20,12 +20,12 @@ airlock 是通用的 MCP 安全网关。它位于 AI Agent 与各类下游工具
 | 2 | Fail-Closed 审计 | audit | 每个调用一条事件；`audit.failure: block` 时写入失败即扣留结果 |
 | 3 | 粗粒度配额 | connector | 全局、租户、主体三个维度，在任何解析、策略和数据库操作之前拒绝超额请求 |
 | 4 | 计划装载 | approval | 把 `gateway.execute_plan` 还原为计划中的工具调用 |
-| 5 | 能力解析 | exports | 按调用者的租户和角色视图解析工具、资源、提示词；按 `paramLocks` 拒绝或覆写锁定参数后校验参数 Schema；`routeByArg` 工具解析目标 upstream、凭据和可信环境 |
+| 5 | 能力解析 | exports | 按调用者的角色视图解析工具、资源、提示词；按 `paramLocks` 校验并补齐锁定参数（不匹配即拒绝）后校验参数 Schema |
 | 6 | 工具配额 | connector | 按工具限流（需要先解析出绑定） |
 | 7 | 规范化 | canonicalizer | Shell、MySQL、K8s Manifest/Patch、PromQL/LogQL、Redis 命令和 K8s GVR 转为结构化事实；从资产库补全环境与等级 |
 | 8 | 策略决策 | policy | 先附上本会话近期调用摘要（`facts.history`，不含参数值），再做四层 OPA 单调合并；执行 Obligations（强制参数；与静态 `paramLocks` 冲突或未知必填义务均 Fail-Closed） |
 | 9 | 取证 | audit | 策略要求时，先把原始参数用 HPKE 封装写入取证库 |
-| 10 | 风险闸门 | approval | 写操作生成带 `plan_hash` 的计划（可附 Dry-Run 差异）；执行时校验哈希、会签、写意图审计、CAS 领取 |
+| 10 | 风险闸门 | approval | 写操作生成带 `plan_hash` 的计划（可附 Dry Run 差异）；执行时校验哈希、会签、写意图审计、CAS 领取 |
 | 11 | 出口治理 | egress | 结构化脱敏（含多文档 YAML）、DLP、会话假名化、控制符清洗、提示词注入检测（打标或按义务扣留）与信封、首尾预算截断，以及 `post_call` Hook；进度消息经同一套脱敏后才转发 |
 | 12 | 读调用合并 | connector | 相同主体、凭据、参数的只读调用共享一次下游请求；`cacheSeconds` 内复用结果 |
 | 13 | 执行控制 | connector | 超时、读重试、并发 |
@@ -44,7 +44,7 @@ airlock 是通用的 MCP 安全网关。它位于 AI Agent 与各类下游工具
 | broker/plans | 计划与 JIT 窗口领域模型：状态机规则（审批、驳回、破窗、领取、对账）与 `Store`/`GrantStore` 端口 |
 | broker/protocol | 多协议辅助端口与共享请求治理骨架：组合工具（`Composite`）、多协议主上下文、进度转发（`ProgressFrom`）、策略评估、凭据租约与审计脱敏辅助 |
 | controlplane/manage | 动态控制面编排：统一 `OverlayPipeline` 静态基线叠加、`Reconciler` 多副本防抖同步，以及上游/治理/角色/工具审核用例编排 |
-| exports | 工具、资源、提示词目录；租户视图；Schema 校验 |
+| exports | 工具、资源、提示词目录；角色视图；参数锁与 Schema 校验 |
 | ingress/httpserver | Gin 引擎、分层平面配置（`DataPlaneConfig`/`AdminPlaneConfig`/`ConsoleConfig`/`SharedInfraConfig`）、探针、主体认证、限流与 OAuth 2.1 公开端点 |
 | ingress/mcp | stdio / Streamable HTTP MCP 接入、按主体过滤列表、Composite 编排、Artifact 存储与 `ToolSearch` |
 | ingress/admin | 管理面与审批面 REST 路由（`/approvals`、`/grants`、`/exports`、`/access`、`/registry`、`/admin/*`、`/account`）及 `/events` SSE |
@@ -80,11 +80,9 @@ airlock 是通用的 MCP 安全网关。它位于 AI Agent 与各类下游工具
 
 静态 YAML 为不可变基础设施基线，`internal/controlplane/manage` 通过统一的 `OverlayProvider` 与 `OverlayPipeline` 按确定顺序叠加动态配置（`roles`、`upstreams`、`governance`），生成统一 `RevisionVector` 并驱动 `Reconciler` 多副本防抖同步。写入动态角色、动态上游或扩展配置（`llm/routes`、`a2a/agents`、`composites`）时若与静态基线同名，管理 API 直接返回 `409 Conflict` 拒绝静默覆盖。
 
-## 能力暴露：规则与工具审核
+## 能力暴露：工具目录与审核
 
-`exports.yaml` 中的 `rules` 按后端用通配符批量暴露下游工具，工具说明和 Schema 来自审批人批准过的下游描述。`storage.ReviewStore`（审批库中的 `airlock_tool_reviews` 表）记录每个描述及其 SHA-256 和审核状态（待审核、已批准、已拒绝、已被替代）；网关在运行配置发布、会话重连和收到工具列表变更通知时发现下游工具，空闲时不扫描。多副本在读取前领取序号，完整快照按已提交序号更新；批准时核对当前指纹。上游静默变更会等到下一次发现事件，新的或变化的描述进入待审核，从不自动批准（`memory` 开发模式除外）。`controlplane.Load` 不展开规则；网关在构建运行时前从已批准集合组装 `controlplane.ReviewedSet`（重新计算指纹，手改的记录被拒绝），再由 `controlplane.ExpandRules` 展开为普通工具，展开结果带固定指纹，并改为拒绝 Schema 之外的参数。没有批准记录的 upstream 不暴露任何工具，各目标批准版本不一致的路由工具暂不暴露。规则是暴露策略（配置，走 Git），审核记录是下游契约的信任状态（存审批库，可用快照在环境间迁移），两者独立变更、同时满足才暴露。合并顺序：显式 `tools:` 优先，其次按规则先后，`access: deny` 表示永不暴露，未命中任何规则的工具一律隐藏。连接器在启动时和每次调用前比对下游实际描述与固定指纹，不一致时暂停该 server（启动时也一样：网关照常启动，便于在控制台审核新版本），批准新版本并重载后恢复。审核结果变化时通过 Redis 通知各副本后台同步，15 秒的数据库修订号检查用于补足遗漏的通知。
-
-规则可以用 `routeByArg` 把一个暴露工具路由到多个 upstream（如多集群）。展开时要求同名工具在每个目标 upstream 上的锁定描述完全一致，并把路由参数作为必填枚举注入暴露的 Schema。调用时，能力解析阶段按参数值把绑定改写为目标 upstream 和目标凭据，并把目标环境记入 `facts.route`；策略输入的 `env` 优先采用它。`strip: true` 的路由参数在转发前去掉。
+控制面持久化业务配置（可通过 `seed.yaml` 首次导入，并在控制台「工具目录」批量或单条审核暴露，或由 `rules` 按后端用通配符批量暴露下游工具），工具说明和 Schema 来自审批人批准过的下游描述。`storage.ReviewStore`（审批库中的 `airlock_tool_reviews` 表）记录每个描述及其 SHA-256 和审核状态（待审核、已批准、已拒绝、已被替代）；网关在运行配置发布、会话重连和收到工具列表变更通知时发现下游工具，空闲时不扫描。多副本在读取前领取序号，完整快照按已提交序号更新；批准时核对当前指纹。上游静默变更会等到下一次发现事件，新的或变化的描述进入待审核，从不自动批准（`memory` 开发模式除外）。`controlplane.Load` 不展开规则；网关在构建运行时前从已批准集合组装 `controlplane.ReviewedSet`（重新计算指纹，手改的记录被拒绝），再由 `controlplane.ExpandRules` 展开为普通工具，展开结果带固定指纹，并改为拒绝 Schema 之外的参数。没有批准记录的 upstream 不暴露任何工具。暴露配置（工具/规则）是策略，审核记录是下游契约的信任状态（存审批库，可用快照在环境间迁移），两者独立变更、同时满足才暴露。合并顺序：显式 `tools:` 优先，其次按规则先后，`access: deny` 表示永不暴露，未命中任何规则或未显式暴露的工具一律隐藏。连接器在启动时和每次调用前比对下游实际描述与固定指纹，不一致时暂停该 server（启动时也一样：网关照常启动，便于在控制台审核新版本），批准新版本并重载后恢复。审核结果变化时通过 Redis 通知各副本后台同步，15 秒的数据库修订号检查用于补足遗漏的通知。
 
 ## 命名约定
 

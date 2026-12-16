@@ -1,11 +1,11 @@
 import {
+	type KeyboardEvent,
 	useCallback,
 	useEffect,
 	useId,
 	useLayoutEffect,
 	useRef,
 	useState,
-	type KeyboardEvent,
 } from "react";
 import { createPortal } from "react-dom";
 import { Icon, icons } from "./Icon.tsx";

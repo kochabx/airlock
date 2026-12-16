@@ -12,6 +12,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"strings"
+
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // Plan documents hold the arguments of pending writes and the results of
@@ -136,7 +138,7 @@ func (s *Sealer) Open(recordID, stored string) ([]byte, error) {
 func IsSealed(stored string) bool { return strings.HasPrefix(stored, sealPrefix) }
 
 // SealJSON marshals v as JSON and encrypts it bound to recordID.
-func SealJSON(s *Sealer, recordID string, v any) (string, error) {
+func SealJSON(s broker.Sealer, recordID string, v any) (string, error) {
 	plain, err := json.Marshal(v)
 	if err != nil {
 		return "", err
@@ -146,7 +148,7 @@ func SealJSON(s *Sealer, recordID string, v any) (string, error) {
 }
 
 // OpenJSON decrypts a stored payload bound to recordID and unmarshals it into out.
-func OpenJSON(s *Sealer, recordID, stored string, out any) error {
+func OpenJSON(s broker.Sealer, recordID, stored string, out any) error {
 	plain, err := s.Open(recordID, stored)
 	if err != nil {
 		return err

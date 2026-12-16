@@ -45,7 +45,7 @@ func TestJITWindowLifecycle(t *testing.T) {
 				Options: openOptions,
 			}
 			alice := broker.Principal{Subject: "alice", Roles: []string{"sre"}}
-			bob := broker.Principal{Subject: "bob", Roles: []string{"sre"}, StaffRoles: []string{iam.RoleApprover}}
+			bob := broker.Principal{Subject: "bob", Roles: []string{"sre"}, SystemRoles: []string{iam.RoleApprover}}
 			bot := broker.Principal{Subject: "sre-bot"}
 			request := broker.GrantRequest{Environment: "production", Scopes: map[string][]string{"namespace": {"orders"}}, TTLSeconds: 3600, Reason: "INC-42"}
 

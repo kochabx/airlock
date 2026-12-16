@@ -195,7 +195,7 @@ func TestReconcilerSharedEpochAndRevision(t *testing.T) {
 		}
 	}
 	waitForCluster(0)
-	if _, err := first.UpdateLimits(ctx, controlplane.Limits{PerPrincipal: 11}, "admin"); err != nil {
+	if _, err := first.govSvc.UpdateLimits(ctx, controlplane.Limits{PerPrincipal: 11}, "admin"); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := (adminAPI{first}).Sync(ctx, true); err != nil {

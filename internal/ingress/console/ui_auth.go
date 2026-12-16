@@ -296,7 +296,7 @@ func (a *UIAuth) me(c *gin.Context) {
 	out := gin.H{"username": u.Username, "subject": u.Username, "source": u.Source, "method": s.Method, "stage": s.Stage}
 	if s.Stage == stageActive {
 		out["roles"] = u.Roles
-		out["staffRoles"] = u.StaffRoles
+		out["systemRoles"] = u.SystemRoles
 	} else {
 		out["next"] = next(s, u)
 	}

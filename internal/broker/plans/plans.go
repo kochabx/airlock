@@ -58,7 +58,7 @@ func (c Clock) Now() time.Time {
 // Reviewer is an authenticated approver.
 type Reviewer struct {
 	Subject     string
-	StaffRoles  []string
+	SystemRoles  []string
 	AllowedEnvs []string
 }
 
@@ -211,11 +211,11 @@ func (p Plan) serviceRequest() bool {
 
 func (p Plan) reviewerRole(r Reviewer) bool {
 	return len(p.ApproverRoles) == 0 ||
-		slices.ContainsFunc(r.StaffRoles, func(role string) bool { return slices.Contains(p.ApproverRoles, role) })
+		slices.ContainsFunc(r.SystemRoles, func(role string) bool { return slices.Contains(p.ApproverRoles, role) })
 }
 
 func (p Plan) serviceReviewer(r Reviewer) bool {
-	return r.Subject != "" && r.Subject != p.Owner && slices.Contains(r.StaffRoles, iam.RoleApprover) && p.reviewerRole(r) &&
+	return r.Subject != "" && r.Subject != p.Owner && slices.Contains(r.SystemRoles, iam.RoleApprover) && p.reviewerRole(r) &&
 		(len(r.AllowedEnvs) == 0 || slices.ContainsFunc(r.AllowedEnvs, func(env string) bool {
 			return strings.EqualFold(env, p.Environment)
 		}))
@@ -232,7 +232,7 @@ func (p Plan) Reviewable(reviewer Reviewer) error {
 	if reviewer.Subject == p.Owner {
 		return ErrSelfReview
 	}
-	if !slices.Contains(reviewer.StaffRoles, iam.RoleApprover) || !p.reviewerRole(reviewer) ||
+	if !slices.Contains(reviewer.SystemRoles, iam.RoleApprover) || !p.reviewerRole(reviewer) ||
 		p.serviceRequest() && !p.serviceReviewer(reviewer) {
 		return ErrRole
 	}
@@ -241,7 +241,7 @@ func (p Plan) Reviewable(reviewer Reviewer) error {
 
 // BreakGlassable checks that reviewer may force-approve the plan.
 func (p Plan) BreakGlassable(reviewer Reviewer, reason string) error {
-	if p.serviceRequest() || !slices.Contains(reviewer.StaffRoles, iam.RoleBreakGlass) {
+	if p.serviceRequest() || !slices.Contains(reviewer.SystemRoles, iam.RoleBreakGlass) {
 		return ErrRole
 	}
 	if p.State != Planned || reviewer.Subject == "" || reason == "" {

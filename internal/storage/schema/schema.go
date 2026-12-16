@@ -19,34 +19,6 @@ func Migrate(ctx context.Context, db *sqldb.DB) error {
 
 var migrations = []sqldb.Migration{
 	{Version: 1, Statements: v1, Postgres: v1Postgres},
-	{Version: 2, Statements: []string{
-		`CREATE TABLE airlock_roles (
-			name TEXT PRIMARY KEY,
-			description TEXT NOT NULL,
-			enabled BIGINT NOT NULL,
-			permissions_json TEXT NOT NULL,
-			version BIGINT NOT NULL,
-			created_by TEXT NOT NULL,
-			updated_by TEXT NOT NULL,
-			created_unix BIGINT NOT NULL,
-			updated_unix BIGINT NOT NULL
-		)`,
-		`INSERT INTO airlock_revisions (name, revision) VALUES ('roles', 1)`,
-	}},
-	{Version: 3, Statements: []string{
-		`CREATE TABLE airlock_iam_changes (
-			id TEXT PRIMARY KEY,
-			action TEXT NOT NULL,
-			target TEXT NOT NULL,
-			actor TEXT NOT NULL,
-			payload_hash TEXT NOT NULL,
-			summary TEXT NOT NULL,
-			expires_unix BIGINT NOT NULL,
-			consumed_unix BIGINT NOT NULL DEFAULT 0,
-			created_unix BIGINT NOT NULL
-		)`,
-		`CREATE INDEX airlock_iam_changes_expires ON airlock_iam_changes (expires_unix)`,
-	}},
 }
 
 // v1Postgres gives airlock_audit a primary key, which PostgreSQL logical
@@ -76,6 +48,7 @@ var v1 = []string{
 	`CREATE INDEX airlock_plans_state_owner ON airlock_plans (state, owner, created_unix)`,
 	`CREATE INDEX airlock_plans_state_expires ON airlock_plans (state, expires_unix)`,
 	`CREATE INDEX airlock_plans_created ON airlock_plans (created_unix)`,
+	`CREATE INDEX airlock_plans_owner_created ON airlock_plans (owner, created_unix)`,
 
 	`CREATE TABLE airlock_grants (
 		id TEXT PRIMARY KEY,
@@ -131,6 +104,7 @@ var v1 = []string{
 		created_unix BIGINT NOT NULL
 	)`,
 	`CREATE INDEX airlock_api_tokens_owner ON airlock_api_tokens (owner, created_unix)`,
+	`CREATE INDEX airlock_api_tokens_created ON airlock_api_tokens (created_unix)`,
 	// First-run setup: row 1 records the administrator once created (its
 	// primary key makes setup succeed once across racing replicas); the
 	// pending one-time setup token is shared by replicas as a hash.
@@ -289,6 +263,53 @@ var v1 = []string{
 		updated_unix BIGINT NOT NULL
 	)`,
 	`INSERT INTO airlock_revisions (name, revision) VALUES ('governance', 1)`,
+
+	`CREATE TABLE airlock_roles (
+		name TEXT PRIMARY KEY,
+		description TEXT NOT NULL,
+		enabled BIGINT NOT NULL,
+		permissions_json TEXT NOT NULL,
+		version BIGINT NOT NULL,
+		created_by TEXT NOT NULL,
+		updated_by TEXT NOT NULL,
+		created_unix BIGINT NOT NULL,
+		updated_unix BIGINT NOT NULL
+	)`,
+	`INSERT INTO airlock_revisions (name, revision) VALUES ('roles', 1)`,
+
+	`CREATE TABLE airlock_iam_changes (
+		id TEXT PRIMARY KEY,
+		action TEXT NOT NULL,
+		target TEXT NOT NULL,
+		actor TEXT NOT NULL,
+		payload_hash TEXT NOT NULL,
+		summary TEXT NOT NULL,
+		expires_unix BIGINT NOT NULL,
+		consumed_unix BIGINT NOT NULL DEFAULT 0,
+		created_unix BIGINT NOT NULL
+	)`,
+	`CREATE INDEX airlock_iam_changes_expires ON airlock_iam_changes (expires_unix)`,
+
+	`CREATE TABLE airlock_exports (
+		kind TEXT NOT NULL CHECK (kind IN ('tool', 'rule', 'resource', 'prompt')),
+		id TEXT NOT NULL,
+		priority BIGINT NOT NULL DEFAULT 0,
+		enabled BIGINT NOT NULL DEFAULT 1,
+		spec_sealed TEXT NOT NULL,
+		version BIGINT NOT NULL,
+		created_by TEXT NOT NULL,
+		updated_by TEXT NOT NULL,
+		created_unix BIGINT NOT NULL,
+		updated_unix BIGINT NOT NULL,
+		PRIMARY KEY (kind, id)
+	)`,
+	`CREATE INDEX airlock_exports_kind_priority ON airlock_exports (kind, priority, id)`,
+	`CREATE TABLE airlock_meta (
+		key TEXT PRIMARY KEY,
+		value TEXT NOT NULL,
+		updated_unix BIGINT NOT NULL
+	)`,
+	`INSERT INTO airlock_revisions (name, revision) VALUES ('exports', 1)`,
 }
 
 // ReadRevision returns the monotonic revision counter for a named module.

@@ -112,9 +112,6 @@ func checkRules(cfg *Config) error {
 				return fmt.Errorf("rule %d references unknown upstream %q", i+1, server)
 			}
 		}
-		if err := rule.checkRoute(); err != nil {
-			return fmt.Errorf("rule %d: %w", i+1, err)
-		}
 		// A malformed glob would silently match nothing.
 		for _, pattern := range slices.Concat(rule.Match, rule.Exclude) {
 			if _, err := path.Match(pattern, ""); err != nil {
@@ -523,8 +520,8 @@ func ValidateDynamicUpstream(cfg Config, name string, u *Upstream, rules []Rule)
 		if err := dynamicValidator.Struct(r); err != nil {
 			return fmt.Errorf("rule %d: %w", i+1, err)
 		}
-		if r.RouteByArg != nil || r.Upstream != name {
-			return fmt.Errorf("rule %d must target upstream %q without routeByArg", i+1, name)
+		if r.Upstream != name {
+			return fmt.Errorf("rule %d must target upstream %q", i+1, name)
 		}
 		if r.Access == string(broker.AccessWrite) && strings.TrimSpace(r.Impact) == "" {
 			return fmt.Errorf("rule %d: write access requires impact", i+1)

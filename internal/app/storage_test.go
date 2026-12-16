@@ -44,7 +44,7 @@ func TestLocalStorageSurvivesRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := b.Accounts.Create(t.Context(), "alice", accounts.Profile{StaffRoles: []string{"admin"}}); err != nil {
+	if _, _, err := b.Accounts.Create(t.Context(), "alice", accounts.Profile{SystemRoles: []string{"admin"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := b.Audit.Write(t.Context(), audit.Event{TraceID: "t1", Tool: "k8s.scale", Result: "success"}); err != nil {

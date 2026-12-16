@@ -100,10 +100,10 @@ type RateLimits struct {
 // the burst allow a few seconds' worth.
 func (l RateLimits) WithDefaults() RateLimits {
 	if l.Review <= 0 {
-		l.Review = 10
+		l.Review = 100
 	}
 	if l.Admin <= 0 {
-		l.Admin = 5
+		l.Admin = 100
 	}
 	return l
 }

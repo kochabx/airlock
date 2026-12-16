@@ -1,10 +1,10 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { createQueryClient } from "../lib/query.ts";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FeedbackProvider } from "../components/feedback.tsx";
 import { clearCache } from "../lib/api.ts";
+import { createQueryClient } from "../lib/query.ts";
 import { SessionProvider, useSession } from "../lib/session.tsx";
 import { Users } from "./Users.tsx";
 
@@ -39,7 +39,7 @@ describe("Users", () => {
 						subject: "admin1",
 						source: "local",
 						stage: "active",
-						staffRoles: ["admin"],
+						systemRoles: ["admin"],
 					}),
 				);
 			}
@@ -51,7 +51,7 @@ describe("Users", () => {
 								username: "alice",
 								source: "local",
 								kind: "user",
-								staffRoles: ["approver"],
+								systemRoles: ["approver"],
 							},
 							{
 								username: "ci-bot",
@@ -73,7 +73,7 @@ describe("Users", () => {
 						environments: ["prod"],
 						scopes: { namespace: ["default"] },
 						roleScopes: { readonly: ["namespace"] },
-						staffRoles: ["approver", "admin"],
+						systemRoles: ["approver", "admin"],
 					}),
 				);
 			}
@@ -83,13 +83,13 @@ describe("Users", () => {
 
 		render(
 			<QueryClientProvider client={createQueryClient()}>
-			<SessionProvider>
-				<ActiveGate>
-					<FeedbackProvider>
-						<Users />
-					</FeedbackProvider>
-				</ActiveGate>
-			</SessionProvider>
+				<SessionProvider>
+					<ActiveGate>
+						<FeedbackProvider>
+							<Users />
+						</FeedbackProvider>
+					</ActiveGate>
+				</SessionProvider>
 			</QueryClientProvider>,
 		);
 

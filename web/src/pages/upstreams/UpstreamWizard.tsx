@@ -1,14 +1,8 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { SegmentedSwitch } from "../../components/SegmentedSwitch.tsx";
+import { type FormEvent, useRef, useState } from "react";
 import { useFeedback } from "../../components/feedback.tsx";
+import { SegmentedSwitch } from "../../components/SegmentedSwitch.tsx";
 import { Badge, Modal, Select } from "../../components/ui.tsx";
-import { API, get } from "../../lib/api.ts";
-import type {
-	DynamicUpstream,
-	RegistryView,
-	UpstreamCapabilities,
-	UpstreamRule,
-} from "../../lib/types.ts";
+import type { DynamicUpstream, UpstreamCapabilities } from "../../lib/types.ts";
 import {
 	buildUpstreamConfig,
 	createUpstream,
@@ -17,21 +11,20 @@ import {
 	formatKVLines,
 	parseKVLines,
 	transportOptions,
-	updateUpstream,
 	type UpstreamDraft,
+	updateUpstream,
 } from "../../lib/upstreams.ts";
 import { StepAuth } from "./StepAuth.tsx";
-import { StepRules } from "./StepRules.tsx";
 import { StepTransportHTTP } from "./StepTransportHTTP.tsx";
 import { StepTransportOpenAPI } from "./StepTransportOpenAPI.tsx";
 import { StepTransportStdio } from "./StepTransportStdio.tsx";
 import {
+	type EnvRow,
 	initHttpAuth,
 	initSecretEnvRows,
 	nextRowKey,
-	validateWizardDraft,
-	type EnvRow,
 	type SecretEnvRow,
+	validateWizardDraft,
 	type WizardTab,
 } from "./wizardSchema.ts";
 
@@ -94,71 +87,13 @@ function UpstreamForm({
 	const [operationKeys, setOperationKeys] = useState(() =>
 		draft.openapiOperations.map(() => nextRowKey()),
 	);
-	const [ruleKeys, setRuleKeys] = useState<string[]>(() =>
-		draft.rules.map(() => nextRowKey()),
-	);
 	const [busy, setBusy] = useState(false);
 	const submitting = useRef(false);
 	const [readingSpec, setReadingSpec] = useState(false);
 	const [tab, setTab] = useState<WizardTab>("basic");
-	const [upstreamTools, setUpstreamTools] = useState<string[]>([]);
-
-	useEffect(() => {
-		if (!editing) {
-			setUpstreamTools([]);
-			return;
-		}
-		const ac = new AbortController();
-		void get<RegistryView>(API.registry, { signal: ac.signal })
-			.then((view) => {
-				const prefix = `${editing.name}.`;
-				const names = [
-					...new Set(
-						(view.tools ?? [])
-							.filter((t) => t.upstream === editing.name)
-							.map((t) =>
-								t.name.startsWith(prefix)
-									? t.name.slice(prefix.length)
-									: t.name,
-							),
-					),
-				].sort();
-				setUpstreamTools(names);
-			})
-			.catch(() => {});
-		return () => ac.abort();
-	}, [editing]);
 
 	const set = <K extends keyof UpstreamDraft>(k: K, v: UpstreamDraft[K]) =>
 		setDraft((d) => ({ ...d, [k]: v }));
-
-	const addRule = () => {
-		setRuleKeys((prev) => [...prev, nextRowKey()]);
-		set("rules", [
-			...draft.rules,
-			{
-				name: `${draft.name || "upstream"}-rule-${draft.rules.length + 1}`,
-				upstream: draft.name,
-				match: ["*"],
-				access: "read",
-				approval: false,
-			},
-		]);
-	};
-
-	const updateRule = (idx: number, patch: Partial<UpstreamRule>) =>
-		set(
-			"rules",
-			draft.rules.map((r, i) => (i === idx ? { ...r, ...patch } : r)),
-		);
-
-	const removeRule = (idx: number) => {
-		setRuleKeys((prev) => prev.filter((_, i) => i !== idx));
-		set(
-			"rules",
-			draft.rules.filter((_, i) => i !== idx),
-		);
-	};
 
 	const handleSubmit = (e: FormEvent) => {
 		e.preventDefault();
@@ -306,7 +241,9 @@ function UpstreamForm({
 						"安装",
 					);
 					if (saved && saved !== true) {
-						notify(`已安装上游 ${saved.name}，后台同步中`);
+						notify(
+							`已安装上游 ${saved.name}，后台同步中；同步完成后请前往「工具目录」审核暴露工具`,
+						);
 					}
 				}
 				if (saved && saved !== true) {
@@ -337,7 +274,6 @@ function UpstreamForm({
 							options={[
 								{ value: "basic", label: "基础配置" },
 								{ value: "auth", label: "鉴权凭据" },
-								{ value: "rules", label: `暴露规则 (${draft.rules.length})` },
 							]}
 						/>
 						{draft.transport === "stdio" &&
@@ -349,6 +285,21 @@ function UpstreamForm({
 
 					{tab === "basic" && (
 						<div className="form-stack">
+							{editing && draft.rules.length > 0 && (
+								<div className="inline-row">
+									<span className="dim">
+										该上游包含 {draft.rules.length}{" "}
+										条旧版暴露规则（建议迁移至「工具目录」统一管理）
+									</span>
+									<button
+										type="button"
+										className="ghost small"
+										onClick={() => set("rules", [])}
+									>
+										清除旧规则
+									</button>
+								</div>
+							)}
 							<div className="form-grid">
 								<label className="field">
 									上游名称
@@ -420,17 +371,6 @@ function UpstreamForm({
 							setHttpSecretValue={setHttpSecretValue}
 							httpExternalRef={httpExternalRef}
 							setHttpExternalRef={setHttpExternalRef}
-						/>
-					)}
-
-					{tab === "rules" && (
-						<StepRules
-							rules={draft.rules}
-							ruleKeys={ruleKeys}
-							upstreamTools={upstreamTools}
-							addRule={addRule}
-							updateRule={updateRule}
-							removeRule={removeRule}
 						/>
 					)}
 				</div>

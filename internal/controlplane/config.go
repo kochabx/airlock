@@ -273,7 +273,7 @@ type ConsoleSSO struct {
 
 // GroupGrant is what membership of one IdP group grants.
 type GroupGrant struct {
-	StaffRoles   []string `json:"staffRoles" validate:"dive,required"`
+	SystemRoles   []string `json:"systemRoles" validate:"dive,required"`
 	Roles        []string `json:"roles" validate:"dive,required"`
 	Tenant       string   `json:"tenant"`
 	Environments []string `json:"environments" validate:"dive,required"`
@@ -593,9 +593,8 @@ type ToolSpec struct {
 	// the default, leaves resource limits to the downstream credential.
 	Scope string `json:"scope" validate:"omitempty,max=64"`
 	// ScopeArg is the tool argument holding the scope target (defaults to Scope).
-	ScopeArg    string   `json:"scopeArg" validate:"omitempty,max=64"`
-	Tenants     []string `json:"tenants"`
-	Timeout     int      `json:"timeoutSeconds" validate:"min=0,max=300"`
+	ScopeArg    string `json:"scopeArg" validate:"omitempty,max=64"`
+	Timeout     int    `json:"timeoutSeconds" validate:"min=0,max=300"`
 	Retries     int      `json:"retries" validate:"min=0,max=3"`
 	Concurrency int      `json:"concurrency" validate:"min=0,max=128"`
 	Rate        int      `json:"ratePerSecond" validate:"min=0,max=1000"`
@@ -617,11 +616,9 @@ type ToolSpec struct {
 	DryRunArgs map[string]any `json:"dryRunArgs"`
 	StatusTool string         `json:"statusTool"`
 	// ParamLocks pin argument values: the exposed schema marks them const,
-	// and calls that pass another value are rejected (paramLockMode reject,
-	// the default) or overwritten (override) before canonicalization and
-	// policy see them.
-	ParamLocks    map[string]any `json:"paramLocks"`
-	ParamLockMode string         `json:"paramLockMode" validate:"omitempty,oneof=reject override"`
+	// and calls that pass another value are rejected before canonicalization
+	// and policy see them.
+	ParamLocks map[string]any `json:"paramLocks"`
 }
 
 // Tool exposes one downstream tool under a chosen name.
@@ -635,8 +632,6 @@ type Tool struct {
 	SchemaSHA256 string         `json:"schemaSha256" validate:"omitempty,len=64,hexadecimal"`
 	InputSchema  map[string]any `json:"inputSchema" validate:"required"`
 	ToolSpec
-	// Route is set on tools expanded from a rule with routeByArg.
-	Route *RouteByArg `json:"-"`
 }
 
 // Canonical says how a tool argument is parsed into policy facts.
@@ -669,14 +664,12 @@ type Resource struct {
 	URITemplate string   `json:"uriTemplate" validate:"required"`
 	Allow       []string `json:"allow" validate:"required,min=1"`
 	MaxBytes    int      `json:"maxBytes" validate:"min=0,max=1048576"`
-	Tenants     []string `json:"tenants"`
 }
 
 // Prompt exposes one downstream MCP prompt.
 type Prompt struct {
-	Name        string   `json:"name" validate:"required"`
-	Description string   `json:"description" validate:"required"`
-	Upstream    string   `json:"upstream" validate:"required"`
-	Prompt      string   `json:"prompt" validate:"required"`
-	Tenants     []string `json:"tenants"`
+	Name        string `json:"name" validate:"required"`
+	Description string `json:"description" validate:"required"`
+	Upstream    string `json:"upstream" validate:"required"`
+	Prompt      string `json:"prompt" validate:"required"`
 }

@@ -86,10 +86,17 @@ type StreamScrubber interface {
 	Flush() (emit string, redacted int, injection []string, blocked bool)
 }
 
+// TextScrubber is a reusable per-request or per-stream text scrubber that
+// fetches any session state (such as pseudonymization salt) once.
+type TextScrubber interface {
+	Scrub(text string) TextScrubResult
+}
+
 // ContentScrubber applies egress DLP, pseudonymization and prompt-injection
 // detection to arbitrary text and streaming outputs.
 type ContentScrubber interface {
 	ScrubText(ctx context.Context, opts TextScrubOptions, text string) (TextScrubResult, error)
+	NewTextScrubber(ctx context.Context, opts TextScrubOptions) (TextScrubber, error)
 	NewStreamScrubber(ctx context.Context, opts TextScrubOptions) (StreamScrubber, error)
 }
 

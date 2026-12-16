@@ -78,12 +78,11 @@ func (r *Router) VisibleModels(p broker.Principal) []string {
 	var models []string
 	for name, route := range r.routes {
 		meta := broker.BindingMeta{
-			Kind:    broker.KindLLM,
-			Name:    name,
-			Roles:   route.Roles,
-			Tenants: route.Tenants,
+			Kind:  broker.KindLLM,
+			Name:  name,
+			Roles: route.Roles,
 		}
-		if broker.Visible(meta, p) {
+		if broker.Visible(meta, p) && (len(route.Tenants) == 0 || slices.Contains(route.Tenants, p.Tenant)) {
 			models = append(models, name)
 		}
 	}
@@ -99,12 +98,11 @@ func (r *Router) Candidates(modelAlias string, p broker.Principal) ([]TargetConf
 		return nil, RouteConfig{}, false
 	}
 	meta := broker.BindingMeta{
-		Kind:    broker.KindLLM,
-		Name:    modelAlias,
-		Roles:   route.Roles,
-		Tenants: route.Tenants,
+		Kind:  broker.KindLLM,
+		Name:  modelAlias,
+		Roles: route.Roles,
 	}
-	if !broker.Visible(meta, p) {
+	if !broker.Visible(meta, p) || (len(route.Tenants) > 0 && !slices.Contains(route.Tenants, p.Tenant)) {
 		return nil, RouteConfig{}, false
 	}
 	ordered := slices.Clone(route.Targets)
