@@ -203,7 +203,7 @@ storage:
 - JSONL 默认写入配置目录下的 `audit.jsonl`，可启用 `audit.stderr`。事件记录参数数量和状态，不记原始参数和结果。默认写入失败即扣留结果；`audit.failure: warn` 改为放行并告警。
 - `audit.hashChain` 防篡改链；`forensicsFile` + `forensicsPublicKeyFile` 用 HPKE（ML-KEM-768 + X25519）加密取证，网关只持公钥；ClickHouse、Syslog 外送；`logFile` 让日志同时写 stderr 和文件；`audit.flightRecorder` 在慢调用或异常结束时落盘运行轨迹。
 - 日志只写 stderr：终端上默认彩色文本（`NO_COLOR` 去色），非终端自动 JSON；`--log-format=auto|text|json` 或 `AIRLOCK_LOG_FORMAT` 强制格式，`logFile` 始终 JSON。
-- `telemetry: true` 启用 OTLP HTTP 指标和追踪（按 OpenTelemetry 环境变量配置）。`metrics: {listen, token}` 在独立端口提供 Prometheus `/metrics`。
+- `telemetry` 默认 `false`（关闭）；设为 `true` 且同时配置了 `OTEL_EXPORTER_OTLP_ENDPOINT`（或 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`）时才会启用 OTLP HTTP 指标和追踪推送，避免未配置 Collector 时向 `localhost:4318` 报错。`metrics: {listen, token}` 在独立端口提供 Prometheus `/metrics`。
 - 用 `GOEXPERIMENT=runtimesecret` 构建时，凭据签发在 `runtime/secret.Do` 中执行，返回后擦除用过的栈和寄存器。
 
 ## 共享状态

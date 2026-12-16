@@ -119,3 +119,20 @@ func TestAlertRulesParseAndMatchMetrics(t *testing.T) {
 		}
 	}
 }
+
+func TestStartTelemetryOTLPNoEndpointIsNoop(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "")
+
+	shutdown, handler, err := StartTelemetry(t.Context(), TelemetryOptions{OTLP: true})
+	if err != nil {
+		t.Fatalf("StartTelemetry: %v", err)
+	}
+	if handler != nil {
+		t.Fatalf("expected nil handler when Prometheus is disabled, got %v", handler)
+	}
+	if err := shutdown(t.Context()); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+}

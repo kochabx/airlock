@@ -135,22 +135,13 @@ const navGroups: {
 const navPrefetch: Partial<Record<Tab, [readonly unknown[], string][]>> = {
 	approvals: [[queryKeys.approvals, API.recentApprovals]],
 	status: [[queryKeys.status, API.status]],
-	audit: [[queryKeys.audit, API.auditRecent]],
-	governance: [
-		[queryKeys.governance, API.governanceEgress],
-		[queryKeys.governance, API.governanceLimits],
-	],
 	registry: [[queryKeys.registry, API.registry]],
 	roles: [[queryKeys.roles, API.roles]],
-	users: [[queryKeys.users, API.users]],
 };
 
-function prefetchTab(tab: Tab, isAdmin: boolean) {
+function prefetchTab(tab: Tab) {
 	preloadTab(tab);
 	for (const [key, path] of navPrefetch[tab] ?? []) prefetch(key, path);
-	if (tab === "config" && isAdmin) {
-		prefetch([...queryKeys.upstreams, isAdmin], API.upstreams);
-	}
 }
 
 export function App() {
@@ -200,8 +191,7 @@ function Console() {
 			? "status"
 			: "registry";
 	const tab: Tab = hashTab && allowed(hashTab) ? hashTab : fallback;
-	const isAdmin = hasRole("admin");
-	useEffect(() => prefetchTab(tab, isAdmin), [tab, isAdmin]);
+	useEffect(() => prefetchTab(tab), [tab]);
 	useEffect(() => {
 		if (hashTab !== tab) void navigateTo(`/${tab}`, { replace: true });
 	}, [hashTab, tab, navigateTo]);
@@ -338,8 +328,8 @@ function Console() {
 										type="button"
 										className={item.tab === navTab ? "active" : ""}
 										aria-current={item.tab === navTab ? "page" : undefined}
-										onMouseEnter={() => prefetchTab(item.tab, hasRole("admin"))}
-										onFocus={() => prefetchTab(item.tab, hasRole("admin"))}
+										onMouseEnter={() => prefetchTab(item.tab)}
+										onFocus={() => prefetchTab(item.tab)}
 										onClick={() => go(landing(item.tab))}
 									>
 										<svg viewBox="0 0 24 24" aria-hidden="true">

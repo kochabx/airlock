@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
@@ -34,7 +35,10 @@ type TelemetryOptions struct {
 // else in the process leaks into it.
 func StartTelemetry(ctx context.Context, opts TelemetryOptions) (func(context.Context) error, http.Handler, error) {
 	noop := func(context.Context) error { return nil }
-	if !opts.OTLP && !opts.Prometheus {
+	baseOTLP := os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != ""
+	otlpTraces := opts.OTLP && (baseOTLP || os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") != "")
+	otlpMetrics := opts.OTLP && (baseOTLP || os.Getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT") != "")
+	if !otlpTraces && !otlpMetrics && !opts.Prometheus {
 		return noop, nil, nil
 	}
 	res := resource.NewSchemaless(attribute.String("service.name", "airlock"))
@@ -50,29 +54,35 @@ func StartTelemetry(ctx context.Context, opts TelemetryOptions) (func(context.Co
 		readers = append(readers, sdkmetric.WithReader(exporter))
 		handler = promhttp.HandlerFor(registry, promhttp.HandlerOpts{})
 	}
-	if opts.OTLP {
+	if otlpTraces {
 		spans, err := otlptracehttp.New(ctx)
 		if err != nil {
-			return nil, nil, err
-		}
-		metrics, err := otlpmetrichttp.New(ctx)
-		if err != nil {
-			_ = spans.Shutdown(ctx)
 			return nil, nil, err
 		}
 		tracing := sdktrace.NewTracerProvider(sdktrace.WithBatcher(spans), sdktrace.WithResource(res))
 		otel.SetTracerProvider(tracing)
 		shutdowns = append(shutdowns, tracing.Shutdown)
+	}
+	if otlpMetrics {
+		metrics, err := otlpmetrichttp.New(ctx)
+		if err != nil {
+			for _, f := range shutdowns {
+				_ = f(ctx)
+			}
+			return nil, nil, err
+		}
 		readers = append(readers, sdkmetric.WithReader(sdkmetric.NewPeriodicReader(metrics)))
 	}
-	measuring := sdkmetric.NewMeterProvider(append(readers, sdkmetric.WithResource(res))...)
-	otel.SetMeterProvider(measuring)
-	// Zero-initialize unlabeled security counters so Prometheus increase()
-	// alerts do not miss the first event after process startup.
-	initSecurity := newSecurityMetrics(measuring.Meter("airlock"))
-	initSecurity.breakGlass.Add(ctx, 0)
-	initSecurity.writeFailures.Add(ctx, 0)
-	shutdowns = append(shutdowns, measuring.Shutdown)
+	if len(readers) > 0 {
+		measuring := sdkmetric.NewMeterProvider(append(readers, sdkmetric.WithResource(res))...)
+		otel.SetMeterProvider(measuring)
+		// Zero-initialize unlabeled security counters so Prometheus increase()
+		// alerts do not miss the first event after process startup.
+		initSecurity := newSecurityMetrics(measuring.Meter("airlock"))
+		initSecurity.breakGlass.Add(ctx, 0)
+		initSecurity.writeFailures.Add(ctx, 0)
+		shutdowns = append(shutdowns, measuring.Shutdown)
+	}
 	return func(ctx context.Context) error {
 		var errs []error
 		for _, f := range shutdowns {

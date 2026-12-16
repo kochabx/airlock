@@ -192,4 +192,72 @@ describe("App RBAC", () => {
 		resolveCapabilities(jsonResponse({ enabled: true }));
 		expect(await screen.findByDisplayValue("mongo")).toBeTruthy();
 	});
+
+	it("renders upstreams and 安装上游 on first open after hovering 上游配置", async () => {
+		window.location.hash = "#status";
+		const fetchMock = vi.fn().mockImplementation((url: string) => {
+			if (url === "/ui/auth/me") {
+				return Promise.resolve(
+					jsonResponse({
+						username: "admin1",
+						subject: "admin1",
+						source: "local",
+						stage: "active",
+						systemRoles: ["admin"],
+					}),
+				);
+			}
+			if (url === "/admin/status") {
+				return Promise.resolve(
+					jsonResponse({
+						configVersion: "v1",
+						policyVersion: "p1",
+						upstreams: [],
+					}),
+				);
+			}
+			if (url === "/admin/snapshot") {
+				return Promise.resolve(
+					jsonResponse({
+						upstreams: [
+							{
+								name: "grafana",
+								source: "yaml",
+								transport: "http",
+								endpoint: "https://mcp.example/grafana",
+							},
+						],
+						exports: [],
+						plugins: [],
+					}),
+				);
+			}
+			if (url === "/admin/upstreams") {
+				return Promise.resolve(jsonResponse({ upstreams: [] }));
+			}
+			return Promise.resolve(jsonResponse({}, 200));
+		});
+		vi.stubGlobal("fetch", fetchMock);
+
+		render(
+			<QueryClientProvider client={createQueryClient()}>
+				<HashRouter>
+					<FeedbackProvider>
+						<SessionProvider>
+							<App />
+						</SessionProvider>
+					</FeedbackProvider>
+				</HashRouter>
+			</QueryClientProvider>,
+		);
+
+		const navBtn = await screen.findByRole("button", { name: "上游配置" });
+		fireEvent.mouseEnter(navBtn);
+		fireEvent.focus(navBtn);
+		fireEvent.click(navBtn);
+		fireEvent(window, new PopStateEvent("popstate"));
+
+		expect(await screen.findByText("grafana")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "安装上游" })).toBeTruthy();
+	});
 });
