@@ -532,28 +532,6 @@ func TestHostBundle(t *testing.T) {
 	}
 }
 
-func TestDevSettings(t *testing.T) {
-	for name, c := range map[string]struct {
-		extra string
-		ok    bool
-	}{
-		"loopback":            {sqliteStore + "listen: 127.0.0.1:8080\ndev: {autoApproveRead: true}\n", true},
-		"localhost admin":     {sqliteStore + "listen: 127.0.0.1:8080\nadminListen: localhost:8081\ndev: {autoApproveRead: false}\n", true},
-		"public listen":       {sqliteStore + "listen: 0.0.0.0:8080\ndev: {autoApproveRead: true}\n", false},
-		"public admin listen": {sqliteStore + "listen: 127.0.0.1:8080\nadminListen: 10.0.0.1:8081\ndev: {autoApproveRead: false}\n", false},
-		"shared storage":      {"storage: {postgres: {dsn: '${PG_DSN}'}, redis: {address: 'redis:6379'}}\ndev: {autoApproveRead: false}\n", false},
-	} {
-		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
-		_, err := Load(filepath.Join(dir, "airlock.yaml"))
-		if (err == nil) != c.ok {
-			t.Errorf("%s: err = %v", name, err)
-		}
-		if !c.ok && err != nil && !strings.Contains(err.Error(), "dev") {
-			t.Errorf("%s: unrelated error %v", name, err)
-		}
-	}
-}
-
 func TestOpenAPIUpstreamSettings(t *testing.T) {
 	api := func(extra, ops string) string {
 		return "upstreams:\n  Api:\n    transport: openapi\n    endpoint: https://api.example/v1\n" + extra +

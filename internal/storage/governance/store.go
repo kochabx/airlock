@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/storage/schema"
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
@@ -22,6 +22,8 @@ type Store struct {
 	db  *sqldb.DB
 	Now func() time.Time
 }
+
+var _ controlplane.GovernanceStore = (*Store)(nil)
 
 // Open migrates the database and returns a governance store.
 func Open(ctx context.Context, db *sqldb.DB) (*Store, error) {
@@ -46,22 +48,18 @@ func (s *Store) Revision(ctx context.Context) (string, error) {
 }
 
 // Resource identifies a versioned governance table.
-type Resource string
+type Resource = controlplane.GovernanceResource
 
 const (
-	Settings   Resource = "airlock_settings"
-	Assets     Resource = "airlock_assets"
-	LLMRoutes  Resource = "airlock_llm_routes"
-	A2AAgents  Resource = "airlock_a2a_agents"
-	Composites Resource = "airlock_composites"
-	Policies   Resource = "airlock_custom_policies"
+	Settings   Resource = controlplane.ResourceSettings
+	Assets     Resource = controlplane.ResourceAssets
+	LLMRoutes  Resource = controlplane.ResourceLLMRoutes
+	A2AAgents  Resource = controlplane.ResourceA2AAgents
+	Composites Resource = controlplane.ResourceComposites
+	Policies   Resource = controlplane.ResourcePolicies
 )
 
-type rowQuerier interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}
-
-func (s *Store) version(ctx context.Context, db rowQuerier, resource Resource, name string) (int64, error) {
+func (s *Store) version(ctx context.Context, db sqldb.Queryer, resource Resource, name string) (int64, error) {
 	var idCol string
 	switch resource {
 	case Settings:
@@ -95,38 +93,33 @@ func (s *Store) Version(ctx context.Context, resource Resource, name string) (in
 func (s *Store) mutate(ctx context.Context, resource Resource, name string, expected int64, deleting bool, write func(context.Context, *sql.Tx, int64) error) (int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback() }()
 	var next int64
-	if err := tx.QueryRowContext(ctx, `
-		UPDATE airlock_revisions SET revision = revision + 1
-		WHERE name = 'governance' RETURNING revision`).Scan(&next); err != nil {
-		return 0, err
-	}
-	current, err := s.version(ctx, tx, resource, name)
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		next, err = schema.BumpRevisionReturningTx(ctx, tx, s.db, "governance")
+		if err != nil {
+			return err
+		}
+		current, err := s.version(ctx, tx, resource, name)
+		if err != nil {
+			return err
+		}
+		if current != expected {
+			return controlplane.ErrGovernanceConflict
+		}
+		if deleting && current == 0 {
+			return controlplane.ErrGovernanceNotFound
+		}
+		return write(ctx, tx, next)
+	})
 	if err != nil {
-		return 0, err
-	}
-	if current != expected {
-		return 0, broker.ErrGovernanceConflict
-	}
-	if deleting && current == 0 {
-		return 0, broker.ErrGovernanceNotFound
-	}
-	if err := write(ctx, tx, next); err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
 	return next, nil
 }
 
 // GetSetting returns a singleton governance setting by key.
-func (s *Store) GetSetting(ctx context.Context, key string) (broker.GovernanceSetting, error) {
+func (s *Store) GetSetting(ctx context.Context, key string) (controlplane.GovernanceSetting, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	var (
@@ -139,12 +132,12 @@ func (s *Store) GetSetting(ctx context.Context, key string) (broker.GovernanceSe
 		SELECT value_json, version, updated_by, updated_unix
 		FROM airlock_settings WHERE key = $1`), key).Scan(&val, &version, &by, &ts)
 	if errors.Is(err, sql.ErrNoRows) {
-		return broker.GovernanceSetting{}, broker.ErrGovernanceNotFound
+		return controlplane.GovernanceSetting{}, controlplane.ErrGovernanceNotFound
 	}
 	if err != nil {
-		return broker.GovernanceSetting{}, err
+		return controlplane.GovernanceSetting{}, err
 	}
-	return broker.GovernanceSetting{
+	return controlplane.GovernanceSetting{
 		Key:       key,
 		Value:     jsontext.Value(val),
 		Version:   version,
@@ -154,7 +147,7 @@ func (s *Store) GetSetting(ctx context.Context, key string) (broker.GovernanceSe
 }
 
 // PutSetting creates or updates a setting at the expected version.
-func (s *Store) PutSetting(ctx context.Context, key string, value jsontext.Value, actor string, expected int64) (broker.GovernanceSetting, error) {
+func (s *Store) PutSetting(ctx context.Context, key string, value jsontext.Value, actor string, expected int64) (controlplane.GovernanceSetting, error) {
 	now := s.now().Truncate(time.Second)
 	version, err := s.mutate(ctx, Settings, key, expected, false, func(ctx context.Context, tx *sql.Tx, next int64) error {
 		_, err := tx.ExecContext(ctx, s.db.Rebind(`
@@ -167,13 +160,13 @@ func (s *Store) PutSetting(ctx context.Context, key string, value jsontext.Value
 		return err
 	})
 	if err != nil {
-		return broker.GovernanceSetting{}, err
+		return controlplane.GovernanceSetting{}, err
 	}
-	return broker.GovernanceSetting{Key: key, Value: value, Version: version, UpdatedBy: actor, UpdatedAt: now}, nil
+	return controlplane.GovernanceSetting{Key: key, Value: value, Version: version, UpdatedBy: actor, UpdatedAt: now}, nil
 }
 
 // ListAssets returns all dynamic asset inventory entries.
-func (s *Store) ListAssets(ctx context.Context) ([]broker.AssetRecord, error) {
+func (s *Store) ListAssets(ctx context.Context) ([]controlplane.AssetRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	rows, err := s.db.QueryContext(ctx, `
@@ -183,10 +176,10 @@ func (s *Store) ListAssets(ctx context.Context) ([]broker.AssetRecord, error) {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	out := []broker.AssetRecord{}
+	out := []controlplane.AssetRecord{}
 	for rows.Next() {
 		var (
-			r          broker.AssetRecord
+			r          controlplane.AssetRecord
 			labelsJSON string
 			ts         int64
 		)
@@ -203,7 +196,7 @@ func (s *Store) ListAssets(ctx context.Context) ([]broker.AssetRecord, error) {
 }
 
 // PutAsset creates or updates an asset at the expected version.
-func (s *Store) PutAsset(ctx context.Context, r broker.AssetRecord, actor string, expected int64) error {
+func (s *Store) PutAsset(ctx context.Context, r controlplane.AssetRecord, actor string, expected int64) error {
 	labels := "{}"
 	if len(r.Labels) > 0 {
 		b, err := json.Marshal(r.Labels)
@@ -230,7 +223,7 @@ func (s *Store) DeleteAsset(ctx context.Context, name string, expected int64) er
 	return s.deleteNamed(ctx, Assets, name, expected)
 }
 
-func (s *Store) listNamed(ctx context.Context, table, idCol, jsonCol string) ([]broker.NamedJSONRecord, error) {
+func (s *Store) listNamed(ctx context.Context, table, idCol, jsonCol string) ([]controlplane.NamedJSONRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	//nolint:gosec // G201: table and column names are internal constants
@@ -240,10 +233,10 @@ func (s *Store) listNamed(ctx context.Context, table, idCol, jsonCol string) ([]
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	out := []broker.NamedJSONRecord{}
+	out := []controlplane.NamedJSONRecord{}
 	for rows.Next() {
 		var (
-			rec  broker.NamedJSONRecord
+			rec  controlplane.NamedJSONRecord
 			spec string
 			ts   int64
 		)
@@ -282,7 +275,7 @@ func (s *Store) deleteNamed(ctx context.Context, resource Resource, name string,
 	return err
 }
 
-func (s *Store) ListLLMRoutes(ctx context.Context) ([]broker.NamedJSONRecord, error) {
+func (s *Store) ListLLMRoutes(ctx context.Context) ([]controlplane.NamedJSONRecord, error) {
 	return s.listNamed(ctx, "airlock_llm_routes", "name", "route_json")
 }
 func (s *Store) PutLLMRoute(ctx context.Context, name string, spec jsontext.Value, actor string, expected int64) error {
@@ -292,7 +285,7 @@ func (s *Store) DeleteLLMRoute(ctx context.Context, name string, expected int64)
 	return s.deleteNamed(ctx, LLMRoutes, name, expected)
 }
 
-func (s *Store) ListA2AAgents(ctx context.Context) ([]broker.NamedJSONRecord, error) {
+func (s *Store) ListA2AAgents(ctx context.Context) ([]controlplane.NamedJSONRecord, error) {
 	return s.listNamed(ctx, "airlock_a2a_agents", "name", "agent_json")
 }
 func (s *Store) PutA2AAgent(ctx context.Context, name string, spec jsontext.Value, actor string, expected int64) error {
@@ -302,7 +295,7 @@ func (s *Store) DeleteA2AAgent(ctx context.Context, name string, expected int64)
 	return s.deleteNamed(ctx, A2AAgents, name, expected)
 }
 
-func (s *Store) ListComposites(ctx context.Context) ([]broker.NamedJSONRecord, error) {
+func (s *Store) ListComposites(ctx context.Context) ([]controlplane.NamedJSONRecord, error) {
 	return s.listNamed(ctx, "airlock_composites", "name", "composite_json")
 }
 func (s *Store) PutComposite(ctx context.Context, name string, spec jsontext.Value, actor string, expected int64) error {
@@ -313,7 +306,7 @@ func (s *Store) DeleteComposite(ctx context.Context, name string, expected int64
 }
 
 // ListPolicies returns all custom OPA policy records.
-func (s *Store) ListPolicies(ctx context.Context) ([]broker.CustomPolicyRecord, error) {
+func (s *Store) ListPolicies(ctx context.Context) ([]controlplane.CustomPolicyRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	rows, err := s.db.QueryContext(ctx, `
@@ -323,10 +316,10 @@ func (s *Store) ListPolicies(ctx context.Context) ([]broker.CustomPolicyRecord, 
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	out := []broker.CustomPolicyRecord{}
+	out := []controlplane.CustomPolicyRecord{}
 	for rows.Next() {
 		var (
-			p       broker.CustomPolicyRecord
+			p       controlplane.CustomPolicyRecord
 			enabled int64
 			ts      int64
 		)
@@ -341,7 +334,7 @@ func (s *Store) ListPolicies(ctx context.Context) ([]broker.CustomPolicyRecord, 
 }
 
 // PutPolicy creates or updates a custom policy at p.Version.
-func (s *Store) PutPolicy(ctx context.Context, p broker.CustomPolicyRecord, actor string) (broker.CustomPolicyRecord, error) {
+func (s *Store) PutPolicy(ctx context.Context, p controlplane.CustomPolicyRecord, actor string) (controlplane.CustomPolicyRecord, error) {
 	enabled := int64(0)
 	if p.Enabled {
 		enabled = 1
@@ -363,7 +356,7 @@ func (s *Store) PutPolicy(ctx context.Context, p broker.CustomPolicyRecord, acto
 		return err
 	})
 	if err != nil {
-		return broker.CustomPolicyRecord{}, err
+		return controlplane.CustomPolicyRecord{}, err
 	}
 	p.Version = version
 	return p, nil

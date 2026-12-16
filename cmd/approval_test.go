@@ -12,9 +12,12 @@ import (
 
 	"github.com/kochabx/airlock/internal/approval"
 	"github.com/kochabx/airlock/internal/audit"
+	"github.com/gin-gonic/gin"
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/broker/plans"
-	"github.com/kochabx/airlock/internal/ingress"
+	"github.com/kochabx/airlock/internal/ingress/admin"
+	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	"github.com/kochabx/airlock/internal/storage/planstore"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -23,9 +26,15 @@ import (
 func TestApprovalCLI(t *testing.T) {
 	ps := planstore.NewMemory()
 	plan, _ := ps.Create(t.Context(), plans.Plan{Owner: "agent", Tool: "k8s.scale", Impact: "Scale orders", NeedsApproval: true, Expires: time.Now().Add(time.Hour)})
-	server := httptest.NewServer(ingress.HTTP{
-		Reviewer: ingress.Tokens{"rev": {Subject: "oncall", StaffRoles: []string{broker.RoleApprover}}}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans: approval.Desk{Store: ps, TOTP: approval.InsecureAcceptAnyTOTP()}, Audit: &audit.JSONL{Writer: io.Discard},
+	server := httptest.NewServer(httpserver.Server{
+		Data: httpserver.DataPlaneConfig{Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil)},
+		Admin: httpserver.AdminPlaneConfig{Mount: func(e *gin.Engine, rt *httpserver.Runtime) {
+			admin.Mount(e, rt, admin.Config{
+				Reviewer: httpserver.Tokens{"rev": {Subject: "oncall", StaffRoles: []string{iam.RoleApprover}}},
+				Plans:    approval.Desk{Store: ps, TOTP: approval.InsecureAcceptAnyTOTP()},
+			})
+		}},
+		Shared: httpserver.SharedInfraConfig{Audit: &audit.JSONL{Writer: io.Discard}},
 	}.Handler())
 	defer server.Close()
 	t.Setenv("AIRLOCK_REVIEWER_TOKEN", "rev")
@@ -79,9 +88,15 @@ func TestApprovalCLITOTP(t *testing.T) {
 		return map[string][]byte{"oncall": key}[subject], nil
 	}, Replay: &approval.MemoryReplay{}}
 	var trail bytes.Buffer
-	server := httptest.NewServer(ingress.HTTP{
-		Reviewer: ingress.Tokens{"rev": {Subject: "oncall", StaffRoles: []string{broker.RoleApprover}}}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans: approval.Desk{Store: ps, TOTP: totp}, Audit: &audit.JSONL{Writer: &trail},
+	server := httptest.NewServer(httpserver.Server{
+		Data: httpserver.DataPlaneConfig{Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil)},
+		Admin: httpserver.AdminPlaneConfig{Mount: func(e *gin.Engine, rt *httpserver.Runtime) {
+			admin.Mount(e, rt, admin.Config{
+				Reviewer: httpserver.Tokens{"rev": {Subject: "oncall", StaffRoles: []string{iam.RoleApprover}}},
+				Plans:    approval.Desk{Store: ps, TOTP: totp},
+			})
+		}},
+		Shared: httpserver.SharedInfraConfig{Audit: &audit.JSONL{Writer: &trail}},
 	}.Handler())
 	defer server.Close()
 	t.Setenv("AIRLOCK_REVIEWER_TOKEN", "rev")
@@ -115,16 +130,21 @@ func TestApprovalCLITOTP(t *testing.T) {
 func TestGrantCLI(t *testing.T) {
 	store := planstore.NewMemory()
 	var trail bytes.Buffer
-	alice := broker.Principal{Subject: "alice", Roles: []string{"sre"}, StaffRoles: []string{broker.RoleApprover}}
+	alice := broker.Principal{Subject: "alice", Roles: []string{"sre"}, StaffRoles: []string{iam.RoleApprover}}
 	options := func(broker.Principal) broker.GrantOptions {
 		return broker.GrantOptions{Environments: []string{"production"}, Upstreams: []string{"k8s"}, Scopes: map[string]broker.ScopeGrantOptions{"namespace": {Open: true}}}
 	}
-	server := httptest.NewServer(ingress.HTTP{
-		Reviewer:  ingress.Tokens{"alice-token": alice, "bob-token": {Subject: "bob", StaffRoles: []string{"break-glass", broker.RoleApprover}}},
-		Requester: ingress.Tokens{"alice-token": alice},
-		Server:    mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans:     approval.Desk{Store: store, TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: approval.GrantDesk{Store: store, Options: options, TOTP: approval.InsecureAcceptAnyTOTP()},
-		Audit: &audit.JSONL{Writer: &trail},
+	server := httptest.NewServer(httpserver.Server{
+		Data: httpserver.DataPlaneConfig{Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil)},
+		Admin: httpserver.AdminPlaneConfig{Mount: func(e *gin.Engine, rt *httpserver.Runtime) {
+			admin.Mount(e, rt, admin.Config{
+				Reviewer:  httpserver.Tokens{"alice-token": alice, "bob-token": {Subject: "bob", StaffRoles: []string{"break-glass", iam.RoleApprover}}},
+				Requester: httpserver.Tokens{"alice-token": alice},
+				Plans:     approval.Desk{Store: store, TOTP: approval.InsecureAcceptAnyTOTP()},
+				Grants:    approval.GrantDesk{Store: store, Options: options, TOTP: approval.InsecureAcceptAnyTOTP()},
+			})
+		}},
+		Shared: httpserver.SharedInfraConfig{Audit: &audit.JSONL{Writer: &trail}},
 	}.Handler())
 	defer server.Close()
 	run := func(token string, args ...string) (string, error) {

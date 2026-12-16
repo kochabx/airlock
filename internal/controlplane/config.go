@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/protocol"
 )
 
 // Configuration model: the types airlock.yaml, upstreams.yaml and
@@ -98,7 +98,7 @@ func (l LargeResults) Threshold() int {
 }
 
 type AgentCalls struct {
-	Composites []broker.Composite `json:"composites"`
+	Composites []protocol.Composite `json:"composites"`
 }
 
 // Stdio is the fixed identity of the local caller in stdio mode.
@@ -135,6 +135,10 @@ type Config struct {
 	// domain-separated subkeys are derived via HKDF-SHA256 for plans, TOTP,
 	// dynamic upstream secrets, console sessions and OAuth tokens.
 	SecretKey SecretString `json:"secretKey"`
+	// IAMSignPublicKey optionally pins an Ed25519 public key (hex or base64)
+	// for verifying server-side `airlock iam sign` signatures; when empty,
+	// HMAC-SHA256 derived from SecretKey is used.
+	IAMSignPublicKey string `json:"iamSignPublicKey"`
 	// Stdio identifies the single local caller in stdio mode (no listen);
 	// over HTTP every caller authenticates as itself.
 	Stdio       Stdio  `json:"stdio"`
@@ -172,19 +176,8 @@ type Config struct {
 	// descriptors they expose come from review records in the approval
 	// database, which the gateway expands them from (ExpandFromStore).
 	Rules []Rule `json:"rules" validate:"dive" sync:"hot"`
-	// Dev holds development-only conveniences (`airlock dev`); refused
-	// with PostgreSQL storage or a non-loopback listener.
-	Dev *Dev `json:"dev" sync:"hot"`
 	// Path is the file the configuration was loaded from, for synchronization.
 	Path string `json:"-" sync:"hot"`
-}
-
-// Dev relaxes review for a single local developer.
-type Dev struct {
-	// AutoApproveRead accepts a newly discovered tool without review when
-	// it declares readOnlyHint and a read rule exposes it. Write tools and
-	// anything else still wait for an approver.
-	AutoApproveRead bool `json:"autoApproveRead"`
 }
 
 // ConsoleOrigin returns ConsoleURL or falls back to PublicURL.

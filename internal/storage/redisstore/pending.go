@@ -2,7 +2,7 @@ package redisstore
 
 import (
 	"context"
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"slices"
 
 	"github.com/redis/go-redis/v9"
@@ -18,13 +18,13 @@ type Pending struct {
 
 func (r Pending) channel() string { return r.Prefix + "pending" }
 
-func (r Pending) Announce(ctx context.Context, kind broker.PendingKind) error {
+func (r Pending) Announce(ctx context.Context, kind controlplane.PendingKind) error {
 	return r.Client.Publish(ctx, r.channel(), string(kind)).Err()
 }
 
 // Watch also reports every kind whenever the subscription is (re)made:
 // signals published while it was down are lost, so listeners refetch all.
-func (r Pending) Watch(ctx context.Context, f func(broker.PendingKind)) error {
+func (r Pending) Watch(ctx context.Context, f func(controlplane.PendingKind)) error {
 	sub := r.Client.Subscribe(ctx, r.channel())
 	defer sub.Close()
 	if _, err := sub.Receive(ctx); err != nil {
@@ -34,7 +34,7 @@ func (r Pending) Watch(ctx context.Context, f func(broker.PendingKind)) error {
 		return err
 	}
 	all := func() {
-		for _, k := range broker.PendingKinds {
+		for _, k := range controlplane.PendingKinds {
 			f(k)
 		}
 	}
@@ -52,7 +52,7 @@ func (r Pending) Watch(ctx context.Context, f func(broker.PendingKind)) error {
 			case *redis.Subscription:
 				all()
 			case *redis.Message:
-				if kind := broker.PendingKind(msg.Payload); slices.Contains(broker.PendingKinds, kind) {
+				if kind := controlplane.PendingKind(msg.Payload); slices.Contains(controlplane.PendingKinds, kind) {
 					f(kind)
 				}
 			}

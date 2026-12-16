@@ -8,7 +8,8 @@ import (
 	"strings"
 
 	"github.com/kochabx/airlock/internal/broker"
-	"github.com/kochabx/airlock/internal/ingress"
+	"github.com/kochabx/airlock/internal/broker/iam"
+	"github.com/kochabx/airlock/internal/ingress/admin"
 )
 
 // grantOptions derives what principal may ask for in a JIT window from the
@@ -79,13 +80,13 @@ func unique(values []string) []string {
 }
 
 // userOptions combines the role directory with scopes from the serving catalog.
-func (gw *Gateway) userOptions(ctx context.Context) (ingress.UserOptions, error) {
+func (gw *Gateway) userOptions(ctx context.Context) (admin.UserOptions, error) {
 	rt := gw.rt()
 	roles := slices.AppendSeq([]string{}, maps.Keys(gw.currentStaticCfg().Roles))
 	if gw.store != nil && gw.store.Roles != nil {
 		dynamic, err := gw.store.Roles.List(ctx)
 		if err != nil {
-			return ingress.UserOptions{}, err
+			return admin.UserOptions{}, err
 		}
 		for _, role := range dynamic {
 			roles = append(roles, role.Name)
@@ -133,9 +134,9 @@ func (gw *Gateway) userOptions(ctx context.Context) (ingress.UserOptions, error)
 	for role, keys := range roleScopes {
 		cleanRoleScopes[role] = unique(keys)
 	}
-	return ingress.UserOptions{
+	return admin.UserOptions{
 		Roles:        unique(roles),
-		StaffRoles:   broker.StaffRoles,
+		StaffRoles:   iam.StaffRoles,
 		Environments: unique(envs),
 		Scopes:       cleanScopes,
 		RoleScopes:   cleanRoleScopes,

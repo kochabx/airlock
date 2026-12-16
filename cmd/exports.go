@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/kochabx/airlock/internal/app"
-	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"
 
 	"github.com/spf13/cobra"
@@ -80,14 +80,14 @@ func syncReviewsCommand(open reviewOpener, logger *slog.Logger) *cobra.Command {
 			if len(cfg.Rules) == 0 {
 				return fmt.Errorf("exports file has no rules to sync")
 			}
-			found, err := app.Discover(cmd.Context(), cfg, store, logger, app.DevApprover(&cfg))
+			found, err := app.Discover(cmd.Context(), cfg, store, logger, app.MemoryApprover(&cfg))
 			if err != nil {
 				return err
 			}
 			for name, reason := range found.Failed {
 				fmt.Fprintf(cmd.ErrOrStderr(), "upstream %s unreachable: %s\n", name, reason)
 			}
-			pending, err := store.List(cmd.Context(), broker.ReviewPending)
+			pending, err := store.List(cmd.Context(), brokercp.ReviewPending)
 			if err != nil {
 				return err
 			}
@@ -120,7 +120,7 @@ func listReviewsCommand(open reviewOpener) *cobra.Command {
 				return err
 			}
 			defer func() { _ = closeStore() }()
-			state := broker.ReviewPending
+			state := brokercp.ReviewPending
 			if all {
 				state = ""
 			}
@@ -147,7 +147,7 @@ func listReviewsCommand(open reviewOpener) *cobra.Command {
 	return c
 }
 
-func formatReviewRule(r *broker.ReviewRule) string {
+func formatReviewRule(r *brokercp.ReviewRule) string {
 	if r == nil {
 		return "NO-RULE"
 	}
@@ -210,7 +210,7 @@ func decideReviewCommand(open reviewOpener, use, short string, approve bool) *co
 				reviewer = "cli:" + os.Getenv("USER")
 			}
 			for _, id := range args {
-				var r broker.ToolReview
+				var r brokercp.ToolReview
 				if approve {
 					r, err = store.Approve(cmd.Context(), id, reviewer)
 				} else {

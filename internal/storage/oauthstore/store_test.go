@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 	"github.com/kochabx/airlock/internal/storage/sqldb/sqldbtest"
 )
@@ -36,21 +36,21 @@ func TestOAuthClientsLifecycleAndPruning(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(time.Second)
 
-	if _, err := store.Client(ctx, "missing"); !errors.Is(err, broker.ErrOAuthNotFound) {
+	if _, err := store.Client(ctx, "missing"); !errors.Is(err, iam.ErrOAuthNotFound) {
 		t.Fatalf("expected ErrOAuthNotFound, got %v", err)
 	}
 
-	c1 := broker.OAuthClient{
+	c1 := iam.OAuthClient{
 		ID:           "c1",
-		Kind:         broker.OAuthClientDCR,
+		Kind:         iam.OAuthClientDCR,
 		Name:         "Claude Desktop",
 		RedirectURIs: []string{"http://127.0.0.1:8999/cb"},
 		Created:      now.Add(-2 * time.Hour),
 		LastUsed:     now.Add(-2 * time.Hour),
 	}
-	c2 := broker.OAuthClient{
+	c2 := iam.OAuthClient{
 		ID:           "c2",
-		Kind:         broker.OAuthClientCIMD,
+		Kind:         iam.OAuthClientCIMD,
 		Name:         "CIMD Client",
 		RedirectURIs: []string{"https://app.example/cb"},
 		Created:      now.Add(-2 * time.Hour),
@@ -91,7 +91,7 @@ func TestOAuthClientsLifecycleAndPruning(t *testing.T) {
 		t.Fatalf("expected 2 pruned, got %d (%v)", pruned, err)
 	}
 	for _, id := range []string{"c1", "c2"} {
-		if _, err := store.Client(ctx, id); !errors.Is(err, broker.ErrOAuthNotFound) {
+		if _, err := store.Client(ctx, id); !errors.Is(err, iam.ErrOAuthNotFound) {
 			t.Fatalf("expected %s pruned, got %v", id, err)
 		}
 	}
@@ -102,9 +102,9 @@ func TestOAuthCodesSingleUseAndExpiry(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(time.Second)
 
-	if err := store.SaveClient(ctx, broker.OAuthClient{
+	if err := store.SaveClient(ctx, iam.OAuthClient{
 		ID:           "c1",
-		Kind:         broker.OAuthClientDCR,
+		Kind:         iam.OAuthClientDCR,
 		Name:         "Cursor",
 		RedirectURIs: []string{"http://127.0.0.1/cb"},
 		Created:      now,
@@ -113,7 +113,7 @@ func TestOAuthCodesSingleUseAndExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	code := broker.OAuthCode{
+	code := iam.OAuthCode{
 		Hash:        "hash-live",
 		ClientID:    "c1",
 		Subject:     "alice",
@@ -132,7 +132,7 @@ func TestOAuthCodesSingleUseAndExpiry(t *testing.T) {
 		t.Fatalf("TakeCode = %+v, %v", got, err)
 	}
 	// Second TakeCode must fail (single-use).
-	if _, err := store.TakeCode(ctx, "hash-live", now); !errors.Is(err, broker.ErrOAuthNotFound) {
+	if _, err := store.TakeCode(ctx, "hash-live", now); !errors.Is(err, iam.ErrOAuthNotFound) {
 		t.Fatalf("expected ErrOAuthNotFound on replay, got %v", err)
 	}
 
@@ -143,7 +143,7 @@ func TestOAuthCodesSingleUseAndExpiry(t *testing.T) {
 	if err := store.SaveCode(ctx, expired); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.TakeCode(ctx, "hash-exp", now); !errors.Is(err, broker.ErrOAuthNotFound) {
+	if _, err := store.TakeCode(ctx, "hash-exp", now); !errors.Is(err, iam.ErrOAuthNotFound) {
 		t.Fatalf("expected ErrOAuthNotFound for expired code, got %v", err)
 	}
 }
@@ -153,9 +153,9 @@ func TestOAuthRefreshFamilyRotationReplayAndRevoke(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(time.Second)
 
-	if err := store.SaveClient(ctx, broker.OAuthClient{
+	if err := store.SaveClient(ctx, iam.OAuthClient{
 		ID:           "c1",
-		Kind:         broker.OAuthClientDCR,
+		Kind:         iam.OAuthClientDCR,
 		Name:         "VSCode",
 		RedirectURIs: []string{"http://127.0.0.1/cb"},
 		Created:      now,
@@ -164,7 +164,7 @@ func TestOAuthRefreshFamilyRotationReplayAndRevoke(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	fam := broker.OAuthFamily{
+	fam := iam.OAuthFamily{
 		ID:         "fam-1",
 		ClientID:   "c1",
 		ClientName: "VSCode",
@@ -176,7 +176,7 @@ func TestOAuthRefreshFamilyRotationReplayAndRevoke(t *testing.T) {
 		LastUsed:   now,
 		Expires:    now.Add(24 * time.Hour),
 	}
-	if err := store.StartFamily(ctx, fam, broker.OAuthRefresh{
+	if err := store.StartFamily(ctx, fam, iam.OAuthRefresh{
 		Hash:    "rt-1",
 		Family:  "fam-1",
 		Expires: now.Add(24 * time.Hour),
@@ -185,7 +185,7 @@ func TestOAuthRefreshFamilyRotationReplayAndRevoke(t *testing.T) {
 	}
 
 	// Rotate rt-1 -> rt-2.
-	rotated, err := store.Rotate(ctx, "rt-1", broker.OAuthRefresh{
+	rotated, err := store.Rotate(ctx, "rt-1", iam.OAuthRefresh{
 		Hash:    "rt-2",
 		Family:  "fam-1",
 		Expires: now.Add(24 * time.Hour),
@@ -198,11 +198,11 @@ func TestOAuthRefreshFamilyRotationReplayAndRevoke(t *testing.T) {
 	}
 
 	// Replaying spent rt-1 must return ErrOAuthReplay and revoke the family.
-	if _, err := store.Rotate(ctx, "rt-1", broker.OAuthRefresh{
+	if _, err := store.Rotate(ctx, "rt-1", iam.OAuthRefresh{
 		Hash:    "rt-3",
 		Family:  "fam-1",
 		Expires: now.Add(24 * time.Hour),
-	}, now.Add(2*time.Minute)); !errors.Is(err, broker.ErrOAuthReplay) {
+	}, now.Add(2*time.Minute)); !errors.Is(err, iam.ErrOAuthReplay) {
 		t.Fatalf("expected ErrOAuthReplay, got %v", err)
 	}
 	checkFam, err := store.Family(ctx, "fam-1")
@@ -210,7 +210,7 @@ func TestOAuthRefreshFamilyRotationReplayAndRevoke(t *testing.T) {
 		t.Fatalf("expected family revoked after replay, got %+v (%v)", checkFam, err)
 	}
 	// Active rt-2 can no longer be used either.
-	if _, err := store.Rotate(ctx, "rt-2", broker.OAuthRefresh{
+	if _, err := store.Rotate(ctx, "rt-2", iam.OAuthRefresh{
 		Hash:    "rt-4",
 		Family:  "fam-1",
 		Expires: now.Add(24 * time.Hour),
@@ -221,7 +221,7 @@ func TestOAuthRefreshFamilyRotationReplayAndRevoke(t *testing.T) {
 	// Start a second family and revoke it explicitly.
 	fam2 := fam
 	fam2.ID = "fam-2"
-	if err := store.StartFamily(ctx, fam2, broker.OAuthRefresh{
+	if err := store.StartFamily(ctx, fam2, iam.OAuthRefresh{
 		Hash:    "rt-fam2",
 		Family:  "fam-2",
 		Expires: now.Add(24 * time.Hour),
@@ -247,17 +247,17 @@ func TestOAuthRotateExpiredTokenDoesNotRevoke(t *testing.T) {
 	store := openTestStore(t)
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(time.Second)
-	if err := store.SaveClient(ctx, broker.OAuthClient{ID: "c1", Kind: broker.OAuthClientDCR, Name: "x",
+	if err := store.SaveClient(ctx, iam.OAuthClient{ID: "c1", Kind: iam.OAuthClientDCR, Name: "x",
 		RedirectURIs: []string{"http://127.0.0.1/cb"}, Created: now, LastUsed: now}); err != nil {
 		t.Fatal(err)
 	}
-	fam := broker.OAuthFamily{ID: "f", ClientID: "c1", Subject: "alice", Generation: 1,
+	fam := iam.OAuthFamily{ID: "f", ClientID: "c1", Subject: "alice", Generation: 1,
 		Created: now, LastUsed: now, Expires: now.Add(24 * time.Hour)}
-	if err := store.StartFamily(ctx, fam, broker.OAuthRefresh{Hash: "old", Family: "f", Expires: now.Add(time.Minute)}); err != nil {
+	if err := store.StartFamily(ctx, fam, iam.OAuthRefresh{Hash: "old", Family: "f", Expires: now.Add(time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
-	_, err := store.Rotate(ctx, "old", broker.OAuthRefresh{Hash: "new", Family: "f", Expires: now.Add(time.Hour)}, now.Add(2*time.Minute))
-	if !errors.Is(err, broker.ErrOAuthNotFound) {
+	_, err := store.Rotate(ctx, "old", iam.OAuthRefresh{Hash: "new", Family: "f", Expires: now.Add(time.Hour)}, now.Add(2*time.Minute))
+	if !errors.Is(err, iam.ErrOAuthNotFound) {
 		t.Fatalf("expired token: %v, want not found", err)
 	}
 	if f, err := store.Family(ctx, "f"); err != nil || f.Revoked != nil {

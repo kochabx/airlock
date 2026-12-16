@@ -107,6 +107,19 @@ type AuditSink interface {
 	Write(ctx context.Context, event AuditEvent) error
 }
 
+// AuditStore persists and queries audit events.
+type AuditStore interface {
+	AuditSink
+	Search(ctx context.Context, q AuditQuery) ([]AuditEvent, error)
+	Prune(ctx context.Context, before time.Time) (int64, error)
+}
+
+// Sealer encrypts and decrypts stored payloads bound to a record ID.
+type Sealer interface {
+	Seal(recordID string, plain []byte) (string, error)
+	Open(recordID, stored string) ([]byte, error)
+}
+
 type clientIPCtxKey struct{}
 
 // WithClientIP attaches the caller's IP address to ctx for audit logging.

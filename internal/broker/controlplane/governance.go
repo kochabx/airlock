@@ -1,0 +1,115 @@
+package controlplane
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"errors"
+	"time"
+)
+
+// Governance setting keys stored in airlock_settings.
+const (
+	SettingEgress      = "egress"
+	SettingEnvironment = "environment"
+	SettingLimits      = "limits"
+	SettingNotify      = "notify"
+)
+
+// GovernanceResource identifies a versioned governance table.
+type GovernanceResource string
+
+const (
+	ResourceSettings   GovernanceResource = "airlock_settings"
+	ResourceAssets     GovernanceResource = "airlock_assets"
+	ResourceLLMRoutes  GovernanceResource = "airlock_llm_routes"
+	ResourceA2AAgents  GovernanceResource = "airlock_a2a_agents"
+	ResourceComposites GovernanceResource = "airlock_composites"
+	ResourcePolicies   GovernanceResource = "airlock_custom_policies"
+)
+
+type GovernanceSetting struct {
+	Key       string         `json:"key"`
+	Value     jsontext.Value `json:"value"`
+	Version   int64          `json:"version"`
+	UpdatedBy string         `json:"updatedBy"`
+	UpdatedAt time.Time      `json:"updatedAt"`
+}
+
+type AssetRecord struct {
+	Version     int64             `json:"version,omitempty"`
+	Name        string            `json:"name"`
+	Environment string            `json:"environment"`
+	OwnerTeam   string            `json:"ownerTeam,omitempty"`
+	Criticality string            `json:"criticality,omitempty"`
+	Labels      map[string]string `json:"labels,omitempty"`
+	UpdatedBy   string            `json:"updatedBy,omitempty"`
+	UpdatedAt   time.Time         `json:"updatedAt,omitzero"`
+}
+
+type NamedJSONRecord struct {
+	Version   int64          `json:"version,omitempty"`
+	Name      string         `json:"name"`
+	Spec      jsontext.Value `json:"spec"`
+	UpdatedBy string         `json:"updatedBy,omitempty"`
+	UpdatedAt time.Time      `json:"updatedAt,omitzero"`
+}
+
+type CustomPolicyRecord struct {
+	Name      string    `json:"name"`
+	Rego      string    `json:"rego"`
+	TestRego  string    `json:"testRego,omitempty"`
+	Mode      string    `json:"mode"` // enforce | shadow
+	Enabled   bool      `json:"enabled"`
+	Version   int64     `json:"version"`
+	UpdatedBy string    `json:"updatedBy,omitempty"`
+	UpdatedAt time.Time `json:"updatedAt,omitzero"`
+}
+
+type EgressPreviewRequest struct {
+	Text string `json:"text"`
+}
+
+type EgressPreviewResult struct {
+	Scrubbed string `json:"scrubbed"`
+	Changed  bool   `json:"changed"`
+}
+
+type NotifyTestRequest struct {
+	Message string `json:"message,omitempty"`
+}
+
+type NotifyTestResult struct {
+	Sent   int      `json:"sent"`
+	Errors []string `json:"errors,omitempty"`
+}
+
+var (
+	ErrGovernanceConflict = errors.New("governance record version conflict")
+	ErrGovernanceDisabled = errors.New("dynamic governance requires durable storage")
+	ErrGovernanceNotFound = errors.New("governance record not found")
+	ErrGovernanceInvalid  = errors.New("invalid governance configuration")
+)
+
+// GovernanceStore persists dynamic governance settings, assets, routes,
+// agents, composites, and custom OPA policies.
+type GovernanceStore interface {
+	Revision(ctx context.Context) (string, error)
+	Version(ctx context.Context, resource GovernanceResource, name string) (int64, error)
+	GetSetting(ctx context.Context, key string) (GovernanceSetting, error)
+	PutSetting(ctx context.Context, key string, value jsontext.Value, actor string, expected int64) (GovernanceSetting, error)
+	ListAssets(ctx context.Context) ([]AssetRecord, error)
+	PutAsset(ctx context.Context, r AssetRecord, actor string, expected int64) error
+	DeleteAsset(ctx context.Context, name string, expected int64) error
+	ListLLMRoutes(ctx context.Context) ([]NamedJSONRecord, error)
+	PutLLMRoute(ctx context.Context, name string, spec jsontext.Value, actor string, expected int64) error
+	DeleteLLMRoute(ctx context.Context, name string, expected int64) error
+	ListA2AAgents(ctx context.Context) ([]NamedJSONRecord, error)
+	PutA2AAgent(ctx context.Context, name string, spec jsontext.Value, actor string, expected int64) error
+	DeleteA2AAgent(ctx context.Context, name string, expected int64) error
+	ListComposites(ctx context.Context) ([]NamedJSONRecord, error)
+	PutComposite(ctx context.Context, name string, spec jsontext.Value, actor string, expected int64) error
+	DeleteComposite(ctx context.Context, name string, expected int64) error
+	ListPolicies(ctx context.Context) ([]CustomPolicyRecord, error)
+	PutPolicy(ctx context.Context, p CustomPolicyRecord, actor string) (CustomPolicyRecord, error)
+	DeletePolicy(ctx context.Context, name string, expected int64) error
+}

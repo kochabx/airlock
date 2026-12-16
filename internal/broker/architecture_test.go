@@ -84,6 +84,14 @@ func violation(pkg, path string) string {
 		if internal && !under(target, "broker") && !under(target, "storage") {
 			return "storage adapters depend only on broker and storage"
 		}
+	case pkg == "internal/controlplane/manage":
+		if internal && (under(target, "storage") || under(target, "ingress") || target == "app" || strings.HasPrefix(target, "airlock/cmd")) {
+			return "controlplane/manage must not import storage, ingress, app, or cmd"
+		}
+	case under(pkg, "internal/ingress"):
+		if internal && !under(target, "broker") && !under(target, "ingress") {
+			return "ingress packages depend only on broker and ingress"
+		}
 	case pkg == "internal/app":
 	case under(pkg, "cmd"):
 		if internal && under(target, "storage") {
@@ -103,27 +111,44 @@ func TestDependencyRuleCases(t *testing.T) {
 		bad       bool
 	}{
 		{"internal/broker", "github.com/kochabx/airlock/internal/broker/plans", true},
+		{"internal/broker", "github.com/kochabx/airlock/internal/broker/iam", true},
 		{"internal/broker", "github.com/x/y", true},
 		{"internal/broker", "context", false},
 		{"internal/broker/plans", "github.com/kochabx/airlock/internal/broker", false},
+		{"internal/broker/plans", "github.com/kochabx/airlock/internal/broker/iam", false},
 		{"internal/broker/plans", "github.com/kochabx/airlock/internal/approval", true},
+		{"internal/broker/iam", "github.com/kochabx/airlock/internal/broker", false},
+		{"internal/broker/iam", "github.com/kochabx/airlock/internal/storage/accounts", true},
+		{"internal/broker/controlplane", "github.com/kochabx/airlock/internal/broker", false},
+		{"internal/broker/controlplane", "github.com/kochabx/airlock/internal/controlplane", true},
+		{"internal/broker/protocol", "github.com/kochabx/airlock/internal/broker", false},
+		{"internal/broker/protocol", "github.com/kochabx/airlock/internal/a2a", true},
 		{"internal/storage/sqldb", "github.com/kochabx/airlock/internal/broker", true},
 		{"internal/storage/planstore", "github.com/kochabx/airlock/internal/approval", true},
 		{"internal/storage/planstore", "github.com/kochabx/airlock/internal/storage/sqldb", false},
 		{"internal/storage/redisstore", "github.com/redis/go-redis/v9", false},
+		{"internal/controlplane/manage", "github.com/kochabx/airlock/internal/broker/controlplane", false},
+		{"internal/controlplane/manage", "github.com/kochabx/airlock/internal/controlplane", false},
+		{"internal/controlplane/manage", "github.com/kochabx/airlock/internal/storage/governance", true},
+		{"internal/controlplane/manage", "github.com/kochabx/airlock/internal/ingress", true},
+		{"internal/controlplane/manage", "github.com/kochabx/airlock/internal/app", true},
 		{"internal/ingress", "github.com/redis/go-redis/v9", true},
 		{"internal/ingress", "github.com/kochabx/airlock/internal/storage/session", true},
 		{"internal/ingress", "github.com/kochabx/airlock/internal/approval", true},
 		{"internal/ingress", "github.com/kochabx/airlock/internal/broker/plans", false},
+		{"internal/ingress/admin", "github.com/kochabx/airlock/internal/ingress/httpserver", false},
+		{"internal/ingress/admin", "github.com/kochabx/airlock/internal/storage/accounts", true},
 		{"internal/app", "github.com/kochabx/airlock/internal/storage/planstore", false},
 		{"cmd", "github.com/kochabx/airlock/internal/storage/reviews", true},
 		{"cmd", "github.com/kochabx/airlock/internal/app", false},
 		{"internal/a2a", "github.com/kochabx/airlock/internal/broker", false},
+		{"internal/a2a", "github.com/kochabx/airlock/internal/broker/protocol", false},
 		{"internal/a2a", "github.com/kochabx/airlock/internal/connector", true},
 		{"internal/a2a", "github.com/kochabx/airlock/internal/ingress", true},
 		{"internal/a2a", "github.com/kochabx/airlock/internal/storage/redisstore", true},
 		{"internal/a2a", "github.com/redis/go-redis/v9", true},
 		{"internal/llm", "github.com/kochabx/airlock/internal/broker", false},
+		{"internal/llm", "github.com/kochabx/airlock/internal/broker/protocol", false},
 		{"internal/llm", "github.com/kochabx/airlock/internal/connector", true},
 		{"internal/llm", "github.com/kochabx/airlock/internal/ingress", true},
 		{"internal/llm", "github.com/kochabx/airlock/internal/storage/redisstore", true},

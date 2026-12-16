@@ -5,7 +5,7 @@ import (
 	"encoding/json/v2"
 	"time"
 
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -16,7 +16,7 @@ type SyncStatus struct {
 
 func (c *Conn) SyncStatus() SyncStatus { return SyncStatus{Client: c.client, Prefix: Prefix} }
 
-func (r SyncStatus) Report(ctx context.Context, st broker.ReplicaSyncStatus, ttl time.Duration) error {
+func (r SyncStatus) Report(ctx context.Context, st controlplane.ReplicaSyncStatus, ttl time.Duration) error {
 	data, err := json.Marshal(st)
 	if err != nil {
 		return err
@@ -46,7 +46,7 @@ end
 return 0
 `)
 
-func (r SyncStatus) List(ctx context.Context) ([]broker.ReplicaSyncStatus, error) {
+func (r SyncStatus) List(ctx context.Context) ([]controlplane.ReplicaSyncStatus, error) {
 	index := r.Prefix + "sync:replicas"
 	ids, err := r.Client.SMembers(ctx, index).Result()
 	if err != nil || len(ids) == 0 {
@@ -60,7 +60,7 @@ func (r SyncStatus) List(ctx context.Context) ([]broker.ReplicaSyncStatus, error
 	if err != nil {
 		return nil, err
 	}
-	out := make([]broker.ReplicaSyncStatus, 0, len(ids))
+	out := make([]controlplane.ReplicaSyncStatus, 0, len(ids))
 	for i, raw := range values {
 		if raw == nil {
 			if err := pruneReplica.Run(ctx, r.Client, []string{keys[i], index}, ids[i]).Err(); err != nil {
@@ -68,7 +68,7 @@ func (r SyncStatus) List(ctx context.Context) ([]broker.ReplicaSyncStatus, error
 			}
 			continue
 		}
-		var st broker.ReplicaSyncStatus
+		var st controlplane.ReplicaSyncStatus
 		if err := json.Unmarshal([]byte(raw.(string)), &st); err != nil {
 			return nil, err
 		}

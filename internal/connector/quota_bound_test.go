@@ -36,15 +36,13 @@ func TestQuotaMiddlewareReadBurstSmoothing(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make(chan error, 8)
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_, err := p.Execute(t.Context(), &broker.Call{
 				Principal: broker.Principal{Subject: "reader"},
 				Binding:   broker.BindingMeta{Name: "k8s.pods_log", Access: broker.AccessRead},
 			})
 			errs <- err
-		}()
+		})
 	}
 	wg.Wait()
 	close(errs)
@@ -62,15 +60,13 @@ func TestQuotaMiddlewareReadBurstSmoothing(t *testing.T) {
 	var wg2 sync.WaitGroup
 	errs2 := make(chan error, 15)
 	for range 15 {
-		wg2.Add(1)
-		go func() {
-			defer wg2.Done()
+		wg2.Go(func() {
 			_, err := p2.Execute(t.Context(), &broker.Call{
 				Principal: broker.Principal{Subject: "reader"},
 				Binding:   broker.BindingMeta{Name: "k8s.pods_log", Access: broker.AccessRead},
 			})
 			errs2 <- err
-		}()
+		})
 	}
 	wg2.Wait()
 	close(errs2)

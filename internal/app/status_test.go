@@ -9,7 +9,11 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
-	"github.com/kochabx/airlock/internal/ingress"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/gin-gonic/gin"
+	"github.com/kochabx/airlock/internal/broker/iam"
+	"github.com/kochabx/airlock/internal/ingress/admin"
+	"github.com/kochabx/airlock/internal/ingress/httpserver"
 )
 
 // TestStatusReportsCircuitAndDrift: status shows each downstream's health,
@@ -38,7 +42,15 @@ func TestStatusReportsCircuitAndDrift(t *testing.T) {
 	}
 
 	// The admin route serves the same document.
-	server := httptest.NewServer(ingress.HTTP{AdminAuth: ingress.Tokens{"admin": {Subject: "admin", StaffRoles: []string{broker.RoleAdmin}}}, Admin: adminAPI{gw}, Server: gw.Server(nil).MCP}.Handler())
+	server := httptest.NewServer(httpserver.Server{
+		Data: httpserver.DataPlaneConfig{Server: gw.Server(nil).MCP},
+		Admin: httpserver.AdminPlaneConfig{Mount: func(e *gin.Engine, rt *httpserver.Runtime) {
+			admin.Mount(e, rt, admin.Config{
+				AdminAuth: httpserver.Tokens{"admin": {Subject: "admin", StaffRoles: []string{iam.RoleAdmin}}},
+				Admin:     adminAPI{gw},
+			})
+		}},
+	}.Handler())
 	defer server.Close()
 	req := httptest.NewRequest("GET", server.URL+"/admin/status", nil)
 	req.RequestURI = ""
@@ -55,16 +67,16 @@ func TestStatusReportsCircuitAndDrift(t *testing.T) {
 }
 
 type stubStatusRunner struct {
-	broker.RunnerClient
-	states map[string]broker.UpstreamRuntimeState
+	controlplane.RunnerClient
+	states map[string]controlplane.UpstreamRuntimeState
 }
 
-func (s stubStatusRunner) Status(context.Context) (map[string]broker.UpstreamRuntimeState, error) {
+func (s stubStatusRunner) Status(context.Context) (map[string]controlplane.UpstreamRuntimeState, error) {
 	return s.states, nil
 }
 
-func (s stubStatusRunner) Logs(context.Context, string, uint64) (broker.RunnerLogs, error) {
-	return broker.RunnerLogs{}, nil
+func (s stubStatusRunner) Logs(context.Context, string, uint64) (controlplane.RunnerLogs, error) {
+	return controlplane.RunnerLogs{}, nil
 }
 
 func TestStatusReportsRunnerBackoffDetail(t *testing.T) {
@@ -73,7 +85,7 @@ func TestStatusReportsRunnerBackoffDetail(t *testing.T) {
 	exitCode := 1
 	gw.runner = stubStatusRunner{
 		RunnerClient: gw.runner,
-		states: map[string]broker.UpstreamRuntimeState{
+		states: map[string]controlplane.UpstreamRuntimeState{
 			"ops": {
 				Phase:               "backoff",
 				ConsecutiveFailures: 3,

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/protocol"
 )
 
 // TestControlCharactersCannotSplitSecrets: ANSI and zero-width characters
@@ -80,10 +81,10 @@ func (plainEgress) Process(_ context.Context, _ *broker.Call, r *broker.Result) 
 // progress messages gets none through.
 func TestProgressDroppedWithoutScrubber(t *testing.T) {
 	var got []string
-	ctx := broker.WithProgress(t.Context(), func(p broker.Progress) { got = append(got, p.Message) })
+	ctx := protocol.WithProgress(t.Context(), func(p protocol.Progress) { got = append(got, p.Message) })
 	h := Middleware(plainEgress{})(func(ctx context.Context, _ *broker.Call) (*broker.Result, error) {
-		if sink := broker.ProgressSink(ctx); sink != nil {
-			sink(broker.Progress{Message: "token=abc"})
+		if sink := protocol.ProgressSink(ctx); sink != nil {
+			sink(protocol.Progress{Message: "token=abc"})
 		}
 		return &broker.Result{}, nil
 	})

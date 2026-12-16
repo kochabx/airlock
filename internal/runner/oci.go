@@ -13,7 +13,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
 )
 
 type dockerAuthConfig struct {
@@ -86,9 +86,9 @@ func validateImageRef(ref string) error {
 	return nil
 }
 
-func resolveOCIImage(ctx context.Context, client *http.Client, scheme, imageRef string, auths dockerAuthConfig) (broker.RunnerImageMeta, error) {
+func resolveOCIImage(ctx context.Context, client *http.Client, scheme, imageRef string, auths dockerAuthConfig) (controlplane.RunnerImageMeta, error) {
 	if err := validateImageRef(imageRef); err != nil {
-		return broker.RunnerImageMeta{}, err
+		return controlplane.RunnerImageMeta{}, err
 	}
 	if client == nil {
 		client = http.DefaultClient
@@ -98,7 +98,7 @@ func resolveOCIImage(ctx context.Context, client *http.Client, scheme, imageRef 
 	}
 	registry, repo, reference := parseImageRef(imageRef)
 	if registry == "" || repo == "" || reference == "" || strings.Contains(registry, "@") {
-		return broker.RunnerImageMeta{}, fmt.Errorf("invalid image reference %q", imageRef)
+		return controlplane.RunnerImageMeta{}, fmt.Errorf("invalid image reference %q", imageRef)
 	}
 	base := fmt.Sprintf("%s://%s/v2/%s", scheme, registry, repo)
 
@@ -156,15 +156,15 @@ func resolveOCIImage(ctx context.Context, client *http.Client, scheme, imageRef 
 
 	resp, err := doReq(base+"/manifests/"+reference, accept)
 	if err != nil {
-		return broker.RunnerImageMeta{}, fmt.Errorf("fetch manifest %q: %w", imageRef, err)
+		return controlplane.RunnerImageMeta{}, fmt.Errorf("fetch manifest %q: %w", imageRef, err)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	resp.Body.Close()
 	if err != nil {
-		return broker.RunnerImageMeta{}, err
+		return controlplane.RunnerImageMeta{}, err
 	}
 	if resp.StatusCode >= 300 {
-		return broker.RunnerImageMeta{}, fmt.Errorf("fetch manifest %q: HTTP %d: %s", imageRef, resp.StatusCode, strings.TrimSpace(string(body)))
+		return controlplane.RunnerImageMeta{}, fmt.Errorf("fetch manifest %q: HTTP %d: %s", imageRef, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	digest := resp.Header.Get("Docker-Content-Digest")
@@ -186,7 +186,7 @@ func resolveOCIImage(ctx context.Context, client *http.Client, scheme, imageRef 
 		} `json:"config"`
 	}
 	if err := json.Unmarshal(body, &manifest); err != nil {
-		return broker.RunnerImageMeta{}, fmt.Errorf("decode manifest %q: %w", imageRef, err)
+		return controlplane.RunnerImageMeta{}, fmt.Errorf("decode manifest %q: %w", imageRef, err)
 	}
 
 	if len(manifest.Manifests) > 0 && manifest.Config.Digest == "" {
@@ -211,27 +211,27 @@ func resolveOCIImage(ctx context.Context, client *http.Client, scheme, imageRef 
 		}
 		mresp, err := doReq(base+"/manifests/"+chosen, "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json")
 		if err != nil {
-			return broker.RunnerImageMeta{}, err
+			return controlplane.RunnerImageMeta{}, err
 		}
 		mbody, err := io.ReadAll(io.LimitReader(mresp.Body, 4<<20))
 		mresp.Body.Close()
 		if err != nil {
-			return broker.RunnerImageMeta{}, err
+			return controlplane.RunnerImageMeta{}, err
 		}
 		if mresp.StatusCode >= 300 {
-			return broker.RunnerImageMeta{}, fmt.Errorf("fetch platform manifest %q: HTTP %d", chosen, mresp.StatusCode)
+			return controlplane.RunnerImageMeta{}, fmt.Errorf("fetch platform manifest %q: HTTP %d", chosen, mresp.StatusCode)
 		}
 		manifest.Config.Digest = ""
 		if err := json.Unmarshal(mbody, &manifest); err != nil {
-			return broker.RunnerImageMeta{}, err
+			return controlplane.RunnerImageMeta{}, err
 		}
 	}
 
-	meta := broker.RunnerImageMeta{Digest: digest}
+	meta := controlplane.RunnerImageMeta{Digest: digest}
 	if manifest.Config.Digest != "" {
 		cbody, err := fetchOCIBlob(ctx, client, scheme, doReq, base+"/blobs/"+manifest.Config.Digest)
 		if err != nil {
-			return broker.RunnerImageMeta{}, fmt.Errorf("fetch config blob %q: %w", manifest.Config.Digest, err)
+			return controlplane.RunnerImageMeta{}, fmt.Errorf("fetch config blob %q: %w", manifest.Config.Digest, err)
 		}
 		var imgCfg struct {
 			Config struct {
@@ -241,7 +241,7 @@ func resolveOCIImage(ctx context.Context, client *http.Client, scheme, imageRef 
 			} `json:"config"`
 		}
 		if err := json.Unmarshal(cbody, &imgCfg); err != nil {
-			return broker.RunnerImageMeta{}, fmt.Errorf("decode config blob %q: %w", manifest.Config.Digest, err)
+			return controlplane.RunnerImageMeta{}, fmt.Errorf("decode config blob %q: %w", manifest.Config.Digest, err)
 		}
 		meta.Entrypoint = imgCfg.Config.Entrypoint
 		meta.Cmd = imgCfg.Config.Cmd

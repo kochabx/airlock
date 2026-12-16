@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-playground/validator/v10"
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/iam"
 )
 
 // checkConfig runs the cross-field rules struct tags cannot express. Each
@@ -22,7 +23,7 @@ import (
 func checkConfig(cfg *Config) error {
 	for _, step := range []func(*Config) error{
 		checkAudit, checkPlugins, checkRuntime, checkUpstreams, checkRules, checkAccounts,
-		checkListeners, checkStdio, checkRoles, checkOIDC, checkAgent, checkApproval, checkSecrets, checkStorage, checkDev, checkAuthorizationServer,
+		checkListeners, checkStdio, checkRoles, checkOIDC, checkAgent, checkApproval, checkSecrets, checkStorage, checkAuthorizationServer,
 		checkA2A, checkLLM,
 	} {
 		if err := step(cfg); err != nil {
@@ -130,27 +131,6 @@ func checkAccounts(cfg *Config) error {
 		return errors.New(
 			"HTTP mode keeps users and API tokens in the database: set storage.path or storage.postgres",
 		)
-	}
-	return nil
-}
-
-// checkDev keeps development conveniences on one developer's machine: no
-// shared storage, and every listener bound to loopback.
-func checkDev(cfg *Config) error {
-	if cfg.Dev == nil {
-		return nil
-	}
-	if cfg.Storage.IsPostgres() {
-		return fmt.Errorf("dev is for one local gateway; it cannot be used with postgres storage")
-	}
-	for _, addr := range []string{cfg.Listen, cfg.AdminListen} {
-		if addr == "" {
-			continue
-		}
-		host, _, err := net.SplitHostPort(addr)
-		if err != nil || !Loopback(host) {
-			return fmt.Errorf("dev needs listen addresses on loopback, got %q", addr)
-		}
 	}
 	return nil
 }
@@ -299,6 +279,11 @@ func checkSecrets(cfg *Config) error {
 		}
 		if !o.ClientSecret.IsZero() && o.ClientID == "" {
 			return fmt.Errorf("secrets.oauth.%s.clientSecret needs clientId", name)
+		}
+	}
+	if cfg.IAMSignPublicKey != "" {
+		if _, err := iam.ParseEd25519PublicKey(cfg.IAMSignPublicKey); err != nil {
+			return err
 		}
 	}
 	return nil

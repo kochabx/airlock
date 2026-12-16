@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/exports"
@@ -47,7 +48,7 @@ type runtime struct {
 	governanceRev   string
 	staticCfg       *controlplane.Config
 	policyModules   runtimePolicyModules
-	runnerWorkloads []broker.RunnerWorkload
+	runnerWorkloads []brokercp.RunnerWorkload
 	runnerRevision  int64
 	// started are backends this generation created; retired are backends of
 	// the previous generation it no longer uses.

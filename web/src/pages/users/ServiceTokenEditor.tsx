@@ -14,7 +14,7 @@ export function ServiceTokenEditor({
 	onClose: () => void;
 	onIssued: () => Promise<unknown>;
 }) {
-	const { guard, notify, copy } = useFeedback();
+	const { guard, notify, copy, withIAMSign } = useFeedback();
 	const [name, setName] = useState("");
 	const [ttl, setTTL] = useState("90");
 	const [secret, setSecret] = useState("");
@@ -24,10 +24,14 @@ export function ServiceTokenEditor({
 			guard(async () => {
 				if (!name.trim()) throw new Error("请输入令牌名称");
 				setSecret("");
-				const issued = await post<{ secret: string }>(
-					"/admin/users/" + encodeURIComponent(owner) + "/tokens",
-					{ name: name.trim(), ttlDays: Number(ttl) },
+				const issued = await withIAMSign((iamSignature) =>
+					post<{ secret: string }>(
+						"/admin/users/" + encodeURIComponent(owner) + "/tokens",
+						{ name: name.trim(), ttlDays: Number(ttl) },
+						{ iamSignature },
+					),
 				);
+				if (!issued) return;
 				setSecret(issued.secret);
 				await onIssued();
 				notify("令牌已签发");

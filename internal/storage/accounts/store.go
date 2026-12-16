@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/storage/schema"
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 
@@ -31,11 +32,12 @@ type Sealer interface {
 }
 
 var (
-	_ broker.AccountAuthenticator = (*Store)(nil)
-	_ broker.AccountDirectory     = (*Store)(nil)
-	_ broker.AccountBootstrap     = (*Store)(nil)
-	_ broker.AccountSecurity      = (*Store)(nil)
-	_ broker.TokenManager         = (*Store)(nil)
+	_ iam.AccountAuthenticator = (*Store)(nil)
+	_ iam.AccountDirectory     = (*Store)(nil)
+	_ iam.AccountBootstrap     = (*Store)(nil)
+	_ iam.AccountSecurity      = (*Store)(nil)
+	_ iam.TokenManager         = (*Store)(nil)
+	_ iam.AccountStore         = (*Store)(nil)
 )
 
 // Store keeps users, TOTP keys and API tokens in the plan database.
@@ -141,11 +143,11 @@ type rowQuerier interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-// load reads one live account; a deleted account is broker.ErrAccountNotFound.
+// load reads one live account; a deleted account is iam.ErrAccountNotFound.
 func (s *Store) load(ctx context.Context, q rowQuerier, where string, arg any) (row, error) {
 	r, err := s.loadAny(ctx, q, where, arg)
 	if err == nil && r.deleted {
-		return row{}, broker.ErrAccountNotFound
+		return row{}, iam.ErrAccountNotFound
 	}
 	return r, err
 }
@@ -155,7 +157,7 @@ func (s *Store) load(ctx context.Context, q rowQuerier, where string, arg any) (
 func (s *Store) loadAny(ctx context.Context, q rowQuerier, where string, arg any) (row, error) {
 	r, err := scanUser(q.QueryRowContext(ctx, s.db.Rebind(`SELECT `+accountColumns+` FROM airlock_users WHERE `+where), arg))
 	if errors.Is(err, sql.ErrNoRows) {
-		return row{}, broker.ErrAccountNotFound
+		return row{}, iam.ErrAccountNotFound
 	}
 	return r, err
 }
@@ -169,14 +171,14 @@ func (s *Store) Get(ctx context.Context, username string) (User, error) {
 }
 
 // Lookup returns a user by name, telling a deleted account
-// (broker.ErrAccountDeleted) apart from one that never existed
-// (broker.ErrAccountNotFound).
+// (iam.ErrAccountDeleted) apart from one that never existed
+// (iam.ErrAccountNotFound).
 func (s *Store) Lookup(ctx context.Context, username string) (User, error) {
 	ctx, cancel := ctxTimeout(ctx)
 	defer cancel()
 	r, err := s.loadAny(ctx, s.db, `username = $1`, username)
 	if err == nil && r.deleted {
-		return r.User, broker.ErrAccountDeleted
+		return r.User, iam.ErrAccountDeleted
 	}
 	return r.User, err
 }
@@ -184,7 +186,7 @@ func (s *Store) Lookup(ctx context.Context, username string) (User, error) {
 // ByLarkOpenID returns the user a Feishu/Lark card click acts as.
 func (s *Store) ByLarkOpenID(ctx context.Context, openID string) (User, error) {
 	if openID == "" {
-		return User{}, broker.ErrAccountNotFound
+		return User{}, iam.ErrAccountNotFound
 	}
 	ctx, cancel := ctxTimeout(ctx)
 	defer cancel()
@@ -301,7 +303,7 @@ func (s *Store) CheckSetupToken(ctx context.Context, token string) (bool, error)
 // It succeeds once per database.
 func (s *Store) Bootstrap(ctx context.Context, username, password string) (User, error) {
 	if !ValidUsername(username) || !validPassword(password) {
-		return User{}, broker.ErrAccountInvalid
+		return User{}, iam.ErrAccountInvalid
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), s.cost)
 	if err != nil {
@@ -320,18 +322,18 @@ func (s *Store) Bootstrap(ctx context.Context, username, password string) (User,
 		return User{}, err
 	}
 	if n > 0 {
-		return User{}, broker.ErrSetupDone
+		return User{}, iam.ErrSetupDone
 	}
 	if _, err := tx.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_setup (id, username, done_unix) VALUES (1, $1, $2)`),
 		username, now.UnixNano()); err != nil {
 		// Another replica may have won the race; anything else (a lost
 		// connection) is reported as it is.
 		if done, checkErr := s.NeedsSetup(context.WithoutCancel(ctx)); checkErr == nil && !done {
-			return User{}, broker.ErrSetupDone
+			return User{}, iam.ErrSetupDone
 		}
 		return User{}, err
 	}
-	profile := Profile{StaffRoles: []string{broker.RoleAdmin, broker.RoleApprover, broker.RoleBreakGlass}}
+	profile := Profile{StaffRoles: []string{iam.RoleAdmin, iam.RoleApprover, iam.RoleBreakGlass}}
 	if err := s.insert(ctx, tx, username, SourceLocal, string(hash), broker.AccountKindUser, profile, false, now); err != nil {
 		return User{}, err
 	}
@@ -353,8 +355,8 @@ func (s *Store) insert(ctx context.Context, tx *sql.Tx, username, source, hash s
 		return err
 	}
 	if _, err := s.loadAny(ctx, tx, `username = $1`, username); err == nil {
-		return broker.ErrAccountExists
-	} else if !errors.Is(err, broker.ErrAccountNotFound) {
+		return iam.ErrAccountExists
+	} else if !errors.Is(err, iam.ErrAccountNotFound) {
 		return err
 	}
 	if err := s.checkUnique(ctx, tx, username, p); err != nil {
@@ -372,8 +374,8 @@ func (s *Store) checkUnique(ctx context.Context, tx *sql.Tx, username string, p 
 		other, err := s.load(ctx, tx, `lark_open_id = $1`, p.LarkOpenID)
 		switch {
 		case err == nil && other.Username != username:
-			return fmt.Errorf("%w: larkOpenId", broker.ErrAccountValueInUse)
-		case err != nil && !errors.Is(err, broker.ErrAccountNotFound):
+			return fmt.Errorf("%w: larkOpenId", iam.ErrAccountValueInUse)
+		case err != nil && !errors.Is(err, iam.ErrAccountNotFound):
 			return err
 		}
 	}
@@ -390,7 +392,7 @@ func (s *Store) Create(ctx context.Context, username string, p Profile) (User, s
 // transaction.
 func (s *Store) CreateUser(ctx context.Context, username string, p Profile, disabled bool) (User, string, error) {
 	if !ValidUsername(username) || !validProfile(p) {
-		return User{}, "", broker.ErrAccountInvalid
+		return User{}, "", iam.ErrAccountInvalid
 	}
 	temp := TemporaryPassword()
 	hash, err := bcrypt.GenerateFromPassword([]byte(temp), s.cost)
@@ -424,20 +426,20 @@ func (s *Store) CreateUser(ctx context.Context, username string, p Profile, disa
 func checkServiceProfile(p Profile) error {
 	switch {
 	case !validProfile(p):
-		return broker.ErrAccountInvalid
+		return iam.ErrAccountInvalid
 	case len(p.StaffRoles) != 0:
-		return fmt.Errorf("%w: a service account cannot hold staff roles", broker.ErrAccountInvalid)
+		return fmt.Errorf("%w: a service account cannot hold staff roles", iam.ErrAccountInvalid)
 	case len(p.Roles) == 0:
-		return fmt.Errorf("%w: a service account needs at least one business role", broker.ErrAccountInvalid)
+		return fmt.Errorf("%w: a service account needs at least one business role", iam.ErrAccountInvalid)
 	case p.LarkOpenID != "":
-		return fmt.Errorf("%w: service accounts take no Lark open_id", broker.ErrAccountInvalid)
+		return fmt.Errorf("%w: service accounts take no Lark open_id", iam.ErrAccountInvalid)
 	}
 	return nil
 }
 
 func (s *Store) CreateService(ctx context.Context, username string, p Profile, disabled bool) (User, error) {
 	if !ValidUsername(username) {
-		return User{}, broker.ErrAccountInvalid
+		return User{}, iam.ErrAccountInvalid
 	}
 	if err := checkServiceProfile(p); err != nil {
 		return User{}, err
@@ -468,7 +470,7 @@ func (s *Store) CreateService(ctx context.Context, username string, p Profile, d
 // each login, so only the Lark open_id and disabled change.
 func (s *Store) Update(ctx context.Context, username string, p Profile, disabled bool) (User, error) {
 	if !validProfile(p) {
-		return User{}, broker.ErrAccountInvalid
+		return User{}, iam.ErrAccountInvalid
 	}
 	return s.mutate(ctx, username, func(r *row) error {
 		if r.Kind == broker.AccountKindService {
@@ -504,13 +506,13 @@ func (s *Store) Delete(ctx context.Context, username string) error {
 	if err != nil {
 		return err
 	}
-	if !r.Disabled && slices.Contains(r.StaffRoles, broker.RoleAdmin) {
+	if !r.Disabled && slices.Contains(r.StaffRoles, iam.RoleAdmin) {
 		ok, err := s.hasOtherActiveAdmin(ctx, tx, username)
 		if err != nil {
 			return err
 		}
 		if !ok {
-			return broker.ErrLastAdmin
+			return iam.ErrLastAdmin
 		}
 	}
 	result, err := tx.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_users SET deleted = 1, disabled = 1,
@@ -524,7 +526,7 @@ func (s *Store) Delete(ctx context.Context, username string) error {
 		return err
 	}
 	if n == 0 {
-		return broker.ErrAccountNotFound
+		return iam.ErrAccountNotFound
 	}
 	if _, err := tx.ExecContext(ctx, s.db.Rebind("DELETE FROM airlock_api_tokens WHERE owner = $1"), username); err != nil {
 		return err
@@ -549,18 +551,18 @@ func (s *Store) mutate(ctx context.Context, username string, change func(*row) e
 	if err != nil {
 		return User{}, err
 	}
-	wasActiveAdmin := !r.Disabled && slices.Contains(r.StaffRoles, broker.RoleAdmin)
+	wasActiveAdmin := !r.Disabled && slices.Contains(r.StaffRoles, iam.RoleAdmin)
 	if err := change(&r); err != nil {
 		return User{}, err
 	}
-	willBeActiveAdmin := !r.Disabled && slices.Contains(r.StaffRoles, broker.RoleAdmin)
+	willBeActiveAdmin := !r.Disabled && slices.Contains(r.StaffRoles, iam.RoleAdmin)
 	if wasActiveAdmin && !willBeActiveAdmin {
 		ok, err := s.hasOtherActiveAdmin(ctx, tx, username)
 		if err != nil {
 			return User{}, err
 		}
 		if !ok {
-			return User{}, broker.ErrLastAdmin
+			return User{}, iam.ErrLastAdmin
 		}
 	}
 	if err := s.checkUnique(ctx, tx, username, r.AccountProfile); err != nil {
@@ -580,7 +582,7 @@ func (s *Store) mutate(ctx context.Context, username string, change func(*row) e
 	if n, err := result.RowsAffected(); err != nil {
 		return User{}, err
 	} else if n != 1 {
-		return User{}, broker.ErrAccountNotFound
+		return User{}, iam.ErrAccountNotFound
 	}
 	if err := tx.Commit(); err != nil {
 		return User{}, err
@@ -618,7 +620,7 @@ func (s *Store) hasOtherActiveAdmin(ctx context.Context, tx *sql.Tx, excludeUser
 				return false, err
 			}
 		}
-		if slices.Contains(p.StaffRoles, broker.RoleAdmin) {
+		if slices.Contains(p.StaffRoles, iam.RoleAdmin) {
 			return true, nil
 		}
 	}
@@ -641,7 +643,7 @@ func (s *Store) CheckPassword(ctx context.Context, username, password string) (U
 	ctx, cancel := ctxTimeout(ctx)
 	defer cancel()
 	r, err := s.load(ctx, s.db, `username = $1`, username)
-	if err != nil && !errors.Is(err, broker.ErrAccountNotFound) {
+	if err != nil && !errors.Is(err, iam.ErrAccountNotFound) {
 		return User{}, err
 	}
 	hash := dummyHash
@@ -650,7 +652,7 @@ func (s *Store) CheckPassword(ctx context.Context, username, password string) (U
 		hash = []byte(r.hash)
 	}
 	if bcrypt.CompareHashAndPassword(hash, []byte(password)) != nil || !usable || len(password) > MaxPassword {
-		return User{}, broker.ErrBadCredentials
+		return User{}, iam.ErrBadCredentials
 	}
 	return r.User, nil
 }
@@ -659,7 +661,7 @@ func (s *Store) CheckPassword(ctx context.Context, username, password string) (U
 // mustChange forces another change at the next login (temporary password).
 func (s *Store) SetPassword(ctx context.Context, username, password string, mustChange bool) (User, error) {
 	if !validPassword(password) {
-		return User{}, broker.ErrAccountInvalid
+		return User{}, iam.ErrAccountInvalid
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), s.cost)
 	if err != nil {
@@ -667,7 +669,7 @@ func (s *Store) SetPassword(ctx context.Context, username, password string, must
 	}
 	return s.mutate(ctx, username, func(r *row) error {
 		if r.Kind != broker.AccountKindUser || r.Source != SourceLocal {
-			return fmt.Errorf("%w: OIDC users sign in at the identity provider", broker.ErrAccountInvalid)
+			return fmt.Errorf("%w: OIDC users sign in at the identity provider", iam.ErrAccountInvalid)
 		}
 		r.hash, r.MustChangePassword = string(hash), mustChange
 		r.Generation++
@@ -699,10 +701,10 @@ func (s *Store) EnrollTOTP(ctx context.Context, username string, key []byte) err
 	}
 	_, err = s.mutate(ctx, username, func(r *row) error {
 		if r.Kind != broker.AccountKindUser {
-			return broker.ErrAccountInvalid
+			return iam.ErrAccountInvalid
 		}
 		if r.totp != "" {
-			return broker.ErrTOTPEnrolled
+			return iam.ErrTOTPEnrolled
 		}
 		r.totp = stored
 		return nil
@@ -715,7 +717,7 @@ func (s *Store) EnrollTOTP(ctx context.Context, username string, key []byte) err
 func (s *Store) ResetTOTP(ctx context.Context, username string) error {
 	_, err := s.mutate(ctx, username, func(r *row) error {
 		if r.Kind != broker.AccountKindUser {
-			return broker.ErrAccountInvalid
+			return iam.ErrAccountInvalid
 		}
 		r.totp = ""
 		r.Generation++
@@ -729,7 +731,7 @@ func (s *Store) ResetTOTP(ctx context.Context, username string) error {
 func (s *Store) EndSessions(ctx context.Context, username string) error {
 	_, err := s.mutate(ctx, username, func(r *row) error {
 		if r.Kind != broker.AccountKindUser {
-			return broker.ErrAccountInvalid
+			return iam.ErrAccountInvalid
 		}
 		r.Generation++
 		return nil
@@ -746,7 +748,7 @@ func (s *Store) TOTPKey(ctx context.Context, username string) ([]byte, error) {
 		return nil, err
 	}
 	if r.Disabled {
-		return nil, broker.ErrAccountNotFound
+		return nil, iam.ErrAccountNotFound
 	}
 	return s.openTOTP(username, r.totp)
 }
@@ -756,10 +758,10 @@ func (s *Store) CanEnrollTOTP() bool { return s.sealer != nil }
 
 func (s *Store) sealTOTP(username string, key []byte) (string, error) {
 	if len(key) < 10 {
-		return "", broker.ErrAccountInvalid
+		return "", iam.ErrAccountInvalid
 	}
 	if s.sealer == nil {
-		return "", broker.ErrTOTPUnavailable
+		return "", iam.ErrTOTPUnavailable
 	}
 	return s.sealer.Seal("totp:"+username, key)
 }
@@ -777,30 +779,30 @@ func (s *Store) openTOTP(username, stored string) ([]byte, error) {
 func (s *Store) UpsertOIDC(ctx context.Context, username string, grants Profile) (User, error) {
 	grants.LarkOpenID = ""
 	if !ValidUsername(username) || !validProfile(grants) {
-		return User{}, broker.ErrAccountInvalid
+		return User{}, iam.ErrAccountInvalid
 	}
 	// A replica that loses the insert race to another sign-in of the same
 	// user updates the row the winner created.
 	for range 2 {
 		u, err := s.upsertOIDC(ctx, username, grants)
-		if !errors.Is(err, broker.ErrAccountExists) {
+		if !errors.Is(err, iam.ErrAccountExists) {
 			return u, err
 		}
 	}
-	return User{}, broker.ErrAccountExists
+	return User{}, iam.ErrAccountExists
 }
 
 func (s *Store) upsertOIDC(ctx context.Context, username string, grants Profile) (User, error) {
 	u, err := s.mutate(ctx, username, func(r *row) error {
 		if r.Source != SourceOIDC {
-			return broker.ErrAccountSource
+			return iam.ErrAccountSource
 		}
 		r.StaffRoles, r.Roles, r.Tenant, r.Environments, r.Scopes = grants.StaffRoles, grants.Roles, grants.Tenant, grants.Environments,
 			grants.Scopes
 		r.AccountProfile = normalized(r.AccountProfile)
 		return nil
 	})
-	if !errors.Is(err, broker.ErrAccountNotFound) {
+	if !errors.Is(err, iam.ErrAccountNotFound) {
 		return u, err
 	}
 	ctx, cancel := ctxTimeout(ctx)
@@ -818,7 +820,7 @@ func (s *Store) upsertOIDC(ctx context.Context, username string, grants Profile)
 		// A unique-key violation from a concurrent sign-in surfaces as a
 		// driver error: report it as ErrAccountExists so the caller retries.
 		if _, lookErr := s.loadAny(context.WithoutCancel(ctx), s.db, `username = $1`, username); lookErr == nil {
-			return User{}, broker.ErrAccountExists
+			return User{}, iam.ErrAccountExists
 		}
 		return User{}, err
 	}

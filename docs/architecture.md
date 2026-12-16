@@ -37,11 +37,18 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 
 | 包 | 职责 |
 |---|---|
-| app | 唯一组装根：按配置的存储块打开存储（`internal/app/stores.go`）、装配网关、运行时快照与热重载、工具发现、指纹与审核、`check` 体检、策略 Shadow 与 Bundle 服务 |
-| broker | 领域模型、Ports 接口（含 `CapabilityCatalog`、`PlanDesk`、共享状态端口 `Limiter`/`Counter`/`DriftStore`/`ReplayGuard`/`LoopTraces`/`SessionStore`/`SaltStore`）、Pipeline、描述指纹；只依赖标准库 |
+| app | 唯一组装根：按配置的存储块打开存储（`internal/app/stores.go`）、装配网关与运行时快照（`internal/app/runtime.go`）、挂载服务与协议处理器 |
+| broker | 领域模型、Ports 接口（含 `CapabilityCatalog`、`PlanDesk`、共享状态端口 `Limiter`/`Counter`/`DriftStore`/`ReplayGuard`/`LoopTraces`/`SessionStore`/`SaltStore`/`HistoryStore`）、Pipeline、描述指纹；只依赖标准库 |
+| broker/iam | 账号、角色与 OAuth 领域模型及存储端口（`AccountStore`、`RoleStore`、`AccountDirectory`、`TokenManager`、`OAuthServer`） |
+| broker/controlplane | 控制面端口与模型：动态上游、治理配置、工具审核（`UpstreamStore`、`GovernanceStore`、`ReviewStore`）、多副本同步与通知中心 |
 | broker/plans | 计划与 JIT 窗口领域模型：状态机规则（审批、驳回、破窗、领取、对账）与 `Store`/`GrantStore` 端口 |
+| broker/protocol | 多协议辅助端口与共享请求治理骨架：组合工具（`Composite`）、多协议主上下文、进度转发（`ProgressFrom`）、策略评估、凭据租约与审计脱敏辅助 |
+| controlplane/manage | 动态控制面编排：统一 `OverlayPipeline` 静态基线叠加、`Reconciler` 多副本防抖同步，以及上游/治理/角色/工具审核用例编排 |
 | exports | 工具、资源、提示词目录；租户视图；Schema 校验 |
-| ingress | stdio / Streamable HTTP；API Token、OIDC JWT、mTLS 认证；按主体过滤列表；审批、账号与控制台登录（密码 / SSO + TOTP）HTTP 接口 |
+| ingress/httpserver | Gin 引擎、分层平面配置（`DataPlaneConfig`/`AdminPlaneConfig`/`ConsoleConfig`/`SharedInfraConfig`）、探针、主体认证、限流与 OAuth 2.1 公开端点 |
+| ingress/mcp | stdio / Streamable HTTP MCP 接入、按主体过滤列表、Composite 编排、Artifact 存储与 `ToolSearch` |
+| ingress/admin | 管理面与审批面 REST 路由（`/approvals`、`/grants`、`/exports`、`/access`、`/registry`、`/admin/*`、`/account`）及 `/events` SSE |
+| ingress/console | 控制台静态资源托管（`ingress/ui`）、本地密码 / TOTP 登录与 OIDC SSO 会话签发 |
 | canonicalizer | `mvdan.cc/sh` Shell 语法树、TiDB parser（MySQL 8.0）、K8s Manifest/Patch 逃逸信号、Prometheus PromQL 解析与 LogQL 选择器、Redis 命令分类、YAML 资产库 |
 | policy | 平台红线、环境资产、租户 RBAC、自定义与插件四层；签名 Bundle、热切换、Shadow 对比、Rego 测试 |
 | approval | 审批工作流：Gate、会签、审批角色、紧急破窗（`Desk`）、JIT（`GrantDesk`）、TOTP；通知；Reconciler 对账 |
@@ -67,7 +74,11 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 
 `internal/app` 是唯一组装根：把 `controlplane` 的配置翻译成各适配器自己的设置类型，打开存储（sqlite 为 SQLite 文件 + 进程内存，postgres 为 PostgreSQL + Redis，memory 仅用于开发），启动下游与插件，构建管道和控制面；其余代码只拿到 `broker` 中的端口接口。`cmd` 包只保留 Cobra 子命令、参数绑定和退出处理，仓库根目录的 `main.go` 调用 `cmd.NewRoot`，`go build .` 即可构建。
 
-依赖方向（`internal/broker/architecture_test.go` 递归校验 `internal/**` 与 `cmd/`，测试文件除外）：`broker` 只依赖标准库，`broker/*` 只依赖标准库与 `broker`；`storage/sqldb` 不导入任何内部包，其余 `storage/*` 只依赖 `broker`、`broker/*` 与其他 `storage` 包；`app` 可以导入任何包，但没有包导入 `app`；`cmd` 只能经 `app` 使用存储；其他业务包只依赖 `broker` 与 `broker/*`，且只有 `storage` 可以导入 go-redis。跨包协作都通过 `broker` 中的接口，由组装根注入实现。下游一律是 MCP server，新增一类运维对象就是接入一个新的 MCP Server，网关代码不需要改。
+依赖方向（`internal/broker/architecture_test.go` 递归校验 `internal/**` 与 `cmd/`，测试文件除外）：`broker` 只依赖标准库，`broker/*` 只依赖标准库与 `broker`；`storage/sqldb` 不导入任何内部包，其余 `storage/*` 只依赖 `broker`、`broker/*` 与其他 `storage` 包；`controlplane/manage` 只依赖 `broker`、`broker/*` 与纯能力端口（严禁导入 `storage/*`、`ingress/*`、`app`、`cmd`）；`ingress/*` 只依赖 `broker`、`broker/*` 与 `ingress/*`；`app` 可以导入任何包，但没有包导入 `app`；`cmd` 只能经 `app` 使用存储；且只有 `storage` 可以导入 go-redis。跨包协作都通过 `broker` 中的接口，由组装根注入实现。下游一律是 MCP server，新增一类运维对象就是接入一个新的 MCP Server，网关代码不需要改。
+
+## 静态配置与动态控制面叠加
+
+静态 YAML 为不可变基础设施基线，`internal/controlplane/manage` 通过统一的 `OverlayProvider` 与 `OverlayPipeline` 按确定顺序叠加动态配置（`roles`、`upstreams`、`governance`），生成统一 `RevisionVector` 并驱动 `Reconciler` 多副本防抖同步。写入动态角色、动态上游或扩展配置（`llm/routes`、`a2a/agents`、`composites`）时若与静态基线同名，管理 API 直接返回 `409 Conflict` 拒绝静默覆盖。
 
 ## 能力暴露：规则与工具审核
 
@@ -107,7 +118,7 @@ YAML 配置、返回给 Agent 的结果信封、OPA `input`（含全部 `facts`�
 - 不转发下游的 elicitation（向用户追问）。`/mcp` 是无状态 Streamable HTTP，无法向 Agent 发起请求；网关与下游之间是共享会话，SDK 收到的追问无法对应到具体调用，转发可能把一个主体的追问交给另一个主体。网关不声明 elicitation 能力，下游会收到不支持的答复，应改用工具参数传入所需信息。
 - Vault、OIDC、ClickHouse 和飞书等外部系统用协议级的假服务测试，没有连接真实服务。
 - KMS / STS 通过凭据助手命令（`secrets.exec`）或标准 OAuth Token Exchange（`secrets.oauth`）接入，没有内置云厂商 SDK。
-- 会话链路历史（`input.facts.history`）只保存在各副本内存中，请求分散到多个副本时，每个副本只按自己见过的调用判断。
+- 会话链路历史（`input.facts.history`）：在 `postgres` + Redis 高可用模式下通过 `broker.HistoryStore`（`internal/storage/redisstore/history.go`）跨副本共享；在 `sqlite` / `memory` 模式下保存在进程内存中。
 - 流式重叠窗口用于网关内的文本分块处理，并已通过 `StreamScrubber` 接入 LLM（`/v1/*`）与 A2A（`/a2a`）的 SSE 流式透传脱敏；管理控制台通过 `/events` SSE 接收审批/工具审核队列的实时变更通知。
 
 ## HTTP 接入层

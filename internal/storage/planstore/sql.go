@@ -315,37 +315,35 @@ func (s *SQL) Expire(ctx context.Context, now time.Time) ([]plans.Plan, error) {
 	// All conditional updates share one transaction: one commit (one
 	// fsync on SQLite) per sweep instead of one per plan. Each update still
 	// checks its version, so racing replicas move each plan once.
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
 	update := s.db.Rebind(
 		`UPDATE airlock_plans SET document = $1, state = 'expired', version = version + 1 WHERE id = $2 AND version = $3 AND state = $4`,
 	)
 	var out []plans.Plan
-	for _, c := range candidates {
-		plan := c.plan
-		if !plan.Expirable(now) {
-			continue
+	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		for _, c := range candidates {
+			plan := c.plan
+			if !plan.Expirable(now) {
+				continue
+			}
+			previous := plan.State
+			plan.State = plans.Expired
+			doc, err := s.marshal(plan)
+			if err != nil {
+				return err
+			}
+			result, err := tx.ExecContext(ctx, update, string(doc), plan.ID, c.version, string(previous))
+			if err != nil {
+				return err
+			}
+			if n, err := result.RowsAffected(); err != nil {
+				return err
+			} else if n == 1 {
+				out = append(out, plan)
+			}
 		}
-		previous := plan.State
-		plan.State = plans.Expired
-		doc, err := s.marshal(plan)
-		if err != nil {
-			return out, err
-		}
-		result, err := tx.ExecContext(ctx, update, string(doc), plan.ID, c.version, string(previous))
-		if err != nil {
-			return nil, err
-		}
-		if n, err := result.RowsAffected(); err != nil {
-			return nil, err
-		} else if n == 1 {
-			out = append(out, plan)
-		}
-	}
-	if err := tx.Commit(); err != nil {
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	return out, nil

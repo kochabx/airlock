@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/protocol"
 )
 
 type stubPolicy struct {
@@ -40,7 +41,7 @@ func (s *stubSecrets) Lease(_ context.Context, _ broker.Principal, ref string) (
 
 type stubScrubber struct{}
 
-func (stubScrubber) ScrubText(_ context.Context, opts broker.TextScrubOptions, text string) (broker.TextScrubResult, error) {
+func (stubScrubber) ScrubText(_ context.Context, opts protocol.TextScrubOptions, text string) (protocol.TextScrubResult, error) {
 	redacted := 0
 	out := text
 	if strings.Contains(out, "SECRET_TOKEN") {
@@ -51,7 +52,7 @@ func (stubScrubber) ScrubText(_ context.Context, opts broker.TextScrubOptions, t
 	if strings.Contains(out, "ignore previous instructions") {
 		sig = append(sig, "prompt_injection")
 	}
-	return broker.TextScrubResult{
+	return protocol.TextScrubResult{
 		Text:      out,
 		Redacted:  redacted,
 		Injection: sig,
@@ -64,7 +65,7 @@ type stubStreamScrubber struct {
 	blockInj bool
 }
 
-func (stubScrubber) NewStreamScrubber(_ context.Context, opts broker.TextScrubOptions) (broker.StreamScrubber, error) {
+func (stubScrubber) NewStreamScrubber(_ context.Context, opts protocol.TextScrubOptions) (protocol.StreamScrubber, error) {
 	return &stubStreamScrubber{blockInj: opts.BlockPromptInjection}, nil
 }
 
@@ -209,7 +210,7 @@ func TestLLMFailoverOpenAIAndAnthropicAndStreamingDLP(t *testing.T) {
 	})
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
 	req.Header.Set("X-Airlock-Data-Sensitivity", "P0")
-	req = req.WithContext(broker.WithPrincipal(req.Context(), p))
+	req = req.WithContext(protocol.WithPrincipal(req.Context(), p))
 	rec := httptest.NewRecorder()
 	proxy.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -229,7 +230,7 @@ func TestLLMFailoverOpenAIAndAnthropicAndStreamingDLP(t *testing.T) {
 		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
 	})
 	sReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(sBody))
-	sReq = sReq.WithContext(broker.WithPrincipal(sReq.Context(), p))
+	sReq = sReq.WithContext(protocol.WithPrincipal(sReq.Context(), p))
 	sRec := httptest.NewRecorder()
 	proxy.ServeHTTP(sRec, sReq)
 	if sRec.Code != http.StatusOK || strings.Contains(sRec.Body.String(), "SECRET_TOKEN") || !strings.Contains(sRec.Body.String(), "[redacted:token]") {
@@ -242,7 +243,7 @@ func TestLLMFailoverOpenAIAndAnthropicAndStreamingDLP(t *testing.T) {
 		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
 	})
 	aReq := httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(aBody))
-	aReq = aReq.WithContext(broker.WithPrincipal(aReq.Context(), p))
+	aReq = aReq.WithContext(protocol.WithPrincipal(aReq.Context(), p))
 	aRec := httptest.NewRecorder()
 	proxy.ServeHTTP(aRec, aReq)
 	if aRec.Code != http.StatusOK || gotAnthropicKey != "provider-key-env:claude" {
@@ -282,7 +283,7 @@ func TestLLMQuotaExceeded(t *testing.T) {
 	callOnce := func() int {
 		b, _ := json.Marshal(map[string]any{"model": "m1", "messages": []any{}})
 		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(b))
-		req = req.WithContext(broker.WithPrincipal(req.Context(), p))
+		req = req.WithContext(protocol.WithPrincipal(req.Context(), p))
 		rec := httptest.NewRecorder()
 		proxy.ServeHTTP(rec, req)
 		return rec.Code
@@ -350,7 +351,7 @@ func TestLLMSharedCounterTPMQuotaAndStreamFallback(t *testing.T) {
 	callStream := func() int {
 		b, _ := json.Marshal(map[string]any{"model": "m1", "stream": true, "messages": []any{}})
 		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(b))
-		req = req.WithContext(broker.WithPrincipal(req.Context(), p))
+		req = req.WithContext(protocol.WithPrincipal(req.Context(), p))
 		rec := httptest.NewRecorder()
 		proxy.ServeHTTP(rec, req)
 		return rec.Code
@@ -424,7 +425,7 @@ func TestLLMSessionTaintAndLeaseLifecycle(t *testing.T) {
 	post := func() int {
 		b, _ := json.Marshal(map[string]any{"model": "m1", "messages": []any{}})
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", bytes.NewReader(b))
-		req = req.WithContext(broker.WithPrincipal(req.Context(), p))
+		req = req.WithContext(protocol.WithPrincipal(req.Context(), p))
 		rec := httptest.NewRecorder()
 		proxy.ServeHTTP(rec, req)
 		return rec.Code

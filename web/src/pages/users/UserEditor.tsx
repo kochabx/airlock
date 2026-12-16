@@ -21,7 +21,7 @@ export function UserEditor({
 	onSaved: (password: string | undefined, kind: Kind) => Promise<void>;
 }) {
 	const { user, kind, options } = editing;
-	const { guard, notify } = useFeedback();
+	const { guard, notify, withIAMSign } = useFeedback();
 	const [busy, run] = useBusy();
 	const service = kind === "service";
 	const oidc = user?.source === "oidc";
@@ -139,13 +139,17 @@ export function UserEditor({
 					environments,
 					scopes: cleanScopes,
 				};
-				const result = await (user
-					? api<{ password?: string }>(
-							"PUT",
-							API.users + "/" + encodeURIComponent(user.username),
-							body,
-						)
-					: post<{ password?: string }>(API.users, body));
+				const result = await withIAMSign((iamSignature) =>
+					user
+						? api<{ password?: string }>(
+								"PUT",
+								API.users + "/" + encodeURIComponent(user.username),
+								body,
+								{ iamSignature },
+							)
+						: post<{ password?: string }>(API.users, body, { iamSignature }),
+				);
+				if (result === null) return;
 				notify(user ? "账户已保存" : "账户已创建");
 				await onSaved(result?.password, kind);
 			}),

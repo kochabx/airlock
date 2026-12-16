@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/audit"
-	"github.com/kochabx/airlock/internal/ingress"
+	"github.com/kochabx/airlock/internal/ingress/admin"
 )
 
 func TestAuditSearcherReturnsNewestMatches(t *testing.T) {
@@ -27,14 +27,14 @@ func TestAuditSearcherReturnsNewestMatches(t *testing.T) {
 	_ = sink.Write(t.Context(), audit.Event{Time: now, TraceID: "other", Principal: "dev", Tool: "k8s.list", Result: "succeeded"})
 	f.Close()
 	search := AuditSearcher(nil, file)
-	got, err := search(t.Context(), ingress.AuditQuery{Tool: "k8s.scale", Outcome: "denied", Limit: 2})
+	got, err := search(t.Context(), admin.AuditQuery{Tool: "k8s.scale", Outcome: "denied", Limit: 2})
 	if err != nil || len(got) != 2 || got[0].TraceID != "t-d" || got[1].TraceID != "t-e" {
 		t.Fatalf("newest matches: %v %v", got, err)
 	}
-	if got, _ := search(t.Context(), ingress.AuditQuery{TraceID: "other", Limit: 10}); len(got) != 1 {
+	if got, _ := search(t.Context(), admin.AuditQuery{TraceID: "other", Limit: 10}); len(got) != 1 {
 		t.Fatalf("trace lookup: %v", got)
 	}
-	if _, err := AuditSearcher(nil, "")(t.Context(), ingress.AuditQuery{}); !errors.Is(err, ingress.ErrAuditUnsearchable) {
+	if _, err := AuditSearcher(nil, "")(t.Context(), admin.AuditQuery{}); !errors.Is(err, admin.ErrAuditUnsearchable) {
 		t.Fatalf("no audit file: %v", err)
 	}
 }

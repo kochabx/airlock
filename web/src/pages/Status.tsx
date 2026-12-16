@@ -224,21 +224,31 @@ export function Status() {
 					</Tooltip>
 				</div>
 				{isAdmin && (
-					<button
-						type="button"
-						className="secondary"
-						disabled={requestingSync}
-						onClick={() => void syncConfiguration()}
+					<Tooltip
+						content={
+							sync
+								? `${sync.syncedReplicas}/${sync.totalReplicas} 副本已同步`
+								: "同步配置"
+						}
 					>
-						{requestingSync
-							? "请求中…"
-							: sync?.state === "failed"
-								? "重试同步"
-								: "同步配置"}
-					</button>
+						<button
+							type="button"
+							className="secondary"
+							disabled={requestingSync}
+							onClick={() => void syncConfiguration()}
+						>
+							{requestingSync
+								? "请求中…"
+								: sync?.state === "failed"
+									? "重试同步"
+									: "同步配置"}
+						</button>
+					</Tooltip>
 				)}
 			</PageHead>
-			{sync && <ConfigurationSyncStatus sync={sync} />}
+			{sync && (sync.state !== "synced" || Boolean(sync.lastError)) && (
+				<ConfigurationSyncStatus sync={sync} />
+			)}
 
 			<div className="card table-card">
 				<table>
@@ -428,30 +438,35 @@ const syncLabels: Record<SyncState, string> = {
 };
 
 function ConfigurationSyncStatus({ sync }: { sync: SyncStatus }) {
+	const failed = sync.state === "failed";
 	const summary =
 		sync.state === "pending" ? syncLabels.syncing : syncLabels[sync.state];
 	return (
-		<section className="card config-sync">
-			<div className="card-head">
-				<h2>配置同步状态</h2>
-				<Badge
-					tone={
-						sync.state === "failed"
-							? "danger"
-							: sync.state === "synced"
-								? "success"
-								: "warning"
-					}
-				>
-					{summary}
-				</Badge>
+		<section
+			className={"card config-sync " + (failed ? "failed" : "syncing")}
+			aria-live="polite"
+		>
+			<div className="config-sync-head">
+				<div className="config-sync-title">
+					<Badge
+						tone={
+							failed
+								? "danger"
+								: sync.state === "synced"
+									? "success"
+									: "warning"
+						}
+					>
+						{summary}
+					</Badge>
+					<span>
+						配置同步 · {sync.syncedReplicas}/{sync.totalReplicas} 副本已同步
+					</span>
+				</div>
 			</div>
-			<p aria-live="polite">
-				{sync.syncedReplicas}/{sync.totalReplicas} 副本已同步
-			</p>
 			{sync.lastError && <p className="config-sync-error">{sync.lastError}</p>}
 			{Boolean(sync.replicas?.length) && (
-				<details>
+				<details open={failed}>
 					<summary>副本明细</summary>
 					<div className="table-card">
 						<table>

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"
 )
 
@@ -23,7 +23,7 @@ func TestStdioStderrScrubbedByEgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = rc.Close() }()
-	if err := rc.Reconcile(t.Context(), 1, []broker.RunnerWorkload{{
+	if err := rc.Reconcile(t.Context(), 1, []brokercp.RunnerWorkload{{
 		Name: "crash", Image: script, SpecHash: "crash-1",
 	}}); err != nil {
 		t.Fatal(err)

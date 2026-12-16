@@ -6,10 +6,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
 )
 
-func (k *k8sDriver) buildSecretManifest(w broker.RunnerWorkload, resName string, labels map[string]string, bridgeToken string) map[string]any {
+func (k *k8sDriver) buildSecretManifest(w controlplane.RunnerWorkload, resName string, labels map[string]string, bridgeToken string) map[string]any {
 	secretData := make(map[string]string, len(w.Env)+2)
 	maps.Copy(secretData, w.Env)
 	secretData["HOME"] = "/tmp"
@@ -31,10 +31,10 @@ func (k *k8sDriver) buildSecretManifest(w broker.RunnerWorkload, resName string,
 }
 
 func (k *k8sDriver) buildDeploymentManifest(
-	w broker.RunnerWorkload,
+	w controlplane.RunnerWorkload,
 	resName, pinnedRef string,
 	port int,
-	meta broker.RunnerImageMeta,
+	meta controlplane.RunnerImageMeta,
 	labels map[string]string,
 ) map[string]any {
 	runUID := parseNonRootUID(meta.User)
@@ -189,7 +189,7 @@ func (k *k8sDriver) buildServiceManifest(resName string, port int, labels map[st
 	}
 }
 
-func (k *k8sDriver) buildNetworkPolicyManifest(w broker.RunnerWorkload, resName string, port int, labels map[string]string) map[string]any {
+func (k *k8sDriver) buildNetworkPolicyManifest(w controlplane.RunnerWorkload, resName string, port int, labels map[string]string) map[string]any {
 	policyTypes := []string{"Ingress", "Egress"}
 	var egress []map[string]any
 	switch w.Network {

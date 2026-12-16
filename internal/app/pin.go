@@ -9,10 +9,12 @@ import (
 	"strings"
 
 	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/egress"
 	"github.com/kochabx/airlock/internal/exports"
+	"github.com/kochabx/airlock/internal/controlplane/manage"
 )
 
 // Pin is the current fingerprint of one downstream tool descriptor.
@@ -42,14 +44,14 @@ func Fingerprints(ctx context.Context, cfg controlplane.Config) ([]Pin, error) {
 		defer func() { _ = rc.Close() }()
 		status, _ := rc.Status(ctx)
 		missing := false
-		var workloads []broker.RunnerWorkload
+		var workloads []brokercp.RunnerWorkload
 		for _, name := range slices.Sorted(maps.Keys(byBackend)) {
 			u := applied.Upstreams[name]
 			if u.Transport == broker.TransportStdio && u.Container != nil {
 				if _, running := status[name]; !running {
 					missing = true
 				}
-				w := broker.RunnerWorkload{
+				w := brokercp.RunnerWorkload{
 					Name:         name,
 					Image:        u.Container.Image,
 					PinnedDigest: u.PinnedDigest,
@@ -62,7 +64,7 @@ func Fingerprints(ctx context.Context, cfg controlplane.Config) ([]Pin, error) {
 					Path:         u.Container.Path,
 					Env:          u.Container.Env,
 				}
-				w.SpecHash = hashWorkloadSpec(w)
+				w.SpecHash = manage.HashWorkloadSpec(w)
 				workloads = append(workloads, w)
 			}
 		}
@@ -119,7 +121,7 @@ func rulesByUpstream(rules []controlplane.Rule) map[string][]controlplane.Rule {
 }
 
 // newRunnerAwareMCP builds a short-lived connector for CLI commands (check, pin, dev).
-func newRunnerAwareMCP(cfg controlplane.Config, name string, settings controlplane.Upstream, rc broker.RunnerClient) *connector.MCP {
+func newRunnerAwareMCP(cfg controlplane.Config, name string, settings controlplane.Upstream, rc brokercp.RunnerClient) *connector.MCP {
 	u := upstreamSettings(settings)
 	var tok string
 	if settings.Transport == broker.TransportStdio && rc != nil {
@@ -144,7 +146,7 @@ func newRunnerAwareMCP(cfg controlplane.Config, name string, settings controlpla
 
 // discoverUpstream starts a short-lived connection to one downstream and
 // returns the fingerprinted descriptors its rules match.
-func discoverUpstream(ctx context.Context, cfg controlplane.Config, name string, settings controlplane.Upstream, rules []controlplane.Rule, rc broker.RunnerClient) ([]controlplane.ReviewedTool, error) {
+func discoverUpstream(ctx context.Context, cfg controlplane.Config, name string, settings controlplane.Upstream, rules []controlplane.Rule, rc brokercp.RunnerClient) ([]controlplane.ReviewedTool, error) {
 	if settings.Transport == broker.TransportStdio && settings.Container != nil && rc == nil {
 		if c, rerr := defaultRunnerClient(cfg); rerr == nil && c != nil {
 			rc = c

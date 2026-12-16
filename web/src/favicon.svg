@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <title>Airlock</title>
   <rect width="32" height="32" rx="8" fill="#18181b"/>
   <path d="M6 7h7v5h-2v8h2v5H6V7Z" fill="#fafafa"/>
   <path d="M26 7h-7v5h2v8h-2v5h7V7Z" fill="#fafafa"/>

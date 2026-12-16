@@ -6,9 +6,10 @@ import (
 	"unicode"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/protocol"
 )
 
-var _ broker.ContentScrubber = Processor{}
+var _ protocol.ContentScrubber = Processor{}
 
 const (
 	// streamOverlap holds back a sliding tail window so secrets split across
@@ -17,7 +18,7 @@ const (
 	maxScrubberHold = 64 * streamOverlap
 )
 
-func (p Processor) newTextScrubber(ctx context.Context, opts broker.TextScrubOptions) (*scrubber, error) {
+func (p Processor) newTextScrubber(ctx context.Context, opts protocol.TextScrubOptions) (*scrubber, error) {
 	call := &broker.Call{
 		Principal: broker.Principal{SessionID: opts.SessionID},
 		Decision: broker.Decision{
@@ -33,15 +34,15 @@ func (p Processor) newTextScrubber(ctx context.Context, opts broker.TextScrubOpt
 
 // ScrubText applies DLP redaction, optional session pseudonymization, and
 // prompt-injection detection to arbitrary text outside the MCP envelope.
-func (p Processor) ScrubText(ctx context.Context, opts broker.TextScrubOptions, text string) (broker.TextScrubResult, error) {
+func (p Processor) ScrubText(ctx context.Context, opts protocol.TextScrubOptions, text string) (protocol.TextScrubResult, error) {
 	s, err := p.newTextScrubber(ctx, opts)
 	if err != nil {
-		return broker.TextScrubResult{}, err
+		return protocol.TextScrubResult{}, err
 	}
 	cleaned := sanitize(text)
 	redacted := sanitize(s.document(cleaned))
 	signals := detectInjection(redacted)
-	return broker.TextScrubResult{
+	return protocol.TextScrubResult{
 		Text:      redacted,
 		Redacted:  s.count,
 		Injection: signals,
@@ -51,7 +52,7 @@ func (p Processor) ScrubText(ctx context.Context, opts broker.TextScrubOptions, 
 
 // NewStreamScrubber creates a bounded sliding-window scrubber for SSE/delta
 // streams.
-func (p Processor) NewStreamScrubber(ctx context.Context, opts broker.TextScrubOptions) (broker.StreamScrubber, error) {
+func (p Processor) NewStreamScrubber(ctx context.Context, opts protocol.TextScrubOptions) (protocol.StreamScrubber, error) {
 	s, err := p.newTextScrubber(ctx, opts)
 	if err != nil {
 		return nil, err

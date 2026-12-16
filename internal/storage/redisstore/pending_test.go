@@ -2,7 +2,7 @@ package redisstore
 
 import (
 	"context"
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"testing"
 	"time"
 
@@ -16,11 +16,11 @@ func TestRedisPendingRelay(t *testing.T) {
 	defer client.Close()
 	relay := Pending{Client: client, Prefix: "test:"}
 	ctx, cancel := context.WithCancel(t.Context())
-	got := make(chan broker.PendingKind, 8)
+	got := make(chan controlplane.PendingKind, 8)
 	done := make(chan error, 1)
-	go func() { done <- relay.Watch(ctx, func(k broker.PendingKind) { got <- k }) }()
+	go func() { done <- relay.Watch(ctx, func(k controlplane.PendingKind) { got <- k }) }()
 	// A fresh subscription reports every kind: anything before it was missed.
-	for _, want := range broker.PendingKinds {
+	for _, want := range controlplane.PendingKinds {
 		select {
 		case k := <-got:
 			if k != want {
@@ -35,12 +35,12 @@ func TestRedisPendingRelay(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for received := false; !received; {
 		// Announce until the subscription is live.
-		if err := relay.Announce(t.Context(), broker.PendingGrants); err != nil {
+		if err := relay.Announce(t.Context(), controlplane.PendingGrants); err != nil {
 			t.Fatal(err)
 		}
 		select {
 		case k := <-got:
-			if k != broker.PendingGrants {
+			if k != controlplane.PendingGrants {
 				t.Fatalf("got %q", k)
 			}
 			received = true

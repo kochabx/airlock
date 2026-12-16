@@ -15,8 +15,12 @@ import (
 
 	"github.com/kochabx/airlock/internal/audit"
 	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/ingress"
+	"github.com/gin-gonic/gin"
+	"github.com/kochabx/airlock/internal/ingress/admin"
+	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -55,7 +59,7 @@ func TestDynamicUpstreamsEndToEnd(t *testing.T) {
 	_, err = gw.CreateDynamicUpstream(t.Context(), "static-http", true, controlplane.Upstream{
 		Transport: broker.TransportHTTP, Endpoint: httpSrv.URL,
 	}, nil, nil, "admin")
-	if err != broker.ErrUpstreamStaticConflict {
+	if err != brokercp.ErrUpstreamStaticConflict {
 		t.Fatalf("expected ErrUpstreamStaticConflict, got %v", err)
 	}
 
@@ -144,11 +148,15 @@ func TestDynamicUpstreamsEndToEnd(t *testing.T) {
 	}
 
 	// Verify HTTP adapter works end-to-end.
-	h := ingress.HTTP{
-		AdminAuth: staticAdminAuth{},
-		Admin:     adminAPI{gw},
-		Upstreams: upstreamAPI{gw},
-		Logger:    slog.New(slog.DiscardHandler),
+	h := httpserver.Server{
+		Admin: httpserver.AdminPlaneConfig{Mount: func(e *gin.Engine, rt *httpserver.Runtime) {
+			admin.Mount(e, rt, admin.Config{
+				AdminAuth: staticAdminAuth{},
+				Admin:     adminAPI{gw},
+				Upstreams: upstreamAPI{gw},
+			})
+		}},
+		Shared: httpserver.SharedInfraConfig{Logger: slog.New(slog.DiscardHandler)},
 	}
 	srv := httptest.NewServer(h.Handler())
 	t.Cleanup(srv.Close)
@@ -165,7 +173,7 @@ type staticAdminAuth struct{}
 
 func (staticAdminAuth) Authenticate(_ context.Context, token string, _ map[string]string) (broker.Principal, error) {
 	if token == "admin-token" {
-		return broker.Principal{Subject: "admin", StaffRoles: []string{broker.RoleAdmin}}, nil
+		return broker.Principal{Subject: "admin", StaffRoles: []string{iam.RoleAdmin}}, nil
 	}
 	return broker.Principal{}, errors.New("unauthenticated")
 }
@@ -208,7 +216,7 @@ func TestDynamicUpstreamSurvivesRestartNotShadowed(t *testing.T) {
 	if list[0].Shadowed {
 		t.Fatalf("dynamic upstream falsely marked shadowed after restart: %+v", list[0])
 	}
-	updated, err := gw2.UpdateDynamicUpstream(t.Context(), "dyn-restart", created.Version, true, u, nil, broker.SecretKeep, nil, nil, "admin")
+	updated, err := gw2.UpdateDynamicUpstream(t.Context(), "dyn-restart", created.Version, true, u, nil, brokercp.SecretKeep, nil, nil, "admin")
 	if err != nil {
 		t.Fatalf("UpdateDynamicUpstream after restart failed: %v", err)
 	}

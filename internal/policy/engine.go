@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/iam"
 
 	"go.opentelemetry.io/otel"
 )
@@ -362,7 +363,7 @@ func parseObligations(value any) (broker.Obligations, error) {
 			o.ApproverRoles, err = asStrings(key, v)
 			if err == nil {
 				for _, role := range o.ApproverRoles {
-					if !broker.IsStaffRole(role) {
+					if !iam.IsStaffRole(role) {
 						err = fmt.Errorf("approverRoles contains unknown staff role %q", role)
 						break
 					}

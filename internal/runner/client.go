@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
 )
 
 // ClientOptions configures a gateway's HTTP client to an airlock runner.
@@ -23,14 +24,14 @@ type ClientOptions struct {
 	KeyFile  string
 }
 
-// Client implements broker.RunnerClient over HTTP/HTTPS.
+// Client implements controlplane.RunnerClient over HTTP/HTTPS.
 type Client struct {
 	endpoint string
 	token    string
 	http     *http.Client
 }
 
-var _ broker.RunnerClient = (*Client)(nil)
+var _ controlplane.RunnerClient = (*Client)(nil)
 
 // NewClient creates a RunnerClient targeting opts.Endpoint.
 func NewClient(opts ClientOptions) (*Client, error) {
@@ -74,33 +75,33 @@ func (c *Client) Check(ctx context.Context) error {
 	return nil
 }
 
-func (c *Client) Capabilities(ctx context.Context) (broker.RunnerCapabilities, error) {
-	var out broker.RunnerCapabilities
+func (c *Client) Capabilities(ctx context.Context) (controlplane.RunnerCapabilities, error) {
+	var out controlplane.RunnerCapabilities
 	err := c.doJSON(ctx, http.MethodGet, "/v1/capabilities", nil, &out)
 	return out, err
 }
 
-func (c *Client) ResolveImage(ctx context.Context, image string) (broker.RunnerImageMeta, error) {
-	var out broker.RunnerImageMeta
+func (c *Client) ResolveImage(ctx context.Context, image string) (controlplane.RunnerImageMeta, error) {
+	var out controlplane.RunnerImageMeta
 	err := c.doJSON(ctx, http.MethodPost, "/v1/resolve-image", map[string]string{"image": image}, &out)
 	return out, err
 }
 
-func (c *Client) Reconcile(ctx context.Context, revision int64, workloads []broker.RunnerWorkload) error {
+func (c *Client) Reconcile(ctx context.Context, revision int64, workloads []controlplane.RunnerWorkload) error {
 	return c.doJSON(ctx, http.MethodPut, "/v1/reconcile", map[string]any{
 		"revision":  revision,
 		"workloads": workloads,
 	}, nil)
 }
 
-func (c *Client) Status(ctx context.Context) (map[string]broker.UpstreamRuntimeState, error) {
-	var out map[string]broker.UpstreamRuntimeState
+func (c *Client) Status(ctx context.Context) (map[string]controlplane.UpstreamRuntimeState, error) {
+	var out map[string]controlplane.UpstreamRuntimeState
 	err := c.doJSON(ctx, http.MethodGet, "/v1/status", nil, &out)
 	return out, err
 }
 
-func (c *Client) Logs(ctx context.Context, name string, sinceSeq uint64) (broker.RunnerLogs, error) {
-	var out broker.RunnerLogs
+func (c *Client) Logs(ctx context.Context, name string, sinceSeq uint64) (controlplane.RunnerLogs, error) {
+	var out controlplane.RunnerLogs
 	path := fmt.Sprintf("/v1/logs/%s?sinceSeq=%d", url.PathEscape(name), sinceSeq)
 	err := c.doJSON(ctx, http.MethodGet, path, nil, &out)
 	return out, err
@@ -149,7 +150,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, in, out any) e
 	if resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		if resp.StatusCode == http.StatusNotFound {
-			return broker.ErrUpstreamNotFound
+			return controlplane.ErrUpstreamNotFound
 		}
 		return &responseError{method: method, path: path, status: resp.StatusCode, body: strings.TrimSpace(string(msg))}
 	}

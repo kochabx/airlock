@@ -5,6 +5,7 @@ import (
 	"database/sql"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
 )
 
 // BeginScan allocates an upstream-local sequence before the first page is read.
@@ -77,7 +78,7 @@ func (s *Store) CommitScan(
 		if err != nil {
 			return 0, 0, err
 		}
-		if _, err = s.decideTx(ctx, tx, id, "development-mode", broker.ReviewApproved, broker.ReviewPending); err != nil {
+		if _, err = s.decideTx(ctx, tx, id, "development-mode", controlplane.ReviewApproved, controlplane.ReviewPending); err != nil {
 			return 0, 0, err
 		}
 		approved++
@@ -106,6 +107,6 @@ func (s *Store) pendingCurrent(ctx context.Context, tx *sql.Tx, upstream string)
 	var n int
 	err := tx.QueryRowContext(ctx, s.db.Rebind(`SELECT COUNT(*) FROM airlock_tool_reviews r JOIN airlock_current_tools c
  ON c.upstream=r.upstream AND c.tool=r.tool AND c.sha256=r.sha256 WHERE r.upstream=$1 AND r.state=$2`),
-		upstream, string(broker.ReviewPending)).Scan(&n)
+		upstream, string(controlplane.ReviewPending)).Scan(&n)
 	return n, err
 }

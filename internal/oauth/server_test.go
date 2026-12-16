@@ -11,16 +11,17 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/storage/oauthstore"
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
-type stubUsers map[string]broker.Account
+type stubUsers map[string]iam.Account
 
-func (u stubUsers) Get(_ context.Context, username string) (broker.Account, error) {
+func (u stubUsers) Get(_ context.Context, username string) (iam.Account, error) {
 	acc, ok := u[username]
 	if !ok {
-		return broker.Account{}, broker.ErrAccountNotFound
+		return iam.Account{}, iam.ErrAccountNotFound
 	}
 	return acc, nil
 }
@@ -38,7 +39,7 @@ func (a *stubAudit) Write(_ context.Context, ev broker.AuditEvent) error {
 	return nil
 }
 
-func newTestServer(t *testing.T, users stubUsers, audit *stubAudit) (*Server, broker.OAuthStore) {
+func newTestServer(t *testing.T, users stubUsers, audit *stubAudit) (*Server, iam.OAuthStore) {
 	t.Helper()
 	db, err := sqldb.Open(t.Context(), sqldb.SQLite, ":memory:")
 	if err != nil {
@@ -71,7 +72,7 @@ func s256Challenge(verifier string) string {
 func TestServerRegisterCheckDecideTokenRefreshRevoke(t *testing.T) {
 	audit := &stubAudit{}
 	users := stubUsers{
-		"alice": {Username: "alice", Source: "local", Generation: 1, StaffRoles: []string{broker.RoleApprover}},
+		"alice": {Username: "alice", Source: "local", Generation: 1, StaffRoles: []string{iam.RoleApprover}},
 	}
 	srv, _ := newTestServer(t, users, audit)
 

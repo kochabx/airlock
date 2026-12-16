@@ -45,3 +45,22 @@ func TestParseEncryptionKeyRejectsShortKeys(t *testing.T) {
 		t.Fatal("invalid key accepted")
 	}
 }
+
+func TestSealJSONRoundTrip(t *testing.T) {
+	s := testSealer(t)
+	in := map[string]string{"token": "secret-123"}
+	stored, err := SealJSON(s, "rec-1", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]string
+	if err := OpenJSON(s, "rec-1", stored, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["token"] != "secret-123" {
+		t.Fatalf("got %v, want secret-123", out)
+	}
+	if err := OpenJSON(s, "rec-2", stored, &out); err == nil {
+		t.Fatal("opened with wrong record ID")
+	}
+}

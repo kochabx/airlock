@@ -4,12 +4,12 @@
 package a2a
 
 import (
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/protocol"
 )
 
 const (
-	HeaderDelegationChain = broker.HeaderDelegationChain
-	HeaderTraceID         = broker.HeaderTraceID
+	HeaderDelegationChain = protocol.HeaderDelegationChain
+	HeaderTraceID         = protocol.HeaderTraceID
 	HeaderVersion         = "A2A-Version"
 	ProtocolVersion       = "1.0"
 	AgentCardPath         = "/.well-known/agent-card.json"

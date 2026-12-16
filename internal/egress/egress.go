@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/protocol"
 )
 
 const (
@@ -416,9 +417,9 @@ func Middleware(egress broker.EgressProcessor) broker.Middleware {
 			// Progress messages are downstream output too: they reach the
 			// caller only through the same redaction, and not at all when
 			// the processor cannot scrub them.
-			if sink := broker.ProgressSink(ctx); sink != nil {
+			if sink := protocol.ProgressSink(ctx); sink != nil {
 				scrub, ok := egress.(progressScrubber)
-				ctx = broker.WithProgress(ctx, func(p broker.Progress) {
+				ctx = protocol.WithProgress(ctx, func(p protocol.Progress) {
 					if !ok {
 						return // fail closed: unscrubbable progress is dropped
 					}

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/iam"
 )
 
 func TestRegistryFiltersByRole(t *testing.T) {
@@ -38,7 +39,7 @@ resources:
 		t.Errorf("observer sees %v", names)
 	}
 
-	admin := broker.Principal{Subject: "root", StaffRoles: []string{broker.RoleAdmin}}
+	admin := broker.Principal{Subject: "root", StaffRoles: []string{iam.RoleAdmin}}
 	view, err = gw.RegistryFor(t.Context(), admin)
 	if err != nil {
 		t.Fatal(err)

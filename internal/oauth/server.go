@@ -34,6 +34,7 @@ import (
 	"unicode"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -79,13 +80,13 @@ type Config struct {
 
 // Users reads accounts (the console's user directory).
 type Users interface {
-	Get(ctx context.Context, username string) (broker.Account, error)
+	Get(ctx context.Context, username string) (iam.Account, error)
 }
 
 // Server is the authorization server.
 type Server struct {
 	Config
-	Store broker.OAuthStore
+	Store iam.OAuthStore
 	Users Users
 	Audit broker.AuditSink
 	// Fetch reads a Client ID Metadata Document; the caller supplies an
@@ -101,16 +102,16 @@ type Server struct {
 
 // Protocol types live in broker so transports can use them.
 type (
-	Error            = broker.OAuthError
-	RegisterRequest  = broker.OAuthRegisterRequest
-	RegisterResponse = broker.OAuthRegisterResponse
-	AuthorizeRequest = broker.OAuthAuthorizeRequest
-	Consent          = broker.OAuthConsent
-	TokenRequest     = broker.OAuthTokenRequest
-	TokenResponse    = broker.OAuthTokenResponse
+	Error            = iam.OAuthError
+	RegisterRequest  = iam.OAuthRegisterRequest
+	RegisterResponse = iam.OAuthRegisterResponse
+	AuthorizeRequest = iam.OAuthAuthorizeRequest
+	Consent          = iam.OAuthConsent
+	TokenRequest     = iam.OAuthTokenRequest
+	TokenResponse    = iam.OAuthTokenResponse
 )
 
-var _ broker.OAuthServer = (*Server)(nil)
+var _ iam.OAuthServer = (*Server)(nil)
 
 func oauthError(status int, code, description string) *Error {
 	return &Error{Code: code, Description: description, Status: status}
@@ -245,8 +246,8 @@ func (s *Server) Register(ctx context.Context, req RegisterRequest) (RegisterRes
 		_ = s.audit(ctx, "", "register", "", broker.DecisionDeny, "denied", "client_limit")
 		return RegisterResponse{}, oauthError(http.StatusServiceUnavailable, "temporarily_unavailable", "client registration limit reached")
 	}
-	client := broker.OAuthClient{
-		ID: "alc_" + newID(), Kind: broker.OAuthClientDCR, Name: clientName(req.ClientName),
+	client := iam.OAuthClient{
+		ID: "alc_" + newID(), Kind: iam.OAuthClientDCR, Name: clientName(req.ClientName),
 		RedirectURIs: slices.Clone(req.RedirectURIs), Created: now, LastUsed: now,
 	}
 	if err := s.audit(ctx, "", "register", client.ID, broker.DecisionAllow, "registered", client.Name); err != nil {
@@ -361,28 +362,28 @@ type cimdDocument struct {
 
 // client resolves a client ID: a registered client, or an https URL whose
 // metadata document is fetched (and cached) when CIMD is enabled.
-func (s *Server) client(ctx context.Context, id string) (broker.OAuthClient, error) {
+func (s *Server) client(ctx context.Context, id string) (iam.OAuthClient, error) {
 	if !strings.HasPrefix(id, "https://") {
 		return s.Store.Client(ctx, id)
 	}
 	if !s.ClientMetadataDocuments || s.Fetch == nil {
-		return broker.OAuthClient{}, broker.ErrOAuthNotFound
+		return iam.OAuthClient{}, iam.ErrOAuthNotFound
 	}
 	now := s.now()
 	cached, err := s.Store.Client(ctx, id)
 	if err == nil && now.Sub(cached.Fetched) < cimdFresh {
 		return cached, nil
 	}
-	if errors.Is(err, broker.ErrOAuthNotFound) {
+	if errors.Is(err, iam.ErrOAuthNotFound) {
 		// A new document client takes a slot like a registration does, so
 		// unauthenticated authorize requests cannot fill the table.
 		count, cerr := s.Store.CountClients(ctx)
 		if cerr != nil {
-			return broker.OAuthClient{}, cerr
+			return iam.OAuthClient{}, cerr
 		}
 		if count >= s.maxClients() {
 			_ = s.audit(ctx, "", "register", "", broker.DecisionDeny, "denied", "client_limit")
-			return broker.OAuthClient{}, broker.ErrOAuthNotFound
+			return iam.OAuthClient{}, iam.ErrOAuthNotFound
 		}
 	}
 	// Concurrent requests for one client_id share a single fetch, which
@@ -393,12 +394,12 @@ func (s *Server) client(ctx context.Context, id string) (broker.OAuthClient, err
 		return s.fetchDocument(fctx, id, now)
 	})
 	if fetchErr == nil {
-		fresh := v.(broker.OAuthClient)
+		fresh := v.(iam.OAuthClient)
 		if !cached.Created.IsZero() {
 			fresh.Created = cached.Created
 		}
 		if err := s.Store.SaveClient(ctx, fresh); err != nil {
-			return broker.OAuthClient{}, err
+			return iam.OAuthClient{}, err
 		}
 		return fresh, nil
 	}
@@ -406,35 +407,35 @@ func (s *Server) client(ctx context.Context, id string) (broker.OAuthClient, err
 	if err == nil && now.Sub(cached.Fetched) < cimdStale {
 		return cached, nil
 	}
-	return broker.OAuthClient{}, broker.ErrOAuthNotFound
+	return iam.OAuthClient{}, iam.ErrOAuthNotFound
 }
 
-func (s *Server) fetchDocument(ctx context.Context, id string, now time.Time) (broker.OAuthClient, error) {
+func (s *Server) fetchDocument(ctx context.Context, id string, now time.Time) (iam.OAuthClient, error) {
 	u, err := url.Parse(id)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" || u.Path == "" || u.Path == "/" {
-		return broker.OAuthClient{}, errors.New("client_id is not a metadata document URL")
+		return iam.OAuthClient{}, errors.New("client_id is not a metadata document URL")
 	}
 	raw, err := s.Fetch(ctx, id)
 	if err != nil {
-		return broker.OAuthClient{}, err
+		return iam.OAuthClient{}, err
 	}
 	var doc cimdDocument
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return broker.OAuthClient{}, fmt.Errorf("metadata document: %w", err)
+		return iam.OAuthClient{}, fmt.Errorf("metadata document: %w", err)
 	}
 	if doc.ClientID != id {
-		return broker.OAuthClient{}, errors.New("metadata document client_id does not match its URL")
+		return iam.OAuthClient{}, errors.New("metadata document client_id does not match its URL")
 	}
 	if len(doc.RedirectURIs) == 0 || len(doc.RedirectURIs) > maxRedirectURIs {
-		return broker.OAuthClient{}, errors.New("metadata document needs 1 to 8 redirect_uris")
+		return iam.OAuthClient{}, errors.New("metadata document needs 1 to 8 redirect_uris")
 	}
 	for _, r := range doc.RedirectURIs {
 		if !s.redirectAllowed(r, u.Hostname()) {
-			return broker.OAuthClient{}, fmt.Errorf("metadata document redirect URI %q not allowed", r)
+			return iam.OAuthClient{}, fmt.Errorf("metadata document redirect URI %q not allowed", r)
 		}
 	}
-	return broker.OAuthClient{
-		ID: id, Kind: broker.OAuthClientCIMD, Name: clientName(doc.ClientName), RedirectURIs: doc.RedirectURIs,
+	return iam.OAuthClient{
+		ID: id, Kind: iam.OAuthClientCIMD, Name: clientName(doc.ClientName), RedirectURIs: doc.RedirectURIs,
 		Created: now, LastUsed: now, Fetched: now,
 	}, nil
 }
@@ -449,7 +450,7 @@ func (s *Server) Check(ctx context.Context, req AuthorizeRequest) (c Consent, fa
 		return c, invalidRequest("client_id is missing"), nil
 	}
 	client, err := s.client(ctx, req.ClientID)
-	if errors.Is(err, broker.ErrOAuthNotFound) {
+	if errors.Is(err, iam.ErrOAuthNotFound) {
 		return c, oauthError(http.StatusBadRequest, "invalid_client", "unknown client"), nil
 	}
 	if err != nil {
@@ -528,7 +529,7 @@ func (s *Server) Decide(ctx context.Context, p broker.Principal, req AuthorizeRe
 	if err := s.audit(ctx, p.Subject, "authorize", consent.ClientName, broker.DecisionAllow, "code_issued", consent.ClientID); err != nil {
 		return "", errServer
 	}
-	if err := s.Store.SaveCode(ctx, broker.OAuthCode{
+	if err := s.Store.SaveCode(ctx, iam.OAuthCode{
 		Hash: hash(code), ClientID: consent.ClientID, Subject: user.Username, RedirectURI: req.RedirectURI,
 		Challenge: req.CodeChallenge, Resource: s.Resource(), Scope: Scope, Generation: user.Generation, Expires: now.Add(codeTTL),
 	}); err != nil {
@@ -566,7 +567,7 @@ func (s *Server) exchangeCode(ctx context.Context, req TokenRequest) (TokenRespo
 	}
 	now := s.now()
 	code, err := s.Store.TakeCode(ctx, hash(req.Code), now)
-	if errors.Is(err, broker.ErrOAuthNotFound) {
+	if errors.Is(err, iam.ErrOAuthNotFound) {
 		_ = s.audit(ctx, "", "token", req.ClientID, broker.DecisionDeny, "denied", "invalid_code")
 		return TokenResponse{}, invalidGrant("authorization code invalid, expired or already used")
 	}
@@ -592,14 +593,14 @@ func (s *Server) exchangeCode(ctx context.Context, req TokenRequest) (TokenRespo
 		return TokenResponse{}, s.refuse(ctx, code.Subject, req.ClientID, "client_gone", invalidGrant("client no longer registered"))
 	}
 	refresh := secret("alr_")
-	family := broker.OAuthFamily{
+	family := iam.OAuthFamily{
 		ID: newID(), ClientID: client.ID, ClientName: client.Name, Subject: user.Username, Resource: code.Resource, Scope: code.Scope,
 		Generation: user.Generation, Created: now, LastUsed: now, Expires: now.Add(s.refreshTTL()),
 	}
 	if err := s.audit(ctx, user.Username, "token", client.Name, broker.DecisionAllow, "issued", family.ID); err != nil {
 		return TokenResponse{}, errServer
 	}
-	first := broker.OAuthRefresh{Hash: hash(refresh), Family: family.ID, Expires: family.Expires}
+	first := iam.OAuthRefresh{Hash: hash(refresh), Family: family.ID, Expires: family.Expires}
 	if err := s.Store.StartFamily(ctx, family, first); err != nil {
 		return TokenResponse{}, errServer
 	}
@@ -611,7 +612,7 @@ func (s *Server) refresh(ctx context.Context, req TokenRequest) (TokenResponse, 
 	now := s.now()
 	next := secret("alr_")
 	family, err := s.Store.FamilyOf(ctx, hash(req.RefreshToken))
-	if errors.Is(err, broker.ErrOAuthNotFound) {
+	if errors.Is(err, iam.ErrOAuthNotFound) {
 		_ = s.audit(ctx, "", "refresh", req.ClientID, broker.DecisionDeny, "denied", "invalid_refresh_token")
 		return TokenResponse{}, invalidGrant("refresh token invalid or expired")
 	}
@@ -635,13 +636,13 @@ func (s *Server) refresh(ctx context.Context, req TokenRequest) (TokenResponse, 
 	if err := s.audit(ctx, user.Username, "refresh", family.ClientName, broker.DecisionAllow, "issued", family.ID); err != nil {
 		return TokenResponse{}, errServer
 	}
-	successor := broker.OAuthRefresh{Hash: hash(next), Family: family.ID, Expires: family.Expires}
+	successor := iam.OAuthRefresh{Hash: hash(next), Family: family.ID, Expires: family.Expires}
 	rotated, err := s.Store.Rotate(ctx, hash(req.RefreshToken), successor, now)
 	switch {
-	case errors.Is(err, broker.ErrOAuthReplay):
+	case errors.Is(err, iam.ErrOAuthReplay):
 		_ = s.audit(ctx, family.Subject, "refresh", family.ClientName, broker.DecisionDeny, broker.OutcomeRevoked, "refresh_token_replay")
 		return TokenResponse{}, invalidGrant("refresh token reused; the authorization was revoked")
-	case errors.Is(err, broker.ErrOAuthNotFound):
+	case errors.Is(err, iam.ErrOAuthNotFound):
 		return TokenResponse{}, s.refuse(ctx, family.Subject, family.ClientName, "authorization_ended",
 			invalidGrant("authorization revoked or expired"))
 	case err != nil:
@@ -659,15 +660,15 @@ func (s *Server) refuse(ctx context.Context, subject, client, reason string, e *
 }
 
 // activeUser returns the account if it may still act at generation.
-func (s *Server) activeUser(ctx context.Context, subject string, generation int64) (broker.Account, *Error) {
+func (s *Server) activeUser(ctx context.Context, subject string, generation int64) (iam.Account, *Error) {
 	user, err := s.Users.Get(ctx, subject)
 	if err != nil || user.Disabled || user.Kind == broker.AccountKindService || user.Generation != generation {
-		return broker.Account{}, invalidGrant("the account was disabled or its credentials changed")
+		return iam.Account{}, invalidGrant("the account was disabled or its credentials changed")
 	}
 	return user, nil
 }
 
-func (s *Server) issue(user broker.Account, family broker.OAuthFamily, refresh string, now time.Time) (TokenResponse, error) {
+func (s *Server) issue(user iam.Account, family iam.OAuthFamily, refresh string, now time.Time) (TokenResponse, error) {
 	ttl := s.accessTTL()
 	if remaining := family.Expires.Sub(now); remaining < ttl {
 		ttl = remaining
@@ -689,14 +690,14 @@ func (s *Server) issue(user broker.Account, family broker.OAuthFamily, refresh s
 // (RFC 7009). Unknown tokens are not an error.
 func (s *Server) Revoke(ctx context.Context, token, clientID string) error {
 	now := s.now()
-	var family broker.OAuthFamily
+	var family iam.OAuthFamily
 	var err error
 	if c, verr := verify(s.Key, token); verr == nil {
 		family, err = s.Store.Family(ctx, c.Family)
 	} else {
 		family, err = s.Store.FamilyOf(ctx, hash(token))
 	}
-	if errors.Is(err, broker.ErrOAuthNotFound) {
+	if errors.Is(err, iam.ErrOAuthNotFound) {
 		return nil // unknown tokens are not an error (RFC 7009)
 	}
 	if err != nil {
@@ -705,7 +706,7 @@ func (s *Server) Revoke(ctx context.Context, token, clientID string) error {
 	if family.ClientID != clientID {
 		return nil
 	}
-	if err := s.Store.RevokeFamily(ctx, family.ID, "", now); err != nil && !errors.Is(err, broker.ErrOAuthNotFound) {
+	if err := s.Store.RevokeFamily(ctx, family.ID, "", now); err != nil && !errors.Is(err, iam.ErrOAuthNotFound) {
 		return errServer
 	}
 	_ = s.audit(ctx, family.Subject, "revoke", family.ClientName, broker.DecisionAllow, broker.OutcomeRevoked, family.ID)
@@ -748,7 +749,7 @@ func (s *Server) Authenticate(ctx context.Context, raw string, _ map[string]stri
 }
 
 // Sessions lists the user's live authorizations.
-func (s *Server) Sessions(ctx context.Context, subject string) ([]broker.OAuthFamily, error) {
+func (s *Server) Sessions(ctx context.Context, subject string) ([]iam.OAuthFamily, error) {
 	return s.Store.Families(ctx, subject, s.now())
 }
 

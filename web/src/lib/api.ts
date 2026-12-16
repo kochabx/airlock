@@ -44,6 +44,9 @@ const errorText: Record<string, string> = {
 	setup_token_invalid: "初始化令牌不正确，请使用网关日志中的 setupToken",
 	totp_invalid: "验证码错误或已被使用，请等待下一个验证码",
 	totp_unavailable: "无法绑定验证器：网关未配置 secretKey",
+	iam_signature_required: "此 IAM 变更需要服务器端签名确认",
+	iam_signature_invalid: "IAM 签名无效、已过期或已被使用",
+	iam_signature_unavailable: "网关未配置 IAM 签名密钥",
 	rate_limited: "请求太频繁，请稍后再试",
 	forbidden: "没有权限执行此操作",
 	self_delete: "不能删除自己的账户",
@@ -88,14 +91,45 @@ export function describeError(
 	return data?.message || code || fallback;
 }
 
+export interface IAMSignChallenge {
+	changeId: string;
+	command: string;
+	summary: string;
+	expiresAt: string;
+}
+
 export class ApiError extends Error {
 	readonly status: number;
 	readonly code: string;
-	constructor(message: string, status: number, code: string) {
+	readonly data?: unknown;
+	constructor(message: string, status: number, code: string, data?: unknown) {
 		super(message);
 		this.status = status;
 		this.code = code;
+		this.data = data;
 	}
+}
+
+export function iamSignChallenge(err: unknown): IAMSignChallenge | null {
+	if (
+		!(err instanceof ApiError) ||
+		err.status !== 428 ||
+		err.code !== "iam_signature_required" ||
+		!err.data ||
+		typeof err.data !== "object"
+	) {
+		return null;
+	}
+	const d = err.data as Record<string, unknown>;
+	if (typeof d.changeId !== "string" || typeof d.command !== "string") {
+		return null;
+	}
+	return {
+		changeId: d.changeId,
+		command: d.command,
+		summary: typeof d.summary === "string" ? d.summary : "",
+		expiresAt: typeof d.expiresAt === "string" ? d.expiresAt : "",
+	};
 }
 
 // onUnauthorized is set by the session provider: a 401 from any data call
@@ -187,6 +221,7 @@ export type Method = "GET" | "POST" | "PUT" | "DELETE";
 export interface RequestOptions {
 	signal?: AbortSignal;
 	totp?: string;
+	iamSignature?: string;
 }
 
 export function isAbort(err: unknown): boolean {
@@ -205,6 +240,7 @@ export async function api<T = unknown>(
 ): Promise<T> {
 	const headers: Record<string, string> = {};
 	if (opts.totp) headers["X-Airlock-TOTP"] = opts.totp;
+	if (opts.iamSignature) headers["X-Airlock-IAM-Signature"] = opts.iamSignature;
 	const init: RequestInit = {
 		method,
 		headers,
@@ -236,6 +272,7 @@ export async function api<T = unknown>(
 			describeError(res.status, problem, res.status + " " + res.statusText),
 			res.status,
 			problem?.error ?? "",
+			data,
 		);
 	}
 	return data as T;

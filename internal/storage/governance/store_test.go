@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 	"github.com/kochabx/airlock/internal/storage/sqldb/sqldbtest"
 )
@@ -29,17 +29,17 @@ func TestGovernanceStoreLifecycle(t *testing.T) {
 	}
 
 	// Settings
-	s, err := st.PutSetting(t.Context(), broker.SettingLimits, json.RawMessage(`{"perPrincipal":20}`), "admin", 0)
+	s, err := st.PutSetting(t.Context(), controlplane.SettingLimits, json.RawMessage(`{"perPrincipal":20}`), "admin", 0)
 	if err != nil || s.Version <= 0 {
 		t.Fatalf("PutSetting: %v %+v", err, s)
 	}
-	got, err := st.GetSetting(t.Context(), broker.SettingLimits)
+	got, err := st.GetSetting(t.Context(), controlplane.SettingLimits)
 	if err != nil || string(got.Value) != `{"perPrincipal":20}` {
 		t.Fatalf("GetSetting: %v %+v", err, got)
 	}
 
 	// Assets
-	if err := st.PutAsset(t.Context(), broker.AssetRecord{Name: "web-prod", Environment: "prod", OwnerTeam: "sre", Criticality: "P1"}, "admin", 0); err != nil {
+	if err := st.PutAsset(t.Context(), controlplane.AssetRecord{Name: "web-prod", Environment: "prod", OwnerTeam: "sre", Criticality: "P1"}, "admin", 0); err != nil {
 		t.Fatal(err)
 	}
 	assets, err := st.ListAssets(t.Context())
@@ -63,7 +63,7 @@ func TestGovernanceStoreLifecycle(t *testing.T) {
 	}
 
 	// Custom policies
-	pol, err := st.PutPolicy(t.Context(), broker.CustomPolicyRecord{
+	pol, err := st.PutPolicy(t.Context(), controlplane.CustomPolicyRecord{
 		Name: "block_prod", Rego: "package airlock.custom.block\n", Mode: "shadow", Enabled: true,
 	}, "admin")
 	if err != nil || pol.Version <= 0 || pol.Mode != "shadow" {
@@ -125,7 +125,7 @@ func testGovernanceCAS(t *testing.T, db *sqldb.DB) {
 			return err
 		}, nil},
 		{Assets, func(v int64) error {
-			return st.PutAsset(ctx, broker.AssetRecord{Name: name, Environment: "prod"}, "admin", v)
+			return st.PutAsset(ctx, controlplane.AssetRecord{Name: name, Environment: "prod"}, "admin", v)
 		}, func(v int64) error { return st.DeleteAsset(ctx, name, v) }},
 		{LLMRoutes, func(v int64) error { return st.PutLLMRoute(ctx, name, spec, "admin", v) },
 			func(v int64) error { return st.DeleteLLMRoute(ctx, name, v) }},
@@ -134,7 +134,7 @@ func testGovernanceCAS(t *testing.T, db *sqldb.DB) {
 		{Composites, func(v int64) error { return st.PutComposite(ctx, name, spec, "admin", v) },
 			func(v int64) error { return st.DeleteComposite(ctx, name, v) }},
 		{Policies, func(v int64) error {
-			_, err := st.PutPolicy(ctx, broker.CustomPolicyRecord{Name: name, Version: v}, "admin")
+			_, err := st.PutPolicy(ctx, controlplane.CustomPolicyRecord{Name: name, Version: v}, "admin")
 			return err
 		}, func(v int64) error { return st.DeletePolicy(ctx, name, v) }},
 	}
@@ -176,7 +176,7 @@ func testGovernanceCAS(t *testing.T, db *sqldb.DB) {
 				if first != nil {
 					first, second = second, first
 				}
-				if first != nil || !errors.Is(second, broker.ErrGovernanceConflict) {
+				if first != nil || !errors.Is(second, controlplane.ErrGovernanceConflict) {
 					t.Fatalf("writes at version %d: %v, %v", expected, first, second)
 				}
 				if got := revision(); got != before+1 || version() != got {
@@ -190,7 +190,7 @@ func testGovernanceCAS(t *testing.T, db *sqldb.DB) {
 				return
 			}
 			before := revision()
-			if err := tc.remove(old); !errors.Is(err, broker.ErrGovernanceConflict) {
+			if err := tc.remove(old); !errors.Is(err, controlplane.ErrGovernanceConflict) {
 				t.Fatalf("stale delete: %v", err)
 			}
 			if revision() != before {
@@ -200,13 +200,13 @@ func testGovernanceCAS(t *testing.T, db *sqldb.DB) {
 			if err := tc.remove(deleted); err != nil {
 				t.Fatal(err)
 			}
-			if err := tc.remove(0); !errors.Is(err, broker.ErrGovernanceNotFound) {
+			if err := tc.remove(0); !errors.Is(err, controlplane.ErrGovernanceNotFound) {
 				t.Fatalf("missing delete: %v", err)
 			}
 			if err := tc.put(0); err != nil {
 				t.Fatal(err)
 			}
-			if err := tc.put(deleted); !errors.Is(err, broker.ErrGovernanceConflict) {
+			if err := tc.put(deleted); !errors.Is(err, controlplane.ErrGovernanceConflict) {
 				t.Fatalf("deleted version accepted after recreation: %v", err)
 			}
 		})

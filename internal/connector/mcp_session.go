@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/broker/protocol"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -90,7 +92,7 @@ func (s *MCP) dial(ctx context.Context) (*mcp.ClientSession, error) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "airlock", Version: "0.2.0"}, &mcp.ClientOptions{
 		ProgressNotificationHandler: func(_ context.Context, req *mcp.ProgressNotificationClientRequest) {
 			if relay, ok := s.progress.Load(fmt.Sprint(req.Params.ProgressToken)); ok {
-				relay.(*progressRelay).send(broker.Progress{
+				relay.(*progressRelay).send(protocol.Progress{
 					Progress: req.Params.Progress,
 					Total:    req.Params.Total,
 					Message:  req.Params.Message,
@@ -230,7 +232,7 @@ func (s *MCP) setPhase(phase string, progress int, errMsg string) {
 }
 
 // RuntimeState returns the current container/connection lifecycle state.
-func (s *MCP) RuntimeState() broker.UpstreamRuntimeState {
+func (s *MCP) RuntimeState() controlplane.UpstreamRuntimeState {
 	s.stateMu.RLock()
 	defer s.stateMu.RUnlock()
 	return s.state

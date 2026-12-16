@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -28,9 +28,9 @@ func TestRedisSyncStatus(t *testing.T) {
 		t.Fatalf("current epoch: %d, %v", epoch, err)
 	}
 
-	status := broker.ReplicaSyncStatus{
-		ReplicaID: "first", State: broker.SyncRunning, AppliedEpoch: 1,
-		AppliedRevisions: broker.RevisionVector{Governance: "3"},
+	status := controlplane.ReplicaSyncStatus{
+		ReplicaID: "first", State: controlplane.SyncRunning, AppliedEpoch: 1,
+		AppliedRevisions: controlplane.RevisionVector{Governance: "3"},
 	}
 	if err := store.Report(ctx, status, 45*time.Second); err != nil {
 		t.Fatal(err)
@@ -39,7 +39,7 @@ func TestRedisSyncStatus(t *testing.T) {
 	if err := store.Report(ctx, status, 45*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Report(ctx, broker.ReplicaSyncStatus{ReplicaID: "expired"}, time.Second); err != nil {
+	if err := store.Report(ctx, controlplane.ReplicaSyncStatus{ReplicaID: "expired"}, time.Second); err != nil {
 		t.Fatal(err)
 	}
 	server.FastForward(31 * time.Second)

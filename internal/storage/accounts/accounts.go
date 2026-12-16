@@ -10,24 +10,25 @@ import (
 	"slices"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/iam"
 )
 
 // The account types and errors are the broker's (see broker/accounts.go).
 type (
-	User    = broker.Account
-	Profile = broker.AccountProfile
-	Token   = broker.APIToken
+	User    = iam.Account
+	Profile = iam.AccountProfile
+	Token   = iam.APIToken
 )
 
 const (
-	SourceLocal = broker.AccountLocal
-	SourceOIDC  = broker.AccountOIDC
-	MinPassword = broker.MinPassword
-	MaxPassword = broker.MaxPassword
+	SourceLocal = iam.AccountLocal
+	SourceOIDC  = iam.AccountOIDC
+	MinPassword = iam.MinPassword
+	MaxPassword = iam.MaxPassword
 )
 
 // ValidUsername reports whether name can be a username (and subject).
-func ValidUsername(name string) bool { return broker.ValidUsername(name) }
+func ValidUsername(name string) bool { return iam.ValidUsername(name) }
 
 // TokenPrefix marks airlock API tokens, so they are easy to recognise in
 // secret scanners and never confused with OIDC JWTs.
@@ -38,16 +39,16 @@ var valuePattern = regexp.MustCompile(`^[A-Za-z0-9*][A-Za-z0-9._:@/*-]{0,127}$`)
 func validPassword(p string) bool { return len(p) >= MinPassword && len(p) <= MaxPassword }
 
 func validProfile(p Profile) bool {
-	if len(p.Roles) > 64 || len(p.StaffRoles) > len(broker.StaffRoles) {
+	if len(p.Roles) > 64 || len(p.StaffRoles) > len(iam.StaffRoles) {
 		return false
 	}
 	for _, role := range p.Roles {
-		if !broker.ValidRoleName(role) {
+		if !iam.ValidRoleName(role) {
 			return false
 		}
 	}
 	for _, role := range p.StaffRoles {
-		if !broker.IsStaffRole(role) {
+		if !iam.IsStaffRole(role) {
 			return false
 		}
 	}

@@ -33,6 +33,20 @@ var migrations = []sqldb.Migration{
 		)`,
 		`INSERT INTO airlock_revisions (name, revision) VALUES ('roles', 1)`,
 	}},
+	{Version: 3, Statements: []string{
+		`CREATE TABLE airlock_iam_changes (
+			id TEXT PRIMARY KEY,
+			action TEXT NOT NULL,
+			target TEXT NOT NULL,
+			actor TEXT NOT NULL,
+			payload_hash TEXT NOT NULL,
+			summary TEXT NOT NULL,
+			expires_unix BIGINT NOT NULL,
+			consumed_unix BIGINT NOT NULL DEFAULT 0,
+			created_unix BIGINT NOT NULL
+		)`,
+		`CREATE INDEX airlock_iam_changes_expires ON airlock_iam_changes (expires_unix)`,
+	}},
 }
 
 // v1Postgres gives airlock_audit a primary key, which PostgreSQL logical
@@ -294,4 +308,12 @@ func ReadRevision(ctx context.Context, db *sqldb.DB, name string) (string, error
 func BumpRevisionTx(ctx context.Context, tx *sql.Tx, db *sqldb.DB, name string) error {
 	_, err := tx.ExecContext(ctx, db.Rebind(`UPDATE airlock_revisions SET revision = revision + 1 WHERE name = $1`), name)
 	return err
+}
+
+// BumpRevisionReturningTx increments the monotonic revision counter for name
+// inside tx and returns the new revision value.
+func BumpRevisionReturningTx(ctx context.Context, tx *sql.Tx, db *sqldb.DB, name string) (int64, error) {
+	var rev int64
+	err := tx.QueryRowContext(ctx, db.Rebind(`UPDATE airlock_revisions SET revision = revision + 1 WHERE name = $1 RETURNING revision`), name).Scan(&rev)
+	return rev, err
 }

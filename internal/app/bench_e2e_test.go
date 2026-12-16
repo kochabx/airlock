@@ -25,7 +25,8 @@ import (
 	"github.com/kochabx/airlock/internal/connector"
 	"github.com/kochabx/airlock/internal/egress"
 	"github.com/kochabx/airlock/internal/exports"
-	"github.com/kochabx/airlock/internal/ingress"
+	"github.com/kochabx/airlock/internal/ingress/httpserver"
+	ingressmcp "github.com/kochabx/airlock/internal/ingress/mcp"
 	"github.com/kochabx/airlock/internal/policy"
 	"github.com/kochabx/airlock/internal/storage/planstore"
 
@@ -211,9 +212,9 @@ func startBenchGateway(t *testing.T, layer int, upstream string) string {
 		}
 	}
 	pipeline := broker.NewPipeline(terminal, middleware...)
-	server := ingress.NewServer(pipeline, func() broker.CapabilityCatalog { return catalog }, broker.Principal{}, false, nil)
+	server := ingressmcp.NewServer(pipeline, func() broker.CapabilityCatalog { return catalog }, broker.Principal{}, false, nil)
 	principal := broker.Principal{Subject: "bench", Agent: "bench"}
-	h := ingress.HTTP{Agent: ingress.Tokens{benchToken: principal}, Server: server.MCP}
+	h := httpserver.Server{Data: httpserver.DataPlaneConfig{Agent: httpserver.Tokens{benchToken: principal}, Server: server.MCP}}
 	srv := httptest.NewServer(h.DataHandler())
 	t.Cleanup(srv.Close)
 	return srv.URL + "/mcp"

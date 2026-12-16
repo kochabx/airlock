@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/runner"
 )
@@ -22,7 +22,7 @@ import (
 const testRunnerToken = "test-runner-token"
 
 type testRunnerClient struct {
-	broker.RunnerClient
+	brokercp.RunnerClient
 	srv *httptest.Server
 	drv *testSubprocessDriver
 }
@@ -36,7 +36,7 @@ func (c *testRunnerClient) Close() error {
 
 func init() {
 	if os.Getenv("AIRLOCK_TEST_CHILD_MARKER") == "" {
-		defaultRunnerClient = func(cfg controlplane.Config) (broker.RunnerClient, error) {
+		defaultRunnerClient = func(cfg controlplane.Config) (brokercp.RunnerClient, error) {
 			if os.Getenv("AIRLOCK_TEST_NO_RUNNER") == "1" {
 				return nil, nil
 			}
@@ -70,7 +70,7 @@ func init() {
 }
 
 type testSubprocessWorkload struct {
-	spec   broker.RunnerWorkload
+	spec   brokercp.RunnerWorkload
 	cancel context.CancelFunc
 	done   chan struct{}
 
@@ -78,7 +78,7 @@ type testSubprocessWorkload struct {
 	cmd    *exec.Cmd
 	bridge *runner.StdioBridge
 	ring   *runner.StderrRing
-	state  broker.UpstreamRuntimeState
+	state  brokercp.UpstreamRuntimeState
 }
 
 type testSubprocessDriver struct {
@@ -93,21 +93,21 @@ func newTestSubprocessDriver() *testSubprocessDriver {
 
 func (d *testSubprocessDriver) Name() string { return runner.DriverDocker }
 
-func (d *testSubprocessDriver) Capabilities(_ context.Context) broker.RunnerCapabilities {
-	return broker.RunnerCapabilities{
+func (d *testSubprocessDriver) Capabilities(_ context.Context) brokercp.RunnerCapabilities {
+	return brokercp.RunnerCapabilities{
 		Driver:          runner.DriverDocker,
 		IsolatedNetwork: true,
 		MaxWorkloads:    64,
 	}
 }
 
-func (d *testSubprocessDriver) ResolveImage(_ context.Context, image string) (broker.RunnerImageMeta, error) {
+func (d *testSubprocessDriver) ResolveImage(_ context.Context, image string) (brokercp.RunnerImageMeta, error) {
 	sum := sha256.Sum256([]byte(image))
-	return broker.RunnerImageMeta{Digest: "sha256:" + hex.EncodeToString(sum[:])}, nil
+	return brokercp.RunnerImageMeta{Digest: "sha256:" + hex.EncodeToString(sum[:])}, nil
 }
 
-func (d *testSubprocessDriver) Reconcile(_ context.Context, workloads []broker.RunnerWorkload) error {
-	desired := make(map[string]broker.RunnerWorkload, len(workloads))
+func (d *testSubprocessDriver) Reconcile(_ context.Context, workloads []brokercp.RunnerWorkload) error {
+	desired := make(map[string]brokercp.RunnerWorkload, len(workloads))
 	for _, w := range workloads {
 		desired[w.Name] = w
 	}
@@ -135,7 +135,7 @@ func (d *testSubprocessDriver) Reconcile(_ context.Context, workloads []broker.R
 			cancel: cancel,
 			done:   make(chan struct{}),
 			ring:   runner.NewStderrRing(),
-			state:  broker.UpstreamRuntimeState{Phase: "starting"},
+			state:  brokercp.UpstreamRuntimeState{Phase: "starting"},
 		}
 		d.workloads[name] = w
 		// Start first instance synchronously so immediate calls succeed.
@@ -159,7 +159,7 @@ func runTestSubprocessLoop(ctx context.Context, w *testSubprocessWorkload, ready
 		cmd, bridge, waitDone, err := spawnTestChild(w.spec, w.ring)
 		if err != nil {
 			w.mu.Lock()
-			w.state = broker.UpstreamRuntimeState{Phase: "backoff", LastError: err.Error()}
+			w.state = brokercp.UpstreamRuntimeState{Phase: "backoff", LastError: err.Error()}
 			w.mu.Unlock()
 			if first {
 				close(ready)
@@ -176,7 +176,7 @@ func runTestSubprocessLoop(ctx context.Context, w *testSubprocessWorkload, ready
 		w.mu.Lock()
 		w.cmd = cmd
 		w.bridge = bridge
-		w.state = broker.UpstreamRuntimeState{Phase: "ready", PullProgress: 100}
+		w.state = brokercp.UpstreamRuntimeState{Phase: "ready", PullProgress: 100}
 		w.mu.Unlock()
 		if first {
 			close(ready)
@@ -218,7 +218,7 @@ func runTestSubprocessLoop(ctx context.Context, w *testSubprocessWorkload, ready
 	}
 }
 
-func spawnTestChild(spec broker.RunnerWorkload, ring *runner.StderrRing) (*exec.Cmd, *runner.StdioBridge, <-chan error, error) {
+func spawnTestChild(spec brokercp.RunnerWorkload, ring *runner.StderrRing) (*exec.Cmd, *runner.StdioBridge, <-chan error, error) {
 	bin := spec.Image
 	if !strings.HasPrefix(bin, "/") {
 		var err error
@@ -276,10 +276,10 @@ func spawnTestChild(spec broker.RunnerWorkload, ring *runner.StderrRing) (*exec.
 	return cmd, bridge, waitDone, nil
 }
 
-func (d *testSubprocessDriver) Status(_ context.Context) map[string]broker.UpstreamRuntimeState {
+func (d *testSubprocessDriver) Status(_ context.Context) map[string]brokercp.UpstreamRuntimeState {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	out := make(map[string]broker.UpstreamRuntimeState, len(d.workloads))
+	out := make(map[string]brokercp.UpstreamRuntimeState, len(d.workloads))
 	for name, w := range d.workloads {
 		w.mu.RLock()
 		out[name] = w.state
@@ -288,12 +288,12 @@ func (d *testSubprocessDriver) Status(_ context.Context) map[string]broker.Upstr
 	return out
 }
 
-func (d *testSubprocessDriver) Logs(_ context.Context, name string, sinceSeq uint64) (broker.RunnerLogs, error) {
+func (d *testSubprocessDriver) Logs(_ context.Context, name string, sinceSeq uint64) (brokercp.RunnerLogs, error) {
 	d.mu.RLock()
 	w, ok := d.workloads[name]
 	d.mu.RUnlock()
 	if !ok {
-		return broker.RunnerLogs{}, broker.ErrUpstreamNotFound
+		return brokercp.RunnerLogs{}, brokercp.ErrUpstreamNotFound
 	}
 	return w.ring.Snapshot(sinceSeq), nil
 }
@@ -303,7 +303,7 @@ func (d *testSubprocessDriver) Handler(name string) (http.Handler, error) {
 	w, ok := d.workloads[name]
 	d.mu.RUnlock()
 	if !ok {
-		return nil, broker.ErrUpstreamNotFound
+		return nil, brokercp.ErrUpstreamNotFound
 	}
 	w.mu.RLock()
 	br := w.bridge

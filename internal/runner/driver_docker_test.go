@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
 )
 
 type fakeDockerDaemon struct {
@@ -194,14 +194,14 @@ func TestDockerDriverHardeningAndLifecycle(t *testing.T) {
 	}
 
 	// Host network must be rejected by default.
-	err = d.Reconcile(ctx, []broker.RunnerWorkload{{
+	err = d.Reconcile(ctx, []controlplane.RunnerWorkload{{
 		Name: "bad", Image: "ghcr.io/example/mcp:v1", Network: "host", SpecHash: "h1",
 	}})
 	if err == nil {
 		t.Fatal("expected error for network=host when AllowHostNetwork is false")
 	}
 
-	err = d.Reconcile(ctx, []broker.RunnerWorkload{{
+	err = d.Reconcile(ctx, []controlplane.RunnerWorkload{{
 		Name:         "demo",
 		Image:        "ghcr.io/example/mcp:v1",
 		PinnedDigest: meta.Digest,

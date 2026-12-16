@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/connector"
 )
 
@@ -32,7 +33,7 @@ type UpstreamStatus struct {
 	Pins        int    `json:"pins"`
 	Fingerprint string `json:"fingerprint,omitempty"`
 	// Runtime reports containerd execution state for stdio upstreams.
-	Runtime *broker.UpstreamRuntimeState `json:"runtime,omitempty"`
+	Runtime *controlplane.UpstreamRuntimeState `json:"runtime,omitempty"`
 	// Stderr is the scrubbed tail of a stdio upstream's stderr (last 100
 	// lines), with counts of lines dropped by the rate limit or cut.
 	Stderr *connector.StderrSnapshot `json:"stderr,omitempty"`
@@ -44,9 +45,9 @@ type Status struct {
 	Loaded        time.Time `json:"loaded"`
 	PolicyVersion string    `json:"policyVersion"`
 	// ToolReviews counts rule-matched downstream descriptors by review state.
-	ToolReviews map[string]int    `json:"toolReviews,omitempty"`
-	Upstreams   []UpstreamStatus  `json:"upstreams"`
-	Sync        broker.SyncStatus `json:"sync"`
+	ToolReviews map[string]int          `json:"toolReviews,omitempty"`
+	Upstreams   []UpstreamStatus        `json:"upstreams"`
+	Sync        controlplane.SyncStatus `json:"sync"`
 }
 
 const statusProbeTimeout = 3 * time.Second
@@ -95,7 +96,7 @@ func (gw *Gateway) statusWithMaxAge(ctx context.Context, maxAge time.Duration) S
 	}
 	names := slices.Sorted(maps.Keys(rt.downstreams))
 	out.Upstreams = make([]UpstreamStatus, len(names))
-	var runnerStates map[string]broker.UpstreamRuntimeState
+	var runnerStates map[string]controlplane.UpstreamRuntimeState
 	if gw.runner != nil {
 		runnerStates, _ = gw.runner.Status(ctx)
 	}
@@ -223,7 +224,7 @@ func sanitizeStatusMessage(raw string) string {
 	return s
 }
 
-func runtimeStatusDetail(st broker.UpstreamRuntimeState) string {
+func runtimeStatusDetail(st controlplane.UpstreamRuntimeState) string {
 	if msg := strings.TrimSpace(st.LastError); msg != "" {
 		return msg
 	}

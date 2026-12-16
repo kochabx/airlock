@@ -25,7 +25,7 @@ import type { Editing, Kind } from "./users/types.ts";
 
 export function Users() {
 	const me = useMe();
-	const { guard, notify, confirm, askTOTP, copy } = useFeedback();
+	const { guard, notify, confirm, askTOTP, withIAMSign, copy } = useFeedback();
 	const [users, setUsers] = useState<User[] | null>(
 		() => peek<{ users?: User[] }>(API.users)?.users ?? null,
 	);
@@ -101,7 +101,10 @@ export function Users() {
 				))
 			)
 				return;
-			await api("DELETE", path(u));
+			const deleted = await withIAMSign((iamSignature) =>
+				api("DELETE", path(u), undefined, { iamSignature }),
+			);
+			if (deleted === null) return;
 			setEditing(null);
 			setTokenOwner("");
 			setTempPassword("");

@@ -10,16 +10,16 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/storage/schema"
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
-var _ broker.OAuthStore = (*Store)(nil)
+var _ iam.OAuthStore = (*Store)(nil)
 
 const queryTimeout = 5 * time.Second
 
-// Store implements broker.OAuthStore on SQLite or PostgreSQL.
+// Store implements iam.OAuthStore on SQLite or PostgreSQL.
 type Store struct{ db *sqldb.DB }
 
 // Open migrates the schema and returns the store.
@@ -49,7 +49,7 @@ func fromUnix(n int64) time.Time {
 }
 
 // SaveClient inserts or replaces a client.
-func (s *Store) SaveClient(ctx context.Context, c broker.OAuthClient) error {
+func (s *Store) SaveClient(ctx context.Context, c iam.OAuthClient) error {
 	ctx, cancel := timeout(ctx)
 	defer cancel()
 	uris, err := json.Marshal(c.RedirectURIs)
@@ -64,16 +64,16 @@ func (s *Store) SaveClient(ctx context.Context, c broker.OAuthClient) error {
 }
 
 // Client returns a client by ID.
-func (s *Store) Client(ctx context.Context, id string) (broker.OAuthClient, error) {
+func (s *Store) Client(ctx context.Context, id string) (iam.OAuthClient, error) {
 	ctx, cancel := timeout(ctx)
 	defer cancel()
-	var c broker.OAuthClient
+	var c iam.OAuthClient
 	var uris string
 	var created, used, fetched int64
 	err := s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT id, kind, name, redirect_uris, created_unix, last_used_unix, fetched_unix
 		FROM airlock_oauth_clients WHERE id = $1`), id).Scan(&c.ID, &c.Kind, &c.Name, &uris, &created, &used, &fetched)
 	if errors.Is(err, sql.ErrNoRows) {
-		return c, broker.ErrOAuthNotFound
+		return c, iam.ErrOAuthNotFound
 	}
 	if err != nil {
 		return c, err
@@ -100,7 +100,7 @@ func (s *Store) CountClients(ctx context.Context) (int, error) {
 	defer cancel()
 	var n int
 	err := s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT COUNT(*) FROM airlock_oauth_clients WHERE kind IN ($1, $2)`),
-		broker.OAuthClientDCR, broker.OAuthClientCIMD).Scan(&n)
+		iam.OAuthClientDCR, iam.OAuthClientCIMD).Scan(&n)
 	return n, err
 }
 
@@ -120,7 +120,7 @@ func (s *Store) PruneClients(ctx context.Context, idleBefore, now time.Time) (in
 	}
 	res, err := s.db.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_oauth_clients WHERE kind IN ($1, $2) AND last_used_unix < $3
 		AND NOT EXISTS (SELECT 1 FROM airlock_oauth_families f WHERE f.client_id = airlock_oauth_clients.id AND f.revoked_unix = 0)`),
-		broker.OAuthClientDCR, broker.OAuthClientCIMD, unix(idleBefore))
+		iam.OAuthClientDCR, iam.OAuthClientCIMD, unix(idleBefore))
 	if err != nil {
 		return 0, err
 	}
@@ -140,7 +140,7 @@ type codeDocument struct {
 }
 
 // SaveCode stores a new code.
-func (s *Store) SaveCode(ctx context.Context, c broker.OAuthCode) error {
+func (s *Store) SaveCode(ctx context.Context, c iam.OAuthCode) error {
 	ctx, cancel := timeout(ctx)
 	defer cancel()
 	doc, err := json.Marshal(codeDocument{
@@ -157,48 +157,48 @@ func (s *Store) SaveCode(ctx context.Context, c broker.OAuthCode) error {
 
 // TakeCode deletes the code and returns it if it was live. The DELETE
 // decides: of two concurrent takes, only one removes the row.
-func (s *Store) TakeCode(ctx context.Context, hash string, now time.Time) (broker.OAuthCode, error) {
+func (s *Store) TakeCode(ctx context.Context, hash string, now time.Time) (iam.OAuthCode, error) {
 	ctx, cancel := timeout(ctx)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return broker.OAuthCode{}, err
+		return iam.OAuthCode{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	var expires int64
 	var raw string
 	err = tx.QueryRowContext(ctx, s.db.Rebind(`SELECT expires_unix, document FROM airlock_oauth_codes WHERE hash = $1`), hash).Scan(&expires, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
-		return broker.OAuthCode{}, broker.ErrOAuthNotFound
+		return iam.OAuthCode{}, iam.ErrOAuthNotFound
 	}
 	if err != nil {
-		return broker.OAuthCode{}, err
+		return iam.OAuthCode{}, err
 	}
 	res, err := tx.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_oauth_codes WHERE hash = $1`), hash)
 	if err != nil {
-		return broker.OAuthCode{}, err
+		return iam.OAuthCode{}, err
 	}
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
-		return broker.OAuthCode{}, broker.ErrOAuthNotFound
+		return iam.OAuthCode{}, iam.ErrOAuthNotFound
 	}
 	if err := tx.Commit(); err != nil {
-		return broker.OAuthCode{}, err
+		return iam.OAuthCode{}, err
 	}
 	if fromUnix(expires).Before(now) {
-		return broker.OAuthCode{}, broker.ErrOAuthNotFound
+		return iam.OAuthCode{}, iam.ErrOAuthNotFound
 	}
 	var doc codeDocument
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
-		return broker.OAuthCode{}, err
+		return iam.OAuthCode{}, err
 	}
-	return broker.OAuthCode{
+	return iam.OAuthCode{
 		Hash: hash, ClientID: doc.ClientID, Subject: doc.Subject, RedirectURI: doc.RedirectURI, Challenge: doc.Challenge,
 		Resource: doc.Resource, Scope: doc.Scope, Generation: doc.Generation, Expires: fromUnix(expires),
 	}, nil
 }
 
 // StartFamily records an authorization and its first refresh token.
-func (s *Store) StartFamily(ctx context.Context, f broker.OAuthFamily, first broker.OAuthRefresh) error {
+func (s *Store) StartFamily(ctx context.Context, f iam.OAuthFamily, first iam.OAuthRefresh) error {
 	ctx, cancel := timeout(ctx)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -226,13 +226,13 @@ const familyFrom = ` FROM airlock_oauth_families f LEFT JOIN airlock_oauth_clien
 
 type scanner interface{ Scan(...any) error }
 
-func scanFamily(sc scanner) (broker.OAuthFamily, error) {
-	var f broker.OAuthFamily
+func scanFamily(sc scanner) (iam.OAuthFamily, error) {
+	var f iam.OAuthFamily
 	var created, used, expires, revoked int64
 	if err := sc.Scan(&f.ID, &f.ClientID, &f.ClientName, &f.Subject, &f.Resource, &f.Scope, &f.Generation,
 		&created, &used, &expires, &revoked); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return f, broker.ErrOAuthNotFound
+			return f, iam.ErrOAuthNotFound
 		}
 		return f, err
 	}
@@ -249,12 +249,12 @@ func scanFamily(sc scanner) (broker.OAuthFamily, error) {
 // exactly one wins; the loser, like any later use, is a replay and revokes
 // the family. An expired token, or one of a revoked or expired family, is
 // not found. A database error is returned as is and never revokes.
-func (s *Store) Rotate(ctx context.Context, hash string, next broker.OAuthRefresh, now time.Time) (broker.OAuthFamily, error) {
+func (s *Store) Rotate(ctx context.Context, hash string, next iam.OAuthRefresh, now time.Time) (iam.OAuthFamily, error) {
 	ctx, cancel := timeout(ctx)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return broker.OAuthFamily{}, err
+		return iam.OAuthFamily{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	family, err := scanFamily(tx.QueryRowContext(ctx, s.db.Rebind(`SELECT `+familyColumns+familyFrom+`
@@ -282,7 +282,7 @@ func (s *Store) Rotate(ctx context.Context, hash string, next broker.OAuthRefres
 		if err := tx.Commit(); err != nil {
 			return family, err
 		}
-		return family, broker.ErrOAuthReplay
+		return family, iam.ErrOAuthReplay
 	}
 	if _, err := tx.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_oauth_refresh (hash, family, used_unix, expires_unix) VALUES ($1, $2, 0, $3)`),
 		next.Hash, family.ID, unix(next.Expires)); err != nil {
@@ -300,14 +300,14 @@ func (s *Store) Rotate(ctx context.Context, hash string, next broker.OAuthRefres
 }
 
 // Family returns a family by ID.
-func (s *Store) Family(ctx context.Context, id string) (broker.OAuthFamily, error) {
+func (s *Store) Family(ctx context.Context, id string) (iam.OAuthFamily, error) {
 	ctx, cancel := timeout(ctx)
 	defer cancel()
 	return scanFamily(s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT `+familyColumns+familyFrom+` WHERE f.id = $1`), id))
 }
 
 // FamilyOf returns the family of a refresh token.
-func (s *Store) FamilyOf(ctx context.Context, hash string) (broker.OAuthFamily, error) {
+func (s *Store) FamilyOf(ctx context.Context, hash string) (iam.OAuthFamily, error) {
 	ctx, cancel := timeout(ctx)
 	defer cancel()
 	return scanFamily(s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT `+familyColumns+familyFrom+`
@@ -326,14 +326,14 @@ func (s *Store) RevokeFamily(ctx context.Context, id, subject string, now time.T
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		f, getErr := s.Family(ctx, id)
 		if getErr != nil || (subject != "" && f.Subject != subject) {
-			return broker.ErrOAuthNotFound
+			return iam.ErrOAuthNotFound
 		}
 	}
 	return nil
 }
 
 // Families lists a subject's live authorizations.
-func (s *Store) Families(ctx context.Context, subject string, now time.Time) ([]broker.OAuthFamily, error) {
+func (s *Store) Families(ctx context.Context, subject string, now time.Time) ([]iam.OAuthFamily, error) {
 	ctx, cancel := timeout(ctx)
 	defer cancel()
 	rows, err := s.db.QueryContext(ctx, s.db.Rebind(`SELECT `+familyColumns+familyFrom+`
@@ -342,7 +342,7 @@ func (s *Store) Families(ctx context.Context, subject string, now time.Time) ([]
 		return nil, err
 	}
 	defer rows.Close()
-	out := []broker.OAuthFamily{}
+	out := []iam.OAuthFamily{}
 	for rows.Next() {
 		f, err := scanFamily(rows)
 		if err != nil {

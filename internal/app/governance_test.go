@@ -13,7 +13,8 @@ import (
 	"testing"
 
 	"github.com/kochabx/airlock/internal/audit"
-	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/broker/protocol"
 	"github.com/kochabx/airlock/internal/controlplane"
 )
 
@@ -53,7 +54,7 @@ func TestGovernanceEndToEnd(t *testing.T) {
 	if env, err := gw.GetEnvironment(t.Context()); err != nil || env != "production" {
 		t.Fatalf("GetEnvironment: %q %v", env, err)
 	}
-	if err := gw.PutAsset(t.Context(), broker.AssetRecord{Name: "db-prod", Environment: "production", OwnerTeam: "sre", Criticality: "P1"}, "admin"); err != nil {
+	if err := gw.PutAsset(t.Context(), brokercp.AssetRecord{Name: "db-prod", Environment: "production", OwnerTeam: "sre", Criticality: "P1"}, "admin"); err != nil {
 		t.Fatalf("PutAsset: %v", err)
 	}
 	if err := gw.WaitSync(t.Context()); err != nil {
@@ -148,22 +149,22 @@ func TestGovernanceEndToEnd(t *testing.T) {
 	}
 
 	// Phase 3: Custom OPA Policy compile/test gate + shadow & enforce
-	if _, err := gw.PutCustomPolicy(t.Context(), broker.CustomPolicyRecord{
+	if _, err := gw.PutCustomPolicy(t.Context(), brokercp.CustomPolicyRecord{
 		Name: "broken", Rego: "package airlock.custom.broken\nthis is invalid rego {{{", Mode: "enforce", Enabled: true,
-	}, "admin"); !errors.Is(err, broker.ErrGovernanceInvalid) {
+	}, "admin"); !errors.Is(err, brokercp.ErrGovernanceInvalid) {
 		t.Fatalf("expected compile gate rejection, got %v", err)
 	}
-	if _, err := gw.PutCustomPolicy(t.Context(), broker.CustomPolicyRecord{
+	if _, err := gw.PutCustomPolicy(t.Context(), brokercp.CustomPolicyRecord{
 		Name:     "failing_test",
 		Rego:     "package airlock.custom.ft\nimport rego.v1\ndefault decision := {\"decision\": \"allow\", \"reasons\": [], \"obligations\": {}}\n",
 		TestRego: "package airlock.custom.ft\nimport rego.v1\ntest_fail if { 1 == 2 }\n",
 		Mode:     "enforce",
 		Enabled:  true,
-	}, "admin"); !errors.Is(err, broker.ErrGovernanceInvalid) {
+	}, "admin"); !errors.Is(err, brokercp.ErrGovernanceInvalid) {
 		t.Fatalf("expected rego test gate rejection, got %v", err)
 	}
 	v0 := gw.Policy.Version()
-	savedPol, err := gw.PutCustomPolicy(t.Context(), broker.CustomPolicyRecord{
+	savedPol, err := gw.PutCustomPolicy(t.Context(), brokercp.CustomPolicyRecord{
 		Name:     "require_ticket",
 		Rego:     "package airlock.custom.ticket\nimport rego.v1\ndefault decision := {\"decision\": \"allow\", \"reasons\": [], \"obligations\": {}}\n",
 		TestRego: "package airlock.custom.ticket\nimport rego.v1\ntest_allow if { decision.decision == \"allow\" }\n",
@@ -183,7 +184,7 @@ func TestGovernanceEndToEnd(t *testing.T) {
 	stale := savedPol
 	stale.Version = shadowVersion
 	stale.Mode = "shadow"
-	if _, err := gw.PutCustomPolicy(t.Context(), stale, "admin"); !errors.Is(err, broker.ErrGovernanceConflict) {
+	if _, err := gw.PutCustomPolicy(t.Context(), stale, "admin"); !errors.Is(err, brokercp.ErrGovernanceConflict) {
 		t.Fatalf("expected a stale policy edit to conflict, got %v", err)
 	}
 	if err := gw.WaitSync(t.Context()); err != nil {
@@ -225,4 +226,45 @@ func TestGovernanceWithFileConfigReload(t *testing.T) {
 
 func slicesContains(s []string, want string) bool {
 	return slices.Contains(s, want)
+}
+
+func TestGovernanceStaticBaselineConflict(t *testing.T) {
+	dir := t.TempDir()
+	cfg := controlplane.Config{
+		Environment: "staging",
+		Storage:     controlplane.Storage{Path: filepath.Join(dir, "airlock.db")},
+		LLM: &controlplane.LLM{
+			Routes: map[string]controlplane.LLMRoute{
+				"static-route": {Targets: []controlplane.LLMTarget{{Provider: "p1"}}},
+			},
+		},
+		A2A: &controlplane.A2A{
+			Agents: map[string]controlplane.A2AAgent{
+				"static-agent": {Endpoint: "https://a2a.example.com"},
+			},
+		},
+	}
+	gw, err := New(t.Context(), cfg, &audit.JSONL{Writer: io.Discard}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = gw.Close() }()
+
+	staticWithComp := cfg
+	staticWithComp.Agent.Calls.Composites = []protocol.Composite{{
+		Name:        "gateway.composite.static",
+		InputSchema: map[string]any{"type": "object"},
+		Steps:       []protocol.CompositeStep{{ID: "s1", Tool: "t1"}},
+	}}
+	gw.staticCfgPtr.Store(&staticWithComp)
+
+	if err := gw.PutLLMRoute(t.Context(), "static-route", []byte(`{"targets":[{"provider":"p1"}]}`), "admin"); !errors.Is(err, brokercp.ErrGovernanceConflict) {
+		t.Fatalf("PutLLMRoute static conflict: got %v, want ErrGovernanceConflict", err)
+	}
+	if err := gw.PutA2AAgent(t.Context(), "static-agent", []byte(`{"endpoint":"https://other.example.com"}`), "admin"); !errors.Is(err, brokercp.ErrGovernanceConflict) {
+		t.Fatalf("PutA2AAgent static conflict: got %v, want ErrGovernanceConflict", err)
+	}
+	if err := gw.PutComposite(t.Context(), "gateway.composite.static", []byte(`{"inputSchema":{"type":"object"},"steps":[{"id":"s1","tool":"t1"}]}`), "admin"); !errors.Is(err, brokercp.ErrGovernanceConflict) {
+		t.Fatalf("PutComposite static conflict: got %v, want ErrGovernanceConflict", err)
+	}
 }

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
 
@@ -33,7 +34,7 @@ func approveAll(t *testing.T, path string) {
 	if err != nil || len(found.Failed) > 0 {
 		t.Fatalf("discover: %v %v", found.Failed, err)
 	}
-	pending, err := store.List(t.Context(), broker.ReviewPending)
+	pending, err := store.List(t.Context(), brokercp.ReviewPending)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +108,7 @@ func TestReloadPinsAndBackends(t *testing.T) {
 	if _, _, err := store.CommitScan(t.Context(), "ops", seq, []broker.Descriptor{stale}, descriptorSignals, nil); err != nil {
 		t.Fatal(err)
 	}
-	pending, _ := store.List(t.Context(), broker.ReviewPending)
+	pending, _ := store.List(t.Context(), brokercp.ReviewPending)
 	if len(pending) != 1 {
 		t.Fatalf("stale descriptor not pending: %v", pending)
 	}

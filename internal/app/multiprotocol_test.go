@@ -17,17 +17,17 @@ import (
 	"github.com/kochabx/airlock/internal/a2a"
 	"github.com/kochabx/airlock/internal/audit"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/ingress"
+	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestMultiprotocolDisabledReturns404(t *testing.T) {
 	_, path := writeConfig(t, opsTools)
 	gw, _, _ := start(t, path)
-	h := ingress.HTTP{
-		Agent:  ingress.Tokens{"tok": {Subject: "alice", Roles: []string{"sre"}}},
+	h := httpserver.Server{Data: httpserver.DataPlaneConfig{
+		Agent:  httpserver.Tokens{"tok": {Subject: "alice", Roles: []string{"sre"}}},
 		Server: gw.Server(nil).MCP,
-	}
+	}}
 	srv := httptest.NewServer(h.Handler())
 	defer srv.Close()
 
@@ -188,12 +188,12 @@ llm:
 	a2aGW.CheckCards(context.Background())
 
 	tok := "alice-test-token"
-	h := ingress.HTTP{
-		Agent:  ingress.Tokens{tok: {Subject: "alice", Agent: "alice-agent", Roles: []string{"sre"}, Environment: "prod"}},
+	h := httpserver.Server{Data: httpserver.DataPlaneConfig{
+		Agent:  httpserver.Tokens{tok: {Subject: "alice", Agent: "alice-agent", Roles: []string{"sre"}, Environment: "prod"}},
 		Server: gw.Server(nil).MCP,
 		A2A:    a2aGW,
 		LLM:    llmProxy,
-	}
+	}}
 	srv := httptest.NewServer(h.Handler())
 	defer srv.Close()
 

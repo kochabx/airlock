@@ -25,6 +25,8 @@ import (
 
 	"github.com/kochabx/airlock/internal/approval"
 	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/egress"
@@ -54,21 +56,21 @@ type Stores struct {
 	// Plans holds plans and JIT windows (also an plans.GrantStore).
 	Plans plans.Store
 	// Accounts are users and API tokens (nil in memory mode).
-	Accounts     *accounts.Store
-	Reviews      *reviews.Store
-	Audit        *auditstore.Store
-	Upstreams    *upstreams.Store
-	Governance   *governance.Store
-	Roles        *roles.Store
-	NotifySealer *seal.Sealer
+	Accounts     iam.AccountStore
+	Reviews      brokercp.ReviewStore
+	Audit        broker.AuditStore
+	Upstreams    brokercp.UpstreamStore
+	Governance   brokercp.GovernanceStore
+	Roles        iam.RoleStore
+	NotifySealer broker.Sealer
 
 	Limiter broker.Limiter
 	Counter broker.Counter
 	Drift   broker.DriftStore
 	// Pending relays the console's badge signals between replicas (nil:
 	// one replica, signals stay in process).
-	Pending    broker.PendingRelay
-	SyncStatus broker.SyncStatusStore
+	Pending    brokercp.PendingRelay
+	SyncStatus brokercp.SyncStatusStore
 	Replay     broker.ReplayGuard
 	LoopTraces broker.LoopTraces
 	Sessions   broker.SessionStore
@@ -95,15 +97,21 @@ func (b *Stores) open(ctx context.Context, cfg controlplane.Storage, opts StoreO
 		}
 		b.closers = append(b.closers, b.DB)
 	}
-	if b.Reviews, err = reviews.Open(ctx, b.DB); err != nil {
+	rev, err := reviews.Open(ctx, b.DB)
+	if err != nil {
 		return fmt.Errorf("tool review store: %w", err)
 	}
-	if b.Audit, err = auditstore.Open(ctx, b.DB); err != nil {
+	b.Reviews = rev
+	aud, err := auditstore.Open(ctx, b.DB)
+	if err != nil {
 		return fmt.Errorf("audit store: %w", err)
 	}
-	if b.Roles, err = roles.Open(ctx, b.DB); err != nil {
+	b.Audit = aud
+	rol, err := roles.Open(ctx, b.DB)
+	if err != nil {
 		return fmt.Errorf("role store: %w", err)
 	}
+	b.Roles = rol
 	if !cfg.Durable() {
 		b.Plans = planstore.NewMemory()
 	} else {
@@ -122,8 +130,12 @@ func (b *Stores) open(ctx context.Context, cfg controlplane.Storage, opts StoreO
 			if upstreamSealer, err = opts.Sealer.Derive("airlock:upstream-secrets:v1"); err != nil {
 				return err
 			}
-			if b.NotifySealer, err = opts.Sealer.Derive("airlock:governance-notify:v1"); err != nil {
+			ns, err := opts.Sealer.Derive("airlock:governance-notify:v1")
+			if err != nil {
 				return err
+			}
+			if ns != nil {
+				b.NotifySealer = ns
 			}
 		}
 		sqlPlans, err := planstore.OpenSQL(ctx, b.DB)
@@ -134,14 +146,26 @@ func (b *Stores) open(ctx context.Context, cfg controlplane.Storage, opts StoreO
 			return err
 		}
 		b.Plans = sqlPlans
-		if b.Accounts, err = accounts.Open(ctx, b.DB, totpSealer); err != nil {
+		acc, err := accounts.Open(ctx, b.DB, totpSealer)
+		if err != nil {
 			return err
 		}
-		if b.Upstreams, err = upstreams.Open(ctx, b.DB, upstreamSealer); err != nil {
+		if acc != nil {
+			b.Accounts = acc
+		}
+		ups, err := upstreams.Open(ctx, b.DB, upstreamSealer)
+		if err != nil {
 			return err
 		}
-		if b.Governance, err = governance.Open(ctx, b.DB); err != nil {
+		if ups != nil {
+			b.Upstreams = ups
+		}
+		gov, err := governance.Open(ctx, b.DB)
+		if err != nil {
 			return err
+		}
+		if gov != nil {
+			b.Governance = gov
 		}
 	}
 	if cfg.IsPostgres() {
@@ -290,7 +314,7 @@ func (b *Stores) Close() error {
 }
 
 type memoryReplicaStatus struct {
-	status  broker.ReplicaSyncStatus
+	status  brokercp.ReplicaSyncStatus
 	expires time.Time
 }
 
@@ -301,7 +325,7 @@ type MemorySyncStatusStore struct {
 	epoch    uint64
 }
 
-func (s *MemorySyncStatusStore) Report(_ context.Context, st broker.ReplicaSyncStatus, ttl time.Duration) error {
+func (s *MemorySyncStatusStore) Report(_ context.Context, st brokercp.ReplicaSyncStatus, ttl time.Duration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.replicas == nil {
@@ -318,10 +342,10 @@ func (s *MemorySyncStatusStore) Remove(_ context.Context, id string) error {
 	return nil
 }
 
-func (s *MemorySyncStatusStore) List(context.Context) ([]broker.ReplicaSyncStatus, error) {
+func (s *MemorySyncStatusStore) List(context.Context) ([]brokercp.ReplicaSyncStatus, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var result []broker.ReplicaSyncStatus
+	var result []brokercp.ReplicaSyncStatus
 	now := time.Now()
 	for id, entry := range s.replicas {
 		if now.Before(entry.expires) {

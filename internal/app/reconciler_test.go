@@ -13,9 +13,9 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/kochabx/airlock/internal/audit"
-	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/ingress"
+	"github.com/kochabx/airlock/internal/ingress/admin"
 )
 
 func newReconcilerTestGateway(t *testing.T) *Gateway {
@@ -69,7 +69,7 @@ func TestReconcilerCoalescesAndRerunsWhenDirty(t *testing.T) {
 	if got := receiveSyncTest(t, started); got != 1 {
 		t.Fatalf("first attempt = %d", got)
 	}
-	if got := gw.syncStatus(t.Context()).State; got != broker.SyncRunning {
+	if got := gw.syncStatus(t.Context()).State; got != brokercp.SyncRunning {
 		t.Fatalf("while blocked, state = %s", got)
 	}
 	attempt := gw.requestSync("during sync")
@@ -77,9 +77,9 @@ func TestReconcilerCoalescesAndRerunsWhenDirty(t *testing.T) {
 	if got := receiveSyncTest(t, started); got != 2 {
 		t.Fatalf("second attempt = %d", got)
 	}
-	receiveSyncTest(t, attempt.done)
-	if attempt.err != nil {
-		t.Fatal(attempt.err)
+	receiveSyncTest(t, attempt.Done())
+	if attempt.Err() != nil {
+		t.Fatal(attempt.Err())
 	}
 	if n := count.Load(); n != 2 {
 		t.Fatalf("attempts = %d, want 2", n)
@@ -102,11 +102,11 @@ func TestReconcilerRetriesAndKeepsServingSnapshot(t *testing.T) {
 	}
 	first := gw.requestSync("failure")
 	firstAt := receiveSyncTest(t, tries)
-	receiveSyncTest(t, first.done)
-	if !errors.Is(first.err, failure) || gw.Plane.Current() != initial {
-		t.Fatalf("failed attempt changed live snapshot or lost error: %v", first.err)
+	receiveSyncTest(t, first.Done())
+	if !errors.Is(first.Err(), failure) || gw.Plane.Current() != initial {
+		t.Fatalf("failed attempt changed live snapshot or lost error: %v", first.Err())
 	}
-	if got := gw.syncStatus(t.Context()); got.State != broker.SyncFailed || got.FailedReplicas != 1 {
+	if got := gw.syncStatus(t.Context()); got.State != brokercp.SyncFailed || got.FailedReplicas != 1 {
 		t.Fatalf("failed status: %+v", got)
 	}
 	secondAt := receiveSyncTest(t, tries)
@@ -115,32 +115,32 @@ func TestReconcilerRetriesAndKeepsServingSnapshot(t *testing.T) {
 	}
 	retry := gw.requestSync("manual")
 	thirdAt := receiveSyncTest(t, tries)
-	receiveSyncTest(t, retry.done)
-	if retry.err != nil || thirdAt.Sub(secondAt) >= syncBackoff[1] || gw.Plane.Current() == initial {
-		t.Fatalf("manual retry did not interrupt backoff: elapsed %s, error %v", thirdAt.Sub(secondAt), retry.err)
+	receiveSyncTest(t, retry.Done())
+	if retry.Err() != nil || thirdAt.Sub(secondAt) >= syncBackoff[1] || gw.Plane.Current() == initial {
+		t.Fatalf("manual retry did not interrupt backoff: elapsed %s, error %v", thirdAt.Sub(secondAt), retry.Err())
 	}
 }
 
 func TestAggregateReplicaSync(t *testing.T) {
-	target := broker.RevisionVector{Upstreams: "2", Exports: "1"}
-	replicas := []broker.ReplicaSyncStatus{
-		{ReplicaID: "a", State: broker.SyncSynced, AppliedRevisions: target, AppliedEpoch: 2},
-		{ReplicaID: "b", State: broker.SyncSynced, AppliedRevisions: target, AppliedEpoch: 1},
+	target := brokercp.RevisionVector{Upstreams: "2", Exports: "1"}
+	replicas := []brokercp.ReplicaSyncStatus{
+		{ReplicaID: "a", State: brokercp.SyncSynced, AppliedRevisions: target, AppliedEpoch: 2},
+		{ReplicaID: "b", State: brokercp.SyncSynced, AppliedRevisions: target, AppliedEpoch: 1},
 	}
 	result := aggregateSync(replicas, target, 2)
-	if result.State != broker.SyncPending || result.SyncedReplicas != 1 || result.TotalReplicas != 2 {
+	if result.State != brokercp.SyncPending || result.SyncedReplicas != 1 || result.TotalReplicas != 2 {
 		t.Fatalf("stale epoch: %+v", result)
 	}
-	replicas[1].State = broker.SyncRunning
-	if result := aggregateSync(replicas, target, 2); result.State != broker.SyncRunning {
+	replicas[1].State = brokercp.SyncRunning
+	if result := aggregateSync(replicas, target, 2); result.State != brokercp.SyncRunning {
 		t.Fatalf("working replica: %+v", result)
 	}
-	replicas[1].State, replicas[1].LastError = broker.SyncFailed, "configuration invalid"
-	if result := aggregateSync(replicas, target, 2); result.State != broker.SyncFailed || result.FailedReplicas != 1 || result.LastError == "" {
+	replicas[1].State, replicas[1].LastError = brokercp.SyncFailed, "configuration invalid"
+	if result := aggregateSync(replicas, target, 2); result.State != brokercp.SyncFailed || result.FailedReplicas != 1 || result.LastError == "" {
 		t.Fatalf("failed replica: %+v", result)
 	}
-	replicas[1] = broker.ReplicaSyncStatus{ReplicaID: "b", State: broker.SyncSynced, AppliedRevisions: target, AppliedEpoch: 2}
-	if result := aggregateSync(replicas, target, 2); result.State != broker.SyncSynced || result.SyncedReplicas != 2 {
+	replicas[1] = brokercp.ReplicaSyncStatus{ReplicaID: "b", State: brokercp.SyncSynced, AppliedRevisions: target, AppliedEpoch: 2}
+	if result := aggregateSync(replicas, target, 2); result.State != brokercp.SyncSynced || result.SyncedReplicas != 2 {
 		t.Fatalf("converged: %+v", result)
 	}
 }
@@ -205,7 +205,7 @@ func TestReconcilerSharedEpochAndRevision(t *testing.T) {
 	if got := second.rt().config.Limits.PerPrincipal; got != 11 {
 		t.Fatalf("other replica's applied limit = %d, want 11", got)
 	}
-	if _, err := (roleAPI{first}).Create(ctx, ingress.RoleRequest{Name: "shared-role", Enabled: true}, "admin"); err != nil {
+	if _, err := (roleAPI{first}).Create(ctx, admin.RoleRequest{Name: "shared-role", Enabled: true}, "admin"); err != nil {
 		t.Fatal(err)
 	}
 	waitForCluster(1)

@@ -16,19 +16,19 @@ import (
 	"github.com/kochabx/airlock/internal/approval"
 	"github.com/kochabx/airlock/internal/audit"
 	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/broker/plans"
 	"github.com/kochabx/airlock/internal/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/egress"
 	"github.com/kochabx/airlock/internal/exports"
-	"github.com/kochabx/airlock/internal/ingress"
+	ingressmcp "github.com/kochabx/airlock/internal/ingress/mcp"
 	"github.com/kochabx/airlock/internal/plugin"
 	"github.com/kochabx/airlock/internal/policy"
 	"github.com/kochabx/airlock/internal/runner"
 	"github.com/kochabx/airlock/internal/secrets"
-	"github.com/kochabx/airlock/internal/storage/accounts"
-	"github.com/kochabx/airlock/internal/storage/auditstore"
-	"github.com/kochabx/airlock/internal/storage/reviews"
+	"github.com/kochabx/airlock/internal/controlplane/manage"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -61,7 +61,7 @@ type Gateway struct {
 	Policy *policy.Engine
 	Plans  plans.Store
 	// Accounts are the users (HTTP mode; nil with the memory store).
-	Accounts *accounts.Store
+	Accounts iam.AccountStore
 	// TOTP checks users' second factor (nil without the account store).
 	TOTP *approval.TOTP
 	// Grants are the JIT access windows (kept in the plan store).
@@ -75,13 +75,18 @@ type Gateway struct {
 	Salts     broker.SaltStore
 	drift     broker.DriftStore
 	// pendingHub feeds the console's live badges (GET /events).
-	pendingHub *broker.PendingHub
-	// pendingDirty has bit i set when broker.PendingKinds[i] changed and
+	pendingHub *brokercp.PendingHub
+	// pendingDirty has bit i set when brokercp.PendingKinds[i] changed and
 	// is not yet relayed; pendingWake (capacity 1) wakes relayPending.
 	pendingDirty atomic.Uint32
 	pendingWake  chan struct{}
 	statusCache  statusHealthCache
-	syncer       configReconciler
+	reconciler   *manage.Reconciler
+	overlays     *manage.OverlayPipeline
+	rolesSvc     *manage.RolesService
+	upstreamsSvc *manage.UpstreamsService
+	govSvc       *manage.GovernanceService
+	exportsSvc   *manage.ReviewService
 
 	cfg          controlplane.Config
 	staticCfgPtr atomic.Pointer[controlplane.Config]
@@ -92,9 +97,9 @@ type Gateway struct {
 	Audit audit.Sink
 	// AuditLog keeps audit events in the approval database for console
 	// search (nil with the memory store).
-	AuditLog *auditstore.Store
+	AuditLog broker.AuditStore
 	// ToolReviews holds console-reviewed tool descriptors (LockConsole mode).
-	ToolReviews *reviews.Store
+	ToolReviews brokercp.ReviewStore
 	exports     exportsState
 	// postCall are the plugin hooks egress runs after each call.
 	postCall []egress.PostCallHook
@@ -113,7 +118,7 @@ type Gateway struct {
 	hooks       []*plugin.Hook
 	closers     []io.Closer
 	stops       []func()
-	servers     []*ingress.Server
+	servers     []*ingressmcp.Server
 	logger      *slog.Logger
 	cancel      context.CancelFunc
 	background  sync.WaitGroup
@@ -131,7 +136,7 @@ type Gateway struct {
 	drainSeq  uint64
 	alerts    atomic.Value // audit.Sink for alerts raised outside a call
 
-	runner        broker.RunnerClient
+	runner        brokercp.RunnerClient
 	governanceRev atomic.Value
 	dynNotifier   dynamicNotifier
 	notifyClient  *http.Client
@@ -149,7 +154,7 @@ func (gw *Gateway) currentStaticCfg() controlplane.Config {
 	return gw.cfg
 }
 
-var defaultRunnerClient = func(cfg controlplane.Config) (broker.RunnerClient, error) {
+var defaultRunnerClient = func(cfg controlplane.Config) (brokercp.RunnerClient, error) {
 	if cfg.Runtime == nil || cfg.Runtime.Endpoint == "" {
 		return nil, nil
 	}
@@ -184,8 +189,8 @@ func (gw *Gateway) rt() *runtime { return gw.Plane.Current().Value }
 // reconciles them before any call is served. On error nothing is left running.
 func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *slog.Logger) (_ *Gateway, err error) {
 	gw := &Gateway{
-		cfg: cfg, logger: logger,
-		syncer:    configReconciler{check: make(chan struct{}, 1)},
+		cfg:       cfg,
+		logger:    logger,
 		Principal: broker.Principal{Roles: slices.Clone(cfg.Stdio.Roles), Subject: cfg.Stdio.Principal, Agent: cfg.Stdio.Agent, Environment: cfg.Environment},
 	}
 	staticInit := cfg
@@ -201,20 +206,12 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	if err := gw.openStorage(ctx, cfg); err != nil {
 		return nil, err
 	}
-	var upRev, govRev, rolesRev string
-	if gw.store != nil && gw.store.Upstreams != nil {
-		if cfg, upRev, err = gw.applyUpstreamOverlay(ctx, cfg, true); err != nil {
-			return nil, err
-		}
-	}
-	if gw.store != nil && gw.store.Governance != nil {
-		if cfg, govRev, err = gw.applyGovernanceOverlay(ctx, cfg); err != nil {
-			return nil, err
-		}
-	}
-	if cfg, rolesRev, err = gw.applyRoleOverlay(ctx, cfg); err != nil {
+	gw.initServices(cfg)
+	var rev brokercp.RevisionVector
+	if cfg, rev, err = gw.overlays.Apply(ctx, cfg, true); err != nil {
 		return nil, err
 	}
+	upRev, govRev, rolesRev := rev.Upstreams, rev.Governance, rev.Roles
 	// Rules expand from the approved descriptors before plugins apply and
 	// the first runtime is built.
 	revision, err := gw.setupExportLocks(ctx, &cfg)
@@ -259,6 +256,7 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	gw.Plane.Logger = logger
 	gw.Plane.Build = gw.rebuild
 	gw.Plane.OnDiscard = func(s *controlplane.Snapshot[*runtime]) { gw.discard(s.Value) }
+	gw.initReconciler()
 	gw.activate(initial)
 	gw.published(initial)
 
@@ -278,6 +276,7 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	// Set once the audit_sink hooks are attached: everything that audits
 	// through gw.Audit (the console, A2A, the LLM proxy) reaches them too.
 	gw.Audit = sink
+	gw.rolesSvc.Audit = sink
 	gw.postCall = postCall
 	if initial.calls, err = gw.newControls(applied); err != nil {
 		return nil, err
@@ -527,9 +526,9 @@ func (gw *Gateway) Close() error {
 }
 
 // Server exposes the gateway to MCP clients.
-func (gw *Gateway) Server(logger *slog.Logger) *ingress.Server {
+func (gw *Gateway) Server(logger *slog.Logger) *ingressmcp.Server {
 	hasWrites := gw.rt().catalog.HasWrites()
-	s := ingress.NewServer(
+	s := ingressmcp.NewServer(
 		gw.Pipeline,
 		func() broker.CapabilityCatalog { return gw.rt().catalog },
 		gw.Principal,
@@ -541,7 +540,7 @@ func (gw *Gateway) Server(logger *slog.Logger) *ingress.Server {
 		cfg = *rt.config
 	}
 	if d := cfg.Agent.Discovery; d.Search() {
-		s.Search = &ingress.ToolSearch{AlwaysList: d.AlwaysList, MaxResults: d.MaxResults}
+		s.Search = &ingressmcp.ToolSearch{AlwaysList: d.AlwaysList, MaxResults: d.MaxResults}
 	}
 	gw.configureOptimization(s, &cfg)
 	s.ArtifactAuthorize = gw.AuthorizeRead
@@ -634,11 +633,11 @@ func oauthCredentials(
 	return out, nil
 }
 
-func (gw *Gateway) configureOptimization(s *ingress.Server, cfg *controlplane.Config) {
+func (gw *Gateway) configureOptimization(s *ingressmcp.Server, cfg *controlplane.Config) {
 	if cfg == nil {
 		return
 	}
-	settings := ingress.OptimizationSettings{
+	settings := ingressmcp.OptimizationSettings{
 		CompactDescriptions: cfg.Agent.Discovery.CompactDescriptions,
 		Artifacts:           cfg.Agent.Responses.LargeResults.Artifacts(),
 		ArtifactThreshold:   cfg.Agent.Responses.LargeResults.Threshold(),

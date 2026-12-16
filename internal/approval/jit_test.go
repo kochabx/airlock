@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/iam"
 )
 
 func jitCall(subject, env, namespace string) *broker.Call {
@@ -44,7 +45,7 @@ func TestJITWindowLifecycle(t *testing.T) {
 				Options: openOptions,
 			}
 			alice := broker.Principal{Subject: "alice", Roles: []string{"sre"}}
-			bob := broker.Principal{Subject: "bob", Roles: []string{"sre"}, StaffRoles: []string{broker.RoleApprover}}
+			bob := broker.Principal{Subject: "bob", Roles: []string{"sre"}, StaffRoles: []string{iam.RoleApprover}}
 			bot := broker.Principal{Subject: "sre-bot"}
 			request := broker.GrantRequest{Environment: "production", Scopes: map[string][]string{"namespace": {"orders"}}, TTLSeconds: 3600, Reason: "INC-42"}
 

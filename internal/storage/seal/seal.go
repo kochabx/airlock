@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json/v2"
 	"errors"
 	"strings"
 )
@@ -133,3 +134,23 @@ func (s *Sealer) Open(recordID, stored string) ([]byte, error) {
 
 // IsSealed reports whether a stored value was written by Seal.
 func IsSealed(stored string) bool { return strings.HasPrefix(stored, sealPrefix) }
+
+// SealJSON marshals v as JSON and encrypts it bound to recordID.
+func SealJSON(s *Sealer, recordID string, v any) (string, error) {
+	plain, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	defer clear(plain)
+	return s.Seal(recordID, plain)
+}
+
+// OpenJSON decrypts a stored payload bound to recordID and unmarshals it into out.
+func OpenJSON(s *Sealer, recordID, stored string, out any) error {
+	plain, err := s.Open(recordID, stored)
+	if err != nil {
+		return err
+	}
+	defer clear(plain)
+	return json.Unmarshal(plain, out)
+}

@@ -14,11 +14,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/kochabx/airlock/internal/approval"
 	"github.com/kochabx/airlock/internal/audit"
 	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/ingress"
+	"github.com/kochabx/airlock/internal/ingress/admin"
+	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	"github.com/kochabx/airlock/internal/storage/accounts"
 )
 
@@ -36,19 +40,24 @@ func TestDynamicUpstreamBusinessRole(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = gw.Close() })
 	roleManager := roleAPI{gw}
-	admin := broker.Principal{Subject: "admin", StaffRoles: []string{broker.RoleAdmin}}
-	auditor := broker.Principal{Subject: "auditor", StaffRoles: []string{broker.RoleAuditor}}
+	adminPrincipal := broker.Principal{Subject: "admin", StaffRoles: []string{iam.RoleAdmin}}
+	auditor := broker.Principal{Subject: "auditor", StaffRoles: []string{iam.RoleAuditor}}
 	key := make([]byte, 20)
 	now := time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC)
 	code := approval.TOTPCode(key, now.Unix()/30)
-	handler := ingress.HTTP{
-		Admin: adminAPI{gw}, Roles: roleManager,
-		AdminAuth: ingress.Tokens{"admin": admin, "auditor": auditor,
-			"mixed": {Subject: "mixed", Roles: []string{broker.RoleAdmin}}},
-		Audit: gw.Audit, TOTP: &approval.TOTP{
-			Lookup: func(context.Context, string) ([]byte, error) { return key, nil },
-			Now:    func() time.Time { return now },
-		},
+	handler := httpserver.Server{
+		Admin: httpserver.AdminPlaneConfig{Mount: func(e *gin.Engine, rt *httpserver.Runtime) {
+			admin.Mount(e, rt, admin.Config{
+				Admin: adminAPI{gw}, Roles: roleManager,
+				AdminAuth: httpserver.Tokens{"admin": adminPrincipal, "auditor": auditor,
+					"mixed": {Subject: "mixed", Roles: []string{iam.RoleAdmin}}},
+				TOTP: &approval.TOTP{
+					Lookup: func(context.Context, string) ([]byte, error) { return key, nil },
+					Now:    func() time.Time { return now },
+				},
+			})
+		}},
+		Shared: httpserver.SharedInfraConfig{Audit: gw.Audit},
 	}.Handler()
 	call := func(token, method, path, body string, status int) []byte {
 		t.Helper()
@@ -73,7 +82,7 @@ func TestDynamicUpstreamBusinessRole(t *testing.T) {
 	call("admin", http.MethodPost, "/admin/roles", roleBody, http.StatusCreated)
 	call("admin", http.MethodPut, "/admin/roles/yaml-role", `{"version":1}`, http.StatusConflict)
 	opts, err := gw.userOptions(ctx)
-	if err != nil || !slices.Contains(opts.Roles, "ops-reader") || slices.Contains(opts.Roles, broker.RoleAdmin) {
+	if err != nil || !slices.Contains(opts.Roles, "ops-reader") || slices.Contains(opts.Roles, iam.RoleAdmin) {
 		t.Fatalf("new role must be available before capability approval: %+v %v", opts, err)
 	}
 
@@ -99,13 +108,13 @@ func TestDynamicUpstreamBusinessRole(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var preview broker.RolePreview
+	var preview iam.RolePreview
 	raw := call("auditor", http.MethodPost, "/admin/roles/preview",
 		`{"permissions":[{"kind":"tool","upstreams":["ops"],"match":["ops.pods_get"]}]}`, http.StatusOK)
 	if err := json.Unmarshal(raw, &preview); err != nil || preview.Counts["tools"] != 1 {
 		t.Fatalf("preview %s: %v", raw, err)
 	}
-	var view broker.RoleView
+	var view iam.RoleView
 	raw = call("auditor", http.MethodGet, "/admin/roles/ops-reader", "", http.StatusOK)
 	if err := json.Unmarshal(raw, &view); err != nil || view.Counts["tools"] != 1 || view.Version != 1 {
 		t.Fatalf("detail %s: %v", raw, err)
@@ -127,7 +136,7 @@ func TestDynamicUpstreamBusinessRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	rule.Prefix = "support."
-	if _, err := gw.UpdateDynamicUpstream(ctx, "ops", live.Version, true, upstream, []controlplane.Rule{rule}, broker.SecretKeep, nil, nil, "admin"); err != nil {
+	if _, err := gw.UpdateDynamicUpstream(ctx, "ops", live.Version, true, upstream, []controlplane.Rule{rule}, brokercp.SecretKeep, nil, nil, "admin"); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.WaitSync(ctx); err != nil {
@@ -156,7 +165,7 @@ func TestDynamicUpstreamBusinessRole(t *testing.T) {
 	}
 
 	call("admin", http.MethodDelete, "/admin/roles/ops-reader?force=true", "", http.StatusNoContent)
-	if _, err := gw.store.Roles.Get(ctx, "ops-reader"); !errors.Is(err, broker.ErrRoleNotFound) {
+	if _, err := gw.store.Roles.Get(ctx, "ops-reader"); !errors.Is(err, iam.ErrRoleNotFound) {
 		t.Fatalf("deleted role: %v", err)
 	}
 	for _, outcome := range []string{"role.create", "role.update", "role.delete"} {
@@ -164,26 +173,5 @@ func TestDynamicUpstreamBusinessRole(t *testing.T) {
 		if err != nil || len(events) != 1 {
 			t.Fatalf("audit %s: %v (%v)", outcome, events, err)
 		}
-	}
-}
-
-func TestRoleMatchingUsesBackendAndBothNames(t *testing.T) {
-	target := roleTarget{kind: "tool", upstreams: []string{"ops", "ops-backup"}, name: "ops.pods_get", raw: "pods_get", access: broker.AccessRead}
-	permission := broker.RolePermission{Kind: "tool", Upstreams: []string{"ops"}, Match: []string{"pods_*"}}
-	if target.matches([]broker.RolePermission{permission}) {
-		t.Fatal("permission skipped a selectable backend")
-	}
-	permission.Upstreams = []string{"ops*"}
-	if !target.matches([]broker.RolePermission{permission}) {
-		t.Fatal("raw name should match")
-	}
-	permission.Exclude = []string{"ops.pods_get"}
-	if target.matches([]broker.RolePermission{permission}) {
-		t.Fatal("exposed name exclusion must override raw name match")
-	}
-	permission.Exclude = nil
-	permission.Match = []string{"ops.pods_*"}
-	if !target.matches([]broker.RolePermission{permission}) {
-		t.Fatal("exposed name should match")
 	}
 }

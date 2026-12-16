@@ -1,6 +1,6 @@
 import { useFeedback } from "../../components/feedback.tsx";
 import type { LimitsConfig } from "../../lib/governance.ts";
-import { ExamplePopover } from "./ExamplePopover.tsx";
+import { ExamplePopover } from "../../components/ExamplePopover.tsx";
 
 const dimensions = [
 	{

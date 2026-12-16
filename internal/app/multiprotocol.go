@@ -9,9 +9,11 @@ import (
 	"github.com/kochabx/airlock/internal/approval"
 	"github.com/kochabx/airlock/internal/audit"
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/protocol"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/llm"
 	"github.com/kochabx/airlock/internal/secrets"
+	"github.com/kochabx/airlock/internal/controlplane/manage"
 )
 
 type secretLeaserAdapter struct {
@@ -39,14 +41,14 @@ func (f forensicsAdapter) Record(traceID string, payload any) error {
 }
 
 type dynamicScrubber struct {
-	get func() broker.ContentScrubber
+	get func() protocol.ContentScrubber
 }
 
-func (d dynamicScrubber) ScrubText(ctx context.Context, opts broker.TextScrubOptions, text string) (broker.TextScrubResult, error) {
+func (d dynamicScrubber) ScrubText(ctx context.Context, opts protocol.TextScrubOptions, text string) (protocol.TextScrubResult, error) {
 	return d.get().ScrubText(ctx, opts, text)
 }
 
-func (d dynamicScrubber) NewStreamScrubber(ctx context.Context, opts broker.TextScrubOptions) (broker.StreamScrubber, error) {
+func (d dynamicScrubber) NewStreamScrubber(ctx context.Context, opts protocol.TextScrubOptions) (protocol.StreamScrubber, error) {
 	return d.get().NewStreamScrubber(ctx, opts)
 }
 
@@ -72,7 +74,7 @@ func newA2AGateway(
 			CAFile:         ca,
 			CertFile:       cert,
 			KeyFile:        key,
-			Roles:          a2aRoleTarget(name, ac).roles(cfg.Roles),
+			Roles:          manage.A2ATarget(name, ac).Roles(cfg.Roles),
 			Tenants:        ac.Tenants,
 			Access:         broker.AccessLevel(ac.Access),
 			Approval:       ac.Approval,
@@ -91,7 +93,7 @@ func newA2AGateway(
 		return nil, err
 	}
 	a2aGW.Policy = gw.Policy
-	a2aGW.Scrub = dynamicScrubber{get: func() broker.ContentScrubber { return gw.rt().calls.egress }}
+	a2aGW.Scrub = dynamicScrubber{get: func() protocol.ContentScrubber { return gw.rt().calls.egress }}
 	a2aGW.Secrets = secretLeaserAdapter{broker: gw.Secrets}
 	a2aGW.Audit = sink
 	a2aGW.Drift = gw.drift
@@ -156,7 +158,7 @@ func newLLMProxy(
 		}
 		routes[name] = llm.RouteConfig{
 			Targets: targets,
-			Roles:   llmRoleTarget(name, rc).roles(cfg.Roles),
+			Roles:   manage.LLMTarget(name, rc).Roles(cfg.Roles),
 			Tenants: rc.Tenants,
 		}
 	}
@@ -179,7 +181,7 @@ func newLLMProxy(
 		return nil, err
 	}
 	proxy.Policy = gw.Policy
-	proxy.Scrub = dynamicScrubber{get: func() broker.ContentScrubber { return gw.rt().calls.egress }}
+	proxy.Scrub = dynamicScrubber{get: func() protocol.ContentScrubber { return gw.rt().calls.egress }}
 	proxy.Secrets = secretLeaserAdapter{broker: gw.Secrets}
 	proxy.Audit = sink
 	proxy.Logger = logger

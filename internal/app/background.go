@@ -11,6 +11,7 @@ import (
 	"github.com/kochabx/airlock/internal/approval"
 	"github.com/kochabx/airlock/internal/audit"
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
 )
 
 // Background work: drift watching and sweeps, Lark card actions, and the
@@ -75,18 +76,18 @@ func (gw *Gateway) ResumeUpstream(ctx context.Context, server string) error {
 // blocks the write that caused it: it marks the kind dirty and wakes the
 // single relay worker (relayPending), which coalesces bursts so a storm of
 // writes becomes at most one announcement per kind per round.
-func (gw *Gateway) notifyPending(kind broker.PendingKind) {
+func (gw *Gateway) notifyPending(kind controlplane.PendingKind) {
 	if gw.pendingHub == nil {
 		return
 	}
 	if gw.store == nil || gw.store.Pending == nil {
 		gw.pendingHub.Publish(kind)
-		if kind == broker.PendingExports {
-			wakeSync(gw.syncer.check)
+		if kind == controlplane.PendingExports && gw.reconciler != nil {
+			gw.reconciler.TriggerRevisionCheck()
 		}
 		return
 	}
-	if i := slices.Index(broker.PendingKinds, kind); i >= 0 {
+	if i := slices.Index(controlplane.PendingKinds, kind); i >= 0 {
 		gw.pendingDirty.Or(1 << i)
 	}
 	select {
@@ -112,7 +113,7 @@ func (gw *Gateway) relayPending(ctx context.Context) {
 
 func (gw *Gateway) announceDirty(ctx context.Context) {
 	dirty := gw.pendingDirty.Swap(0)
-	for i, kind := range broker.PendingKinds {
+	for i, kind := range controlplane.PendingKinds {
 		if dirty&(1<<i) == 0 {
 			continue
 		}
@@ -134,11 +135,13 @@ const pendingAnnounceTimeout = 2 * time.Second
 // resubscribes when the subscription drops.
 func (gw *Gateway) watchPending(ctx context.Context) {
 	for ctx.Err() == nil {
-		err := gw.store.Pending.Watch(ctx, func(kind broker.PendingKind) {
+		err := gw.store.Pending.Watch(ctx, func(kind controlplane.PendingKind) {
 			gw.pendingHub.Publish(kind)
 			switch kind {
-			case broker.PendingExports, broker.PendingUpstreams, broker.PendingGovernance, broker.PendingSync:
-				wakeSync(gw.syncer.check)
+			case controlplane.PendingExports, controlplane.PendingUpstreams, controlplane.PendingGovernance, controlplane.PendingSync:
+				if gw.reconciler != nil {
+					gw.reconciler.TriggerRevisionCheck()
+				}
 			}
 		})
 		if err != nil && ctx.Err() == nil {
@@ -152,7 +155,6 @@ func (gw *Gateway) watchPending(ctx context.Context) {
 }
 
 func (gw *Gateway) startBackground(ctx context.Context) {
-	gw.initReconciler()
 	ctx, gw.cancel = context.WithCancel(context.WithoutCancel(ctx))
 	gw.bgMu.Lock()
 	gw.bgctx = ctx

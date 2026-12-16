@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/iam"
 )
 
 // Desk implements PlanDesk for human reviewers.
@@ -124,7 +125,7 @@ func (d Desk) BreakGlass(ctx context.Context, id string, p broker.Principal, rea
 // Resolve settles a plan whose outcome is unknown. The actor must be an
 // approver other than the plan's owner: nobody settles their own change.
 func (d Desk) Resolve(ctx context.Context, id string, actor broker.Principal, state, executionID string) error {
-	if !slices.Contains(actor.StaffRoles, broker.RoleApprover) {
+	if !slices.Contains(actor.StaffRoles, iam.RoleApprover) {
 		return fmt.Errorf("%w: approver role required", broker.ErrReviewDenied)
 	}
 	plan, err := d.Store.Get(ctx, id)

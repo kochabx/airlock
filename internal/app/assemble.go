@@ -9,6 +9,8 @@ import (
 	"os"
 
 	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/broker/protocol"
 	"github.com/kochabx/airlock/internal/canonicalizer"
 	"github.com/kochabx/airlock/internal/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
@@ -144,7 +146,7 @@ func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
 		for _, tool := range cfg.Tools {
 			tools[tool.Name] = broker.AccessLevel(tool.Access)
 		}
-		if err := broker.ValidateComposites(composites, tools); err != nil {
+		if err := protocol.ValidateComposites(composites, tools); err != nil {
 			return nil, err
 		}
 	}
@@ -298,7 +300,7 @@ type assetEntry struct {
 	Labels      map[string]string `json:"labels"`
 }
 
-func loadInventoryWithOverlay(path string, extra []broker.AssetRecord) (*canonicalizer.FileInventory, error) {
+func loadInventoryWithOverlay(path string, extra []brokercp.AssetRecord) (*canonicalizer.FileInventory, error) {
 	assets := map[string]canonicalizer.Asset{}
 	if path != "" {
 		var document struct {

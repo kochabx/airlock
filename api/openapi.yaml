@@ -179,6 +179,8 @@ components:
             - cross_origin_rejected
             - totp_invalid
             - totp_unavailable
+            - iam_signature_invalid
+            - iam_signature_unavailable
             - invalid_credentials
             - setup_token_invalid
             - sso_failed

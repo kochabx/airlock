@@ -45,6 +45,8 @@ export function SegmentedSwitch<T extends string>({
 	}, []);
 
 	useLayoutEffect(() => {
+		void value;
+		void options;
 		measure();
 		if (mountedRef.current) {
 			setAnimate(true);
@@ -113,7 +115,7 @@ export function SegmentedSwitch<T extends string>({
 					{o.badge || (o.showZeroBadge && o.badge === 0) ? (
 						o.badgeTitle ? (
 							<Tooltip content={o.badgeTitle}>
-								<span className="nav-count" aria-label={o.badgeTitle}>
+								<span className="nav-count" role="status" aria-label={o.badgeTitle}>
 									{o.badge}
 								</span>
 							</Tooltip>

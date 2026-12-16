@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/storage/seal"
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
@@ -46,7 +46,7 @@ func TestStoreCRUDAndKVSecrets(t *testing.T) {
 		t.Fatalf("initial rev = %q, %v", rev0, err)
 	}
 
-	rec := broker.UpstreamRecord{
+	rec := controlplane.UpstreamRecord{
 		Name:     "github",
 		Enabled:  true,
 		Upstream: json.RawMessage(`{"transport":"stdio","container":{"image":"ghcr.io/github/mcp:v1"}}`),
@@ -64,13 +64,13 @@ func TestStoreCRUDAndKVSecrets(t *testing.T) {
 	}
 
 	// CAS conflict
-	_, err = st.Update(ctx, created, 99, broker.SecretKeep, nil, nil, "alice")
-	if !errors.Is(err, broker.ErrUpstreamConflict) {
+	_, err = st.Update(ctx, created, 99, controlplane.SecretKeep, nil, nil, "alice")
+	if !errors.Is(err, controlplane.ErrUpstreamConflict) {
 		t.Fatalf("expected CAS conflict, got %v", err)
 	}
 
 	// Partial KV update: keep ORG, update TOKEN, add EXTRA, delete ORG
-	updated, err := st.Update(ctx, created, 1, broker.SecretKeep, map[string]string{"TOKEN": "ghp_456", "EXTRA": "val"}, []string{"ORG"}, "bob")
+	updated, err := st.Update(ctx, created, 1, controlplane.SecretKeep, map[string]string{"TOKEN": "ghp_456", "EXTRA": "val"}, []string{"ORG"}, "bob")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestStoreCRUDAndKVSecrets(t *testing.T) {
 	if err != nil || len(hist) != 3 || hist[0].Version != 4 || hist[1].Version != 3 || hist[2].Version != 2 {
 		t.Fatalf("history after rollback = %+v, err = %v", hist, err)
 	}
-	if _, err := st.Rollback(ctx, "github", 1, "alice"); !errors.Is(err, broker.ErrUpstreamHistoryNotFound) {
+	if _, err := st.Rollback(ctx, "github", 1, "alice"); !errors.Is(err, controlplane.ErrUpstreamHistoryNotFound) {
 		t.Fatalf("expected ErrUpstreamHistoryNotFound for pruned v1, got %v", err)
 	}
 
@@ -108,7 +108,7 @@ func TestStoreCRUDAndKVSecrets(t *testing.T) {
 	if err := st.Delete(ctx, "github"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Get(ctx, "github"); !errors.Is(err, broker.ErrUpstreamNotFound) {
+	if _, err := st.Get(ctx, "github"); !errors.Is(err, controlplane.ErrUpstreamNotFound) {
 		t.Fatalf("expected not found after delete, got %v", err)
 	}
 }
@@ -117,7 +117,7 @@ func TestStoreHistoryRetention(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t, false)
 
-	rec := broker.UpstreamRecord{
+	rec := controlplane.UpstreamRecord{
 		Name:     "pgsql",
 		Enabled:  true,
 		Upstream: json.RawMessage(`{"transport":"stdio","container":{"image":"ghcr.io/example/pgsql:v1"}}`),
@@ -127,7 +127,7 @@ func TestStoreHistoryRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 4 {
-		cur, err = st.Update(ctx, cur, cur.Version, broker.SecretKeep, nil, nil, "admin")
+		cur, err = st.Update(ctx, cur, cur.Version, controlplane.SecretKeep, nil, nil, "admin")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -144,7 +144,7 @@ func TestStoreHistoryRetention(t *testing.T) {
 		t.Fatalf("unexpected history versions: %+v", hist)
 	}
 
-	if _, err := st.Rollback(ctx, "pgsql", 2, "admin"); !errors.Is(err, broker.ErrUpstreamHistoryNotFound) {
+	if _, err := st.Rollback(ctx, "pgsql", 2, "admin"); !errors.Is(err, controlplane.ErrUpstreamHistoryNotFound) {
 		t.Fatalf("expected ErrUpstreamHistoryNotFound for pruned v2, got %v", err)
 	}
 
@@ -163,9 +163,9 @@ func TestStoreHistoryRetention(t *testing.T) {
 
 func TestStoreEncryptionRequired(t *testing.T) {
 	st := openTestStore(t, false)
-	rec := broker.UpstreamRecord{Name: "x", Enabled: true, Upstream: json.RawMessage(`{"transport":"http","endpoint":"https://x.example/mcp"}`)}
+	rec := controlplane.UpstreamRecord{Name: "x", Enabled: true, Upstream: json.RawMessage(`{"transport":"http","endpoint":"https://x.example/mcp"}`)}
 	_, err := st.Create(t.Context(), rec, map[string]string{"token": "s3cr3t"}, "alice", 10)
-	if !errors.Is(err, broker.ErrUpstreamEncryptionRequired) {
+	if !errors.Is(err, controlplane.ErrUpstreamEncryptionRequired) {
 		t.Fatalf("expected ErrUpstreamEncryptionRequired, got %v", err)
 	}
 }
@@ -173,7 +173,7 @@ func TestStoreEncryptionRequired(t *testing.T) {
 func TestResolveDigestChecksDesiredVersionAndPreservesHistory(t *testing.T) {
 	ctx := t.Context()
 	st := openTestStore(t, false)
-	first, err := st.Create(ctx, broker.UpstreamRecord{
+	first, err := st.Create(ctx, controlplane.UpstreamRecord{
 		Name: "image", Enabled: true, Upstream: json.RawMessage(`{"container":{"image":"a:v1"}}`),
 	}, nil, "admin", 0)
 	if err != nil {
@@ -181,17 +181,17 @@ func TestResolveDigestChecksDesiredVersionAndPreservesHistory(t *testing.T) {
 	}
 	update := first
 	update.Upstream = json.RawMessage(`{"container":{"image":"a:v2"}}`)
-	second, err := st.UpdateImage(ctx, update, update.Version, broker.SecretKeep, nil, nil, "admin")
+	second, err := st.UpdateImage(ctx, update, update.Version, controlplane.SecretKeep, nil, nil, "admin")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.ResolveDigest(ctx, first, "sha256:stale"); !errors.Is(err, broker.ErrUpstreamConflict) {
+	if err := st.ResolveDigest(ctx, first, "sha256:stale"); !errors.Is(err, controlplane.ErrUpstreamConflict) {
 		t.Fatalf("stale worker: %v", err)
 	}
 	if err := st.ResolveDigest(ctx, second, "sha256:accepted"); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.ResolveDigest(ctx, second, "sha256:other"); !errors.Is(err, broker.ErrUpstreamConflict) {
+	if err := st.ResolveDigest(ctx, second, "sha256:other"); !errors.Is(err, controlplane.ErrUpstreamConflict) {
 		t.Fatalf("duplicate worker: %v", err)
 	}
 	latest, err := st.Get(ctx, second.Name)

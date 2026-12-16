@@ -3,7 +3,7 @@ package approval
 import (
 	"context"
 	"encoding/json/v2"
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/broker/plans"
 	"github.com/kochabx/airlock/internal/storage/planstore"
 	"net/http"
@@ -55,10 +55,10 @@ func TestLifecycleNotifications(t *testing.T) {
 	store := Notifying{Store: planstore.NewMemory(), Notifiers: []Notifier{rec}, Logger: discard()}
 	secret := map[string]any{"password": "hunter2-arg"}
 	plan, _ := store.Create(t.Context(), plans.Plan{Owner: "agent", Tool: "k8s.scale", NeedsApproval: true, Quorum: 2, Hash: "h", Args: secret, Expires: time.Now().Add(time.Minute)})
-	if _, err := store.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "r1", StaffRoles: []string{broker.RoleApprover}}); err != nil {
+	if _, err := store.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "r1", StaffRoles: []string{iam.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "r2", StaffRoles: []string{broker.RoleApprover}}); err != nil {
+	if _, err := store.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "r2", StaffRoles: []string{iam.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.Claim(t.Context(), plan.ID, "agent", "h"); err != nil {
@@ -67,7 +67,7 @@ func TestLifecycleNotifications(t *testing.T) {
 	_ = store.Complete(t.Context(), plan.ID, plans.Unknown, "job-1", map[string]any{"output": "secret-result"})
 	_ = store.Resolve(t.Context(), plan.ID, plans.Succeeded, "job-1")
 	rejected, _ := store.Create(t.Context(), plans.Plan{Owner: "agent", Tool: "k8s.scale", NeedsApproval: true, Hash: "h", Expires: time.Now().Add(time.Minute)})
-	_ = store.Reject(t.Context(), rejected.ID, plans.Reviewer{Subject: "r1", StaffRoles: []string{broker.RoleApprover}})
+	_ = store.Reject(t.Context(), rejected.ID, plans.Reviewer{Subject: "r1", StaffRoles: []string{iam.RoleApprover}})
 	stale, _ := store.Create(t.Context(), plans.Plan{Owner: "agent", Tool: "k8s.scale", NeedsApproval: true, Hash: "h", Expires: time.Now().Add(-time.Second)})
 	if expired, _ := store.Expire(t.Context(), time.Now()); len(expired) != 1 || expired[0].ID != stale.ID {
 		t.Fatalf("expiry sweep wrong: %v", expired)

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
 )
 
 // TestOnChangeFollowsPendingList: the hook fires after commits that can
@@ -40,7 +41,7 @@ func TestOnChangeFollowsPendingList(t *testing.T) {
 	scan(descriptor("v1"))
 	expect("tool back, still pending", 3)
 
-	pending, err := s.List(ctx, broker.ReviewPending)
+	pending, err := s.List(ctx, controlplane.ReviewPending)
 	if err != nil || len(pending) != 1 {
 		t.Fatalf("pending %v %v", pending, err)
 	}

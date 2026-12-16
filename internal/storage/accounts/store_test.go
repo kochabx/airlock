@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/iam"
 
 	"github.com/kochabx/airlock/internal/storage/seal"
 	"github.com/kochabx/airlock/internal/storage/sqldb"
@@ -33,14 +33,14 @@ func TestBootstrapOnce(t *testing.T) {
 	if need, err := s.NeedsSetup(t.Context()); err != nil || !need {
 		t.Fatalf("fresh store needs setup: %v %v", need, err)
 	}
-	if _, err := s.Bootstrap(t.Context(), "root", "short"); !errors.Is(err, broker.ErrAccountInvalid) {
+	if _, err := s.Bootstrap(t.Context(), "root", "short"); !errors.Is(err, iam.ErrAccountInvalid) {
 		t.Fatalf("short password: %v", err)
 	}
 	admin, err := s.Bootstrap(t.Context(), "root", "correct horse battery")
-	if err != nil || !admin.HasRole(broker.RoleAdmin) || !admin.HasRole(broker.RoleApprover) || !admin.HasRole(broker.RoleBreakGlass) || admin.MustChangePassword {
+	if err != nil || !admin.HasRole(iam.RoleAdmin) || !admin.HasRole(iam.RoleApprover) || !admin.HasRole(iam.RoleBreakGlass) || admin.MustChangePassword {
 		t.Fatalf("bootstrap: %+v %v", admin, err)
 	}
-	if _, err := s.Bootstrap(t.Context(), "mallory", "another long password"); !errors.Is(err, broker.ErrSetupDone) {
+	if _, err := s.Bootstrap(t.Context(), "mallory", "another long password"); !errors.Is(err, iam.ErrSetupDone) {
 		t.Fatalf("second bootstrap: %v", err)
 	}
 	if need, _ := s.NeedsSetup(t.Context()); need {
@@ -54,17 +54,17 @@ func TestPasswordLifecycle(t *testing.T) {
 	if err != nil || !u.MustChangePassword || len(temp) != 20 || len(u.Roles) != 1 {
 		t.Fatalf("create: %+v %q %v", u, temp, err)
 	}
-	if _, _, err := s.Create(t.Context(), "alice", Profile{}); !errors.Is(err, broker.ErrAccountExists) {
+	if _, _, err := s.Create(t.Context(), "alice", Profile{}); !errors.Is(err, iam.ErrAccountExists) {
 		t.Fatalf("duplicate: %v", err)
 	}
-	if _, _, err := s.Create(t.Context(), "bad name", Profile{}); !errors.Is(err, broker.ErrAccountInvalid) {
+	if _, _, err := s.Create(t.Context(), "bad name", Profile{}); !errors.Is(err, iam.ErrAccountInvalid) {
 		t.Fatalf("bad name: %v", err)
 	}
 	if _, err := s.CheckPassword(t.Context(), "alice", temp); err != nil {
 		t.Fatalf("temporary password: %v", err)
 	}
 	for _, c := range [][2]string{{"alice", "wrong password"}, {"nobody", temp}} {
-		if _, err := s.CheckPassword(t.Context(), c[0], c[1]); !errors.Is(err, broker.ErrBadCredentials) {
+		if _, err := s.CheckPassword(t.Context(), c[0], c[1]); !errors.Is(err, iam.ErrBadCredentials) {
 			t.Fatalf("%v: %v", c, err)
 		}
 	}
@@ -73,13 +73,13 @@ func TestPasswordLifecycle(t *testing.T) {
 	if err != nil || u.MustChangePassword || u.Generation == gen {
 		t.Fatalf("set password: %+v %v", u, err)
 	}
-	if _, err := s.CheckPassword(t.Context(), "alice", temp); !errors.Is(err, broker.ErrBadCredentials) {
+	if _, err := s.CheckPassword(t.Context(), "alice", temp); !errors.Is(err, iam.ErrBadCredentials) {
 		t.Fatal("old password still works")
 	}
 	if _, err := s.Update(t.Context(), "alice", u.AccountProfile, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CheckPassword(t.Context(), "alice", "a much better password"); !errors.Is(err, broker.ErrBadCredentials) {
+	if _, err := s.CheckPassword(t.Context(), "alice", "a much better password"); !errors.Is(err, iam.ErrBadCredentials) {
 		t.Fatal("disabled user signed in")
 	}
 	p := u.Principal("")
@@ -128,7 +128,7 @@ func TestTOTPEnrollment(t *testing.T) {
 	if err := s.EnrollTOTP(t.Context(), "bob", key); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.EnrollTOTP(t.Context(), "bob", []byte("09876543210987654321")); !errors.Is(err, broker.ErrTOTPEnrolled) {
+	if err := s.EnrollTOTP(t.Context(), "bob", []byte("09876543210987654321")); !errors.Is(err, iam.ErrTOTPEnrolled) {
 		t.Fatalf("re-enroll over a key: %v", err)
 	}
 	got, err := s.TOTPKey(t.Context(), "bob")
@@ -179,11 +179,11 @@ func TestAPITokens(t *testing.T) {
 	if _, err := (TokenAuth{Store: s}).Authenticate(t.Context(), secret+"x", nil); err == nil {
 		t.Fatal("wrong token accepted")
 	}
-	if _, err := s.RevokeToken(t.Context(), tok.ID, "mallory"); !errors.Is(err, broker.ErrAccountNotFound) {
+	if _, err := s.RevokeToken(t.Context(), tok.ID, "mallory"); !errors.Is(err, iam.ErrAccountNotFound) {
 		t.Fatalf("revoke someone else's token: %v", err)
 	}
 	now = now.Add(2 * time.Hour)
-	if _, _, err := s.Authenticate(t.Context(), secret); !errors.Is(err, broker.ErrAPITokenInvalid) {
+	if _, _, err := s.Authenticate(t.Context(), secret); !errors.Is(err, iam.ErrAPITokenInvalid) {
 		t.Fatalf("expired token: %v", err)
 	}
 	now = time.Now()
@@ -191,7 +191,7 @@ func TestAPITokens(t *testing.T) {
 	if _, err := s.RevokeToken(t.Context(), mustTokens(t, s)[0].ID, "carol"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Authenticate(t.Context(), live); !errors.Is(err, broker.ErrAPITokenInvalid) {
+	if _, _, err := s.Authenticate(t.Context(), live); !errors.Is(err, iam.ErrAPITokenInvalid) {
 		t.Fatalf("revoked token: %v", err)
 	}
 	_, other, _ := s.IssueToken(t.Context(), "carol", "other", 0)
@@ -199,7 +199,7 @@ func TestAPITokens(t *testing.T) {
 	if _, err := s.Update(t.Context(), "carol", u.AccountProfile, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Authenticate(t.Context(), other); !errors.Is(err, broker.ErrAPITokenInvalid) {
+	if _, _, err := s.Authenticate(t.Context(), other); !errors.Is(err, iam.ErrAPITokenInvalid) {
 		t.Fatalf("token of a disabled user: %v", err)
 	}
 }
@@ -218,13 +218,13 @@ func TestUniqueBindingsAndOIDC(t *testing.T) {
 	if _, _, err := s.Create(t.Context(), "dave", Profile{LarkOpenID: "ou_dave"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Create(t.Context(), "erin", Profile{LarkOpenID: "ou_dave"}); !errors.Is(err, broker.ErrAccountValueInUse) {
+	if _, _, err := s.Create(t.Context(), "erin", Profile{LarkOpenID: "ou_dave"}); !errors.Is(err, iam.ErrAccountValueInUse) {
 		t.Fatalf("shared Lark open_id: %v", err)
 	}
 	if u, err := s.ByLarkOpenID(t.Context(), "ou_dave"); err != nil || u.Username != "dave" {
 		t.Fatalf("lark: %+v %v", u, err)
 	}
-	if _, err := s.UpsertOIDC(t.Context(), "dave", Profile{}); !errors.Is(err, broker.ErrAccountSource) {
+	if _, err := s.UpsertOIDC(t.Context(), "dave", Profile{}); !errors.Is(err, iam.ErrAccountSource) {
 		t.Fatalf("SSO took over a local user: %v", err)
 	}
 	u, err := s.UpsertOIDC(t.Context(), "frank", Profile{Roles: []string{"dev"}, Environments: []string{"staging"}})
@@ -242,7 +242,7 @@ func TestUniqueBindingsAndOIDC(t *testing.T) {
 	if !u.HasRole("sre") || u.HasRole("dev") || u.LarkOpenID != "ou_frank" {
 		t.Fatalf("oidc refresh: %+v", u)
 	}
-	if _, err := s.SetPassword(t.Context(), "frank", "some long password", false); !errors.Is(err, broker.ErrAccountInvalid) {
+	if _, err := s.SetPassword(t.Context(), "frank", "some long password", false); !errors.Is(err, iam.ErrAccountInvalid) {
 		t.Fatalf("password for an OIDC user: %v", err)
 	}
 }
@@ -273,7 +273,7 @@ func TestEnrollTOTPWithoutKey(t *testing.T) {
 	if _, err := s.Bootstrap(t.Context(), "root", "correct horse battery"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.EnrollTOTP(t.Context(), "root", []byte("12345678901234567890")); !errors.Is(err, broker.ErrTOTPUnavailable) {
+	if err := s.EnrollTOTP(t.Context(), "root", []byte("12345678901234567890")); !errors.Is(err, iam.ErrTOTPUnavailable) {
 		t.Fatalf("enroll without key: %v", err)
 	}
 }
@@ -289,26 +289,26 @@ func TestDeletedAccountIsGone(t *testing.T) {
 	if err := s.Delete(t.Context(), "bob"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Get(t.Context(), "bob"); !errors.Is(err, broker.ErrAccountNotFound) {
+	if _, err := s.Get(t.Context(), "bob"); !errors.Is(err, iam.ErrAccountNotFound) {
 		t.Fatalf("Get returned a deleted account: %v", err)
 	}
 	if _, err := s.CheckPassword(t.Context(), "bob", "anything at all"); err == nil {
 		t.Fatal("deleted account signed in")
 	}
 	// The name stays reserved for historical plans.
-	if _, _, err := s.Create(t.Context(), "bob", Profile{}); !errors.Is(err, broker.ErrAccountExists) {
+	if _, _, err := s.Create(t.Context(), "bob", Profile{}); !errors.Is(err, iam.ErrAccountExists) {
 		t.Fatalf("deleted name reused: %v", err)
 	}
-	if err := s.Delete(t.Context(), "bob"); !errors.Is(err, broker.ErrAccountNotFound) {
+	if err := s.Delete(t.Context(), "bob"); !errors.Is(err, iam.ErrAccountNotFound) {
 		t.Fatalf("second delete: %v", err)
 	}
 	// Lookup tells a deleted account apart from one that never existed, so
 	// plan execution and OIDC sign-in can fail closed on it.
-	if _, err := s.Lookup(t.Context(), "bob"); !errors.Is(err, broker.ErrAccountDeleted) {
+	if _, err := s.Lookup(t.Context(), "bob"); !errors.Is(err, iam.ErrAccountDeleted) {
 		t.Fatalf("Lookup of deleted account: %v", err)
 	}
-	if _, err := s.Lookup(t.Context(), "nobody"); !errors.Is(err, broker.ErrAccountNotFound) ||
-		errors.Is(err, broker.ErrAccountDeleted) {
+	if _, err := s.Lookup(t.Context(), "nobody"); !errors.Is(err, iam.ErrAccountNotFound) ||
+		errors.Is(err, iam.ErrAccountDeleted) {
 		t.Fatalf("Lookup of unknown account: %v", err)
 	}
 }
@@ -318,26 +318,26 @@ func TestLastAdminProtected(t *testing.T) {
 	if _, err := s.Bootstrap(t.Context(), "root", "correct horse battery"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Update(t.Context(), "root", Profile{StaffRoles: []string{broker.RoleApprover}}, false); !errors.Is(err, broker.ErrLastAdmin) {
+	if _, err := s.Update(t.Context(), "root", Profile{StaffRoles: []string{iam.RoleApprover}}, false); !errors.Is(err, iam.ErrLastAdmin) {
 		t.Fatalf("demote last admin: %v", err)
 	}
-	if _, err := s.Update(t.Context(), "root", Profile{StaffRoles: []string{broker.RoleAdmin}}, true); !errors.Is(err, broker.ErrLastAdmin) {
+	if _, err := s.Update(t.Context(), "root", Profile{StaffRoles: []string{iam.RoleAdmin}}, true); !errors.Is(err, iam.ErrLastAdmin) {
 		t.Fatalf("disable last admin: %v", err)
 	}
-	if err := s.Delete(t.Context(), "root"); !errors.Is(err, broker.ErrLastAdmin) {
+	if err := s.Delete(t.Context(), "root"); !errors.Is(err, iam.ErrLastAdmin) {
 		t.Fatalf("delete last admin: %v", err)
 	}
 	// Adding a second active admin allows demoting/disabling/deleting the first.
-	if _, _, err := s.Create(t.Context(), "admin2", Profile{StaffRoles: []string{broker.RoleAdmin}}); err != nil {
+	if _, _, err := s.Create(t.Context(), "admin2", Profile{StaffRoles: []string{iam.RoleAdmin}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Update(t.Context(), "root", Profile{StaffRoles: []string{broker.RoleApprover}}, false); err != nil {
+	if _, err := s.Update(t.Context(), "root", Profile{StaffRoles: []string{iam.RoleApprover}}, false); err != nil {
 		t.Fatalf("demote with second admin: %v", err)
 	}
 	if err := s.Delete(t.Context(), "root"); err != nil {
 		t.Fatalf("delete non-last admin: %v", err)
 	}
-	if err := s.Delete(t.Context(), "admin2"); !errors.Is(err, broker.ErrLastAdmin) {
+	if err := s.Delete(t.Context(), "admin2"); !errors.Is(err, iam.ErrLastAdmin) {
 		t.Fatalf("delete remaining last admin: %v", err)
 	}
 }

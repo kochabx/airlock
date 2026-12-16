@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/storage/accounts"
 
@@ -199,13 +201,13 @@ func TestBatchApproveUsesOneCode(t *testing.T) {
 		t.Fatalf("want several pending tools, got %d", len(pending))
 	}
 	key := []byte("12345678901234567890")
-	if _, _, err := gw.Accounts.Create(t.Context(), "alice", accounts.Profile{StaffRoles: []string{broker.RoleApprover}}); err != nil {
+	if _, _, err := gw.Accounts.Create(t.Context(), "alice", accounts.Profile{StaffRoles: []string{iam.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Accounts.EnrollTOTP(t.Context(), "alice", key); err != nil {
 		t.Fatal(err)
 	}
-	alice := broker.Principal{Subject: "alice", StaffRoles: []string{broker.RoleApprover}}
+	alice := broker.Principal{Subject: "alice", StaffRoles: []string{iam.RoleApprover}}
 	if _, err := gw.ApproveExports(t.Context(), []string{pending[0].ID}, alice, "000000"); !errors.Is(err, broker.ErrTOTPInvalid) {
 		t.Fatalf("wrong code accepted: %v", err)
 	}
@@ -301,7 +303,7 @@ func TestReviewRulesPruneAndSnapshot(t *testing.T) {
 	if _, err := ImportSnapshot(t.Context(), store, snap, cfg.Rules, ImportPending, ""); err != nil {
 		t.Fatal(err)
 	}
-	pending, err := store.List(t.Context(), broker.ReviewPending)
+	pending, err := store.List(t.Context(), brokercp.ReviewPending)
 	if err != nil || len(pending) != len(snap.Reviews) {
 		t.Fatalf("pending import: %d of %d: %v", len(pending), len(snap.Reviews), err)
 	}

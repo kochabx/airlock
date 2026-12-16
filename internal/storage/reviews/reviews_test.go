@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
 
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
@@ -44,7 +45,7 @@ func TestReviewLifecycle(t *testing.T) {
 	}
 	pendingID := func() string {
 		t.Helper()
-		pending, err := s.List(ctx, broker.ReviewPending)
+		pending, err := s.List(ctx, controlplane.ReviewPending)
 		if err != nil || len(pending) != 1 {
 			t.Fatalf("want one pending, got %v %v", pending, err)
 		}
@@ -75,7 +76,7 @@ func TestReviewLifecycle(t *testing.T) {
 	if _, err := s.Approve(ctx, v1, "alice"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Approve(ctx, v1, "alice"); !errors.Is(err, broker.ErrReviewConflict) {
+	if _, err := s.Approve(ctx, v1, "alice"); !errors.Is(err, controlplane.ErrReviewConflict) {
 		t.Fatalf("approved twice: %v", err)
 	}
 	revision, _ := s.Revision(ctx)
@@ -95,7 +96,7 @@ func TestReviewLifecycle(t *testing.T) {
 	if next, _ := s.Revision(ctx); next == revision {
 		t.Fatal("revision did not change with the approved set")
 	}
-	if got, _ := s.Get(ctx, v1); got.State != broker.ReviewSuperseded {
+	if got, _ := s.Get(ctx, v1); got.State != controlplane.ReviewSuperseded {
 		t.Fatalf("v1 is %s, want superseded", got.State)
 	}
 
@@ -110,7 +111,7 @@ func TestReviewLifecycle(t *testing.T) {
 		t.Fatal("rejected descriptor came back")
 	}
 
-	if _, err := s.Get(ctx, "00000000-0000-7000-8000-000000000000"); !errors.Is(err, broker.ErrReviewNotFound) {
+	if _, err := s.Get(ctx, "00000000-0000-7000-8000-000000000000"); !errors.Is(err, controlplane.ErrReviewNotFound) {
 		t.Fatalf("missing review: %v", err)
 	}
 }
@@ -122,7 +123,7 @@ func TestApprovedRejectsTamperedRows(t *testing.T) {
 	if _, err := s.Record(ctx, "k8s", descriptor("v1"), nil); err != nil {
 		t.Fatal(err)
 	}
-	pending, _ := s.List(ctx, broker.ReviewPending)
+	pending, _ := s.List(ctx, controlplane.ReviewPending)
 	if _, err := s.Approve(ctx, pending[0].ID, "alice"); err != nil {
 		t.Fatal(err)
 	}
@@ -167,9 +168,9 @@ func TestDiscoveryAcrossReplicas(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	pending := func() []broker.ToolReview {
+	pending := func() []controlplane.ToolReview {
 		t.Helper()
-		r, err := first.List(ctx, broker.ReviewPending)
+		r, err := first.List(ctx, controlplane.ReviewPending)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -185,7 +186,7 @@ func TestDiscoveryAcrossReplicas(t *testing.T) {
 	if r := pending(); len(r) != 1 || r[0].Descriptor.Description != "C" {
 		t.Fatalf("current pending: %v", r)
 	}
-	if _, err := first.Approve(ctx, old.ID, "alice"); !errors.Is(err, broker.ErrReviewConflict) {
+	if _, err := first.Approve(ctx, old.ID, "alice"); !errors.Is(err, controlplane.ErrReviewConflict) {
 		t.Fatalf("stale approval: %v", err)
 	}
 	id := pending()[0].ID
@@ -193,7 +194,7 @@ func TestDiscoveryAcrossReplicas(t *testing.T) {
 	if len(pending()) != 0 {
 		t.Fatal("successful empty list left pending tools")
 	}
-	if _, err := first.Approve(ctx, id, "alice"); !errors.Is(err, broker.ErrReviewConflict) {
+	if _, err := first.Approve(ctx, id, "alice"); !errors.Is(err, controlplane.ErrReviewConflict) {
 		t.Fatalf("removed tool approval: %v", err)
 	}
 }

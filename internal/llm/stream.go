@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/protocol"
 )
 
 const maxSSELineBytes = 4 << 20
@@ -40,7 +40,7 @@ type deltaSlot struct {
 // arguments, thinking): each gets its own sliding-window scrubber so a
 // secret split across frames is still caught, without mixing streams.
 type channel struct {
-	ss       broker.StreamScrubber
+	ss       protocol.StreamScrubber
 	template map[string]any
 	event    string
 }
@@ -53,8 +53,8 @@ type sseForwarder struct {
 	ctx      context.Context
 	w        http.ResponseWriter
 	flusher  http.Flusher
-	scrub    broker.ContentScrubber
-	opts     broker.TextScrubOptions
+	scrub    protocol.ContentScrubber
+	opts     protocol.TextScrubOptions
 	scrubDoc func(ctx context.Context, v any) (any, int, []string, bool, error)
 	channels map[string]*channel
 	order    []string
@@ -66,8 +66,8 @@ func forwardSSEStream(
 	ctx context.Context,
 	w http.ResponseWriter,
 	body io.Reader,
-	scrub broker.ContentScrubber,
-	opts broker.TextScrubOptions,
+	scrub protocol.ContentScrubber,
+	opts protocol.TextScrubOptions,
 	scrubDoc func(ctx context.Context, v any) (any, int, []string, bool, error),
 ) streamSummary {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
@@ -85,7 +85,7 @@ func forwardSSEStream(
 }
 
 func (f *sseForwarder) emit(event, payload string) {
-	_ = broker.WriteSSEData(f.w, event, payload)
+	_ = protocol.WriteSSEData(f.w, event, payload)
 	if f.flusher != nil {
 		f.flusher.Flush()
 	}

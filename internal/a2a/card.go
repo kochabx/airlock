@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/protocol"
 )
 
 const (
@@ -63,7 +64,7 @@ func (g *Gateway) fetchCard(ctx context.Context, name string, agent *agentState)
 			return AgentCard{}, err
 		}
 		defer func() { _ = release(context.WithoutCancel(ctx)) }()
-		if tok := leaseToken(lease); tok != "" {
+		if tok := protocol.LeaseToken(lease); tok != "" {
 			req.Header.Set("Authorization", "Bearer "+tok)
 		}
 	}

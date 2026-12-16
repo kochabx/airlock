@@ -13,6 +13,7 @@ import (
 
 	"github.com/kochabx/airlock/internal/audit"
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/controlplane"
 )
 
@@ -71,7 +72,7 @@ func TestJITWindowEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := desk.ApproveGrant(t.Context(), id, broker.Principal{Subject: "bob", StaffRoles: []string{broker.RoleApprover}}, ""); err != nil {
+	if err := desk.ApproveGrant(t.Context(), id, broker.Principal{Subject: "bob", StaffRoles: []string{iam.RoleApprover}}, ""); err != nil {
 		t.Fatal(err)
 	}
 	inWindow := plan()
@@ -90,7 +91,7 @@ func TestJITWindowEndToEnd(t *testing.T) {
 	}
 	// A plan made inside the window cannot run after revocation.
 	pending := plan()["plan_id"].(string)
-	if err := desk.RevokeGrant(t.Context(), id, broker.Principal{Subject: "alice", StaffRoles: []string{broker.RoleApprover}}); err != nil {
+	if err := desk.RevokeGrant(t.Context(), id, broker.Principal{Subject: "alice", StaffRoles: []string{iam.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := run(broker.ExecutePlanTool, `{"plan_id":"`+pending+`"}`); err == nil {

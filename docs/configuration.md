@@ -268,22 +268,16 @@ Upstream 插件、Pack 和进程外 gRPC Hook 的安装、签名与 CLI 见 [plu
 `runtime.endpoint` 指向独立运行的 Airlock Runner，`runtime.token` 引用 `AIRLOCK_RUNNER_TOKEN`。使用 HTTPS 时可通过 `runtime.tls` 指定 CA 或客户端证书。
 容器型上游设置 `transport: stdio` 和 `container.image`，可用 `container.args` 传入参数，并用 `container.network`、`memoryMb`、`cpus` 和 `pidsLimit` 约束运行环境。设置 `container.port` 后，Runner 转发到 MCP 容器的 HTTP 端口。
 
-## 开发模式与初始化
+## 初始化与 IAM 变更签名
 
-- **`airlock dev`**：在 `--dir`（默认 `~/.config/airlock/dev`，权限 0700）里写出下面这些文件，然后带控制台启动网关：
-  - `airlock.yaml`：`environment: development`，监听 `--listen`（默认 `127.0.0.1:8080`），使用 SQLite 和 Hash 链审计。
-  - `dev.env`：随机生成的 `AIRLOCK_SECRET_KEY`（0600）。
-  - `agent.token`：服务账户 `dev-agent`（角色 `dev`）的 API Token。
-  
-  上游用 `--upstream name=url` 或 `--stdio "name=image [args...]"`（需要运行中的 Runner） 指定，可以重复。每个上游生成两条规则：`<name>-read` 只列出声明了 `readOnlyHint` 的工具名；`<name>-write` 匹配其余所有工具（包括以后新增的），必须审批。再次运行时如果不带上游参数，会复用目录里已有的配置和 Token。启动后打印 Claude Code 和 Cursor 的接入片段。
-- **`dev.autoApproveRead`**（`--auto-approve-read`）：新发现的工具同时满足「声明了 `readOnlyHint`」和「命中的规则是 `access: read`」时，直接审核通过，其余照常进入待审核。配置了 `dev` 时，不能配置 PostgreSQL，`listen`、`adminListen` 必须是回环地址，否则拒绝加载。`memory` 存储仍然会自动通过全部发现。
 - **`airlock init`**：`--profile standalone|ha`、`--upstream name=url`（可重复）、`--dir`、`--environment`、`--offline`、`--force`。它会写出以下文件，生成后用 `airlock check` 校验：
   - `airlock.yaml`、`upstreams.yaml`、`exports.yaml`、`.env.example`（列出要填写的变量）。
   - 每个上游一条只读规则：能连上时列出声明为只读的工具名，连不上时写一个占位名，修改之前不会暴露任何工具。
   - 写规则只以注释示例给出。
   - `ha` 档还会在 `certs/` 下生成开发用的 CA 和客户端证书（私钥 0600）。上线前请换成自己的 CA，并把 `ca.key` 移出主机。
   
-  已有文件时不会覆盖，除非加 `--force`。
+  已有文件时不会覆盖，除非加 `--force`。默认不预置业务能力角色，需由管理员在控制台或 YAML 中显式创建。
+- **高危 IAM 变更服务器侧签名**：新建/修改/删除账户、签发服务账户令牌，以及修改已绑定账户的动态角色时，控制台请求会返回 `428 iam_signature_required` 并生成一次性挑战 ID；操作员须在网关主机执行 `airlock iam sign --id <chg_...>` 核对变更摘要与负载哈希并取得签名后提交。默认使用由 `secretKey` 派生的 HMAC 密钥；也可通过 `airlock iam keygen` 生成 Ed25519 密钥对并在配置中设置 `iamSignPublicKey`（32 字节 hex 或 base64 公钥），签名时传入 `--key-file`。未配置任何签名密钥时默认 fail-closed（返回 `503 iam_signature_unavailable`）。
 
 ## 运维命令
 

@@ -58,3 +58,33 @@ it("shows role details without mutation actions to auditors", async () => {
 	expect(await screen.findByText("ops.pods_get")).toBeTruthy();
 	expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
 });
+
+it("applies the read-only all-tools role example with one click", async () => {
+	const fetchMock = vi.fn().mockImplementation((url: string) => {
+		switch (url) {
+			case "/admin/roles":
+				return Promise.resolve(Response.json({ roles: [] }));
+			case "/admin/snapshot":
+				return Promise.resolve(Response.json({ upstreams: [{ name: "ops" }] }));
+			case "/admin/roles/preview":
+				return Promise.resolve(Response.json(preview));
+			default:
+				throw new Error(url);
+		}
+	});
+	vi.stubGlobal("fetch", fetchMock);
+	render(<FeedbackProvider><Roles readOnly={false} /></FeedbackProvider>);
+	fireEvent.click(await screen.findByRole("button", { name: "新建角色" }));
+	fireEvent.click(screen.getByRole("button", { name: "只读角色示例" }));
+	fireEvent.click(screen.getByRole("button", { name: "填入示例" }));
+
+	expect((screen.getByLabelText("名称") as HTMLInputElement).value).toBe("read");
+	expect((screen.getByLabelText("匹配模式") as HTMLInputElement).value).toBe("*");
+	expect((screen.getByRole("checkbox", { name: "read" }) as HTMLInputElement).checked).toBe(true);
+	await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/admin/roles/preview",
+		expect.objectContaining({
+			method: "POST",
+			body: JSON.stringify({ permissions: [{ kind: "tool", access: ["read"], match: ["*"], exclude: [], upstreams: [] }] }),
+		}),
+	));
+});

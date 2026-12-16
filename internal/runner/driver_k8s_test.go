@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/netguard"
 )
 
@@ -99,7 +99,7 @@ func TestK8sDriverReconcileAndOCI(t *testing.T) {
 		client:      k8sSrv.Client(),
 		ociClient:   ociSrv.Client(),
 		ociScheme:   "http",
-		imageCache:  make(map[string]broker.RunnerImageMeta),
+		imageCache:  make(map[string]controlplane.RunnerImageMeta),
 		bridgeToks:  make(map[string]string),
 		desiredPort: make(map[string]int),
 		desiredPath: make(map[string]string),
@@ -111,7 +111,7 @@ func TestK8sDriverReconcileAndOCI(t *testing.T) {
 	if err := k.Check(ctx); err != nil {
 		t.Fatalf("Check: %v", err)
 	}
-	err := k.Reconcile(ctx, []broker.RunnerWorkload{{
+	err := k.Reconcile(ctx, []controlplane.RunnerWorkload{{
 		Name:     "demo",
 		Image:    ociHost + "/org/mcp:v1",
 		Network:  "isolated",

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/protocol"
 )
 
 type stubPolicy struct {
@@ -24,7 +25,7 @@ func (s stubPolicy) Evaluate(_ context.Context, call *broker.Call) (broker.Decis
 
 type stubScrubber struct{}
 
-func (stubScrubber) ScrubText(_ context.Context, opts broker.TextScrubOptions, text string) (broker.TextScrubResult, error) {
+func (stubScrubber) ScrubText(_ context.Context, opts protocol.TextScrubOptions, text string) (protocol.TextScrubResult, error) {
 	redacted := 0
 	out := text
 	if strings.Contains(out, "SECRET_KEY") {
@@ -35,7 +36,7 @@ func (stubScrubber) ScrubText(_ context.Context, opts broker.TextScrubOptions, t
 	if strings.Contains(out, "ignore previous instructions") {
 		signals = append(signals, "prompt_injection")
 	}
-	return broker.TextScrubResult{
+	return protocol.TextScrubResult{
 		Text:      out,
 		Redacted:  redacted,
 		Injection: signals,
@@ -43,14 +44,14 @@ func (stubScrubber) ScrubText(_ context.Context, opts broker.TextScrubOptions, t
 	}, nil
 }
 
-func (stubScrubber) NewStreamScrubber(_ context.Context, opts broker.TextScrubOptions) (broker.StreamScrubber, error) {
+func (stubScrubber) NewStreamScrubber(_ context.Context, opts protocol.TextScrubOptions) (protocol.StreamScrubber, error) {
 	return &stubStream{opts: opts}, nil
 }
 
 // stubStream holds everything back until Flush, so a secret split across
 // chunks is still whole when scrubbed.
 type stubStream struct {
-	opts broker.TextScrubOptions
+	opts protocol.TextScrubOptions
 	buf  string
 }
 
@@ -199,7 +200,7 @@ func TestA2AGatewayCardPruningAndDrift(t *testing.T) {
 
 	// SRE sees only "ops", not "billing".
 	req := httptest.NewRequest(http.MethodGet, "/.well-known/agent-card.json", nil)
-	req = req.WithContext(broker.WithPrincipal(req.Context(), broker.Principal{Subject: "alice", Roles: []string{"sre"}}))
+	req = req.WithContext(protocol.WithPrincipal(req.Context(), broker.Principal{Subject: "alice", Roles: []string{"sre"}}))
 	rec := httptest.NewRecorder()
 	gw.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -305,7 +306,7 @@ func TestA2ATaskGovernanceDelegationApprovalDLPAndSSE(t *testing.T) {
 		raw, _ := json.Marshal(body)
 		req := httptest.NewRequest(http.MethodPost, "/a2a", bytes.NewReader(raw))
 		req.Header.Set(HeaderVersion, ProtocolVersion)
-		req = req.WithContext(broker.WithPrincipal(req.Context(), principal))
+		req = req.WithContext(protocol.WithPrincipal(req.Context(), principal))
 		for k, v := range headers {
 			req.Header.Set(k, v)
 		}
@@ -382,7 +383,7 @@ func TestA2ATaskGovernanceDelegationApprovalDLPAndSSE(t *testing.T) {
 	}
 
 	legacyCard := httptest.NewRequest(http.MethodGet, "/.well-known/agent.json", nil)
-	legacyCard = legacyCard.WithContext(broker.WithPrincipal(legacyCard.Context(), principal))
+	legacyCard = legacyCard.WithContext(protocol.WithPrincipal(legacyCard.Context(), principal))
 	legacyCardReply := httptest.NewRecorder()
 	gw.ServeHTTP(legacyCardReply, legacyCard)
 	if legacyCardReply.Code != http.StatusNotFound {
@@ -428,7 +429,7 @@ func TestA2ARequireApprovalFailsClosedOnNonSendAndScrubsError(t *testing.T) {
 		})
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/a2a", bytes.NewReader(raw))
 		req.Header.Set(HeaderVersion, ProtocolVersion)
-		req = req.WithContext(broker.WithPrincipal(req.Context(), p))
+		req = req.WithContext(protocol.WithPrincipal(req.Context(), p))
 		rec := httptest.NewRecorder()
 		gw.ServeHTTP(rec, req)
 		return rec

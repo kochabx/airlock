@@ -1,7 +1,7 @@
 package planstore
 
 import (
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/broker/plans"
 	"path/filepath"
 	"strings"
@@ -134,7 +134,7 @@ func TestPlaintextDocumentsAndRequireEncryption(t *testing.T) {
 	if _, err := keyed.Get(t.Context(), old.ID); err == nil {
 		t.Fatal("plaintext document accepted with an encryption key")
 	}
-	if _, err := keyed.Approve(t.Context(), old.ID, plans.Reviewer{Subject: "r", StaffRoles: []string{broker.RoleApprover}}); err == nil {
+	if _, err := keyed.Approve(t.Context(), old.ID, plans.Reviewer{Subject: "r", StaffRoles: []string{iam.RoleApprover}}); err == nil {
 		t.Fatal("plan without NeedsApproval was approved")
 	}
 	fresh, _ := keyed.Create(t.Context(), plans.Plan{Owner: "agent", Expires: time.Now().Add(time.Hour)})

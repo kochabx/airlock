@@ -9,6 +9,7 @@ import (
 
 	"github.com/kochabx/airlock/internal/approval"
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/broker/plans"
 )
 
@@ -73,14 +74,14 @@ func (gw *Gateway) executePlan(ctx context.Context, planID string) error {
 	principal := *plan.Requester
 	if gw.Accounts != nil && principal.AccountKind != "" {
 		u, err := gw.Accounts.Lookup(ctx, plan.Owner)
-		neverExisted := errors.Is(err, broker.ErrAccountNotFound) && !errors.Is(err, broker.ErrAccountDeleted)
-		if err != nil && !errors.Is(err, broker.ErrAccountNotFound) {
+		neverExisted := errors.Is(err, iam.ErrAccountNotFound) && !errors.Is(err, iam.ErrAccountDeleted)
+		if err != nil && !errors.Is(err, iam.ErrAccountNotFound) {
 			return err
 		}
 		// A deleted or disabled owner, or a service plan whose account is
 		// gone or changed kind, never runs: the approval was for someone who
 		// may no longer act.
-		if errors.Is(err, broker.ErrAccountDeleted) || u.Disabled ||
+		if errors.Is(err, iam.ErrAccountDeleted) || u.Disabled ||
 			principal.AccountKind == broker.AccountKindService && (neverExisted || u.Kind != broker.AccountKindService) {
 			_, err := gw.Plans.Abort(ctx, planID, map[string]any{"error": "account_unavailable"})
 			return err

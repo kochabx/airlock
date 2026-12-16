@@ -1,6 +1,9 @@
 package app
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -8,7 +11,24 @@ import (
 	"testing"
 
 	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func startDevMCP(t *testing.T) string {
+	t.Helper()
+	srv := mcp.NewServer(&mcp.Implementation{Name: "test-mcp", Version: "1.0.0"}, nil)
+	srv.AddTool(&mcp.Tool{
+		Name:        "pods_list",
+		Description: "List pods",
+		InputSchema: map[string]any{"type": "object"},
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil
+	})
+	ts := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{Stateless: true}))
+	t.Cleanup(ts.Close)
+	return ts.URL
+}
 
 func TestInitProfilesLoad(t *testing.T) {
 	t.Setenv("AIRLOCK_CONSOLE_SESSION_KEY", strings.Repeat("a", 64))
@@ -31,7 +51,7 @@ func TestInitProfilesLoad(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.SecretKey.IsZero() || len(cfg.Rules) != 1 || cfg.Rules[0].Access != "read" {
+			if cfg.SecretKey.IsZero() || len(cfg.Rules) != 1 || cfg.Rules[0].Access != "read" || len(cfg.Roles) != 0 {
 				t.Fatalf("config: %+v", cfg)
 			}
 			switch profile {

@@ -12,6 +12,7 @@ import (
 	"github.com/kochabx/airlock/internal/approval"
 	"github.com/kochabx/airlock/internal/audit"
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/broker/plans"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/storage/accounts"
@@ -46,7 +47,7 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 		cfg.Storage = controlplane.Storage{Path: filepath.Join(t.TempDir(), "plans.db")}
 		t.Setenv("AIRLOCK_TEST_PLANS_KEY", strings.Repeat("ab", 32))
 		cfg.SecretKey = controlplane.SecretFromEnv("AIRLOCK_TEST_PLANS_KEY")
-		cfg.Roles["deployer"] = controlplane.Role{Enabled: true, Permissions: []broker.RolePermission{{Kind: "tool", Match: []string{"k8s.scale"}}}}
+		cfg.Roles["deployer"] = controlplane.Role{Enabled: true, Permissions: []iam.RolePermission{{Kind: "tool", Match: []string{"k8s.scale"}}}}
 	}
 	cfg.PublicURL = "https://airlock.example"
 	if !service {
@@ -58,7 +59,7 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 	}
 	defer gw.Close()
 	requester := gw.Principal
-	reviewer := broker.Principal{Subject: "alice", StaffRoles: []string{broker.RoleApprover}}
+	reviewer := broker.Principal{Subject: "alice", StaffRoles: []string{iam.RoleApprover}}
 	var code string
 	if service {
 		u, err := gw.Accounts.CreateService(t.Context(), "multica", accounts.Profile{
@@ -76,7 +77,7 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reviewer.StaffRoles = []string{broker.RoleApprover}
+		reviewer.StaffRoles = []string{iam.RoleApprover}
 		reviewer.AllowedEnvs = []string{cfg.Environment}
 		key := []byte("12345678901234567890")
 		if _, _, err := gw.Accounts.Create(t.Context(), reviewer.Subject, accounts.Profile{StaffRoles: reviewer.StaffRoles}); err != nil {
@@ -177,7 +178,7 @@ func TestBackgroundExecutionAbortsWithoutRequester(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gw.Plans.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "alice", StaffRoles: []string{broker.RoleApprover}}); err != nil {
+	if _, err := gw.Plans.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "alice", StaffRoles: []string{iam.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.executePlan(t.Context(), plan.ID); err != nil {
@@ -208,7 +209,7 @@ func TestBackgroundExecutionKeepsPlanOnTransientRejection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gw.Plans.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "alice", StaffRoles: []string{broker.RoleApprover}}); err != nil {
+	if _, err := gw.Plans.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "alice", StaffRoles: []string{iam.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
 	// Spend the principal's only token for this second.

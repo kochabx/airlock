@@ -12,11 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/kochabx/airlock/internal/app"
 	"github.com/kochabx/airlock/internal/audit"
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/connector"
-	"github.com/kochabx/airlock/internal/ingress"
+	"github.com/kochabx/airlock/internal/ingress/admin"
+	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -28,8 +31,8 @@ func (statusAdmin) Status(context.Context) any {
 		Upstreams: []app.UpstreamStatus{{Name: "k8s", Transport: "http", Healthy: true, Circuit: "closed", Pins: 12}, {Name: "ssh", Transport: "http", Error: "timeout", Circuit: "open", DriftPaused: true},
 			{Name: "local", Transport: "stdio", Error: "unreachable", Circuit: "open", Stderr: &connector.StderrSnapshot{Lines: []connector.StderrLine{{Time: time.Now(), Line: "npm ERR! token=[redacted:token]"}}, Dropped: 7}}}}
 }
-func (statusAdmin) Sync(context.Context, bool) (string, broker.SyncStatus, error) {
-	return "", broker.SyncStatus{}, nil
+func (statusAdmin) Sync(context.Context, bool) (string, controlplane.SyncStatus, error) {
+	return "", controlplane.SyncStatus{}, nil
 }
 func (statusAdmin) ResumeUpstream(context.Context, string) error { return nil }
 
@@ -45,7 +48,15 @@ func run(t *testing.T, args ...string) (string, error) {
 }
 
 func TestStatusCLI(t *testing.T) {
-	server := httptest.NewServer(ingress.HTTP{AdminAuth: ingress.Tokens{"adm": {Subject: "admin", StaffRoles: []string{broker.RoleAdmin}}}, Admin: statusAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil)}.Handler())
+	server := httptest.NewServer(httpserver.Server{
+		Data: httpserver.DataPlaneConfig{Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil)},
+		Admin: httpserver.AdminPlaneConfig{Mount: func(e *gin.Engine, rt *httpserver.Runtime) {
+			admin.Mount(e, rt, admin.Config{
+				AdminAuth: httpserver.Tokens{"adm": {Subject: "admin", StaffRoles: []string{iam.RoleAdmin}}},
+				Admin:     statusAdmin{},
+			})
+		}},
+	}.Handler())
 	defer server.Close()
 	t.Setenv("AIRLOCK_ADMIN_TOKEN", "adm")
 	out, err := run(t, "status", "--url", server.URL)

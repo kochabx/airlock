@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/iam"
 )
 
 // State is a plan's lifecycle state.
@@ -214,7 +215,7 @@ func (p Plan) reviewerRole(r Reviewer) bool {
 }
 
 func (p Plan) serviceReviewer(r Reviewer) bool {
-	return r.Subject != "" && r.Subject != p.Owner && slices.Contains(r.StaffRoles, broker.RoleApprover) && p.reviewerRole(r) &&
+	return r.Subject != "" && r.Subject != p.Owner && slices.Contains(r.StaffRoles, iam.RoleApprover) && p.reviewerRole(r) &&
 		(len(r.AllowedEnvs) == 0 || slices.ContainsFunc(r.AllowedEnvs, func(env string) bool {
 			return strings.EqualFold(env, p.Environment)
 		}))
@@ -231,7 +232,7 @@ func (p Plan) Reviewable(reviewer Reviewer) error {
 	if reviewer.Subject == p.Owner {
 		return ErrSelfReview
 	}
-	if !slices.Contains(reviewer.StaffRoles, broker.RoleApprover) || !p.reviewerRole(reviewer) ||
+	if !slices.Contains(reviewer.StaffRoles, iam.RoleApprover) || !p.reviewerRole(reviewer) ||
 		p.serviceRequest() && !p.serviceReviewer(reviewer) {
 		return ErrRole
 	}
@@ -240,7 +241,7 @@ func (p Plan) Reviewable(reviewer Reviewer) error {
 
 // BreakGlassable checks that reviewer may force-approve the plan.
 func (p Plan) BreakGlassable(reviewer Reviewer, reason string) error {
-	if p.serviceRequest() || !slices.Contains(reviewer.StaffRoles, broker.RoleBreakGlass) {
+	if p.serviceRequest() || !slices.Contains(reviewer.StaffRoles, iam.RoleBreakGlass) {
 		return ErrRole
 	}
 	if p.State != Planned || reviewer.Subject == "" || reason == "" {

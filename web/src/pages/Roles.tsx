@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ExamplePopover } from "../components/ExamplePopover.tsx";
 import { useFeedback } from "../components/feedback.tsx";
 import { Badge, Choices, EmptyRow, Modal, PageHead, RefreshButton, SkeletonRows } from "../components/ui.tsx";
 import { API, api, get, peek } from "../lib/api.ts";
@@ -21,6 +22,16 @@ const groups: Record<RoleMatchGroup, string> = {
 	a2aAgents: "A2A 代理",
 };
 const reserved = ["admin", "approver", "auditor", "break-glass"];
+const readRoleExample = JSON.stringify(
+	{
+		name: "read",
+		description: "所有工具的只读权限",
+		enabled: true,
+		permissions: [{ kind: "tool", access: ["read"], match: ["*"] }],
+	},
+	null,
+	2,
+);
 const path = (name: string) => API.roles + "/" + encodeURIComponent(name);
 const response = () => get<{ roles: RoleView[] }>(API.roles);
 
@@ -123,7 +134,7 @@ function RoleEditor({ role, readOnly, upstreams, close, saved }: {
 	const [preview, setPreview] = useState<RolePreview | null>(role);
 	const [previewError, setPreviewError] = useState("");
 	const [busy, run] = useBusy();
-	const { guard, askTOTP, notify } = useFeedback();
+	const { guard, askTOTP, withIAMSign, notify, copy } = useFeedback();
 
 	const permissions: RolePermission[] = rows.map((p) => ({
 		kind: p.kind, access: p.access, match: list(p.match), exclude: list(p.exclude), upstreams: list(p.upstreams),
@@ -151,8 +162,18 @@ function RoleEditor({ role, readOnly, upstreams, close, saved }: {
 			throw new Error("角色名称须以小写字母或数字开头，可包含短横线，且不能使用平台管理角色名称");
 		if (permissions.some((p) => !p.match.length)) throw new Error("每个授权条目至少需要一个匹配模式");
 		const body: Role = { name, description: description.trim(), enabled, permissions, version: role?.version };
-		const result = await askTOTP(role ? "更新角色" : "新建角色", `输入验证码以保存「${name}」。`,
-			(totp) => api<Role>(role ? "PUT" : "POST", role ? path(name) : API.roles, body, { totp }), "保存");
+		const result = await withIAMSign((iamSignature) =>
+			askTOTP(
+				role ? "更新角色" : "新建角色",
+				`输入验证码以保存「${name}」。`,
+				(totp) =>
+					api<Role>(role ? "PUT" : "POST", role ? path(name) : API.roles, body, {
+						totp,
+						iamSignature,
+					}),
+				"保存",
+			),
+		);
 		if (!result) return;
 		notify("角色已保存，后台同步中");
 		await saved();
@@ -162,6 +183,54 @@ function RoleEditor({ role, readOnly, upstreams, close, saved }: {
 			<form onSubmit={(e) => { e.preventDefault(); if (!readOnly) void save(); }}>
 				<div className="role-editor">
 					<div>
+						{!readOnly && (
+							<div className="card-head">
+								<h3>基本信息</h3>
+								<ExamplePopover
+									title="只读角色示例"
+									fields={[
+										{ name: "name", desc: "角色名，如 read" },
+										{ name: "kind", desc: "授权类型，tool 表示工具能力" },
+										{ name: "access", desc: "访问级别，read 仅允许只读工具" },
+										{ name: "match", desc: "匹配模式，* 表示匹配所有上游工具" },
+									]}
+									code={readRoleExample}
+									tip="点击「填入示例」将一键填入所有工具的只读权限配置，可在右侧实时查看命中的工具。"
+									onApply={() => {
+										if (!role) {
+											setName("read");
+											setDescription("所有工具的只读权限");
+											setEnabled(true);
+											setRows([
+												{
+													id: nextId.current++,
+													kind: "tool",
+													access: ["read"],
+													upstreams: "",
+													match: "*",
+													exclude: "",
+												},
+											]);
+										} else {
+											setRows((values) => [
+												...values,
+												{
+													id: nextId.current++,
+													kind: "tool",
+													access: ["read"],
+													upstreams: "",
+													match: "*",
+													exclude: "",
+												},
+											]);
+										}
+										setPreview(null);
+										setPreviewError("");
+									}}
+									onCopy={() => void copy(readRoleExample)}
+								/>
+							</div>
+						)}
 						<fieldset disabled={readOnly || busy} className="role-fields">
 							<label className="field">名称<input required maxLength={64} readOnly={!!role} value={name} onChange={(e) => setName(e.target.value)} /></label>
 							<label className="field">描述<input value={description} onChange={(e) => setDescription(e.target.value)} /></label>

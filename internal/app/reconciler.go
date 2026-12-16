@@ -2,395 +2,162 @@ package app
 
 import (
 	"context"
-	"os"
-	"slices"
-	"strings"
-	"sync"
-	"time"
-	"uuid"
 
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/approval"
+	"github.com/kochabx/airlock/internal/audit"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/controlplane/manage"
 )
 
-const (
-	syncDebounce         = 100 * time.Millisecond
-	syncTimeout          = 60 * time.Second
-	revisionPollInterval = 15 * time.Second
-	replicaTTL           = 45 * time.Second
+var (
+	aggregateSync = manage.AggregateSync
+	syncBackoff   = manage.SyncBackoff
 )
 
-var syncBackoff = [...]time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second, 30 * time.Second}
-
-type syncAttempt struct {
-	done    chan struct{}
-	version string
-	err     error
+func revisionsOf(rt *runtime) brokercp.RevisionVector {
+	return brokercp.RevisionVector{Upstreams: rt.upstreamsRev, Exports: rt.revision, Governance: rt.governanceRev, Roles: rt.rolesRev}
 }
 
-type configReconciler struct {
-	mu      sync.Mutex
-	status  broker.ReplicaSyncStatus
-	target  broker.RevisionVector
-	epoch   uint64
-	latest  *syncAttempt
-	pending *syncAttempt
-	reason  string
-	wake    chan struct{}
-	report  chan struct{}
-	check   chan struct{}
-}
-
-func revisionsOf(rt *runtime) broker.RevisionVector {
-	return broker.RevisionVector{Upstreams: rt.upstreamsRev, Exports: rt.revision, Governance: rt.governanceRev, Roles: rt.rolesRev}
+func (gw *Gateway) initServices(cfg controlplane.Config) {
+	var (
+		upStore  brokercp.UpstreamStore
+		govStore brokercp.GovernanceStore
+		sealer   = gw.store.NotifySealer
+	)
+	if gw.store != nil {
+		upStore = gw.store.Upstreams
+		govStore = gw.store.Governance
+	}
+	gw.overlays = &manage.OverlayPipeline{
+		Providers: []manage.OverlayProvider{
+			&manage.UpstreamsOverlay{Store: upStore, Logger: gw.logger},
+			&manage.GovernanceOverlay{Store: govStore, Logger: gw.logger},
+			&manage.RolesOverlay{Store: gw.store.Roles, Logger: gw.logger},
+		},
+	}
+	gw.rolesSvc = &manage.RolesService{
+		Store:       gw.store.Roles,
+		StaticRoles: func() map[string]controlplane.Role { return gw.currentStaticCfg().Roles },
+		Targets: func() manage.Capabilities {
+			rt := gw.rt()
+			return manage.BuildCapabilities(rt.bindings(), rt.config)
+		},
+		Audit:       gw.Audit,
+		RequestSync: func(reason string, kinds ...brokercp.PendingKind) { gw.requestSync(reason, kinds...) },
+		Logger:      gw.logger,
+	}
+	gw.upstreamsSvc = &manage.UpstreamsService{
+		Store:     upStore,
+		StaticCfg: gw.currentStaticCfg,
+		BootCfg:   cfg,
+		HasRunner: func() bool { return gw.runner != nil },
+		Runner:    func() brokercp.RunnerClient { return gw.runner },
+		WriteAudit: func(ctx context.Context, ev audit.Event) {
+			if sink, ok := gw.alerts.Load().(alertSink); ok && sink.Sink != nil {
+				_ = sink.Write(ctx, ev)
+			}
+		},
+		RequestSync: func(reason string, kinds ...brokercp.PendingKind) { gw.requestSync(reason, kinds...) },
+	}
+	gw.govSvc = &manage.GovernanceService{
+		Store:        govStore,
+		NotifySealer: sealer,
+		BootCfg:      cfg,
+		StaticCfg:    gw.currentStaticCfg,
+		LiveCfg: func() *controlplane.Config {
+			if rt := gw.rt(); rt != nil {
+				return rt.config
+			}
+			return nil
+		},
+		ScrubLine: gw.scrubLine,
+		LarkNotifier: func() approval.Notifier {
+			if gw.lark == nil {
+				return nil
+			}
+			return gw.lark
+		},
+		NotifyClient: gw.notifyClient,
+		RequestSync:  func(reason string, kinds ...brokercp.PendingKind) { gw.requestSync(reason, kinds...) },
+	}
+	gw.exportsSvc = &manage.ReviewService{
+		Store:       gw.ToolReviews,
+		HasTOTP:     func() bool { return gw.TOTP != nil },
+		VerifyTOTP:  func(ctx context.Context, subject, code string) error { return gw.TOTP.Verify(ctx, subject, code) },
+		LiveRules:   func() []controlplane.Rule { return gw.exports.config.Load().Rules },
+		RequestSync: func(reason string, kinds ...brokercp.PendingKind) { gw.requestSync(reason, kinds...) },
+		Logger:      gw.logger,
+	}
 }
 
 func (gw *Gateway) initReconciler() {
-	r := &gw.syncer
-	host := os.Getenv("POD_NAME")
-	if host == "" {
-		host = os.Getenv("HOSTNAME")
-	}
-	if host == "" {
-		host = "airlock"
-	}
-	snapshot := gw.Plane.Current()
-	r.status = broker.ReplicaSyncStatus{
-		ReplicaID: host + "-" + uuid.NewV4().String()[:12],
-		State:     broker.SyncSynced, ConfigVersion: snapshot.Version,
-		AppliedRevisions: revisionsOf(snapshot.Value), UpdatedAt: time.Now().UTC(),
-	}
-	r.target = r.status.AppliedRevisions
-	r.wake = make(chan struct{}, 1)
-	r.report = make(chan struct{}, 1)
-	wakeSync(r.report)
-	wakeSync(r.check)
-}
-
-func wakeSync(ch chan struct{}) {
-	select {
-	case ch <- struct{}{}:
-	default:
-	}
-}
-
-// requestSync groups writes that have not yet begun into one attempt. Its
-// completion can be observed even if a later attempt starts before a waiter runs.
-func (gw *Gateway) requestSync(reason string, kinds ...broker.PendingKind) *syncAttempt {
-	r := &gw.syncer
-	r.mu.Lock()
-	attempt := r.enqueue(reason)
-	r.mu.Unlock()
-	for _, kind := range kinds {
-		gw.notifyPending(kind)
-	}
-	return attempt
-}
-
-func (r *configReconciler) enqueue(reason string) *syncAttempt {
-	if r.pending == nil {
-		r.pending = &syncAttempt{done: make(chan struct{})}
-	}
-	r.latest = r.pending
-	r.reason = reason
-	if r.status.State != broker.SyncRunning {
-		r.status.State = broker.SyncPending
-		r.status.Reason = reason
-		r.status.LastError = ""
-		r.status.UpdatedAt = time.Now().UTC()
-		wakeSync(r.report)
-	}
-	wakeSync(r.wake)
-	return r.latest
-}
-
-// WaitSync waits for the first attempt covering requests queued before this call.
-func (gw *Gateway) WaitSync(ctx context.Context) error {
-	r := &gw.syncer
-	r.mu.Lock()
-	attempt := r.latest
-	r.mu.Unlock()
-	if attempt == nil {
-		return nil
-	}
-	_, err := gw.waitSync(ctx, attempt)
-	return err
-}
-
-func (gw *Gateway) waitSync(ctx context.Context, attempt *syncAttempt) (string, error) {
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case <-gw.bgctx.Done():
-		return "", context.Canceled
-	case <-attempt.done:
-		return attempt.version, attempt.err
-	}
-}
-
-func (gw *Gateway) runReconciler(ctx context.Context) {
-	r := &gw.syncer
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-r.wake:
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(syncDebounce):
-		}
-		retries := 0
-		for ctx.Err() == nil {
-			r.mu.Lock()
-			attempt := r.pending
-			r.pending = nil
-			select {
-			case <-r.wake:
-			default:
+	gw.reconciler = manage.NewReconciler(manage.ReconcilerDeps{
+		Current: func() (string, brokercp.RevisionVector) {
+			snap := gw.Plane.Current()
+			return snap.Version, revisionsOf(snap.Value)
+		},
+		Sync: func(ctx context.Context) (string, brokercp.RevisionVector, error) {
+			if err := gw.resolveUpstreamImages(ctx); err != nil {
+				return "", brokercp.RevisionVector{}, err
 			}
-			now := time.Now().UTC()
-			r.status.State = broker.SyncRunning
-			r.status.StartedAt = &now
-			r.status.FinishedAt = nil
-			r.status.UpdatedAt = now
-			r.status.LastError = ""
-			r.status.Reason = r.reason
-			r.mu.Unlock()
-			wakeSync(r.report)
-
-			snapshot, epoch, err := gw.syncOnce(ctx)
-
-			r.mu.Lock()
-			now = time.Now().UTC()
-			r.status.FinishedAt = &now
-			r.status.UpdatedAt = now
+			snap, err := gw.Plane.Sync(ctx)
 			if err != nil {
-				r.status.State = broker.SyncFailed
-				r.status.LastError = sanitizeStatusMessage(gw.scrubLine(err.Error()))
-			} else {
-				r.status.State = broker.SyncSynced
-				r.status.ConfigVersion = snapshot.Version
-				r.status.AppliedRevisions = revisionsOf(snapshot.Value)
-				r.status.AppliedEpoch = epoch
+				return "", brokercp.RevisionVector{}, err
 			}
-			dirty := r.pending != nil
-			if dirty {
-				r.status.State = broker.SyncPending
-				r.status.Reason = r.reason
-				r.status.LastError = ""
-			}
-			if attempt != nil {
-				attempt.version, attempt.err = r.status.ConfigVersion, err
-				close(attempt.done)
-			}
-			r.mu.Unlock()
-			wakeSync(r.report)
-
-			if dirty {
-				retries = 0
-				continue
-			}
-			if err == nil {
-				break
-			}
-			gw.logger.Warn("configuration sync failed", "error", err)
-			delay := syncBackoff[min(retries, len(syncBackoff)-1)]
-			retries++
-			select {
-			case <-ctx.Done():
-				return
-			case <-r.wake:
-				retries = 0
-			case <-time.After(delay):
-			}
-		}
-	}
+			return snap.Version, revisionsOf(snap.Value), nil
+		},
+		DesiredRevisions: gw.desiredRevisions,
+		SyncStore:        gw.store.SyncStatus,
+		HasPendingRelay:  gw.store.Pending != nil,
+		PublishSync:      func() { gw.pendingHub.Publish(brokercp.PendingSync) },
+		NotifyPending:    gw.notifyPending,
+		SanitizeError:    func(s string) string { return sanitizeStatusMessage(gw.scrubLine(s)) },
+		Logger:           gw.logger,
+	})
 }
 
-func (gw *Gateway) syncOnce(ctx context.Context) (*controlplane.Snapshot[*runtime], uint64, error) {
-	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
-	defer cancel()
-	r := &gw.syncer
-	target, err := gw.desiredRevisions(ctx)
+func (gw *Gateway) desiredRevisions(ctx context.Context) (brokercp.RevisionVector, error) {
+	rev, err := gw.overlays.Revisions(ctx)
 	if err != nil {
-		return nil, 0, err
+		return rev, err
 	}
-	epoch, epochErr := gw.currentSyncEpoch(ctx)
-	r.mu.Lock()
-	r.target = target
-	if epochErr == nil {
-		r.epoch = epoch
-	} else {
-		epoch = r.status.AppliedEpoch
-	}
-	r.mu.Unlock()
-
-	if err := gw.resolveUpstreamImages(ctx); err != nil {
-		return nil, 0, err
-	}
-	snapshot, err := gw.Plane.Sync(ctx)
-	return snapshot, epoch, err
-}
-
-func (gw *Gateway) desiredRevisions(ctx context.Context) (rev broker.RevisionVector, err error) {
 	if gw.ToolReviews != nil {
 		rev.Exports, err = gw.ToolReviews.Revision(ctx)
-		if err != nil {
-			return rev, err
-		}
-	}
-	if gw.store.Upstreams != nil {
-		rev.Upstreams, err = gw.store.Upstreams.Revision(ctx)
-		if err != nil {
-			return rev, err
-		}
-	}
-	if gw.store.Roles != nil {
-		rev.Roles, err = gw.store.Roles.Revision(ctx)
-		if err != nil {
-			return rev, err
-		}
-	}
-	if gw.store.Governance != nil {
-		rev.Governance, err = gw.store.Governance.Revision(ctx)
 	}
 	return rev, err
 }
 
-func (gw *Gateway) currentSyncEpoch(ctx context.Context) (uint64, error) {
-	ctx, cancel := context.WithTimeout(ctx, pendingAnnounceTimeout)
-	defer cancel()
-	epoch, err := gw.store.SyncStatus.CurrentEpoch(ctx)
-	if err != nil && ctx.Err() != context.Canceled {
-		gw.logger.Warn("read sync epoch failed", "error", err)
+func (gw *Gateway) requestSync(reason string, kinds ...brokercp.PendingKind) *manage.SyncAttempt {
+	if gw.reconciler == nil {
+		return nil
 	}
-	return epoch, err
+	return gw.reconciler.RequestSync(reason, kinds...)
 }
 
-// watchRevisions coalesces Redis hints into revision checks and also detects
-// changes when a replica misses a notification.
-func (gw *Gateway) watchRevisions(ctx context.Context) {
-	tick := time.NewTicker(revisionPollInterval)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-gw.syncer.check:
-		case <-tick.C:
-		}
-		gw.syncRevisions(ctx)
+// WaitSync waits for the first attempt covering requests queued before this call.
+func (gw *Gateway) WaitSync(ctx context.Context) error {
+	if gw.reconciler == nil {
+		return nil
 	}
+	return gw.reconciler.WaitSync(ctx, gw.bgctx.Done())
 }
 
-func (gw *Gateway) syncRevisions(ctx context.Context) {
-	rev, revErr := gw.desiredRevisions(ctx)
-	epoch, epochErr := gw.currentSyncEpoch(ctx)
-	r := &gw.syncer
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.pending != nil {
-		return
+func (gw *Gateway) waitSync(ctx context.Context, attempt *manage.SyncAttempt) (string, error) {
+	if gw.reconciler == nil {
+		return "", nil
 	}
-	applied, appliedEpoch := r.status.AppliedRevisions, r.status.AppliedEpoch
-	if r.status.State == broker.SyncRunning || r.status.State == broker.SyncFailed {
-		applied, appliedEpoch = r.target, r.epoch
-	}
-	if (revErr == nil && rev != applied) || (epochErr == nil && epoch > appliedEpoch) {
-		r.enqueue("revision")
-	}
+	return gw.reconciler.WaitAttempt(ctx, gw.bgctx.Done(), attempt)
 }
 
-func (gw *Gateway) reportSyncStatus(ctx context.Context) {
-	r := &gw.syncer
-	tick := time.NewTicker(revisionPollInterval)
-	defer tick.Stop()
-	for {
-		changed := false
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		case <-r.report:
-			changed = true
-			gw.pendingHub.Publish(broker.PendingSync)
-		}
-		r.mu.Lock()
-		st := r.status
-		r.mu.Unlock()
-		reportCtx, cancel := context.WithTimeout(ctx, pendingAnnounceTimeout)
-		err := gw.store.SyncStatus.Report(reportCtx, st, replicaTTL)
-		cancel()
-		if err != nil && ctx.Err() == nil {
-			gw.logger.Warn("report replica sync status failed", "error", err)
-		}
-		if changed && gw.store.Pending != nil {
-			gw.notifyPending(broker.PendingSync)
-		}
-	}
-}
-
+func (gw *Gateway) runReconciler(ctx context.Context)    { gw.reconciler.Run(ctx) }
+func (gw *Gateway) watchRevisions(ctx context.Context)   { gw.reconciler.WatchRevisions(ctx) }
+func (gw *Gateway) reportSyncStatus(ctx context.Context) { gw.reconciler.ReportStatus(ctx) }
 func (gw *Gateway) removeSyncStatus() {
-	ctx, cancel := context.WithTimeout(context.Background(), pendingAnnounceTimeout)
-	defer cancel()
-	if err := gw.store.SyncStatus.Remove(ctx, gw.syncer.status.ReplicaID); err != nil {
-		gw.logger.Warn("remove replica sync status failed", "error", err)
+	if gw.reconciler != nil {
+		gw.reconciler.RemoveStatus()
 	}
 }
-
-func (gw *Gateway) syncStatus(ctx context.Context) broker.SyncStatus {
-	r := &gw.syncer
-	desired, revErr := gw.desiredRevisions(ctx)
-	epoch, epochErr := gw.currentSyncEpoch(ctx)
-	listCtx, cancel := context.WithTimeout(ctx, pendingAnnounceTimeout)
-	defer cancel()
-	replicas, err := gw.store.SyncStatus.List(listCtx)
-	if err != nil {
-		gw.logger.Warn("list replica sync status failed", "error", err)
-		replicas = nil
-	}
-	r.mu.Lock()
-	local := r.status
-	if revErr != nil {
-		desired = local.AppliedRevisions
-	}
-	if epochErr != nil {
-		epoch = r.epoch
-	}
-	r.mu.Unlock()
-	replicas = slices.DeleteFunc(replicas, func(st broker.ReplicaSyncStatus) bool { return st.ReplicaID == local.ReplicaID })
-	return aggregateSync(append(replicas, local), desired, epoch)
-}
-
-func aggregateSync(replicas []broker.ReplicaSyncStatus, desired broker.RevisionVector, epoch uint64) broker.SyncStatus {
-	slices.SortFunc(replicas, func(a, b broker.ReplicaSyncStatus) int {
-		return strings.Compare(a.ReplicaID, b.ReplicaID)
-	})
-	out := broker.SyncStatus{State: broker.SyncSynced, TotalReplicas: len(replicas), DesiredRevisions: desired, DesiredEpoch: epoch, Replicas: replicas}
-	for i := range replicas {
-		st := &replicas[i]
-		switch {
-		case st.State == broker.SyncFailed:
-			out.FailedReplicas++
-			out.State = broker.SyncFailed
-			if out.FailedReplicas == 1 {
-				out.LastError = st.LastError
-			}
-		case st.State == broker.SyncRunning:
-			if out.State != broker.SyncFailed {
-				out.State = broker.SyncRunning
-			}
-		case st.State == broker.SyncPending || st.AppliedRevisions != desired || st.AppliedEpoch < epoch:
-			st.State = broker.SyncPending
-			if out.State == broker.SyncSynced {
-				out.State = broker.SyncPending
-			}
-		default:
-			st.State = broker.SyncSynced
-			out.SyncedReplicas++
-		}
-	}
-	return out
+func (gw *Gateway) syncStatus(ctx context.Context) brokercp.SyncStatus {
+	return gw.reconciler.Status(ctx)
 }

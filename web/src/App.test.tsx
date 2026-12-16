@@ -1,3 +1,4 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
 	cleanup,
 	fireEvent,
@@ -5,10 +6,12 @@ import {
 	screen,
 	waitFor,
 } from "@testing-library/react";
+import { HashRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FeedbackProvider } from "./components/feedback.tsx";
 import { App } from "./App.tsx";
 import { clearCache } from "./lib/api.ts";
+import { createQueryClient } from "./lib/query.ts";
 import { SessionProvider } from "./lib/session.tsx";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -64,11 +67,15 @@ describe("App RBAC", () => {
 		vi.stubGlobal("fetch", fetchMock);
 
 		render(
-			<FeedbackProvider>
-				<SessionProvider>
-					<App />
-				</SessionProvider>
-			</FeedbackProvider>,
+			<QueryClientProvider client={createQueryClient()}>
+				<HashRouter>
+					<FeedbackProvider>
+						<SessionProvider>
+							<App />
+						</SessionProvider>
+					</FeedbackProvider>
+				</HashRouter>
+			</QueryClientProvider>,
 		);
 
 		await waitFor(() => {
@@ -113,11 +120,15 @@ describe("App RBAC", () => {
 		vi.stubGlobal("fetch", fetchMock);
 
 		render(
-			<FeedbackProvider>
-				<SessionProvider>
-					<App />
-				</SessionProvider>
-			</FeedbackProvider>,
+			<QueryClientProvider client={createQueryClient()}>
+				<HashRouter>
+					<FeedbackProvider>
+						<SessionProvider>
+							<App />
+						</SessionProvider>
+					</FeedbackProvider>
+				</HashRouter>
+			</QueryClientProvider>,
 		);
 
 		await waitFor(() => {

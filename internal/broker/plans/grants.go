@@ -21,18 +21,18 @@ const (
 
 // Grant is one just-in-time access window.
 type Grant struct {
-	ID          string     `json:"id"`
-	State       GrantState `json:"state"`
-	Subject     string     `json:"subject"`
+	ID          string              `json:"id"`
+	State       GrantState          `json:"state"`
+	Subject     string              `json:"subject"`
 	Environment string              `json:"environment"`
 	Scopes      map[string][]string `json:"scopes,omitempty"`
 	Upstreams   []string            `json:"upstreams,omitempty"`
-	TTLSeconds  int        `json:"ttlSeconds"`
-	Reason      string     `json:"reason"`
-	RequestedBy string     `json:"requestedBy"`
-	ApprovedBy  string     `json:"approvedBy,omitempty"`
-	RevokedBy   string     `json:"revokedBy,omitempty"`
-	Created     time.Time  `json:"created"`
+	TTLSeconds  int                 `json:"ttlSeconds"`
+	Reason      string              `json:"reason"`
+	RequestedBy string              `json:"requestedBy"`
+	ApprovedBy  string              `json:"approvedBy,omitempty"`
+	RevokedBy   string              `json:"revokedBy,omitempty"`
+	Created     time.Time           `json:"created"`
 	// Expires is the request deadline while pending, the window end once active.
 	Expires time.Time `json:"expires"`
 }

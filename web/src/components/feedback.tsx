@@ -9,7 +9,13 @@ import {
 	type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { ApiError, errorMessage, isAbort } from "../lib/api.ts";
+import {
+	ApiError,
+	errorMessage,
+	iamSignChallenge,
+	isAbort,
+	type IAMSignChallenge,
+} from "../lib/api.ts";
 import { copyText } from "../lib/format.ts";
 import { Icon, icons, OTPInput, useShake } from "./ui.tsx";
 
@@ -40,6 +46,10 @@ interface Feedback {
 		submit: (code: string) => Promise<T>,
 		action?: string,
 	) => Promise<T | true | null>;
+	askIAMSign: (challenge: IAMSignChallenge) => Promise<string | null>;
+	withIAMSign: <T>(
+		fn: (iamSignature?: string) => Promise<T>,
+	) => Promise<T | null>;
 	copy: (text: string) => Promise<void>;
 }
 
@@ -152,6 +162,13 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
 	const openConfirm = useRef<ConfirmState | null>(null);
 	const openTOTP = useRef<TOTPState | null>(null);
 	const totpSeq = useRef(0);
+	const [iamSign, setIAMSign] = useState<{
+		id: number;
+		challenge: IAMSignChallenge;
+		resolve: (sig: string | null) => void;
+	} | null>(null);
+	const openIAMSign = useRef<typeof iamSign>(null);
+	const iamSignSeq = useRef(0);
 	const confirm = useCallback(
 		(title: string, description: string, action: string) =>
 			new Promise<boolean>((resolve) => {
@@ -196,10 +213,38 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
 		},
 		[notify, fail],
 	);
+	const askIAMSign = useCallback(
+		(challenge: IAMSignChallenge) =>
+			new Promise<string | null>((resolve) => {
+				openIAMSign.current?.resolve(null);
+				const next = {
+					id: ++iamSignSeq.current,
+					challenge,
+					resolve,
+				};
+				openIAMSign.current = next;
+				setIAMSign(next);
+			}),
+		[],
+	);
+	const withIAMSign = useCallback(
+		async <T,>(fn: (iamSignature?: string) => Promise<T>): Promise<T | null> => {
+			try {
+				return await fn();
+			} catch (err) {
+				const challenge = iamSignChallenge(err);
+				if (!challenge) throw err;
+				const sig = await askIAMSign(challenge);
+				if (!sig) return null;
+				return await fn(sig);
+			}
+		},
+		[askIAMSign],
+	);
 
 	const value = useMemo<Feedback>(
-		() => ({ notify, fail, guard, confirm, askTOTP, copy }),
-		[notify, fail, guard, confirm, askTOTP, copy],
+		() => ({ notify, fail, guard, confirm, askTOTP, askIAMSign, withIAMSign, copy }),
+		[notify, fail, guard, confirm, askTOTP, askIAMSign, withIAMSign, copy],
 	);
 	return (
 		<FeedbackContext.Provider value={value}>
@@ -251,6 +296,18 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
 					onDone={() => {
 						if (openTOTP.current === totp) openTOTP.current = null;
 						setTOTP(null);
+					}}
+				/>
+			)}
+			{iamSign && (
+				<IAMSignDialog
+					key={iamSign.id}
+					challenge={iamSign.challenge}
+					onCopy={copy}
+					onClose={(sig) => {
+						iamSign.resolve(sig);
+						if (openIAMSign.current === iamSign) openIAMSign.current = null;
+						setIAMSign(null);
 					}}
 				/>
 			)}
@@ -398,6 +455,82 @@ function TOTPDialog({
 					</button>
 					<button type="submit" className="success" disabled={busy}>
 						{state.action}
+					</button>
+				</div>
+			</form>
+		</dialog>
+	);
+}
+
+function IAMSignDialog({
+	challenge,
+	onCopy,
+	onClose,
+}: {
+	challenge: IAMSignChallenge;
+	onCopy: (text: string) => Promise<void>;
+	onClose: (sig: string | null) => void;
+}) {
+	const ref = useRef<HTMLDialogElement>(null);
+	useModal(ref);
+	const [sig, setSig] = useState("");
+	const expires = challenge.expiresAt
+		? new Date(challenge.expiresAt).toLocaleString()
+		: "";
+	return (
+		<dialog
+			ref={ref}
+			className="action-dialog"
+			aria-labelledby="iam-sign-title"
+			onCancel={(e) => {
+				e.preventDefault();
+				onClose(null);
+			}}
+		>
+			<form
+				noValidate
+				onSubmit={(e) => {
+					e.preventDefault();
+					const trimmed = sig.trim();
+					if (trimmed) onClose(trimmed);
+				}}
+			>
+				<h2 id="iam-sign-title">需要服务器端 IAM 签名</h2>
+				<p>{challenge.summary || "该高危 IAM 变更需要服务器管理员签名确认。"}</p>
+				{expires && <p className="dim">有效期至：{expires}</p>}
+				<div className="field">
+					<span>请在网关服务器执行以下命令：</span>
+					<div className="actions">
+						<code className="mono">{challenge.command}</code>
+						<button
+							type="button"
+							className="secondary small"
+							onClick={() => void onCopy(challenge.command)}
+						>
+							复制命令
+						</button>
+					</div>
+				</div>
+				<label className="field">
+					粘贴服务器输出的签名令牌
+					<input
+						className="mono"
+						placeholder="chg_... . ..."
+						autoComplete="off"
+						value={sig}
+						onChange={(e) => setSig(e.target.value)}
+					/>
+				</label>
+				<div className="card-foot">
+					<button
+						type="button"
+						className="secondary"
+						onClick={() => onClose(null)}
+					>
+						取消
+					</button>
+					<button type="submit" disabled={!sig.trim()}>
+						提交签名
 					</button>
 				</div>
 			</form>

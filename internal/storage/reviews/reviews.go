@@ -20,6 +20,7 @@ import (
 	"uuid"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/storage/schema"
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
@@ -34,6 +35,11 @@ type Store struct {
 	// (nil: nobody listens). It must not block.
 	OnChange func()
 }
+
+var _ controlplane.ReviewStore = (*Store)(nil)
+
+// SetOnChange registers a callback invoked after a commit that may change the pending list.
+func (s *Store) SetOnChange(fn func()) { s.OnChange = fn }
 
 func (s *Store) changed() {
 	if s.OnChange != nil {
@@ -72,25 +78,22 @@ func (s *Store) now() time.Time {
 func (s *Store) Record(ctx context.Context, upstream string, tool broker.Descriptor, signals []string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
+	var added bool
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		// Offline imports can seed an unscanned upstream, but cannot replace a live observation.
+		if _, err := tx.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_discovery (upstream,issued,committed) VALUES ($1,0,0) ON CONFLICT(upstream) DO UPDATE SET issued=airlock_discovery.issued`), upstream); err != nil {
+			return err
+		}
+		var committed int64
+		row := tx.QueryRowContext(ctx, s.db.Rebind(`SELECT committed FROM airlock_discovery WHERE upstream=$1`), upstream)
+		if err := row.Scan(&committed); err != nil {
+			return err
+		}
+		var err error
+		added, err = s.record(ctx, tx, upstream, tool, signals, committed == 0)
+		return err
+	})
 	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	// Offline imports can seed an unscanned upstream, but cannot replace a live observation.
-	if _, err = tx.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_discovery (upstream,issued,committed) VALUES ($1,0,0) ON CONFLICT(upstream) DO UPDATE SET issued=airlock_discovery.issued`), upstream); err != nil {
-		return false, err
-	}
-	var committed int64
-	row := tx.QueryRowContext(ctx, s.db.Rebind(`SELECT committed FROM airlock_discovery WHERE upstream=$1`), upstream)
-	if err := row.Scan(&committed); err != nil {
-		return false, err
-	}
-	added, err := s.record(ctx, tx, upstream, tool, signals, committed == 0)
-	if err != nil {
-		return false, err
-	}
-	if err := tx.Commit(); err != nil {
 		return false, err
 	}
 	if added {
@@ -140,7 +143,7 @@ func (s *Store) record(
 		(id, upstream, tool, sha256, state, discovered_unix, decided_unix, decided_by, signals, descriptor, version)
 		VALUES ($1, $2, $3, $4, $5, $6, 0, '', $7, $8, 1)
 		ON CONFLICT (upstream, tool, sha256) DO NOTHING`),
-		uuid.NewV7().String(), upstream, tool.Name, sum, string(broker.ReviewPending), s.now().UnixNano(), string(sig), string(doc))
+		uuid.NewV7().String(), upstream, tool.Name, sum, string(controlplane.ReviewPending), s.now().UnixNano(), string(sig), string(doc))
 	if err != nil {
 		return false, err
 	}
@@ -152,7 +155,7 @@ func (s *Store) record(
 	res, err = tx.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_tool_reviews
 		SET state = $1, discovered_unix = $2, decided_unix = 0, decided_by = '', version = version + 1
 		WHERE upstream = $3 AND tool = $4 AND sha256 = $5 AND state = $6`),
-		string(broker.ReviewPending), s.now().UnixNano(), upstream, tool.Name, sum, string(broker.ReviewSuperseded))
+		string(controlplane.ReviewPending), s.now().UnixNano(), upstream, tool.Name, sum, string(controlplane.ReviewSuperseded))
 	if err != nil {
 		return false, err
 	}
@@ -164,30 +167,30 @@ const columns = `id, upstream, tool, sha256, state, discovered_unix, decided_uni
 
 type scanner interface{ Scan(dest ...any) error }
 
-func scan(row scanner) (broker.ToolReview, error) {
-	var e broker.ToolReview
+func scan(row scanner) (controlplane.ToolReview, error) {
+	var e controlplane.ToolReview
 	var state, signals, doc string
 	var discovered, decided int64
 	err := row.Scan(&e.ID, &e.Upstream, &e.Tool, &e.SHA256, &state, &discovered, &decided, &e.DecidedBy, &signals, &doc, &e.Version)
 	if err != nil {
-		return broker.ToolReview{}, err
+		return controlplane.ToolReview{}, err
 	}
-	e.State, e.Discovered = broker.ReviewState(state), time.Unix(0, discovered).UTC()
+	e.State, e.Discovered = controlplane.ReviewState(state), time.Unix(0, discovered).UTC()
 	if decided != 0 {
 		e.Decided = time.Unix(0, decided).UTC()
 	}
 	if err := json.Unmarshal([]byte(signals), &e.Signals); err != nil {
-		return broker.ToolReview{}, fmt.Errorf("tool review %s: signals: %w", e.ID, err)
+		return controlplane.ToolReview{}, fmt.Errorf("tool review %s: signals: %w", e.ID, err)
 	}
 	if err := json.Unmarshal([]byte(doc), &e.Descriptor); err != nil {
-		return broker.ToolReview{}, fmt.Errorf("tool review %s: descriptor: %w", e.ID, err)
+		return controlplane.ToolReview{}, fmt.Errorf("tool review %s: descriptor: %w", e.ID, err)
 	}
 	return e, nil
 }
 
 // List returns entries in one state (all states when state is empty),
 // grouped by upstream and tool, newest discovery first.
-func (s *Store) List(ctx context.Context, state broker.ReviewState) ([]broker.ToolReview, error) {
+func (s *Store) List(ctx context.Context, state controlplane.ReviewState) ([]controlplane.ToolReview, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	query, args := `SELECT `+columns+` FROM airlock_tool_reviews`, []any{}
@@ -195,7 +198,7 @@ func (s *Store) List(ctx context.Context, state broker.ReviewState) ([]broker.To
 		query += ` WHERE state = $1`
 		args = append(args, string(state))
 	}
-	if state == broker.ReviewPending {
+	if state == controlplane.ReviewPending {
 		query += ` AND EXISTS (SELECT 1 FROM airlock_current_tools c WHERE c.upstream=airlock_tool_reviews.upstream AND c.tool=airlock_tool_reviews.tool AND c.sha256=airlock_tool_reviews.sha256)`
 	}
 	rows, err := s.db.QueryContext(ctx, s.db.Rebind(query+` ORDER BY upstream, tool, discovered_unix DESC LIMIT `+
@@ -204,7 +207,7 @@ func (s *Store) List(ctx context.Context, state broker.ReviewState) ([]broker.To
 		return nil, err
 	}
 	defer rows.Close()
-	var out []broker.ToolReview
+	var out []controlplane.ToolReview
 	for rows.Next() {
 		e, err := scan(rows)
 		if err != nil {
@@ -216,46 +219,43 @@ func (s *Store) List(ctx context.Context, state broker.ReviewState) ([]broker.To
 }
 
 // Get returns one entry.
-func (s *Store) Get(ctx context.Context, id string) (broker.ToolReview, error) {
+func (s *Store) Get(ctx context.Context, id string) (controlplane.ToolReview, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	e, err := scan(s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT `+columns+` FROM airlock_tool_reviews WHERE id = $1`), id))
 	if errors.Is(err, sql.ErrNoRows) {
-		return broker.ToolReview{}, broker.ErrReviewNotFound
+		return controlplane.ToolReview{}, controlplane.ErrReviewNotFound
 	}
 	return e, err
 }
 
 // Approve exposes a pending (or previously rejected) descriptor and supersedes the tool's previously
 // approved one.
-func (s *Store) Approve(ctx context.Context, id, reviewer string) (broker.ToolReview, error) {
-	return s.decide(ctx, id, reviewer, broker.ReviewApproved, broker.ReviewPending, broker.ReviewRejected)
+func (s *Store) Approve(ctx context.Context, id, reviewer string) (controlplane.ToolReview, error) {
+	return s.decide(ctx, id, reviewer, controlplane.ReviewApproved, controlplane.ReviewPending, controlplane.ReviewRejected)
 }
 
 // Reject withholds a pending descriptor, or withdraws an approved one.
-func (s *Store) Reject(ctx context.Context, id, reviewer string) (broker.ToolReview, error) {
-	return s.decide(ctx, id, reviewer, broker.ReviewRejected, broker.ReviewPending, broker.ReviewApproved)
+func (s *Store) Reject(ctx context.Context, id, reviewer string) (controlplane.ToolReview, error) {
+	return s.decide(ctx, id, reviewer, controlplane.ReviewRejected, controlplane.ReviewPending, controlplane.ReviewApproved)
 }
 
 func (s *Store) decide(
-	ctx context.Context, id, reviewer string, next broker.ReviewState, from ...broker.ReviewState,
-) (broker.ToolReview, error) {
+	ctx context.Context, id, reviewer string, next controlplane.ReviewState, from ...controlplane.ReviewState,
+) (controlplane.ToolReview, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
+	var e controlplane.ToolReview
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		e, err = s.decideTx(ctx, tx, id, reviewer, next, from...)
+		if err != nil {
+			return err
+		}
+		return s.bump(ctx, tx)
+	})
 	if err != nil {
-		return broker.ToolReview{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	e, err := s.decideTx(ctx, tx, id, reviewer, next, from...)
-	if err != nil {
-		return broker.ToolReview{}, err
-	}
-	if err := s.bump(ctx, tx); err != nil {
-		return broker.ToolReview{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return broker.ToolReview{}, err
+		return controlplane.ToolReview{}, err
 	}
 	s.changed()
 	return e, nil
@@ -265,21 +265,21 @@ func (s *Store) decideTx(
 	ctx context.Context,
 	tx *sql.Tx,
 	id, reviewer string,
-	next broker.ReviewState,
-	from ...broker.ReviewState,
-) (broker.ToolReview, error) {
+	next controlplane.ReviewState,
+	from ...controlplane.ReviewState,
+) (controlplane.ToolReview, error) {
 	e, err := scan(tx.QueryRowContext(ctx, s.db.Rebind(`SELECT `+columns+` FROM airlock_tool_reviews WHERE id = $1`), id))
 	if errors.Is(err, sql.ErrNoRows) {
-		return broker.ToolReview{}, broker.ErrReviewNotFound
+		return controlplane.ToolReview{}, controlplane.ErrReviewNotFound
 	}
 	if err != nil {
-		return broker.ToolReview{}, err
+		return controlplane.ToolReview{}, err
 	}
 	if !slices.Contains(from, e.State) {
-		return broker.ToolReview{}, broker.ErrReviewConflict
+		return controlplane.ToolReview{}, controlplane.ErrReviewConflict
 	}
 	now := s.now()
-	if next == broker.ReviewApproved {
+	if next == controlplane.ReviewApproved {
 		// Serialize this decision with snapshot replacement on every replica.
 		res, err := tx.ExecContext(
 			ctx,
@@ -287,25 +287,25 @@ func (s *Store) decideTx(
 			e.Upstream,
 		)
 		if err != nil {
-			return broker.ToolReview{}, err
+			return controlplane.ToolReview{}, err
 		}
 		if n, err := res.RowsAffected(); err != nil || n != 1 {
-			return broker.ToolReview{}, broker.ErrReviewConflict
+			return controlplane.ToolReview{}, controlplane.ErrReviewConflict
 		}
 		var sum string
 		err = tx.QueryRowContext(ctx, s.db.Rebind(`SELECT sha256 FROM airlock_current_tools WHERE upstream=$1 AND tool=$2`), e.Upstream, e.Tool).
 			Scan(&sum)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && sum != e.SHA256) {
-			return broker.ToolReview{}, broker.ErrReviewConflict
+			return controlplane.ToolReview{}, controlplane.ErrReviewConflict
 		}
 		if err != nil {
-			return broker.ToolReview{}, err
+			return controlplane.ToolReview{}, err
 		}
 
 		if _, err := tx.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_tool_reviews SET state = $1, version = version + 1
 			WHERE upstream = $2 AND tool = $3 AND state = $4`),
-			string(broker.ReviewSuperseded), e.Upstream, e.Tool, string(broker.ReviewApproved)); err != nil {
-			return broker.ToolReview{}, err
+			string(controlplane.ReviewSuperseded), e.Upstream, e.Tool, string(controlplane.ReviewApproved)); err != nil {
+			return controlplane.ToolReview{}, err
 		}
 	}
 	res, err := tx.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_tool_reviews
@@ -313,12 +313,12 @@ func (s *Store) decideTx(
 		WHERE id = $4 AND version = $5`),
 		string(next), now.UnixNano(), reviewer, id, e.Version)
 	if err != nil {
-		return broker.ToolReview{}, err
+		return controlplane.ToolReview{}, err
 	}
 	if n, err := res.RowsAffected(); err != nil {
-		return broker.ToolReview{}, err
+		return controlplane.ToolReview{}, err
 	} else if n != 1 {
-		return broker.ToolReview{}, broker.ErrReviewConflict
+		return controlplane.ToolReview{}, controlplane.ErrReviewConflict
 	}
 	// The caller bumps the revision once per transaction.
 	e.State, e.Decided, e.DecidedBy = next, now.UTC(), reviewer
@@ -328,8 +328,8 @@ func (s *Store) decideTx(
 
 // Approved returns the approved descriptors. Every entry's fingerprint is
 // checked again, so an edited row cannot slip in a schema.
-func (s *Store) Approved(ctx context.Context) ([]broker.ToolReview, error) {
-	entries, err := s.List(ctx, broker.ReviewApproved)
+func (s *Store) Approved(ctx context.Context) ([]controlplane.ToolReview, error) {
+	entries, err := s.List(ctx, controlplane.ReviewApproved)
 	if err != nil {
 		return nil, err
 	}
@@ -406,13 +406,13 @@ func (s *Store) Delete(ctx context.Context, ids []string) (int, error) {
 }
 
 // Find returns the record of one exact descriptor version.
-func (s *Store) Find(ctx context.Context, upstream, tool, sha256 string) (broker.ToolReview, error) {
+func (s *Store) Find(ctx context.Context, upstream, tool, sha256 string) (controlplane.ToolReview, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	e, err := scan(s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT `+columns+` FROM airlock_tool_reviews
 		WHERE upstream = $1 AND tool = $2 AND sha256 = $3`), upstream, tool, sha256))
 	if errors.Is(err, sql.ErrNoRows) {
-		return broker.ToolReview{}, broker.ErrReviewNotFound
+		return controlplane.ToolReview{}, controlplane.ErrReviewNotFound
 	}
 	return e, err
 }

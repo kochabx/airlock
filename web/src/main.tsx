@@ -1,8 +1,11 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { HashRouter } from "react-router";
 import { App } from "./App.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import { FeedbackProvider } from "./components/feedback.tsx";
+import { queryClient } from "./lib/query.ts";
 import { SessionProvider } from "./lib/session.tsx";
 import "./app.css";
 
@@ -15,11 +18,15 @@ if (root) {
 	createRoot(root).render(
 		<StrictMode>
 			<ErrorBoundary full>
-				<SessionProvider>
-					<FeedbackProvider>
-						<App />
-					</FeedbackProvider>
-				</SessionProvider>
+				<QueryClientProvider client={queryClient}>
+					<HashRouter>
+						<SessionProvider>
+							<FeedbackProvider>
+								<App />
+							</FeedbackProvider>
+						</SessionProvider>
+					</HashRouter>
+				</QueryClientProvider>
 			</ErrorBoundary>
 		</StrictMode>,
 	);

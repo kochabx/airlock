@@ -1,0 +1,371 @@
+package llm
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/protocol"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+)
+
+type attemptInput struct {
+	modelAlias, traceID string
+	principal           broker.Principal
+	payload             map[string]any
+	scrubOpts           protocol.TextScrubOptions
+	reqRedactions       int
+	start               time.Time
+	stream              bool
+}
+
+func (p *Proxy) handleCompletion(w http.ResponseWriter, r *http.Request, principal broker.Principal, traceID string) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes+1))
+	if err != nil || len(body) > maxRequestBytes {
+		writeErr(w, http.StatusBadRequest, "invalid_request", "request body invalid or too large")
+		return
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid_json", "invalid JSON request body")
+		return
+	}
+	modelAlias, _ := payload["model"].(string)
+	if modelAlias == "" {
+		writeErr(w, http.StatusBadRequest, "missing_model", "model is required")
+		return
+	}
+
+	deny := func(status int, code, outcome, reason, message string) {
+		p.recordAudit(r.Context(), llmAuditEntry{
+			principal: principal, model: modelAlias, traceID: traceID,
+			decision: broker.DecisionDeny, outcome: outcome, reason: reason,
+		})
+		writeErr(w, status, code, message)
+	}
+
+	candidates, _, ok := p.router.Candidates(modelAlias, principal)
+	if !ok || len(candidates) == 0 {
+		deny(http.StatusForbidden, "forbidden", broker.OutcomeRejected, "model_not_allowed",
+			"model not found or not visible to principal")
+		return
+	}
+
+	if err := p.Quotas.CheckRPM(r.Context(), principal); err != nil {
+		deny(http.StatusTooManyRequests, "rate_limit_exceeded", broker.OutcomeRateLimited, err.Error(), err.Error())
+		return
+	}
+	estInput := max(len(body)/4, 1)
+	if err := p.Quotas.CheckTokens(r.Context(), principal, estInput); err != nil {
+		deny(http.StatusTooManyRequests, "token_quota_exceeded", broker.OutcomeRateLimited, err.Error(), err.Error())
+		return
+	}
+
+	if p.Policy == nil {
+		writeErr(w, http.StatusServiceUnavailable, "policy_unavailable", "policy engine unavailable")
+		return
+	}
+
+	sessionTainted := false
+	if p.History != nil {
+		snap, err := p.History.Load(r.Context(), broker.HistoryKey(principal))
+		if err != nil {
+			deny(http.StatusServiceUnavailable, "history_unavailable", broker.OutcomeError, "history_unavailable",
+				"policy history unavailable")
+			return
+		}
+		sessionTainted = snap.Redacted || snap.Injection
+	}
+	dataSensitivity := strings.TrimSpace(r.Header.Get(protocol.HeaderDataSensitivity))
+
+	compliant, lastDenyReason := p.selectCompliantTargets(
+		r.Context(), modelAlias, principal, traceID, dataSensitivity, sessionTainted, candidates,
+	)
+	if len(compliant) == 0 {
+		if lastDenyReason == "" {
+			lastDenyReason = "no_healthy_provider"
+		}
+		deny(http.StatusForbidden, broker.OutcomeRejected, broker.OutcomeRejected, lastDenyReason,
+			"request blocked: "+lastDenyReason)
+		return
+	}
+
+	streamRequested, _ := payload["stream"].(bool)
+	start := time.Now()
+	lastReason, lastProvider := "no_healthy_provider", ""
+	lastStatus, lastDecision := http.StatusBadGateway, compliant[0].decision.Kind
+	for _, att := range compliant {
+		if p.attempt(w, r, att, attemptInput{
+			modelAlias: modelAlias, traceID: traceID, principal: principal, payload: payload,
+			start: start, stream: streamRequested,
+		}, &lastReason, &lastStatus) {
+			return
+		}
+		lastProvider, lastDecision = att.provider.name, att.decision.Kind
+		recordFailoverMetric(r.Context(), modelAlias, att.provider.name)
+	}
+	p.recordAudit(r.Context(), llmAuditEntry{
+		principal: principal, model: modelAlias, provider: lastProvider, traceID: traceID,
+		decision: lastDecision, outcome: broker.OutcomeDownstreamError,
+		reason: lastReason, ms: time.Since(start).Milliseconds(),
+	})
+	if lastReason == "circuit_open" {
+		writeErr(w, http.StatusServiceUnavailable, broker.OutcomeCircuitOpen, "all LLM providers unavailable")
+		return
+	}
+	writeErr(w, lastStatus, "provider_unreachable", "all LLM providers failed")
+}
+
+func (p *Proxy) attempt(
+	w http.ResponseWriter, r *http.Request, att targetAttempt, in attemptInput, lastReason *string, lastStatus *int,
+) bool {
+	health := broker.CallNeutral
+	if prov := att.provider; prov.breaker != nil {
+		ticket, err := prov.breaker.Allow()
+		if err != nil {
+			*lastReason = "circuit_open"
+			return false
+		}
+		defer func() { prov.breaker.Done(ticket, health) }()
+	}
+
+	payload := deepClone(in.payload).(map[string]any)
+	in.scrubOpts = p.scrubOptionsFor(att.decision, in.principal)
+	if p.Scrub != nil {
+		var blocked bool
+		var err error
+		in.reqRedactions, blocked, err = p.scrubRequestPayload(r.Context(), in.scrubOpts, payload)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, "egress_error", "request governance failed")
+			return true
+		}
+		if blocked {
+			p.recordAudit(r.Context(), llmAuditEntry{
+				principal: in.principal, model: in.modelAlias, provider: att.provider.name, traceID: in.traceID,
+				decision: att.decision.Kind, outcome: broker.OutcomeInjectionWithheld,
+				reason: "prompt_injection_input", redactions: in.reqRedactions,
+			})
+			writeErr(w, http.StatusForbidden, "prompt_injection", "request withheld: prompt injection detected")
+			return true
+		}
+	}
+	payload["model"] = att.target.Model
+	reqBytes, err := json.Marshal(payload)
+	if err != nil {
+		*lastReason = "marshal_error"
+		return false
+	}
+	ctx := r.Context()
+	if !in.stream {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, att.provider.timeout)
+		defer cancel()
+	}
+	downURL := strings.TrimRight(att.provider.cfg.BaseURL, "/") + r.URL.Path
+	downReq, err := http.NewRequestWithContext(ctx, http.MethodPost, downURL, bytes.NewReader(reqBytes))
+	if err != nil {
+		*lastReason = "invalid_provider_url"
+		return false
+	}
+	downReq.Header.Set("Content-Type", "application/json")
+	release, err := p.attachProviderAuth(r.Context(), downReq, att.provider.cfg, in.principal)
+	if err != nil {
+		*lastReason = "secret_lease_failed"
+		return false
+	}
+	defer func() { _ = release(context.WithoutCancel(r.Context())) }()
+
+	if in.stream {
+		if err := protocol.RecordForensics(p.Forensics, att.decision, in.traceID, map[string]any{
+			"model": in.modelAlias, "provider": att.provider.name, "request": payload, "response": "stream",
+		}); err != nil {
+			*lastReason, *lastStatus = "forensics_unavailable", http.StatusServiceUnavailable
+			return false
+		}
+	}
+
+	resp, err := att.provider.client.Do(downReq)
+	if err != nil {
+		if errors.Is(r.Context().Err(), context.Canceled) {
+			health = broker.CallNeutral
+			*lastReason, *lastStatus = "client_canceled", http.StatusBadGateway
+			return true
+		}
+		health = broker.CallFailed
+		*lastReason, *lastStatus = "provider_unreachable", http.StatusBadGateway
+		return false
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+		health = broker.CallFailed
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
+		*lastReason, *lastStatus = fmt.Sprintf("http_%d", resp.StatusCode), resp.StatusCode
+		return false
+	}
+	health = broker.CallHealthy
+
+	if resp.StatusCode >= 400 {
+		p.forwardClientError(w, r, resp, att, in)
+		return true
+	}
+	if in.stream && strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+		p.handleStreamResponse(w, r, resp, att, in)
+		return true
+	}
+	p.handleJSONResponse(w, r, resp, att, in, payload)
+	return true
+}
+
+func (p *Proxy) forwardClientError(w http.ResponseWriter, r *http.Request, resp *http.Response, att targetAttempt, in attemptInput) {
+	errBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	entry := llmAuditEntry{
+		principal: in.principal, model: in.modelAlias, provider: att.provider.name, traceID: in.traceID,
+		decision: att.decision.Kind, outcome: broker.OutcomeDownstreamError,
+		reason: fmt.Sprintf("http_%d", resp.StatusCode), ms: time.Since(in.start).Milliseconds(),
+		redactions: in.reqRedactions,
+	}
+	if p.Scrub != nil {
+		var doc any
+		if json.Unmarshal(errBody, &doc) == nil {
+			gov, red, sig, blocked, err := p.scrubValue(r.Context(), in.scrubOpts, doc)
+			if err != nil || blocked {
+				p.recordAudit(r.Context(), entry)
+				writeErr(w, resp.StatusCode, "provider_error", "upstream LLM provider rejected the request")
+				return
+			}
+			entry.redactions += red
+			entry.signals = sig
+			errBody, _ = json.Marshal(gov)
+		} else {
+			res, err := p.Scrub.ScrubText(r.Context(), in.scrubOpts, string(errBody))
+			if err != nil || res.Blocked {
+				p.recordAudit(r.Context(), entry)
+				writeErr(w, resp.StatusCode, "provider_error", "upstream LLM provider rejected the request")
+				return
+			}
+			entry.redactions += res.Redacted
+			writeErr(w, resp.StatusCode, "provider_error", res.Text)
+			p.recordAudit(r.Context(), entry)
+			return
+		}
+	}
+	p.recordAudit(r.Context(), entry)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(errBody)
+}
+
+func (p *Proxy) handleStreamResponse(w http.ResponseWriter, r *http.Request, resp *http.Response, att targetAttempt, in attemptInput) {
+	var scrubDoc func(context.Context, any) (any, int, []string, bool, error)
+	if p.Scrub != nil {
+		scrubDoc = func(ctx context.Context, v any) (any, int, []string, bool, error) {
+			return p.scrubValue(ctx, in.scrubOpts, v)
+		}
+	}
+	sum := forwardSSEStream(r.Context(), w, resp.Body, p.Scrub, in.scrubOpts, scrubDoc)
+	p.Quotas.RecordTokens(context.WithoutCancel(r.Context()), in.principal, sum.usage.TotalTokens)
+	outcome := broker.OutcomeSuccess
+	reason := ""
+	switch {
+	case sum.blocked:
+		outcome = broker.OutcomeInjectionWithheld
+		reason = "prompt_injection"
+	case sum.readErr != nil:
+		outcome = broker.OutcomeDownstreamError
+		reason = "stream_read_error"
+	}
+	p.recordAudit(r.Context(), llmAuditEntry{
+		principal: in.principal, model: in.modelAlias, provider: att.provider.name, traceID: in.traceID,
+		decision: att.decision.Kind, outcome: outcome, reason: reason,
+		ms: time.Since(in.start).Milliseconds(), usage: sum.usage,
+		redactions: in.reqRedactions + sum.redactions, signals: sum.signals,
+	})
+}
+
+func (p *Proxy) handleJSONResponse(
+	w http.ResponseWriter,
+	r *http.Request,
+	resp *http.Response,
+	att targetAttempt,
+	in attemptInput,
+	payload map[string]any,
+) {
+	entry := llmAuditEntry{
+		principal: in.principal, model: in.modelAlias, provider: att.provider.name, traceID: in.traceID,
+		decision: att.decision.Kind, redactions: in.reqRedactions,
+	}
+	fail := func(status int, code, reason, message string) {
+		entry.outcome, entry.reason = broker.OutcomeDownstreamError, reason
+		entry.ms = time.Since(in.start).Milliseconds()
+		p.recordAudit(r.Context(), entry)
+		writeErr(w, status, code, message)
+	}
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil || len(respBody) > maxResponseBytes {
+		fail(http.StatusBadGateway, "provider_error", "invalid_upstream_response", "invalid upstream response")
+		return
+	}
+	var respDoc map[string]any
+	if err := json.Unmarshal(respBody, &respDoc); err != nil {
+		fail(http.StatusBadGateway, "provider_error", "malformed_upstream_json", "malformed upstream JSON")
+		return
+	}
+	extractUsageFromFrame(respDoc, &entry.usage)
+	p.Quotas.RecordTokens(r.Context(), in.principal, entry.usage.TotalTokens)
+
+	if p.Scrub != nil {
+		red, signals, blocked, err := p.scrubResponsePayload(r.Context(), in.scrubOpts, respDoc)
+		entry.redactions += red
+		entry.signals = signals
+		if err != nil {
+			fail(http.StatusBadGateway, "egress_error", "egress_error", "response governance failed")
+			return
+		}
+		if blocked {
+			entry.outcome, entry.reason = broker.OutcomeInjectionWithheld, "prompt_injection"
+			entry.ms = time.Since(in.start).Milliseconds()
+			p.recordAudit(r.Context(), entry)
+			writeErr(w, http.StatusForbidden, "prompt_injection", "response withheld: prompt injection detected")
+			return
+		}
+	}
+
+	entry.outcome = broker.OutcomeSuccess
+	entry.ms = time.Since(in.start).Milliseconds()
+	err = protocol.RecordAndAudit(
+		r.Context(),
+		p.Audit,
+		p.Forensics,
+		att.decision,
+		in.traceID,
+		map[string]any{"model": in.modelAlias, "provider": att.provider.name, "request": payload, "response": respDoc},
+		p.buildAuditEvent(entry),
+	)
+	p.countMetrics(r.Context(), entry)
+	if errors.Is(err, protocol.ErrForensicsUnavailable) {
+		fail(http.StatusServiceUnavailable, "forensics_unavailable", "forensics_unavailable", "forensic record unavailable")
+		return
+	}
+	if err != nil {
+		p.logger().Error("llm audit write failed", "trace_id", in.traceID, "err", err)
+		writeErr(w, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, respDoc)
+}
+
+func recordFailoverMetric(ctx context.Context, model, provider string) {
+	llmFailoversTotal.Add(context.WithoutCancel(ctx), 1, metric.WithAttributes(
+		attribute.String("model", model),
+		attribute.String("from_provider", provider),
+	))
+}

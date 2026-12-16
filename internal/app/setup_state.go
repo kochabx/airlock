@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/approval"
-	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/plans"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/storage/seal"
@@ -44,10 +44,10 @@ func (gw *Gateway) openStorage(ctx context.Context, cfg controlplane.Config) err
 	gw.closers = append(gw.closers, b)
 	gw.Accounts = b.Accounts
 	gw.ToolReviews = b.Reviews
-	gw.pendingHub = &broker.PendingHub{}
+	gw.pendingHub = &brokercp.PendingHub{}
 	gw.pendingWake = make(chan struct{}, 1)
 	if b.Reviews != nil {
-		b.Reviews.OnChange = func() { gw.notifyPending(broker.PendingExports) }
+		b.Reviews.SetOnChange(func() { gw.notifyPending(brokercp.PendingExports) })
 	}
 	gw.drift = b.Drift
 	return nil
@@ -94,23 +94,14 @@ func (gw *Gateway) setupState() error {
 		gw.Grants = approval.PendingGrants{GrantStore: grants, Notify: gw.notifyPending}
 	}
 	store = approval.PendingPlans{Store: store, Notify: gw.notifyPending}
-	var (
-		notifiers []approval.Notifier
-		err       error
-	)
-	if items, ok := gw.loadStoredNotify(context.Background()); ok {
-		notifiers, err = gw.buildNotifiersFromStored(items)
-	} else {
-		notifiers, err = gw.buildNotifiers(gw.cfg.Approval.Notify)
-	}
-	if err != nil {
-		return err
-	}
 	if l := gw.cfg.Approval.Lark; l != nil {
 		if err := gw.setupLark(l); err != nil {
 			return err
 		}
-		notifiers = append(notifiers, gw.lark)
+	}
+	notifiers, err := gw.prepareNotifiers(context.Background())
+	if err != nil {
+		return err
 	}
 	gw.dynNotifier.set(notifiers)
 	queue := approval.NewQueue(notifyWorkers, notifyBacklog)

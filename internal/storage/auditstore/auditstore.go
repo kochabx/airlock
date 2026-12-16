@@ -29,6 +29,8 @@ type Store struct {
 	db *sqldb.DB
 }
 
+var _ broker.AuditStore = (*Store)(nil)
+
 // Open opens the audit table in db, migrating the schema first.
 func Open(ctx context.Context, db *sqldb.DB) (*Store, error) {
 	if err := schema.Migrate(ctx, db); err != nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/broker/plans"
 	"net/http"
 	"net/url"
@@ -154,7 +155,7 @@ func approvalCommand() *cobra.Command {
 	root.AddCommand(list, view,
 		review("approve", "Approve a plan (one vote toward its quorum)", "", false, true),
 		review("reject", "Reject a plan", "/reject", false, false),
-		review(broker.RoleBreakGlass, "Emergency approval without quorum (break-glass role)", "/break-glass", true, true),
+		review(iam.RoleBreakGlass, "Emergency approval without quorum (break-glass role)", "/break-glass", true, true),
 		resolve)
 	return root
 }
@@ -239,11 +240,11 @@ func grantCommand(call func(cmd *cobra.Command, method, path string, body any) (
 			}
 			var body struct {
 				Grants []struct {
-					ID          string    `json:"id"`
-					State       string    `json:"state"`
-					Subject     string    `json:"subject"`
-					Environment string    `json:"environment"`
-					Reason      string    `json:"reason"`
+					ID          string              `json:"id"`
+					State       string              `json:"state"`
+					Subject     string              `json:"subject"`
+					Environment string              `json:"environment"`
+					Reason      string              `json:"reason"`
 					Scopes      map[string][]string `json:"scopes"`
 					Upstreams   []string            `json:"upstreams"`
 					Expires     time.Time           `json:"expires"`

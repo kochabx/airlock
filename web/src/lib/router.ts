@@ -1,28 +1,10 @@
-import { startTransition, useSyncExternalStore } from "react";
+import { useLocation } from "react-router";
 
-// Hash routing: #/approvals. The hash never reaches the server.
-// history.replaceState does not fire hashchange, so replaceHash notifies
-// this module's subscribers itself; every reader sees the same hash.
-
-const listeners = new Set<() => void>();
-
-function notify() {
-	startTransition(() => {
-		for (const f of listeners) f();
-	});
-}
-
-function subscribe(f: () => void) {
-	listeners.add(f);
-	if (listeners.size === 1) window.addEventListener("hashchange", notify);
-	return () => {
-		listeners.delete(f);
-		if (listeners.size === 0) window.removeEventListener("hashchange", notify);
-	};
-}
-
+// Hash routing via react-router's HashRouter: #/approvals. The hash never reaches the server.
 export function useHash(): string {
-	return useSyncExternalStore(subscribe, () => window.location.hash);
+	const location = useLocation();
+	const path = location.pathname === "/" ? "" : location.pathname;
+	return (path || location.search ? `#${location.pathname}${location.search}` : "");
 }
 
 // navigate adds a history entry (the back button returns).
@@ -30,15 +12,15 @@ export function navigate(hash: string) {
 	window.location.hash = hash;
 }
 
-// replaceHash changes the hash without a history entry and tells every
-// subscriber; quiet skips the notification (the view stays as it is, only a
-// reload sees the new address).
+// replaceHash changes the hash without a history entry.
 export function replaceHash(hash: string, quiet = false) {
 	const path = window.location.pathname + window.location.search;
 	history.replaceState(
 		null,
 		"",
-		hash ? path + (hash.startsWith("#") ? hash : "#" + hash) : path,
+		hash ? path + (hash.startsWith("#") ? hash : `#${hash}`) : path,
 	);
-	if (!quiet) notify();
+	if (!quiet) {
+		window.dispatchEvent(new HashChangeEvent("hashchange"));
+	}
 }

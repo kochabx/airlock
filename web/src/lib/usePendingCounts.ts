@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { API, approvalsLimit, get } from "./api.ts";
 import { emitPending, type PendingKind } from "./pending.ts";
+import { queryClient, queryKeys } from "./query.ts";
 import type { Grant, Plan, ToolReview } from "./types.ts";
 
 // usePendingCounts keeps the sidebar badges: plans waiting for approval,
@@ -27,19 +28,25 @@ export function usePendingCounts(
 	const refetch = useCallback(
 		(kind: PendingKind) => {
 			if (kind === "plans" && plansAllowed) {
+				void queryClient.invalidateQueries({ queryKey: queryKeys.approvals });
 				get<{ plans?: Plan[] }>(API.pendingApprovals)
 					.then((d) => setPlanCount((d.plans ?? []).length))
 					.catch(() => undefined);
 			}
 			if (kind === "exports" && exportsAllowed) {
+				void queryClient.invalidateQueries({ queryKey: queryKeys.exports });
 				get<{ reviews?: ToolReview[] }>(API.pendingExports)
 					.then((d) => setExports((d.reviews ?? []).length))
 					.catch(() => undefined);
 			}
 			if (kind === "grants" && grantsAllowed) {
+				void queryClient.invalidateQueries({ queryKey: queryKeys.grants });
 				get<{ grants?: Grant[] }>(API.grants)
 					.then((d) => setGrantDeadlines(pendingDeadlines(d.grants ?? [])))
 					.catch(() => undefined);
+			}
+			if (kind === "sync") {
+				void queryClient.invalidateQueries({ queryKey: queryKeys.status });
 			}
 		},
 		[plansAllowed, exportsAllowed, grantsAllowed],

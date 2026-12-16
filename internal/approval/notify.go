@@ -9,9 +9,9 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
-	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/netguard"
 	"github.com/kochabx/airlock/internal/broker/plans"
+	"github.com/kochabx/airlock/internal/broker/protocol"
 	"io"
 	"log/slog"
 	"net/http"
@@ -187,8 +187,8 @@ func template(event string) string {
 // Signature headers of the generic webhook channel. The receiver recomputes
 // v1 over "<timestamp>.<raw body>" and rejects stale timestamps.
 const (
-	HeaderTimestamp = broker.HeaderTimestamp
-	HeaderSignature = broker.HeaderSignature
+	HeaderTimestamp = protocol.HeaderTimestamp
+	HeaderSignature = protocol.HeaderSignature
 )
 
 // SignWebhook returns the X-Airlock-Signature value for a body sent at ts

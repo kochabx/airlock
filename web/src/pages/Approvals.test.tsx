@@ -1,3 +1,4 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
 	cleanup,
 	fireEvent,
@@ -5,11 +6,13 @@ import {
 	screen,
 	waitFor,
 } from "@testing-library/react";
+import { HashRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { App } from "../App.tsx";
 import { FeedbackProvider } from "../components/feedback.tsx";
 import { clearCache } from "../lib/api.ts";
+import { createQueryClient } from "../lib/query.ts";
 import { SessionProvider, useSession } from "../lib/session.tsx";
 import type { Plan } from "../lib/types.ts";
 import { Approvals } from "./Approvals.tsx";
@@ -107,11 +110,15 @@ describe("Approvals", () => {
 			);
 
 			render(
-				<SessionProvider>
-					<FeedbackProvider>
-						<App />
-					</FeedbackProvider>
-				</SessionProvider>,
+				<QueryClientProvider client={createQueryClient()}>
+					<HashRouter>
+						<SessionProvider>
+							<FeedbackProvider>
+								<App />
+							</FeedbackProvider>
+						</SessionProvider>
+					</HashRouter>
+				</QueryClientProvider>,
 			);
 
 			fireEvent.click(await screen.findByRole("tab", { name: /已批准/ }));

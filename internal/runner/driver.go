@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
 )
 
 const (
@@ -34,11 +34,11 @@ type DriverOptions struct {
 // Driver abstracts container workload execution for airlock runner.
 type Driver interface {
 	Name() string
-	Capabilities(ctx context.Context) broker.RunnerCapabilities
-	ResolveImage(ctx context.Context, image string) (broker.RunnerImageMeta, error)
-	Reconcile(ctx context.Context, workloads []broker.RunnerWorkload) error
-	Status(ctx context.Context) map[string]broker.UpstreamRuntimeState
-	Logs(ctx context.Context, name string, sinceSeq uint64) (broker.RunnerLogs, error)
+	Capabilities(ctx context.Context) controlplane.RunnerCapabilities
+	ResolveImage(ctx context.Context, image string) (controlplane.RunnerImageMeta, error)
+	Reconcile(ctx context.Context, workloads []controlplane.RunnerWorkload) error
+	Status(ctx context.Context) map[string]controlplane.UpstreamRuntimeState
+	Logs(ctx context.Context, name string, sinceSeq uint64) (controlplane.RunnerLogs, error)
 	Handler(name string) (http.Handler, error)
 	Check(ctx context.Context) error
 	Close() error

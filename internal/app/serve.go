@@ -17,15 +17,21 @@ import (
 	"slices"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/kochabx/airlock/internal/approval"
 	"github.com/kochabx/airlock/internal/audit"
 	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/ingress"
+	"github.com/kochabx/airlock/internal/ingress/admin"
+	"github.com/kochabx/airlock/internal/ingress/console"
+	"github.com/kochabx/airlock/internal/ingress/httpserver"
+	ingressmcp "github.com/kochabx/airlock/internal/ingress/mcp"
 	"github.com/kochabx/airlock/internal/oauth"
 	"github.com/kochabx/airlock/internal/plugin"
+	"github.com/kochabx/airlock/internal/controlplane/manage"
 	"github.com/kochabx/airlock/internal/storage/accounts"
-	"github.com/kochabx/airlock/internal/storage/auditstore"
 )
 
 // OpenAudit builds the audit sink: a JSONL file (hash-chained when
@@ -168,17 +174,17 @@ func openForensics(cfg controlplane.Config, gw *Gateway) (*audit.Forensics, erro
 	return foren, nil
 }
 
-func newOIDC(o *controlplane.OIDC) *ingress.OIDC {
-	groups := map[string]ingress.GroupGrant{}
+func newOIDC(o *controlplane.OIDC) *httpserver.OIDC {
+	groups := map[string]httpserver.GroupGrant{}
 	for name, g := range o.Groups {
-		groups[name] = ingress.GroupGrant{
+		groups[name] = httpserver.GroupGrant{
 			StaffRoles: g.StaffRoles, Roles: g.Roles,
 			Tenant:       g.Tenant,
 			Environments: g.Environments,
 			Scopes:       g.Scopes,
 		}
 	}
-	return &ingress.OIDC{
+	return &httpserver.OIDC{
 		Issuer: o.Issuer, Audience: o.Audience, JWKSURL: o.JWKSURL,
 		SubjectClaim: o.SubjectClaim, AgentClaim: o.AgentClaim,
 		GroupsClaim: o.GroupsClaim, Groups: groups,
@@ -188,7 +194,7 @@ func newOIDC(o *controlplane.OIDC) *ingress.OIDC {
 // accountOIDC reserves service-account subjects for credentials issued by Airlock.
 type accountOIDC struct {
 	inner broker.AuthN
-	users *accounts.Store
+	users iam.AccountStore
 }
 
 func (a accountOIDC) Authenticate(ctx context.Context, token string, md map[string]string) (broker.Principal, error) {
@@ -201,12 +207,12 @@ func (a accountOIDC) Authenticate(ctx context.Context, token string, md map[stri
 		// account, or deleted, is never reused by an OIDC token.
 		u, err := a.users.Lookup(ctx, p.Subject)
 		switch {
-		case errors.Is(err, broker.ErrAccountDeleted):
-			return broker.Principal{}, ingress.ErrUnauthenticated
+		case errors.Is(err, iam.ErrAccountDeleted):
+			return broker.Principal{}, httpserver.ErrUnauthenticated
 		case err == nil && (u.Kind == broker.AccountKindService || u.Disabled):
-			return broker.Principal{}, ingress.ErrUnauthenticated
-		case err != nil && !errors.Is(err, broker.ErrAccountNotFound):
-			return broker.Principal{}, ingress.ErrUnauthenticated
+			return broker.Principal{}, httpserver.ErrUnauthenticated
+		case err != nil && !errors.Is(err, iam.ErrAccountNotFound):
+			return broker.Principal{}, httpserver.ErrUnauthenticated
 		}
 	}
 	p.AccountKind = broker.AccountKindUser
@@ -214,10 +220,10 @@ func (a accountOIDC) Authenticate(ctx context.Context, token string, md map[stri
 }
 
 // Authenticators resolves identities on the MCP and management planes.
-func Authenticators(cfg controlplane.Config, users *accounts.Store) (agent, management broker.AuthN) {
+func Authenticators(cfg controlplane.Config, users iam.AccountStore) (agent, management broker.AuthN) {
 	tokens := accounts.TokenAuth{Store: users}
-	agents := ingress.Chain{tokens}
-	people := ingress.Chain{tokens}
+	agents := httpserver.Chain{tokens}
+	people := httpserver.Chain{tokens}
 	if o := cfg.OIDC; o != nil {
 		oidc := accountOIDC{inner: newOIDC(o), users: users}
 		agents, people = append(agents, oidc), append(people, oidc)
@@ -251,78 +257,95 @@ func RunHTTP(
 	sink = gw.Audit
 	agent, management := Authenticators(cfg, gw.Accounts)
 	server := gw.Server(logger)
-	h := ingress.HTTP{
-		Agent: agent, Reviewer: management, AdminAuth: management, Requester: management,
-		Directory: gw.Accounts, APITokens: gw.Accounts, Security: gw.Accounts, UserOptions: gw.userOptions,
-		Admin: adminAPI{gw}, Upstreams: upstreamAPI{gw}, Roles: roleAPI{gw}, Governance: governanceAPI{gw}, Server: server.MCP, Plans: gw.Desk(), Audit: sink, Ready: gw.Ready, Logger: logger,
-		UI: opts.UI, AuditSearch: AuditSearcher(gw.AuditLog, cfg.Audit.File), TrustedProxies: cfg.TrustedProxies,
-		Registry: gw.RegistryFor,
-	}
-	if cfg.Agent.Responses.LargeResults.Artifacts() {
-		h.MCPSessions = gw.store.Sessions
+	adminCfg := admin.Config{
+		Reviewer:    management,
+		AdminAuth:   management,
+		Requester:   management,
+		Plans:       gw.Desk(),
+		Pending:     gw.pendingHub,
+		Admin:       adminAPI{gw},
+		Upstreams:   upstreamAPI{gw},
+		Roles:       roleAPI{gw},
+		Governance:  governanceAPI{gw},
+		AuditSearch: AuditSearcher(gw.AuditLog, cfg.Audit.File),
+		Registry:    gw.RegistryFor,
+		Directory:   gw.Accounts,
+		APITokens:   gw.Accounts,
+		Security:    gw.Accounts,
+		UserOptions: gw.userOptions,
+		UI:          opts.UI,
 	}
 	if gw.TOTP != nil {
-		h.TOTP = gw.TOTP
+		adminCfg.TOTP = gw.TOTP
 	}
-	if gw.store.Shared() {
-		h.SharedLimits = gw.store.Counter
+	adminCfg.IAMGuard, err = buildIAMGuard(cfg, gw.Accounts)
+	if err != nil {
+		return err
 	}
+	if gw.ToolReviews != nil {
+		adminCfg.Exports = exportDesk{gw}
+	}
+	if gw.Grants != nil {
+		adminCfg.Grants = gw.GrantDesk()
+		if adminCfg.Reviewer != nil {
+			server.Access = &ingressmcp.Access{Desk: adminCfg.Grants, Audit: sink}
+			server.Sync(gw.promptArguments)
+		}
+	}
+	var uiAuth *console.UIAuth
 	if opts.UI {
 		logger.Info("management console enabled", "path", "/ui")
-		if h.UIAuth, err = consoleAuth(ctx, cfg, gw, sink, logger); err != nil {
+		if uiAuth, err = consoleAuth(ctx, cfg, gw, sink, logger); err != nil {
 			return err
 		}
 	} else if need, err := gw.Accounts.NeedsSetup(ctx); err == nil && need {
 		logger.Warn("no administrator yet: restart with serve --ui and create one at /ui/")
 	}
-	if gw.ToolReviews != nil {
-		h.Exports = exportDesk{gw}
+	var mcpSessions broker.MCPSessionStore
+	if cfg.Agent.Responses.LargeResults.Artifacts() {
+		mcpSessions = gw.store.Sessions
 	}
-	h.Pending = gw.pendingHub
-	if gw.Grants != nil {
-		h.Grants = gw.GrantDesk()
-		// Agents request windows for themselves over MCP; reviewers approve
-		// them in the console, so the tools exist only in HTTP mode, and
-		// only while write tools are exposed (Sync decides).
-		if h.Reviewer != nil {
-			server.Access = &ingress.Access{Desk: h.Grants, Audit: sink}
-			server.Sync(gw.promptArguments)
-		}
+	var sharedLimits broker.Counter
+	if gw.store.Shared() {
+		sharedLimits = gw.store.Counter
+	}
+	dataCfg := httpserver.DataPlaneConfig{
+		MCPSessions: mcpSessions,
+		Agent:       agent,
+		Server:      server.MCP,
+		Ready:       gw.Ready,
 	}
 	if a := cfg.AuthorizationServer; a != nil {
 		if !opts.UI {
 			return errors.New("authorizationServer needs serve --ui: users sign in and consent in the console")
 		}
-		server, err := newOAuthServer(ctx, cfg, gw, sink, logger)
+		oauthSrv, err := newOAuthServer(ctx, cfg, gw, sink, logger)
 		if err != nil {
 			return err
 		}
-		h.OAuth, h.OAuthConsoleURL = server, cfg.ConsoleOrigin()
-		// Access tokens are tried first: they have their own shape and
-		// never reach the other authenticators.
-		h.Agent = ingress.Chain{server, agent}
-		h.Resource = &ingress.ProtectedResource{
-			Resource:             server.Resource(),
-			AuthorizationServers: []string{server.Metadata()["issuer"].(string)},
+		dataCfg.OAuth, dataCfg.OAuthConsoleURL = oauthSrv, cfg.ConsoleOrigin()
+		adminCfg.OAuth = oauthSrv
+		dataCfg.Agent = httpserver.Chain{oauthSrv, agent}
+		dataCfg.Resource = &httpserver.ProtectedResource{
+			Resource:             oauthSrv.Resource(),
+			AuthorizationServers: []string{oauthSrv.Metadata()["issuer"].(string)},
 			Scopes:               []string{oauth.Scope},
 			BearerMethods:        []string{"header"},
 			ResourceName:         "airlock",
 		}
-		logger.Info("built-in OAuth authorization server enabled", "issuer", cfg.OAuthIssuer(), "resource", server.Resource())
+		logger.Info("built-in OAuth authorization server enabled", "issuer", cfg.OAuthIssuer(), "resource", oauthSrv.Resource())
 	}
 	if o := cfg.OIDC; o != nil && cfg.OIDCResource() != "" {
-		h.Resource = &ingress.ProtectedResource{
+		dataCfg.Resource = &httpserver.ProtectedResource{
 			Resource:             cfg.OIDCResource(),
 			AuthorizationServers: []string{o.Issuer},
 			BearerMethods:        []string{"header"},
 			ResourceName:         "airlock",
 		}
 	}
-	if h.AdminListen = cfg.AdminListen; h.AdminListen != "" {
+	if cfg.AdminListen != "" {
 		logger.Info("management plane on a separate listener", "listen", cfg.Listen, "adminListen", cfg.AdminListen)
 	}
-	// Routes are mounted for what is enabled at start; a reload swaps the
-	// gateway or proxy behind them (enabling or disabling needs a restart).
 	protoCfg := cfg
 	if rt := gw.rt(); rt != nil && rt.config != nil {
 		protoCfg = *rt.config
@@ -332,12 +355,43 @@ func RunHTTP(
 		return err
 	}
 	if protos.a2a != nil {
-		h.A2A = gw.protocolHandler(a2aHandler)
+		dataCfg.A2A = gw.protocolHandler(a2aHandler)
 		logger.Info("modular A2A protocol gateway enabled")
 	}
 	if protos.llm != nil {
-		h.LLM = gw.protocolHandler(llmHandler)
+		dataCfg.LLM = gw.protocolHandler(llmHandler)
 		logger.Info("modular LLM routing proxy enabled")
+	}
+	var onShutdown func()
+	if gw.pendingHub != nil {
+		onShutdown = gw.pendingHub.Shutdown
+	}
+	var cookieAuth httpserver.CookieAuth
+	if uiAuth != nil {
+		cookieAuth = uiAuth
+	}
+	h := httpserver.Server{
+		Data: dataCfg,
+		Admin: httpserver.AdminPlaneConfig{
+			Listen:     cfg.AdminListen,
+			OnShutdown: onShutdown,
+			Mount: func(engine *gin.Engine, rt *httpserver.Runtime) {
+				admin.Mount(engine, rt, adminCfg)
+			},
+		},
+		Console: httpserver.ConsoleConfig{
+			UI:         opts.UI,
+			CookieAuth: cookieAuth,
+			Mount: func(engine *gin.Engine, rt *httpserver.Runtime) {
+				console.Mount(engine, rt, uiAuth)
+			},
+		},
+		Shared: httpserver.SharedInfraConfig{
+			Audit:          sink,
+			Logger:         logger,
+			SharedLimits:   sharedLimits,
+			TrustedProxies: cfg.TrustedProxies,
+		},
 	}
 	return h.Listen(ctx, cfg.Listen)
 }
@@ -351,14 +405,14 @@ func consoleAuth(
 	gw *Gateway,
 	sink broker.AuditSink,
 	logger *slog.Logger,
-) (*ingress.UIAuth, error) {
-	auth := &ingress.UIAuth{
+) (*console.UIAuth, error) {
+	auth := &console.UIAuth{
 		Accounts: gw.Accounts, Bootstrap: gw.Accounts, Security: gw.Accounts,
 		TOTP: gw.TOTP, Audit: sink, Logger: logger, NewTOTP: newTOTP,
-		TrustedProxies: ingress.NewProxyTrust(cfg.TrustedProxies)}
+		TrustedProxies: httpserver.NewProxyTrust(cfg.TrustedProxies)}
 	if o := cfg.OIDC; o != nil && o.UI != nil {
 		redirectURL := cfg.OIDCRedirectURL()
-		auth.SSO = &ingress.SSO{
+		auth.SSO = &console.SSO{
 			OIDC: newOIDC(o), ClientID: o.UI.ClientID, RedirectURL: redirectURL, Scopes: o.UI.Scopes,
 		}
 		if !o.UI.ClientSecret.IsZero() {
@@ -394,7 +448,7 @@ func consoleAuth(
 		return nil, err
 	}
 	if need {
-		token := ingress.NewSetupToken()
+		token := console.NewSetupToken()
 		issued, err := gw.Accounts.IssueSetupToken(ctx, token, setupTokenTTL)
 		switch {
 		case err != nil:
@@ -414,12 +468,12 @@ const setupTokenTTL = 24 * time.Hour
 
 // newTOTP makes a key for an enrolling user and the QR code of its
 // otpauth:// URI.
-func newTOTP(account string, key []byte) (ingress.TOTPOffer, error) {
+func newTOTP(account string, key []byte) (console.TOTPOffer, error) {
 	key, uri, qr, err := approval.TOTPEnrollment(account, key)
 	if err != nil {
-		return ingress.TOTPOffer{}, err
+		return console.TOTPOffer{}, err
 	}
-	return ingress.TOTPOffer{Key: key, URI: uri, QR: qr}, nil
+	return console.TOTPOffer{Key: key, URI: uri, QR: qr}, nil
 }
 
 // adminAPI exposes the control plane to the admin routes.
@@ -482,8 +536,8 @@ func (a adminAPI) Snapshot(context.Context) map[string]any {
 // AuditSearcher backs GET /admin/audit, returning the newest matches
 // (oldest first) from the database audit log, or else from the local JSONL
 // audit file. With neither it reports the log as unsearchable.
-func AuditSearcher(store *auditstore.Store, file string) func(context.Context, ingress.AuditQuery) ([]broker.AuditEvent, error) {
-	return func(ctx context.Context, q ingress.AuditQuery) ([]broker.AuditEvent, error) {
+func AuditSearcher(store broker.AuditStore, file string) func(context.Context, admin.AuditQuery) ([]broker.AuditEvent, error) {
+	return func(ctx context.Context, q admin.AuditQuery) ([]broker.AuditEvent, error) {
 		query := broker.AuditQuery{
 			TraceID: q.TraceID, Tool: q.Tool, Subject: q.Subject, Outcome: q.Outcome, PlanID: q.PlanID,
 			Since: q.SinceTime, Until: q.UntilTime, Limit: max(q.Limit, 1),
@@ -510,7 +564,7 @@ func AuditSearcher(store *auditstore.Store, file string) func(context.Context, i
 				return nil, err
 			}
 		default:
-			return nil, ingress.ErrAuditUnsearchable
+			return nil, admin.ErrAuditUnsearchable
 		}
 		return events, nil
 	}
@@ -526,18 +580,18 @@ func (a adminAPI) ResumeUpstream(ctx context.Context, server string) error {
 	return a.gw.ResumeUpstream(ctx, server)
 }
 
-func (a adminAPI) Sync(ctx context.Context, wait bool) (string, broker.SyncStatus, error) {
+func (a adminAPI) Sync(ctx context.Context, wait bool) (string, brokercp.SyncStatus, error) {
 	gw := a.gw
 	epochCtx, cancel := context.WithTimeout(ctx, pendingAnnounceTimeout)
 	_, err := gw.store.SyncStatus.BumpEpoch(epochCtx)
 	cancel()
 	if err != nil {
-		return "", broker.SyncStatus{}, fmt.Errorf("%w: %w", broker.ErrSyncUnavailable, err)
+		return "", brokercp.SyncStatus{}, fmt.Errorf("%w: %w", brokercp.ErrSyncUnavailable, err)
 	}
-	attempt := gw.requestSync("manual", broker.PendingSync)
+	attempt := gw.requestSync("manual", brokercp.PendingSync)
 	if wait {
 		version, err := gw.waitSync(ctx, attempt)
-		return version, broker.SyncStatus{}, err
+		return version, brokercp.SyncStatus{}, err
 	}
 	return "", gw.syncStatus(ctx), nil
 }
@@ -594,49 +648,49 @@ func Serve(ctx context.Context, path string, logger *slog.Logger, opts ServeOpti
 	if cfg.Listen != "" {
 		return RunHTTP(ctx, cfg, sink, logger, opts)
 	}
-	return Run(ctx, cfg, sink, logger, ingress.StdioTransport(ctx))
+	return Run(ctx, cfg, sink, logger, ingressmcp.StdioTransport(ctx))
 }
 
-// exportDesk adapts the gateway's tool review to ingress.ExportReview.
+// exportDesk adapts the gateway's tool review to admin.ExportReview.
 type exportDesk struct{ *Gateway }
 
 type upstreamAPI struct{ gw *Gateway }
 
-func (a upstreamAPI) Capabilities(ctx context.Context) broker.UpstreamCapabilities {
+func (a upstreamAPI) Capabilities(ctx context.Context) brokercp.UpstreamCapabilities {
 	return a.gw.UpstreamCapabilities(ctx)
 }
 
-func (a upstreamAPI) List(ctx context.Context) ([]broker.UpstreamRecord, error) {
+func (a upstreamAPI) List(ctx context.Context) ([]brokercp.UpstreamRecord, error) {
 	return a.gw.ListDynamicUpstreams(ctx)
 }
 
-func (a upstreamAPI) Get(ctx context.Context, name string) (broker.UpstreamRecord, error) {
+func (a upstreamAPI) Get(ctx context.Context, name string) (brokercp.UpstreamRecord, error) {
 	return a.gw.GetDynamicUpstream(ctx, name)
 }
 
-func (a upstreamAPI) Create(ctx context.Context, req ingress.UpstreamCreateRequest, actor string) (broker.UpstreamRecord, error) {
-	u, err := unmarshalDynamicUpstream(req.Upstream, json.RejectUnknownMembers(true))
+func (a upstreamAPI) Create(ctx context.Context, req admin.UpstreamCreateRequest, actor string) (brokercp.UpstreamRecord, error) {
+	u, err := manage.UnmarshalDynamicUpstream(req.Upstream, json.RejectUnknownMembers(true))
 	if err != nil {
-		return broker.UpstreamRecord{}, fmt.Errorf("%w: invalid upstream JSON: %v", broker.ErrUpstreamInvalid, err)
+		return brokercp.UpstreamRecord{}, fmt.Errorf("%w: invalid upstream JSON: %v", brokercp.ErrUpstreamInvalid, err)
 	}
 	var rules []controlplane.Rule
 	if len(req.Rules) > 0 {
 		if err := json.Unmarshal(req.Rules, &rules, json.RejectUnknownMembers(true)); err != nil {
-			return broker.UpstreamRecord{}, fmt.Errorf("%w: invalid rules JSON: %v", broker.ErrUpstreamInvalid, err)
+			return brokercp.UpstreamRecord{}, fmt.Errorf("%w: invalid rules JSON: %v", brokercp.ErrUpstreamInvalid, err)
 		}
 	}
 	return a.gw.CreateDynamicUpstream(ctx, req.Name, req.Enabled, u, rules, req.Secrets, actor)
 }
 
-func (a upstreamAPI) Update(ctx context.Context, name string, req ingress.UpstreamUpdateRequest, actor string) (broker.UpstreamRecord, error) {
-	u, err := unmarshalDynamicUpstream(req.Upstream, json.RejectUnknownMembers(true))
+func (a upstreamAPI) Update(ctx context.Context, name string, req admin.UpstreamUpdateRequest, actor string) (brokercp.UpstreamRecord, error) {
+	u, err := manage.UnmarshalDynamicUpstream(req.Upstream, json.RejectUnknownMembers(true))
 	if err != nil {
-		return broker.UpstreamRecord{}, fmt.Errorf("%w: invalid upstream JSON: %v", broker.ErrUpstreamInvalid, err)
+		return brokercp.UpstreamRecord{}, fmt.Errorf("%w: invalid upstream JSON: %v", brokercp.ErrUpstreamInvalid, err)
 	}
 	var rules []controlplane.Rule
 	if len(req.Rules) > 0 {
 		if err := json.Unmarshal(req.Rules, &rules, json.RejectUnknownMembers(true)); err != nil {
-			return broker.UpstreamRecord{}, fmt.Errorf("%w: invalid rules JSON: %v", broker.ErrUpstreamInvalid, err)
+			return brokercp.UpstreamRecord{}, fmt.Errorf("%w: invalid rules JSON: %v", brokercp.ErrUpstreamInvalid, err)
 		}
 	}
 	return a.gw.UpdateDynamicUpstream(ctx, name, req.Version, req.Enabled, u, rules, req.SecretAction, req.Secrets, req.SecretDeletes, actor)
@@ -646,19 +700,19 @@ func (a upstreamAPI) Delete(ctx context.Context, name, actor string) error {
 	return a.gw.DeleteDynamicUpstream(ctx, name, actor)
 }
 
-func (a upstreamAPI) Probe(ctx context.Context, name string) (broker.UpstreamProbeResult, error) {
+func (a upstreamAPI) Probe(ctx context.Context, name string) (brokercp.UpstreamProbeResult, error) {
 	return a.gw.ProbeUpstream(ctx, name)
 }
 
-func (a upstreamAPI) Upgrade(ctx context.Context, name string, req ingress.UpstreamUpgradeRequest, actor string) (broker.UpstreamRecord, error) {
+func (a upstreamAPI) Upgrade(ctx context.Context, name string, req admin.UpstreamUpgradeRequest, actor string) (brokercp.UpstreamRecord, error) {
 	return a.gw.UpgradeUpstream(ctx, name, req.Image, actor)
 }
 
-func (a upstreamAPI) History(ctx context.Context, name string) ([]broker.UpstreamHistoryEntry, error) {
+func (a upstreamAPI) History(ctx context.Context, name string) ([]brokercp.UpstreamHistoryEntry, error) {
 	return a.gw.ListUpstreamHistory(ctx, name)
 }
 
-func (a upstreamAPI) Rollback(ctx context.Context, name string, req ingress.UpstreamRollbackRequest, actor string) (broker.UpstreamRecord, error) {
+func (a upstreamAPI) Rollback(ctx context.Context, name string, req admin.UpstreamRollbackRequest, actor string) (brokercp.UpstreamRecord, error) {
 	return a.gw.RollbackUpstream(ctx, name, req.Version, actor)
 }
 
@@ -675,7 +729,7 @@ func (a governanceAPI) GetEgress(ctx context.Context) (jsontext.Value, error) {
 func (a governanceAPI) UpdateEgress(ctx context.Context, raw jsontext.Value, actor string) (jsontext.Value, error) {
 	var eg controlplane.Egress
 	if err := json.Unmarshal(raw, &eg, json.RejectUnknownMembers(true)); err != nil {
-		return nil, fmt.Errorf("%w: %v", broker.ErrGovernanceInvalid, err)
+		return nil, fmt.Errorf("%w: %v", brokercp.ErrGovernanceInvalid, err)
 	}
 	out, err := a.gw.UpdateEgressConfig(ctx, eg, actor)
 	if err != nil {
@@ -684,7 +738,7 @@ func (a governanceAPI) UpdateEgress(ctx context.Context, raw jsontext.Value, act
 	return json.Marshal(out)
 }
 
-func (a governanceAPI) PreviewEgress(ctx context.Context, text string) broker.EgressPreviewResult {
+func (a governanceAPI) PreviewEgress(ctx context.Context, text string) brokercp.EgressPreviewResult {
 	return a.gw.PreviewEgress(ctx, text)
 }
 
@@ -696,11 +750,11 @@ func (a governanceAPI) UpdateEnvironment(ctx context.Context, env, actor string)
 	return a.gw.UpdateEnvironment(ctx, env, actor)
 }
 
-func (a governanceAPI) ListAssets(ctx context.Context) ([]broker.AssetRecord, error) {
+func (a governanceAPI) ListAssets(ctx context.Context) ([]brokercp.AssetRecord, error) {
 	return a.gw.ListAssets(ctx)
 }
 
-func (a governanceAPI) PutAsset(ctx context.Context, rec broker.AssetRecord, actor string) error {
+func (a governanceAPI) PutAsset(ctx context.Context, rec brokercp.AssetRecord, actor string) error {
 	return a.gw.PutAsset(ctx, rec, actor)
 }
 
@@ -719,7 +773,7 @@ func (a governanceAPI) GetLimits(ctx context.Context) (jsontext.Value, error) {
 func (a governanceAPI) UpdateLimits(ctx context.Context, raw jsontext.Value, actor string) (jsontext.Value, error) {
 	var lim controlplane.Limits
 	if err := json.Unmarshal(raw, &lim, json.RejectUnknownMembers(true)); err != nil {
-		return nil, fmt.Errorf("%w: %v", broker.ErrGovernanceInvalid, err)
+		return nil, fmt.Errorf("%w: %v", brokercp.ErrGovernanceInvalid, err)
 	}
 	out, err := a.gw.UpdateLimits(ctx, lim, actor)
 	if err != nil {
@@ -728,7 +782,7 @@ func (a governanceAPI) UpdateLimits(ctx context.Context, raw jsontext.Value, act
 	return json.Marshal(out)
 }
 
-func (a governanceAPI) ListLLMRoutes(ctx context.Context) ([]broker.NamedJSONRecord, error) {
+func (a governanceAPI) ListLLMRoutes(ctx context.Context) ([]brokercp.NamedJSONRecord, error) {
 	return a.gw.ListLLMRoutes(ctx)
 }
 
@@ -740,7 +794,7 @@ func (a governanceAPI) DeleteLLMRoute(ctx context.Context, name, actor string) e
 	return a.gw.DeleteLLMRoute(ctx, name, actor)
 }
 
-func (a governanceAPI) ListA2AAgents(ctx context.Context) ([]broker.NamedJSONRecord, error) {
+func (a governanceAPI) ListA2AAgents(ctx context.Context) ([]brokercp.NamedJSONRecord, error) {
 	return a.gw.ListA2AAgents(ctx)
 }
 
@@ -752,7 +806,7 @@ func (a governanceAPI) DeleteA2AAgent(ctx context.Context, name, actor string) e
 	return a.gw.DeleteA2AAgent(ctx, name, actor)
 }
 
-func (a governanceAPI) ListComposites(ctx context.Context) ([]broker.NamedJSONRecord, error) {
+func (a governanceAPI) ListComposites(ctx context.Context) ([]brokercp.NamedJSONRecord, error) {
 	return a.gw.ListComposites(ctx)
 }
 
@@ -775,7 +829,7 @@ func (a governanceAPI) GetNotify(ctx context.Context) (jsontext.Value, error) {
 func (a governanceAPI) UpdateNotify(ctx context.Context, raw jsontext.Value, actor string) (jsontext.Value, error) {
 	var dtos []notifyDTO
 	if err := json.Unmarshal(raw, &dtos, json.RejectUnknownMembers(true)); err != nil {
-		return nil, fmt.Errorf("%w: %v", broker.ErrGovernanceInvalid, err)
+		return nil, fmt.Errorf("%w: %v", brokercp.ErrGovernanceInvalid, err)
 	}
 	out, err := a.gw.UpdateNotifyDTOs(ctx, dtos, actor)
 	if err != nil {
@@ -784,15 +838,15 @@ func (a governanceAPI) UpdateNotify(ctx context.Context, raw jsontext.Value, act
 	return json.Marshal(out)
 }
 
-func (a governanceAPI) TestNotify(ctx context.Context, msg string) broker.NotifyTestResult {
+func (a governanceAPI) TestNotify(ctx context.Context, msg string) brokercp.NotifyTestResult {
 	return a.gw.TestNotify(ctx, msg)
 }
 
-func (a governanceAPI) ListPolicies(ctx context.Context) ([]broker.CustomPolicyRecord, error) {
+func (a governanceAPI) ListPolicies(ctx context.Context) ([]brokercp.CustomPolicyRecord, error) {
 	return a.gw.ListCustomPolicies(ctx)
 }
 
-func (a governanceAPI) PutPolicy(ctx context.Context, rec broker.CustomPolicyRecord, actor string) (broker.CustomPolicyRecord, error) {
+func (a governanceAPI) PutPolicy(ctx context.Context, rec brokercp.CustomPolicyRecord, actor string) (brokercp.CustomPolicyRecord, error) {
 	return a.gw.PutCustomPolicy(ctx, rec, actor)
 }
 

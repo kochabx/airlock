@@ -42,26 +42,12 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 		rawNext = baseStatic
 		next = baseStatic
 	}
-	var upRev, govRev string
-	if gw.store != nil && gw.store.Upstreams != nil {
-		var err error
-		if next, upRev, err = gw.applyUpstreamOverlay(ctx, next, false); err != nil {
-			return nil, err
-		}
-	}
-	if gw.store != nil && gw.store.Governance != nil {
-		var err error
-		if next, govRev, err = gw.applyGovernanceOverlay(ctx, next); err != nil {
-			return nil, err
-		}
-	}
-	var (
-		revision, rolesRev string
-		err                error
-	)
-	if next, rolesRev, err = gw.applyRoleOverlay(ctx, next); err != nil {
+	next, rev, err := gw.overlays.Apply(ctx, next, false)
+	if err != nil {
 		return nil, err
 	}
+	upRev, govRev, rolesRev := rev.Upstreams, rev.Governance, rev.Roles
+	var revision string
 	if len(next.Rules) > 0 {
 		if gw.ToolReviews == nil {
 			return nil, errors.New("adding exposure rules to a memory-store gateway requires a restart")

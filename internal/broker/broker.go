@@ -109,6 +109,14 @@ const PlanStatusTool = "gateway.plan_status"
 // call's result reports the new plan under.
 const PlanIDArg = "plan_id"
 
+// AccountKind distinguishes interactive users from service accounts.
+type AccountKind string
+
+const (
+	AccountKindUser    AccountKind = "user"
+	AccountKindService AccountKind = "service"
+)
+
 // Principal is resolved by ingress from trusted credentials, never from model input.
 type Principal struct {
 	StaffRoles  []string

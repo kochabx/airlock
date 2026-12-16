@@ -131,7 +131,7 @@ func TestEnvironmentOverrides(t *testing.T) {
 	t.Setenv("AIRLOCK_LIMITS_LOOP_GUARD", "true")
 	t.Setenv("AIRLOCK_TRUSTED_PROXIES", "10.0.0.0/8, 127.0.0.1")
 	t.Setenv("AIRLOCK_SECRET_KEY", "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff")
-	t.Setenv("AIRLOCK_DEV_AUTO_APPROVE_READ", "true")
+	t.Setenv("AIRLOCK_METRICS_LISTEN", "127.0.0.1:9091")
 	cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -148,8 +148,8 @@ func TestEnvironmentOverrides(t *testing.T) {
 	if cfg.SecretKey.Env() != "AIRLOCK_SECRET_KEY" {
 		t.Fatalf("secretKey override not applied: %q", cfg.SecretKey.Env())
 	}
-	if cfg.Dev == nil || !cfg.Dev.AutoApproveRead {
-		t.Fatalf("nil pointer struct override not applied: %+v", cfg.Dev)
+	if cfg.Metrics == nil || cfg.Metrics.Listen != "127.0.0.1:9091" {
+		t.Fatalf("nil pointer struct override not applied: %+v", cfg.Metrics)
 	}
 }
 

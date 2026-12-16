@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
 )
 
 func TestServerAndClientRoundTrip(t *testing.T) {
@@ -50,7 +50,7 @@ func TestServerAndClientRoundTrip(t *testing.T) {
 	if err != nil || meta.Digest == "" {
 		t.Fatalf("ResolveImage: %+v err=%v", meta, err)
 	}
-	if err := cli.Reconcile(ctx, 5, []broker.RunnerWorkload{{
+	if err := cli.Reconcile(ctx, 5, []controlplane.RunnerWorkload{{
 		Name: "demo", Image: "ghcr.io/example/mcp:v1", PinnedDigest: meta.Digest, Network: "isolated", SpecHash: "h5",
 	}}); err != nil {
 		t.Fatalf("Reconcile: %v", err)

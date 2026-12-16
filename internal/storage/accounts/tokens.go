@@ -14,6 +14,7 @@ import (
 	"uuid"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/iam"
 )
 
 // MaxTokenTTL caps API token lifetimes; zero means no expiry.
@@ -29,7 +30,7 @@ func hashToken(raw string) string {
 func (s *Store) IssueToken(ctx context.Context, owner, name string, ttl time.Duration) (Token, string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > 64 || ttl < 0 || ttl > MaxTokenTTL {
-		return Token{}, "", broker.ErrAccountInvalid
+		return Token{}, "", iam.ErrAccountInvalid
 	}
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -60,7 +61,7 @@ func (s *Store) IssueToken(ctx context.Context, owner, name string, ttl time.Dur
 		return Token{}, "", err
 	}
 	if account.Disabled {
-		return Token{}, "", broker.ErrAccountNotFound
+		return Token{}, "", iam.ErrAccountNotFound
 	}
 	_, err = tx.ExecContext(ctx, s.db.Rebind(`INSERT INTO airlock_api_tokens
 		(id, owner, name, hash, expires_unix, last_used_unix, revoked_unix, created_unix)
@@ -156,7 +157,7 @@ func (s *Store) RevokeToken(ctx context.Context, id, owner string) (Token, error
 	defer cancel()
 	t, err := scanToken(s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT `+tokenColumns+` FROM airlock_api_tokens WHERE id = $1`), id))
 	if errors.Is(err, sql.ErrNoRows) || err == nil && owner != "" && t.Owner != owner {
-		return Token{}, broker.ErrAccountNotFound
+		return Token{}, iam.ErrAccountNotFound
 	}
 	if err != nil {
 		return Token{}, err
@@ -185,7 +186,7 @@ func (s *Store) DeleteToken(ctx context.Context, id, owner string) error {
 		return err
 	}
 	if n == 0 {
-		return broker.ErrAccountNotFound
+		return iam.ErrAccountNotFound
 	}
 	return nil
 }
@@ -193,7 +194,7 @@ func (s *Store) DeleteToken(ctx context.Context, id, owner string) error {
 // Authenticate resolves an API token to its active owner.
 func (s *Store) Authenticate(ctx context.Context, raw string) (User, Token, error) {
 	if !strings.HasPrefix(raw, TokenPrefix) || len(raw) > 128 {
-		return User{}, Token{}, broker.ErrAPITokenInvalid
+		return User{}, Token{}, iam.ErrAPITokenInvalid
 	}
 	ctx, cancel := ctxTimeout(ctx)
 	defer cancel()
@@ -201,14 +202,14 @@ func (s *Store) Authenticate(ctx context.Context, raw string) (User, Token, erro
 	t, r, err := scanTokenOwner(s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT `+tokenOwnerColumns+`
 		FROM airlock_api_tokens t JOIN airlock_users u ON u.username = t.owner WHERE t.hash = $1`), hashToken(raw)))
 	if errors.Is(err, sql.ErrNoRows) {
-		return User{}, Token{}, broker.ErrAPITokenInvalid
+		return User{}, Token{}, iam.ErrAPITokenInvalid
 	}
 	if err != nil {
 		return User{}, Token{}, err
 	}
 	now := s.now()
 	if !t.Active(now) || r.deleted || r.Disabled {
-		return User{}, Token{}, broker.ErrAPITokenInvalid
+		return User{}, Token{}, iam.ErrAPITokenInvalid
 	}
 	if t.LastUsed == nil || now.Sub(*t.LastUsed) > lastUsedEvery {
 		_, _ = s.db.ExecContext(ctx, s.db.Rebind(`UPDATE airlock_api_tokens SET last_used_unix = $1 WHERE id = $2`),
@@ -219,7 +220,7 @@ func (s *Store) Authenticate(ctx context.Context, raw string) (User, Token, erro
 
 // TokenAuth authenticates bearer API tokens as their owner. The agent name
 // is the token's name, so audit records show which tool or agent called.
-type TokenAuth struct{ Store *Store }
+type TokenAuth struct{ Store iam.AccountStore }
 
 func (a TokenAuth) Authenticate(ctx context.Context, raw string, _ map[string]string) (broker.Principal, error) {
 	u, t, err := a.Store.Authenticate(ctx, raw)

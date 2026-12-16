@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/netguard"
 )
 
@@ -168,8 +168,8 @@ func (s *Server) resolveImage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) reconcile(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Revision  int64                   `json:"revision"`
-		Workloads []broker.RunnerWorkload `json:"workloads"`
+		Revision  int64                         `json:"revision"`
+		Workloads []controlplane.RunnerWorkload `json:"workloads"`
 	}
 	if err := json.UnmarshalRead(http.MaxBytesReader(w, r.Body, 8<<20), &req, json.RejectUnknownMembers(true)); err != nil {
 		http.Error(w, "invalid reconcile payload", http.StatusBadRequest)
@@ -201,7 +201,7 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 	sinceSeq, _ := strconv.ParseUint(r.URL.Query().Get("sinceSeq"), 10, 64)
 	logs, err := s.driver.Logs(r.Context(), name, sinceSeq)
 	if err != nil {
-		if errors.Is(err, broker.ErrUpstreamNotFound) {
+		if errors.Is(err, controlplane.ErrUpstreamNotFound) {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
@@ -215,7 +215,7 @@ func (s *Server) mcpProxy(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	h, err := s.driver.Handler(name)
 	if err != nil {
-		if errors.Is(err, broker.ErrUpstreamNotFound) {
+		if errors.Is(err, controlplane.ErrUpstreamNotFound) {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}

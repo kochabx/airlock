@@ -13,7 +13,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/storage/schema"
 	"github.com/kochabx/airlock/internal/storage/seal"
 	"github.com/kochabx/airlock/internal/storage/sqldb"
@@ -31,6 +31,8 @@ type Store struct {
 	sealer *seal.Sealer
 	Clock  func() time.Time
 }
+
+var _ controlplane.UpstreamStore = (*Store)(nil)
 
 // Open migrates the database and returns an upstreams Store.
 func Open(ctx context.Context, db *sqldb.DB, sealer *seal.Sealer) (*Store, error) {
@@ -58,7 +60,7 @@ func (s *Store) Revision(ctx context.Context) (string, error) {
 }
 
 // List returns all dynamic upstream records without decrypting secrets.
-func (s *Store) List(ctx context.Context) ([]broker.UpstreamRecord, error) {
+func (s *Store) List(ctx context.Context) ([]controlplane.UpstreamRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	rows, err := s.db.QueryContext(ctx, `
@@ -72,7 +74,7 @@ func (s *Store) List(ctx context.Context) ([]broker.UpstreamRecord, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	out := []broker.UpstreamRecord{}
+	out := []controlplane.UpstreamRecord{}
 	for rows.Next() {
 		rec, err := scanRecord(rows)
 		if err != nil {
@@ -84,7 +86,7 @@ func (s *Store) List(ctx context.Context) ([]broker.UpstreamRecord, error) {
 }
 
 // Get returns one dynamic upstream record by name without decrypting secrets.
-func (s *Store) Get(ctx context.Context, name string) (broker.UpstreamRecord, error) {
+func (s *Store) Get(ctx context.Context, name string) (controlplane.UpstreamRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	row := s.db.QueryRowContext(ctx, s.db.Rebind(`
@@ -96,7 +98,7 @@ func (s *Store) Get(ctx context.Context, name string) (broker.UpstreamRecord, er
 		WHERE u.name = $1`), name)
 	rec, err := scanRecord(row)
 	if errors.Is(err, sql.ErrNoRows) {
-		return broker.UpstreamRecord{}, broker.ErrUpstreamNotFound
+		return controlplane.UpstreamRecord{}, controlplane.ErrUpstreamNotFound
 	}
 	return rec, err
 }
@@ -105,39 +107,39 @@ func (s *Store) Get(ctx context.Context, name string) (broker.UpstreamRecord, er
 // initial history, and increments the upstreams revision.
 func (s *Store) Create(
 	ctx context.Context,
-	rec broker.UpstreamRecord,
+	rec controlplane.UpstreamRecord,
 	secretKV map[string]string,
 	actor string,
 	maxUpstreams int,
-) (broker.UpstreamRecord, error) {
+) (controlplane.UpstreamRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	if s.db.Postgres() {
 		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('airlock_upstreams_create'))`); err != nil {
-			return broker.UpstreamRecord{}, err
+			return controlplane.UpstreamRecord{}, err
 		}
 	}
 	if maxUpstreams > 0 {
 		var count int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM airlock_upstreams`).Scan(&count); err != nil {
-			return broker.UpstreamRecord{}, err
+			return controlplane.UpstreamRecord{}, err
 		}
 		if count >= maxUpstreams {
-			return broker.UpstreamRecord{}, broker.ErrUpstreamLimitReached
+			return controlplane.UpstreamRecord{}, controlplane.ErrUpstreamLimitReached
 		}
 	}
 	var existing int
 	if err := tx.QueryRowContext(ctx, s.db.Rebind(`SELECT COUNT(*) FROM airlock_upstreams WHERE name = $1`), rec.Name).Scan(&existing); err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	if existing > 0 {
-		return broker.UpstreamRecord{}, broker.ErrUpstreamConflict
+		return controlplane.UpstreamRecord{}, controlplane.ErrUpstreamConflict
 	}
 	nowUnix := s.now().Unix()
 	enabled := int64(0)
@@ -153,21 +155,21 @@ func (s *Store) Create(
 		(name, enabled, version, image_digest, upstream_json, rules_json, created_by, updated_by, created_unix, updated_unix)
 		VALUES ($1, $2, 1, $3, $4, $5, $6, $6, $7, $7)`),
 		rec.Name, enabled, rec.ImageDigest, string(rec.Upstream), string(rulesJSON), actor, nowUnix); err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	if len(secretKV) > 0 {
 		if err := s.writeSecretTx(ctx, tx, rec.Name, secretKV, 1, actor, nowUnix); err != nil {
-			return broker.UpstreamRecord{}, err
+			return controlplane.UpstreamRecord{}, err
 		}
 	}
 	if err := s.insertHistoryTx(ctx, tx, rec.Name, 1, rec.ImageDigest, rec.Upstream, rulesJSON, actor, nowUnix); err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	if err := bumpRevisionTx(ctx, tx, s.db); err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	return s.Get(ctx, rec.Name)
 }
@@ -175,44 +177,44 @@ func (s *Store) Create(
 // Update performs a CAS update on the upstream record and applies partial KV secret updates.
 func (s *Store) Update(
 	ctx context.Context,
-	rec broker.UpstreamRecord,
+	rec controlplane.UpstreamRecord,
 	expectedVersion int64,
-	secretAction broker.UpstreamSecretAction,
+	secretAction controlplane.UpstreamSecretAction,
 	secretUpdates map[string]string,
 	secretDeletes []string,
 	actor string,
-) (broker.UpstreamRecord, error) {
+) (controlplane.UpstreamRecord, error) {
 	return s.update(ctx, rec, expectedVersion, secretAction, secretUpdates, secretDeletes, actor, false)
 }
 
 // UpdateImage replaces the digest even when empty, scheduling image resolution.
 func (s *Store) UpdateImage(
 	ctx context.Context,
-	rec broker.UpstreamRecord,
+	rec controlplane.UpstreamRecord,
 	expectedVersion int64,
-	secretAction broker.UpstreamSecretAction,
+	secretAction controlplane.UpstreamSecretAction,
 	secretUpdates map[string]string,
 	secretDeletes []string,
 	actor string,
-) (broker.UpstreamRecord, error) {
+) (controlplane.UpstreamRecord, error) {
 	return s.update(ctx, rec, expectedVersion, secretAction, secretUpdates, secretDeletes, actor, true)
 }
 
 func (s *Store) update(
 	ctx context.Context,
-	rec broker.UpstreamRecord,
+	rec controlplane.UpstreamRecord,
 	expectedVersion int64,
-	secretAction broker.UpstreamSecretAction,
+	secretAction controlplane.UpstreamSecretAction,
 	secretUpdates map[string]string,
 	secretDeletes []string,
 	actor string,
 	replaceDigest bool,
-) (broker.UpstreamRecord, error) {
+) (controlplane.UpstreamRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -220,13 +222,13 @@ func (s *Store) update(
 	var curDigest string
 	err = tx.QueryRowContext(ctx, s.db.Rebind(`SELECT version, image_digest FROM airlock_upstreams WHERE name = $1`), rec.Name).Scan(&curVersion, &curDigest)
 	if errors.Is(err, sql.ErrNoRows) {
-		return broker.UpstreamRecord{}, broker.ErrUpstreamNotFound
+		return controlplane.UpstreamRecord{}, controlplane.ErrUpstreamNotFound
 	}
 	if err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	if curVersion != expectedVersion {
-		return broker.UpstreamRecord{}, broker.ErrUpstreamConflict
+		return controlplane.UpstreamRecord{}, controlplane.ErrUpstreamConflict
 	}
 
 	nextVersion := curVersion + 1
@@ -249,71 +251,59 @@ func (s *Store) update(
 		WHERE name = $8 AND version = $9`),
 		enabled, nextVersion, digest, string(rec.Upstream), string(rulesJSON), actor, nowUnix, rec.Name, expectedVersion)
 	if err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	affected, err := res.RowsAffected()
 	if err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	if affected == 0 {
-		return broker.UpstreamRecord{}, broker.ErrUpstreamConflict
+		return controlplane.UpstreamRecord{}, controlplane.ErrUpstreamConflict
 	}
 
 	if err := s.applySecretActionTx(ctx, tx, rec.Name, secretAction, secretUpdates, secretDeletes, actor, nowUnix); err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	if err := s.insertHistoryTx(ctx, tx, rec.Name, nextVersion, digest, rec.Upstream, rulesJSON, actor, nowUnix); err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	if err := bumpRevisionTx(ctx, tx, s.db); err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	return s.Get(ctx, rec.Name)
 }
 
 // ResolveDigest fills the digest for the desired version without creating a
 // second user-visible version. Its revision bump still wakes other replicas.
-func (s *Store) ResolveDigest(ctx context.Context, record broker.UpstreamRecord, digest string) error {
+func (s *Store) ResolveDigest(ctx context.Context, record controlplane.UpstreamRecord, digest string) error {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	res, err := tx.ExecContext(ctx, s.db.Rebind(`
-		UPDATE airlock_upstreams SET image_digest = $1
-		WHERE name = $2 AND version = $3 AND upstream_json = $4 AND image_digest = ''`),
-		digest, record.Name, record.Version, string(record.Upstream))
-	if err != nil {
-		return err
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return err
-	} else if n == 0 {
-		return broker.ErrUpstreamConflict
-	}
-	if _, err := tx.ExecContext(ctx, s.db.Rebind(`
-		UPDATE airlock_upstream_history SET image_digest = $1 WHERE name = $2 AND version = $3`),
-		digest, record.Name, record.Version); err != nil {
-		return err
-	}
-	if err := bumpRevisionTx(ctx, tx, s.db); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		if err := s.db.ExecCAS(ctx, tx, `
+			UPDATE airlock_upstreams SET image_digest = $1
+			WHERE name = $2 AND version = $3 AND upstream_json = $4 AND image_digest = ''`,
+			controlplane.ErrUpstreamConflict, digest, record.Name, record.Version, string(record.Upstream)); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, s.db.Rebind(`
+			UPDATE airlock_upstream_history SET image_digest = $1 WHERE name = $2 AND version = $3`),
+			digest, record.Name, record.Version); err != nil {
+			return err
+		}
+		return bumpRevisionTx(ctx, tx, s.db)
+	})
 }
 
 // UpgradeDigest replaces the pinned image digest, records history, and bumps revision.
-func (s *Store) UpgradeDigest(ctx context.Context, name, newDigest, actor string) (broker.UpstreamRecord, error) {
+func (s *Store) UpgradeDigest(ctx context.Context, name, newDigest, actor string) (controlplane.UpstreamRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -325,10 +315,10 @@ func (s *Store) UpgradeDigest(ctx context.Context, name, newDigest, actor string
 	}
 	err = tx.QueryRowContext(ctx, s.db.Rebind(query), name).Scan(&version, &upstreamJSON, &rulesJSON)
 	if errors.Is(err, sql.ErrNoRows) {
-		return broker.UpstreamRecord{}, broker.ErrUpstreamNotFound
+		return controlplane.UpstreamRecord{}, controlplane.ErrUpstreamNotFound
 	}
 	if err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	nextVersion := version + 1
 	nowUnix := s.now().Unix()
@@ -337,27 +327,27 @@ func (s *Store) UpgradeDigest(ctx context.Context, name, newDigest, actor string
 		SET version = $1, image_digest = $2, updated_by = $3, updated_unix = $4
 		WHERE name = $5 AND version = $6`), nextVersion, newDigest, actor, nowUnix, name, version)
 	if err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	if affected, err := res.RowsAffected(); err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	} else if affected == 0 {
-		return broker.UpstreamRecord{}, broker.ErrUpstreamConflict
+		return controlplane.UpstreamRecord{}, controlplane.ErrUpstreamConflict
 	}
 	if err := s.insertHistoryTx(ctx, tx, name, nextVersion, newDigest, jsontext.Value(upstreamJSON), jsontext.Value(rulesJSON), actor, nowUnix); err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	if err := bumpRevisionTx(ctx, tx, s.db); err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	return s.Get(ctx, name)
 }
 
 // ListHistory returns recent configuration versions for name (newest first).
-func (s *Store) ListHistory(ctx context.Context, name string) ([]broker.UpstreamHistoryEntry, error) {
+func (s *Store) ListHistory(ctx context.Context, name string) ([]controlplane.UpstreamHistoryEntry, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	rows, err := s.db.QueryContext(ctx, s.db.Rebind(`
@@ -370,9 +360,9 @@ func (s *Store) ListHistory(ctx context.Context, name string) ([]broker.Upstream
 		return nil, err
 	}
 	defer rows.Close()
-	out := []broker.UpstreamHistoryEntry{}
+	out := []controlplane.UpstreamHistoryEntry{}
 	for rows.Next() {
-		var e broker.UpstreamHistoryEntry
+		var e controlplane.UpstreamHistoryEntry
 		var up, rules string
 		var ts int64
 		if err := rows.Scan(&e.Version, &e.ImageDigest, &up, &rules, &e.UpdatedBy, &ts); err != nil {
@@ -388,12 +378,12 @@ func (s *Store) ListHistory(ctx context.Context, name string) ([]broker.Upstream
 
 // Rollback restores upstream_json, rules_json, and image_digest from targetVersion
 // into a new version without touching encrypted secrets.
-func (s *Store) Rollback(ctx context.Context, name string, targetVersion int64, actor string) (broker.UpstreamRecord, error) {
+func (s *Store) Rollback(ctx context.Context, name string, targetVersion int64, actor string) (controlplane.UpstreamRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -404,10 +394,10 @@ func (s *Store) Rollback(ctx context.Context, name string, targetVersion int64, 
 	}
 	err = tx.QueryRowContext(ctx, s.db.Rebind(curQuery), name).Scan(&curVersion)
 	if errors.Is(err, sql.ErrNoRows) {
-		return broker.UpstreamRecord{}, broker.ErrUpstreamNotFound
+		return controlplane.UpstreamRecord{}, controlplane.ErrUpstreamNotFound
 	}
 	if err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 
 	var digest, upstreamJSON, rulesJSON string
@@ -416,10 +406,10 @@ func (s *Store) Rollback(ctx context.Context, name string, targetVersion int64, 
 		FROM airlock_upstream_history
 		WHERE name = $1 AND version = $2`), name, targetVersion).Scan(&digest, &upstreamJSON, &rulesJSON)
 	if errors.Is(err, sql.ErrNoRows) {
-		return broker.UpstreamRecord{}, broker.ErrUpstreamHistoryNotFound
+		return controlplane.UpstreamRecord{}, controlplane.ErrUpstreamHistoryNotFound
 	}
 	if err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 
 	nextVersion := curVersion + 1
@@ -429,21 +419,21 @@ func (s *Store) Rollback(ctx context.Context, name string, targetVersion int64, 
 		SET version = $1, image_digest = $2, upstream_json = $3, rules_json = $4, updated_by = $5, updated_unix = $6
 		WHERE name = $7 AND version = $8`), nextVersion, digest, upstreamJSON, rulesJSON, actor, nowUnix, name, curVersion)
 	if err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	if affected, err := res.RowsAffected(); err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	} else if affected == 0 {
-		return broker.UpstreamRecord{}, broker.ErrUpstreamConflict
+		return controlplane.UpstreamRecord{}, controlplane.ErrUpstreamConflict
 	}
 	if err := s.insertHistoryTx(ctx, tx, name, nextVersion, digest, jsontext.Value(upstreamJSON), jsontext.Value(rulesJSON), actor, nowUnix); err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	if err := bumpRevisionTx(ctx, tx, s.db); err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	return s.Get(ctx, name)
 }
@@ -452,31 +442,18 @@ func (s *Store) Rollback(ctx context.Context, name string, targetVersion int64, 
 func (s *Store) Delete(ctx context.Context, name string) error {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	res, err := tx.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_upstreams WHERE name = $1`), name)
-	if err != nil {
-		return err
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return err
-	} else if n == 0 {
-		return broker.ErrUpstreamNotFound
-	}
-	if _, err := tx.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_upstream_secrets WHERE name = $1`), name); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_upstream_history WHERE name = $1`), name); err != nil {
-		return err
-	}
-	if err := bumpRevisionTx(ctx, tx, s.db); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		if err := s.db.ExecCAS(ctx, tx, `DELETE FROM airlock_upstreams WHERE name = $1`, controlplane.ErrUpstreamNotFound, name); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_upstream_secrets WHERE name = $1`), name); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_upstream_history WHERE name = $1`), name); err != nil {
+			return err
+		}
+		return bumpRevisionTx(ctx, tx, s.db)
+	})
 }
 
 // ResolveSecretMap decrypts and returns all KV secrets stored for name.
@@ -492,15 +469,10 @@ func (s *Store) ResolveSecretMap(ctx context.Context, name string) (map[string]s
 		return nil, err
 	}
 	if s.sealer == nil {
-		return nil, broker.ErrUpstreamEncryptionRequired
+		return nil, controlplane.ErrUpstreamEncryptionRequired
 	}
-	plain, err := s.sealer.Open(secretAADPref+name, ciphertext)
-	if err != nil {
-		return nil, err
-	}
-	defer clear(plain)
 	var kv map[string]string
-	if err := json.Unmarshal(plain, &kv); err != nil {
+	if err := seal.OpenJSON(s.sealer, secretAADPref+name, ciphertext, &kv); err != nil {
 		return nil, err
 	}
 	return kv, nil
@@ -535,21 +507,21 @@ func (s *Store) applySecretActionTx(
 	ctx context.Context,
 	tx *sql.Tx,
 	name string,
-	action broker.UpstreamSecretAction,
+	action controlplane.UpstreamSecretAction,
 	updates map[string]string,
 	deletes []string,
 	actor string,
 	nowUnix int64,
 ) error {
 	switch action {
-	case "", broker.SecretKeep:
+	case "", controlplane.SecretKeep:
 		if len(updates) == 0 && len(deletes) == 0 {
 			return nil
 		}
-	case broker.SecretClear:
+	case controlplane.SecretClear:
 		_, err := tx.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_upstream_secrets WHERE name = $1`), name)
 		return err
-	case broker.SecretSet:
+	case controlplane.SecretSet:
 		if len(updates) == 0 {
 			_, err := tx.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_upstream_secrets WHERE name = $1`), name)
 			return err
@@ -561,24 +533,19 @@ func (s *Store) applySecretActionTx(
 		}
 		return s.writeSecretTx(ctx, tx, name, updates, prevVer+1, actor, nowUnix)
 	default:
-		return fmt.Errorf("%w: unknown secretAction %q", broker.ErrUpstreamInvalid, action)
+		return fmt.Errorf("%w: unknown secretAction %q", controlplane.ErrUpstreamInvalid, action)
 	}
 
 	// Partial KV update (SecretKeep + updates/deletes)
 	if s.sealer == nil {
-		return broker.ErrUpstreamEncryptionRequired
+		return controlplane.ErrUpstreamEncryptionRequired
 	}
 	var ciphertext string
 	var prevVer int64
 	err := tx.QueryRowContext(ctx, s.db.Rebind(`SELECT ciphertext, version FROM airlock_upstream_secrets WHERE name = $1`), name).Scan(&ciphertext, &prevVer)
 	kv := map[string]string{}
 	if err == nil {
-		plain, err := s.sealer.Open(secretAADPref+name, ciphertext)
-		if err != nil {
-			return err
-		}
-		defer clear(plain)
-		if err := json.Unmarshal(plain, &kv); err != nil {
+		if err := seal.OpenJSON(s.sealer, secretAADPref+name, ciphertext, &kv); err != nil {
 			return err
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
@@ -605,14 +572,9 @@ func (s *Store) writeSecretTx(
 	nowUnix int64,
 ) error {
 	if s.sealer == nil {
-		return broker.ErrUpstreamEncryptionRequired
+		return controlplane.ErrUpstreamEncryptionRequired
 	}
-	plain, err := json.Marshal(kv)
-	if err != nil {
-		return err
-	}
-	defer clear(plain)
-	ciphertext, err := s.sealer.Seal(secretAADPref+name, plain)
+	ciphertext, err := seal.SealJSON(s.sealer, secretAADPref+name, kv)
 	if err != nil {
 		return err
 	}
@@ -668,8 +630,8 @@ func bumpRevisionTx(ctx context.Context, tx *sql.Tx, db *sqldb.DB) error {
 
 type scanner interface{ Scan(...any) error }
 
-func scanRecord(row scanner) (broker.UpstreamRecord, error) {
-	var rec broker.UpstreamRecord
+func scanRecord(row scanner) (controlplane.UpstreamRecord, error) {
+	var rec controlplane.UpstreamRecord
 	var enabled int64
 	var upstreamJSON, rulesJSON, keysJSON string
 	var createdUnix, updatedUnix, secretUpdatedUnix int64
@@ -678,7 +640,7 @@ func scanRecord(row scanner) (broker.UpstreamRecord, error) {
 		&rec.CreatedBy, &rec.UpdatedBy, &createdUnix, &updatedUnix,
 		&keysJSON, &rec.SecretVersion, &secretUpdatedUnix,
 	); err != nil {
-		return broker.UpstreamRecord{}, err
+		return controlplane.UpstreamRecord{}, err
 	}
 	rec.Enabled = enabled != 0
 	rec.Upstream = jsontext.Value(upstreamJSON)

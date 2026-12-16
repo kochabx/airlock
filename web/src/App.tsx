@@ -7,6 +7,7 @@ import {
 	useState,
 	type ReactNode,
 } from "react";
+import { useNavigate } from "react-router";
 import { SignIn } from "./components/Auth.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import { GatewayCard } from "./components/GatewayCard.tsx";
@@ -176,6 +177,7 @@ export function App() {
 function Console() {
 	const me = useMe();
 	const { hasRole } = useSession();
+	const navigateTo = useNavigate();
 	const allowed = useCallback((t: Tab) => canOpen(t, hasRole), [hasRole]);
 	const hashTab = useHashTab();
 	const fallback: Tab = allowed("approvals")
@@ -185,8 +187,8 @@ function Console() {
 			: "registry";
 	const tab: Tab = hashTab && allowed(hashTab) ? hashTab : fallback;
 	useEffect(() => {
-		if (hashTab !== tab) replaceHash("/" + tab);
-	}, [hashTab, tab]);
+		if (hashTab !== tab) void navigateTo(`/${tab}`, { replace: true });
+	}, [hashTab, tab, navigateTo]);
 	const [search, setSearch] = useState("");
 	const searchRef = useRef<HTMLInputElement>(null);
 	const counts = usePendingCounts(
@@ -257,6 +259,7 @@ function Console() {
 	}, []);
 
 	useLayoutEffect(() => {
+		void navTab;
 		measureNav();
 		if (navMountedRef.current) {
 			setNavAnimate(true);
@@ -329,7 +332,7 @@ function Console() {
 										<span>{item.label}</span>
 										{item.tab === "approvals" && approvalsHint && (
 											<Tooltip content={approvalsHint}>
-												<span className="nav-count" aria-label={approvalsHint}>
+												<span className="nav-count" role="status" aria-label={approvalsHint}>
 													{counts.plans + counts.grants}
 													{counts.plansAtLimit ? "+" : ""}
 												</span>
@@ -339,6 +342,7 @@ function Console() {
 											<Tooltip content={`${counts.exports} 个工具版本待审核`}>
 												<span
 													className="nav-count"
+													role="status"
 													aria-label={`${counts.exports} 个工具版本待审核`}
 												>
 													{counts.exports}

@@ -1,6 +1,7 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
-import { FeedbackProvider } from "./feedback.tsx";
+import { ApiError } from "../lib/api.ts";
+import { FeedbackProvider, useFeedback } from "./feedback.tsx";
 import { Modal } from "./ui.tsx";
 
 afterEach(cleanup);
@@ -32,4 +33,46 @@ test("validation feedback stays inside the native dialog", () => {
 	const dialog = screen.getByRole("dialog");
 	fireEvent.invalid(within(dialog).getByRole("textbox", { name: "名称" }));
 	expect(within(dialog).getByRole("alert").textContent).toContain("请填写「名称」");
+});
+
+function IAMSignTrigger({ onSeen }: { onSeen: (sig?: string) => void }) {
+	const { withIAMSign } = useFeedback();
+	return (
+		<button
+			type="button"
+			onClick={() =>
+				void withIAMSign(async (sig) => {
+					onSeen(sig);
+					if (!sig) {
+						throw new ApiError("signature required", 428, "iam_signature_required", {
+							changeId: "chg_abc",
+							command: "airlock iam sign --id chg_abc",
+							summary: "create user alice",
+							expiresAt: "2026-12-16T06:00:00Z",
+						});
+					}
+					return "ok";
+				})
+			}
+		>
+			执行
+		</button>
+	);
+}
+
+test("withIAMSign opens signature dialog on 428 and retries with signature", async () => {
+	const seen: Array<string | undefined> = [];
+	render(
+		<FeedbackProvider>
+			<IAMSignTrigger onSeen={(sig) => seen.push(sig)} />
+		</FeedbackProvider>,
+	);
+	fireEvent.click(screen.getByRole("button", { name: "执行" }));
+	const dialog = await screen.findByRole("dialog");
+	expect(within(dialog).getByText("airlock iam sign --id chg_abc")).toBeTruthy();
+	fireEvent.change(within(dialog).getByRole("textbox", { name: "粘贴服务器输出的签名令牌" }), {
+		target: { value: "chg_abc.sig123" },
+	});
+	fireEvent.click(within(dialog).getByRole("button", { name: "提交签名" }));
+	await waitFor(() => expect(seen).toEqual([undefined, "chg_abc.sig123"]));
 });

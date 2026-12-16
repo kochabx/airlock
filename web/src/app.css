@@ -817,16 +817,21 @@ fieldset:not(.segmented) { border: 0; padding: 0; }
 .view-loading { min-height: 8rem; }
 
 .runtime-status { grid-template-columns: minmax(0, 1fr); min-width: 0; }
-.config-sync p { margin: 0 0 10px; overflow-wrap: anywhere; }
-.config-sync summary { cursor: pointer; }
-.config-sync details .table-card { margin-top: 10px; }
+.config-sync { padding: 12px 16px; border-left: 3px solid var(--warning); }
+.config-sync.failed { border-left-color: var(--danger); }
+.config-sync-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.config-sync-title { display: flex; align-items: center; gap: 10px; font-weight: 500; }
+.config-sync p { margin: 8px 0 0; overflow-wrap: anywhere; }
+.config-sync details { margin-top: 8px; }
+.config-sync summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.config-sync details .table-card { margin-top: 8px; }
 .config-sync td { white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 600px) {
   .config-sync th, .config-sync td { padding: 8px; white-space: normal; }
   .config-sync .table-card th:first-child, .config-sync .table-card td:first-child { padding-left: 8px; }
   .config-sync .table-card th:last-child, .config-sync .table-card td:last-child { padding-right: 8px; }
 }
-.config-sync-error { color: var(--danger); }
+.config-sync-error { color: var(--danger); font-size: 13px; }
 
 .role-editor {
 	display: grid;
