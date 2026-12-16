@@ -88,3 +88,29 @@ it("applies the read-only all-tools role example with one click", async () => {
 		}),
 	));
 });
+
+it("switches permission kind via the custom Select and updates access options", async () => {
+	const fetchMock = vi.fn().mockImplementation((url: string) => {
+		switch (url) {
+			case "/admin/roles":
+				return Promise.resolve(Response.json({ roles: [] }));
+			case "/admin/snapshot":
+				return Promise.resolve(Response.json({ upstreams: [] }));
+			case "/admin/roles/preview":
+				return Promise.resolve(Response.json(preview));
+			default:
+				throw new Error(url);
+		}
+	});
+	vi.stubGlobal("fetch", fetchMock);
+	render(<FeedbackProvider><Roles readOnly={false} /></FeedbackProvider>);
+	fireEvent.click(await screen.findByRole("button", { name: "新建角色" }));
+	fireEvent.click(screen.getByRole("button", { name: "添加授权条目" }));
+
+	expect(screen.getByRole("checkbox", { name: "destructive" })).toBeTruthy();
+	fireEvent.click(screen.getByRole("button", { name: "类型" }));
+	fireEvent.click(screen.getByRole("option", { name: "资源" }));
+
+	expect(screen.queryByRole("checkbox", { name: "destructive" })).toBeNull();
+	expect(screen.getByRole("checkbox", { name: "read" })).toBeTruthy();
+});

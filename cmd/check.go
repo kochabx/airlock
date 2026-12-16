@@ -12,10 +12,11 @@ func checkCommand(path *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "check", Short: "Check configuration, credentials, policy and dependencies before going live", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if *path == "" {
+			p := resolveConfigPath(*path)
+			if p == "" {
 				return fmt.Errorf("set AIRLOCK_CONFIG or --config")
 			}
-			report := app.Check(cmd.Context(), *path)
+			report := app.Check(cmd.Context(), p)
 			if err := report.Write(cmd.OutOrStdout(), asJSON); err != nil {
 				return err
 			}

@@ -389,7 +389,7 @@ function Console() {
 						</label>
 					)}
 					<div className="topbar-actions">
-						<UserMenu subject={me.subject} roles={[...(me.staffRoles ?? []), ...(me.roles ?? [])]} />
+						<UserMenu subject={me.subject} />
 					</div>
 				</header>
 				<main>

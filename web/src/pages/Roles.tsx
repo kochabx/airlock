@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ExamplePopover } from "../components/ExamplePopover.tsx";
 import { useFeedback } from "../components/feedback.tsx";
-import { Badge, Choices, EmptyRow, Modal, PageHead, RefreshButton, SkeletonRows } from "../components/ui.tsx";
+import { Badge, Choices, EmptyRow, Modal, PageHead, RefreshButton, Select, SkeletonRows } from "../components/ui.tsx";
 import { API, api, get, peek } from "../lib/api.ts";
 import { list } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
@@ -14,6 +14,7 @@ const kindLabels: Record<RolePermissionKind, string> = {
 	llm: "LLM 路由",
 	a2a: "A2A 代理",
 };
+const kindOptions = Object.entries(kindLabels).map(([value, label]) => ({ value, label }));
 const groups: Record<RoleMatchGroup, string> = {
 	tools: "工具",
 	resources: "资源",
@@ -240,12 +241,16 @@ function RoleEditor({ role, readOnly, upstreams, close, saved }: {
 						{!rows.length && <p className="dim">当前没有授权条目。</p>}
 						{rows.map((row) => (
 							<fieldset disabled={readOnly || busy} key={row.id} className="role-permission role-fields">
-								<div className="form-grid">
-									<label className="field">类型
-										<select value={row.kind} onChange={(e) => update(row.id, { kind: e.target.value as RolePermissionKind, access: [] })}>
-											{Object.entries(kindLabels).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
-										</select>
-									</label>
+								<div className="role-permission-row">
+									<div className="field">类型
+										<Select
+											label="类型"
+											value={row.kind}
+											options={kindOptions}
+											disabled={readOnly || busy}
+											onChange={(value) => update(row.id, { kind: value as RolePermissionKind, access: [] })}
+										/>
+									</div>
 									<div className="field">访问级别（留空不限）
 										<Choices label="访问级别" options={row.kind === "tool" || row.kind === "a2a" ? ["read", "write", "destructive"] : ["read"]}
 											selected={row.access ?? []} onChange={(access) => update(row.id, { access })} disabled={readOnly || busy} />

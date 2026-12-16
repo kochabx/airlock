@@ -13,13 +13,15 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const defaultConfigPath = "/etc/airlock/airlock.yaml"
+
 // NewRoot constructs the CLI. Running without a subcommand starts the
 // gateway, like `airlock serve`.
 func NewRoot(logger *slog.Logger) *cobra.Command {
 	var path string
 	var opts app.ServeOptions
 	runGateway := func(command *cobra.Command, _ []string) error {
-		return app.Serve(command.Context(), path, logger, opts)
+		return app.Serve(command.Context(), resolveConfigPath(path), logger, opts)
 	}
 	root := &cobra.Command{
 		Use:   "airlock",
@@ -63,9 +65,20 @@ Run without a command to start the gateway (same as "airlock serve").`,
 	return root
 }
 
+func resolveConfigPath(path string) string {
+	if path != "" {
+		return path
+	}
+	if _, err := os.Stat(defaultConfigPath); err == nil {
+		return defaultConfigPath
+	}
+	return ""
+}
+
 func loadConfig(path *string) (controlplane.Config, error) {
-	if *path == "" {
+	p := resolveConfigPath(*path)
+	if p == "" {
 		return controlplane.Config{}, fmt.Errorf("set AIRLOCK_CONFIG or --config")
 	}
-	return controlplane.Load(*path)
+	return controlplane.Load(p)
 }

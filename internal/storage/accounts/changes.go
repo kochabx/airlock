@@ -17,10 +17,10 @@ func (s *Store) CreateChange(ctx context.Context, intent iam.ChangeIntent) error
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	_, _ = s.db.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_iam_changes WHERE expires_unix < ?`), now.Add(-time.Hour).Unix())
+	_, _ = s.db.ExecContext(ctx, s.db.Rebind(`DELETE FROM airlock_iam_changes WHERE expires_unix < $1`), now.Add(-time.Hour).Unix())
 	_, err := s.db.ExecContext(ctx, s.db.Rebind(`
 		INSERT INTO airlock_iam_changes (id, action, target, actor, payload_hash, summary, expires_unix, consumed_unix, created_unix)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $8)
 	`), intent.ID, intent.Action, intent.Target, intent.Actor, intent.PayloadHash, intent.Summary, intent.ExpiresAt.UTC().Unix(), now.Unix())
 	return err
 }
@@ -31,7 +31,7 @@ func (s *Store) GetChange(ctx context.Context, id string) (iam.ChangeIntent, err
 	var expiresUnix, consumedUnix, createdUnix int64
 	err := s.db.QueryRowContext(ctx, s.db.Rebind(`
 		SELECT id, action, target, actor, payload_hash, summary, expires_unix, consumed_unix, created_unix
-		FROM airlock_iam_changes WHERE id = ?
+		FROM airlock_iam_changes WHERE id = $1
 	`), id).Scan(&out.ID, &out.Action, &out.Target, &out.Actor, &out.PayloadHash, &out.Summary, &expiresUnix, &consumedUnix, &createdUnix)
 	if errors.Is(err, sql.ErrNoRows) {
 		return iam.ChangeIntent{}, iam.ErrSignatureInvalid
@@ -52,8 +52,8 @@ func (s *Store) ConsumeChange(ctx context.Context, id string, now time.Time) (bo
 	nowUnix := now.UTC().Unix()
 	res, err := s.db.ExecContext(ctx, s.db.Rebind(`
 		UPDATE airlock_iam_changes
-		SET consumed_unix = ?
-		WHERE id = ? AND consumed_unix = 0 AND expires_unix >= ?
+		SET consumed_unix = $1
+		WHERE id = $2 AND consumed_unix = 0 AND expires_unix >= $3
 	`), nowUnix, id, nowUnix)
 	if err != nil {
 		return false, err

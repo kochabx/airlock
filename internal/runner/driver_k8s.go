@@ -31,7 +31,7 @@ const (
 	k8sUpstreamLabel   = "airlock.io/upstream"
 	k8sSpecHashAnnot   = "airlock.io/spec-hash"
 	k8sBridgeTokenKey  = "AIRLOCK_BRIDGE_TOKEN"
-	defaultBridgeImage = "ghcr.io/kochabx/airlock:0.2.0"
+	defaultBridgeImage = "ghcr.io/kochabx/airlock:latest"
 )
 
 type k8sDriver struct {

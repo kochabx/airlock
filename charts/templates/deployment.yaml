@@ -84,8 +84,9 @@ spec:
             - secretRef:
                 name: {{ include "airlock.keysSecret" . }}
             {{- end }}
-          {{- if or .Values.env .Values.postgresql.enabled .Values.redis.enabled .Values.runner.enabled }}
           env:
+            - name: AIRLOCK_CONFIG
+              value: "/etc/airlock/airlock.yaml"
             {{- if .Values.runner.enabled }}
             - name: AIRLOCK_RUNNER_ENDPOINT
               value: {{ printf "http://%s-runner.%s.svc.%s:8443" .Release.Name .Release.Namespace .Values.clusterDomain | quote }}
@@ -117,7 +118,6 @@ spec:
             {{- with .Values.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
-          {{- end }}
           # Ready once storage, policy and upstream discovery are up.
           startupProbe:
             httpGet:

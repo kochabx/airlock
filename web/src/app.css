@@ -639,6 +639,16 @@ td .actions button { height: 28px; padding: 0 10px; font-size: 12.5px; }
 .action-dialog::backdrop { background: rgb(15 23 42 / 40%); backdrop-filter: blur(3px); }
 .action-dialog h2 { margin: 0; overflow-wrap: anywhere; }
 .action-dialog p { margin: 10px 0 0; overflow-wrap: anywhere; white-space: pre-line; max-height: 50vh; overflow: auto; }
+.action-dialog.iam-sign-dialog { width: min(520px, calc(100% - 32px)); padding: 24px; }
+.iam-sign-form { display: grid; gap: 16px; }
+.iam-sign-summary { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); }
+.action-dialog .iam-sign-summary p { margin: 0; }
+.iam-sign-desc { font-family: var(--mono); font-size: 12.5px; line-height: 1.5; color: var(--text); word-break: break-word; }
+.iam-sign-expiry { font-size: 12px; color: var(--muted); }
+.iam-sign-cmd { display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--sunken); }
+.iam-sign-cmd code { flex: 1; min-width: 0; padding: 0; background: transparent; font-size: 12.5px; white-space: nowrap; overflow-x: auto; user-select: all; }
+.iam-sign-cmd button { flex-shrink: 0; }
+.iam-sign-form .card-foot { margin-top: 2px; }
 html:has(dialog:modal) { overflow: hidden; }
 .native-modal::backdrop { background: rgb(15 23 42 / 40%); backdrop-filter: blur(3px); }
 .native-modal:not([open]) { display: none; }
@@ -850,6 +860,16 @@ fieldset.role-permission {
 	border-block-start: 1px solid var(--border);
 	padding-block: 14px;
 }
+.role-permission-row {
+	display: grid;
+	grid-template-columns: minmax(140px, 180px) minmax(0, 1fr);
+	gap: 12px 16px;
+	align-items: start;
+}
+.role-permission-row .choices {
+	min-height: 36px;
+	align-items: center;
+}
 .role-preview {
 	border-inline-start: 1px solid var(--border);
 	padding-inline-start: 16px;
@@ -872,6 +892,9 @@ fieldset.role-permission {
 }
 @media (max-width: 690px) {
 	.role-editor {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.role-permission-row {
 		grid-template-columns: minmax(0, 1fr);
 	}
 	.role-preview {

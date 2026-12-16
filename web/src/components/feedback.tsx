@@ -480,7 +480,7 @@ function IAMSignDialog({
 	return (
 		<dialog
 			ref={ref}
-			className="action-dialog"
+			className="action-dialog iam-sign-dialog"
 			aria-labelledby="iam-sign-title"
 			onCancel={(e) => {
 				e.preventDefault();
@@ -488,6 +488,7 @@ function IAMSignDialog({
 			}}
 		>
 			<form
+				className="iam-sign-form"
 				noValidate
 				onSubmit={(e) => {
 					e.preventDefault();
@@ -496,11 +497,13 @@ function IAMSignDialog({
 				}}
 			>
 				<h2 id="iam-sign-title">需要服务器端 IAM 签名</h2>
-				<p>{challenge.summary || "该高危 IAM 变更需要服务器管理员签名确认。"}</p>
-				{expires && <p className="dim">有效期至：{expires}</p>}
+				<div className="iam-sign-summary">
+					<p className="iam-sign-desc">{challenge.summary || "该高危 IAM 变更需要服务器管理员签名确认。"}</p>
+					{expires && <p className="iam-sign-expiry">有效期至：{expires}</p>}
+				</div>
 				<div className="field">
-					<span>请在网关服务器执行以下命令：</span>
-					<div className="actions">
+					<span>请在网关服务器执行以下命令</span>
+					<div className="iam-sign-cmd">
 						<code className="mono">{challenge.command}</code>
 						<button
 							type="button"
