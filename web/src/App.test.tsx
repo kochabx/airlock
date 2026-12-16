@@ -91,6 +91,10 @@ describe("App RBAC", () => {
 		const managed = new Promise<Response>((resolve) => {
 			resolveManaged = resolve;
 		});
+		let resolveCapabilities!: (response: Response) => void;
+		const capabilities = new Promise<Response>((resolve) => {
+			resolveCapabilities = resolve;
+		});
 		const fetchMock = vi.fn().mockImplementation((url: string) => {
 			if (url === "/ui/auth/me") {
 				return Promise.resolve(
@@ -113,7 +117,7 @@ describe("App RBAC", () => {
 				);
 			}
 			if (url === "/admin/upstreams/capabilities") {
-				return Promise.resolve(jsonResponse({ enabled: true }));
+				return capabilities;
 			}
 			if (url === "/admin/upstreams") return managed;
 			if (url === "/admin/status") {
@@ -159,6 +163,7 @@ describe("App RBAC", () => {
 		expect(await screen.findByRole("button", { name: "编辑" })).toBeTruthy();
 		expect(screen.getByText("mongo")).toBeTruthy();
 		expect(screen.getByText("MONGO_CONNECTION")).toBeTruthy();
+		expect(fetchMock.mock.calls.some(([path]) => path === "/admin/upstreams/capabilities")).toBe(false);
 		expect(screen.getByRole("button", { name: "运行治理" })).toBeTruthy();
 		const exportBtn = screen.getByRole("button", { name: "导出 YAML" });
 		fireEvent.click(exportBtn);
@@ -167,6 +172,10 @@ describe("App RBAC", () => {
 		fireEvent.click(within(exportDialog).getByRole("button", { name: "关闭" }));
 
 		fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+		await waitFor(() => {
+			expect(fetchMock.mock.calls.some(([path]) => path === "/admin/upstreams/capabilities")).toBe(true);
+		});
+		resolveCapabilities(jsonResponse({ enabled: true }));
 		expect(await screen.findByDisplayValue("mongo")).toBeTruthy();
 	});
 });

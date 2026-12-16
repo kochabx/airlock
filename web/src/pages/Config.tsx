@@ -39,7 +39,7 @@ const UpstreamWizard = lazy(() =>
 interface ConfigView {
 	snapshot: Snapshot;
 	dynamic: DynamicUpstream[];
-	caps: UpstreamCapabilities | null;
+	managedEnabled: boolean;
 }
 
 export function Config() {
@@ -56,30 +56,44 @@ export function Config() {
 		initialData: () => {
 			const snapshot = peek<Snapshot>(API.snapshot);
 			if (!snapshot) return undefined;
-			if (!isAdmin) return { snapshot, caps: null, dynamic: [] };
-			const caps = peek<UpstreamCapabilities>(API.upstreamCapabilities);
-			if (!caps) return undefined;
-			if (!caps.enabled) return { snapshot, caps, dynamic: [] };
+			if (!isAdmin) return { snapshot, managedEnabled: false, dynamic: [] };
 			const managed = peek<{ upstreams?: DynamicUpstream[] }>(API.upstreams);
-			return managed ? { snapshot, caps, dynamic: managed.upstreams ?? [] } : undefined;
+			return managed ? { snapshot, managedEnabled: true, dynamic: managed.upstreams ?? [] } : undefined;
 		},
 		queryFn: async ({ signal }) => {
-			const [snapshot, caps] = await Promise.all([
+			const [snapshot, managed] = await Promise.all([
 				get<Snapshot>(API.snapshot, { signal }),
 				isAdmin
-					? get<UpstreamCapabilities>(API.upstreamCapabilities, { signal }).catch((error: unknown) => {
+					? get<{ upstreams?: DynamicUpstream[] }>(API.upstreams, { signal }).catch(async (error: unknown) => {
 						if (error instanceof ApiError && error.status === 404) return null;
+						if (error instanceof ApiError && error.status === 503) {
+							const caps = await get<UpstreamCapabilities>(API.upstreamCapabilities, { signal });
+							if (!caps.enabled) return null;
+						}
 						throw error;
 					})
 					: Promise.resolve(null),
 			]);
-			const managed = caps?.enabled
-				? await get<{ upstreams?: DynamicUpstream[] }>(API.upstreams, { signal })
-				: undefined;
-			return { snapshot, caps, dynamic: managed?.upstreams ?? [] };
+			return { snapshot, managedEnabled: managed !== null, dynamic: managed?.upstreams ?? [] };
 		},
 	});
-	const { snapshot, dynamic = [], caps = null } = view ?? {};
+	const { snapshot, dynamic = [], managedEnabled = false } = view ?? {};
+	const {
+		data: caps,
+		isError: capsError,
+		isFetching: capsLoading,
+		refetch: loadCaps,
+	} = useConsoleQuery({
+		queryKey: [...queryKeys.upstreams, "capabilities"],
+		queryFn: ({ signal }) => get<UpstreamCapabilities>(API.upstreamCapabilities, { signal }),
+		enabled: isAdmin && wizardOpen,
+	});
+	const wizardTitle = editing ? `编辑上游：${editing.name}` : "安装动态上游";
+	const wizardLoading = (
+		<Modal open title={wizardTitle} onClose={() => setWizardOpen(false)}>
+			<p role="status">正在加载表单…</p>
+		</Modal>
+	);
 
 	usePending("sync", () => void load());
 
@@ -133,7 +147,7 @@ export function Config() {
 		(s.upstreams ?? []).map((upstream) => [upstream.name, upstream]),
 	);
 	const managed = new Map(
-		(isAdmin && caps?.enabled ? dynamic : []).map((upstream) => [
+		(isAdmin && managedEnabled ? dynamic : []).map((upstream) => [
 			upstream.name,
 			upstream,
 		]),
@@ -158,7 +172,7 @@ export function Config() {
 			<div className="card table-card">
 				<div className="card-head">
 					<h2>上游</h2>
-					{isAdmin && caps?.enabled && (
+					{isAdmin && managedEnabled && (
 						<button
 							type="button"
 							className="small"
@@ -287,24 +301,21 @@ export function Config() {
 				</table>
 			</div>
 			{wizardOpen && (
-				<Suspense
-					fallback={
-						<Modal
+				<Suspense fallback={wizardLoading}>
+					{caps ? (
+						<UpstreamWizard
 							open
-							title={editing ? `编辑上游：${editing.name}` : "安装动态上游"}
+							caps={caps}
+							editing={editing}
 							onClose={() => setWizardOpen(false)}
-						>
-							<p role="status">正在加载表单…</p>
+							onSaved={() => void load()}
+						/>
+					) : capsError && !capsLoading ? (
+						<Modal open title={wizardTitle} onClose={() => setWizardOpen(false)}>
+							<p role="alert">无法读取上游安装能力。</p>
+							<RefreshButton onClick={() => void loadCaps()} label="重试" />
 						</Modal>
-					}
-				>
-					<UpstreamWizard
-						open
-						caps={caps}
-						editing={editing}
-						onClose={() => setWizardOpen(false)}
-						onSaved={() => void load()}
-					/>
+					) : wizardLoading}
 				</Suspense>
 			)}
 			<Modal

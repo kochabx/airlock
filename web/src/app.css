@@ -840,10 +840,20 @@ fieldset:not(.segmented) { border: 0; padding: 0; }
 }
 .config-sync-error { color: var(--danger); font-size: 13px; }
 
-.role-editor {
-	display: grid;
+.modal-body.role-editor {
 	grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-	gap: 20px;
+	grid-template-rows: minmax(0, 1fr);
+	align-content: stretch;
+	gap: 0;
+	min-height: 0;
+	overflow: hidden;
+	padding: 0;
+}
+.role-editor-fields, .role-preview {
+	min-height: 0;
+	overflow-y: auto;
+	scrollbar-gutter: stable;
+	padding: 18px 22px;
 }
 .role-fields {
 	display: grid;
@@ -869,7 +879,6 @@ fieldset.role-permission {
 }
 .role-preview {
 	border-inline-start: 1px solid var(--border);
-	padding-inline-start: 16px;
 	overflow-wrap: anywhere;
 }
 .role-preview summary {
@@ -883,13 +892,16 @@ fieldset.role-permission {
 .role-preview li + li {
 	margin-block-start: 8px;
 }
-.role-actions {
-	justify-content: flex-end;
-	margin-block-start: 18px;
-}
 @media (max-width: 690px) {
-	.role-editor {
+	.modal-body.role-editor {
 		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: auto auto;
+		align-content: start;
+		overflow-y: auto;
+	}
+	.role-editor-fields, .role-preview {
+		overflow: visible;
+		scrollbar-gutter: auto;
 	}
 	.role-permission-row {
 		grid-template-columns: minmax(0, 1fr);
@@ -897,6 +909,5 @@ fieldset.role-permission {
 	.role-preview {
 		border-inline-start: 0;
 		border-block-start: 1px solid var(--border);
-		padding-inline-start: 0;
 	}
 }

@@ -52,5 +52,5 @@ const preloaders: Record<string, () => Promise<unknown>> = {
 };
 
 export function preloadTab(tab: string) {
-	void preloaders[tab]?.();
+	void preloaders[tab]?.().catch(() => undefined);
 }

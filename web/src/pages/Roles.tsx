@@ -183,10 +183,10 @@ function RoleEditor({ role, readOnly, upstreams, close, saved }: {
 		await saved();
 	}));
 	return (
-		<Modal open title={readOnly ? `角色详情 · ${name}` : role ? `编辑角色 · ${name}` : "新建角色"} onClose={busy ? () => {} : close} wide>
-			<form onSubmit={(e) => { e.preventDefault(); if (!readOnly) void save(); }}>
-				<div className="role-editor">
-					<div>
+		<Modal open title={readOnly ? `角色详情 · ${name}` : role ? `编辑角色 · ${name}` : "新建角色"} onClose={busy ? () => {} : close} wide raw>
+			<form className="modal-form" onSubmit={(e) => { e.preventDefault(); if (!readOnly) void save(); }}>
+				<div className="modal-body role-editor">
+					<div className="role-editor-fields">
 						{!readOnly && (
 							<div className="card-head">
 								<h3>基本信息</h3>
@@ -279,7 +279,7 @@ function RoleEditor({ role, readOnly, upstreams, close, saved }: {
 							setRows((values) => [...values, { id, kind: "tool", upstreams: "", match: "", exclude: "" }]);
 						}}>添加授权条目</button>}
 					</div>
-					<aside className="role-preview" aria-live="polite">
+					<aside className="role-preview" aria-label={readOnly ? "当前授权" : "授权预览"} aria-live="polite" tabIndex={0}>
 						<h3>{readOnly ? "当前授权" : "授权预览"}</h3>
 						{!enabled ? <p>角色禁用时，所有能力均不授权。</p> : previewError ? (
 							<p className="callout warn">{previewError}</p>
@@ -296,7 +296,7 @@ function RoleEditor({ role, readOnly, upstreams, close, saved }: {
 						}) : <p className="dim">正在匹配能力…</p>}
 					</aside>
 				</div>
-				<div className="actions role-actions">
+				<div className="modal-foot">
 					<button type="button" className="secondary" disabled={busy} onClick={close}>{readOnly ? "关闭" : "取消"}</button>
 					{!readOnly && <button type="submit" disabled={busy}>保存</button>}
 				</div>

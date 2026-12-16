@@ -32,6 +32,7 @@ import {
 	Config,
 	Governance,
 	OAuthConsent,
+	preloadTab,
  Roles,
 	Status,
 	Users,
@@ -140,9 +141,9 @@ const navPrefetch: Partial<Record<Tab, string[]>> = {
 };
 
 function prefetchTab(tab: Tab, isAdmin: boolean) {
+	preloadTab(tab);
 	for (const path of navPrefetch[tab] ?? []) prefetch(path);
 	if (tab === "config" && isAdmin) {
-		prefetch(API.upstreamCapabilities);
 		prefetch(API.upstreams);
 	}
 }
@@ -150,6 +151,10 @@ function prefetchTab(tab: Tab, isAdmin: boolean) {
 export function App() {
 	const { state } = useSession();
 	const hash = useHash();
+	const requestedTab = useHashTab();
+	useEffect(() => {
+		if (state.status === "loading" && requestedTab) preloadTab(requestedTab);
+	}, [requestedTab, state.status]);
 	// Capture ?plan=<id> before anything else and drop it from the address.
 	useEffect(() => {
 		const linked = planFromSearch(window.location.search);
@@ -190,6 +195,8 @@ function Console() {
 			? "status"
 			: "registry";
 	const tab: Tab = hashTab && allowed(hashTab) ? hashTab : fallback;
+	const isAdmin = hasRole("admin");
+	useEffect(() => prefetchTab(tab, isAdmin), [tab, isAdmin]);
 	useEffect(() => {
 		if (hashTab !== tab) void navigateTo(`/${tab}`, { replace: true });
 	}, [hashTab, tab, navigateTo]);
