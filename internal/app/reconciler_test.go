@@ -213,3 +213,42 @@ func TestReconcilerSharedEpochAndRevision(t *testing.T) {
 		t.Fatal("role revision did not reach the other replica")
 	}
 }
+
+func TestReconcilerExportsRevisionConverges(t *testing.T) {
+	gw := newReconcilerTestGateway(t)
+	ctx := t.Context()
+
+	if _, err := gw.store.Exports.Put(ctx, brokercp.ExportRecord{
+		Kind:    brokercp.ExportKindRule,
+		ID:      "r1",
+		Enabled: true,
+		Spec:    []byte(`{"name":"r1","upstream":"missing","match":["*"],"access":"read"}`),
+	}, "admin", 0); err != nil {
+		t.Fatalf("Put export rule: %v", err)
+	}
+	gw.requestSync("exports", brokercp.PendingExports)
+	if err := gw.WaitSync(ctx); err != nil {
+		t.Fatalf("WaitSync: %v", err)
+	}
+
+	desired, err := gw.desiredRevisions(ctx)
+	if err != nil {
+		t.Fatalf("desiredRevisions: %v", err)
+	}
+	applied := revisionsOf(gw.rt())
+	if desired != applied {
+		t.Fatalf("revisions did not converge: desired=%+v applied=%+v", desired, applied)
+	}
+
+	var syncs atomic.Int32
+	origBuild := gw.Plane.Build
+	gw.Plane.Build = func(ctx context.Context) (*controlplane.Snapshot[*runtime], error) {
+		syncs.Add(1)
+		return origBuild(ctx)
+	}
+	gw.reconciler.TriggerRevisionCheck()
+	time.Sleep(250 * time.Millisecond)
+	if n := syncs.Load(); n != 0 {
+		t.Fatalf("expected 0 extra syncs after convergence, got %d", n)
+	}
+}

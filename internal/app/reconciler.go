@@ -15,8 +15,24 @@ var (
 	syncBackoff   = manage.SyncBackoff
 )
 
+func combineExportRevision(exportsRev, reviewRev string) string {
+	switch {
+	case exportsRev == "":
+		return reviewRev
+	case reviewRev == "":
+		return exportsRev
+	default:
+		return exportsRev + "/" + reviewRev
+	}
+}
+
 func revisionsOf(rt *runtime) brokercp.RevisionVector {
-	return brokercp.RevisionVector{Upstreams: rt.upstreamsRev, Exports: rt.exportsRev, Governance: rt.governanceRev, Roles: rt.rolesRev}
+	return brokercp.RevisionVector{
+		Upstreams:  rt.upstreamsRev,
+		Exports:    combineExportRevision(rt.exportsRev, rt.revision),
+		Governance: rt.governanceRev,
+		Roles:      rt.rolesRev,
+	}
 }
 
 func (gw *Gateway) initServices(cfg controlplane.Config) {
@@ -139,9 +155,13 @@ func (gw *Gateway) desiredRevisions(ctx context.Context) (brokercp.RevisionVecto
 		return rev, err
 	}
 	if gw.ToolReviews != nil {
-		rev.Exports, err = gw.ToolReviews.Revision(ctx)
+		reviewRev, err := gw.ToolReviews.Revision(ctx)
+		if err != nil {
+			return rev, err
+		}
+		rev.Exports = combineExportRevision(rev.Exports, reviewRev)
 	}
-	return rev, err
+	return rev, nil
 }
 
 func (gw *Gateway) requestSync(reason string, kinds ...brokercp.PendingKind) *manage.SyncAttempt {
