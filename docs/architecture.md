@@ -179,14 +179,14 @@ HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的�
 | 限流 | golang.org/x/time/rate | |
 | 可观测 | OpenTelemetry SDK + OTLP HTTP | 沿用组织已有 Collector |
 | 插件 Hook | grpc-go + Protobuf | 网关拉起进程，私有 Unix socket + 版本化 Describe 握手；未采用 HashiCorp go-plugin，需要远程重连或更完整协商时再评估 |
-| 控制台 | React 19 + TypeScript + Vite（npm，Node.js ≥ 24） | 只生成外部 JS/CSS（无内联代码，满足严格 CSP）；hash 路由；使用 Vitest 运行工具函数和组件测试 |
+| 控制台 | React 19 + TypeScript + Vite（npm，Node.js ≥ 26.15.0） | 只生成外部 JS/CSS（无内联代码，满足严格 CSP）；hash 路由；使用 Vitest 运行工具函数和组件测试 |
 | 标准库 | slog、`encoding/json/v2`、`crypto/hpke`、`crypto/mldsa`、`testing/synctest`、goroutineleak profile | |
 
 作业平台（如 AWX）不内置客户端，通过它自己的 MCP Server 接入，模板和 inventory 由下游固定。
 
 ## 验收门禁
 
-每次变更合并前必须通过（Go ≥ 1.27.4，Node.js ≥ 24，CI 同步执行，Actions 固定到 commit SHA）：
+每次变更合并前必须通过（Go ≥ 1.27.4，Node.js ≥ 26.15.0，CI 同步执行，Actions 固定到 commit SHA）：
 
 ```sh
 make fix-check   # go fix -diff ./... 无差异

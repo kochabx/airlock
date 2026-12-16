@@ -3,10 +3,21 @@ import assert from "node:assert/strict";
 import {
 	byNewest,
 	fmtSeconds,
+	label,
+	tone,
 	ttlChoices,
 	yamlScalar,
 	shortID,
 } from "./format.ts";
+
+test("role audit outcomes show the completed action", () => {
+	assert.equal(label("role.create"), "已创建");
+	assert.equal(label("role.update"), "已更新");
+	assert.equal(label("role.delete"), "已删除");
+	assert.equal(tone("role.create"), "success");
+	assert.equal(tone("role.update"), "info");
+	assert.equal(tone("role.delete"), "danger");
+});
 
 test("byNewest sorts newest first without mutating input", () => {
 	const input = [

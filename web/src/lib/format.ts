@@ -8,6 +8,19 @@ export type Tone =
 	| "violet"
 	| "neutral";
 
+const managementOutcomes: Readonly<
+	Record<string, { label: string; tone: Tone }>
+> = {
+	"role.create": { label: "已创建", tone: "success" },
+	"role.update": { label: "已更新", tone: "info" },
+	"role.delete": { label: "已删除", tone: "danger" },
+	"upstream.create": { label: "已安装", tone: "success" },
+	"upstream.update": { label: "已更新", tone: "info" },
+	"upstream.upgrade": { label: "已升级", tone: "info" },
+	"upstream.rollback": { label: "已回滚", tone: "warning" },
+	"upstream.delete": { label: "已删除", tone: "danger" },
+};
+
 const tones: Record<string, Tone> = {
 	planned: "warning",
 	approved: "info",
@@ -58,11 +71,6 @@ const tones: Record<string, Tone> = {
 	setup_token_rejected: "danger",
 	sso_rejected: "danger",
 	account_disabled: "danger",
-	"upstream.create": "success",
-	"upstream.update": "info",
-	"upstream.upgrade": "info",
-	"upstream.rollback": "warning",
-	"upstream.delete": "danger",
 };
 
 const labels: Record<string, string> = {
@@ -115,11 +123,6 @@ const labels: Record<string, string> = {
 	setup_token_rejected: "初始化令牌错误",
 	sso_rejected: "SSO 拒绝",
 	account_disabled: "账户已禁用",
-	"upstream.create": "已安装",
-	"upstream.update": "已更新",
-	"upstream.upgrade": "已升级",
-	"upstream.rollback": "已回滚",
-	"upstream.delete": "已删除",
 };
 
 export interface RoleMeta {
@@ -157,6 +160,7 @@ export const isIntent = (text: string | undefined) =>
 	/_intent$/.test(text || "");
 
 export function label(text: string): string {
+	if (managementOutcomes[text]) return managementOutcomes[text].label;
 	if (labels[text]) return labels[text];
 	if (/^grant_\w+_intent$/.test(text)) return "窗口审批";
 	if (isIntent(text)) return "操作意图";
@@ -164,7 +168,12 @@ export function label(text: string): string {
 }
 
 export function tone(text: string): Tone {
-	return tones[text.toLowerCase()] ?? (isIntent(text) ? "info" : "neutral");
+	const key = text.toLowerCase();
+	return (
+		managementOutcomes[key]?.tone ??
+		tones[key] ??
+		(isIntent(text) ? "info" : "neutral")
+	);
 }
 
 export function fmtTime(value: string | undefined | null): string {

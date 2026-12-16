@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useFeedback } from "../components/feedback.tsx";
 import {
 	Badge,
@@ -20,7 +20,9 @@ import {
 	shortID,
 	ttlChoices,
 } from "../lib/format.ts";
-import { useBusy, useLatest, usePending } from "../lib/hooks.ts";
+import { useBusy } from "../lib/hooks.ts";
+import { queryKeys } from "../lib/query.ts";
+import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
 import type { Grant, GrantOptions } from "../lib/types.ts";
 
 // JIT grants split into self-service (MyGrants in Account) and approver
@@ -35,14 +37,6 @@ const scope = (g: Grant) => [
 
 export function MyGrants() {
 	const { guard, notify } = useFeedback();
-	const [options, setOptions] = useState<GrantOptions | null>(() =>
-		peek<GrantOptions>(API.accessOptions),
-	);
-	const [mine, setMine] = useState<Grant[] | null>(() => {
-		const cached = peek<{ grants?: Grant[] }>(API.access);
-		return cached ? byNewest(cached.grants ?? [], (g) => g.created) : null;
-	});
-	const [loading, run] = useLatest();
 	const [submitting, submitRun] = useBusy();
 
 	const [environment, setEnvironment] = useState("");
@@ -54,32 +48,31 @@ export function MyGrants() {
 	);
 	const [scopeText, setScopeText] = useState<Record<string, string>>({});
 
-	const load = useCallback(
-		() =>
-			run((signal) =>
-				guard(async () => {
-					const [opts, data] = await Promise.all([
-						get<GrantOptions>(API.accessOptions, { signal }),
-						get<{ grants?: Grant[] }>(API.access, { signal }),
-					]);
-					setOptions(opts);
-					setMine(byNewest(data.grants ?? [], (g) => g.created));
-					setEnvironment((e) =>
-						opts.environments?.includes(e) ? e : (opts.environments?.[0] ?? ""),
-					);
-					const choices = ttlChoices(opts.maxTtlSeconds);
-					setTTL((t) =>
-						choices.includes(Number(t))
-							? t
-							: String(choices.includes(3600) ? 3600 : choices[0]),
-					);
-				}),
-			),
-		[run, guard],
-	);
+	const { data, isFetching: loading, isError, refetch: load } = useConsoleQuery({
+		queryKey: [...queryKeys.grants, "mine"],
+		initialData: () => {
+			const options = peek<GrantOptions>(API.accessOptions);
+			const mine = peek<{ grants?: Grant[] }>(API.access);
+			return options && mine ? { options, mine: mine.grants ?? [] } : undefined;
+		},
+		queryFn: async ({ signal }) => {
+			const [options, mine] = await Promise.all([
+				get<GrantOptions>(API.accessOptions, { signal }),
+				get<{ grants?: Grant[] }>(API.access, { signal }),
+			]);
+			return { options, mine: mine.grants ?? [] };
+		},
+	});
+	const options = data?.options;
+	const mine = data ? byNewest(data.mine, (g) => g.created) : null;
 	useEffect(() => {
-		void load();
-	}, [load]);
+		if (!options) return;
+		setEnvironment((e) =>
+			options.environments?.includes(e) ? e : (options.environments?.[0] ?? ""),
+		);
+		const choices = ttlChoices(options.maxTtlSeconds);
+		setTTL((t) => choices.includes(Number(t)) ? t : String(choices.includes(3600) ? 3600 : choices[0]));
+	}, [options]);
 
 	const scopeOpts = options?.scopes ?? {};
 	const scopeEntries = Object.entries(scopeOpts);
@@ -291,7 +284,8 @@ export function MyGrants() {
 								</td>
 							</tr>
 						))}
-						{mine === null && <SkeletonRows cols={8} rows={3} />}
+						{mine === null && !isError && <SkeletonRows cols={8} rows={3} />}
+						{mine === null && isError && <EmptyRow cols={8} text="加载失败，请刷新重试" />}
 						{mine !== null && !mine.length && (
 							<EmptyRow cols={8} text="还没有申请过窗口" />
 						)}
@@ -312,31 +306,16 @@ export function GrantReview({
 	embedded?: boolean;
 }) {
 	const { guard, notify, askTOTP } = useFeedback();
-	const [all, setAll] = useState<Grant[] | null>(() => {
-		const cached = peek<{ grants?: Grant[] }>(API.grants);
-		return cached ? byNewest(cached.grants ?? [], (g) => g.created) : null;
+	const { data, isFetching: loading, isError, refetch: load } = useConsoleQuery({
+		queryKey: [...queryKeys.grants, "review"],
+		initialData: () => peek<{ grants?: Grant[] }>(API.grants) ?? undefined,
+		queryFn: ({ signal }) => get<{ grants?: Grant[] }>(API.grants, { signal }),
 	});
-	const [loading, run] = useLatest();
-
-	const load = useCallback(
-		() =>
-			run((signal) =>
-				guard(async () => {
-					setAll(
-						byNewest(
-							(await get<{ grants?: Grant[] }>(API.grants, { signal })).grants ??
-								[],
-							(g) => g.created,
-						),
-					);
-				}),
-			),
-		[run, guard],
+	const all = useMemo(
+		() => data ? byNewest(data.grants ?? [], (g) => g.created) : null,
+		[data],
 	);
-	useEffect(() => {
-		void load();
-	}, [load]);
-	usePending("grants", () => void load());
+
 	useEffect(() => {
 		if (all) onPending?.(all);
 	}, [all, onPending]);
@@ -449,7 +428,8 @@ export function GrantReview({
 								</td>
 							</tr>
 						))}
-						{all === null && <SkeletonRows cols={9} rows={3} />}
+						{all === null && !isError && <SkeletonRows cols={9} rows={3} />}
+						{all === null && isError && <EmptyRow cols={9} text="加载失败，请刷新重试" />}
 						{all !== null && !all.length && (
 							<EmptyRow cols={9} text="暂无 JIT 窗口" />
 						)}

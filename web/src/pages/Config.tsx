@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
 import {
 	Badge,
@@ -10,8 +10,8 @@ import {
 	Tags,
 	Tooltip,
 } from "../components/ui.tsx";
-import { API, get, peek } from "../lib/api.ts";
-import { useBusy, usePending } from "../lib/hooks.ts";
+import { API, ApiError, get, peek } from "../lib/api.ts";
+import { usePending } from "../lib/hooks.ts";
 import { useSession } from "../lib/session.tsx";
 import type {
 	DynamicUpstream,
@@ -21,71 +21,67 @@ import type {
 } from "../lib/types.ts";
 import {
 	deleteUpstream,
-	getCapabilities,
 	listUpstreamHistory,
-	listUpstreams,
 	rollbackUpstream,
 	transportLabel,
-	upgradeUpstream,
 } from "../lib/upstreams.ts";
-import { Generator } from "./Generator.tsx";
-import { UpstreamWizard } from "./upstreams/UpstreamWizard.tsx";
+import { queryKeys } from "../lib/query.ts";
+import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
+const Generator = lazy(() =>
+	import("./Generator.tsx").then((module) => ({ default: module.Generator })),
+);
+const UpstreamWizard = lazy(() =>
+	import("./upstreams/UpstreamWizard.tsx").then((module) => ({
+		default: module.UpstreamWizard,
+	})),
+);
+
+interface ConfigView {
+	snapshot: Snapshot;
+	dynamic: DynamicUpstream[];
+	caps: UpstreamCapabilities | null;
+}
 
 export function Config() {
 	const { hasRole } = useSession();
 	const isAdmin = hasRole("admin");
 	const { guard, notify, confirm, askTOTP } = useFeedback();
-	const [snapshot, setSnapshot] = useState<Snapshot | null>(() =>
-		peek<Snapshot>(API.snapshot),
-	);
-	const [dynamic, setDynamic] = useState<DynamicUpstream[]>([]);
-	const [caps, setCaps] = useState<UpstreamCapabilities | null>(null);
 	const [wizardOpen, setWizardOpen] = useState(false);
 	const [generatorOpen, setGeneratorOpen] = useState(false);
 	const [editing, setEditing] = useState<DynamicUpstream | null>(null);
 	const [historyTarget, setHistoryTarget] = useState<string | null>(null);
 	const [history, setHistory] = useState<UpstreamHistoryEntry[]>([]);
-	const [busy, run] = useBusy();
-
-	const load = useCallback(
-		() =>
-			run(() =>
-				guard(async () => {
-					const [snap, c] = await Promise.all([
-						get<Snapshot>(API.snapshot),
-						isAdmin
-							? getCapabilities().catch(() => null)
-							: Promise.resolve(null),
-					]);
-					setSnapshot(snap);
-					if (isAdmin) {
-						setCaps(c);
-						if (c?.enabled) {
-							setDynamic(await listUpstreams());
-						}
-					}
-				}),
-			),
-		[run, guard, isAdmin],
-	);
-	useEffect(() => {
-		void load();
-	}, [load]);
+	const { data: view, isFetching: busy, isError, refetch: load } = useConsoleQuery<ConfigView>({
+		queryKey: [...queryKeys.upstreams, isAdmin],
+		initialData: () => {
+			const snapshot = peek<Snapshot>(API.snapshot);
+			if (!snapshot) return undefined;
+			if (!isAdmin) return { snapshot, caps: null, dynamic: [] };
+			const caps = peek<UpstreamCapabilities>(API.upstreamCapabilities);
+			if (!caps) return undefined;
+			if (!caps.enabled) return { snapshot, caps, dynamic: [] };
+			const managed = peek<{ upstreams?: DynamicUpstream[] }>(API.upstreams);
+			return managed ? { snapshot, caps, dynamic: managed.upstreams ?? [] } : undefined;
+		},
+		queryFn: async ({ signal }) => {
+			const [snapshot, caps] = await Promise.all([
+				get<Snapshot>(API.snapshot, { signal }),
+				isAdmin
+					? get<UpstreamCapabilities>(API.upstreamCapabilities, { signal }).catch((error: unknown) => {
+						if (error instanceof ApiError && error.status === 404) return null;
+						throw error;
+					})
+					: Promise.resolve(null),
+			]);
+			const managed = caps?.enabled
+				? await get<{ upstreams?: DynamicUpstream[] }>(API.upstreams, { signal })
+				: undefined;
+			return { snapshot, caps, dynamic: managed?.upstreams ?? [] };
+		},
+	});
+	const { snapshot, dynamic = [], caps = null } = view ?? {};
 
 	usePending("sync", () => void load());
-
-	const handleUpgrade = (u: DynamicUpstream) =>
-		void guard(async () => {
-			const saved = await askTOTP(
-				"升级镜像",
-				`后台将重新解析上游「${u.name}」当前标签的镜像摘要。请输入管理员 TOTP 验证码。`,
-				(code) => upgradeUpstream(u.name, undefined, code),
-				"升级",
-			);
-			if (!saved || saved === true) return;
-			notify(`已提交 ${u.name} 的镜像升级，后台同步中`);
-			await load();
-		});
 
 	const handleDelete = (u: DynamicUpstream) =>
 		void guard(async () => {
@@ -265,17 +261,6 @@ export function Config() {
 												>
 													历史
 												</button>
-												{u.upstream.transport === "stdio" &&
-													caps?.containerEnabled &&
-													!u.shadowed && (
-														<button
-															type="button"
-															className="ghost small"
-															onClick={() => handleUpgrade(u)}
-														>
-															升级镜像
-														</button>
-													)}
 												<button
 													type="button"
 													className="danger-outline small"
@@ -291,29 +276,48 @@ export function Config() {
 								</tr>
 							);
 						})}
-						{!upstreamNames.length && (busy || snapshot === null) && (
+						{!upstreamNames.length && !view && !isError && (
 							<SkeletonRows cols={8} rows={3} />
 						)}
-						{!upstreamNames.length && !busy && snapshot && (
+						{!view && isError && <EmptyRow cols={8} text="加载失败，请刷新重试" />}
+						{!upstreamNames.length && view && (
 							<EmptyRow cols={8} text="暂无上游" />
 						)}
 					</tbody>
 				</table>
 			</div>
-			<UpstreamWizard
-				open={wizardOpen}
-				caps={caps}
-				editing={editing}
-				onClose={() => setWizardOpen(false)}
-				onSaved={() => void load()}
-			/>
+			{wizardOpen && (
+				<Suspense
+					fallback={
+						<Modal
+							open
+							title={editing ? `编辑上游：${editing.name}` : "安装动态上游"}
+							onClose={() => setWizardOpen(false)}
+						>
+							<p role="status">正在加载表单…</p>
+						</Modal>
+					}
+				>
+					<UpstreamWizard
+						open
+						caps={caps}
+						editing={editing}
+						onClose={() => setWizardOpen(false)}
+						onSaved={() => void load()}
+					/>
+				</Suspense>
+			)}
 			<Modal
 				open={generatorOpen}
 				title="导出 YAML"
 				wide
 				onClose={() => setGeneratorOpen(false)}
 			>
-				<Generator />
+				{generatorOpen && (
+					<Suspense fallback={<p role="status">正在加载导出表单…</p>}>
+						<Generator />
+					</Suspense>
+				)}
 			</Modal>
 			<Modal
 				open={Boolean(historyTarget)}
@@ -388,6 +392,8 @@ export function Config() {
 						{snapshot && !s.plugins?.length && (
 							<EmptyRow cols={3} text="未安装插件" />
 						)}
+						{!view && !isError && <SkeletonRows cols={3} rows={1} />}
+						{!view && isError && <EmptyRow cols={3} text="加载失败，请刷新重试" />}
 					</tbody>
 				</table>
 			</div>

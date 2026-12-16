@@ -222,6 +222,7 @@ export function RefreshButton({
 			className={"secondary" + (busy ? " busy" : "")}
 			onClick={onClick}
 			disabled={busy}
+			aria-busy={busy}
 		>
 			{text}
 		</button>

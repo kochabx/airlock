@@ -1,8 +1,10 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { SegmentedSwitch } from "../components/SegmentedSwitch.tsx";
 import { useFeedback } from "../components/feedback.tsx";
 import { PageHead, RefreshButton } from "../components/ui.tsx";
 import { useBusy, useLatest } from "../lib/hooks.ts";
+import { queryKeys } from "../lib/query.ts";
 import {
 	deleteNamed,
 	deletePolicy,
@@ -110,6 +112,7 @@ function toNotifyPayload(targets: KeyedNotifyDTO[]): NotifyDTO[] {
 
 export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 	const { guard, notify, askTOTP } = useFeedback();
+	const queryClient = useQueryClient();
 	const [section, setSection] = useState<Section>("egress");
 	const [saving, submit] = useBusy();
 	const [busy, run] = useLatest();
@@ -154,15 +157,14 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 		}));
 
 	const load = useCallback(
-		() =>
+		(force = true) =>
 			guard(() =>
 				run(async (signal) => {
-					const [eg, lim, ntf, pols] = await Promise.all([
-						getEgress(),
-						getLimits(),
-						getNotify(),
-						listPolicies(),
-					]);
+					const [eg, lim, ntf, pols] = await queryClient.fetchQuery({
+						queryKey: [...queryKeys.governance, "settings"],
+						staleTime: force ? 0 : undefined,
+						queryFn: () => Promise.all([getEgress(), getLimits(), getNotify(), listPolicies()]),
+					});
 					if (signal.aborted) return;
 					setEgress(eg);
 					setAllowKeysText((eg.allowKeys ?? []).join(", "));
@@ -181,28 +183,32 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 					setPolicies(pols);
 				}),
 			),
-		[run, guard],
+		[run, guard, queryClient],
 	);
 	const [loadingExtensions, runExtensions] = useLatest();
 	const loadExtensions = useCallback(
-		(kind: ExtensionKind) =>
+		(kind: ExtensionKind, force = true) =>
 			guard(() =>
 				runExtensions(async (signal) => {
-					const items = await listNamed(kind);
+					const items = await queryClient.fetchQuery({
+						queryKey: [...queryKeys.governance, kind],
+						staleTime: force ? 0 : undefined,
+						queryFn: () => listNamed(kind),
+					});
 					if (!signal.aborted)
 						setExtensions((cur) => ({ ...cur, [kind]: items }));
 				}),
 			),
-		[guard, runExtensions],
+		[guard, runExtensions, queryClient],
 	);
 
 	useEffect(() => {
-		void load();
+		void load(false);
 	}, [load]);
 
 	const activeExtension = section === "extensions" ? extKind : null;
 	useEffect(() => {
-		if (activeExtension) void loadExtensions(activeExtension);
+		if (activeExtension) void loadExtensions(activeExtension, false);
 	}, [activeExtension, loadExtensions]);
 
 	const saveEgress = () =>

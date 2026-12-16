@@ -1,3 +1,5 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createQueryClient } from "../lib/query.ts";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -80,13 +82,15 @@ describe("Users", () => {
 		vi.stubGlobal("fetch", fetchMock);
 
 		render(
+			<QueryClientProvider client={createQueryClient()}>
 			<SessionProvider>
 				<ActiveGate>
 					<FeedbackProvider>
 						<Users />
 					</FeedbackProvider>
 				</ActiveGate>
-			</SessionProvider>,
+			</SessionProvider>
+			</QueryClientProvider>,
 		);
 
 		await waitFor(() => {

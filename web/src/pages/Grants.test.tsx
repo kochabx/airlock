@@ -1,3 +1,5 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createQueryClient } from "../lib/query.ts";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FeedbackProvider } from "../components/feedback.tsx";
@@ -55,11 +57,11 @@ describe("GrantReview", () => {
 		vi.stubGlobal("fetch", fetchMock);
 
 		render(
-			<SessionProvider>
+			<QueryClientProvider client={createQueryClient()}><SessionProvider>
 				<FeedbackProvider>
 					<GrantReview />
 				</FeedbackProvider>
-			</SessionProvider>,
+			</SessionProvider></QueryClientProvider>,
 		);
 
 		await screen.findByRole("button", { name: "刷新" });

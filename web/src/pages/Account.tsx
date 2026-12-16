@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
 import { TokenTable, ttlDayOptions } from "../components/Tokens.tsx";
 import {
@@ -13,6 +13,8 @@ import {
 import { API, ApiError, get, peek, post } from "../lib/api.ts";
 import { byNewest, fmtTime } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
+import { queryKeys } from "../lib/query.ts";
+import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
 import type { OAuthSession } from "../lib/oauth.ts";
 import type { Account as AccountInfo, APIToken } from "../lib/types.ts";
 import { MyGrants } from "./Grants.tsx";
@@ -20,17 +22,6 @@ import { MyGrants } from "./Grants.tsx";
 // My account: profile, password change and personal API tokens.
 export function Account() {
 	const { guard, notify, copy, fail } = useFeedback();
-	const [account, setAccount] = useState<AccountInfo | null>(() =>
-		peek<AccountInfo>(API.account),
-	);
-	const [tokens, setTokens] = useState<APIToken[] | null>(
-		() => peek<{ tokens?: APIToken[] }>(API.accountTokens)?.tokens ?? null,
-	);
-	// null: the gateway runs no built-in OAuth server.
-	const [sessions, setSessions] = useState<OAuthSession[] | null>(() => {
-		const cached = peek<{ sessions?: OAuthSession[] }>(API.accountOAuth);
-		return cached ? byNewest(cached.sessions ?? [], (s) => s.created) : null;
-	});
 	const [secret, setSecret] = useState("");
 	const [name, setName] = useState("");
 	const [ttl, setTTL] = useState("90");
@@ -40,33 +31,31 @@ export function Account() {
 	const [issuing, runIssue] = useBusy();
 	const [changing, runChange] = useBusy();
 
-	const load = useCallback(
-		() =>
-			guard(async () => {
-				const [a, t] = await Promise.all([
-					get<AccountInfo>(API.account),
-					get<{ tokens?: APIToken[] }>(API.accountTokens),
-				]);
-				setAccount(a);
-				setTokens(t.tokens ?? []);
-				try {
-					setSessions(
-						byNewest(
-							(await get<{ sessions?: OAuthSession[] }>(API.accountOAuth))
-								.sessions ?? [],
-							(s) => s.created,
-						),
-					);
-				} catch (err) {
-					if (!(err instanceof ApiError && err.status === 404)) throw err;
-					setSessions(null);
-				}
-			}),
-		[guard],
-	);
-	useEffect(() => {
-		void load();
-	}, [load]);
+	const { data, refetch: load } = useConsoleQuery({
+		queryKey: queryKeys.account,
+		initialData: () => {
+			const account = peek<AccountInfo>(API.account);
+			const tokens = peek<{ tokens?: APIToken[] }>(API.accountTokens);
+			const sessions = peek<{ sessions?: OAuthSession[] }>(API.accountOAuth);
+			return account && tokens && sessions
+				? { account, tokens: tokens.tokens ?? [], sessions: sessions.sessions ?? [] }
+				: undefined;
+		},
+		queryFn: async ({ signal }) => {
+			const [account, tokens, sessions] = await Promise.all([
+				get<AccountInfo>(API.account, { signal }),
+				get<{ tokens?: APIToken[] }>(API.accountTokens, { signal }),
+				get<{ sessions?: OAuthSession[] }>(API.accountOAuth, { signal }).catch((error: unknown) => {
+					if (error instanceof ApiError && error.status === 404) return null;
+					throw error;
+				}),
+			]);
+			return { account, tokens: tokens.tokens ?? [], sessions: sessions ? sessions.sessions ?? [] : null };
+		},
+	});
+	const account = data?.account ?? null;
+	const tokens = data?.tokens ?? null;
+	const sessions = data?.sessions ? byNewest(data.sessions, (s) => s.created) : null;
 
 	const issue = () =>
 		runIssue(() =>

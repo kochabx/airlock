@@ -1,3 +1,5 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createQueryClient } from "../lib/query.ts";
 import {
 	cleanup,
 	fireEvent,
@@ -35,9 +37,11 @@ function openGovernance(readOnly = false) {
 	});
 	vi.stubGlobal("fetch", fetchMock);
 	render(
+		<QueryClientProvider client={createQueryClient()}>
 		<FeedbackProvider>
 			<Governance readOnly={readOnly} />
-		</FeedbackProvider>,
+		</FeedbackProvider>
+		</QueryClientProvider>,
 	);
 	return fetchMock;
 }

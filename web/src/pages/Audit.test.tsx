@@ -1,3 +1,5 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createQueryClient } from "../lib/query.ts";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FeedbackProvider } from "../components/feedback.tsx";
@@ -23,6 +25,10 @@ describe("Audit", () => {
 	});
 
 	it("auto-loads events on mount and filters on submit", async () => {
+		let releaseSearch!: () => void;
+		const searchPending = new Promise<void>((resolve) => {
+			releaseSearch = resolve;
+		});
 		const fetchMock = vi.fn().mockImplementation((url: string) => {
 			if (url === "/ui/auth/me") {
 				return Promise.resolve(
@@ -36,8 +42,11 @@ describe("Audit", () => {
 				);
 			}
 			if (url.startsWith("/admin/audit?")) {
+				if (url.includes("tool=failing")) {
+					return Promise.resolve(jsonResponse({ error: "unavailable" }, 503));
+				}
 				if (url.includes("tool=sql.exec")) {
-					return Promise.resolve(
+					return searchPending.then(() =>
 						jsonResponse({
 							events: [
 								{
@@ -72,11 +81,13 @@ describe("Audit", () => {
 		vi.stubGlobal("fetch", fetchMock);
 
 		render(
+			<QueryClientProvider client={createQueryClient()}>
 			<SessionProvider>
 				<FeedbackProvider>
 					<Audit />
 				</FeedbackProvider>
-			</SessionProvider>,
+			</SessionProvider>
+			</QueryClientProvider>,
 		);
 
 		await waitFor(() => {
@@ -86,9 +97,17 @@ describe("Audit", () => {
 		const toolInput = screen.getByPlaceholderText("k8s.pods_list");
 		fireEvent.change(toolInput, { target: { value: "sql.exec" } });
 		fireEvent.click(screen.getByRole("button", { name: "检索" }));
+		expect(screen.getByRole("button", { name: "检索" }).getAttribute("aria-busy")).toBe("true");
+		expect(screen.getByText("k8s.list")).toBeTruthy();
+		releaseSearch();
 
 		await waitFor(() => {
 			expect(screen.getByText("sql.exec")).toBeTruthy();
 		});
+
+		fireEvent.change(toolInput, { target: { value: "failing" } });
+		fireEvent.click(screen.getByRole("button", { name: "检索" }));
+		expect(await screen.findByText("检索失败，仍显示上次结果。")).toBeTruthy();
+		expect(screen.getByText("sql.exec")).toBeTruthy();
 	});
 });

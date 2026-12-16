@@ -1,5 +1,5 @@
 import { SegmentedSwitch } from "../components/SegmentedSwitch.tsx";
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
 import { TokenTable } from "../components/Tokens.tsx";
 import {
@@ -13,7 +13,8 @@ import {
 	Tooltip,
 } from "../components/ui.tsx";
 import { API, api, get, peek, post } from "../lib/api.ts";
-import { useLatest } from "../lib/hooks.ts";
+import { queryKeys } from "../lib/query.ts";
+import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
 import { useMe } from "../lib/session.tsx";
 import type { APIToken, User, UserOptions } from "../lib/types.ts";
 import { ServiceTokenEditor } from "./users/ServiceTokenEditor.tsx";
@@ -26,35 +27,29 @@ import type { Editing, Kind } from "./users/types.ts";
 export function Users() {
 	const me = useMe();
 	const { guard, notify, confirm, askTOTP, withIAMSign, copy } = useFeedback();
-	const [users, setUsers] = useState<User[] | null>(
-		() => peek<{ users?: User[] }>(API.users)?.users ?? null,
-	);
-	const [tokens, setTokens] = useState<APIToken[] | null>(
-		() => peek<{ tokens?: APIToken[] }>(API.tokens)?.tokens ?? null,
-	);
 	const [kind, setKind] = useState<Kind>("user");
 	const [editing, setEditing] = useState<Editing | null>(null);
 	const [tempPassword, setTempPassword] = useState("");
 	const [tokenOwner, setTokenOwner] = useState("");
-	const [busy, run] = useLatest();
-
-	const load = useCallback(
-		() =>
-			run((signal) =>
-				guard(async () => {
-					const [u, t] = await Promise.all([
-						get<{ users?: User[] }>(API.users, { signal }),
-						get<{ tokens?: APIToken[] }>(API.tokens, { signal }),
-					]);
-					setUsers(u.users ?? []);
-					setTokens(t.tokens ?? []);
-				}),
-			),
-		[run, guard],
-	);
-	useEffect(() => {
-		void load();
-	}, [load]);
+	const { data, isFetching: busy, isError, refetch: load } = useConsoleQuery({
+		queryKey: queryKeys.users,
+		initialData: () => {
+			const users = peek<{ users?: User[] }>(API.users);
+			const tokens = peek<{ tokens?: APIToken[] }>(API.tokens);
+			return users && tokens
+				? { users: users.users ?? [], tokens: tokens.tokens ?? [] }
+				: undefined;
+		},
+		queryFn: async ({ signal }) => {
+			const [users, tokens] = await Promise.all([
+				get<{ users?: User[] }>(API.users, { signal }),
+				get<{ tokens?: APIToken[] }>(API.tokens, { signal }),
+			]);
+			return { users: users.users ?? [], tokens: tokens.tokens ?? [] };
+		},
+	});
+	const users = data?.users ?? null;
+	const tokens = data?.tokens ?? null;
 
 	const edit = (user: User | null, k: Kind = user?.kind ?? "user") =>
 		guard(async () => {
@@ -296,7 +291,8 @@ export function Users() {
 								</tr>
 							);
 						})}
-						{users === null && <SkeletonRows cols={7} rows={3} />}
+						{isError && !users && <EmptyRow cols={7} text="加载失败，请刷新重试" />}
+						{users === null && !isError && <SkeletonRows cols={7} rows={3} />}
 						{users !== null && !shown.length && (
 							<EmptyRow
 								cols={7}

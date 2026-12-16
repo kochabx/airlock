@@ -26,4 +26,7 @@ export const queryKeys = {
 	status: ["status"] as const,
 	roles: ["roles"] as const,
 	users: ["users"] as const,
+	account: ["account"] as const,
+	audit: ["audit"] as const,
+	registry: ["registry"] as const,
 };

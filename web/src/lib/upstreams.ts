@@ -169,7 +169,7 @@ export function buildUpstreamConfig(d: UpstreamDraft): UpstreamConfig {
 }
 
 export const getCapabilities = () =>
-	get<UpstreamCapabilities>(`${API.upstreams}/capabilities`);
+	get<UpstreamCapabilities>(API.upstreamCapabilities);
 export const listUpstreams = () =>
 	get<{ upstreams: DynamicUpstream[] }>(API.upstreams).then(
 		(r) => r.upstreams ?? [],
@@ -209,12 +209,6 @@ export const deleteUpstream = (name: string, totp?: string) =>
 export const probeUpstream = (name: string) =>
 	post<UpstreamProbeResult>(
 		`${API.upstreams}/${encodeURIComponent(name)}/probe`,
-	);
-export const upgradeUpstream = (name: string, image?: string, totp?: string) =>
-	post<DynamicUpstream>(
-		`${API.upstreams}/${encodeURIComponent(name)}/upgrade`,
-		image ? { image } : {},
-		{ totp },
 	);
 export const listUpstreamHistory = (name: string) =>
 	get<{ history: UpstreamHistoryEntry[] }>(

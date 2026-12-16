@@ -1,3 +1,5 @@
+import { queryClient, queryKeys } from "./query.ts";
+
 // Shared API endpoints used across prefetch, cache invalidation and pages.
 const approvalsPath = "/approvals";
 export const approvalsLimit = 200;
@@ -16,6 +18,7 @@ export const API = {
 	account: "/account",
 	accountOAuth: "/account/oauth",
 	upstreams: "/admin/upstreams",
+	upstreamCapabilities: "/admin/upstreams/capabilities",
 	oauthConsent: "/oauth/consent",
 	status: "/admin/status",
 	statusStream: "/admin/status/stream",
@@ -169,6 +172,7 @@ export function peek<T>(path: string): T | null {
 // the next user never sees the previous one's data.
 export function clearCache() {
 	generation++;
+	queryClient.clear();
 	cache.clear();
 	inflight.clear();
 }
@@ -185,6 +189,31 @@ export function invalidate(prefix: string) {
 // Invalidate the resource changed by a successful write and any derived views.
 function invalidateWrite(path: string) {
 	if (path === API.roles + "/preview") return;
+	const changed = path.split(/[?#]/, 1)[0];
+	const affected = [
+		[API.approvals, queryKeys.approvals],
+		[API.exports, queryKeys.exports],
+		[API.exports, queryKeys.registry],
+		[API.upstreams, queryKeys.upstreams],
+		[API.upstreams, queryKeys.registry],
+		[API.roles, queryKeys.roles],
+		[API.roles, queryKeys.registry],
+		[API.users, queryKeys.users],
+		[API.users, queryKeys.roles],
+		[API.tokens, queryKeys.users],
+		[API.account, queryKeys.account],
+		[API.grants, queryKeys.grants],
+		[API.access, queryKeys.grants],
+		["/admin/governance", queryKeys.governance],
+	] as const;
+	for (const [prefix, queryKey] of affected) {
+		if (changed === prefix || changed.startsWith(prefix + "/")) {
+			void queryClient.invalidateQueries({ queryKey, refetchType: "none" });
+		}
+	}
+	if (!changed.startsWith("/ui/auth/")) {
+		void queryClient.invalidateQueries({ queryKey: queryKeys.audit, refetchType: "none" });
+	}
  if (path === API.roles || path.startsWith(API.roles + "/")) {
  invalidate(API.userOptions);
  invalidate(API.registry);
@@ -238,6 +267,7 @@ export async function api<T = unknown>(
 	body?: unknown,
 	opts: RequestOptions = {},
 ): Promise<T> {
+	const sessionGeneration = generation;
 	const headers: Record<string, string> = {};
 	if (opts.totp) headers["X-Airlock-TOTP"] = opts.totp;
 	if (opts.iamSignature) headers["X-Airlock-IAM-Signature"] = opts.iamSignature;
@@ -253,7 +283,7 @@ export async function api<T = unknown>(
 		init.body = JSON.stringify(body);
 	}
 	const res = await fetch(path, init);
-	if (res.ok && method !== "GET") invalidateWrite(path);
+	if (res.ok && method !== "GET" && sessionGeneration === generation) invalidateWrite(path);
 	if (res.status === 204) return null as T;
 	const text = await res.text();
 	let data: unknown = null;
@@ -264,7 +294,11 @@ export async function api<T = unknown>(
 	}
 	if (!res.ok) {
 		const problem = (data ?? null) as Problem | null;
-		if (res.status === 401 && !path.startsWith("/ui/auth/")) {
+		if (
+			res.status === 401 &&
+			sessionGeneration === generation &&
+			!path.startsWith("/ui/auth/")
+		) {
 			clearCache();
 			onUnauthorized?.();
 		}
@@ -286,7 +320,9 @@ export function get<T>(path: string, opts: RequestOptions = {}): Promise<T> {
 	if (!req) {
 		const started = generation;
 		const shared = api<T>("GET", path).then((data) => {
-			if (started === generation) remember(path, data);
+			if (started === generation && inflight.get(path) === shared) {
+				remember(path, data);
+			}
 			return data;
 		});
 		req = shared;

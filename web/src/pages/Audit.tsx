@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { keepPreviousData, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
 import { Badge, EmptyRow, PageHead, Select, SkeletonRows, Tags, Tooltip } from "../components/ui.tsx";
 import { API, get, peek } from "../lib/api.ts";
+import { queryKeys } from "../lib/query.ts";
 import { byNewest, fmtTime, isIntent, label } from "../lib/format.ts";
-import { useLatest } from "../lib/hooks.ts";
+import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
 import type { AuditEvent } from "../lib/types.ts";
 
 // Audit search, newest first.
@@ -68,54 +70,44 @@ export function Audit() {
 	const [windowMin, setWindowMin] = useState("");
 	const [limit, setLimit] = useState("50");
 	const [hidePre, setHidePre] = useState(true);
-	// Previous results come from the session-scoped API cache only, never a
-	// module variable that would outlive a sign-out and show the next user
-	// someone else's audit trail.
-	const [events, setEvents] = useState<AuditEvent[] | null>(() => {
-		const prefetched = peek<{ events?: AuditEvent[] }>(API.auditRecent);
-		return prefetched ? byNewest(prefetched.events ?? [], (e) => e.time) : null;
+	const [path, setPath] = useState<string>(API.auditRecent);
+	const queryClient = useQueryClient();
+	const [selectedKey, setSelectedKey] = useState<string | null>(null);
+	const [lastSuccessfulPath, setLastSuccessfulPath] = useState<string | null>(null);
+	const { data, isFetching: busy, isError, isPlaceholderData, refetch } = useConsoleQuery({
+		queryKey: [...queryKeys.audit, path],
+		queryFn: ({ signal }) => get<{ events?: AuditEvent[] }>(path, { signal }),
+		initialData: () => peek<{ events?: AuditEvent[] }>(path) ?? undefined,
+		placeholderData: keepPreviousData,
 	});
-	const [selected, setSelected] = useState<AuditEvent | null>(null);
-	const [busy, run] = useLatest();
-
-	const search = useCallback(
-		(override?: Partial<Record<Field, string>>, overrideWindow?: string) =>
-			run((signal) =>
-				guard(async () => {
-					const q = { ...query, ...override };
-					const win = overrideWindow ?? windowMin;
-					const params = new URLSearchParams();
-					for (const [k, v] of Object.entries(q))
-						if (v.trim()) params.set(k, v.trim());
-					if (win)
-						params.set(
-							"since",
-							new Date(Date.now() - Number(win) * 60_000).toISOString(),
-						);
-					if (limit.trim()) {
-						const n = Number(limit.trim());
-						if (!Number.isInteger(n) || n < 1 || n > 500)
-							throw new Error("条数需为 1 到 500 之间的整数");
-						params.set("limit", String(n));
-					}
-					const data = await get<{ events?: AuditEvent[] }>(
-						"/admin/audit?" + params.toString(),
-						{ signal },
-					);
-					setEvents(byNewest(data.events ?? [], (e) => e.time));
-					setSelected(null);
-				}),
-			),
-		[run, guard, query, windowMin, limit],
-	);
-
-	// Auto-load recent events once on mount.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: run once on mount
 	useEffect(() => {
-		void search();
-	}, []);
+		if (data && !isPlaceholderData && !isError) setLastSuccessfulPath(path);
+	}, [data, isError, isPlaceholderData, path]);
+	const previous = isError && lastSuccessfulPath
+		? queryClient.getQueryData<{ events?: AuditEvent[] }>([...queryKeys.audit, lastSuccessfulPath])
+		: undefined;
+	const visibleData = data ?? previous;
+	const search = (override?: Partial<Record<Field, string>>, overrideWindow?: string) =>
+		guard(async () => {
+			const q = { ...query, ...override };
+			const win = overrideWindow ?? windowMin;
+			const params = new URLSearchParams();
+			for (const [key, value] of Object.entries(q)) {
+				if (value.trim()) params.set(key, value.trim());
+			}
+			if (win) params.set("since", new Date(Date.now() - Number(win) * 60_000).toISOString());
+			if (limit.trim()) {
+				const n = Number(limit.trim());
+				if (!Number.isInteger(n) || n < 1 || n > 500)
+					throw new Error("条数需为 1 到 500 之间的整数");
+				params.set("limit", String(n));
+			}
+			const next = params.size ? "/admin/audit?" + params : "/admin/audit";
+			if (path === next) await refetch();
+			else setPath(next);
+		});
 
-	const shown = (events ?? []).filter(
+	const shown = byNewest(visibleData?.events ?? [], (e) => e.time).filter(
 		(e) => !hidePre || !isPreRecord(e.result),
 	);
 	const rowKeys = new Map<AuditEvent, string>();
@@ -126,8 +118,9 @@ export function Audit() {
 		seenKeys.set(base, n);
 		rowKeys.set(e, `${base}#${n}`);
 	}
+	const selected = shown.find((event) => rowKeys.get(event) === selectedKey);
 	return (
-		<section className="tab">
+		<section className="tab audit-tab">
 			<PageHead title="审计检索" />
 			<form
 				className="card filters"
@@ -180,12 +173,13 @@ export function Audit() {
 						<span>隐藏事前记录</span>
 					</label>
 				</Tooltip>
-				<button type="submit" disabled={busy}>
-					{busy ? "检索中…" : "检索"}
+				<button type="submit" disabled={busy} aria-busy={busy}>
+					检索
 				</button>
 			</form>
+			{isError && visibleData && <p role="status" className="dim">检索失败，仍显示上次结果。</p>}
 			<div className="card table-card">
-				<table>
+				<table aria-busy={busy}>
 					<thead>
 						<tr>
 							<th>时间</th>
@@ -204,14 +198,14 @@ export function Audit() {
 								key={rowKeys.get(e)}
 								className={"clickable" + (selected === e ? " selected" : "")}
 								tabIndex={0}
-								onClick={() => setSelected(e)}
+								onClick={() => setSelectedKey(rowKeys.get(e) ?? null)}
 								onKeyDown={(event) => {
 									if (
 										event.target === event.currentTarget &&
 										(event.key === "Enter" || event.key === " ")
 									) {
 										event.preventDefault();
-										setSelected(e);
+										setSelectedKey(rowKeys.get(e) ?? null);
 									}
 								}}
 								onDoubleClick={() => {
@@ -264,14 +258,15 @@ export function Audit() {
 								</td>
 							</tr>
 						))}
-						{events === null && busy && <SkeletonRows cols={8} rows={5} />}
-						{events !== null && !shown.length && (
+						{!visibleData && !isError && <SkeletonRows cols={8} rows={5} />}
+						{!visibleData && isError && <EmptyRow cols={8} text="检索失败，请重试" />}
+						{visibleData && !shown.length && (
 							<EmptyRow cols={8} text="没有匹配的事件" />
 						)}
 					</tbody>
 				</table>
 			</div>
-			{selected && <AuditDetail event={selected} onClose={() => setSelected(null)} onCopy={(text) => void copy(text)} />}
+			{selected && <AuditDetail event={selected} onClose={() => setSelectedKey(null)} onCopy={(text) => void copy(text)} />}
 		</section>
 	);
 }

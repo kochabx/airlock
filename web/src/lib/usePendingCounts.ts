@@ -1,7 +1,8 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { API, approvalsLimit, get } from "./api.ts";
 import { emitPending, type PendingKind } from "./pending.ts";
-import { queryClient, queryKeys } from "./query.ts";
+import { queryKeys } from "./query.ts";
 import type { Grant, Plan, ToolReview } from "./types.ts";
 
 // usePendingCounts keeps the sidebar badges: plans waiting for approval,
@@ -18,6 +19,7 @@ export function usePendingCounts(
 	grantsAllowed: boolean,
 	syncAllowed: boolean,
 ) {
+	const queryClient = useQueryClient();
 	const [plans, setPlanCount] = useState(0);
 	const [exports, setExports] = useState(0);
 	// Pending JIT requests lapse at their deadline without any write, so keep
@@ -49,7 +51,7 @@ export function usePendingCounts(
 				void queryClient.invalidateQueries({ queryKey: queryKeys.status });
 			}
 		},
-		[plansAllowed, exportsAllowed, grantsAllowed],
+		[plansAllowed, exportsAllowed, grantsAllowed, queryClient],
 	);
 	// refetchAll refreshes the badges; lists too when changes may have been
 	// missed (a reconnect, the tab returning), not on the first connect,

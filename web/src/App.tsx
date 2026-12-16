@@ -129,7 +129,7 @@ const navGroups: {
 ];
 
 const navPrefetch: Partial<Record<Tab, string[]>> = {
-	approvals: ["/approvals?limit=200"],
+	approvals: [API.recentApprovals],
 	status: [API.status],
 	audit: [API.auditRecent],
 	config: [API.snapshot],
@@ -139,8 +139,12 @@ const navPrefetch: Partial<Record<Tab, string[]>> = {
  users: [API.users, API.tokens],
 };
 
-function prefetchTab(tab: Tab) {
+function prefetchTab(tab: Tab, isAdmin: boolean) {
 	for (const path of navPrefetch[tab] ?? []) prefetch(path);
+	if (tab === "config" && isAdmin) {
+		prefetch(API.upstreamCapabilities);
+		prefetch(API.upstreams);
+	}
 }
 
 export function App() {
@@ -322,8 +326,8 @@ function Console() {
 										type="button"
 										className={item.tab === navTab ? "active" : ""}
 										aria-current={item.tab === navTab ? "page" : undefined}
-										onMouseEnter={() => prefetchTab(item.tab)}
-										onFocus={() => prefetchTab(item.tab)}
+										onMouseEnter={() => prefetchTab(item.tab, hasRole("admin"))}
+										onFocus={() => prefetchTab(item.tab, hasRole("admin"))}
 										onClick={() => go(landing(item.tab))}
 									>
 										<svg viewBox="0 0 24 24" aria-hidden="true">

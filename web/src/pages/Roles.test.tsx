@@ -1,3 +1,5 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createQueryClient } from "../lib/query.ts";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { FeedbackProvider } from "../components/feedback.tsx";
@@ -31,7 +33,7 @@ it("previews a scoped permission in the role editor", async () => {
 		}
 	});
 	vi.stubGlobal("fetch", fetchMock);
-	render(<FeedbackProvider><Roles readOnly={false} /></FeedbackProvider>);
+	render(<QueryClientProvider client={createQueryClient()}><FeedbackProvider><Roles readOnly={false} /></FeedbackProvider></QueryClientProvider>);
 	fireEvent.click(await screen.findByRole("button", { name: "新建角色" }));
 	fireEvent.click(screen.getByRole("button", { name: "添加授权条目" }));
 	fireEvent.click(await screen.findByRole("checkbox", { name: "ops" }));
@@ -50,7 +52,7 @@ it("shows role details without mutation actions to auditors", async () => {
 	const role = { ...preview, name: "ops-reader", source: "db", enabled: true, boundAccounts: 2,
 		permissions: [{ kind: "tool", match: ["pods_*"] }] };
 	vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ roles: [role] })));
-	render(<FeedbackProvider><Roles readOnly /></FeedbackProvider>);
+	render(<QueryClientProvider client={createQueryClient()}><FeedbackProvider><Roles readOnly /></FeedbackProvider></QueryClientProvider>);
 	expect(await screen.findByText("ops-reader")).toBeTruthy();
 	expect(screen.queryByRole("button", { name: "新建角色" })).toBeNull();
 	expect(screen.queryByRole("button", { name: "删除" })).toBeNull();
@@ -73,7 +75,7 @@ it("applies the read-only all-tools role example with one click", async () => {
 		}
 	});
 	vi.stubGlobal("fetch", fetchMock);
-	render(<FeedbackProvider><Roles readOnly={false} /></FeedbackProvider>);
+	render(<QueryClientProvider client={createQueryClient()}><FeedbackProvider><Roles readOnly={false} /></FeedbackProvider></QueryClientProvider>);
 	fireEvent.click(await screen.findByRole("button", { name: "新建角色" }));
 	fireEvent.click(screen.getByRole("button", { name: "只读角色示例" }));
 	fireEvent.click(screen.getByRole("button", { name: "填入示例" }));
@@ -103,7 +105,7 @@ it("switches permission kind via the custom Select and updates access options", 
 		}
 	});
 	vi.stubGlobal("fetch", fetchMock);
-	render(<FeedbackProvider><Roles readOnly={false} /></FeedbackProvider>);
+	render(<QueryClientProvider client={createQueryClient()}><FeedbackProvider><Roles readOnly={false} /></FeedbackProvider></QueryClientProvider>);
 	fireEvent.click(await screen.findByRole("button", { name: "新建角色" }));
 	fireEvent.click(screen.getByRole("button", { name: "添加授权条目" }));
 

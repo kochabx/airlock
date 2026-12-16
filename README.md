@@ -38,7 +38,7 @@ airlock check
 
 ## 构建
 
-需要 Go 1.27 和 Node.js 24 以上。控制台（`web/`，React 19 + TypeScript + Vite）会编译到 `internal/ingress/ui/dist`，再嵌入二进制；编译产物不进版本库。
+需要 Go 1.27 和 Node.js 26.15.0 以上。控制台（`web/`，React 19 + TypeScript + Vite）会编译到 `internal/ingress/ui/dist`，再嵌入二进制；编译产物不进版本库。
 
 ```bash
 make build

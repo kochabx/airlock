@@ -235,7 +235,7 @@ consoleUrl: https://airlock.example
 
 默认不提供 Web 界面。`--ui` 在 HTTP 模式下挂载 `/ui`；不开启时 `/ui` 返回 404。
 
-控制台源码在 `web/`（React 19 + TypeScript + Vite，Node.js 24 以上），`make build` / `make ui-build` 把它编译到 `internal/ingress/ui/dist` 并嵌入二进制。编译产物不进版本库；没有嵌入控制台的二进制会对 `/ui/` 返回 `503 console_not_built`。`/ui/assets/` 下的文件名带内容哈希，按 `immutable` 长期缓存，其他响应一律 `no-store`。开发时在 `web/` 里运行 `npm run dev`，它会把 API 请求代理到 `127.0.0.1:8080`。
+控制台源码在 `web/`（React 19 + TypeScript + Vite，Node.js 26.15.0 以上），`make build` / `make ui-build` 把它编译到 `internal/ingress/ui/dist` 并嵌入二进制。编译产物不进版本库；没有嵌入控制台的二进制会对 `/ui/` 返回 `503 console_not_built`。`/ui/assets/` 下的文件名带内容哈希，按 `immutable` 长期缓存，其他响应一律 `no-store`。开发时在 `web/` 里运行 `npm run dev`，它会把 API 请求代理到 `127.0.0.1:8080`。
 
 导航按账户角色显示：审批中心需要 `approver` 或 `break-glass`，工具审核与 JIT 审批需要 `approver`，运行观测、审计和配置概览对 `admin` 和 `auditor` 开放（`auditor` 只读），YAML 生成和用户管理需要 `admin`；JIT 申请和个人中心对所有人开放。会话失效时只重新检查一次，不会循环弹窗；会话确认前显示启动页，不会闪出未登录内容。
 

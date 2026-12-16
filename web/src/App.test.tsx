@@ -5,6 +5,7 @@ import {
 	render,
 	screen,
 	waitFor,
+	within,
 } from "@testing-library/react";
 import { HashRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -86,6 +87,10 @@ describe("App RBAC", () => {
 	});
 
 	it("shows 运行治理 in sidebar and opens 导出 YAML modal for admin users", async () => {
+		let resolveManaged!: (response: Response) => void;
+		const managed = new Promise<Response>((resolve) => {
+			resolveManaged = resolve;
+		});
 		const fetchMock = vi.fn().mockImplementation((url: string) => {
 			if (url === "/ui/auth/me") {
 				return Promise.resolve(
@@ -100,12 +105,17 @@ describe("App RBAC", () => {
 			}
 			if (url === "/admin/snapshot") {
 				return Promise.resolve(
-					jsonResponse({ upstreams: [], exports: [], plugins: [] }),
+					jsonResponse({
+						upstreams: [{ name: "mongo", source: "db", transport: "stdio" }],
+						exports: [],
+						plugins: [],
+					}),
 				);
 			}
 			if (url === "/admin/upstreams/capabilities") {
-				return Promise.resolve(jsonResponse({ enabled: false }));
+				return Promise.resolve(jsonResponse({ enabled: true }));
 			}
+			if (url === "/admin/upstreams") return managed;
 			if (url === "/admin/status") {
 				return Promise.resolve(
 					jsonResponse({
@@ -132,11 +142,31 @@ describe("App RBAC", () => {
 		);
 
 		await waitFor(() => {
-			expect(screen.getByRole("heading", { name: "上游配置" })).toBeTruthy();
+			expect(fetchMock.mock.calls.some(([path]) => path === "/admin/upstreams")).toBe(true);
 		});
+		expect(screen.queryByText("mongo")).toBeNull();
+		resolveManaged(
+			jsonResponse({
+				upstreams: [{
+					name: "mongo",
+					upstream: { transport: "stdio" },
+					enabled: true,
+					version: 2,
+					secretKeys: ["MONGO_CONNECTION"],
+				}],
+			}),
+		);
+		expect(await screen.findByRole("button", { name: "编辑" })).toBeTruthy();
+		expect(screen.getByText("mongo")).toBeTruthy();
+		expect(screen.getByText("MONGO_CONNECTION")).toBeTruthy();
 		expect(screen.getByRole("button", { name: "运行治理" })).toBeTruthy();
 		const exportBtn = screen.getByRole("button", { name: "导出 YAML" });
 		fireEvent.click(exportBtn);
-		expect(screen.getByRole("dialog", { name: "导出 YAML" })).toBeTruthy();
+		const exportDialog = screen.getByRole("dialog", { name: "导出 YAML" });
+		expect(await within(exportDialog).findByRole("heading", { name: "Upstream" })).toBeTruthy();
+		fireEvent.click(within(exportDialog).getByRole("button", { name: "关闭" }));
+
+		fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+		expect(await screen.findByDisplayValue("mongo")).toBeTruthy();
 	});
 });

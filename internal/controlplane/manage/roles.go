@@ -162,10 +162,10 @@ func (s *RolesService) put(ctx context.Context, name string, role iam.Role, acto
 			return iam.Role{}, iam.ErrRoleConflict
 		}
 	}
-	action := "role.update"
+	action := broker.OutcomeRoleUpdated
 	var err error
 	if create {
-		action = "role.create"
+		action = broker.OutcomeRoleCreated
 		role, err = s.Store.Create(ctx, role, actor)
 	} else {
 		role, err = s.Store.Update(ctx, role, actor)
@@ -186,7 +186,7 @@ func (s *RolesService) Delete(ctx context.Context, name string, force bool, acto
 	if err := s.Store.Delete(ctx, name, force); err != nil {
 		return err
 	}
-	s.changed(ctx, actor, "role.delete", name)
+	s.changed(ctx, actor, broker.OutcomeRoleDeleted, name)
 	return nil
 }
 

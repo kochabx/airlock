@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ExamplePopover } from "../components/ExamplePopover.tsx";
 import { useFeedback } from "../components/feedback.tsx";
 import { Badge, Choices, EmptyRow, Modal, PageHead, RefreshButton, Select, SkeletonRows } from "../components/ui.tsx";
 import { API, api, get, peek } from "../lib/api.ts";
 import { list } from "../lib/format.ts";
+import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
+import { queryKeys } from "../lib/query.ts";
 import { useBusy } from "../lib/hooks.ts";
 import type { Role, RoleMatchGroup, RolePermission, RolePermissionKind, RolePreview, RoleView, Snapshot } from "../lib/types.ts";
 
@@ -34,16 +36,16 @@ const readRoleExample = JSON.stringify(
 	2,
 );
 const path = (name: string) => API.roles + "/" + encodeURIComponent(name);
-const response = () => get<{ roles: RoleView[] }>(API.roles);
 
 export function Roles({ readOnly }: { readOnly: boolean }) {
-	const [data, setData] = useState(() => peek<{ roles: RoleView[] }>(API.roles));
 	const [editing, setEditing] = useState<RoleView | "new" | null>(null);
 	const [upstreams, setUpstreams] = useState<string[]>([]);
 	const { guard, confirm, askTOTP, notify } = useFeedback();
-	const [busy, run] = useBusy();
-	const load = useCallback(() => run(() => guard(async () => setData(await response()))), [run, guard]);
-	useEffect(() => { void load(); }, [load]);
+	const { data, isFetching: busy, isError, refetch: load } = useConsoleQuery({
+		queryKey: queryKeys.roles,
+		initialData: () => peek<{ roles: RoleView[] }>(API.roles) ?? undefined,
+		queryFn: ({ signal }) => get<{ roles: RoleView[] }>(API.roles, { signal }),
+	});
 	useEffect(() => {
 		if (!editing || readOnly) return;
 		const request = new AbortController();
@@ -73,7 +75,8 @@ export function Roles({ readOnly }: { readOnly: boolean }) {
 				<table>
 					<thead><tr><th>名称</th><th>描述</th><th>来源</th><th>状态</th><th>授权条目</th><th>命中工具</th><th>绑定账户</th><th>操作</th></tr></thead>
 					<tbody>
-						{!data && busy && <SkeletonRows cols={8} />}
+						{!data && !isError && <SkeletonRows cols={8} />}
+						{!data && isError && <EmptyRow cols={8} text="加载失败，请刷新重试" />}
 						{data?.roles.length === 0 && <EmptyRow cols={8} text="暂无业务角色" />}
 						{data?.roles.map((role) => {
 							const editable = !readOnly && role.source === "db" && !role.shadowed;

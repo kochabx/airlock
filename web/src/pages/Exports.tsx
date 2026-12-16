@@ -1,5 +1,4 @@
 import {
-	useCallback,
 	useEffect,
 	useMemo,
 	useState,
@@ -18,7 +17,8 @@ import {
 import { API, get, peek, post } from "../lib/api.ts";
 import { diffLines, pretty, summarize, type DiffLine } from "../lib/diff.ts";
 import { byNewest, fmtTime, type Tone } from "../lib/format.ts";
-import { useLatest, usePending } from "../lib/hooks.ts";
+import { queryKeys } from "../lib/query.ts";
+import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
 import type { ReviewBatch, ToolReview } from "../lib/types.ts";
 
 // Tool review. Approvers accept the downstream descriptors that exposure
@@ -84,56 +84,52 @@ export function Exports({
 }) {
 	const { guard, notify, fail, askTOTP } = useFeedback();
 	const [state, setState] = useState("pending");
-	const [reviews, setReviews] = useState<ToolReview[] | null>(() => {
-		const cached = peek<{ reviews?: ToolReview[] }>(API.pendingExports);
-		return cached
-			? byNewest(cached.reviews ?? [], (r) => r.decided || r.discovered)
-			: null;
+	const path = API.exports + (state ? "?state=" + encodeURIComponent(state) : "");
+	const approvedPath = API.exports + "?state=approved";
+	const { data, isFetching: loading, isError, refetch: load } = useConsoleQuery({
+		queryKey: [...queryKeys.exports, state],
+		initialData: () => {
+			const shown = peek<{ reviews?: ToolReview[] }>(path);
+			const live = peek<{ reviews?: ToolReview[] }>(approvedPath);
+			return shown && live ? { shown, live } : undefined;
+		},
+		queryFn: async ({ signal }) => {
+			const [shown, live] = await Promise.all([
+				get<{ reviews?: ToolReview[] }>(path, { signal }),
+				get<{ reviews?: ToolReview[] }>(approvedPath, { signal }),
+			]);
+			return { shown, live };
+		},
 	});
-	const [approved, setApproved] = useState<Map<string, ToolReview>>(new Map());
 	const [selected, setSelected] = useState<Set<string>>(new Set());
-	const [detail, setDetail] = useState<ToolReview | null>(null);
-	const [loading, run] = useLatest();
-
-	const load = useCallback(
-		() =>
-			run((signal) =>
-				guard(async () => {
-					const [shown, live] = await Promise.all([
-						get<{ reviews?: ToolReview[] }>(
-							API.exports + (state ? "?state=" + encodeURIComponent(state) : ""),
-							{ signal },
-						),
-						get<{ reviews?: ToolReview[] }>(`${API.exports}?state=approved`, {
-							signal,
-						}),
-					]);
-					const list = byNewest(
-						shown.reviews ?? [],
-						(r) => r.decided || r.discovered,
-					);
-					setReviews(list);
-					setApproved(new Map((live.reviews ?? []).map((r) => [key(r), r])));
-					const present = new Set(list.filter(approvable).map((r) => r.id));
-					setSelected((s) => new Set([...s].filter((id) => present.has(id))));
-					setDetail((d) => (d && list.some((r) => r.id === d.id) ? d : null));
-					if (state === "pending") onPending(list.length);
-				}),
-			),
-		[guard, run, state, onPending],
+	const [detailID, setDetailID] = useState<string | null>(null);
+	const list = useMemo(
+		() => byNewest(data?.shown.reviews ?? [], (r) => r.decided || r.discovered),
+		[data],
 	);
+	const approved = useMemo(
+		() => new Map((data?.live.reviews ?? []).map((r) => [key(r), r])),
+		[data],
+	);
+	const detail = list.find((r) => r.id === detailID);
 	useEffect(() => {
-		void load();
-	}, [load]);
-	usePending("exports", () => void load());
+		if (!data) return;
+		const present = new Set(list.filter(approvable).map((r) => r.id));
+		setSelected((ids) => new Set([...ids].filter((id) => present.has(id))));
+		if (state === "pending") onPending(list.length);
+	}, [data, list, state, onPending]);
+	const changeState = (value: string) => {
+		setState(value);
+		setSelected(new Set());
+		setDetailID(null);
+	};
 
-	const list = reviews ?? [];
 	const candidates = list.filter(approvable);
 	const allChecked =
 		candidates.length > 0 && candidates.every((r) => selected.has(r.id));
 
 	const finish = async (message: string, partial = false) => {
-		setDetail(null);
+		setDetailID(null);
 		await load();
 		if (partial) fail(new Error(message));
 		else notify(message);
@@ -206,7 +202,7 @@ export function Exports({
 						label="审核状态"
 						value={state}
 						options={states}
-						onChange={setState}
+						onChange={changeState}
 					/>
 					<RefreshButton busy={loading} onClick={() => void load()} />
 				</PageHead>
@@ -221,7 +217,7 @@ export function Exports({
 									label="审核状态"
 									value={state}
 									options={states}
-									onChange={setState}
+									onChange={changeState}
 								/>
 								<RefreshButton busy={loading} onClick={() => void load()} />
 							</>
@@ -289,7 +285,7 @@ export function Exports({
 									<button
 										type="button"
 										className="link mono"
-										onClick={() => setDetail(r)}
+										onClick={() => setDetailID(r.id)}
 									>
 										{key(r)}
 									</button>
@@ -346,8 +342,9 @@ export function Exports({
 								</td>
 							</tr>
 						))}
-						{reviews === null && <SkeletonRows cols={8} rows={4} />}
-						{reviews !== null && !list.length && (
+						{!data && !isError && <SkeletonRows cols={8} rows={4} />}
+						{!data && isError && <EmptyRow cols={8} text="加载失败，请刷新重试" />}
+						{data && !list.length && (
 							<EmptyRow
 								cols={8}
 								text={state === "pending" ? "没有待审核的工具" : "暂无记录"}

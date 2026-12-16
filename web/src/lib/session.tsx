@@ -4,10 +4,11 @@ import {
 	useContext,
 	useEffect,
 	useMemo,
+	useRef,
 	useState,
 	type ReactNode,
 } from "react";
-import { ApiError, get, setUnauthorizedHandler } from "./api.ts";
+import { ApiError, clearCache, get, setUnauthorizedHandler } from "./api.ts";
 import type { Me, StaffRole } from "./types.ts";
 
 // The console session lives in an encrypted HttpOnly cookie; the page only
@@ -41,6 +42,7 @@ export function useMe(): Me {
 
 export function SessionProvider({ children }: { children: ReactNode }) {
 	const [state, setState] = useState<SessionState>({ status: "loading" });
+	const identity = useRef<string | null>(null);
 	const refresh = useCallback(async () => {
 		let me: Me | null = null;
 		try {
@@ -48,6 +50,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 		} catch (err) {
 			if (!(err instanceof ApiError && err.status === 401)) throw err;
 		}
+		const nextIdentity = me?.stage === "active"
+			? JSON.stringify([me.source, me.subject, [...(me.staffRoles ?? [])].sort()])
+			: null;
+		if (identity.current !== null && identity.current !== nextIdentity) clearCache();
+		identity.current = nextIdentity;
 		setState(
 			me?.stage === "active"
 				? { status: "active", me }

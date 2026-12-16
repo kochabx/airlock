@@ -199,10 +199,10 @@ body.drawer-open .toast { right: calc(min(580px, 100vw) + 24px); }
 
 /* Page */
 main { padding: 28px 32px 64px; width: 100%; max-width: 1400px; margin: 0 auto; }
-.tab { display: grid; gap: 20px; animation: fade .16s cubic-bezier(.22, 1, .36, 1); }
-.tab-pane { display: grid; gap: 20px; animation: pane-in .16s cubic-bezier(.22, 1, .36, 1); }
+.tab, .tab-pane { display: grid; gap: 20px; animation: page-enter .14s ease-out; }
+.audit-tab, .tab-pane .tab { animation: none; }
+@keyframes page-enter { from { opacity: .94; } to { opacity: 1; } }
 @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-@keyframes pane-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 .reveal { animation: rise .32s cubic-bezier(.2, .8, .2, 1) backwards; }
 .stats .reveal:nth-child(1) { animation-delay: .02s; } .stats .reveal:nth-child(2) { animation-delay: .04s; }
 .stats .reveal:nth-child(3) { animation-delay: .06s; } .stats .reveal:nth-child(4) { animation-delay: .08s; }

@@ -13,7 +13,6 @@ import (
 	"github.com/kochabx/airlock/internal/controlplane"
 )
 
-
 // UpstreamsService manages dynamic upstreams, validation, history, and runner integration.
 type UpstreamsService struct {
 	Store        brokercp.UpstreamStore
@@ -156,7 +155,7 @@ func (s *UpstreamsService) Create(
 	if err != nil {
 		return brokercp.UpstreamRecord{}, err
 	}
-	s.auditChange(ctx, actor, "upstream.create", name, fmt.Sprintf("transport=%s enabled=%v", u.Transport, enabled))
+	s.auditChange(ctx, actor, broker.OutcomeUpstreamCreated, name, fmt.Sprintf("transport=%s enabled=%v", u.Transport, enabled))
 	s.syncAfterChange()
 	return created, nil
 }
@@ -222,7 +221,7 @@ func (s *UpstreamsService) Update(
 	if err != nil {
 		return brokercp.UpstreamRecord{}, err
 	}
-	s.auditChange(ctx, actor, "upstream.update", name, fmt.Sprintf("version=%d enabled=%v", updated.Version, enabled))
+	s.auditChange(ctx, actor, broker.OutcomeUpstreamUpdated, name, fmt.Sprintf("version=%d enabled=%v", updated.Version, enabled))
 	s.syncAfterChange()
 	return updated, nil
 }
@@ -238,7 +237,7 @@ func (s *UpstreamsService) Delete(ctx context.Context, name, actor string) error
 	if err := s.Store.Delete(ctx, name); err != nil {
 		return err
 	}
-	s.auditChange(ctx, actor, "upstream.delete", name, "")
+	s.auditChange(ctx, actor, broker.OutcomeUpstreamDeleted, name, "")
 	s.syncAfterChange()
 	return nil
 }
@@ -287,7 +286,7 @@ func (s *UpstreamsService) Upgrade(ctx context.Context, name, newImage, actor st
 	if err != nil {
 		return brokercp.UpstreamRecord{}, err
 	}
-	s.auditChange(ctx, actor, "upstream.upgrade", name, "image="+u.Container.Image)
+	s.auditChange(ctx, actor, broker.OutcomeUpstreamUpgraded, name, "image="+u.Container.Image)
 	s.syncAfterChange()
 	return updated, nil
 }
@@ -312,7 +311,7 @@ func (s *UpstreamsService) Rollback(ctx context.Context, name string, targetVers
 	if err != nil {
 		return brokercp.UpstreamRecord{}, err
 	}
-	s.auditChange(ctx, actor, "upstream.rollback", name, fmt.Sprintf("target=%d version=%d", targetVersion, rec.Version))
+	s.auditChange(ctx, actor, broker.OutcomeUpstreamRolledBack, name, fmt.Sprintf("target=%d version=%d", targetVersion, rec.Version))
 	s.syncAfterChange()
 	return rec, nil
 }

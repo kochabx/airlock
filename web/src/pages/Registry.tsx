@@ -1,11 +1,9 @@
 import {
-	useCallback,
 	useEffect,
 	useMemo,
 	useState,
 	type ReactNode,
 } from "react";
-import { useFeedback } from "../components/feedback.tsx";
 import {
 	Badge,
 	EmptyRow,
@@ -19,7 +17,8 @@ import {
 } from "../components/ui.tsx";
 import { API, get, peek } from "../lib/api.ts";
 import type { Tone } from "../lib/format.ts";
-import { useBusy } from "../lib/hooks.ts";
+import { queryKeys } from "../lib/query.ts";
+import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
 import {
 	emptyFilter,
 	filterTools,
@@ -89,25 +88,12 @@ export function Registry({
 	const [selected, setSelected] = useState<RegistryTool | null>(null);
 	const [exports, setExports] = useState<Snapshot["exports"] | null>(null);
 	const [locksError, setLocksError] = useState(false);
-	const { guard } = useFeedback();
-	const [view, setView] = useState<RegistryView | null>(() =>
-		peek<RegistryView>(API.registry),
-	);
 	const [filter, setFilter] = useState<RegistryFilter>(emptyFilter);
-	const [loading, run] = useBusy();
-
-	const load = useCallback(
-		() =>
-			run(() =>
-				guard(async () => {
-					setView(await get<RegistryView>(API.registry));
-				}),
-			),
-		[run, guard],
-	);
-	useEffect(() => {
-		void load();
-	}, [load]);
+	const { data: view = null, isFetching: loading, isError, refetch: load } = useConsoleQuery({
+		queryKey: queryKeys.registry,
+		initialData: () => peek<RegistryView>(API.registry) ?? undefined,
+		queryFn: ({ signal }) => get<RegistryView>(API.registry, { signal }),
+	});
 
 	useEffect(() => {
 		if (!selected || !canViewLocks) return;
@@ -227,7 +213,8 @@ export function Registry({
 								</td>
 							</tr>
 						))}
-						{view === null && <SkeletonRows cols={6} rows={4} />}
+						{view === null && !isError && <SkeletonRows cols={6} rows={4} />}
+						{view === null && isError && <EmptyRow cols={6} text="加载失败，请刷新重试" />}
 						{view !== null && !tools.length && (
 							<EmptyRow cols={6} text="没有符合条件的工具" />
 						)}

@@ -3,11 +3,13 @@ import {
 	api,
 	clearCache,
 	get,
+	invalidate,
 	isAbort,
 	maxCacheEntries,
 	peek,
 	setUnauthorizedHandler,
 } from "./api.ts";
+import { queryClient, queryKeys } from "./query.ts";
 
 function jsonResponse(body: unknown, status = 200): Response {
 	return new Response(JSON.stringify(body), {
@@ -110,5 +112,37 @@ describe("api client", () => {
 		await api("POST", "/approvals/p1/approve", {});
 		expect(peek(`/approvals?i=0`)).toBeNull();
 		expect(peek(`/approvals?i=${maxCacheEntries}`)).toBeNull();
+	});
+
+	it("does not let an invalidated request overwrite a newer cached response", async () => {
+		let resolveOld!: (response: Response) => void;
+		const fetchMock = vi.fn()
+			.mockImplementationOnce(() => new Promise<Response>((resolve) => {
+				resolveOld = resolve;
+			}))
+			.mockResolvedValueOnce(jsonResponse({ version: 2 }));
+		vi.stubGlobal("fetch", fetchMock);
+
+		const old = get("/admin/upstreams");
+		invalidate("/admin/upstreams");
+		await expect(get("/admin/upstreams")).resolves.toEqual({ version: 2 });
+
+		resolveOld(jsonResponse({ version: 1 }));
+		await old;
+		expect(peek("/admin/upstreams")).toEqual({ version: 2 });
+	});
+
+	it("invalidates cached role views after edits and clears them on session end", async () => {
+		vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({})));
+		queryClient.setQueryData(queryKeys.roles, { roles: [] });
+		queryClient.setQueryData(queryKeys.registry, { tools: [] });
+
+		await api("PUT", "/admin/roles/readonly", {});
+		expect(queryClient.getQueryState(queryKeys.roles)?.isInvalidated).toBe(true);
+		expect(queryClient.getQueryState(queryKeys.registry)?.isInvalidated).toBe(true);
+
+		clearCache();
+		expect(queryClient.getQueryData(queryKeys.roles)).toBeUndefined();
+		expect(queryClient.getQueryData(queryKeys.registry)).toBeUndefined();
 	});
 });

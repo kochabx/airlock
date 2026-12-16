@@ -5,7 +5,9 @@ import { useFeedback } from "../components/feedback.tsx";
 import { Badge, Icon, icons, Tooltip } from "../components/ui.tsx";
 import { API, get, peek } from "../lib/api.ts";
 import { byNewest, label, shortID } from "../lib/format.ts";
-import { useLatest, useNow, usePending } from "../lib/hooks.ts";
+import { useLatest, useNow } from "../lib/hooks.ts";
+import { queryKeys } from "../lib/query.ts";
+import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
 import { useSession } from "../lib/session.tsx";
 import type { Plan } from "../lib/types.ts";
 import { PlanDrawer } from "./approvals/PlanDrawer.tsx";
@@ -36,35 +38,18 @@ export function Approvals({
 }) {
 	const { guard, notify, fail } = useFeedback();
 	const { state } = useSession();
-	const [plans, setPlans] = useState<Plan[] | null>(() => {
-		const cached = peek<{ plans?: Plan[] }>(API.recentApprovals);
-		return cached ? byNewest(cached.plans ?? [], (p) => p.created) : null;
+	const { data, isFetching: loading, isError, refetch: load } = useConsoleQuery({
+		queryKey: queryKeys.approvals,
+		initialData: () => peek<{ plans?: Plan[] }>(API.recentApprovals) ?? undefined,
+		queryFn: ({ signal }) => get<{ plans?: Plan[] }>(API.recentApprovals, { signal }),
 	});
+	const plans = data ? byNewest(data.plans ?? [], (p) => p.created) : null;
 	const [filter, setFilter] = useState<Filter>("planned");
 	const [selected, setSelected] = useState<Plan | null>(null);
 	const closeDrawer = useCallback(() => setSelected(null), []);
 	const q = search.trim().toLowerCase();
 
-	// The list refreshes when the event stream reports a plan change; there
-	// is no polling. Only the newest load or opened plan counts, so a slow
-	// answer never replaces a newer one.
-	const [loading, runLoad] = useLatest();
 	const [, runOpen] = useLatest();
-	const load = useCallback(
-		() =>
-			runLoad(async (signal) => {
-				const data = await get<{ plans?: Plan[] }>(API.recentApprovals, {
-					signal,
-				});
-				const sorted = byNewest(data.plans ?? [], (p) => p.created);
-				setPlans(sorted);
-			}),
-		[runLoad],
-	);
-	useEffect(() => {
-		void guard(load);
-	}, [guard, load]);
-	usePending("plans", () => void load().catch(() => undefined));
 
 	const open = useCallback(
 		(id: string) =>
@@ -115,7 +100,7 @@ export function Approvals({
 				<div className="page-head">
 					<div>
 						<h1>审批中心</h1>
-						<p>核对写操作计划的 Dry-Run 和影响范围，同意后才会执行。</p>
+						<p>核对写操作计划的 Dry Run 和影响范围，同意后才会执行。</p>
 					</div>
 					{toggle && <div className="head-actions">{toggle}</div>}
 				</div>
@@ -141,14 +126,17 @@ export function Approvals({
 						id="load-plans"
 						type="button"
 						className={"secondary" + (loading ? " busy" : "")}
-						onClick={() => void guard(load)}
+						onClick={() => void load()}
+						aria-busy={loading}
+						disabled={loading}
 					>
 						<Icon d={icons.refresh} className="spin" />
 						刷新
 					</button>
 				</div>
 				<div className="plan-list">
-					{plans === null &&
+					{plans === null && isError && <div className="empty">加载失败，请刷新重试</div>}
+					{plans === null && !isError &&
 						[0, 1, 2].map((i) => (
 							<div key={i} className="plan-row skeleton">
 								<span className="sk block" />

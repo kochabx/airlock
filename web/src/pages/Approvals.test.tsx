@@ -196,7 +196,9 @@ describe("Approvals", () => {
 			});
 		vi.stubGlobal("fetch", fetchMock);
 
+		const client = createQueryClient();
 		const view = (search: string) => (
+			<QueryClientProvider client={client}>
 			<SessionProvider>
 				<ActiveGate>
 					<FeedbackProvider>
@@ -204,6 +206,7 @@ describe("Approvals", () => {
 					</FeedbackProvider>
 				</ActiveGate>
 			</SessionProvider>
+			</QueryClientProvider>
 		);
 		const { rerender } = render(view(""));
 
