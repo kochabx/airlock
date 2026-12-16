@@ -3,7 +3,6 @@ package runner
 import (
 	"fmt"
 	"maps"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -28,25 +27,6 @@ func (k *k8sDriver) buildSecretManifest(w controlplane.RunnerWorkload, resName s
 		},
 		"type":       "Opaque",
 		"stringData": secretData,
-	}
-}
-
-func (k *k8sDriver) buildFilesSecretManifest(w controlplane.RunnerWorkload, resName string, labels map[string]string) map[string]any {
-	stringData := make(map[string]string, len(w.Files))
-	for i, p := range slices.Sorted(maps.Keys(w.Files)) {
-		stringData[fmt.Sprintf("f%d", i)] = w.Files[p]
-	}
-	return map[string]any{
-		"apiVersion": "v1",
-		"kind":       "Secret",
-		"metadata": map[string]any{
-			"name":        resName + "-files",
-			"namespace":   k.namespace,
-			"labels":      labels,
-			"annotations": map[string]string{k8sSpecHashAnnot: w.SpecHash},
-		},
-		"type":       "Opaque",
-		"stringData": stringData,
 	}
 }
 
@@ -113,29 +93,6 @@ func (k *k8sDriver) buildDeploymentManifest(
 		"volumeMounts": []map[string]any{
 			{"name": "tmp", "mountPath": "/tmp"},
 		},
-	}
-
-	if len(w.Files) > 0 {
-		vols := podSpec["volumes"].([]map[string]any)
-		vols = append(vols, map[string]any{
-			"name": "secret-files",
-			"secret": map[string]any{
-				"secretName":  resName + "-files",
-				"defaultMode": 0o440,
-			},
-		})
-		podSpec["volumes"] = vols
-
-		mounts := mainContainer["volumeMounts"].([]map[string]any)
-		for i, p := range slices.Sorted(maps.Keys(w.Files)) {
-			mounts = append(mounts, map[string]any{
-				"name":      "secret-files",
-				"mountPath": p,
-				"subPath":   fmt.Sprintf("f%d", i),
-				"readOnly":  true,
-			})
-		}
-		mainContainer["volumeMounts"] = mounts
 	}
 
 	if w.Port == 0 {

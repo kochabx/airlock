@@ -34,54 +34,17 @@ test("buildUpstreamConfig builds containerized stdio config", () => {
 	d.image = "ghcr.io/github/mcp-server:v1";
 	d.argsText = "stdio";
 	d.network = "isolated";
-	d.containerSecrets = [
-		{ env: "GITHUB_TOKEN", ref: "store:github#token" },
-		{
-			file: "/run/secrets/kubeconfig",
-			env: "KUBECONFIG",
-			ref: "store:github#file:/run/secrets/kubeconfig",
-		},
-		{ env: "DATABASE_URI", ref: "env:PG_STDIO_TEST_DSN" },
-	];
+	d.secretEnvText =
+		"GITHUB_TOKEN=store:github#token\nDATABASE_URI=env:PG_STDIO_TEST_DSN";
 	const cfg = buildUpstreamConfig(d);
 	expect(cfg.transport).toBe("stdio");
 	expect(cfg.container?.image).toBe("ghcr.io/github/mcp-server:v1");
 	expect(cfg.container?.args).toEqual(["stdio"]);
 	expect(cfg.container?.network).toBe("isolated");
-	expect(cfg.container?.secrets).toEqual([
-		{ env: "GITHUB_TOKEN", ref: "store:github#token" },
-		{
-			file: "/run/secrets/kubeconfig",
-			env: "KUBECONFIG",
-			ref: "store:github#file:/run/secrets/kubeconfig",
-		},
-		{ env: "DATABASE_URI", ref: "env:PG_STDIO_TEST_DSN" },
-	]);
-});
-
-test("draftFromRecord migrates legacy secretEnv into containerSecrets", () => {
-	const d = draftFromRecord({
-		name: "legacy",
-		enabled: true,
-		version: 1,
-		upstream: {
-			transport: "stdio",
-			container: {
-				image: "ghcr.io/example/mcp:v1",
-				secretEnv: { API_TOKEN: "store:legacy#API_TOKEN" },
-			},
-		},
-		rules: [],
-		hasSecret: true,
-		secretVersion: 1,
-		createdBy: "admin",
-		updatedBy: "admin",
-		createdAt: "2026-12-16T00:00:00Z",
-		updatedAt: "2026-12-16T00:00:00Z",
+	expect(cfg.container?.secretEnv).toEqual({
+		GITHUB_TOKEN: "store:github#token",
+		DATABASE_URI: "env:PG_STDIO_TEST_DSN",
 	});
-	expect(d.containerSecrets).toEqual([
-		{ env: "API_TOKEN", ref: "store:legacy#API_TOKEN" },
-	]);
 });
 
 test("buildUpstreamConfig includes egressAllow only when network is isolated and round-trips", () => {

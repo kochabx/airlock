@@ -437,12 +437,6 @@ export interface components {
 			path?: string;
 			env?: Record<string, string>;
 			secretEnv?: Record<string, string>;
-			secrets?: (components["schemas"]["DynamicUpstreamContainerSecret"])[];
-		};
-		DynamicUpstreamContainerSecret: {
-			env?: string;
-			file?: string;
-			ref: string;
 		};
 		DynamicUpstreamOperation: {
 			id: string;

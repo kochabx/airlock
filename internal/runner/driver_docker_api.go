@@ -255,7 +255,7 @@ func (d *dockerDriver) ensureIsolatedNetwork(ctx context.Context) error {
 	return nil
 }
 
-func (d *dockerDriver) createContainer(ctx context.Context, imageRef string, spec controlplane.RunnerWorkload, binds []string) (string, error) {
+func (d *dockerDriver) createContainer(ctx context.Context, imageRef string, spec controlplane.RunnerWorkload) (string, error) {
 	memMB := spec.MemoryMB
 	if memMB <= 0 {
 		memMB = defaultContainerMemMB
@@ -289,22 +289,6 @@ func (d *dockerDriver) createContainer(ctx context.Context, imageRef string, spe
 		envSlice = append(envSlice, k+"="+v)
 	}
 
-	hostCfg := map[string]any{
-		"NetworkMode":    netMode,
-		"ReadonlyRootfs": true,
-		"Tmpfs": map[string]string{
-			"/tmp": "rw,noexec,nosuid,nodev,size=64m,mode=1777",
-		},
-		"CapDrop":     []string{"ALL"},
-		"SecurityOpt": []string{"no-new-privileges:true"},
-		"Memory":      int64(memMB) << 20,
-		"NanoCpus":    int64(cpus * 1e9),
-		"PidsLimit":   pids,
-	}
-	if len(binds) > 0 {
-		hostCfg["Binds"] = binds
-	}
-
 	payload := map[string]any{
 		"Image":        imageRef,
 		"Env":          envSlice,
@@ -318,7 +302,18 @@ func (d *dockerDriver) createContainer(ctx context.Context, imageRef string, spe
 			dockerLabelName: spec.Name,
 			dockerLabelHash: spec.SpecHash,
 		},
-		"HostConfig": hostCfg,
+		"HostConfig": map[string]any{
+			"NetworkMode":    netMode,
+			"ReadonlyRootfs": true,
+			"Tmpfs": map[string]string{
+				"/tmp": "rw,noexec,nosuid,nodev,size=64m,mode=1777",
+			},
+			"CapDrop":     []string{"ALL"},
+			"SecurityOpt": []string{"no-new-privileges:true"},
+			"Memory":      int64(memMB) << 20,
+			"NanoCpus":    int64(cpus * 1e9),
+			"PidsLimit":   pids,
+		},
 	}
 	if len(spec.Args) > 0 {
 		payload["Cmd"] = spec.Args

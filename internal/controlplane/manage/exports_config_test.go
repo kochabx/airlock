@@ -8,13 +8,11 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane/manage"
 	"github.com/kochabx/airlock/internal/storage/exportstore"
 	"github.com/kochabx/airlock/internal/storage/reviews"
-	"github.com/kochabx/airlock/internal/storage/seal"
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 	"github.com/kochabx/airlock/internal/storage/upstreams"
 )
@@ -580,77 +578,5 @@ func TestUpstreamsServiceDeleteRejectsStaticReference(t *testing.T) {
 	exps, err := expStore.List(ctx, "")
 	if err != nil || len(exps) != 4 {
 		t.Fatalf("mongo exports should still exist, got %d (err=%v)", len(exps), err)
-	}
-}
-
-func TestBuildRunnerWorkloadsSecretFiles(t *testing.T) {
-	ctx := t.Context()
-	db, err := sqldb.OpenSQLite(ctx, filepath.Join(t.TempDir(), "workload-files.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-
-	sealer, err := seal.ParseEncryptionKey("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
-	if err != nil {
-		t.Fatal(err)
-	}
-	upStore, err := upstreams.Open(ctx, db, sealer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := upStore.Create(ctx, brokercp.UpstreamRecord{
-		Name:     "k8s-mcp",
-		Enabled:  true,
-		Upstream: jsontext.Value(`{"transport":"stdio","container":{"image":"ghcr.io/example/k8s:v1","secrets":[{"env":"API_TOKEN","ref":"store:k8s-mcp#API_TOKEN"},{"file":"/run/secrets/kubeconfig","env":"KUBECONFIG","ref":"store:k8s-mcp#file:/run/secrets/kubeconfig"},{"file":"/etc/ssl/ca.pem","ref":"store:k8s-mcp#file:/etc/ssl/ca.pem"}]}}`),
-	}, map[string]string{
-		"API_TOKEN":                    "tok-123",
-		"file:/run/secrets/kubeconfig": "apiVersion: v1\nkind: Config\n",
-		"file:/etc/ssl/ca.pem":         "---CERT---",
-	}, "admin", 0); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-
-	cfg := controlplane.Config{
-		Upstreams: map[string]controlplane.Upstream{
-			"k8s-mcp": {
-				Source: "db",
-				Container: &controlplane.Container{
-					Image: "ghcr.io/example/k8s:v1",
-					Secrets: []controlplane.ContainerSecret{
-						{Env: "API_TOKEN", Ref: "store:k8s-mcp#API_TOKEN"},
-						{File: "/run/secrets/kubeconfig", Env: "KUBECONFIG", Ref: "store:k8s-mcp#file:/run/secrets/kubeconfig"},
-						{File: "/etc/ssl/ca.pem", Ref: "store:k8s-mcp#file:/etc/ssl/ca.pem"},
-					},
-				},
-				Transport: "stdio",
-			},
-		},
-	}
-	workloads, err := manage.BuildRunnerWorkloads(ctx, cfg, upStore, nil, broker.Principal{}, nil)
-	if err != nil {
-		t.Fatalf("BuildRunnerWorkloads: %v", err)
-	}
-	if len(workloads) != 1 {
-		t.Fatalf("expected 1 workload, got %d", len(workloads))
-	}
-	w := workloads[0]
-	if w.Files["/run/secrets/kubeconfig"] != "apiVersion: v1\nkind: Config\n" || w.Files["/etc/ssl/ca.pem"] != "---CERT---" {
-		t.Fatalf("unexpected w.Files: %+v", w.Files)
-	}
-	if _, leaked := w.Env["file:/run/secrets/kubeconfig"]; leaked {
-		t.Fatalf("file-only secret key leaked into w.Env: %+v", w.Env)
-	}
-	if _, leaked := w.Env["file:/etc/ssl/ca.pem"]; leaked {
-		t.Fatalf("file-only secret key leaked into w.Env: %+v", w.Env)
-	}
-	if w.Env["API_TOKEN"] != "tok-123" || w.Env["KUBECONFIG"] != "/run/secrets/kubeconfig" {
-		t.Fatalf("unexpected w.Env: %+v", w.Env)
-	}
-
-	w2 := w
-	w2.Files = map[string]string{"/run/secrets/kubeconfig": "changed"}
-	if manage.HashWorkloadSpec(w) == manage.HashWorkloadSpec(w2) {
-		t.Fatal("HashWorkloadSpec should change when Files changes")
 	}
 }

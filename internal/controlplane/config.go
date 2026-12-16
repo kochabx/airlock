@@ -535,14 +535,6 @@ type Runtime struct {
 	TLS      *TLS         `json:"tls"`
 }
 
-// ContainerSecret injects a resolved secret into a container as an environment
-// variable, a read-only file, or both (file + env var holding the file path).
-type ContainerSecret struct {
-	Env  string `json:"env,omitempty"`
-	File string `json:"file,omitempty"`
-	Ref  string `json:"ref" validate:"required"`
-}
-
 // Container configures a runner-managed container MCP server.
 type Container struct {
 	Image       string            `json:"image" validate:"required,max=512"`
@@ -555,8 +547,7 @@ type Container struct {
 	Port        int               `json:"port" validate:"min=0,max=65535"`
 	Path        string            `json:"path" validate:"max=256"`
 	Env         map[string]string `json:"env" validate:"max=64"`
-	SecretEnv   map[string]string `json:"secretEnv,omitempty" validate:"max=32"`
-	Secrets     []ContainerSecret `json:"secrets,omitempty" validate:"max=32,dive"`
+	SecretEnv   map[string]string `json:"secretEnv" validate:"max=32"`
 }
 
 // CircuitBreaker fails calls to an unhealthy backend fast. Defaults:
