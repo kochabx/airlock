@@ -84,7 +84,7 @@ const samplePrompt: PromptSpec = {
 };
 
 export function ResourcesPromptsTab() {
-	const { guard, notify, confirm, copy } = useFeedback();
+	const { guard, notify, confirm, askTOTP, copy } = useFeedback();
 	const [busy, run] = useBusy();
 
 	const {
@@ -177,12 +177,20 @@ export function ResourcesPromptsTab() {
 					allow,
 					...(maxBytes !== undefined ? { maxBytes } : {}),
 				};
-				await putExportResource(
-					name,
-					payload,
-					resModal.enabled,
-					resModal.version,
+				const done = await askTOTP(
+					"保存资源暴露",
+					`请输入管理员 TOTP 验证码以保存资源 ${name}`,
+					(code) =>
+						putExportResource(
+							name,
+							payload,
+							resModal.enabled,
+							resModal.version,
+							code,
+						),
+					"保存",
 				);
+				if (done === null) return;
 				notify(`已保存资源 ${name}`);
 				await queryClient.invalidateQueries({
 					queryKey: queryKeys.exportResources,
@@ -200,7 +208,13 @@ export function ResourcesPromptsTab() {
 					"删除",
 				);
 				if (!ok) return;
-				await deleteExportResource(rec.id);
+				const done = await askTOTP(
+					"删除资源暴露",
+					`请输入管理员 TOTP 验证码以删除资源 ${rec.id}`,
+					(code) => deleteExportResource(rec.id, code),
+					"删除",
+				);
+				if (done === null) return;
 				notify(`已删除资源 ${rec.id}`);
 				await queryClient.invalidateQueries({
 					queryKey: queryKeys.exportResources,
@@ -225,12 +239,20 @@ export function ResourcesPromptsTab() {
 					description,
 					prompt,
 				};
-				await putExportPrompt(
-					name,
-					payload,
-					promptModal.enabled,
-					promptModal.version,
+				const done = await askTOTP(
+					"保存提示词暴露",
+					`请输入管理员 TOTP 验证码以保存提示词 ${name}`,
+					(code) =>
+						putExportPrompt(
+							name,
+							payload,
+							promptModal.enabled,
+							promptModal.version,
+							code,
+						),
+					"保存",
 				);
+				if (done === null) return;
 				notify(`已保存提示词 ${name}`);
 				await queryClient.invalidateQueries({
 					queryKey: queryKeys.exportPrompts,
@@ -248,7 +270,13 @@ export function ResourcesPromptsTab() {
 					"删除",
 				);
 				if (!ok) return;
-				await deleteExportPrompt(rec.id);
+				const done = await askTOTP(
+					"删除提示词暴露",
+					`请输入管理员 TOTP 验证码以删除提示词 ${rec.id}`,
+					(code) => deleteExportPrompt(rec.id, code),
+					"删除",
+				);
+				if (done === null) return;
 				notify(`已删除提示词 ${rec.id}`);
 				await queryClient.invalidateQueries({
 					queryKey: queryKeys.exportPrompts,

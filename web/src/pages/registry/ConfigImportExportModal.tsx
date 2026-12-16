@@ -42,7 +42,7 @@ export function ConfigImportExportModal({
 	open: boolean;
 	onClose: () => void;
 }) {
-	const { guard, notify, copy } = useFeedback();
+	const { guard, notify, askTOTP, copy } = useFeedback();
 	const [busy, run] = useBusy();
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const fileStatusID = useId();
@@ -61,8 +61,18 @@ export function ConfigImportExportModal({
 		run(() =>
 			guard(async () => {
 				if (!yamlText.trim()) throw new Error("请粘贴或上传 YAML 配置");
-				const res = await importConfigYAML(yamlText, mode);
-				notify(`已导入 ${res.imported} 条配置（${res.mode}）`);
+				const res = await askTOTP(
+					"导入 YAML 配置",
+					"请输入管理员 TOTP 验证码以导入配置",
+					(code) => importConfigYAML(yamlText, mode, code),
+					"导入",
+				);
+				if (res === null) return;
+				notify(
+					typeof res === "object"
+						? `已导入 ${res.imported} 条配置（${res.mode}）`
+						: "已导入配置",
+				);
 				await Promise.all([
 					queryClient.invalidateQueries({ queryKey: queryKeys.exportTools }),
 					queryClient.invalidateQueries({ queryKey: queryKeys.exportRules }),

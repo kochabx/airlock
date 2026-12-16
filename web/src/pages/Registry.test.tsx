@@ -35,6 +35,8 @@ describe("Registry admin discovery-first exposure UI", () => {
 	it("supports batch exposure, upstream filter, and ToolExportDrawer save", async () => {
 		let savedTool = false;
 		let batchPayload: unknown = null;
+		let batchTOTP: string | null = null;
+		let saveTOTP: string | null = null;
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(async (url: string, init?: RequestInit) => {
@@ -76,6 +78,7 @@ describe("Registry admin discovery-first exposure UI", () => {
 				}
 				if (url === "/admin/exports/tools/batch" && init?.method === "POST") {
 					batchPayload = JSON.parse(String(init.body));
+					batchTOTP = new Headers(init.headers).get("X-Airlock-TOTP");
 					return jsonResponse({ items: [] });
 				}
 				if (
@@ -83,6 +86,7 @@ describe("Registry admin discovery-first exposure UI", () => {
 					init?.method === "PUT"
 				) {
 					savedTool = true;
+					saveTOTP = new Headers(init.headers).get("X-Airlock-TOTP");
 					return jsonResponse({
 						kind: "tool",
 						id: "k8s.pods_log",
@@ -130,10 +134,13 @@ describe("Registry admin discovery-first exposure UI", () => {
 			name: "批量暴露为只读 (read)",
 		});
 		fireEvent.click(batchReadBtn);
+		const batchTotpInput = await screen.findByLabelText("第 1 位");
+		fireEvent.change(batchTotpInput, { target: { value: "123456" } });
 
 		await waitFor(() => {
 			expect(batchPayload).not.toBeNull();
 		});
+		expect(batchTOTP).toBe("123456");
 		expect(batchPayload).toMatchObject({
 			items: [
 				{
@@ -153,9 +160,12 @@ describe("Registry admin discovery-first exposure UI", () => {
 
 		const saveBtn = screen.getByRole("button", { name: "保存配置" });
 		fireEvent.click(saveBtn);
+		const saveTotpInput = await screen.findByLabelText("第 1 位");
+		fireEvent.change(saveTotpInput, { target: { value: "123456" } });
 
 		await waitFor(() => {
 			expect(savedTool).toBe(true);
 		});
+		expect(saveTOTP).toBe("123456");
 	});
 });

@@ -1,4 +1,4 @@
-import { API, del, get, post, put } from "./api.ts";
+import { API, ApiError, del, get, post, put } from "./api.ts";
 
 export type ExportKind = "tool" | "rule" | "resource" | "prompt";
 export type ToolAccess = "read" | "write" | "destructive" | "deny";
@@ -111,14 +111,16 @@ export const putExportTool = (
 	spec: ToolSpec,
 	enabled = true,
 	version = 0,
+	totp?: string,
 ) =>
 	put<ExportRecord<ToolSpec>>(
 		`${API.exportTools}/${encodeURIComponent(name)}`,
 		{ spec, enabled, version },
+		{ totp },
 	);
 
-export const deleteExportTool = (name: string) =>
-	del(`${API.exportTools}/${encodeURIComponent(name)}`);
+export const deleteExportTool = (name: string, totp?: string) =>
+	del(`${API.exportTools}/${encodeURIComponent(name)}`, { totp });
 
 export interface ExportToolBatchItem {
 	name: string;
@@ -127,18 +129,28 @@ export interface ExportToolBatchItem {
 	version?: number;
 }
 
-export const batchPutExportTools = (items: ExportToolBatchItem[]) =>
-	post<{ items?: ExportRecord<ToolSpec>[] }>(API.exportToolsBatch, {
-		items,
-	}).then((r) => r.items ?? []);
+export const batchPutExportTools = (
+	items: ExportToolBatchItem[],
+	totp?: string,
+) =>
+	post<{ items?: ExportRecord<ToolSpec>[] }>(
+		API.exportToolsBatch,
+		{
+			items,
+		},
+		{ totp },
+	).then((r) => r.items ?? []);
 
 export const listExportRules = (signal?: AbortSignal) =>
 	get<{ items?: ExportRecord<RuleSpec>[] }>(API.exportRules, { signal }).then(
 		(r) => r.items ?? [],
 	);
 
-export const createExportRule = (spec: RuleSpec, enabled = true) =>
-	post<ExportRecord<RuleSpec>>(API.exportRules, { spec, enabled });
+export const createExportRule = (
+	spec: RuleSpec,
+	enabled = true,
+	totp?: string,
+) => post<ExportRecord<RuleSpec>>(API.exportRules, { spec, enabled }, { totp });
 
 export const updateExportRule = (
 	id: string,
@@ -146,19 +158,24 @@ export const updateExportRule = (
 	enabled: boolean,
 	priority: number,
 	version: number,
+	totp?: string,
 ) =>
-	put<ExportRecord<RuleSpec>>(`${API.exportRules}/${encodeURIComponent(id)}`, {
-		spec,
-		enabled,
-		priority,
-		version,
-	});
+	put<ExportRecord<RuleSpec>>(
+		`${API.exportRules}/${encodeURIComponent(id)}`,
+		{
+			spec,
+			enabled,
+			priority,
+			version,
+		},
+		{ totp },
+	);
 
-export const deleteExportRule = (id: string) =>
-	del(`${API.exportRules}/${encodeURIComponent(id)}`);
+export const deleteExportRule = (id: string, totp?: string) =>
+	del(`${API.exportRules}/${encodeURIComponent(id)}`, { totp });
 
-export const reorderExportRules = (ids: string[]) =>
-	post<void>(API.exportRulesReorder, { ids });
+export const reorderExportRules = (ids: string[], totp?: string) =>
+	post<void>(API.exportRulesReorder, { ids }, { totp });
 
 export const listExportResources = (signal?: AbortSignal) =>
 	get<{ items?: ExportRecord<ResourceSpec>[] }>(API.exportResources, {
@@ -170,14 +187,16 @@ export const putExportResource = (
 	spec: ResourceSpec,
 	enabled = true,
 	version = 0,
+	totp?: string,
 ) =>
 	put<ExportRecord<ResourceSpec>>(
 		`${API.exportResources}/${encodeURIComponent(name)}`,
 		{ spec, enabled, version },
+		{ totp },
 	);
 
-export const deleteExportResource = (name: string) =>
-	del(`${API.exportResources}/${encodeURIComponent(name)}`);
+export const deleteExportResource = (name: string, totp?: string) =>
+	del(`${API.exportResources}/${encodeURIComponent(name)}`, { totp });
 
 export const listExportPrompts = (signal?: AbortSignal) =>
 	get<{ items?: ExportRecord<PromptSpec>[] }>(API.exportPrompts, {
@@ -189,14 +208,16 @@ export const putExportPrompt = (
 	spec: PromptSpec,
 	enabled = true,
 	version = 0,
+	totp?: string,
 ) =>
 	put<ExportRecord<PromptSpec>>(
 		`${API.exportPrompts}/${encodeURIComponent(name)}`,
 		{ spec, enabled, version },
+		{ totp },
 	);
 
-export const deleteExportPrompt = (name: string) =>
-	del(`${API.exportPrompts}/${encodeURIComponent(name)}`);
+export const deleteExportPrompt = (name: string, totp?: string) =>
+	del(`${API.exportPrompts}/${encodeURIComponent(name)}`, { totp });
 
 export const previewExport = (
 	kind: ExportKind,
@@ -207,21 +228,35 @@ export const previewExport = (
 export async function importConfigYAML(
 	raw: string,
 	mode: "create-only" | "replace",
+	totp?: string,
 ): Promise<ConfigImportResult> {
+	const headers: Record<string, string> = {
+		"Content-Type": "application/yaml",
+	};
+	if (totp) headers["X-Airlock-TOTP"] = totp;
 	const res = await fetch(
 		`${API.configImport}?mode=${encodeURIComponent(mode)}`,
 		{
 			method: "POST",
-			headers: { "Content-Type": "application/yaml" },
+			headers,
 			credentials: "same-origin",
 			body: raw,
 		},
 	);
 	const data = (await res.json().catch(() => null)) as
-		| (ConfigImportResult & { message?: string; error?: string })
+		| (ConfigImportResult & {
+				message?: string;
+				error?: string;
+				code?: string;
+		  })
 		| null;
 	if (!res.ok) {
-		throw new Error(data?.message || data?.error || `${res.status} 导入失败`);
+		throw new ApiError(
+			data?.message || data?.error || `${res.status} 导入失败`,
+			res.status,
+			data?.code ?? "",
+			data,
+		);
 	}
 	return data as ConfigImportResult;
 }

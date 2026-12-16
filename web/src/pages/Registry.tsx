@@ -105,7 +105,7 @@ export function Registry({
 	toggle?: ReactNode;
 	embedded?: boolean;
 } = {}) {
-	const { guard, notify } = useFeedback();
+	const { guard, notify, askTOTP } = useFeedback();
 	const [busy, runBatch] = useBusy();
 	const { hasRole } = useSession();
 	const isAdmin = hasRole("admin");
@@ -251,7 +251,13 @@ export function Registry({
 						};
 					});
 				if (!items.length) return;
-				await batchPutExportTools(items);
+				const done = await askTOTP(
+					"批量更新工具暴露",
+					`请输入管理员 TOTP 验证码以批量更新 ${items.length} 个工具为 ${access}`,
+					(code) => batchPutExportTools(items, code),
+					"确认",
+				);
+				if (done === null) return;
 				notify(`已批量更新 ${items.length} 个工具为 ${access}`);
 				setChecked(new Set());
 				setBatchScope("");

@@ -47,7 +47,7 @@ export function ToolExportDrawer({
 	downstreamSchema?: Record<string, unknown>;
 	onClose: () => void;
 }) {
-	const { guard, notify, copy } = useFeedback();
+	const { guard, notify, askTOTP, copy } = useFeedback();
 	const [busy, run] = useBusy();
 	const [mode, setMode] = useState<ExposureMode>(() =>
 		existing ? (existing.spec.access ?? "read") : "unexposed",
@@ -94,7 +94,13 @@ export function ToolExportDrawer({
 			guard(async () => {
 				if (mode === "unexposed") {
 					if (existing) {
-						await deleteExportTool(tool.name);
+						const done = await askTOTP(
+							"移除工具暴露配置",
+							`请输入管理员 TOTP 验证码以移除 ${tool.name} 的显式配置`,
+							(code) => deleteExportTool(tool.name, code),
+							"确认",
+						);
+						if (done === null) return;
 						notify(`已删除 ${tool.name} 的显式配置`);
 					} else {
 						notify(`${tool.name} 未配置显式覆盖`);
@@ -125,7 +131,20 @@ export function ToolExportDrawer({
 						access: mode,
 						...(hydratedSchema ? { inputSchema: hydratedSchema } : {}),
 					};
-					await putExportTool(tool.name, payload, true, existing?.version ?? 0);
+					const done = await askTOTP(
+						"保存工具暴露配置",
+						`请输入管理员 TOTP 验证码以保存 ${tool.name} 的暴露配置`,
+						(code) =>
+							putExportTool(
+								tool.name,
+								payload,
+								true,
+								existing?.version ?? 0,
+								code,
+							),
+						"保存",
+					);
+					if (done === null) return;
 					notify(`已保存 ${tool.name} 的暴露配置`);
 				}
 				await Promise.all([

@@ -3257,7 +3257,6 @@ button.chip-on {
 	background: color-mix(in srgb, var(--accent) 11%, var(--surface));
 	border-color: var(--accent);
 	color: var(--accent);
-	font-weight: 550;
 }
 
 /* Generator */
