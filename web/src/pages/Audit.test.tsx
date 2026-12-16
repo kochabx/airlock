@@ -110,4 +110,59 @@ describe("Audit", () => {
 		expect(await screen.findByText("检索失败，仍显示上次结果。")).toBeTruthy();
 		expect(screen.getByText("sql.exec")).toBeTruthy();
 	});
+
+	it("renders error details when selecting an error audit event", async () => {
+		const fetchMock = vi.fn().mockImplementation((url: string) => {
+			if (url === "/ui/auth/me") {
+				return Promise.resolve(
+					jsonResponse({
+						username: "auditor1",
+						subject: "auditor1",
+						source: "local",
+						stage: "active",
+						staffRoles: ["auditor"],
+					}),
+				);
+			}
+			if (url.startsWith("/admin/audit?")) {
+				return Promise.resolve(
+					jsonResponse({
+						events: [
+							{
+								time: "2026-12-16T08:57:52Z",
+								trace_id: "01a27dff",
+								tool: "mongo.list-databases",
+								principal: "agent",
+								decision: "allow",
+								result: "error",
+								reason: "read_allowlist",
+								error: "context deadline exceeded",
+								downstream_ms: 30001,
+							},
+						],
+					}),
+				);
+			}
+			return Promise.resolve(jsonResponse({}, 404));
+		});
+		vi.stubGlobal("fetch", fetchMock);
+
+		render(
+			<QueryClientProvider client={createQueryClient()}>
+				<SessionProvider>
+					<FeedbackProvider>
+						<Audit />
+					</FeedbackProvider>
+				</SessionProvider>
+			</QueryClientProvider>,
+		);
+
+		const row = (await screen.findByText("mongo.list-databases")).closest("tr");
+		expect(row).toBeTruthy();
+		fireEvent.click(row!);
+
+		expect(await screen.findByText("事件详情")).toBeTruthy();
+		expect(screen.getByText("错误信息")).toBeTruthy();
+		expect(screen.getByText("context deadline exceeded")).toBeTruthy();
+	});
 });

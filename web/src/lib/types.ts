@@ -163,6 +163,7 @@ export interface AuditEvent {
 	decision?: string;
 	result?: string;
 	reason?: string;
+	error?: string;
 	environment?: string;
 	tenant?: string;
 	upstream?: string;

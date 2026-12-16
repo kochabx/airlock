@@ -440,7 +440,7 @@ func (gw *Gateway) buildCallPipeline(
 	view := func(ctx context.Context) exports.View { return gw.callRuntime(ctx).catalog }
 	return broker.NewPipeline(gw.terminal, append(
 		middlewares,
-		audit.Middleware(sink, cfg.Audit.Failure, gw.logger),
+		audit.Middleware(sink, cfg.Audit.Failure, gw.logger, gw.scrubLine),
 		// Coarse quotas run before any parsing, policy or database work, so a
 		// flood of requests cannot amplify into AST, OPA or plan-store load.
 		gw.perRuntime(func(c *callControls) broker.Middleware { return c.quota }),

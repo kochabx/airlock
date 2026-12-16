@@ -81,6 +81,7 @@ type AuditEvent struct {
 	Decision  string    `json:"decision"`
 	Result    string    `json:"result"`
 	Reason    string    `json:"reason,omitzero"`
+	Error     string    `json:"error,omitzero"`
 
 	Environment string              `json:"environment,omitzero"`
 	Tenant      string              `json:"tenant,omitzero"`

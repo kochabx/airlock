@@ -8,8 +8,10 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kochabx/airlock/internal/broker"
 )
@@ -123,14 +125,59 @@ func reason(call *broker.Call, err error) string {
 // auditWriteTimeout bounds one audit write after the call returned.
 const auditWriteTimeout = 10 * time.Second
 
+const maxErrorDetailBytes = 1024
+
+func errorDetail(err error, scrub func(string) string) string {
+	if err == nil {
+		return ""
+	}
+	var msg string
+	if rejection, ok := errors.AsType[*broker.Rejection](err); ok {
+		msg = strings.TrimSpace(rejection.Message)
+		if rejection.Err != nil {
+			cause := strings.TrimSpace(rejection.Err.Error())
+			if cause != "" && (msg == "" || !strings.Contains(msg, cause)) {
+				if msg == "" {
+					msg = cause
+				} else {
+					msg = msg + ": " + cause
+				}
+			}
+		}
+	} else {
+		msg = strings.TrimSpace(err.Error())
+	}
+	if msg == "" {
+		return ""
+	}
+	if scrub != nil {
+		msg = scrub(msg)
+	} else {
+		msg = strings.Join(strings.Fields(msg), " ")
+	}
+	if len(msg) > maxErrorDetailBytes {
+		cut := maxErrorDetailBytes - 3
+		for cut > 0 && !utf8.RuneStart(msg[cut]) {
+			cut--
+		}
+		msg = msg[:cut] + "..."
+	}
+	return msg
+}
+
 // Middleware writes exactly one event per call. With failure "block", a call
 // whose event cannot be written returns an error instead of its result.
-func Middleware(sink Sink, failure string, logger *slog.Logger) broker.Middleware {
+func Middleware(sink Sink, failure string, logger *slog.Logger, scrub ...func(string) string) broker.Middleware {
+	var scrubber func(string) string
+	if len(scrub) > 0 {
+		scrubber = scrub[0]
+	}
 	return func(next broker.Handler) broker.Handler {
 		return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
 			requested := call.Name
 			result, err := next(ctx, call)
 			event := newEvent(call, requested, broker.Outcome(result, err), reason(call, err))
+			event.Error = errorDetail(err, scrubber)
 			if event.ClientIP == "" {
 				event.ClientIP = broker.ClientIPFromContext(ctx)
 			}

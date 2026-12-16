@@ -232,7 +232,13 @@ export function Audit() {
 									)}
 								</td>
 								<td>
-									<Result result={e.result} />
+									{e.error && !isPreRecord(e.result) ? (
+										<Tooltip content={e.error}>
+											<Result result={e.result} />
+										</Tooltip>
+									) : (
+										<Result result={e.result} />
+									)}
 								</td>
 								<td className="mono">
 									{e.downstream_ms ? (
@@ -359,6 +365,12 @@ function AuditDetail({
 					<div>
 						<dt>原因</dt>
 						<dd className="mono">{e.reason}</dd>
+					</div>
+				)}
+				{e.error && (
+					<div className="wide kv-error">
+						<dt>错误信息</dt>
+						<dd className="mono">{e.error}</dd>
 					</div>
 				)}
 				{e.environment && (
