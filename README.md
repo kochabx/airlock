@@ -1,8 +1,8 @@
 # airlock
 
-airlock 是面向运维场景的通用 MCP 安全网关。任何标准 MCP 客户端都可以通过 stdio 或 Streamable HTTP 接入。网关对每个请求依次做身份认证、按角色和租户裁剪能力、参数校验、运维语言规范化（Shell、MySQL、K8s Manifest/Patch、PromQL/LogQL、Redis）、四层 OPA 决策、写操作两阶段审批、出口脱敏，并写入防篡改审计。
+airlock 是通用的 MCP 安全网关，适用于各类 AI Agent 接入外部工具与服务的场景。任何标准 MCP 客户端都可以通过 stdio 或 Streamable HTTP 接入。网关对每个请求依次做身份认证、按角色和租户裁剪能力、参数校验、结构化命令与查询规范化（内置 Shell、MySQL、K8s Manifest/Patch、PromQL/LogQL、Redis 等解析器）、四层 OPA 决策、写操作两阶段审批、出口脱敏，并写入防篡改审计。
 
-**网关不内置原生驱动**，下游通过标准 MCP Server（由 Runner 托管的容器 stdio 或 Streamable HTTP）以及 OpenAPI 3.0/3.1 规范（映射为虚拟 MCP 工具）接入。Kubernetes、SSH、数据库、云 API、作业平台都由各自上游的最小权限身份兜底资源级权限；网关只负责下游管不到的部分：Agent 和角色到下游的路由、写操作人工审批、OPA 运维红线与变更窗口、出口脱敏与提示词注入检测、统一审计。
+**网关不内置原生驱动**，下游通过标准 MCP Server（由 Runner 托管的容器 stdio 或 Streamable HTTP）以及 OpenAPI 3.0/3.1 规范（映射为虚拟 MCP 工具）接入。各类下游系统（业务 API、SaaS 服务、数据库、云平台、基础设施等）均由各自的最小权限身份兜底资源级权限；网关只负责下游管不到的部分：Agent 和角色到下游的路由、写操作人工审批、OPA 策略红线与变更窗口、出口脱敏与提示词注入检测、统一审计。
 
 ## 文档
 

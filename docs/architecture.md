@@ -1,6 +1,6 @@
 # 网关架构
 
-airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类 MCP Server（Kubernetes、SSH、数据库、云 API、作业平台等各自的 MCP Server）之间，自身不内置任何原生驱动。每个请求都经过同一条洋葱管道（`broker.Pipeline`），能力目录、策略和凭据由控制面管理。配置与接口行为见 [configuration.md](configuration.md)。
+airlock 是通用的 MCP 安全网关。它位于 AI Agent 与各类下游工具服务（业务 API、SaaS 服务、数据库、云平台、基础设施等各自的 MCP Server 或 OpenAPI 服务）之间，自身不内置任何原生驱动。每个请求都经过同一条洋葱管道（`broker.Pipeline`），能力目录、策略和凭据由控制面管理。配置与接口行为见 [configuration.md](configuration.md)。
 
 ## 设计原则
 
@@ -9,7 +9,7 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 3. **先规范化再决策**：命令和查询先解析成结构化事实，再交给 OPA，不对原始字符串做正则放行。
 4. **策略单调收紧**：下层策略和插件只能收紧；未知的必填义务 Fail-Closed。
 5. **控制面与数据面解耦**：单二进制（SQLite + 本地 YAML；内存仅开发）与多副本集群（Postgres + Redis + 签名 Bundle + Vault）共用同一套领域接口。
-6. **MCP-First**：上游接任意标准 MCP 客户端，下游只接 MCP Server；新增一类运维对象就是接入一个新的 MCP Server，网关代码不改。
+6. **MCP-First**：上游接任意标准 MCP 客户端，下游只接 MCP Server；新增一类外部能力就是接入一个新的 MCP Server，网关代码不改。
 7. **声明式配置与运行治理**：静态配置通过 Git 审核与热加载更新。动态上游和治理配置通过管理 API 写入数据库并叠加到运行态。写操作要求管理员权限，按服务器配置校验 TOTP，并在变更前写审计。
 
 ## 数据面管道
@@ -74,7 +74,7 @@ airlock 是面向运维场景的 MCP 安全网关。它位于 AI Agent 与各类
 
 `internal/app` 是唯一组装根：把 `controlplane` 的配置翻译成各适配器自己的设置类型，打开存储（sqlite 为 SQLite 文件 + 进程内存，postgres 为 PostgreSQL + Redis，memory 仅用于开发），启动下游与插件，构建管道和控制面；其余代码只拿到 `broker` 中的端口接口。`cmd` 包只保留 Cobra 子命令、参数绑定和退出处理，仓库根目录的 `main.go` 调用 `cmd.NewRoot`，`go build .` 即可构建。
 
-依赖方向（`internal/broker/architecture_test.go` 递归校验 `internal/**` 与 `cmd/`，测试文件除外）：`broker` 只依赖标准库，`broker/*` 只依赖标准库与 `broker`；`storage/sqldb` 不导入任何内部包，其余 `storage/*` 只依赖 `broker`、`broker/*` 与其他 `storage` 包；`controlplane/manage` 只依赖 `broker`、`broker/*` 与纯能力端口（严禁导入 `storage/*`、`ingress/*`、`app`、`cmd`）；`ingress/*` 只依赖 `broker`、`broker/*` 与 `ingress/*`；`app` 可以导入任何包，但没有包导入 `app`；`cmd` 只能经 `app` 使用存储；且只有 `storage` 可以导入 go-redis。跨包协作都通过 `broker` 中的接口，由组装根注入实现。下游一律是 MCP server，新增一类运维对象就是接入一个新的 MCP Server，网关代码不需要改。
+依赖方向（`internal/broker/architecture_test.go` 递归校验 `internal/**` 与 `cmd/`，测试文件除外）：`broker` 只依赖标准库，`broker/*` 只依赖标准库与 `broker`；`storage/sqldb` 不导入任何内部包，其余 `storage/*` 只依赖 `broker`、`broker/*` 与其他 `storage` 包；`controlplane/manage` 只依赖 `broker`、`broker/*` 与纯能力端口（严禁导入 `storage/*`、`ingress/*`、`app`、`cmd`）；`ingress/*` 只依赖 `broker`、`broker/*` 与 `ingress/*`；`app` 可以导入任何包，但没有包导入 `app`；`cmd` 只能经 `app` 使用存储；且只有 `storage` 可以导入 go-redis。跨包协作都通过 `broker` 中的接口，由组装根注入实现。下游一律是 MCP server，新增一类外部能力就是接入一个新的 MCP Server，网关代码不需要改。
 
 ## 静态配置与动态控制面叠加
 
