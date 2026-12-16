@@ -26,7 +26,7 @@ func TestAccessIsSelfService(t *testing.T) {
 	desk := approval.GrantDesk{Store: planstore.NewMemory(), Options: accessOptions, TOTP: approval.InsecureAcceptAnyTOTP()}
 	h := HTTP{
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
-		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre", broker.RoleApprover}}},
+		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre"}, StaffRoles: []string{broker.RoleApprover}}},
 		Requester: Tokens{"dev-token": {Subject: "dev"}},
 		Server:    mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Grants:    desk, Audit: &audit.JSONL{Writer: io.Discard}, Limits: RateLimits{Review: 1000},

@@ -24,7 +24,7 @@ func writeConfig(t *testing.T, tools string) (string, string) {
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	t.Setenv("XDG_STATE_HOME", dir) // default sqlite store, one per test
 	files := map[string]string{
-		"airlock.yaml":   "stdio: {principal: sre-bot, agent: test}\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\nassetsFile: assets.yaml\naudit:\n  file: audit.jsonl\n  hashChain: true\n",
+		"airlock.yaml":   "stdio: {principal: sre-bot, agent: test, roles: [fixture]}\nroles:\n  fixture:\n    enabled: true\n    permissions: [{kind: tool, match: ['*']}, {kind: resource, match: ['*']}, {kind: prompt, match: ['*']}]\n  sre:\n    enabled: true\n    permissions: [{kind: tool, match: [ops.restart]}]\n  readonly:\n    enabled: true\n    permissions: [{kind: tool, access: [read], match: [ops.run]}]\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\nassetsFile: assets.yaml\naudit:\n  file: audit.jsonl\n  hashChain: true\n",
 		"upstreams.yaml": "upstreams:\n  ops:\n    transport: stdio\n    container:\n      image: mock/ops:latest\n      args: [\"-test.run=^TestMCPChild$\"]\n",
 		"assets.yaml":    "assets:\n  web-prod: {environment: prod, ownerTeam: sre, criticality: P1}\n  web-stg: {environment: staging, ownerTeam: sre, criticality: P3}\n",
 		"exports.yaml":   tools,
@@ -201,7 +201,7 @@ resources:`, 1)
 	if err := os.WriteFile(filepath.Join(dir, "exports.yaml"), []byte(extra), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gw.Plane.Reload(t.Context()); err != nil {
+	if _, err := gw.Plane.Sync(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if gw.Plane.Current().Version == before {
@@ -224,7 +224,7 @@ resources:`, 1)
 	raw, _ := os.ReadFile(backends)
 	_ = os.WriteFile(backends, bytes.Replace(raw, []byte("args:"), []byte("argsExtra: [x]\n      args:"), 1), 0600)
 	current := gw.Plane.Current().Version
-	if _, err := gw.Plane.Reload(t.Context()); err == nil || gw.Plane.Current().Version != current {
+	if _, err := gw.Plane.Sync(t.Context()); err == nil || gw.Plane.Current().Version != current {
 		t.Fatal("invalid reload replaced the snapshot")
 	}
 }

@@ -48,7 +48,7 @@ func reviewError(err error) error {
 }
 
 func reviewer(p broker.Principal) plans.Reviewer {
-	return plans.Reviewer{Subject: p.Subject, Roles: p.Roles, AllowedEnvs: p.AllowedEnvs}
+	return plans.Reviewer{Subject: p.Subject, StaffRoles: p.StaffRoles, AllowedEnvs: p.AllowedEnvs}
 }
 
 func (d Desk) List(ctx context.Context, q broker.PlanQuery) ([]broker.PlanView, error) {
@@ -124,7 +124,7 @@ func (d Desk) BreakGlass(ctx context.Context, id string, p broker.Principal, rea
 // Resolve settles a plan whose outcome is unknown. The actor must be an
 // approver other than the plan's owner: nobody settles their own change.
 func (d Desk) Resolve(ctx context.Context, id string, actor broker.Principal, state, executionID string) error {
-	if !slices.Contains(actor.Roles, broker.RoleApprover) {
+	if !slices.Contains(actor.StaffRoles, broker.RoleApprover) {
 		return fmt.Errorf("%w: approver role required", broker.ErrReviewDenied)
 	}
 	plan, err := d.Store.Get(ctx, id)

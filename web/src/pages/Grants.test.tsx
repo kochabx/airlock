@@ -35,7 +35,7 @@ describe("GrantReview", () => {
 						subject: "approver1",
 						source: "local",
 						stage: "active",
-						roles: ["approver"],
+						staffRoles: ["approver"],
 					}),
 				);
 			}

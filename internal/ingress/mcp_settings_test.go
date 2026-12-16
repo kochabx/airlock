@@ -28,7 +28,7 @@ func listedNames(t *testing.T, s *Server, token string, tokens Tokens) []string 
 func TestFullDiscoveryListsEveryVisibleTool(t *testing.T) {
 	c := catalog(t)
 	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
-	tokens := Tokens{"dev": {Subject: "dev"}, "sre": {Subject: "oncall", Roles: []string{"sre"}}}
+	tokens := Tokens{"dev": {Subject: "dev", Roles: []string{"reader"}}, "sre": {Subject: "oncall", Roles: []string{"sre"}}}
 	if got := listedNames(t, s, "sre", tokens); !slices.Equal(got, []string{"k8s.admin", "k8s.read"}) {
 		t.Fatalf("sre listed %v", got)
 	}
@@ -80,7 +80,7 @@ func TestLargeResultModes(t *testing.T) {
 		return meta["delivery"] == "artifact"
 	}
 
-	inline := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", SessionID: "s"}, false, nil)
+	inline := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "s"}, false, nil)
 	if slices.Contains(toolNames(inline.listing.Load().tools), ReadArtifactTool) {
 		t.Fatal("read_artifact registered in inline mode")
 	}
@@ -88,7 +88,7 @@ func TestLargeResultModes(t *testing.T) {
 		t.Fatal("inline mode replaced a large result")
 	}
 
-	artifact := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", SessionID: "s"}, false, nil)
+	artifact := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "s"}, false, nil)
 	artifact.ConfigureOptimization(OptimizationSettings{Artifacts: true, ArtifactThreshold: 2048, CompactDescriptions: true})
 	artifact.Sync(nil)
 	if !slices.Contains(toolNames(artifact.listing.Load().tools), ReadArtifactTool) {
@@ -116,7 +116,7 @@ func TestLargeResultModes(t *testing.T) {
 		if hits := s.indexedSearch(t.Context(), s.fallback, "artifact", 5); len(hits) != 0 {
 			t.Fatalf("artifact mode %t: searching artifact recalled %+v", artifactMode, hits)
 		}
-		client := connect(t, HTTP{Agent: Tokens{"t": {Subject: "reader"}}, Server: s.MCP}.Handler(), "t")
+		client := connect(t, HTTP{Agent: Tokens{"t": {Subject: "reader", Roles: []string{"reader"}}}, Server: s.MCP}.Handler(), "t")
 		if got := strings.Contains(client.InitializeResult().Instructions, ReadArtifactTool); got != artifactMode {
 			t.Fatalf("artifact mode %t: server instructions %q", artifactMode, client.InitializeResult().Instructions)
 		}

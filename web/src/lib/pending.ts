@@ -6,7 +6,8 @@ export type PendingKind =
 	| "grants"
 	| "exports"
 	| "upstreams"
-	| "governance";
+	| "governance"
+	| "sync";
 
 const listeners = new Map<PendingKind, Set<() => void>>();
 

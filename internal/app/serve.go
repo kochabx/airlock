@@ -172,7 +172,7 @@ func newOIDC(o *controlplane.OIDC) *ingress.OIDC {
 	groups := map[string]ingress.GroupGrant{}
 	for name, g := range o.Groups {
 		groups[name] = ingress.GroupGrant{
-			Roles:        g.Roles,
+			StaffRoles: g.StaffRoles, Roles: g.Roles,
 			Tenant:       g.Tenant,
 			Environments: g.Environments,
 			Scopes:       g.Scopes,
@@ -254,7 +254,7 @@ func RunHTTP(
 	h := ingress.HTTP{
 		Agent: agent, Reviewer: management, AdminAuth: management, Requester: management,
 		Directory: gw.Accounts, APITokens: gw.Accounts, Security: gw.Accounts, UserOptions: gw.userOptions,
-		Admin: adminAPI{gw}, Upstreams: upstreamAPI{gw}, Governance: governanceAPI{gw}, Server: server.MCP, Plans: gw.Desk(), Audit: sink, Ready: gw.Ready, Logger: logger,
+		Admin: adminAPI{gw}, Upstreams: upstreamAPI{gw}, Roles: roleAPI{gw}, Governance: governanceAPI{gw}, Server: server.MCP, Plans: gw.Desk(), Audit: sink, Ready: gw.Ready, Logger: logger,
 		UI: opts.UI, AuditSearch: AuditSearcher(gw.AuditLog, cfg.Audit.File), TrustedProxies: cfg.TrustedProxies,
 		Registry: gw.RegistryFor,
 	}
@@ -526,12 +526,20 @@ func (a adminAPI) ResumeUpstream(ctx context.Context, server string) error {
 	return a.gw.ResumeUpstream(ctx, server)
 }
 
-func (a adminAPI) Reload(ctx context.Context) (string, error) {
-	next, err := a.gw.Plane.Reload(ctx)
+func (a adminAPI) Sync(ctx context.Context, wait bool) (string, broker.SyncStatus, error) {
+	gw := a.gw
+	epochCtx, cancel := context.WithTimeout(ctx, pendingAnnounceTimeout)
+	_, err := gw.store.SyncStatus.BumpEpoch(epochCtx)
+	cancel()
 	if err != nil {
-		return "", err
+		return "", broker.SyncStatus{}, fmt.Errorf("%w: %w", broker.ErrSyncUnavailable, err)
 	}
-	return next.Version, nil
+	attempt := gw.requestSync("manual", broker.PendingSync)
+	if wait {
+		version, err := gw.waitSync(ctx, attempt)
+		return version, broker.SyncStatus{}, err
+	}
+	return "", gw.syncStatus(ctx), nil
 }
 
 // Serve loads the configuration at path and runs the gateway until ctx ends:

@@ -231,7 +231,7 @@ func TestUniqueBindingsAndOIDC(t *testing.T) {
 	if err != nil || u.Source != SourceOIDC || u.Roles[0] != "dev" {
 		t.Fatalf("oidc create: %+v %v", u, err)
 	}
-	if _, err := s.Update(t.Context(), "frank", Profile{Roles: []string{"admin"}, LarkOpenID: "ou_frank"}, false); err != nil {
+	if _, err := s.Update(t.Context(), "frank", Profile{StaffRoles: []string{"admin"}, LarkOpenID: "ou_frank"}, false); err != nil {
 		t.Fatal(err)
 	}
 	u, _ = s.Get(t.Context(), "frank")
@@ -283,7 +283,7 @@ func TestDeletedAccountIsGone(t *testing.T) {
 	if _, err := s.Bootstrap(t.Context(), "root", "correct horse battery"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Create(t.Context(), "bob", Profile{Roles: []string{"approver"}}); err != nil {
+	if _, _, err := s.Create(t.Context(), "bob", Profile{StaffRoles: []string{"approver"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Delete(t.Context(), "bob"); err != nil {
@@ -318,20 +318,20 @@ func TestLastAdminProtected(t *testing.T) {
 	if _, err := s.Bootstrap(t.Context(), "root", "correct horse battery"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Update(t.Context(), "root", Profile{Roles: []string{broker.RoleApprover}}, false); !errors.Is(err, broker.ErrLastAdmin) {
+	if _, err := s.Update(t.Context(), "root", Profile{StaffRoles: []string{broker.RoleApprover}}, false); !errors.Is(err, broker.ErrLastAdmin) {
 		t.Fatalf("demote last admin: %v", err)
 	}
-	if _, err := s.Update(t.Context(), "root", Profile{Roles: []string{broker.RoleAdmin}}, true); !errors.Is(err, broker.ErrLastAdmin) {
+	if _, err := s.Update(t.Context(), "root", Profile{StaffRoles: []string{broker.RoleAdmin}}, true); !errors.Is(err, broker.ErrLastAdmin) {
 		t.Fatalf("disable last admin: %v", err)
 	}
 	if err := s.Delete(t.Context(), "root"); !errors.Is(err, broker.ErrLastAdmin) {
 		t.Fatalf("delete last admin: %v", err)
 	}
 	// Adding a second active admin allows demoting/disabling/deleting the first.
-	if _, _, err := s.Create(t.Context(), "admin2", Profile{Roles: []string{broker.RoleAdmin}}); err != nil {
+	if _, _, err := s.Create(t.Context(), "admin2", Profile{StaffRoles: []string{broker.RoleAdmin}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Update(t.Context(), "root", Profile{Roles: []string{broker.RoleApprover}}, false); err != nil {
+	if _, err := s.Update(t.Context(), "root", Profile{StaffRoles: []string{broker.RoleApprover}}, false); err != nil {
 		t.Fatalf("demote with second admin: %v", err)
 	}
 	if err := s.Delete(t.Context(), "root"); err != nil {

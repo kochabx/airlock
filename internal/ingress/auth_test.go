@@ -121,9 +121,9 @@ func TestOIDCGroupsEndToEnd(t *testing.T) {
 	}
 	// Keycloak realm roles work the same way through groupsClaim.
 	o.GroupsClaim = "realm_access.roles"
-	o.Groups = map[string]GroupGrant{"airlock-sre": {Roles: []string{"sre", "approver"}}}
+	o.Groups = map[string]GroupGrant{"airlock-sre": {Roles: []string{"sre"}, StaffRoles: []string{"approver"}}}
 	p, err = o.Authenticate(t.Context(), sign(jwt.MapClaims{"sub": "bob", "realm_access": map[string]any{"roles": []any{"airlock-sre", "offline_access"}}}), nil)
-	if err != nil || !slices.Equal(p.Roles, []string{"sre", "approver"}) {
+	if err != nil || !slices.Equal(p.Roles, []string{"sre"}) || !slices.Equal(p.StaffRoles, []string{"approver"}) {
 		t.Fatalf("realm roles: %+v %v", p, err)
 	}
 }

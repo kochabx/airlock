@@ -100,6 +100,9 @@ func (h *HTTP) mountData(engine *gin.Engine) {
 		r := c.Request.WithContext(context.WithValue(c.Request.Context(), principalCtxKey{}, principal))
 		// Replace the credential so it never travels further than this check.
 		r.Header.Set(headerAuthorization, bearerPrefix+"authenticated")
+		if h.MCPSessions != nil {
+			r = r.WithContext(context.WithValue(r.Context(), mcpSessionHeaderKey{}, c.Writer.Header()))
+		}
 		verified.ServeHTTP(c.Writer, r)
 		if size := c.Writer.Size(); size >= 0 {
 			mcpHTTPResponseBytes.Record(r.Context(), int64(size))
@@ -107,7 +110,7 @@ func (h *HTTP) mountData(engine *gin.Engine) {
 	})
 	if h.A2A != nil {
 		forwardA2A := h.forwardMultiprotocol(h.A2A)
-		engine.GET("/.well-known/agent.json", h.authenticate(h.Agent, planeAgent), forwardA2A)
+		engine.GET("/.well-known/agent-card.json", h.authenticate(h.Agent, planeAgent), forwardA2A)
 		engine.Any("/a2a", h.authenticate(h.Agent, planeAgent), limitBody(4<<20), forwardA2A)
 		engine.Any("/a2a/*path", h.authenticate(h.Agent, planeAgent), limitBody(4<<20), forwardA2A)
 	}

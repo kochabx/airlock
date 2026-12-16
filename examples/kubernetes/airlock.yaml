@@ -36,3 +36,16 @@ limits:
   maxCallsPerSession: 5000
   repeatFailureLimit: 10
 telemetry: false
+
+roles:
+  readonly:
+    enabled: true
+    permissions:
+      - kind: tool
+        upstreams: [k8s]
+        access: [read]
+        match: [pods_log, namespaces_list, pods_list, pods_list_in_namespace, pods_get, events_list]
+      - kind: tool
+        upstreams: [grafana]
+        access: [read]
+        match: [list_datasources, query_prometheus]

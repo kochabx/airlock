@@ -13,6 +13,18 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// Review actions are also recorded in audit events.
+const (
+	actionApprove    = "approve"
+	actionReject     = "reject"
+	actionBreakGlass = "break_glass"
+	actionResolve    = "resolve"
+	actionRevoke     = "revoke"
+	actionWithdraw   = "withdraw"
+
+	auditTOTPRejected = "totp_rejected"
+)
+
 // mountManagement adds the review, JIT, admin and console routes.
 func (h *HTTP) mountManagement(engine *gin.Engine) {
 	protect := http.NewCrossOriginProtection()
@@ -32,26 +44,41 @@ func (h *HTTP) mountManagement(engine *gin.Engine) {
 		review := engine.Group("/approvals", guards(h.Reviewer, planeReviewer)...)
 		review.GET("", h.listPlans)
 		review.GET("/:id", h.viewPlan)
-		review.POST("/:id", limitBody(maxSmallJSONBody), h.review("approve"))
-		review.POST("/:id/reject", limitBody(maxSmallJSONBody), h.review("reject"))
-		review.POST("/:id/break-glass", limitBody(maxSmallJSONBody), h.review("break_glass"))
-		review.POST("/:id/resolve", limitBody(maxSmallJSONBody), h.review("resolve"))
+		review.POST("/:id", limitBody(maxSmallJSONBody), h.review(actionApprove))
+		review.POST("/:id/reject", limitBody(maxSmallJSONBody), h.review(actionReject))
+		review.POST("/:id/break-glass", limitBody(maxSmallJSONBody), h.review(actionBreakGlass))
+		review.POST("/:id/resolve", limitBody(maxSmallJSONBody), h.review(actionResolve))
 	}
 	if h.Reviewer != nil && h.Grants != nil {
 		grants := engine.Group("/grants", append(guards(h.Reviewer, planeReviewer), requireRole(broker.RoleApprover))...)
 		grants.GET("", h.listGrants)
-		grants.POST("/:id/approve", limitBody(maxSmallJSONBody), h.grantAction("approve"))
-		grants.POST("/:id/revoke", limitBody(maxSmallJSONBody), h.grantAction("revoke"))
+		grants.POST("/:id/approve", limitBody(maxSmallJSONBody), h.grantAction(actionApprove))
+		grants.POST("/:id/revoke", limitBody(maxSmallJSONBody), h.grantAction(actionRevoke))
 	}
 	if h.Reviewer != nil && h.Exports != nil {
 		review := engine.Group("/exports", append(guards(h.Reviewer, planeReviewer), requireRole(broker.RoleApprover))...)
 		review.GET("", h.listExports)
 		review.POST("/approve", limitBody(64<<10), h.approveExports)
-		review.POST("/:id/approve", limitBody(maxSmallJSONBody), h.exportAction("approve"))
-		review.POST("/:id/reject", limitBody(maxSmallJSONBody), h.exportAction("reject"))
+		review.POST("/:id/approve", limitBody(maxSmallJSONBody), h.exportAction(actionApprove))
+		review.POST("/:id/reject", limitBody(maxSmallJSONBody), h.exportAction(actionReject))
 	}
-	if h.Reviewer != nil && h.Pending != nil {
-		engine.GET("/events", append(guards(h.Reviewer, planeReviewer), h.pendingEvents(h.Pending, h.Reviewer))...)
+	if h.Pending != nil && (h.Reviewer != nil || h.AdminAuth != nil) {
+		byScope := func(review, observe gin.HandlerFunc) gin.HandlerFunc {
+			return func(c *gin.Context) {
+				if c.Query("scope") == "sync" {
+					observe(c)
+				} else {
+					review(c)
+				}
+			}
+		}
+		engine.GET("/events",
+			byScope(h.authenticate(h.Reviewer, planeReviewer), h.authenticate(h.AdminAuth, planeObserve)),
+			crossOrigin(protect),
+			byScope(limiters[planeReviewer], limiters[planeObserve]),
+			noStore,
+			byScope(h.pendingEvents(h.Pending, h.Reviewer, planeReviewer), h.pendingEvents(h.Pending, h.AdminAuth, planeObserve)),
+		)
 	}
 	if h.Requester != nil && h.Grants != nil {
 		// JIT self-service: a window is always for the signed-in caller.
@@ -59,7 +86,7 @@ func (h *HTTP) mountManagement(engine *gin.Engine) {
 		access.GET("", h.myGrants)
 		access.GET("/options", h.grantOptions)
 		access.POST("", limitBody(8<<10), h.requestGrant)
-		access.POST("/:id/revoke", limitBody(maxSmallJSONBody), h.grantAction("withdraw"))
+		access.POST("/:id/revoke", limitBody(maxSmallJSONBody), h.grantAction(actionWithdraw))
 	}
 	if h.Requester != nil && h.Registry != nil {
 		engine.GET("/registry", append(guards(h.Requester, planeRequest), h.registry)...)
@@ -74,8 +101,9 @@ func (h *HTTP) mountManagement(engine *gin.Engine) {
 		}
 		admin := engine.Group("/admin", guards(h.AdminAuth, planeAdmin)...)
 		admin.POST("/upstreams/:upstream/resume", h.resumeUpstream)
-		admin.POST("/reload", h.reload)
+		admin.POST("/sync", h.syncConfiguration)
 		h.mountUpstreams(observe, admin)
+		h.mountRoles(observe, admin)
 		h.mountGovernance(observe, admin)
 	}
 	if h.OAuth != nil && h.Requester != nil && h.UI {
@@ -99,16 +127,16 @@ func (h *HTTP) resumeUpstream(c *gin.Context) {
 		Upstream string `uri:"upstream" binding:"required,max=64"`
 	}
 	if err := c.ShouldBindUri(&uri); err != nil {
-		problem(c, http.StatusBadRequest, "invalid_request", "upstream name does not match the contract")
+		problem(c, http.StatusBadRequest, codeInvalidRequest, "upstream name does not match the contract")
 		return
 	}
 	if err := h.Admin.ResumeUpstream(c.Request.Context(), uri.Upstream); err != nil {
 		if errors.Is(err, broker.ErrUnknownUpstream) {
-			problem(c, http.StatusNotFound, "not_found", "upstream not found")
+			problem(c, http.StatusNotFound, codeNotFound, "upstream not found")
 			return
 		}
 		logger.Error("upstream resume failed", "upstream", uri.Upstream, "error", err)
-		problem(c, http.StatusServiceUnavailable, "unavailable", "drift marks unavailable")
+		problem(c, http.StatusServiceUnavailable, codeUnavailable, "drift marks unavailable")
 		return
 	}
 	c.Status(http.StatusNoContent)
@@ -122,7 +150,7 @@ func (h *HTTP) searchAudit(c *gin.Context) {
 		problem(
 			c,
 			http.StatusBadRequest,
-			"invalid_request",
+			codeInvalidRequest,
 			"query parameters do not match the audit contract",
 		)
 		return
@@ -130,7 +158,7 @@ func (h *HTTP) searchAudit(c *gin.Context) {
 	if q.Since != "" {
 		t, err := time.Parse(time.RFC3339Nano, q.Since)
 		if err != nil {
-			problem(c, http.StatusBadRequest, "invalid_request", "invalid since timestamp")
+			problem(c, http.StatusBadRequest, codeInvalidRequest, "invalid since timestamp")
 			return
 		}
 		q.SinceTime = t
@@ -138,7 +166,7 @@ func (h *HTTP) searchAudit(c *gin.Context) {
 	if q.Until != "" {
 		t, err := time.Parse(time.RFC3339Nano, q.Until)
 		if err != nil {
-			problem(c, http.StatusBadRequest, "invalid_request", "invalid until timestamp")
+			problem(c, http.StatusBadRequest, codeInvalidRequest, "invalid until timestamp")
 			return
 		}
 		q.UntilTime = t
@@ -153,7 +181,7 @@ func (h *HTTP) searchAudit(c *gin.Context) {
 		return
 	case err != nil:
 		logger.Error("audit search failed", "error", err)
-		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+		problemInternal(c)
 		return
 	}
 	if events == nil {
@@ -162,21 +190,37 @@ func (h *HTTP) searchAudit(c *gin.Context) {
 	writeJSON(c, http.StatusOK, map[string]any{"events": events})
 }
 
-// reload rebuilds the runtime from the configuration files.
-func (h *HTTP) reload(c *gin.Context) {
-	logger := h.logger()
-	version, err := h.Admin.Reload(c.Request.Context())
-	if err != nil {
-		logger.Error("configuration reload rejected", "error", err)
-		problem(
-			c,
-			http.StatusUnprocessableEntity,
-			"reload_rejected",
-			"configuration reload was rejected; see gateway logs",
-		)
+func (h *HTTP) syncConfiguration(c *gin.Context) {
+	if err := h.writeAudit(c.Request.Context(), broker.AuditEvent{
+		Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: actor(c).Subject,
+		Agent: planeAdmin, Tool: "configuration_sync", Decision: string(broker.DecisionAllow),
+		Result: "admin_intent",
+	}); err != nil {
+		problemAuditUnavailable(c)
 		return
 	}
-	writeJSON(c, http.StatusOK, gin.H{"version": version})
+	wait := c.Query("wait") == "true"
+	version, status, err := h.Admin.Sync(c.Request.Context(), wait)
+	if errors.Is(err, broker.ErrSyncUnavailable) {
+		h.logger().Warn("configuration sync unavailable", "error", err)
+		problem(c, http.StatusServiceUnavailable, "sync_unavailable", "could not schedule configuration sync across replicas")
+		return
+	}
+	if err != nil {
+		h.logger().Error("configuration sync rejected", "error", err)
+		problem(c, http.StatusUnprocessableEntity, "sync_rejected", "configuration sync failed; see gateway logs")
+		return
+	}
+	if wait {
+		writeJSON(c, http.StatusOK, gin.H{"version": version})
+		return
+	}
+	markSyncPending(c)
+	writeJSON(c, http.StatusAccepted, gin.H{"sync": status})
+}
+
+func markSyncPending(c *gin.Context) {
+	c.Header("X-Airlock-Sync", string(broker.SyncPending))
 }
 
 // RateLimits are per-principal request rates by plane. Review covers the
@@ -238,7 +282,7 @@ func limitPerPrincipal(plane string, perSecond rate.Limit, shared broker.Counter
 	return func(c *gin.Context) {
 		subject := c.MustGet(principalCtxKeyName).(broker.Principal).Subject
 		if !allow(c, subject) {
-			problem(c, http.StatusTooManyRequests, "rate_limited", "too many requests")
+			problem(c, http.StatusTooManyRequests, codeRateLimited, "too many requests")
 			return
 		}
 		c.Next()
@@ -316,13 +360,13 @@ func (h *HTTP) adminGuard(c *gin.Context, action, target string) bool {
 		Result:    "admin_intent",
 	}
 	if err := h.writeAudit(ctx, event); err != nil {
-		problem(c, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
+		problemAuditUnavailable(c)
 		return false
 	}
 	if h.TOTP != nil {
 		code := strings.TrimSpace(c.GetHeader("X-Airlock-TOTP"))
 		if err := h.TOTP.Verify(ctx, p.Subject, code); err != nil {
-			event.Decision, event.Result = string(broker.DecisionDeny), "totp_rejected"
+			event.Decision, event.Result = string(broker.DecisionDeny), auditTOTPRejected
 			event.Time = time.Now().UTC()
 			_ = h.writeAudit(ctx, event)
 			problemTOTPInvalid(c, http.StatusForbidden)
@@ -335,7 +379,7 @@ func (h *HTTP) adminGuard(c *gin.Context, action, target string) bool {
 func (h *HTTP) listPlans(c *gin.Context) {
 	var query ListPlansQuery
 	if err := c.ShouldBindQuery(&query); err != nil {
-		problem(c, http.StatusBadRequest, "invalid_request", "query parameters do not match the list contract")
+		problem(c, http.StatusBadRequest, codeInvalidRequest, "query parameters do not match the list contract")
 		return
 	}
 	limit := 0
@@ -348,7 +392,7 @@ func (h *HTTP) listPlans(c *gin.Context) {
 	)
 	if err != nil {
 		h.logger().Error("list plans failed", "error", err)
-		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+		problemInternal(c)
 		return
 	}
 	if plans == nil {
@@ -360,12 +404,12 @@ func (h *HTTP) listPlans(c *gin.Context) {
 func (h *HTTP) viewPlan(c *gin.Context) {
 	var uri PlanURI
 	if err := c.ShouldBindUri(&uri); err != nil {
-		problem(c, http.StatusNotFound, "not_found", "plan not found")
+		problem(c, http.StatusNotFound, codeNotFound, "plan not found")
 		return
 	}
 	plan, err := h.Plans.View(c.Request.Context(), uri.ID, actor(c))
 	if err != nil {
-		problem(c, http.StatusNotFound, "not_found", "plan not found")
+		problem(c, http.StatusNotFound, codeNotFound, "plan not found")
 		return
 	}
 	writeJSON(c, http.StatusOK, plan)
@@ -375,17 +419,17 @@ func (h *HTTP) review(action string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var uri PlanURI
 		if err := c.ShouldBindUri(&uri); err != nil {
-			problem(c, http.StatusNotFound, "not_found", "plan not found")
+			problem(c, http.StatusNotFound, codeNotFound, "plan not found")
 			return
 		}
 		var reason, state, executionID, totp string
 		var err error
 		switch action {
-		case "break_glass":
+		case actionBreakGlass:
 			var body BreakGlassRequest
 			err = c.ShouldBindWith(&body, strictJSON{})
 			reason, totp = body.Reason, body.TOTP
-		case "resolve":
+		case actionResolve:
 			var body ResolveRequest
 			err = c.ShouldBindWith(&body, strictJSON{})
 			state, executionID = body.State, body.ExecutionID
@@ -398,7 +442,7 @@ func (h *HTTP) review(action string) gin.HandlerFunc {
 			problem(
 				c,
 				http.StatusBadRequest,
-				"invalid_request",
+				codeInvalidRequest,
 				"request body does not match the "+strings.ReplaceAll(action, "_", "-")+" contract",
 			)
 			return
@@ -406,7 +450,7 @@ func (h *HTTP) review(action string) gin.HandlerFunc {
 		reviewer := c.MustGet(principalCtxKeyName).(broker.Principal)
 		ctx := c.Request.Context()
 		decision := string(broker.DecisionAllow)
-		if action == "reject" {
+		if action == actionReject {
 			decision = string(broker.DecisionDeny)
 		}
 		event := broker.AuditEvent{
@@ -421,22 +465,22 @@ func (h *HTTP) review(action string) gin.HandlerFunc {
 			Result:    broker.OutcomeReviewIntent,
 		}
 		if err := h.writeAudit(ctx, event); err != nil {
-			problem(c, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
+			problemAuditUnavailable(c)
 			return
 		}
 		switch action {
-		case "approve":
+		case actionApprove:
 			err = h.Plans.Approve(ctx, uri.ID, reviewer, totp)
-		case "reject":
+		case actionReject:
 			err = h.Plans.Reject(ctx, uri.ID, reviewer)
-		case "break_glass":
+		case actionBreakGlass:
 			err = h.Plans.BreakGlass(ctx, uri.ID, reviewer, reason, totp)
-		case "resolve":
+		case actionResolve:
 			err = h.Plans.Resolve(ctx, uri.ID, reviewer, state, executionID)
 		}
 		if errors.Is(err, broker.ErrTOTPInvalid) {
 			// Record the failed second factor; the code itself is never logged.
-			event.Decision, event.Result, event.Reason = string(broker.DecisionDeny), "totp_rejected", ""
+			event.Decision, event.Result, event.Reason = string(broker.DecisionDeny), auditTOTPRejected, ""
 			event.Time = time.Now().UTC()
 			_ = h.writeAudit(ctx, event)
 		}
@@ -444,14 +488,14 @@ func (h *HTTP) review(action string) gin.HandlerFunc {
 		case errors.Is(err, broker.ErrTOTPInvalid):
 			problemTOTPInvalid(c, http.StatusForbidden)
 		case errors.Is(err, broker.ErrPlanNotFound):
-			problem(c, http.StatusNotFound, "not_found", "plan not found")
+			problem(c, http.StatusNotFound, codeNotFound, "plan not found")
 		case errors.Is(err, broker.ErrReviewDenied):
-			problem(c, http.StatusForbidden, "forbidden", "reviewer may not take this action")
+			problem(c, http.StatusForbidden, codeForbidden, "reviewer may not take this action")
 		case errors.Is(err, broker.ErrPlanConflict):
-			problem(c, http.StatusConflict, "conflict", "plan cannot be reviewed in its current state")
+			problem(c, http.StatusConflict, codeConflict, "plan cannot be reviewed in its current state")
 		case err != nil:
 			h.logger().Error("plan review failed", "plan_id", uri.ID, "action", action, "error", err)
-			problem(c, http.StatusInternalServerError, "internal_error", "the review could not be recorded")
+			problem(c, http.StatusInternalServerError, codeInternalError, "the review could not be recorded")
 		default:
 			c.Status(http.StatusNoContent)
 		}

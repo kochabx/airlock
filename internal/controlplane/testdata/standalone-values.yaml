@@ -38,8 +38,6 @@ config:
           - query_prometheus
         access: read
         scope: upstream
-        roles:
-          - readonly
         timeoutSeconds: 20
         maxBytes: 262144
         maxLines: 300

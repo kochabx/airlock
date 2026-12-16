@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { pendingPlanKey } from "../lib/deeplink.ts";
 import { useFeedback } from "../components/feedback.tsx";
 import { Badge, Icon, icons, Tooltip } from "../components/ui.tsx";
-import { get, peek } from "../lib/api.ts";
+import { API, get, peek } from "../lib/api.ts";
 import { byNewest, label, shortID } from "../lib/format.ts";
 import { useLatest, useNow, usePending } from "../lib/hooks.ts";
 import { useSession } from "../lib/session.tsx";
@@ -37,7 +37,7 @@ export function Approvals({
 	const { guard, notify, fail } = useFeedback();
 	const { state } = useSession();
 	const [plans, setPlans] = useState<Plan[] | null>(() => {
-		const cached = peek<{ plans?: Plan[] }>("/approvals?limit=200");
+		const cached = peek<{ plans?: Plan[] }>(API.recentApprovals);
 		return cached ? byNewest(cached.plans ?? [], (p) => p.created) : null;
 	});
 	const [filter, setFilter] = useState<Filter>("planned");
@@ -53,7 +53,7 @@ export function Approvals({
 	const load = useCallback(
 		() =>
 			runLoad(async (signal) => {
-				const data = await get<{ plans?: Plan[] }>("/approvals?limit=200", {
+				const data = await get<{ plans?: Plan[] }>(API.recentApprovals, {
 					signal,
 				});
 				const sorted = byNewest(data.plans ?? [], (p) => p.created);
@@ -69,7 +69,7 @@ export function Approvals({
 	const open = useCallback(
 		(id: string) =>
 			runOpen(async (signal) => {
-				const plan = await get<Plan>("/approvals/" + encodeURIComponent(id), {
+				const plan = await get<Plan>(API.approvals + "/" + encodeURIComponent(id), {
 					signal,
 				});
 				setSelected(plan);

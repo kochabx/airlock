@@ -31,7 +31,7 @@ func scanEventLines(body io.Reader) (<-chan string, <-chan error) {
 
 func TestPendingEventsStream(t *testing.T) {
 	hub := &broker.PendingHub{}
-	reviewers := Tokens{"alice": {Subject: "alice", Roles: []string{broker.RoleApprover}}}
+	reviewers := Tokens{"alice": {Subject: "alice", StaffRoles: []string{broker.RoleApprover}}}
 	srv := httptest.NewServer(HTTP{
 		Agent:    Tokens{"agent-token": {Subject: "agent"}},
 		Reviewer: reviewers,
@@ -117,7 +117,7 @@ func TestPendingEventsOutliveReadTimeoutAndEndOnShutdown(t *testing.T) {
 	hub := &broker.PendingHub{}
 	srv := httptest.NewUnstartedServer(HTTP{
 		Agent:    Tokens{"agent-token": {Subject: "agent"}},
-		Reviewer: Tokens{"alice": {Subject: "alice", Roles: []string{broker.RoleApprover}}},
+		Reviewer: Tokens{"alice": {Subject: "alice", StaffRoles: []string{broker.RoleApprover}}},
 		Server:   mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Audit:    &audit.JSONL{Writer: io.Discard},
 		Pending:  hub,
@@ -167,7 +167,7 @@ func TestPendingEventsOutliveReadTimeoutAndEndOnShutdown(t *testing.T) {
 func TestAdminStatusStream(t *testing.T) {
 	srv := httptest.NewServer(HTTP{
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
-		AdminAuth: Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}},
+		AdminAuth: Tokens{"admin-token": {Subject: "admin", StaffRoles: []string{broker.RoleAdmin}}},
 		Admin:     fakeAdmin{},
 		Server:    mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Audit:     &audit.JSONL{Writer: io.Discard},

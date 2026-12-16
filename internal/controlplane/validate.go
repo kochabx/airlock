@@ -22,7 +22,7 @@ import (
 func checkConfig(cfg *Config) error {
 	for _, step := range []func(*Config) error{
 		checkAudit, checkPlugins, checkRuntime, checkUpstreams, checkRules, checkAccounts,
-		checkListeners, checkStdio, checkOIDC, checkAgent, checkApproval, checkSecrets, checkStorage, checkDev, checkAuthorizationServer,
+		checkListeners, checkStdio, checkRoles, checkOIDC, checkAgent, checkApproval, checkSecrets, checkStorage, checkDev, checkAuthorizationServer,
 		checkA2A, checkLLM,
 	} {
 		if err := step(cfg); err != nil {

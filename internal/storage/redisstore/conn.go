@@ -33,7 +33,10 @@ func Connect(ctx context.Context, cfg Config, timeout time.Duration) (*Conn, err
 	if cfg.Address == "" {
 		return nil, errors.New("redis address is empty")
 	}
-	client := redis.NewClient(&redis.Options{Addr: cfg.Address, Password: cfg.Password, DB: cfg.DB, TLSConfig: cfg.TLS})
+	client := redis.NewClient(&redis.Options{
+		Addr: cfg.Address, Password: cfg.Password, DB: cfg.DB, TLSConfig: cfg.TLS,
+		ContextTimeoutEnabled: true,
+	})
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}

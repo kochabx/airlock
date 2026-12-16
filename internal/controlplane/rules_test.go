@@ -34,9 +34,9 @@ func names(tools []Tool) []string {
 
 func TestExpandRules(t *testing.T) {
 	rules := []Rule{
-		{Upstream: "k8s-ro", Match: []string{"*"}, Exclude: []string{"*secret*"}, Access: "read", Scope: "upstream", Roles: []string{"dev"}},
+		{Upstream: "k8s-ro", Match: []string{"*"}, Exclude: []string{"*secret*"}, Access: "read", Scope: "upstream"},
 		{Upstream: "k8s-rw", Match: []string{"pods_delete"}, Access: "deny"},
-		{Upstream: "k8s-rw", Match: []string{"*"}, Access: "write", Approval: true, Roles: []string{"sre"}},
+		{Upstream: "k8s-rw", Match: []string{"*"}, Access: "write", Approval: true},
 	}
 	tools, _, err := ExpandRules(rules, testLock(), map[string]bool{"k8s-ro.events_list": true})
 	if err != nil {

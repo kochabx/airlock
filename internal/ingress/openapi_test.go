@@ -147,9 +147,9 @@ func TestOpenAPICoversRoutes(t *testing.T) {
 		Directory: accounts, APITokens: accounts, Security: accounts,
 		Requester: Tokens{"alice": {Subject: "alice"}},
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
-		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{broker.RoleApprover}}},
-		AdminAuth: Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}},
-		Admin:     fakeAdmin{}, Upstreams: fakeUpstreams{}, Governance: fakeGovernance{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
+		Reviewer:  Tokens{"alice": {Subject: "alice", StaffRoles: []string{broker.RoleApprover}}},
+		AdminAuth: Tokens{"admin-token": {Subject: "admin", StaffRoles: []string{broker.RoleAdmin}}},
+		Admin:     fakeAdmin{}, Upstreams: fakeUpstreams{}, Roles: struct{ RoleManager }{}, Governance: fakeGovernance{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: planstore.NewMemory(), TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: fakeGrants{}, Exports: fakeExports{}, Pending: &broker.PendingHub{},
 		Audit: &audit.JSONL{Writer: io.Discard}, UI: true,
 		AuditSearch: func(context.Context, AuditQuery) ([]broker.AuditEvent, error) { return nil, nil },
@@ -203,7 +203,10 @@ func TestOpenAPIProblemCodes(t *testing.T) {
 	for _, v := range enum {
 		listed[v.(string)] = true
 	}
-	call := regexp.MustCompile(`problem\(\s*c,\s*http\.Status[A-Za-z]+,\s*"([a-z_]+)"`)
+	call := regexp.MustCompile(`problem\(\s*c,\s*[^,]+,\s*(?:"([a-z_]+)"|(code[A-Za-z]+))\s*,`)
+	declaration := regexp.MustCompile(`(?m)^\s*(code[A-Za-z]+)\s*=\s*"([a-z_]+)"`)
+	codes := map[string]string{}
+	referenced := map[string]bool{}
 	used := map[string]bool{}
 	files, _ := filepath.Glob("*.go")
 	for _, file := range files {
@@ -214,12 +217,24 @@ func TestOpenAPIProblemCodes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, m := range call.FindAllStringSubmatch(string(src), -1) {
-			used[m[1]] = true
+		for _, m := range declaration.FindAllSubmatch(src, -1) {
+			codes[string(m[1])] = string(m[2])
 		}
-		if strings.Contains(string(src), "func problemTOTPInvalid") {
-			used["totp_invalid"] = true
+		for _, m := range call.FindAllSubmatch(src, -1) {
+			if len(m[1]) > 0 {
+				used[string(m[1])] = true
+			} else {
+				referenced[string(m[2])] = true
+			}
 		}
+	}
+	for name := range referenced {
+		code, ok := codes[name]
+		if !ok {
+			t.Errorf("could not resolve problem code %s", name)
+			continue
+		}
+		used[code] = true
 	}
 	if len(used) < 15 {
 		t.Fatalf("found only %d problem codes; the scan is broken", len(used))

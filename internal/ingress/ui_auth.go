@@ -293,12 +293,13 @@ func (a *UIAuth) methods(c *gin.Context) {
 func (a *UIAuth) me(c *gin.Context) {
 	s, u, err := a.session(c.Request.Context(), c.Request)
 	if err != nil {
-		problem(c, http.StatusUnauthorized, "unauthorized", "not signed in")
+		problem(c, http.StatusUnauthorized, codeUnauthorized, "not signed in")
 		return
 	}
 	out := gin.H{"username": u.Username, "subject": u.Username, "source": u.Source, "method": s.Method, "stage": s.Stage}
 	if s.Stage == stageActive {
 		out["roles"] = u.Roles
+		out["staffRoles"] = u.StaffRoles
 	} else {
 		out["next"] = next(s, u)
 	}
@@ -315,7 +316,7 @@ func (a *UIAuth) logout(c *gin.Context) {
 			// valid: tell the user the sign-out did not reach the server.
 			a.logger().Error("ending console sessions failed", "user", u.Username, "error", err)
 			a.clear(c)
-			problem(c, http.StatusServiceUnavailable, "unavailable", "signed out here, but other sessions could not be ended")
+			problem(c, http.StatusServiceUnavailable, codeUnavailable, "signed out here, but other sessions could not be ended")
 			return
 		}
 	}
@@ -376,7 +377,7 @@ func (t authTable) serve(c *gin.Context, name string) bool {
 	sso, known := t.actions[action]
 	if !known || sso && t.auth.SSO == nil {
 		c.Set(routeKey, "/ui/auth/*")
-		problem(c, http.StatusNotFound, "not_found", "not found")
+		problem(c, http.StatusNotFound, codeNotFound, "not found")
 		return true
 	}
 	c.Set(routeKey, "/ui/auth/"+action)
@@ -384,7 +385,7 @@ func (t authTable) serve(c *gin.Context, name string) bool {
 		h(c)
 		return true
 	}
-	problem(c, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+	problem(c, http.StatusMethodNotAllowed, codeMethodNotAllowed, "method not allowed")
 	return true
 }
 

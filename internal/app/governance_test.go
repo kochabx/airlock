@@ -38,6 +38,9 @@ func TestGovernanceEndToEnd(t *testing.T) {
 	}, "admin"); err != nil {
 		t.Fatalf("UpdateEgressConfig: %v", err)
 	}
+	if err := gw.WaitSync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	prev := gw.PreviewEgress(t.Context(), "token=CORP-1234")
 	if !prev.Changed || strings.Contains(prev.Scrubbed, "CORP-1234") {
 		t.Fatalf("PreviewEgress did not redact custom rule: %+v", prev)
@@ -53,6 +56,9 @@ func TestGovernanceEndToEnd(t *testing.T) {
 	if err := gw.PutAsset(t.Context(), broker.AssetRecord{Name: "db-prod", Environment: "production", OwnerTeam: "sre", Criticality: "P1"}, "admin"); err != nil {
 		t.Fatalf("PutAsset: %v", err)
 	}
+	if err := gw.WaitSync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if !slicesContains(gw.rt().calls.assetEnvs, "production") {
 		t.Fatalf("asset environment not in live controls: %v", gw.rt().calls.assetEnvs)
 	}
@@ -60,6 +66,9 @@ func TestGovernanceEndToEnd(t *testing.T) {
 	// Phase 2: Limits
 	if _, err := gw.UpdateLimits(t.Context(), controlplane.Limits{PerPrincipal: 42, LoopGuard: true, RepeatFailureLimit: 3}, "admin"); err != nil {
 		t.Fatalf("UpdateLimits: %v", err)
+	}
+	if err := gw.WaitSync(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	if gw.rt().config.Limits.PerPrincipal != 42 {
 		t.Fatalf("limits overlay not applied: %+v", gw.rt().config.Limits)
@@ -123,6 +132,9 @@ func TestGovernanceEndToEnd(t *testing.T) {
 		t.Fatalf("TestNotify sealed: %+v webhook=%d tg=%d", testRes, webhookHits.Load(), tgHits.Load())
 	}
 
+	if err := gw.WaitSync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	// Simulate restart / second replica reading from the same SQLite DB.
 	gw2, err := New(t.Context(), cfg, &audit.JSONL{Writer: io.Discard}, slog.New(slog.DiscardHandler))
 	if err != nil {
@@ -174,6 +186,9 @@ func TestGovernanceEndToEnd(t *testing.T) {
 	if _, err := gw.PutCustomPolicy(t.Context(), stale, "admin"); !errors.Is(err, broker.ErrGovernanceConflict) {
 		t.Fatalf("expected a stale policy edit to conflict, got %v", err)
 	}
+	if err := gw.WaitSync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 
 	if gw.Policy.Version() == v0 {
 		t.Fatalf("expected policy version to change after PutCustomPolicy enforce")
@@ -199,6 +214,9 @@ func TestGovernanceWithFileConfigReload(t *testing.T) {
 		CustomRules: []controlplane.EgressRule{{Name: "corp_token", Pattern: `CORP-[0-9]{4}`, Profile: "standard"}},
 	}, "admin"); err != nil {
 		t.Fatalf("UpdateEgressConfig after UpdateEnvironment: %v", err)
+	}
+	if err := gw.WaitSync(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	if prev := gw.PreviewEgress(t.Context(), "token=CORP-1234"); !prev.Changed || strings.Contains(prev.Scrubbed, "CORP-1234") {
 		t.Fatalf("PreviewEgress did not apply custom rule: %+v", prev)

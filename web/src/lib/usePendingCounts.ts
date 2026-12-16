@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { get } from "./api.ts";
+import { API, approvalsLimit, get } from "./api.ts";
 import { emitPending, type PendingKind } from "./pending.ts";
 import type { Grant, Plan, ToolReview } from "./types.ts";
 
@@ -8,7 +8,6 @@ import type { Grant, Plan, ToolReview } from "./types.ts";
 // GET /events pushes which kind changed and only that list is refetched;
 // everything is refetched on load, on every (re)connect and when the tab
 // comes back to the foreground. There is no polling.
-const planLimit = 200;
 const streamRetryMin = 3000;
 const streamRetryMax = 60000;
 
@@ -16,6 +15,7 @@ export function usePendingCounts(
 	plansAllowed: boolean,
 	exportsAllowed: boolean,
 	grantsAllowed: boolean,
+	syncAllowed: boolean,
 ) {
 	const [plans, setPlanCount] = useState(0);
 	const [exports, setExports] = useState(0);
@@ -27,17 +27,17 @@ export function usePendingCounts(
 	const refetch = useCallback(
 		(kind: PendingKind) => {
 			if (kind === "plans" && plansAllowed) {
-				get<{ plans?: Plan[] }>(`/approvals?state=planned&limit=${planLimit}`)
+				get<{ plans?: Plan[] }>(API.pendingApprovals)
 					.then((d) => setPlanCount((d.plans ?? []).length))
 					.catch(() => undefined);
 			}
 			if (kind === "exports" && exportsAllowed) {
-				get<{ reviews?: ToolReview[] }>("/exports?state=pending")
+				get<{ reviews?: ToolReview[] }>(API.pendingExports)
 					.then((d) => setExports((d.reviews ?? []).length))
 					.catch(() => undefined);
 			}
 			if (kind === "grants" && grantsAllowed) {
-				get<{ grants?: Grant[] }>("/grants")
+				get<{ grants?: Grant[] }>(API.grants)
 					.then((d) => setGrantDeadlines(pendingDeadlines(d.grants ?? [])))
 					.catch(() => undefined);
 			}
@@ -58,7 +58,9 @@ export function usePendingCounts(
 	);
 
 	useEffect(() => {
-		if (!plansAllowed && !exportsAllowed && !grantsAllowed) return;
+		const reviewAllowed = plansAllowed || exportsAllowed || grantsAllowed;
+		if ((!reviewAllowed && !syncAllowed) || typeof EventSource === "undefined")
+			return;
 		// The browser retries a dropped stream by itself, but gives up for good
 		// on any non-200 answer (a 502 while the gateway restarts, a 401, a
 		// 429); reconnect those ourselves with backoff. Every open refetches all.
@@ -67,10 +69,14 @@ export function usePendingCounts(
 		let delay = streamRetryMin;
 		let opened = false;
 		const connect = () => {
-			source = new EventSource("/events", { withCredentials: true });
+			source = new EventSource(
+				reviewAllowed ? "/events" : "/events?scope=sync",
+				{ withCredentials: true },
+			);
 			source.onopen = () => {
 				delay = streamRetryMin;
 				if (opened) refetchAll(true);
+				if (syncAllowed) emitPending("sync");
 				opened = true;
 			};
 			source.onerror = () => {
@@ -88,7 +94,9 @@ export function usePendingCounts(
 		refetchAll(false);
 		connect();
 		const onVisible = () => {
-			if (document.visibilityState === "visible") refetchAll(true);
+			if (document.visibilityState !== "visible") return;
+			refetchAll(true);
+			if (syncAllowed) emitPending("sync");
 		};
 		document.addEventListener("visibilitychange", onVisible);
 		return () => {
@@ -96,7 +104,14 @@ export function usePendingCounts(
 			window.clearTimeout(retry);
 			document.removeEventListener("visibilitychange", onVisible);
 		};
-	}, [refetch, refetchAll, plansAllowed, exportsAllowed, grantsAllowed]);
+	}, [
+		refetch,
+		refetchAll,
+		plansAllowed,
+		exportsAllowed,
+		grantsAllowed,
+		syncAllowed,
+	]);
 
 	// One timer to the next request deadline, not a poll.
 	const grants = grantDeadlines.filter((t) => t > now).length;
@@ -116,7 +131,7 @@ export function usePendingCounts(
 	}, []);
 	return {
 		plans,
-		plansAtLimit: plans >= planLimit,
+		plansAtLimit: plans >= approvalsLimit,
 		exports,
 		grants,
 		setExports,

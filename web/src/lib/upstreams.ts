@@ -1,4 +1,4 @@
-import { del, get, post, put } from "./api.ts";
+import { API, del, get, post, put } from "./api.ts";
 import type {
 	DynamicUpstream,
 	UpstreamCapabilities,
@@ -169,13 +169,13 @@ export function buildUpstreamConfig(d: UpstreamDraft): UpstreamConfig {
 }
 
 export const getCapabilities = () =>
-	get<UpstreamCapabilities>("/admin/upstreams/capabilities");
+	get<UpstreamCapabilities>(`${API.upstreams}/capabilities`);
 export const listUpstreams = () =>
-	get<{ upstreams: DynamicUpstream[] }>("/admin/upstreams").then(
+	get<{ upstreams: DynamicUpstream[] }>(API.upstreams).then(
 		(r) => r.upstreams ?? [],
 	);
 export const getUpstream = (name: string) =>
-	get<DynamicUpstream>(`/admin/upstreams/${encodeURIComponent(name)}`);
+	get<DynamicUpstream>(`${API.upstreams}/${encodeURIComponent(name)}`);
 export const createUpstream = (
 	payload: {
 		name: string;
@@ -185,7 +185,7 @@ export const createUpstream = (
 		secrets?: Record<string, string>;
 	},
 	totp?: string,
-) => post<DynamicUpstream>("/admin/upstreams", payload, { totp });
+) => post<DynamicUpstream>(API.upstreams, payload, { totp });
 export const updateUpstream = (
 	name: string,
 	payload: {
@@ -200,25 +200,25 @@ export const updateUpstream = (
 	totp?: string,
 ) =>
 	put<DynamicUpstream>(
-		`/admin/upstreams/${encodeURIComponent(name)}`,
+		`${API.upstreams}/${encodeURIComponent(name)}`,
 		payload,
 		{ totp },
 	);
 export const deleteUpstream = (name: string, totp?: string) =>
-	del<void>(`/admin/upstreams/${encodeURIComponent(name)}`, { totp });
+	del<void>(`${API.upstreams}/${encodeURIComponent(name)}`, { totp });
 export const probeUpstream = (name: string) =>
 	post<UpstreamProbeResult>(
-		`/admin/upstreams/${encodeURIComponent(name)}/probe`,
+		`${API.upstreams}/${encodeURIComponent(name)}/probe`,
 	);
 export const upgradeUpstream = (name: string, image?: string, totp?: string) =>
 	post<DynamicUpstream>(
-		`/admin/upstreams/${encodeURIComponent(name)}/upgrade`,
+		`${API.upstreams}/${encodeURIComponent(name)}/upgrade`,
 		image ? { image } : {},
 		{ totp },
 	);
 export const listUpstreamHistory = (name: string) =>
 	get<{ history: UpstreamHistoryEntry[] }>(
-		`/admin/upstreams/${encodeURIComponent(name)}/history`,
+		`${API.upstreams}/${encodeURIComponent(name)}/history`,
 	).then((r) => r.history ?? []);
 export const rollbackUpstream = (
 	name: string,
@@ -226,7 +226,7 @@ export const rollbackUpstream = (
 	totp?: string,
 ) =>
 	post<DynamicUpstream>(
-		`/admin/upstreams/${encodeURIComponent(name)}/rollback`,
+		`${API.upstreams}/${encodeURIComponent(name)}/rollback`,
 		{ version },
 		{ totp },
 	);

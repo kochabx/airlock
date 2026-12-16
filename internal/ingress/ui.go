@@ -63,7 +63,7 @@ func mountUI(engine *gin.Engine, protect *http.CrossOriginProtection, auth *UIAu
 			return
 		}
 		if c.Request.Method == http.MethodPost {
-			problem(c, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+			problem(c, http.StatusMethodNotAllowed, codeMethodNotAllowed, "method not allowed")
 			return
 		}
 		static := consoleAssets()
@@ -77,7 +77,7 @@ func mountUI(engine *gin.Engine, protect *http.CrossOriginProtection, auth *UIAu
 		}
 		data, err := fs.ReadFile(static, name)
 		if err != nil || strings.HasPrefix(path.Base(name), ".") {
-			problem(c, http.StatusNotFound, "not_found", "not found")
+			problem(c, http.StatusNotFound, codeNotFound, "not found")
 			return
 		}
 		contentType := mime.TypeByExtension(path.Ext(name))

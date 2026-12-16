@@ -32,10 +32,18 @@ func catalog(t testing.TB) *exports.Catalog {
 		Upstreams: map[string]bool{"k8s": true},
 		Tools: []exports.Tool{
 			{Name: "k8s.read", Description: "Read.", Upstream: "k8s", Tool: "read", Access: "read", InputSchema: schema},
-			{Name: "k8s.admin", Description: "Admin only.", Upstream: "k8s", Tool: "admin", Access: "read", InputSchema: schema, Roles: []string{"sre"}},
+			{Name: "k8s.admin", Description: "Admin only.", Upstream: "k8s", Tool: "admin", Access: "read", InputSchema: schema},
 		},
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.AssignRoles(func(b exports.Binding) []string {
+		if b.Meta.Name == "k8s.admin" {
+			return []string{"sre"}
+		}
+		return []string{"reader", "sre"}
+	}); err != nil {
 		t.Fatal(err)
 	}
 	return c
@@ -51,13 +59,18 @@ func echoPipeline(c *exports.Catalog) *broker.Pipeline {
 
 func connect(t testing.TB, handler http.Handler, token string) *mcp.ClientSession {
 	t.Helper()
+	return connectMCP(t, handler, token, nil)
+}
+
+func connectMCP(t testing.TB, handler http.Handler, token string, opts *mcp.ClientSessionOptions) *mcp.ClientSession {
+	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 		r.Header.Set("Authorization", "Bearer "+token)
 		return http.DefaultTransport.RoundTrip(r)
 	})}
-	session, err := mcp.NewClient(&mcp.Implementation{Name: "t", Version: "1"}, nil).Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: server.URL + "/mcp", HTTPClient: client, DisableStandaloneSSE: true}, nil)
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "t", Version: "1"}, nil).Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: server.URL + "/mcp", HTTPClient: client, DisableStandaloneSSE: true}, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +86,7 @@ func TestPerPrincipalViewsAndIdentity(t *testing.T) {
 	c := catalog(t)
 	server := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
 	tokens := Tokens{
-		"dev-token": {Subject: "dev", Agent: "a", Tenant: "orders"},
+		"dev-token": {Subject: "dev", Agent: "a", Tenant: "orders", Roles: []string{"reader"}},
 		"sre-token": {Subject: "oncall", Agent: "a", Tenant: "infra", Roles: []string{"sre"}},
 	}
 	handler := HTTP{Agent: tokens, Server: server.MCP}.Handler()
@@ -124,8 +137,8 @@ func TestReviewEndpoints(t *testing.T) {
 	}
 	plan, rejected, urgent := create(2), create(1), create(3)
 	reviewers := Tokens{
-		"alice": {Subject: "alice", Roles: []string{"sre", broker.RoleApprover}},
-		"bob":   {Subject: "bob", Roles: []string{"sre", "break-glass", broker.RoleApprover}},
+		"alice": {Subject: "alice", Roles: []string{"sre"}, StaffRoles: []string{broker.RoleApprover}},
+		"bob":   {Subject: "bob", Roles: []string{"sre"}, StaffRoles: []string{"break-glass", broker.RoleApprover}},
 		"agent": {Subject: "agent"},
 	}
 	serve := HTTP{Agent: Tokens{"agent-token": {Subject: "agent"}}, Reviewer: reviewers, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil), Plans: approval.Desk{Store: ps, TOTP: approval.InsecureAcceptAnyTOTP()}, Audit: &audit.JSONL{Writer: io.Discard}}.Handler()
@@ -215,7 +228,7 @@ func TestToolSearch(t *testing.T) {
 	server.Search = &ToolSearch{AlwaysList: []string{"k8s.re*"}}
 	server.Sync(nil)
 	tokens := Tokens{
-		"dev-token": {Subject: "dev", Tenant: "orders"},
+		"dev-token": {Subject: "dev", Tenant: "orders", Roles: []string{"reader"}},
 		"sre-token": {Subject: "oncall", Tenant: "infra", Roles: []string{"sre"}},
 	}
 	handler := HTTP{Agent: tokens, Server: server.MCP}.Handler()

@@ -11,7 +11,7 @@ import {
 	Tooltip,
 } from "../components/ui.tsx";
 import { API, get, peek } from "../lib/api.ts";
-import { useBusy } from "../lib/hooks.ts";
+import { useBusy, usePending } from "../lib/hooks.ts";
 import { useSession } from "../lib/session.tsx";
 import type {
 	DynamicUpstream,
@@ -26,6 +26,7 @@ import {
 	listUpstreams,
 	rollbackUpstream,
 	transportLabel,
+	upgradeUpstream,
 } from "../lib/upstreams.ts";
 import { Generator } from "./Generator.tsx";
 import { UpstreamWizard } from "./upstreams/UpstreamWizard.tsx";
@@ -71,6 +72,21 @@ export function Config() {
 		void load();
 	}, [load]);
 
+	usePending("sync", () => void load());
+
+	const handleUpgrade = (u: DynamicUpstream) =>
+		void guard(async () => {
+			const saved = await askTOTP(
+				"升级镜像",
+				`后台将重新解析上游「${u.name}」当前标签的镜像摘要。请输入管理员 TOTP 验证码。`,
+				(code) => upgradeUpstream(u.name, undefined, code),
+				"升级",
+			);
+			if (!saved || saved === true) return;
+			notify(`已提交 ${u.name} 的镜像升级，后台同步中`);
+			await load();
+		});
+
 	const handleDelete = (u: DynamicUpstream) =>
 		void guard(async () => {
 			if (
@@ -84,7 +100,7 @@ export function Config() {
 				"删除",
 			);
 			if (done === null) return;
-			notify(`已删除 ${u.name}`);
+			notify(`已删除 ${u.name}，后台同步中`);
 			await load();
 		});
 
@@ -111,7 +127,7 @@ export function Config() {
 				"回滚",
 			);
 			if (done === null) return;
-			notify(`${name} 已回滚至版本 ${version}`);
+			notify(`${name} 已回滚至版本 ${version}，后台同步中`);
 			setHistoryTarget(null);
 			await load();
 		});
@@ -249,6 +265,17 @@ export function Config() {
 												>
 													历史
 												</button>
+												{u.upstream.transport === "stdio" &&
+													caps?.containerEnabled &&
+													!u.shadowed && (
+														<button
+															type="button"
+															className="ghost small"
+															onClick={() => handleUpgrade(u)}
+														>
+															升级镜像
+														</button>
+													)}
 												<button
 													type="button"
 													className="danger-outline small"

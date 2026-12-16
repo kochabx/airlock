@@ -41,7 +41,7 @@ describe("App RBAC", () => {
 						subject: "auditor1",
 						source: "local",
 						stage: "active",
-						roles: ["auditor"],
+						staffRoles: ["auditor"],
 					}),
 				);
 			}
@@ -87,7 +87,7 @@ describe("App RBAC", () => {
 						subject: "admin1",
 						source: "local",
 						stage: "active",
-						roles: ["admin"],
+						staffRoles: ["admin"],
 					}),
 				);
 			}

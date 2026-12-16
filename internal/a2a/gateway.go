@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -112,7 +113,7 @@ func (g *Gateway) logger() *slog.Logger {
 	return slog.New(slog.DiscardHandler)
 }
 
-// ServeHTTP handles /.well-known/agent.json and /a2a.
+// ServeHTTP handles /.well-known/agent-card.json and /a2a.
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	principal, ok := broker.PrincipalFromContext(r.Context())
 	if !ok {
@@ -120,8 +121,17 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/.well-known/agent.json":
-		writeJSON(w, http.StatusOK, g.AggregatedCard(principal))
+	case r.Method == http.MethodGet && r.URL.Path == AgentCardPath:
+		w.Header().Set("Cache-Control", "private, no-store")
+		publicURL := g.cfg.PublicURL
+		if publicURL == "" {
+			scheme := "http"
+			if r.TLS != nil {
+				scheme = "https"
+			}
+			publicURL = (&url.URL{Scheme: scheme, Host: r.Host}).String()
+		}
+		writeJSON(w, http.StatusOK, g.aggregatedCard(principal, publicURL))
 	case r.Method == http.MethodPost && (r.URL.Path == "/a2a" || strings.HasPrefix(r.URL.Path, "/a2a/")):
 		g.handleRPC(w, r, principal)
 	default:
@@ -151,17 +161,43 @@ func (g *Gateway) handleRPC(w http.ResponseWriter, r *http.Request, principal br
 		writeRPCError(w, http.StatusBadRequest, nil, -32700, "parse error", nil)
 		return
 	}
+	if req.JSONRPC != "2.0" || !sameRPCID(req.ID, req.ID) {
+		writeRPCError(w, http.StatusBadRequest, req.ID, -32600, "invalid JSON-RPC request", nil)
+		return
+	}
+	if r.Header.Get(HeaderVersion) != ProtocolVersion {
+		writeRPCError(w, http.StatusBadRequest, req.ID, -32009, "A2A-Version: 1.0 is required", nil)
+		return
+	}
+	streaming := req.Method == "SendStreamingMessage" || req.Method == "SubscribeToTask"
+	approvable := req.Method == "SendMessage" || req.Method == "SendStreamingMessage"
 	switch req.Method {
-	case "tasks/send", "tasks/sendSubscribe", "tasks/get", "tasks/cancel":
+	case "SendMessage", "SendStreamingMessage", "GetTask", "CancelTask", "SubscribeToTask":
+	case "ListTasks":
+		writeRPCError(w, http.StatusBadRequest, req.ID, -32004, "task listing is unavailable for shared downstream credentials", nil)
+		return
 	default:
 		writeRPCError(w, http.StatusBadRequest, req.ID, -32601, "method not found", nil)
 		return
 	}
-
-	target, _ := req.Params["agent"].(string)
-	if target == "" {
-		writeRPCError(w, http.StatusBadRequest, req.ID, -32602, "params.agent is required", nil)
+	if err := validateParams(req, approvable); err != nil {
+		writeRPCError(w, http.StatusBadRequest, req.ID, -32602, err.Error(), nil)
 		return
+	}
+
+	target, _ := strings.CutPrefix(r.URL.Path, "/a2a/")
+	if r.URL.Path == "/a2a" {
+		target = ""
+		for name, candidate := range g.agents {
+			if !broker.Visible(candidate.bindingMeta(name), principal) {
+				continue
+			}
+			if target != "" {
+				writeRPCError(w, http.StatusBadRequest, req.ID, -32602, "select an agent using /a2a/{agent}", nil)
+				return
+			}
+			target = name
+		}
 	}
 	agent, ok := g.agents[target]
 	if !ok {
@@ -175,7 +211,7 @@ func (g *Gateway) handleRPC(w http.ResponseWriter, r *http.Request, principal br
 			principal: principal, target: target, traceID: traceID,
 			decision: broker.DecisionDeny, outcome: broker.OutcomeRejected, reason: "role_or_tenant_denied",
 		})
-		writeRPCError(w, http.StatusForbidden, req.ID, -32003, "agent not visible to principal", nil)
+		writeRPCError(w, http.StatusForbidden, req.ID, -32000, "agent not visible to principal", nil)
 		return
 	}
 	if agent.isPaused() {
@@ -183,7 +219,7 @@ func (g *Gateway) handleRPC(w http.ResponseWriter, r *http.Request, principal br
 			principal: principal, target: target, traceID: traceID,
 			decision: broker.DecisionDeny, outcome: broker.OutcomeSchemaPaused, reason: "agent_card_drift_paused",
 		})
-		writeRPCError(w, http.StatusServiceUnavailable, req.ID, -32004, "target agent paused due to card drift", nil)
+		writeRPCError(w, http.StatusServiceUnavailable, req.ID, -32000, "target agent paused due to card drift", nil)
 		return
 	}
 
@@ -209,7 +245,7 @@ func (g *Gateway) handleRPC(w http.ResponseWriter, r *http.Request, principal br
 	}
 
 	if g.Policy == nil {
-		writeRPCError(w, http.StatusServiceUnavailable, req.ID, -32003, "policy engine unavailable", nil)
+		writeRPCError(w, http.StatusServiceUnavailable, req.ID, -32000, "policy engine unavailable", nil)
 		return
 	}
 	decision, err := g.Policy.Evaluate(r.Context(), call)
@@ -218,7 +254,7 @@ func (g *Gateway) handleRPC(w http.ResponseWriter, r *http.Request, principal br
 			principal: principal, target: target, traceID: traceID,
 			decision: broker.DecisionDeny, outcome: broker.OutcomeRejected, reason: "policy_error",
 		})
-		writeRPCError(w, http.StatusForbidden, req.ID, -32003, "policy evaluation failed", nil)
+		writeRPCError(w, http.StatusForbidden, req.ID, -32000, "policy evaluation failed", nil)
 		return
 	}
 	call.Decision = decision
@@ -229,7 +265,7 @@ func (g *Gateway) handleRPC(w http.ResponseWriter, r *http.Request, principal br
 			decision: decision.Kind, outcome: broker.OutcomeRejected, reason: decision.Reason(),
 		})
 		writeRPCError(
-			w, http.StatusForbidden, req.ID, -32003,
+			w, http.StatusForbidden, req.ID, -32000,
 			"denied by policy: "+decision.Reason(), map[string]any{"traceId": traceID},
 		)
 		return
@@ -239,10 +275,9 @@ func (g *Gateway) handleRPC(w http.ResponseWriter, r *http.Request, principal br
 			principal: principal, target: target, traceID: traceID,
 			decision: broker.DecisionDeny, outcome: broker.OutcomeRejected, reason: reason,
 		})
-		writeRPCError(w, http.StatusForbidden, req.ID, -32003, "denied: "+reason, map[string]any{"traceId": traceID})
+		writeRPCError(w, http.StatusForbidden, req.ID, -32000, "denied: "+reason, map[string]any{"traceId": traceID})
 		return
 	}
-	approvable := req.Method == "tasks/send" || req.Method == "tasks/sendSubscribe"
 	if decision.Kind != broker.DecisionAllow && (decision.Kind != broker.DecisionRequireApproval || !approvable) {
 		// Fail closed: only an allow, or an approval for a method that can
 		// be planned, may proceed.
@@ -250,13 +285,13 @@ func (g *Gateway) handleRPC(w http.ResponseWriter, r *http.Request, principal br
 			principal: principal, target: target, traceID: traceID,
 			decision: decision.Kind, outcome: broker.OutcomeRejected, reason: "approval_unsupported_for_method",
 		})
-		writeRPCError(w, http.StatusForbidden, req.ID, -32003,
+		writeRPCError(w, http.StatusForbidden, req.ID, -32000,
 			"denied: "+req.Method+" cannot be approved", map[string]any{"traceId": traceID})
 		return
 	}
 	if decision.Kind == broker.DecisionRequireApproval {
 		if g.Plans == nil {
-			writeRPCError(w, http.StatusForbidden, req.ID, -32003, "approval required but plan desk unavailable", nil)
+			writeRPCError(w, http.StatusForbidden, req.ID, -32000, "approval required but plan desk unavailable", nil)
 			return
 		}
 		planID, err := g.Plans.CreatePlan(r.Context(), call, "")
@@ -268,16 +303,19 @@ func (g *Gateway) handleRPC(w http.ResponseWriter, r *http.Request, principal br
 			principal: principal, target: target, traceID: traceID,
 			decision: decision.Kind, outcome: broker.OutcomePlanned, reason: decision.Reason(),
 		})
-		writeJSON(w, http.StatusAccepted, RPCResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Result: map[string]any{
-				"status":  "approval_required",
-				"planId":  planID,
-				"traceId": traceID,
-				"reason":  decision.Reason(),
-			},
-		})
+		response := RPCResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{
+			"task": Task{ID: planID, ContextID: traceID, Status: TaskStatus{State: "TASK_STATE_INPUT_REQUIRED"},
+				Metadata: map[string]any{"airlock": map[string]any{
+					"planId": planID, "traceId": traceID, "reason": decision.Reason(),
+				}}},
+		}}
+		if streaming {
+			w.Header().Set("Content-Type", "text/event-stream")
+			raw, _ := json.Marshal(response)
+			_ = broker.WriteSSEData(w, "", string(raw))
+		} else {
+			writeJSON(w, http.StatusOK, response)
+		}
 		return
 	}
 
@@ -297,7 +335,7 @@ func (g *Gateway) handleRPC(w http.ResponseWriter, r *http.Request, principal br
 				principal: principal, target: target, traceID: traceID,
 				decision: decision.Kind, outcome: broker.OutcomeInjectionWithheld, reason: "outgoing_blocked",
 			})
-			writeRPCError(w, http.StatusForbidden, req.ID, -32003, err.Error(), map[string]any{"traceId": traceID})
+			writeRPCError(w, http.StatusForbidden, req.ID, -32000, err.Error(), map[string]any{"traceId": traceID})
 			return
 		}
 	}
@@ -308,19 +346,32 @@ func (g *Gateway) handleRPC(w http.ResponseWriter, r *http.Request, principal br
 		writeRPCError(w, http.StatusBadRequest, req.ID, -32700, "marshal error", nil)
 		return
 	}
-	downURL := strings.TrimRight(agent.cfg.Endpoint, "/") + "/a2a"
+	downURL, err := g.agentEndpoint(r.Context(), target, agent)
+	if err != nil {
+		writeRPCError(w, http.StatusBadGateway, req.ID, -32006, "verified A2A 1.0 endpoint unavailable", nil)
+		return
+	}
 	ctx := r.Context()
-	if req.Method != "tasks/sendSubscribe" {
+	if !streaming {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, agent.timeout)
 		defer cancel()
 	}
 	downReq, err := http.NewRequestWithContext(ctx, http.MethodPost, downURL, bytes.NewReader(fwdBytes))
 	if err != nil {
-		writeRPCError(w, http.StatusBadGateway, req.ID, -32002, "invalid downstream request", nil)
+		writeRPCError(w, http.StatusBadGateway, req.ID, -32000, "invalid downstream request", nil)
 		return
 	}
 	downReq.Header.Set("Content-Type", "application/json")
+	downReq.Header.Set(HeaderVersion, ProtocolVersion)
+	if extensions := r.Header.Values("A2A-Extensions"); len(extensions) > 0 {
+		downReq.Header["A2a-Extensions"] = extensions
+	}
+	if streaming {
+		downReq.Header.Set("Accept", "text/event-stream")
+	} else {
+		downReq.Header.Set("Accept", "application/json")
+	}
 	downReq.Header.Set(HeaderDelegationChain, strings.Join(chain, ","))
 	downReq.Header.Set(HeaderTraceID, traceID)
 	if agent.cfg.SecretRef != "" && g.Secrets != nil {
@@ -330,7 +381,7 @@ func (g *Gateway) handleRPC(w http.ResponseWriter, r *http.Request, principal br
 				principal: principal, target: target, traceID: traceID,
 				decision: decision.Kind, outcome: broker.OutcomeDownstreamError, reason: "secret_lease_failed",
 			})
-			writeRPCError(w, http.StatusBadGateway, req.ID, -32002, "credential lease failed", nil)
+			writeRPCError(w, http.StatusBadGateway, req.ID, -32000, "credential lease failed", nil)
 			return
 		}
 		defer func() { _ = release(context.WithoutCancel(r.Context())) }()
@@ -346,12 +397,12 @@ func (g *Gateway) handleRPC(w http.ResponseWriter, r *http.Request, principal br
 			decision: decision.Kind, outcome: broker.OutcomeDownstreamError,
 			reason: "downstream_unreachable", ms: time.Since(start).Milliseconds(),
 		})
-		writeRPCError(w, http.StatusBadGateway, req.ID, -32002, "downstream agent error", nil)
+		writeRPCError(w, http.StatusBadGateway, req.ID, -32000, "downstream agent error", nil)
 		return
 	}
 	defer resp.Body.Close()
 
-	if req.Method == "tasks/sendSubscribe" && strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+	if streaming && resp.StatusCode == http.StatusOK && strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
 		if err := broker.RecordForensics(g.Forensics, decision, traceID, map[string]any{
 			"agent": target, "request": req, "response": "stream",
 		}); err != nil {
@@ -363,23 +414,24 @@ func (g *Gateway) handleRPC(w http.ResponseWriter, r *http.Request, principal br
 			writeRPCError(w, http.StatusServiceUnavailable, req.ID, -32000, "forensic record unavailable", nil)
 			return
 		}
-		g.forwardSSE(w, r, resp, principal, target, traceID, decision, scrubOpts, start)
+		g.forwardSSE(w, r, resp, req.ID, principal, target, traceID, decision, scrubOpts, start)
 		return
 	}
-	g.forwardJSONResponse(w, r, resp, req.ID, principal, target, traceID, decision, scrubOpts, start)
+	g.forwardJSONResponse(w, r, resp, req, principal, target, traceID, decision, scrubOpts, start)
 }
 
 func (g *Gateway) forwardJSONResponse(
 	w http.ResponseWriter,
 	r *http.Request,
 	resp *http.Response,
-	reqID any,
+	request RPCRequest,
 	principal broker.Principal,
 	target, traceID string,
 	decision broker.Decision,
 	scrubOpts broker.TextScrubOptions,
 	start time.Time,
 ) {
+	reqID := request.ID
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxDownstreamPayload+1))
 	ms := time.Since(start).Milliseconds()
 	if err != nil || len(respBody) > maxDownstreamPayload {
@@ -388,46 +440,18 @@ func (g *Gateway) forwardJSONResponse(
 			decision: decision.Kind, outcome: broker.OutcomeDownstreamError,
 			reason: "downstream_read_error", ms: ms,
 		})
-		writeRPCError(w, http.StatusBadGateway, reqID, -32002, "invalid downstream response", nil)
-		return
-	}
-	if resp.StatusCode >= 400 {
-		g.recordAudit(r.Context(), a2aAuditEntry{
-			principal: principal, target: target, traceID: traceID,
-			decision: decision.Kind, outcome: broker.OutcomeDownstreamError,
-			reason: fmt.Sprintf("http_%d", resp.StatusCode), ms: ms,
-		})
-		// An error body may echo the request: govern it like a result.
-		var doc any
-		if g.Scrub != nil {
-			if json.Unmarshal(respBody, &doc) != nil {
-				doc = string(respBody)
-			}
-			gov, _, blocked, err := g.scrubAny(r.Context(), scrubOpts, doc)
-			if err != nil || blocked {
-				writeRPCError(w, resp.StatusCode, reqID, -32002, "downstream agent error", nil)
-				return
-			}
-			if text, ok := gov.(string); ok {
-				writeRPCError(w, resp.StatusCode, reqID, -32002, text, nil)
-				return
-			}
-			respBody, _ = json.Marshal(gov)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(resp.StatusCode)
-		_, _ = w.Write(respBody)
+		writeRPCError(w, http.StatusBadGateway, reqID, -32000, "invalid downstream response", nil)
 		return
 	}
 
 	var rpcResp RPCResponse
-	if err := json.Unmarshal(respBody, &rpcResp); err != nil {
+	if err := json.Unmarshal(respBody, &rpcResp); err != nil || !validResponse(rpcResp, request) || (resp.StatusCode >= 400 && rpcResp.Error == nil) {
 		g.recordAudit(r.Context(), a2aAuditEntry{
 			principal: principal, target: target, traceID: traceID,
 			decision: decision.Kind, outcome: broker.OutcomeDownstreamError,
 			reason: "invalid_json_rpc", ms: ms,
 		})
-		writeRPCError(w, http.StatusBadGateway, reqID, -32002, "malformed downstream JSON-RPC", nil)
+		writeRPCError(w, http.StatusBadGateway, reqID, -32006, "malformed downstream JSON-RPC", nil)
 		return
 	}
 
@@ -436,7 +460,7 @@ func (g *Gateway) forwardJSONResponse(
 		msg, sig, blocked, err := g.scrubAny(r.Context(), scrubOpts, rpcResp.Error.Message)
 		data, sig2, blocked2, err2 := g.scrubAny(r.Context(), scrubOpts, rpcResp.Error.Data)
 		if err != nil || err2 != nil || blocked || blocked2 {
-			writeRPCError(w, http.StatusBadGateway, reqID, -32002, "downstream error withheld by egress", nil)
+			writeRPCError(w, http.StatusBadGateway, reqID, -32000, "downstream error withheld by egress", nil)
 			return
 		}
 		rpcResp.Error.Message, _ = msg.(string)
@@ -450,7 +474,7 @@ func (g *Gateway) forwardJSONResponse(
 		rpcResp.Result, sig, blocked, err = g.scrubAny(r.Context(), scrubOpts, rpcResp.Result)
 		signals = append(signals, sig...)
 		if err != nil {
-			writeRPCError(w, http.StatusBadGateway, reqID, -32002, "egress scrub failed", nil)
+			writeRPCError(w, http.StatusBadGateway, reqID, -32000, "egress scrub failed", nil)
 			return
 		}
 		if blocked {
@@ -460,7 +484,7 @@ func (g *Gateway) forwardJSONResponse(
 				reason: "prompt_injection", ms: ms, signals: signals,
 			})
 			writeRPCError(
-				w, http.StatusForbidden, reqID, -32003,
+				w, http.StatusForbidden, reqID, -32000,
 				"response withheld: prompt injection detected", map[string]any{"traceId": traceID},
 			)
 			return
@@ -476,21 +500,29 @@ func (g *Gateway) forwardJSONResponse(
 		writeRPCError(w, http.StatusServiceUnavailable, reqID, -32000, "forensic record unavailable", nil)
 		return
 	}
+	outcome := broker.OutcomeSuccess
+	reason := ""
+	if rpcResp.Error != nil {
+		outcome = broker.OutcomeDownstreamError
+		reason = fmt.Sprintf("rpc_%d", rpcResp.Error.Code)
+	}
+
 	if err := g.writeAudit(r.Context(), a2aAuditEntry{
 		principal: principal, target: target, traceID: traceID,
-		decision: decision.Kind, outcome: broker.OutcomeSuccess, ms: ms, signals: signals,
+		decision: decision.Kind, outcome: outcome, reason: reason, ms: ms, signals: signals,
 	}); err != nil {
 		// The result is released only once its audit record has landed.
 		writeRPCError(w, http.StatusServiceUnavailable, reqID, -32000, "audit unavailable", nil)
 		return
 	}
-	writeJSON(w, http.StatusOK, rpcResp)
+	writeJSON(w, resp.StatusCode, rpcResp)
 }
 
 func (g *Gateway) forwardSSE(
 	w http.ResponseWriter,
 	r *http.Request,
 	resp *http.Response,
+	requestID any,
 	principal broker.Principal,
 	target, traceID string,
 	decision broker.Decision,
@@ -501,7 +533,7 @@ func (g *Gateway) forwardSSE(
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
-	sf := &a2aStream{g: g, ctx: r.Context(), w: w, opts: scrubOpts, channels: map[string]*a2aChannel{}}
+	sf := &a2aStream{g: g, ctx: r.Context(), w: w, opts: scrubOpts, requestID: requestID, channels: map[string]*a2aChannel{}}
 	sf.flusher, _ = w.(http.Flusher)
 	readErr := sf.run(resp.Body)
 	outcome := broker.OutcomeSuccess
@@ -521,29 +553,27 @@ func (g *Gateway) forwardSSE(
 	})
 }
 
-// a2aStream governs a tasks/sendSubscribe event stream. Artifact text
+// a2aStream governs a SendStreamingMessage event stream. Artifact text
 // parts arrive as chunks (append: true), so each artifact part gets its own
 // sliding-window StreamScrubber; every other string is scrubbed whole, and
 // frames are re-emitted with newlines escaped into separate data: lines.
 type a2aStream struct {
-	g        *Gateway
-	ctx      context.Context
-	w        http.ResponseWriter
-	flusher  http.Flusher
-	opts     broker.TextScrubOptions
-	channels map[string]*a2aChannel
-	order    []string
-	signals  []string
-	blocked  bool
+	g         *Gateway
+	ctx       context.Context
+	w         http.ResponseWriter
+	flusher   http.Flusher
+	opts      broker.TextScrubOptions
+	requestID any
+	channels  map[string]*a2aChannel
+	order     []string
+	signals   []string
+	blocked   bool
 }
 
 type a2aChannel struct {
 	ss       broker.StreamScrubber
 	template map[string]any
-	event    string
 }
-
-const a2aWithheld = `{"error":"withheld_by_egress"}`
 
 func (s *a2aStream) emit(event, payload string) {
 	_ = broker.WriteSSEData(s.w, event, payload)
@@ -554,69 +584,104 @@ func (s *a2aStream) emit(event, payload string) {
 
 func (s *a2aStream) withhold() {
 	s.blocked = true
-	s.emit("", a2aWithheld)
+	s.emitError(-32000, "withheld by egress")
+}
+
+func (s *a2aStream) emitError(code int, message string) {
+	raw, _ := json.Marshal(RPCResponse{JSONRPC: "2.0", ID: s.requestID, Error: &RPCError{Code: code, Message: message}})
+	s.emit("", string(raw))
 }
 
 func (s *a2aStream) run(body io.Reader) error {
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxDownstreamPayload)
-	var event string
+	var data strings.Builder
+	var taskID, contextID string
+	first := true
 	for scanner.Scan() {
 		line := scanner.Text()
-		if line == "" {
-			event = ""
+		if line != "" {
+			if value, ok := strings.CutPrefix(line, "data:"); ok {
+				if data.Len()+len(value)+1 > maxDownstreamPayload {
+					s.emitError(-32006, "downstream event exceeds limit")
+					return errors.New("downstream event exceeds limit")
+				}
+				data.WriteString(strings.TrimPrefix(value, " "))
+				data.WriteByte('\n')
+			}
 			continue
 		}
-		if ev, ok := strings.CutPrefix(line, "event:"); ok {
-			event = strings.TrimSpace(ev)
+		if data.Len() == 0 {
 			continue
 		}
-		data, ok := strings.CutPrefix(line, "data:")
-		if !ok {
-			continue
+		payload := data.String()
+		data.Reset()
+		var doc map[string]any
+		if json.Unmarshal([]byte(payload), &doc) != nil || !validStreamFrame(doc, s.requestID) {
+			s.emitError(-32006, "invalid A2A 1.0 downstream event")
+			return errors.New("invalid A2A 1.0 downstream event")
 		}
-		data = strings.TrimSpace(data)
-		if data == "" {
-			continue
+		result, _ := doc["result"].(map[string]any)
+		if doc["error"] == nil {
+			if first {
+				task, _ := result["task"].(map[string]any)
+				taskID, _ = task["id"].(string)
+				contextID, _ = task["contextId"].(string)
+				if task == nil && result["message"] == nil {
+					s.emitError(-32006, "stream must begin with a task or message")
+					return errors.New("missing initial task or message")
+				}
+			} else {
+				update, ok := result["artifactUpdate"].(map[string]any)
+				if !ok {
+					update, _ = result["statusUpdate"].(map[string]any)
+				}
+				if update["taskId"] != taskID || update["contextId"] != contextID {
+					s.emitError(-32006, "stream update does not match its initial task")
+					return errors.New("unexpected task update")
+				}
+			}
 		}
+		first = false
+		done := doc["error"] != nil || terminalStreamResult(result)
 		if s.g.Scrub == nil {
-			s.emit(event, data)
+			s.emit("", payload)
+			if done {
+				return nil
+			}
 			continue
 		}
-		if s.frame(event, data) {
+		if done && doc["error"] == nil && s.flushAll() {
+			return nil
+		}
+		if s.frame(doc) || done {
 			return nil
 		}
 	}
-	if s.g.Scrub != nil && s.flushAll() {
-		return scanner.Err()
-	}
 	if err := scanner.Err(); err != nil {
-		s.emit("", `{"error":"downstream_stream_interrupted"}`)
+		s.emitError(-32006, "downstream stream interrupted")
 		return err
 	}
+	if data.Len() != 0 {
+		s.emitError(-32006, "incomplete downstream event")
+		return errors.New("incomplete downstream event")
+	}
+	s.flushAll()
 	return nil
 }
 
-func (s *a2aStream) frame(event, data string) bool {
-	var doc map[string]any
-	if json.Unmarshal([]byte(data), &doc) != nil {
-		ch, err := s.channel("raw", event, nil)
-		if err != nil {
-			s.withhold()
-			return true
-		}
-		out, _, sig, blocked := ch.ss.Write(data)
-		s.signals = append(s.signals, sig...)
-		if blocked {
-			s.withhold()
-			return true
-		}
-		if out != "" {
-			s.emit(event, out)
-		}
-		return false
-	}
+func (s *a2aStream) frame(doc map[string]any) bool {
 	parts := artifactParts(doc)
+	if result, _ := doc["result"].(map[string]any); len(parts) > 0 {
+		update, _ := result["artifactUpdate"].(map[string]any)
+		appendChunk, _ := update["append"].(bool)
+		if !appendChunk {
+			for _, part := range parts {
+				delete(s.channels, part.channel)
+				s.order = slices.DeleteFunc(s.order, func(name string) bool { return name == part.channel })
+			}
+		}
+	}
 	texts := make([]string, len(parts))
 	for i, p := range parts {
 		texts[i] = p.text
@@ -635,7 +700,7 @@ func (s *a2aStream) frame(event, data string) bool {
 		return true
 	}
 	for i, p := range fresh {
-		ch, err := s.channel(p.channel, event, doc)
+		ch, err := s.channel(p.channel, doc)
 		if err != nil {
 			s.withhold()
 			return true
@@ -646,6 +711,17 @@ func (s *a2aStream) frame(event, data string) bool {
 			s.withhold()
 			return true
 		}
+		if result, _ := doc["result"].(map[string]any); isLastArtifactChunk(result) {
+			tail, _, extraSignals, blocked := ch.ss.Flush()
+			s.signals = append(s.signals, extraSignals...)
+			if blocked {
+				s.withhold()
+				return true
+			}
+			out += tail
+			delete(s.channels, p.channel)
+			s.order = slices.DeleteFunc(s.order, func(name string) bool { return name == p.channel })
+		}
 		p.set(out)
 	}
 	raw, err := json.Marshal(doc)
@@ -653,11 +729,11 @@ func (s *a2aStream) frame(event, data string) bool {
 		s.withhold()
 		return true
 	}
-	s.emit(event, string(raw))
+	s.emit("", string(raw))
 	return false
 }
 
-func (s *a2aStream) channel(name, event string, doc map[string]any) (*a2aChannel, error) {
+func (s *a2aStream) channel(name string, doc map[string]any) (*a2aChannel, error) {
 	ch := s.channels[name]
 	if ch == nil {
 		if len(s.channels) >= 256 {
@@ -674,7 +750,6 @@ func (s *a2aStream) channel(name, event string, doc map[string]any) (*a2aChannel
 		s.channels[name] = ch
 		s.order = append(s.order, name)
 	}
-	ch.event = event
 	if doc != nil {
 		var clone map[string]any
 		raw, _ := json.Marshal(doc)
@@ -697,10 +772,10 @@ func (s *a2aStream) flushAll() bool {
 		if out == "" {
 			continue
 		}
-		if ch.template == nil {
-			s.emit(ch.event, out)
-			continue
-		}
+		result, _ := ch.template["result"].(map[string]any)
+		update, _ := result["artifactUpdate"].(map[string]any)
+		update["append"] = true
+		update["lastChunk"] = false
 		for _, p := range artifactParts(ch.template) {
 			if p.channel == name {
 				p.set(out)
@@ -713,8 +788,10 @@ func (s *a2aStream) flushAll() bool {
 			s.withhold()
 			return true
 		}
-		s.emit(ch.event, string(raw))
+		s.emit("", string(raw))
 	}
+	clear(s.channels)
+	s.order = nil
 	return false
 }
 
@@ -724,18 +801,15 @@ type textPart struct {
 	set     func(string)
 }
 
-// artifactParts finds result.artifact.parts[i].text in a streamed frame.
+// artifactParts finds streamed text grouped by task, artifact and part.
 func artifactParts(doc map[string]any) []textPart {
 	result, _ := doc["result"].(map[string]any)
-	artifact, _ := result["artifact"].(map[string]any)
-	if artifact == nil {
+	update, _ := result["artifactUpdate"].(map[string]any)
+	artifact, _ := update["artifact"].(map[string]any)
+	id, _ := artifact["artifactId"].(string)
+	taskID, _ := update["taskId"].(string)
+	if taskID == "" || id == "" {
 		return nil
-	}
-	idx := "0"
-	if v, ok := artifact["index"].(float64); ok {
-		idx = strconv.Itoa(int(v))
-	} else if name, ok := artifact["name"].(string); ok {
-		idx = name
 	}
 	parts, _ := artifact["parts"].([]any)
 	var out []textPart
@@ -746,7 +820,7 @@ func artifactParts(doc map[string]any) []textPart {
 			continue
 		}
 		out = append(out, textPart{
-			channel: "artifact:" + idx + ":" + strconv.Itoa(i),
+			channel: "artifact:" + strconv.Quote(taskID) + ":" + strconv.Quote(id) + ":" + strconv.Itoa(i),
 			text:    text,
 			set:     func(v string) { pm["text"] = v },
 		})
@@ -756,9 +830,6 @@ func artifactParts(doc map[string]any) []textPart {
 
 func (g *Gateway) scrubParams(ctx context.Context, opts broker.TextScrubOptions, params map[string]any) error {
 	for k, v := range params {
-		if k == "agent" {
-			continue
-		}
 		governed, _, blocked, err := g.scrubAny(ctx, opts, v)
 		if err != nil {
 			return err
@@ -899,6 +970,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeRPCError(w http.ResponseWriter, status int, id any, code int, message string, data any) {
+	if data != nil {
+		data = []any{map[string]any{
+			"@type":  "type.googleapis.com/google.rpc.ErrorInfo",
+			"domain": "airlock", "metadata": data,
+		}}
+	}
 	writeJSON(w, status, RPCResponse{
 		JSONRPC: "2.0",
 		ID:      id,

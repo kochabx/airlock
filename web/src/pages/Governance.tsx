@@ -134,12 +134,10 @@ const extExamples: Record<
 > = {
 	"llm/routes": {
 		fields: [
-			{ name: "roles", desc: "允许调用该路由的角色列表" },
 			{ name: "targets", desc: "后端 Provider 列表与权重/优先级" },
 		],
 		code: JSON.stringify(
 			{
-				roles: ["dev"],
 				targets: [{ provider: "openai", model: "gpt-4o", weight: 100 }],
 			},
 			null,
@@ -150,13 +148,11 @@ const extExamples: Record<
 		fields: [
 			{ name: "endpoint", desc: "下游 Agent 服务地址" },
 			{ name: "access", desc: "访问级别：read 或 write" },
-			{ name: "roles", desc: "允许委派调用的角色列表" },
 		],
 		code: JSON.stringify(
 			{
 				endpoint: "http://127.0.0.1:9000/a2a",
 				access: "read",
-				roles: ["sre"],
 			},
 			null,
 			2,
@@ -315,7 +311,7 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 					"保存",
 				);
 				if (!saved) return;
-				notify("已更新出站脱敏配置并重载");
+				notify("出站脱敏配置已保存，后台同步中");
 			}),
 		);
 
@@ -344,7 +340,7 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 					"保存",
 				);
 				if (!saved) return;
-				notify("已更新限流与循环防护配置并重载");
+				notify("限流与循环防护配置已保存，后台同步中");
 			}),
 		);
 
@@ -425,7 +421,7 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 						_key: nextGovKey(),
 					})),
 				);
-				notify("已热更新审批通知目标");
+				notify("审批通知目标已保存，后台同步中");
 			}),
 		);
 
@@ -459,7 +455,9 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 				);
 				if (!saved || saved === true) return;
 				setPolDraft((current) => (current === polDraft ? saved : current));
-				notify(`策略 ${saved.name} 编译测试通过并已保存 (v${saved.version})`);
+				notify(
+					`策略 ${saved.name} 编译测试通过并已保存（v${saved.version}），后台同步中`,
+				);
 				setPolicies(await listPolicies());
 			}),
 		);
@@ -496,7 +494,7 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 						saved,
 					],
 				}));
-				notify(`已保存 ${extName}`);
+				notify(`已保存 ${extName}，后台同步中`);
 				setExtName("");
 			}),
 		);

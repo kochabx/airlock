@@ -37,7 +37,7 @@ describe("Users", () => {
 						subject: "admin1",
 						source: "local",
 						stage: "active",
-						roles: ["admin"],
+						staffRoles: ["admin"],
 					}),
 				);
 			}
@@ -49,7 +49,7 @@ describe("Users", () => {
 								username: "alice",
 								source: "local",
 								kind: "user",
-								roles: ["approver"],
+								staffRoles: ["approver"],
 							},
 							{
 								username: "ci-bot",

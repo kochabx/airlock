@@ -32,6 +32,7 @@ export const Registry = lazy(() =>
 export const Status = lazy(() =>
 	import("./Status.tsx").then((m) => ({ default: m.Status })),
 );
+export const Roles = lazy(() => import("./Roles.tsx").then((m) => ({ default: m.Roles })));
 export const Users = lazy(() =>
 	import("./Users.tsx").then((m) => ({ default: m.Users })),
 );
@@ -46,7 +47,8 @@ const preloaders: Record<string, () => Promise<unknown>> = {
 	grants: () => import("./Grants.tsx"),
 	registry: () => import("./Registry.tsx"),
 	status: () => import("./Status.tsx"),
-	users: () => import("./Users.tsx"),
+	roles: () => import("./Roles.tsx"),
+ users: () => import("./Users.tsx"),
 };
 
 export function preloadTab(tab: string) {

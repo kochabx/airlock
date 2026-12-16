@@ -91,7 +91,7 @@ export function Registry({
 	const [locksError, setLocksError] = useState(false);
 	const { guard } = useFeedback();
 	const [view, setView] = useState<RegistryView | null>(() =>
-		peek<RegistryView>("/registry"),
+		peek<RegistryView>(API.registry),
 	);
 	const [filter, setFilter] = useState<RegistryFilter>(emptyFilter);
 	const [loading, run] = useBusy();
@@ -100,7 +100,7 @@ export function Registry({
 		() =>
 			run(() =>
 				guard(async () => {
-					setView(await get<RegistryView>("/registry"));
+					setView(await get<RegistryView>(API.registry));
 				}),
 			),
 		[run, guard],
@@ -172,7 +172,10 @@ export function Registry({
 					options={statuses}
 					onChange={(status) => set({ status })}
 				/>
-				{embedded && (
+				{canViewLocks && (
+ <Select label="角色" value={filter.role ?? ""} options={[{value: "", label: "全部角色"}, ...[...new Set((view?.tools ?? []).flatMap((t) => t.roles))].sort().map((value) => ({value, label: value}))]} onChange={(role) => set({role})} />
+ )}
+ {embedded && (
 					<RefreshButton busy={loading} onClick={() => void load()} />
 				)}
 			</div>

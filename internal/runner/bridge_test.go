@@ -42,6 +42,10 @@ func startFakeStdioMCP(t *testing.T, rawToolsJSON string) (*StdioBridge, func())
 			}
 			var res string
 			switch req.Method {
+			case "server/discover":
+				line := fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"method not found"}}`+"\n", req.ID)
+				_, _ = io.WriteString(s2cW, line)
+				continue
 			case "initialize":
 				res = `{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"1.0"}}`
 			case "tools/list":
@@ -85,12 +89,15 @@ func TestStdioBridgeStreamableHTTPAndBytePreservation(t *testing.T) {
 	sess, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:             srv.URL,
 		DisableStandaloneSSE: true,
-	}, nil)
+	}, &mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
 	if err != nil {
 		t.Fatalf("client.Connect: %v", err)
 	}
 	defer func() { _ = sess.Close() }()
 
+	if got := sess.InitializeResult().ProtocolVersion; got != "2025-03-26" {
+		t.Fatalf("negotiated protocol = %q, want the container's 2025-03-26", got)
+	}
 	if !bridge.Ready() {
 		t.Fatal("expected bridge to be ready after initialize")
 	}
@@ -129,6 +136,133 @@ func TestStdioBridgeStreamableHTTPAndBytePreservation(t *testing.T) {
 	}
 	if !bytes.Equal(bytes.TrimSpace(got.Result), []byte(rawTools)) {
 		t.Fatalf("result bytes altered:\n got: %s\nwant: %s", got.Result, rawTools)
+	}
+}
+
+func TestStdioBridgeModernMCP(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	in, gatewayIn := io.Pipe()
+	gatewayOut, out := io.Pipe()
+	bridge := NewStdioBridge(gatewayIn, gatewayOut, nil)
+	defer bridge.Close()
+
+	child := mcp.NewServer(&mcp.Implementation{Name: "modern-container", Version: "1"}, &mcp.ServerOptions{
+		SupportedProtocolVersions: []string{modernMCPVersion},
+	})
+	subscribed := make(chan struct{}, 1)
+	child.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method == "initialize" {
+				t.Error("modern container received legacy initialization")
+			}
+			if method == "subscriptions/listen" {
+				select {
+				case subscribed <- struct{}{}:
+				default:
+				}
+			}
+			return next(ctx, method, req)
+		}
+	})
+	addTool := func(name string) {
+		child.AddTool(&mcp.Tool{Name: name, InputSchema: map[string]any{"type": "object"}},
+			func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				if token := req.Params.GetProgressToken(); token != nil {
+					if err := req.Session.NotifyProgress(ctx, &mcp.ProgressNotificationParams{ProgressToken: token, Progress: 1}); err != nil {
+						return nil, err
+					}
+				}
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil
+			})
+	}
+	addTool("echo")
+	childSession, err := child.Connect(ctx, &mcp.IOTransport{Reader: in, Writer: out}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer childSession.Close()
+
+	httpServer := httptest.NewServer(bridge)
+	defer httpServer.Close()
+	changed := make(chan struct{}, 1)
+	progress := make(chan any, 1)
+	client := mcp.NewClient(&mcp.Implementation{Name: "gateway", Version: "1"}, &mcp.ClientOptions{
+		ProgressNotificationHandler: func(_ context.Context, req *mcp.ProgressNotificationClientRequest) {
+			progress <- req.Params.ProgressToken
+		},
+		ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) {
+			select {
+			case changed <- struct{}{}:
+			default:
+			}
+		},
+	})
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: httpServer.URL}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	if version := session.InitializeResult().ProtocolVersion; version != modernMCPVersion {
+		t.Fatalf("negotiated %s, want %s", version, modernMCPVersion)
+	}
+	list, err := session.ListTools(ctx, nil)
+	if err != nil || len(list.Tools) != 1 || list.Tools[0].Name != "echo" {
+		t.Fatalf("tools/list: %v, %v", list, err)
+	}
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "echo", Meta: mcp.Meta{"progressToken": "caller-progress"}})
+	if err != nil || result.IsError {
+		t.Fatalf("tools/call: %v, %v", result, err)
+	}
+	select {
+	case token := <-progress:
+		if token != "caller-progress" {
+			t.Fatalf("wrong progress token: %v", token)
+		}
+	case <-ctx.Done():
+		t.Fatal("tool progress did not reach HTTP client")
+	}
+	started, cancelled := make(chan struct{}), make(chan struct{})
+	child.AddTool(&mcp.Tool{Name: "slow", InputSchema: map[string]any{"type": "object"}},
+		func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			close(started)
+			<-ctx.Done()
+			close(cancelled)
+			return nil, ctx.Err()
+		})
+	callCtx, cancelCall := context.WithCancel(ctx)
+	defer cancelCall()
+	go func() {
+		_, _ = session.CallTool(callCtx, &mcp.CallToolParams{Name: "slow"})
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("container did not receive tool call")
+	}
+	cancelCall()
+	select {
+	case <-cancelled:
+	case <-ctx.Done():
+		t.Fatal("HTTP cancellation did not reach container over stdio")
+	}
+
+	select {
+	case <-subscribed:
+	case <-ctx.Done():
+		t.Fatal("container did not receive subscriptions/listen")
+	}
+	deadline := time.NewTicker(25 * time.Millisecond)
+	defer deadline.Stop()
+	for {
+		addTool("updated")
+		select {
+		case <-changed:
+			return
+		case <-deadline.C:
+		case <-ctx.Done():
+			t.Fatal("tool change notification was not relayed")
+		}
 	}
 }
 

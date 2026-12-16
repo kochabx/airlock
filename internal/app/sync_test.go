@@ -51,7 +51,7 @@ func TestRulesReviewAndDrift(t *testing.T) {
 	}
 	// Approve the rest as the CLI would; the gateway notices on reload.
 	approveAll(t, path)
-	if _, err := gw.Plane.Reload(t.Context()); err != nil {
+	if _, err := gw.Plane.Sync(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	list, err := session.ListTools(t.Context(), nil)
@@ -167,7 +167,7 @@ func TestStartupDriftPausesUntilApproved(t *testing.T) {
 		t.Fatalf("changed descriptor not pending: %+v", pending)
 	}
 	approveAll(t, path)
-	if _, err := gw.Plane.Reload(t.Context()); err != nil {
+	if _, err := gw.Plane.Sync(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if gw.rt().downstreams["ops"].Paused() {
@@ -199,13 +199,13 @@ func TestBatchApproveUsesOneCode(t *testing.T) {
 		t.Fatalf("want several pending tools, got %d", len(pending))
 	}
 	key := []byte("12345678901234567890")
-	if _, _, err := gw.Accounts.Create(t.Context(), "alice", accounts.Profile{Roles: []string{broker.RoleApprover}}); err != nil {
+	if _, _, err := gw.Accounts.Create(t.Context(), "alice", accounts.Profile{StaffRoles: []string{broker.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Accounts.EnrollTOTP(t.Context(), "alice", key); err != nil {
 		t.Fatal(err)
 	}
-	alice := broker.Principal{Subject: "alice", Roles: []string{broker.RoleApprover}}
+	alice := broker.Principal{Subject: "alice", StaffRoles: []string{broker.RoleApprover}}
 	if _, err := gw.ApproveExports(t.Context(), []string{pending[0].ID}, alice, "000000"); !errors.Is(err, broker.ErrTOTPInvalid) {
 		t.Fatalf("wrong code accepted: %v", err)
 	}
@@ -223,6 +223,9 @@ func TestBatchApproveUsesOneCode(t *testing.T) {
 	}
 	if len(result.Approved) != len(ids)-1 || result.Failed[gone] == "" {
 		t.Fatalf("batch result: %+v", result)
+	}
+	if err := gw.WaitSync(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	exposed := 0
 	for _, name := range toolNames(t, session) {
@@ -261,7 +264,7 @@ func TestReviewRulesPruneAndSnapshot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "exports.yaml"), []byte("rules:\n  - {upstream: ops, match: [\"events_*\"], access: read, scope: upstream}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gw.Plane.Reload(t.Context()); err != nil {
+	if _, err := gw.Plane.Sync(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	// Discovery (here run directly; the reload also requests one) deletes the
@@ -376,7 +379,7 @@ func TestReloadRecordsNewRuleMatches(t *testing.T) {
 	if err := os.WriteFile(rules, []byte("rules:\n  - {upstream: ops, match: [\"events_*\", \"pods_*\"], access: read, scope: upstream}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gw.Plane.Reload(t.Context()); err != nil {
+	if _, err := gw.Plane.Sync(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	waitPending(t, gw, 3) // + pods_get, pods_list_in_namespace
@@ -395,7 +398,7 @@ func TestRejectedReloadKeepsReviews(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "exports.yaml"), []byte(bad), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gw.Plane.Reload(t.Context()); err == nil {
+	if _, err := gw.Plane.Sync(t.Context()); err == nil {
 		t.Fatal("reload with an invalid lock was accepted")
 	}
 	time.Sleep(300 * time.Millisecond) // give a wrongly triggered prune time to run

@@ -56,9 +56,9 @@ func consoleHandler(t *testing.T, ui bool, search func(context.Context, AuditQue
 		Directory: accounts, APITokens: accounts, Security: accounts,
 		Requester: Tokens{"alice": {Subject: "alice"}},
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
-		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre", broker.RoleApprover}}},
-		AdminAuth: Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}},
-		Admin:     fakeAdmin{}, Upstreams: fakeUpstreams{}, Governance: fakeGovernance{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
+		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre"}, StaffRoles: []string{broker.RoleApprover}}},
+		AdminAuth: Tokens{"admin-token": {Subject: "admin", StaffRoles: []string{broker.RoleAdmin}}},
+		Admin:     fakeAdmin{}, Upstreams: fakeUpstreams{}, Roles: struct{ RoleManager }{}, Governance: fakeGovernance{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: planstore.NewMemory(), TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: fakeGrants{}, Exports: fakeExports{}, Audit: &audit.JSONL{Writer: io.Discard},
 		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: ui, AuditSearch: search, OAuth: &oauth.Server{},
 	}.Handler()

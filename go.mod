@@ -10,7 +10,7 @@ require (
 	github.com/google/jsonschema-go v0.4.3
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/larksuite/oapi-sdk-go/v3 v3.14.0
-	github.com/modelcontextprotocol/go-sdk v1.6.0
+	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/open-policy-agent/opa v1.23.0
 	github.com/pingcap/tidb/pkg/parser v0.0.0-20261202035143-4c09a9cb69ed
 	github.com/pquerna/otp v1.5.0

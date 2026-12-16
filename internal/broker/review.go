@@ -26,9 +26,6 @@ const (
 var (
 	ErrReviewNotFound = errors.New("tool review not found")
 	ErrReviewConflict = errors.New("tool review cannot take this decision in its current state")
-	// ErrReviewSaved marks a decision that was stored but is not live on
-	// this replica yet; the replica's poll and other replicas pick it up.
-	ErrReviewSaved = errors.New("decision saved, but the gateway could not reload")
 )
 
 // ToolReview is one descriptor of one downstream tool.

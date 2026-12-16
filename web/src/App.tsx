@@ -31,6 +31,7 @@ import {
 	Config,
 	Governance,
 	OAuthConsent,
+ Roles,
 	Status,
 	Users,
 } from "./pages/lazy.ts";
@@ -111,7 +112,12 @@ const navGroups: {
 				),
 			},
 			{
-				tab: "users",
+				tab: "roles",
+ label: "角色管理",
+ icon: <path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3ZM9 12l2 2 4-4" />,
+ },
+ {
+ tab: "users",
 				label: "账户管理",
 				icon: (
 					<path d="M9 11.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM2.5 20c1.2-3.4 3.7-5 6.5-5s5.3 1.6 6.5 5M16 4.5a3.5 3.5 0 0 1 0 7M18 15c1.8.6 3 2.2 3.5 5" />
@@ -127,8 +133,9 @@ const navPrefetch: Partial<Record<Tab, string[]>> = {
 	audit: [API.auditRecent],
 	config: [API.snapshot],
 	governance: [API.governanceEgress, API.governanceLimits],
-	registry: ["/registry"],
-	users: [API.users, API.tokens],
+	registry: [API.registry],
+	roles: [API.roles],
+ users: [API.users, API.tokens],
 };
 
 function prefetchTab(tab: Tab) {
@@ -186,6 +193,7 @@ function Console() {
 		allowed("approvals"),
 		allowed("exports"),
 		allowed("grants"),
+		allowed("status"),
 	);
 	const approvalsHint = [
 		counts.plans > 0 &&
@@ -377,7 +385,7 @@ function Console() {
 						</label>
 					)}
 					<div className="topbar-actions">
-						<UserMenu subject={me.subject} roles={me.roles ?? []} />
+						<UserMenu subject={me.subject} roles={[...(me.staffRoles ?? []), ...(me.roles ?? [])]} />
 					</div>
 				</header>
 				<main>
@@ -408,10 +416,11 @@ function Console() {
 							{tab === "audit" && <Audit />}
 							{tab === "config" && <Config />}
 							{tab === "governance" && (
-								<Governance readOnly={!me.roles?.includes("admin")} />
+								<Governance readOnly={!hasRole("admin")} />
 							)}
 							{tab === "account" && <Account />}
-							{tab === "users" && <Users />}
+							{tab === "roles" && <Roles readOnly={!hasRole("admin")} />}
+ {tab === "users" && <Users />}
 						</Suspense>
 					</ErrorBoundary>
 				</main>

@@ -196,7 +196,7 @@ func (d GrantDesk) RequestGrant(ctx context.Context, r broker.GrantRequest, requ
 }
 
 func (d GrantDesk) ApproveGrant(ctx context.Context, id string, p broker.Principal, totp string) error {
-	if !slices.Contains(p.Roles, broker.RoleApprover) {
+	if !slices.Contains(p.StaffRoles, broker.RoleApprover) {
 		return fmt.Errorf("%w: approver role required", broker.ErrReviewDenied)
 	}
 	check := func(g plans.Grant, now time.Time) error {
@@ -235,7 +235,7 @@ func (d GrantDesk) ApproveGrant(ctx context.Context, id string, p broker.Princip
 }
 
 func (d GrantDesk) RevokeGrant(ctx context.Context, id string, p broker.Principal) error {
-	if !slices.Contains(p.Roles, broker.RoleApprover) {
+	if !slices.Contains(p.StaffRoles, broker.RoleApprover) {
 		return fmt.Errorf("%w: approver role required", broker.ErrReviewDenied)
 	}
 	return d.end(ctx, id, p, false)

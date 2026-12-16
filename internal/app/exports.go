@@ -34,8 +34,6 @@ type exportsState struct {
 	live atomic.Pointer[runtime]
 	// config is the latest loaded configuration (rules and upstreams).
 	config atomic.Pointer[controlplane.Config]
-	// revision is the approved-set revision the live runtime expanded.
-	revision atomic.Value
 	// discovering serialises discovery runs on this replica.
 	discovering sync.Mutex
 	// approve accepts some discoveries without review (development only):
@@ -94,8 +92,6 @@ func (gw *Gateway) expandFromStore(ctx context.Context, cfg *controlplane.Config
 	return revision, nil
 }
 
-// watchExports reloads when another replica's decision changed the
-// approved set. Discovery is triggered separately by connector events.
 // scanTools publishes observations only from connectors in the serving runtime.
 func (gw *Gateway) scanTools(
 	name string,
@@ -148,9 +144,6 @@ func (gw *Gateway) published(rt *runtime) {
 		gw.exports.config.Store(rt.config)
 	}
 	gw.exports.live.Store(rt)
-	if rt.revision != "" {
-		gw.exports.revision.Store(rt.revision)
-	}
 	rules := gw.exports.config.Load().Rules
 	gw.goBackground(func(ctx context.Context) {
 		ctx, cancel := context.WithTimeout(ctx, startupTimeout)
@@ -341,7 +334,7 @@ func pruneReviews(ctx context.Context, rules []controlplane.Rule, store *reviews
 }
 
 // ApproveExport exposes a pending descriptor after checking the reviewer's
-// TOTP, then reloads so the tool is served at once.
+// TOTP and schedules a runtime sync.
 func (gw *Gateway) ApproveExport(ctx context.Context, id string, p broker.Principal, totp string) (broker.ToolReview, error) {
 	if gw.ToolReviews == nil {
 		return broker.ToolReview{}, errors.New("tool review needs rules and an approval store")
@@ -363,7 +356,7 @@ func (gw *Gateway) ApproveExport(ctx context.Context, id string, p broker.Princi
 }
 
 // ApproveExports approves several descriptors with one TOTP code (a code
-// is single-use, so a batch checks it once) and reloads once. Entries that
+// is single-use, so a batch checks it once) and schedules one runtime sync. Entries that
 // are gone or no longer pending are reported in Failed; the rest are
 // approved in the order given.
 func (gw *Gateway) ApproveExports(
@@ -382,14 +375,21 @@ func (gw *Gateway) ApproveExports(
 	if err := gw.TOTP.Verify(ctx, p.Subject, totp); err != nil {
 		return out, err
 	}
-	for _, id := range ids {
+	for i, id := range ids {
 		entry, err := gw.ToolReviews.Approve(ctx, id, p.Subject)
 		switch {
 		case errors.Is(err, broker.ErrReviewNotFound), errors.Is(err, broker.ErrReviewConflict):
 			out.Failed[id] = err.Error()
 		case err != nil:
-			// Stored decisions stay; make them live before reporting.
-			return out, errors.Join(err, gw.reloadExports(ctx))
+			if len(out.Approved) == 0 {
+				return out, err
+			}
+			gw.logger.Warn("bulk tool review partially saved", "error", err)
+			for _, remaining := range ids[i:] {
+				out.Failed[remaining] = "tool review store unavailable"
+			}
+			gw.syncExports()
+			return out, nil
 		default:
 			out.Approved = append(out.Approved, entry)
 		}
@@ -397,7 +397,8 @@ func (gw *Gateway) ApproveExports(
 	if len(out.Approved) == 0 {
 		return out, nil
 	}
-	return out, gw.reloadExports(ctx)
+	gw.syncExports()
+	return out, nil
 }
 
 // RejectExport withholds a pending descriptor or withdraws an approved one.
@@ -409,20 +410,12 @@ func (gw *Gateway) RejectExport(ctx context.Context, id string, p broker.Princip
 	if err != nil {
 		return entry, err
 	}
-	return entry, gw.reloadExports(ctx)
+	gw.syncExports()
+	return entry, nil
 }
 
-// ErrReviewSaved means a decision was stored but the runtime did not reload;
-// other replicas and the next reload still pick it up.
-var ErrReviewSaved = broker.ErrReviewSaved
-
-func (gw *Gateway) reloadExports(ctx context.Context) error {
-	if _, err := gw.Plane.Reload(ctx); err != nil {
-		gw.logger.Warn("reload after tool review failed", "error", err)
-		gw.exports.revision.Store("") // the poll retries
-		return fmt.Errorf("%w: %w", ErrReviewSaved, err)
-	}
-	return nil
+func (gw *Gateway) syncExports() {
+	gw.requestSync("exports", broker.PendingExports)
 }
 
 // OpenReviews opens the tool review table of cfg's approval database for

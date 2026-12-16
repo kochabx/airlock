@@ -16,10 +16,11 @@ const (
 	PendingExports    PendingKind = "exports"
 	PendingUpstreams  PendingKind = "upstreams"
 	PendingGovernance PendingKind = "governance"
+	PendingSync       PendingKind = "sync"
 )
 
 // PendingKinds lists every kind, in the order listeners report them.
-var PendingKinds = []PendingKind{PendingPlans, PendingGrants, PendingExports, PendingUpstreams, PendingGovernance}
+var PendingKinds = []PendingKind{PendingPlans, PendingGrants, PendingExports, PendingUpstreams, PendingGovernance, PendingSync}
 
 // PendingRelay carries change signals between replicas.
 type PendingRelay interface {

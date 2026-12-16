@@ -31,11 +31,19 @@ func catalogWithHidden(t testing.TB, n, hidden int) *exports.Catalog {
 		tools = append(tools, exports.Tool{Name: fmt.Sprintf("k8s.t%04d", i), Description: "Tool.", Upstream: "k8s", Tool: fmt.Sprintf("t%04d", i), Access: "read", InputSchema: schema})
 	}
 	for i := range hidden {
-		tools = append(tools, exports.Tool{Name: fmt.Sprintf("k8s.t%04d_sre", i), Description: "SRE tool.", Upstream: "k8s", Tool: fmt.Sprintf("t%04d_sre", i), Access: "read", InputSchema: schema, Roles: []string{"sre"}})
+		tools = append(tools, exports.Tool{Name: fmt.Sprintf("k8s.t%04d_sre", i), Description: "SRE tool.", Upstream: "k8s", Tool: fmt.Sprintf("t%04d_sre", i), Access: "read", InputSchema: schema})
 	}
-	tools = append(tools, exports.Tool{Name: "k8s.admin", Description: "Admin only.", Upstream: "k8s", Tool: "admin", Access: "read", InputSchema: schema, Roles: []string{"sre"}})
+	tools = append(tools, exports.Tool{Name: "k8s.admin", Description: "Admin only.", Upstream: "k8s", Tool: "admin", Access: "read", InputSchema: schema})
 	c, err := exports.Compile(exports.Spec{Upstreams: map[string]bool{"k8s": true}, Tools: tools})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.AssignRoles(func(b exports.Binding) []string {
+		if b.Meta.Name == "k8s.admin" || strings.HasSuffix(b.Meta.Name, "_sre") {
+			return []string{"sre"}
+		}
+		return []string{"reader", "sre"}
+	}); err != nil {
 		t.Fatal(err)
 	}
 	return c
@@ -67,7 +75,7 @@ func newOptimizedListFixture(t testing.TB, n int, composites ...broker.Composite
 
 func newOptimizedListFixtureWith(t testing.TB, catalog *exports.Catalog, alwaysList []string, composites ...broker.Composite) *optimizedListFixture {
 	t.Helper()
-	f := &optimizedListFixture{tokens: Tokens{"token": {Subject: "reader"}}}
+	f := &optimizedListFixture{tokens: Tokens{"token": {Subject: "reader", Roles: []string{"reader"}}}}
 	f.catalog.Store(catalog)
 	view := func() broker.CapabilityCatalog { return countingCatalog{f.catalog.Load(), &f.resolves} }
 	f.server = NewServer(echoPipeline(f.catalog.Load()), view, broker.Principal{}, false, nil)
@@ -275,7 +283,7 @@ func TestOptimizedListActivationChangeInvalidatesCursor(t *testing.T) {
 	if first.NextCursor == "" || slices.Contains(toolNames(first.Tools), "k8s.t0149") {
 		t.Fatalf("unexpected first page: %v", toolNames(first.Tools))
 	}
-	f.server.activate(t.Context(), broker.Principal{Subject: "reader", SessionID: "reader/stable-session"}, []string{"k8s.t0149"})
+	f.server.activate(t.Context(), broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "reader/stable-session"}, []string{"k8s.t0149"})
 	_, err = f.client.ListTools(t.Context(), &mcp.ListToolsParams{Cursor: first.NextCursor})
 	assertInvalidParams(t, err)
 	names, _ := f.listAll(t)

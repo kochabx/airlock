@@ -31,7 +31,7 @@ describe("Audit", () => {
 						subject: "auditor1",
 						source: "local",
 						stage: "active",
-						roles: ["auditor"],
+						staffRoles: ["auditor"],
 					}),
 				);
 			}

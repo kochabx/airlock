@@ -140,7 +140,6 @@ type devRule struct {
 	Prefix   string   `yaml:"prefix"`
 	Match    []string `yaml:"match"`
 	Access   string   `yaml:"access"`
-	Roles    []string `yaml:"roles"`
 	Approval bool     `yaml:"approval,omitempty"`
 }
 
@@ -166,12 +165,12 @@ func DevConfig(opts DevOptions, dir string, readOnly map[string][]string) ([]byt
 				match[i] = globLiteral(n)
 			}
 			rules = append(rules, devRule{
-				Name: name + "-read", Upstream: name, Prefix: prefix, Match: match, Access: string(broker.AccessRead), Roles: []string{DevRole},
+				Name: name + "-read", Upstream: name, Prefix: prefix, Match: match, Access: string(broker.AccessRead),
 			})
 		}
 		rules = append(rules, devRule{
 			Name: name + "-write", Upstream: name, Prefix: prefix, Match: []string{"*"}, Access: string(broker.AccessWrite),
-			Roles: []string{DevRole}, Approval: true,
+			Approval: true,
 		})
 	}
 	doc := map[string]any{
@@ -183,6 +182,7 @@ func DevConfig(opts DevOptions, dir string, readOnly map[string][]string) ([]byt
 		"dev":         map[string]any{"autoApproveRead": opts.AutoApproveRead},
 		"upstreams":   upstreams,
 		"rules":       rules,
+		"roles":       map[string]any{DevRole: map[string]any{"enabled": true, "permissions": []map[string]any{{"kind": "tool", "match": []string{"*"}}}}},
 	}
 	var buf bytes.Buffer
 	buf.WriteString("# Written by `airlock dev`; rerun it with --upstream/--stdio to regenerate.\n")

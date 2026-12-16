@@ -9,6 +9,7 @@ export interface RegistryFilter {
 	category: string;
 	risk: string;
 	status: string;
+ role?: string;
 }
 
 export const emptyFilter: RegistryFilter = {
@@ -49,6 +50,7 @@ export function filterTools(
 			(!f.category || t.category === f.category) &&
 			(!f.risk || toolRisk(t) === f.risk) &&
 			(!f.status || toolStatus(t) === f.status) &&
+ (!f.role || t.roles.includes(f.role)) &&
 			has([t.name, t.description, t.upstream, t.team, t.category], f.text),
 	);
 }

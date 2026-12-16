@@ -79,7 +79,7 @@ func TestViewsResourcesAndPrompts(t *testing.T) {
 		Upstreams: map[string]bool{"k8s": true},
 		Tools: []Tool{
 			{Name: "k8s.read", Description: "Read.", Upstream: "k8s", Tool: "r", Access: "read", InputSchema: closed(nil)},
-			{Name: "k8s.admin", Description: "Admin.", Upstream: "k8s", Tool: "a", Access: "read", Roles: []string{"sre"}, Tenants: []string{"infra"}, InputSchema: closed(nil)},
+			{Name: "k8s.admin", Description: "Admin.", Upstream: "k8s", Tool: "a", Access: "read", Tenants: []string{"infra"}, InputSchema: closed(nil)},
 		},
 		Resources: []Resource{{Name: "pod", Description: "Pod.", Upstream: "k8s", URITemplate: "k8s://pods/{name}", Allow: []string{"k8s://pods/[a-z0-9-]+"}}},
 		Prompts:   []Prompt{{Name: "triage", Description: "Triage.", Upstream: "k8s", Prompt: "triage"}},
@@ -87,7 +87,15 @@ func TestViewsResourcesAndPrompts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dev := broker.Principal{Subject: "dev", Tenant: "orders"}
+	if err := catalog.AssignRoles(func(b Binding) []string {
+		if b.Meta.Name == "k8s.admin" {
+			return []string{"sre"}
+		}
+		return []string{"reader", "sre"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dev := broker.Principal{Subject: "dev", Tenant: "orders", Roles: []string{"reader"}}
 	sre := broker.Principal{Subject: "sre", Tenant: "infra", Roles: []string{"sre"}}
 	if len(catalog.VisibleFor(dev, KindTool)) != 1 || len(catalog.VisibleFor(sre, KindTool)) != 2 {
 		t.Fatal("role and tenant views not applied")
@@ -192,6 +200,9 @@ func TestParamLocksEnforcedBeforePolicy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if err := catalog.AssignRoles(func(Binding) []string { return []string{"reader"} }); err != nil {
+			t.Fatal(err)
+		}
 		var seen map[string]any
 		pipeline := broker.NewPipeline(func(_ context.Context, c *broker.Call) (*broker.Result, error) {
 			seen = c.Args
@@ -199,7 +210,7 @@ func TestParamLocksEnforcedBeforePolicy(t *testing.T) {
 		}, Middleware(func(context.Context) View { return catalog }))
 		run := func(raw string) error {
 			seen = nil
-			_, err := pipeline.Execute(t.Context(), &broker.Call{Kind: KindTool, Name: "k8s.pods_list", RawArgs: []byte(raw), Principal: broker.Principal{Subject: "dev"}})
+			_, err := pipeline.Execute(t.Context(), &broker.Call{Kind: KindTool, Name: "k8s.pods_list", RawArgs: []byte(raw), Principal: broker.Principal{Subject: "dev", Roles: []string{"reader"}}})
 			return err
 		}
 		// Omitted and matching values are filled in under both modes.
@@ -246,6 +257,9 @@ func TestContextArgumentsAreHiddenAndInjected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := catalog.AssignRoles(func(Binding) []string { return []string{"reader"} }); err != nil {
+		t.Fatal(err)
+	}
 	binding, _ := catalog.Lookup(KindTool, "test.read")
 	properties := binding.Meta.InputSchema["properties"].(map[string]any)
 	if len(properties) != 0 {
@@ -258,7 +272,7 @@ func TestContextArgumentsAreHiddenAndInjected(t *testing.T) {
 		}
 		return &broker.Result{}, nil
 	})
-	call := &broker.Call{Kind: KindTool, Name: "test.read", RawArgs: []byte("{}"), Principal: broker.Principal{Subject: "alice", Tenant: "team"}}
+	call := &broker.Call{Kind: KindTool, Name: "test.read", RawArgs: []byte("{}"), Principal: broker.Principal{Subject: "alice", Tenant: "team", Roles: []string{"reader"}}}
 	if _, err := handler(t.Context(), call); err != nil {
 		t.Fatal(err)
 	}

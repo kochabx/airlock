@@ -21,7 +21,6 @@ const grantTools = `tools:
     tool: scale_deployment
     access: write
     impact: Restarts pods.
-    roles: [sre]
     scope: namespace
     paramLocks: {namespace: payments}
     inputSchema:
@@ -82,13 +81,20 @@ func TestGrantOptionsWithoutNamespaceTools(t *testing.T) {
 func TestUserOptionsScopes(t *testing.T) {
 	_, path := writeConfig(t, strings.Replace(grantTools, "    scope: namespace\n", "", 1))
 	gw, _, _ := start(t, path)
-	if got := gw.userOptions(); len(got.Scopes) != 0 || len(got.RoleScopes) != 0 {
+	got, err := gw.userOptions(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Scopes) != 0 || len(got.RoleScopes) != 0 {
 		t.Fatalf("expected empty userOptions Scopes/RoleScopes when no scoped tools exist, got %+v", got)
 	}
 
 	_, path2 := writeConfig(t, grantTools)
 	gw2, _, _ := start(t, path2)
-	got2 := gw2.userOptions()
+	got2, err := gw2.userOptions(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if vals, ok := got2.Scopes["namespace"]; !ok || !slices.Equal(vals, []string{"payments"}) {
 		t.Fatalf("expected namespace=[payments] in userOptions.Scopes, got %+v", got2.Scopes)
 	}

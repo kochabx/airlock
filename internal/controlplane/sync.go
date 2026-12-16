@@ -6,11 +6,11 @@ import (
 	"strings"
 )
 
-// Hot-reload contract: Config fields default to requiring a restart
-// (fail-closed) unless annotated with a `reload` struct tag:
-//   - reload:"hot"      reloads without restart;
-//   - reload:"presence" contents hot-reload, toggling nil/non-nil needs restart;
-//   - reload:"agent"    agent.calls.composites hot-reloads, other agent fields need restart.
+// Configuration sync contract: Config fields default to requiring a restart
+// (fail-closed) unless annotated with a `sync` struct tag:
+//   - sync:"hot"      syncs without restart;
+//   - sync:"presence" contents sync in place, toggling nil/non-nil needs restart;
+//   - sync:"agent"    agent.calls.composites syncs in place, other agent fields need restart.
 
 // RestartRequired lists the settings that differ between cur and next and
 // cannot be applied without a restart.
@@ -25,7 +25,7 @@ func RestartRequired(cur, next Config) []string {
 		if name == "" || name == "-" {
 			name = f.Name
 		}
-		switch f.Tag.Get("reload") {
+		switch f.Tag.Get("sync") {
 		case "hot":
 			continue
 		case "presence":
@@ -47,8 +47,8 @@ func RestartRequired(cur, next Config) []string {
 	return out
 }
 
-// CheckReload refuses a reload that changes restart-only settings.
-func CheckReload(cur, next Config) error {
+// CheckSync refuses a sync that changes restart-only settings.
+func CheckSync(cur, next Config) error {
 	if changed := RestartRequired(cur, next); len(changed) > 0 {
 		return fmt.Errorf("these settings changed and require a restart: %s", strings.Join(changed, ", "))
 	}

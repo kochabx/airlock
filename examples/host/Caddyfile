@@ -22,7 +22,7 @@
 		reverse_proxy {$AIRLOCK_LISTEN:127.0.0.1:8080}
 	}
 	# Optional modular A2A & LLM protocol routes (404 at Airlock when disabled).
-	handle /.well-known/agent.json {
+	handle /.well-known/agent-card.json {
 		reverse_proxy {$AIRLOCK_LISTEN:127.0.0.1:8080}
 	}
 	handle /a2a* {

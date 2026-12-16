@@ -71,7 +71,7 @@ func s256Challenge(verifier string) string {
 func TestServerRegisterCheckDecideTokenRefreshRevoke(t *testing.T) {
 	audit := &stubAudit{}
 	users := stubUsers{
-		"alice": {Username: "alice", Source: "local", Generation: 1, Roles: []string{broker.RoleApprover}},
+		"alice": {Username: "alice", Source: "local", Generation: 1, StaffRoles: []string{broker.RoleApprover}},
 	}
 	srv, _ := newTestServer(t, users, audit)
 

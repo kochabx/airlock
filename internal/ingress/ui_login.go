@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base32"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -87,7 +88,7 @@ func (a *UIAuth) audit(ctx context.Context, user, step string, decision broker.D
 
 func bindJSON(c *gin.Context, body any) bool {
 	if err := c.ShouldBindWith(body, strictJSON{}); err != nil {
-		problem(c, http.StatusBadRequest, "invalid_request", "request body does not match the sign-in contract")
+		problem(c, http.StatusBadRequest, codeInvalidRequest, "request body does not match the sign-in contract")
 		return false
 	}
 	return true
@@ -99,7 +100,7 @@ func (a *UIAuth) setup(c *gin.Context) {
 	ctx := c.Request.Context()
 	need, err := a.Bootstrap.NeedsSetup(ctx)
 	if err != nil || !need {
-		problem(c, http.StatusNotFound, "not_found", "airlock is already initialized")
+		problem(c, http.StatusNotFound, codeNotFound, "airlock is already initialized")
 		return
 	}
 	var body SetupRequest
@@ -107,7 +108,7 @@ func (a *UIAuth) setup(c *gin.Context) {
 		return
 	}
 	if !a.limiter.allow(c.Request.Context(), a.SharedLimits, "setup:"+c.ClientIP()) {
-		problem(c, http.StatusTooManyRequests, "rate_limited", "too many attempts; wait a minute")
+		problem(c, http.StatusTooManyRequests, codeRateLimited, "too many attempts; wait a minute")
 		return
 	}
 	if ok, err := a.Bootstrap.CheckSetupToken(ctx, body.Token); err != nil || !ok {
@@ -116,26 +117,26 @@ func (a *UIAuth) setup(c *gin.Context) {
 		return
 	}
 	if !broker.ValidUsername(body.Username) || !passwordBytesOK(body.Password) {
-		problem(c, http.StatusBadRequest, "invalid_request", "username or password does not meet the rules")
+		problem(c, http.StatusBadRequest, codeInvalidRequest, "username or password does not meet the rules")
 		return
 	}
 	if !a.audit(ctx, body.Username, "setup", broker.DecisionAllow, "setup_intent") {
-		problem(c, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
+		problemAuditUnavailable(c)
 		return
 	}
 	u, err := a.Bootstrap.Bootstrap(ctx, body.Username, body.Password)
 	if errors.Is(err, broker.ErrSetupDone) {
-		problem(c, http.StatusNotFound, "not_found", "airlock is already initialized")
+		problem(c, http.StatusNotFound, codeNotFound, "airlock is already initialized")
 		return
 	}
 	if err != nil {
 		a.logger().Error("setup failed", "error", err)
-		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+		problemInternal(c)
 		return
 	}
 	a.logger().Info("first administrator created", "user", u.Username)
 	if err := a.issue(c, u, methodPassword, stagePending, nil, time.Time{}); err != nil {
-		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+		problemInternal(c)
 		return
 	}
 	writeJSON(c, http.StatusOK, gin.H{"next": nextEnroll})
@@ -149,27 +150,27 @@ func (a *UIAuth) password(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 	if !a.limiter.allow(c.Request.Context(), a.SharedLimits, "ip:"+c.ClientIP(), "user:"+body.Username) {
-		problem(c, http.StatusTooManyRequests, "rate_limited", "too many attempts; wait a minute")
+		problem(c, http.StatusTooManyRequests, codeRateLimited, "too many attempts; wait a minute")
 		return
 	}
 	u, err := a.Accounts.CheckPassword(ctx, body.Username, body.Password)
 	if errors.Is(err, broker.ErrBadCredentials) {
 		a.audit(ctx, body.Username, "password", broker.DecisionDeny, "password_rejected")
-		problem(c, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
+		problem(c, http.StatusUnauthorized, codeInvalidCredentials, "invalid username or password")
 		return
 	}
 	if err != nil {
 		a.logger().Error("password check failed", "error", err)
-		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+		problemInternal(c)
 		return
 	}
 	if !a.audit(ctx, u.Username, "password", broker.DecisionAllow, "first_factor_ok") {
-		problem(c, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
+		problemAuditUnavailable(c)
 		return
 	}
 	s := uiSession{Method: methodPassword}
 	if err := a.issue(c, u, methodPassword, stagePending, nil, time.Time{}); err != nil {
-		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+		problemInternal(c)
 		return
 	}
 	writeJSON(c, http.StatusOK, gin.H{"next": next(s, u)})
@@ -181,7 +182,7 @@ func (a *UIAuth) changePassword(c *gin.Context) {
 	ctx := c.Request.Context()
 	s, u, err := a.session(ctx, c.Request)
 	if err != nil {
-		problem(c, http.StatusUnauthorized, "unauthorized", "not signed in")
+		problem(c, http.StatusUnauthorized, codeUnauthorized, "not signed in")
 		return
 	}
 	var body PasswordChangeRequest
@@ -189,45 +190,45 @@ func (a *UIAuth) changePassword(c *gin.Context) {
 		return
 	}
 	if u.Source != broker.AccountLocal {
-		problem(c, http.StatusConflict, "conflict", "SSO users change their password at the identity provider")
+		problem(c, http.StatusConflict, codeConflict, "SSO users change their password at the identity provider")
 		return
 	}
 	switch {
 	case s.Stage == stagePending && next(s, u) == nextPassword:
 	case s.Stage == stageActive:
 		if !a.limiter.allow(c.Request.Context(), a.SharedLimits, "user:"+u.Username) {
-			problem(c, http.StatusTooManyRequests, "rate_limited", "too many attempts; wait a minute")
+			problem(c, http.StatusTooManyRequests, codeRateLimited, "too many attempts; wait a minute")
 			return
 		}
 		if _, err := a.Accounts.CheckPassword(ctx, u.Username, body.Current); err != nil {
 			a.audit(ctx, u.Username, "password_change", broker.DecisionDeny, "password_rejected")
-			problem(c, http.StatusForbidden, "invalid_credentials", "current password is wrong")
+			problem(c, http.StatusForbidden, codeInvalidCredentials, "current password is wrong")
 			return
 		}
 	default:
-		problem(c, http.StatusConflict, "conflict", "no password change is due")
+		problem(c, http.StatusConflict, codeConflict, "no password change is due")
 		return
 	}
 	if !passwordBytesOK(body.Password) {
-		problem(c, http.StatusBadRequest, "invalid_request", "the password needs 10 to 72 bytes")
+		problem(c, http.StatusBadRequest, codeInvalidRequest, fmt.Sprintf("the password needs %d to %d bytes", broker.MinPassword, broker.MaxPassword))
 		return
 	}
 	if body.Password == body.Current {
-		problem(c, http.StatusBadRequest, "invalid_request", "choose a different password")
+		problem(c, http.StatusBadRequest, codeInvalidRequest, "choose a different password")
 		return
 	}
 	if !a.audit(ctx, u.Username, "password_change", broker.DecisionAllow, "password_change_intent") {
-		problem(c, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
+		problemAuditUnavailable(c)
 		return
 	}
 	u, err = a.Accounts.SetPassword(ctx, u.Username, body.Password, false)
 	if err != nil {
-		problem(c, http.StatusBadRequest, "invalid_request", "password could not be changed")
+		problem(c, http.StatusBadRequest, codeInvalidRequest, "password could not be changed")
 		return
 	}
 	// The generation changed: other sessions end, this one continues.
 	if err := a.issue(c, u, s.Method, s.Stage, nil, s.NotAfter); err != nil {
-		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+		problemInternal(c)
 		return
 	}
 	out := gin.H{}
@@ -242,11 +243,11 @@ func (a *UIAuth) changePassword(c *gin.Context) {
 func (a *UIAuth) enroll(c *gin.Context) {
 	s, u, err := a.session(c.Request.Context(), c.Request)
 	if err != nil || s.Stage != stagePending || next(s, u) != nextEnroll {
-		problem(c, http.StatusConflict, "conflict", "no TOTP enrollment is due")
+		problem(c, http.StatusConflict, codeConflict, "no TOTP enrollment is due")
 		return
 	}
 	if a.NewTOTP == nil {
-		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+		problemInternal(c)
 		return
 	}
 	// Refuse before showing a key that could never be stored, so the user
@@ -260,13 +261,13 @@ func (a *UIAuth) enroll(c *gin.Context) {
 	// app shows always matches the key that will be confirmed.
 	offer, err := a.NewTOTP(u.Username, s.Enroll)
 	if err != nil {
-		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+		problemInternal(c)
 		return
 	}
 	key := offer.Key
 	if !bytes.Equal(key, s.Enroll) {
 		if err := a.issue(c, u, s.Method, stagePending, key, s.NotAfter); err != nil {
-			problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+			problemInternal(c)
 			return
 		}
 	}
@@ -282,7 +283,7 @@ func (a *UIAuth) verifyTOTP(c *gin.Context) {
 	ctx := c.Request.Context()
 	s, u, err := a.session(ctx, c.Request)
 	if err != nil || s.Stage != stagePending {
-		problem(c, http.StatusUnauthorized, "unauthorized", "sign in with your password or SSO first")
+		problem(c, http.StatusUnauthorized, codeUnauthorized, "sign in with your password or SSO first")
 		return
 	}
 	var body TOTPRequest
@@ -290,16 +291,16 @@ func (a *UIAuth) verifyTOTP(c *gin.Context) {
 		return
 	}
 	if !a.limiter.allow(c.Request.Context(), a.SharedLimits, "totp:"+u.Username) {
-		problem(c, http.StatusTooManyRequests, "rate_limited", "too many attempts; wait a minute")
+		problem(c, http.StatusTooManyRequests, codeRateLimited, "too many attempts; wait a minute")
 		return
 	}
 	switch next(s, u) {
 	case nextPassword:
-		problem(c, http.StatusConflict, "conflict", "change the temporary password first")
+		problem(c, http.StatusConflict, codeConflict, "change the temporary password first")
 		return
 	case nextEnroll:
 		if len(s.Enroll) == 0 {
-			problem(c, http.StatusConflict, "conflict", "start the TOTP enrollment first")
+			problem(c, http.StatusConflict, codeConflict, "start the TOTP enrollment first")
 			return
 		}
 		err = a.TOTP.VerifyKey(ctx, u.Username, s.Enroll, body.Code)
@@ -307,7 +308,7 @@ func (a *UIAuth) verifyTOTP(c *gin.Context) {
 		err = a.TOTP.Verify(ctx, u.Username, body.Code)
 	}
 	if err != nil {
-		a.audit(ctx, u.Username, "totp", broker.DecisionDeny, "totp_rejected")
+		a.audit(ctx, u.Username, "totp", broker.DecisionDeny, auditTOTPRejected)
 		problemTOTPInvalid(c, http.StatusUnauthorized)
 		return
 	}
@@ -316,7 +317,7 @@ func (a *UIAuth) verifyTOTP(c *gin.Context) {
 		result = "totp_enrolled"
 	}
 	if !a.audit(ctx, u.Username, "totp", broker.DecisionAllow, result) {
-		problem(c, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
+		problemAuditUnavailable(c)
 		return
 	}
 	if result == "totp_enrolled" {
@@ -325,22 +326,18 @@ func (a *UIAuth) verifyTOTP(c *gin.Context) {
 				problemTOTPUnavailable(c)
 				return
 			}
-			problem(c, http.StatusConflict, "conflict", "TOTP could not be enrolled; sign in again")
+			problem(c, http.StatusConflict, codeConflict, "TOTP could not be enrolled; sign in again")
 			return
 		}
 	}
 	if err := a.issue(c, u, s.Method, stageActive, nil, s.NotAfter); err != nil {
-		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+		problemInternal(c)
 		return
 	}
-	writeJSON(c, http.StatusOK, gin.H{"username": u.Username, "roles": u.Roles})
+	writeJSON(c, http.StatusOK, gin.H{"username": u.Username, "roles": u.Roles, "staffRoles": u.StaffRoles})
 }
-
-// maxPasswordBytes is bcrypt's input limit. The binding tag counts runes,
-// so a multi-byte password could pass it and be truncated by bcrypt.
-const maxPasswordBytes = 72
 
 // passwordBytesOK checks a new password's length in UTF-8 bytes.
 func passwordBytesOK(p string) bool {
-	return len(p) >= broker.MinPassword && len(p) <= maxPasswordBytes
+	return len(p) >= broker.MinPassword && len(p) <= broker.MaxPassword
 }

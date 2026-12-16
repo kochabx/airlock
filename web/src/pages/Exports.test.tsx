@@ -34,7 +34,7 @@ describe("Exports filter race", () => {
 						subject: "admin1",
 						source: "local",
 						stage: "active",
-						roles: ["admin"],
+						staffRoles: ["admin"],
 					}),
 				);
 			}

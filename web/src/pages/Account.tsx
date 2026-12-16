@@ -10,7 +10,7 @@ import {
 	Select,
 	Tooltip,
 } from "../components/ui.tsx";
-import { ApiError, get, peek, post } from "../lib/api.ts";
+import { API, ApiError, get, peek, post } from "../lib/api.ts";
 import { byNewest, fmtTime } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
 import type { OAuthSession } from "../lib/oauth.ts";
@@ -21,14 +21,14 @@ import { MyGrants } from "./Grants.tsx";
 export function Account() {
 	const { guard, notify, copy, fail } = useFeedback();
 	const [account, setAccount] = useState<AccountInfo | null>(() =>
-		peek<AccountInfo>("/account"),
+		peek<AccountInfo>(API.account),
 	);
 	const [tokens, setTokens] = useState<APIToken[] | null>(
-		() => peek<{ tokens?: APIToken[] }>("/account/tokens")?.tokens ?? null,
+		() => peek<{ tokens?: APIToken[] }>(API.accountTokens)?.tokens ?? null,
 	);
 	// null: the gateway runs no built-in OAuth server.
 	const [sessions, setSessions] = useState<OAuthSession[] | null>(() => {
-		const cached = peek<{ sessions?: OAuthSession[] }>("/account/oauth");
+		const cached = peek<{ sessions?: OAuthSession[] }>(API.accountOAuth);
 		return cached ? byNewest(cached.sessions ?? [], (s) => s.created) : null;
 	});
 	const [secret, setSecret] = useState("");
@@ -44,15 +44,15 @@ export function Account() {
 		() =>
 			guard(async () => {
 				const [a, t] = await Promise.all([
-					get<AccountInfo>("/account"),
-					get<{ tokens?: APIToken[] }>("/account/tokens"),
+					get<AccountInfo>(API.account),
+					get<{ tokens?: APIToken[] }>(API.accountTokens),
 				]);
 				setAccount(a);
 				setTokens(t.tokens ?? []);
 				try {
 					setSessions(
 						byNewest(
-							(await get<{ sessions?: OAuthSession[] }>("/account/oauth"))
+							(await get<{ sessions?: OAuthSession[] }>(API.accountOAuth))
 								.sessions ?? [],
 							(s) => s.created,
 						),
@@ -73,7 +73,7 @@ export function Account() {
 			guard(async () => {
 				if (!name.trim()) throw new Error("请输入令牌名称");
 				setSecret("");
-				const issued = await post<{ secret: string }>("/account/tokens", {
+				const issued = await post<{ secret: string }>(API.accountTokens, {
 					name: name.trim(),
 					ttlDays: Number(ttl),
 				});
@@ -85,7 +85,7 @@ export function Account() {
 		);
 	const revokeSession = (s: OAuthSession) =>
 		guard(async () => {
-			await post("/account/oauth/" + encodeURIComponent(s.id) + "/revoke");
+			await post(API.accountOAuth + "/" + encodeURIComponent(s.id) + "/revoke");
 			notify("已撤销 " + (s.clientName || s.clientId) + " 的授权");
 			await load();
 		});
@@ -126,7 +126,7 @@ export function Account() {
 							<div>
 								<dt>角色</dt>
 								<dd>
-									<RoleTags roles={account.roles} />
+									<RoleTags roles={[...(account.staffRoles ?? []), ...(account.roles ?? [])]} />
 								</dd>
 							</div>
 							<div>

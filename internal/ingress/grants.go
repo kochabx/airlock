@@ -14,7 +14,7 @@ import (
 // record it refuses the action.
 func (h *HTTP) grantAudit(c *gin.Context, actor broker.Principal, action, id, decision, result, reason string) bool {
 	if err := h.writeGrantAudit(c, actor, action, id, decision, result, reason); err != nil {
-		problem(c, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
+		problemAuditUnavailable(c)
 		return false
 	}
 	return true
@@ -24,7 +24,7 @@ func (h *HTTP) grantAudit(c *gin.Context, actor broker.Principal, action, id, de
 // follow-up events written after the response status is already decided.
 func (h *HTTP) writeGrantAudit(c *gin.Context, actor broker.Principal, action, id, decision, result, reason string) error {
 	plane := planeReviewer
-	if action == "request" || action == "withdraw" {
+	if action == "request" || action == actionWithdraw {
 		plane = planeRequest
 	}
 	event := broker.AuditEvent{
@@ -54,7 +54,7 @@ func (h *HTTP) myGrants(c *gin.Context) {
 func (h *HTTP) writeGrants(c *gin.Context, grants []broker.GrantView, err error) {
 	if err != nil {
 		h.logger().Error("list grants failed", "error", err)
-		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+		problemInternal(c)
 		return
 	}
 	if grants == nil {
@@ -77,7 +77,7 @@ func (h *HTTP) grantOptions(c *gin.Context) {
 func (h *HTTP) requestGrant(c *gin.Context) {
 	var body GrantCreateRequest
 	if err := c.ShouldBindWith(&body, strictJSON{}); err != nil {
-		problem(c, http.StatusBadRequest, "invalid_request", "request body does not match the grant contract")
+		problem(c, http.StatusBadRequest, codeInvalidRequest, "request body does not match the grant contract")
 		return
 	}
 	requester := c.MustGet(principalCtxKeyName).(broker.Principal)
@@ -101,12 +101,12 @@ func (h *HTTP) grantAction(action string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var uri PlanURI
 		if err := c.ShouldBindUri(&uri); err != nil {
-			problem(c, http.StatusNotFound, "not_found", "access window not found")
+			problem(c, http.StatusNotFound, codeNotFound, "access window not found")
 			return
 		}
 		var body GrantActionRequest
 		if err := c.ShouldBindWith(&body, strictJSON{optional: true}); err != nil {
-			problem(c, http.StatusBadRequest, "invalid_request", "request body does not match the grant contract")
+			problem(c, http.StatusBadRequest, codeInvalidRequest, "request body does not match the grant contract")
 			return
 		}
 		reviewer := c.MustGet(principalCtxKeyName).(broker.Principal)
@@ -116,15 +116,15 @@ func (h *HTTP) grantAction(action string) gin.HandlerFunc {
 		}
 		var err error
 		switch action {
-		case "approve":
+		case actionApprove:
 			err = h.Grants.ApproveGrant(ctx, uri.ID, reviewer, body.TOTP)
-		case "withdraw":
+		case actionWithdraw:
 			err = h.Grants.WithdrawGrant(ctx, uri.ID, reviewer)
 		default:
 			err = h.Grants.RevokeGrant(ctx, uri.ID, reviewer)
 		}
 		if errors.Is(err, broker.ErrTOTPInvalid) {
-			_ = h.writeGrantAudit(c, reviewer, action, uri.ID, string(broker.DecisionDeny), "totp_rejected", "")
+			_ = h.writeGrantAudit(c, reviewer, action, uri.ID, string(broker.DecisionDeny), auditTOTPRejected, "")
 		}
 		if err != nil {
 			grantProblem(c, err)
@@ -139,12 +139,12 @@ func grantProblem(c *gin.Context, err error) {
 	case errors.Is(err, broker.ErrTOTPInvalid):
 		problemTOTPInvalid(c, http.StatusForbidden)
 	case errors.Is(err, broker.ErrReviewDenied):
-		problem(c, http.StatusForbidden, "forbidden", "reviewer may not take this action")
+		problem(c, http.StatusForbidden, codeForbidden, "reviewer may not take this action")
 	case errors.Is(err, broker.ErrPlanNotFound):
-		problem(c, http.StatusNotFound, "not_found", "access window not found")
+		problem(c, http.StatusNotFound, codeNotFound, "access window not found")
 	case errors.Is(err, broker.ErrPlanConflict):
-		problem(c, http.StatusConflict, "conflict", err.Error())
+		problem(c, http.StatusConflict, codeConflict, err.Error())
 	default:
-		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+		problemInternal(c)
 	}
 }

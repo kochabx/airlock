@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
-import { API, ApiError, get } from "../lib/api.ts";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { API, ApiError, get, invalidate } from "../lib/api.ts";
 import { fmtTime } from "../lib/format.ts";
-import { useInterval } from "../lib/hooks.ts";
+import { useInterval, usePending } from "../lib/hooks.ts";
 import { go } from "../lib/tabs.ts";
 import type { GatewayStatus } from "../lib/types.ts";
 import { Tooltip } from "./Tooltip.tsx";
@@ -12,11 +12,16 @@ import { Tooltip } from "./Tooltip.tsx";
 export function GatewayCard() {
 	const [status, setStatus] = useState<GatewayStatus | null>(null);
 	const [denied, setDenied] = useState(false);
+	const request = useRef(0);
 	const load = useCallback(() => {
 		if (denied) return;
+		const current = ++request.current;
 		get<GatewayStatus>(API.status)
-			.then(setStatus)
+			.then((status) => {
+				if (request.current === current) setStatus(status);
+			})
 			.catch((err: unknown) => {
+				if (request.current !== current) return;
 				setStatus(null);
 				if (
 					err instanceof ApiError &&
@@ -26,7 +31,12 @@ export function GatewayCard() {
 			});
 	}, [denied]);
 	useEffect(load, [load]);
-	useInterval(load, 30000, !denied);
+	usePending("sync", () => {
+		invalidate(API.status);
+		load();
+	});
+	useInterval(load, 45000, !denied);
+	const sync = status?.sync;
 	const ups = status?.upstreams ?? [];
 	const ok = ups.filter((u) => u.healthy && !u.driftPaused).length;
 	const [cls, text] = !status
@@ -71,9 +81,7 @@ export function GatewayCard() {
 								: " · 异常")
 						}
 					>
-						<i
-							className={!u.healthy ? "bad" : u.driftPaused ? "paused" : ""}
-						/>
+						<i className={!u.healthy ? "bad" : u.driftPaused ? "paused" : ""} />
 					</Tooltip>
 				))}
 			</span>
@@ -93,6 +101,14 @@ export function GatewayCard() {
 					</span>
 				</Tooltip>
 			</span>
+			{sync && (sync.state === "pending" || sync.state === "syncing") && (
+				<span className="gw-meta">
+					变更同步中（{sync.syncedReplicas}/{sync.totalReplicas}）
+				</span>
+			)}
+			{sync?.state === "failed" && (
+				<span className="live down">配置同步失败（仍使用旧运行时）</span>
+			)}
 		</button>
 	);
 }

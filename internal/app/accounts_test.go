@@ -51,10 +51,10 @@ func TestAPITokenActsAsItsOwner(t *testing.T) {
 	if gw.Accounts == nil || gw.TOTP == nil {
 		t.Fatal("sqlite store did not open the account store with required TOTP")
 	}
-	if _, _, err := gw.Accounts.Create(t.Context(), "alice", accounts.Profile{Environments: []string{cfg.Environment}}); err != nil {
+	if _, _, err := gw.Accounts.Create(t.Context(), "alice", accounts.Profile{Roles: []string{"fixture"}, Environments: []string{cfg.Environment}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := gw.Accounts.Create(t.Context(), "bob", accounts.Profile{Roles: []string{"approver", "break-glass"}}); err != nil {
+	if _, _, err := gw.Accounts.Create(t.Context(), "bob", accounts.Profile{StaffRoles: []string{"approver", "break-glass"}}); err != nil {
 		t.Fatal(err)
 	}
 	_, secret, err := gw.Accounts.IssueToken(t.Context(), "alice", "sre-agent", time.Hour)

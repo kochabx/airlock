@@ -20,6 +20,7 @@ import (
 	"github.com/kochabx/airlock/internal/storage/session"
 	"io"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/kochabx/airlock/internal/approval"
@@ -29,6 +30,7 @@ import (
 	"github.com/kochabx/airlock/internal/egress"
 	"github.com/kochabx/airlock/internal/storage/accounts"
 	"github.com/kochabx/airlock/internal/storage/governance"
+	"github.com/kochabx/airlock/internal/storage/roles"
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 	"github.com/kochabx/airlock/internal/storage/upstreams"
 )
@@ -57,6 +59,7 @@ type Stores struct {
 	Audit        *auditstore.Store
 	Upstreams    *upstreams.Store
 	Governance   *governance.Store
+	Roles        *roles.Store
 	NotifySealer *seal.Sealer
 
 	Limiter broker.Limiter
@@ -65,6 +68,7 @@ type Stores struct {
 	// Pending relays the console's badge signals between replicas (nil:
 	// one replica, signals stay in process).
 	Pending    broker.PendingRelay
+	SyncStatus broker.SyncStatusStore
 	Replay     broker.ReplayGuard
 	LoopTraces broker.LoopTraces
 	Sessions   broker.SessionStore
@@ -96,6 +100,9 @@ func (b *Stores) open(ctx context.Context, cfg controlplane.Storage, opts StoreO
 	}
 	if b.Audit, err = auditstore.Open(ctx, b.DB); err != nil {
 		return fmt.Errorf("audit store: %w", err)
+	}
+	if b.Roles, err = roles.Open(ctx, b.DB); err != nil {
+		return fmt.Errorf("role store: %w", err)
 	}
 	if !cfg.Durable() {
 		b.Plans = planstore.NewMemory()
@@ -146,12 +153,14 @@ func (b *Stores) open(ctx context.Context, cfg controlplane.Storage, opts StoreO
 		b.Counter = b.redis.Counter()
 		b.Drift = b.redis.Drift()
 		b.Pending = b.redis.Pending()
+		b.SyncStatus = b.redis.SyncStatus()
 		b.Replay = b.redis.Replay()
 		b.LoopTraces = b.redis.LoopTraces()
 		b.Sessions = session.Redis{Client: b.redis.Client(), Prefix: redisstore.Prefix}
 		b.History = b.redis.History()
 		return nil
 	}
+	b.SyncStatus = &MemorySyncStatusStore{}
 	b.Limiter = &connector.LocalLimiter{}
 	b.Counter = &connector.MemoryCounter{}
 	b.Drift = &connector.MemoryDrift{}
@@ -278,4 +287,61 @@ func (b *Stores) Close() error {
 	}
 	b.closers = nil
 	return errors.Join(errs...)
+}
+
+type memoryReplicaStatus struct {
+	status  broker.ReplicaSyncStatus
+	expires time.Time
+}
+
+// MemorySyncStatusStore tracks replica status and epoch within one process.
+type MemorySyncStatusStore struct {
+	mu       sync.Mutex
+	replicas map[string]memoryReplicaStatus
+	epoch    uint64
+}
+
+func (s *MemorySyncStatusStore) Report(_ context.Context, st broker.ReplicaSyncStatus, ttl time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.replicas == nil {
+		s.replicas = make(map[string]memoryReplicaStatus)
+	}
+	s.replicas[st.ReplicaID] = memoryReplicaStatus{st, time.Now().Add(ttl)}
+	return nil
+}
+
+func (s *MemorySyncStatusStore) Remove(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.replicas, id)
+	return nil
+}
+
+func (s *MemorySyncStatusStore) List(context.Context) ([]broker.ReplicaSyncStatus, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var result []broker.ReplicaSyncStatus
+	now := time.Now()
+	for id, entry := range s.replicas {
+		if now.Before(entry.expires) {
+			result = append(result, entry.status)
+		} else {
+			delete(s.replicas, id)
+		}
+	}
+	return result, nil
+}
+
+func (s *MemorySyncStatusStore) BumpEpoch(context.Context) (uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.epoch++
+	return s.epoch, nil
+}
+
+func (s *MemorySyncStatusStore) CurrentEpoch(context.Context) (uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.epoch, nil
 }

@@ -30,7 +30,7 @@ func TestReloadContract(t *testing.T) {
 
 	// A restart-only setting is refused by name, and nothing changes.
 	write("airlock.yaml", strings.Replace(base, "environment: staging", "environment: prod", 1))
-	if _, err := gw.Plane.Reload(t.Context()); err == nil || !strings.Contains(err.Error(), "environment") {
+	if _, err := gw.Plane.Sync(t.Context()); err == nil || !strings.Contains(err.Error(), "environment") {
 		t.Fatalf("restart-only change accepted: %v", err)
 	}
 	if gw.Plane.Current() != live {
@@ -40,7 +40,7 @@ func TestReloadContract(t *testing.T) {
 	// A broken asset file fails the build; the old controls keep serving.
 	write("airlock.yaml", base)
 	write("assets.yaml", "assets: [not, a, map\n")
-	if _, err := gw.Plane.Reload(t.Context()); err == nil {
+	if _, err := gw.Plane.Sync(t.Context()); err == nil {
 		t.Fatal("broken assets accepted")
 	}
 	if gw.Plane.Current() != live || gw.rt().calls != calls {
@@ -53,7 +53,7 @@ func TestReloadContract(t *testing.T) {
 	// New assets and limits apply on reload.
 	write("assets.yaml", "assets:\n  web-prod: {environment: prod, ownerTeam: sre, criticality: P1}\n  db-dr: {environment: dr, ownerTeam: dba, criticality: P1}\n")
 	write("airlock.yaml", base+"limits:\n  maxCallsPerSession: 7\n")
-	if _, err := gw.Plane.Reload(t.Context()); err != nil {
+	if _, err := gw.Plane.Sync(t.Context()); err != nil {
 		t.Fatalf("reload: %v", err)
 	}
 	if !slices.Contains(gw.rt().calls.assetEnvs, "dr") {

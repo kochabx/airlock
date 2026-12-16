@@ -47,7 +47,7 @@ func TestLargeWriteResultIsNotShaped(t *testing.T) {
 		call.Binding = broker.BindingMeta{Name: call.Name, Access: broker.AccessWrite}
 		return untrusted(data), nil
 	})
-	s := NewServer(pipeline, func() broker.CapabilityCatalog { return catalog(t) }, broker.Principal{Subject: "op", SessionID: "s"}, true, nil)
+	s := NewServer(pipeline, func() broker.CapabilityCatalog { return catalog(t) }, broker.Principal{Subject: "op", Roles: []string{"reader"}, SessionID: "s"}, true, nil)
 	s.ConfigureOptimization(OptimizationSettings{Artifacts: true})
 	result := callTool(t, s, broker.ExecutePlanTool, map[string]any{"plan_id": "p"})
 	if len(result.Content) != 1 || result.Content[0].(*mcp.TextContent).Text != data {
@@ -69,7 +69,7 @@ func TestCompositeKeepsStrictestObligations(t *testing.T) {
 		call.Injection = []string{"instruction_override"}
 		return untrusted(data), nil
 	}, exports.Middleware(func(context.Context) exports.View { return c }))
-	s := NewServer(pipeline, func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", SessionID: "s"}, false, nil)
+	s := NewServer(pipeline, func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "s"}, false, nil)
 	plan := broker.Composite{
 		Name: "gateway.composite.big", InputSchema: map[string]any{"type": "object"},
 		Steps:  []broker.CompositeStep{{ID: "a", Tool: "k8s.read", Arguments: map[string]any{}}},
@@ -121,7 +121,7 @@ func TestQueryArtifactHasNoPipelineSideEffects(t *testing.T) {
 		executed.Add(1)
 		return untrusted(data), nil
 	}, exports.Middleware(func(context.Context) exports.View { return c }))
-	s := NewServer(pipeline, func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", SessionID: "s"}, false, nil)
+	s := NewServer(pipeline, func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "s"}, false, nil)
 	s.ConfigureOptimization(OptimizationSettings{Artifacts: true})
 	s.ArtifactAuthorize = func(context.Context, *broker.Call) error { authorized.Add(1); return nil }
 	s.MetaGuard = func(context.Context, *broker.Call) error { guarded.Add(1); return nil }
@@ -148,7 +148,7 @@ func TestQueryArtifactHasNoPipelineSideEffects(t *testing.T) {
 // meta guard refuses, before doing any work.
 func TestMetaToolsAreRateLimited(t *testing.T) {
 	c := catalog(t)
-	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", SessionID: "s"}, false, nil)
+	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "s"}, false, nil)
 	s.Search = &ToolSearch{}
 	s.ConfigureOptimization(OptimizationSettings{Artifacts: true})
 	s.Sync(nil)

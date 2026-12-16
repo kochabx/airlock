@@ -24,7 +24,7 @@ func BenchmarkReviewRoute(b *testing.B) {
 	ps := planstore.NewMemory()
 	plan, _ := ps.Create(b.Context(), plans.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Hour)})
 	h := HTTP{
-		Reviewer: Tokens{"alice": {Subject: "alice", Roles: []string{broker.RoleApprover}}}, Server: mcp.NewServer(&mcp.Implementation{Name: "b", Version: "1"}, nil),
+		Reviewer: Tokens{"alice": {Subject: "alice", StaffRoles: []string{broker.RoleApprover}}}, Server: mcp.NewServer(&mcp.Implementation{Name: "b", Version: "1"}, nil),
 		Plans: approval.Desk{Store: ps, TOTP: approval.InsecureAcceptAnyTOTP()}, Audit: &audit.JSONL{Writer: io.Discard}, Limits: RateLimits{Review: 1e9},
 	}.Handler()
 	for b.Loop() {

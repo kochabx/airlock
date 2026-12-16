@@ -114,7 +114,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		}
 		rules = append(rules, map[string]any{
 			"name": name + "-read", "upstream": name, "prefix": name + ".", "match": match,
-			"access": string(broker.AccessRead), "scope": broker.ScopeUpstream, "roles": []string{"readonly"},
+			"access": string(broker.AccessRead), "scope": broker.ScopeUpstream,
 		})
 	}
 	var err error
@@ -135,7 +135,6 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 #    match: [restart_deployment]
 #    access: write
 #    scope: namespace
-#    roles: [operator]
 #    approval: true
 `)...)
 	main, env := initMain(opts)
@@ -231,7 +230,19 @@ storage:
 	b.WriteString(`secretKey: "${AIRLOCK_SECRET_KEY}"
 upstreamsFile: upstreams.yaml
 exportsFile: exports.yaml
-audit:
+roles:
+  readonly:
+    enabled: true
+    permissions:
+      - kind: tool
+        access: [read]
+        match: ["*"]
+        upstreams:
+`)
+	for _, name := range slices.Sorted(maps.Keys(opts.Upstreams)) {
+		fmt.Fprintf(&b, "          - %q\n", globLiteral(name))
+	}
+	b.WriteString(`audit:
   stderr: true
   failure: block
   hashChain: true

@@ -21,7 +21,7 @@ func TestPlanExpiryVirtualClock(t *testing.T) {
 		store := NewMemory()
 		plan, _ := store.Create(t.Context(), plans.Plan{Owner: "agent", Hash: "h", NeedsApproval: true, Expires: time.Now().Add(10 * time.Minute)})
 		time.Sleep(9*time.Minute + 59*time.Second)
-		if _, err := store.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "reviewer", Roles: []string{broker.RoleApprover}}); err != nil {
+		if _, err := store.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "reviewer", StaffRoles: []string{broker.RoleApprover}}); err != nil {
 			t.Fatalf("plan expired early: %v", err)
 		}
 		time.Sleep(2 * time.Second)
@@ -77,13 +77,13 @@ func TestStoresApprovalAndOnlyOneClaim(t *testing.T) {
 			if _, err := store.Claim(t.Context(), plan.ID, "agent", "h"); err == nil {
 				t.Fatal("unapproved plan was claimed")
 			}
-			if _, err := store.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "agent", Roles: []string{broker.RoleApprover}}); !errors.Is(err, plans.ErrSelfReview) {
+			if _, err := store.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "agent", StaffRoles: []string{broker.RoleApprover}}); !errors.Is(err, plans.ErrSelfReview) {
 				t.Fatalf("requester approved their own plan: %v", err)
 			}
-			if _, err := replica.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "reviewer", Roles: []string{broker.RoleApprover}}); err != nil {
+			if _, err := replica.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "reviewer", StaffRoles: []string{broker.RoleApprover}}); err != nil {
 				t.Fatal(err)
 			}
-			if err := store.Reject(t.Context(), plan.ID, plans.Reviewer{Subject: "reviewer", Roles: []string{broker.RoleApprover}}); err == nil {
+			if err := store.Reject(t.Context(), plan.ID, plans.Reviewer{Subject: "reviewer", StaffRoles: []string{broker.RoleApprover}}); err == nil {
 				t.Fatal("approved plan was rejected afterwards")
 			}
 			if _, err := store.Claim(t.Context(), plan.ID, "other", "h"); err == nil {
@@ -134,7 +134,7 @@ func TestStoresRejectExpireBreakGlass(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			store := pair[0]
 			rejected, _ := store.Create(t.Context(), plans.Plan{Owner: "agent", Hash: "h", NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
-			if err := store.Reject(t.Context(), rejected.ID, plans.Reviewer{Subject: "reviewer", Roles: []string{broker.RoleApprover}}); err != nil {
+			if err := store.Reject(t.Context(), rejected.ID, plans.Reviewer{Subject: "reviewer", StaffRoles: []string{broker.RoleApprover}}); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := store.Claim(t.Context(), rejected.ID, "agent", "h"); err == nil {
@@ -145,10 +145,10 @@ func TestStoresRejectExpireBreakGlass(t *testing.T) {
 				t.Fatal("expired plan was claimed")
 			}
 			urgent, _ := store.Create(t.Context(), plans.Plan{Owner: "agent", Hash: "h", NeedsApproval: true, Quorum: 3, Expires: time.Now().Add(time.Minute)})
-			if _, err := store.BreakGlass(t.Context(), urgent.ID, plans.Reviewer{Subject: "oncall", Roles: []string{broker.RoleBreakGlass}}, ""); err == nil {
+			if _, err := store.BreakGlass(t.Context(), urgent.ID, plans.Reviewer{Subject: "oncall", StaffRoles: []string{broker.RoleBreakGlass}}, ""); err == nil {
 				t.Fatal("break-glass without a reason")
 			}
-			plan, err := store.BreakGlass(t.Context(), urgent.ID, plans.Reviewer{Subject: "oncall", Roles: []string{broker.RoleBreakGlass}}, "SEV1 outage")
+			plan, err := store.BreakGlass(t.Context(), urgent.ID, plans.Reviewer{Subject: "oncall", StaffRoles: []string{broker.RoleBreakGlass}}, "SEV1 outage")
 			if err != nil || plan.State != plans.Approved || !plan.BreakGlass {
 				t.Fatalf("break-glass failed: %v %+v", err, plan)
 			}
@@ -289,7 +289,7 @@ func TestInspectRejectedAndExpiredPlans(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := store.Reject(t.Context(), rej.ID, plans.Reviewer{Subject: "rev", Roles: []string{broker.RoleApprover}}); err != nil {
+			if err := store.Reject(t.Context(), rej.ID, plans.Reviewer{Subject: "rev", StaffRoles: []string{broker.RoleApprover}}); err != nil {
 				t.Fatal(err)
 			}
 			// Expired plan (already past Expires).

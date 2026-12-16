@@ -261,14 +261,17 @@ func (s *Server) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 		if err != nil {
 			return result, err
 		}
-		if method == "initialize" {
+		switch info := result.(type) {
+		case *mcp.InitializeResult:
 			if err := registerMCPSession(ctx, req); err != nil {
 				return nil, err
 			}
-			// Artifact guidance is sent once per session rather than with
-			// every tool description.
-			if init, ok := result.(*mcp.InitializeResult); ok && s.artifactsEnabled() {
-				init.Instructions = strings.TrimSpace(init.Instructions + "\n\n" + artifactInstructions)
+			if s.artifactsEnabled() {
+				info.Instructions = strings.TrimSpace(info.Instructions + "\n\n" + artifactInstructions)
+			}
+		case *mcp.DiscoverResult:
+			if s.artifactsEnabled() {
+				info.Instructions = strings.TrimSpace(info.Instructions + "\n\n" + artifactInstructions)
 			}
 		}
 		// Only listings are filtered per caller; other results pass as is,
@@ -424,7 +427,7 @@ func (s *Server) readResource(ctx context.Context, request *mcp.ReadResourceRequ
 	}
 	return &mcp.ReadResourceResult{
 		Contents: []*mcp.ResourceContents{
-			{URI: request.Params.URI, MIMEType: "application/json", Text: resultText(result)},
+			{URI: request.Params.URI, MIMEType: contentTypeJSON, Text: resultText(result)},
 		},
 	}, nil
 }

@@ -23,7 +23,7 @@ func (gw *Gateway) RegistryFor(ctx context.Context, p broker.Principal) (ingress
 		return ingress.RegistryView{}, errors.New("no configuration is serving")
 	}
 	cfg := rt.config
-	canInspectAll := slices.Contains(p.Roles, broker.RoleAdmin) || slices.Contains(p.Roles, broker.RoleAuditor)
+	canInspectAll := slices.Contains(p.StaffRoles, broker.RoleAdmin) || slices.Contains(p.StaffRoles, broker.RoleAuditor)
 	view := ingress.RegistryView{Tools: []ingress.RegistryTool{}}
 	seen := map[string]bool{}
 	for b := range rt.catalog.Each(exports.KindTool) {

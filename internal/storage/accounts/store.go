@@ -331,7 +331,7 @@ func (s *Store) Bootstrap(ctx context.Context, username, password string) (User,
 		}
 		return User{}, err
 	}
-	profile := Profile{Roles: []string{broker.RoleAdmin, broker.RoleApprover, broker.RoleBreakGlass}}
+	profile := Profile{StaffRoles: []string{broker.RoleAdmin, broker.RoleApprover, broker.RoleBreakGlass}}
 	if err := s.insert(ctx, tx, username, SourceLocal, string(hash), broker.AccountKindUser, profile, false, now); err != nil {
 		return User{}, err
 	}
@@ -425,15 +425,12 @@ func checkServiceProfile(p Profile) error {
 	switch {
 	case !validProfile(p):
 		return broker.ErrAccountInvalid
+	case len(p.StaffRoles) != 0:
+		return fmt.Errorf("%w: a service account cannot hold staff roles", broker.ErrAccountInvalid)
 	case len(p.Roles) == 0:
-		return fmt.Errorf("%w: a service account needs at least one tool role (declared by roles: on export rules)", broker.ErrAccountInvalid)
+		return fmt.Errorf("%w: a service account needs at least one business role", broker.ErrAccountInvalid)
 	case p.LarkOpenID != "":
 		return fmt.Errorf("%w: service accounts take no Lark open_id", broker.ErrAccountInvalid)
-	}
-	for _, role := range p.Roles {
-		if broker.IsStaffRole(role) {
-			return fmt.Errorf("%w: service accounts cannot hold the %s role", broker.ErrAccountInvalid, role)
-		}
 	}
 	return nil
 }
@@ -480,7 +477,7 @@ func (s *Store) Update(ctx context.Context, username string, p Profile, disabled
 			}
 		}
 		if r.Source == SourceOIDC {
-			p.Roles, p.Tenant, p.Environments, p.Scopes = r.Roles, r.Tenant, r.Environments, r.Scopes
+			p.StaffRoles, p.Roles, p.Tenant, p.Environments, p.Scopes = r.StaffRoles, r.Roles, r.Tenant, r.Environments, r.Scopes
 		}
 		if disabled && !r.Disabled {
 			r.Generation++
@@ -507,7 +504,7 @@ func (s *Store) Delete(ctx context.Context, username string) error {
 	if err != nil {
 		return err
 	}
-	if !r.Disabled && slices.Contains(r.Roles, broker.RoleAdmin) {
+	if !r.Disabled && slices.Contains(r.StaffRoles, broker.RoleAdmin) {
 		ok, err := s.hasOtherActiveAdmin(ctx, tx, username)
 		if err != nil {
 			return err
@@ -552,11 +549,11 @@ func (s *Store) mutate(ctx context.Context, username string, change func(*row) e
 	if err != nil {
 		return User{}, err
 	}
-	wasActiveAdmin := !r.Disabled && slices.Contains(r.Roles, broker.RoleAdmin)
+	wasActiveAdmin := !r.Disabled && slices.Contains(r.StaffRoles, broker.RoleAdmin)
 	if err := change(&r); err != nil {
 		return User{}, err
 	}
-	willBeActiveAdmin := !r.Disabled && slices.Contains(r.Roles, broker.RoleAdmin)
+	willBeActiveAdmin := !r.Disabled && slices.Contains(r.StaffRoles, broker.RoleAdmin)
 	if wasActiveAdmin && !willBeActiveAdmin {
 		ok, err := s.hasOtherActiveAdmin(ctx, tx, username)
 		if err != nil {
@@ -621,7 +618,7 @@ func (s *Store) hasOtherActiveAdmin(ctx context.Context, tx *sql.Tx, excludeUser
 				return false, err
 			}
 		}
-		if slices.Contains(p.Roles, broker.RoleAdmin) {
+		if slices.Contains(p.StaffRoles, broker.RoleAdmin) {
 			return true, nil
 		}
 	}
@@ -798,7 +795,7 @@ func (s *Store) upsertOIDC(ctx context.Context, username string, grants Profile)
 		if r.Source != SourceOIDC {
 			return broker.ErrAccountSource
 		}
-		r.Roles, r.Tenant, r.Environments, r.Scopes = grants.Roles, grants.Tenant, grants.Environments,
+		r.StaffRoles, r.Roles, r.Tenant, r.Environments, r.Scopes = grants.StaffRoles, grants.Roles, grants.Tenant, grants.Environments,
 			grants.Scopes
 		r.AccountProfile = normalized(r.AccountProfile)
 		return nil

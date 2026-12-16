@@ -189,7 +189,7 @@ func (h *HTTP) authorizeEntry(c *gin.Context) {
 // from a person who signed in with both factors, never from an API token.
 func consoleOnly(c *gin.Context) {
 	if c.Request.Header.Get(headerAuthorization) != "" {
-		problem(c, http.StatusForbidden, "forbidden", "authorize clients from the console")
+		problem(c, http.StatusForbidden, codeForbidden, "authorize clients from the console")
 		return
 	}
 	c.Next()
@@ -208,12 +208,12 @@ func (h *HTTP) mountOAuthConsole(engine *gin.Engine, guards func(broker.AuthN, s
 func (h *HTTP) consentInfo(c *gin.Context) {
 	var req broker.OAuthAuthorizeRequest
 	if err := c.ShouldBindQuery(&req); err != nil {
-		problem(c, http.StatusBadRequest, "invalid_request", "malformed authorization request")
+		problem(c, http.StatusBadRequest, codeInvalidRequest, "malformed authorization request")
 		return
 	}
 	consent, fatal, redirectable := h.OAuth.Check(c.Request.Context(), req)
 	if fatal != nil {
-		problem(c, http.StatusBadRequest, "invalid_request", fatal.Description)
+		problem(c, http.StatusBadRequest, codeInvalidRequest, fatal.Description)
 		return
 	}
 	out := gin.H{"consent": consent}
@@ -230,7 +230,7 @@ func (h *HTTP) consentDecision(c *gin.Context) {
 		Approve bool                         `json:"approve"`
 	}
 	if err := c.ShouldBindWith(&body, strictJSON{}); err != nil {
-		problem(c, http.StatusBadRequest, "invalid_request", "body does not match the consent contract")
+		problem(c, http.StatusBadRequest, codeInvalidRequest, "body does not match the consent contract")
 		return
 	}
 	principal := c.MustGet(principalCtxKeyName).(broker.Principal)
@@ -238,12 +238,12 @@ func (h *HTTP) consentDecision(c *gin.Context) {
 	var e *broker.OAuthError
 	switch {
 	case errors.As(err, &e) && e.Status == http.StatusForbidden:
-		problem(c, http.StatusForbidden, "forbidden", e.Description)
+		problem(c, http.StatusForbidden, codeForbidden, e.Description)
 	case errors.As(err, &e) && e.Status < http.StatusInternalServerError:
-		problem(c, http.StatusBadRequest, "invalid_request", e.Description)
+		problem(c, http.StatusBadRequest, codeInvalidRequest, e.Description)
 	case err != nil:
 		h.logger().Error("oauth consent failed", "error", err)
-		problem(c, http.StatusServiceUnavailable, "audit_unavailable", "the authorization could not be recorded")
+		problem(c, http.StatusServiceUnavailable, codeAuditUnavailable, "the authorization could not be recorded")
 	default:
 		writeJSON(c, http.StatusOK, gin.H{"redirectTo": to})
 	}
@@ -254,7 +254,7 @@ func (h *HTTP) oauthSessions(c *gin.Context) {
 	list, err := h.OAuth.Sessions(c.Request.Context(), principal.Subject)
 	if err != nil {
 		h.logger().Error("oauth sessions unavailable", "error", err)
-		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+		problemInternal(c)
 		return
 	}
 	writeJSON(c, http.StatusOK, gin.H{"sessions": list})
@@ -265,10 +265,10 @@ func (h *HTTP) revokeOAuthSession(c *gin.Context) {
 	err := h.OAuth.RevokeSession(c.Request.Context(), principal.Subject, c.Param("id"))
 	switch {
 	case errors.Is(err, broker.ErrOAuthNotFound):
-		problem(c, http.StatusNotFound, "not_found", "no such authorization")
+		problem(c, http.StatusNotFound, codeNotFound, "no such authorization")
 	case err != nil:
 		h.logger().Error("oauth revoke failed", "error", err)
-		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+		problemInternal(c)
 	default:
 		c.Status(http.StatusNoContent)
 	}

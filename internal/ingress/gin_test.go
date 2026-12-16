@@ -60,18 +60,21 @@ func (a fakeAdmin) ResumeUpstream(_ context.Context, server string) error {
 	return nil
 }
 
-func (a fakeAdmin) Reload(context.Context) (string, error) {
-	if a.fail {
-		return "", errors.New("open /etc/airlock/exports.yaml: secret path detail")
+func (a fakeAdmin) Sync(_ context.Context, wait bool) (string, broker.SyncStatus, error) {
+	if !wait {
+		return "", broker.SyncStatus{State: broker.SyncPending}, nil
 	}
-	return "v2", nil
+	if a.fail {
+		return "", broker.SyncStatus{}, errors.New("open /etc/airlock/exports.yaml: secret path detail")
+	}
+	return "v2", broker.SyncStatus{}, nil
 }
 
 func ginHandler(t *testing.T, ps plans.Store, admin AdminAPI) http.Handler {
 	return HTTP{
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
-		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre", broker.RoleApprover}}, "bob": {Subject: "bob", Roles: []string{"break-glass", broker.RoleApprover}}},
-		AdminAuth: Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}},
+		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre"}, StaffRoles: []string{broker.RoleApprover}}, "bob": {Subject: "bob", StaffRoles: []string{"break-glass", broker.RoleApprover}}},
+		AdminAuth: Tokens{"admin-token": {Subject: "admin", StaffRoles: []string{broker.RoleAdmin}}},
 		Admin:     admin,
 		Server:    mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans:     approval.Desk{Store: ps, TOTP: approval.InsecureAcceptAnyTOTP()}, Audit: &audit.JSONL{Writer: io.Discard},
@@ -147,7 +150,7 @@ func TestCrossOriginAndRateLimit(t *testing.T) {
 	if got, _ := ps.Get(t.Context(), plan.ID); got.State != plans.Planned {
 		t.Fatal("cross-site request changed the plan")
 	}
-	limited := HTTP{Reviewer: Tokens{"alice": {Subject: "alice", Roles: []string{broker.RoleApprover}}}, Plans: approval.Desk{Store: ps, TOTP: approval.InsecureAcceptAnyTOTP()}, Audit: &audit.JSONL{Writer: io.Discard}, Limits: RateLimits{Review: 1}}.Handler()
+	limited := HTTP{Reviewer: Tokens{"alice": {Subject: "alice", StaffRoles: []string{broker.RoleApprover}}}, Plans: approval.Desk{Store: ps, TOTP: approval.InsecureAcceptAnyTOTP()}, Audit: &audit.JSONL{Writer: io.Discard}, Limits: RateLimits{Review: 1}}.Handler()
 	codes := map[int]int{}
 	for range 5 {
 		codes[send(limited, "alice", "GET", "/approvals/"+plan.ID, "").Code]++
@@ -160,10 +163,13 @@ func TestCrossOriginAndRateLimit(t *testing.T) {
 func TestAdminRoutes(t *testing.T) {
 	ps := planstore.NewMemory()
 	ok := ginHandler(t, ps, fakeAdmin{})
-	if w := send(ok, "alice", "POST", "/admin/reload", ""); w.Code != http.StatusUnauthorized {
+	if w := send(ok, "alice", "POST", "/admin/sync", ""); w.Code != http.StatusUnauthorized {
 		t.Fatalf("reviewer reached admin: %d", w.Code)
 	}
-	if w := send(ok, "admin-token", "POST", "/admin/reload", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "v2") {
+	if w := send(ok, "admin-token", "POST", "/admin/sync", ""); w.Code != http.StatusAccepted || w.Header().Get("X-Airlock-Sync") != "pending" {
+		t.Fatalf("async sync: %d %s", w.Code, w.Body)
+	}
+	if w := send(ok, "admin-token", "POST", "/admin/sync?wait=true", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "v2") {
 		t.Fatalf("reload: %d %s", w.Code, w.Body)
 	}
 	if w := send(ok, "admin-token", "POST", "/admin/upstreams/k8s/resume", ""); w.Code != http.StatusNoContent {
@@ -173,7 +179,7 @@ func TestAdminRoutes(t *testing.T) {
 		t.Fatalf("resume of unknown upstream: %d", w.Code)
 	}
 	failing := ginHandler(t, ps, fakeAdmin{fail: true})
-	w := send(failing, "admin-token", "POST", "/admin/reload", "")
+	w := send(failing, "admin-token", "POST", "/admin/sync?wait=true", "")
 	if w.Code != http.StatusUnprocessableEntity || strings.Contains(w.Body.String(), "/etc/airlock") {
 		t.Fatalf("reload failure leaked details or wrong status: %d %s", w.Code, w.Body)
 	}
@@ -188,7 +194,7 @@ func TestSessionHeaderScopesPseudonymSessions(t *testing.T) {
 	}
 	pipeline := broker.NewPipeline(terminal, exports.Middleware(func(context.Context) exports.View { return c }))
 	server := NewServer(pipeline, func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
-	h := HTTP{Agent: Tokens{"t": {Subject: "dev"}}, Server: server.MCP}.Handler()
+	h := HTTP{Agent: Tokens{"t": {Subject: "dev", Roles: []string{"reader"}}}, Server: server.MCP}.Handler()
 	call := func(session string) string {
 		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"k8s.read","arguments":{}}}`
 		headers := []string{"Accept", "application/json, text/event-stream", "Mcp-Protocol-Version", "2025-06-18"}
@@ -282,7 +288,7 @@ func TestProtectedResourceMetadata(t *testing.T) {
 func TestAdminRateSharedAcrossGroups(t *testing.T) {
 	accounts := newAccounts(t)
 	h := HTTP{
-		AdminAuth: Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}},
+		AdminAuth: Tokens{"admin-token": {Subject: "admin", StaffRoles: []string{broker.RoleAdmin}}},
 		Admin:     fakeAdmin{}, Directory: accounts, APITokens: accounts, Security: accounts, Audit: &audit.JSONL{Writer: io.Discard}, Limits: RateLimits{Admin: 1},
 	}.Handler()
 	codes := map[int]int{}
@@ -299,8 +305,8 @@ func TestAuditorReadOnlyAccess(t *testing.T) {
 	accounts := newAccounts(t)
 	h := HTTP{
 		AdminAuth: Tokens{
-			"admin-token":   {Subject: "admin", Roles: []string{broker.RoleAdmin}},
-			"auditor-token": {Subject: "aud", Roles: []string{broker.RoleAuditor}},
+			"admin-token":   {Subject: "admin", StaffRoles: []string{broker.RoleAdmin}},
+			"auditor-token": {Subject: "aud", StaffRoles: []string{broker.RoleAuditor}},
 		},
 		Admin:       fakeAdmin{},
 		AuditSearch: func(context.Context, AuditQuery) ([]broker.AuditEvent, error) { return []broker.AuditEvent{}, nil },
@@ -315,7 +321,7 @@ func TestAuditorReadOnlyAccess(t *testing.T) {
 	for _, tc := range []struct {
 		method, path string
 	}{
-		{"POST", "/admin/reload"},
+		{"POST", "/admin/sync"},
 		{"POST", "/admin/upstreams/k8s/resume"},
 		{"GET", "/admin/users"},
 		{"GET", "/admin/tokens"},

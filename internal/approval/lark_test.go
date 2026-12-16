@@ -109,10 +109,10 @@ func newLarkRig(t *testing.T, quorum int) (*larkRig, plans.Plan) {
 	r.lark = &Lark{API: r.api, ReceiveIDType: "chat_id", ReceiveID: "oc_1",
 		Lookup: func(_ context.Context, openID string) (plans.Reviewer, bool) {
 			reviewer, ok := map[string]plans.Reviewer{
-				"ou_alice": {Subject: "alice", Roles: []string{broker.RoleApprover, "sre"}},
-				"ou_bob":   {Subject: "bob", Roles: []string{broker.RoleApprover, "sre"}},
+				"ou_alice": {Subject: "alice", StaffRoles: []string{broker.RoleApprover, "sre"}},
+				"ou_bob":   {Subject: "bob", StaffRoles: []string{broker.RoleApprover, "sre"}},
 				// carol is registered but holds no approver role.
-				"ou_carol": {Subject: "carol", Roles: []string{"sre"}},
+				"ou_carol": {Subject: "carol", StaffRoles: []string{"sre"}},
 			}[openID]
 			return reviewer, ok
 		},

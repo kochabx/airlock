@@ -169,3 +169,37 @@ func TestStoreEncryptionRequired(t *testing.T) {
 		t.Fatalf("expected ErrUpstreamEncryptionRequired, got %v", err)
 	}
 }
+
+func TestResolveDigestChecksDesiredVersionAndPreservesHistory(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t, false)
+	first, err := st.Create(ctx, broker.UpstreamRecord{
+		Name: "image", Enabled: true, Upstream: json.RawMessage(`{"container":{"image":"a:v1"}}`),
+	}, nil, "admin", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	update := first
+	update.Upstream = json.RawMessage(`{"container":{"image":"a:v2"}}`)
+	second, err := st.UpdateImage(ctx, update, update.Version, broker.SecretKeep, nil, nil, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResolveDigest(ctx, first, "sha256:stale"); !errors.Is(err, broker.ErrUpstreamConflict) {
+		t.Fatalf("stale worker: %v", err)
+	}
+	if err := st.ResolveDigest(ctx, second, "sha256:accepted"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResolveDigest(ctx, second, "sha256:other"); !errors.Is(err, broker.ErrUpstreamConflict) {
+		t.Fatalf("duplicate worker: %v", err)
+	}
+	latest, err := st.Get(ctx, second.Name)
+	if err != nil || latest.ImageDigest != "sha256:accepted" || latest.Version != second.Version {
+		t.Fatalf("persisted digest: %+v, %v", latest, err)
+	}
+	history, err := st.ListHistory(ctx, second.Name)
+	if err != nil || len(history) != 2 || history[0].ImageDigest != latest.ImageDigest {
+		t.Fatalf("digest history: %+v, %v", history, err)
+	}
+}

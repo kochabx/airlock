@@ -72,7 +72,7 @@ func newA2AGateway(
 			CAFile:         ca,
 			CertFile:       cert,
 			KeyFile:        key,
-			Roles:          ac.Roles,
+			Roles:          a2aRoleTarget(name, ac).roles(cfg.Roles),
 			Tenants:        ac.Tenants,
 			Access:         broker.AccessLevel(ac.Access),
 			Approval:       ac.Approval,
@@ -156,7 +156,7 @@ func newLLMProxy(
 		}
 		routes[name] = llm.RouteConfig{
 			Targets: targets,
-			Roles:   rc.Roles,
+			Roles:   llmRoleTarget(name, rc).roles(cfg.Roles),
 			Tenants: rc.Tenants,
 		}
 	}

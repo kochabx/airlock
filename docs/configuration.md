@@ -62,7 +62,7 @@
 - **发现**：网关为规则引用的每个上游保持一条连接，包括还没有已批准工具的上游（这类上游只用于审核，不暴露任何工具，连不上也不影响启动和热加载，连接器会在后台重试）。连接器每次拉取 `tools/list` 时，都把规则命中的工具的完整描述（名称、说明、注解、输入输出 Schema）及其 SHA-256 记入审批库。拉取时机：启动时、热加载生效后、上游推送 `notifications/tools/list_changed` 时、与上游重新建立连接时（上游重启或升级），以及后台指纹巡检（默认每 60 秒，`schemaCheckSeconds` 的两倍）。工具列表没有变化时不会重复写库。第一次出现或描述有变化的版本进入「待审核」；已经批准、拒绝过的同一版本不会重复记录。下游回滚到被替代的旧版本时重新进入待审核。已批准工具的描述变化（包括上游不发通知、会话也没断的情况，比如无状态 HTTP 上游重启升级）会在指纹巡检或调用时被检测到：先暂停该上游并告警，新版本同时进入「待审核」。控制台不提供手动发现；`airlock exports sync` 用独立连接在命令行做一次完整发现（适用于 stdio 部署和 CI）。
 - **注入检测**：每个描述的说明、注解和 Schema 文字都过一遍提示词注入检测（与出口检测同一套规则），命中的在控制台标红，批准前需再次确认。
 - **审核**：审批人在控制台「工具审核」对比新旧描述后批准或拒绝，批准需要 TOTP；可勾选多条（或表头全选）一次批准，一个 TOTP 覆盖整批（`POST /exports/approve`，`{"ids": [...], "totp": "123456"}`），命中注入检测的条目会再次列出确认；也可用 `airlock exports review` / `show` / `approve` / `reject` 在命令行审核（直接写审批库，适用于 stdio 部署、CI 和网关起不来的情况）。批准新版本会替代该工具的旧版本；已批准的版本也可以撤回。**使用持久化审批库时，发现工具不会自动批准任何版本。**
-- **生效**：批准或拒绝后本副本立即重载；其他副本每 15 秒检查一次审核变更并重载。描述变化后旧的批准版本继续生效；网关在启动时和调用前比对指纹，发现漂移就暂停该 upstream（启动时不会因此失败，控制台照常可用），直到新版本被批准。网关读取审核记录时会重新计算指纹，手改过的记录会被拒绝。
+- **生效**：批准或拒绝后，网关先保存决定，再通知各副本后台同步。副本每 15 秒检查审核修订号，补足遗漏的通知。描述变化后旧的批准版本继续生效；网关在启动时和调用前比对指纹，发现漂移就暂停该 upstream（启动时不会因此失败，控制台照常可用），直到新版本被批准。网关读取审核记录时会重新计算指纹，手改过的记录会被拒绝。
 - **开发模式**：`storage.memory: true` 时审核记录只在进程内，发现的工具立即生效、不经审核，仅用于本地开发。
 - **快照（冷启动、多环境、灾备）**：`airlock exports snapshot export -o reviews.json` 导出全部已批准的描述及批准人；在目标环境先 `airlock exports snapshot import reviews.json` 查看变化（`new` / `replace` / `unchanged` / `rejected` / `no-rule`），复核后用 `--approve` 直接批准，或 `--pending` 只记为待审核、再到控制台逐条审批。导入前会校验所有条目的描述与指纹是否一致。指纹用于校验内容一致性，无法证明快照来源。只对来源可信且已复核的快照使用 `--approve`。目标环境没有规则命中的条目会跳过，新写入的描述会重新做注入检测。快照用于迁移和恢复审核记录。
 
@@ -85,16 +85,17 @@ paramLocks:
   namespace: orders
 ```
 
-- Agent 看到的 `inputSchema` 不含锁定字段（也从 `required` 中去掉），调用时由网关补上；网关内部仍按锁定值（`const`）校验参数。锁定值必须满足字段自身的 Schema，且不能锁定 `routeByArg` 的路由参数。不同角色要锁不同值时，按 `roles` 拆成多条规则。
+- Agent 看到的 `inputSchema` 不含锁定字段（也从 `required` 中去掉），调用时由网关补上；网关内部仍按锁定值（`const`）校验参数。锁定值必须满足字段自身的 Schema，且不能锁定 `routeByArg` 的路由参数。不同角色要锁不同值时，为每组锁定值配置独立的暴露名称，并在各角色中匹配对应名称。
 - 在 Schema 校验、规范化和 OPA 之前处理：`reject`（默认）模式下传入其他值即拒绝（`param_locked`），`override` 模式下强制覆写；省略的字段自动补上锁定值。
 - 只收紧不放宽：OPA 义务 `forcedArgs` 与静态锁冲突时 Fail-Closed（`forced_args_conflict`）。
 
 ## 身份与接入
 
 - **stdio**：使用配置中的固定身份，适合同机开发或由 MCP 客户端启动的专用进程。stdout 专用于 MCP 协议。
-- **HTTP**：`/mcp` 走 Streamable HTTP，接受账户签发的 API Token 或 `oidc` JWT。`tools/list` 只返回调用者可见的工具。`GET /healthz` 检查进程。`GET /readyz` 检查配置已生效、存储可达（PostgreSQL 和 Redis，或 SQLite）。它故意不看下游：某个 MCP Server 不可用时，只有它的工具失败（熔断，`/admin/status` 可见），网关照常服务其他工具、审批和控制台。
-- **OIDC 声明映射**：`subjectClaim`、`agentClaim`、`tenantClaim`、`rolesClaim`、`environmentsClaim`、`groupsClaim` 都可写点分路径读取嵌套 Claim（如 `realm_access.roles`、`resource_access.airlock.roles`），取值可以是字符串数组或空格分隔的字符串，无需改造 IdP。
-- **群组授权（`oidc.groups`）**：`groupsClaim`（默认 `groups`）给出调用方所在的 IdP 群组，`groups` 以群组名为键声明 `{roles, tenant, environments, scopes}`。命中多个群组时 `roles`、`environments` 与 `scopes` 的各维度分别去重取并集（某维度含 `"*"` 即不限该维度），`tenant` 优先取 Token 自身的租户 Claim，否则取按 Token 中群组顺序首个命中的非空值。配置了 `groups` 时，未命中任何群组且 Token 本身不带角色的调用方按未认证拒绝（401，Fail-Closed，零工具可见）；不按空角色放行，因为未设 `roles` 的工具对任何已认证主体可见。
+- **HTTP**：`/mcp` 支持 MCP `2026-07-28` 的无状态 Streamable HTTP，接受账户签发的 API Token 或 `oidc` JWT。`tools/list` 只返回调用者可见的工具。`GET /healthz` 检查进程。`GET /readyz` 检查配置已生效、存储可达（PostgreSQL 和 Redis，或 SQLite）。它故意不看下游：某个 MCP Server 不可用时，只有它的工具失败（熔断，`/admin/status` 可见），网关照常服务其他工具、审批和控制台。
+- **Runner 容器兼容性**：`transport: stdio` 优先使用 `server/discover` 探测容器是否支持 MCP `2026-07-28`。仅支持握手协议的容器会继续通过 `initialize` 协商版本，例如 `2025-03-26`。不同上游可使用不同协议版本。
+- **OIDC 声明映射**：`subjectClaim`、`agentClaim` 和 `groupsClaim` 支持点分路径，例如 `realm_access.roles`。群组声明可使用字符串数组或空格分隔的字符串。
+- **群组授权（`oidc.groups`）**：`groupsClaim`（默认 `groups`）给出调用方所在的 IdP 群组，`groups` 以群组名为键声明 `{staffRoles, roles, tenant, environments, scopes}`。命中多个群组时 `staffRoles`、`roles`、`environments` 与 `scopes` 的各维度分别去重取并集（某维度含 `"*"` 即不限该维度），`tenant` 取按 Token 中群组顺序首个命中的非空值。未命中任何已配置群组时返回 401。
 - **`scope` 与 `scopeArg`**：工具或规则上的 `scope` 默认 `upstream`，表示资源范围由下游凭据兜底；需要按资源维度隔离时，可声明任意合法标识符（如 `namespace`、`database`、`repo`），并用可选的 `scopeArg` 指定参数名（默认与 `scope` 同名）。
 - **作用域隔离**：调用方的 `allowedScopes`（来自账户资料的 `scopes` 或 `oidc.groups.*.scopes`）进入 `broker.Principal` 与 OPA `input.allowedScopes`。对声明了非 `upstream` `scope` 的工具，若该维度名单非空且不含 `"*"`（为空或含 `"*"` 表示不限），内置策略要求目标值（`scope == "namespace"` 时优先取规范化 K8s 结果，否则取 `args[scopeArg]`）在名单内，否则拒绝（`scope_not_allowed`）。不同业务组可共用同一个工具名（如 `k8s.pods_log`、`db.query`），无需按组复制工具或手写 Rego。
 - **授权发现（RFC 9728）**：同时配置 `oidc` 和对外 HTTPS origin `publicUrl` 后，网关在 `/.well-known/oauth-protected-resource/mcp`（及不带路径的 `/.well-known/oauth-protected-resource`）发布受保护资源元数据，授权服务器为 `oidc.issuer`；`/mcp` 返回 401 时 `WWW-Authenticate` 带 `resource_metadata`，按 MCP 授权规范实现的客户端可以自动发现登录入口。网关只做资源服务器；JWT 仍按 `oidc.audience` 校验，通常把它设为 `<publicUrl>/mcp`。
@@ -240,7 +241,7 @@ consoleUrl: https://airlock.example
 
 - **审批中心**：计划统计、按状态筛选与搜索，详情抽屉含影响、会签进度、Dry-Run 差异、时间线和 6 位 TOTP 表单；持有 `break-glass` 的审批人可以填理由加 TOTP 紧急放行；执行结果未知的计划可由审批人对账（`succeeded` / `failed` 加 `executionId`）。提交期间按钮锁定，防止重复提交。`?plan=<id>` 深链直接打开计划。
 - **JIT 窗口**：为自己申请（环境、upstream、命名空间只能从可选项中选，时长选项按 `approval.jitMaxSeconds` 生成）、查看与撤回自己的窗口；审批人看到申请理由、时长和到期时间后批准或吊销。
-- **运行观测**：「重载配置」按钮调用 `POST /admin/reload`；各 upstream 的健康、熔断、漂移暂停（可一键解除）；所有 stdio upstream 的脱敏 stderr 按时间合并在一个面板，没有输出的 upstream 不显示，全部为空时面板隐藏。默认每 5 秒实时刷新（同一时刻只有一个请求，页面隐藏时暂停），按 `seq` 只追加新行，跳过的行显示为缺口，最多保留 500 行。
+- **运行观测**：「同步配置」按钮调用 `POST /admin/sync`，返回 `202 Accepted` 后由副本后台处理。自动化可用 `?wait=true` 等待接收请求的副本，成功返回配置版本，失败返回 `422`。运行观测显示已同步副本数、每个副本的状态及同步错误。状态流同时推送上游健康、熔断、漂移暂停和脱敏 stderr。stderr 按 `seq` 追加，跳过的行显示为缺口，最多保留 500 行。
 - **审计检索**：`GET /admin/audit?traceId=&tool=&subject=&outcome=&planId=&limit=`，返回最新的匹配事件（默认 100 条、最多 500 条）。审计事件同时写入存储库的 `airlock_audit` 表并从中检索，多副本共用 PostgreSQL 时任一副本都能查到全部事件；保留 `audit.retentionDays` 天（默认 90），每小时清理一次（`memory` 模式下随进程清空）。
 - **上游配置与运行治理**：管理员可以安装和维护动态上游，并调整出站脱敏、限流、通知、自定义策略和协议扩展。审计员可查看配置和治理数据。静态上游与插件通过配置文件维护。
 
@@ -248,7 +249,7 @@ consoleUrl: https://airlock.example
 
 - 控制台通过登录会话调用管理 API，服务端按账户角色校验权限。
 - 响应带严格 CSP（`default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'`）、`X-Frame-Options: DENY`、`nosniff`、`no-store`；编译产物里不能有内联脚本和样式，也不能引用外部来源（由 `TestUIBuildSelfContained` 保证）；`web/src` 里不能出现 `dangerouslySetInnerHTML`、`innerHTML`、`eval`、`localStorage`、`document.cookie`（由 `TestUISourceAvoidsDangerousSinks` 保证）。写接口一律经过 `http.CrossOriginProtection`。
-- **SSO 登录**（示例：[OIDC 配置](../examples/oidc-console.yaml)）：配置 `oidc.ui`（`clientId`，可选 `clientSecret` 和 `scopes`）后启用。网关作为 BFF 走 Authorization Code + PKCE（S256，带 `state`、`nonce`），校验 `id_token` 后把 access token 放进 AES-256-GCM 加密的 `HttpOnly; SameSite=Strict` Cookie（HTTPS 时 `Secure`，不超过 Token 的 `exp`）；浏览器脚本读不到 Token，`GET /ui/auth/me` 只返回 `subject` 与 `roles`。每个请求用 Cookie 中的 Token 重新走与 Bearer 相同的验签和角色过滤；Cookie 只对 `/approvals`、`/grants`、`/exports`、`/access`、`/account`、`/admin` 生效，`/mcp` 不接受。IdP 须签发 JWT access token，`aud` 含 `oidc.audience`，审批和管理需带 `approver` / `admin` 角色（为自己申请 JIT 窗口不需要）；回调地址仅 localhost 允许 http。回调地址从 `consoleUrl` 或 `publicUrl` 派生，会话密钥从 `secretKey` 派生。
+- **SSO 登录**（示例：[OIDC 配置](../examples/oidc-console.yaml)）：配置 `oidc.ui`（`clientId`，可选 `clientSecret` 和 `scopes`）后启用。网关作为 BFF 走 Authorization Code + PKCE（S256，带 `state`、`nonce`），校验 `id_token` 后把 access token 放进 AES-256-GCM 加密的 `HttpOnly; SameSite=Strict` Cookie（HTTPS 时 `Secure`，不超过 Token 的 `exp`）；浏览器脚本读不到 Token，`GET /ui/auth/me` 返回身份和会话状态，已登录会话同时返回 `staffRoles` 和 `roles`。每个请求用 Cookie 中的 Token 重新走与 Bearer 相同的验签和角色过滤；Cookie 只对 `/approvals`、`/grants`、`/exports`、`/access`、`/account`、`/admin` 生效，`/mcp` 不接受。IdP 须签发 JWT access token，`aud` 含 `oidc.audience`，审批和管理需带 `approver` / `admin` 角色（为自己申请 JIT 窗口不需要）；回调地址仅 localhost 允许 http。回调地址从 `consoleUrl` 或 `publicUrl` 派生，会话密钥从 `secretKey` 派生。
 
 
 ## 工具目录与治理接口
@@ -293,7 +294,7 @@ Upstream 插件、Pack 和进程外 gRPC Hook 的安装、签名与 CLI 见 [plu
 - `exports pin`：查看下游工具描述指纹。审核与灾备命令见[工具审核](#工具审核)。
 - `make policy-test`：运行内置和自定义 Rego 测试。Bundle 的签名与发布参数见 `airlock policy build --help` 和 `airlock policy serve --help`。
 - `audit query`：按 `--trace`、`--tool`、`--subject`、`--outcome`、`--plan`、`--since` / `--until` 筛选，普通和 Hash 链格式都能读；只读不校验链（校验用 `audit verify`）。
-- **热加载**：`kill -HUP`、修改配置文件（10 秒内生效，监视列表跟随最新配置）或 `POST /admin/reload`。可热加载：工具/资源/提示词与 `rules`、下游 `upstreams`、策略内容、工具审核结果、资产清单（`assetsFile`）、出口脱敏调优（`egress.customRules`/`allowKeys`）、粗粒度 `limits` 与 `agent.calls.composites`。重载“先编后切”：新运行时、策略编译全部成功后才原子切换，任一步失败则旧版本继续服务、零断流；旧下游留出宽限期后关闭。
+- **配置同步**：`kill -HUP`、配置文件变化（每 10 秒检查一次）或 `POST /admin/sync` 均触发后台同步。可热加载：工具/资源/提示词与 `rules`、下游 `upstreams`、策略内容、工具审核结果、资产清单（`assetsFile`）、出口脱敏调优（`egress.customRules`/`allowKeys`）、粗粒度 `limits` 与 `agent.calls.composites`。新运行时和策略准备完成后，网关原子切换快照。失败时保留旧快照，并按 2、5、15、30 秒的间隔重试。已有运行器工作负载如在同步中被替换，会尝试恢复旧工作负载。旧连接在成功切换后按宽限期关闭。
 - **需要重启的设置**：`listen`、`adminListen`、`trustedProxies`、`stdio`、`environment`、`logFile`、`tls`、`console`、`oidc`、`authorizationServer`、`secrets`、`storage`、`audit`、`approval`、`policy`（来源与密钥）、`plugins`、`telemetry`、`metrics` 及 `agent` 中除 `calls.composites` 以外的设置。修改它们的重载会被拒绝并在错误中列出字段名。
 
 ## 部署
@@ -489,10 +490,8 @@ JSON 检查上限为 1 MiB。临时结果有效期为 5 分钟，每条存储记
 使用 SQLite 时使用有界内存，`postgres` 时存入 Redis；
 Redis 每个会话最多保留八份临时结果。具备分块索引的数组按页读取，计数只读取索引。
 传输层分别用 `airlock.mcp.http.response.bytes` 和 `airlock.mcp.stdio.message.bytes` 记录写出的响应体和消息字节数，包含协议分帧。
-在 artifact 模式下，HTTP 初始化返回标准 `Mcp-Session-Id`。客户端须在后续工具调用和 `read_artifact` 中回传该 ID。
-会话绑定已认证主体，空闲 30 分钟后过期，也可用 HTTP DELETE 结束。单机使用本地内存，
-HA 使用 Redis 共享会话和临时结果，后续请求可以由任意副本处理。Redis 不可用时报错。
-已有客户端可继续用 `X-Airlock-Session` 保持原会话范围。没有稳定会话且需要转存时返回工具错误。
+在 artifact 模式下，HTTP 客户端须在工具调用和 `read_artifact` 中发送同一个 `X-Airlock-Session`。握手版客户端也可以回传初始化时由 Airlock 签发的 `Mcp-Session-Id`。会话按已认证主体隔离。单机使用本地内存，HA 使用 Redis 共享临时结果，后续请求可以由任意副本处理。
+没有稳定会话且需要转存时返回工具错误。
 stdio 使用连接会话。会话结束或结果过期后，可重新初始化并执行原查询。
 
 优化模式默认在连续两次相同失败后拦截第三次调用；
@@ -517,25 +516,54 @@ Agent 请求和复合步骤使用 `source` 区分；缓存事件使用 `outcome`
 原始下游响应与既有出口预算处理后的字节对照由
 `airlock.egress.response.bytes` 的 `raw` 和 `returned` 阶段记录。
 
+## 业务角色与平台管理角色
+
+在主配置 `airlock.yaml` 的顶层定义业务角色，也可以在控制台「角色管理」中创建动态角色。静态配置优先于同名动态角色。启用的角色按权限条目授予 MCP 工具、资源、提示词、LLM 路由和 A2A 代理权限。用户和服务账户需要持有至少一个匹配的业务角色才能查看或调用能力。
+
+```yaml
+roles:
+  k8s-readonly:
+    enabled: true
+    description: Kubernetes 只读排障
+    permissions:
+      - kind: tool
+        upstreams: [k8s]
+        access: [read]
+        match: [pods_list, "k8s.nodes_*"]
+        exclude: ["*secret*"]
+  sre:
+    enabled: true
+    permissions:
+      - {kind: a2a, match: [ops]}
+      - {kind: llm, match: [smart]}
+```
+
+- 角色名称为 1–64 个小写字母、数字或短横线，以字母或数字开头。
+- `staffRoles` 只授予用户账户，支持 `admin`、`auditor`、`approver` 和 `break-glass`。账户的 `roles` 引用业务角色，OIDC 群组也使用这两个独立字段。直接通过 Stdio 调用时，在 `stdio.roles` 中指定本地身份的业务角色。
+- 单条权限内，`kind`、`upstreams`、`access` 和名称模式必须同时匹配。省略 `upstreams` 或 `access` 表示该维度不限。`match` 至少填写一项，命中任一 `exclude` 时此条权限失效。多条权限满足其一即可授权。
+- 模式使用 Go `path.Match` 语法，可匹配 MCP 暴露名或下游原始名。LLM 按逻辑路由名匹配，A2A 按代理名匹配。多后端工具和 LLM 路由要求同一角色覆盖全部可选后端，LLM 也可直接用逻辑路由名覆盖整条路由。通配符 `*` 不跨越 `/`。
+- 部署动态上游后，在角色管理按上游和能力名称预览授权，再将该角色分配给账户。工具版本审批决定哪些工具可暴露，角色权限决定哪些账户可使用已暴露能力。
+- 升级旧配置时，将工具、资源、提示词、暴露规则、LLM 路由和 A2A 代理里的 `roles` 改为顶层角色定义。账户数据和 `oidc.groups` 中的管理角色迁入 `staffRoles` 后再启用新版；原有账户角色数据不会自动迁移。Rego 使用 `input.staffRoles` 检查管理角色，`input.roles` 检查业务角色。
+
 ## 模块化多协议网关（`a2a` 与 `llm`）
 
 `a2a` 与 `llm` 均为可选独立协议层，未开启 `enabled: true` 时不挂载任何路由也不产生运行时开销，需要重启生效。
 
 ### A2A 协议网关（`a2a`）
 
-暴露 `GET /.well-known/agent.json`（按主体角色/租户裁剪的聚合 Agent Card）与 `POST /a2a`（`tasks/send`、`tasks/sendSubscribe`、`tasks/get`、`tasks/cancel`），自动校验下游 Card 指纹漂移并维护不可变人类根主体的 `delegationChain`（防止委托循环与跳数越界）：
+网关通过 `GET /.well-known/agent-card.json` 提供按角色和租户裁剪的 Agent Card。JSON-RPC 客户端使用 Card 中的 `/a2a/{agent}` 接口，并发送 `A2A-Version: 1.0`。只有一个可见代理时，客户端也可使用 `/a2a`。
+
+支持 `SendMessage`、`SendStreamingMessage`、`GetTask`、`CancelTask` 和 `SubscribeToTask`。共享下游凭据模式下，`ListTasks` 返回不支持操作，避免列出其他调用者的任务。下游必须在其 Agent Card 中声明同源的 A2A 1.0 JSON-RPC 地址。网关校验 Card 指纹，审批待处理的请求以 `TASK_STATE_INPUT_REQUIRED` 和 `metadata.airlock.planId` 返回。旧版 Card 路径、方法名和版本均已移除。配置了 `pinnedCardHash` 的部署需用新版 Agent Card 的完整规范化 JSON 重新计算 SHA-256 指纹。
 
 ```yaml
+publicUrl: https://airlock.example
 a2a:
-  enabled: true
-  publicUrl: https://airlock.example
   maxHops: 4
   cardPollSeconds: 60
   agents:
     ops:
       endpoint: https://ops-agent.internal:8443
       secretRef: vault:a2a/ops#token
-      roles: [sre]
       access: write
       approval: true
       pinnedCardHash: "<sha256-hex>"
@@ -571,7 +599,6 @@ llm:
       sensitivity: internal
   routes:
     smart-default:
-      roles: [sre, eng]
       targets:
         - provider: openai-public
           model: gpt-4o

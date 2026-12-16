@@ -1,11 +1,29 @@
 // Shared API endpoints used across prefetch, cache invalidation and pages.
+const approvalsPath = "/approvals";
+export const approvalsLimit = 200;
+const exportsPath = "/exports";
+
 export const API = {
+	approvals: approvalsPath,
+	recentApprovals: `${approvalsPath}?limit=${approvalsLimit}`,
+	pendingApprovals: `${approvalsPath}?state=planned&limit=${approvalsLimit}`,
+	exports: exportsPath,
+	pendingExports: `${exportsPath}?state=pending`,
+	registry: "/registry",
+	access: "/access",
+	accessOptions: "/access/options",
+	grants: "/grants",
+	account: "/account",
+	accountOAuth: "/account/oauth",
+	upstreams: "/admin/upstreams",
+	oauthConsent: "/oauth/consent",
 	status: "/admin/status",
 	statusStream: "/admin/status/stream",
 	snapshot: "/admin/snapshot",
-	reload: "/admin/reload",
+	sync: "/admin/sync",
 	auditRecent: "/admin/audit?limit=50",
 	users: "/admin/users",
+ roles: "/admin/roles",
 	userOptions: "/admin/users/options",
 	tokens: "/admin/tokens",
 	accountTokens: "/account/tokens",
@@ -34,12 +52,16 @@ const errorText: Record<string, string> = {
 	sso_unavailable: "身份提供方暂时不可用",
 	internal_error: "网关内部错误，请查看网关日志",
 	method_not_allowed: "不支持的请求方法",
-	reload_rejected: "配置重载被拒绝，请查看网关日志",
+	sync_rejected: "配置同步失败，请查看网关日志",
+	sync_unavailable: "暂时无法调度配置同步，请稍后重试",
 	registry_unavailable: "工具目录暂不可用",
 	unavailable: "服务或依赖暂不可用",
 };
 const errorLabel: Record<string, string> = {
 	invalid_request: "请求无效",
+ invalid_role: "角色配置无效",
+ role_conflict: "角色已存在、来自静态配置或版本已变化，请刷新后重试",
+ role_not_found: "角色不存在",
 	conflict: "操作冲突",
 	not_found: "未找到",
 	sso_failed: "SSO 登录失败",
@@ -49,6 +71,7 @@ const errorLabel: Record<string, string> = {
 interface Problem {
 	error?: string;
 	message?: string;
+ accounts?: string[];
 }
 
 export function describeError(
@@ -57,6 +80,7 @@ export function describeError(
 	fallback: string,
 ): string {
 	const code = data?.error ?? "";
+ if (code === "role_referenced") return `请先解除以下账户的角色绑定：${data?.accounts?.join("、") ?? ""}`;
 	const text = errorText[code + ":" + status] ?? errorText[code];
 	if (text) return text;
 	if (errorLabel[code])
@@ -126,7 +150,12 @@ export function invalidate(prefix: string) {
 
 // Invalidate the resource changed by a successful write and any derived views.
 function invalidateWrite(path: string) {
-	const segs = path.split(/[?#]/)[0].split("/").filter(Boolean);
+	if (path === API.roles + "/preview") return;
+ if (path === API.roles || path.startsWith(API.roles + "/")) {
+ invalidate(API.userOptions);
+ invalidate(API.registry);
+ }
+ const segs = path.split(/[?#]/)[0].split("/").filter(Boolean);
 	if (segs[0] === "admin" && segs[1]) {
 		if (segs[1] === "governance" && segs[2]) {
 			if (
@@ -145,8 +174,8 @@ function invalidateWrite(path: string) {
 		return;
 	}
 	if (segs[0] === "exports") {
-		invalidate("/exports");
-		invalidate("/registry");
+		invalidate(API.exports);
+		invalidate(API.registry);
 		invalidate(API.snapshot);
 		return;
 	}

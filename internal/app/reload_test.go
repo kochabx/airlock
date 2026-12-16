@@ -77,7 +77,7 @@ func TestReloadPinsAndBackends(t *testing.T) {
 	}
 	write("exports.yaml", "rules:\n  - {upstream: ops, match: [\"events_*\", \"pods_*\"], access: read, scope: upstream}\n")
 	approveAll(t, path)
-	if _, err := gw.Plane.Reload(t.Context()); err != nil {
+	if _, err := gw.Plane.Sync(t.Context()); err != nil {
 		t.Fatalf("reload with new pins: %v", err)
 	}
 	if gw.rt().downstreams["ops"] != before {
@@ -116,7 +116,7 @@ func TestReloadPinsAndBackends(t *testing.T) {
 	}
 	closeStore()
 	version := gw.Plane.Current().Version
-	if _, err := gw.Plane.Reload(t.Context()); err == nil || !strings.Contains(err.Error(), "pods_get") || gw.Plane.Current().Version != version {
+	if _, err := gw.Plane.Sync(t.Context()); err == nil || !strings.Contains(err.Error(), "pods_get") || gw.Plane.Current().Version != version {
 		t.Fatalf("stale approved descriptor accepted: %v", err)
 	}
 	approveAll(t, path)
@@ -126,7 +126,7 @@ func TestReloadPinsAndBackends(t *testing.T) {
 	write("upstreams.yaml", string(raw)+strings.Replace(strings.SplitN(string(raw), "\n", 2)[1], "  ops:", "  ops2:", 1))
 	write("exports.yaml", "rules:\n  - {upstream: ops, match: [\"events_*\", \"pods_*\"], access: read, scope: upstream}\n  - {upstream: ops2, match: [\"hidden\"], access: read, scope: upstream}\n")
 	approveAll(t, path)
-	if _, err := gw.Plane.Reload(t.Context()); err != nil {
+	if _, err := gw.Plane.Sync(t.Context()); err != nil {
 		t.Fatalf("reload with a new upstream: %v", err)
 	}
 	if r, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ops2.hidden", Arguments: map[string]any{}}); err != nil || r.IsError {
@@ -171,7 +171,7 @@ func TestCallKeepsRuntimeAcrossReload(t *testing.T) {
 	}
 	gateway := &Gateway{Plane: plane}
 	call := gateway.pinRuntime(func(ctx context.Context, _ *broker.Call) (*broker.Result, error) {
-		if _, err := plane.Reload(ctx); err != nil {
+		if _, err := plane.Sync(ctx); err != nil {
 			return nil, err
 		}
 		if gateway.callRuntime(ctx) != initial || gateway.callControl(ctx, tool) != executionControl {

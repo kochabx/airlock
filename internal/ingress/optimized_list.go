@@ -116,13 +116,13 @@ func (s *Server) publishListing() {
 func viewVersion(listing *toolListing, p broker.Principal, active map[string]bool) (string, error) {
 	activeNames := slices.Sorted(maps.Keys(active))
 	raw, err := json.Marshal(struct {
-		Catalog           string   `json:"catalog"`
-		Subject           string   `json:"subject"`
-		AccountKind       string   `json:"accountKind"`
-		Agent             string   `json:"agent"`
-		Tenant            string   `json:"tenant"`
-		Environment       string   `json:"environment"`
-		Roles             []string `json:"roles"`
+		Catalog       string              `json:"catalog"`
+		Subject       string              `json:"subject"`
+		AccountKind   string              `json:"accountKind"`
+		Agent         string              `json:"agent"`
+		Tenant        string              `json:"tenant"`
+		Environment   string              `json:"environment"`
+		Roles         []string            `json:"roles"`
 		AllowedEnvs   []string            `json:"allowedEnvs"`
 		AllowedScopes map[string][]string `json:"allowedScopes"`
 		Active        []string            `json:"active"`

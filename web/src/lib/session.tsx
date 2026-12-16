@@ -8,7 +8,7 @@ import {
 	type ReactNode,
 } from "react";
 import { ApiError, get, setUnauthorizedHandler } from "./api.ts";
-import type { Me, Role } from "./types.ts";
+import type { Me, StaffRole } from "./types.ts";
 
 // The console session lives in an encrypted HttpOnly cookie; the page only
 // learns who is signed in from /ui/auth/me.
@@ -21,7 +21,7 @@ export type SessionState =
 interface Session {
 	state: SessionState;
 	refresh: () => Promise<void>;
-	hasRole: (...roles: Role[]) => boolean;
+	hasRole: (...roles: StaffRole[]) => boolean;
 }
 
 const SessionContext = createContext<Session | null>(null);
@@ -79,7 +79,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 			refresh,
 			hasRole: (...roles) =>
 				state.status === "active" &&
-				roles.some((r) => state.me.roles?.includes(r)),
+				roles.some((r) => state.me.staffRoles?.includes(r)),
 		}),
 		[state, refresh],
 	);

@@ -182,6 +182,32 @@ func (s *Store) Update(
 	secretDeletes []string,
 	actor string,
 ) (broker.UpstreamRecord, error) {
+	return s.update(ctx, rec, expectedVersion, secretAction, secretUpdates, secretDeletes, actor, false)
+}
+
+// UpdateImage replaces the digest even when empty, scheduling image resolution.
+func (s *Store) UpdateImage(
+	ctx context.Context,
+	rec broker.UpstreamRecord,
+	expectedVersion int64,
+	secretAction broker.UpstreamSecretAction,
+	secretUpdates map[string]string,
+	secretDeletes []string,
+	actor string,
+) (broker.UpstreamRecord, error) {
+	return s.update(ctx, rec, expectedVersion, secretAction, secretUpdates, secretDeletes, actor, true)
+}
+
+func (s *Store) update(
+	ctx context.Context,
+	rec broker.UpstreamRecord,
+	expectedVersion int64,
+	secretAction broker.UpstreamSecretAction,
+	secretUpdates map[string]string,
+	secretDeletes []string,
+	actor string,
+	replaceDigest bool,
+) (broker.UpstreamRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -214,7 +240,7 @@ func (s *Store) Update(
 		rulesJSON = jsontext.Value("[]")
 	}
 	digest := rec.ImageDigest
-	if digest == "" {
+	if digest == "" && !replaceDigest {
 		digest = curDigest
 	}
 	res, err := tx.ExecContext(ctx, s.db.Rebind(`
@@ -246,6 +272,39 @@ func (s *Store) Update(
 		return broker.UpstreamRecord{}, err
 	}
 	return s.Get(ctx, rec.Name)
+}
+
+// ResolveDigest fills the digest for the desired version without creating a
+// second user-visible version. Its revision bump still wakes other replicas.
+func (s *Store) ResolveDigest(ctx context.Context, record broker.UpstreamRecord, digest string) error {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, s.db.Rebind(`
+		UPDATE airlock_upstreams SET image_digest = $1
+		WHERE name = $2 AND version = $3 AND upstream_json = $4 AND image_digest = ''`),
+		digest, record.Name, record.Version, string(record.Upstream))
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return broker.ErrUpstreamConflict
+	}
+	if _, err := tx.ExecContext(ctx, s.db.Rebind(`
+		UPDATE airlock_upstream_history SET image_digest = $1 WHERE name = $2 AND version = $3`),
+		digest, record.Name, record.Version); err != nil {
+		return err
+	}
+	if err := bumpRevisionTx(ctx, tx, s.db); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // UpgradeDigest replaces the pinned image digest, records history, and bumps revision.

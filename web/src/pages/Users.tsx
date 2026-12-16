@@ -199,7 +199,7 @@ export function Users() {
 									</td>
 									<td>{u.source || <span className="dim">—</span>}</td>
 									<td>
-										<RoleTags roles={u.roles} />
+										<RoleTags roles={[...(u.staffRoles ?? []), ...(u.roles ?? [])]} />
 									</td>
 									<td>
 										<Scope

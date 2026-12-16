@@ -56,6 +56,10 @@ audit: {file: audit.jsonl}
 upstreamsFile: upstreams.yaml
 exportsFile: exports.yaml
 authorizationServer: {}
+roles:
+  reader:
+    enabled: true
+    permissions: [{kind: tool, upstreams: [dev], match: [pods_list]}]
 `,
 		"upstreams.yaml": "upstreams:\n  dev:\n    transport: http\n    endpoint: " + upstream + "\n",
 		"exports.yaml": `tools:
@@ -86,8 +90,11 @@ authorizationServer: {}
 	if _, err := users.Bootstrap(t.Context(), "alice", password); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := users.Update(t.Context(), "alice", accounts.Profile{StaffRoles: []string{"admin", "approver", "break-glass"}, Roles: []string{"reader"}}, false); err != nil {
+		t.Fatal(err)
+	}
 	// Keep a second active admin so disabling alice later is allowed.
-	if _, _, err := users.Create(t.Context(), "bob", accounts.Profile{Roles: []string{"admin"}}); err != nil {
+	if _, _, err := users.Create(t.Context(), "bob", accounts.Profile{StaffRoles: []string{"admin"}}); err != nil {
 		t.Fatal(err)
 	}
 

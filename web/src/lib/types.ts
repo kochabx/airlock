@@ -1,6 +1,6 @@
 // Response shapes of the management API (camelCase DTOs).
 
-export type Role = "admin" | "approver" | "auditor" | "break-glass";
+export type StaffRole = "admin" | "approver" | "auditor" | "break-glass";
 
 export interface Me {
 	username: string;
@@ -8,6 +8,7 @@ export interface Me {
 	source: string;
 	method?: string;
 	stage: "active" | "pending";
+ staffRoles?: StaffRole[];
 	roles?: string[];
 	next?: "change_password" | "enroll_totp" | "totp";
 }
@@ -99,9 +100,10 @@ export interface ToolReview {
 }
 
 export interface ReviewBatch {
-	approved: string[];
+	approved: ToolReview[];
 	failed?: Record<string, string>;
 	live?: boolean;
+	sync?: "pending";
 }
 
 export interface StderrLine {
@@ -125,11 +127,30 @@ export interface UpstreamStatus {
 	stderr?: { lines?: StderrLine[]; dropped?: number; truncated?: number };
 }
 
+export type SyncState = "synced" | "pending" | "syncing" | "failed";
+
+export interface ReplicaSyncStatus {
+	replicaId: string;
+	state: SyncState;
+	configVersion?: string;
+	lastError?: string;
+}
+
+export interface SyncStatus {
+	state: SyncState;
+	totalReplicas: number;
+	syncedReplicas: number;
+	failedReplicas: number;
+	lastError?: string;
+	replicas?: ReplicaSyncStatus[];
+}
+
 export interface GatewayStatus {
 	configVersion?: string;
 	policyVersion?: string;
 	loaded?: string;
 	toolReviews?: Record<string, number>;
+	sync?: SyncStatus;
 	upstreams?: UpstreamStatus[];
 }
 
@@ -160,6 +181,7 @@ export interface AuditEvent {
 }
 
 export interface Account {
+ staffRoles?: StaffRole[];
 	username: string;
 	source: string;
 	roles?: string[];
@@ -252,7 +274,6 @@ export interface UpstreamRule {
 	impact?: string;
 	approval?: boolean;
 	prefix?: string;
-	roles?: string[];
 }
 
 export interface DynamicUpstream {
@@ -328,4 +349,30 @@ export interface RegistryTool {
 
 export interface RegistryView {
 	tools: RegistryTool[];
+}
+
+export type RolePermissionKind = "tool" | "resource" | "prompt" | "llm" | "a2a";
+export interface RolePermission {
+	kind: RolePermissionKind;
+	upstreams?: string[];
+	access?: string[];
+	match: string[];
+	exclude?: string[];
+}
+export interface Role {
+	name: string;
+	description?: string;
+	enabled: boolean;
+	permissions: RolePermission[];
+	source?: "yaml" | "db";
+	version?: number;
+}
+export type RoleMatchGroup = "tools" | "resources" | "prompts" | "llmRoutes" | "a2aAgents";
+export interface RolePreview {
+	matched: Record<RoleMatchGroup, { name: string; upstream: string; access: string }[]>;
+	counts: Record<RoleMatchGroup, number>;
+}
+export interface RoleView extends Role, RolePreview {
+	shadowed?: boolean;
+	boundAccounts: number;
 }

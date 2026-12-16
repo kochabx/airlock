@@ -85,7 +85,7 @@ describe("Approvals", () => {
 							subject: "reviewer",
 							source: "local",
 							stage: "active",
-							roles: ["approver"],
+							staffRoles: ["approver"],
 						});
 					}
 					if (url === "/approvals?limit=200")
@@ -146,7 +146,7 @@ describe("Approvals", () => {
 							subject: "reviewer",
 							source: "local",
 							stage: "active",
-							roles: ["approver"],
+							staffRoles: ["approver"],
 						}),
 					);
 				}

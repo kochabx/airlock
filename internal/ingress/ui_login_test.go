@@ -1,6 +1,7 @@
 package ingress
 
 import (
+	"context"
 	"encoding/base32"
 	"encoding/json/v2"
 	"fmt"
@@ -144,7 +145,9 @@ func newConsole(t *testing.T) *ssoFixture {
 		Admin: fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: planstore.NewMemory(), TOTP: approval.InsecureAcceptAnyTOTP()}, Audit: &audit.JSONL{Writer: io.Discard},
 		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: true, UIAuth: f.auth, Directory: f.store, APITokens: f.store, Security: f.store, TOTP: f.auth.TOTP,
-		UserOptions: func() UserOptions { return UserOptions{Roles: []string{"admin", "approver", "sre"}} },
+		UserOptions: func(context.Context) (UserOptions, error) {
+			return UserOptions{StaffRoles: broker.StaffRoles, Roles: []string{"sre"}}, nil
+		},
 	}.Handler()
 	return f
 }
@@ -251,16 +254,16 @@ func TestPasswordSignIn(t *testing.T) {
 		t.Fatalf("session of a disabled user: %d", w.Code)
 	}
 	// Administrators cannot lock themselves out or self-escalate/change scope.
-	if w := f.send("PUT", "/admin/users/root", `{"roles":["approver"]}`, admin); w.Code != http.StatusConflict {
+	if w := f.send("PUT", "/admin/users/root", `{"staffRoles":["approver"]}`, admin); w.Code != http.StatusConflict {
 		t.Fatalf("drop own admin role: %d", w.Code)
 	}
-	if w := f.send("PUT", "/admin/users/root", `{"roles":["admin","approver","break-glass","auditor"]}`, admin); w.Code != http.StatusConflict {
+	if w := f.send("PUT", "/admin/users/root", `{"staffRoles":["admin","approver","break-glass","auditor"]}`, admin); w.Code != http.StatusConflict {
 		t.Fatalf("self-escalate auditor: %d", w.Code)
 	}
-	if w := f.send("PUT", "/admin/users/root", `{"roles":["admin","approver","break-glass"],"environments":["production"]}`, admin); w.Code != http.StatusConflict {
+	if w := f.send("PUT", "/admin/users/root", `{"staffRoles":["admin","approver","break-glass"],"environments":["production"]}`, admin); w.Code != http.StatusConflict {
 		t.Fatalf("change own environment: %d", w.Code)
 	}
-	if w := f.send("PUT", "/admin/users/root", `{"roles":["admin","approver","break-glass"],"larkOpenId":"ou_root","tenant":"ops"}`, admin); w.Code != http.StatusOK {
+	if w := f.send("PUT", "/admin/users/root", `{"staffRoles":["admin","approver","break-glass"],"larkOpenId":"ou_root","tenant":"ops"}`, admin); w.Code != http.StatusOK {
 		t.Fatalf("update own larkOpenId/tenant: %d %s", w.Code, w.Body)
 	}
 }
@@ -320,7 +323,7 @@ func TestLoginLimiterSurvivesKeyFlood(t *testing.T) {
 func TestResetTOTPForcesEnrollment(t *testing.T) {
 	f := newConsole(t)
 	admin := []*http.Cookie{f.setupAdmin(t)}
-	w := f.send("POST", "/admin/users", `{"username":"bob","roles":["approver"]}`, admin)
+	w := f.send("POST", "/admin/users", `{"username":"bob","staffRoles":["approver"]}`, admin)
 	temp := decodeJSON[struct {
 		Password string `json:"password"`
 	}](t, w).Password

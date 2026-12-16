@@ -12,8 +12,6 @@ tools:
       acorn.search_content。Read a pod container's console logs (kubectl logs); tail max 2000, set previous=true only when restartCount > 0.
     access: read
     scope: namespace
-    roles:
-      - readonly
     aliases:
       - "Pod 日志"
       - "console 日志"
@@ -67,8 +65,6 @@ rules:
       - events_list
     access: read
     scope: namespace
-    roles:
-      - readonly
     <<: &readLimits
       timeoutSeconds: 20
       retries: 1
@@ -79,16 +75,12 @@ rules:
       - list_datasources
     access: read
     scope: upstream
-    roles:
-      - readonly
     <<: *readLimits
   - upstream: grafana
     match:
       - query_prometheus
     access: read
     scope: upstream
-    roles:
-      - readonly
     canonical:
       kind: promql
       arg: expr

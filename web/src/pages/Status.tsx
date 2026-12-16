@@ -19,7 +19,12 @@ import { API, get, peek, post } from "../lib/api.ts";
 import { clock, fmtTime } from "../lib/format.ts";
 import { useBusy, useNow } from "../lib/hooks.ts";
 import { useSession } from "../lib/session.tsx";
-import type { GatewayStatus, UpstreamStatus } from "../lib/types.ts";
+import type {
+	GatewayStatus,
+	SyncState,
+	SyncStatus,
+	UpstreamStatus,
+} from "../lib/types.ts";
 import { transportLabel } from "../lib/upstreams.ts";
 
 // Runtime status. While "实时" is on it subscribes to GET /admin/status/stream
@@ -56,7 +61,9 @@ export function Status() {
 	const [log, setLog] = useState<LogItem[]>([]);
 	const seen = useRef(new Map<string, number>());
 	const inFlight = useRef(false);
-	const [reloading, runReload] = useBusy();
+	const statusSequence = useRef(0);
+	const [requestingSync, runSync] = useBusy();
+	const [acceptedSync, setAcceptedSync] = useState<SyncStatus>();
 	const now = useNow(1000, live && at > 0);
 
 	const merge = useCallback((upstreams: UpstreamStatus[], first: boolean) => {
@@ -110,7 +117,9 @@ export function Status() {
 
 	const applyStatus = useCallback(
 		(s: GatewayStatus) => {
+			statusSequence.current++;
 			setStatus(s);
+			setAcceptedSync(undefined);
 			setAt(Date.now());
 			merge(s.upstreams ?? [], seen.current.size === 0);
 		},
@@ -151,20 +160,14 @@ export function Status() {
 		return () => source.close();
 	}, [live, applyStatus, fail]);
 
-	const reload = () =>
-		runReload(() =>
+	const syncConfiguration = () =>
+		runSync(() =>
 			guard(async () => {
-				if (
-					!(await confirm(
-						"重载配置",
-						"网关将重新读取配置文件、策略与上游；被拒绝时保持当前运行配置不变。",
-						"重载",
-					))
-				)
-					return;
-				const res = await post<{ version: string }>(API.reload);
-				notify("当前配置版本 " + (res.version || "—"), "配置已重载");
-				await fetchStatus();
+				const before = statusSequence.current;
+				const res = await post<{ sync: SyncStatus }>(API.sync);
+				if (statusSequence.current === before) setAcceptedSync(res.sync);
+				notify("已触发同步，后台生效中");
+				if (!live) await fetchStatus();
 			}),
 		);
 
@@ -178,16 +181,17 @@ export function Status() {
 				))
 			)
 				return;
-			await post("/admin/upstreams/" + encodeURIComponent(u.name) + "/resume");
+			await post(API.upstreams + "/" + encodeURIComponent(u.name) + "/resume");
 			notify(u.name + " 已恢复");
 			await fetchStatus();
 		});
 
 	const ago = at ? Math.round((now - at) / 1000) : 0;
 	const ups = status?.upstreams ?? [];
+	const sync = acceptedSync ?? status?.sync;
 	const detail = ups.find((u) => u.name === selected && !u.healthy);
 	return (
-		<section className="tab">
+		<section className="tab runtime-status">
 			<PageHead title="运行观测">
 				<div className="live-group">
 					<Tooltip
@@ -223,13 +227,19 @@ export function Status() {
 					<button
 						type="button"
 						className="secondary"
-						disabled={reloading}
-						onClick={() => void reload()}
+						disabled={requestingSync}
+						onClick={() => void syncConfiguration()}
 					>
-						{reloading ? "重载中…" : "重载配置"}
+						{requestingSync
+							? "请求中…"
+							: sync?.state === "failed"
+								? "重试同步"
+								: "同步配置"}
 					</button>
 				)}
 			</PageHead>
+			{sync && <ConfigurationSyncStatus sync={sync} />}
+
 			<div className="card table-card">
 				<table>
 					<thead>
@@ -407,5 +417,66 @@ function Stderr({ log }: { log: LogItem[] }) {
 				)}
 			</pre>
 		</div>
+	);
+}
+
+const syncLabels: Record<SyncState, string> = {
+	synced: "已同步",
+	pending: "等待同步",
+	syncing: "变更同步中",
+	failed: "同步失败",
+};
+
+function ConfigurationSyncStatus({ sync }: { sync: SyncStatus }) {
+	const summary =
+		sync.state === "pending" ? syncLabels.syncing : syncLabels[sync.state];
+	return (
+		<section className="card config-sync">
+			<div className="card-head">
+				<h2>配置同步状态</h2>
+				<Badge
+					tone={
+						sync.state === "failed"
+							? "danger"
+							: sync.state === "synced"
+								? "success"
+								: "warning"
+					}
+				>
+					{summary}
+				</Badge>
+			</div>
+			<p aria-live="polite">
+				{sync.syncedReplicas}/{sync.totalReplicas} 副本已同步
+			</p>
+			{sync.lastError && <p className="config-sync-error">{sync.lastError}</p>}
+			{Boolean(sync.replicas?.length) && (
+				<details>
+					<summary>副本明细</summary>
+					<div className="table-card">
+						<table>
+							<thead>
+								<tr>
+									<th>副本</th>
+									<th>状态</th>
+									<th>配置版本</th>
+									<th>同步错误</th>
+								</tr>
+							</thead>
+							<tbody>
+								{sync.replicas?.map((replica) => (
+									<tr key={replica.replicaId}>
+										<td className="mono">{replica.replicaId}</td>
+										<td>{syncLabels[replica.state]}</td>
+										<td className="mono">{replica.configVersion || "—"}</td>
+										<td>{replica.lastError || "—"}</td>
+									</tr>
+								))}
+							</tbody>
+						</table>
+					</div>
+				</details>
+			)}
+		</section>
 	);
 }

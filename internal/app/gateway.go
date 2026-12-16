@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -80,6 +81,7 @@ type Gateway struct {
 	pendingDirty atomic.Uint32
 	pendingWake  chan struct{}
 	statusCache  statusHealthCache
+	syncer       configReconciler
 
 	cfg          controlplane.Config
 	staticCfgPtr atomic.Pointer[controlplane.Config]
@@ -130,15 +132,9 @@ type Gateway struct {
 	alerts    atomic.Value // audit.Sink for alerts raised outside a call
 
 	runner        broker.RunnerClient
-	upstreamsRev  atomic.Value
 	governanceRev atomic.Value
 	dynNotifier   dynamicNotifier
 	notifyClient  *http.Client
-}
-
-func (gw *Gateway) currentUpstreamsRev() string {
-	v, _ := gw.upstreamsRev.Load().(string)
-	return v
 }
 
 func (gw *Gateway) currentGovernanceRev() string {
@@ -189,7 +185,8 @@ func (gw *Gateway) rt() *runtime { return gw.Plane.Current().Value }
 func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *slog.Logger) (_ *Gateway, err error) {
 	gw := &Gateway{
 		cfg: cfg, logger: logger,
-		Principal: broker.Principal{Subject: cfg.Stdio.Principal, Agent: cfg.Stdio.Agent, Environment: cfg.Environment},
+		syncer:    configReconciler{check: make(chan struct{}, 1)},
+		Principal: broker.Principal{Roles: slices.Clone(cfg.Stdio.Roles), Subject: cfg.Stdio.Principal, Agent: cfg.Stdio.Agent, Environment: cfg.Environment},
 	}
 	staticInit := cfg
 	gw.staticCfgPtr.Store(&staticInit)
@@ -204,9 +201,9 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	if err := gw.openStorage(ctx, cfg); err != nil {
 		return nil, err
 	}
-	var upRev, govRev string
+	var upRev, govRev, rolesRev string
 	if gw.store != nil && gw.store.Upstreams != nil {
-		if cfg, upRev, err = gw.applyUpstreamOverlay(ctx, cfg); err != nil {
+		if cfg, upRev, err = gw.applyUpstreamOverlay(ctx, cfg, true); err != nil {
 			return nil, err
 		}
 	}
@@ -215,11 +212,19 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 			return nil, err
 		}
 	}
+	if cfg, rolesRev, err = gw.applyRoleOverlay(ctx, cfg); err != nil {
+		return nil, err
+	}
 	// Rules expand from the approved descriptors before plugins apply and
 	// the first runtime is built.
 	revision, err := gw.setupExportLocks(ctx, &cfg)
 	if err != nil {
 		return nil, err
+	}
+	if gw.ToolReviews != nil && revision == "" {
+		if revision, err = gw.ToolReviews.Revision(ctx); err != nil {
+			return nil, err
+		}
 	}
 	gw.cfg = cfg
 	if err := gw.setupSecrets(); err != nil {
@@ -237,13 +242,17 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 		return nil, err
 	}
 	gw.plugins = plugins
-	initial, err := gw.build(ctx, applied, plugins, nil)
+	initial, err := gw.build(ctx, applied, plugins, nil, upRev)
 	if err != nil {
 		return nil, err
 	}
 	served := cfg
 	initial.config, initial.revision = &served, revision
-	initial.upstreamsRev, initial.governanceRev = upRev, govRev
+	initial.upstreamsRev, initial.governanceRev, initial.rolesRev = upRev, govRev, rolesRev
+	if initial.policyModules, err = gw.readCustomPolicyModules(ctx); err != nil {
+		gw.discard(initial)
+		return nil, err
+	}
 	gw.Plane = controlplane.New(
 		&controlplane.Snapshot[*runtime]{Value: initial, Version: initial.catalog.Version(), Loaded: time.Now()},
 	)
@@ -279,11 +288,21 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	// Policy for the new catalog compiles before the swap and installs
 	// with it, so a policy error leaves the old generation serving.
 	gw.Plane.Prepare = append(gw.Plane.Prepare, func(ctx context.Context, next *controlplane.Snapshot[*runtime]) (func(), error) {
-		p, err := gw.loader.Prepare(ctx, next.Value.names())
+		p, err := gw.loader.Prepare(context.WithValue(ctx, policyModulesKey{}, next.Value.policyModules), next.Value.names())
 		if err != nil {
 			return nil, err
 		}
 		return func() { gw.loader.Install(p) }, nil
+	})
+	gw.Plane.Prepare = append(gw.Plane.Prepare, func(ctx context.Context, next *controlplane.Snapshot[*runtime]) (func(), error) {
+		if next.Value.governanceRev == gw.currentGovernanceRev() {
+			return nil, nil
+		}
+		notifiers, err := gw.prepareNotifiers(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return func() { gw.dynNotifier.set(notifiers) }, nil
 	})
 	gw.Plane.OnSwap = append(gw.Plane.OnSwap, func(ctx context.Context, next *controlplane.Snapshot[*runtime]) {
 		gw.activate(next.Value)
@@ -473,6 +492,7 @@ func (gw *Gateway) Close() error {
 		gw.cancel()
 		gw.bgMu.Unlock()
 		gw.background.Wait()
+		gw.removeSyncStatus()
 	}
 	var errs []error
 	gw.drainMu.Lock()

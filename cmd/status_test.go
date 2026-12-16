@@ -28,7 +28,9 @@ func (statusAdmin) Status(context.Context) any {
 		Upstreams: []app.UpstreamStatus{{Name: "k8s", Transport: "http", Healthy: true, Circuit: "closed", Pins: 12}, {Name: "ssh", Transport: "http", Error: "timeout", Circuit: "open", DriftPaused: true},
 			{Name: "local", Transport: "stdio", Error: "unreachable", Circuit: "open", Stderr: &connector.StderrSnapshot{Lines: []connector.StderrLine{{Time: time.Now(), Line: "npm ERR! token=[redacted:token]"}}, Dropped: 7}}}}
 }
-func (statusAdmin) Reload(context.Context) (string, error)       { return "", nil }
+func (statusAdmin) Sync(context.Context, bool) (string, broker.SyncStatus, error) {
+	return "", broker.SyncStatus{}, nil
+}
 func (statusAdmin) ResumeUpstream(context.Context, string) error { return nil }
 
 func run(t *testing.T, args ...string) (string, error) {
@@ -43,7 +45,7 @@ func run(t *testing.T, args ...string) (string, error) {
 }
 
 func TestStatusCLI(t *testing.T) {
-	server := httptest.NewServer(ingress.HTTP{AdminAuth: ingress.Tokens{"adm": {Subject: "admin", Roles: []string{broker.RoleAdmin}}}, Admin: statusAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil)}.Handler())
+	server := httptest.NewServer(ingress.HTTP{AdminAuth: ingress.Tokens{"adm": {Subject: "admin", StaffRoles: []string{broker.RoleAdmin}}}, Admin: statusAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil)}.Handler())
 	defer server.Close()
 	t.Setenv("AIRLOCK_ADMIN_TOKEN", "adm")
 	out, err := run(t, "status", "--url", server.URL)

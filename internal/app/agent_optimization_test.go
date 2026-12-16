@@ -188,11 +188,11 @@ func TestAgentSettingsReload(t *testing.T) {
             tool: ops.run
             arguments: {command: uptime, host: web-stg}
 `)
-	if _, err := gw.Plane.Reload(t.Context()); err != nil {
+	if _, err := gw.Plane.Sync(t.Context()); err != nil {
 		t.Fatalf("composite change did not reload: %v", err)
 	}
 	write("agent: {discovery: {mode: search}}\n")
-	if _, err := gw.Plane.Reload(t.Context()); err == nil || !strings.Contains(err.Error(), "restart") {
+	if _, err := gw.Plane.Sync(t.Context()); err == nil || !strings.Contains(err.Error(), "restart") {
 		t.Fatalf("discovery change reloaded without a restart: %v", err)
 	}
 }

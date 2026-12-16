@@ -103,13 +103,15 @@ type AgentCalls struct {
 
 // Stdio is the fixed identity of the local caller in stdio mode.
 type Stdio struct {
-	Principal string `json:"principal" env:"AIRLOCK_PRINCIPAL"`
-	Agent     string `json:"agent" env:"AIRLOCK_AGENT"`
+	Roles     []string `json:"roles" validate:"dive,required"`
+	Principal string   `json:"principal" env:"AIRLOCK_PRINCIPAL"`
+	Agent     string   `json:"agent" env:"AIRLOCK_AGENT"`
 }
 
 type Config struct {
-	Agent   Agent   `json:"agent" reload:"agent"`
-	Plugins Plugins `json:"plugins"`
+	Roles   map[string]Role `json:"roles" sync:"hot"`
+	Agent   Agent           `json:"agent" sync:"agent"`
+	Plugins Plugins         `json:"plugins"`
 
 	Telemetry bool `json:"telemetry"`
 	// Metrics serves Prometheus /metrics on its own listener, meant for an
@@ -139,10 +141,10 @@ type Config struct {
 	Environment string `json:"environment" validate:"required"`
 	// Servers and capabilities come from upstreamsFile / exportsFile, or are
 	// written inline below in this file; each pair is one or the other.
-	UpstreamsFile string `json:"upstreamsFile" reload:"hot"`
-	ExportsFile   string `json:"exportsFile" reload:"hot"`
+	UpstreamsFile string `json:"upstreamsFile" sync:"hot"`
+	ExportsFile   string `json:"exportsFile" sync:"hot"`
 	LogFile       string `json:"logFile"`
-	AssetsFile    string `json:"assetsFile" reload:"hot"`
+	AssetsFile    string `json:"assetsFile" sync:"hot"`
 	// Users, their roles, TOTP and API tokens live in the account store
 	// (the approval database), managed in the console; OIDC adds SSO.
 	OIDC *OIDC `json:"oidc"`
@@ -150,31 +152,31 @@ type Config struct {
 	// clients (serve --ui; sign-in and consent use the console).
 	AuthorizationServer *AuthorizationServer `json:"authorizationServer"`
 	// A2A enables the optional Agent-to-Agent (A2A) protocol gateway.
-	A2A *A2A `json:"a2a" reload:"presence"`
+	A2A *A2A `json:"a2a" sync:"presence"`
 	// LLM enables the optional multi-provider LLM routing & streaming DLP proxy.
-	LLM       *LLM                `json:"llm" reload:"presence"`
+	LLM       *LLM                `json:"llm" sync:"presence"`
 	Runtime   *Runtime            `json:"runtime"`
 	TLS       *TLS                `json:"tls"`
 	Policy    Policy              `json:"policy"`
 	Approval  Approval            `json:"approval"`
 	Storage   Storage             `json:"storage"`
-	Limits    Limits              `json:"limits" reload:"hot"`
-	Egress    Egress              `json:"egress" reload:"hot"`
+	Limits    Limits              `json:"limits" sync:"hot"`
+	Egress    Egress              `json:"egress" sync:"hot"`
 	Secrets   Secrets             `json:"secrets"`
 	Audit     Audit               `json:"audit"`
-	Upstreams map[string]Upstream `json:"upstreams" validate:"dive" reload:"hot"`
-	Tools     []Tool              `json:"tools" validate:"dive" reload:"hot"`
-	Resources []Resource          `json:"resources" validate:"dive" reload:"hot"`
-	Prompts   []Prompt            `json:"prompts" validate:"dive" reload:"hot"`
+	Upstreams map[string]Upstream `json:"upstreams" validate:"dive" sync:"hot"`
+	Tools     []Tool              `json:"tools" validate:"dive" sync:"hot"`
+	Resources []Resource          `json:"resources" validate:"dive" sync:"hot"`
+	Prompts   []Prompt            `json:"prompts" validate:"dive" sync:"hot"`
 	// Rules are the batch exposure rules (policy). The downstream
 	// descriptors they expose come from review records in the approval
 	// database, which the gateway expands them from (ExpandFromStore).
-	Rules []Rule `json:"rules" validate:"dive" reload:"hot"`
+	Rules []Rule `json:"rules" validate:"dive" sync:"hot"`
 	// Dev holds development-only conveniences (`airlock dev`); refused
 	// with PostgreSQL storage or a non-loopback listener.
-	Dev *Dev `json:"dev" reload:"hot"`
-	// Path is the file the configuration was loaded from, for reloads.
-	Path string `json:"-" reload:"hot"`
+	Dev *Dev `json:"dev" sync:"hot"`
+	// Path is the file the configuration was loaded from, for synchronization.
+	Path string `json:"-" sync:"hot"`
 }
 
 // Dev relaxes review for a single local developer.
@@ -278,6 +280,7 @@ type ConsoleSSO struct {
 
 // GroupGrant is what membership of one IdP group grants.
 type GroupGrant struct {
+	StaffRoles   []string `json:"staffRoles" validate:"dive,required"`
 	Roles        []string `json:"roles" validate:"dive,required"`
 	Tenant       string   `json:"tenant"`
 	Environments []string `json:"environments" validate:"dive,required"`
@@ -596,8 +599,7 @@ type ToolSpec struct {
 	// the default, leaves resource limits to the downstream credential.
 	Scope string `json:"scope" validate:"omitempty,max=64"`
 	// ScopeArg is the tool argument holding the scope target (defaults to Scope).
-	ScopeArg string `json:"scopeArg" validate:"omitempty,max=64"`
-	Roles       []string `json:"roles"`
+	ScopeArg    string   `json:"scopeArg" validate:"omitempty,max=64"`
 	Tenants     []string `json:"tenants"`
 	Timeout     int      `json:"timeoutSeconds" validate:"min=0,max=300"`
 	Retries     int      `json:"retries" validate:"min=0,max=3"`
@@ -673,7 +675,6 @@ type Resource struct {
 	URITemplate string   `json:"uriTemplate" validate:"required"`
 	Allow       []string `json:"allow" validate:"required,min=1"`
 	MaxBytes    int      `json:"maxBytes" validate:"min=0,max=1048576"`
-	Roles       []string `json:"roles"`
 	Tenants     []string `json:"tenants"`
 }
 
@@ -683,6 +684,5 @@ type Prompt struct {
 	Description string   `json:"description" validate:"required"`
 	Upstream    string   `json:"upstream" validate:"required"`
 	Prompt      string   `json:"prompt" validate:"required"`
-	Roles       []string `json:"roles"`
 	Tenants     []string `json:"tenants"`
 }

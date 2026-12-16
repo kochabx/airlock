@@ -95,6 +95,9 @@ func TestDynamicUpstreamsEndToEnd(t *testing.T) {
 		t.Fatal("plaintext secret leaked in ListDynamicUpstreams")
 	}
 
+	if err := gw.WaitSync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	// Probe live dynamic upstream.
 	probe, err := gw.ProbeUpstream(t.Context(), "dyn-ops")
 	if err != nil || !probe.Healthy || len(probe.Tools) == 0 {
@@ -106,8 +109,16 @@ func TestDynamicUpstreamsEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpgradeUpstream: %v", err)
 	}
-	if upgraded.Version <= created.Version || upgraded.ImageDigest == "" {
+	if upgraded.Version <= created.Version || upgraded.ImageDigest != "" {
 		t.Fatalf("unexpected upgrade result: %+v", upgraded)
+	}
+
+	if err := gw.WaitSync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := gw.store.Upstreams.Get(t.Context(), "dyn-ops")
+	if err != nil || applied.ImageDigest == "" {
+		t.Fatalf("resolved image: %+v %v", applied, err)
 	}
 
 	hist, err := gw.ListUpstreamHistory(t.Context(), "dyn-ops")
@@ -124,6 +135,9 @@ func TestDynamicUpstreamsEndToEnd(t *testing.T) {
 	// Delete dynamic upstream and confirm it is gone from runtime.
 	if err := gw.DeleteDynamicUpstream(t.Context(), "dyn-ops", "admin"); err != nil {
 		t.Fatalf("DeleteDynamicUpstream: %v", err)
+	}
+	if err := gw.WaitSync(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	if _, ok := gw.rt().downstreams["dyn-ops"]; ok {
 		t.Fatal("deleted upstream still present in runtime")
@@ -151,7 +165,7 @@ type staticAdminAuth struct{}
 
 func (staticAdminAuth) Authenticate(_ context.Context, token string, _ map[string]string) (broker.Principal, error) {
 	if token == "admin-token" {
-		return broker.Principal{Subject: "admin", Roles: []string{broker.RoleAdmin}}, nil
+		return broker.Principal{Subject: "admin", StaffRoles: []string{broker.RoleAdmin}}, nil
 	}
 	return broker.Principal{}, errors.New("unauthenticated")
 }

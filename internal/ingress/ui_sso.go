@@ -145,7 +145,7 @@ func (a *UIAuth) login(c *gin.Context) {
 	}
 	sealed, err := a.seal(UITransactionCookie, tx)
 	if err != nil {
-		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+		problemInternal(c)
 		return
 	}
 	// Lax: the IdP's redirect back is a cross-site top-level navigation.
@@ -229,7 +229,7 @@ func (a *UIAuth) callback(c *gin.Context) {
 	if exp, ok := tokenExpiry(tokens.AccessToken); ok && exp.Before(notAfter) {
 		notAfter = exp
 	}
-	grants := broker.AccountProfile{Roles: p.Roles, Tenant: p.Tenant, Environments: p.AllowedEnvs, Scopes: p.AllowedScopes}
+	grants := broker.AccountProfile{StaffRoles: p.StaffRoles, Roles: p.Roles, Tenant: p.Tenant, Environments: p.AllowedEnvs, Scopes: p.AllowedScopes}
 	u, err := a.Accounts.UpsertOIDC(ctx, p.Subject, grants)
 	if err != nil {
 		_ = a.audit(ctx, p.Subject, "sso", broker.DecisionDeny, "sso_rejected")
@@ -243,7 +243,7 @@ func (a *UIAuth) callback(c *gin.Context) {
 	}
 	if !a.audit(ctx, u.Username, "sso", broker.DecisionAllow, "first_factor_ok") {
 		a.setCookie(c, UITransactionCookie, "", "/ui/auth/", -1, http.SameSiteLaxMode)
-		problem(c, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
+		problemAuditUnavailable(c)
 		return
 	}
 	a.setCookie(c, UITransactionCookie, "", "/ui/auth/", -1, http.SameSiteLaxMode)

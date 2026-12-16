@@ -11,7 +11,7 @@ import {
 	Tags,
 	Tooltip,
 } from "../components/ui.tsx";
-import { get, peek, post } from "../lib/api.ts";
+import { API, get, peek, post } from "../lib/api.ts";
 import {
 	byNewest,
 	fmtSeconds,
@@ -36,10 +36,10 @@ const scope = (g: Grant) => [
 export function MyGrants() {
 	const { guard, notify } = useFeedback();
 	const [options, setOptions] = useState<GrantOptions | null>(() =>
-		peek<GrantOptions>("/access/options"),
+		peek<GrantOptions>(API.accessOptions),
 	);
 	const [mine, setMine] = useState<Grant[] | null>(() => {
-		const cached = peek<{ grants?: Grant[] }>("/access");
+		const cached = peek<{ grants?: Grant[] }>(API.access);
 		return cached ? byNewest(cached.grants ?? [], (g) => g.created) : null;
 	});
 	const [loading, run] = useLatest();
@@ -59,8 +59,8 @@ export function MyGrants() {
 			run((signal) =>
 				guard(async () => {
 					const [opts, data] = await Promise.all([
-						get<GrantOptions>("/access/options", { signal }),
-						get<{ grants?: Grant[] }>("/access", { signal }),
+						get<GrantOptions>(API.accessOptions, { signal }),
+						get<{ grants?: Grant[] }>(API.access, { signal }),
 					]);
 					setOptions(opts);
 					setMine(byNewest(data.grants ?? [], (g) => g.created));
@@ -110,7 +110,7 @@ export function MyGrants() {
 							: "至少选择一个 upstream",
 					);
 				if (!body.reason) throw new Error("请填写理由");
-				await post("/access", body);
+				await post(API.access, body);
 				setReason("");
 				notify("申请已提交，等待另一名审批人批准");
 				await load();
@@ -119,7 +119,7 @@ export function MyGrants() {
 
 	const withdraw = (g: Grant) =>
 		guard(async () => {
-			await post("/access/" + encodeURIComponent(g.id) + "/revoke");
+			await post(API.access + "/" + encodeURIComponent(g.id) + "/revoke");
 			notify("窗口已撤回");
 			await load();
 		});
@@ -313,7 +313,7 @@ export function GrantReview({
 }) {
 	const { guard, notify, askTOTP } = useFeedback();
 	const [all, setAll] = useState<Grant[] | null>(() => {
-		const cached = peek<{ grants?: Grant[] }>("/grants");
+		const cached = peek<{ grants?: Grant[] }>(API.grants);
 		return cached ? byNewest(cached.grants ?? [], (g) => g.created) : null;
 	});
 	const [loading, run] = useLatest();
@@ -324,7 +324,7 @@ export function GrantReview({
 				guard(async () => {
 					setAll(
 						byNewest(
-							(await get<{ grants?: Grant[] }>("/grants", { signal })).grants ??
+							(await get<{ grants?: Grant[] }>(API.grants, { signal })).grants ??
 								[],
 							(g) => g.created,
 						),
@@ -354,12 +354,12 @@ export function GrantReview({
 						" 写权限：" +
 						g.reason,
 					(totp) =>
-						post("/grants/" + encodeURIComponent(g.id) + "/approve", { totp }),
+						post(API.grants + "/" + encodeURIComponent(g.id) + "/approve", { totp }),
 				);
 				if (!done) return;
 				notify("窗口已批准");
 			} else {
-				await post("/grants/" + encodeURIComponent(g.id) + "/revoke");
+				await post(API.grants + "/" + encodeURIComponent(g.id) + "/revoke");
 				notify("窗口已吊销");
 			}
 			await load();

@@ -67,6 +67,7 @@ var (
 
 // AccountProfile is what a user may do: the same fields an OIDC group grants.
 type AccountProfile struct {
+	StaffRoles   []string `json:"staffRoles"`
 	Roles        []string `json:"roles"`
 	Tenant       string   `json:"tenant"`
 	Environments []string `json:"environments"`
@@ -100,6 +101,9 @@ func (u Account) Principal(agent string) Principal {
 		Roles:       slices.Clone(u.Roles),
 		AllowedEnvs: slices.Clone(u.Environments), AllowedScopes: CloneScopes(u.Scopes),
 	}
+	if u.Kind != AccountKindService {
+		p.StaffRoles = slices.Clone(u.StaffRoles)
+	}
 	if p.Agent == "" {
 		p.Agent = u.Username
 	}
@@ -110,7 +114,12 @@ func (u Account) Principal(agent string) Principal {
 }
 
 // HasRole reports whether the user holds role.
-func (u Account) HasRole(role string) bool { return slices.Contains(u.Roles, role) }
+func (u Account) HasRole(role string) bool {
+	if IsStaffRole(role) {
+		return u.Kind != AccountKindService && slices.Contains(u.StaffRoles, role)
+	}
+	return slices.Contains(u.Roles, role)
+}
 
 // APIToken is an API token's metadata; the secret is shown once at issue.
 type APIToken struct {

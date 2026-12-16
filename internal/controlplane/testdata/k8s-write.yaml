@@ -7,8 +7,6 @@ tools:
     approval: true
     impact: Changes one Deployment replica count in orders to between 0 and 20.
     scope: namespace
-    roles:  # write role; give an SRE both readonly (reads) and sre
-      - sre
     paramLocks:
       namespace: orders
       apiVersion: apps/v1

@@ -38,7 +38,7 @@ func TestStatusReportsCircuitAndDrift(t *testing.T) {
 	}
 
 	// The admin route serves the same document.
-	server := httptest.NewServer(ingress.HTTP{AdminAuth: ingress.Tokens{"admin": {Subject: "admin", Roles: []string{broker.RoleAdmin}}}, Admin: adminAPI{gw}, Server: gw.Server(nil).MCP}.Handler())
+	server := httptest.NewServer(ingress.HTTP{AdminAuth: ingress.Tokens{"admin": {Subject: "admin", StaffRoles: []string{broker.RoleAdmin}}}, Admin: adminAPI{gw}, Server: gw.Server(nil).MCP}.Handler())
 	defer server.Close()
 	req := httptest.NewRequest("GET", server.URL+"/admin/status", nil)
 	req.RequestURI = ""

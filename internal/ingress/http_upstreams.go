@@ -96,7 +96,7 @@ func (h *HTTP) getUpstream(c *gin.Context) {
 func (h *HTTP) createUpstream(c *gin.Context) {
 	var req UpstreamCreateRequest
 	if err := c.ShouldBindWith(&req, strictJSON{}); err != nil {
-		problem(c, http.StatusBadRequest, "invalid_request", "invalid upstream payload")
+		problem(c, http.StatusBadRequest, codeInvalidRequest, "invalid upstream payload")
 		return
 	}
 	if !h.adminGuard(c, "upstream_create", req.Name) {
@@ -107,13 +107,14 @@ func (h *HTTP) createUpstream(c *gin.Context) {
 		h.upstreamError(c, err)
 		return
 	}
+	markSyncPending(c)
 	writeJSON(c, http.StatusCreated, rec)
 }
 
 func (h *HTTP) updateUpstream(c *gin.Context) {
 	var req UpstreamUpdateRequest
 	if err := c.ShouldBindWith(&req, strictJSON{}); err != nil {
-		problem(c, http.StatusBadRequest, "invalid_request", "invalid upstream update payload")
+		problem(c, http.StatusBadRequest, codeInvalidRequest, "invalid upstream update payload")
 		return
 	}
 	name := c.Param("upstream")
@@ -125,6 +126,7 @@ func (h *HTTP) updateUpstream(c *gin.Context) {
 		h.upstreamError(c, err)
 		return
 	}
+	markSyncPending(c)
 	writeJSON(c, http.StatusOK, rec)
 }
 
@@ -137,6 +139,7 @@ func (h *HTTP) deleteUpstream(c *gin.Context) {
 		h.upstreamError(c, err)
 		return
 	}
+	markSyncPending(c)
 	c.Status(http.StatusNoContent)
 }
 
@@ -152,7 +155,7 @@ func (h *HTTP) probeUpstream(c *gin.Context) {
 func (h *HTTP) upgradeUpstream(c *gin.Context) {
 	var req UpstreamUpgradeRequest
 	if err := c.ShouldBindWith(&req, strictJSON{optional: true}); err != nil {
-		problem(c, http.StatusBadRequest, "invalid_request", "invalid upgrade payload")
+		problem(c, http.StatusBadRequest, codeInvalidRequest, "invalid upgrade payload")
 		return
 	}
 	name := c.Param("upstream")
@@ -164,7 +167,8 @@ func (h *HTTP) upgradeUpstream(c *gin.Context) {
 		h.upstreamError(c, err)
 		return
 	}
-	writeJSON(c, http.StatusOK, rec)
+	markSyncPending(c)
+	writeJSON(c, http.StatusAccepted, rec)
 }
 
 func (h *HTTP) upstreamHistory(c *gin.Context) {
@@ -179,7 +183,7 @@ func (h *HTTP) upstreamHistory(c *gin.Context) {
 func (h *HTTP) rollbackUpstream(c *gin.Context) {
 	var req UpstreamRollbackRequest
 	if err := c.ShouldBindWith(&req, strictJSON{}); err != nil || req.Version <= 0 {
-		problem(c, http.StatusBadRequest, "invalid_request", "rollback requires a positive version")
+		problem(c, http.StatusBadRequest, codeInvalidRequest, "rollback requires a positive version")
 		return
 	}
 	name := c.Param("upstream")
@@ -191,23 +195,24 @@ func (h *HTTP) rollbackUpstream(c *gin.Context) {
 		h.upstreamError(c, err)
 		return
 	}
+	markSyncPending(c)
 	writeJSON(c, http.StatusOK, rec)
 }
 
 func (h *HTTP) upstreamError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, broker.ErrUpstreamNotFound), errors.Is(err, broker.ErrUpstreamHistoryNotFound):
-		problem(c, http.StatusNotFound, "not_found", err.Error())
+		problem(c, http.StatusNotFound, codeNotFound, err.Error())
 	case errors.Is(err, broker.ErrUpstreamConflict), errors.Is(err, broker.ErrUpstreamStaticConflict):
-		problem(c, http.StatusConflict, "conflict", err.Error())
+		problem(c, http.StatusConflict, codeConflict, err.Error())
 	case errors.Is(err, broker.ErrUpstreamInvalid), errors.Is(err, broker.ErrUpstreamEncryptionRequired):
-		problem(c, http.StatusBadRequest, "invalid_request", err.Error())
+		problem(c, http.StatusBadRequest, codeInvalidRequest, err.Error())
 	case errors.Is(err, broker.ErrUpstreamLimitReached):
-		problem(c, http.StatusTooManyRequests, "conflict", err.Error())
+		problem(c, http.StatusTooManyRequests, codeConflict, err.Error())
 	case errors.Is(err, broker.ErrUpstreamDisabled):
-		problem(c, http.StatusServiceUnavailable, "unavailable", err.Error())
+		problem(c, http.StatusServiceUnavailable, codeUnavailable, err.Error())
 	default:
 		h.logger().Error("dynamic upstream operation failed", "error", err)
-		problem(c, http.StatusInternalServerError, "unavailable", "upstream operation failed")
+		problem(c, http.StatusInternalServerError, codeUnavailable, "upstream operation failed")
 	}
 }

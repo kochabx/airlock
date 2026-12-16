@@ -16,7 +16,10 @@ const (
 	mcpSessionStoreKey = "airlock.mcpSessionStore"
 )
 
-// The stateless SDK transport generates and returns its ID on initialize.
+type mcpSessionHeaderKey struct{}
+
+// The gateway issues an artifact session ID on legacy initialize. SDK
+// stateless mode no longer issues transport session IDs.
 // Only successful, authenticated initializations may register that ID.
 func registerMCPSession(ctx context.Context, req mcp.Request) error {
 	extra := req.GetExtra()
@@ -28,12 +31,17 @@ func registerMCPSession(ctx context.Context, req mcp.Request) error {
 		return nil
 	}
 	p, _ := extra.TokenInfo.Extra[principalKey].(broker.Principal)
-	id := req.GetSession().ID()
+	header, _ := ctx.Value(mcpSessionHeaderKey{}).(http.Header)
+	if header == nil {
+		return nil
+	}
+	id := randomToken()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if err := store.RegisterMCP(ctx, p.Subject, id); err != nil {
 		return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "MCP session store unavailable"}
 	}
+	header.Set(mcpSessionHeader, id)
 	return nil
 }
 
@@ -60,6 +68,10 @@ func (h *HTTP) applyMCPSession(c *gin.Context, principal *broker.Principal) bool
 	}
 	if !found {
 		c.Status(http.StatusNotFound)
+		return false
+	}
+	if c.Request.Method == http.MethodDelete {
+		c.Status(http.StatusNoContent)
 		return false
 	}
 	// A dedicated namespace prevents custom headers from selecting a

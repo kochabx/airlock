@@ -164,6 +164,7 @@ type StdioBridge struct {
 
 	initMu     sync.Mutex
 	initDone   bool
+	modern     bool
 	initResult json.RawMessage
 	initError  json.RawMessage
 
@@ -196,7 +197,7 @@ func NewStdioBridge(stdin io.WriteCloser, stdout io.ReadCloser, stderr *StderrRi
 	return b
 }
 
-// Ready reports whether the MCP initialize handshake has completed.
+// Ready reports whether protocol discovery or initialization has completed.
 func (b *StdioBridge) Ready() bool { return b.ready.Load() && !b.closed.Load() }
 
 // Done returns a channel closed when the stdout stream terminates.
@@ -247,6 +248,19 @@ func (b *StdioBridge) readLoop() {
 				progressTok = extractProgressToken(msg.Params, false)
 			}
 			b.notifyMu.Lock()
+			if subscriptionID := mcpSubscriptionID(msg.Params); subscriptionID != "" {
+				for _, listener := range b.listeners {
+					if listener.subscriptionID == subscriptionID {
+						select {
+						case listener.ch <- rawCopy:
+						default:
+						}
+						break
+					}
+				}
+				b.notifyMu.Unlock()
+				continue
+			}
 			hasGet := false
 			for _, l := range b.listeners {
 				if l.standalone {
@@ -255,6 +269,9 @@ func (b *StdioBridge) readLoop() {
 				}
 			}
 			for _, l := range b.listeners {
+				if l.subscriptionID != "" {
+					continue
+				}
 				if isProgress {
 					if l.standalone {
 						continue
@@ -327,20 +344,17 @@ func (b *StdioBridge) writeLine(v any) error {
 }
 
 type bridgeListener struct {
-	standalone    bool
-	progressToken string
-	ch            chan []byte
+	standalone     bool
+	progressToken  string
+	subscriptionID string
+	ch             chan []byte
 }
 
-func (b *StdioBridge) addListener(standalone bool, progressToken ...string) (uint64, chan []byte) {
+func (b *StdioBridge) addStandaloneListener() (uint64, chan []byte) {
 	id := b.nextList.Add(1)
 	ch := make(chan []byte, 32)
-	var tok string
-	if len(progressToken) > 0 {
-		tok = progressToken[0]
-	}
 	b.notifyMu.Lock()
-	b.listeners[id] = bridgeListener{standalone: standalone, progressToken: tok, ch: ch}
+	b.listeners[id] = bridgeListener{standalone: true, ch: ch}
 	b.notifyMu.Unlock()
 	return id, ch
 }
@@ -376,6 +390,10 @@ func (b *StdioBridge) removeListener(id uint64) {
 }
 
 func (b *StdioBridge) roundTrip(ctx context.Context, method string, params json.RawMessage, onNotify func([]byte)) (rpcEnvelope, error) {
+	return b.exchange(ctx, method, params, nil, onNotify)
+}
+
+func (b *StdioBridge) exchange(ctx context.Context, method string, params, modernRequestID json.RawMessage, onNotify func([]byte)) (rpcEnvelope, error) {
 	idNum := b.nextID.Add(1)
 	idRaw, _ := json.Marshal(idNum)
 	key := canonicalIDKey(idRaw)
@@ -384,8 +402,46 @@ func (b *StdioBridge) roundTrip(ctx context.Context, method string, params json.
 	var lid uint64
 	var lch chan []byte
 	if onNotify != nil {
-		lid, lch = b.addListener(false, extractProgressToken(params, true))
+		originalProgressToken := mcpMetaValue(params, "progressToken")
+		token := extractProgressToken(params, true)
+		var subscriptionID string
+		if modernRequestID != nil && method == "subscriptions/listen" {
+			subscriptionID = key
+		}
+		if modernRequestID != nil && token != "" {
+			params = rewriteMCPMeta(params, "progressToken", idRaw)
+			token = key
+		}
+		lid = b.nextList.Add(1)
+		lch = make(chan []byte, 32)
+		b.notifyMu.Lock()
+		b.listeners[lid] = bridgeListener{ch: lch, progressToken: token, subscriptionID: subscriptionID}
+		b.notifyMu.Unlock()
 		defer b.removeListener(lid)
+		if modernRequestID != nil {
+			send := onNotify
+			onNotify = func(raw []byte) {
+				var notification rpcEnvelope
+				if json.Unmarshal(raw, &notification) != nil {
+					return
+				}
+				switch {
+				case subscriptionID != "":
+					notification.Params = rewriteMCPMeta(notification.Params, mcpSubscriptionKey, modernRequestID)
+				case token != "" && notification.Method == "notifications/progress":
+					var fields map[string]json.RawMessage
+					if json.Unmarshal(notification.Params, &fields) != nil {
+						return
+					}
+					fields["progressToken"] = originalProgressToken
+					notification.Params, _ = json.Marshal(fields)
+				default:
+					return
+				}
+				encoded, _ := json.Marshal(notification)
+				send(encoded)
+			}
+		}
 	}
 
 	b.pendMu.Lock()
@@ -413,8 +469,13 @@ func (b *StdioBridge) roundTrip(ctx context.Context, method string, params json.
 		select {
 		case <-ctx.Done():
 			b.pendMu.Lock()
+			_, pending := b.pending[key]
 			delete(b.pending, key)
 			b.pendMu.Unlock()
+			if modernRequestID != nil && pending {
+				cancellation, _ := json.Marshal(map[string]json.RawMessage{"requestId": idRaw})
+				_ = b.writeLine(rpcEnvelope{JSONRPC: "2.0", Method: "notifications/cancelled", Params: cancellation})
+			}
 			return rpcEnvelope{}, ctx.Err()
 		case note := <-lch:
 			if onNotify != nil {
@@ -435,6 +496,9 @@ func (b *StdioBridge) roundTrip(ctx context.Context, method string, params json.
 func (b *StdioBridge) ensureInitialized(ctx context.Context, params json.RawMessage) (json.RawMessage, json.RawMessage, error) {
 	b.initMu.Lock()
 	defer b.initMu.Unlock()
+	if b.modern {
+		return nil, nil, errors.New("container negotiated stateless MCP")
+	}
 	if b.initDone {
 		return b.initResult, b.initError, nil
 	}
@@ -472,6 +536,18 @@ func (b *StdioBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.inFlight.Add(1)
 	b.closeMu.RUnlock()
 	defer b.inFlight.Done()
+	if version := r.Header.Get("Mcp-Protocol-Version"); version >= modernMCPVersion {
+		b.serveModern(w, r, version)
+		return
+	}
+
+	b.initMu.Lock()
+	modern := b.modern
+	b.initMu.Unlock()
+	if modern {
+		http.Error(w, "container is using stateless MCP", http.StatusBadRequest)
+		return
+	}
 
 	switch r.Method {
 	case http.MethodDelete:
@@ -487,7 +563,7 @@ func (b *StdioBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 			return
 		}
-		lid, lch := b.addListener(true)
+		lid, lch := b.addStandaloneListener()
 		defer b.removeListener(lid)
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
@@ -521,20 +597,20 @@ func (b *StdioBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Notification (no ID).
+	// Notification (no ID). Hold the negotiation lock so a legacy
+	// notification cannot slip onto a newly established modern connection.
 	if len(req.ID) == 0 || string(req.ID) == "null" {
-		if req.Method == "notifications/initialized" {
-			b.initMu.Lock()
-			done := b.initDone
-			b.initMu.Unlock()
-			if done {
-				w.WriteHeader(http.StatusAccepted)
+		b.initMu.Lock()
+		defer b.initMu.Unlock()
+		if b.modern {
+			http.Error(w, "container is using stateless MCP", http.StatusBadRequest)
+			return
+		}
+		if req.Method != "notifications/initialized" || !b.initDone {
+			if err := b.writeLine(req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
 				return
 			}
-		}
-		if err := b.writeLine(req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
 		}
 		w.WriteHeader(http.StatusAccepted)
 		return
@@ -563,17 +639,13 @@ func (b *StdioBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !b.Ready() {
-		if _, rpcErr, err := b.ensureInitialized(r.Context(), nil); err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		} else if len(rpcErr) > 0 {
-			out.Error = rpcErr
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(out)
-			return
-		}
+	if _, rpcErr, err := b.ensureInitialized(r.Context(), nil); err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	} else if len(rpcErr) > 0 {
+		out.Error = rpcErr
+		writeBridgeResponse(w, out)
+		return
 	}
 
 	wantsSSE := strings.Contains(r.Header.Get("Accept"), "text/event-stream") && req.Method == "tools/call"

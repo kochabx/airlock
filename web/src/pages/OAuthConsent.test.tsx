@@ -37,7 +37,7 @@ describe("OAuthConsent", () => {
 						subject: "alice",
 						source: "local",
 						stage: "active",
-						roles: ["approver"],
+						staffRoles: ["approver"],
 					}),
 				);
 			}

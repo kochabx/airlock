@@ -34,7 +34,7 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 		if err != nil {
 			return nil, err
 		}
-		if err := controlplane.CheckReload(baseStatic, rawNext); err != nil {
+		if err := controlplane.CheckSync(baseStatic, rawNext); err != nil {
 			return nil, err
 		}
 		next = rawNext
@@ -45,7 +45,7 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 	var upRev, govRev string
 	if gw.store != nil && gw.store.Upstreams != nil {
 		var err error
-		if next, upRev, err = gw.applyUpstreamOverlay(ctx, next); err != nil {
+		if next, upRev, err = gw.applyUpstreamOverlay(ctx, next, false); err != nil {
 			return nil, err
 		}
 	}
@@ -56,14 +56,21 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 		}
 	}
 	var (
-		revision string
-		err      error
+		revision, rolesRev string
+		err                error
 	)
+	if next, rolesRev, err = gw.applyRoleOverlay(ctx, next); err != nil {
+		return nil, err
+	}
 	if len(next.Rules) > 0 {
 		if gw.ToolReviews == nil {
 			return nil, errors.New("adding exposure rules to a memory-store gateway requires a restart")
 		}
 		if revision, err = gw.expandFromStore(ctx, &next); err != nil {
+			return nil, err
+		}
+	} else if gw.ToolReviews != nil {
+		if revision, err = gw.ToolReviews.Revision(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -75,13 +82,18 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 	if err != nil {
 		return nil, err
 	}
-	rt, err := gw.build(ctx, applied, gw.plugins, gw.rt())
+	modules, err := gw.readCustomPolicyModules(ctx)
 	if err != nil {
 		return nil, err
 	}
+	rt, err := gw.build(ctx, applied, gw.plugins, gw.rt(), upRev)
+	if err != nil {
+		return nil, err
+	}
+	rt.policyModules = modules
 	staticCopy := rawNext
 	rt.config, rt.calls, rt.revision = &next, calls, revision
-	rt.upstreamsRev, rt.governanceRev, rt.staticCfg = upRev, govRev, &staticCopy
+	rt.upstreamsRev, rt.governanceRev, rt.rolesRev, rt.staticCfg = upRev, govRev, rolesRev, &staticCopy
 	if env := gw.protocolEnv.Load(); env != nil {
 		if rt.protocols, err = gw.buildProtocols(*env, next, gw.protocols.Load()); err != nil {
 			gw.discard(rt)

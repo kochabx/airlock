@@ -5,10 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"time"
 	"uuid"
 
@@ -66,7 +66,7 @@ func marshalDynamicUpstream(u controlplane.Upstream) ([]byte, error) {
 	return json.Marshal(env)
 }
 
-func (gw *Gateway) applyUpstreamOverlay(ctx context.Context, cfg controlplane.Config) (controlplane.Config, string, error) {
+func (gw *Gateway) applyUpstreamOverlay(ctx context.Context, cfg controlplane.Config, starting bool) (controlplane.Config, string, error) {
 	if gw.store == nil || gw.store.Upstreams == nil {
 		return cfg, "", nil
 	}
@@ -88,7 +88,7 @@ func (gw *Gateway) applyUpstreamOverlay(ctx context.Context, cfg controlplane.Co
 	out.Rules = slices.Clone(cfg.Rules)
 
 	for _, rec := range records {
-		if !rec.Enabled {
+		if !rec.Enabled && !starting {
 			continue
 		}
 		if _, exists := out.Upstreams[rec.Name]; exists {
@@ -98,6 +98,18 @@ func (gw *Gateway) applyUpstreamOverlay(ctx context.Context, cfg controlplane.Co
 		u, err := unmarshalDynamicUpstream(rec.Upstream)
 		if err != nil {
 			gw.logger.Warn("skipping invalid dynamic upstream record", "upstream", rec.Name, "error", err)
+			continue
+		}
+		if u.Transport == broker.TransportStdio && u.Container != nil && rec.ImageDigest == "" {
+			if starting {
+				// A committed write may have survived a restart before digest
+				// resolution. Let the worker finish it after startup.
+				rev = ""
+				continue
+			}
+			return cfg, "", fmt.Errorf("image resolution pending for upstream %q", rec.Name)
+		}
+		if !rec.Enabled {
 			continue
 		}
 		u.Source = "db"
@@ -110,7 +122,7 @@ func (gw *Gateway) applyUpstreamOverlay(ctx context.Context, cfg controlplane.Co
 
 		if len(rec.Rules) > 0 {
 			var rules []controlplane.Rule
-			if err := json.Unmarshal(rec.Rules, &rules); err != nil {
+			if err := json.Unmarshal(rec.Rules, &rules, json.RejectUnknownMembers(true)); err != nil {
 				gw.logger.Warn("skipping invalid dynamic upstream rules", "upstream", rec.Name, "error", err)
 				continue
 			}
@@ -202,7 +214,7 @@ func (gw *Gateway) GetDynamicUpstream(ctx context.Context, name string) (broker.
 	return rec, nil
 }
 
-// CreateDynamicUpstream validates, persists, and hot-reloads a new DB-managed upstream.
+// CreateDynamicUpstream validates and persists a new DB-managed upstream.
 func (gw *Gateway) CreateDynamicUpstream(
 	ctx context.Context,
 	name string,
@@ -227,11 +239,6 @@ func (gw *Gateway) CreateDynamicUpstream(
 	if len(secretKV) > 0 && !gw.store.Upstreams.HasEncryption() {
 		return broker.UpstreamRecord{}, broker.ErrUpstreamEncryptionRequired
 	}
-	if u.Transport == broker.TransportStdio && u.PinnedDigest == "" && u.Container != nil {
-		if meta, err := gw.runner.ResolveImage(ctx, u.Container.Image); err == nil && meta.Digest != "" {
-			u.PinnedDigest = meta.Digest
-		}
-	}
 	uJSON, err := marshalDynamicUpstream(u)
 	if err != nil {
 		return broker.UpstreamRecord{}, err
@@ -252,13 +259,11 @@ func (gw *Gateway) CreateDynamicUpstream(
 		return broker.UpstreamRecord{}, err
 	}
 	gw.auditUpstreamChange(ctx, actor, "upstream.create", name, fmt.Sprintf("transport=%s enabled=%v", u.Transport, enabled))
-	if err := gw.reloadAfterUpstreamChange(ctx); err != nil {
-		return broker.UpstreamRecord{}, err
-	}
+	gw.syncAfterUpstreamChange()
 	return created, nil
 }
 
-// UpdateDynamicUpstream validates, CAS-updates, and hot-reloads a DB-managed upstream.
+// UpdateDynamicUpstream validates and CAS-updates a DB-managed upstream.
 func (gw *Gateway) UpdateDynamicUpstream(
 	ctx context.Context,
 	name string,
@@ -301,18 +306,30 @@ func (gw *Gateway) UpdateDynamicUpstream(
 		Upstream:    uJSON,
 		Rules:       rJSON,
 	}
-	updated, err := gw.store.Upstreams.Update(ctx, rec, expectedVersion, secretAction, secretUpdates, secretDeletes, actor)
+	update := gw.store.Upstreams.UpdateImage
+	if rec.ImageDigest == "" && u.Transport == broker.TransportStdio && u.Container != nil {
+		current, err := gw.store.Upstreams.Get(ctx, name)
+		if err != nil {
+			return broker.UpstreamRecord{}, err
+		}
+		old, err := unmarshalDynamicUpstream(current.Upstream)
+		if err != nil {
+			return broker.UpstreamRecord{}, err
+		}
+		if old.Container != nil && old.Container.Image == u.Container.Image {
+			update = gw.store.Upstreams.Update
+		}
+	}
+	updated, err := update(ctx, rec, expectedVersion, secretAction, secretUpdates, secretDeletes, actor)
 	if err != nil {
 		return broker.UpstreamRecord{}, err
 	}
 	gw.auditUpstreamChange(ctx, actor, "upstream.update", name, fmt.Sprintf("version=%d enabled=%v", updated.Version, enabled))
-	if err := gw.reloadAfterUpstreamChange(ctx); err != nil {
-		return broker.UpstreamRecord{}, err
-	}
+	gw.syncAfterUpstreamChange()
 	return updated, nil
 }
 
-// DeleteDynamicUpstream deletes a DB-managed upstream and reloads the runtime.
+// DeleteDynamicUpstream deletes a DB-managed upstream.
 func (gw *Gateway) DeleteDynamicUpstream(ctx context.Context, name, actor string) error {
 	if err := gw.ensureUpstreamsStore(); err != nil {
 		return err
@@ -324,7 +341,8 @@ func (gw *Gateway) DeleteDynamicUpstream(ctx context.Context, name, actor string
 		return err
 	}
 	gw.auditUpstreamChange(ctx, actor, "upstream.delete", name, "")
-	return gw.reloadAfterUpstreamChange(ctx)
+	gw.syncAfterUpstreamChange()
+	return nil
 }
 
 // ProbeUpstream probes a live upstream (YAML or DB) and returns health, latency, and discovered tools.
@@ -385,8 +403,7 @@ func (gw *Gateway) ProbeUpstream(ctx context.Context, name string) (broker.Upstr
 	}, nil
 }
 
-// UpgradeUpstream pulls the latest image (or newImage) for a containerized stdio upstream,
-// pins its new digest, reloads the runtime, and schedules async image garbage collection.
+// UpgradeUpstream records the desired image and schedules digest resolution.
 func (gw *Gateway) UpgradeUpstream(ctx context.Context, name, newImage, actor string) (broker.UpstreamRecord, error) {
 	if err := gw.ensureUpstreamsStore(); err != nil {
 		return broker.UpstreamRecord{}, err
@@ -411,34 +428,71 @@ func (gw *Gateway) UpgradeUpstream(ctx context.Context, name, newImage, actor st
 	if newImage != "" {
 		u.Container.Image = newImage
 	}
-	meta, err := gw.runner.ResolveImage(ctx, u.Container.Image)
-	if err != nil {
-		return broker.UpstreamRecord{}, fmt.Errorf("resolve image %q: %w", u.Container.Image, err)
-	}
-	digest := meta.Digest
-	var updated broker.UpstreamRecord
-	if newImage != "" {
-		var rules []controlplane.Rule
-		_ = json.Unmarshal(rec.Rules, &rules)
-		u.PinnedDigest = digest
-		updated, err = gw.UpdateDynamicUpstream(ctx, name, rec.Version, rec.Enabled, u, rules, broker.SecretKeep, nil, nil, actor)
-	} else {
-		updated, err = gw.store.Upstreams.UpgradeDigest(ctx, name, digest, actor)
-		if err == nil {
-			gw.auditUpstreamChange(ctx, actor, "upstream.upgrade", name, "digest="+digest)
-			err = gw.reloadAfterUpstreamChange(ctx)
+	var rules []controlplane.Rule
+	if len(rec.Rules) > 0 {
+		if err := json.Unmarshal(rec.Rules, &rules, json.RejectUnknownMembers(true)); err != nil {
+			return broker.UpstreamRecord{}, err
 		}
 	}
+	if err := controlplane.ValidateDynamicUpstream(gw.cfg, name, &u, rules); err != nil {
+		return broker.UpstreamRecord{}, fmt.Errorf("%w: %v", broker.ErrUpstreamInvalid, err)
+	}
+	raw, err := marshalDynamicUpstream(u)
 	if err != nil {
 		return broker.UpstreamRecord{}, err
 	}
+	rec.Upstream = raw
+	rec.ImageDigest = ""
+	updated, err := gw.store.Upstreams.UpdateImage(ctx, rec, rec.Version, broker.SecretKeep, nil, nil, actor)
+	if err != nil {
+		return broker.UpstreamRecord{}, err
+	}
+	gw.auditUpstreamChange(ctx, actor, "upstream.upgrade", name, "image="+u.Container.Image)
+	gw.syncAfterUpstreamChange()
 	return updated, nil
 }
 
-func (gw *Gateway) reconcileRunner(ctx context.Context, cfg controlplane.Config, pluginBackends map[string]plugin.Loaded) error {
-	if gw.runner == nil {
+func (gw *Gateway) resolveUpstreamImages(ctx context.Context) error {
+	if gw.runner == nil || gw.store.Upstreams == nil {
 		return nil
 	}
+	records, err := gw.store.Upstreams.List(ctx)
+	if err != nil {
+		return err
+	}
+	for _, rec := range records {
+		if rec.ImageDigest != "" || gw.isStaticUpstream(rec.Name) {
+			continue
+		}
+		u, err := unmarshalDynamicUpstream(rec.Upstream)
+		if err != nil {
+			return err
+		}
+		if u.Transport != broker.TransportStdio || u.Container == nil {
+			continue
+		}
+		meta, err := gw.runner.ResolveImage(ctx, u.Container.Image)
+		if err != nil {
+			return fmt.Errorf("resolve image for upstream %q: %w", rec.Name, err)
+		}
+		if meta.Digest == "" {
+			return fmt.Errorf("runner returned no image digest for upstream %q", rec.Name)
+		}
+		err = gw.store.Upstreams.ResolveDigest(ctx, rec, meta.Digest)
+		switch {
+		case errors.Is(err, broker.ErrUpstreamConflict), errors.Is(err, broker.ErrUpstreamNotFound):
+			// An edit or a different replica superseded this resolution.
+			continue
+		case err != nil:
+			return err
+		default:
+			gw.notifyPending(broker.PendingUpstreams)
+		}
+	}
+	return nil
+}
+
+func (gw *Gateway) runnerWorkloads(ctx context.Context, cfg controlplane.Config, pluginBackends map[string]plugin.Loaded) ([]broker.RunnerWorkload, error) {
 	var workloads []broker.RunnerWorkload
 	for _, name := range slices.Sorted(maps.Keys(cfg.Upstreams)) {
 		u := cfg.Upstreams[name]
@@ -453,7 +507,7 @@ func (gw *Gateway) reconcileRunner(ctx context.Context, cfg controlplane.Config,
 		if u.Source == "db" && gw.store != nil && gw.store.Upstreams != nil {
 			kv, err := gw.store.Upstreams.ResolveSecretMap(ctx, name)
 			if err != nil {
-				return fmt.Errorf("upstream %q secrets: %w", name, err)
+				return nil, fmt.Errorf("upstream %q secrets: %w", name, err)
 			}
 			maps.Copy(env, kv)
 		}
@@ -461,7 +515,7 @@ func (gw *Gateway) reconcileRunner(ctx context.Context, cfg controlplane.Config,
 			for envName, ref := range u.Container.SecretEnv {
 				lease, err := gw.Secrets.Lease(ctx, gw.Principal, ref)
 				if err != nil {
-					return fmt.Errorf("upstream %q secret %s: %w", name, envName, err)
+					return nil, fmt.Errorf("upstream %q secret %s: %w", name, envName, err)
 				}
 				val := lease.Values["value"]
 				if val == "" {
@@ -487,8 +541,7 @@ func (gw *Gateway) reconcileRunner(ctx context.Context, cfg controlplane.Config,
 		w.SpecHash = hashWorkloadSpec(w)
 		workloads = append(workloads, w)
 	}
-	rev, _ := strconv.ParseInt(gw.currentUpstreamsRev(), 10, 64)
-	return gw.runner.Reconcile(ctx, rev, workloads)
+	return workloads, nil
 }
 
 func hashWorkloadSpec(w broker.RunnerWorkload) string {
@@ -512,7 +565,7 @@ func (gw *Gateway) ListUpstreamHistory(ctx context.Context, name string) ([]brok
 	return gw.store.Upstreams.ListHistory(ctx, name)
 }
 
-// RollbackUpstream rolls back a DB-managed upstream to a historical version and reloads.
+// RollbackUpstream rolls back a DB-managed upstream to a historical version.
 func (gw *Gateway) RollbackUpstream(ctx context.Context, name string, targetVersion int64, actor string) (broker.UpstreamRecord, error) {
 	if err := gw.ensureUpstreamsStore(); err != nil {
 		return broker.UpstreamRecord{}, err
@@ -525,19 +578,12 @@ func (gw *Gateway) RollbackUpstream(ctx context.Context, name string, targetVers
 		return broker.UpstreamRecord{}, err
 	}
 	gw.auditUpstreamChange(ctx, actor, "upstream.rollback", name, fmt.Sprintf("target=%d version=%d", targetVersion, rec.Version))
-	if err := gw.reloadAfterUpstreamChange(ctx); err != nil {
-		return broker.UpstreamRecord{}, err
-	}
+	gw.syncAfterUpstreamChange()
 	return rec, nil
 }
 
-func (gw *Gateway) reloadAfterUpstreamChange(ctx context.Context) error {
-	gw.notifyPending(broker.PendingUpstreams)
-	if _, err := gw.Plane.Reload(ctx); err != nil {
-		gw.logger.Warn("reload after dynamic upstream change failed", "error", err)
-		return err
-	}
-	return nil
+func (gw *Gateway) syncAfterUpstreamChange() {
+	gw.requestSync("upstreams", broker.PendingUpstreams)
 }
 
 func (gw *Gateway) auditUpstreamChange(ctx context.Context, actor, action, name, detail string) {

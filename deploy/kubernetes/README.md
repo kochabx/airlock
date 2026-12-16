@@ -12,19 +12,36 @@
 
 默认使用 `ghcr.io/kochabx/airlock`。镜像 tag 留空时，脚本用 curl 和 jq 查询公开包的 `latest`，并把解析出的 digest 固定到本次部署。也可以直接填写已发布的 tag。
 
-如需卸载，执行：
-
-```bash
-./deploy/kubernetes/install.sh uninstall
-```
-
-卸载会移除 Airlock、Runner、MCP Server、MCP Gateway 和 Envoy Gateway。命名空间、CRD、内置 PostgreSQL PVC 和密码、运行时 Secret、Runner token 及 `$CERT_DIR` 都会保留，以便重装或由运维单独清理。
-
 目标 context 默认使用当前 kubeconfig context，直接回车即可。如需手动输入，填 `kubectl config get-contexts` 的 `NAME` 列。
 
 先准备 Grafana Viewer 服务账户令牌、镜像。安装会创建 `airlock` 命名空间。Airlock 的 ClusterIP Service 提供 Agent 端口 8080 和控制台端口 8081，控制台仍需登录。此部署不为 Airlock Pod 创建 NetworkPolicy。MCP 后端仍只允许 Gateway 访问，Airlock 通过 mTLS 访问 Gateway。私有镜像需要在 `airlock` 命名空间预先创建镜像拉取 Secret（见下文）。选 `external` 时，准备启用 TLS 的 PostgreSQL、Redis 与签发 CA。一键安装的存储默认值为 `builtin`，集群需有默认 StorageClass。脚本在重跑时沿用证书和已有的加密密钥。备份 `/etc/airlock/certs/` 和运行时 Secret 中的加密密钥。
 
 安装通过后按 [初始化和验收](#5-初始化和验收) 操作。已有自定义 Ingress、OIDC 或其他 Helm 参数的环境，按下文分步执行并沿用站点参数。
+
+## 升级
+
+```bash
+./deploy/kubernetes/install.sh upgrade               # 全部组件
+./deploy/kubernetes/install.sh upgrade airlock       # Airlock 与已启用的 Runner
+./deploy/kubernetes/install.sh upgrade k8s-mcp       # 仅 Kubernetes MCP
+./deploy/kubernetes/install.sh upgrade grafana-mcp   # 仅 Grafana MCP
+./deploy/kubernetes/install.sh upgrade mcp-gateway   # 仅 MCP Gateway
+./deploy/kubernetes/install.sh upgrade mcp           # Gateway 与两个 MCP Server
+```
+
+升级要求目标 Helm release 已安装，并沿用已有 Helm values、运行时 Secret 和证书。Airlock 默认沿用当前镜像仓库，按提示输入新 tag。使用公开仓库时可留空，脚本会解析并固定 `latest` 的 digest。
+
+脚本默认使用 Kubernetes MCP Chart `0.1.3`、Grafana MCP Chart `0.41.0` 和 Envoy Gateway `v1.10.0`。可在命令前分别设置 `K8S_CHART_VERSION`、`GRAFANA_CHART_VERSION` 和 `ENVOY_GATEWAY_VERSION` 指定目标版本。Kubernetes MCP 镜像沿用现有值，升级镜像时加上 `K8S_IMAGE_VERSION`。
+
+## 卸载
+
+```bash
+./deploy/kubernetes/install.sh uninstall
+```
+
+确认后会卸载 Helm release，并删除 `airlock`、`mcp-system`、`mcp-gateway`、`envoy-gateway-system` 四个命名空间及其中所有资源，包括内置 PostgreSQL 的 PVC、Redis 和运行时 Secret。底层 PV 的回收由存储的回收策略决定，使用 `Retain` 时需在存储端清理。外部 PostgreSQL、Redis 和共享 CRD 保留。
+
+本地会删除 `CERT_DIR`（默认 `/etc/airlock/certs`）中的部署证书、信任包和私钥，包括已导出的客户端证书。安装时指定过 `CERT_DIR`，卸载也请传入相同路径。
 
 ## 1. 确认目标和参数
 
@@ -100,7 +117,13 @@ Chart 自动配置连接地址和生成密码。证书在下一步签发。配�
 保持第一节的 Bash 会话。按提示输入 Grafana Viewer 服务账户令牌。命令安装 Envoy Gateway、签发 mTLS 证书、部署两个 MCP Server，并等待两条路由就绪。前置条件和实际握手测试见 [MCP 部署指南](mcp/README.md)。
 
 ```bash
-deploy/kubernetes/install.sh mcp-install
+# 在子 Shell 中调用部署脚本的 MCP 安装函数，保留当前会话的变量。
+(
+  source deploy/kubernetes/install.sh
+  require_tools kubectl helm openssl envsubst
+  select_context "$EXPECTED_CONTEXT"
+  install_mcp
+)
 if [[ "$AIRLOCK_DATA" == builtin ]]; then
   deploy/kubernetes/pki/certs.sh data
 fi

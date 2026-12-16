@@ -91,8 +91,6 @@ config:
           - events_list
         access: read
         scope: namespace
-        roles:
-          - readonly
         paramLocks:
           namespace: orders
         timeoutSeconds: 20
@@ -103,8 +101,6 @@ config:
           - list_datasources
         access: read
         scope: upstream
-        roles:
-          - readonly
         timeoutSeconds: 20
         retries: 1
         maxBytes: 262144
@@ -113,8 +109,6 @@ config:
           - query_prometheus
         access: read
         scope: upstream
-        roles:
-          - readonly
         canonical:
           kind: promql
           arg: expr

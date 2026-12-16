@@ -2,6 +2,8 @@ package app
 
 import (
 	"cmp"
+	"context"
+	"maps"
 	"slices"
 	"strings"
 
@@ -76,16 +78,23 @@ func unique(values []string) []string {
 	return slices.Compact(out)
 }
 
-// userOptions are the choices the console's user editor offers: the
-// built-in roles and every role, environment and scope value the
-// configuration mentions (exports, routes, assets, paramLocks, OIDC groups).
-func (gw *Gateway) userOptions() ingress.UserOptions {
-	roles := slices.Clone(broker.StaffRoles)
-	envs := append([]string{gw.cfg.Environment}, gw.rt().calls.assetEnvs...)
+// userOptions combines the role directory with scopes from the serving catalog.
+func (gw *Gateway) userOptions(ctx context.Context) (ingress.UserOptions, error) {
+	rt := gw.rt()
+	roles := slices.AppendSeq([]string{}, maps.Keys(gw.currentStaticCfg().Roles))
+	if gw.store != nil && gw.store.Roles != nil {
+		dynamic, err := gw.store.Roles.List(ctx)
+		if err != nil {
+			return ingress.UserOptions{}, err
+		}
+		for _, role := range dynamic {
+			roles = append(roles, role.Name)
+		}
+	}
+	envs := append([]string{gw.cfg.Environment}, rt.calls.assetEnvs...)
 	scopes := map[string][]string{}
 	roleScopes := map[string][]string{}
-	for _, b := range gw.rt().catalog.All(broker.KindTool) {
-		roles = append(roles, b.Roles...)
+	for _, b := range rt.catalog.All(broker.KindTool) {
 		if r := b.Route; r != nil {
 			for _, target := range r.Targets {
 				envs = append(envs, target.Environment)
@@ -99,18 +108,13 @@ func (gw *Gateway) userOptions() ingress.UserOptions {
 			if val, ok := b.ParamLocks[arg].(string); ok {
 				scopes[b.Scope] = append(scopes[b.Scope], val)
 			}
-			if len(b.Roles) == 0 {
-				roleScopes["*"] = append(roleScopes["*"], b.Scope)
-			} else {
-				for _, r := range b.Roles {
-					roleScopes[r] = append(roleScopes[r], b.Scope)
-				}
+			for _, r := range b.Roles {
+				roleScopes[r] = append(roleScopes[r], b.Scope)
 			}
 		}
 	}
 	if o := gw.cfg.OIDC; o != nil {
 		for _, g := range o.Groups {
-			roles = append(roles, g.Roles...)
 			envs = append(envs, g.Environments...)
 			for key, vals := range g.Scopes {
 				scopes[key] = append(scopes[key], vals...)
@@ -135,5 +139,5 @@ func (gw *Gateway) userOptions() ingress.UserOptions {
 		Environments: unique(envs),
 		Scopes:       cleanScopes,
 		RoleScopes:   cleanRoleScopes,
-	}
+	}, nil
 }

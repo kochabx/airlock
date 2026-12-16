@@ -25,6 +25,7 @@ type UserOptions struct {
 
 // UserRequest creates (with username) or updates a user.
 type UserRequest struct {
+	StaffRoles   []string            `json:"staffRoles" binding:"max=4,dive,required,max=16"`
 	Username     string              `json:"username" binding:"max=128"`
 	Kind         broker.AccountKind  `json:"kind" binding:"omitempty,oneof=user service"`
 	Roles        []string            `json:"roles" binding:"max=64,dive,required,max=128"`
@@ -36,7 +37,7 @@ type UserRequest struct {
 }
 
 func (r UserRequest) profile() broker.AccountProfile {
-	return broker.AccountProfile{Roles: r.Roles, Tenant: r.Tenant, Environments: r.Environments,
+	return broker.AccountProfile{StaffRoles: r.StaffRoles, Roles: r.Roles, Tenant: r.Tenant, Environments: r.Environments,
 		Scopes: r.Scopes, LarkOpenID: r.LarkOpenID}
 }
 
@@ -113,7 +114,7 @@ func (h *HTTP) accountAudit(c *gin.Context, action, target string) bool {
 		Tool: action, Decision: string(broker.DecisionAllow), Reason: target, Result: "account_intent",
 	}
 	if err := h.writeAudit(c.Request.Context(), event); err != nil {
-		problem(c, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
+		problemAuditUnavailable(c)
 		return false
 	}
 	return true
@@ -122,16 +123,16 @@ func (h *HTTP) accountAudit(c *gin.Context, action, target string) bool {
 func (h *HTTP) accountProblem(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, broker.ErrAccountNotFound):
-		problem(c, http.StatusNotFound, "not_found", "not found")
+		problem(c, http.StatusNotFound, codeNotFound, "not found")
 	case errors.Is(err, broker.ErrAccountExists):
-		problem(c, http.StatusConflict, "conflict", "a user with this name exists")
+		problem(c, http.StatusConflict, codeConflict, "a user with this name exists")
 	case errors.Is(err, broker.ErrAccountValueInUse), errors.Is(err, broker.ErrLastAdmin):
-		problem(c, http.StatusConflict, "conflict", err.Error())
+		problem(c, http.StatusConflict, codeConflict, err.Error())
 	case errors.Is(err, broker.ErrAccountInvalid):
-		problem(c, http.StatusBadRequest, "invalid_request", err.Error())
+		problem(c, http.StatusBadRequest, codeInvalidRequest, err.Error())
 	default:
 		h.logger().Error("account operation failed", "error", err)
-		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+		problemInternal(c)
 	}
 }
 
@@ -168,7 +169,7 @@ func (h *HTTP) issueToken(c *gin.Context) {
 func (h *HTTP) issueServiceToken(c *gin.Context) {
 	var uri UserURI
 	if err := c.ShouldBindUri(&uri); err != nil {
-		problem(c, http.StatusBadRequest, "invalid_request", "invalid account name")
+		problem(c, http.StatusBadRequest, codeInvalidRequest, "invalid account name")
 		return
 	}
 	u, err := h.Directory.Get(c.Request.Context(), uri.Name)
@@ -186,7 +187,7 @@ func (h *HTTP) issueServiceToken(c *gin.Context) {
 func (h *HTTP) issueAccountToken(c *gin.Context, owner string) {
 	var body TokenCreateRequest
 	if err := c.ShouldBindWith(&body, strictJSON{}); err != nil {
-		problem(c, http.StatusBadRequest, "invalid_request", "request body does not match the token contract")
+		problem(c, http.StatusBadRequest, codeInvalidRequest, "request body does not match the token contract")
 		return
 	}
 	if !h.accountAudit(c, "token_issue", owner+"/"+body.Name) {
@@ -205,7 +206,7 @@ func (h *HTTP) revokeToken(everyone bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var uri TokenURI
 		if err := c.ShouldBindUri(&uri); err != nil {
-			problem(c, http.StatusNotFound, "not_found", "token not found")
+			problem(c, http.StatusNotFound, codeNotFound, "token not found")
 			return
 		}
 		owner := actor(c).Subject
@@ -228,7 +229,7 @@ func (h *HTTP) deleteToken(everyone bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var uri TokenURI
 		if err := c.ShouldBindUri(&uri); err != nil {
-			problem(c, http.StatusNotFound, "not_found", "token not found")
+			problem(c, http.StatusNotFound, codeNotFound, "token not found")
 			return
 		}
 		owner := actor(c).Subject
@@ -249,7 +250,7 @@ func (h *HTTP) deleteToken(everyone bool) gin.HandlerFunc {
 func (h *HTTP) deleteUser(c *gin.Context) {
 	var uri UserURI
 	if err := c.ShouldBindUri(&uri); err != nil {
-		problem(c, http.StatusNotFound, "not_found", "account not found")
+		problem(c, http.StatusNotFound, codeNotFound, "account not found")
 		return
 	}
 	if actor(c).Subject == uri.Name {
@@ -278,7 +279,12 @@ func (h *HTTP) listUsers(c *gin.Context) {
 func (h *HTTP) userOptions(c *gin.Context) {
 	opts := UserOptions{Roles: []string{}, StaffRoles: broker.StaffRoles, Environments: []string{}, Scopes: map[string][]string{}, RoleScopes: map[string][]string{}}
 	if h.UserOptions != nil {
-		opts = h.UserOptions()
+		var err error
+		opts, err = h.UserOptions(c.Request.Context())
+		if err != nil {
+			h.accountProblem(c, err)
+			return
+		}
 	}
 	writeJSON(c, http.StatusOK, opts)
 }
@@ -286,7 +292,7 @@ func (h *HTTP) userOptions(c *gin.Context) {
 func bindUser(c *gin.Context) (UserRequest, bool) {
 	var body UserRequest
 	if err := c.ShouldBindWith(&body, strictJSON{}); err != nil {
-		problem(c, http.StatusBadRequest, "invalid_request", "request body does not match the user contract")
+		problem(c, http.StatusBadRequest, codeInvalidRequest, "request body does not match the user contract")
 		return body, false
 	}
 	return body, true
@@ -300,7 +306,7 @@ func (h *HTTP) createUser(c *gin.Context) {
 		return
 	}
 	if !broker.ValidUsername(body.Username) {
-		problem(c, http.StatusBadRequest, "invalid_request", "username: letters, digits and . _ @ - (up to 128)")
+		problem(c, http.StatusBadRequest, codeInvalidRequest, "username: letters, digits and . _ @ - (up to 128)")
 		return
 	}
 	if !h.accountAudit(c, "user_create", body.Username) {
@@ -329,7 +335,7 @@ func (h *HTTP) createUser(c *gin.Context) {
 func (h *HTTP) updateUser(c *gin.Context) {
 	var uri UserURI
 	if err := c.ShouldBindUri(&uri); err != nil {
-		problem(c, http.StatusNotFound, "not_found", "user not found")
+		problem(c, http.StatusNotFound, codeNotFound, "user not found")
 		return
 	}
 	body, ok := bindUser(c)
@@ -337,7 +343,7 @@ func (h *HTTP) updateUser(c *gin.Context) {
 		return
 	}
 	if body.Username != "" && body.Username != uri.Name {
-		problem(c, http.StatusBadRequest, "invalid_request", "users cannot be renamed")
+		problem(c, http.StatusBadRequest, codeInvalidRequest, "users cannot be renamed")
 		return
 	}
 	isSelf := uri.Name == actor(c).Subject
@@ -355,10 +361,11 @@ func (h *HTTP) updateUser(c *gin.Context) {
 		}
 	}
 	if isSelf && (body.Disabled ||
+		!sameSet(existing.StaffRoles, body.StaffRoles, false) ||
 		!sameSet(existing.Roles, body.Roles, false) ||
 		!sameSet(existing.Environments, body.Environments, true) ||
 		!sameScopeMap(existing.Scopes, body.Scopes)) {
-		problem(c, http.StatusConflict, "conflict", "you cannot modify your own roles, scope, or disabled state")
+		problem(c, http.StatusConflict, codeConflict, "you cannot modify your own roles, scope, or disabled state")
 		return
 	}
 	if !h.accountAudit(c, "user_update", uri.Name) {
@@ -406,12 +413,12 @@ func (h *HTTP) resetTOTP(c *gin.Context) {
 func (h *HTTP) confirmReset(c *gin.Context, action string) (string, bool) {
 	var uri UserURI
 	if err := c.ShouldBindUri(&uri); err != nil {
-		problem(c, http.StatusNotFound, "not_found", "user not found")
+		problem(c, http.StatusNotFound, codeNotFound, "user not found")
 		return "", false
 	}
 	self := actor(c)
 	if uri.Name == self.Subject {
-		problem(c, http.StatusConflict, "conflict",
+		problem(c, http.StatusConflict, codeConflict,
 			"you cannot reset your own account: change your password in your account settings, or recover a lost TOTP with the airlock CLI")
 		return "", false
 	}
@@ -430,7 +437,7 @@ func (h *HTTP) confirmReset(c *gin.Context, action string) (string, bool) {
 	if err != nil {
 		event := broker.AuditEvent{
 			Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: self.Subject, Agent: broker.AgentConsole,
-			Tool: action, Decision: string(broker.DecisionDeny), Reason: uri.Name, Result: "totp_rejected",
+			Tool: action, Decision: string(broker.DecisionDeny), Reason: uri.Name, Result: auditTOTPRejected,
 		}
 		_ = h.writeAudit(c.Request.Context(), event)
 		problemTOTPInvalid(c, http.StatusForbidden)

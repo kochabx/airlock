@@ -1,7 +1,7 @@
 package controlplane
 
 // A2A configures the modular Agent-to-Agent protocol security gateway
-// (/.well-known/agent.json and /a2a).
+// (/.well-known/agent-card.json and /a2a).
 type A2A struct {
 	MaxHops         int                 `json:"maxHops" validate:"min=0,max=32"`
 	CardPollSeconds int                 `json:"cardPollSeconds" validate:"min=0,max=3600"`
@@ -13,7 +13,6 @@ type A2AAgent struct {
 	Endpoint       string   `json:"endpoint" validate:"required,url"`
 	SecretRef      string   `json:"secretRef"`
 	TLS            *TLS     `json:"tls"`
-	Roles          []string `json:"roles"`
 	Tenants        []string `json:"tenants"`
 	Access         string   `json:"access" validate:"omitempty,oneof=read write destructive"`
 	Approval       bool     `json:"approval"`
@@ -48,7 +47,6 @@ type LLMProvider struct {
 // provider targets.
 type LLMRoute struct {
 	Targets []LLMTarget `json:"targets" validate:"min=1,dive"`
-	Roles   []string    `json:"roles"`
 	Tenants []string    `json:"tenants"`
 }
 

@@ -45,7 +45,7 @@ func TestProductionProfileBoundaries(t *testing.T) {
 				t.Fatal("profile must use authenticated TLS Redis")
 			}
 			for _, tool := range cfg.Tools {
-				if tool.Access != "read" || len(tool.Roles) == 0 {
+				if tool.Access != "read" || !cfg.Roles["readonly"].Enabled {
 					t.Fatalf("explicit tool %s must be an authorized read tool", tool.Name)
 				}
 				if tool.Upstream == "k8s" && tool.Scope != "namespace" {
@@ -53,7 +53,7 @@ func TestProductionProfileBoundaries(t *testing.T) {
 				}
 			}
 			for _, rule := range cfg.Rules {
-				if rule.Access != "read" || len(rule.Roles) == 0 {
+				if rule.Access != "read" || !cfg.Roles["readonly"].Enabled {
 					t.Fatal("baseline must only expose explicitly authorized read tools")
 				}
 				for _, match := range rule.Match {
@@ -428,7 +428,7 @@ func TestProductionSharedReadLimits(t *testing.T) {
 			concurrency = 4
 		}
 		if rule.Timeout != 20 || rule.Retries != 1 || rule.MaxBytes != 262144 || rule.MaxLines != 0 || rule.CacheSeconds != 5 ||
-			rule.Access != "read" || !slices.Equal(rule.Roles, []string{"readonly"}) ||
+			rule.Access != "read" || !cfg.Roles["readonly"].Enabled ||
 			rule.Scope != want || rule.Concurrency != concurrency || rule.Rate != 0 {
 			t.Errorf("unexpected %s rule: %+v", rule.Upstream, rule)
 		}

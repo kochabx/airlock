@@ -1,6 +1,14 @@
 stdio:
   principal: orders-observer
   agent: orders-local-agent
+  roles: [fixture]
+roles:
+  fixture:
+    enabled: true
+    permissions:
+      - {kind: tool, match: ["*"]}
+      - {kind: prompt, match: ["*"]}
+      - {kind: resource, match: ["*"]}
 environment: production
 upstreamsFile: upstreams.yaml
 exportsFile: exports.yaml

@@ -10,7 +10,7 @@ import {
 	Tooltip,
 	useShake,
 } from "../../components/ui.tsx";
-import { post } from "../../lib/api.ts";
+import { API, post } from "../../lib/api.ts";
 import { dryRunClass } from "../../lib/diff.ts";
 import { fmtClock, fmtTime, label, shortID } from "../../lib/format.ts";
 import { useBusy, useNow } from "../../lib/hooks.ts";
@@ -133,7 +133,7 @@ export function PlanDrawer({
 	const act = (action: "approve" | "reject" | "break-glass" | "resolve") =>
 		run(() =>
 			guard(async () => {
-				const base = "/approvals/" + encodeURIComponent(plan.id);
+				const base = API.approvals + "/" + encodeURIComponent(plan.id);
 				if (action === "resolve") {
 					await post(base + "/resolve", {
 						state: resolveState,

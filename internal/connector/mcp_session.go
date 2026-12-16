@@ -264,7 +264,12 @@ func (s *MCP) Health(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	err = session.Ping(ctx, nil)
+	if session.InitializeResult().ProtocolVersion >= "2026-07-28" {
+		// Modern MCP uses discovery as its request/response health probe.
+		_, err = session.Discover(ctx, nil)
+	} else {
+		err = session.Ping(ctx, nil)
+	}
 	if err != nil && s.broken(err) {
 		s.invalidate(session, err)
 	}

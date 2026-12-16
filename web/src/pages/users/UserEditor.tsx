@@ -47,33 +47,27 @@ export function UserEditor({
 	const [tenant, setTenant] = useState(user?.tenant ?? "");
 	const [lark, setLark] = useState(user?.larkOpenId ?? "");
 	const [disabled, setDisabled] = useState(Boolean(user?.disabled));
-	const [roles, setRoles] = useState(initial("roles"));
+	const [staffRoles, setStaffRoles] = useState<string[]>(user?.staffRoles ?? []);
+ const [roles, setRoles] = useState(initial("roles"));
 	const [environments, setEnvironments] = useState(initial("environments"));
 	const [scopeRows, setScopeRows] = useState(initialScopeRows);
 	const available = (field: "roles" | "environments", picked: string[]) => [
 		...new Set([...(options[field] ?? []), ...picked]),
 	];
-	// Split built-in staff roles from policy-defined tool roles; service accounts hold tool roles only.
-	const staffSet = new Set(
-		options.staffRoles ?? [...coreStaffRoles, "break-glass"],
-	);
-	const toolChoices = available("roles", roles).filter((r) => !staffSet.has(r));
-	const selectedStaff = roles.filter((r) => staffSet.has(r));
-	const selectedTool = roles.filter((r) => !staffSet.has(r));
+	const toolChoices = available("roles", roles);
 	const noRoles = service && toolChoices.length === 0;
-	const hasApprover = roles.includes("approver");
+	const hasApprover = staffRoles.includes("approver");
 	const permsLocked = oidc || self;
 	const relevantScopeKeys = [
 		...new Set([
-			...(options.roleScopes?.["*"] ?? []),
-			...selectedTool.flatMap((r) => options.roleScopes?.[r] ?? []),
+			...roles.flatMap((r) => options.roleScopes?.[r] ?? []),
 			...scopeRows.map((r) => r.key.trim()).filter(Boolean),
 		]),
 	].sort();
 	const envChoices = available("environments", environments);
 	const showScope =
 		service ||
-		selectedTool.length > 0 ||
+		roles.length > 0 ||
 		environments.length > 0 ||
 		scopeRows.length > 0;
 	const showEnvironments =
@@ -101,7 +95,7 @@ export function UserEditor({
 
 	const toggleStaff = (role: string, checked: boolean) => {
 		if (permsLocked) return;
-		setRoles((prev) => {
+		setStaffRoles((prev) => {
 			const next = checked
 				? [...new Set([...prev, role])]
 				: prev.filter((r) => r !== role);
@@ -116,7 +110,7 @@ export function UserEditor({
 			guard(async () => {
 				if (!user && !username.trim()) throw new Error("请输入用户名");
 				if (service && !roles.length)
-					throw new Error("服务账户至少选择一个工具角色");
+					throw new Error("服务账户至少选择一个业务能力角色");
 				const cleanScopes: Record<string, string[]> = {};
 				for (const row of scopeRows) {
 					const key = row.key.trim();
@@ -140,6 +134,7 @@ export function UserEditor({
 					tenant: tenant.trim(),
 					larkOpenId: lark.trim(),
 					disabled,
+     staffRoles: service ? [] : staffRoles,
 					roles,
 					environments,
 					scopes: cleanScopes,
@@ -229,8 +224,8 @@ export function UserEditor({
 				</div>
 				{!service && (
 					<div className="field choice-field">
-						系统角色
-						<fieldset className="choices" aria-label="系统角色">
+						平台管理角色
+						<fieldset className="choices" aria-label="平台管理角色">
 							{coreStaffRoles.map((r) => {
 								const meta = staffRoleMeta[r];
 								return (
@@ -246,7 +241,7 @@ export function UserEditor({
 										<label className="choice">
 											<input
 												type="checkbox"
-												checked={roles.includes(r)}
+												checked={staffRoles.includes(r)}
 												disabled={permsLocked}
 												onChange={(e) => toggleStaff(r, e.target.checked)}
 											/>
@@ -271,7 +266,7 @@ export function UserEditor({
 								<label className="choice">
 									<input
 										type="checkbox"
-										checked={roles.includes("break-glass")}
+										checked={staffRoles.includes("break-glass")}
 										disabled={permsLocked || !hasApprover}
 										onChange={(e) =>
 											toggleStaff("break-glass", e.target.checked)
@@ -284,17 +279,17 @@ export function UserEditor({
 					</div>
 				)}
 				<div className="field choice-field">
-					工具角色{" "}
+					业务能力角色{" "}
 					{toolChoices.length ? (
 						<Choices
-							label="工具角色"
+							label="业务能力角色"
 							options={toolChoices}
-							selected={selectedTool}
-							onChange={(next) => setRoles([...selectedStaff, ...next])}
+							selected={roles}
+							onChange={setRoles}
 							disabled={permsLocked}
 						/>
 					) : (
-						<span className="dim">暂无已配置的工具角色</span>
+						<span className="dim">暂无已配置的业务能力角色</span>
 					)}
 				</div>
 				{showScope ? (
@@ -380,7 +375,7 @@ export function UserEditor({
 					</>
 				) : (
 					<p className="dim choice-field">
-						勾选工具角色后，可按需配置该用户的访问范围。
+						勾选业务能力角色后，可按需配置该用户的访问范围。
 					</p>
 				)}
 				<div className="form-grid choice-field">
@@ -396,17 +391,8 @@ export function UserEditor({
 				</div>
 				{noRoles && (
 					<div className="callout warn">
-						<b>还没有可分配的工具角色</b>
-						<p>
-							服务账户只能持有工具角色，而当前配置的导出规则都没有声明{" "}
-							<code>roles</code>。在 <code>exports.yaml</code>{" "}
-							的规则里加上角色后重载网关，这里就会出现可选项：
-						</p>
-						<pre>
-							{
-								"rules:\n  - upstream: k8s\n    match: [pods_list, pods_get]\n    access: read\n    roles: [sre]   # 只有持有 sre 的主体能看到这些工具"
-							}
-						</pre>
+						<b>还没有可分配的业务能力角色</b>
+						<p>请在「角色管理」中创建业务角色，再分配给服务账户。</p>
 					</div>
 				)}
 				{oidc && (

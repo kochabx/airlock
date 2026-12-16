@@ -147,13 +147,8 @@ func (gw *Gateway) applyGovernanceOverlay(ctx context.Context, cfg controlplane.
 	return out, rev, nil
 }
 
-func (gw *Gateway) reloadGovernance(ctx context.Context) error {
-	gw.notifyPending(broker.PendingGovernance)
-	if _, err := gw.Plane.Reload(ctx); err != nil {
-		gw.logger.Warn("reload after governance change failed", "error", err)
-		return err
-	}
-	return nil
+func (gw *Gateway) syncGovernance() {
+	gw.requestSync("governance", broker.PendingGovernance)
 }
 
 func (gw *Gateway) listGovernanceAssets(ctx context.Context) ([]broker.AssetRecord, error) {
@@ -163,28 +158,41 @@ func (gw *Gateway) listGovernanceAssets(ctx context.Context) ([]broker.AssetReco
 	return gw.store.Governance.ListAssets(ctx)
 }
 
-func (gw *Gateway) customPolicyModules(ctx context.Context) (enforce, shadow map[string]string, err error) {
+type runtimePolicyModules struct {
+	enforce, shadow map[string]string
+}
+
+type policyModulesKey struct{}
+
+func (gw *Gateway) customPolicyModules(ctx context.Context) (map[string]string, map[string]string, error) {
+	modules, ok := ctx.Value(policyModulesKey{}).(runtimePolicyModules)
+	if !ok {
+		modules = gw.rt().policyModules
+	}
+	return modules.enforce, modules.shadow, nil
+}
+
+func (gw *Gateway) readCustomPolicyModules(ctx context.Context) (runtimePolicyModules, error) {
 	if gw.store == nil || gw.store.Governance == nil {
-		return nil, nil, nil
+		return runtimePolicyModules{}, nil
 	}
 	list, err := gw.store.Governance.ListPolicies(ctx)
 	if err != nil {
-		return nil, nil, err
+		return runtimePolicyModules{}, err
 	}
-	enforce = map[string]string{}
-	shadow = map[string]string{}
+	out := runtimePolicyModules{enforce: map[string]string{}, shadow: map[string]string{}}
 	for _, p := range list {
 		if !p.Enabled {
 			continue
 		}
 		fileName := "db_" + p.Name + ".rego"
 		if p.Mode == "shadow" {
-			shadow[fileName] = p.Rego
+			out.shadow[fileName] = p.Rego
 		} else {
-			enforce[fileName] = p.Rego
+			out.enforce[fileName] = p.Rego
 		}
 	}
-	return enforce, shadow, nil
+	return out, nil
 }
 
 type notifyDTO struct {
@@ -349,24 +357,31 @@ func (gw *Gateway) buildNotifiers(targets []controlplane.Notify) ([]approval.Not
 	return notifiers, nil
 }
 
-func (gw *Gateway) refreshNotifiers(ctx context.Context) error {
+func (gw *Gateway) prepareNotifiers(ctx context.Context) ([]approval.Notifier, error) {
 	var (
 		notifiers []approval.Notifier
 		err       error
 	)
-	if items, ok := gw.loadStoredNotify(ctx); ok {
+	var items []storedNotifyDTO
+	var version int64
+	if gw.store != nil && gw.store.Governance != nil {
+		items, version, err = gw.readStoredNotify(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if version > 0 {
 		notifiers, err = gw.buildNotifiersFromStored(items)
 	} else {
 		notifiers, err = gw.buildNotifiers(gw.cfg.Approval.Notify)
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if gw.lark != nil {
 		notifiers = append(notifiers, gw.lark)
 	}
-	gw.dynNotifier.set(notifiers)
-	return nil
+	return notifiers, nil
 }
 
 // ---- Phase 2: Egress, Environment & Assets, Registry Templates, Limits ----
@@ -413,9 +428,7 @@ func (gw *Gateway) UpdateEgressConfig(ctx context.Context, eg controlplane.Egres
 	if _, err := gw.store.Governance.PutSetting(ctx, broker.SettingEgress, raw, actor, version); err != nil {
 		return controlplane.Egress{}, err
 	}
-	if err := gw.reloadGovernance(ctx); err != nil {
-		return controlplane.Egress{}, err
-	}
+	gw.syncGovernance()
 	return eg, nil
 }
 
@@ -454,9 +467,7 @@ func (gw *Gateway) UpdateEnvironment(ctx context.Context, env, actor string) (st
 	if _, err := gw.store.Governance.PutSetting(ctx, broker.SettingEnvironment, raw, actor, version); err != nil {
 		return "", err
 	}
-	if err := gw.reloadGovernance(ctx); err != nil {
-		return "", err
-	}
+	gw.syncGovernance()
 	return env, nil
 }
 
@@ -485,7 +496,8 @@ func (gw *Gateway) PutAsset(ctx context.Context, rec broker.AssetRecord, actor s
 	if err := gw.store.Governance.PutAsset(ctx, rec, actor, version); err != nil {
 		return err
 	}
-	return gw.reloadGovernance(ctx)
+	gw.syncGovernance()
+	return nil
 }
 
 func (gw *Gateway) DeleteAsset(ctx context.Context, name, _ string) error {
@@ -499,7 +511,8 @@ func (gw *Gateway) DeleteAsset(ctx context.Context, name, _ string) error {
 	if err := gw.store.Governance.DeleteAsset(ctx, name, version); err != nil {
 		return err
 	}
-	return gw.reloadGovernance(ctx)
+	gw.syncGovernance()
+	return nil
 }
 
 func (gw *Gateway) GetLimits(ctx context.Context) (controlplane.Limits, error) {
@@ -535,9 +548,7 @@ func (gw *Gateway) UpdateLimits(ctx context.Context, lim controlplane.Limits, ac
 	if _, err := gw.store.Governance.PutSetting(ctx, broker.SettingLimits, raw, actor, version); err != nil {
 		return controlplane.Limits{}, err
 	}
-	if err := gw.reloadGovernance(ctx); err != nil {
-		return controlplane.Limits{}, err
-	}
+	gw.syncGovernance()
 	return lim, nil
 }
 
@@ -575,7 +586,8 @@ func (gw *Gateway) PutLLMRoute(ctx context.Context, name string, spec jsontext.V
 	if err := gw.store.Governance.PutLLMRoute(ctx, name, spec, actor, version); err != nil {
 		return err
 	}
-	return gw.reloadGovernance(ctx)
+	gw.syncGovernance()
+	return nil
 }
 
 func (gw *Gateway) DeleteLLMRoute(ctx context.Context, name, _ string) error {
@@ -589,7 +601,8 @@ func (gw *Gateway) DeleteLLMRoute(ctx context.Context, name, _ string) error {
 	if err := gw.store.Governance.DeleteLLMRoute(ctx, name, version); err != nil {
 		return err
 	}
-	return gw.reloadGovernance(ctx)
+	gw.syncGovernance()
+	return nil
 }
 
 func (gw *Gateway) ListA2AAgents(ctx context.Context) ([]broker.NamedJSONRecord, error) {
@@ -620,7 +633,8 @@ func (gw *Gateway) PutA2AAgent(ctx context.Context, name string, spec jsontext.V
 	if err := gw.store.Governance.PutA2AAgent(ctx, name, spec, actor, version); err != nil {
 		return err
 	}
-	return gw.reloadGovernance(ctx)
+	gw.syncGovernance()
+	return nil
 }
 
 func (gw *Gateway) DeleteA2AAgent(ctx context.Context, name, _ string) error {
@@ -634,7 +648,8 @@ func (gw *Gateway) DeleteA2AAgent(ctx context.Context, name, _ string) error {
 	if err := gw.store.Governance.DeleteA2AAgent(ctx, name, version); err != nil {
 		return err
 	}
-	return gw.reloadGovernance(ctx)
+	gw.syncGovernance()
+	return nil
 }
 
 func (gw *Gateway) ListComposites(ctx context.Context) ([]broker.NamedJSONRecord, error) {
@@ -669,7 +684,8 @@ func (gw *Gateway) PutComposite(ctx context.Context, name string, spec jsontext.
 	if err := gw.store.Governance.PutComposite(ctx, name, spec, actor, version); err != nil {
 		return err
 	}
-	return gw.reloadGovernance(ctx)
+	gw.syncGovernance()
+	return nil
 }
 
 func (gw *Gateway) DeleteComposite(ctx context.Context, name, _ string) error {
@@ -683,7 +699,8 @@ func (gw *Gateway) DeleteComposite(ctx context.Context, name, _ string) error {
 	if err := gw.store.Governance.DeleteComposite(ctx, name, version); err != nil {
 		return err
 	}
-	return gw.reloadGovernance(ctx)
+	gw.syncGovernance()
+	return nil
 }
 
 func (gw *Gateway) GetNotifyDTOs(ctx context.Context) ([]notifyDTO, error) {
@@ -784,8 +801,7 @@ func (gw *Gateway) UpdateNotifyDTOs(ctx context.Context, dtos []notifyDTO, actor
 			Events:       d.Events,
 		}
 	}
-	notifiers, err := gw.buildNotifiersFromStored(stored)
-	if err != nil {
+	if _, err := gw.buildNotifiersFromStored(stored); err != nil {
 		return nil, fmt.Errorf("%w: %v", broker.ErrGovernanceInvalid, err)
 	}
 	raw, err := json.Marshal(stored)
@@ -795,14 +811,7 @@ func (gw *Gateway) UpdateNotifyDTOs(ctx context.Context, dtos []notifyDTO, actor
 	if _, err := gw.store.Governance.PutSetting(ctx, broker.SettingNotify, raw, actor, version); err != nil {
 		return nil, err
 	}
-	if gw.lark != nil {
-		notifiers = append(notifiers, gw.lark)
-	}
-	gw.dynNotifier.set(notifiers)
-	if rev, err := gw.store.Governance.Revision(ctx); err == nil {
-		gw.governanceRev.Store(rev)
-	}
-	gw.notifyPending(broker.PendingGovernance)
+	gw.syncGovernance()
 	out := make([]notifyDTO, len(stored))
 	for i, item := range stored {
 		out[i] = notifyDTO{
@@ -820,10 +829,10 @@ func (gw *Gateway) UpdateNotifyDTOs(ctx context.Context, dtos []notifyDTO, actor
 }
 
 func (gw *Gateway) TestNotify(ctx context.Context, msg string) broker.NotifyTestResult {
-	if err := gw.refreshNotifiers(ctx); err != nil {
+	targets, err := gw.prepareNotifiers(ctx)
+	if err != nil {
 		return broker.NotifyTestResult{Errors: []string{err.Error()}}
 	}
-	targets := gw.dynNotifier.current()
 	if msg == "" {
 		msg = "Airlock test notification"
 	}
@@ -911,15 +920,7 @@ func (gw *Gateway) PutCustomPolicy(ctx context.Context, rec broker.CustomPolicyR
 	if err != nil {
 		return broker.CustomPolicyRecord{}, err
 	}
-	if gw.loader != nil {
-		if err := gw.loader.Load(ctx); err != nil {
-			return broker.CustomPolicyRecord{}, fmt.Errorf("policy reload failed: %w", err)
-		}
-	}
-	if rev, err := gw.store.Governance.Revision(ctx); err == nil {
-		gw.governanceRev.Store(rev)
-	}
-	gw.notifyPending(broker.PendingGovernance)
+	gw.syncGovernance()
 	return saved, nil
 }
 
@@ -934,14 +935,6 @@ func (gw *Gateway) DeleteCustomPolicy(ctx context.Context, name, _ string) error
 	if err := gw.store.Governance.DeletePolicy(ctx, name, version); err != nil {
 		return err
 	}
-	if gw.loader != nil {
-		if err := gw.loader.Load(ctx); err != nil {
-			gw.logger.Warn("policy reload after custom policy delete failed", "error", err)
-		}
-	}
-	if rev, err := gw.store.Governance.Revision(ctx); err == nil {
-		gw.governanceRev.Store(rev)
-	}
-	gw.notifyPending(broker.PendingGovernance)
+	gw.syncGovernance()
 	return nil
 }

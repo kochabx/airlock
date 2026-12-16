@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/connector"
@@ -43,8 +44,9 @@ type Status struct {
 	Loaded        time.Time `json:"loaded"`
 	PolicyVersion string    `json:"policyVersion"`
 	// ToolReviews counts rule-matched downstream descriptors by review state.
-	ToolReviews map[string]int   `json:"toolReviews,omitempty"`
-	Upstreams   []UpstreamStatus `json:"upstreams"`
+	ToolReviews map[string]int    `json:"toolReviews,omitempty"`
+	Upstreams   []UpstreamStatus  `json:"upstreams"`
+	Sync        broker.SyncStatus `json:"sync"`
 }
 
 const statusProbeTimeout = 3 * time.Second
@@ -80,6 +82,7 @@ func (gw *Gateway) statusWithMaxAge(ctx context.Context, maxAge time.Duration) S
 		ConfigVersion: snapshot.Version,
 		Loaded:        snapshot.Loaded,
 		PolicyVersion: gw.Policy.Version(),
+		Sync:          gw.syncStatus(ctx),
 		Upstreams:     []UpstreamStatus{},
 	}
 	if gw.ToolReviews != nil {
@@ -96,11 +99,13 @@ func (gw *Gateway) statusWithMaxAge(ctx context.Context, maxAge time.Duration) S
 	if gw.runner != nil {
 		runnerStates, _ = gw.runner.Status(ctx)
 	}
-	needProbe := maxAge <= 0
+	needProbe := maxAge == 0
 	var cached map[string]cachedUpstreamHealth
 	if !needProbe {
 		gw.statusCache.mu.Lock()
-		if len(gw.statusCache.byName) == 0 || time.Since(gw.statusCache.at) >= maxAge {
+		if maxAge < 0 {
+			cached = maps.Clone(gw.statusCache.byName)
+		} else if gw.statusCache.at.IsZero() || time.Since(gw.statusCache.at) >= maxAge {
 			needProbe = true
 		} else {
 			for _, name := range names {
@@ -207,9 +212,13 @@ func sanitizeStatusError(err error) string {
 }
 
 func sanitizeStatusMessage(raw string) string {
-	s := strings.Join(strings.Fields(raw), " ")
+	s := strings.ToValidUTF8(strings.Join(strings.Fields(raw), " "), "�")
 	if len(s) > 512 {
-		return s[:512] + "…"
+		end := 512
+		for !utf8.RuneStart(s[end]) {
+			end--
+		}
+		return s[:end] + "…"
 	}
 	return s
 }

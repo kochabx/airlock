@@ -23,27 +23,11 @@ type CapabilityCatalog interface {
 	All(kind string) []BindingMeta
 }
 
-// Visible reports whether a principal may see and call a binding. Empty role
-// or tenant lists place no restriction on that dimension.
+// Visible requires a matching business role and tenant eligibility.
 func Visible(meta BindingMeta, principal Principal) bool {
-	if principal.AccountKind == AccountKindService && len(meta.Roles) == 0 {
-		return false
-	}
-	if len(meta.Roles) > 0 {
-		match := false
-		for _, want := range meta.Roles {
-			for _, have := range principal.Roles {
-				match = match || want == have
-			}
-		}
-		if !match {
-			return false
-		}
-	}
-	if len(meta.Tenants) == 0 {
-		return true
-	}
-	return slices.Contains(meta.Tenants, principal.Tenant)
+	return slices.ContainsFunc(meta.Roles, func(role string) bool {
+		return slices.Contains(principal.Roles, role)
+	}) && (len(meta.Tenants) == 0 || slices.Contains(meta.Tenants, principal.Tenant))
 }
 
 type Canonicalizer interface {
@@ -187,7 +171,7 @@ type GrantOptions struct {
 	// Scopes is set per scope key when a visible write tool is scoped
 	// (scope != "" && scope != "upstream"); without it a window is bounded by upstreams alone.
 	Scopes        map[string]ScopeGrantOptions `json:"scopes,omitempty"`
-	MaxTTLSeconds int                            `json:"maxTtlSeconds"`
+	MaxTTLSeconds int                          `json:"maxTtlSeconds"`
 }
 
 // ScopeGrantOptions are the choices for one scope dimension in a window. Open

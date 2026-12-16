@@ -157,7 +157,7 @@ func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
 			Name: t.Name, Description: t.Description, Upstream: t.Upstream, Tool: t.Tool,
 			Access: t.Access, Scope: t.Scope, ScopeArg: t.ScopeArg, Impact: t.Impact,
 			Approval: t.Approval, SchemaSHA256: t.SchemaSHA256, SecretRef: t.SecretRef,
-			Roles: t.Roles, Tenants: t.Tenants, InputSchema: t.InputSchema,
+			Tenants: t.Tenants, InputSchema: t.InputSchema,
 			DryRunTool: t.DryRunTool, DryRunArgs: t.DryRunArgs, StatusTool: t.StatusTool,
 			ParamLocks: t.ParamLocks, ParamLockMode: t.ParamLockMode,
 			Limits: exports.Limits{
@@ -212,8 +212,8 @@ func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
 				URITemplate: r.URITemplate,
 				Allow:       r.Allow,
 				MaxBytes:    r.MaxBytes,
-				Roles:       r.Roles,
-				Tenants:     r.Tenants,
+
+				Tenants: r.Tenants,
 			},
 		)
 	}
@@ -225,12 +225,19 @@ func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
 				Description: p.Description,
 				Upstream:    p.Upstream,
 				Prompt:      p.Prompt,
-				Roles:       p.Roles,
-				Tenants:     p.Tenants,
+
+				Tenants: p.Tenants,
 			},
 		)
 	}
-	return exports.Compile(spec)
+	catalog, err := exports.Compile(spec)
+	if err != nil {
+		return nil, err
+	}
+	if err := materializeRoles(catalog, cfg.Roles); err != nil {
+		return nil, err
+	}
+	return catalog, nil
 }
 
 func upstreamSettings(b controlplane.Upstream) connector.Upstream {

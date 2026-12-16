@@ -40,7 +40,7 @@ type AdminAPI interface {
 	Snapshot(ctx context.Context) map[string]any
 	// Status reports downstream health, circuit breakers and drift pauses.
 	Status(ctx context.Context) any
-	Reload(ctx context.Context) (version string, err error)
+	Sync(ctx context.Context, wait bool) (version string, status broker.SyncStatus, err error)
 	// ResumeUpstream clears shared drift marks after an operator reviewed them.
 	ResumeUpstream(ctx context.Context, server string) error
 }
@@ -62,13 +62,13 @@ type ExportReview interface {
 // and every route handler then shares that copy through a pointer. Fields
 // are grouped by the plane they configure.
 type HTTP struct {
+	// MCPSessions registers authenticated HTTP sessions for handshake-era clients.
+	MCPSessions broker.MCPSessionStore
 	// ---- Data plane: /mcp, probes, A2A and LLM gateways ----
 
 	Agent  broker.AuthN
 	Server *mcp.Server
-	// MCPSessions enables registered MCP HTTP sessions for artifact delivery.
-	MCPSessions broker.MCPSessionStore
-	Ready       func(context.Context) error
+	Ready  func(context.Context) error
 	// Resource, when set, publishes OAuth protected resource metadata
 	// (RFC 9728) for /mcp, so MCP clients can discover the authorization
 	// server from a 401 instead of being configured by hand.
@@ -94,6 +94,7 @@ type HTTP struct {
 	Pending    *broker.PendingHub
 	Admin      AdminAPI
 	Upstreams  UpstreamManager
+	Roles      RoleManager
 	Governance GovernanceManager
 	// AuditSearch backs GET /admin/audit; nil disables the route.
 	AuditSearch func(ctx context.Context, q AuditQuery) ([]broker.AuditEvent, error)
@@ -109,7 +110,7 @@ type HTTP struct {
 	TOTP TOTPChecker
 	// UserOptions lists the roles, environments and namespaces the
 	// configuration mentions, for the user editor.
-	UserOptions func() UserOptions
+	UserOptions func(context.Context) (UserOptions, error)
 	// AdminListen, when set, serves the management plane on its own
 	// listener and leaves only /mcp and the probes on the main address.
 	AdminListen string
@@ -165,11 +166,6 @@ func bearer(r *http.Request) string {
 	return value
 }
 
-func problem(c *gin.Context, status int, code, message string) {
-	c.Abort()
-	writeJSON(c, status, map[string]string{"error": code, "message": message})
-}
-
 // abortJSON writes v and stops the handler chain.
 func abortJSON(c *gin.Context, status int, v any) {
 	c.Abort()
@@ -180,23 +176,11 @@ func abortJSON(c *gin.Context, status int, v any) {
 // like every request body it decodes, so responses and requests agree on
 // field names and nil handling.
 func writeJSON(c *gin.Context, status int, v any) {
-	c.Header("Content-Type", "application/json; charset=utf-8")
+	c.Header("Content-Type", contentTypeJSON+"; charset=utf-8")
 	c.Status(status)
 	if err := json.MarshalWrite(c.Writer, v); err != nil {
 		_ = c.Error(err)
 	}
-}
-
-// problemTOTPInvalid answers a rejected TOTP code: 401 on console sign-in,
-// 403 when an otherwise authorized reviewer sent a bad code.
-func problemTOTPInvalid(c *gin.Context, status int) {
-	problem(c, status, "totp_invalid", "TOTP code missing, invalid or already used")
-}
-
-// problemTOTPUnavailable answers an enrollment the gateway cannot store.
-func problemTOTPUnavailable(c *gin.Context) {
-	problem(c, http.StatusServiceUnavailable, "totp_unavailable",
-		"TOTP enrollment is unavailable: the gateway has no secretKey configured")
 }
 
 func (h *HTTP) logger() *slog.Logger {
@@ -257,7 +241,7 @@ func (h *HTTP) engine() *gin.Engine {
 	}
 	engine.Use(gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, recovered any) {
 		logger.Error("http handler panic", "path", c.FullPath(), "panic", recovered)
-		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+		problemInternal(c)
 	}), accessLog(logger), func(c *gin.Context) {
 		c.Request = c.Request.WithContext(broker.WithClientIP(c.Request.Context(), c.ClientIP()))
 		c.Next()
@@ -290,7 +274,7 @@ func (h *HTTP) authenticate(a broker.AuthN, plane string) gin.HandlerFunc {
 				}
 				c.Header("WWW-Authenticate", challenge)
 			}
-			problem(c, http.StatusUnauthorized, "unauthorized", "unauthorized")
+			problem(c, http.StatusUnauthorized, codeUnauthorized, "unauthorized")
 			return
 		}
 		c.Set(principalCtxKeyName, principal)
@@ -332,7 +316,7 @@ func (h *HTTP) resolvePrincipal(
 	if err != nil ||
 		(plane != planeAgent && principal.AccountKind == broker.AccountKindService) ||
 		(len(requiredRoles) > 0 &&
-			!slices.ContainsFunc(requiredRoles, func(r string) bool { return slices.Contains(principal.Roles, r) })) {
+			!slices.ContainsFunc(requiredRoles, func(r string) bool { return slices.Contains(principal.StaffRoles, r) })) {
 		return broker.Principal{}, errUnauthorized
 	}
 	return principal, nil
@@ -356,8 +340,8 @@ func requireRole(role string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		p, _ := c.Get(principalCtxKeyName)
 		principal, _ := p.(broker.Principal)
-		if !slices.Contains(principal.Roles, role) {
-			problem(c, http.StatusForbidden, "forbidden", "missing role "+role)
+		if !slices.Contains(principal.StaffRoles, role) {
+			problem(c, http.StatusForbidden, codeForbidden, "missing role "+role)
 			return
 		}
 		c.Next()

@@ -129,7 +129,7 @@ func newSSO(t *testing.T) *ssoFixture {
 	idp := newMockIdP(t)
 	f := &ssoFixture{idp: idp, now: time.Now(), totpKeys: map[string][]byte{}}
 	oidc := &OIDC{Issuer: idp.URL, Audience: "airlock", JWKSURL: idp.URL + "/jwks", Client: idp.Client(),
-		Groups: map[string]GroupGrant{"approver": {Roles: []string{"approver"}}, "admin": {Roles: []string{"admin"}}}}
+		Groups: map[string]GroupGrant{"approver": {StaffRoles: []string{"approver"}}, "admin": {StaffRoles: []string{"admin"}}}}
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
 	f.store = newAccounts(t)
@@ -141,8 +141,8 @@ func newSSO(t *testing.T) *ssoFixture {
 	}
 	f.handler = HTTP{
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
-		Reviewer:  Chain{Tokens{"rev-token": {Subject: "bob", Roles: []string{broker.RoleApprover}}}, oidc},
-		AdminAuth: Chain{Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}}, oidc},
+		Reviewer:  Chain{Tokens{"rev-token": {Subject: "bob", StaffRoles: []string{broker.RoleApprover}}}, oidc},
+		AdminAuth: Chain{Tokens{"admin-token": {Subject: "admin", StaffRoles: []string{broker.RoleAdmin}}}, oidc},
 		Requester: Chain{Tokens{"rev-token": {Subject: "bob"}}, oidc},
 		Admin:     fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: planstore.NewMemory(), TOTP: approval.InsecureAcceptAnyTOTP()}, Audit: &audit.JSONL{Writer: io.Discard},
@@ -240,10 +240,10 @@ func TestSSOLoginFlow(t *testing.T) {
 
 	me := f.do("GET", "/ui/auth/me", cookies)
 	var who struct {
-		Subject string   `json:"subject"`
-		Roles   []string `json:"roles"`
+		Subject    string   `json:"subject"`
+		StaffRoles []string `json:"staffRoles"`
 	}
-	if me.Code != http.StatusOK || json.Unmarshal(me.Body.Bytes(), &who) != nil || who.Subject != "alice" || len(who.Roles) != 2 {
+	if me.Code != http.StatusOK || json.Unmarshal(me.Body.Bytes(), &who) != nil || who.Subject != "alice" || len(who.StaffRoles) != 2 {
 		t.Fatalf("me: %d %s", me.Code, me.Body)
 	}
 	if strings.Contains(me.Body.String(), "eyJ") || strings.Contains(me.Body.String(), "token") {
@@ -256,7 +256,7 @@ func TestSSOLoginFlow(t *testing.T) {
 			t.Errorf("%s with session: %d %s", path, w.Code, w.Body)
 		}
 	}
-	if w := f.do("POST", "/admin/reload", cookies, "Sec-Fetch-Site", "same-origin"); w.Code != http.StatusOK {
+	if w := f.do("POST", "/admin/sync", cookies, "Sec-Fetch-Site", "same-origin"); w.Code != http.StatusAccepted {
 		t.Errorf("same-origin admin POST with session: %d", w.Code)
 	}
 	// Bearer tokens keep working alongside, and win over the cookie.
@@ -378,7 +378,7 @@ func TestSSORejectsForgedFlows(t *testing.T) {
 	}
 
 	// CSRF: a cross-site POST with a valid session is refused.
-	if w := f.do("POST", "/admin/reload", []*http.Cookie{session}, "Sec-Fetch-Site", "cross-site"); w.Code != http.StatusForbidden {
+	if w := f.do("POST", "/admin/sync", []*http.Cookie{session}, "Sec-Fetch-Site", "cross-site"); w.Code != http.StatusForbidden {
 		t.Errorf("cross-site admin POST: %d", w.Code)
 	}
 	if w := f.do("POST", "/approvals/0190b4c8-0000-7000-8000-000000000000", []*http.Cookie{session}, "Origin", "https://evil.example"); w.Code != http.StatusForbidden {

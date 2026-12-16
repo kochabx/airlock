@@ -21,7 +21,7 @@ func (a *revocableAuth) Authenticate(_ context.Context, token string, _ map[stri
 	if token != "alice" || a.revoked.Load() {
 		return broker.Principal{}, errUnauthorized
 	}
-	return broker.Principal{Subject: "alice", Roles: []string{broker.RoleApprover}}, nil
+	return broker.Principal{Subject: "alice", StaffRoles: []string{broker.RoleApprover}}, nil
 }
 
 // P1-05: a revoked credential ends an open stream at the next heartbeat.

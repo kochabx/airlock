@@ -111,6 +111,7 @@ const PlanIDArg = "plan_id"
 
 // Principal is resolved by ingress from trusted credentials, never from model input.
 type Principal struct {
+	StaffRoles  []string
 	Subject     string
 	AccountKind AccountKind
 	Agent       string
@@ -121,7 +122,7 @@ type Principal struct {
 	// AllowedScopes limits scoped tools per dimension (e.g. "namespace", "database");
 	// an omitted/empty slice or one containing "*" places no limit for that dimension.
 	AllowedScopes map[string][]string
-	SessionID         string
+	SessionID     string
 	// EphemeralSession: SessionID lives for one request only (stateless HTTP
 	// without a session header), so it cannot carry per-session counters.
 	EphemeralSession bool

@@ -109,15 +109,19 @@ type headerTransport struct {
 	timeout       time.Duration
 }
 
-func isStandaloneSSE(r *http.Request) bool {
-	return r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/event-stream")
+func isSubscriptionStream(r *http.Request) bool {
+	if !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+		return false
+	}
+	return r.Method == http.MethodGet ||
+		(r.Method == http.MethodPost && r.Header.Get("Mcp-Method") == "subscriptions/listen")
 }
 
 func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	ctx := r.Context()
 	var cancel context.CancelFunc
-	standaloneSSE := isStandaloneSSE(r)
-	if !standaloneSSE && h.timeout > 0 {
+	subscription := isSubscriptionStream(r)
+	if !subscription && h.timeout > 0 {
 		ctx, cancel = context.WithTimeout(ctx, h.timeout)
 	}
 	req := r.Clone(ctx)
@@ -133,7 +137,7 @@ func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		return nil, err
 	}
-	if !standaloneSSE && h.limit > 0 {
+	if !subscription && h.limit > 0 {
 		resp.Body = &limitedBody{ReadCloser: resp.Body, remaining: h.limit}
 	}
 	if cancel != nil {

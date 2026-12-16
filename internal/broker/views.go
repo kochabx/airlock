@@ -39,17 +39,17 @@ type PlanView struct {
 
 // GrantView is a just-in-time access window with its effective state.
 type GrantView struct {
-	ID          string    `json:"id"`
-	State       string    `json:"state"`
-	Subject     string    `json:"subject"`
+	ID          string              `json:"id"`
+	State       string              `json:"state"`
+	Subject     string              `json:"subject"`
 	Environment string              `json:"environment"`
 	Scopes      map[string][]string `json:"scopes,omitzero"`
 	Upstreams   []string            `json:"upstreams,omitzero"`
-	TTLSeconds  int       `json:"ttlSeconds"`
-	Reason      string    `json:"reason"`
-	RequestedBy string    `json:"requestedBy"`
-	ApprovedBy  string    `json:"approvedBy,omitzero"`
-	RevokedBy   string    `json:"revokedBy,omitzero"`
-	Created     time.Time `json:"created"`
-	Expires     time.Time `json:"expires"`
+	TTLSeconds  int                 `json:"ttlSeconds"`
+	Reason      string              `json:"reason"`
+	RequestedBy string              `json:"requestedBy"`
+	ApprovedBy  string              `json:"approvedBy,omitzero"`
+	RevokedBy   string              `json:"revokedBy,omitzero"`
+	Created     time.Time           `json:"created"`
+	Expires     time.Time           `json:"expires"`
 }

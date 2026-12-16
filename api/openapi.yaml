@@ -45,6 +45,10 @@ tags:
     description: MCP endpoint and its discovery metadata
   - name: health
 components:
+  headers:
+    SyncPending:
+      description: Configuration synchronization was scheduled
+      schema: {type: string, const: pending}
   securitySchemes:
     bearer:
       type: http
@@ -55,7 +59,7 @@ components:
         authorization server (authorizationServer). Service accounts may call only /mcp. Each route group
         also checks roles: /approvals (approver or break-glass; each action
         decides precisely), /grants and /exports (approver),
-        /admin/status, /admin/snapshot, /admin/audit (admin or auditor),
+        /admin/status, /admin/snapshot, /admin/audit and role inspection (admin or auditor),
         other /admin routes (admin), /access and /account (any user).
     consoleSession:
       type: apiKey
@@ -66,7 +70,25 @@ components:
         /ui/auth sign-in flow (password or SSO, then TOTP). Accepted on every
         management route in place of a bearer token, never on /mcp.
         State-changing requests must be same-origin (cross_origin_rejected).
+  requestBodies:
+    A2ARPCRequest:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [jsonrpc, id, method]
+            properties:
+              jsonrpc: {type: string, const: "2.0"}
+              id: {type: [string, number]}
+              method: {type: string, enum: [SendMessage, SendStreamingMessage, GetTask, CancelTask, SubscribeToTask]}
+              params: {type: object}
   parameters:
+    A2AVersion:
+      name: A2A-Version
+      in: header
+      required: true
+      schema: {type: string, const: "1.0"}
     AdminTOTP:
       name: X-Airlock-TOTP
       in: header
@@ -144,6 +166,10 @@ components:
           type: string
           enum:
             - invalid_request
+            - invalid_role
+            - role_conflict
+            - role_not_found
+            - role_operation_failed
             - unauthorized
             - forbidden
             - not_found
@@ -159,7 +185,8 @@ components:
             - sso_unavailable
             - self_delete
             - review_changed
-            - reload_rejected
+            - sync_rejected
+            - sync_unavailable
             - audit_unavailable
             - audit_unsearchable
             - registry_unavailable
@@ -530,7 +557,6 @@ components:
       required: [targets]
       properties:
         targets: {type: array, minItems: 1, items: {$ref: "#/components/schemas/GovernanceLLMTarget"}}
-        roles: {type: array, items: {type: string}}
         tenants: {type: array, items: {type: string}}
     GovernanceA2AAgent:
       type: object
@@ -540,7 +566,6 @@ components:
         endpoint: {type: string, format: uri}
         secretRef: {type: string}
         tls: {type: [object, "null"]}
-        roles: {type: array, items: {type: string}}
         tenants: {type: array, items: {type: string}}
         access: {type: string, enum: [read, write, destructive]}
         approval: {type: boolean}
@@ -837,6 +862,7 @@ components:
         source:
           type: string
           description: local, or the SSO issuer
+        staffRoles: {type: array, items: {type: string, enum: [admin, approver, auditor, break-glass]}}
         roles:
           type: array
           items:
@@ -878,6 +904,7 @@ components:
           enum:
             - user
             - service
+        staffRoles: {type: array, items: {type: string, enum: [admin, approver, auditor, break-glass]}}
         roles:
           type: array
           maxItems: 64
@@ -945,23 +972,25 @@ components:
       required:
         - review
         - live
+        - sync
       properties:
         review:
           $ref: "#/components/schemas/ToolReview"
         live:
           type: boolean
-          description: The decision is already serving on this replica
+          const: false
+        sync: {type: string, const: pending}
     BulkReviewResult:
       type: object
       required:
         - approved
         - live
+        - sync
       properties:
         approved:
           type: array
           items:
-            type: string
-            format: uuid
+            $ref: "#/components/schemas/ToolReview"
         failed:
           type: object
           description: Review id to the reason it was not approved
@@ -969,6 +998,8 @@ components:
             type: string
         live:
           type: boolean
+          const: false
+        sync: {type: string, const: pending}
     TokenCreateRequest:
       type: object
       additionalProperties: false
@@ -1142,7 +1173,6 @@ components:
         scope: {type: string, enum: ["", namespace, upstream]}
         aliases: {type: array, items: {type: string}}
         keywords: {type: array, items: {type: string}}
-        roles: {type: array, items: {type: string}}
         tenants: {type: array, items: {type: string}}
         redactFields: {type: array, items: {type: string}}
         contextArgs: {type: object, additionalProperties: {type: string}}
@@ -1267,9 +1297,110 @@ components:
       required: [history]
       properties:
         history: {type: array, items: {$ref: "#/components/schemas/DynamicUpstreamHistoryEntry"}}
+    SyncState:
+      type: string
+      enum: [synced, pending, syncing, failed]
+    RolePermission:
+      type: object
+      additionalProperties: false
+      required: [kind, match]
+      properties:
+        kind: {type: string, enum: [tool, resource, prompt, llm, a2a]}
+        upstreams: {type: array, items: {type: string}}
+        access: {type: array, items: {type: string, enum: [read, write, destructive]}}
+        match: {type: array, minItems: 1, items: {type: string}}
+        exclude: {type: array, items: {type: string}}
+    RoleWrite:
+      type: object
+      additionalProperties: false
+      properties:
+        name: {type: string, pattern: "^[a-z0-9][a-z0-9-]{0,63}$"}
+        description: {type: string}
+        enabled: {type: boolean}
+        permissions: {type: array, items: {$ref: "#/components/schemas/RolePermission"}}
+        version: {type: integer, minimum: 1}
+    Role:
+      type: object
+      required: [name, enabled, permissions, source]
+      properties:
+        name: {type: string}
+        description: {type: string}
+        enabled: {type: boolean}
+        permissions: {type: array, items: {$ref: "#/components/schemas/RolePermission"}}
+        source: {type: string, enum: [yaml, db]}
+        version: {type: integer}
+        createdBy: {type: string}
+        updatedBy: {type: string}
+        created: {type: string, format: date-time}
+        updated: {type: string, format: date-time}
+    RolePreview:
+      type: object
+      required: [matched, counts]
+      properties:
+        matched:
+          type: object
+          required: [tools, resources, prompts, llmRoutes, a2aAgents]
+          additionalProperties:
+            type: array
+            items:
+              type: object
+              required: [name, upstream, access]
+              properties:
+                name: {type: string}
+                upstream: {type: string}
+                access: {type: string}
+        counts:
+          type: object
+          required: [tools, resources, prompts, llmRoutes, a2aAgents]
+          additionalProperties: {type: integer, minimum: 0}
+    RoleView:
+      allOf:
+        - $ref: "#/components/schemas/Role"
+        - $ref: "#/components/schemas/RolePreview"
+        - type: object
+          required: [boundAccounts]
+          properties:
+            shadowed: {type: boolean}
+            boundAccounts: {type: integer, minimum: 0}
+    RevisionVector:
+      type: object
+      properties:
+        roles: {type: string}
+        upstreams: {type: string}
+        exports: {type: string}
+        governance: {type: string}
+    ReplicaSyncStatus:
+      type: object
+      required: [replicaId, state, updatedAt]
+      properties:
+        replicaId: {type: string}
+        state: {$ref: "#/components/schemas/SyncState"}
+        configVersion: {type: string}
+        appliedRevisions: {$ref: "#/components/schemas/RevisionVector"}
+        appliedEpoch: {type: integer, minimum: 0}
+        reason: {type: string}
+        startedAt: {type: string, format: date-time}
+        finishedAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        lastError: {type: string}
+    SyncStatus:
+      type: object
+      required: [state, totalReplicas, syncedReplicas, failedReplicas]
+      properties:
+        state: {$ref: "#/components/schemas/SyncState"}
+        totalReplicas: {type: integer, minimum: 0}
+        syncedReplicas: {type: integer, minimum: 0}
+        failedReplicas: {type: integer, minimum: 0}
+        desiredRevisions: {$ref: "#/components/schemas/RevisionVector"}
+        desiredEpoch: {type: integer, minimum: 0}
+        lastError: {type: string}
+        replicas:
+          type: array
+          items: {$ref: "#/components/schemas/ReplicaSyncStatus"}
     GatewayStatus:
       type: object
       properties:
+        sync: {$ref: "#/components/schemas/SyncStatus"}
         configVersion:
           type: string
         loaded:
@@ -1966,14 +2097,20 @@ paths:
       tags:
         - grants
       operationId: pendingEvents
-      summary: Stream which review queues changed (Server-Sent Events)
+      summary: Stream review and configuration change signals (Server-Sent Events)
       description: |
         Long-lived `text/event-stream` for the console's pending badges. Each
-        event is `event: pending` with `data:` one of `plans`, `grants` or
-        `exports`, and nothing else; refetch that list through its own route.
+        event is `event: pending` with `data:` one of `plans`, `grants`,
+        `exports`, `upstreams`, `governance` or `sync`. Refetch the affected view.
+        Admins and auditors can use `scope=sync` to receive only sync events.
         Bursts coalesce into one event per kind. A `: ping` comment every
         25 s keeps proxies from closing the stream; `retry: 3000` sets the
         reconnect delay. At most 8 open streams per principal per replica.
+      parameters:
+        - name: scope
+          in: query
+          description: Use sync to authenticate as an observer and stream only synchronization changes.
+          schema: {type: string, enum: [sync]}
       responses:
         "200":
           description: Event stream (open until the client disconnects)
@@ -2250,14 +2387,11 @@ paths:
                 totp:
                   $ref: "#/components/schemas/TOTPCode"
       responses:
-        "200":
-          description: Approved and live (the gateway reloaded)
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/BulkReviewResult"
         "202":
-          description: Approved; replicas pick it up on their next poll
+          description: Review decision saved and synchronization scheduled
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
           content:
             application/json:
               schema:
@@ -2283,14 +2417,11 @@ paths:
             schema:
               $ref: "#/components/schemas/ReviewAction"
       responses:
-        "200":
-          description: Approved and live
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ReviewResult"
         "202":
-          description: Approved; live after the next reload
+          description: Review decision saved and synchronization scheduled
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
           content:
             application/json:
               schema:
@@ -2324,14 +2455,11 @@ paths:
             schema:
               $ref: "#/components/schemas/ReviewAction"
       responses:
-        "200":
-          description: Rejected and withdrawn
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ReviewResult"
         "202":
-          description: Rejected; withdrawn after the next reload
+          description: Review decision saved and synchronization scheduled
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
           content:
             application/json:
               schema:
@@ -2461,7 +2589,7 @@ paths:
       tags:
         - admin
       operationId: status
-      summary: Runtime state of upstreams (health, circuit, drift, stderr tail)
+      summary: Runtime health and cluster configuration synchronization state
       responses:
         "200":
           description: Status
@@ -2513,6 +2641,9 @@ paths:
           description: Governance version conflict. Reload the record before trying again.
         "200":
           description: Updated egress configuration
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
           content:
             application/json:
               schema: {$ref: "#/components/schemas/GovernanceEgress"}
@@ -2563,6 +2694,9 @@ paths:
           description: Governance version conflict. Reload the record before trying again.
         "200":
           description: Updated environment
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
           content:
             application/json:
               schema: {$ref: "#/components/schemas/GovernanceEnvironment"}
@@ -2602,6 +2736,9 @@ paths:
           description: Governance version conflict. Reload the record before trying again.
         "200":
           description: Saved asset
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
           content:
             application/json:
               schema: {$ref: "#/components/schemas/GovernanceAsset"}
@@ -2617,7 +2754,10 @@ paths:
         "409":
           description: Governance version conflict. Reload the record before trying again.
         "204":
-          $ref: "#/components/responses/NoContent"
+          description: Configuration removed and synchronization scheduled
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
         "404":
           $ref: "#/components/responses/NotFound"
   /admin/governance/limits:
@@ -2647,6 +2787,9 @@ paths:
           description: Governance version conflict. Reload the record before trying again.
         "200":
           description: Updated limits
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
           content:
             application/json:
               schema: {$ref: "#/components/schemas/GovernanceLimits"}
@@ -2686,6 +2829,9 @@ paths:
           description: Governance version conflict. Reload the record before trying again.
         "200":
           description: Saved LLM route
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
           content:
             application/json:
               schema: {$ref: "#/components/schemas/GovernanceLLMRouteRecord"}
@@ -2701,7 +2847,10 @@ paths:
         "409":
           description: Governance version conflict. Reload the record before trying again.
         "204":
-          $ref: "#/components/responses/NoContent"
+          description: Configuration removed and synchronization scheduled
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
         "404":
           $ref: "#/components/responses/NotFound"
   /admin/governance/a2a/agents:
@@ -2738,6 +2887,9 @@ paths:
           description: Governance version conflict. Reload the record before trying again.
         "200":
           description: Saved A2A agent
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
           content:
             application/json:
               schema: {$ref: "#/components/schemas/GovernanceA2AAgentRecord"}
@@ -2753,7 +2905,10 @@ paths:
         "409":
           description: Governance version conflict. Reload the record before trying again.
         "204":
-          $ref: "#/components/responses/NoContent"
+          description: Configuration removed and synchronization scheduled
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
         "404":
           $ref: "#/components/responses/NotFound"
   /admin/governance/composites:
@@ -2790,6 +2945,9 @@ paths:
           description: Governance version conflict. Reload the record before trying again.
         "200":
           description: Saved composite tool
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
           content:
             application/json:
               schema: {$ref: "#/components/schemas/GovernanceCompositeRecord"}
@@ -2805,7 +2963,10 @@ paths:
         "409":
           description: Governance version conflict. Reload the record before trying again.
         "204":
-          $ref: "#/components/responses/NoContent"
+          description: Configuration removed and synchronization scheduled
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
         "404":
           $ref: "#/components/responses/NotFound"
   /admin/governance/notify:
@@ -2822,7 +2983,7 @@ paths:
     put:
       tags: [admin]
       operationId: updateGovernanceNotify
-      summary: Hot-reload approval webhook notification targets
+      summary: Save approval webhook notification targets
       parameters:
         - $ref: "#/components/parameters/AdminTOTP"
       requestBody:
@@ -2835,6 +2996,9 @@ paths:
           description: Governance version conflict. Reload the record before trying again.
         "200":
           description: Updated notification targets
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
           content:
             application/json:
               schema: {type: array, items: {$ref: "#/components/schemas/GovernanceNotifyTarget"}}
@@ -2892,6 +3056,9 @@ paths:
           description: Governance version conflict. Reload the record before trying again.
         "200":
           description: Saved custom policy
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
           content:
             application/json:
               schema: {$ref: "#/components/schemas/GovernancePolicy"}
@@ -2907,9 +3074,152 @@ paths:
         "409":
           description: Governance version conflict. Reload the record before trying again.
         "204":
-          $ref: "#/components/responses/NoContent"
+          description: Configuration removed and synchronization scheduled
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
         "404":
           $ref: "#/components/responses/NotFound"
+  /admin/roles:
+    get:
+      operationId: listRoles
+      tags: [admin]
+      summary: List business roles and their current grants
+      security: [{bearer: []}, {consoleSession: []}]
+      responses:
+        "200":
+          description: Static and database roles
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [roles]
+                properties:
+                  roles: {type: array, items: {$ref: "#/components/schemas/RoleView"}}
+        "403": {$ref: "#/components/responses/Forbidden"}
+    post:
+      operationId: createRole
+      tags: [admin]
+      summary: Create a database role (administrator and TOTP)
+      security: [{bearer: []}, {consoleSession: []}]
+      parameters:
+        - name: X-Airlock-TOTP
+          in: header
+          required: true
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/RoleWrite"
+                - required: [name]
+      responses:
+        "201":
+          description: Created and queued for synchronization
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Role"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409":
+          description: Role name already exists
+  /admin/roles/preview:
+    post:
+      operationId: previewRole
+      tags: [admin]
+      summary: Preview role permissions against the serving capabilities
+      security: [{bearer: []}, {consoleSession: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                permissions: {type: array, items: {$ref: "#/components/schemas/RolePermission"}}
+      responses:
+        "200":
+          description: Matching capabilities and counts
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RolePreview"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+  /admin/roles/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema: {type: string}
+    get:
+      operationId: getRole
+      tags: [admin]
+      summary: Show one effective business role
+      security: [{bearer: []}, {consoleSession: []}]
+      responses:
+        "200":
+          description: Role including current capability grants
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RoleView"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404":
+          description: Unknown role
+    put:
+      operationId: updateRole
+      tags: [admin]
+      summary: Update a database role (administrator and TOTP)
+      security: [{bearer: []}, {consoleSession: []}]
+      parameters:
+        - name: X-Airlock-TOTP
+          in: header
+          required: true
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/RoleWrite"
+                - required: [version]
+      responses:
+        "200":
+          description: Updated and queued for synchronization
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Role"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409":
+          description: Static role or version conflict
+    delete:
+      operationId: deleteRole
+      tags: [admin]
+      summary: Delete a database role (administrator and TOTP)
+      security: [{bearer: []}, {consoleSession: []}]
+      parameters:
+        - name: X-Airlock-TOTP
+          in: header
+          required: true
+          schema: {type: string}
+        - name: force
+          in: query
+          schema: {type: boolean, default: false}
+          description: Allow deletion while accounts reference the role
+      responses:
+        "204":
+          description: Deleted and queued for synchronization
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409":
+          description: Static role or role referenced by accounts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: {type: string}
+                  message: {type: string}
+                  accounts: {type: array, items: {type: string}}
   /admin/upstreams/capabilities:
     get:
       tags:
@@ -2940,7 +3250,7 @@ paths:
       tags:
         - admin
       operationId: createDynamicUpstream
-      summary: Create and hot-reload a dynamic upstream
+      summary: Create a dynamic upstream and schedule synchronization
       requestBody:
         required: true
         content:
@@ -2950,6 +3260,9 @@ paths:
       responses:
         "201":
           description: Created dynamic upstream
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
           content:
             application/json:
               schema:
@@ -2994,6 +3307,9 @@ paths:
       responses:
         "200":
           description: Updated dynamic upstream
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
           content:
             application/json:
               schema:
@@ -3009,7 +3325,10 @@ paths:
       summary: Delete a dynamic upstream
       responses:
         "204":
-          $ref: "#/components/responses/NoContent"
+          description: Dynamic upstream deleted and synchronization scheduled
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -3048,7 +3367,7 @@ paths:
       tags:
         - admin
       operationId: upgradeUpstream
-      summary: Pull and pin a new container image digest for a stdio upstream
+      summary: Schedule resolution and synchronization of a stdio upstream image
       requestBody:
         required: false
         content:
@@ -3056,8 +3375,11 @@ paths:
             schema:
               $ref: "#/components/schemas/DynamicUpstreamUpgrade"
       responses:
-        "200":
-          description: Upgraded dynamic upstream
+        "202":
+          description: Desired image saved and synchronization scheduled
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
           content:
             application/json:
               schema:
@@ -3110,6 +3432,9 @@ paths:
       responses:
         "200":
           description: Rolled-back dynamic upstream
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
           content:
             application/json:
               schema:
@@ -3138,29 +3463,49 @@ paths:
           $ref: "#/components/responses/Invalid"
         "404":
           $ref: "#/components/responses/NotFound"
-  /admin/reload:
+  /admin/sync:
     post:
       tags:
         - admin
-      operationId: reload
-      summary: Reload configuration, policy and upstreams
-      description: A rejected reload keeps the running configuration unchanged.
+      operationId: syncConfiguration
+      summary: Schedule configuration synchronization across gateway replicas
+      parameters:
+        - name: wait
+          in: query
+          description: Wait for the receiving replica's attempt to finish.
+          schema: {type: boolean, default: false}
       responses:
         "200":
-          description: The configuration version now serving
+          description: The configuration version now serving on the receiving replica
           content:
             application/json:
               schema:
                 type: object
-                required:
-                  - version
+                required: [version]
                 properties:
-                  version:
-                    type: string
+                  version: {type: string}
+        "202":
+          description: Synchronization was scheduled
+          headers:
+            X-Airlock-Sync:
+              $ref: "#/components/headers/SyncPending"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sync]
+                properties:
+                  sync: {$ref: "#/components/schemas/SyncStatus"}
         "401":
           $ref: "#/components/responses/Unauthorized"
         "422":
-          description: reload_rejected
+          description: sync_rejected when the receiving replica fails its attempt
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The sync epoch or the audit service is unavailable
           content:
             application/problem+json:
               schema:
@@ -3292,7 +3637,7 @@ paths:
       tags:
         - users
       operationId: userOptions
-      summary: Roles, environments and namespaces the configuration mentions
+      summary: Business roles, staff roles, environments and scopes
       responses:
         "200":
           description: Options
@@ -3554,6 +3899,7 @@ paths:
                     enum:
                       - pending
                       - active
+                  staffRoles: {type: array, items: {type: string, enum: [admin, approver, auditor, break-glass]}}
                   roles:
                     type: array
                     items:
@@ -3772,6 +4118,7 @@ paths:
                 properties:
                   username:
                     type: string
+                  staffRoles: {type: array, items: {type: string, enum: [admin, approver, auditor, break-glass]}}
                   roles:
                     type: array
                     items:
@@ -3838,39 +4185,47 @@ paths:
                 $ref: "#/components/schemas/Problem"
         "503":
           $ref: "#/components/responses/AuditUnavailable"
-  /.well-known/agent.json:
+  /.well-known/agent-card.json:
     get:
-      tags:
-        - a2a
+      tags: [a2a]
       operationId: getAgentCard
-      summary: Fetch the aggregated A2A Agent Card
+      summary: Fetch the authorized A2A 1.0 Agent Card
       responses:
         "200":
-          description: A2A Agent Card JSON
+          description: Agent Card with supported JSON-RPC interfaces
   /a2a:
     post:
-      tags:
-        - a2a
+      tags: [a2a]
       operationId: postA2A
-      summary: Forward an A2A JSON-RPC request
+      summary: Call the only agent visible to the caller
+      parameters:
+        - $ref: "#/components/parameters/A2AVersion"
+      requestBody:
+        $ref: "#/components/requestBodies/A2ARPCRequest"
       responses:
         "200":
-          description: A2A JSON-RPC or SSE response
+          description: A2A 1.0 JSON-RPC result or SSE stream
+        "400":
+          description: Invalid request, unsupported version, or ambiguous agent
   /a2a/{path}:
     post:
-      tags:
-        - a2a
+      tags: [a2a]
       operationId: postA2APath
-      summary: Forward an A2A sub-path request
+      summary: Call the named A2A agent
       parameters:
+        - $ref: "#/components/parameters/A2AVersion"
         - name: path
           in: path
           required: true
-          schema:
-            type: string
+          description: Configured agent name
+          schema: {type: string}
+      requestBody:
+        $ref: "#/components/requestBodies/A2ARPCRequest"
       responses:
         "200":
-          description: A2A JSON-RPC or SSE response
+          description: A2A 1.0 JSON-RPC result or SSE stream
+        "400":
+          description: Invalid request or unsupported version
   /v1/models:
     get:
       tags:

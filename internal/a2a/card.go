@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -18,16 +20,24 @@ import (
 
 const (
 	driftUpstreamPrefix = "a2a:"
-	driftCardTool       = "agent.json"
+	driftCardTool       = "agent-card.json"
 	maxCardBytes        = 1 << 20 // 1 MiB
 )
 
 // HashCard returns the canonical SHA-256 hex digest of an AgentCard.
 func HashCard(card AgentCard) (string, error) {
-	raw, err := json.Marshal(card, json.Deterministic(true))
-	if err != nil {
+	raw := jsontext.Value(slices.Clone(card.raw))
+	if len(raw) == 0 {
+		encoded, err := json.Marshal(card)
+		if err != nil {
+			return "", err
+		}
+		raw = encoded
+	}
+	if err := raw.Canonicalize(); err != nil {
 		return "", err
 	}
+
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:]), nil
 }
@@ -38,8 +48,12 @@ func (g *Gateway) fetchCard(ctx context.Context, name string, agent *agentState)
 		ctx, cancel = context.WithTimeout(ctx, agent.timeout)
 		defer cancel()
 	}
-	url := strings.TrimRight(agent.cfg.Endpoint, "/") + "/.well-known/agent.json"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	base, err := url.Parse(agent.cfg.Endpoint)
+	if err != nil {
+		return AgentCard{}, err
+	}
+	cardURL := base.ResolveReference(&url.URL{Path: AgentCardPath})
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cardURL.String(), nil)
 	if err != nil {
 		return AgentCard{}, err
 	}
@@ -72,50 +86,75 @@ func (g *Gateway) fetchCard(ctx context.Context, name string, agent *agentState)
 	if err := json.Unmarshal(body, &card); err != nil {
 		return AgentCard{}, fmt.Errorf("agent %q card decode: %w", name, err)
 	}
+	if _, err := card.endpoint(agent.cfg.Endpoint); err != nil {
+		return AgentCard{}, err
+	}
+	card.raw = body
 	return card, nil
+}
+
+func (card AgentCard) endpoint(configured string) (string, error) {
+	base, err := url.Parse(configured)
+	if err != nil {
+		return "", err
+	}
+	for _, iface := range card.SupportedInterfaces {
+		if iface.ProtocolVersion != ProtocolVersion || iface.ProtocolBinding != "JSONRPC" {
+			continue
+		}
+		target, err := url.Parse(iface.URL)
+		if err == nil && target.Scheme == base.Scheme && strings.EqualFold(target.Host, base.Host) &&
+			target.User == nil && target.Fragment == "" {
+			return target.String(), nil
+		}
+	}
+	return "", fmt.Errorf("agent card must advertise an A2A %s JSON-RPC interface on the configured origin", ProtocolVersion)
 }
 
 // CheckCards fetches and verifies every downstream AgentCard against its
 // pinned/initial hash. Any mismatch pauses the agent and reports a DriftMark.
 func (g *Gateway) CheckCards(ctx context.Context) {
 	for _, name := range g.agentNames() {
-		agent := g.agents[name]
-		card, err := g.fetchCard(ctx, name, agent)
-		if err != nil {
-			g.logger().Warn("a2a card fetch failed", "agent", name, "error", err)
-			continue
-		}
-		hash, err := HashCard(card)
-		if err != nil {
-			continue
-		}
-		agent.mu.Lock()
-		expected := agent.pinnedHash
-		if expected == "" {
-			// Pin on first observation when no static pinnedCardHash was set.
-			agent.pinnedHash = hash
-			agent.card = card
-			agent.mu.Unlock()
-			continue
-		}
-		if hash != expected {
-			agent.driftPaused = true
-			agent.mu.Unlock()
-			g.logger().Warn("a2a agent card drift detected; pausing agent",
-				"agent", name, "expected", expected, "actual", hash)
-			if g.Drift != nil {
-				_ = g.Drift.Report(ctx, broker.DriftMark{
-					Upstream: driftUpstreamPrefix + name,
-					Tool:     driftCardTool,
-					Expected: expected,
-					Actual:   hash,
-				})
-			}
-			continue
-		}
+		g.checkCard(ctx, name, g.agents[name])
+	}
+}
+
+func (g *Gateway) checkCard(ctx context.Context, name string, agent *agentState) {
+	card, err := g.fetchCard(ctx, name, agent)
+	if err != nil {
+		g.logger().Warn("a2a card fetch failed", "agent", name, "error", err)
+		return
+	}
+	hash, err := HashCard(card)
+	if err != nil {
+		return
+	}
+	agent.mu.Lock()
+	expected := agent.pinnedHash
+	if expected == "" {
+		// Pin on first observation when no static pinnedCardHash was set.
+		agent.pinnedHash = hash
 		agent.card = card
 		agent.mu.Unlock()
+		return
 	}
+	if hash != expected {
+		agent.driftPaused = true
+		agent.mu.Unlock()
+		g.logger().Warn("a2a agent card drift detected; pausing agent",
+			"agent", name, "expected", expected, "actual", hash)
+		if g.Drift != nil {
+			_ = g.Drift.Report(ctx, broker.DriftMark{
+				Upstream: driftUpstreamPrefix + name,
+				Tool:     driftCardTool,
+				Expected: expected,
+				Actual:   hash,
+			})
+		}
+		return
+	}
+	agent.card = card
+	agent.mu.Unlock()
 }
 
 // Start launches background AgentCard drift polling and DriftStore watch
@@ -190,15 +229,17 @@ func (g *Gateway) Close() {
 	}
 }
 
-// AggregatedCard builds the principal-filtered AgentCard for /.well-known/agent.json.
-func (g *Gateway) AggregatedCard(p broker.Principal) AgentCard {
+// aggregatedCard builds the principal-filtered AgentCard for /.well-known/agent-card.json.
+func (g *Gateway) aggregatedCard(p broker.Principal, publicURL string) AgentCard {
 	card := AgentCard{
-		Name:         "airlock-a2a-gateway",
-		Description:  "Airlock governed A2A gateway",
-		URL:          g.cfg.PublicURL,
-		Version:      "1.0",
-		Capabilities: &CardCap{Streaming: true},
-		Skills:       []Skill{},
+		Name:                "airlock-a2a-gateway",
+		Description:         "Airlock governed A2A gateway",
+		SupportedInterfaces: []AgentInterface{},
+		DefaultInputModes:   []string{"text/plain", "application/json"},
+		DefaultOutputModes:  []string{"text/plain", "application/json"},
+		Version:             "1.0",
+		Capabilities:        &CardCap{Streaming: true},
+		Skills:              []Skill{},
 	}
 	for _, name := range g.agentNames() {
 		agent := g.agents[name]
@@ -213,11 +254,18 @@ func (g *Gateway) AggregatedCard(p broker.Principal) AgentCard {
 		if paused {
 			continue
 		}
+		if publicURL != "" {
+			card.SupportedInterfaces = append(card.SupportedInterfaces, AgentInterface{
+				URL:             strings.TrimRight(publicURL, "/") + "/a2a/" + url.PathEscape(name),
+				ProtocolBinding: "JSONRPC", ProtocolVersion: ProtocolVersion,
+			})
+		}
 		if len(downstreamCard.Skills) == 0 {
 			card.Skills = append(card.Skills, Skill{
 				ID:          name,
 				Name:        name,
 				Description: downstreamCard.Description,
+				Tags:        []string{},
 			})
 			continue
 		}

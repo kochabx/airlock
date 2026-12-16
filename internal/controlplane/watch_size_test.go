@@ -26,7 +26,7 @@ func TestWatchFilesNoticesSize(t *testing.T) {
 		return &Snapshot[int]{Value: int(builds.Add(1))}, nil
 	}
 	ctx := t.Context()
-	go p.WatchFiles(ctx, func() []string { return []string{path} }, 5*time.Millisecond)
+	go p.WatchFiles(ctx, func() []string { return []string{path} }, 5*time.Millisecond, func() { _, _ = p.Sync(ctx) })
 	time.Sleep(20 * time.Millisecond)
 	// Replace the file atomically so no tick sees the edit half done.
 	next := path + ".new"

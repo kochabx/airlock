@@ -162,7 +162,7 @@ func (s *Server) saveArtifact(
 		return "", structure, &broker.Explanation{
 			Code:    "artifact_session_required",
 			Message: "Temporary result requires a stable MCP session.",
-			Hint:    "Reconnect and have the MCP client return Mcp-Session-Id on later requests, or retry the original query with a smaller page for inline delivery.",
+			Hint:    "Send a stable X-Airlock-Session header on the tool call and artifact reads, or request a smaller page for inline delivery.",
 		}
 	}
 	id := uuid.NewV7().String()

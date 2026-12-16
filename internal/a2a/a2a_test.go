@@ -144,6 +144,20 @@ func (d *stubDrift) Watch(ctx context.Context, f func(broker.DriftMark)) error {
 	return ctx.Err()
 }
 
+func testAgentCard(w http.ResponseWriter, r *http.Request, card AgentCard) {
+	card.SupportedInterfaces = []AgentInterface{{URL: "http://" + r.Host + "/rpc", ProtocolBinding: "JSONRPC", ProtocolVersion: ProtocolVersion}}
+	_ = json.MarshalWrite(w, card)
+}
+
+func testAction(args map[string]any) any {
+	value, _ := args["metadata"].(map[string]any)
+	return value["action"]
+}
+
+func testMessage(text string) map[string]any {
+	return map[string]any{"messageId": "message-1", "role": "ROLE_USER", "parts": []any{map[string]any{"text": text}}}
+}
+
 func TestA2AGatewayCardPruningAndDrift(t *testing.T) {
 	card := AgentCard{
 		Name:   "ops-agent",
@@ -151,11 +165,11 @@ func TestA2AGatewayCardPruningAndDrift(t *testing.T) {
 	}
 	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/.well-known/agent.json" {
+		if r.URL.Path == "/.well-known/agent-card.json" {
 			mu.Lock()
 			c := card
 			mu.Unlock()
-			_ = json.MarshalWrite(w, c)
+			testAgentCard(w, r, c)
 			return
 		}
 		http.NotFound(w, r)
@@ -184,7 +198,7 @@ func TestA2AGatewayCardPruningAndDrift(t *testing.T) {
 	gw.CheckCards(ctx)
 
 	// SRE sees only "ops", not "billing".
-	req := httptest.NewRequest(http.MethodGet, "/.well-known/agent.json", nil)
+	req := httptest.NewRequest(http.MethodGet, "/.well-known/agent-card.json", nil)
 	req = req.WithContext(broker.WithPrincipal(req.Context(), broker.Principal{Subject: "alice", Roles: []string{"sre"}}))
 	rec := httptest.NewRecorder()
 	gw.ServeHTTP(rec, req)
@@ -218,27 +232,35 @@ func TestA2AGatewayCardPruningAndDrift(t *testing.T) {
 func TestA2ATaskGovernanceDelegationApprovalDLPAndSSE(t *testing.T) {
 	var gotChain, gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == AgentCardPath {
+			testAgentCard(w, r, AgentCard{Name: "ops"})
+			return
+		}
+		if r.URL.Path != "/rpc" || r.Header.Get(HeaderVersion) != ProtocolVersion {
+			t.Errorf("unexpected downstream protocol: %s %s", r.URL.Path, r.Header.Get(HeaderVersion))
+		}
 		gotChain = r.Header.Get(HeaderDelegationChain)
 		gotAuth = r.Header.Get("Authorization")
 		var req RPCRequest
 		_ = json.UnmarshalRead(r.Body, &req)
-		if req.Method == "tasks/sendSubscribe" {
+		if req.Method == "SendStreamingMessage" {
 			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = fmt.Fprint(w, "data: {\"chunk\":\"ok SECRET_KEY\"}\n\n")
-			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+			_, _ = fmt.Fprint(w, `data: {"jsonrpc":"2.0","id":5,"result":{"task":{"id":"t-1","contextId":"c-1","status":{"state":"TASK_STATE_WORKING"}}}}`+"\n\n")
+			_, _ = fmt.Fprint(w, `data: {"jsonrpc":"2.0","id":5,"result":{"artifactUpdate":{"taskId":"t-1","contextId":"c-1","artifact":{"artifactId":"a-1","parts":[{"text":"ok SECRET_"}]}}}}`+"\n\n")
+			_, _ = fmt.Fprint(w, `data: {"jsonrpc":"2.0","id":5,"result":{"artifactUpdate":{"taskId":"t-1","contextId":"c-1","append":true,"lastChunk":true,"artifact":{"artifactId":"a-1","parts":[{"text":"KEY"}]}}}}`+"\n\n")
 			return
 		}
 		_ = json.MarshalWrite(w, RPCResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
-			Result: Task{
-				ID:     "t-1",
-				Status: TaskStatus{State: "completed"},
+			Result: map[string]any{"task": Task{
+				ID: "t-1", ContextID: "c-1",
+				Status: TaskStatus{State: "TASK_STATE_COMPLETED"},
 				Artifacts: []Artifact{{
-					Name:  "out",
-					Parts: []Part{{Type: "text", Text: "token=SECRET_KEY"}},
+					Name: "out", ArtifactID: "a-1",
+					Parts: []Part{{Text: "token=SECRET_KEY"}},
 				}},
-			},
+			}},
 		})
 	}))
 	defer srv.Close()
@@ -266,7 +288,7 @@ func TestA2ATaskGovernanceDelegationApprovalDLPAndSSE(t *testing.T) {
 		if hops, _ := call.Facts["delegationHops"].(int); hops > 3 {
 			return broker.Decision{Kind: broker.DecisionDeny, Reasons: []string{"a2a_delegation_hop_limit"}}, nil
 		}
-		if act, _ := call.Args["action"].(string); act == "write" {
+		if act, _ := testAction(call.Args).(string); act == "write" {
 			return broker.Decision{Kind: broker.DecisionRequireApproval, Reasons: []string{"a2a_write_approval"}}, nil
 		}
 		return broker.Decision{
@@ -282,6 +304,7 @@ func TestA2ATaskGovernanceDelegationApprovalDLPAndSSE(t *testing.T) {
 	send := func(body map[string]any, headers map[string]string) *httptest.ResponseRecorder {
 		raw, _ := json.Marshal(body)
 		req := httptest.NewRequest(http.MethodPost, "/a2a", bytes.NewReader(raw))
+		req.Header.Set(HeaderVersion, ProtocolVersion)
 		req = req.WithContext(broker.WithPrincipal(req.Context(), principal))
 		for k, v := range headers {
 			req.Header.Set(k, v)
@@ -291,15 +314,28 @@ func TestA2ATaskGovernanceDelegationApprovalDLPAndSSE(t *testing.T) {
 		return rec
 	}
 
-	// 1. Allowed tasks/send redacts outgoing & incoming SECRET_KEY and forwards delegation chain + leased secret.
+	legacy := send(map[string]any{
+		"jsonrpc": "2.0", "id": 0, "method": "tasks/send", "params": map[string]any{},
+	}, nil)
+	if legacy.Code != http.StatusBadRequest || !strings.Contains(legacy.Body.String(), "-32601") {
+		t.Fatalf("legacy method should be rejected: %d %s", legacy.Code, legacy.Body)
+	}
+	oldVersion := send(map[string]any{
+		"jsonrpc": "2.0", "id": 0, "method": "SendMessage", "params": map[string]any{"message": testMessage("hello")},
+	}, map[string]string{HeaderVersion: "0.3"})
+	if oldVersion.Code != http.StatusBadRequest || !strings.Contains(oldVersion.Body.String(), "-32009") {
+		t.Fatalf("legacy version should be rejected: %d %s", oldVersion.Code, oldVersion.Body)
+	}
+
+	// 1. Allowed SendMessage redacts outgoing & incoming SECRET_KEY and forwards delegation chain + leased secret.
 	rec := send(map[string]any{
-		"jsonrpc": "2.0", "id": 1, "method": "tasks/send",
-		"params": map[string]any{"agent": "ops", "text": "use SECRET_KEY"},
+		"jsonrpc": "2.0", "id": 1, "method": "SendMessage",
+		"params": map[string]any{"message": testMessage("use SECRET_KEY")},
 	}, map[string]string{HeaderTraceID: "trace-123"})
 	if rec.Code != http.StatusOK {
-		t.Fatalf("tasks/send status %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("SendMessage status %d: %s", rec.Code, rec.Body.String())
 	}
-	if gotAuth != "Bearer downstream-tok" || secrets.released != 1 {
+	if gotAuth != "Bearer downstream-tok" || secrets.released != 2 {
 		t.Fatalf("unexpected secret lease auth=%q released=%d", gotAuth, secrets.released)
 	}
 	if gotChain != "alice,planner,a2a:ops" {
@@ -311,8 +347,8 @@ func TestA2ATaskGovernanceDelegationApprovalDLPAndSSE(t *testing.T) {
 
 	// 2. Delegation loop denied.
 	recLoop := send(map[string]any{
-		"jsonrpc": "2.0", "id": 2, "method": "tasks/send",
-		"params": map[string]any{"agent": "ops"},
+		"jsonrpc": "2.0", "id": 2, "method": "SendMessage",
+		"params": map[string]any{"message": testMessage("hello")},
 	}, map[string]string{HeaderDelegationChain: "alice,a2a:ops"})
 	if recLoop.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 on loop, got %d", recLoop.Code)
@@ -320,8 +356,8 @@ func TestA2ATaskGovernanceDelegationApprovalDLPAndSSE(t *testing.T) {
 
 	// 3. Hop limit denied.
 	recHops := send(map[string]any{
-		"jsonrpc": "2.0", "id": 3, "method": "tasks/send",
-		"params": map[string]any{"agent": "ops"},
+		"jsonrpc": "2.0", "id": 3, "method": "SendMessage",
+		"params": map[string]any{"message": testMessage("hello")},
 	}, map[string]string{HeaderDelegationChain: "alice,a1,a2,a3"})
 	if recHops.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 on hop limit, got %d", recHops.Code)
@@ -329,20 +365,28 @@ func TestA2ATaskGovernanceDelegationApprovalDLPAndSSE(t *testing.T) {
 
 	// 4. Approval required creates plan.
 	recApp := send(map[string]any{
-		"jsonrpc": "2.0", "id": 4, "method": "tasks/send",
-		"params": map[string]any{"agent": "ops", "action": "write"},
+		"jsonrpc": "2.0", "id": 4, "method": "SendMessage",
+		"params": map[string]any{"message": testMessage("write"), "metadata": map[string]any{"action": "write"}},
 	}, nil)
-	if recApp.Code != http.StatusAccepted || plans.created != 1 {
-		t.Fatalf("expected 202 and plan created, got %d plans=%d", recApp.Code, plans.created)
+	if recApp.Code != http.StatusOK || plans.created != 1 {
+		t.Fatalf("expected 200 and plan created, got %d plans=%d", recApp.Code, plans.created)
 	}
 
 	// 5. SSE streaming redacts secret.
 	recSSE := send(map[string]any{
-		"jsonrpc": "2.0", "id": 5, "method": "tasks/sendSubscribe",
-		"params": map[string]any{"agent": "ops"},
+		"jsonrpc": "2.0", "id": 5, "method": "SendStreamingMessage",
+		"params": map[string]any{"message": testMessage("hello")},
 	}, nil)
 	if recSSE.Code != http.StatusOK || strings.Contains(recSSE.Body.String(), "SECRET_KEY") || !strings.Contains(recSSE.Body.String(), "[redacted:secret]") {
 		t.Fatalf("unexpected SSE response %d: %s", recSSE.Code, recSSE.Body.String())
+	}
+
+	legacyCard := httptest.NewRequest(http.MethodGet, "/.well-known/agent.json", nil)
+	legacyCard = legacyCard.WithContext(broker.WithPrincipal(legacyCard.Context(), principal))
+	legacyCardReply := httptest.NewRecorder()
+	gw.ServeHTTP(legacyCardReply, legacyCard)
+	if legacyCardReply.Code != http.StatusNotFound {
+		t.Fatalf("legacy discovery path should return 404, got %d", legacyCardReply.Code)
 	}
 
 	// Verify audit recorded trace-123.
@@ -353,47 +397,52 @@ func TestA2ATaskGovernanceDelegationApprovalDLPAndSSE(t *testing.T) {
 
 func TestA2ARequireApprovalFailsClosedOnNonSendAndScrubsError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == AgentCardPath {
+			testAgentCard(w, r, AgentCard{Name: "ops"})
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"leaked SECRET_KEY"}}`)
 	}))
 	defer srv.Close()
 
 	gw, err := NewGateway(Config{
-		Agents: map[string]AgentConfig{"ops": {Endpoint: srv.URL}},
+		Agents: map[string]AgentConfig{"ops": {Endpoint: srv.URL, Roles: []string{"reader"}}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	gw.Scrub = stubScrubber{}
 	gw.Policy = stubPolicy{fn: func(call *broker.Call) (broker.Decision, error) {
-		if act, _ := call.Args["action"].(string); act == "require_approval" {
+		if act, _ := testAction(call.Args).(string); act == "require_approval" {
 			return broker.Decision{Kind: broker.DecisionRequireApproval, Reasons: []string{"approval_needed"}}, nil
 		}
 		return broker.Decision{Kind: broker.DecisionAllow, Obligations: broker.Obligations{RedactProfile: "strict"}}, nil
 	}}
 
-	p := broker.Principal{Subject: "alice"}
+	p := broker.Principal{Subject: "alice", Roles: []string{"reader"}}
 	postRPC := func(method, action string) *httptest.ResponseRecorder {
 		raw, _ := json.Marshal(map[string]any{
 			"jsonrpc": "2.0", "id": 1, "method": method,
-			"params": map[string]any{"agent": "ops", "action": action},
+			"params": map[string]any{"id": "t-1", "metadata": map[string]any{"action": action}},
 		})
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/a2a", bytes.NewReader(raw))
+		req.Header.Set(HeaderVersion, ProtocolVersion)
 		req = req.WithContext(broker.WithPrincipal(req.Context(), p))
 		rec := httptest.NewRecorder()
 		gw.ServeHTTP(rec, req)
 		return rec
 	}
 
-	// Non-send RPCs (tasks/cancel, tasks/get) must fail closed on DecisionRequireApproval.
-	for _, method := range []string{"tasks/cancel", "tasks/get"} {
+	// Non-send RPCs (CancelTask, GetTask) must fail closed on DecisionRequireApproval.
+	for _, method := range []string{"CancelTask", "GetTask"} {
 		if rec := postRPC(method, "require_approval"); rec.Code != http.StatusForbidden {
 			t.Fatalf("%s with require_approval expected 403, got %d: %s", method, rec.Code, rec.Body.String())
 		}
 	}
 
 	// Upstream JSON-RPC error messages must be scrubbed.
-	recErr := postRPC("tasks/get", "allow")
+	recErr := postRPC("GetTask", "allow")
 	if strings.Contains(recErr.Body.String(), "SECRET_KEY") {
 		t.Fatalf("upstream rpc error leaked secret: %s", recErr.Body.String())
 	}

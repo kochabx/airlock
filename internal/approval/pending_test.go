@@ -21,11 +21,11 @@ func TestPendingWrappersSignalSuccessfulWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ps.Reject(ctx, plan.ID, plans.Reviewer{Subject: "alice", Roles: []string{broker.RoleApprover}}); err != nil {
+	if err := ps.Reject(ctx, plan.ID, plans.Reviewer{Subject: "alice", StaffRoles: []string{broker.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
 	// A failed write (the plan is already rejected) signals nothing.
-	if err := ps.Reject(ctx, plan.ID, plans.Reviewer{Subject: "bob", Roles: []string{broker.RoleApprover}}); err == nil {
+	if err := ps.Reject(ctx, plan.ID, plans.Reviewer{Subject: "bob", StaffRoles: []string{broker.RoleApprover}}); err == nil {
 		t.Fatal("second reject succeeded")
 	}
 	// Reads and expiry sweeps that move nothing signal nothing.

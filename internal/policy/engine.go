@@ -209,7 +209,7 @@ func Input(call *broker.Call) map[string]any {
 	}
 	out := map[string]any{
 		"subject": call.Principal.Subject, "agent": call.Principal.Agent, "session": call.Principal.SessionID,
-		"tenant": call.Principal.Tenant, "roles": orEmpty(call.Principal.Roles), "allowedEnvs": orEmpty(call.Principal.AllowedEnvs),
+		"tenant": call.Principal.Tenant, "staffRoles": orEmpty(call.Principal.StaffRoles), "roles": orEmpty(call.Principal.Roles), "allowedEnvs": orEmpty(call.Principal.AllowedEnvs),
 		"allowedScopes": orEmptyScopeMap(call.Principal.AllowedScopes),
 		"env":           env, "principalEnv": call.Principal.Environment, "kind": call.Kind,
 		"tool": call.Binding.Name, "access": string(call.Binding.Access), "scope": call.Binding.Scope, "scopeArg": call.Binding.ScopeArg, "args": call.Args, "facts": facts,
@@ -360,6 +360,14 @@ func parseObligations(value any) (broker.Obligations, error) {
 			o.ApprovalQuorum, err = asInt(key, v)
 		case "approverRoles":
 			o.ApproverRoles, err = asStrings(key, v)
+			if err == nil {
+				for _, role := range o.ApproverRoles {
+					if !broker.IsStaffRole(role) {
+						err = fmt.Errorf("approverRoles contains unknown staff role %q", role)
+						break
+					}
+				}
+			}
 		case "dryRunFirst":
 			o.DryRunFirst, err = asBool(key, v)
 		case "planTtlSeconds":

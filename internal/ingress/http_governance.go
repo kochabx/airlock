@@ -63,7 +63,7 @@ func (h *HTTP) mountGovernance(observe, admin *gin.RouterGroup) {
 	admin.PUT("/governance/egress", limitBody(256<<10), func(c *gin.Context) {
 		var raw jsontext.Value
 		if err := c.ShouldBindWith(&raw, strictJSON{}); err != nil {
-			problem(c, http.StatusBadRequest, "invalid_request", "invalid egress JSON")
+			problem(c, http.StatusBadRequest, codeInvalidRequest, "invalid egress JSON")
 			return
 		}
 		if !h.adminGuard(c, "governance_egress_update", "egress") {
@@ -74,12 +74,13 @@ func (h *HTTP) mountGovernance(observe, admin *gin.RouterGroup) {
 			h.govError(c, err)
 			return
 		}
+		markSyncPending(c)
 		writeJSON(c, http.StatusOK, out)
 	})
 	admin.POST("/governance/egress/preview", limitBody(256<<10), func(c *gin.Context) {
 		var req broker.EgressPreviewRequest
 		if err := c.ShouldBindWith(&req, strictJSON{}); err != nil {
-			problem(c, http.StatusBadRequest, "invalid_request", "invalid preview payload")
+			problem(c, http.StatusBadRequest, codeInvalidRequest, "invalid preview payload")
 			return
 		}
 		writeJSON(c, http.StatusOK, h.Governance.PreviewEgress(c.Request.Context(), req.Text))
@@ -99,7 +100,7 @@ func (h *HTTP) mountGovernance(observe, admin *gin.RouterGroup) {
 			Environment string `json:"environment"`
 		}
 		if err := c.ShouldBindWith(&req, strictJSON{}); err != nil {
-			problem(c, http.StatusBadRequest, "invalid_request", "invalid environment payload")
+			problem(c, http.StatusBadRequest, codeInvalidRequest, "invalid environment payload")
 			return
 		}
 		if !h.adminGuard(c, "governance_environment_update", req.Environment) {
@@ -110,6 +111,7 @@ func (h *HTTP) mountGovernance(observe, admin *gin.RouterGroup) {
 			h.govError(c, err)
 			return
 		}
+		markSyncPending(c)
 		writeJSON(c, http.StatusOK, map[string]string{"environment": out})
 	})
 
@@ -125,7 +127,7 @@ func (h *HTTP) mountGovernance(observe, admin *gin.RouterGroup) {
 	admin.PUT("/governance/assets/:name", limitBody(64<<10), func(c *gin.Context) {
 		var rec broker.AssetRecord
 		if err := c.ShouldBindWith(&rec, strictJSON{}); err != nil {
-			problem(c, http.StatusBadRequest, "invalid_request", "invalid asset payload")
+			problem(c, http.StatusBadRequest, codeInvalidRequest, "invalid asset payload")
 			return
 		}
 		rec.Name = c.Param("name")
@@ -137,6 +139,7 @@ func (h *HTTP) mountGovernance(observe, admin *gin.RouterGroup) {
 			return
 		}
 		rec.Version = 0 // The request version was a precondition. Read the list for the current version.
+		markSyncPending(c)
 		writeJSON(c, http.StatusOK, rec)
 	})
 	admin.DELETE("/governance/assets/:name", func(c *gin.Context) {
@@ -148,6 +151,7 @@ func (h *HTTP) mountGovernance(observe, admin *gin.RouterGroup) {
 			h.govError(c, err)
 			return
 		}
+		markSyncPending(c)
 		c.Status(http.StatusNoContent)
 	})
 
@@ -163,7 +167,7 @@ func (h *HTTP) mountGovernance(observe, admin *gin.RouterGroup) {
 	admin.PUT("/governance/limits", limitBody(64<<10), func(c *gin.Context) {
 		var raw jsontext.Value
 		if err := c.ShouldBindWith(&raw, strictJSON{}); err != nil {
-			problem(c, http.StatusBadRequest, "invalid_request", "invalid limits JSON")
+			problem(c, http.StatusBadRequest, codeInvalidRequest, "invalid limits JSON")
 			return
 		}
 		if !h.adminGuard(c, "governance_limits_update", "limits") {
@@ -174,6 +178,7 @@ func (h *HTTP) mountGovernance(observe, admin *gin.RouterGroup) {
 			h.govError(c, err)
 			return
 		}
+		markSyncPending(c)
 		writeJSON(c, http.StatusOK, out)
 	})
 
@@ -197,7 +202,7 @@ func (h *HTTP) mountGovernance(observe, admin *gin.RouterGroup) {
 	admin.PUT("/governance/notify", limitBody(128<<10), func(c *gin.Context) {
 		var raw jsontext.Value
 		if err := c.ShouldBindWith(&raw, strictJSON{}); err != nil {
-			problem(c, http.StatusBadRequest, "invalid_request", "invalid notify JSON")
+			problem(c, http.StatusBadRequest, codeInvalidRequest, "invalid notify JSON")
 			return
 		}
 		if !h.adminGuard(c, "governance_notify_update", "notify") {
@@ -208,12 +213,13 @@ func (h *HTTP) mountGovernance(observe, admin *gin.RouterGroup) {
 			h.govError(c, err)
 			return
 		}
+		markSyncPending(c)
 		writeJSON(c, http.StatusOK, out)
 	})
 	admin.POST("/governance/notify/test", limitBody(maxSmallJSONBody), func(c *gin.Context) {
 		var req broker.NotifyTestRequest
 		if err := c.ShouldBindWith(&req, strictJSON{optional: true}); err != nil {
-			problem(c, http.StatusBadRequest, "invalid_request", "invalid notify test payload")
+			problem(c, http.StatusBadRequest, codeInvalidRequest, "invalid notify test payload")
 			return
 		}
 		if !h.adminGuard(c, "governance_notify_test", "notify") {
@@ -234,7 +240,7 @@ func (h *HTTP) mountGovernance(observe, admin *gin.RouterGroup) {
 	admin.PUT("/governance/policies/:name", limitBody(512<<10), func(c *gin.Context) {
 		var rec broker.CustomPolicyRecord
 		if err := c.ShouldBindWith(&rec, strictJSON{}); err != nil {
-			problem(c, http.StatusBadRequest, "invalid_request", "invalid policy payload")
+			problem(c, http.StatusBadRequest, codeInvalidRequest, "invalid policy payload")
 			return
 		}
 		rec.Name = c.Param("name")
@@ -246,6 +252,7 @@ func (h *HTTP) mountGovernance(observe, admin *gin.RouterGroup) {
 			h.govError(c, err)
 			return
 		}
+		markSyncPending(c)
 		writeJSON(c, http.StatusOK, saved)
 	})
 	admin.DELETE("/governance/policies/:name", func(c *gin.Context) {
@@ -257,6 +264,7 @@ func (h *HTTP) mountGovernance(observe, admin *gin.RouterGroup) {
 			h.govError(c, err)
 			return
 		}
+		markSyncPending(c)
 		c.Status(http.StatusNoContent)
 	})
 }
@@ -279,7 +287,7 @@ func (h *HTTP) mountNamedJSON(
 	admin.PUT(base+"/:name", limitBody(256<<10), func(c *gin.Context) {
 		var spec jsontext.Value
 		if err := c.ShouldBindWith(&spec, strictJSON{}); err != nil {
-			problem(c, http.StatusBadRequest, "invalid_request", "invalid JSON body")
+			problem(c, http.StatusBadRequest, codeInvalidRequest, "invalid JSON body")
 			return
 		}
 		name := c.Param("name")
@@ -290,6 +298,7 @@ func (h *HTTP) mountNamedJSON(
 			h.govError(c, err)
 			return
 		}
+		markSyncPending(c)
 		writeJSON(c, http.StatusOK, map[string]any{"name": name, "spec": spec})
 	})
 	admin.DELETE(base+"/:name", func(c *gin.Context) {
@@ -301,6 +310,7 @@ func (h *HTTP) mountNamedJSON(
 			h.govError(c, err)
 			return
 		}
+		markSyncPending(c)
 		c.Status(http.StatusNoContent)
 	})
 }
@@ -308,15 +318,15 @@ func (h *HTTP) mountNamedJSON(
 func (h *HTTP) govError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, broker.ErrGovernanceNotFound):
-		problem(c, http.StatusNotFound, "not_found", err.Error())
+		problem(c, http.StatusNotFound, codeNotFound, err.Error())
 	case errors.Is(err, broker.ErrGovernanceConflict):
-		problem(c, http.StatusConflict, "conflict", err.Error())
+		problem(c, http.StatusConflict, codeConflict, err.Error())
 	case errors.Is(err, broker.ErrGovernanceInvalid):
-		problem(c, http.StatusBadRequest, "invalid_request", err.Error())
+		problem(c, http.StatusBadRequest, codeInvalidRequest, err.Error())
 	case errors.Is(err, broker.ErrGovernanceDisabled):
-		problem(c, http.StatusServiceUnavailable, "unavailable", err.Error())
+		problem(c, http.StatusServiceUnavailable, codeUnavailable, err.Error())
 	default:
 		h.logger().Error("governance operation failed", "error", err)
-		problem(c, http.StatusInternalServerError, "unavailable", "governance operation failed")
+		problem(c, http.StatusInternalServerError, codeUnavailable, "governance operation failed")
 	}
 }

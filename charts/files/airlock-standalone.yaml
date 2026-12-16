@@ -7,6 +7,18 @@ adminListen: 0.0.0.0:8081
 secretKey: "${AIRLOCK_SECRET_KEY}"
 upstreamsFile: upstreams.yaml
 exportsFile: exports.yaml
+roles:
+  readonly:
+    enabled: true
+    permissions:
+      - kind: tool
+        upstreams: [k8s]
+        access: [read]
+        match: [pods_list_in_namespace, pods_get, events_list]
+      - kind: tool
+        upstreams: [grafana]
+        access: [read]
+        match: [list_datasources, query_prometheus]
 agent:
   discovery:
     mode: full

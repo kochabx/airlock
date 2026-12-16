@@ -268,7 +268,7 @@ func TestLLMQuotaExceeded(t *testing.T) {
 
 	proxy, err := NewProxy(Config{
 		Providers: map[string]ProviderConfig{"p1": {Kind: KindOpenAI, BaseURL: srv.URL}},
-		Routes:    map[string]RouteConfig{"m1": {Targets: []TargetConfig{{Provider: "p1", Model: "m1"}}}},
+		Routes:    map[string]RouteConfig{"m1": {Targets: []TargetConfig{{Provider: "p1", Model: "m1"}}, Roles: []string{"reader"}}},
 		Quotas:    Quotas{RPMPerPrincipal: 1},
 	}, nil)
 	if err != nil {
@@ -278,7 +278,7 @@ func TestLLMQuotaExceeded(t *testing.T) {
 		return broker.Decision{Kind: broker.DecisionAllow}, nil
 	}}
 
-	p := broker.Principal{Subject: "alice"}
+	p := broker.Principal{Subject: "alice", Roles: []string{"reader"}}
 	callOnce := func() int {
 		b, _ := json.Marshal(map[string]any{"model": "m1", "messages": []any{}})
 		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(b))
@@ -336,7 +336,7 @@ func TestLLMSharedCounterTPMQuotaAndStreamFallback(t *testing.T) {
 	counter := &sharedCounter{vals: map[string]int64{}}
 	proxy, err := NewProxy(Config{
 		Providers: map[string]ProviderConfig{"p1": {Kind: KindOpenAI, BaseURL: srv.URL}},
-		Routes:    map[string]RouteConfig{"m1": {Targets: []TargetConfig{{Provider: "p1", Model: "m1"}}}},
+		Routes:    map[string]RouteConfig{"m1": {Targets: []TargetConfig{{Provider: "p1", Model: "m1"}}, Roles: []string{"reader"}}},
 		Quotas:    Quotas{TokensPerMinutePrincipal: 25},
 	}, counter)
 	if err != nil {
@@ -346,7 +346,7 @@ func TestLLMSharedCounterTPMQuotaAndStreamFallback(t *testing.T) {
 		return broker.Decision{Kind: broker.DecisionAllow}, nil
 	}}
 
-	p := broker.Principal{Subject: "alice"}
+	p := broker.Principal{Subject: "alice", Roles: []string{"reader"}}
 	callStream := func() int {
 		b, _ := json.Marshal(map[string]any{"model": "m1", "stream": true, "messages": []any{}})
 		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(b))
@@ -398,7 +398,7 @@ func TestLLMSessionTaintAndLeaseLifecycle(t *testing.T) {
 		Providers: map[string]ProviderConfig{
 			"p1": {Kind: KindOpenAI, BaseURL: srv.URL, SecretRef: "vault:k", Sensitivity: SensitivityPublic},
 		},
-		Routes: map[string]RouteConfig{"m1": {Targets: []TargetConfig{{Provider: "p1", Model: "m1"}}}},
+		Routes: map[string]RouteConfig{"m1": {Targets: []TargetConfig{{Provider: "p1", Model: "m1"}}, Roles: []string{"reader"}}},
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -416,7 +416,7 @@ func TestLLMSessionTaintAndLeaseLifecycle(t *testing.T) {
 		return broker.Decision{Kind: broker.DecisionAllow}, nil
 	}}
 
-	p := broker.Principal{Tenant: "t1", Subject: "alice"} // empty SessionID -> subject key
+	p := broker.Principal{Tenant: "t1", Subject: "alice", Roles: []string{"reader"}} // empty SessionID -> subject key
 	proxy.History = stubHistory{
 		broker.HistoryKey(p): {Redacted: true},
 	}

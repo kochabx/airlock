@@ -31,7 +31,7 @@ func TestMultiprotocolDisabledReturns404(t *testing.T) {
 	srv := httptest.NewServer(h.Handler())
 	defer srv.Close()
 
-	for _, ep := range []string{"/.well-known/agent.json", "/v1/models"} {
+	for _, ep := range []string{"/.well-known/agent-card.json", "/v1/models"} {
 		req, _ := http.NewRequest(http.MethodGet, srv.URL+ep, nil)
 		req.Header.Set("Authorization", "Bearer tok")
 		resp, err := srv.Client().Do(req)
@@ -49,25 +49,25 @@ func TestMultiprotocolA2AAndLLMEndToEnd(t *testing.T) {
 	// Mock downstream A2A agent.
 	a2aDown := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/.well-known/agent.json":
+		case "/.well-known/agent-card.json":
 			_ = json.MarshalWrite(w, a2a.AgentCard{
-				Name:   "ops-agent",
+				Name: "ops-agent", SupportedInterfaces: []a2a.AgentInterface{{URL: "http://" + r.Host + "/rpc", ProtocolBinding: "JSONRPC", ProtocolVersion: a2a.ProtocolVersion}},
 				Skills: []a2a.Skill{{ID: "diagnose", Name: "Diagnose"}},
 			})
-		case "/a2a":
+		case "/rpc":
 			var req a2a.RPCRequest
 			_ = json.UnmarshalRead(r.Body, &req)
 			_ = json.MarshalWrite(w, a2a.RPCResponse{
 				JSONRPC: "2.0",
 				ID:      req.ID,
-				Result: a2a.Task{
-					ID:     "task-1",
-					Status: a2a.TaskStatus{State: "completed"},
+				Result: map[string]any{"task": a2a.Task{
+					ID: "task-1", ContextID: "context-1",
+					Status: a2a.TaskStatus{State: "TASK_STATE_COMPLETED"},
 					Artifacts: []a2a.Artifact{{
-						Name:  "result",
-						Parts: []a2a.Part{{Type: "text", Text: "token=ghp_1234567890abcdefghijklmnopqrstuvwxyz12"}},
+						Name: "result", ArtifactID: "a-1",
+						Parts: []a2a.Part{{Text: "token=ghp_1234567890abcdefghijklmnopqrstuvwxyz12"}},
 					}},
-				},
+				}},
 			})
 		}
 	}))
@@ -131,13 +131,16 @@ tools:
     inputSchema:
       type: object
       additionalProperties: false
+roles:
+  sre:
+    enabled: true
+    permissions: [{kind: a2a, match: [ops]}, {kind: llm, match: [smart]}]
 a2a:
   maxHops: 3
   agents:
     ops:
       endpoint: %s
       access: read
-      roles: [sre]
 llm:
   defaultRedactProfile: strict
   providers:
@@ -152,7 +155,6 @@ llm:
       sensitivity: internal
   routes:
     smart:
-      roles: [sre]
       targets:
         - provider: pub
           model: gpt-4o
@@ -174,7 +176,7 @@ llm:
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = gw.Close() })
+	defer gw.Close()
 
 	protos, err := gw.startProtocols(protocolEnv{
 		ctx: context.Background(), sink: gw.Audit, logger: slog.New(slog.DiscardHandler),
@@ -196,7 +198,7 @@ llm:
 	defer srv.Close()
 
 	// 1. A2A card & task with DLP redaction.
-	cardReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/.well-known/agent.json", nil)
+	cardReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/.well-known/agent-card.json", nil)
 	cardReq.Header.Set("Authorization", "Bearer "+tok)
 	cardResp, err := srv.Client().Do(cardReq)
 	if err != nil || cardResp.StatusCode != http.StatusOK {
@@ -205,10 +207,11 @@ llm:
 	_ = cardResp.Body.Close()
 
 	a2aReqBody, _ := json.Marshal(map[string]any{
-		"jsonrpc": "2.0", "id": 1, "method": "tasks/send",
-		"params": map[string]any{"agent": "ops", "text": "hello"},
+		"jsonrpc": "2.0", "id": 1, "method": "SendMessage",
+		"params": map[string]any{"message": a2a.Message{MessageID: "m-1", Role: "ROLE_USER", Parts: []a2a.Part{{Text: "hello"}}}},
 	})
 	a2aReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/a2a", bytes.NewReader(a2aReqBody))
+	a2aReq.Header.Set(a2a.HeaderVersion, a2a.ProtocolVersion)
 	a2aReq.Header.Set("Authorization", "Bearer "+tok)
 	a2aResp, err := srv.Client().Do(a2aReq)
 	if err != nil {

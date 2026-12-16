@@ -16,13 +16,13 @@ import (
 func (h *HTTP) listExports(c *gin.Context) {
 	var q ExportsQuery
 	if err := c.ShouldBindQuery(&q); err != nil {
-		problem(c, http.StatusBadRequest, "invalid_request", "query parameters do not match the exports contract")
+		problem(c, http.StatusBadRequest, codeInvalidRequest, "query parameters do not match the exports contract")
 		return
 	}
 	reviews, err := h.Exports.ListExports(c.Request.Context(), q.State)
 	if err != nil {
 		h.logger().Error("list tool reviews failed", "error", err)
-		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+		problemInternal(c)
 		return
 	}
 	if reviews == nil {
@@ -35,18 +35,18 @@ func (h *HTTP) exportAction(action string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var uri PlanURI
 		if err := c.ShouldBindUri(&uri); err != nil {
-			problem(c, http.StatusNotFound, "not_found", "tool review not found")
+			problem(c, http.StatusNotFound, codeNotFound, "tool review not found")
 			return
 		}
 		var body ReviewActionRequest
 		if err := c.ShouldBindWith(&body, strictJSON{optional: true}); err != nil {
-			problem(c, http.StatusBadRequest, "invalid_request", "request body does not match the "+action+" contract")
+			problem(c, http.StatusBadRequest, codeInvalidRequest, "request body does not match the "+action+" contract")
 			return
 		}
 		reviewer := actor(c)
 		ctx := c.Request.Context()
 		decision := string(broker.DecisionAllow)
-		if action == "reject" {
+		if action == actionReject {
 			decision = string(broker.DecisionDeny)
 		}
 		event := broker.AuditEvent{
@@ -61,18 +61,18 @@ func (h *HTTP) exportAction(action string) gin.HandlerFunc {
 			Result:    broker.OutcomeReviewIntent,
 		}
 		if err := h.writeAudit(ctx, event); err != nil {
-			problem(c, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
+			problemAuditUnavailable(c)
 			return
 		}
 		var review broker.ToolReview
 		var err error
-		if action == "approve" {
+		if action == actionApprove {
 			review, err = h.Exports.ApproveExport(ctx, uri.ID, reviewer, body.TOTP)
 		} else {
 			review, err = h.Exports.RejectExport(ctx, uri.ID, reviewer)
 		}
 		if errors.Is(err, broker.ErrTOTPInvalid) {
-			event.Decision, event.Result, event.Reason = string(broker.DecisionDeny), "totp_rejected", ""
+			event.Decision, event.Result, event.Reason = string(broker.DecisionDeny), auditTOTPRejected, ""
 			event.Time = time.Now().UTC()
 			_ = h.writeAudit(ctx, event)
 		}
@@ -80,17 +80,15 @@ func (h *HTTP) exportAction(action string) gin.HandlerFunc {
 		case errors.Is(err, broker.ErrTOTPInvalid):
 			problemTOTPInvalid(c, http.StatusForbidden)
 		case errors.Is(err, broker.ErrReviewNotFound):
-			problem(c, http.StatusNotFound, "not_found", "tool review not found")
+			problem(c, http.StatusNotFound, codeNotFound, "tool review not found")
 		case errors.Is(err, broker.ErrReviewConflict):
 			problem(c, http.StatusConflict, "review_changed", "the tool version or review state changed; refresh the review list")
-		case errors.Is(err, broker.ErrReviewSaved):
-			h.logger().Warn("tool review saved but not live yet", "error", err)
-			writeJSON(c, http.StatusAccepted, gin.H{"review": review, "live": false})
 		case err != nil:
 			h.logger().Error("tool review failed", "error", err)
-			problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+			problemInternal(c)
 		default:
-			writeJSON(c, http.StatusOK, gin.H{"review": review, "live": true})
+			markSyncPending(c)
+			writeJSON(c, http.StatusAccepted, gin.H{"review": review, "live": false, "sync": broker.SyncPending})
 		}
 	}
 }
@@ -100,7 +98,7 @@ func (h *HTTP) exportAction(action string) gin.HandlerFunc {
 func (h *HTTP) approveExports(c *gin.Context) {
 	var body BulkReviewRequest
 	if err := c.ShouldBindWith(&body, strictJSON{}); err != nil {
-		problem(c, http.StatusBadRequest, "invalid_request", "request body does not match the bulk approve contract")
+		problem(c, http.StatusBadRequest, codeInvalidRequest, "request body does not match the bulk approve contract")
 		return
 	}
 	reviewer := actor(c)
@@ -118,7 +116,7 @@ func (h *HTTP) approveExports(c *gin.Context) {
 			Result:    broker.OutcomeReviewIntent,
 		}
 		if err := h.writeAudit(ctx, events[i]); err != nil {
-			problem(c, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
+			problemAuditUnavailable(c)
 			return
 		}
 	}
@@ -126,16 +124,14 @@ func (h *HTTP) approveExports(c *gin.Context) {
 	switch {
 	case errors.Is(err, broker.ErrTOTPInvalid):
 		event := events[0]
-		event.Decision, event.Result, event.Time, event.PlanID = string(broker.DecisionDeny), "totp_rejected", time.Now().UTC(), ""
+		event.Decision, event.Result, event.Time, event.PlanID = string(broker.DecisionDeny), auditTOTPRejected, time.Now().UTC(), ""
 		_ = h.writeAudit(ctx, event)
 		problemTOTPInvalid(c, http.StatusForbidden)
-	case errors.Is(err, broker.ErrReviewSaved):
-		h.logger().Warn("tool reviews saved but not live yet", "error", err)
-		writeJSON(c, http.StatusAccepted, gin.H{"approved": result.Approved, "failed": result.Failed, "live": false})
 	case err != nil:
 		h.logger().Error("bulk tool review failed", "error", err)
-		problem(c, http.StatusInternalServerError, "internal_error", "internal gateway error")
+		problemInternal(c)
 	default:
-		writeJSON(c, http.StatusOK, gin.H{"approved": result.Approved, "failed": result.Failed, "live": true})
+		markSyncPending(c)
+		writeJSON(c, http.StatusAccepted, gin.H{"approved": result.Approved, "failed": result.Failed, "live": false, "sync": broker.SyncPending})
 	}
 }

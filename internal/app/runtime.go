@@ -8,6 +8,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,10 +41,14 @@ type runtime struct {
 	config *controlplane.Config
 	// revision is the approved-set revision the catalog was expanded from;
 	// it is committed only once this runtime is live.
-	revision      string
-	upstreamsRev  string
-	governanceRev string
-	staticCfg     *controlplane.Config
+	revision        string
+	upstreamsRev    string
+	rolesRev        string
+	governanceRev   string
+	staticCfg       *controlplane.Config
+	policyModules   runtimePolicyModules
+	runnerWorkloads []broker.RunnerWorkload
+	runnerRevision  int64
 	// started are backends this generation created; retired are backends of
 	// the previous generation it no longer uses.
 	started, retired []string
@@ -124,6 +129,7 @@ func (gw *Gateway) build(
 	cfg controlplane.Config,
 	plugins []plugin.Loaded,
 	prev *runtime,
+	upstreamsRev string,
 ) (_ *runtime, err error) {
 	catalog, err := compileCatalog(cfg)
 	if err != nil {
@@ -153,24 +159,41 @@ func (gw *Gateway) build(
 		}
 	}()
 	pluginBackends, used := collectPluginBackends(plugins)
-	if hasContainerUpstream(cfg.Upstreams) || (prev != nil && hasContainerUpstream(prev.upstreams)) {
-		reconcile := func(ctx context.Context) error {
-			return gw.reconcileRunner(ctx, cfg, pluginBackends)
-		}
-		if prev == nil {
-			if err := retryStartup(ctx, transientRunnerStartup, reconcile); err != nil {
-				return nil, fmt.Errorf("reconcile runner: %w", err)
-			}
-		} else if err := reconcile(ctx); err != nil {
-			gw.logger.Warn("runner reconcile failed during reload; keeping existing workloads", "error", err)
-		}
-	}
 	bindings := rt.bindings()
 	if err := collectRuntimePins(rt, bindings, used); err != nil {
 		return nil, err
 	}
 	watched := gw.collectWatchedUpstreams(cfg, used)
-	if err := gw.startOrReuseUpstreams(ctx, cfg, rt, prev, pluginBackends, bindings, used, watched); err != nil {
+	// Check network upstreams before changing Runner workloads.
+	if err := gw.startOrReuseUpstreams(ctx, cfg, rt, prev, pluginBackends, bindings, used, watched, false); err != nil {
+		return nil, err
+	}
+	if gw.runner != nil && (hasContainerUpstream(cfg.Upstreams) || (prev != nil && len(prev.runnerWorkloads) > 0)) {
+		rt.runnerWorkloads, err = gw.runnerWorkloads(ctx, cfg, pluginBackends)
+		if err != nil {
+			return nil, err
+		}
+		rt.runnerRevision, _ = strconv.ParseInt(upstreamsRev, 10, 64)
+		reconcile := func(ctx context.Context) error {
+			return gw.runner.Reconcile(ctx, rt.runnerRevision, rt.runnerWorkloads)
+		}
+		if prev == nil {
+			err = retryStartup(ctx, transientRunnerStartup, reconcile)
+		} else {
+			err = reconcile(ctx)
+			defer func() {
+				// A Runner may have accepted a replacement before a later
+				// step failed. Restore the last serving workload definitions.
+				if err != nil {
+					gw.restoreRunner(rt)
+				}
+			}()
+		}
+		if err != nil {
+			return nil, fmt.Errorf("reconcile runner: %w", err)
+		}
+	}
+	if err := gw.startOrReuseUpstreams(ctx, cfg, rt, prev, pluginBackends, bindings, used, watched, true); err != nil {
 		return nil, err
 	}
 	retireRemovedUpstreams(rt, prev)
@@ -246,6 +269,7 @@ func (gw *Gateway) startOrReuseUpstreams(
 	pluginBackends map[string]plugin.Loaded,
 	bindings []exports.Binding,
 	used, watched map[string]bool,
+	stdio bool,
 ) error {
 	for _, name := range slices.Sorted(maps.Keys(used)) {
 		rt.upstreams[name] = cfg.Upstreams[name]
@@ -253,6 +277,9 @@ func (gw *Gateway) startOrReuseUpstreams(
 	var group errgroup.Group
 	for _, name := range slices.Sorted(maps.Keys(used)) {
 		settings := rt.upstreams[name]
+		if (settings.Transport == broker.TransportStdio) != stdio {
+			continue
+		}
 		group.Go(func() error {
 			if prev != nil && reflect.DeepEqual(prev.upstreams[name], settings) && prev.downstreams[name] != nil {
 				if err := gw.reuse(ctx, rt, prev, name, bindings); err != nil {
@@ -520,9 +547,6 @@ func (rt *runtime) validate() error {
 // activate runs after a runtime goes live: reused MCP backends adopt new
 // pins, and backends the runtime no longer uses drain and then stop.
 func (gw *Gateway) activate(rt *runtime) {
-	if rt.upstreamsRev != "" {
-		gw.upstreamsRev.Store(rt.upstreamsRev)
-	}
 	if rt.governanceRev != "" {
 		gw.governanceRev.Store(rt.governanceRev)
 	}
@@ -555,8 +579,22 @@ func (gw *Gateway) activate(rt *runtime) {
 	}
 }
 
+// restoreRunner uses the failed generation's revision so the Runner accepts
+// the recovery unless a replica has already submitted a newer generation.
+func (gw *Gateway) restoreRunner(rt *runtime) {
+	if gw.runner == nil || rt.previous == nil || (len(rt.runnerWorkloads) == 0 && len(rt.previous.runnerWorkloads) == 0) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), shortTimeout)
+	defer cancel()
+	if err := gw.runner.Reconcile(ctx, rt.runnerRevision, rt.previous.runnerWorkloads); err != nil {
+		gw.logger.Warn("restore previous runner workloads failed", "error", err)
+	}
+}
+
 // discard stops what a runtime that never went live started.
 func (gw *Gateway) discard(rt *runtime) {
+	defer gw.restoreRunner(rt)
 	rt.protocols.closeUnshared(gw.protocols.Load())
 	for _, name := range rt.started {
 		_ = rt.stopUpstream(name)

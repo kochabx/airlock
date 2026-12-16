@@ -23,8 +23,8 @@ import (
 func splitGateway(adminListen string) HTTP {
 	return HTTP{
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
-		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre", broker.RoleApprover}}},
-		AdminAuth: Tokens{"admin-token": {Subject: "admin", Roles: []string{broker.RoleAdmin}}},
+		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre"}, StaffRoles: []string{broker.RoleApprover}}},
+		AdminAuth: Tokens{"admin-token": {Subject: "admin", StaffRoles: []string{broker.RoleAdmin}}},
 		Admin:     fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: planstore.NewMemory(), TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: fakeGrants{}, Audit: &audit.JSONL{Writer: io.Discard},
 		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: true, AdminListen: adminListen,
@@ -35,7 +35,7 @@ func TestPlanesServeDisjointRoutes(t *testing.T) {
 	g := splitGateway("")
 	data, management, combined := g.DataHandler(), g.ManagementHandler(), g.Handler()
 	managementRoutes := []struct{ token, method, path string }{
-		{"admin-token", "GET", "/admin/status"}, {"admin-token", "GET", "/admin/snapshot"}, {"admin-token", "POST", "/admin/reload"},
+		{"admin-token", "GET", "/admin/status"}, {"admin-token", "GET", "/admin/snapshot"}, {"admin-token", "POST", "/admin/sync?wait=true"},
 		{"alice", "GET", "/approvals"}, {"alice", "GET", "/grants"}, {"", "GET", "/ui/"},
 	}
 	for _, r := range managementRoutes {

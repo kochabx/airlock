@@ -2,6 +2,7 @@ package ingress
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +24,7 @@ func TestOptimizedDiscoveryActivationOverMCP(t *testing.T) {
 	s.ConfigureOptimization(OptimizationSettings{CompactDescriptions: true, Artifacts: true})
 	s.Search = &ToolSearch{}
 	s.Sync(nil)
-	handler := HTTP{Agent: Tokens{"token": {Subject: "reader"}}, Server: s.MCP}.Handler()
+	handler := HTTP{Agent: Tokens{"token": {Subject: "reader", Roles: []string{"reader"}}}, Server: s.MCP}.Handler()
 	wrapped := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set(SessionHeader, "stable-session")
 		handler.ServeHTTP(w, r)
@@ -78,7 +79,7 @@ func TestCompositeThreeReadsOverMCP(t *testing.T) {
 	}
 	s.ConfigureOptimization(OptimizationSettings{Composites: []broker.Composite{plan}})
 	s.Sync(nil)
-	client := connect(t, HTTP{Agent: Tokens{"token": {Subject: "reader"}}, Server: s.MCP}.Handler(), "token")
+	client := connect(t, HTTP{Agent: Tokens{"token": {Subject: "reader", Roles: []string{"reader"}}}, Server: s.MCP}.Handler(), "token")
 	result, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: plan.Name, Arguments: map[string]any{}})
 	if err != nil || result.IsError || downstream.Load() != 3 {
 		t.Fatalf("one MCP call should run three reads: result=%v err=%v reads=%d", result, err, downstream.Load())
@@ -113,7 +114,7 @@ func TestMCPArtifactSessionsOverHTTP(t *testing.T) {
 				s.ConfigureOptimization(OptimizationSettings{Artifacts: true, ArtifactThreshold: 1024})
 				s.Sync(nil)
 				return HTTP{
-					Agent:  Tokens{"alice": {Subject: "alice"}, "bob": {Subject: "bob"}},
+					Agent:  Tokens{"alice": {Subject: "alice", Roles: []string{"reader"}}, "bob": {Subject: "bob", Roles: []string{"reader"}}},
 					Server: s.MCP, MCPSessions: store,
 				}.Handler()
 			}
@@ -124,7 +125,7 @@ func TestMCPArtifactSessionsOverHTTP(t *testing.T) {
 			}
 			var issued atomic.Pointer[string]
 			var readOnA atomic.Bool
-			client := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			client := connectMCP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if id := r.Header.Get(mcpSessionHeader); id != "" {
 					issued.Store(&id)
 					if readOnA.Load() {
@@ -135,7 +136,7 @@ func TestMCPArtifactSessionsOverHTTP(t *testing.T) {
 					return
 				}
 				handlerA.ServeHTTP(w, r)
-			}), "alice")
+			}), "alice", &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
 			if issued.Load() == nil {
 				t.Fatal("client did not carry the server-issued MCP session")
 			}
@@ -190,10 +191,19 @@ func TestMCPArtifactSessionsOverHTTP(t *testing.T) {
 				if err != nil || got.IsError {
 					t.Fatalf("%s tool response: %v, %v", query.name, got, err)
 				}
-				if err := resolved.Validate(got.StructuredContent); err != nil {
+				// The SDK preserves wire numbers as json.Number. Validate the
+				// JSON representation using the schema validator's numeric types.
+				raw, err := json.Marshal(got.StructuredContent)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var data map[string]any
+				if err := json.Unmarshal(raw, &data); err != nil {
+					t.Fatal(err)
+				}
+				if err := resolved.Validate(data); err != nil {
 					t.Fatalf("%s result violates advertised schema: %v", query.name, err)
 				}
-				data := got.StructuredContent.(map[string]any)
 				if value, ok := data[query.wantField]; !ok || value != query.want {
 					t.Fatalf("%s result: got %s=%v, want %v", query.name, query.wantField, value, query.want)
 				}

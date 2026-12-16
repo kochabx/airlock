@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { SegmentedSwitch } from "../../components/SegmentedSwitch.tsx";
 import { useFeedback } from "../../components/feedback.tsx";
 import { Badge, Modal, Select } from "../../components/ui.tsx";
-import { get } from "../../lib/api.ts";
+import { API, get } from "../../lib/api.ts";
 import type {
 	DynamicUpstream,
 	RegistryView,
@@ -189,7 +189,7 @@ function UpstreamForm({
 			return;
 		}
 		const ac = new AbortController();
-		void get<RegistryView>("/registry", { signal: ac.signal })
+		void get<RegistryView>(API.registry, { signal: ac.signal })
 			.then((view) => {
 				const prefix = `${editing.name}.`;
 				const names = [
@@ -477,7 +477,9 @@ function UpstreamForm({
 						"保存",
 					);
 					if (saved && saved !== true) {
-						notify(`已更新上游 ${saved.name}（版本 ${saved.version}）并热重载`);
+						notify(
+							`已更新上游 ${saved.name}（版本 ${saved.version}），后台同步中`,
+						);
 					}
 				} else {
 					saved = await askTOTP(
@@ -498,7 +500,7 @@ function UpstreamForm({
 						"安装",
 					);
 					if (saved && saved !== true) {
-						notify(`已安装上游 ${saved.name} 并热重载`);
+						notify(`已安装上游 ${saved.name}，后台同步中`);
 					}
 				}
 				if (saved && saved !== true) {

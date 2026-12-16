@@ -1,5 +1,5 @@
 // Package controlplane loads and validates configuration, holds the versioned
-// snapshot the data plane reads, swaps it atomically on reload, and serves
+// snapshot the data plane reads, swaps it atomically on sync, and serves
 // the admin API.
 package controlplane
 
@@ -51,18 +51,18 @@ func New[T any](initial *Snapshot[T]) *Plane[T] {
 // Current returns the active snapshot; data-plane middlewares call it per request.
 func (p *Plane[T]) Current() *Snapshot[T] { return p.current.Load() }
 
-// Reload builds, prepares and then installs a new snapshot. Every fallible
-// step runs before the swap, so a failed reload never touches the live
+// Sync builds, prepares and then installs a new snapshot. Every fallible
+// step runs before the swap, so a failed sync never touches the live
 // snapshot or what serves it.
-func (p *Plane[T]) Reload(ctx context.Context) (*Snapshot[T], error) {
+func (p *Plane[T]) Sync(ctx context.Context) (*Snapshot[T], error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.Build == nil {
-		return nil, errors.New("reload is not configured")
+		return nil, errors.New("sync is not configured")
 	}
 	next, err := p.Build(ctx)
 	if err != nil {
-		p.Logger.Warn("configuration reload rejected; keeping current snapshot", "error", err)
+		p.Logger.Warn("configuration sync rejected; keeping current snapshot", "error", err)
 		return nil, err
 	}
 	activations := make([]func(), 0, len(p.Prepare))
@@ -72,12 +72,18 @@ func (p *Plane[T]) Reload(ctx context.Context) (*Snapshot[T], error) {
 			if p.OnDiscard != nil {
 				p.OnDiscard(next)
 			}
-			p.Logger.Warn("configuration reload rejected; keeping current snapshot", "error", err)
+			p.Logger.Warn("configuration sync rejected; keeping current snapshot", "error", err)
 			return nil, err
 		}
 		if activate != nil {
 			activations = append(activations, activate)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		if p.OnDiscard != nil {
+			p.OnDiscard(next)
+		}
+		return nil, err
 	}
 	previous := p.current.Swap(next)
 	for _, activate := range activations {
@@ -86,12 +92,12 @@ func (p *Plane[T]) Reload(ctx context.Context) (*Snapshot[T], error) {
 	for _, hook := range p.OnSwap {
 		hook(ctx, next)
 	}
-	p.Logger.Info("configuration reloaded", "version", next.Version, "previous", previous.Version)
+	p.Logger.Info("configuration synced", "version", next.Version, "previous", previous.Version)
 	return next, nil
 }
 
-// WatchSignals reloads on SIGHUP until ctx ends.
-func (p *Plane[T]) WatchSignals(ctx context.Context) {
+// WatchSignals requests sync on SIGHUP until ctx ends.
+func (p *Plane[T]) WatchSignals(ctx context.Context, request func()) {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGHUP)
 	defer signal.Stop(signals)
@@ -100,7 +106,7 @@ func (p *Plane[T]) WatchSignals(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-signals:
-			_, _ = p.Reload(ctx)
+			request()
 		}
 	}
 }
@@ -112,10 +118,10 @@ type fileStamp struct {
 	size int64
 }
 
-// WatchFiles reloads when any watched file's modification time or size
-// changes. files is asked again after every reload, so files a new
+// WatchFiles requests sync when any watched file's modification time or size
+// changes. files is asked again on every poll, so files a new
 // configuration adds (or drops) are followed.
-func (p *Plane[T]) WatchFiles(ctx context.Context, files func() []string, interval time.Duration) {
+func (p *Plane[T]) WatchFiles(ctx context.Context, files func() []string, interval time.Duration, request func()) {
 	if interval <= 0 || files == nil {
 		return
 	}
@@ -147,12 +153,7 @@ func (p *Plane[T]) WatchFiles(ctx context.Context, files func() []string, interv
 				continue
 			}
 			last = now
-			if _, err := p.Reload(ctx); err == nil {
-				// The new configuration may watch other files: take the
-				// baseline from its list, or they would trigger a second,
-				// identical reload on the next tick.
-				last = stamp()
-			}
+			request()
 		}
 	}
 }

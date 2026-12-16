@@ -81,6 +81,9 @@ func (gw *Gateway) notifyPending(kind broker.PendingKind) {
 	}
 	if gw.store == nil || gw.store.Pending == nil {
 		gw.pendingHub.Publish(kind)
+		if kind == broker.PendingExports {
+			wakeSync(gw.syncer.check)
+		}
 		return
 	}
 	if i := slices.Index(broker.PendingKinds, kind); i >= 0 {
@@ -127,55 +130,6 @@ func (gw *Gateway) announceDirty(ctx context.Context) {
 // pendingAnnounceTimeout bounds relaying one change signal.
 const pendingAnnounceTimeout = 2 * time.Second
 
-// Poll as a fallback when a replica misses a change notification.
-const revisionPollInterval = 15 * time.Second
-
-func (gw *Gateway) watchRevisions(ctx context.Context) {
-	poll := time.NewTicker(revisionPollInterval)
-	defer poll.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-poll.C:
-			gw.reloadRevisions(ctx)
-		}
-	}
-}
-
-// reloadRevisions checks database revisions after a notification or poll.
-// A successful reload publishes all revisions alongside the new runtime.
-func (gw *Gateway) reloadRevisions(ctx context.Context) {
-	changed := func(expected broker.PendingKind, read func(context.Context) (string, error), current func() string) bool {
-		revision, err := read(ctx)
-		if err != nil {
-			gw.logger.Warn("read database revision failed", "kind", expected, "error", err)
-			return false
-		}
-		return revision != current()
-	}
-	exportsChanged := gw.ToolReviews != nil &&
-		changed(broker.PendingExports, gw.ToolReviews.Revision, func() string {
-			revision, _ := gw.exports.revision.Load().(string)
-			return revision
-		})
-	upstreamsChanged := gw.store != nil && gw.store.Upstreams != nil &&
-		changed(broker.PendingUpstreams, gw.store.Upstreams.Revision, gw.currentUpstreamsRev)
-	governanceChanged := gw.store != nil && gw.store.Governance != nil &&
-		changed(broker.PendingGovernance, gw.store.Governance.Revision, gw.currentGovernanceRev)
-	if governanceChanged {
-		if err := gw.refreshNotifiers(ctx); err != nil {
-			gw.logger.Warn("refresh after governance change failed", "error", err)
-			return
-		}
-	}
-	if exportsChanged || upstreamsChanged || governanceChanged {
-		if _, err := gw.Plane.Reload(ctx); err != nil {
-			gw.logger.Warn("reload after database revision failed", "error", err)
-		}
-	}
-}
-
 // watchPending feeds the local hub from the replicas' shared channel and
 // resubscribes when the subscription drops.
 func (gw *Gateway) watchPending(ctx context.Context) {
@@ -183,8 +137,8 @@ func (gw *Gateway) watchPending(ctx context.Context) {
 		err := gw.store.Pending.Watch(ctx, func(kind broker.PendingKind) {
 			gw.pendingHub.Publish(kind)
 			switch kind {
-			case broker.PendingExports, broker.PendingUpstreams, broker.PendingGovernance:
-				gw.reloadRevisions(ctx)
+			case broker.PendingExports, broker.PendingUpstreams, broker.PendingGovernance, broker.PendingSync:
+				wakeSync(gw.syncer.check)
 			}
 		})
 		if err != nil && ctx.Err() == nil {
@@ -198,6 +152,7 @@ func (gw *Gateway) watchPending(ctx context.Context) {
 }
 
 func (gw *Gateway) startBackground(ctx context.Context) {
+	gw.initReconciler()
 	ctx, gw.cancel = context.WithCancel(context.WithoutCancel(ctx))
 	gw.bgMu.Lock()
 	gw.bgctx = ctx
@@ -210,8 +165,15 @@ func (gw *Gateway) startBackground(ctx context.Context) {
 		gw.background.Go(func() { f(ctx) })
 	}
 	run(gw.loader.Run)
-	run(gw.Plane.WatchSignals)
-	run(func(ctx context.Context) { gw.Plane.WatchFiles(ctx, gw.watchedFiles, configPoll) })
+	run(gw.runReconciler)
+	run(gw.reportSyncStatus)
+	run(gw.watchRevisions)
+	run(func(ctx context.Context) {
+		gw.Plane.WatchSignals(ctx, func() { gw.requestSync("signal") })
+	})
+	run(func(ctx context.Context) {
+		gw.Plane.WatchFiles(ctx, gw.watchedFiles, configPoll, func() { gw.requestSync("files") })
+	})
 	reconciler := approval.Reconciler{
 		Store:    gw.Plans,
 		Status:   gw.status,
@@ -223,9 +185,6 @@ func (gw *Gateway) startBackground(ctx context.Context) {
 	if gw.store != nil && gw.store.Pending != nil {
 		run(gw.watchPending)
 		run(gw.relayPending)
-	}
-	if gw.ToolReviews != nil || (gw.store != nil && (gw.store.Upstreams != nil || gw.store.Governance != nil)) {
-		run(gw.watchRevisions)
 	}
 	if gw.Accounts != nil || gw.cfg.Approval.AutoExecute {
 		run(gw.resumeApprovedPlans)

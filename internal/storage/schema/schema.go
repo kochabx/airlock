@@ -19,6 +19,20 @@ func Migrate(ctx context.Context, db *sqldb.DB) error {
 
 var migrations = []sqldb.Migration{
 	{Version: 1, Statements: v1, Postgres: v1Postgres},
+	{Version: 2, Statements: []string{
+		`CREATE TABLE airlock_roles (
+			name TEXT PRIMARY KEY,
+			description TEXT NOT NULL,
+			enabled BIGINT NOT NULL,
+			permissions_json TEXT NOT NULL,
+			version BIGINT NOT NULL,
+			created_by TEXT NOT NULL,
+			updated_by TEXT NOT NULL,
+			created_unix BIGINT NOT NULL,
+			updated_unix BIGINT NOT NULL
+		)`,
+		`INSERT INTO airlock_revisions (name, revision) VALUES ('roles', 1)`,
+	}},
 }
 
 // v1Postgres gives airlock_audit a primary key, which PostgreSQL logical

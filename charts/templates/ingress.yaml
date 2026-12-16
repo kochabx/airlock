@@ -28,7 +28,7 @@ spec:
                   name: http
           # MCP authorization discovery (RFC 9728 / RFC 8414) and the
           # OAuth endpoints MCP clients use to sign in.
-          {{- range $path := list "/.well-known/oauth-protected-resource" "/.well-known/oauth-authorization-server" "/oauth/" "/.well-known/agent.json" "/a2a" "/v1/" }}
+          {{- range $path := list "/.well-known/oauth-protected-resource" "/.well-known/oauth-authorization-server" "/oauth/" "/.well-known/agent-card.json" "/a2a" "/v1/" }}
           - path: {{ $path }}
             pathType: Prefix
             backend:

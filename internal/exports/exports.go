@@ -33,17 +33,17 @@ func Fingerprint(d Descriptor) (string, error) { return broker.Fingerprint(d) }
 
 // Tool is the administrator's declaration of one exposed tool.
 type Tool struct {
-	Aliases, Keywords                                        []string
-	ContextArgs                                              map[string]string
+	Aliases, Keywords                                                  []string
+	ContextArgs                                                        map[string]string
 	Name, Description, Upstream, Tool, Access, Scope, ScopeArg, Impact string
-	Approval                                                 bool
-	SchemaSHA256, SecretRef                                  string
-	Roles, Tenants                                           []string
-	Canonical                                                *broker.CanonicalSpec
-	DryRunTool, StatusTool                                   string
-	DryRunArgs                                               map[string]any
-	InputSchema                                              map[string]any
-	Limits                                                   Limits
+	Approval                                                           bool
+	SchemaSHA256, SecretRef                                            string
+	Tenants                                                            []string
+	Canonical                                                          *broker.CanonicalSpec
+	DryRunTool, StatusTool                                             string
+	DryRunArgs                                                         map[string]any
+	InputSchema                                                        map[string]any
+	Limits                                                             Limits
 	// Route sends calls to one of several upstreams by an argument value;
 	// Upstream is then the first target, used for defaults only.
 	Route *broker.Route
@@ -71,13 +71,13 @@ type Resource struct {
 	Name, Description, Upstream, URITemplate string
 	Allow                                    []string
 	MaxBytes                                 int
-	Roles, Tenants                           []string
+	Tenants                                  []string
 }
 
 // Prompt exposes one downstream prompt.
 type Prompt struct {
 	Name, Description, Upstream, Prompt string
-	Roles, Tenants                      []string
+	Tenants                             []string
 }
 
 // Spec is everything Compile needs. Servers names the configured servers.
@@ -212,7 +212,7 @@ func compileTool(cfg Spec, tool Tool, existing map[string]Binding) (Binding, boo
 		Aliases: tool.Aliases, Keywords: tool.Keywords, ContextArgs: maps.Clone(tool.ContextArgs),
 		Kind: KindTool, Name: tool.Name, Description: tool.Description, Access: access, Scope: scope, ScopeArg: scopeArg,
 		Impact: tool.Impact, Approval: tool.Approval, Connector: tool.Upstream, Downstream: tool.Tool,
-		SecretRef: tool.SecretRef, Roles: tool.Roles, Tenants: tool.Tenants, InputSchema: tool.InputSchema,
+		SecretRef: tool.SecretRef, Tenants: tool.Tenants, InputSchema: tool.InputSchema,
 		DryRunTool: tool.DryRunTool, DryRunArgs: tool.DryRunArgs, StatusTool: tool.StatusTool,
 	}
 	if err := applyToolContextArgs(tool, &meta); err != nil {
@@ -468,8 +468,8 @@ func (c *Catalog) compileResources(cfg Spec) error {
 				Scope:       broker.ScopeUpstream,
 				Connector:   r.Upstream,
 				Downstream:  r.URITemplate,
-				Roles:       r.Roles,
-				Tenants:     r.Tenants,
+
+				Tenants: r.Tenants,
 			},
 			ConnectorID: r.Upstream, DownstreamID: r.URITemplate, Limits: Limits{MaxBytes: r.MaxBytes},
 		}
@@ -503,8 +503,8 @@ func (c *Catalog) compilePrompts(cfg Spec) error {
 				Scope:       broker.ScopeUpstream,
 				Connector:   p.Upstream,
 				Downstream:  p.Prompt,
-				Roles:       p.Roles,
-				Tenants:     p.Tenants,
+
+				Tenants: p.Tenants,
 			},
 			ConnectorID: p.Upstream, DownstreamID: p.Prompt,
 		}
@@ -663,5 +663,23 @@ func decodeAndValidateToolArgs(binding Binding, call *broker.Call) error {
 		return broker.Deny(broker.OutcomeRejected, "invalid_arguments", err.Error())
 	}
 	call.Args = args
+	return nil
+}
+
+// AssignRoles materializes permissions before the catalog is published.
+func (c *Catalog) AssignRoles(roles func(Binding) []string) error {
+	for _, kind := range []string{KindTool, KindResource, KindPrompt} {
+		bindings := c.set(kind)
+		for name, binding := range bindings {
+			binding.Meta.Roles = roles(binding)
+			fingerprint, err := bindingFingerprint(binding)
+			if err != nil {
+				return err
+			}
+			binding.Meta.Fingerprint = fingerprint
+			bindings[name] = binding
+		}
+	}
+	c.finalize()
 	return nil
 }

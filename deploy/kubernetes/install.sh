@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install or uninstall Airlock and its MCP dependencies.
+# Install, upgrade or uninstall Airlock and its MCP dependencies.
 set -Eeuo pipefail
 trap 'printf "Airlock 部署脚本失败（第 %s 行）。\n" "$LINENO" >&2' ERR
 umask 077
@@ -10,16 +10,24 @@ mcp_dir=$deploy_dir/mcp
 certs=$deploy_dir/pki/certs.sh
 examples=$repo_dir/examples/kubernetes
 chart=$repo_dir/charts
+default_cert_dir=/etc/airlock/certs
+default_airlock_repository=ghcr.io/kochabx/airlock
+envoy_chart=oci://docker.io/envoyproxy/gateway-helm
+kubernetes_mcp_chart=oci://ghcr.io/containers/charts/kubernetes-mcp-server
+grafana_mcp_repo=https://grafana-community.github.io/helm-charts
 
 usage() {
   cat <<'EOF'
-用法: deploy/kubernetes/install.sh [install|uninstall|mcp-install|mcp-uninstall]
+用法: deploy/kubernetes/install.sh [install|uninstall]
+      deploy/kubernetes/install.sh upgrade [all|airlock|mcp|k8s-mcp|grafana-mcp|mcp-gateway]
 
 命令:
   install        安装 Airlock、Airlock Runner 及其 MCP 依赖（默认）
-  uninstall      卸载 Airlock、Runner 和 MCP 组件（保留命名空间、数据库数据和本地证书）
-  mcp-install    仅安装 MCP Gateway 和 MCP Servers
-  mcp-uninstall  仅卸载 MCP Gateway 和 MCP Servers（保留命名空间和 CRD）
+  upgrade        升级已安装的组件，默认 all
+                 airlock 同时升级同一 release 中启用的 Runner
+                 mcp 升级 Gateway、Kubernetes MCP 和 Grafana MCP
+                 k8s-mcp（或 kubernetes-mcp）仅升级 Kubernetes MCP
+  uninstall      删除组件、部署命名空间、内置数据库 PVC 和本地证书
 EOF
 }
 
@@ -71,22 +79,14 @@ resolve_public_airlock_digest() {
   printf '%s\n' "$digest"
 }
 
-install_all() {
-  [[ -d "$mcp_dir" && -x "$certs" && -f "$chart/Chart.yaml" ]] || {
-    echo '找不到部署脚本或 Helm Chart，请使用完整的仓库检出。' >&2
-    exit 1
-  }
-  require_tools kubectl helm openssl envsubst base64
-  select_context
-  kubectl get nodes
-
-  local image_repository image_tag storage_mode
-  local -a storage_flags pull_flags image_flags
-  read -rp 'Airlock 镜像仓库（不含 tag）[ghcr.io/kochabx/airlock]: ' image_repository
-  image_repository=${image_repository:-ghcr.io/kochabx/airlock}
+# Populate the caller's image_flags array.
+read_airlock_image() {
+  local image_repository image_tag
+  read -rp "Airlock 镜像仓库（不含 tag）[$1]: " image_repository
+  image_repository=${image_repository:-$1}
   [[ $image_repository =~ ^[a-zA-Z0-9][a-zA-Z0-9./_:-]*$ && ${image_repository##*/} != *:* ]] ||
     die '镜像仓库格式无效，请填写不含 tag 的仓库路径。'
-  if [[ $image_repository == ghcr.io/kochabx/airlock ]]; then
+  if [[ $image_repository == "$default_airlock_repository" ]]; then
     read -rp 'Airlock 镜像 tag [回车查找 latest 并锁定 digest]: ' image_tag
     if [[ -z $image_tag ]]; then
       require_tools curl jq
@@ -99,10 +99,25 @@ install_all() {
   else
     read -rp 'Airlock 镜像 tag: ' image_tag
   fi
-  if [[ -n $image_tag || $image_repository != ghcr.io/kochabx/airlock ]]; then
+  if [[ -n $image_tag || $image_repository != "$default_airlock_repository" ]]; then
     [[ $image_tag =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]] || die '请输入有效的镜像 tag。'
-    image_flags=(--set-string "image.tag=$image_tag")
+    image_flags=(--set-string "image.tag=$image_tag" --set-string image.digest=)
   fi
+  image_flags+=(--set-string "image.repository=$image_repository")
+}
+
+install_all() {
+  [[ -d "$mcp_dir" && -x "$certs" && -f "$chart/Chart.yaml" ]] || {
+    echo '找不到部署脚本或 Helm Chart，请使用完整的仓库检出。' >&2
+    exit 1
+  }
+  require_tools kubectl helm openssl envsubst base64
+  select_context "${EXPECTED_CONTEXT:-}"
+  kubectl get nodes
+
+  local storage_mode
+  local -a storage_flags pull_flags image_flags
+  read_airlock_image "$default_airlock_repository"
   read -rp '存储模式 builtin / external（生产） [builtin]: ' storage_mode
   storage_mode=${storage_mode:-builtin}
   case "$storage_mode" in
@@ -124,7 +139,7 @@ install_all() {
   fi
 
   export AIRLOCK_NAMESPACE=airlock AIRLOCK_RELEASE=airlock AIRLOCK_CONTEXT="$EXPECTED_CONTEXT" CLUSTER_DOMAIN=cluster.local
-  export CERT_DIR="${CERT_DIR:-/etc/airlock/certs}"
+  export CERT_DIR="${CERT_DIR:-$default_cert_dir}"
   export MCP_GATEWAY_HOST="${MCP_GATEWAY_HOST:-mcp.mcp-gateway.svc.cluster.local}"
   [[ "$MCP_GATEWAY_HOST" =~ ^[a-z0-9][a-z0-9.-]*[a-z0-9]$ ]] || {
     echo 'MCP_GATEWAY_HOST 必须是证书使用的 DNS 名称，不能带端口。' >&2
@@ -196,7 +211,7 @@ install_all() {
   sed "s|mcp.internal.example|$MCP_GATEWAY_HOST|g" "$examples/upstreams.yaml" > "$work_dir/upstreams.yaml"
   helm upgrade --install airlock "$chart" --kube-context "$EXPECTED_CONTEXT" -n airlock \
     -f "$examples/helm/airlock-values.yaml" "${storage_flags[@]}" "${pull_flags[@]}" \
-    --set runner.enabled=true --set-string image.repository="$image_repository" "${image_flags[@]}" \
+    --set runner.enabled=true "${image_flags[@]}" \
     --set-file "config.upstreams\.yaml=$work_dir/upstreams.yaml" \
     --set-file "config.exports\.yaml=$examples/exports.yaml"
 
@@ -204,36 +219,55 @@ install_all() {
   if [[ -n "$existing_airlock" ]]; then
     kubectl -n airlock rollout restart deployment/airlock
   fi
-  kubectl -n airlock rollout status deployment/airlock-runner --timeout=10m
+  check_airlock
+  printf '\n部署通过检查。首次登录按 deploy/kubernetes/README.md 的初始化步骤创建管理员、绑定 TOTP 和审核工具。\n'
+}
+
+check_airlock() {
+  local runner
+  runner=$(kubectl -n airlock get deployment airlock-runner --ignore-not-found -o name)
+  if [[ -n $runner ]]; then
+    kubectl -n airlock rollout status "$runner" --timeout=10m
+  fi
   kubectl -n airlock rollout status deployment/airlock --timeout=10m
   kubectl -n airlock exec deployment/airlock -- airlock check -c /etc/airlock/airlock.yaml
-  printf '\n部署通过检查。首次登录按 deploy/kubernetes/README.md 的初始化步骤创建管理员、绑定 TOTP 和审核工具。\n'
 }
 
 uninstall_all() {
   require_tools kubectl helm
-  select_context
+  select_context "${EXPECTED_CONTEXT:-}"
 
-  if ! confirm_yes "确认从集群 $EXPECTED_CONTEXT 卸载 Airlock、Runner 和 MCP 组件？"; then
+  local cert_dir=${CERT_DIR:-$default_cert_dir}
+  if ! confirm_yes "确认删除集群 $EXPECTED_CONTEXT 中 airlock、mcp-system、mcp-gateway、envoy-gateway-system 命名空间及其全部资源（含内置数据库 PVC），并删除 $cert_dir 中的本地证书？"; then
     echo '已取消卸载。'
     return 0
   fi
 
-  echo '卸载 Airlock'
   uninstall_release airlock airlock
-  kubectl -n airlock delete secret \
-    airlock-mcp-client airlock-trust airlock-postgresql-tls airlock-redis-tls --ignore-not-found
   uninstall_mcp
-
+  kubectl delete namespace airlock mcp-system mcp-gateway envoy-gateway-system \
+    --ignore-not-found --wait=true --timeout=5m
+  remove_local_certs "$cert_dir"
   printf '\n卸载完成。\n'
+}
+
+remove_local_certs() {
+  local dir=$1
+  [[ -d $dir ]] || return 0
+  # Delete only the PKI files managed here, even if CERT_DIR contains other files.
+  rm -f -- "$dir"/{ca,database-ca,gateway-ca}.crt \
+    "$dir"/{mcp-ca,client-ca}.{crt,key,srl} \
+    "$dir"/{mcp-gateway,airlock-client,data-postgresql,data-redis}.{crt,key,csr}
+  if [[ -d $dir/airlock-host && ! -L $dir/airlock-host ]]; then
+    rm -f -- "$dir"/airlock-host/{ca.crt,tls.crt,tls.key}
+  fi
 }
 
 install_mcp() (
   [[ -x "$certs" ]] || die "找不到证书脚本：$certs"
-  export CERT_DIR="${CERT_DIR:-$repo_dir/.local/mcp/$EXPECTED_CONTEXT/certs}"
+  export CERT_DIR="${CERT_DIR:-$default_cert_dir}"
   export MCP_GATEWAY_CLASS=envoy-mcp
   export MCP_GATEWAY_HOST="${MCP_GATEWAY_HOST:-mcp.mcp-gateway.svc.cluster.local}"
-  local envoy_version="${ENVOY_GATEWAY_VERSION:-v1.10.0}"
 
   kubectl get --raw=/version >/dev/null
   if [[ -z ${GRAFANA_URL:-} ]]; then
@@ -255,33 +289,7 @@ install_mcp() (
     exit 1
   fi
 
-  echo '安装 CRD 和 Envoy Gateway'
-  local crd_dir gateway_api=true existing_gateway_crd
-  crd_dir=$(mktemp -d)
-  trap 'rm -rf "${crd_dir:-}"' EXIT
-  existing_gateway_crd=$(kubectl get crd gateways.gateway.networking.k8s.io --ignore-not-found -o name)
-  if [[ -n "$existing_gateway_crd" ]]; then
-    if ! kubectl explain gateway.spec.tls.frontend --api-version=gateway.networking.k8s.io/v1 >/dev/null ||
-       ! kubectl explain httproute.spec.rules.timeouts --api-version=gateway.networking.k8s.io/v1 >/dev/null; then
-      echo '现有 Gateway API CRD 缺少所需字段。请先按集群平台的流程升级，再重试。' >&2
-      exit 1
-    fi
-    gateway_api=false
-  fi
-
-  helm pull oci://docker.io/envoyproxy/gateway-crds-helm \
-    --version "$envoy_version" -d "$crd_dir"
-  helm template eg-crds "$crd_dir"/gateway-crds-helm-*.tgz \
-    --set "crds.gatewayAPI.enabled=$gateway_api" --set crds.envoyGateway.enabled=true \
-    | kubectl apply --server-side -f -
-  kubectl wait --for=condition=Established --timeout=2m \
-    crd/gateways.gateway.networking.k8s.io crd/gatewayclasses.gateway.networking.k8s.io \
-    crd/httproutes.gateway.networking.k8s.io crd/envoyproxies.gateway.envoyproxy.io
-  helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm \
-    --kube-context "$EXPECTED_CONTEXT" --version "$envoy_version" \
-    -n envoy-gateway-system --create-namespace --set crds.enabled=false --wait --timeout 5m
-  kubectl apply -f "${ENVOY_PROXY_MANIFEST:-$mcp_dir/gateway/envoy-gateway.yaml}"
-  kubectl wait gatewayclass/envoy-mcp --for=condition=Accepted --timeout=2m
+  deploy_envoy install
 
   echo '签发证书并安装 MCP Gateway'
   "$certs" all
@@ -296,7 +304,7 @@ install_mcp() (
     --from-file=kubeconfig="$mcp_dir/kubernetes/kubeconfig.yaml" \
     --dry-run=client -o yaml | kubectl apply -f -
 
-  helm upgrade --install kubernetes-mcp oci://ghcr.io/containers/charts/kubernetes-mcp-server \
+  helm upgrade --install kubernetes-mcp "$kubernetes_mcp_chart" \
     --kube-context "$EXPECTED_CONTEXT" \
     --namespace mcp-system --create-namespace \
     --version "${K8S_CHART_VERSION:-0.1.3}" \
@@ -324,7 +332,7 @@ install_mcp() (
   unset grafana_viewer_token
   kubectl apply -f "$mcp_dir/grafana/networkpolicy.yaml"
   helm upgrade --install grafana-mcp grafana-mcp --kube-context "$EXPECTED_CONTEXT" \
-    --repo https://grafana-community.github.io/helm-charts --version 0.41.0 \
+    --repo "$grafana_mcp_repo" --version "${GRAFANA_CHART_VERSION:-0.41.0}" \
     --namespace mcp-system --create-namespace \
     --values "$repo_dir/examples/kubernetes/mcp/grafana-values.yaml" \
     --set-string grafana.url="${GRAFANA_URL:?设置 Grafana 实例地址}" \
@@ -336,15 +344,124 @@ install_mcp() (
   # The chart injects the backend token as an environment variable. Reload it on a rerun.
   kubectl -n mcp-system rollout restart deployment/grafana-mcp
   kubectl -n mcp-system rollout status deployment/grafana-mcp --timeout=5m
-  kubectl -n mcp-system wait httproute/kubernetes-mcp httproute/grafana-mcp \
-    --for='jsonpath={.status.parents[0].conditions[?(@.type=="Accepted")].status}=True' --timeout=2m
-  kubectl -n mcp-system wait httproute/kubernetes-mcp httproute/grafana-mcp \
-    --for='jsonpath={.status.parents[0].conditions[?(@.type=="ResolvedRefs")].status}=True' --timeout=2m
+  check_mcp_route kubernetes-mcp
+  check_mcp_route grafana-mcp
   local server_token
   server_token=$(kubectl -n mcp-system get secret grafana-mcp -o jsonpath='{.data.server-token}')
   [[ -n $server_token ]] || { echo 'grafana-mcp Secret 缺少 server-token。' >&2; exit 1; }
   printf 'Gateway 和两个 MCP 路由已就绪。证书目录：%s\n' "$CERT_DIR"
 )
+
+deploy_envoy() (
+  echo '应用 CRD 并部署 Envoy Gateway'
+  local mode=$1 envoy_version=${ENVOY_GATEWAY_VERSION:-v1.10.0}
+  local crd_dir gateway_api=true existing_gateway_crd
+  local -a helm_flags=(--reuse-values)
+  if [[ $mode == install ]]; then
+    helm_flags=(--install --create-namespace)
+  fi
+  crd_dir=$(mktemp -d)
+  trap 'rm -rf "${crd_dir:-}"' EXIT
+  existing_gateway_crd=$(kubectl get crd gateways.gateway.networking.k8s.io --ignore-not-found -o name)
+  if [[ -n "$existing_gateway_crd" ]]; then
+    if ! kubectl explain gateway.spec.tls.frontend --api-version=gateway.networking.k8s.io/v1 >/dev/null ||
+       ! kubectl explain httproute.spec.rules.timeouts --api-version=gateway.networking.k8s.io/v1 >/dev/null; then
+      echo '现有 Gateway API CRD 缺少所需字段。请先按集群平台的流程升级，再重试。' >&2
+      exit 1
+    fi
+    gateway_api=false
+  fi
+
+  helm pull oci://docker.io/envoyproxy/gateway-crds-helm \
+    --version "$envoy_version" -d "$crd_dir"
+  helm template eg-crds "$crd_dir"/gateway-crds-helm-*.tgz \
+    --set "crds.gatewayAPI.enabled=$gateway_api" --set crds.envoyGateway.enabled=true \
+    | kubectl apply --server-side -f -
+  kubectl wait --for=condition=Established --timeout=2m \
+    crd/gateways.gateway.networking.k8s.io crd/gatewayclasses.gateway.networking.k8s.io \
+    crd/httproutes.gateway.networking.k8s.io crd/envoyproxies.gateway.envoyproxy.io
+  helm upgrade eg "$envoy_chart" "${helm_flags[@]}" \
+    --kube-context "$EXPECTED_CONTEXT" --version "$envoy_version" \
+    -n envoy-gateway-system --set crds.enabled=false --wait --timeout 5m
+  if [[ $mode == install || -n ${ENVOY_PROXY_MANIFEST:-} ]]; then
+    kubectl apply -f "${ENVOY_PROXY_MANIFEST:-$mcp_dir/gateway/envoy-gateway.yaml}"
+  fi
+  kubectl wait gatewayclass/envoy-mcp --for=condition=Accepted --timeout=2m
+)
+
+check_mcp_route() {
+  local route=$1 condition
+  for condition in Accepted ResolvedRefs; do
+    kubectl -n mcp-system wait "httproute/$route" \
+      --for="jsonpath={.status.parents[0].conditions[?(@.type==\"$condition\")].status}=True" --timeout=2m
+  done
+}
+
+upgrade_components() {
+  local target=$1
+  local -a components image_flags chart_flags
+  case "$target" in
+    all) components=(mcp-gateway k8s-mcp grafana-mcp airlock) ;;
+    mcp) components=(mcp-gateway k8s-mcp grafana-mcp) ;;
+    kubernetes-mcp) components=(k8s-mcp) ;;
+    airlock|mcp-gateway|k8s-mcp|grafana-mcp) components=("$target") ;;
+    *) die "未知升级组件：$target（使用 --help 查看可选项）" ;;
+  esac
+
+  require_tools kubectl helm
+  select_context "${EXPECTED_CONTEXT:-}"
+
+  local component release namespace repository
+  for component in "${components[@]}"; do
+    case "$component" in
+      airlock) release=airlock namespace=airlock ;;
+      mcp-gateway) release=eg namespace=envoy-gateway-system ;;
+      k8s-mcp) release=kubernetes-mcp namespace=mcp-system ;;
+      grafana-mcp) release=grafana-mcp namespace=mcp-system ;;
+    esac
+    helm status "$release" --kube-context "$EXPECTED_CONTEXT" -n "$namespace" >/dev/null ||
+      die "无法读取 $namespace/$release，请确认组件已安装且当前账户有访问权限。"
+    if [[ $component == airlock ]]; then
+      [[ -f $chart/Chart.yaml ]] || die "找不到 Helm Chart：$chart"
+      repository=$(kubectl -n airlock get deployment airlock -o jsonpath='{.spec.template.spec.containers[?(@.name=="gateway")].image}')
+      repository=${repository%%@*}
+      if [[ ${repository##*/} == *:* ]]; then
+        repository=${repository%:*}
+      fi
+      read_airlock_image "${repository:-$default_airlock_repository}"
+    fi
+  done
+
+  for component in "${components[@]}"; do
+    printf '升级 %s\n' "$component"
+    case "$component" in
+      airlock)
+        helm upgrade airlock "$chart" --kube-context "$EXPECTED_CONTEXT" -n airlock \
+          --reuse-values "${image_flags[@]}" --wait --timeout 10m
+        check_airlock
+        ;;
+      k8s-mcp)
+        chart_flags=()
+        if [[ -n ${K8S_IMAGE_VERSION:-} ]]; then
+          chart_flags=(--set-string "image.version=$K8S_IMAGE_VERSION")
+        fi
+        helm upgrade kubernetes-mcp "$kubernetes_mcp_chart" --kube-context "$EXPECTED_CONTEXT" -n mcp-system \
+          --version "${K8S_CHART_VERSION:-0.1.3}" --reuse-values "${chart_flags[@]}" --wait --timeout 5m
+        check_mcp_route kubernetes-mcp
+        ;;
+      grafana-mcp)
+        helm upgrade grafana-mcp grafana-mcp --kube-context "$EXPECTED_CONTEXT" -n mcp-system \
+          --repo "$grafana_mcp_repo" --version "${GRAFANA_CHART_VERSION:-0.41.0}" --reuse-values --wait --timeout 5m
+        check_mcp_route grafana-mcp
+        ;;
+      mcp-gateway)
+        deploy_envoy upgrade
+        kubectl -n mcp-gateway wait gateway/mcp --for=condition=Programmed --timeout=5m
+        ;;
+    esac
+  done
+  printf '\n升级完成。\n'
+}
 
 uninstall_release() {
   local name=$1 namespace=$2 release list_help
@@ -371,10 +488,6 @@ uninstall_mcp() {
   fi
   uninstall_release grafana-mcp mcp-system
   uninstall_release kubernetes-mcp mcp-system
-  kubectl -n mcp-system delete networkpolicy kubernetes-mcp-only-mcp-gateway grafana-mcp-only-mcp-gateway --ignore-not-found
-  kubectl -n mcp-system delete secret grafana-mcp-backend grafana-mcp --ignore-not-found
-  kubectl -n mcp-system delete configmap kubernetes-mcp-connection --ignore-not-found
-  kubectl -n mcp-system delete serviceaccount k8s-ro --ignore-not-found
   kubectl delete clusterrolebinding mcp-readonly --ignore-not-found
   kubectl delete clusterrole mcp-readonly --ignore-not-found
 
@@ -383,9 +496,6 @@ uninstall_mcp() {
   if [[ -n $crd ]]; then
     kubectl -n mcp-gateway delete gateway mcp --ignore-not-found --wait=true --timeout=2m
   fi
-  kubectl -n mcp-gateway delete service mcp --ignore-not-found
-  kubectl -n mcp-gateway delete secret mcp-gateway-tls --ignore-not-found
-  kubectl -n mcp-gateway delete configmap airlock-client-ca --ignore-not-found
   crd=$(kubectl get crd gatewayclasses.gateway.networking.k8s.io --ignore-not-found -o name)
   if [[ -n $crd ]]; then
     kubectl delete gatewayclass envoy-mcp --ignore-not-found
@@ -401,30 +511,22 @@ uninstall_mcp() {
 
 main() {
   local cmd=${1:-install}
-  if [[ $# -gt 1 ]]; then
-    usage >&2
-    exit 1
-  fi
+  case "$cmd" in
+    install|uninstall|-h|--help|help)
+      [[ $# -le 1 ]] || die "$cmd 不接受额外参数（使用 --help 查看用法）"
+      ;;
+    upgrade) [[ $# -le 2 ]] || die '每次可指定一个升级目标（使用 --help 查看用法）' ;;
+    *) usage >&2; exit 1 ;;
+  esac
+
   case "$cmd" in
     install) install_all ;;
+    upgrade) upgrade_components "${2:-all}" ;;
     uninstall) uninstall_all ;;
-    mcp-install)
-      require_tools kubectl helm openssl envsubst
-      select_context "${EXPECTED_CONTEXT:-}"
-      install_mcp
-      ;;
-    mcp-uninstall)
-      require_tools kubectl helm
-      select_context "${EXPECTED_CONTEXT:-}"
-      if confirm_yes "确认从集群 $EXPECTED_CONTEXT 卸载 MCP Server、MCP Gateway 和 Envoy Gateway？"; then
-        uninstall_mcp
-      else
-        echo '已取消卸载。'
-      fi
-      ;;
     -h|--help|help) usage ;;
-    *) usage >&2; exit 1 ;;
   esac
 }
 
-main "$@"
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  main "$@"
+fi

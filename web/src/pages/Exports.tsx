@@ -15,7 +15,7 @@ import {
 	SkeletonRows,
 	Tooltip,
 } from "../components/ui.tsx";
-import { get, peek, post } from "../lib/api.ts";
+import { API, get, peek, post } from "../lib/api.ts";
 import { diffLines, pretty, summarize, type DiffLine } from "../lib/diff.ts";
 import { byNewest, fmtTime, type Tone } from "../lib/format.ts";
 import { useLatest, usePending } from "../lib/hooks.ts";
@@ -85,7 +85,7 @@ export function Exports({
 	const { guard, notify, fail, askTOTP } = useFeedback();
 	const [state, setState] = useState("pending");
 	const [reviews, setReviews] = useState<ToolReview[] | null>(() => {
-		const cached = peek<{ reviews?: ToolReview[] }>("/exports?state=pending");
+		const cached = peek<{ reviews?: ToolReview[] }>(API.pendingExports);
 		return cached
 			? byNewest(cached.reviews ?? [], (r) => r.decided || r.discovered)
 			: null;
@@ -101,10 +101,10 @@ export function Exports({
 				guard(async () => {
 					const [shown, live] = await Promise.all([
 						get<{ reviews?: ToolReview[] }>(
-							"/exports" + (state ? "?state=" + encodeURIComponent(state) : ""),
+							API.exports + (state ? "?state=" + encodeURIComponent(state) : ""),
 							{ signal },
 						),
-						get<{ reviews?: ToolReview[] }>("/exports?state=approved", {
+						get<{ reviews?: ToolReview[] }>(`${API.exports}?state=approved`, {
 							signal,
 						}),
 					]);
@@ -156,7 +156,7 @@ export function Exports({
 						.map((r) => key(r) + "（" + r.signals!.join(", ") + "）")
 						.join("\n");
 			const res = await askTOTP("批准选中的工具", description, (totp) =>
-				post<ReviewBatch>("/exports/approve", {
+				post<ReviewBatch>(`${API.exports}/approve`, {
 					ids: picked.map((r) => r.id),
 					totp,
 				}),
@@ -166,14 +166,14 @@ export function Exports({
 			const failed = Object.keys(res.failed ?? {}).length;
 			let message = "已批准 " + res.approved.length + " 个工具";
 			if (failed)
-				message += "；" + failed + " 个工具版本或审核状态已变化，已跳过";
-			if (res.live === false) message += "；本副本重载失败，稍后自动生效";
+				message += "；" + failed + " 个工具未批准";
+			if (res.live === false && res.approved.length) message += "，后台同步中";
 			await finish(message, failed > 0);
 		});
 
 	const act = (r: ToolReview, kind: "approve" | "reject") =>
 		guard(async () => {
-			const path = "/exports/" + encodeURIComponent(r.id) + "/" + kind;
+			const path = API.exports + "/" + encodeURIComponent(r.id) + "/" + kind;
 			let res: { live?: boolean } | true | null;
 			if (kind === "approve") {
 				const description = r.signals?.length
@@ -193,9 +193,7 @@ export function Exports({
 					? "已批准 " + key(r)
 					: "已" + (r.state === "approved" ? "撤回 " : "拒绝 ") + key(r);
 			await finish(
-				res !== true && res?.live === false
-					? done + "；本副本重载失败，稍后自动生效"
-					: done,
+				res !== true && res?.live === false ? done + "，后台同步中" : done,
 			);
 		});
 

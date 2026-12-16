@@ -15,7 +15,6 @@ func TestRegistryFiltersByRole(t *testing.T) {
     access: write
     scope: upstream
     approval: true
-    roles: [sre]
     impact: Restarts a service.
     inputSchema: {type: object, additionalProperties: false}
 resources:
@@ -39,7 +38,7 @@ resources:
 		t.Errorf("observer sees %v", names)
 	}
 
-	admin := broker.Principal{Subject: "root", Roles: []string{broker.RoleAdmin}}
+	admin := broker.Principal{Subject: "root", StaffRoles: []string{broker.RoleAdmin}}
 	view, err = gw.RegistryFor(t.Context(), admin)
 	if err != nil {
 		t.Fatal(err)

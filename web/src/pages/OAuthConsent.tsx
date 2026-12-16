@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Logo, Wordmark } from "../components/Logo.tsx";
-import { errorMessage, get, post } from "../lib/api.ts";
+import { API, errorMessage, get, post } from "../lib/api.ts";
 import { parseAuthorize, safeRedirect, type Consent } from "../lib/oauth.ts";
 import { replaceHash } from "../lib/router.ts";
 import { useMe } from "../lib/session.tsx";
@@ -20,7 +20,7 @@ export function OAuthConsent() {
 	useEffect(() => {
 		if (!query) return;
 		let live = true;
-		get<{ consent: Consent; redirectTo?: string }>("/oauth/consent?" + query)
+		get<{ consent: Consent; redirectTo?: string }>(API.oauthConsent + "?" + query)
 			.then((res) => {
 				if (!live) return;
 				if (res.redirectTo && safeRedirect(res.redirectTo)) {
@@ -49,7 +49,7 @@ export function OAuthConsent() {
 		setBusy(true);
 		setError("");
 		try {
-			const res = await post<{ redirectTo: string }>("/oauth/consent", {
+			const res = await post<{ redirectTo: string }>(API.oauthConsent, {
 				request: parsed.request,
 				approve,
 			});

@@ -93,7 +93,7 @@ func pluginInstallCommand(path *string, action string, upgrade bool) *cobra.Comm
 			if upgrade {
 				_, err = fmt.Fprintf(
 					cmd.OutOrStdout(),
-					"%s %s. Reload or restart the gateway to load the new version.\n",
+					"%s %s. Sync the configuration or restart the gateway to load the new version.\n",
 					verb,
 					name,
 				)

@@ -14,6 +14,7 @@ oidc:
     sre-oncall:
       roles:
         - readonly
+      staffRoles:
         - approver
       tenant: platform
       environments:
