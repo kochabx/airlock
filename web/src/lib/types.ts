@@ -158,7 +158,6 @@ export interface AuditEvent {
 	reason?: string;
 	error?: string;
 	environment?: string;
-	tenant?: string;
 	upstream?: string;
 	scopes?: Record<string, string[]>;
 	client_ip?: string;
@@ -186,7 +185,6 @@ export interface Account {
 
 export interface User extends Account {
 	kind: "user" | "service";
-	tenant?: string;
 	disabled?: boolean;
 	totpEnrolled?: boolean;
 }

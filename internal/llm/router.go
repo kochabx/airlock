@@ -82,7 +82,7 @@ func (r *Router) VisibleModels(p broker.Principal) []string {
 			Name:  name,
 			Roles: route.Roles,
 		}
-		if broker.Visible(meta, p) && (len(route.Tenants) == 0 || slices.Contains(route.Tenants, p.Tenant)) {
+		if broker.Visible(meta, p) {
 			models = append(models, name)
 		}
 	}
@@ -102,7 +102,7 @@ func (r *Router) Candidates(modelAlias string, p broker.Principal) ([]TargetConf
 		Name:  modelAlias,
 		Roles: route.Roles,
 	}
-	if !broker.Visible(meta, p) || (len(route.Tenants) > 0 && !slices.Contains(route.Tenants, p.Tenant)) {
+	if !broker.Visible(meta, p) {
 		return nil, RouteConfig{}, false
 	}
 	ordered := slices.Clone(route.Targets)

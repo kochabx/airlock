@@ -41,24 +41,24 @@ func TestQuotaMiddlewareDimensions(t *testing.T) {
 	limiter := redisstore.Limiter{Client: redis.NewClient(&redis.Options{Addr: server.Addr()}), Now: fixed}
 	defer limiter.Client.Close()
 	terminal := func(context.Context, *broker.Call) (*broker.Result, error) { return &broker.Result{}, nil }
-	p := broker.NewPipeline(terminal, QuotaMiddleware(limiter, Quotas{PerTenant: 3, PerTool: func(context.Context, string) int { return 100 }}))
-	call := func(tenant string) error {
-		_, err := p.Execute(t.Context(), &broker.Call{Principal: broker.Principal{Subject: "u-" + tenant, Tenant: tenant}, Binding: broker.BindingMeta{Name: "k8s.list"}})
+	p := broker.NewPipeline(terminal, QuotaMiddleware(limiter, Quotas{PerPrincipal: 3, PerTool: func(context.Context, string) int { return 100 }}))
+	call := func(subject string) error {
+		_, err := p.Execute(t.Context(), &broker.Call{Principal: broker.Principal{Subject: subject}, Binding: broker.BindingMeta{Name: "k8s.list"}})
 		return err
 	}
 	for range 3 {
-		if err := call("orders"); err != nil {
+		if err := call("alice"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := call("orders"); broker.Outcome(nil, err) != "rate_limited" {
-		t.Fatalf("tenant quota not enforced: %v", err)
+	if err := call("alice"); broker.Outcome(nil, err) != "rate_limited" {
+		t.Fatalf("principal quota not enforced: %v", err)
 	}
-	if err := call("billing"); err != nil {
-		t.Fatalf("one tenant's quota throttled another: %v", err)
+	if err := call("bob"); err != nil {
+		t.Fatalf("one principal's quota throttled another: %v", err)
 	}
 	server.Close()
-	if err := call("payments"); err == nil {
+	if err := call("charlie"); err == nil {
 		t.Fatal("limiter outage did not fail closed")
 	}
 }

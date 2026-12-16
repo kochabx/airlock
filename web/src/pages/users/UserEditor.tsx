@@ -49,7 +49,6 @@ export function UserEditor({
 		return rows;
 	};
 	const [username, setUsername] = useState(user?.username ?? "");
-	const [tenant, setTenant] = useState(user?.tenant ?? "");
 	const [lark, setLark] = useState(user?.larkOpenId ?? "");
 	const [disabled, setDisabled] = useState(Boolean(user?.disabled));
 	const [systemRoles, setSystemRoles] = useState<string[]>(
@@ -138,7 +137,6 @@ export function UserEditor({
 				const body = {
 					kind,
 					username: username.trim(),
-					tenant: tenant.trim(),
 					larkOpenId: lark.trim(),
 					disabled,
 					systemRoles: service ? [] : systemRoles,
@@ -209,16 +207,6 @@ export function UserEditor({
 							disabled={Boolean(user)}
 							value={username}
 							onChange={(e) => setUsername(e.target.value)}
-						/>
-					</label>
-					<label className="field">
-						租户{" "}
-						<input
-							maxLength={128}
-							placeholder="可选"
-							readOnly={oidc}
-							value={tenant}
-							onChange={(e) => setTenant(e.target.value)}
 						/>
 					</label>
 					{!service && (
@@ -430,7 +418,7 @@ export function UserEditor({
 				)}
 				{oidc && (
 					<p className="callout">
-						SSO 用户：角色、租户、环境和作用域来自 oidc.groups，只能修改 Lark
+						SSO 用户：角色、环境和作用域来自 oidc.groups，只能修改 Lark
 						open_id 和禁用状态。
 					</p>
 				)}

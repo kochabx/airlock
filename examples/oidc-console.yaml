@@ -16,7 +16,6 @@ oidc:
         - readonly
       systemRoles:
         - approver
-      tenant: platform
       environments:
         - production
       scopes:

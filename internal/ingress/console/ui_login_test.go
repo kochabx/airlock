@@ -264,8 +264,8 @@ func TestPasswordSignIn(t *testing.T) {
 	if w := f.send("PUT", "/admin/users/root", `{"systemRoles":["admin","approver","break-glass"],"environments":["production"]}`, admin); w.Code != http.StatusConflict {
 		t.Fatalf("change own environment: %d", w.Code)
 	}
-	if w := f.send("PUT", "/admin/users/root", `{"systemRoles":["admin","approver","break-glass"],"larkOpenId":"ou_root","tenant":"ops"}`, admin); w.Code != http.StatusOK {
-		t.Fatalf("update own larkOpenId/tenant: %d %s", w.Code, w.Body)
+	if w := f.send("PUT", "/admin/users/root", `{"systemRoles":["admin","approver","break-glass"],"larkOpenId":"ou_root"}`, admin); w.Code != http.StatusOK {
+		t.Fatalf("update own larkOpenId: %d %s", w.Code, w.Body)
 	}
 }
 

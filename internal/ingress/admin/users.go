@@ -30,7 +30,6 @@ type UserRequest struct {
 	Username     string              `json:"username" binding:"max=128"`
 	Kind         broker.AccountKind  `json:"kind" binding:"omitempty,oneof=user service"`
 	Roles        []string            `json:"roles" binding:"max=64,dive,required,max=128"`
-	Tenant       string              `json:"tenant" binding:"max=128"`
 	Environments []string            `json:"environments" binding:"max=64,dive,required,max=128"`
 	Scopes       map[string][]string `json:"scopes" binding:"max=32,dive,keys,required,max=64,endkeys,max=64,dive,required,max=128"`
 	LarkOpenID   string              `json:"larkOpenId" binding:"max=128"`
@@ -38,7 +37,7 @@ type UserRequest struct {
 }
 
 func (r UserRequest) profile() iam.AccountProfile {
-	return iam.AccountProfile{SystemRoles: r.SystemRoles, Roles: r.Roles, Tenant: r.Tenant, Environments: r.Environments,
+	return iam.AccountProfile{SystemRoles: r.SystemRoles, Roles: r.Roles, Environments: r.Environments,
 		Scopes: r.Scopes, LarkOpenID: r.LarkOpenID}
 }
 

@@ -122,7 +122,6 @@ type Principal struct {
 	Subject     string
 	AccountKind AccountKind
 	Agent       string
-	Tenant      string
 	Environment string
 	Roles       []string
 	AllowedEnvs []string

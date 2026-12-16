@@ -21,15 +21,15 @@ func TestActivationIsolationAndRedisSharing(t *testing.T) {
 		}
 		// Two servers (replicas) over the same store.
 		a, b := &Server{Sessions: store}, &Server{Sessions: store}
-		p := broker.Principal{Subject: "alice", Tenant: "a", SessionID: "session"}
+		p := broker.Principal{Subject: "alice", SessionID: "session"}
 		a.activate(context.Background(), p, []string{"pods.logs"})
 		if !b.activated(context.Background(), p)["pods.logs"] {
 			t.Fatal("activation unavailable")
 		}
 		other := p
-		other.Tenant = "b"
+		other.Subject = "bob"
 		if len(b.activated(context.Background(), other)) != 0 {
-			t.Fatal("activation crossed tenant")
+			t.Fatal("activation crossed subject")
 		}
 		other = p
 		other.SessionID = "other"

@@ -42,7 +42,6 @@ type AgentConfig struct {
 	CertFile       string
 	KeyFile        string
 	Roles          []string
-	Tenants        []string
 	Access         broker.AccessLevel
 	Approval       bool
 	Impact         string
@@ -191,7 +190,7 @@ func (g *Gateway) handleRPC(w http.ResponseWriter, r *http.Request, principal br
 	if !broker.Visible(meta, principal) {
 		g.recordAudit(r.Context(), a2aAuditEntry{
 			principal: principal, target: target, traceID: traceID,
-			decision: broker.DecisionDeny, outcome: broker.OutcomeRejected, reason: "role_or_tenant_denied",
+			decision: broker.DecisionDeny, outcome: broker.OutcomeRejected, reason: "role_denied",
 		})
 		writeRPCError(w, http.StatusForbidden, req.ID, -32000, "agent not visible to principal", nil)
 		return

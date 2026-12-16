@@ -70,27 +70,26 @@ func TestClaimPath(t *testing.T) {
 
 func TestApplyGroups(t *testing.T) {
 	grants := map[string]GroupGrant{
-		"team-a":    {Roles: []string{"dev"}, Tenant: "orders", Environments: []string{"staging"}, Scopes: map[string][]string{"namespace": {"team-a"}}},
-		"team-b":    {Roles: []string{"dev", "observer"}, Tenant: "payments", Environments: []string{"staging", "prod"}, Scopes: map[string][]string{"namespace": {"team-b"}}},
-		"platform":  {Roles: []string{"sre"}, Scopes: map[string][]string{"namespace": {"*"}}},
-		"no-tenant": {Roles: []string{"observer"}},
+		"team-a":   {Roles: []string{"dev"}, Environments: []string{"staging"}, Scopes: map[string][]string{"namespace": {"team-a"}}},
+		"team-b":   {Roles: []string{"dev", "observer"}, Environments: []string{"staging", "prod"}, Scopes: map[string][]string{"namespace": {"team-b"}}},
+		"platform": {Roles: []string{"sre"}, Scopes: map[string][]string{"namespace": {"*"}}},
+		"observer": {Roles: []string{"observer"}},
 	}
 	for name, c := range map[string]struct {
 		groups     []string
 		roles      []string
-		tenant     string
 		envs, nses []string
 		matched    bool
 	}{
-		"single":     {[]string{"team-a"}, []string{"dev"}, "orders", []string{"staging"}, []string{"team-a"}, true},
-		"union":      {[]string{"team-a", "team-b"}, []string{"dev", "observer"}, "orders", []string{"staging", "prod"}, []string{"team-a", "team-b"}, true},
-		"first wins": {[]string{"no-tenant", "team-b", "team-a"}, []string{"observer", "dev"}, "payments", []string{"staging", "prod"}, []string{"team-b", "team-a"}, true},
-		"wildcard":   {[]string{"team-a", "platform"}, []string{"dev", "sre"}, "orders", []string{"staging"}, []string{"*"}, true},
-		"unknown":    {[]string{"elsewhere"}, nil, "", nil, nil, false},
+		"single":   {[]string{"team-a"}, []string{"dev"}, []string{"staging"}, []string{"team-a"}, true},
+		"union":    {[]string{"team-a", "team-b"}, []string{"dev", "observer"}, []string{"staging", "prod"}, []string{"team-a", "team-b"}, true},
+		"merged":   {[]string{"observer", "team-b", "team-a"}, []string{"observer", "dev"}, []string{"staging", "prod"}, []string{"team-b", "team-a"}, true},
+		"wildcard": {[]string{"team-a", "platform"}, []string{"dev", "sre"}, []string{"staging"}, []string{"*"}, true},
+		"unknown":  {[]string{"elsewhere"}, nil, nil, nil, false},
 	} {
 		var p broker.Principal
 		matched := applyGroups(&p, c.groups, grants)
-		if matched != c.matched || !slices.Equal(p.Roles, c.roles) || p.Tenant != c.tenant || !slices.Equal(p.AllowedEnvs, c.envs) || !slices.Equal(p.AllowedScopes["namespace"], c.nses) {
+		if matched != c.matched || !slices.Equal(p.Roles, c.roles) || !slices.Equal(p.AllowedEnvs, c.envs) || !slices.Equal(p.AllowedScopes["namespace"], c.nses) {
 			t.Errorf("%s: %+v matched=%v", name, p, matched)
 		}
 	}
@@ -104,7 +103,7 @@ func TestOIDCGroupsEndToEnd(t *testing.T) {
 		Issuer: "https://idp.example", Audience: "airlock", JWKSURL: jwksURL,
 		GroupsClaim: "realm_access.groups",
 		Groups: map[string]GroupGrant{
-			"/team-a": {Roles: []string{"dev"}, Tenant: "orders", Scopes: map[string][]string{"namespace": {"team-a"}}},
+			"/team-a": {Roles: []string{"dev"}, Scopes: map[string][]string{"namespace": {"team-a"}}},
 			"/sre":    {Roles: []string{"sre"}, Scopes: map[string][]string{"namespace": {"*"}}},
 		},
 	}
@@ -113,7 +112,7 @@ func TestOIDCGroupsEndToEnd(t *testing.T) {
 		"realm_access": map[string]any{"groups": []any{"/team-a", "/other"}},
 		"roles":        []any{"admin"},
 	}), nil)
-	if err != nil || !slices.Equal(p.Roles, []string{"dev"}) || p.Tenant != "orders" || !slices.Equal(p.AllowedScopes["namespace"], []string{"team-a"}) {
+	if err != nil || !slices.Equal(p.Roles, []string{"dev"}) || !slices.Equal(p.AllowedScopes["namespace"], []string{"team-a"}) {
 		t.Fatalf("group grant: %+v %v", p, err)
 	}
 	if _, err := o.Authenticate(t.Context(), sign(jwt.MapClaims{"sub": "mallory", "realm_access": map[string]any{"groups": []any{"/other"}}, "roles": []any{"admin"}}), nil); err == nil {

@@ -371,7 +371,6 @@ export function ToolSpecFields({
 							title="contextArgs 上下文注入示例"
 							fields={[
 								{ name: "{{subject}}", desc: "自动注入当前调用方主体标识" },
-								{ name: "{{tenant}}", desc: "自动注入当前租户标识" },
 							]}
 							code={sampleContextArgs}
 							onApply={() => {

@@ -107,12 +107,11 @@ type waitLimiter interface {
 	AllowWait(ctx context.Context, key string, perSecond int, maxWait time.Duration) (bool, error)
 }
 
-// Quotas are cluster-wide limits per second on four dimensions. Zero
+// Quotas are cluster-wide limits per second on three dimensions. Zero
 // disables a dimension; per-tool limits come from each binding.
 type Quotas struct {
 	PerTool      func(ctx context.Context, name string) int
 	PerPrincipal int
-	PerTenant    int
 	Global       int
 }
 
@@ -125,7 +124,6 @@ func QuotaMiddleware(limiter broker.Limiter, quotas Quotas) broker.Middleware {
 				limit int
 			}{
 				{"global", quotas.Global},
-				{"tenant:" + call.Principal.Tenant, quotas.PerTenant},
 				{"principal:" + call.Principal.Subject, quotas.PerPrincipal},
 			}
 			if quotas.PerTool != nil {

@@ -159,7 +159,6 @@ export interface components {
 		};
 		GovernanceLimits: {
 			perPrincipal?: number;
-			perTenant?: number;
 			global?: number;
 			maxCallsPerSession?: number;
 			repeatFailureLimit?: number;
@@ -213,13 +212,11 @@ export interface components {
 		};
 		GovernanceLLMRoute: {
 			targets: (components["schemas"]["GovernanceLLMTarget"])[];
-			tenants?: (string)[];
 		};
 		GovernanceA2AAgent: {
 			endpoint: string;
 			secretRef?: string;
 			tls?: Record<string, unknown> | null;
-			tenants?: (string)[];
 			access?: "read" | "write" | "destructive";
 			approval?: boolean;
 			impact?: string;
@@ -345,7 +342,6 @@ export interface components {
 			source: string;
 			systemRoles?: ("admin" | "approver" | "auditor" | "break-glass")[];
 			roles?: (string)[];
-			tenant?: string;
 			environments?: (string)[];
 			namespaces?: (string)[];
 			larkOpenId?: string;
@@ -360,7 +356,6 @@ export interface components {
 			kind?: "user" | "service";
 			systemRoles?: ("admin" | "approver" | "auditor" | "break-glass")[];
 			roles?: (string)[];
-			tenant?: string;
 			environments?: (string)[];
 			namespaces?: (string)[];
 			larkOpenId?: string;

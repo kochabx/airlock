@@ -190,7 +190,7 @@ func (s *Store) CreateService(ctx context.Context, username string, p Profile, d
 }
 
 // Update replaces a user's profile and disabled flag. For OIDC users the
-// grants (roles, tenant, environments, namespaces) come from oidc.groups at
+// grants (roles, environments, namespaces) come from oidc.groups at
 // each login, so only the Lark open_id and disabled change.
 func (s *Store) Update(ctx context.Context, username string, p Profile, disabled bool) (User, error) {
 	if !validProfile(p) {
@@ -203,7 +203,7 @@ func (s *Store) Update(ctx context.Context, username string, p Profile, disabled
 			}
 		}
 		if r.Source == SourceOIDC {
-			p.SystemRoles, p.Roles, p.Tenant, p.Environments, p.Scopes = r.SystemRoles, r.Roles, r.Tenant, r.Environments, r.Scopes
+			p.SystemRoles, p.Roles, p.Environments, p.Scopes = r.SystemRoles, r.Roles, r.Environments, r.Scopes
 		}
 		if disabled && !r.Disabled {
 			r.Generation++

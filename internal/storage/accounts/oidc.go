@@ -33,7 +33,7 @@ func (s *Store) upsertOIDC(ctx context.Context, username string, grants Profile)
 		if r.Source != SourceOIDC {
 			return iam.ErrAccountSource
 		}
-		r.SystemRoles, r.Roles, r.Tenant, r.Environments, r.Scopes = grants.SystemRoles, grants.Roles, grants.Tenant, grants.Environments,
+		r.SystemRoles, r.Roles, r.Environments, r.Scopes = grants.SystemRoles, grants.Roles, grants.Environments,
 			grants.Scopes
 		r.AccountProfile = normalized(r.AccountProfile)
 		return nil

@@ -79,7 +79,6 @@ func newA2AGateway(
 			CertFile:       cert,
 			KeyFile:        key,
 			Roles:          manage.A2ATarget(name, ac).Roles(cfg.Roles),
-			Tenants:        ac.Tenants,
 			Access:         broker.AccessLevel(ac.Access),
 			Approval:       ac.Approval,
 			Impact:         ac.Impact,
@@ -163,7 +162,6 @@ func newLLMProxy(
 		routes[name] = llm.RouteConfig{
 			Targets: targets,
 			Roles:   manage.LLMTarget(name, rc).Roles(cfg.Roles),
-			Tenants: rc.Tenants,
 		}
 	}
 	var counter broker.Counter
@@ -178,7 +176,6 @@ func newLLMProxy(
 		Quotas: llm.Quotas{
 			RPMPerPrincipal:          cfg.LLM.Quotas.RPMPerPrincipal,
 			TokensPerMinutePrincipal: cfg.LLM.Quotas.TokensPerMinutePrincipal,
-			TokensPerMinuteTenant:    cfg.LLM.Quotas.TokensPerMinuteTenant,
 		},
 	}, counter)
 	if err != nil {

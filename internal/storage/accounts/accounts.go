@@ -78,8 +78,7 @@ func validProfile(p Profile) bool {
 			}
 		}
 	}
-	return (p.Tenant == "" || valuePattern.MatchString(p.Tenant)) &&
-		(p.LarkOpenID == "" || valuePattern.MatchString(p.LarkOpenID))
+	return p.LarkOpenID == "" || valuePattern.MatchString(p.LarkOpenID)
 }
 
 // normalized drops duplicates and keeps nil lists/maps out of JSON.

@@ -69,9 +69,8 @@ var (
 
 // AccountProfile is what a user may do: the same fields an OIDC group grants.
 type AccountProfile struct {
-	SystemRoles   []string `json:"systemRoles"`
+	SystemRoles  []string `json:"systemRoles"`
 	Roles        []string `json:"roles"`
-	Tenant       string   `json:"tenant"`
 	Environments []string `json:"environments"`
 	// Scopes limits scoped tools per dimension; empty or "*" places no limit.
 	Scopes map[string][]string `json:"scopes"`
@@ -99,7 +98,7 @@ type Account struct {
 // Principal is the identity a user's sessions and tokens act as.
 func (u Account) Principal(agent string) broker.Principal {
 	p := broker.Principal{
-		Subject: u.Username, Agent: agent, Tenant: u.Tenant, AccountKind: u.Kind,
+		Subject: u.Username, Agent: agent, AccountKind: u.Kind,
 		Roles:       slices.Clone(u.Roles),
 		AllowedEnvs: slices.Clone(u.Environments), AllowedScopes: broker.CloneScopes(u.Scopes),
 	}

@@ -155,7 +155,7 @@ func (c *ReadCache) record(ctx context.Context, outcome string) {
 }
 
 // readKey identifies calls whose downstream answer must be the same: same
-// tool, caller, tenant, credential and arguments (after policy rewrites).
+// tool, caller, credential and arguments (after policy rewrites).
 func readKey(call *broker.Call) (string, bool) {
 	args, err := json.Marshal(call.Args, json.Deterministic(true))
 	if err != nil {
@@ -163,7 +163,7 @@ func readKey(call *broker.Call) (string, bool) {
 	}
 	parts := []string{
 		call.Binding.Name, call.Binding.Connector, call.Binding.Fingerprint,
-		call.Principal.Subject, call.Principal.Tenant, call.Binding.SecretRef, string(args),
+		call.Principal.Subject, call.Binding.SecretRef, string(args),
 	}
 	return strings.Join(parts, "\x00"), true
 }

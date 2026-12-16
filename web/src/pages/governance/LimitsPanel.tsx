@@ -9,11 +9,6 @@ const dimensions = [
 		desc: "单用户每秒最大调用次数",
 	},
 	{
-		name: "perTenant",
-		label: "单租户速率（次/秒）",
-		desc: "单租户每秒最大调用次数",
-	},
-	{
 		name: "global",
 		label: "全局速率（次/秒）",
 		desc: "网关全局每秒最大调用次数",
@@ -33,7 +28,6 @@ const dimensions = [
 
 const example: LimitsConfig = {
 	perPrincipal: 30,
-	perTenant: 120,
 	global: 600,
 	maxCallsPerSession: 200,
 	repeatFailureLimit: 3,

@@ -253,7 +253,7 @@ type OIDC struct {
 	AgentClaim   string `json:"agentClaim"`
 	// GroupsClaim (default "groups") lists the caller's IdP groups or roles;
 	// it may be a dotted path into nested claims, such as
-	// realm_access.roles. Groups grants roles, a tenant, environments and
+	// realm_access.roles. Groups grants roles, environments and
 	// namespaces per group name; grants of several matching groups are
 	// merged, and a token that matches no group is refused.
 	GroupsClaim string                `json:"groupsClaim"`
@@ -273,9 +273,8 @@ type ConsoleSSO struct {
 
 // GroupGrant is what membership of one IdP group grants.
 type GroupGrant struct {
-	SystemRoles   []string `json:"systemRoles" validate:"dive,required"`
+	SystemRoles  []string `json:"systemRoles" validate:"dive,required"`
 	Roles        []string `json:"roles" validate:"dive,required"`
-	Tenant       string   `json:"tenant"`
 	Environments []string `json:"environments" validate:"dive,required"`
 	// Scopes limits scoped tools per dimension (e.g. "namespace", "database"); "*" means all.
 	Scopes map[string][]string `json:"scopes" validate:"dive,dive,required"`
@@ -413,7 +412,6 @@ type Redis struct {
 // MaxCallsPerSession, RepeatFailureLimit and LoopGuard stop agents stuck in a loop.
 type Limits struct {
 	PerPrincipal       int  `json:"perPrincipal" validate:"min=0"`
-	PerTenant          int  `json:"perTenant" validate:"min=0"`
 	Global             int  `json:"global" validate:"min=0"`
 	MaxCallsPerSession int  `json:"maxCallsPerSession" validate:"min=0"`
 	RepeatFailureLimit int  `json:"repeatFailureLimit" validate:"min=0,max=100"`

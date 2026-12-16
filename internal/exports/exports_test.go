@@ -231,10 +231,10 @@ func TestParamLocksReferencedElsewhereRejected(t *testing.T) {
 }
 
 func TestContextArgumentsAreHiddenAndInjected(t *testing.T) {
-	schema := closed(map[string]any{"tenant": map[string]any{"type": "string"}, "user": map[string]any{"type": "string"}}, "tenant", "user")
+	schema := closed(map[string]any{"user": map[string]any{"type": "string"}}, "user")
 	catalog, err := Compile(Spec{Upstreams: map[string]bool{"test": true}, Tools: []Tool{{
 		Name: "test.read", Description: "Read", Upstream: "test", Tool: "read", Access: "read", InputSchema: schema,
-		ContextArgs: map[string]string{"tenant": "tenant", "user": "subject"},
+		ContextArgs: map[string]string{"user": "subject"},
 	}}})
 	if err != nil {
 		t.Fatal(err)
@@ -249,27 +249,27 @@ func TestContextArgumentsAreHiddenAndInjected(t *testing.T) {
 	}
 	middleware := Middleware(func(context.Context) View { return catalog })
 	handler := middleware(func(_ context.Context, call *broker.Call) (*broker.Result, error) {
-		if call.Args["tenant"] != "team" || call.Args["user"] != "alice" {
+		if call.Args["user"] != "alice" {
 			t.Fatalf("incorrect injected arguments: %v", call.Args)
 		}
 		return &broker.Result{}, nil
 	})
-	call := &broker.Call{Kind: KindTool, Name: "test.read", RawArgs: []byte("{}"), Principal: broker.Principal{Subject: "alice", Tenant: "team", Roles: []string{"reader"}}}
+	call := &broker.Call{Kind: KindTool, Name: "test.read", RawArgs: []byte("{}"), Principal: broker.Principal{Subject: "alice", Roles: []string{"reader"}}}
 	if _, err := handler(t.Context(), call); err != nil {
 		t.Fatal(err)
 	}
-	call.RawArgs = []byte(`{"tenant":"other"}`)
+	call.RawArgs = []byte(`{"user":"other"}`)
 	if _, err := handler(t.Context(), call); err == nil {
 		t.Fatal("accepted caller context override")
 	}
-	if len(schema["properties"].(map[string]any)) != 2 {
+	if len(schema["properties"].(map[string]any)) != 1 {
 		t.Fatal("mutated original schema")
 	}
 }
 
 func TestContextArgumentsRejectRootComposition(t *testing.T) {
 	for _, keyword := range []string{"$ref", "allOf", "dependentRequired"} {
-		schema := closed(map[string]any{"tenant": map[string]any{"type": "string"}}, "tenant")
+		schema := closed(map[string]any{"user": map[string]any{"type": "string"}}, "user")
 		schema["$defs"] = map[string]any{"base": map[string]any{"type": "object"}}
 		switch keyword {
 		case "$ref":
@@ -277,9 +277,9 @@ func TestContextArgumentsRejectRootComposition(t *testing.T) {
 		case "allOf":
 			schema[keyword] = []any{map[string]any{"type": "object"}}
 		case "dependentRequired":
-			schema[keyword] = map[string]any{"other": []any{"tenant"}}
+			schema[keyword] = map[string]any{"other": []any{"user"}}
 		}
-		_, err := Compile(Spec{Upstreams: map[string]bool{"mock": true}, Tools: []Tool{{Name: "mock.read", Upstream: "mock", Tool: "read", Access: "read", InputSchema: schema, ContextArgs: map[string]string{"tenant": "tenant"}}}})
+		_, err := Compile(Spec{Upstreams: map[string]bool{"mock": true}, Tools: []Tool{{Name: "mock.read", Upstream: "mock", Tool: "read", Access: "read", InputSchema: schema, ContextArgs: map[string]string{"user": "subject"}}}})
 		if err == nil || !strings.Contains(err.Error(), "contextArgs") {
 			t.Fatalf("%s: unsupported root constraint accepted: %v", keyword, err)
 		}

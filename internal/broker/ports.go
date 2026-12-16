@@ -84,7 +84,6 @@ type AuditEvent struct {
 	Error     string    `json:"error,omitzero"`
 
 	Environment string              `json:"environment,omitzero"`
-	Tenant      string              `json:"tenant,omitzero"`
 	Upstream    string              `json:"upstream,omitzero"`
 	Scopes      map[string][]string `json:"scopes,omitzero"`
 	ClientIP    string              `json:"client_ip,omitzero"`

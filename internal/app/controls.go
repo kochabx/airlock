@@ -66,7 +66,6 @@ func (gw *Gateway) newControls(cfg controlplane.Config) (*callControls, error) {
 		egress:    processor,
 		quota: connector.QuotaMiddleware(gw.store.Limiter, connector.Quotas{
 			PerPrincipal: cfg.Limits.PerPrincipal,
-			PerTenant:    cfg.Limits.PerTenant,
 			Global:       cfg.Limits.Global,
 		}),
 		loop: connector.LoopGuard(gw.store.Counter, connector.LoopLimits{

@@ -431,7 +431,7 @@ func TestLLMSessionTaintAndLeaseLifecycle(t *testing.T) {
 		return broker.Decision{Kind: broker.DecisionAllow}, nil
 	}}
 
-	p := broker.Principal{Tenant: "t1", Subject: "alice", Roles: []string{"reader"}} // empty SessionID -> subject key
+	p := broker.Principal{Subject: "alice", Roles: []string{"reader"}} // empty SessionID -> subject key
 	proxy.History = stubHistory{
 		broker.HistoryKey(p): {Redacted: true},
 	}

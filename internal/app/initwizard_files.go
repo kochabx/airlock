@@ -222,7 +222,6 @@ audit:
   hashChain: true
 limits:
   perPrincipal: 100
-  perTenant: 200
   global: 1000
 `)
 	return []byte(b.String()), []byte(e.String())

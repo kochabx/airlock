@@ -49,7 +49,7 @@ func (q *QuotaTracker) CheckRPM(ctx context.Context, principal broker.Principal)
 	return nil
 }
 
-// CheckTokens checks whether principal and tenant still have TPM budget before
+// CheckTokens checks whether principal still has TPM budget before
 // dispatching a request.
 func (q *QuotaTracker) CheckTokens(ctx context.Context, principal broker.Principal, estimatedInput int) error {
 	if q == nil {
@@ -66,20 +66,10 @@ func (q *QuotaTracker) CheckTokens(ctx context.Context, principal broker.Princip
 			return fmt.Errorf("principal tpm quota exceeded (%d/%d)", cur, q.Quotas.TokensPerMinutePrincipal)
 		}
 	}
-	if q.Quotas.TokensPerMinuteTenant > 0 && principal.Tenant != "" {
-		key := fmt.Sprintf("llm:tpm:t:{%s}:%s", principal.Tenant, minute)
-		cur, err := q.get(ctx, key)
-		if err != nil {
-			return err
-		}
-		if cur+int64(estimatedInput) > int64(q.Quotas.TokensPerMinuteTenant) {
-			return fmt.Errorf("tenant tpm quota exceeded (%d/%d)", cur, q.Quotas.TokensPerMinuteTenant)
-		}
-	}
 	return nil
 }
 
-// RecordTokens records consumed tokens against the principal and tenant TPM windows.
+// RecordTokens records consumed tokens against the principal TPM window.
 func (q *QuotaTracker) RecordTokens(ctx context.Context, principal broker.Principal, total int) {
 	if q == nil || total <= 0 {
 		return
@@ -87,10 +77,6 @@ func (q *QuotaTracker) RecordTokens(ctx context.Context, principal broker.Princi
 	minute := time.Now().UTC().Format("200601021504")
 	if q.Quotas.TokensPerMinutePrincipal > 0 {
 		key := fmt.Sprintf("llm:tpm:p:{%s}:%s", principal.Subject, minute)
-		_, _ = q.incrBy(ctx, key, int64(total), 2*time.Minute)
-	}
-	if q.Quotas.TokensPerMinuteTenant > 0 && principal.Tenant != "" {
-		key := fmt.Sprintf("llm:tpm:t:{%s}:%s", principal.Tenant, minute)
 		_, _ = q.incrBy(ctx, key, int64(total), 2*time.Minute)
 	}
 }

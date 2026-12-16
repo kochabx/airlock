@@ -101,7 +101,7 @@ func (g *AgentLoop) Middleware() broker.Middleware {
 			if p.EphemeralSession || session == "" {
 				session = p.Subject + "/" + p.Agent
 			}
-			key := fmt.Sprintf("agentloop:%x", sha256.Sum256([]byte(p.Tenant+"\x00"+p.Subject+"\x00"+session)))
+			key := fmt.Sprintf("agentloop:%x", sha256.Sum256([]byte(p.Subject+"\x00"+session)))
 			args := call.Args
 			raw := []byte(nil)
 			if args == nil {

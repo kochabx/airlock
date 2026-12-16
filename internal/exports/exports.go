@@ -243,7 +243,7 @@ func applyToolContextArgs(tool Tool, meta *broker.BindingMeta) error {
 	hidden := map[string]any{}
 	properties, _ := tool.InputSchema["properties"].(map[string]any)
 	for key, source := range tool.ContextArgs {
-		if source != "tenant" && source != "subject" {
+		if source != "subject" {
 			return fmt.Errorf("tool %q: invalid context source %q", tool.Name, source)
 		}
 		if _, ok := properties[key]; !ok {
@@ -514,11 +514,8 @@ func Middleware(current func(context.Context) View) broker.Middleware {
 }
 
 func validateExecutingContext(binding Binding, call *broker.Call) error {
-	for key, source := range binding.Meta.ContextArgs {
+	for key := range binding.Meta.ContextArgs {
 		expected := call.Principal.Subject
-		if source == "tenant" {
-			expected = call.Principal.Tenant
-		}
 		if expected == "" || !broker.SameValue(call.Args[key], expected) {
 			return broker.Deny(broker.OutcomeRejected, "invalid_plan", "caller context changed; create a new plan")
 		}
@@ -538,14 +535,11 @@ func decodeAndValidateToolArgs(binding Binding, call *broker.Call) error {
 	if err != nil {
 		return broker.Deny(broker.OutcomeRejected, "invalid_arguments", err.Error())
 	}
-	for key, source := range binding.Meta.ContextArgs {
+	for key := range binding.Meta.ContextArgs {
 		if _, supplied := args[key]; supplied {
 			return broker.Deny(broker.OutcomeRejected, "invalid_arguments", "omit context argument "+key)
 		}
 		value := call.Principal.Subject
-		if source == "tenant" {
-			value = call.Principal.Tenant
-		}
 		if value == "" {
 			return broker.Deny(broker.OutcomeRejected, "invalid_arguments", "required caller context unavailable")
 		}

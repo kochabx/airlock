@@ -53,7 +53,7 @@ func catalog(t testing.TB) *exports.Catalog {
 // echoPipeline resolves capabilities and returns who called.
 func echoPipeline(c *exports.Catalog) *broker.Pipeline {
 	terminal := func(_ context.Context, call *broker.Call) (*broker.Result, error) {
-		return &broker.Result{Data: map[string]any{"subject": call.Principal.Subject, "tenant": call.Principal.Tenant}, Trusted: true}, nil
+		return &broker.Result{Data: map[string]any{"subject": call.Principal.Subject}, Trusted: true}, nil
 	}
 	return broker.NewPipeline(terminal, exports.Middleware(func(context.Context) exports.View { return c }))
 }
@@ -87,8 +87,8 @@ func TestPerPrincipalViewsAndIdentity(t *testing.T) {
 	c := catalog(t)
 	server := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
 	tokens := Tokens{
-		"dev-token": {Subject: "dev", Agent: "a", Tenant: "orders", Roles: []string{"reader"}},
-		"sre-token": {Subject: "oncall", Agent: "a", Tenant: "infra", Roles: []string{"sre"}},
+		"dev-token": {Subject: "dev", Agent: "a", Roles: []string{"reader"}},
+		"sre-token": {Subject: "oncall", Agent: "a", Roles: []string{"sre"}},
 	}
 	handler := HTTP{Agent: tokens, Server: server.MCP}.Handler()
 	names := func(session *mcp.ClientSession) []string {
@@ -115,7 +115,7 @@ func TestPerPrincipalViewsAndIdentity(t *testing.T) {
 		t.Fatalf("dev called a hidden tool: %v %v", result, err)
 	}
 	result, err = sre.CallTool(t.Context(), &mcp.CallToolParams{Name: "k8s.admin", Arguments: map[string]any{}})
-	if err != nil || result.IsError || result.StructuredContent.(map[string]any)["tenant"] != "infra" {
+	if err != nil || result.IsError || result.StructuredContent.(map[string]any)["subject"] != "oncall" {
 		t.Fatalf("identity not isolated per request: %+v %v", result, err)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{}`))
@@ -190,7 +190,7 @@ func TestOIDCAndCertificates(t *testing.T) {
 	}))
 	defer jwks.Close()
 	o := &OIDC{Issuer: "https://idp.example", Audience: "airlock", JWKSURL: jwks.URL,
-		Groups: map[string]GroupGrant{"ops": {Roles: []string{"sre"}, Tenant: "orders", Environments: []string{"staging"}}}}
+		Groups: map[string]GroupGrant{"ops": {Roles: []string{"sre"}, Environments: []string{"staging"}}}}
 	sign := func(claims jwt.MapClaims, k *rsa.PrivateKey) string {
 		token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 		token.Header["kid"] = "k1"
@@ -202,7 +202,7 @@ func TestOIDCAndCertificates(t *testing.T) {
 	}
 	good := jwt.MapClaims{"iss": "https://idp.example", "aud": "airlock", "sub": "u1", "azp": "ide", "groups": []any{"ops"}, "exp": time.Now().Add(time.Hour).Unix()}
 	p, err := o.Authenticate(t.Context(), sign(good, key), nil)
-	if err != nil || p.Subject != "u1" || p.Tenant != "orders" || !slices.Equal(p.Roles, []string{"sre"}) || p.Environment != "staging" {
+	if err != nil || p.Subject != "u1" || !slices.Equal(p.Roles, []string{"sre"}) || p.Environment != "staging" {
 		t.Fatalf("claims not mapped: %+v %v", p, err)
 	}
 	other, _ := rsa.GenerateKey(rand.Reader, 2048)
@@ -229,8 +229,8 @@ func TestToolSearch(t *testing.T) {
 	server.Search = &ToolSearch{AlwaysList: []string{"k8s.re*"}}
 	server.Sync(nil)
 	tokens := Tokens{
-		"dev-token": {Subject: "dev", Tenant: "orders", Roles: []string{"reader"}},
-		"sre-token": {Subject: "oncall", Tenant: "infra", Roles: []string{"sre"}},
+		"dev-token": {Subject: "dev", Roles: []string{"reader"}},
+		"sre-token": {Subject: "oncall", Roles: []string{"sre"}},
 	}
 	handler := HTTP{Agent: tokens, Server: server.MCP}.Handler()
 	dev, sre := connect(t, handler, "dev-token"), connect(t, handler, "sre-token")
@@ -272,7 +272,7 @@ func TestToolSearch(t *testing.T) {
 		}
 		return r
 	}
-	if r := call(sre, map[string]any{"name": "k8s.admin", "arguments": map[string]any{}}); r.IsError || r.StructuredContent.(map[string]any)["tenant"] != "infra" {
+	if r := call(sre, map[string]any{"name": "k8s.admin", "arguments": map[string]any{}}); r.IsError || r.StructuredContent.(map[string]any)["subject"] != "oncall" {
 		t.Fatalf("proxied call: %+v", r)
 	}
 	if r := call(dev, map[string]any{"name": "k8s.admin"}); !r.IsError {

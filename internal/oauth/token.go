@@ -31,7 +31,6 @@ type claims struct {
 	Family     string   `json:"fam"`
 	Generation int64    `json:"gen"`
 	Roles      []string `json:"roles,omitempty"`
-	Tenant     string   `json:"tenant,omitempty"`
 }
 
 var (

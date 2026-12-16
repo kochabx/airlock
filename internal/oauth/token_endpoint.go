@@ -149,7 +149,7 @@ func (s *Server) issue(user iam.Account, family iam.OAuthFamily, refresh string,
 	access, err := sign(s.Key, claims{
 		Issuer: strings.TrimRight(s.Issuer, "/"), Subject: user.Username, Audience: family.Resource,
 		Expires: now.Add(ttl).Unix(), IssuedAt: now.Unix(), ID: newID(), ClientID: family.ClientID, Scope: family.Scope,
-		Family: family.ID, Generation: user.Generation, Roles: user.Roles, Tenant: user.Tenant,
+		Family: family.ID, Generation: user.Generation, Roles: user.Roles,
 	})
 	if err != nil {
 		return TokenResponse{}, errServer

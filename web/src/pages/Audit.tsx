@@ -552,12 +552,6 @@ function AuditDetail({
 						<dd>{e.environment}</dd>
 					</div>
 				)}
-				{e.tenant && (
-					<div>
-						<dt>租户</dt>
-						<dd>{e.tenant}</dd>
-					</div>
-				)}
 				{e.upstream && (
 					<div>
 						<dt>上游</dt>

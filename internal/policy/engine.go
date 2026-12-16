@@ -210,7 +210,7 @@ func Input(call *broker.Call) map[string]any {
 	}
 	out := map[string]any{
 		"subject": call.Principal.Subject, "agent": call.Principal.Agent, "session": call.Principal.SessionID,
-		"tenant": call.Principal.Tenant, "systemRoles": orEmpty(call.Principal.SystemRoles), "roles": orEmpty(call.Principal.Roles), "allowedEnvs": orEmpty(call.Principal.AllowedEnvs),
+		"systemRoles": orEmpty(call.Principal.SystemRoles), "roles": orEmpty(call.Principal.Roles), "allowedEnvs": orEmpty(call.Principal.AllowedEnvs),
 		"allowedScopes": orEmptyScopeMap(call.Principal.AllowedScopes),
 		"env":           env, "principalEnv": call.Principal.Environment, "kind": call.Kind,
 		"tool": call.Binding.Name, "access": string(call.Binding.Access), "scope": call.Binding.Scope, "scopeArg": call.Binding.ScopeArg, "args": call.Args, "facts": facts,

@@ -15,7 +15,6 @@ export interface EgressConfig {
 
 export interface LimitsConfig {
 	perPrincipal?: number;
-	perTenant?: number;
 	global?: number;
 	maxCallsPerSession?: number;
 	repeatFailureLimit?: number;

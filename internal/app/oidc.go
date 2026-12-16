@@ -15,8 +15,7 @@ func newOIDC(o *controlplane.OIDC) *httpserver.OIDC {
 	groups := map[string]httpserver.GroupGrant{}
 	for name, g := range o.Groups {
 		groups[name] = httpserver.GroupGrant{
-			SystemRoles: g.SystemRoles, Roles: g.Roles,
-			Tenant:       g.Tenant,
+			SystemRoles:  g.SystemRoles, Roles: g.Roles,
 			Environments: g.Environments,
 			Scopes:       g.Scopes,
 		}

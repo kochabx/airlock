@@ -179,7 +179,7 @@ type HistoryStore interface {
 // is seen by the others.
 func HistoryKey(p Principal) string {
 	if p.EphemeralSession || p.SessionID == "" {
-		return "subject\x00" + p.Tenant + "\x00" + p.Subject
+		return "subject\x00" + p.Subject
 	}
-	return "session\x00" + p.Tenant + "\x00" + p.Subject + "\x00" + p.SessionID
+	return "session\x00" + p.Subject + "\x00" + p.SessionID
 }

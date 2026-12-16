@@ -215,7 +215,7 @@ func (s *GovernanceService) UpdateLimits(ctx context.Context, lim controlplane.L
 	if err != nil {
 		return controlplane.Limits{}, err
 	}
-	if lim.PerPrincipal < 0 || lim.PerTenant < 0 || lim.Global < 0 || lim.MaxCallsPerSession < 0 || lim.RepeatFailureLimit < 0 {
+	if lim.PerPrincipal < 0 || lim.Global < 0 || lim.MaxCallsPerSession < 0 || lim.RepeatFailureLimit < 0 {
 		return controlplane.Limits{}, fmt.Errorf("%w: limits cannot be negative", brokercp.ErrGovernanceInvalid)
 	}
 	raw, err := json.Marshal(lim)

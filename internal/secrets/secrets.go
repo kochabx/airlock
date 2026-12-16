@@ -160,7 +160,6 @@ func runHelper(ctx context.Context, command []string, principal broker.Principal
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
 		"AIRLOCK_SUBJECT=" + principal.Subject,
-		"AIRLOCK_TENANT=" + principal.Tenant,
 	}
 	// A helper that leaves children holding stdout open cannot hang the call.
 	cmd.WaitDelay = time.Second

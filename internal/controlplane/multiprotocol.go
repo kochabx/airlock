@@ -10,11 +10,10 @@ type A2A struct {
 
 // A2AAgent describes one downstream A2A agent reachable through the gateway.
 type A2AAgent struct {
-	Endpoint       string   `json:"endpoint" validate:"required,url"`
-	SecretRef      string   `json:"secretRef"`
-	TLS            *TLS     `json:"tls"`
-	Tenants        []string `json:"tenants"`
-	Access         string   `json:"access" validate:"omitempty,oneof=read write destructive"`
+	Endpoint       string `json:"endpoint" validate:"required,url"`
+	SecretRef      string `json:"secretRef"`
+	TLS            *TLS   `json:"tls"`
+	Access         string `json:"access" validate:"omitempty,oneof=read write destructive"`
 	Approval       bool     `json:"approval"`
 	Impact         string   `json:"impact"`
 	PinnedCardHash string   `json:"pinnedCardHash"`
@@ -47,7 +46,6 @@ type LLMProvider struct {
 // provider targets.
 type LLMRoute struct {
 	Targets []LLMTarget `json:"targets" validate:"min=1,dive"`
-	Tenants []string    `json:"tenants"`
 }
 
 // LLMTarget selects a provider and downstream model name for a route.
@@ -58,9 +56,8 @@ type LLMTarget struct {
 	Priority int    `json:"priority" validate:"min=0,max=100"`
 }
 
-// LLMQuotas bounds per-principal and per-tenant LLM usage.
+// LLMQuotas bounds per-principal LLM usage.
 type LLMQuotas struct {
 	RPMPerPrincipal          int `json:"rpmPerPrincipal" validate:"min=0"`
 	TokensPerMinutePrincipal int `json:"tokensPerMinutePrincipal" validate:"min=0"`
-	TokensPerMinuteTenant    int `json:"tokensPerMinuteTenant" validate:"min=0"`
 }

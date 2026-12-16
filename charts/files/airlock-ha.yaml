@@ -34,7 +34,6 @@ approval:
   autoExecute: true
 limits:
   perPrincipal: 100
-  perTenant: 200
   global: 1000
   maxCallsPerSession: 5000
   repeatFailureLimit: 10

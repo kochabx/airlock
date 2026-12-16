@@ -47,7 +47,6 @@ type ProviderConfig struct {
 type RouteConfig struct {
 	Targets []TargetConfig
 	Roles   []string
-	Tenants []string
 }
 
 // TargetConfig selects a provider and downstream model name.
@@ -58,11 +57,10 @@ type TargetConfig struct {
 	Priority int
 }
 
-// Quotas bounds per-principal and per-tenant LLM usage.
+// Quotas bounds per-principal LLM usage.
 type Quotas struct {
 	RPMPerPrincipal          int
 	TokensPerMinutePrincipal int
-	TokensPerMinuteTenant    int
 }
 
 type tokenUsage struct {

@@ -482,7 +482,6 @@ components:
       additionalProperties: false
       properties:
         perPrincipal: {type: integer, minimum: 0}
-        perTenant: {type: integer, minimum: 0}
         global: {type: integer, minimum: 0}
         maxCallsPerSession: {type: integer, minimum: 0}
         repeatFailureLimit: {type: integer, minimum: 0, maximum: 100}
@@ -559,7 +558,6 @@ components:
       required: [targets]
       properties:
         targets: {type: array, minItems: 1, items: {$ref: "#/components/schemas/GovernanceLLMTarget"}}
-        tenants: {type: array, items: {type: string}}
     GovernanceA2AAgent:
       type: object
       additionalProperties: false
@@ -568,7 +566,6 @@ components:
         endpoint: {type: string, format: uri}
         secretRef: {type: string}
         tls: {type: [object, "null"]}
-        tenants: {type: array, items: {type: string}}
         access: {type: string, enum: [read, write, destructive]}
         approval: {type: boolean}
         impact: {type: string}
@@ -869,8 +866,6 @@ components:
           type: array
           items:
             type: string
-        tenant:
-          type: string
         environments:
           type: array
           items:
@@ -913,9 +908,6 @@ components:
           items:
             type: string
             maxLength: 128
-        tenant:
-          type: string
-          maxLength: 128
         environments:
           type: array
           maxItems: 64
@@ -3760,7 +3752,7 @@ paths:
       tags:
         - users
       operationId: updateUser
-      summary: Replace a user's roles, tenant, environments, namespaces and disabled flag
+      summary: Replace a user's roles, environments, namespaces and disabled flag
       requestBody:
         required: true
         content:

@@ -36,7 +36,7 @@ func catalog(t testing.TB) *exports.Catalog {
 
 func echoPipeline(c *exports.Catalog) *broker.Pipeline {
 	terminal := func(_ context.Context, call *broker.Call) (*broker.Result, error) {
-		return &broker.Result{Data: map[string]any{"subject": call.Principal.Subject, "tenant": call.Principal.Tenant}, Trusted: true}, nil
+		return &broker.Result{Data: map[string]any{"subject": call.Principal.Subject}, Trusted: true}, nil
 	}
 	return broker.NewPipeline(terminal, exports.Middleware(func(context.Context) exports.View { return c }))
 }

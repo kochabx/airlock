@@ -10,7 +10,7 @@ import (
 )
 
 func activationKey(p broker.Principal) string {
-	return fmt.Sprintf("activation:%x", sha256.Sum256([]byte(p.Tenant+"\x00"+p.Subject+"\x00"+p.SessionID)))
+	return fmt.Sprintf("activation:%x", sha256.Sum256([]byte(p.Subject+"\x00"+p.SessionID)))
 }
 
 func (s *Server) activated(ctx context.Context, p broker.Principal) map[string]bool {
