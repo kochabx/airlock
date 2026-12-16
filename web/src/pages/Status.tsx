@@ -17,7 +17,7 @@ import {
 } from "../components/ui.tsx";
 import { API, get, peek, post } from "../lib/api.ts";
 import { clock, fmtTime } from "../lib/format.ts";
-import { useBusy, useNow } from "../lib/hooks.ts";
+import { useBusy } from "../lib/hooks.ts";
 import { useSession } from "../lib/session.tsx";
 import type {
 	GatewayStatus,
@@ -57,14 +57,12 @@ export function Status() {
 	);
 	const [selected, setSelected] = useState<string | null>(null);
 	const [live, setLive] = useState(true);
-	const [at, setAt] = useState(0);
 	const [log, setLog] = useState<LogItem[]>([]);
 	const seen = useRef(new Map<string, number>());
 	const inFlight = useRef(false);
 	const statusSequence = useRef(0);
 	const [requestingSync, runSync] = useBusy();
 	const [acceptedSync, setAcceptedSync] = useState<SyncStatus>();
-	const now = useNow(1000, live && at > 0);
 
 	const merge = useCallback((upstreams: UpstreamStatus[], first: boolean) => {
 		const hue = new Map(upstreams.map((u, i) => [u.name, i % 6]));
@@ -120,7 +118,6 @@ export function Status() {
 			statusSequence.current++;
 			setStatus(s);
 			setAcceptedSync(undefined);
-			setAt(Date.now());
 			merge(s.upstreams ?? [], seen.current.size === 0);
 		},
 		[merge],
@@ -166,7 +163,6 @@ export function Status() {
 				const before = statusSequence.current;
 				const res = await post<{ sync: SyncStatus }>(API.sync);
 				if (statusSequence.current === before) setAcceptedSync(res.sync);
-				notify("已触发同步，后台生效中");
 				if (!live) await fetchStatus();
 			}),
 		);
@@ -186,9 +182,9 @@ export function Status() {
 			await fetchStatus();
 		});
 
-	const ago = at ? Math.round((now - at) / 1000) : 0;
 	const ups = status?.upstreams ?? [];
 	const sync = acceptedSync ?? status?.sync;
+	const syncFailed = sync?.state === "failed" || Boolean(sync?.lastError);
 	const detail = ups.find((u) => u.name === selected && !u.healthy);
 	return (
 		<section className="tab runtime-status">
@@ -205,11 +201,6 @@ export function Status() {
 						>
 							<i aria-hidden="true" />
 							<span>{live ? "实时" : "已暂停"}</span>
-							{live && at > 0 && (
-								<span id="status-updated">
-									{" · " + (ago < 2 ? "刚刚" : ago + " 秒前")}
-								</span>
-							)}
 						</button>
 					</Tooltip>
 					<Tooltip content="立即刷新">
@@ -224,31 +215,17 @@ export function Status() {
 					</Tooltip>
 				</div>
 				{isAdmin && (
-					<Tooltip
-						content={
-							sync
-								? `${sync.syncedReplicas}/${sync.totalReplicas} 副本已同步`
-								: "同步配置"
-						}
+					<button
+						type="button"
+						className="secondary"
+						disabled={requestingSync}
+						onClick={() => void syncConfiguration()}
 					>
-						<button
-							type="button"
-							className="secondary"
-							disabled={requestingSync}
-							onClick={() => void syncConfiguration()}
-						>
-							{requestingSync
-								? "请求中…"
-								: sync?.state === "failed"
-									? "重试同步"
-									: "同步配置"}
-						</button>
-					</Tooltip>
+						{syncFailed ? "重试同步" : "同步配置"}
+					</button>
 				)}
 			</PageHead>
-			{sync && (sync.state !== "synced" || Boolean(sync.lastError)) && (
-				<ConfigurationSyncStatus sync={sync} />
-			)}
+			{sync && syncFailed && <ConfigurationSyncError sync={sync} />}
 
 			<div className="card table-card">
 				<table>
@@ -433,32 +410,16 @@ function Stderr({ log }: { log: LogItem[] }) {
 const syncLabels: Record<SyncState, string> = {
 	synced: "已同步",
 	pending: "等待同步",
-	syncing: "变更同步中",
+	syncing: "同步中",
 	failed: "同步失败",
 };
 
-function ConfigurationSyncStatus({ sync }: { sync: SyncStatus }) {
-	const failed = sync.state === "failed";
-	const summary =
-		sync.state === "pending" ? syncLabels.syncing : syncLabels[sync.state];
+function ConfigurationSyncError({ sync }: { sync: SyncStatus }) {
 	return (
-		<section
-			className={"card config-sync " + (failed ? "failed" : "syncing")}
-			aria-live="polite"
-		>
+		<section className="card config-sync" aria-live="polite">
 			<div className="config-sync-head">
 				<div className="config-sync-title">
-					<Badge
-						tone={
-							failed
-								? "danger"
-								: sync.state === "synced"
-									? "success"
-									: "warning"
-						}
-					>
-						{summary}
-					</Badge>
+					<Badge tone="danger">{syncLabels.failed}</Badge>
 					<span>
 						配置同步 · {sync.syncedReplicas}/{sync.totalReplicas} 副本已同步
 					</span>
@@ -466,7 +427,7 @@ function ConfigurationSyncStatus({ sync }: { sync: SyncStatus }) {
 			</div>
 			{sync.lastError && <p className="config-sync-error">{sync.lastError}</p>}
 			{Boolean(sync.replicas?.length) && (
-				<details open={failed}>
+				<details open>
 					<summary>副本明细</summary>
 					<div className="table-card">
 						<table>

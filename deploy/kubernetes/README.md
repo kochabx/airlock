@@ -203,7 +203,16 @@ kubectl -n airlock exec deploy/airlock -- airlock account setup-token -c /etc/ai
 kubectl -n airlock port-forward svc/airlock 8081:8081
 ```
 
-浏览器打开 `http://localhost:8081/ui/`，使用 setup token 创建管理员并绑定 TOTP。已有管理员时跳过生成 token。打开「工具」的版本审核页，逐项检查工具描述与 Schema，再批准上线。创建独立 Agent 账户，授予 `readonly`、`production` 环境及实际需要的命名空间，然后签发 API Token。
+1. 浏览器打开 `http://localhost:8081/ui/`，使用 setup token 创建管理员并绑定 TOTP。已有管理员时跳过生成 token。
+2. 在「工具审核」检查待审核工具的描述与 Schema，批准需要上线的版本。
+3. 在「角色管理」新建并启用业务角色 `readonly`。添加以下两条授权，检查命中预览后保存。
+
+   | 类型 | 访问级别 | 上游范围 | 匹配模式 |
+   | --- | --- | --- | --- |
+   | 工具 | `read` | `k8s` | `pods_log, namespaces_list, pods_list, pods_list_in_namespace, pods_get, events_list` |
+   | 工具 | `read` | `grafana` | `list_datasources, query_prometheus` |
+
+4. 在「账户管理」创建独立服务账户，选择 `readonly` 作为业务能力角色。需要按命名空间限制 Kubernetes 访问时，在「作用域限制」添加 `namespace`，填写允许的命名空间，例如 `orders`。保存账户并签发 API Token。
 
 Agent 在集群内连接 `http://airlock.airlock.svc.cluster.local:8080/mcp`，使用 `Authorization: Bearer`。用该身份确认允许范围内的 Pod、事件和日志以及 Grafana 指标能读取，受限命名空间和写工具不可用。跨网络访问时按 [HTTPS 入口](../README.md#https-入口) 配置。部署失败先看 Pod 事件和应用日志。
 
@@ -216,6 +225,8 @@ kubectl -n airlock logs deploy/airlock --tail=100
 ## 升级和回滚
 
 升级时备份数据库和密钥，更新镜像版本，重新执行第 4 节的 Helm 命令，再跑第 5 节的检查。以下命令查看备选版本。需要回滚时先确认数据库迁移与目标版本兼容。
+
+如果旧的外部数据库部署仍使用 YAML 中的 `readonly`，且已有账户绑定该角色，可以先在控制台用另一个名称创建同等权限的动态角色，并将账户切换到该角色，再应用新版配置。YAML 角色生效期间，其名称由静态配置占用。
 
 ```bash
 helm history airlock -n airlock

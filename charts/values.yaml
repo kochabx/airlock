@@ -55,67 +55,6 @@ standalone:
 # profile's built-in files/airlock-<profile>.yaml.
 config:
   airlock.yaml: ''
-  upstreams.yaml: |
-    # Every MCP server sits behind the mcp Gateway (deploy/kubernetes/mcp), reached
-    # by its in-cluster name, the default MCP_GATEWAY_HOST and certificate SAN.
-    # Override in your site copy if you use another MCP_GATEWAY_HOST.
-    upstreams:
-      k8s:
-        transport: http
-        endpoint: https://mcp.mcp-gateway.svc.cluster.local/k8s/mcp
-        timeoutSeconds: 30
-        maxConcurrency: 16
-        maxDownstreamBytes: 2097152
-        circuitBreaker:
-          failureThreshold: 5
-          openSeconds: 30
-          halfOpenMaxCalls: 1
-      grafana:
-        transport: http
-        endpoint: https://mcp.mcp-gateway.svc.cluster.local/grafana/mcp
-        secretRef: "env:GRAFANA_MCP_TOKEN"
-        timeoutSeconds: 30
-        maxConcurrency: 8
-        maxDownstreamBytes: 2097152
-        circuitBreaker:
-          failureThreshold: 5
-          openSeconds: 30
-          halfOpenMaxCalls: 1
-  exports.yaml: |
-    # Only explicitly named tools enter review. New tools are never implicitly read-only.
-    rules:
-      - upstream: k8s
-        match:
-          - pods_list_in_namespace
-          - pods_get
-          - events_list
-        access: read
-        scope: namespace
-        paramLocks:
-          namespace: orders
-        timeoutSeconds: 20
-        retries: 1
-        maxBytes: 262144
-      - upstream: grafana
-        match:
-          - list_datasources
-        access: read
-        scope: upstream
-        timeoutSeconds: 20
-        retries: 1
-        maxBytes: 262144
-      - upstream: grafana
-        match:
-          - query_prometheus
-        access: read
-        scope: upstream
-        canonical:
-          kind: promql
-          arg: expr
-        timeoutSeconds: 20
-        retries: 1
-        concurrency: 4
-        maxBytes: 262144
 # Secret whose keys become environment variables (AIRLOCK_PLANS_DSN,
 # AIRLOCK_REDIS_PASSWORD, tool credentials, ...). Required for ha; optional
 # for standalone, whose keys come from standalone.keysSecret.
@@ -153,9 +92,9 @@ networkPolicy:
   # Control the policy selecting Airlock Pods separately from dependency policies.
   airlockEnabled: true
   ingressNamespaces:
-  - agents
+  - airlock
   adminNamespaces:
-  - ops
+  - airlock
   egress:
     # Restrict outbound traffic: DNS and the built-in data stores are always
     # allowed; add the MCP servers, PostgreSQL, Redis and the IdP as rules.

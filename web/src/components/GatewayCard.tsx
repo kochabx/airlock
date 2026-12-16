@@ -101,13 +101,8 @@ export function GatewayCard() {
 					</span>
 				</Tooltip>
 			</span>
-			{sync && (sync.state === "pending" || sync.state === "syncing") && (
-				<span className="gw-meta">
-					变更同步中（{sync.syncedReplicas}/{sync.totalReplicas}）
-				</span>
-			)}
-			{sync?.state === "failed" && (
-				<span className="live down">配置同步失败（仍使用旧运行时）</span>
+			{(sync?.state === "failed" || sync?.lastError) && (
+				<span className="live down">配置同步失败</span>
 			)}
 		</button>
 	);

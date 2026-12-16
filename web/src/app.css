@@ -517,8 +517,6 @@ button.lg { height: 40px; padding: 0 18px; }
 .live-toggle.on { color: var(--text-2); }
 .live-toggle.on i { background: var(--success); }
 .live-toggle.pulse i::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 1.5px solid var(--success); animation: ping 1s cubic-bezier(0, 0, .2, 1) 1 forwards; }
-#status-updated { color: var(--muted); font-variant-numeric: tabular-nums; }
-.live-toggle:not(.on) #status-updated { display: none; }
 .icon-button { width: 30px; height: 30px; padding: 0; color: var(--muted); }
 .icon-button:hover:where(:not(:disabled)) { color: var(--text); }
 .icon-button svg { transition: transform .4s; }
@@ -827,8 +825,7 @@ fieldset:not(.segmented) { border: 0; padding: 0; }
 .view-loading { min-height: 8rem; }
 
 .runtime-status { grid-template-columns: minmax(0, 1fr); min-width: 0; }
-.config-sync { padding: 12px 16px; border-left: 3px solid var(--warning); }
-.config-sync.failed { border-left-color: var(--danger); }
+.config-sync { padding: 12px 16px; }
 .config-sync-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .config-sync-title { display: flex; align-items: center; gap: 10px; font-weight: 500; }
 .config-sync p { margin: 8px 0 0; overflow-wrap: anywhere; }
