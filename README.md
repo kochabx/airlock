@@ -17,20 +17,18 @@ airlock 是通用的 MCP 安全网关，适用于各类 AI Agent 接入外部工
 
 ## 快速开始
 
-本地一键试用（使用本地 SQLite 启动网关与控制台，并输出 Claude Code、Cursor 接入片段）：
-
-```bash
-airlock dev --upstream k8s=http://127.0.0.1:8088/mcp
-```
-
-生成正式配置骨架并用 `airlock check` 校验：
+生成配置骨架、填写环境变量并用 `airlock check` 校验后启动网关与管理控制台：
 
 ```bash
 airlock init --profile standalone --upstream k8s=https://k8s-mcp.internal/mcp
-airlock check
+cp .env.example .env
+# 在 .env 中填入 AIRLOCK_SECRET_KEY（可用 openssl rand -base64 32 生成）
+set -a && . ./.env && set +a
+airlock check -c airlock.yaml
+airlock serve --ui -c airlock.yaml
 ```
 
-`serve --ui` 开启管理控制台，管理端与 Agent 端口分开。容器 Runner、`--auto-approve-read` 与管理员 setup token 等完整说明见 [开发模式与初始化](docs/configuration.md#开发模式与初始化)。
+直接运行 `airlock` 等同于 `airlock serve`；未传 `-c`/`--config` 且未设置 `AIRLOCK_CONFIG` 时，若存在 `/etc/airlock/airlock.yaml` 则默认使用该路径。`serve --ui` 会在独立的管理端口（默认 `8081`）挂载 `/ui` 控制台，`--seed-file` 可在首次空库启动时导入一次性配置。初始化、管理员 setup token、IAM 变更签名与完整命令见 [初始化与 IAM 变更签名](docs/configuration.md#初始化与-iam-变更签名) 和 [运维命令](docs/configuration.md#运维命令)。
 
 ## 生产部署
 

@@ -4,7 +4,7 @@
 
 ## 配置文件
 
-- 入口是 `airlock.yaml`（`-c` / `--config` 或环境变量 `AIRLOCK_CONFIG`），通过 `upstreamsFile`、`exportsFile`、`assetsFile` 引用同目录的其他文件。
+- 入口是 `airlock.yaml`（`-c` / `--config` 或环境变量 `AIRLOCK_CONFIG`；两者均未设置且存在 `/etc/airlock/airlock.yaml` 时默认使用该路径），通过 `upstreamsFile`、`exportsFile`、`assetsFile` 引用同目录的其他文件。
 - 所有文件经 Viper 加载，键名一律小驼峰；未知键和多文档 YAML 都会在加载时报错。
 - `stdio: {principal, agent}` 只在 stdio 模式（未配置 `listen`）下必填，是本地唯一调用方的固定身份（可用 `AIRLOCK_PRINCIPAL`、`AIRLOCK_AGENT` 覆盖）；HTTP 模式下每个调用方以自己的凭据认证。没有顶层 `namespaces`：命名空间只是 Kubernetes 一类下游的概念，按工具（`scope: namespace`）和按主体（账户资料中的命名空间、`oidc.groups.*.namespaces`）声明；stdio 模式需要固定命名空间时用 `paramLocks`（如 `{namespace: orders}`）。
 - **凭据只接受整值 `"${ENV_NAME}"` 引用**：`oidc.ui.clientSecret`、`secretKey`、`storage.postgres.dsn` / `password`、`approval.lark.appId` / `appSecret`、`approval.notify[].url` / `secret`、`storage.redis.password`、`secrets.vault.token`、`audit.clickhouse.password`、`runtime.token`、`metrics.token`。写明文、`$VAR`、`Bearer ${VAR}` 都会报错。只有这些字段解析 `${...}`，其他字段里的 `$1`、`${foo}` 原样保留。凭据在内存中是 `SecretString`，日志、`%+v`、JSON 和配置快照里一律显示 `[redacted:secret]`。YAML 流式写法（`{token: ...}`）中必须加引号。
@@ -139,7 +139,7 @@ paramLocks:
 - **Headless API**：`GET /approvals/{id}`、`POST /approvals/{id}`、`/reject`、`/break-glass`、`/resolve`，列表 `GET /approvals?state=&owner=&tool=&limit=`（返回最新的 `limit` 条，按创建时间从旧到新排列；`limit` 1–200，默认 100）。接口定义见 [OpenAPI](../api/openapi.yaml)。返回码：`204` 成功；`400` 请求体不符（含未知字段），返回 `{"error":"invalid_request","message":...}`；`403` 自审、缺角色、跨站或 `totp_invalid`；`404` 不存在、过期或 ID 非法；`409` 状态不允许；`429` 超出频率限制。
 - **Web 审批**：网关优先用 `consoleUrl`，其次用 `publicUrl`，生成 `/ui/?plan=<UUID>` 深链。通知和需要审批的 MCP 结果通过 `review_url` 返回链接。反向代理分开暴露 MCP 和控制台时，应显式设置两个公开 origin。
 - **飞书 / Lark 卡片**：`approval.lark`（`domain`、`appId`、`appSecret`、`receiveIdType`、`receiveId`）配合账户中绑定的飞书 Open ID。卡片 JSON 2.0 只显示计划 ID、工具、影响、发起人、会签进度和过期时间，不含参数；表单带 6 位 TOTP 输入。网关用自建应用的 WebSocket 长连接收回调，不需要公网地址。结果原地更新同一张卡片。不配置就不启动。
-- **CLI**：`airlock approval list | view | approve | reject | break-glass | resolve`，令牌只从环境变量读取。
+- **CLI**：`airlock approval list | view | approve | reject | break-glass | resolve` 与 `airlock approval grant request | approve | revoke | list`，令牌只从环境变量读取。
 
 ### TOTP
 
@@ -261,7 +261,7 @@ Upstream 插件、Pack 和进程外 gRPC Hook 的安装、签名与 CLI 见 [plu
 
 ## 初始化与 IAM 变更签名
 
-- **`airlock init`**：`--profile standalone|ha`、`--upstream name=url`（可重复）、`--dir`、`--environment`、`--offline`、`--force`。它会写出以下文件，生成后用 `airlock check` 校验：
+- **`airlock init`**：`--profile standalone|ha`、`--upstream name=url`（可重复）、`--dir`、`--environment`、`--offline`、`--force`。它会写出以下文件，生成后按 `.env.example` 填写并加载环境变量，再用 `airlock check -c <dir>/airlock.yaml` 校验：
   - `airlock.yaml`、`upstreams.yaml`、`exports.yaml`、`.env.example`（列出要填写的变量）。
   - 每个上游一条只读规则：能连上时列出声明为只读的工具名，连不上时写一个占位名，修改之前不会暴露任何工具。
   - 写规则只以注释示例给出。
@@ -274,11 +274,14 @@ Upstream 插件、Pack 和进程外 gRPC Hook 的安装、签名与 CLI 见 [plu
 
 常用运维入口如下。完整参数可以运行 `airlock <子命令> --help` 查看。插件命令见 [插件指南](plugins.md)。
 
+- `serve`（默认入口，支持 `--ui`、`--seed-file`）、`runner`（独立容器执行面，见[容器执行器](#容器执行器)）与 `stdio-bridge -- <command> [args...]`（将本地 stdio MCP 服务桥接为 Streamable HTTP）。
 - `check`：一次检查配置、环境变量、凭据签发、策略编译与 `*_test.rego`、下游连通性与固定指纹、存储（SQLite / PostgreSQL 可连且已迁移、Redis 可达）、工具审核（已批准与待审核数量），以及审计、日志和取证路径是否可写；每个失败项附修复建议，有失败时非零退出，`--json` 供 CI 使用。
 - `status`：调用 `GET /admin/status`，并行探测每个下游（MCP ping，3 秒超时），列出健康、熔断状态（`closed` / `open` / `half_open`）、漂移暂停、已锁定工具数、配置 / 策略版本、工具审核计数和 stdio stderr 尾部。
+- `config import`（`-f/--file`、`--mode create-only|replace`）与 `config export`（`-o/--output`）：向控制面数据库导入或从控制面数据库导出配置包。
 - `exports pin`：查看下游工具描述指纹。审核与灾备命令见[工具审核](#工具审核)。
-- `make policy-test`：运行内置和自定义 Rego 测试。Bundle 的签名与发布参数见 `airlock policy build --help` 和 `airlock policy serve --help`。
-- `audit query`：按 `--trace`、`--tool`、`--subject`、`--outcome`、`--plan`、`--since` / `--until` 筛选，普通和 Hash 链格式都能读；只读不校验链（校验用 `audit verify`）。
+- `policy`：`airlock policy test [dir...]`（或 `make policy-test`）运行内置和自定义 Rego 测试，`shadow`（`--candidate`、`--input`）对比候选策略，Bundle 签名与发布见 `airlock policy build --help`、`airlock policy serve --help` 与 `mldsa-keygen`。
+- `audit`：`audit query` 按 `--trace`、`--tool`、`--subject`、`--outcome`、`--plan`、`--since` / `--until` 筛选，普通和 Hash 链格式都能读（只读不校验链）；校验用 `audit verify`，取证密钥生成与离线解密用 `audit keygen` 与 `audit decrypt <forensics.jsonl> [trace-id] --private-key`。
+- `account`（`setup-token` / `reset-password` / `reset-totp`）与 `iam`（`sign` / `keygen`）：见[TOTP](#totp)与[初始化与 IAM 变更签名](#初始化与-iam-变更签名)。
 - **配置同步**：`kill -HUP`、配置文件变化（每 10 秒检查一次）或 `POST /admin/sync` 均触发后台同步。可热加载：工具/资源/提示词与 `rules`、下游 `upstreams`、策略内容、工具审核结果、资产清单（`assetsFile`）、出口脱敏调优（`egress.customRules`/`allowKeys`）、粗粒度 `limits` 与 `agent.calls.composites`。新运行时和策略准备完成后，网关原子切换快照。失败时保留旧快照，并按 2、5、15、30 秒的间隔重试。已有运行器工作负载如在同步中被替换，会尝试恢复旧工作负载。旧连接在成功切换后按宽限期关闭。
 - **需要重启的设置**：`listen`、`adminListen`、`trustedProxies`、`stdio`、`environment`、`logFile`、`tls`、`console`、`oidc`、`authorizationServer`、`secrets`、`storage`、`audit`、`approval`、`policy`（来源与密钥）、`plugins`、`telemetry`、`metrics` 及 `agent` 中除 `calls.composites` 以外的设置。修改它们的重载会被拒绝并在错误中列出字段名。
 
