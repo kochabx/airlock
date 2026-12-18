@@ -38,10 +38,14 @@ func TestGovernanceEndToEnd(t *testing.T) {
 
 	ruleAPI := governanceAPI{svc: gw.govSvc, gw: gw}
 	before, err := ruleAPI.ListEgressRules(t.Context())
-	if err != nil || !slices.Contains(before.Rules, dlp.RuleStatus{
-		ID: "aws_access_key", InfoType: "CREDENTIAL_SECRET", Source: "builtin", Enabled: true,
+	if err != nil || !slices.ContainsFunc(before.Rules, func(rule dlp.RuleStatus) bool {
+		return rule.ID == "aws_access_key" && rule.InfoType == "CREDENTIAL_SECRET" &&
+			rule.Source == "builtin" && rule.Enabled == true && rule.Pattern != ""
 	}) {
 		t.Fatalf("expected enabled built-in rule before sync: %v %v", before, err)
+	}
+	if before.BuiltinProfiles["strict"].Actions["PII_EMAIL"].Kind != dlp.ActionPseudonymize {
+		t.Fatalf("expected strict Profile to expose its built-in email action")
 	}
 	// Both editors read the same revision, then the first one saves.
 	first, err := ruleAPI.GetEgress(t.Context())
@@ -68,10 +72,12 @@ func TestGovernanceEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, err := ruleAPI.ListEgressRules(t.Context())
-	if err != nil || after.AppliedVersion != *saved.Version || !slices.Contains(after.Rules, dlp.RuleStatus{
-		ID: "aws_access_key", InfoType: "CREDENTIAL_SECRET", Source: "builtin", Enabled: false,
-	}) || !slices.Contains(after.Rules, dlp.RuleStatus{
-		ID: "corp.token", InfoType: "CREDENTIAL_TOKEN", Source: "custom", Enabled: true,
+	if err != nil || after.AppliedVersion != *saved.Version || !slices.ContainsFunc(after.Rules, func(rule dlp.RuleStatus) bool {
+		return rule.ID == "aws_access_key" && rule.InfoType == "CREDENTIAL_SECRET" &&
+			rule.Source == "builtin" && rule.Enabled == false && rule.Pattern != ""
+	}) || !slices.ContainsFunc(after.Rules, func(rule dlp.RuleStatus) bool {
+		return rule.ID == "corp.token" && rule.InfoType == "CREDENTIAL_TOKEN" &&
+			rule.Source == "custom" && rule.Enabled == true && rule.Pattern == `CORP-[0-9]{4}`
 	}) {
 		t.Fatalf("expected active status after sync: %v %v", after, err)
 	}

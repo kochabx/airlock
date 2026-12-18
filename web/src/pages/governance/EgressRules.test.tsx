@@ -32,6 +32,8 @@ it("shows the source and configured status returned by the runtime", async () =>
 				source: "custom",
 				infoType: "CREDENTIAL_TOKEN",
 				enabled: true,
+				pattern: "CORP-[0-9]{4}",
+				confidence: 0.95,
 			},
 		],
 	});
@@ -54,6 +56,14 @@ it("shows the source and configured status returned by the runtime", async () =>
 	const custom = screen.getByRole("row", { name: /corp.token/ });
 	expect(within(custom).getByText("自定义")).toBeTruthy();
 	expect(within(custom).getByText("已启用")).toBeTruthy();
+	fireEvent.click(within(custom).getByRole("button", { name: "corp.token" }));
+	const details = within(
+		screen.getByRole("dialog", { name: "规则详情 · corp.token" }),
+	);
+	expect(details.getByText("CORP-[0-9]{4}")).toBeTruthy();
+	expect(details.getByText("规则置信度 95%")).toBeTruthy();
+	fireEvent.click(details.getByRole("button", { name: "关闭" }));
+	expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 function Editor({

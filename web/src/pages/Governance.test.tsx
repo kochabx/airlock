@@ -5,6 +5,7 @@ import {
 	render,
 	screen,
 	waitFor,
+	within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { FeedbackProvider } from "../components/feedback.tsx";
@@ -22,6 +23,36 @@ function openGovernance(readOnly = false) {
 	const fetchMock = vi.fn(async (path: string, options?: RequestInit) => {
 		if (options?.method === "PUT")
 			return Response.json(JSON.parse(String(options.body)));
+		if (path === "/admin/governance/egress")
+			return Response.json({ config: {}, version: 0 });
+		if (path === "/admin/governance/egress/rules")
+			return Response.json({
+				appliedVersion: 0,
+				syncState: "synced",
+				builtinProfiles: {
+					standard: { minConfidence: 0.75, actions: {} },
+					strict: {
+						minConfidence: 0.55,
+						actions: { PII_EMAIL: { kind: "pseudonymize" } },
+					},
+				},
+				rules: [
+					{
+						id: "email",
+						infoType: "PII_EMAIL",
+						source: "builtin",
+						enabled: true,
+						confidence: 0.96,
+						pattern: "\\S+@\\S+",
+					},
+				],
+			});
+		if (path === "/admin/governance/egress/preview")
+			return Response.json({
+				scrubbed: "[redacted:secret]",
+				changed: true,
+				report: { redactions: 1, audited: 0, withheld: false },
+			});
 		const section = path.split("/").at(-1);
 		const data =
 			section === "limits"
@@ -84,6 +115,44 @@ it("keeps the limits draft when loading extension records and prompts for TOTP b
 			perPrincipal: 17,
 		});
 	});
+});
+
+it("previews Profile changes before allowing the current draft to be saved", async () => {
+	const fetchMock = openGovernance();
+	const email = await screen.findByRole("button", { name: "email" });
+	const row = screen.getByRole("row", { name: /email/ });
+	expect(within(row).getByText("无动作")).toBeTruthy();
+	const defaultProfile = screen.getByRole("combobox", { name: "默认 Profile" });
+	await waitFor(() =>
+		expect((defaultProfile as HTMLSelectElement).disabled).toBe(false),
+	);
+	fireEvent.change(defaultProfile, { target: { value: "strict" } });
+	expect(within(row).getByText("假名化")).toBeTruthy();
+
+	fireEvent.click(email);
+	const details = within(screen.getByRole("dialog", { name: /规则详情/ }));
+	fireEvent.change(details.getByRole("combobox", { name: "命中动作" }), {
+		target: { value: "redact" },
+	});
+	fireEvent.click(details.getByRole("button", { name: "关闭" }));
+	expect(within(row).getByText("脱敏替换")).toBeTruthy();
+	const save = screen.getByRole<HTMLButtonElement>("button", { name: "保存" });
+	expect(save.disabled).toBe(true);
+	fireEvent.click(screen.getByRole("button", { name: "预览草稿" }));
+	await screen.findByText("[redacted:secret]");
+	expect(save.disabled).toBe(false);
+	const preview = fetchMock.mock.calls.find(
+		([path]) => path === "/admin/governance/egress/preview",
+	);
+	expect(JSON.parse(String(preview?.[1]?.body)).draft).toMatchObject({
+		defaultProfile: "strict",
+		profiles: {
+			strict: { minConfidence: 0.55, actions: { email: { kind: "redact" } } },
+		},
+	});
+	fireEvent.change(defaultProfile, { target: { value: "standard" } });
+	expect(save.disabled).toBe(true);
+	expect(screen.queryByText("[redacted:secret]")).toBeNull();
 });
 
 it("disables the limits write action for an auditor", async () => {

@@ -13,6 +13,7 @@ import (
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane/manage"
+	"github.com/kochabx/airlock/internal/dlp"
 	"github.com/kochabx/airlock/internal/ingress/admin"
 	"github.com/kochabx/airlock/internal/plugin"
 )
@@ -177,9 +178,10 @@ func (a governanceAPI) ListEgressRules(ctx context.Context) (brokercp.EgressRule
 	status := a.gw.syncStatus(ctx)
 	if snapshot := a.gw.Plane.Current(); snapshot != nil && snapshot.Value != nil && snapshot.Value.calls != nil {
 		return brokercp.EgressRuleList{
-			Rules:          snapshot.Value.calls.egress.Engine.RuleStatuses(),
-			AppliedVersion: snapshot.Value.config.Egress.AppliedVersion,
-			SyncState:      status.State, SyncError: status.LastError,
+			BuiltinProfiles: dlp.BuiltinProfiles(),
+			Rules:           snapshot.Value.calls.egress.Engine.RuleStatuses(),
+			AppliedVersion:  snapshot.Value.config.Egress.AppliedVersion,
+			SyncState:       status.State, SyncError: status.LastError,
 		}, nil
 	}
 	return brokercp.EgressRuleList{}, brokercp.ErrGovernanceDisabled

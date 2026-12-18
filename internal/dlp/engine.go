@@ -45,7 +45,7 @@ func Compile(c Config, nodes ...NodeInspector) (*Engine, error) {
 	}
 
 	e := &Engine{
-		nodes: append([]NodeInspector{kubernetes{}}, nodes...), profiles: defaultProfiles(),
+		nodes: append([]NodeInspector{kubernetes{}}, nodes...), profiles: BuiltinProfiles(),
 		defaultProfile: c.DefaultProfile, depth: c.MaxDecodeDepth, entropy: c.Entropy,
 		disabled: make(map[string]bool), lookahead: 1024,
 	}
@@ -159,7 +159,11 @@ func Compile(c Config, nodes ...NodeInspector) (*Engine, error) {
 		if source == SourceCustomRule {
 			origin = "custom"
 		}
-		e.ruleStatuses = append(e.ruleStatuses, RuleStatus{ID: d.ID, InfoType: d.InfoType, Source: origin, Enabled: enabled})
+		e.ruleStatuses = append(e.ruleStatuses, RuleStatus{
+			ID: d.ID, InfoType: d.InfoType, Source: origin, Enabled: enabled,
+			Pattern: d.Regex, Confidence: d.Confidence, Keywords: d.Keywords,
+			Validator: d.Validator, Capture: d.Capture, MinDigits: d.MinDigits,
+		})
 		if enabled {
 			e.rules = append(e.rules, compiledRule{d, re, validate, source, compiled})
 		}

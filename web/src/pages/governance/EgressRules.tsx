@@ -1,7 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
-import { Badge } from "../../components/ui.tsx";
-import { type EgressConfig, getEgressRules } from "../../lib/governance.ts";
+import { useState } from "react";
+import { Badge, Modal } from "../../components/ui.tsx";
+import {
+	type DLPFinding,
+	type EgressConfig,
+	getEgressRules,
+} from "../../lib/governance.ts";
 import { usePending } from "../../lib/hooks.ts";
+import {
+	actionLabels,
+	profileNames,
+	ruleAction,
+	setRuleAction,
+} from "./egressProfiles.ts";
 
 function readDraft(
 	text: string | null,
@@ -13,6 +24,23 @@ function readDraft(
 		if (!draft || typeof draft !== "object" || Array.isArray(draft))
 			return null;
 		const disabled = draft.disabledRules;
+		if (
+			draft.profiles !== undefined &&
+			(!draft.profiles ||
+				typeof draft.profiles !== "object" ||
+				Array.isArray(draft.profiles) ||
+				Object.values(draft.profiles).some(
+					(profile) =>
+						!profile ||
+						typeof profile !== "object" ||
+						Array.isArray(profile) ||
+						(profile.actions !== undefined &&
+							(!profile.actions ||
+								typeof profile.actions !== "object" ||
+								Array.isArray(profile.actions))),
+				))
+		)
+			return null;
 		if (
 			disabled !== undefined &&
 			(!Array.isArray(disabled) ||
@@ -29,6 +57,7 @@ export function EgressRules({
 	config,
 	version = 0,
 	conflict = false,
+	previewRequired = false,
 	draftText,
 	setDraftText,
 	saveEgress,
@@ -38,6 +67,7 @@ export function EgressRules({
 	config: EgressConfig;
 	version?: number;
 	conflict?: boolean;
+	previewRequired?: boolean;
 	draftText: string | null;
 	setDraftText: (text: string) => void;
 	saveEgress: (draft: EgressConfig) => void;
@@ -50,7 +80,21 @@ export function EgressRules({
 	});
 	usePending("sync", () => void refetch());
 	const rules = data?.rules ?? [];
+	const [selectedID, setSelectedID] = useState<string | null>(null);
+	const selectedRule = rules.find((rule) => rule.id === selectedID);
 	const draft = readDraft(draftText, config);
+	const draftConfig = draft ?? config;
+	const defaultProfile = draftConfig.defaultProfile || "standard";
+	const [editingProfile, setEditingProfile] = useState("");
+	const names = profileNames(draftConfig);
+	const profileName = names.includes(editingProfile)
+		? editingProfile
+		: defaultProfile;
+	const overrides = draftConfig.profiles?.[profileName]?.actions ?? {};
+	const selectedOverride =
+		selectedRule && Object.hasOwn(overrides, selectedRule.id)
+			? (overrides[selectedRule.id]?.kind ?? "")
+			: "";
 	const savedDisabled = new Set(config.disabledRules ?? []);
 	const draftDisabled = new Set(
 		draft?.disabledRules ?? config.disabledRules ?? [],
@@ -70,7 +114,7 @@ export function EgressRules({
 	};
 
 	return (
-		<section className="card table-card">
+		<section className="card table-card egress-rules">
 			<div className="card-head">
 				<h2>检测规则</h2>
 				<button
@@ -84,7 +128,7 @@ export function EgressRules({
 			</div>
 			{data && !isError && (
 				<p
-					className="dim"
+					className="egress-rules-status"
 					role={data.syncState === "failed" ? "alert" : "status"}
 				>
 					已保存版本 {version} · 当前副本生效版本 {data.appliedVersion}
@@ -96,7 +140,7 @@ export function EgressRules({
 				</p>
 			)}
 			{isPending && (
-				<p className="dim" role="status">
+				<p className="egress-rules-status" role="status">
 					正在加载生效的检测规则…
 				</p>
 			)}
@@ -121,19 +165,43 @@ export function EgressRules({
 							<th scope="col">信息类型</th>
 							<th scope="col">来源</th>
 							<th scope="col">生效状态</th>
+							<th scope="col">
+								默认 Profile 动作{" "}
+								<small className="egress-profile-name">
+									{defaultProfile}
+									{draftText !== null && " · 草稿"}
+								</small>
+							</th>
 							{!readOnly && <th scope="col">操作</th>}
 						</tr>
 					</thead>
 					<tbody>
 						{rules.map((rule) => (
 							<tr key={rule.id}>
-								<td className="mono">{rule.id}</td>
+								<td>
+									<button
+										type="button"
+										className="ghost small mono egress-rule-link"
+										aria-haspopup="dialog"
+										onClick={() => setSelectedID(rule.id)}
+									>
+										{rule.id}
+									</button>
+								</td>
 								<td className="mono">{rule.infoType}</td>
 								<td>{rule.source === "builtin" ? "内置" : "自定义"}</td>
 								<td>
 									<Badge tone={rule.enabled ? "success" : "neutral"}>
 										{rule.enabled ? "已启用" : "已禁用"}
 									</Badge>
+								</td>
+								<td>
+									{ruleAction(
+										draftConfig,
+										data?.builtinProfiles,
+										defaultProfile,
+										rule,
+									)}
 								</td>
 								{!readOnly && (
 									<td>
@@ -174,7 +242,7 @@ export function EgressRules({
 						))}
 						{rules.length === 0 && (
 							<tr>
-								<td colSpan={readOnly ? 4 : 5}>当前没有检测规则。</td>
+								<td colSpan={readOnly ? 5 : 6}>当前没有检测规则。</td>
 							</tr>
 						)}
 					</tbody>
@@ -182,14 +250,12 @@ export function EgressRules({
 			)}
 			{!readOnly && !isPending && !isError && (
 				<div className="card-foot">
-					{!draft && (
-						<p role="status">
-							修正配置草稿中的 JSON 或 disabledRules 后可切换规则。
-						</p>
-					)}
+					{!draft && <p role="status">修正高级配置中的 JSON 后可修改规则。</p>}
 					<button
 						type="button"
-						disabled={busy || conflict || !draft || !hasChanges}
+						disabled={
+							busy || conflict || !draft || !hasChanges || previewRequired
+						}
 						onClick={() => {
 							if (draft) saveEgress(draft);
 						}}
@@ -197,6 +263,124 @@ export function EgressRules({
 						保存脱敏配置
 					</button>
 				</div>
+			)}
+			{selectedRule && (
+				<Modal
+					open
+					title={`规则详情 · ${selectedRule.id}`}
+					onClose={() => {
+						setSelectedID(null);
+						setEditingProfile("");
+					}}
+				>
+					<div className="form-stack">
+						<div className="actions">
+							<Badge tone="neutral">
+								{selectedRule.source === "builtin" ? "内置" : "自定义"}
+							</Badge>
+							<Badge tone={selectedRule.enabled ? "success" : "neutral"}>
+								{selectedRule.enabled ? "已启用" : "已禁用"}
+							</Badge>
+						</div>
+						<section className="egress-action-editor">
+							<h3>Profile 动作</h3>
+							<div className="egress-action-fields">
+								<label className="field">
+									规则 Profile
+									<select
+										value={profileName}
+										onChange={(event) => setEditingProfile(event.target.value)}
+									>
+										{[...new Set([...names, defaultProfile])].map((name) => (
+											<option key={name} value={name}>
+												{name}
+												{name === defaultProfile ? "（默认）" : ""}
+											</option>
+										))}
+									</select>
+								</label>
+								<label className="field">
+									命中动作
+									<select
+										value={selectedOverride}
+										disabled={readOnly || busy || !draft}
+										onChange={(event) => {
+											if (!draft) return;
+											const kind = event.target.value as
+												| DLPFinding["action"]
+												| "";
+											setDraftText(
+												JSON.stringify(
+													setRuleAction(
+														draft,
+														profileName,
+														selectedRule.id,
+														kind,
+													),
+													null,
+													2,
+												),
+											);
+										}}
+									>
+										<option value="">继承 Profile 动作</option>
+										{Object.entries(actionLabels).map(([kind, label]) => (
+											<option key={kind} value={kind}>
+												{label}
+											</option>
+										))}
+									</select>
+								</label>
+							</div>
+							<p>
+								草稿动作：
+								{ruleAction(
+									draftConfig,
+									data?.builtinProfiles,
+									profileName,
+									selectedRule,
+								)}
+								。路径动作优先。
+							</p>
+						</section>
+						<p>
+							信息类型 <code>{selectedRule.infoType}</code>
+						</p>
+						{selectedRule.confidence !== undefined && (
+							<p>
+								规则置信度{" "}
+								{new Intl.NumberFormat("zh-CN", {
+									style: "percent",
+									maximumFractionDigits: 2,
+								}).format(selectedRule.confidence)}
+							</p>
+						)}
+						<div className="field">
+							<span>匹配正则（Go RE2）</span>
+							{selectedRule.pattern ? (
+								<pre className="code">{selectedRule.pattern}</pre>
+							) : (
+								<p>当前服务未提供匹配正则。</p>
+							)}
+						</div>
+						{Boolean(selectedRule.keywords?.length) && (
+							<p>
+								预筛选关键词 <code>{selectedRule.keywords?.join("、")}</code>
+							</p>
+						)}
+						{selectedRule.validator && (
+							<p>
+								校验器 <code>{selectedRule.validator}</code>
+							</p>
+						)}
+						{Boolean(selectedRule.capture) && (
+							<p>捕获组 {selectedRule.capture}</p>
+						)}
+						{Boolean(selectedRule.minDigits) && (
+							<p>最少连续数字 {selectedRule.minDigits}</p>
+						)}
+					</div>
+				</Modal>
 			)}
 		</section>
 	);

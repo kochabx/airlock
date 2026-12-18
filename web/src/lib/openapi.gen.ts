@@ -145,6 +145,12 @@ export interface components {
 			infoType: string;
 			source: "builtin" | "custom";
 			enabled: boolean;
+			pattern?: string;
+			confidence?: number;
+			keywords?: (string)[];
+			validator?: string;
+			capture?: number;
+			minDigits?: number;
 		};
 		GovernanceEgressRule: {
 			id: string;

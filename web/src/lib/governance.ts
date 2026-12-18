@@ -5,6 +5,7 @@ import type { components } from "./openapi.gen.ts";
 export type EgressSettings = components["schemas"]["GovernanceEgressSettings"];
 export type EgressRuleList = {
 	rules: components["schemas"]["DLPRuleStatus"][];
+	builtinProfiles?: NonNullable<EgressConfig["profiles"]>;
 	appliedVersion: number;
 	syncState: "synced" | "pending" | "syncing" | "failed";
 	syncError?: string;

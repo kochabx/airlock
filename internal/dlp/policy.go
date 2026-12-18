@@ -32,7 +32,8 @@ type Profile struct {
 	paths         []string
 }
 
-func defaultProfiles() map[string]Profile {
+// BuiltinProfiles returns the defaults used before applying configured overrides.
+func BuiltinProfiles() map[string]Profile {
 	standard := map[string]Action{
 		"CREDENTIAL_SECRET": {Kind: ActionRedact, Tag: "secret"}, "CREDENTIAL_TOKEN": {Kind: ActionRedact, Tag: "token"},
 		"PRIVATE_KEY": {Kind: ActionRedact, Tag: "secret"}, "CN_ID_CARD": {Kind: ActionRedact, Tag: "pii"},

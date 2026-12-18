@@ -145,7 +145,11 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 	const [preview, setPreview] = useState<{
 		input: string;
 		result: EgressPreviewResult;
+		draftKey: string | null;
+		profile: string;
 	} | null>(null);
+	const previewRequired =
+		egressDraft !== null && preview?.draftKey !== egressDraft.text;
 	const [previewing, submitPreview] = useBusy();
 	const [limits, setLimits] = useState<LimitsConfig>({});
 	const [notifyTargets, setNotifyTargets] = useState<KeyedNotifyDTO[]>([]);
@@ -256,7 +260,7 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 	const saveEgress = (draft: EgressConfig) =>
 		void submit(() =>
 			guard(async () => {
-				if (!egressLoaded || conflict) return;
+				if (!egressLoaded || conflict || previewRequired) return;
 				const request = {
 					config: draft,
 					version: egressDraft?.version ?? egress.version,
@@ -301,7 +305,13 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 			guard(async () => {
 				setPreview(null);
 				const result = await previewEgress(request);
-				setPreview({ input: request.text, result });
+				setPreview({
+					input: request.text,
+					result,
+					draftKey: egressDraft?.text ?? null,
+					profile:
+						request.profile || request.draft?.defaultProfile || "standard",
+				});
 			}),
 		);
 
@@ -450,7 +460,10 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 						conflict={conflict}
 						draftText={egressDraft?.text ?? null}
 						setDraftText={updateEgressDraft}
-						preview={preview}
+						preview={
+							preview?.draftKey === (egressDraft?.text ?? null) ? preview : null
+						}
+						previewRequired={previewRequired}
 						runPreview={runPreview}
 						saveEgress={saveEgress}
 						readOnly={readOnly}
@@ -459,6 +472,7 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 					<EgressRules
 						config={egress.config}
 						version={egress.version}
+						previewRequired={previewRequired}
 						conflict={conflict}
 						draftText={egressDraft?.text ?? null}
 						setDraftText={updateEgressDraft}

@@ -1553,6 +1553,30 @@ main {
 	padding: 0;
 	overflow-x: auto;
 }
+.egress-rules-status {
+	position: sticky;
+	left: 0;
+	margin: 0;
+	padding: 0 20px 16px;
+	color: var(--muted);
+	overflow-wrap: anywhere;
+}
+.egress-rules .egress-rule-link {
+	padding-inline: 0;
+	color: var(--info);
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+.egress-rules > .card-foot {
+	position: sticky;
+	left: 0;
+	align-items: center;
+	flex-wrap: wrap;
+	padding: 16px 20px;
+}
+.egress-rules > .card-foot > p {
+	margin: 0 auto 0 0;
+}
 .table-card > .card-head {
 	position: sticky;
 	left: 0;
@@ -3556,6 +3580,68 @@ html:has(dialog:modal) {
 }
 .gov-grid > .card > .card-foot {
 	margin-top: auto;
+}
+.gov-grid.egress-panel {
+	align-items: start;
+}
+.egress-panel > .card > .card-foot {
+	margin-top: 18px;
+	flex-wrap: wrap;
+}
+.egress-preview-actions {
+	display: flex;
+	justify-content: flex-end;
+}
+.egress-default-profile,
+.egress-action-editor {
+	padding: 14px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--surface-2);
+}
+.egress-action-editor {
+	display: grid;
+	gap: 12px;
+}
+.egress-action-fields {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+	gap: 12px;
+}
+.egress-action-fields .field {
+	min-width: 0;
+}
+.egress-action-editor > p,
+.egress-draft-status {
+	font-size: 12px;
+	color: var(--text-2);
+}
+.egress-panel .egress-draft-status {
+	align-self: center;
+	margin: 0 auto 0 0;
+}
+.egress-profile-name {
+	display: block;
+	margin-top: 2px;
+	color: var(--info);
+	font-family: var(--mono);
+}
+.egress-preview-result {
+	padding-top: 16px;
+	border-top: 1px solid var(--border);
+}
+.egress-result-heading {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+.egress-match {
+	color: var(--warning);
+	background: var(--warning-soft);
+	border-radius: 3px;
+	box-shadow: inset 0 0 0 1px var(--warning-line);
 }
 .example-popover {
 	position: relative;

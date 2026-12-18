@@ -73,10 +73,11 @@ type EgressSettings struct {
 }
 
 type EgressRuleList struct {
-	AppliedVersion int64            `json:"appliedVersion"`
-	SyncState      SyncState        `json:"syncState"`
-	SyncError      string           `json:"syncError,omitempty"`
-	Rules          []dlp.RuleStatus `json:"rules"`
+	BuiltinProfiles map[string]dlp.Profile `json:"builtinProfiles"`
+	AppliedVersion  int64                  `json:"appliedVersion"`
+	SyncState       SyncState              `json:"syncState"`
+	SyncError       string                 `json:"syncError,omitempty"`
+	Rules           []dlp.RuleStatus       `json:"rules"`
 }
 
 type EgressPreviewRequest struct {

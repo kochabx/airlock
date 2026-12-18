@@ -1,11 +1,15 @@
 import { useState } from "react";
 import { CodeEditor } from "../../components/CodeEditor.tsx";
+import { ExamplePopover } from "../../components/ExamplePopover.tsx";
+import { useFeedback } from "../../components/feedback.tsx";
+import { Modal } from "../../components/ui.tsx";
 import type {
 	DLPFinding,
 	EgressConfig,
 	EgressPreviewRequest,
 	EgressPreviewResult,
 } from "../../lib/governance.ts";
+import { actionLabels, profileNames, setRuleAction } from "./egressProfiles.ts";
 
 const profileExample = JSON.stringify(
 	{
@@ -63,7 +67,10 @@ function HighlightedText({
 				return (
 					<span key={`${start}-${end}`}>
 						{prefix}
-						<mark title={`${span.ruleId} · ${span.action}`}>
+						<mark
+							className="egress-match"
+							title={`${span.ruleId} · ${span.action}`}
+						>
 							{decoder.decode(bytes.subarray(start, end))}
 						</mark>
 					</span>
@@ -80,6 +87,7 @@ export function EgressPanel({
 	draftText,
 	setDraftText,
 	preview,
+	previewRequired = false,
 	runPreview,
 	saveEgress,
 	readOnly,
@@ -89,16 +97,34 @@ export function EgressPanel({
 	conflict?: boolean;
 	draftText: string | null;
 	setDraftText: (draft: string | null) => void;
-	preview: { input: string; result: EgressPreviewResult } | null;
+	preview: {
+		input: string;
+		result: EgressPreviewResult;
+		profile?: string;
+	} | null;
+	previewRequired?: boolean;
 	runPreview: (request: EgressPreviewRequest) => void;
 	saveEgress: (draft: EgressConfig) => void;
 	readOnly: boolean;
 	busy: boolean;
 }) {
+	const { copy } = useFeedback();
 	const [draftError, setDraftError] = useState(false);
 	const [input, setInput] = useState("password=example-password");
 	const [profile, setProfile] = useState("");
+	const [ruleOpen, setRuleOpen] = useState(false);
+	const [ruleError, setRuleError] = useState("");
 	const text = draftText ?? JSON.stringify(egress, null, 2);
+	let currentConfig = egress;
+	try {
+		const parsed = JSON.parse(text);
+		if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+			currentConfig = parsed;
+	} catch {
+		// Keep the last saved options available while editing incomplete JSON.
+	}
+	const defaultProfile = currentConfig.defaultProfile || "standard";
+	const names = profileNames(currentConfig);
 	const findings = preview?.result.report.findings ?? [];
 
 	const withDraft = (action: (draft: EgressConfig) => void) => {
@@ -116,15 +142,113 @@ export function EgressPanel({
 		action(draft);
 	};
 
+	const addRule = (form: FormData) => {
+		if (readOnly || busy) return;
+		const id = String(form.get("id") ?? "").trim();
+		const pattern = String(form.get("pattern") ?? "");
+		const kind = form.get("kind") as DLPFinding["action"];
+		if (!/^[A-Za-z0-9_.-]{1,128}$/.test(id)) {
+			setRuleError("规则名须为 1–128 位字母、数字、点、下划线或连字符。");
+			return;
+		}
+		if (!pattern.trim() || new TextEncoder().encode(pattern).length > 4096) {
+			setRuleError("请输入不超过 4096 字节的 Go RE2 正则。");
+			return;
+		}
+		setRuleError("配置草稿不是有效的 JSON 对象，请修正后重试。");
+		withDraft((draft) => {
+			const rules = draft.customRules ?? [];
+			const profileName = draft.defaultProfile || "standard";
+			const profiles = draft.profiles ?? {};
+			const activeProfile = Object.hasOwn(profiles, profileName)
+				? profiles[profileName]
+				: undefined;
+			const actions = activeProfile?.actions ?? {};
+			if (
+				!Array.isArray(rules) ||
+				rules.some((rule) => !rule || typeof rule.id !== "string") ||
+				typeof profileName !== "string" ||
+				typeof profiles !== "object" ||
+				Array.isArray(profiles) ||
+				(activeProfile !== undefined &&
+					(!activeProfile ||
+						typeof activeProfile !== "object" ||
+						Array.isArray(activeProfile))) ||
+				typeof actions !== "object" ||
+				Array.isArray(actions)
+			) {
+				setRuleError("请修正草稿中的自定义规则或 Profile 配置后重试。");
+				return;
+			}
+			if (rules.some((rule) => rule.id === id)) {
+				setRuleError("草稿中已有同名规则。");
+				return;
+			}
+			const next = setRuleAction(
+				{
+					...draft,
+					customRules: [
+						...rules,
+						{ id, infoType: "CUSTOM", pattern, confidence: 1 },
+					],
+				},
+				profileName,
+				id,
+				kind,
+			);
+			setDraftText(JSON.stringify(next, null, 2));
+			setRuleOpen(false);
+		});
+	};
+
 	return (
-		<div className="gov-grid">
+		<div className="gov-grid egress-panel">
 			<section className="card">
 				<div className="card-head">
 					<h2>出站脱敏配置</h2>
+					<div className="example-panel-actions">
+						<ExamplePopover
+							title="Profile 动作与白名单示例"
+							fields={[]}
+							code={profileExample}
+							onCopy={() => void copy(profileExample)}
+						/>
+						<button
+							type="button"
+							className="secondary small"
+							disabled={readOnly || busy}
+							aria-haspopup="dialog"
+							onClick={() => {
+								setRuleError("");
+								setRuleOpen(true);
+							}}
+						>
+							新增规则
+						</button>
+					</div>
 				</div>
 				<div className="form-stack">
-					<div className="field">
-						<span>配置草稿（JSON）</span>
+					<label className="field egress-default-profile">
+						默认 Profile
+						<select
+							value={defaultProfile}
+							disabled={readOnly || busy}
+							onChange={(event) => {
+								const name = event.target.value;
+								withDraft((draft) =>
+									setDraftText(
+										JSON.stringify({ ...draft, defaultProfile: name }, null, 2),
+									),
+								);
+							}}
+						>
+							{[...new Set([...names, defaultProfile])].map((name) => (
+								<option key={name}>{name}</option>
+							))}
+						</select>
+					</label>
+					<details className="disclosure">
+						<summary>高级配置（JSON）</summary>
 						<CodeEditor
 							language="json"
 							rows={14}
@@ -136,19 +260,20 @@ export function EgressPanel({
 							}}
 							readOnly={readOnly || busy}
 						/>
-						{conflict && (
-							<p role="alert">
-								配置已被其他管理员修改。你的草稿已保留。请复制需要保留的修改，再恢复最新保存的配置。
-							</p>
-						)}
-						{draftError && <p role="alert">配置必须是有效的 JSON 对象。</p>}
-					</div>
-					<details>
-						<summary>Profile 动作与白名单示例</summary>
-						<pre className="code">{profileExample}</pre>
 					</details>
+					{conflict && (
+						<p role="alert">
+							配置已被其他管理员修改。你的草稿已保留。请复制需要保留的修改，再恢复最新保存的配置。
+						</p>
+					)}
+					{draftError && <p role="alert">配置必须是有效的 JSON 对象。</p>}
 				</div>
 				<div className="card-foot">
+					{draftText !== null && (
+						<p className="egress-draft-status" role="status">
+							{previewRequired ? "草稿有变更，请先预览" : "草稿待保存"}
+						</p>
+					)}
 					<button
 						type="button"
 						disabled={readOnly || busy || draftText === null}
@@ -161,7 +286,7 @@ export function EgressPanel({
 					</button>
 					<button
 						type="button"
-						disabled={readOnly || busy || conflict}
+						disabled={readOnly || busy || conflict || previewRequired}
 						onClick={() => withDraft(saveEgress)}
 					>
 						保存
@@ -174,12 +299,16 @@ export function EgressPanel({
 				</div>
 				<div className="form-stack">
 					<label className="field">
-						Profile
-						<input
-							value={profile}
-							placeholder="使用草稿默认 Profile"
+						预览 Profile
+						<select
+							value={names.includes(profile) ? profile : ""}
 							onChange={(event) => setProfile(event.target.value)}
-						/>
+						>
+							<option value="">使用默认 Profile（{defaultProfile}）</option>
+							{names.map((name) => (
+								<option key={name}>{name}</option>
+							))}
+						</select>
 					</label>
 					<div className="field">
 						<span>测试输入文本</span>
@@ -191,10 +320,35 @@ export function EgressPanel({
 							onChange={setInput}
 						/>
 					</div>
+					<div className="egress-preview-actions">
+						<button
+							type="button"
+							className="secondary"
+							disabled={readOnly || busy}
+							onClick={() =>
+								withDraft((draft) =>
+									runPreview({
+										text: input,
+										profile: names.includes(profile) ? profile : undefined,
+										draft,
+									}),
+								)
+							}
+						>
+							预览草稿
+						</button>
+					</div>
 					{preview && (
-						<div className="form-stack" aria-live="polite">
+						<div
+							className="form-stack egress-preview-result"
+							aria-live="polite"
+						>
 							<div className="field">
-								脱敏输出<pre className="code">{preview.result.scrubbed}</pre>
+								<div className="egress-result-heading">
+									<span>脱敏输出</span>
+									{preview.profile && <code>{preview.profile}</code>}
+								</div>
+								<pre className="code">{preview.result.scrubbed}</pre>
 							</div>
 							<p>
 								改写 {preview.result.report.redactions} 处 · 审计{" "}
@@ -202,7 +356,7 @@ export function EgressPanel({
 								{preview.result.report.withheld ? " · 已扣留" : ""}
 							</p>
 							{findings.length > 0 && (
-								<details>
+								<details className="disclosure">
 									<summary>命中原文与规则</summary>
 									<HighlightedText text={preview.input} findings={findings} />
 									<ul>
@@ -225,25 +379,62 @@ export function EgressPanel({
 						</div>
 					)}
 				</div>
-				<div className="card-foot">
-					<button
-						type="button"
-						className="secondary"
-						disabled={readOnly || busy}
-						onClick={() =>
-							withDraft((draft) =>
-								runPreview({
-									text: input,
-									profile: profile.trim() || undefined,
-									draft,
-								}),
-							)
-						}
-					>
-						预览草稿
-					</button>
-				</div>
 			</section>
+			<Modal
+				open={ruleOpen}
+				title="新增规则"
+				onClose={() => setRuleOpen(false)}
+			>
+				<form
+					className="form-stack"
+					onSubmit={(event) => {
+						event.preventDefault();
+						addRule(new FormData(event.currentTarget));
+					}}
+				>
+					<label className="field">
+						规则名
+						<input
+							name="id"
+							required
+							maxLength={128}
+							placeholder="例如 corp.token"
+						/>
+					</label>
+					<label className="field">
+						正则（Go RE2）
+						<input
+							name="pattern"
+							required
+							spellCheck={false}
+							className="mono"
+						/>
+					</label>
+					<label className="field">
+						命中后的动作（默认 Profile）
+						<select name="kind" defaultValue="redact">
+							{Object.entries(actionLabels).map(([kind, label]) => (
+								<option key={kind} value={kind}>
+									{label}
+								</option>
+							))}
+						</select>
+					</label>
+					{ruleError && <p role="alert">{ruleError}</p>}
+					<div className="actions">
+						<button
+							type="button"
+							className="secondary"
+							onClick={() => setRuleOpen(false)}
+						>
+							取消
+						</button>
+						<button type="submit" disabled={readOnly || busy}>
+							添加到草稿
+						</button>
+					</div>
+				</form>
+			</Modal>
 		</div>
 	);
 }

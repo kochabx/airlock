@@ -15,15 +15,25 @@ import (
 var library embed.FS
 
 type RuleStatus struct {
-	ID       string `json:"id"`
-	InfoType string `json:"infoType"`
-	Source   string `json:"source"`
-	Enabled  bool   `json:"enabled"`
+	ID         string   `json:"id"`
+	InfoType   string   `json:"infoType"`
+	Source     string   `json:"source"`
+	Enabled    bool     `json:"enabled"`
+	Pattern    string   `json:"pattern"`
+	Confidence float64  `json:"confidence"`
+	Keywords   []string `json:"keywords,omitempty"`
+	Validator  string   `json:"validator,omitempty"`
+	Capture    int      `json:"capture,omitempty"`
+	MinDigits  int      `json:"minDigits,omitempty"`
 }
 
 // RuleStatuses returns a copy of the rule library configured in this snapshot.
 func (e *Engine) RuleStatuses() []RuleStatus {
-	return slices.Clone(e.ruleStatuses)
+	rules := slices.Clone(e.ruleStatuses)
+	for i := range rules {
+		rules[i].Keywords = slices.Clone(rules[i].Keywords)
+	}
+	return rules
 }
 
 func sortRuleStatuses(rules []RuleStatus) {

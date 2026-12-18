@@ -462,6 +462,12 @@ components:
         infoType: {type: string}
         source: {type: string, enum: [builtin, custom]}
         enabled: {type: boolean}
+        pattern: {type: string}
+        confidence: {type: number}
+        keywords: {type: array, items: {type: string}}
+        validator: {type: string}
+        capture: {type: integer}
+        minDigits: {type: integer}
     GovernanceEgressRule:
       type: object
       additionalProperties: false
@@ -2839,6 +2845,9 @@ paths:
                 required: [rules, appliedVersion, syncState]
                 properties:
                   rules: {type: array, items: {$ref: "#/components/schemas/DLPRuleStatus"}}
+                  builtinProfiles:
+                    type: object
+                    additionalProperties: {$ref: "#/components/schemas/DLPProfile"}
                   appliedVersion: {type: integer, minimum: 0}
                   syncState: {type: string, enum: [synced, pending, syncing, failed]}
                   syncError: {type: string}
