@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { Select } from "../../components/Select.tsx";
 import { Badge, Modal } from "../../components/ui.tsx";
 import {
 	type DLPFinding,
@@ -57,7 +58,6 @@ export function EgressRules({
 	config,
 	version = 0,
 	conflict = false,
-	previewRequired = false,
 	draftText,
 	setDraftText,
 	saveEgress,
@@ -67,7 +67,6 @@ export function EgressRules({
 	config: EgressConfig;
 	version?: number;
 	conflict?: boolean;
-	previewRequired?: boolean;
 	draftText: string | null;
 	setDraftText: (text: string) => void;
 	saveEgress: (draft: EgressConfig) => void;
@@ -99,9 +98,15 @@ export function EgressRules({
 	const draftDisabled = new Set(
 		draft?.disabledRules ?? config.disabledRules ?? [],
 	);
-	const hasChanges =
+	const disabledChanged =
 		savedDisabled.size !== draftDisabled.size ||
 		[...draftDisabled].some((id) => !savedDisabled.has(id));
+	const hasChanges =
+		draftText !== null &&
+		draft !== null &&
+		(disabledChanged ||
+			JSON.stringify({ ...draft, disabledRules: undefined }) !==
+				JSON.stringify({ ...config, disabledRules: undefined }));
 
 	const toggle = (id: string) => {
 		if (!draft || readOnly || busy) return;
@@ -251,11 +256,10 @@ export function EgressRules({
 			{!readOnly && !isPending && !isError && (
 				<div className="card-foot">
 					{!draft && <p role="status">修正高级配置中的 JSON 后可修改规则。</p>}
+					{draft && hasChanges && <p role="status">草稿待保存</p>}
 					<button
 						type="button"
-						disabled={
-							busy || conflict || !draft || !hasChanges || previewRequired
-						}
+						disabled={busy || conflict || !draft || !hasChanges}
 						onClick={() => {
 							if (draft) saveEgress(draft);
 						}}
@@ -285,30 +289,36 @@ export function EgressRules({
 						<section className="egress-action-editor">
 							<h3>Profile 动作</h3>
 							<div className="egress-action-fields">
-								<label className="field">
+								<div className="field">
 									规则 Profile
-									<select
+									<Select
+										label="规则 Profile"
 										value={profileName}
-										onChange={(event) => setEditingProfile(event.target.value)}
-									>
-										{[...new Set([...names, defaultProfile])].map((name) => (
-											<option key={name} value={name}>
-												{name}
-												{name === defaultProfile ? "（默认）" : ""}
-											</option>
-										))}
-									</select>
-								</label>
-								<label className="field">
+										options={[...new Set([...names, defaultProfile])].map(
+											(name) => ({
+												value: name,
+												label: `${name}${name === defaultProfile ? "（默认）" : ""}`,
+											}),
+										)}
+										onChange={setEditingProfile}
+									/>
+								</div>
+								<div className="field">
 									命中动作
-									<select
+									<Select
+										label="命中动作"
 										value={selectedOverride}
 										disabled={readOnly || busy || !draft}
-										onChange={(event) => {
+										options={[
+											{ value: "", label: "继承 Profile 动作" },
+											...Object.entries(actionLabels).map(([kind, label]) => ({
+												value: kind,
+												label,
+											})),
+										]}
+										onChange={(value) => {
 											if (!draft) return;
-											const kind = event.target.value as
-												| DLPFinding["action"]
-												| "";
+											const kind = value as DLPFinding["action"] | "";
 											setDraftText(
 												JSON.stringify(
 													setRuleAction(
@@ -322,15 +332,8 @@ export function EgressRules({
 												),
 											);
 										}}
-									>
-										<option value="">继承 Profile 动作</option>
-										{Object.entries(actionLabels).map(([kind, label]) => (
-											<option key={kind} value={kind}>
-												{label}
-											</option>
-										))}
-									</select>
-								</label>
+									/>
+								</div>
 							</div>
 							<p>
 								草稿动作：
@@ -379,6 +382,32 @@ export function EgressRules({
 						{Boolean(selectedRule.minDigits) && (
 							<p>最少连续数字 {selectedRule.minDigits}</p>
 						)}
+						<div className="actions">
+							<button
+								type="button"
+								className="secondary"
+								onClick={() => {
+									setSelectedID(null);
+									setEditingProfile("");
+								}}
+							>
+								完成
+							</button>
+							{!readOnly && (
+								<button
+									type="button"
+									disabled={busy || conflict || !draft || !hasChanges}
+									onClick={() => {
+										if (!draft) return;
+										setSelectedID(null);
+										setEditingProfile("");
+										saveEgress(draft);
+									}}
+								>
+									保存
+								</button>
+							)}
+						</div>
 					</div>
 				</Modal>
 			)}

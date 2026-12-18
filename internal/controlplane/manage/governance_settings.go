@@ -172,42 +172,6 @@ func (s *GovernanceService) PreviewEgress(_ context.Context, req brokercp.Egress
 	return brokercp.EgressPreviewResult{Scrubbed: scrubbed, Changed: scrubbed != req.Text, Report: report}, nil
 }
 
-// GetEnvironment returns the active environment name.
-func (s *GovernanceService) GetEnvironment(ctx context.Context) (string, error) {
-	if s.Store != nil {
-		if st, err := s.Store.GetSetting(ctx, brokercp.SettingEnvironment); err == nil {
-			var env string
-			if err := json.Unmarshal(st.Value, &env); err == nil && env != "" {
-				return env, nil
-			}
-		}
-	}
-	return s.BootCfg.Environment, nil
-}
-
-// UpdateEnvironment persists the active environment name.
-func (s *GovernanceService) UpdateEnvironment(ctx context.Context, env, actor string) (string, error) {
-	if err := s.ensureStore(); err != nil {
-		return "", err
-	}
-	version, err := s.Store.Version(ctx, brokercp.ResourceSettings, brokercp.SettingEnvironment)
-	if err != nil {
-		return "", err
-	}
-	if env == "" {
-		return "", fmt.Errorf("%w: environment cannot be empty", brokercp.ErrGovernanceInvalid)
-	}
-	raw, err := json.Marshal(env)
-	if err != nil {
-		return "", err
-	}
-	if _, err := s.Store.PutSetting(ctx, brokercp.SettingEnvironment, raw, actor, version); err != nil {
-		return "", err
-	}
-	s.sync()
-	return env, nil
-}
-
 // GetLimits returns the active rate/call limits.
 func (s *GovernanceService) GetLimits(ctx context.Context) (controlplane.Limits, error) {
 	if s.Store != nil {

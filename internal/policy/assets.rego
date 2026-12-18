@@ -1,7 +1,7 @@
-# Layer 2: environment and asset policy (change windows, critical assets,
-# monitoring query budgets). Settings come from data.settings.environment in
+# Layer 2: asset and write policy (change windows, critical assets,
+# monitoring query budgets). Settings come from data.settings.assets in
 # a policy bundle or directory.
-package airlock.environment
+package airlock.assets
 
 import rego.v1
 
@@ -21,11 +21,9 @@ decision := {
 
 default settings := {}
 
-settings := data.settings.environment
+settings := data.settings.assets
 
 quorum := object.get(settings, "criticalQuorum", 2)
-
-env := lower(input.env)
 
 now_ns := time.parse_rfc3339_ns(input.time)
 
@@ -34,7 +32,6 @@ writes if input.access == "write"
 deny_reasons contains "change_freeze" if {
 	writes
 	some freeze in object.get(settings, "freezes", [])
-	lowered(freeze.environments, env)
 	now_ns >= time.parse_rfc3339_ns(freeze.start)
 	now_ns < time.parse_rfc3339_ns(freeze.end)
 }
@@ -49,7 +46,6 @@ deny_reasons contains "night_write_block" if {
 # [startHour, endHour) (1 -> 5). Equal hours mean no window.
 night if {
 	block := settings.nightWriteBlock
-	lowered(block.environments, env)
 	hour := night_hour(block)
 	in_hour_window(hour, block.startHour, block.endHour)
 }
@@ -72,12 +68,6 @@ in_hour_window(hour, start, end) if {
 
 night_hour(block) := hour if {
 	[hour, _, _] := time.clock([now_ns, object.get(block, "timezone", "UTC")])
-}
-
-# lowered reports whether value is in list, ignoring case.
-lowered(list, value) if {
-	some item in list
-	lower(item) == value
 }
 
 # Monitoring query budgets (PromQL / LogQL facts from the canonicalizer).

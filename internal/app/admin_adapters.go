@@ -206,14 +206,6 @@ func (a governanceAPI) PreviewEgress(ctx context.Context, req brokercp.EgressPre
 	return a.svc.PreviewEgress(ctx, req)
 }
 
-func (a governanceAPI) GetEnvironment(ctx context.Context) (string, error) {
-	return a.svc.GetEnvironment(ctx)
-}
-
-func (a governanceAPI) UpdateEnvironment(ctx context.Context, env, actor string) (string, error) {
-	return a.svc.UpdateEnvironment(ctx, env, actor)
-}
-
 func (a governanceAPI) ListAssets(ctx context.Context) ([]brokercp.AssetRecord, error) {
 	return a.svc.ListAssets(ctx)
 }

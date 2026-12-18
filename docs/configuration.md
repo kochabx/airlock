@@ -113,7 +113,7 @@ paramLocks:
 
 ## 策略
 
-- 四层 OPA 单调合并：平台红线、环境与资产、租户 RBAC、自定义与插件（`package airlock.custom.<name>`）。取最严格的决策，输出上限取最小，会签人数取最大，脱敏级别取最严格，冲突的强制参数和未知的义务字段均拒绝。
+- 四层 OPA 单调合并：平台红线、资产与写入策略、租户 RBAC、自定义与插件（`package airlock.custom.<name>`）。取最严格的决策，输出上限取最小，会签人数取最大，脱敏级别取最严格，冲突的强制参数和未知的义务字段均拒绝。
 - `policy.directory` 放自定义 Rego 和 `data.json`（封网窗口、夜间禁写、P0 会签、命令授权）；`policy.bundleUrl` 拉取签名 Bundle 并热切换，失败保留旧策略；`policy.mldsaPublicKeyFile` 额外要求 ML-DSA-65 分离签名；`policy.shadowDirectory` 只记录差异。
 - 运维语言规范化（在请求到达下游前拦截）：
   - `shell`：Shell 语法树（破坏性命令、管道到解释器、敏感重定向等）。

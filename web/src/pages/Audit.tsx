@@ -547,12 +547,6 @@ function AuditDetail({
 						<dd className="mono">{e.error}</dd>
 					</div>
 				)}
-				{e.environment && (
-					<div>
-						<dt>环境</dt>
-						<dd>{e.environment}</dd>
-					</div>
-				)}
 				{e.upstream && (
 					<div>
 						<dt>上游</dt>

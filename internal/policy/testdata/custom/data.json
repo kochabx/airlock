@@ -1,13 +1,9 @@
 {
   "settings": {
-    "environment": {
+    "assets": {
       "criticalQuorum": 2,
       "freezes": [],
       "nightWriteBlock": {
-        "environments": [
-          "prod",
-          "production"
-        ],
         "startHour": 23,
         "endHour": 6,
         "timezone": "UTC"

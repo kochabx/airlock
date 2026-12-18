@@ -200,9 +200,6 @@ export interface components {
 			changed: boolean;
 			report: components["schemas"]["DLPReport"];
 		};
-		GovernanceEnvironment: {
-			environment: string;
-		};
 		GovernanceAssetInput: {
 			version?: number;
 			name?: string;

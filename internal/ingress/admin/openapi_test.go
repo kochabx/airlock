@@ -300,10 +300,6 @@ func (fakeGovernance) UpdateEgress(context.Context, controlplane.EgressSettings,
 func (fakeGovernance) PreviewEgress(context.Context, controlplane.EgressPreviewRequest) (controlplane.EgressPreviewResult, error) {
 	return controlplane.EgressPreviewResult{}, nil
 }
-func (fakeGovernance) GetEnvironment(context.Context) (string, error) { return "", nil }
-func (fakeGovernance) UpdateEnvironment(context.Context, string, string) (string, error) {
-	return "", nil
-}
 func (fakeGovernance) ListAssets(context.Context) ([]controlplane.AssetRecord, error) {
 	return nil, nil
 }

@@ -17,9 +17,6 @@ type GovernanceManager interface {
 	UpdateEgress(ctx context.Context, req controlplane.EgressSettings, actor string) (controlplane.EgressSettings, error)
 	PreviewEgress(ctx context.Context, req controlplane.EgressPreviewRequest) (controlplane.EgressPreviewResult, error)
 
-	GetEnvironment(ctx context.Context) (string, error)
-	UpdateEnvironment(ctx context.Context, env, actor string) (string, error)
-
 	ListAssets(ctx context.Context) ([]controlplane.AssetRecord, error)
 	PutAsset(ctx context.Context, rec controlplane.AssetRecord, actor string) error
 	DeleteAsset(ctx context.Context, name, actor string) error
@@ -98,35 +95,6 @@ func (h *Handler) mountGovernance(observe, admin *gin.RouterGroup) {
 			return
 		}
 		httpserver.WriteJSON(c, http.StatusOK, out)
-	})
-
-	// Environment
-	observe.GET("/governance/environment", func(c *gin.Context) {
-		env, err := h.Governance.GetEnvironment(c.Request.Context())
-		if err != nil {
-			h.govError(c, err)
-			return
-		}
-		httpserver.WriteJSON(c, http.StatusOK, map[string]string{"environment": env})
-	})
-	admin.PUT("/governance/environment", httpserver.LimitBody(httpserver.MaxSmallJSONBody), func(c *gin.Context) {
-		var req struct {
-			Environment string `json:"environment"`
-		}
-		if err := c.ShouldBindWith(&req, httpserver.StrictJSON{}); err != nil {
-			httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid environment payload")
-			return
-		}
-		if !h.adminGuard(c, "governance_environment_update", req.Environment) {
-			return
-		}
-		out, err := h.Governance.UpdateEnvironment(c.Request.Context(), req.Environment, httpserver.Actor(c).Subject)
-		if err != nil {
-			h.govError(c, err)
-			return
-		}
-		markSyncPending(c)
-		httpserver.WriteJSON(c, http.StatusOK, map[string]string{"environment": out})
 	})
 
 	// Assets

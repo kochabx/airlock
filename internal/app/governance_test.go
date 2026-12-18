@@ -86,13 +86,7 @@ func TestGovernanceEndToEnd(t *testing.T) {
 		t.Fatalf("PreviewEgress did not redact custom rule: %+v", prev)
 	}
 
-	// Phase 2: Environment & Assets
-	if _, err := gw.govSvc.UpdateEnvironment(t.Context(), "production", "admin"); err != nil {
-		t.Fatalf("UpdateEnvironment: %v", err)
-	}
-	if env, err := gw.govSvc.GetEnvironment(t.Context()); err != nil || env != "production" {
-		t.Fatalf("GetEnvironment: %q %v", env, err)
-	}
+	// Assets
 	if err := gw.govSvc.PutAsset(t.Context(), brokercp.AssetRecord{Name: "db-prod", Environment: "production", OwnerTeam: "sre", Criticality: "P1"}, "admin"); err != nil {
 		t.Fatalf("PutAsset: %v", err)
 	}
@@ -247,13 +241,10 @@ func TestGovernanceWithFileConfigReload(t *testing.T) {
 	}
 	defer func() { _ = gw.Close() }()
 
-	if _, err := gw.govSvc.UpdateEnvironment(t.Context(), "production", "admin"); err != nil {
-		t.Fatalf("UpdateEnvironment with file config: %v", err)
-	}
 	if _, err := gw.govSvc.UpdateEgress(t.Context(), controlplane.Egress{
 		Config: dlp.Config{CustomRules: []dlp.CustomRule{{ID: "corp.token", InfoType: "CREDENTIAL_TOKEN", Pattern: `CORP-[0-9]{4}`, Confidence: .95}}},
 	}, "admin", 0); err != nil {
-		t.Fatalf("UpdateEgressConfig after UpdateEnvironment: %v", err)
+		t.Fatalf("UpdateEgressConfig: %v", err)
 	}
 	if err := gw.WaitSync(t.Context()); err != nil {
 		t.Fatal(err)

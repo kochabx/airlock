@@ -540,12 +540,6 @@ components:
         scrubbed: {type: string}
         changed: {type: boolean}
         report: {$ref: "#/components/schemas/DLPReport"}
-    GovernanceEnvironment:
-      type: object
-      additionalProperties: false
-      required: [environment]
-      properties:
-        environment: {type: string}
     GovernanceAssetInput:
       type: object
       additionalProperties: false
@@ -2869,41 +2863,6 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/GovernancePreviewResult"}
-        "400":
-          $ref: "#/components/responses/Invalid"
-  /admin/governance/environment:
-    get:
-      tags: [admin]
-      operationId: getGovernanceEnvironment
-      summary: Get effective gateway environment
-      responses:
-        "200":
-          description: Environment
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/GovernanceEnvironment"}
-    put:
-      tags: [admin]
-      operationId: updateGovernanceEnvironment
-      summary: Update gateway environment in database overlay
-      parameters:
-        - $ref: "#/components/parameters/AdminTOTP"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: "#/components/schemas/GovernanceEnvironment"}
-      responses:
-        "409":
-          description: Governance version conflict. Reload the record before trying again.
-        "200":
-          description: Updated environment
-          headers:
-            X-Airlock-Sync:
-              $ref: "#/components/headers/SyncPending"
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/GovernanceEnvironment"}
         "400":
           $ref: "#/components/responses/Invalid"
   /admin/governance/assets:

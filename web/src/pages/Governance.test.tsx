@@ -117,27 +117,37 @@ it("keeps the limits draft when loading extension records and prompts for TOTP b
 	});
 });
 
-it("previews Profile changes before allowing the current draft to be saved", async () => {
+it("updates Profile and rule action drafts, allows saving directly, and clears stale previews", async () => {
 	const fetchMock = openGovernance();
 	const email = await screen.findByRole("button", { name: "email" });
 	const row = screen.getByRole("row", { name: /email/ });
 	expect(within(row).getByText("无动作")).toBeTruthy();
-	const defaultProfile = screen.getByRole("combobox", { name: "默认 Profile" });
-	await waitFor(() =>
-		expect((defaultProfile as HTMLSelectElement).disabled).toBe(false),
+	const defaultProfile = screen.getByRole<HTMLButtonElement>("button", {
+		name: "默认 Profile",
+	});
+	await waitFor(() => expect(defaultProfile.disabled).toBe(false));
+	fireEvent.click(defaultProfile);
+	fireEvent.click(
+		within(screen.getByRole("listbox", { name: "默认 Profile" })).getByRole(
+			"option",
+			{ name: "strict" },
+		),
 	);
-	fireEvent.change(defaultProfile, { target: { value: "strict" } });
 	expect(within(row).getByText("假名化")).toBeTruthy();
 
 	fireEvent.click(email);
 	const details = within(screen.getByRole("dialog", { name: /规则详情/ }));
-	fireEvent.change(details.getByRole("combobox", { name: "命中动作" }), {
-		target: { value: "redact" },
-	});
-	fireEvent.click(details.getByRole("button", { name: "关闭" }));
+	fireEvent.click(details.getByRole("button", { name: "命中动作" }));
+	fireEvent.click(
+		within(details.getByRole("listbox", { name: "命中动作" })).getByRole(
+			"option",
+			{ name: "脱敏替换" },
+		),
+	);
+	fireEvent.click(details.getByRole("button", { name: "完成" }));
 	expect(within(row).getByText("脱敏替换")).toBeTruthy();
 	const save = screen.getByRole<HTMLButtonElement>("button", { name: "保存" });
-	expect(save.disabled).toBe(true);
+	expect(save.disabled).toBe(false);
 	fireEvent.click(screen.getByRole("button", { name: "预览草稿" }));
 	await screen.findByText("[redacted:secret]");
 	expect(save.disabled).toBe(false);
@@ -150,8 +160,14 @@ it("previews Profile changes before allowing the current draft to be saved", asy
 			strict: { minConfidence: 0.55, actions: { email: { kind: "redact" } } },
 		},
 	});
-	fireEvent.change(defaultProfile, { target: { value: "standard" } });
-	expect(save.disabled).toBe(true);
+	fireEvent.click(defaultProfile);
+	fireEvent.click(
+		within(screen.getByRole("listbox", { name: "默认 Profile" })).getByRole(
+			"option",
+			{ name: "standard" },
+		),
+	);
+	expect(save.disabled).toBe(false);
 	expect(screen.queryByText("[redacted:secret]")).toBeNull();
 });
 

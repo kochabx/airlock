@@ -174,3 +174,54 @@ it("stages both sources and waits for the runtime to report the saved states", a
 	expect(within(customRow).getByText("已禁用")).toBeTruthy();
 	expect(screen.queryByText("已保存，待生效")).toBeNull();
 });
+
+it("allows saving directly after switching a rule action in the details modal", async () => {
+	vi.mocked(getEgressRules).mockResolvedValue({
+		appliedVersion: 0,
+		syncState: "synced",
+		rules: [
+			{
+				id: "aws_access_key",
+				source: "builtin",
+				infoType: "CREDENTIAL_SECRET",
+				enabled: true,
+			},
+		],
+	});
+	const saved = vi.fn();
+	const client = new QueryClient();
+	render(
+		<QueryClientProvider client={client}>
+			<Editor initial={{ defaultProfile: "standard" }} onSave={saved} />
+		</QueryClientProvider>,
+	);
+	fireEvent.click(
+		await screen.findByRole("button", { name: "aws_access_key" }),
+	);
+	const details = within(
+		screen.getByRole("dialog", { name: "规则详情 · aws_access_key" }),
+	);
+	const modalSave = details.getByRole<HTMLButtonElement>("button", {
+		name: "保存",
+	});
+	expect(modalSave.disabled).toBe(true);
+	fireEvent.click(details.getByRole("button", { name: "命中动作" }));
+	fireEvent.click(
+		within(details.getByRole("listbox", { name: "命中动作" })).getByRole(
+			"option",
+			{ name: "仅审计" },
+		),
+	);
+	expect(modalSave.disabled).toBe(false);
+	fireEvent.click(modalSave);
+	expect(screen.queryByRole("dialog")).toBeNull();
+	expect(saved).toHaveBeenCalledWith({
+		defaultProfile: "standard",
+		profiles: {
+			standard: {
+				minConfidence: 0.75,
+				actions: { aws_access_key: { kind: "audit" } },
+			},
+		},
+	});
+});

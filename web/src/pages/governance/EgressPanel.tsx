@@ -2,6 +2,7 @@ import { useState } from "react";
 import { CodeEditor } from "../../components/CodeEditor.tsx";
 import { ExamplePopover } from "../../components/ExamplePopover.tsx";
 import { useFeedback } from "../../components/feedback.tsx";
+import { Select } from "../../components/Select.tsx";
 import { Modal } from "../../components/ui.tsx";
 import type {
 	DLPFinding,
@@ -87,7 +88,6 @@ export function EgressPanel({
 	draftText,
 	setDraftText,
 	preview,
-	previewRequired = false,
 	runPreview,
 	saveEgress,
 	readOnly,
@@ -102,7 +102,6 @@ export function EgressPanel({
 		result: EgressPreviewResult;
 		profile?: string;
 	} | null;
-	previewRequired?: boolean;
 	runPreview: (request: EgressPreviewRequest) => void;
 	saveEgress: (draft: EgressConfig) => void;
 	readOnly: boolean;
@@ -113,6 +112,7 @@ export function EgressPanel({
 	const [input, setInput] = useState("password=example-password");
 	const [profile, setProfile] = useState("");
 	const [ruleOpen, setRuleOpen] = useState(false);
+	const [ruleKind, setRuleKind] = useState<DLPFinding["action"]>("redact");
 	const [ruleError, setRuleError] = useState("");
 	const text = draftText ?? JSON.stringify(egress, null, 2);
 	let currentConfig = egress;
@@ -146,7 +146,7 @@ export function EgressPanel({
 		if (readOnly || busy) return;
 		const id = String(form.get("id") ?? "").trim();
 		const pattern = String(form.get("pattern") ?? "");
-		const kind = form.get("kind") as DLPFinding["action"];
+		const kind = ruleKind;
 		if (!/^[A-Za-z0-9_.-]{1,128}$/.test(id)) {
 			setRuleError("规则名须为 1–128 位字母、数字、点、下划线或连字符。");
 			return;
@@ -220,6 +220,7 @@ export function EgressPanel({
 							aria-haspopup="dialog"
 							onClick={() => {
 								setRuleError("");
+								setRuleKind("redact");
 								setRuleOpen(true);
 							}}
 						>
@@ -228,25 +229,25 @@ export function EgressPanel({
 					</div>
 				</div>
 				<div className="form-stack">
-					<label className="field egress-default-profile">
+					<div className="field egress-default-profile">
 						默认 Profile
-						<select
+						<Select
+							label="默认 Profile"
 							value={defaultProfile}
 							disabled={readOnly || busy}
-							onChange={(event) => {
-								const name = event.target.value;
+							options={[...new Set([...names, defaultProfile])].map((name) => ({
+								value: name,
+								label: name,
+							}))}
+							onChange={(name) =>
 								withDraft((draft) =>
 									setDraftText(
 										JSON.stringify({ ...draft, defaultProfile: name }, null, 2),
 									),
-								);
-							}}
-						>
-							{[...new Set([...names, defaultProfile])].map((name) => (
-								<option key={name}>{name}</option>
-							))}
-						</select>
-					</label>
+								)
+							}
+						/>
+					</div>
 					<details className="disclosure">
 						<summary>高级配置（JSON）</summary>
 						<CodeEditor
@@ -271,7 +272,7 @@ export function EgressPanel({
 				<div className="card-foot">
 					{draftText !== null && (
 						<p className="egress-draft-status" role="status">
-							{previewRequired ? "草稿有变更，请先预览" : "草稿待保存"}
+							草稿待保存
 						</p>
 					)}
 					<button
@@ -286,7 +287,7 @@ export function EgressPanel({
 					</button>
 					<button
 						type="button"
-						disabled={readOnly || busy || conflict || previewRequired}
+						disabled={readOnly || busy || conflict || draftText === null}
 						onClick={() => withDraft(saveEgress)}
 					>
 						保存
@@ -298,18 +299,21 @@ export function EgressPanel({
 					<h2>草稿预览</h2>
 				</div>
 				<div className="form-stack">
-					<label className="field">
+					<div className="field">
 						预览 Profile
-						<select
+						<Select
+							label="预览 Profile"
 							value={names.includes(profile) ? profile : ""}
-							onChange={(event) => setProfile(event.target.value)}
-						>
-							<option value="">使用默认 Profile（{defaultProfile}）</option>
-							{names.map((name) => (
-								<option key={name}>{name}</option>
-							))}
-						</select>
-					</label>
+							options={[
+								{
+									value: "",
+									label: `使用默认 Profile（${defaultProfile}）`,
+								},
+								...names.map((name) => ({ value: name, label: name })),
+							]}
+							onChange={setProfile}
+						/>
+					</div>
 					<div className="field">
 						<span>测试输入文本</span>
 						<CodeEditor
@@ -410,16 +414,18 @@ export function EgressPanel({
 							className="mono"
 						/>
 					</label>
-					<label className="field">
+					<div className="field">
 						命中后的动作（默认 Profile）
-						<select name="kind" defaultValue="redact">
-							{Object.entries(actionLabels).map(([kind, label]) => (
-								<option key={kind} value={kind}>
-									{label}
-								</option>
-							))}
-						</select>
-					</label>
+						<Select
+							label="命中后的动作（默认 Profile）"
+							value={ruleKind}
+							options={Object.entries(actionLabels).map(([kind, label]) => ({
+								value: kind,
+								label,
+							}))}
+							onChange={(v) => setRuleKind(v as DLPFinding["action"])}
+						/>
+					</div>
 					{ruleError && <p role="alert">{ruleError}</p>}
 					<div className="actions">
 						<button

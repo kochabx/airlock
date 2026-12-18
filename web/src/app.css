@@ -3581,11 +3581,13 @@ html:has(dialog:modal) {
 .gov-grid > .card > .card-foot {
 	margin-top: auto;
 }
-.gov-grid.egress-panel {
-	align-items: start;
+.egress-panel > .card > .card-head {
+	min-height: 28px;
+}
+.egress-panel > .card > .form-stack:not(:last-child) {
+	margin-bottom: 18px;
 }
 .egress-panel > .card > .card-foot {
-	margin-top: 18px;
 	flex-wrap: wrap;
 }
 .egress-preview-actions {

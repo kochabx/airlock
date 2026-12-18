@@ -53,9 +53,13 @@ it("previews the JSON draft and highlights UTF-8 byte spans", () => {
 		/>,
 		{ wrapper: FeedbackProvider },
 	);
-	fireEvent.change(screen.getByRole("combobox", { name: "预览 Profile" }), {
-		target: { value: "shadow" },
-	});
+	fireEvent.click(screen.getByRole("button", { name: "预览 Profile" }));
+	fireEvent.click(
+		within(screen.getByRole("listbox", { name: "预览 Profile" })).getByRole(
+			"option",
+			{ name: "shadow" },
+		),
+	);
 	const previewButton = screen.getByRole("button", { name: "预览草稿" });
 	const inputEditor = screen.getByRole("textbox", { name: "测试输入文本" });
 	const output = screen.getByText("中文 [redacted:token]");
@@ -120,9 +124,14 @@ it("adds a rule and merges its action into the default Profile draft", () => {
 	fireEvent.change(dialog.getByLabelText("正则（Go RE2）"), {
 		target: { value: pattern },
 	});
-	fireEvent.change(dialog.getByLabelText("命中后的动作（默认 Profile）"), {
-		target: { value: "hash" },
-	});
+	fireEvent.click(
+		dialog.getByRole("button", { name: "命中后的动作（默认 Profile）" }),
+	);
+	fireEvent.click(
+		within(
+			dialog.getByRole("listbox", { name: "命中后的动作（默认 Profile）" }),
+		).getByRole("option", { name: "哈希" }),
+	);
 	fireEvent.click(dialog.getByRole("button", { name: "添加到草稿" }));
 	expect(JSON.parse(setDraftText.mock.calls[0][0])).toEqual({
 		...draft,

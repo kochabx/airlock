@@ -19,7 +19,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/storage/inmem"
 )
 
-//go:embed guardrails.rego environment.rego tenant.rego
+//go:embed guardrails.rego assets.rego tenant.rego
 var embedded embed.FS
 
 // Source is a set of custom policy modules and data from a directory or bundle.
@@ -40,17 +40,17 @@ type Compiled struct {
 func (c *Compiled) Version() string { return c.version }
 
 const (
-	layerGuardrails  = "guardrails"
-	layerEnvironment = "environment"
-	layerTenant      = "tenant"
-	layerCustom      = "custom"
+	layerGuardrails = "guardrails"
+	layerAssets     = "assets"
+	layerTenant     = "tenant"
+	layerCustom     = "custom"
 )
 
-var builtinLayers = []string{layerGuardrails, layerEnvironment, layerTenant}
+var builtinLayers = []string{layerGuardrails, layerAssets, layerTenant}
 
 const layerQuery = `x := {
 	"guardrails": data.airlock.guardrails.decision,
-	"environment": data.airlock.environment.decision,
+	"assets": data.airlock.assets.decision,
 	"tenant": data.airlock.tenant.decision,
 	"custom": {name: d | d := data.airlock.custom[name].decision},
 }`
@@ -68,6 +68,12 @@ func restricted() *ast.Capabilities {
 // Compile prepares the embedded layers plus src. The gateway-owned tool
 // allow-list cannot be overridden by src.
 func Compile(ctx context.Context, tools []string, src Source) (*Compiled, error) {
+	// Reject removed policy data instead of silently losing write restrictions.
+	if settings, ok := src.Data["settings"].(map[string]any); ok {
+		if _, obsolete := settings["environment"]; obsolete {
+			return nil, fmt.Errorf("unsupported policy settings key: use settings.assets for write windows and asset controls")
+		}
+	}
 	options := []func(*rego.Rego){
 		rego.Query(layerQuery),
 		rego.Capabilities(restricted()),

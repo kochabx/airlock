@@ -92,7 +92,7 @@ YAML 配置、返回给 Agent 的结果信封、OPA `input`（含全部 `facts`�
 ## 策略分层
 
 1. **平台红线**（`internal/policy/guardrails.rego`）：生产环境破坏性命令、管道送入解释器、无 WHERE 的 UPDATE / DELETE、生产 DDL、只读工具里的写 SQL、读取 K8s Secret。
-2. **环境与资产**（`environment.rego`，数据来自 `data.settings.environment`）：封网窗口、夜间禁写、P0 资产会签。
+2. **资产与写入策略**（`assets.rego`，数据来自 `data.settings.assets`）：封网窗口、夜间禁写、P0 资产会签。
 3. **租户 RBAC**（`tenant.rego`）：默认拒绝的工具白名单、主体环境隔离（`allowedEnvs`）以及作用域隔离（`allowedScopes`）。
 4. **自定义与插件**：`package airlock.custom.<name>` 模块，以及插件 Rego。自定义策略可用模板授权 Shell 命令：按角色、环境、资产通配符、程序、子命令、参数模式和允许的 flag 匹配；只接受单条简单命令（不允许链式、管道、重定向、子 Shell、通配符或环境变量覆盖）。
 
