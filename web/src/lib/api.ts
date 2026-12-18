@@ -55,6 +55,11 @@ const errorText: Record<string, string> = {
 	"invalid_credentials:403": "当前密码错误",
 	setup_token_invalid: "初始化令牌不正确，请使用网关日志中的 setupToken",
 	totp_invalid: "验证码错误或已被使用，请等待下一个验证码",
+	totp_not_enrolled:
+		"当前账号未绑定 Airlock 验证器。请使用已绑定验证器的管理员账号，或使用本地管理员账号登录并完成绑定。",
+	totp_replayed: "此验证码已使用。请等验证器显示下一组数字再提交。",
+	totp_verification_unavailable:
+		"网关暂时无法验证验证码，请联系管理员检查网关日志。",
 	totp_unavailable: "无法绑定验证器：网关未配置 secretKey",
 	iam_signature_required: "此 IAM 变更需要服务器端签名确认",
 	iam_signature_invalid: "IAM 签名无效、已过期或已被使用",

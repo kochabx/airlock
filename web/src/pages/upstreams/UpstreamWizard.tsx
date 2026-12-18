@@ -91,17 +91,25 @@ function UpstreamForm({
 	const submitting = useRef(false);
 	const [readingSpec, setReadingSpec] = useState(false);
 	const [tab, setTab] = useState<WizardTab>("basic");
+	const [validationMessage, setValidationMessage] = useState("");
 
-	const set = <K extends keyof UpstreamDraft>(k: K, v: UpstreamDraft[K]) =>
+	const set = <K extends keyof UpstreamDraft>(k: K, v: UpstreamDraft[K]) => {
+		setValidationMessage("");
 		setDraft((d) => ({ ...d, [k]: v }));
+	};
 
 	const handleSubmit = (e: FormEvent) => {
 		e.preventDefault();
 		if (submitting.current || readingSpec) return;
-		const validationErr = validateWizardDraft(draft, Boolean(editing));
+		setValidationMessage("");
+		const validationErr = validateWizardDraft(
+			draft,
+			Boolean(editing),
+			httpAuthMode !== "none",
+		);
 		if (validationErr) {
 			setTab(validationErr.tab);
-			fail(new Error(validationErr.message));
+			setValidationMessage(validationErr.message);
 			return;
 		}
 		const upstreamName = draft.name.trim();
@@ -264,6 +272,7 @@ function UpstreamForm({
 		>
 			<form className="modal-form" noValidate onSubmit={handleSubmit}>
 				<div className="modal-body">
+					{validationMessage && <p role="alert">{validationMessage}</p>}
 					<div className="inline-row">
 						<SegmentedSwitch
 							label="配置步骤"
@@ -363,7 +372,10 @@ function UpstreamForm({
 							secretEnvRows={secretEnvRows}
 							setSecretEnvRows={setSecretEnvRows}
 							httpAuthMode={httpAuthMode}
-							setHttpAuthMode={setHttpAuthMode}
+							setHttpAuthMode={(mode) => {
+								setValidationMessage("");
+								setHttpAuthMode(mode);
+							}}
 							httpHasSaved={httpHasSaved}
 							httpSecretValue={httpSecretValue}
 							setHttpSecretValue={setHttpSecretValue}

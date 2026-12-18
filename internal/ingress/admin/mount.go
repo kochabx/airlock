@@ -10,6 +10,7 @@ import (
 	"uuid"
 
 	"github.com/gin-gonic/gin"
+	"github.com/kochabx/airlock/internal/approval"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
@@ -286,7 +287,17 @@ func (h *Handler) adminGuard(c *gin.Context, action, target string) bool {
 			event.Decision, event.Result = string(broker.DecisionDeny), httpserver.AuditTOTPRejected
 			event.Time = time.Now().UTC()
 			_ = h.writeAudit(ctx, event)
-			httpserver.ProblemTOTPInvalid(c, http.StatusForbidden)
+			switch {
+			case errors.Is(err, approval.ErrTOTPNotEnrolled):
+				httpserver.Problem(c, http.StatusForbidden, "totp_not_enrolled", "the current account has no enrolled TOTP authenticator")
+			case errors.Is(err, approval.ErrTOTPReplay):
+				httpserver.Problem(c, http.StatusForbidden, "totp_replayed", "TOTP code already used")
+			case errors.Is(err, approval.ErrTOTPVerificationUnavailable):
+				h.logger().ErrorContext(ctx, "admin TOTP verification unavailable", "err", err)
+				httpserver.Problem(c, http.StatusServiceUnavailable, "totp_verification_unavailable", "TOTP verification unavailable")
+			default:
+				httpserver.ProblemTOTPInvalid(c, http.StatusForbidden)
+			}
 			return false
 		}
 	}

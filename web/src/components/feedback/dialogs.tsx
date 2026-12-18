@@ -84,6 +84,7 @@ export function TOTPDialog({
 	const [code, setCode] = useState("");
 	const [error, setError] = useState("");
 	const [busy, setBusy] = useState(false);
+	const submitting = useRef(false);
 	const [attempt, setAttempt] = useState(0);
 	const [shake, replay] = useShake();
 	const finish = (value: unknown, err?: unknown) => {
@@ -92,18 +93,24 @@ export function TOTPDialog({
 		else state.resolve(value);
 	};
 	const submit = async (value = code) => {
-		if (busy) return;
+		if (submitting.current) return;
 		if (!/^[0-9]{6}$/.test(value)) {
 			setError("请输入 6 位数字验证码");
 			replay();
 			return;
 		}
+		submitting.current = true;
 		setBusy(true);
+		setError("");
 		try {
 			finish((await state.submit(value)) ?? true);
 		} catch (err) {
-			setBusy(false);
-			if (err instanceof ApiError && err.code === "totp_invalid") {
+			if (
+				err instanceof ApiError &&
+				(err.code === "totp_invalid" || err.code === "totp_replayed")
+			) {
+				submitting.current = false;
+				setBusy(false);
 				setError(err.message);
 				setCode("");
 				setAttempt((n) => n + 1);
@@ -118,13 +125,14 @@ export function TOTPDialog({
 			aria-labelledby="totp-title"
 			onCancel={(e) => {
 				e.preventDefault();
-				if (!busy) finish(null);
+				if (!submitting.current) finish(null);
 			}}
 		>
 			<form
 				noValidate
 				onSubmit={(e) => {
 					e.preventDefault();
+					e.stopPropagation();
 					void submit();
 				}}
 			>
@@ -142,6 +150,7 @@ export function TOTPDialog({
 					disabled={busy}
 					onChange={setCode}
 					onComplete={(c) => void submit(c)}
+					onEnter={() => void submit()}
 				/>
 				{error && (
 					<p className="totp-error" role="alert">
@@ -153,7 +162,9 @@ export function TOTPDialog({
 						type="button"
 						className="secondary"
 						disabled={busy}
-						onClick={() => finish(null)}
+						onClick={() => {
+							if (!submitting.current) finish(null);
+						}}
 					>
 						取消
 					</button>

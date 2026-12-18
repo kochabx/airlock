@@ -4,21 +4,25 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gin-gonic/gin"
+	"github.com/kochabx/airlock/internal/approval"
 	"github.com/kochabx/airlock/internal/audit"
 	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/gin-gonic/gin"
 	"github.com/kochabx/airlock/internal/ingress/admin"
 	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -32,13 +36,25 @@ func TestDynamicUpstreamsEndToEnd(t *testing.T) {
 
 	// Static HTTP MCP server to test YAML-cannot-be-overwritten.
 	staticSrv := mcp.NewServer(&mcp.Implementation{Name: "static", Version: "1.0"}, nil)
-	httpSrv := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return staticSrv }, nil))
+	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return staticSrv }, nil)
+	httpSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/authenticated" && r.Header.Get("Authorization") != "Bearer upstream-test-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mcpHandler.ServeHTTP(w, r)
+	}))
 	t.Cleanup(httpSrv.Close)
+	caFile := filepath.Join(dir, "upstream-ca.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: httpSrv.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
 
 	cfg := controlplane.Config{
 		Environment: "development",
 		SecretKey:   controlplane.SecretFromEnv("AIRLOCK_UPSTREAMS_SECRET_KEY"),
 		Storage:     controlplane.Storage{Path: filepath.Join(dir, "airlock.db")},
+		TLS:         &controlplane.TLS{CAFile: caFile},
 		Upstreams: map[string]controlplane.Upstream{
 			"static-http": {Transport: broker.TransportHTTP, Endpoint: httpSrv.URL},
 		},
@@ -148,15 +164,28 @@ func TestDynamicUpstreamsEndToEnd(t *testing.T) {
 	}
 
 	// Verify HTTP adapter works end-to-end.
+	now := time.Unix(1764633600, 0)
+	key := []byte("12345678901234567890")
+	enrolled := false
 	h := httpserver.Server{
 		Admin: httpserver.AdminPlaneConfig{Mount: func(e *gin.Engine, rt *httpserver.Runtime) {
 			admin.Mount(e, rt, admin.Config{
 				AdminAuth: staticAdminAuth{},
 				Admin:     adminAPI{gw},
 				Upstreams: upstreamAPI{gw: gw, svc: gw.upstreamsSvc},
+				TOTP: &approval.TOTP{
+					Lookup: func(context.Context, string) ([]byte, error) {
+						if !enrolled {
+							return nil, nil
+						}
+						return key, nil
+					},
+					Replay: &approval.MemoryReplay{},
+					Now:    func() time.Time { return now },
+				},
 			})
 		}},
-		Shared: httpserver.SharedInfraConfig{Logger: slog.New(slog.DiscardHandler)},
+		Shared: httpserver.SharedInfraConfig{Logger: slog.New(slog.DiscardHandler), Audit: &audit.JSONL{Writer: io.Discard}},
 	}
 	srv := httptest.NewServer(h.Handler())
 	t.Cleanup(srv.Close)
@@ -167,6 +196,42 @@ func TestDynamicUpstreamsEndToEnd(t *testing.T) {
 		t.Fatalf("GET /admin/upstreams/capabilities: %v %v", err, resp)
 	}
 	_ = resp.Body.Close()
+
+	payload, err := json.Marshal(map[string]any{
+		"name": "dyn-http", "enabled": true,
+		"upstream": map[string]any{
+			"transport": "http", "endpoint": httpSrv.URL + "/authenticated",
+			"allowPrivateNetwork": true, "secretRef": "store:dyn-http#token",
+		},
+		"secrets": map[string]string{"token": "upstream-test-token"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := approval.TOTPCode(key, now.Unix()/30)
+	install := func(wantStatus int, want string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/admin/upstreams", bytes.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer admin-token")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Airlock-TOTP", code)
+		w := httptest.NewRecorder()
+		srv.Config.Handler.ServeHTTP(w, req)
+		if w.Code != wantStatus || !strings.Contains(w.Body.String(), want) ||
+			strings.Contains(w.Body.String(), "upstream-test-token") {
+			t.Fatalf("install: status %d, body %s", w.Code, w.Body.String())
+		}
+	}
+	install(http.StatusForbidden, "totp_not_enrolled")
+	enrolled = true
+	install(http.StatusCreated, `"secretKeys":["token"]`)
+	install(http.StatusForbidden, "totp_replayed")
+	if err := gw.WaitSync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if probe, err := gw.ProbeUpstream(t.Context(), "dyn-http"); err != nil || !probe.Healthy {
+		t.Fatalf("probe authenticated HTTP upstream: %+v, %v", probe, err)
+	}
 }
 
 type staticAdminAuth struct{}

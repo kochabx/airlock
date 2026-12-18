@@ -539,6 +539,9 @@ func checkUpstream(base, name string, source *Upstream, defaults *TLS) error {
 		return fmt.Errorf("invalid endpoint for upstream %q", name)
 	}
 	credential := source.SecretRef != ""
+	if endpoint.Scheme == "http" && credential {
+		return fmt.Errorf("upstream %q requires an HTTPS endpoint when credentials are configured", name)
+	}
 	hasTLS := source.TLS != nil && (source.TLS.CAFile != "" || source.TLS.CertFile != "" || source.TLS.KeyFile != "")
 	plainAllowed := endpoint.Scheme == "http" && !credential && !hasTLS
 	if endpoint.Hostname() == "" || (endpoint.Scheme != "https" && !plainAllowed) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base32"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"image/png"
 	"strconv"
@@ -13,8 +14,15 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
+)
+
+var (
+	ErrTOTPNotEnrolled             = errors.New("TOTP is not enrolled")
+	ErrTOTPReplay                  = errors.New("TOTP code already used")
+	ErrTOTPVerificationUnavailable = errors.New("TOTP verification unavailable")
 )
 
 // RFC 6238 parameters every authenticator app uses by default.
@@ -65,11 +73,14 @@ func (t *TOTP) Verify(ctx context.Context, subject, code string) error {
 		return nil
 	}
 	if t.Lookup == nil {
-		return fmt.Errorf("%w: TOTP secret unavailable", broker.ErrTOTPInvalid)
+		return fmt.Errorf("%w: %w", broker.ErrTOTPInvalid, ErrTOTPVerificationUnavailable)
 	}
 	key, err := t.Lookup(ctx, subject)
-	if err != nil || len(key) == 0 {
-		return fmt.Errorf("%w: TOTP secret unavailable", broker.ErrTOTPInvalid)
+	if errors.Is(err, iam.ErrAccountNotFound) || (err == nil && len(key) == 0) {
+		return fmt.Errorf("%w: %w", broker.ErrTOTPInvalid, ErrTOTPNotEnrolled)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w: %w", broker.ErrTOTPInvalid, ErrTOTPVerificationUnavailable, err)
 	}
 	return t.VerifyKey(ctx, subject, key, code)
 }
@@ -99,9 +110,9 @@ func (t *TOTP) VerifyKey(ctx context.Context, subject string, key []byte, code s
 		fresh, err := t.Replay.Claim(ctx, subject+":"+strconv.FormatInt(step, 10), (2*totpSkew+2)*totpStep)
 		switch {
 		case err != nil:
-			return fmt.Errorf("%w: replay check unavailable: %w", broker.ErrTOTPInvalid, err)
+			return fmt.Errorf("%w: %w: replay check: %w", broker.ErrTOTPInvalid, ErrTOTPVerificationUnavailable, err)
 		case !fresh:
-			return fmt.Errorf("%w: TOTP code already used", broker.ErrTOTPInvalid)
+			return fmt.Errorf("%w: %w", broker.ErrTOTPInvalid, ErrTOTPReplay)
 		}
 		return nil
 	}

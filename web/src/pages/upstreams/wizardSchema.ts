@@ -116,6 +116,7 @@ function validateStdio(draft: UpstreamDraft): string | null {
 export function validateWizardDraft(
 	draft: UpstreamDraft,
 	isEditing: boolean,
+	hasHTTPAuth = false,
 ): { tab: WizardTab; message: string } | null {
 	if (!isEditing) {
 		const nameErr = validateUpstreamName(draft.name.trim());
@@ -129,6 +130,13 @@ export function validateWizardDraft(
 	} else {
 		if (!draft.endpoint.trim()) {
 			return { tab: "basic", message: "请输入 Endpoint URL" };
+		}
+		if (hasHTTPAuth && /^http:\/\//i.test(draft.endpoint.trim())) {
+			return {
+				tab: "basic",
+				message:
+					"上游使用 Token 或 API Key 时，Endpoint URL 必须使用 HTTPS。允许连接内网服务仅开启内网访问权限。",
+			};
 		}
 		if (draft.transport === "openapi") {
 			if (!draft.openapiSpecData.trim()) {
