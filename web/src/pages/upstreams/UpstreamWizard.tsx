@@ -194,8 +194,6 @@ function UpstreamForm({
 				});
 				let saved: DynamicUpstream | true | null;
 				if (editing) {
-					const hasUpdates =
-						Object.keys(secretsMap).length > 0 || secretDeletes.length > 0;
 					saved = await askTOTP(
 						"保存上游变更",
 						`请输入管理员 TOTP 验证码以保存「${editing.name}」的更改`,
@@ -207,7 +205,7 @@ function UpstreamForm({
 									version: editing.version,
 									upstream,
 									rules,
-									secretAction: hasUpdates ? "set" : "keep",
+									secretAction: "keep",
 									secrets:
 										Object.keys(secretsMap).length > 0 ? secretsMap : undefined,
 									secretDeletes:

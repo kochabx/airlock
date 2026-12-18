@@ -441,6 +441,24 @@ func (gw *Gateway) newMCP(name string, settings controlplane.Upstream, pluginBac
 			runnerToken = tok
 		}
 	}
+	var storedSecret connector.SecretProvider
+	if u.FromDB && u.Transport == broker.TransportHTTP {
+		if target, ok := strings.CutPrefix(u.SecretRef, "store:"); ok {
+			owner, key, _ := strings.Cut(target, "#")
+			if owner == name {
+				u.StoreSecret = key
+				if u.StoreSecret == "" {
+					u.StoreSecret = "token"
+				}
+				resolve := gw.storeSecretProvider()
+				storedSecret = secretProviderFunc(func(key string) (string, error) {
+					ctx, cancel := context.WithTimeout(context.Background(), statusProbeTimeout)
+					defer cancel()
+					return resolve(ctx, name, key)
+				})
+			}
+		}
+	}
 	source := connector.NewMCP(u)
 	source.OnDrift = gw.driftAlert(name)
 	if gw.ToolReviews != nil {
@@ -452,12 +470,18 @@ func (gw *Gateway) newMCP(name string, settings controlplane.Upstream, pluginBac
 	source.Logger = gw.logger
 	if runnerToken != "" {
 		source.Secrets = staticSecretProvider(runnerToken)
+	} else if storedSecret != nil {
+		source.Secrets = storedSecret
 	} else if p, ok := pluginBackends[name]; ok {
 		source.Secrets = p.Secrets
 	}
 	source.SchemaPins = map[string]string{}
 	return source
 }
+
+type secretProviderFunc func(string) (string, error)
+
+func (f secretProviderFunc) Get(key string) (string, error) { return f(key) }
 
 type staticSecretProvider string
 

@@ -208,6 +208,9 @@ export function StepAuth({
 			<div className="subcard">
 				<div className="card-head">
 					<h2>鉴权凭据</h2>
+					{httpAuthMode === "store" && httpHasSaved && (
+						<Badge tone="success">已加密保存</Badge>
+					)}
 					{caps && !caps.encryptionEnabled && (
 						<Badge tone="warning">未配置 secretKey</Badge>
 					)}

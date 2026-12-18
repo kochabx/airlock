@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
 import {
@@ -48,6 +49,8 @@ interface ConfigView {
 export function Config() {
 	const { hasRole } = useSession();
 	const isAdmin = hasRole("admin");
+	const queryClient = useQueryClient();
+	const viewKey = [...queryKeys.upstreams, isAdmin];
 	const { guard, notify, confirm, askTOTP } = useFeedback();
 	const [wizardOpen, setWizardOpen] = useState(false);
 	const [generatorOpen, setGeneratorOpen] = useState(false);
@@ -60,7 +63,7 @@ export function Config() {
 		isError,
 		refetch: load,
 	} = useConsoleQuery<ConfigView>({
-		queryKey: [...queryKeys.upstreams, isAdmin],
+		queryKey: viewKey,
 		queryFn: async ({ signal }) => {
 			const [snapshot, managed] = await Promise.all([
 				get<Snapshot>(API.snapshot, { signal }),
@@ -335,7 +338,19 @@ export function Config() {
 							caps={caps}
 							editing={editing}
 							onClose={() => setWizardOpen(false)}
-							onSaved={() => void load()}
+							onSaved={(saved) => {
+								queryClient.setQueryData<ConfigView>(viewKey, (current) => {
+									if (!current) return current;
+									return {
+										...current,
+										dynamic: [
+											...current.dynamic.filter((u) => u.name !== saved.name),
+											saved,
+										],
+									};
+								});
+								void load();
+							}}
 						/>
 					) : capsError && !capsLoading ? (
 						<Modal

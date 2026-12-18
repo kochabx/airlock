@@ -71,7 +71,10 @@ export function initHttpAuth(
 			externalRef: "",
 		};
 	}
-	if (storePrefix && trimmed.startsWith(storePrefix)) {
+	if (
+		storePrefix &&
+		(trimmed === `store:${upstreamName}` || trimmed.startsWith(storePrefix))
+	) {
 		const storeKey = trimmed.slice(storePrefix.length) || "token";
 		return {
 			mode: "store" as const,
