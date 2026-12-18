@@ -1,3 +1,4 @@
+import { useId } from "react";
 import type { UpstreamDraft } from "../../lib/upstreams.ts";
 
 export function StepTransportHTTP({
@@ -7,6 +8,7 @@ export function StepTransportHTTP({
 	draft: UpstreamDraft;
 	set: <K extends keyof UpstreamDraft>(k: K, v: UpstreamDraft[K]) => void;
 }) {
+	const authHint = useId();
 	return (
 		<>
 			<div className="form-grid">
@@ -27,9 +29,18 @@ export function StepTransportHTTP({
 						<input
 							value={draft.header}
 							placeholder="Authorization"
+							aria-describedby={
+								draft.transport === "http" ? authHint : undefined
+							}
 							onChange={(e) => set("header", e.target.value)}
 						/>
 					</label>
+					{draft.transport === "http" && (
+						<small id={authHint} className="dim">
+							留空时，凭据只填 Token，Airlock 会自动加上 Bearer 前缀。填写
+							Authorization 时，凭据需填完整的 Bearer Token。
+						</small>
+					)}
 					<label className="choice toggle">
 						<input
 							type="checkbox"
