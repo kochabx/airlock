@@ -205,6 +205,7 @@ func (g *Gateway) handleRPC(w http.ResponseWriter, r *http.Request, principal br
 	}
 
 	chain, loop := buildDelegationChain(principal, r.Header.Get(HeaderDelegationChain), target)
+	r = r.WithContext(protocol.WithDLPFindings(r.Context()))
 	decision, scrubOpts, proceed := g.governRequest(w, r, &req, principal, target, traceID, meta, chain, loop, streaming, approvable)
 	if !proceed {
 		return

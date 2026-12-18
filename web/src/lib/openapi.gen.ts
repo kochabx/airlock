@@ -115,23 +115,84 @@ export interface components {
 			nextRetryAt?: string;
 			lastError?: string;
 		};
+		DLPAllowlist: {
+			keys?: (string)[];
+			paths?: (string)[];
+			patterns?: (string)[];
+			stopwords?: (string)[];
+		};
+		DLPEntropy: {
+			minLength?: number;
+			minEffectiveBits?: number;
+			hexThreshold?: number;
+			base64Threshold?: number;
+		};
+		DLPActionKind: "redact" | "mask" | "pseudonymize" | "hash" | "withhold" | "audit";
+		DLPAction: {
+			kind: components["schemas"]["DLPActionKind"];
+			tag?: string;
+			keepHead?: number;
+			keepTail?: number;
+			maskChar?: number;
+		};
+		DLPProfile: {
+			minConfidence: number;
+			actions: Record<string, components["schemas"]["DLPAction"]>;
+			pathActions?: Record<string, components["schemas"]["DLPAction"]>;
+		};
+		DLPRuleStatus: {
+			id: string;
+			infoType: string;
+			source: "builtin" | "custom";
+			enabled: boolean;
+		};
 		GovernanceEgressRule: {
-			name: string;
+			id: string;
+			infoType: string;
 			pattern: string;
-			replace?: string;
-			profile?: string;
+			keywords?: (string)[];
+			confidence: number;
+			allowlist?: components["schemas"]["DLPAllowlist"];
 		};
 		GovernanceEgress: {
 			pseudonymTtlSeconds?: number;
+			defaultProfile?: string;
+			maxDecodeDepth?: number;
+			entropy?: components["schemas"]["DLPEntropy"];
+			disabledRules?: (string)[];
 			customRules?: (components["schemas"]["GovernanceEgressRule"])[];
-			allowKeys?: (string)[];
+			allowlist?: components["schemas"]["DLPAllowlist"];
+			profiles?: Record<string, components["schemas"]["DLPProfile"]>;
+		};
+		GovernanceEgressSettings: {
+			config: components["schemas"]["GovernanceEgress"];
+			version: number;
 		};
 		GovernancePreviewRequest: {
 			text: string;
+			profile?: string;
+			draft?: components["schemas"]["GovernanceEgress"];
+		};
+		DLPFinding: {
+			start: number;
+			end: number;
+			path?: string;
+			ruleId: string;
+			infoType: string;
+			confidence: number;
+			action: components["schemas"]["DLPActionKind"];
+		};
+		DLPReport: {
+			findings?: (components["schemas"]["DLPFinding"])[];
+			redactions: number;
+			audited: number;
+			withheld: boolean;
+			ruleCounts?: Record<string, number>;
 		};
 		GovernancePreviewResult: {
 			scrubbed: string;
 			changed: boolean;
+			report: components["schemas"]["DLPReport"];
 		};
 		GovernanceEnvironment: {
 			environment: string;

@@ -14,16 +14,16 @@ type A2AAgent struct {
 	SecretRef      string `json:"secretRef"`
 	TLS            *TLS   `json:"tls"`
 	Access         string `json:"access" validate:"omitempty,oneof=read write destructive"`
-	Approval       bool     `json:"approval"`
-	Impact         string   `json:"impact"`
-	PinnedCardHash string   `json:"pinnedCardHash"`
-	TimeoutSeconds int      `json:"timeoutSeconds" validate:"min=0,max=3600"`
+	Approval       bool   `json:"approval"`
+	Impact         string `json:"impact"`
+	PinnedCardHash string `json:"pinnedCardHash"`
+	TimeoutSeconds int    `json:"timeoutSeconds" validate:"min=0,max=3600"`
 }
 
 // LLM configures the modular multi-provider LLM routing and streaming DLP proxy
 // (/v1/models, /v1/chat/completions, /v1/responses, /v1/messages).
 type LLM struct {
-	DefaultRedactProfile string `json:"defaultRedactProfile" validate:"omitempty,oneof=standard strict strict_pii_and_secrets"`
+	DefaultRedactProfile string `json:"defaultRedactProfile" validate:"omitempty,max=128"`
 	Pseudonymize         bool   `json:"pseudonymize"`
 
 	Providers map[string]LLMProvider `json:"providers" validate:"dive"`

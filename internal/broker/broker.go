@@ -35,7 +35,7 @@ const (
 const (
 	RedactStandard = "standard"
 	RedactStrict   = "strict"
-	RedactMaximum  = "strict_pii_and_secrets"
+	RedactMaximum  = "maximum"
 )
 
 // Capability kinds.
@@ -118,7 +118,7 @@ const (
 
 // Principal is resolved by ingress from trusted credentials, never from model input.
 type Principal struct {
-	SystemRoles  []string
+	SystemRoles []string
 	Subject     string
 	AccountKind AccountKind
 	Agent       string
@@ -261,7 +261,8 @@ type Call struct {
 	Decision          Decision
 
 	// Injection holds prompt-injection signals egress found in the output.
-	Injection []string
+	Injection   []string
+	DLPFindings map[string]int
 	// EstimatedTokens is egress's estimate of the output's size in tokens.
 	EstimatedTokens int
 

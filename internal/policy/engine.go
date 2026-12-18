@@ -24,9 +24,6 @@ type Veto interface {
 	Check(ctx context.Context, tool string, input map[string]any) error
 }
 
-// RedactProfiles are ordered from least to most strict.
-var RedactProfiles = []string{"", broker.RedactStandard, broker.RedactStrict, broker.RedactMaximum}
-
 // Engine evaluates the active policy and, optionally, a shadow candidate.
 // Both are swapped atomically without locking the request path.
 type Engine struct {
@@ -517,11 +514,10 @@ func tighten(dst *broker.Obligations, src broker.Obligations) error {
 	}
 	dst.DryRunFirst = dst.DryRunFirst || src.DryRunFirst
 	dst.PlanTTLSeconds = minPositive(dst.PlanTTLSeconds, src.PlanTTLSeconds)
-	a, b := slices.Index(RedactProfiles, dst.RedactProfile), slices.Index(RedactProfiles, src.RedactProfile)
-	if a < 0 || b < 0 {
-		return errors.New("unknown redact profile")
-	}
-	if b > a {
+	if src.RedactProfile != "" {
+		if dst.RedactProfile != "" && dst.RedactProfile != src.RedactProfile {
+			return errors.New("conflicting redact profiles")
+		}
 		dst.RedactProfile = src.RedactProfile
 	}
 	dst.Pseudonymize = dst.Pseudonymize || src.Pseudonymize

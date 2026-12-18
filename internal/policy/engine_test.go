@@ -105,7 +105,7 @@ decision := {"decision": "allow", "reasons": [], "obligations": {"max_output_lin
 
 func TestMergeTightensObligations(t *testing.T) {
 	d, err := Merge(
-		layerDecision{Decision: "allow", Obligations: broker.Obligations{MaxOutputBytes: 100, RedactProfile: "standard", ApprovalQuorum: 1}},
+		layerDecision{Decision: "allow", Obligations: broker.Obligations{MaxOutputBytes: 100, RedactProfile: "strict", ApprovalQuorum: 1}},
 		layerDecision{Decision: "require_approval", Reasons: []string{"x"}, Obligations: broker.Obligations{MaxOutputBytes: 500, RedactProfile: "strict", ApprovalQuorum: 2, ApproverRoles: []string{"sre"}}},
 		layerDecision{Decision: "allow", Obligations: broker.Obligations{MaxOutputBytes: 50, Pseudonymize: true}},
 	)
@@ -430,5 +430,15 @@ decision := {"decision": "allow"}`}}),
 		if got == base {
 			t.Errorf("%s did not change version", label)
 		}
+	}
+}
+
+func TestMergeRejectsConflictingRedactProfiles(t *testing.T) {
+	decision, err := Merge(
+		layerDecision{Decision: "allow", Obligations: broker.Obligations{RedactProfile: "standard"}},
+		layerDecision{Decision: "allow", Obligations: broker.Obligations{RedactProfile: "strict"}},
+	)
+	if err != nil || decision.Kind != broker.DecisionDeny || decision.Reason() != "obligation_conflict" {
+		t.Fatalf("unexpected profile conflict result: %+v %v", decision, err)
 	}
 }

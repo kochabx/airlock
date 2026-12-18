@@ -166,6 +166,8 @@ func (g *Gateway) forwardJSONResponse(
 		msg, sig, blocked := scrubAnyWith(ts, rpcResp.Error.Message)
 		data, sig2, blocked2 := scrubAnyWith(ts, rpcResp.Error.Data)
 		if blocked || blocked2 {
+			outcome, reason := protocol.EgressWithhold(r.Context())
+			g.recordAudit(r.Context(), a2aAuditEntry{principal: principal, target: target, traceID: traceID, decision: decision.Kind, outcome: outcome, reason: reason, ms: ms, signals: append(sig, sig2...)})
 			writeRPCError(w, http.StatusBadGateway, reqID, -32000, "downstream error withheld by egress", nil)
 			return
 		}
@@ -184,14 +186,15 @@ func (g *Gateway) forwardJSONResponse(
 			return
 		}
 		if blocked {
+			outcome, reason := protocol.EgressWithhold(r.Context())
 			g.recordAudit(r.Context(), a2aAuditEntry{
 				principal: principal, target: target, traceID: traceID,
-				decision: decision.Kind, outcome: broker.OutcomeInjectionWithheld,
-				reason: "prompt_injection", ms: ms, signals: signals,
+				decision: decision.Kind, outcome: outcome,
+				reason: reason, ms: ms, signals: signals,
 			})
 			writeRPCError(
 				w, http.StatusForbidden, reqID, -32000,
-				"response withheld: prompt injection detected", map[string]any{"traceId": traceID},
+				"response withheld by egress", map[string]any{"traceId": traceID, "reason": reason},
 			)
 			return
 		}
@@ -221,6 +224,7 @@ func (g *Gateway) forwardJSONResponse(
 			Result:       outcome,
 			DownstreamMS: ms,
 			Injection:    signals,
+			DLPFindings:  protocol.DLPFindings(r.Context()),
 		},
 	)
 	g.countTask(r.Context(), target, outcome)
@@ -262,8 +266,7 @@ func (g *Gateway) forwardSSE(
 	reason := ""
 	switch {
 	case sf.blocked:
-		outcome = broker.OutcomeInjectionWithheld
-		reason = "prompt_injection"
+		outcome, reason = sf.outcome, sf.reason
 	case readErr != nil:
 		outcome = broker.OutcomeDownstreamError
 		reason = "stream_read_error"
@@ -287,6 +290,8 @@ type a2aStream struct {
 	order     []string
 	signals   []string
 	blocked   bool
+	outcome   string
+	reason    string
 }
 
 type a2aChannel struct {
@@ -301,9 +306,11 @@ func (s *a2aStream) emit(event, payload string) {
 	}
 }
 
-func (s *a2aStream) withhold() {
+func (s *a2aStream) withhold(outcome, reason string) {
 	s.blocked = true
-	s.emitError(-32000, "withheld by egress")
+	s.outcome, s.reason = outcome, reason
+	raw, _ := json.Marshal(RPCResponse{JSONRPC: "2.0", ID: s.requestID, Error: &RPCError{Code: -32000, Message: "withheld by egress", Data: map[string]string{"reason": reason}}})
+	s.emit("", string(raw))
 }
 
 func (s *a2aStream) emitError(code int, message string) {
@@ -410,39 +417,39 @@ func (s *a2aStream) frame(doc map[string]any) bool {
 		var err error
 		s.ts, err = s.g.Scrub.NewTextScrubber(s.ctx, s.opts)
 		if err != nil {
-			s.withhold()
+			s.withhold(broker.OutcomeDownstreamError, "stream_governance_error")
 			return true
 		}
 	}
 	gov, sig, blocked := scrubAnyWith(s.ts, doc)
 	s.signals = append(s.signals, sig...)
 	if blocked {
-		s.withhold()
+		s.withhold(protocol.EgressWithhold(s.ctx))
 		return true
 	}
 	doc, _ = gov.(map[string]any)
 	fresh := artifactParts(doc)
 	if doc == nil || len(fresh) != len(parts) {
-		s.withhold()
+		s.withhold(broker.OutcomeDownstreamError, "stream_governance_error")
 		return true
 	}
 	for i, p := range fresh {
 		ch, err := s.channel(p.channel, doc)
 		if err != nil {
-			s.withhold()
+			s.withhold(broker.OutcomeDownstreamError, "stream_governance_error")
 			return true
 		}
 		out, _, sig, blocked := ch.ss.Write(texts[i])
 		s.signals = append(s.signals, sig...)
 		if blocked {
-			s.withhold()
+			s.withhold(protocol.EgressWithhold(s.ctx))
 			return true
 		}
 		if result, _ := doc["result"].(map[string]any); isLastArtifactChunk(result) {
 			tail, _, extraSignals, blocked := ch.ss.Flush()
 			s.signals = append(s.signals, extraSignals...)
 			if blocked {
-				s.withhold()
+				s.withhold(protocol.EgressWithhold(s.ctx))
 				return true
 			}
 			out += tail
@@ -453,7 +460,7 @@ func (s *a2aStream) frame(doc map[string]any) bool {
 	}
 	raw, err := json.Marshal(doc)
 	if err != nil {
-		s.withhold()
+		s.withhold(broker.OutcomeDownstreamError, "stream_governance_error")
 		return true
 	}
 	s.emit("", string(raw))
@@ -492,7 +499,7 @@ func (s *a2aStream) flushAll() bool {
 		out, _, sig, blocked := ch.ss.Flush()
 		s.signals = append(s.signals, sig...)
 		if blocked {
-			s.withhold()
+			s.withhold(protocol.EgressWithhold(s.ctx))
 			return true
 		}
 		if out == "" {
@@ -511,7 +518,7 @@ func (s *a2aStream) flushAll() bool {
 		}
 		raw, err := json.Marshal(ch.template)
 		if err != nil {
-			s.withhold()
+			s.withhold(broker.OutcomeDownstreamError, "stream_governance_error")
 			return true
 		}
 		s.emit("", string(raw))

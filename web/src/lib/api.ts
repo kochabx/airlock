@@ -31,6 +31,7 @@ export const API = {
 	tokens: "/admin/tokens",
 	accountTokens: "/account/tokens",
 	governanceEgress: "/admin/governance/egress",
+	governanceEgressRules: "/admin/governance/egress/rules",
 	governanceLimits: "/admin/governance/limits",
 	exportTools: "/admin/exports/tools",
 	exportToolsBatch: "/admin/exports/tools/batch",

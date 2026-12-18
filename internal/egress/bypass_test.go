@@ -7,6 +7,7 @@ import (
 
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/protocol"
+	"github.com/kochabx/airlock/internal/dlp"
 )
 
 // TestControlCharactersCannotSplitSecrets: ANSI and zero-width characters
@@ -15,10 +16,10 @@ import (
 func TestControlCharactersCannotSplitSecrets(t *testing.T) {
 	raw := &broker.Result{Content: []string{
 		"key AKIA\x1b[0mIOSFODNN7EXAMPLE",
-		"gh token ghp_\u200bABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ab",
+		"gh token ghp_\u200bABCDEFGHIJKLMNOPQRSTUVWXYZ01234KGnwg",
 	}, Data: map[string]any{"note": "AKIA\u200dIOSFODNN7EXAMPL2"}}
 	out := data(process(t, Processor{}, &broker.Call{}, raw))
-	for _, leak := range []string{"IOSFODNN7EXAMPLE", "IOSFODNN7EXAMPL2", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ab"} {
+	for _, leak := range []string{"IOSFODNN7EXAMPLE", "IOSFODNN7EXAMPL2", "ABCDEFGHIJKLMNOPQRSTUVWXYZ01234KGnwg"} {
 		if strings.Contains(out, leak) {
 			t.Errorf("leaked %q in %s", leak, out)
 		}
@@ -64,7 +65,7 @@ func TestQuotedPasswordsAndIPv6(t *testing.T) {
 }
 
 func TestYAMLNonStringKeys(t *testing.T) {
-	s := &scrubber{level: levelStandard}
+	s := &scrubber{engine: dlp.DefaultEngine(), ctx: t.Context()}
 	out := s.value(map[any]any{1: "x", "password": "hunter2"})
 	if m := out.(map[string]any); m["password"] != redactedSecret || m["1"] != "x" {
 		t.Fatalf("map[any]any not scrubbed: %v", out)
@@ -113,7 +114,7 @@ func TestBase64URLAndHexBudget(t *testing.T) {
 }
 
 func TestSpoofedRedactedBypass(t *testing.T) {
-	s := &scrubber{level: levelMaximum}
+	s := &scrubber{engine: dlp.DefaultEngine(), ctx: t.Context(), opts: dlp.Options{Profile: "maximum"}}
 	spoofed := "[redacted:x] AKIAIOSFODNN7EXAMPLE \x1b[31m]"
 	out := s.value(map[string]any{"password": spoofed}).(map[string]any)
 	if out["password"] != redactedSecret {
@@ -123,14 +124,37 @@ func TestSpoofedRedactedBypass(t *testing.T) {
 		t.Fatal("expected redaction count > 0")
 	}
 	// Legitimate placeholder must still pass without double-redaction, while sanitizing control chars.
-	clean := &scrubber{level: levelMaximum}
+	clean := &scrubber{engine: dlp.DefaultEngine(), ctx: t.Context(), opts: dlp.Options{Profile: "maximum"}}
 	legit := clean.value(map[string]any{"token": redactedToken}).(map[string]any)
 	if legit["token"] != redactedToken || clean.count != 0 {
 		t.Fatalf("unexpected handling of legitimate placeholder: %+v count=%d", legit, clean.count)
 	}
 	// Embedded [redacted: in high-entropy assignment must not bypass redaction.
-	assignOut := s.text("api_secret=[redacted:x]a9B2cD4eF6gH8iJ0kL2mN4oP6qR8sT0uV2wX4yZ6")
+	assignOut := s.document("api_secret=[redacted:x]a9B2cD4eF6gH8iJ0kL2mN4oP6qR8sT0uV2wX4yZ6")
 	if strings.Contains(assignOut, "a9B2cD4eF6") {
 		t.Fatalf("embedded [redacted: bypassed assignment redaction: %q", assignOut)
+	}
+}
+
+func TestStreamNormalizesBeforeCuttingPEM(t *testing.T) {
+	pem := "-----BE\u200bGIN PRIVATE KEY-----\n" +
+		strings.Repeat("private-body-canary\n", 160) +
+		"-----END PRIVATE KEY-----\n"
+	stream, err := (Processor{}).NewStreamScrubber(t.Context(), protocol.TextScrubOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	for i := 0; i < len(pem); i += 103 {
+		part, _, _, blocked := stream.Write(pem[i:min(i+103, len(pem))])
+		if blocked {
+			t.Fatal("unexpected withholding")
+		}
+		output.WriteString(part)
+	}
+	part, _, _, blocked := stream.Flush()
+	output.WriteString(part)
+	if blocked || strings.Contains(output.String(), "private-body-canary") {
+		t.Fatalf("unsafe stream result")
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/dlp"
 )
 
 func TestStandardKeepsTroubleshootingContext(t *testing.T) {
@@ -66,46 +67,17 @@ func TestOpsTokensAndCookies(t *testing.T) {
 }
 
 func TestCustomRulesAndAllowKeys(t *testing.T) {
-	tuning, err := NewTuning([]CustomRule{{Name: "acme", Pattern: `\bACME-[0-9A-F]{16}\b`}, {Name: "ticket", Pattern: `\bTCK-[0-9]{6}\b`, Profile: "strict"}}, []string{"build_id"})
+	engine, err := dlp.Compile(dlp.Config{
+		CustomRules: []dlp.CustomRule{{ID: "acme", InfoType: "CREDENTIAL_TOKEN", Pattern: `ACME-[0-9A-F]{16}`, Confidence: .95}},
+		Allowlist:   dlp.Allowlist{Keys: []string{"nonce"}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := Processor{Tuning: tuning}
-	text := "token ACME-0123456789ABCDEF ticket TCK-123456 build_id=Zk9pQ2xLmN8vB4tR7yW1cX5dE3"
-	out := data(process(t, p, &broker.Call{}, &broker.Result{Content: []string{text}}))
-	if strings.Contains(out, "ACME-0123456789ABCDEF") || !strings.Contains(out, "TCK-123456") || !strings.Contains(out, "Zk9pQ2xLmN8vB4tR7yW1cX5dE3") {
-		t.Fatalf("custom rule or allow key wrong: %s", out)
-	}
-	strict := &broker.Call{Decision: broker.Decision{Obligations: broker.Obligations{RedactProfile: "strict"}}}
-	if out := data(process(t, p, strict, &broker.Result{Content: []string{text}})); strings.Contains(out, "TCK-123456") {
-		t.Fatalf("strict custom rule not applied: %s", out)
-	}
-	for _, bad := range []CustomRule{{Name: "x", Pattern: "("}, {Name: "y", Pattern: ".*"}, {Name: "z", Pattern: "a", Profile: "bogus"}} {
-		if _, err := NewTuning([]CustomRule{bad}, nil); err == nil {
-			t.Errorf("accepted %+v", bad)
-		}
-	}
-}
-
-func TestCustomRulePartialMasking(t *testing.T) {
-	tuning, err := NewTuning([]CustomRule{
-		{Name: "card", Pattern: `(\b[0-9]{4})[0-9]{4}([0-9]{4}\b)`, Replace: "$1****$2"},
-		{Name: "phone", Pattern: `(\b1[0-9]{2})[0-9]{4}([0-9]{4}\b)`, Replace: "$1****$2"},
-		{Name: "corp", Pattern: `(CORP-)[0-9]{4}`, Replace: "$1****"},
-		{Name: "email", Pattern: `([a-zA-Z0-9._%+-]{2})[a-zA-Z0-9._%+-]*(@[a-zA-Z0-9.-]+)`, Replace: "$1****$2"},
-		{Name: "full", Pattern: `SECRET-[0-9]{4}`},
-	}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := Processor{Tuning: tuning}
-	out := data(process(t, p, &broker.Call{}, &broker.Result{
-		Content: []string{"card=112399992345 phone=13812345678 corp=CORP-1234 email=alice@example.com full=SECRET-9999"},
-	}))
-	for _, want := range []string{"card=1123****2345", "phone=138****5678", "corp=CORP-****", "email=al****@example.com", "full=[redacted:secret]"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("expected %q in output, got %q", want, out)
-		}
+	p := Processor{Engine: engine}
+	out := data(process(t, p, &broker.Call{}, &broker.Result{Content: []string{"ACME-0123456789ABCDEF nonce=Zk9pQ2xLmN8vB4tR7yW1cX5dE3"}}))
+	if strings.Contains(out, "ACME-0123456789ABCDEF") || !strings.Contains(out, "Zk9pQ2xLmN8vB4tR7yW1cX5dE3") {
+		t.Fatalf("unexpected output: %s", out)
 	}
 }
 

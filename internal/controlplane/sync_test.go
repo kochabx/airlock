@@ -10,7 +10,7 @@ func TestCheckSync(t *testing.T) {
 	reloadable := base
 	reloadable.Tools = []Tool{{Name: "x"}}
 	reloadable.Limits.Global = 10
-	reloadable.Egress.AllowKeys = []string{"id"}
+	reloadable.Egress.Allowlist.Keys = []string{"id"}
 	reloadable.AssetsFile = "assets.yaml"
 	if err := CheckSync(base, reloadable); err != nil {
 		t.Fatalf("reloadable change refused: %v", err)

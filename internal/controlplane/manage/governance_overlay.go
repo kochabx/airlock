@@ -54,6 +54,7 @@ func (o *GovernanceOverlay) Apply(ctx context.Context, cfg controlplane.Config, 
 		if err := json.Unmarshal(s.Value, &eg); err != nil {
 			return cfg, "", fmt.Errorf("decode egress setting: %w", err)
 		}
+		eg.AppliedVersion = s.Version
 		out.Egress = eg
 	} else if !errors.Is(err, brokercp.ErrGovernanceNotFound) {
 		return cfg, "", fmt.Errorf("read egress setting: %w", err)

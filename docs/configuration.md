@@ -195,8 +195,49 @@ storage:
 ## 出口
 
 - 返回给模型的信封只有 `kind`、`tool`、`traceId`、`data`；脱敏计数、截断和注入标记只在发生时出现。结果按行数和字节限制首尾截断。
-- 脱敏 `standard` 档（默认）只拦截凭据、密钥、私钥、Token、DSN 密码和个人敏感信息（手机号、身份证、银行卡），保留集群内域名、内网 IP、`trace_id` 等排障信息；`strict` 档再隐藏主机名、IP 和邮箱，可配合会话假名化。`egress.customRules` 补充企业 Token 正则，`egress.allowKeys` 补充不做高熵检测的字段名。
+- 默认 `standard` 处理凭据、私钥、校验通过的身份证与银行卡，以及带有手机号语境的号码。它保留集群域名、IP、邮箱和 `trace_id` 等排障信息。`strict` 与 `maximum` 使用更低的置信度门槛，并对主机名、IP、邮箱进行会话假名化。
 - 提示词注入启发式检测（指令覆盖、角色伪装、诱导调用工具、索取凭据及其 base64 形式）：命中时信封带 `injectionSuspected: true`，信号名只记入审计；策略义务 `blockPromptInjection: true` 时直接扣留结果。
+
+### 出站脱敏配置
+
+```yaml
+egress:
+  defaultProfile: standard
+  pseudonymTtlSeconds: 3600
+  maxDecodeDepth: 1
+  entropy:
+    minLength: 20
+    minEffectiveBits: 64
+    hexThreshold: 3.0
+    base64Threshold: 4.5
+  disabledRules: []
+  allowlist:
+    keys: [build_id, artifact_id]
+    paths: ['$.metadata.uid', '$.items[*].metadata.uid']
+    patterns: ['^CORP-DOC-[0-9]{6}$']
+    stopwords: [example, placeholder]
+  customRules:
+    - id: corp.token
+      infoType: CREDENTIAL_TOKEN
+      pattern: '\bCORP-[0-9A-F]{16}\b'
+      keywords: ['CORP-']
+      confidence: 0.95
+  profiles:
+    standard:
+      minConfidence: 0.75
+      actions:
+        corp.token: {kind: audit}
+        CN_MOBILE: {kind: mask, keepHead: 3, keepTail: 4}
+      pathActions:
+        '$.metadata.annotations.internal-note': {kind: redact, tag: secret}
+```
+
+- 内置 Profile 上的动作配置覆盖对应默认动作。新增 Profile 由其 `actions` 定义。策略可以通过 `redactProfile` 选择 Profile，否则使用 `egress.defaultProfile`。
+- `actions` 先按规则 ID 匹配，再按 `infoType` 匹配，最后使用 `"*"`。动作包括 `redact`、`mask`、`pseudonymize`、`hash`、`withhold` 和 `audit`。命中 `audit` 时保留文本并记录安全摘要。命中 `withhold` 时扣留整个响应。`pathActions` 可按 JSONPath 前缀或通配符对结构化字段强制执行动作。
+- `allowlist.keys` 按规范化标识符匹配。`paths` 支持 JSONPath 前缀和 `*` 通配符。`patterns` 使用 Go RE2，可用 `^…$` 限定整个值。自定义规则也可配置自己的 `allowlist`。`keywords` 为预过滤提示，设置时，所有可能的正则命中都应包含至少一个提示词。
+- `maxDecodeDepth` 支持 1 或 2。流式脱敏至少保留 1 KiB 前瞻，单段无法安全切分且达到 16 KiB 时扣留该流。
+- 管理台的「检测规则」读取当前运行时的规则库，显示内置和自定义规则的来源以及 `disabledRules` 决定的启用状态。规则启用后，命中仍由所选 Profile 的置信度与动作配置决定。在列表切换规则会更新配置草稿中的 `disabledRules`。保存脱敏配置后，列表仍显示当前运行时状态，列表随同步事件更新，无需定时请求。页面显示已保存版本、本副本生效版本和同步错误。编辑器保存时提交读取的配置版本，版本过期返回 409 并保留草稿。`GET /admin/governance/egress` 返回 `{config, version}`，`PUT` 提交相同结构，其中 `version` 是读取草稿基线时的版本。
+- 管理员可在出站脱敏面板编辑 JSON 草稿并预览。预览接口 `POST /admin/governance/egress/preview` 接受 `text`、可选的 `profile` 和完整的可选 `draft`，返回 `scrubbed`、`changed` 和 `report`。命中范围使用 UTF-8 字节偏移。复杂结构用源标量范围或路径定位。规则计数进入审计日志，OTel 指标 `airlock.dlp.findings` 按规则、信息类型和动作计数。
 
 ## 审计与可观测
 
@@ -282,7 +323,7 @@ Upstream 插件、Pack 和进程外 gRPC Hook 的安装、签名与 CLI 见 [plu
 - `policy`：`airlock policy test [dir...]`（或 `make policy-test`）运行内置和自定义 Rego 测试，`shadow`（`--candidate`、`--input`）对比候选策略，Bundle 签名与发布见 `airlock policy build --help`、`airlock policy serve --help` 与 `mldsa-keygen`。
 - `audit`：`audit query` 按 `--trace`、`--tool`、`--subject`、`--outcome`、`--plan`、`--since` / `--until` 筛选，普通和 Hash 链格式都能读（只读不校验链）；校验用 `audit verify`，取证密钥生成与离线解密用 `audit keygen` 与 `audit decrypt <forensics.jsonl> [trace-id] --private-key`。
 - `account`（`setup-token` / `reset-password` / `reset-totp`）与 `iam`（`sign` / `keygen`）：见[TOTP](#totp)与[初始化与 IAM 变更签名](#初始化与-iam-变更签名)。
-- **配置同步**：`kill -HUP`、配置文件变化（每 10 秒检查一次）或 `POST /admin/sync` 均触发后台同步。可热加载：工具/资源/提示词与 `rules`、下游 `upstreams`、策略内容、工具审核结果、资产清单（`assetsFile`）、出口脱敏调优（`egress.customRules`/`allowKeys`）、粗粒度 `limits` 与 `agent.calls.composites`。新运行时和策略准备完成后，网关原子切换快照。失败时保留旧快照，并按 2、5、15、30 秒的间隔重试。已有运行器工作负载如在同步中被替换，会尝试恢复旧工作负载。旧连接在成功切换后按宽限期关闭。
+- **配置同步**：`kill -HUP`、配置文件变化（每 10 秒检查一次）或 `POST /admin/sync` 均触发后台同步。可热加载：工具/资源/提示词与 `rules`、下游 `upstreams`、策略内容、工具审核结果、资产清单（`assetsFile`）、出站脱敏配置（`egress`）、粗粒度 `limits` 与 `agent.calls.composites`。新运行时和策略准备完成后，网关原子切换快照。失败时保留旧快照，并按 2、5、15、30 秒的间隔重试。已有运行器工作负载如在同步中被替换，会尝试恢复旧工作负载。旧连接在成功切换后按宽限期关闭。
 - **需要重启的设置**：`listen`、`adminListen`、`trustedProxies`、`stdio`、`environment`、`logFile`、`tls`、`console`、`oidc`、`authorizationServer`、`secrets`、`storage`、`audit`、`approval`、`policy`（来源与密钥）、`plugins`、`telemetry`、`metrics` 及 `agent` 中除 `calls.composites` 以外的设置。修改它们的重载会被拒绝并在错误中列出字段名。
 
 ## 部署

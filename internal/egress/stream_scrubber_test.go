@@ -5,7 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/protocol"
+	"github.com/kochabx/airlock/internal/dlp"
 )
 
 func TestStreamScrubberSplitsSecretAcrossFrames(t *testing.T) {
@@ -19,9 +21,9 @@ func TestStreamScrubberSplitsSecretAcrossFrames(t *testing.T) {
 	// Secret split across 4 small delta chunks with padding after it so the
 	// sliding window flushes cleanly.
 	chunks := []string{
-		"Here is the token: ghp_12345678",
-		"90abcdefghij",
-		"klmnopqrstuvwxyz12 ",
+		"Here is the token: ghp_ABCDEFGH",
+		"IJKLMNOPQRST",
+		"UVWXYZ01234KGnwg ",
 		strings.Repeat("word ", 70),
 	}
 	var out strings.Builder
@@ -42,7 +44,7 @@ func TestStreamScrubberSplitsSecretAcrossFrames(t *testing.T) {
 	totalRedacted += red
 
 	got := out.String()
-	if strings.Contains(got, "ghp_1234567890abcdefghijklmnopqrstuvwxyz12") {
+	if strings.Contains(got, "ghp_"+"ABCDEFGHIJKLMNOPQRSTUVWXYZ01234KGnwg") {
 		t.Fatalf("secret leaked across stream frames: %q", got)
 	}
 	if totalRedacted == 0 {
@@ -129,5 +131,32 @@ func TestScrubTextPseudonymizeAndInjectionBlock(t *testing.T) {
 	}
 	if !inj.Blocked || len(inj.Injection) == 0 {
 		t.Fatalf("expected prompt injection blocked, got %+v", inj)
+	}
+}
+
+func TestDLPWithholdReasons(t *testing.T) {
+	engine, err := dlp.Compile(dlp.Config{Profiles: map[string]dlp.Profile{
+		"standard": {MinConfidence: .75, Actions: map[string]dlp.Action{"CREDENTIAL_SECRET": {Kind: dlp.ActionWithhold}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Processor{Engine: engine}
+	ctx := protocol.WithDLPFindings(t.Context())
+	result, err := p.ScrubText(ctx, protocol.TextScrubOptions{}, "password=fixture")
+	if err != nil || !result.Blocked {
+		t.Fatalf("expected a policy block: %v %v", result, err)
+	}
+	if outcome, reason := protocol.EgressWithhold(ctx); outcome != broker.OutcomeDLPWithheld || reason != protocol.DLPPolicyWithheld {
+		t.Fatalf("policy block classified as %q, %q", outcome, reason)
+	}
+	ctx = protocol.WithDLPFindings(t.Context())
+	stream, err := p.NewStreamScrubber(ctx, protocol.TextScrubOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, blocked := stream.Write(strings.Repeat("x", dlp.MaxStreamHold))
+	if outcome, reason := protocol.EgressWithhold(ctx); !blocked || outcome != broker.OutcomeDLPWithheld || reason != protocol.DLPStreamLimit {
+		t.Fatalf("stream limit classified as blocked=%t, %q, %q", blocked, outcome, reason)
 	}
 }

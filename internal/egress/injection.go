@@ -101,7 +101,7 @@ func detectInjection(text string) []string {
 func scanInjection(text string) []string {
 	found := map[string]bool{}
 	scan := func(s string, signal func(string) string) {
-		lower := foldLower(s)
+		lower := strings.ToLower(strings.NewReplacer("ſ", "s", "K", "k").Replace(s))
 		for _, rule := range injectionRules {
 			if found[signal(rule.signal)] || !containsAny(lower, rule.hints) {
 				continue
@@ -207,3 +207,80 @@ func mostlyPrintable(b []byte) bool {
 // sync and `airlock check` use it on downstream tool descriptors, which a
 // compromised server can use to plant instructions (tool poisoning).
 func DetectInjection(text string) []string { return detectInjection(text) }
+
+// Stage 4: remove characters that hide or restyle text: zero-width and
+// bidirectional controls, ANSI escape sequences and other C0 controls.
+var (
+	ansi = regexp.MustCompile(
+		`\x1b(?:\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[\x40-\x5a\x5c-\x5f])`,
+	)
+	invisible = strings.NewReplacer(
+		"\u200b",
+		"",
+		"\u200c",
+		"",
+		"\u200d",
+		"",
+		"\u200e",
+		"",
+		"\u200f",
+		"",
+		"\u2060",
+		"",
+		"\u2061",
+		"",
+		"\u2062",
+		"",
+		"\u2063",
+		"",
+		"\u2064",
+		"",
+		"\ufeff",
+		"",
+		"\u202a",
+		"",
+		"\u202b",
+		"",
+		"\u202c",
+		"",
+		"\u202d",
+		"",
+		"\u202e",
+		"",
+		"\u2066",
+		"",
+		"\u2067",
+		"",
+		"\u2068",
+		"",
+		"\u2069",
+		"",
+	)
+)
+
+func sanitize(value string) string {
+	if printableASCII(value) {
+		// Nothing to strip: no escape sequence, control or invisible
+		// character can hide in printable ASCII.
+		return value
+	}
+	value = ansi.ReplaceAllString(value, "")
+	value = invisible.Replace(value)
+	return strings.Map(func(r rune) rune {
+		if r == utf8.RuneError || (r < 0x20 && r != '\n' && r != '\t') || r == 0x7f || (r >= 0x80 && r < 0xa0) {
+			return -1
+		}
+		return r
+	}, value)
+}
+
+// printableASCII reports whether value holds only printable ASCII, tabs
+// and line breaks.
+func printableASCII(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if c := value[i]; (c < 0x20 && c != '\n' && c != '\t') || c >= 0x7f {
+			return false
+		}
+	}
+	return true
+}

@@ -90,7 +90,7 @@ func TestOtherStringsNotExpanded(t *testing.T) {
 	t.Setenv("HOME", "EXPANDED")
 	tools := strings.Replace(exportsFile, "description: Query.", "description: 'Costs ${foo} or $HOME, see $1'", 1)
 	tools = strings.Replace(tools, "datasourceUid: {type: string, minLength: 1}", "datasourceUid: {type: string, pattern: '^${foo}$'}", 1)
-	main := mainFile + "egress:\n  customRules: [{name: x, pattern: '(tok)_${foo}_$1'}]\n"
+	main := mainFile + "egress:\n  customRules: [{id: x, infoType: CREDENTIAL_TOKEN, confidence: 0.95, pattern: '(tok)_${foo}_$1'}]\n"
 	dir := writeFiles(t, map[string]string{"airlock.yaml": main, "upstreams.yaml": upstreamsFile, "exports.yaml": tools})
 	cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
 	if err != nil {

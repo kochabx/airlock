@@ -12,7 +12,7 @@ import (
 func TestProcessGenericDataIsCopied(t *testing.T) {
 	data := map[string]any{
 		"password": "hunter2-hunter2",
-		"items":    []any{map[string]any{"name": "DB_PASSWORD", "value": "s3cr3t"}, "\x1b[31mred\u200b"},
+		"env":      []any{map[string]any{"name": "DB_PASSWORD", "value": "s3cr3t"}, "\x1b[31mred\u200b"},
 		"n":        float64(3),
 	}
 	out := data2(t, data)
@@ -24,7 +24,7 @@ func TestProcessGenericDataIsCopied(t *testing.T) {
 	if data["password"] != "hunter2-hunter2" {
 		t.Fatal("caller's data was rewritten")
 	}
-	if item := data["items"].([]any)[0].(map[string]any); item["value"] != "s3cr3t" {
+	if item := data["env"].([]any)[0].(map[string]any); item["value"] != "s3cr3t" {
 		t.Fatal("caller's nested data was rewritten")
 	}
 }
@@ -43,7 +43,7 @@ func BenchmarkProcessGenericData(b *testing.B) {
 	for i := range items {
 		items[i] = map[string]any{"name": "pod", "status": "Running", "note": "plain ascii text here"}
 	}
-	data := map[string]any{"items": items}
+	data := map[string]any{"env": items}
 	for b.Loop() {
 		if _, err := (Processor{}).Process(b.Context(), &broker.Call{}, &broker.Result{Data: data}); err != nil {
 			b.Fatal(err)

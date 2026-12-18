@@ -17,6 +17,7 @@ const (
 	OutcomeSchemaPaused       = "schema_paused"
 	OutcomeCircuitOpen        = "circuit_open"
 	OutcomeInjectionWithheld  = "injection_withheld"
+	OutcomeDLPWithheld        = "dlp_withheld"
 	OutcomeHookRejected       = "hook_rejected"
 	OutcomeAuditFailed        = "audit_failed"
 	OutcomeReviewIntent       = "review_intent"

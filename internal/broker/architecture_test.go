@@ -66,6 +66,10 @@ func violation(pkg, path string) string {
 	}
 	external := !internal && strings.Contains(strings.Split(path, "/")[0], ".")
 	switch {
+	case pkg == "internal/dlp" && internal:
+		return "dlp is a leaf and cannot depend on gateway packages"
+	case target == "dlp" && (pkg == "internal/controlplane" || pkg == "internal/broker/controlplane" || pkg == "internal/egress"):
+		return ""
 	case under(path, "github.com/redis/go-redis/v9") && !under(pkg, "internal/storage"):
 		return "Redis clients belong in internal/storage"
 	case pkg == "internal/broker":

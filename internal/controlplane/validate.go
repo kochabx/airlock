@@ -25,11 +25,22 @@ func checkConfig(cfg *Config) error {
 	for _, step := range []func(*Config) error{
 		checkAudit, checkPlugins, checkRuntime, checkDefaultTLS, checkUpstreams, checkRules, checkAccounts,
 		checkListeners, checkStdio, checkRoles, checkOIDC, checkAgent, checkApproval, checkSecrets, checkStorage, checkAuthorizationServer,
-		checkA2A, checkLLM,
+		checkA2A, checkLLM, checkEgress,
 	} {
 		if err := step(cfg); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func checkEgress(cfg *Config) error {
+	engine, err := cfg.Egress.Compile()
+	if err != nil {
+		return err
+	}
+	if cfg.LLM != nil && !engine.HasProfile(cfg.LLM.DefaultRedactProfile) {
+		return fmt.Errorf("unknown LLM egress profile")
 	}
 	return nil
 }

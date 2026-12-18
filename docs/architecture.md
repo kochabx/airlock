@@ -52,7 +52,8 @@ airlock 是通用的 MCP 安全网关。它位于 AI Agent 与各类下游工具
 | canonicalizer | `mvdan.cc/sh` Shell 语法树、TiDB parser（MySQL 8.0）、K8s Manifest/Patch 逃逸信号、Prometheus PromQL 解析与 LogQL 选择器、Redis 命令分类、YAML 资产库 |
 | policy | 平台红线、环境资产、租户 RBAC、自定义与插件四层；签名 Bundle、热切换、Shadow 对比、Rego 测试 |
 | approval | 审批工作流：Gate、会签、审批角色、紧急破窗（`Desk`）、JIT（`GrantDesk`）、TOTP；通知；Reconciler 对账 |
-| egress | 五阶段出口管道；会话盐；流式重叠窗口 |
+| dlp | 独立的出站内容检测、策略决策、变换与流式引擎。无网关依赖 |
+| egress | 将 DLP 接入网关输出与进度，处理会话盐、注入检测与预算 |
 | connector | MCP Streamable HTTP（含资源、提示词与进度转发）；OpenAPI；指纹漂移；超时、重试、并发和四维配额 |
 | runner | 独立容器执行面，通过 Docker 或 Kubernetes 协调上游工作负载，并将 stdio MCP 桥接为 Streamable HTTP |
 | secrets | 即时凭据：环境变量、凭据助手（KMS / STS / TokenRequest）、Vault KV 与动态租约 |
@@ -95,7 +96,7 @@ YAML 配置、返回给 Agent 的结果信封、OPA `input`（含全部 `facts`�
 3. **租户 RBAC**（`tenant.rego`）：默认拒绝的工具白名单、主体环境隔离（`allowedEnvs`）以及作用域隔离（`allowedScopes`）。
 4. **自定义与插件**：`package airlock.custom.<name>` 模块，以及插件 Rego。自定义策略可用模板授权 Shell 命令：按角色、环境、资产通配符、程序、子命令、参数模式和允许的 flag 匹配；只接受单条简单命令（不允许链式、管道、重定向、子 Shell、通配符或环境变量覆盖）。
 
-合并规则：取最严格的决策；输出上限取最小，会签人数取最大，脱敏级别取最严格，冲突的强制参数直接拒绝；未知的 Obligation 字段视为策略错误并拒绝。策略可来自目录或签名 Bundle（必须验签），失败时保留旧策略。Shadow 策略只记录差异，不影响结果。环境以资产库为准，不采信模型传入的 `env`。
+合并规则：取最严格的决策；输出上限取最小，会签人数取最大，策略层对脱敏 Profile 必须一致，指定不同 Profile 时拒绝请求，冲突的强制参数直接拒绝；未知的 Obligation 字段视为策略错误并拒绝。策略可来自目录或签名 Bundle（必须验签），失败时保留旧策略。Shadow 策略只记录差异，不影响结果。环境以资产库为准，不采信模型传入的 `env`。
 
 ## 两阶段审批
 

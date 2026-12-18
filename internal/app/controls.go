@@ -35,25 +35,17 @@ func (gw *Gateway) newControls(cfg controlplane.Config) (*callControls, error) {
 	if err != nil {
 		return nil, err
 	}
-	var custom []egress.CustomRule
-	for _, r := range cfg.Egress.CustomRules {
-		custom = append(custom, egress.CustomRule{
-			Name:    r.Name,
-			Pattern: r.Pattern,
-			Profile: r.Profile,
-			Replace: r.Replace,
-		})
-	}
-	tuning, err := egress.NewTuning(custom, cfg.Egress.AllowKeys)
+	engine, err := cfg.Egress.Compile()
 	if err != nil {
 		return nil, err
 	}
 	processor := egress.Processor{
-		Observe: observeResponses(cfg),
-		Limits:  gw.limits,
-		Hooks:   gw.postCall,
-		Salts:   gw.Salts,
-		Tuning:  tuning,
+		Observe:      observeResponses(cfg),
+		Limits:       gw.limits,
+		Hooks:        gw.postCall,
+		Salts:        gw.Salts,
+		Engine:       engine,
+		PseudonymTTL: cfg.Egress.PseudonymTTL(),
 	}
 	repeatLimit := cfg.Limits.RepeatFailureLimit
 	agentLoop := broker.Middleware(func(next broker.Handler) broker.Handler { return next })

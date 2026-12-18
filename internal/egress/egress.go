@@ -4,14 +4,15 @@
 package egress
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"errors"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -21,6 +22,8 @@ import (
 
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/protocol"
+	"github.com/kochabx/airlock/internal/dlp"
+	"log/slog"
 )
 
 const (
@@ -56,12 +59,12 @@ type Limits struct {
 var responseBytes, _ = otel.Meter("airlock/egress").Int64Histogram("airlock.egress.response.bytes")
 
 type Processor struct {
-	Observe bool
-	Limits  func(ctx context.Context, kind, name string) Limits
-	Hooks   []PostCallHook
-	Salts   broker.SaltStore
-	// Tuning adds operator rules and allowKeys (nil: built-ins only).
-	Tuning *Tuning
+	Observe      bool
+	Limits       func(ctx context.Context, kind, name string) Limits
+	Hooks        []PostCallHook
+	Salts        broker.SaltStore
+	Engine       *dlp.Engine
+	PseudonymTTL time.Duration
 }
 
 var _ broker.EgressProcessor = Processor{}
@@ -75,12 +78,12 @@ func tighter(configured, obligation int) int {
 
 func (p Processor) scrubber(ctx context.Context, call *broker.Call, limits Limits) (*scrubber, error) {
 	o := call.Decision.Obligations
-	level, ok := profileLevels[o.RedactProfile]
-	if !ok {
+	engine := p.engine()
+	if !engine.HasProfile(o.RedactProfile) {
 		return nil, broker.Deny(broker.OutcomeRejected, "redact_profile_unknown", "response withheld by egress policy")
 	}
-	s := &scrubber{level: level, fields: limits.Fields, tuning: p.Tuning}
-	if o.Pseudonymize {
+	s := &scrubber{engine: engine, opts: dlp.Options{Profile: o.RedactProfile, Fields: limits.Fields, Normalize: sanitize}, ctx: ctx, observe: p.Observe, call: call}
+	if o.Pseudonymize || p.Salts != nil && engine.NeedsPseudonyms(s.opts) {
 		if p.Salts == nil {
 			return nil, broker.Deny(
 				broker.OutcomeRejected,
@@ -92,7 +95,15 @@ func (p Processor) scrubber(ctx context.Context, call *broker.Call, limits Limit
 		if session == "" {
 			session = call.Principal.Subject + "/" + call.Principal.Agent
 		}
-		salt, err := p.Salts.Salt(ctx, session)
+		var salt []byte
+		var err error
+		if store, ok := p.Salts.(interface {
+			SaltWithTTL(context.Context, string, time.Duration) ([]byte, error)
+		}); ok && p.PseudonymTTL > 0 {
+			salt, err = store.SaltWithTTL(ctx, session, p.PseudonymTTL)
+		} else {
+			salt, err = p.Salts.Salt(ctx, session)
+		}
 		if err != nil {
 			return nil, broker.Deny(
 				broker.OutcomeRejected,
@@ -100,7 +111,7 @@ func (p Processor) scrubber(ctx context.Context, call *broker.Call, limits Limit
 				"response withheld by egress policy",
 			)
 		}
-		s.pseudonyms = &pseudonymizer{salt: salt, count: &s.count}
+		s.opts.Pseudonymize = dlp.NewPseudonymizer(salt)
 	}
 	return s, nil
 }
@@ -129,18 +140,13 @@ func (p Processor) ScrubProgress(ctx context.Context, call *broker.Call, message
 	if err != nil {
 		return "", false
 	}
-	if len(message) > 4*maxProgressMessage {
-		// Cut before scrubbing at a word boundary and drop the cut word: a
-		// secret split mid-token may no longer match its redaction pattern.
-		cut := strings.LastIndexFunc(message[:4*maxProgressMessage], unicode.IsSpace)
-		if cut <= 0 {
-			return "", false
-		}
-		message = message[:cut]
+	s.call = nil
+	if len(message) > 16*maxProgressMessage || len(message) > 4*maxProgressMessage && !strings.ContainsAny(message, " \n\t") {
+		return "", false
 	}
 	// One line: progress is a status, not a log stream.
 	out, _ := budget(strings.Join(strings.Fields(sanitize(s.document(sanitize(message)))), " "), maxProgressMessage, 1)
-	if len(detectInjection(out)) > 0 {
+	if s.withheld || len(detectInjection(out)) > 0 {
 		return "", false
 	}
 	return out, true
@@ -203,6 +209,9 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 	var jsonBudget *broker.InlineBudget
 	if structured {
 		value = s.value(sanitizeJSONKeys(value))
+		if s.withheld {
+			return nil, dlpWithheld()
+		}
 		data, err = jsonMarshal(value)
 		if err != nil {
 			return nil, broker.Reject(broker.OutcomeDownstreamError, "tool response could not be encoded for redaction")
@@ -224,6 +233,9 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 		maxBytes := tighter(inlineBytes, o.MaxOutputBytes)
 		maxLines := tighter(inlineLines, o.MaxOutputLines)
 		data, signals, truncated = s.scrubTextResult(raw.Content, maxBytes, maxLines)
+	}
+	if s.withheld {
+		return nil, dlpWithheld()
 	}
 	if len(signals) > 0 {
 		call.Injection = signals
@@ -315,11 +327,13 @@ func (s *scrubber) scrubTextResult(content []string, maxBytes, maxLines int) (st
 	parts := make([]string, 0, len(content))
 	sampled := false
 	for _, text := range content {
-		text, cut := headTail(text, window)
+		if len(text) > 64*window {
+			s.withheld = true
+			return "", nil, false
+		}
+		text, cut := headTail(s.document(sanitize(text)), window)
 		sampled = sampled || cut
-		// Strip control characters before redacting each part as a whole,
-		// so split escape sequences and multiline credentials are detected.
-		parts = append(parts, s.document(sanitize(text)))
+		parts = append(parts, text)
 	}
 
 	data := sanitize(strings.Join(parts, "\n"))
@@ -381,6 +395,8 @@ func sanitizeJSONKeys(value any) any {
 			out[sanitize(key)] = sanitizeJSONKeys(v[key])
 		}
 		return out
+	case string:
+		return sanitize(v)
 	case []any:
 		for i, item := range v {
 			v[i] = sanitizeJSONKeys(item)
@@ -395,82 +411,69 @@ func afterRune(s string, i int) int {
 	return i + width
 }
 
-// pemEnd returns the offset just past the END line of the PEM block that
-// starts at begin, or len(text)+1 when the block has not ended yet.
-func pemEnd(text string, begin int) int {
-	end := strings.Index(text[begin:], "-----END ")
-	if end < 0 {
-		return len(text) + 1
+func (p Processor) engine() *dlp.Engine {
+	if p.Engine != nil {
+		return p.Engine
 	}
-	end += begin + len("-----END ")
-	closing := strings.Index(text[end:], "-----")
-	if closing < 0 {
-		return len(text) + 1
-	}
-	return end + closing + len("-----")
+	return dlp.DefaultEngine()
 }
 
-// Middleware applies egress processing to every result.
-func Middleware(egress broker.EgressProcessor) broker.Middleware {
-	return func(next broker.Handler) broker.Handler {
-		return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
-			// Progress messages are downstream output too: they reach the
-			// caller only through the same redaction, and not at all when
-			// the processor cannot scrub them.
-			if sink := protocol.ProgressSink(ctx); sink != nil {
-				scrub, ok := egress.(progressScrubber)
-				ctx = protocol.WithProgress(ctx, func(p protocol.Progress) {
-					if !ok {
-						return // fail closed: unscrubbable progress is dropped
-					}
-					message, keep := scrub.ScrubProgress(ctx, call, p.Message)
-					if !keep {
-						return
-					}
-					p.Message = message
-					sink(p)
-				})
-			}
-			result, err := next(ctx, call)
-			if err != nil {
-				return nil, withToolError(ctx, egress, call, err)
-			}
-			if result == nil {
-				return nil, nil
-			}
-			return egress.Process(ctx, call, result)
+type scrubber struct {
+	call     *broker.Call
+	engine   *dlp.Engine
+	opts     dlp.Options
+	ctx      context.Context
+	observe  bool
+	count    int
+	withheld bool
+}
+
+var dlpFindings, _ = otel.Meter("airlock/dlp").Int64Counter("airlock.dlp.findings")
+
+func (s *scrubber) record(r dlp.Report) {
+	protocol.RecordDLPFindings(s.ctx, r.RuleCounts)
+	if r.Withheld {
+		reason := protocol.DLPPolicyWithheld
+		switch {
+		case r.RuleCounts["stream.limit"] > 0:
+			reason = protocol.DLPStreamLimit
+		case r.RuleCounts["stream.boundary"] > 0:
+			reason = protocol.DLPStreamBoundary
+		}
+		protocol.RecordDLPWithhold(s.ctx, reason)
+	}
+	if s.call != nil && len(r.RuleCounts) > 0 {
+		if s.call.DLPFindings == nil {
+			s.call.DLPFindings = make(map[string]int)
+		}
+		for id, count := range r.RuleCounts {
+			s.call.DLPFindings[id] += count
 		}
 	}
+	s.count += r.Redactions
+	s.withheld = s.withheld || r.Withheld
+	for _, finding := range r.Findings {
+		if s.observe {
+			dlpFindings.Add(s.ctx, 1, metric.WithAttributes(attribute.String("rule", finding.RuleID), attribute.String("infoType", finding.InfoType), attribute.String("action", string(finding.Action))))
+		}
+	}
+	if len(r.Findings) > 0 {
+		slog.DebugContext(cmp.Or(s.ctx, context.Background()), "egress DLP inspection", "ruleCounts", r.RuleCounts, "redactions", r.Redactions, "audited", r.Audited, "withheld", r.Withheld)
+	}
 }
 
-// ScrubLine redacts one log line with the default standard profile (no
-// pseudonyms, no per-call fields) and strips control characters. It backs
-// the stderr capture of local stdio upstreams, which never pass through a
-// call's egress obligations.
-func (p Processor) ScrubLine(line string) string {
-	s := &scrubber{level: levelStandard, tuning: p.Tuning}
-	return strings.Join(strings.Fields(sanitize(s.document(line))), " ")
+func (s *scrubber) document(text string) string {
+	out, r := s.engine.ScanDocument(text, s.opts)
+	s.record(r)
+	return out
 }
 
-// withToolError shows a downstream tool's error text to the caller, so an
-// agent can fix its call, after the same redaction as progress messages. Text
-// that cannot be scrubbed or looks like instructions to the model is dropped
-// and the generic message stays.
-func withToolError(ctx context.Context, egress broker.EgressProcessor, call *broker.Call, err error) error {
-	rejection, ok := errors.AsType[*broker.Rejection](err)
-	if !ok || rejection.Detail == "" {
-		return err
-	}
-	shown := *rejection
-	shown.Detail = ""
-	scrub, ok := egress.(progressScrubber)
-	if !ok {
-		return &shown
-	}
-	detail, ok := scrub.ScrubProgress(ctx, call, rejection.Detail)
-	if !ok || detail == "" || len(detectInjection(detail)) > 0 {
-		return &shown
-	}
-	shown.Message += ": " + detail
-	return &shown
+func (s *scrubber) value(value any) any {
+	out, r := s.engine.ScanValue(value, s.opts)
+	s.record(r)
+	return out
+}
+
+func dlpWithheld() error {
+	return broker.Deny(broker.OutcomeDLPWithheld, "dlp_withheld", "response withheld by egress policy")
 }

@@ -1,0 +1,60 @@
+- id: "jwt"
+  infoType: "CREDENTIAL_TOKEN"
+  regex: "\\beyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+"
+  keywords: ["eyJ"]
+  confidence: 0.99
+  validator: "jwt_header_json"
+  examples:
+    positive: ["eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.signature"]
+    negative: ["eyJ2YWwiOjF9.eyJzdWIiOiJ0ZXN0In0.signature"]
+
+- id: "cookie_header"
+  infoType: "CREDENTIAL_TOKEN"
+  regex: "(?im)^[ \\t]*(?:set-)?cookie[ \\t]*:[ \\t]*(\\S[^\\r\\n]*)"
+  keywords: ["cookie"]
+  confidence: 0.99
+  capture: 1
+  examples:
+    positive: ["Cookie: example=abc"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "bearer"
+  infoType: "CREDENTIAL_TOKEN"
+  regex: "(?i)\\bbearer[ \\t]+([a-z0-9._~+/=-]+)"
+  keywords: ["bearer"]
+  confidence: 0.99
+  capture: 1
+  examples:
+    positive: ["Bearer test123"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "basic_auth"
+  infoType: "CREDENTIAL_SECRET"
+  regex: "(?i)\\bbasic[ \\t]+([a-z0-9+/=]{8,})"
+  keywords: ["basic"]
+  validator: "basic_credentials"
+  confidence: 0.99
+  capture: 1
+  examples:
+    positive: ["Basic dXNlcjpwYXNz"]
+    negative: ["Basic information", "Basic bm9jb2xvbg=="]
+
+- id: "dsn_password"
+  infoType: "CREDENTIAL_SECRET"
+  regex: "(?i)\\b[a-z][a-z0-9+.-]*://[^\\s:/@]+:([^\\s@/]+)@"
+  keywords: ["://"]
+  confidence: 0.99
+  capture: 1
+  examples:
+    positive: ["postgres://user:pass@localhost"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "url_query_secret"
+  infoType: "CREDENTIAL_SECRET"
+  regex: "(?i)[?&](?:x-amz-(?:signature|security-token)|api[_-]?key|access[_-]?token|token|password|secret|sig|signature|key)=([^&#\\s\"<>]+)"
+  keywords: ["?", "&"]
+  confidence: 0.99
+  capture: 1
+  examples:
+    positive: ["https://example.org?q=1&x-amz-signature=abc"]
+    negative: ["ordinary diagnostic text"]

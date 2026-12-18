@@ -1,0 +1,53 @@
+- id: "pem_private_key"
+  infoType: "PRIVATE_KEY"
+  regex: "(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----"
+  keywords: ["-----BEGIN "]
+  confidence: 0.99
+  examples:
+    positive: ["-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "aws_access_key"
+  infoType: "CREDENTIAL_SECRET"
+  regex: "\\b(?:AKIA|ASIA|AGPA|AIDA|AROA)[0-9A-Z]{16}\\b"
+  keywords: ["AKIA", "ASIA", "AGPA", "AIDA", "AROA"]
+  confidence: 0.99
+  examples:
+    positive: ["AKIAAAAAAAAAAAAAAAAA"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "aliyun_access_key"
+  infoType: "CREDENTIAL_SECRET"
+  regex: "\\bLTAI[0-9A-Za-z]{12,20}\\b"
+  keywords: ["LTAI"]
+  confidence: 0.99
+  examples:
+    positive: ["LTAIAAAAAAAAAAAAAAAA"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "tencent_secret_id"
+  infoType: "CREDENTIAL_SECRET"
+  regex: "\\bAKID[0-9A-Za-z]{32}\\b"
+  keywords: ["AKID"]
+  confidence: 0.99
+  examples:
+    positive: ["AKIDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "gcp_api_key"
+  infoType: "CREDENTIAL_SECRET"
+  regex: "\\bAIza[0-9A-Za-z_-]{35}\\b"
+  keywords: ["AIza"]
+  confidence: 0.99
+  examples:
+    positive: ["AIzaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "llm_api_key"
+  infoType: "CREDENTIAL_SECRET"
+  regex: "\\bsk-(?:proj|ant|svcacct|admin)-[0-9A-Za-z_-]{20,}\\b"
+  keywords: ["sk-"]
+  confidence: 0.99
+  examples:
+    positive: ["sk-proj-AAAAAAAAAAAAAAAAAAAA"]
+    negative: ["ordinary diagnostic text"]

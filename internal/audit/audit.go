@@ -74,7 +74,7 @@ func newEvent(call *broker.Call, requested, outcome, reason string) Event {
 		Environment: call.Environment(), Upstream: callUpstream(call), Scopes: callScopes(call),
 		PlanID: call.PlanID, ExecutionID: call.ExecutionID, Approved: call.Approved, JITGrant: call.JITGrant,
 		PolicyVersion: call.Decision.PolicyVersion, ArgumentCount: len(call.Args),
-		DownstreamMS: call.DownstreamMS, EstimatedTokens: call.EstimatedTokens, Injection: call.Injection,
+		DownstreamMS: call.DownstreamMS, EstimatedTokens: call.EstimatedTokens, Injection: call.Injection, DLPFindings: call.DLPFindings,
 	}
 }
 

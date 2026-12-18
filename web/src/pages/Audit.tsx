@@ -172,6 +172,7 @@ export function Audit() {
 			"circuit_open",
 			"schema_paused",
 			"injection_withheld",
+			"dlp_withheld",
 			"hook_rejected",
 			"audit_failed",
 			"signed_in",

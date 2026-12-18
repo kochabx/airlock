@@ -412,35 +412,128 @@ components:
         consecutiveFailures: {type: integer, minimum: 0}
         nextRetryAt: {type: string, format: date-time}
         lastError: {type: string}
+    DLPAllowlist:
+      type: object
+      additionalProperties: false
+      properties:
+        keys: {type: array, items: {type: string}}
+        paths: {type: array, items: {type: string}}
+        patterns: {type: array, items: {type: string}}
+        stopwords: {type: array, items: {type: string}}
+    DLPEntropy:
+      type: object
+      additionalProperties: false
+      properties:
+        minLength: {type: integer, minimum: 1}
+        minEffectiveBits: {type: number, exclusiveMinimum: 0}
+        hexThreshold: {type: number, exclusiveMinimum: 0, maximum: 4}
+        base64Threshold: {type: number, exclusiveMinimum: 0, maximum: 6}
+    DLPActionKind:
+      type: string
+      enum: [redact, mask, pseudonymize, hash, withhold, audit]
+    DLPAction:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind: {$ref: "#/components/schemas/DLPActionKind"}
+        tag: {type: string}
+        keepHead: {type: integer, minimum: 0}
+        keepTail: {type: integer, minimum: 0}
+        maskChar: {type: integer, description: Unicode code point for the mask character}
+    DLPProfile:
+      type: object
+      additionalProperties: false
+      required: [minConfidence, actions]
+      properties:
+        minConfidence: {type: number, minimum: 0, maximum: 1}
+        actions:
+          type: object
+          additionalProperties: {$ref: "#/components/schemas/DLPAction"}
+        pathActions:
+          type: object
+          additionalProperties: {$ref: "#/components/schemas/DLPAction"}
+    DLPRuleStatus:
+      type: object
+      additionalProperties: false
+      required: [id, infoType, source, enabled]
+      properties:
+        id: {type: string}
+        infoType: {type: string}
+        source: {type: string, enum: [builtin, custom]}
+        enabled: {type: boolean}
     GovernanceEgressRule:
       type: object
       additionalProperties: false
-      required: [name, pattern]
+      required: [id, infoType, pattern, confidence]
       properties:
-        name: {type: string, maxLength: 64}
-        pattern: {type: string, maxLength: 1024}
-        replace: {type: string, maxLength: 256}
-        profile: {type: string}
+        id: {type: string, maxLength: 128}
+        infoType: {type: string, maxLength: 128}
+        pattern: {type: string, maxLength: 4096}
+        keywords: {type: array, maxItems: 32, items: {type: string, maxLength: 128}}
+        confidence: {type: number, exclusiveMinimum: 0, maximum: 1}
+        allowlist: {$ref: "#/components/schemas/DLPAllowlist"}
     GovernanceEgress:
       type: object
       additionalProperties: false
       properties:
         pseudonymTtlSeconds: {type: integer, minimum: 0}
+        defaultProfile: {type: string}
+        maxDecodeDepth: {type: integer, minimum: 1, maximum: 2}
+        entropy: {$ref: "#/components/schemas/DLPEntropy"}
+        disabledRules: {type: array, items: {type: string}}
         customRules: {type: array, items: {$ref: "#/components/schemas/GovernanceEgressRule"}}
-        allowKeys: {type: array, items: {type: string}}
+        allowlist: {$ref: "#/components/schemas/DLPAllowlist"}
+        profiles:
+          type: object
+          additionalProperties: {$ref: "#/components/schemas/DLPProfile"}
+    GovernanceEgressSettings:
+      type: object
+      additionalProperties: false
+      required: [config, version]
+      properties:
+        config: {$ref: "#/components/schemas/GovernanceEgress"}
+        version: {type: integer, minimum: 0, description: Configuration revision required when saving}
     GovernancePreviewRequest:
       type: object
       additionalProperties: false
       required: [text]
       properties:
         text: {type: string}
+        profile: {type: string}
+        draft: {$ref: "#/components/schemas/GovernanceEgress"}
+    DLPFinding:
+      type: object
+      additionalProperties: false
+      required: [start, end, ruleId, infoType, confidence, action]
+      properties:
+        start: {type: integer, minimum: -1, description: UTF-8 byte start or -1 for a structured finding}
+        end: {type: integer, minimum: -1, description: Exclusive UTF-8 byte end or -1 for a structured finding}
+        path: {type: string}
+        ruleId: {type: string}
+        infoType: {type: string}
+        confidence: {type: number, minimum: 0, maximum: 1}
+        action: {$ref: "#/components/schemas/DLPActionKind"}
+    DLPReport:
+      type: object
+      additionalProperties: false
+      required: [redactions, audited, withheld]
+      properties:
+        findings: {type: array, items: {$ref: "#/components/schemas/DLPFinding"}}
+        redactions: {type: integer, minimum: 0}
+        audited: {type: integer, minimum: 0}
+        withheld: {type: boolean}
+        ruleCounts:
+          type: object
+          additionalProperties: {type: integer}
     GovernancePreviewResult:
       type: object
       additionalProperties: false
-      required: [scrubbed, changed]
+      required: [scrubbed, changed, report]
       properties:
         scrubbed: {type: string}
         changed: {type: boolean}
+        report: {$ref: "#/components/schemas/DLPReport"}
     GovernanceEnvironment:
       type: object
       additionalProperties: false
@@ -2700,13 +2793,13 @@ paths:
     get:
       tags: [admin]
       operationId: getGovernanceEgress
-      summary: Get effective egress DLP configuration
+      summary: Get saved egress DLP configuration and revision
       responses:
         "200":
           description: Egress configuration
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/GovernanceEgress"}
+              schema: {$ref: "#/components/schemas/GovernanceEgressSettings"}
     put:
       tags: [admin]
       operationId: updateGovernanceEgress
@@ -2717,7 +2810,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: {$ref: "#/components/schemas/GovernanceEgress"}
+            schema: {$ref: "#/components/schemas/GovernanceEgressSettings"}
       responses:
         "409":
           description: Governance version conflict. Reload the record before trying again.
@@ -2728,9 +2821,29 @@ paths:
               $ref: "#/components/headers/SyncPending"
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/GovernanceEgress"}
+              schema: {$ref: "#/components/schemas/GovernanceEgressSettings"}
         "400":
           $ref: "#/components/responses/Invalid"
+  /admin/governance/egress/rules:
+    get:
+      tags: [admin]
+      operationId: listGovernanceEgressRules
+      summary: List rule statuses from the active egress runtime
+      responses:
+        "200":
+          description: Built-in and custom rules from the active runtime, including disabled rules
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [rules, appliedVersion, syncState]
+                properties:
+                  rules: {type: array, items: {$ref: "#/components/schemas/DLPRuleStatus"}}
+                  appliedVersion: {type: integer, minimum: 0}
+                  syncState: {type: string, enum: [synced, pending, syncing, failed]}
+                  syncError: {type: string}
+        "503":
+          description: Egress runtime unavailable
   /admin/governance/egress/preview:
     post:
       tags: [admin]

@@ -100,7 +100,8 @@ type AuditEvent struct {
 	// EstimatedTokens is the estimated size of the output returned to the model.
 	EstimatedTokens int `json:"estimated_tokens,omitzero"`
 	// Injection lists prompt-injection signals found in the output.
-	Injection []string `json:"injection,omitzero"`
+	Injection   []string       `json:"injection,omitzero"`
+	DLPFindings map[string]int `json:"dlpFindings,omitempty"`
 }
 
 type AuditSink interface {

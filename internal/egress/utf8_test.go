@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"github.com/kochabx/airlock/internal/dlp"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -10,7 +11,8 @@ import (
 type testStreamScrubber struct{ *streamScrubber }
 
 func testStream() testStreamScrubber {
-	return testStreamScrubber{&streamScrubber{scrubber: &scrubber{level: levelStandard}}}
+	s := &scrubber{engine: dlp.DefaultEngine()}
+	return testStreamScrubber{&streamScrubber{scrubber: s, stream: s.engine.NewStream(s.opts)}}
 }
 
 func (s testStreamScrubber) write(chunk string) string {
@@ -27,7 +29,7 @@ func (s testStreamScrubber) flush() string {
 // bytes) is cut after the whole space: every emitted piece is valid UTF-8.
 func TestStreamCutKeepsMultiByteWhitespace(t *testing.T) {
 	s := testStream()
-	word := strings.Repeat("密", 20) + "　"
+	word := strings.Repeat("密", 20) + "　\n"
 	var pieces []string
 	for range 200 {
 		if out := s.write(word); out != "" {
@@ -52,7 +54,7 @@ func TestStreamCutKeepsMultiByteWhitespace(t *testing.T) {
 }
 
 func TestHeadTailKeepsMultiByteWhitespace(t *testing.T) {
-	text := strings.Repeat("中", 400) + "　" + strings.Repeat("文", 4000) + "　" + strings.Repeat("字", 400)
+	text := strings.Repeat("中", 400) + "　\n" + strings.Repeat("文", 4000) + "　\n" + strings.Repeat("字", 400)
 	out, cut := headTail(text, 4096)
 	if !cut || !utf8.ValidString(out) {
 		t.Fatalf("headTail = cut %v valid %v", cut, utf8.ValidString(out))
@@ -62,7 +64,7 @@ func TestHeadTailKeepsMultiByteWhitespace(t *testing.T) {
 func TestInjectionTailOnRuneBoundary(t *testing.T) {
 	s := testStream()
 	// Odd-length ASCII prefix shifts every later rune off a 256 boundary.
-	s.emitSegment("x" + strings.Repeat("密", 300))
+	s.emit("x"+strings.Repeat("密", 400), dlp.Report{})
 	if !utf8.ValidString(s.injTail) || len(s.injTail) > streamOverlap {
 		t.Fatalf("injTail = %d bytes, valid %v", len(s.injTail), utf8.ValidString(s.injTail))
 	}

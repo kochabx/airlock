@@ -91,7 +91,6 @@ func (gw *Gateway) initServices(cfg controlplane.Config) {
 			}
 			return nil
 		},
-		ScrubLine: gw.scrubLine,
 		LarkNotifier: func() approval.Notifier {
 			if gw.lark == nil {
 				return nil

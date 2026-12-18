@@ -39,7 +39,10 @@ func (r Salts) key(session string) string {
 }
 
 func (r Salts) Salt(ctx context.Context, session string) ([]byte, error) {
-	ttl := r.TTL
+	return r.SaltWithTTL(ctx, session, r.TTL)
+}
+
+func (r Salts) SaltWithTTL(ctx context.Context, session string, ttl time.Duration) ([]byte, error) {
 	if ttl <= 0 {
 		ttl = time.Hour
 	}

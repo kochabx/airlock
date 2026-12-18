@@ -190,6 +190,7 @@ var byOutcome = map[string]code{
 	},
 	OutcomeAuditFailed:  {"audit_unavailable", "The audit trail is unavailable; retry later.", true},
 	OutcomeHookRejected: {"response_withheld", "A policy extension withheld the response.", false},
+	OutcomeDLPWithheld:  {"response_withheld", "The response was withheld by egress data protection.", false},
 	OutcomeInjectionWithheld: {
 		"response_withheld",
 		"The response looked like instructions to the model and was withheld; do not retry, ask an operator.",

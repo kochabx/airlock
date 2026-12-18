@@ -169,6 +169,13 @@ func (p *Proxy) scrubResponsePayload(ctx context.Context, opts protocol.TextScru
 }
 
 func scrubWith(ts protocol.TextScrubber, v any) (any, int, []string, bool) {
+	switch v.(type) {
+	case map[string]any, []any:
+		if structured, ok := ts.(protocol.ValueScrubber); ok {
+			return structured.ScrubValue(v)
+		}
+	}
+
 	switch val := v.(type) {
 	case string:
 		res := ts.Scrub(val)
@@ -225,7 +232,7 @@ func (p *Proxy) countMetrics(ctx context.Context, e llmAuditEntry) {
 	}
 }
 
-func (p *Proxy) buildAuditEvent(e llmAuditEntry) broker.AuditEvent {
+func (p *Proxy) buildAuditEvent(ctx context.Context, e llmAuditEntry) broker.AuditEvent {
 	tool := "llm:" + e.model
 	if e.provider != "" {
 		tool = "llm:" + e.provider + ":" + e.model
@@ -246,6 +253,7 @@ func (p *Proxy) buildAuditEvent(e llmAuditEntry) broker.AuditEvent {
 		DownstreamMS:    e.ms,
 		EstimatedTokens: e.usage.TotalTokens,
 		Injection:       e.signals,
+		DLPFindings:     protocol.DLPFindings(ctx),
 	}
 }
 
@@ -254,7 +262,7 @@ func (p *Proxy) recordAudit(ctx context.Context, e llmAuditEntry) {
 	if p.Audit == nil {
 		return
 	}
-	if err := protocol.WriteAudit(context.WithoutCancel(ctx), p.Audit, p.buildAuditEvent(e)); err != nil {
+	if err := protocol.WriteAudit(context.WithoutCancel(ctx), p.Audit, p.buildAuditEvent(ctx, e)); err != nil {
 		p.logger().Error("llm audit write failed", "trace_id", e.traceID, "err", err)
 	}
 }

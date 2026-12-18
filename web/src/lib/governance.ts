@@ -1,17 +1,20 @@
 import { API, del, get, post, put } from "./api.ts";
 
-export interface EgressRule {
-	name: string;
-	pattern: string;
-	profile?: string;
-	replace?: string;
-}
+import type { components } from "./openapi.gen.ts";
 
-export interface EgressConfig {
-	customRules?: EgressRule[];
-	allowKeys?: string[];
-	pseudonymTtlSeconds?: number;
-}
+export type EgressSettings = components["schemas"]["GovernanceEgressSettings"];
+export type EgressRuleList = {
+	rules: components["schemas"]["DLPRuleStatus"][];
+	appliedVersion: number;
+	syncState: "synced" | "pending" | "syncing" | "failed";
+	syncError?: string;
+};
+export type EgressConfig = components["schemas"]["GovernanceEgress"];
+export type EgressPreviewRequest =
+	components["schemas"]["GovernancePreviewRequest"];
+export type EgressPreviewResult =
+	components["schemas"]["GovernancePreviewResult"];
+export type DLPFinding = components["schemas"]["DLPFinding"];
 
 export interface LimitsConfig {
 	perPrincipal?: number;
@@ -50,14 +53,13 @@ export interface NotifyDTO {
 	events?: string[];
 }
 
-export const getEgress = () => get<EgressConfig>(API.governanceEgress);
-export const putEgress = (cfg: EgressConfig, totp?: string) =>
-	put<EgressConfig>(API.governanceEgress, cfg, { totp });
-export const previewEgress = (text: string) =>
-	post<{ scrubbed: string; changed: boolean }>(
-		"/admin/governance/egress/preview",
-		{ text },
-	);
+export const getEgressRules = (signal?: AbortSignal) =>
+	get<EgressRuleList>(API.governanceEgressRules, { signal });
+export const getEgress = () => get<EgressSettings>(API.governanceEgress);
+export const putEgress = (settings: EgressSettings, totp?: string) =>
+	put<EgressSettings>(API.governanceEgress, settings, { totp });
+export const previewEgress = (request: EgressPreviewRequest) =>
+	post<EgressPreviewResult>("/admin/governance/egress/preview", request);
 
 export const getLimits = () => get<LimitsConfig>(API.governanceLimits);
 export const putLimits = (cfg: LimitsConfig, totp?: string) =>

@@ -1,15 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { API, ApiError, get } from "../lib/api.ts";
 import { fmtTime } from "../lib/format.ts";
-import { useInterval, usePending } from "../lib/hooks.ts";
+import { usePending } from "../lib/hooks.ts";
 import { queryClient, queryKeys } from "../lib/query.ts";
 import { go } from "../lib/tabs.ts";
 import type { GatewayStatus } from "../lib/types.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
 // GatewayCard summarizes upstream health in the sidebar (admins only).
-// Polling stops only when the gateway refuses (401/403); a network blip or
-// a gateway restart keeps the card retrying.
+// Refresh on synchronization events and when the console reconnects.
 export function GatewayCard() {
 	const [status, setStatus] = useState<GatewayStatus | null>(null);
 	const [denied, setDenied] = useState(false);
@@ -39,7 +38,6 @@ export function GatewayCard() {
 		});
 		load();
 	});
-	useInterval(load, 45000, !denied);
 	const sync = status?.sync;
 	const ups = status?.upstreams ?? [];
 	const ok = ups.filter((u) => u.healthy && !u.driftPaused).length;

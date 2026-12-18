@@ -12,17 +12,18 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/protocol"
 )
 
 const maxSSELineBytes = 4 << 20
 
-const withheldFrame = `{"error":{"code":"prompt_injection","message":"response withheld"}}`
-
 type streamSummary struct {
 	redactions int
 	signals    []string
 	blocked    bool
+	outcome    string
+	reason     string
 	usage      tokenUsage
 	// readErr is the upstream read error that cut the stream short.
 	readErr error
@@ -91,16 +92,17 @@ func (f *sseForwarder) emit(event, payload string) {
 	}
 }
 
-func (f *sseForwarder) withhold() {
+func (f *sseForwarder) withhold(outcome, reason string) {
 	f.sum.blocked = true
-	f.emit("", withheldFrame)
+	f.sum.outcome, f.sum.reason = outcome, reason
+	f.emit("", `{"error":{"code":"`+reason+`","message":"response withheld"}}`)
 }
 
 func (f *sseForwarder) note(red int, sig []string, blocked bool) bool {
 	f.sum.redactions += red
 	f.sum.signals = append(f.sum.signals, sig...)
 	if blocked {
-		f.withhold()
+		f.withhold(protocol.EgressWithhold(f.ctx))
 	}
 	return blocked
 }
@@ -168,7 +170,7 @@ func (f *sseForwarder) frame(event, data string) bool {
 	}
 	governed, red, sig, blocked, err := f.scrubDoc(f.ctx, doc)
 	if err != nil {
-		f.withhold()
+		f.withhold(broker.OutcomeDownstreamError, "stream_governance_error")
 		return true
 	}
 	if f.note(red, sig, blocked) {
@@ -176,13 +178,13 @@ func (f *sseForwarder) frame(event, data string) bool {
 	}
 	doc, _ = governed.(map[string]any)
 	if doc == nil {
-		f.withhold()
+		f.withhold(broker.OutcomeDownstreamError, "stream_governance_error")
 		return true
 	}
 	// Re-resolve the slots on the governed copy and feed their deltas.
 	fresh := deltaSlots(doc)
 	if len(fresh) != len(slots) {
-		f.withhold()
+		f.withhold(broker.OutcomeDownstreamError, "stream_governance_error")
 		return true
 	}
 	for i, s := range fresh {
@@ -190,7 +192,7 @@ func (f *sseForwarder) frame(event, data string) bool {
 		f.outBytes += len(s.text)
 		ch, err := f.channelFor(s.channel, event, doc)
 		if err != nil {
-			f.withhold()
+			f.withhold(broker.OutcomeDownstreamError, "stream_governance_error")
 			return true
 		}
 		out, red, sig, blocked := ch.ss.Write(s.text)
@@ -203,7 +205,7 @@ func (f *sseForwarder) frame(event, data string) bool {
 	// the tool name, ids or a finish reason the client needs in order.
 	raw, err := json.Marshal(doc)
 	if err != nil {
-		f.withhold()
+		f.withhold(broker.OutcomeDownstreamError, "stream_governance_error")
 		return true
 	}
 	f.emit(event, string(raw))
@@ -219,7 +221,7 @@ func (f *sseForwarder) rawText(event, text string) bool {
 	}
 	ch, err := f.channelFor("raw", event, nil)
 	if err != nil {
-		f.withhold()
+		f.withhold(broker.OutcomeDownstreamError, "stream_governance_error")
 		return true
 	}
 	out, red, sig, blocked := ch.ss.Write(text)
@@ -293,7 +295,7 @@ func (f *sseForwarder) flushAll() bool {
 		}
 		raw, err := json.Marshal(ch.template)
 		if err != nil {
-			f.withhold()
+			f.withhold(broker.OutcomeDownstreamError, "stream_governance_error")
 			return true
 		}
 		f.emit(ch.event, string(raw))

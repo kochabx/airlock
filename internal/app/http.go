@@ -56,23 +56,23 @@ func RunHTTP(
 	agent, management := Authenticators(cfg, gw.Accounts)
 	server := gw.Server(logger)
 	adminCfg := admin.Config{
-		Reviewer:    management,
-		AdminAuth:   management,
-		Requester:   management,
-		Plans:       gw.Desk(),
-		Pending:     gw.pendingHub,
-		Admin:       adminAPI{gw},
-		Upstreams:   upstreamAPI{gw: gw, svc: gw.upstreamsSvc},
+		Reviewer:      management,
+		AdminAuth:     management,
+		Requester:     management,
+		Plans:         gw.Desk(),
+		Pending:       gw.pendingHub,
+		Admin:         adminAPI{gw},
+		Upstreams:     upstreamAPI{gw: gw, svc: gw.upstreamsSvc},
 		Roles:         roleAPI{gw},
-		Governance:    governanceAPI{svc: gw.govSvc},
+		Governance:    governanceAPI{svc: gw.govSvc, gw: gw},
 		ExportsConfig: gw.exportsCfgSvc,
-		AuditSearch: AuditSearcher(gw.AuditLog, cfg.Audit.File),
-		Registry:    gw.RegistryFor,
-		Directory:   gw.Accounts,
-		APITokens:   gw.Accounts,
-		Security:    gw.Accounts,
-		UserOptions: gw.userOptions,
-		UI:          opts.UI,
+		AuditSearch:   AuditSearcher(gw.AuditLog, cfg.Audit.File),
+		Registry:      gw.RegistryFor,
+		Directory:     gw.Accounts,
+		APITokens:     gw.Accounts,
+		Security:      gw.Accounts,
+		UserOptions:   gw.userOptions,
+		UI:            opts.UI,
 	}
 	if gw.TOTP != nil {
 		adminCfg.TOTP = gw.TOTP

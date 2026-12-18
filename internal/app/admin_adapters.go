@@ -168,30 +168,40 @@ func (a upstreamAPI) Rollback(ctx context.Context, name string, req admin.Upstre
 	return a.svc.Rollback(ctx, name, req.Version, actor)
 }
 
-type governanceAPI struct{ svc *manage.GovernanceService }
-
-func (a governanceAPI) GetEgress(ctx context.Context) (jsontext.Value, error) {
-	v, err := a.svc.GetEgress(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(v)
+type governanceAPI struct {
+	svc *manage.GovernanceService
+	gw  *Gateway
 }
 
-func (a governanceAPI) UpdateEgress(ctx context.Context, raw jsontext.Value, actor string) (jsontext.Value, error) {
+func (a governanceAPI) ListEgressRules(ctx context.Context) (brokercp.EgressRuleList, error) {
+	status := a.gw.syncStatus(ctx)
+	if snapshot := a.gw.Plane.Current(); snapshot != nil && snapshot.Value != nil && snapshot.Value.calls != nil {
+		return brokercp.EgressRuleList{
+			Rules:          snapshot.Value.calls.egress.Engine.RuleStatuses(),
+			AppliedVersion: snapshot.Value.config.Egress.AppliedVersion,
+			SyncState:      status.State, SyncError: status.LastError,
+		}, nil
+	}
+	return brokercp.EgressRuleList{}, brokercp.ErrGovernanceDisabled
+}
+
+func (a governanceAPI) GetEgress(ctx context.Context) (brokercp.EgressSettings, error) {
+	return a.svc.GetEgress(ctx)
+}
+
+func (a governanceAPI) UpdateEgress(ctx context.Context, req brokercp.EgressSettings, actor string) (brokercp.EgressSettings, error) {
 	var eg controlplane.Egress
-	if err := json.Unmarshal(raw, &eg, json.RejectUnknownMembers(true)); err != nil {
-		return nil, fmt.Errorf("%w: %v", brokercp.ErrGovernanceInvalid, err)
+	if req.Version == nil || *req.Version < 0 || req.Config.Kind() != '{' {
+		return brokercp.EgressSettings{}, fmt.Errorf("%w: config and version are required", brokercp.ErrGovernanceInvalid)
 	}
-	out, err := a.svc.UpdateEgress(ctx, eg, actor)
-	if err != nil {
-		return nil, err
+	if err := json.Unmarshal(req.Config, &eg, json.RejectUnknownMembers(true)); err != nil {
+		return brokercp.EgressSettings{}, fmt.Errorf("%w: %v", brokercp.ErrGovernanceInvalid, err)
 	}
-	return json.Marshal(out)
+	return a.svc.UpdateEgress(ctx, eg, actor, *req.Version)
 }
 
-func (a governanceAPI) PreviewEgress(ctx context.Context, text string) brokercp.EgressPreviewResult {
-	return a.svc.PreviewEgress(ctx, text)
+func (a governanceAPI) PreviewEgress(ctx context.Context, req brokercp.EgressPreviewRequest) (brokercp.EgressPreviewResult, error) {
+	return a.svc.PreviewEgress(ctx, req)
 }
 
 func (a governanceAPI) GetEnvironment(ctx context.Context) (string, error) {

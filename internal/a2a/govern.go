@@ -3,7 +3,7 @@ package a2a
 import (
 	"context"
 	"encoding/json/v2"
-	"fmt"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -129,14 +129,20 @@ func (g *Gateway) governRequest(
 		return broker.Decision{}, protocol.TextScrubOptions{}, false
 	}
 
-	scrubOpts := protocol.ScrubOptions(decision, broker.RedactStandard, false, principal.SessionID)
+	scrubOpts := protocol.ScrubOptions(decision, "", false, principal.SessionID)
 	if g.Scrub != nil {
 		if err := g.scrubParams(r.Context(), scrubOpts, req.Params); err != nil {
+			var denial *broker.Rejection
+			if !errors.As(err, &denial) {
+				g.recordAudit(r.Context(), a2aAuditEntry{principal: principal, target: target, traceID: traceID, decision: decision.Kind, outcome: broker.OutcomeDownstreamError, reason: "egress_unavailable"})
+				writeRPCError(w, http.StatusBadGateway, req.ID, -32000, "request governance failed", nil)
+				return broker.Decision{}, protocol.TextScrubOptions{}, false
+			}
 			g.recordAudit(r.Context(), a2aAuditEntry{
 				principal: principal, target: target, traceID: traceID,
-				decision: decision.Kind, outcome: broker.OutcomeInjectionWithheld, reason: "outgoing_blocked",
+				decision: decision.Kind, outcome: denial.Outcome, reason: denial.Reason + "_input",
 			})
-			writeRPCError(w, http.StatusForbidden, req.ID, -32000, err.Error(), map[string]any{"traceId": traceID})
+			writeRPCError(w, http.StatusForbidden, req.ID, -32000, denial.Message, map[string]any{"traceId": traceID, "reason": denial.Reason})
 			return broker.Decision{}, protocol.TextScrubOptions{}, false
 		}
 	}
@@ -151,7 +157,8 @@ func (g *Gateway) scrubParams(ctx context.Context, opts protocol.TextScrubOption
 	for k, v := range params {
 		governed, _, blocked := scrubAnyWith(ts, v)
 		if blocked {
-			return fmt.Errorf("request withheld: prompt injection detected")
+			outcome, reason := protocol.EgressWithhold(ctx)
+			return broker.Deny(outcome, reason, "request withheld by egress")
 		}
 		params[k] = governed
 	}
@@ -159,6 +166,14 @@ func (g *Gateway) scrubParams(ctx context.Context, opts protocol.TextScrubOption
 }
 
 func scrubAnyWith(ts protocol.TextScrubber, v any) (any, []string, bool) {
+	switch v.(type) {
+	case map[string]any, []any:
+		if structured, ok := ts.(protocol.ValueScrubber); ok {
+			out, _, sig, blocked := structured.ScrubValue(v)
+			return out, sig, blocked
+		}
+	}
+
 	switch val := v.(type) {
 	case string:
 		res := ts.Scrub(val)
@@ -219,6 +234,7 @@ func (g *Gateway) writeAudit(ctx context.Context, e a2aAuditEntry) error {
 		Result:       e.outcome,
 		DownstreamMS: e.ms,
 		Injection:    e.signals,
+		DLPFindings:  protocol.DLPFindings(ctx),
 	})
 	if err != nil {
 		g.logger().Error("a2a audit write failed", "trace_id", e.traceID, "err", err)

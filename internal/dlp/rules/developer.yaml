@@ -1,0 +1,109 @@
+- id: "slack_token"
+  infoType: "CREDENTIAL_TOKEN"
+  regex: "\\bxox[abprs]-[0-9A-Za-z-]{10,}\\b"
+  keywords: ["xox"]
+  confidence: 0.99
+  examples:
+    positive: ["xoxb-AAAAAAAAAAAAAAAAAAAA"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "gitlab_token"
+  infoType: "CREDENTIAL_TOKEN"
+  regex: "\\bgl(?:pat|rt|dt|ft|ptt|cbt|imt|soat)-[0-9A-Za-z_-]{20,}\\b"
+  keywords: ["gl"]
+  confidence: 0.99
+  examples:
+    positive: ["glpat-AAAAAAAAAAAAAAAAAAAA"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "vault_token"
+  infoType: "CREDENTIAL_TOKEN"
+  regex: "\\bhv[sbr]\\.[0-9A-Za-z_-]{24,}\\b"
+  keywords: ["hv"]
+  confidence: 0.99
+  examples:
+    positive: ["hvs.AAAAAAAAAAAAAAAAAAAAAAAA"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "grafana_token"
+  infoType: "CREDENTIAL_TOKEN"
+  regex: "\\b(?:glsa_[0-9A-Za-z]{32}_[0-9a-fA-F]{8}|glc_[0-9A-Za-z+/=_-]{32,})\\b"
+  keywords: ["glsa_", "glc_"]
+  confidence: 0.99
+  examples:
+    positive: ["glsa_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA_12345678"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "github.pat.classic"
+  infoType: "CREDENTIAL_TOKEN"
+  regex: "\\bgh[pousr]_[0-9A-Za-z]{36}\\b"
+  keywords: ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"]
+  confidence: 0.99
+  validator: "github_crc32"
+  examples:
+    positive: ["ghp\x5fABCDEFGHIJKLMNOPQRSTUVWXYZ01234KGnwg"]
+    negative: ["ghp\x5fABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "ghp\x5fABCDEFGHIJKLMNOPQRSTUVWXYZ01234KGnwX"]
+
+- id: "github_fine_grained_pat"
+  infoType: "CREDENTIAL_TOKEN"
+  regex: "\\bgithub_pat_[A-Za-z0-9_]{22,}\\b"
+  keywords: ["github_pat_"]
+  confidence: 0.99
+  examples:
+    positive: ["github_pat_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "slack_app_token"
+  infoType: "CREDENTIAL_TOKEN"
+  regex: "\\bxapp-[A-Za-z0-9-]{10,}\\b"
+  keywords: ["xapp-"]
+  confidence: 0.99
+  examples:
+    positive: ["xapp-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "npm_token"
+  infoType: "CREDENTIAL_TOKEN"
+  regex: "\\bnpm_[A-Za-z0-9]{36}\\b"
+  keywords: ["npm_"]
+  confidence: 0.99
+  examples:
+    positive: ["npm_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "pypi_token"
+  infoType: "CREDENTIAL_TOKEN"
+  regex: "\\bpypi-[A-Za-z0-9_-]{20,}\\b"
+  keywords: ["pypi-"]
+  confidence: 0.99
+  examples:
+    positive: ["pypi-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "stripe_key"
+  infoType: "CREDENTIAL_TOKEN"
+  regex: "\\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}\\b"
+  keywords: ["sk_live_", "sk_test_", "rk_live_", "rk_test_"]
+  confidence: 0.99
+  examples:
+    positive: ["sk_live\x5fAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "huggingface_token"
+  infoType: "CREDENTIAL_TOKEN"
+  regex: "\\bhf_[A-Za-z0-9]{20,}\\b"
+  keywords: ["hf_"]
+  confidence: 0.99
+  examples:
+    positive: ["hf_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "telegram_bot_token"
+  minDigits: 8
+  infoType: "CREDENTIAL_TOKEN"
+  regex: "\\b[0-9]{8,12}:[A-Za-z0-9_-]{35}\\b"
+  keywords: [":"]
+  confidence: 0.99
+  examples:
+    positive: ["123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]
+    negative: ["ordinary diagnostic text"]

@@ -3,11 +3,15 @@ import { useCallback, useEffect, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
 import { SegmentedSwitch } from "../components/SegmentedSwitch.tsx";
 import { PageHead, RefreshButton } from "../components/ui.tsx";
+import { ApiError } from "../lib/api.ts";
 import {
 	type CustomPolicyRecord,
 	deleteNamed,
 	deletePolicy,
 	type EgressConfig,
+	type EgressPreviewRequest,
+	type EgressPreviewResult,
+	type EgressSettings,
 	getEgress,
 	getLimits,
 	getNotify,
@@ -16,7 +20,6 @@ import {
 	listPolicies,
 	type NamedJSONRecord,
 	type NotifyDTO,
-	parseCSVList,
 	previewEgress,
 	putEgress,
 	putLimits,
@@ -25,12 +28,10 @@ import {
 	putPolicy,
 	testNotify,
 } from "../lib/governance.ts";
-import { useBusy, useLatest } from "../lib/hooks.ts";
+import { useBusy, useLatest, usePending } from "../lib/hooks.ts";
 import { queryKeys } from "../lib/query.ts";
-import {
-	EgressPanel,
-	type KeyedEgressRule,
-} from "./governance/EgressPanel.tsx";
+import { EgressPanel } from "./governance/EgressPanel.tsx";
+import { EgressRules } from "./governance/EgressRules.tsx";
 import {
 	type ExtensionKind,
 	ExtensionsPanel,
@@ -120,11 +121,32 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 	const [saving, submit] = useBusy();
 	const [busy, run] = useLatest();
 
-	const [egress, setEgress] = useState<EgressConfig>({});
-	const [allowKeysText, setAllowKeysText] = useState("");
-	const [egressRules, setEgressRules] = useState<KeyedEgressRule[]>([]);
-	const [previewInput, setPreviewInput] = useState("password=secret-value-123");
-	const [previewOutput, setPreviewOutput] = useState<string | null>(null);
+	const [egress, setEgress] = useState<EgressSettings>({
+		config: {},
+		version: 0,
+	});
+	const [egressLoaded, setEgressLoaded] = useState(false);
+	const [egressDraft, setEgressDraft] = useState<{
+		text: string;
+		version: number;
+	} | null>(null);
+	const [egressConflict, setEgressConflict] = useState(false);
+	const conflict =
+		egressConflict ||
+		(egressDraft !== null && egressDraft.version !== egress.version);
+	const updateEgressDraft = (text: string | null) => {
+		setEgressDraft((current) =>
+			text === null
+				? null
+				: { text, version: current?.version ?? egress.version },
+		);
+		if (text === null) setEgressConflict(false);
+	};
+	const [preview, setPreview] = useState<{
+		input: string;
+		result: EgressPreviewResult;
+	} | null>(null);
+	const [previewing, submitPreview] = useBusy();
 	const [limits, setLimits] = useState<LimitsConfig>({});
 	const [notifyTargets, setNotifyTargets] = useState<KeyedNotifyDTO[]>([]);
 	const [notifyMsg, setNotifyMsg] = useState("Airlock 控制台测试通知");
@@ -175,11 +197,10 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 							]),
 					});
 					if (signal.aborted) return;
-					setEgress(eg);
-					setAllowKeysText((eg.allowKeys ?? []).join(", "));
-					setEgressRules(
-						(eg.customRules ?? []).map((r) => ({ ...r, _key: nextGovKey() })),
+					setEgress((current) =>
+						eg.version >= current.version ? eg : current,
 					);
+					setEgressLoaded(true);
 					setLimits(lim);
 					setNotifyTargets(
 						ntf.map((n) => ({
@@ -220,38 +241,69 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 		if (activeExtension) void loadExtensions(activeExtension, false);
 	}, [activeExtension, loadExtensions]);
 
-	const saveEgress = () =>
+	const reloadEgress = async () => {
+		const next = await getEgress();
+		setEgress((current) => (next.version >= current.version ? next : current));
+		setEgressLoaded(true);
+	};
+	usePending("sync", () => {
+		if (section === "egress")
+			void reloadEgress().catch(() => {
+				/* The page refresh action can retry. */
+			});
+	});
+
+	const saveEgress = (draft: EgressConfig) =>
 		void submit(() =>
 			guard(async () => {
-				const customRules = egressRules
-					.filter((r) => r.name.trim() && r.pattern.trim())
-					.map(({ _key: _, profile: _p, replace, ...rest }) => {
-						const tpl = replace?.trim();
-						return tpl ? { ...rest, replace: tpl } : rest;
-					});
+				if (!egressLoaded || conflict) return;
+				const request = {
+					config: draft,
+					version: egressDraft?.version ?? egress.version,
+				};
 				const saved = await askTOTP(
 					"保存脱敏规则",
 					"请输入管理员 TOTP 验证码",
-					(code) =>
-						putEgress(
-							{
-								...egress,
-								customRules,
-								allowKeys: parseCSVList(allowKeysText),
-							},
-							code,
-						),
+					async (code) => {
+						try {
+							return await putEgress(request, code);
+						} catch (error) {
+							if (!(error instanceof ApiError) || error.status !== 409)
+								throw error;
+							setEgressDraft(
+								(current) =>
+									current ?? {
+										text: JSON.stringify(request.config, null, 2),
+										version: request.version,
+									},
+							);
+							setEgressConflict(true);
+							return "conflict" as const;
+						}
+					},
 					"保存",
 				);
-				if (saved) notify("出站脱敏配置已保存，后台同步中");
+				if (saved === null || saved === true) return;
+				if (saved === "conflict") {
+					await reloadEgress();
+					return;
+				}
+				setEgress((current) =>
+					saved.version >= current.version ? saved : current,
+				);
+				setEgressDraft(null);
+				notify("出站脱敏配置已保存，后台同步中");
 			}),
 		);
 
-	const runPreview = () =>
-		void guard(async () => {
-			const res = await previewEgress(previewInput);
-			setPreviewOutput(res.scrubbed);
-		});
+	const runPreview = (request: EgressPreviewRequest) =>
+		void submitPreview(() =>
+			guard(async () => {
+				setPreview(null);
+				const result = await previewEgress(request);
+				setPreview({ input: request.text, result });
+			}),
+		);
 
 	const saveLimits = () =>
 		void submit(() =>
@@ -392,21 +444,29 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 			</div>
 
 			{section === "egress" && (
-				<EgressPanel
-					egress={egress}
-					allowKeysText={allowKeysText}
-					setAllowKeysText={setAllowKeysText}
-					egressRules={egressRules}
-					setEgressRules={setEgressRules}
-					nextKey={nextGovKey}
-					previewInput={previewInput}
-					setPreviewInput={setPreviewInput}
-					previewOutput={previewOutput}
-					runPreview={runPreview}
-					saveEgress={saveEgress}
-					readOnly={readOnly}
-					busy={busy || saving}
-				/>
+				<>
+					<EgressPanel
+						egress={egress.config}
+						conflict={conflict}
+						draftText={egressDraft?.text ?? null}
+						setDraftText={updateEgressDraft}
+						preview={preview}
+						runPreview={runPreview}
+						saveEgress={saveEgress}
+						readOnly={readOnly}
+						busy={!egressLoaded || busy || saving || previewing}
+					/>
+					<EgressRules
+						config={egress.config}
+						version={egress.version}
+						conflict={conflict}
+						draftText={egressDraft?.text ?? null}
+						setDraftText={updateEgressDraft}
+						saveEgress={saveEgress}
+						readOnly={readOnly}
+						busy={!egressLoaded || busy || saving || previewing}
+					/>
+				</>
 			)}
 			{section === "limits" && (
 				<LimitsPanel

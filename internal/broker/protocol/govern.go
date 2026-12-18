@@ -174,9 +174,6 @@ func ScrubOptions(dec broker.Decision, defaultProfile string, defaultPseudonymiz
 	if profile == "" {
 		profile = defaultProfile
 	}
-	if profile == "" {
-		profile = broker.RedactStandard
-	}
 	return TextScrubOptions{
 		RedactProfile:        profile,
 		Pseudonymize:         dec.Obligations.Pseudonymize || defaultPseudonymize,

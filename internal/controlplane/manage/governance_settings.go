@@ -2,15 +2,17 @@ package manage
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
+	"github.com/kochabx/airlock/internal/dlp"
 	"net/http"
 
 	"github.com/kochabx/airlock/internal/approval"
 	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/egress"
 )
 
 // GovernanceService manages dynamic governance settings, assets, notifications,
@@ -21,7 +23,6 @@ type GovernanceService struct {
 	BootCfg      controlplane.Config
 	StaticCfg    func() controlplane.Config
 	LiveCfg      func() *controlplane.Config
-	ScrubLine    func(string) string
 	LarkNotifier func() approval.Notifier
 	NotifyClient *http.Client
 	RequestSync  func(reason string, kinds ...brokercp.PendingKind)
@@ -103,58 +104,72 @@ func (s *GovernanceService) DeleteAsset(ctx context.Context, name, _ string) err
 	return nil
 }
 
-// GetEgress returns the active egress configuration.
-func (s *GovernanceService) GetEgress(ctx context.Context) (controlplane.Egress, error) {
+// GetEgress reads the saved configuration and its update precondition.
+func (s *GovernanceService) GetEgress(ctx context.Context) (brokercp.EgressSettings, error) {
 	if s.Store != nil {
-		if st, err := s.Store.GetSetting(ctx, brokercp.SettingEgress); err == nil {
-			var eg controlplane.Egress
-			if err := json.Unmarshal(st.Value, &eg); err == nil {
-				return eg, nil
-			}
+		setting, err := s.Store.GetSetting(ctx, brokercp.SettingEgress)
+		if err == nil {
+			return brokercp.EgressSettings{Config: setting.Value, Version: &setting.Version}, nil
+		}
+		if !errors.Is(err, brokercp.ErrGovernanceNotFound) {
+			return brokercp.EgressSettings{}, err
 		}
 	}
-	return s.liveConfig().Egress, nil
+	version := int64(0)
+	raw, err := json.Marshal(s.staticConfig().Egress)
+	return brokercp.EgressSettings{Config: raw, Version: &version}, err
 }
 
-// UpdateEgress validates and persists egress DLP configuration.
-func (s *GovernanceService) UpdateEgress(ctx context.Context, eg controlplane.Egress, actor string) (controlplane.Egress, error) {
+// UpdateEgress validates the draft and writes it only at the version read by the editor.
+func (s *GovernanceService) UpdateEgress(ctx context.Context, eg controlplane.Egress, actor string, expected int64) (brokercp.EgressSettings, error) {
 	if err := s.ensureStore(); err != nil {
-		return controlplane.Egress{}, err
+		return brokercp.EgressSettings{}, err
 	}
-	version, err := s.Store.Version(ctx, brokercp.ResourceSettings, brokercp.SettingEgress)
+	engine, err := eg.Compile()
 	if err != nil {
-		return controlplane.Egress{}, err
+		return brokercp.EgressSettings{}, fmt.Errorf("%w: %v", brokercp.ErrGovernanceInvalid, err)
 	}
-	var custom []egress.CustomRule
-	for _, r := range eg.CustomRules {
-		custom = append(custom, egress.CustomRule{
-			Name:    r.Name,
-			Pattern: r.Pattern,
-			Profile: r.Profile,
-			Replace: r.Replace,
-		})
-	}
-	if _, err := egress.NewTuning(custom, eg.AllowKeys); err != nil {
-		return controlplane.Egress{}, fmt.Errorf("%w: %v", brokercp.ErrGovernanceInvalid, err)
+	if llm := s.liveConfig().LLM; llm != nil && !engine.HasProfile(llm.DefaultRedactProfile) {
+		return brokercp.EgressSettings{}, fmt.Errorf("%w: LLM default profile is missing from egress configuration", brokercp.ErrGovernanceInvalid)
 	}
 	raw, err := json.Marshal(eg)
 	if err != nil {
-		return controlplane.Egress{}, err
+		return brokercp.EgressSettings{}, err
 	}
-	if _, err := s.Store.PutSetting(ctx, brokercp.SettingEgress, raw, actor, version); err != nil {
-		return controlplane.Egress{}, err
+	st, err := s.Store.PutSetting(ctx, brokercp.SettingEgress, raw, actor, expected)
+	if err != nil {
+		return brokercp.EgressSettings{}, err
 	}
 	s.sync()
-	return eg, nil
+	return brokercp.EgressSettings{Config: st.Value, Version: &st.Version}, nil
 }
 
-// PreviewEgress scrubs text using the live egress configuration.
-func (s *GovernanceService) PreviewEgress(_ context.Context, text string) brokercp.EgressPreviewResult {
-	scrubbed := text
-	if s.ScrubLine != nil {
-		scrubbed = s.ScrubLine(text)
+// PreviewEgress evaluates the draft or the active configuration without persisting it.
+func (s *GovernanceService) PreviewEgress(_ context.Context, req brokercp.EgressPreviewRequest) (brokercp.EgressPreviewResult, error) {
+	eg := s.liveConfig().Egress
+	if len(req.Draft) > 0 {
+		eg = controlplane.Egress{}
+		if err := json.Unmarshal(req.Draft, &eg, json.RejectUnknownMembers(true)); err != nil || req.Draft.Kind() != '{' {
+			return brokercp.EgressPreviewResult{}, fmt.Errorf("%w: invalid egress draft", brokercp.ErrGovernanceInvalid)
+		}
 	}
-	return brokercp.EgressPreviewResult{Scrubbed: scrubbed, Changed: scrubbed != text}
+	engine, err := eg.Compile()
+	if err != nil {
+		return brokercp.EgressPreviewResult{}, fmt.Errorf("%w: %v", brokercp.ErrGovernanceInvalid, err)
+	}
+	if !engine.HasProfile(req.Profile) {
+		return brokercp.EgressPreviewResult{}, fmt.Errorf("%w: unknown DLP profile", brokercp.ErrGovernanceInvalid)
+	}
+	opts := dlp.Options{Profile: req.Profile, SourceSpans: true}
+	if engine.NeedsPseudonyms(opts) {
+		salt := make([]byte, 32)
+		if _, err := rand.Read(salt); err != nil {
+			return brokercp.EgressPreviewResult{}, fmt.Errorf("preview pseudonymization unavailable")
+		}
+		opts.Pseudonymize = dlp.NewPseudonymizer(salt)
+	}
+	scrubbed, report := engine.ScanDocument(req.Text, opts)
+	return brokercp.EgressPreviewResult{Scrubbed: scrubbed, Changed: scrubbed != req.Text, Report: report}, nil
 }
 
 // GetEnvironment returns the active environment name.

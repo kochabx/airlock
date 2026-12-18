@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
+	"github.com/kochabx/airlock/internal/dlp"
 	"time"
 )
 
@@ -65,13 +66,29 @@ type CustomPolicyRecord struct {
 	UpdatedAt time.Time `json:"updatedAt,omitzero"`
 }
 
+// EgressSettings carries the revision the editor must submit when saving.
+type EgressSettings struct {
+	Config  jsontext.Value `json:"config"`
+	Version *int64         `json:"version"`
+}
+
+type EgressRuleList struct {
+	AppliedVersion int64            `json:"appliedVersion"`
+	SyncState      SyncState        `json:"syncState"`
+	SyncError      string           `json:"syncError,omitempty"`
+	Rules          []dlp.RuleStatus `json:"rules"`
+}
+
 type EgressPreviewRequest struct {
-	Text string `json:"text"`
+	Text    string         `json:"text"`
+	Profile string         `json:"profile,omitempty"`
+	Draft   jsontext.Value `json:"draft,omitempty"`
 }
 
 type EgressPreviewResult struct {
-	Scrubbed string `json:"scrubbed"`
-	Changed  bool   `json:"changed"`
+	Scrubbed string     `json:"scrubbed"`
+	Changed  bool       `json:"changed"`
+	Report   dlp.Report `json:"report"`
 }
 
 type NotifyTestRequest struct {

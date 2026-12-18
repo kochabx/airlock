@@ -1,0 +1,71 @@
+- id: "cn_mobile"
+  minDigits: 11
+  infoType: "CN_MOBILE"
+  regex: "(?:\\+86[- ]?|\\b(?:86[- ]?)?)1[3-9][0-9]{9}\\b"
+  confidence: 0.6
+  hotwords: ["phone", "mobile", "tel", "手机", "联系"]
+  coldwords: ["order", "trace", "timestamp", "id", "uid", "version"]
+  examples:
+    positive: ["手机 +86 13812345678"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "cn_id_card"
+  minDigits: 17
+  infoType: "CN_ID_CARD"
+  regex: "\\b[1-9][0-9]{16}[0-9Xx]\\b"
+  confidence: 0.96
+  validator: "gb11643_strict"
+  examples:
+    positive: ["11010519491231002X"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "bank_card"
+  minDigits: 13
+  infoType: "BANK_CARD"
+  regex: "\\b[0-9]{13,19}\\b"
+  confidence: 0.96
+  validator: "luhn_iin"
+  examples:
+    positive: ["4111111111111111"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "internal_host"
+  infoType: "NET_HOST"
+  regex: "(?i)\\b(?:[a-z0-9-]+\\.)+(?:internal|local|svc|corp|lan)(?:\\.cluster\\.local)?\\b"
+  keywords: [".internal", ".local", ".svc", ".corp", ".lan"]
+  confidence: 0.96
+  entity: "HOST"
+  examples:
+    positive: ["foo.cluster.local"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "email"
+  infoType: "PII_EMAIL"
+  regex: "(?i)\\b[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}\\b"
+  keywords: ["@"]
+  confidence: 0.96
+  entity: "EMAIL"
+  examples:
+    positive: ["user@example.org"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "ipv4"
+  infoType: "NET_IP"
+  regex: "\\b(?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])){3}\\b"
+  keywords: ["."]
+  confidence: 0.96
+  entity: "IP"
+  examples:
+    positive: ["192.168.0.1"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "ipv6"
+  infoType: "NET_IP"
+  regex: "(?i)(?:\\b[0-9a-f]{1,4}|)(?::[0-9a-f]{0,4}){2,7}"
+  keywords: [":"]
+  confidence: 0.96
+  validator: "ipv6"
+  entity: "IP"
+  examples:
+    positive: ["2001:db8::1"]
+    negative: ["ordinary diagnostic text"]

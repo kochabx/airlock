@@ -1,0 +1,53 @@
+- id: "webhook.hooks.slack.com"
+  infoType: "CREDENTIAL_TOKEN"
+  regex: "https://hooks\\.slack\\.com/services[^\\s\"<>]*"
+  keywords: ["hooks.slack.com"]
+  confidence: 0.99
+  examples:
+    positive: ["https://hooks.slack.com/services/abc?key=123"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "webhook.open.feishu.cn"
+  infoType: "CREDENTIAL_TOKEN"
+  regex: "https://open\\.feishu\\.cn/open-apis/bot/v2/hook[^\\s\"<>]*"
+  keywords: ["open.feishu.cn"]
+  confidence: 0.99
+  examples:
+    positive: ["https://open.feishu.cn/open-apis/bot/v2/hook/abc?key=123"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "webhook.oapi.dingtalk.com"
+  infoType: "CREDENTIAL_TOKEN"
+  regex: "https://oapi\\.dingtalk\\.com/robot/send[^\\s\"<>]*"
+  keywords: ["oapi.dingtalk.com"]
+  confidence: 0.99
+  examples:
+    positive: ["https://oapi.dingtalk.com/robot/send/abc?key=123"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "webhook.qyapi.weixin.qq.com"
+  infoType: "CREDENTIAL_TOKEN"
+  regex: "https://qyapi\\.weixin\\.qq\\.com/cgi-bin/webhook/send[^\\s\"<>]*"
+  keywords: ["qyapi.weixin.qq.com"]
+  confidence: 0.99
+  examples:
+    positive: ["https://qyapi.weixin.qq.com/cgi-bin/webhook/send/abc?key=123"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "webhook.discord.com"
+  infoType: "CREDENTIAL_TOKEN"
+  regex: "https://discord\\.com/api/webhooks[^\\s\"<>]*"
+  keywords: ["discord.com"]
+  confidence: 0.99
+  examples:
+    positive: ["https://discord.com/api/webhooks/abc?key=123"]
+    negative: ["ordinary diagnostic text"]
+
+- id: "webhook.discordapp.com"
+  infoType: "CREDENTIAL_TOKEN"
+  regex: "https://discordapp\\.com/api/webhooks[^\\s\"<>]*"
+  keywords: ["discordapp.com"]
+  confidence: 0.99
+  examples:
+    positive: ["https://discordapp.com/api/webhooks/abc?key=123"]
+    negative: ["ordinary diagnostic text"]

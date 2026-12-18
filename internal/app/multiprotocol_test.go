@@ -65,7 +65,7 @@ func TestMultiprotocolA2AAndLLMEndToEnd(t *testing.T) {
 					Status: a2a.TaskStatus{State: "TASK_STATE_COMPLETED"},
 					Artifacts: []a2a.Artifact{{
 						Name: "result", ArtifactID: "a-1",
-						Parts: []a2a.Part{{Text: "token=ghp_1234567890abcdefghijklmnopqrstuvwxyz12"}},
+						Parts: []a2a.Part{{Text: "token=ghp_" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ01234KGnwg"}},
 					}},
 				}},
 			})
@@ -84,8 +84,8 @@ func TestMultiprotocolA2AAndLLMEndToEnd(t *testing.T) {
 		_ = json.UnmarshalRead(r.Body, &req)
 		if stream, _ := req["stream"].(bool); stream {
 			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"key ghp_1234567890\"}}]}\n\n")
-			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"abcdefghijklmnopqrstuvwxyz12 \"}}]}\n\n")
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"key ghp_ABCDEFGHIJ\"}}]}\n\n")
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"KLMNOPQRSTUVWXYZ01234KGnwg \"}}]}\n\n")
 			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\""+strings.Repeat("x ", 150)+"\"}}],\"usage\":{\"total_tokens\":20}}\n\n")
 			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 			return
@@ -219,7 +219,7 @@ llm:
 	}
 	rawA2A, _ := io.ReadAll(a2aResp.Body)
 	_ = a2aResp.Body.Close()
-	if a2aResp.StatusCode != http.StatusOK || strings.Contains(string(rawA2A), "ghp_1234567890") {
+	if a2aResp.StatusCode != http.StatusOK || strings.Contains(string(rawA2A), "ghp_ABCDEFGHIJ") {
 		t.Fatalf("a2a task unexpected %d: %s", a2aResp.StatusCode, string(rawA2A))
 	}
 
@@ -238,7 +238,7 @@ llm:
 	}
 	rawLLM, _ := io.ReadAll(llmResp.Body)
 	_ = llmResp.Body.Close()
-	if llmResp.StatusCode != http.StatusOK || strings.Contains(string(rawLLM), "ghp_1234567890") {
+	if llmResp.StatusCode != http.StatusOK || strings.Contains(string(rawLLM), "ghp_ABCDEFGHIJ") {
 		t.Fatalf("llm stream unexpected %d: %s", llmResp.StatusCode, string(rawLLM))
 	}
 }

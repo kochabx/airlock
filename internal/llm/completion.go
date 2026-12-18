@@ -28,6 +28,7 @@ type attemptInput struct {
 }
 
 func (p *Proxy) handleCompletion(w http.ResponseWriter, r *http.Request, principal broker.Principal, traceID string) {
+	r = r.WithContext(protocol.WithDLPFindings(r.Context()))
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes+1))
 	if err != nil || len(body) > maxRequestBytes {
 		writeErr(w, http.StatusBadRequest, "invalid_request", "request body invalid or too large")
@@ -148,12 +149,13 @@ func (p *Proxy) attempt(
 			return true
 		}
 		if blocked {
+			outcome, reason := protocol.EgressWithhold(r.Context())
 			p.recordAudit(r.Context(), llmAuditEntry{
 				principal: in.principal, model: in.modelAlias, provider: att.provider.name, traceID: in.traceID,
-				decision: att.decision.Kind, outcome: broker.OutcomeInjectionWithheld,
-				reason: "prompt_injection_input", redactions: in.reqRedactions,
+				decision: att.decision.Kind, outcome: outcome,
+				reason: reason + "_input", redactions: in.reqRedactions,
 			})
-			writeErr(w, http.StatusForbidden, "prompt_injection", "request withheld: prompt injection detected")
+			writeErr(w, http.StatusForbidden, reason, "request withheld by egress")
 			return true
 		}
 	}
@@ -244,6 +246,7 @@ func (p *Proxy) forwardClientError(w http.ResponseWriter, r *http.Request, resp 
 			}
 			gov, red, sig, blocked := scrubWith(ts, doc)
 			if blocked {
+				entry.outcome, entry.reason = protocol.EgressWithhold(r.Context())
 				p.recordAudit(r.Context(), entry)
 				writeErr(w, resp.StatusCode, "provider_error", "upstream LLM provider rejected the request")
 				return
@@ -254,6 +257,9 @@ func (p *Proxy) forwardClientError(w http.ResponseWriter, r *http.Request, resp 
 		} else {
 			res, err := p.Scrub.ScrubText(r.Context(), in.scrubOpts, string(errBody))
 			if err != nil || res.Blocked {
+				if res.Blocked {
+					entry.outcome, entry.reason = protocol.EgressWithhold(r.Context())
+				}
 				p.recordAudit(r.Context(), entry)
 				writeErr(w, resp.StatusCode, "provider_error", "upstream LLM provider rejected the request")
 				return
@@ -292,8 +298,7 @@ func (p *Proxy) handleStreamResponse(w http.ResponseWriter, r *http.Request, res
 	reason := ""
 	switch {
 	case sum.blocked:
-		outcome = broker.OutcomeInjectionWithheld
-		reason = "prompt_injection"
+		outcome, reason = sum.outcome, sum.reason
 	case sum.readErr != nil:
 		outcome = broker.OutcomeDownstreamError
 		reason = "stream_read_error"
@@ -346,10 +351,10 @@ func (p *Proxy) handleJSONResponse(
 			return
 		}
 		if blocked {
-			entry.outcome, entry.reason = broker.OutcomeInjectionWithheld, "prompt_injection"
+			entry.outcome, entry.reason = protocol.EgressWithhold(r.Context())
 			entry.ms = time.Since(in.start).Milliseconds()
 			p.recordAudit(r.Context(), entry)
-			writeErr(w, http.StatusForbidden, "prompt_injection", "response withheld: prompt injection detected")
+			writeErr(w, http.StatusForbidden, entry.reason, "response withheld by egress")
 			return
 		}
 	}
@@ -363,7 +368,7 @@ func (p *Proxy) handleJSONResponse(
 		att.decision,
 		in.traceID,
 		map[string]any{"model": in.modelAlias, "provider": att.provider.name, "request": payload, "response": respDoc},
-		p.buildAuditEvent(entry),
+		p.buildAuditEvent(r.Context(), entry),
 	)
 	p.countMetrics(r.Context(), entry)
 	if errors.Is(err, protocol.ErrForensicsUnavailable) {

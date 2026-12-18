@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"log/slog"
@@ -16,6 +17,8 @@ import (
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/protocol"
 	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/controlplane/manage"
+	"github.com/kochabx/airlock/internal/dlp"
 )
 
 func TestGovernanceEndToEnd(t *testing.T) {
@@ -33,17 +36,47 @@ func TestGovernanceEndToEnd(t *testing.T) {
 	}
 	defer func() { _ = gw.Close() }()
 
-	// Phase 2: Egress + Preview
-	if _, err := gw.govSvc.UpdateEgress(t.Context(), controlplane.Egress{
-		CustomRules: []controlplane.EgressRule{{Name: "corp_token", Pattern: `CORP-[0-9]{4}`, Profile: "strict"}},
-	}, "admin"); err != nil {
+	ruleAPI := governanceAPI{svc: gw.govSvc, gw: gw}
+	before, err := ruleAPI.ListEgressRules(t.Context())
+	if err != nil || !slices.Contains(before.Rules, dlp.RuleStatus{
+		ID: "aws_access_key", InfoType: "CREDENTIAL_SECRET", Source: "builtin", Enabled: true,
+	}) {
+		t.Fatalf("expected enabled built-in rule before sync: %v %v", before, err)
+	}
+	// Both editors read the same revision, then the first one saves.
+	first, err := ruleAPI.GetEgress(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := ruleAPI.GetEgress(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := gw.govSvc.UpdateEgress(t.Context(), controlplane.Egress{
+		Config: dlp.Config{
+			DisabledRules: []string{"aws_access_key"},
+			CustomRules:   []dlp.CustomRule{{ID: "corp.token", InfoType: "CREDENTIAL_TOKEN", Pattern: `CORP-[0-9]{4}`, Confidence: .95}},
+		},
+	}, "admin", *first.Version)
+	if err != nil {
 		t.Fatalf("UpdateEgressConfig: %v", err)
+	}
+	if _, err := ruleAPI.UpdateEgress(t.Context(), second, "other-admin"); !errors.Is(err, brokercp.ErrGovernanceConflict) {
+		t.Fatalf("expected a stale draft conflict, got %v", err)
 	}
 	if err := gw.WaitSync(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	prev := gw.govSvc.PreviewEgress(t.Context(), "token=CORP-1234")
-	if !prev.Changed || strings.Contains(prev.Scrubbed, "CORP-1234") {
+	after, err := ruleAPI.ListEgressRules(t.Context())
+	if err != nil || after.AppliedVersion != *saved.Version || !slices.Contains(after.Rules, dlp.RuleStatus{
+		ID: "aws_access_key", InfoType: "CREDENTIAL_SECRET", Source: "builtin", Enabled: false,
+	}) || !slices.Contains(after.Rules, dlp.RuleStatus{
+		ID: "corp.token", InfoType: "CREDENTIAL_TOKEN", Source: "custom", Enabled: true,
+	}) {
+		t.Fatalf("expected active status after sync: %v %v", after, err)
+	}
+	prev, err := gw.govSvc.PreviewEgress(t.Context(), brokercp.EgressPreviewRequest{Text: "sample CORP-1234"})
+	if err != nil || !prev.Changed || strings.Contains(prev.Scrubbed, "CORP-1234") {
 		t.Fatalf("PreviewEgress did not redact custom rule: %+v", prev)
 	}
 
@@ -212,14 +245,14 @@ func TestGovernanceWithFileConfigReload(t *testing.T) {
 		t.Fatalf("UpdateEnvironment with file config: %v", err)
 	}
 	if _, err := gw.govSvc.UpdateEgress(t.Context(), controlplane.Egress{
-		CustomRules: []controlplane.EgressRule{{Name: "corp_token", Pattern: `CORP-[0-9]{4}`, Profile: "standard"}},
-	}, "admin"); err != nil {
+		Config: dlp.Config{CustomRules: []dlp.CustomRule{{ID: "corp.token", InfoType: "CREDENTIAL_TOKEN", Pattern: `CORP-[0-9]{4}`, Confidence: .95}}},
+	}, "admin", 0); err != nil {
 		t.Fatalf("UpdateEgressConfig after UpdateEnvironment: %v", err)
 	}
 	if err := gw.WaitSync(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if prev := gw.govSvc.PreviewEgress(t.Context(), "token=CORP-1234"); !prev.Changed || strings.Contains(prev.Scrubbed, "CORP-1234") {
+	if prev, err := gw.govSvc.PreviewEgress(t.Context(), brokercp.EgressPreviewRequest{Text: "sample CORP-1234"}); err != nil || !prev.Changed || strings.Contains(prev.Scrubbed, "CORP-1234") {
 		t.Fatalf("PreviewEgress did not apply custom rule: %+v", prev)
 	}
 }
@@ -266,5 +299,55 @@ func TestGovernanceStaticBaselineConflict(t *testing.T) {
 	}
 	if err := gw.govSvc.PutComposite(t.Context(), "gateway.composite.static", []byte(`{"inputSchema":{"type":"object"},"steps":[{"id":"s1","tool":"t1"}]}`), "admin"); !errors.Is(err, brokercp.ErrGovernanceConflict) {
 		t.Fatalf("PutComposite static conflict: got %v, want ErrGovernanceConflict", err)
+	}
+}
+
+func TestEgressPreviewUsesUnsavedDraft(t *testing.T) {
+	svc := manage.GovernanceService{}
+	const input = "中文 CORP-0123456789ABCDEF"
+	req := brokercp.EgressPreviewRequest{Text: input, Profile: "shadow", Draft: jsontext.Value(`{
+		"customRules":[{"id":"corp.token","infoType":"CREDENTIAL_TOKEN","pattern":"CORP-[0-9A-F]{16}","confidence":0.95}],
+		"profiles":{"shadow":{"minConfidence":0.75,"actions":{"corp.token":{"kind":"audit"}}}}
+	}`)}
+	got, err := svc.PreviewEgress(t.Context(), req)
+	if err != nil || got.Changed || got.Report.Audited != 1 || len(got.Report.Findings) != 1 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	match := got.Report.Findings[0]
+	if input[match.Start:match.End] != "CORP-0123456789ABCDEF" {
+		t.Fatalf("unexpected preview span: %+v", match)
+	}
+	got, err = svc.PreviewEgress(t.Context(), brokercp.EgressPreviewRequest{Text: input})
+	if err != nil || got.Changed || len(got.Report.Findings) > 0 {
+		t.Fatalf("draft changed live preview: %+v %v", got, err)
+	}
+}
+
+func TestEgressSyncFailureKeepsAppliedVersion(t *testing.T) {
+	t.Setenv("AIRLOCK_GOV_KEY", strings.Repeat("cd", 32))
+	cfg := controlplane.Config{
+		SecretKey:   controlplane.SecretFromEnv("AIRLOCK_GOV_KEY"),
+		Environment: "staging",
+		Storage:     controlplane.Storage{Path: filepath.Join(t.TempDir(), "airlock.db")},
+	}
+	gw, err := New(t.Context(), cfg, &audit.JSONL{Writer: io.Discard}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = gw.Close() }()
+
+	// Simulate a bad stored overlay arriving through another replica.
+	saved, err := gw.govSvc.Store.PutSetting(t.Context(), brokercp.SettingEgress,
+		jsontext.Value(`{"defaultProfile":"missing"}`), "test", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := gw.requestSync("governance", brokercp.PendingGovernance)
+	if _, err = gw.waitSync(t.Context(), attempt); err == nil {
+		t.Fatal("invalid overlay applied")
+	}
+	status, err := (governanceAPI{svc: gw.govSvc, gw: gw}).ListEgressRules(t.Context())
+	if err != nil || status.AppliedVersion != 0 || status.SyncState != brokercp.SyncFailed || status.SyncError == "" || saved.Version <= status.AppliedVersion {
+		t.Fatalf("unexpected failed sync status: %+v, %v", status, err)
 	}
 }

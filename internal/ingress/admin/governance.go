@@ -1,9 +1,9 @@
 package admin
 
 import (
-	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	"context"
 	"encoding/json/jsontext"
+	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -12,9 +12,10 @@ import (
 
 // GovernanceManager is the management-plane interface for Phase 2 & 3 runtime governance.
 type GovernanceManager interface {
-	GetEgress(ctx context.Context) (jsontext.Value, error)
-	UpdateEgress(ctx context.Context, raw jsontext.Value, actor string) (jsontext.Value, error)
-	PreviewEgress(ctx context.Context, text string) controlplane.EgressPreviewResult
+	GetEgress(ctx context.Context) (controlplane.EgressSettings, error)
+	ListEgressRules(ctx context.Context) (controlplane.EgressRuleList, error)
+	UpdateEgress(ctx context.Context, req controlplane.EgressSettings, actor string) (controlplane.EgressSettings, error)
+	PreviewEgress(ctx context.Context, req controlplane.EgressPreviewRequest) (controlplane.EgressPreviewResult, error)
 
 	GetEnvironment(ctx context.Context) (string, error)
 	UpdateEnvironment(ctx context.Context, env, actor string) (string, error)
@@ -60,8 +61,16 @@ func (h *Handler) mountGovernance(observe, admin *gin.RouterGroup) {
 		}
 		httpserver.WriteJSON(c, http.StatusOK, raw)
 	})
+	observe.GET("/governance/egress/rules", func(c *gin.Context) {
+		out, err := h.Governance.ListEgressRules(c.Request.Context())
+		if err != nil {
+			h.govError(c, err)
+			return
+		}
+		httpserver.WriteJSON(c, http.StatusOK, out)
+	})
 	admin.PUT("/governance/egress", httpserver.LimitBody(256<<10), func(c *gin.Context) {
-		var raw jsontext.Value
+		var raw controlplane.EgressSettings
 		if err := c.ShouldBindWith(&raw, httpserver.StrictJSON{}); err != nil {
 			httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid egress JSON")
 			return
@@ -83,7 +92,12 @@ func (h *Handler) mountGovernance(observe, admin *gin.RouterGroup) {
 			httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid preview payload")
 			return
 		}
-		httpserver.WriteJSON(c, http.StatusOK, h.Governance.PreviewEgress(c.Request.Context(), req.Text))
+		out, err := h.Governance.PreviewEgress(c.Request.Context(), req)
+		if err != nil {
+			h.govError(c, err)
+			return
+		}
+		httpserver.WriteJSON(c, http.StatusOK, out)
 	})
 
 	// Environment

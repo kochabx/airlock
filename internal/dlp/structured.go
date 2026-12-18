@@ -1,0 +1,509 @@
+package dlp
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/json/jsontext"
+	"errors"
+	"io"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+)
+
+const maxDecodeBytes = 1 << 20
+
+func childPath(parent, key string) string {
+	if parent == "" {
+		parent = "$"
+	}
+	for i := range len(key) {
+		if !keyByte(key[i]) || key[i] == '.' {
+			return parent + "[" + strconv.Quote(key) + "]"
+		}
+	}
+	return parent + "." + key
+}
+
+func keyByte(c byte) bool {
+	l := lowerByte(c)
+	return l >= 'a' && l <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.'
+}
+
+// walkPairs visits assignment values at token boundaries, preserving quotes.
+func walkPairs(text string, visit func(string, int, int)) {
+	for i := 0; i < len(text); {
+		if i > 0 && !strings.ContainsRune(" \t\r\n{,;\"'", rune(text[i-1])) {
+			i++
+			continue
+		}
+		start := i
+		for i < len(text) && keyByte(text[i]) {
+			i++
+		}
+		if i == start {
+			i++
+			continue
+		}
+		key := text[start:i]
+		if i < len(text) && (text[i] == '"' || text[i] == '\'') {
+			i++
+		}
+		for i < len(text) && (text[i] == ' ' || text[i] == '\t') {
+			i++
+		}
+		if i == len(text) || text[i] != ':' && text[i] != '=' {
+			continue
+		}
+		delimiter := text[i]
+		i++
+		for i < len(text) && (text[i] == ' ' || text[i] == '\t') {
+			i++
+		}
+		if i >= len(text) {
+			break
+		}
+		if text[i] == '"' || text[i] == '\'' {
+			quote := text[i]
+			i++
+			begin := i
+			for i < len(text) && text[i] != quote {
+				if text[i] == '\\' && i+1 < len(text) {
+					i++
+				}
+				i++
+			}
+			visit(key, begin, i)
+			if i < len(text) && text[i] == quote {
+				i++
+			}
+			continue
+		}
+		if delimiter == ':' && strings.HasPrefix(text[i:], "//") {
+			continue
+		}
+		begin := i
+		for i < len(text) && !strings.ContainsRune(" \t\r\n,}\"'", rune(text[i])) {
+			i++
+		}
+		visit(key, begin, i)
+	}
+}
+
+func (e *Engine) ScanDocument(text string, opts Options) (string, Report) {
+	if !e.HasProfile(opts.Profile) {
+		return "[redacted:withheld]", Report{Withheld: true}
+	}
+	text = strings.ToValidUTF8(text, "�")
+	out, report := e.document(text, opts, e.depth, ScanContext{})
+	if opts.SourceSpans {
+		locateFindings(text, &report)
+	}
+	return out, report
+}
+
+func parseJSON(text string, out *any) bool {
+	decoder := json.NewDecoder(strings.NewReader(text))
+	decoder.UseNumber()
+	if decoder.Decode(out) != nil {
+		return false
+	}
+	var trailing any
+	return errors.Is(decoder.Decode(&trailing), io.EOF)
+}
+
+func (e *Engine) document(text string, opts Options, depth int, ctx ScanContext) (string, Report) {
+	trimmed := strings.TrimSpace(text)
+	if len(text) > maxDecodeBytes && looksStructured(text) {
+		return "[redacted:withheld]", Report{Withheld: true}
+	}
+	var report Report
+	if len(trimmed) <= maxDecodeBytes && (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) {
+		var v any
+		if parseJSON(trimmed, &v) {
+			if !jsontext.Value(trimmed).IsValid() {
+				return "[redacted:withheld]", Report{Withheld: true}
+			}
+			v = e.walk(v, "$", "", opts, depth, nil, &report)
+			if report.Withheld {
+				return "[redacted:withheld]", report
+			}
+			if report.Redactions == 0 {
+				return text, report
+			}
+			if encoded, err := json.Marshal(v); err == nil {
+				return string(encoded), report
+			}
+			return "[redacted:withheld]", Report{Withheld: true}
+		}
+	}
+	if len(text) <= maxDecodeBytes && (strings.Contains(text, "\n") || strings.HasPrefix(trimmed, "{")) && looksStructured(text) {
+		if output, r, ok := e.yamlStream(text, opts, depth); ok {
+			return output, r
+		}
+		if declaresSecret(text) {
+			return "[redacted:withheld]", Report{Withheld: true}
+		}
+	}
+	return e.scanNestedText(text, ctx, opts, depth)
+}
+
+func (e *Engine) yamlStream(text string, opts Options, depth int) (string, Report, bool) {
+	reader := yaml.NewDecoder(strings.NewReader(text))
+	var docs []any
+	for {
+		var v any
+		err := reader.Decode(&v)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return "", Report{}, false
+		}
+		switch v.(type) {
+		case map[string]any, map[any]any, []any:
+		default:
+			return "", Report{}, false
+		}
+		docs = append(docs, v)
+	}
+	if len(docs) == 0 {
+		return "", Report{}, false
+	}
+	var report Report
+	for i, v := range docs {
+		docs[i] = e.walk(v, "$", "", opts, depth, nil, &report)
+	}
+	if report.Withheld {
+		return "[redacted:withheld]", report, true
+	}
+	if report.Redactions == 0 {
+		return text, report, true
+	}
+	var output bytes.Buffer
+	writer := yaml.NewEncoder(&output)
+	writer.SetIndent(2)
+	for _, v := range docs {
+		if writer.Encode(v) != nil {
+			report.Withheld = true
+			return "[redacted:withheld]", report, true
+		}
+	}
+	if writer.Close() != nil {
+		report.Withheld = true
+		return "[redacted:withheld]", report, true
+	}
+	return strings.TrimRight(output.String(), "\n"), report, true
+}
+
+func (e *Engine) ScanValue(value any, opts Options) (any, Report) {
+	if !e.HasProfile(opts.Profile) {
+		return nil, Report{Withheld: true}
+	}
+	var report Report
+	value = e.walk(value, "$", "", opts, e.depth, nil, &report)
+	if report.Withheld {
+		return nil, report
+	}
+	return value, report
+}
+
+func (e *Engine) walk(value any, path, key string, opts Options, depth int, inherited []Finding, report *Report) any {
+	if report.Withheld {
+		return nil
+	}
+	if text, ok := value.(string); ok {
+		if opts.Normalize != nil {
+			text = opts.Normalize(text)
+		}
+		value = strings.ToValidUTF8(text, "�")
+		if e.allow.allows(path, key, text) {
+			return value
+		}
+	} else if e.allow.allowsContext(path, key) {
+		return value
+	}
+	var structural []Finding
+	for _, rule := range inherited {
+		if rule.Path == path {
+			structural = append(structural, rule)
+		}
+	}
+	for _, inspector := range e.nodes {
+		structural = inspector.InspectNode(path, key, value, structural)
+	}
+	if _, ok := e.profile(opts).pathAction(path); ok && !e.disabled["path.policy"] {
+		structural = append(structural, structuralFinding(path, "path.policy"))
+	}
+	var descendants []Finding
+	if len(structural) > 0 {
+		for _, f := range structural {
+			if f.Path != path {
+				descendants = append(descendants, f)
+				continue
+			}
+			if p, ok := e.profile(opts).action(f); ok && !e.disabled[f.RuleID] {
+				if s, ok := value.(string); ok && isPlaceholder(s) {
+					continue
+				}
+				report.record(f, p.Kind)
+				if p.Kind == ActionAudit {
+					continue
+				}
+				if p.Kind == ActionWithhold {
+					return nil
+				}
+				s, _ := value.(string)
+				return replacement(decision{f, p}, s, opts)
+			}
+		}
+	}
+	switch v := value.(type) {
+	case map[string]any:
+		if result, changed := e.protectNode(v, path, key, opts, report); changed {
+			return result
+		}
+		out := make(map[string]any, len(v))
+		for k, item := range v {
+			child := childPath(path, k)
+			out[k] = e.walk(item, child, k, opts, depth, childFindings(child, inherited, descendants), report)
+		}
+		return out
+	case map[any]any:
+		out := make(map[string]any, len(v))
+		for k, item := range v {
+			if name, ok := k.(string); ok {
+				out[name] = item
+			} else {
+				out[scalarKey(k)] = item
+			}
+		}
+		return e.walk(out, path, key, opts, depth, inherited, report)
+	case []any:
+		if result, changed := e.protectNode(v, path, key, opts, report); changed {
+			return result
+		}
+		out := make([]any, len(v))
+		for i, item := range v {
+			child := path + "[" + strconv.Itoa(i) + "]"
+			out[i] = e.walk(item, child, "", opts, depth, childFindings(child, inherited, descendants), report)
+		}
+		return out
+	case string:
+		out, r := e.scanNestedText(v, ScanContext{Path: path, Key: key}, opts, depth)
+		for i := range r.Findings {
+			r.Findings[i].Start, r.Findings[i].End = -1, -1
+
+		}
+		report.Add(r)
+		return out
+	default:
+		out, changed := e.protectNode(v, path, key, opts, report)
+		if changed {
+			return out
+		}
+		return value
+	}
+}
+
+func childFindings(path string, lists ...[]Finding) []Finding {
+	var out []Finding
+	for _, list := range lists {
+		for _, finding := range list {
+			prefix, ok := strings.CutPrefix(finding.Path, path)
+			if ok && (prefix == "" || prefix[0] == '.' || prefix[0] == '[') {
+				out = append(out, finding)
+			}
+		}
+	}
+	return out
+}
+
+func scalarKey(key any) string {
+	raw, err := yaml.Marshal(key)
+	if err != nil {
+		return "?"
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+func (e *Engine) protectNode(value any, path, key string, opts Options, report *Report) (any, bool) {
+	findings := e.inspectKey(nil, path, key, "node", 0, 4, opts)
+	for _, f := range findings {
+		action, ok := e.profile(opts).action(f)
+		if !ok {
+			continue
+		}
+		f.Start, f.End = -1, -1
+		report.record(f, action.Kind)
+		if action.Kind == ActionAudit {
+			return value, false
+		}
+		if action.Kind == ActionWithhold {
+			return nil, true
+		}
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return "[redacted:secret]", true
+		}
+		return replacement(decision{f, action}, string(raw), opts), true
+	}
+	return value, false
+}
+
+func (e *Engine) scanNestedText(text string, ctx ScanContext, opts Options, depth int) (string, Report) {
+	ctx.Text = text
+	findings := e.inspect(ctx, opts)
+	if depth <= 0 || len(text) > maxDecodeBytes {
+		return e.transform(text, findings, opts, ctx.Key)
+	}
+	if ctx.Path != "" {
+		// A definite key action takes precedence over unpacking its value.
+		for _, f := range findings {
+			if f.Source != SourceKeyDefinite || f.Start != 0 || f.End != len(text) {
+				continue
+			}
+			if action, ok := e.profile(opts).action(f); ok && action.Kind != ActionAudit {
+				return e.transform(text, findings, opts, ctx.Key)
+			}
+		}
+		if decoded, ok := nestedJSON(text); ok {
+			var report Report
+			decoded = e.walk(decoded, ctx.Path, "", opts, depth-1, nil, &report)
+			if report.Withheld {
+				return "[redacted:withheld]", report
+			}
+			if report.Redactions > 0 {
+				if encoded, err := json.Marshal(decoded); err == nil {
+					return string(encoded), report
+				}
+				return "[redacted:withheld]", Report{Withheld: true}
+			}
+			out, outer := e.transform(text, findings, opts, ctx.Key)
+			outer.Add(report)
+			return out, outer
+		}
+	}
+	if strings.Contains(text, "LS0tLS1CRUdJTi") {
+		for start := 0; start < len(text); {
+			i := strings.Index(text[start:], "LS0tLS1CRUdJTi")
+			if i < 0 {
+				break
+			}
+			start += i
+			end := start
+			for end < len(text) && (keyByte(text[end]) || strings.IndexByte("+/=", text[end]) >= 0) {
+				end++
+			}
+			for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+				if decoded, err := encoding.DecodeString(text[start:end]); err == nil {
+					for _, f := range e.inspect(ScanContext{Text: string(decoded), Path: ctx.Path}, opts) {
+						f.Start, f.End = start, end
+						findings = append(findings, f)
+					}
+					break
+				}
+			}
+			start = end
+		}
+	}
+	if strings.Contains(text, "%") {
+		decoded := text
+		var positions []int
+		for range depth {
+			value, err := url.PathUnescape(decoded)
+			if err != nil || value == decoded {
+				break
+			}
+			positions = percentOffsets(decoded, len(value), positions)
+			decoded = value
+			for _, f := range e.inspect(ScanContext{Text: decoded, Path: ctx.Path, Key: ctx.Key}, opts) {
+				f.Start, f.End = positions[f.Start], positions[f.End]
+				findings = append(findings, f)
+			}
+		}
+	}
+
+	if strings.Contains(text, "{") || strings.Contains(text, "[") {
+		walkPairs(text, func(key string, start, end int) {
+			part := text[start:end]
+			value, ok := nestedJSON(part)
+			if !ok {
+				unquoted, err := strconv.Unquote("\"" + part + "\"")
+				if err != nil {
+					return
+				}
+				value, ok = nestedJSON(unquoted)
+				if !ok {
+					return
+				}
+			}
+			var report Report
+			e.walk(value, childPath(ctx.Path, key), "", opts, depth-1, nil, &report)
+			for _, f := range report.Findings {
+				findings = append(findings, Finding{start, end, f.Path, f.RuleID, f.InfoType, "", f.Confidence, SourceStructural})
+			}
+		})
+	}
+	return e.transform(text, findings, opts, ctx.Key)
+}
+
+func looksStructured(text string) bool {
+	text = strings.TrimSpace(text)
+	for strings.HasPrefix(text, "#") || strings.HasPrefix(text, "%YAML") {
+		_, rest, ok := strings.Cut(text, "\n")
+		if !ok {
+			return false
+		}
+		text = strings.TrimSpace(rest)
+	}
+	if strings.HasPrefix(text, "{") || strings.HasPrefix(text, "[") || strings.HasPrefix(text, "---") || strings.HasPrefix(text, "- ") {
+		return true
+	}
+	first, _, _ := strings.Cut(text, "\n")
+	key, value, ok := strings.Cut(first, ":")
+	if !ok || key == "" || value != "" && value[0] != ' ' && value[0] != '\t' {
+		return false
+	}
+	for i := range len(key) {
+		if !keyByte(key[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func nestedJSON(text string) (any, bool) {
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, "{") && !strings.HasPrefix(trimmed, "[") {
+		return nil, false
+	}
+	var decoded any
+	ok := parseJSON(trimmed, &decoded)
+	return decoded, ok
+}
+
+// percentOffsets maps each decoded byte boundary to an original byte boundary.
+// PathUnescape has already verified every percent escape in encoded.
+func percentOffsets(encoded string, size int, previous []int) []int {
+	out := make([]int, 0, size+1)
+	for i := 0; i <= len(encoded); {
+		if previous != nil {
+			out = append(out, previous[i])
+		} else {
+			out = append(out, i)
+		}
+		if i == len(encoded) {
+			break
+		}
+		if encoded[i] == '%' {
+			i += 3
+		} else {
+			i++
+		}
+	}
+	return out
+}

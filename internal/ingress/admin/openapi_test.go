@@ -18,8 +18,8 @@ import (
 	"github.com/kochabx/airlock/internal/audit"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/controlplane"
-	"github.com/kochabx/airlock/internal/controlplane/manage"
 	"github.com/kochabx/airlock/internal/broker/iam"
+	"github.com/kochabx/airlock/internal/controlplane/manage"
 	"github.com/kochabx/airlock/internal/ingress/console"
 	"github.com/kochabx/airlock/internal/oauth"
 	"github.com/kochabx/airlock/internal/storage/planstore"
@@ -287,14 +287,18 @@ func (fakeUpstreams) Rollback(context.Context, string, UpstreamRollbackRequest, 
 
 type fakeGovernance struct{}
 
-func (fakeGovernance) GetEgress(context.Context) (json.RawMessage, error) {
-	return json.RawMessage(`{}`), nil
+func (fakeGovernance) ListEgressRules(context.Context) (controlplane.EgressRuleList, error) {
+	return controlplane.EgressRuleList{}, nil
 }
-func (fakeGovernance) UpdateEgress(context.Context, json.RawMessage, string) (json.RawMessage, error) {
-	return json.RawMessage(`{}`), nil
+
+func (fakeGovernance) GetEgress(context.Context) (controlplane.EgressSettings, error) {
+	return controlplane.EgressSettings{}, nil
 }
-func (fakeGovernance) PreviewEgress(context.Context, string) controlplane.EgressPreviewResult {
-	return controlplane.EgressPreviewResult{}
+func (fakeGovernance) UpdateEgress(context.Context, controlplane.EgressSettings, string) (controlplane.EgressSettings, error) {
+	return controlplane.EgressSettings{}, nil
+}
+func (fakeGovernance) PreviewEgress(context.Context, controlplane.EgressPreviewRequest) (controlplane.EgressPreviewResult, error) {
+	return controlplane.EgressPreviewResult{}, nil
 }
 func (fakeGovernance) GetEnvironment(context.Context) (string, error) { return "", nil }
 func (fakeGovernance) UpdateEnvironment(context.Context, string, string) (string, error) {

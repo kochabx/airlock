@@ -1,10 +1,13 @@
 package controlplane
 
 import (
+	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/kochabx/airlock/internal/broker/protocol"
+	"github.com/kochabx/airlock/internal/dlp"
 )
 
 // Configuration model: the types airlock.yaml, upstreams.yaml and
@@ -419,21 +422,23 @@ type Limits struct {
 }
 
 type Egress struct {
-	PseudonymTTLSeconds int `json:"pseudonymTtlSeconds" validate:"min=0"`
-	// CustomRules add redaction patterns for internal token formats.
-	CustomRules []EgressRule `json:"customRules" validate:"dive"`
-	// AllowKeys are extra field names whose random-looking values are not
-	// secrets (on top of trace/request IDs, UIDs, commits and digests).
-	AllowKeys []string `json:"allowKeys" validate:"dive,required"`
+	AppliedVersion int64 `json:"-"`
+	dlp.Config
+	PseudonymTTLSeconds int `json:"pseudonymTtlSeconds,omitempty" validate:"min=0"`
 }
 
-// EgressRule is one custom redaction pattern (Go RE2 syntax).
-type EgressRule struct {
-	Name    string `json:"name" validate:"required,max=64"`
-	Pattern string `json:"pattern" validate:"required,max=1024"`
-	// Profile is the lowest redaction profile that applies the rule.
-	Profile string `json:"profile" validate:"omitempty,oneof=standard strict strict_pii_and_secrets"`
-	Replace string `json:"replace,omitempty" validate:"max=256"`
+func (e Egress) Compile() (*dlp.Engine, error) {
+	if e.PseudonymTTLSeconds < 0 || int64(e.PseudonymTTLSeconds) > int64((1<<63-1)/time.Second) {
+		return nil, fmt.Errorf("pseudonymTtlSeconds is out of range")
+	}
+	return dlp.Compile(e.Config)
+}
+
+func (e Egress) PseudonymTTL() time.Duration {
+	if e.PseudonymTTLSeconds == 0 {
+		return time.Hour
+	}
+	return time.Duration(e.PseudonymTTLSeconds) * time.Second
 }
 
 type Secrets struct {
@@ -517,7 +522,7 @@ type Upstream struct {
 	MaxConcurrency     int             `json:"maxConcurrency" validate:"min=0,max=4096"`
 	SchemaCheckSeconds int             `json:"schemaCheckSeconds" validate:"min=-1,max=86400"`
 	MaxDownstreamBytes int64           `json:"maxDownstreamBytes" validate:"min=0"`
-	CircuitBreaker *CircuitBreaker `json:"circuitBreaker"`
+	CircuitBreaker     *CircuitBreaker `json:"circuitBreaker"`
 	// AllowPrivateNetwork permits loopback and private addresses for HTTP
 	// upstreams; link-local and cloud metadata addresses are always refused.
 	AllowPrivateNetwork bool `json:"allowPrivateNetwork,omitempty"`
@@ -599,11 +604,11 @@ type ToolSpec struct {
 	// ScopeArg is the tool argument holding the scope target (defaults to Scope).
 	ScopeArg    string `json:"scopeArg" validate:"omitempty,max=64"`
 	Timeout     int    `json:"timeoutSeconds" validate:"min=0,max=300"`
-	Retries     int      `json:"retries" validate:"min=0,max=3"`
-	Concurrency int      `json:"concurrency" validate:"min=0,max=128"`
-	Rate        int      `json:"ratePerSecond" validate:"min=0,max=1000"`
-	MaxBytes    int      `json:"maxBytes" validate:"min=0,max=1048576"`
-	MaxLines    int      `json:"maxLines" validate:"min=0,max=10000"`
+	Retries     int    `json:"retries" validate:"min=0,max=3"`
+	Concurrency int    `json:"concurrency" validate:"min=0,max=128"`
+	Rate        int    `json:"ratePerSecond" validate:"min=0,max=1000"`
+	MaxBytes    int    `json:"maxBytes" validate:"min=0,max=1048576"`
+	MaxLines    int    `json:"maxLines" validate:"min=0,max=10000"`
 	// CacheSeconds reuses a read tool's identical result for this long
 	// (same caller, credential and arguments); 0 only merges in-flight calls.
 	CacheSeconds int        `json:"cacheSeconds" validate:"min=0,max=300"`

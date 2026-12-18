@@ -66,7 +66,7 @@ func TestCompositeKeepsStrictestObligations(t *testing.T) {
 	c := catalog(t)
 	data := bigRows(100)
 	pipeline := broker.NewPipeline(func(_ context.Context, call *broker.Call) (*broker.Result, error) {
-		call.Decision.Obligations = broker.Obligations{RedactProfile: "strict_pii_and_secrets", MaxOutputBytes: 1 << 20, Pseudonymize: true}
+		call.Decision.Obligations = broker.Obligations{RedactProfile: "maximum", MaxOutputBytes: 1 << 20, Pseudonymize: true}
 		call.Injection = []string{"instruction_override"}
 		return untrusted(data), nil
 	}, exports.Middleware(func(context.Context) exports.View { return c }))
@@ -92,7 +92,7 @@ func TestCompositeKeepsStrictestObligations(t *testing.T) {
 		t.Fatalf("composite $ref lost data: %d rows", len(rows))
 	}
 	o := seen.Decision.Obligations
-	if o.RedactProfile != "strict_pii_and_secrets" || !o.Pseudonymize || o.MaxOutputBytes != 1<<20 {
+	if o.RedactProfile != "maximum" || !o.Pseudonymize || o.MaxOutputBytes != 1<<20 {
 		t.Fatalf("obligations not tightened: %+v", o)
 	}
 	if len(seen.Injection) != 1 || seen.Principal.SessionID != "s" {
