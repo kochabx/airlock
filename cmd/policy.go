@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -113,10 +114,10 @@ func policyCommand(path *string, logger *slog.Logger) *cobra.Command {
 	return root
 }
 
-// policyServeCommand serves signed bundles for gateways polling
-// policy.bundleUrl (`airlock policy serve`).
+// policyServeCommand serves signed bundles from the configured policy directory.
 func policyServeCommand(logger *slog.Logger) *cobra.Command {
 	var dir, key, listen, mldsaKey string
+	var notifyURL, tokenEnv, caFile string
 	serve := &cobra.Command{
 		Use: "serve", Short: "Serve signed policy bundles at /bundles/airlock.tar.gz", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -132,9 +133,30 @@ func policyServeCommand(logger *slog.Logger) *cobra.Command {
 					return err
 				}
 			}
-			mux := app.BundleServer(dir, string(private), string(seed), logger)
+			if notifyURL != "" && os.Getenv(tokenEnv) == "" {
+				return fmt.Errorf("bundle notification requires %s", tokenEnv)
+			}
+			listener, err := net.Listen("tcp", listen)
+			if err != nil {
+				return err
+			}
+			defer listener.Close()
+			publisher := app.BundleServer(dir, string(private), string(seed), logger)
+			if notifyURL != "" {
+				ctx, cancel := context.WithCancel(cmd.Context())
+				done := make(chan struct{})
+				client := apiClient{base: notifyURL, tokenEnv: tokenEnv, caFile: caFile, role: "admin"}
+				go func() {
+					defer close(done)
+					publisher.WatchPublications(ctx, func(ctx context.Context) error {
+						_, err := client.callContext(ctx, http.MethodPost, "/admin/sync", nil)
+						return err
+					})
+				}()
+				defer func() { cancel(); <-done }()
+			}
 			server := &http.Server{
-				Addr: listen, Handler: mux, ReadHeaderTimeout: serverGrace,
+				Addr: listen, Handler: publisher, ReadHeaderTimeout: serverGrace,
 				ReadTimeout: serverGrace, WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute,
 			}
 			// Shutdown runs on cancellation or a listen error, and the
@@ -154,7 +176,7 @@ func policyServeCommand(logger *slog.Logger) *cobra.Command {
 				}
 				stopped <- err
 			}()
-			if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+			if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 				close(failed)
 				return errors.Join(err, <-stopped)
 			}
@@ -166,5 +188,8 @@ func policyServeCommand(logger *slog.Logger) *cobra.Command {
 	serve.Flags().
 		StringVar(&mldsaKey, "mldsa-key", "", "Also serve a detached ML-DSA-65 signature at /bundles/airlock.tar.gz.mldsa")
 	serve.Flags().StringVar(&listen, "listen", "127.0.0.1:8181", "Listen address")
+	serve.Flags().StringVar(&notifyURL, "notify-url", os.Getenv("AIRLOCK_BUNDLE_NOTIFY_URL"), "Gateway management base URL for automatic publication notifications")
+	serve.Flags().StringVar(&tokenEnv, "notify-token-env", "AIRLOCK_ADMIN_TOKEN", "Environment variable holding the gateway admin token")
+	serve.Flags().StringVar(&caFile, "notify-ca-file", "", "CA bundle for the gateway management listener")
 	return serve
 }

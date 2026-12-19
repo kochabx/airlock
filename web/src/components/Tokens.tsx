@@ -1,4 +1,4 @@
-import { API, api } from "../lib/api.ts";
+import { API, api, resourcePath } from "../lib/api.ts";
 import { byNewest, fmtTime } from "../lib/format.ts";
 import type { APIToken } from "../lib/types.ts";
 import { useFeedback } from "./feedback.tsx";
@@ -26,7 +26,7 @@ export function TokenTable({
 					!(await confirm("吊销令牌", "「" + t.name + "」将立即失效。", "吊销"))
 				)
 					return;
-				await api("POST", base + "/" + encodeURIComponent(t.id) + "/revoke");
+				await api("POST", resourcePath(base, t.id) + "/revoke");
 				notify("令牌已吊销");
 			} else {
 				if (
@@ -37,7 +37,7 @@ export function TokenTable({
 					))
 				)
 					return;
-				await api("DELETE", base + "/" + encodeURIComponent(t.id));
+				await api("DELETE", resourcePath(base, t.id));
 				notify("令牌已删除");
 			}
 			await onChanged();

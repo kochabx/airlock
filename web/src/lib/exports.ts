@@ -1,6 +1,6 @@
-import { API, ApiError, del, get, post, put } from "./api.ts";
+import { API, ApiError, del, get, post, put, resourcePath } from "./api.ts";
 
-export type ExportKind = "tool" | "rule" | "resource" | "prompt";
+import type { ApiSchemas, ExportKind, ExportPreviewResult } from "./types.ts";
 export type ToolAccess = "read" | "write" | "destructive" | "deny";
 
 export interface CanonicalSpec {
@@ -60,33 +60,10 @@ export interface PromptSpec {
 	prompt: string;
 }
 
-export interface ExportRecord<T = Record<string, unknown>> {
-	kind: ExportKind;
-	id: string;
-	priority: number;
-	enabled: boolean;
-	spec: T;
-	version: number;
-	createdBy?: string;
-	updatedBy?: string;
-	createdAt: string;
-	updatedAt: string;
-}
-
-export interface ExportPreviewItem {
-	exposedName: string;
-	upstream: string;
-	downstream: string;
-	access: string;
-	source: string;
-	reviewState: string;
-	shadowedBy?: string;
-}
-
-export interface ExportPreviewResult {
-	matched: ExportPreviewItem[];
-	warnings?: string[];
-}
+export type ExportRecord<T = ApiSchemas["ExportRecord"]["spec"]> = Omit<
+	ApiSchemas["ExportRecord"],
+	"spec"
+> & { spec: T };
 
 export interface ConfigImportResult {
 	imported: number;
@@ -114,13 +91,13 @@ export const putExportTool = (
 	totp?: string,
 ) =>
 	put<ExportRecord<ToolSpec>>(
-		`${API.exportTools}/${encodeURIComponent(name)}`,
+		resourcePath(API.exportTools, name),
 		{ spec, enabled, version },
 		{ totp },
 	);
 
 export const deleteExportTool = (name: string, totp?: string) =>
-	del(`${API.exportTools}/${encodeURIComponent(name)}`, { totp });
+	del(resourcePath(API.exportTools, name), { totp });
 
 export interface ExportToolBatchItem {
 	name: string;
@@ -161,7 +138,7 @@ export const updateExportRule = (
 	totp?: string,
 ) =>
 	put<ExportRecord<RuleSpec>>(
-		`${API.exportRules}/${encodeURIComponent(id)}`,
+		resourcePath(API.exportRules, id),
 		{
 			spec,
 			enabled,
@@ -172,7 +149,7 @@ export const updateExportRule = (
 	);
 
 export const deleteExportRule = (id: string, totp?: string) =>
-	del(`${API.exportRules}/${encodeURIComponent(id)}`, { totp });
+	del(resourcePath(API.exportRules, id), { totp });
 
 export const reorderExportRules = (ids: string[], totp?: string) =>
 	post<void>(API.exportRulesReorder, { ids }, { totp });
@@ -190,13 +167,13 @@ export const putExportResource = (
 	totp?: string,
 ) =>
 	put<ExportRecord<ResourceSpec>>(
-		`${API.exportResources}/${encodeURIComponent(name)}`,
+		resourcePath(API.exportResources, name),
 		{ spec, enabled, version },
 		{ totp },
 	);
 
 export const deleteExportResource = (name: string, totp?: string) =>
-	del(`${API.exportResources}/${encodeURIComponent(name)}`, { totp });
+	del(resourcePath(API.exportResources, name), { totp });
 
 export const listExportPrompts = (signal?: AbortSignal) =>
 	get<{ items?: ExportRecord<PromptSpec>[] }>(API.exportPrompts, {
@@ -211,13 +188,13 @@ export const putExportPrompt = (
 	totp?: string,
 ) =>
 	put<ExportRecord<PromptSpec>>(
-		`${API.exportPrompts}/${encodeURIComponent(name)}`,
+		resourcePath(API.exportPrompts, name),
 		{ spec, enabled, version },
 		{ totp },
 	);
 
 export const deleteExportPrompt = (name: string, totp?: string) =>
-	del(`${API.exportPrompts}/${encodeURIComponent(name)}`, { totp });
+	del(resourcePath(API.exportPrompts, name), { totp });
 
 export const previewExport = (
 	kind: ExportKind,

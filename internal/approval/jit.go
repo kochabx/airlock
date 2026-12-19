@@ -19,7 +19,7 @@ import (
 // console or the gateway.request_access tool), choosing only values its
 // GrantOptions allow; a reviewer with the approver role
 // approves it (with TOTP when configured). While the window is active, the subject's write calls in
-// its environment and scope skip per-call approval, and every such call is
+// its upstreams and resource scopes skip per-call approval, and every such call is
 // recorded for forensics. Revocation or expiry restores per-call approval
 // at once, including for plans created inside the window.
 
@@ -99,11 +99,8 @@ func (d GrantDesk) GrantOptions(ctx context.Context, requester broker.Principal)
 	if opts.MaxTTLSeconds <= 0 || opts.MaxTTLSeconds > int(d.maxTTL()/time.Second) {
 		opts.MaxTTLSeconds = int(d.maxTTL() / time.Second)
 	}
-	lists := []*[]string{&opts.Environments, &opts.Upstreams}
-	for _, list := range lists {
-		if *list == nil {
-			*list = []string{}
-		}
+	if opts.Upstreams == nil {
+		opts.Upstreams = []string{}
 	}
 	for key, s := range opts.Scopes {
 		if s.Values == nil {
@@ -138,10 +135,8 @@ func (d GrantDesk) RequestGrant(ctx context.Context, r broker.GrantRequest, requ
 	switch {
 	case requester.Subject == "":
 		return "", conflict("the requester has no subject")
-	case r.Environment == "" || strings.TrimSpace(r.Reason) == "":
-		return "", conflict("environment and reason are required")
-	case !slices.Contains(opts.Environments, r.Environment):
-		return "", conflict("environment %q is not available to %s", r.Environment, requester.Subject)
+	case strings.TrimSpace(r.Reason) == "":
+		return "", conflict("reason is required")
 	case len(opts.Upstreams) == 0:
 		return "", conflict("no upstream with available write tools")
 	case nonEmptyScopes == 0 && len(r.Upstreams) == 0:
@@ -187,7 +182,7 @@ func (d GrantDesk) RequestGrant(ctx context.Context, r broker.GrantRequest, requ
 	}
 	now := d.Clock.Now()
 	g, err := d.Store.CreateGrant(ctx, plans.Grant{
-		ID: uuid.NewV7().String(), State: plans.GrantPending, Subject: requester.Subject, Environment: r.Environment,
+		ID: uuid.NewV7().String(), State: plans.GrantPending, Subject: requester.Subject,
 		Scopes:     cleanScopes,
 		Upstreams:  slices.Compact(slices.Sorted(slices.Values(r.Upstreams))),
 		TTLSeconds: r.TTLSeconds, Reason: r.Reason, RequestedBy: requester.Subject,
@@ -204,10 +199,10 @@ func (d GrantDesk) ApproveGrant(ctx context.Context, id string, p broker.Princip
 		switch {
 		case g.Effective(now) != plans.GrantPending:
 			return fmt.Errorf("%w: window is not pending", broker.ErrPlanConflict)
+		case !grantReviewScope(g, p):
+			return fmt.Errorf("%w: window exceeds approver scopes", broker.ErrReviewDenied)
 		case p.Subject == g.RequestedBy || p.Subject == g.Subject:
 			return fmt.Errorf("%w: requester and subject cannot approve their own window", broker.ErrReviewDenied)
-		case len(p.AllowedEnvs) > 0 && !slices.Contains(p.AllowedEnvs, g.Environment):
-			return fmt.Errorf("%w: approver not allowed for environment %q", broker.ErrReviewDenied, g.Environment)
 		}
 		return nil
 	}
@@ -252,8 +247,8 @@ func (d GrantDesk) end(ctx context.Context, id string, p broker.Principal, ownOn
 		if ownOnly && (p.Subject == "" || g.Subject != p.Subject) {
 			return fmt.Errorf("%w: %w", broker.ErrPlanNotFound, plans.ErrGrantUnavailable)
 		}
-		if !ownOnly && len(p.AllowedEnvs) > 0 && !slices.Contains(p.AllowedEnvs, g.Environment) {
-			return fmt.Errorf("%w: approver not allowed for environment %q", broker.ErrReviewDenied, g.Environment)
+		if !ownOnly && !grantReviewScope(*g, p) {
+			return fmt.Errorf("%w: window exceeds approver scopes", broker.ErrReviewDenied)
 		}
 		if state := g.Effective(d.Clock.Now()); state != plans.GrantPending && state != plans.GrantActive {
 			return fmt.Errorf("%w: window already ended", broker.ErrPlanConflict)
@@ -262,6 +257,15 @@ func (d GrantDesk) end(ctx context.Context, id string, p broker.Principal, ownOn
 		return nil
 	})
 	return err
+}
+
+func grantReviewScope(g plans.Grant, p broker.Principal) bool {
+	targets := broker.CloneScopes(g.Scopes)
+	if targets == nil {
+		targets = map[string][]string{}
+	}
+	targets["upstream"] = g.Upstreams
+	return plans.ReviewerCoversScopes(p.AllowedScopes, targets)
 }
 
 // MyGrants lists the requester's own windows, newest first.

@@ -25,11 +25,25 @@ func checkConfig(cfg *Config) error {
 	for _, step := range []func(*Config) error{
 		checkAudit, checkPlugins, checkRuntime, checkDefaultTLS, checkUpstreams, checkRules, checkAccounts,
 		checkListeners, checkStdio, checkRoles, checkOIDC, checkAgent, checkApproval, checkSecrets, checkStorage, checkAuthorizationServer,
-		checkA2A, checkLLM, checkEgress,
+		checkA2A, checkLLM, checkEgress, checkPolicy,
 	} {
 		if err := step(cfg); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func checkPolicy(cfg *Config) error {
+	if cfg.Policy.BundleURL == "" {
+		return nil
+	}
+	u, err := url.Parse(cfg.Policy.BundleURL)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return errors.New("policy.bundleUrl must be an https URL")
+	}
+	if cfg.Policy.PublicKeyFile == "" {
+		return errors.New("policy.bundleUrl requires policy.publicKeyFile")
 	}
 	return nil
 }

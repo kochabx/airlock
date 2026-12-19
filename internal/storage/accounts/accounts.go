@@ -52,16 +52,6 @@ func validProfile(p Profile) bool {
 			return false
 		}
 	}
-	for _, list := range [][]string{p.Environments} {
-		if len(list) > 64 {
-			return false
-		}
-		for _, v := range list {
-			if !valuePattern.MatchString(v) {
-				return false
-			}
-		}
-	}
 	if len(p.Scopes) > 32 {
 		return false
 	}
@@ -93,7 +83,7 @@ func normalized(p Profile) Profile {
 		return out
 	}
 	p.SystemRoles = clean(p.SystemRoles)
-	p.Roles, p.Environments = clean(p.Roles), clean(p.Environments)
+	p.Roles = clean(p.Roles)
 	scopes := make(map[string][]string, len(p.Scopes))
 	for k, list := range p.Scopes {
 		cleaned := clean(list)

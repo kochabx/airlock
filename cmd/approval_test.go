@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/kochabx/airlock/internal/approval"
 	"github.com/kochabx/airlock/internal/audit"
-	"github.com/gin-gonic/gin"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/broker/plans"
@@ -132,7 +132,7 @@ func TestGrantCLI(t *testing.T) {
 	var trail bytes.Buffer
 	alice := broker.Principal{Subject: "alice", Roles: []string{"sre"}, SystemRoles: []string{iam.RoleApprover}}
 	options := func(broker.Principal) broker.GrantOptions {
-		return broker.GrantOptions{Environments: []string{"production"}, Upstreams: []string{"k8s"}, Scopes: map[string]broker.ScopeGrantOptions{"namespace": {Open: true}}}
+		return broker.GrantOptions{Upstreams: []string{"k8s"}, Scopes: map[string]broker.ScopeGrantOptions{"namespace": {Open: true}}}
 	}
 	server := httptest.NewServer(httpserver.Server{
 		Data: httpserver.DataPlaneConfig{Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil)},
@@ -157,7 +157,7 @@ func TestGrantCLI(t *testing.T) {
 		err := root.ExecuteContext(t.Context())
 		return strings.TrimSpace(out.String()), err
 	}
-	id, err := run("alice-token", "request", "--env", "production", "--scope", "namespace=orders", "--ttl", "30m", "--reason", "INC-9")
+	id, err := run("alice-token", "request", "--scope", "namespace=orders", "--ttl", "30m", "--reason", "INC-9")
 	if err != nil || id == "" {
 		t.Fatalf("request: %q %v", id, err)
 	}

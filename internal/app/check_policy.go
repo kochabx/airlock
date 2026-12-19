@@ -9,6 +9,7 @@ import (
 
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/controlplane/manage"
 	"github.com/kochabx/airlock/internal/exports"
 	"github.com/kochabx/airlock/internal/policy"
 	"github.com/kochabx/airlock/internal/secrets"
@@ -61,7 +62,7 @@ func (d *checker) credentials(ctx context.Context) {
 		b.Vault = vault
 	}
 	who := broker.Principal{
-		Subject: cfg.Stdio.Principal, Agent: cfg.Stdio.Agent, Environment: cfg.Environment, AllowedEnvs: []string{cfg.Environment},
+		Subject: cfg.Stdio.Principal, Agent: cfg.Stdio.Agent,
 	}
 	for _, ref := range slices.Sorted(maps.Keys(refs)) {
 		lctx, cancel := context.WithTimeout(ctx, checkLeaseTimeout)
@@ -141,16 +142,20 @@ func (d *checker) policy(ctx context.Context) {
 	dir := cfg.Policy.Directory
 	switch {
 	case dir == "" && cfg.Policy.BundleURL != "":
+		if _, err := policy.Compile(ctx, names, policy.Source{}, manage.PolicyCompileOptions(cfg)...); err != nil {
+			d.result("policy", err, "built-in guardrails", "")
+			return
+		}
 		d.add("policy", checkSkip, "bundle "+cfg.Policy.BundleURL+" is fetched and verified at startup", "")
 		return
 	case dir == "":
-		_, err := policy.Compile(ctx, names, policy.Source{})
+		_, err := policy.Compile(ctx, names, policy.Source{}, manage.PolicyCompileOptions(cfg)...)
 		d.result("policy", err, "built-in guardrails", "")
 		return
 	}
 	src, err := policy.LoadDirectoryWith(dir, controlplane.Decode)
 	if err == nil {
-		_, err = policy.Compile(ctx, names, src)
+		_, err = policy.Compile(ctx, names, src, manage.PolicyCompileOptions(cfg)...)
 	}
 	d.result("policy compile", err, dir, "Run `opa check` on the policy directory and fix the reported module.")
 	report, err := policy.RunTests(ctx, dir)

@@ -52,6 +52,7 @@ type DataPlaneConfig struct {
 	Resource        *ProtectedResource
 	A2A             http.Handler
 	LLM             http.Handler
+	PinA2A, PinLLM  func(context.Context) (context.Context, bool)
 	OAuth           iam.OAuthServer
 	OAuthConsoleURL string
 }

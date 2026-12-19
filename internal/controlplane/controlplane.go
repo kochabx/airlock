@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"os"
 	"os/signal"
 	"sync"
@@ -24,12 +25,15 @@ type Snapshot[T any] struct {
 
 // Plane serves the current snapshot to the data plane without locks.
 type Plane[T any] struct {
-	current atomic.Pointer[Snapshot[T]]
+	current           atomic.Pointer[Snapshot[T]]
+	fileReads         atomic.Pointer[map[string]fileRead]
+	fileWatchWake     chan struct{}
+	appliedFileHashes atomic.Pointer[map[string]string]
+	OnAttempt         func(context.Context, Attempt[T])
 	// Build compiles the next snapshot from configuration. It must not
 	// change anything if it returns an error.
 	Build func(ctx context.Context) (*Snapshot[T], error)
-	// Prepare readies everything else the snapshot needs (policy for its
-	// tools) without activating it, and returns the step that activates it
+	// Prepare readies supplemental services without activating them, and returns the step that activates it
 	// at swap time. Activation cannot fail.
 	Prepare []func(ctx context.Context, next *Snapshot[T]) (activate func(), err error)
 	// OnSwap runs after a new snapshot is installed (ingress sync). It
@@ -43,7 +47,7 @@ type Plane[T any] struct {
 }
 
 func New[T any](initial *Snapshot[T]) *Plane[T] {
-	p := &Plane[T]{Logger: slog.New(slog.DiscardHandler)}
+	p := &Plane[T]{Logger: slog.New(slog.DiscardHandler), fileWatchWake: make(chan struct{}, 1)}
 	p.current.Store(initial)
 	return p
 }
@@ -51,12 +55,42 @@ func New[T any](initial *Snapshot[T]) *Plane[T] {
 // Current returns the active snapshot; data-plane middlewares call it per request.
 func (p *Plane[T]) Current() *Snapshot[T] { return p.current.Load() }
 
+// RememberFileReads seeds the watch baseline with bytes used by cold startup.
+func (p *Plane[T]) RememberFileReads(ctx context.Context) {
+	hashes := copyFileHashes(ctx)
+	p.appliedFileHashes.Store(&hashes)
+}
+
+// WithCurrent serializes listener initialization with snapshot publication.
+func (p *Plane[T]) WithCurrent(initialize func(*Snapshot[T]) error) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return initialize(p.Current())
+}
+
 // Sync builds, prepares and then installs a new snapshot. Every fallible
 // step runs before the swap, so a failed sync never touches the live
 // snapshot or what serves it.
-func (p *Plane[T]) Sync(ctx context.Context) (*Snapshot[T], error) {
+func (p *Plane[T]) Sync(ctx context.Context) (installed *Snapshot[T], syncErr error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	previous := p.Current()
+	cache := map[string]fileRead{}
+	if files := p.fileReads.Swap(nil); files != nil {
+		// A file-triggered build consumes the exact bytes used for detection.
+		if SyncSource(ctx) == "file" {
+			cache = maps.Clone(*files)
+		}
+	}
+	ctx = context.WithValue(ctx, reloadFilesKey{}, &reloadFiles{cached: cache, used: map[string]string{}})
+	attempt := Attempt[T]{Previous: previous, Source: SyncSource(ctx)}
+	ctx = context.WithValue(ctx, attemptKey{}, &attempt.Details)
+	defer func() {
+		attempt.Next, attempt.Err, attempt.FileHashes = installed, syncErr, copyFileHashes(ctx)
+		if p.OnAttempt != nil {
+			p.OnAttempt(ctx, attempt)
+		}
+	}()
 	if p.Build == nil {
 		return nil, errors.New("sync is not configured")
 	}
@@ -85,7 +119,12 @@ func (p *Plane[T]) Sync(ctx context.Context) (*Snapshot[T], error) {
 		}
 		return nil, err
 	}
-	previous := p.current.Swap(next)
+	p.RememberFileReads(ctx)
+	p.current.Store(next)
+	select {
+	case p.fileWatchWake <- struct{}{}:
+	default:
+	}
 	for _, activate := range activations {
 		activate()
 	}
@@ -106,53 +145,6 @@ func (p *Plane[T]) WatchSignals(ctx context.Context, request func()) {
 		case <-ctx.Done():
 			return
 		case <-signals:
-			request()
-		}
-	}
-}
-
-// fileStamp identifies one version of a watched file: an edit within the
-// file system's timestamp granularity still changes the size.
-type fileStamp struct {
-	mod  time.Time
-	size int64
-}
-
-// WatchFiles requests sync when any watched file's modification time or size
-// changes. files is asked again on every poll, so files a new
-// configuration adds (or drops) are followed.
-func (p *Plane[T]) WatchFiles(ctx context.Context, files func() []string, interval time.Duration, request func()) {
-	if interval <= 0 || files == nil {
-		return
-	}
-	stamp := func() map[string]fileStamp {
-		out := map[string]fileStamp{}
-		for _, f := range files() {
-			if info, err := os.Stat(f); err == nil {
-				out[f] = fileStamp{mod: info.ModTime(), size: info.Size()}
-			}
-		}
-		return out
-	}
-	last := stamp()
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			now := stamp()
-			changed := len(now) != len(last)
-			for f, s := range now {
-				if prev, ok := last[f]; !ok || !prev.mod.Equal(s.mod) || prev.size != s.size {
-					changed = true
-				}
-			}
-			if !changed {
-				continue
-			}
-			last = now
 			request()
 		}
 	}

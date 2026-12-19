@@ -70,8 +70,8 @@ func (s *GovernanceService) PutAsset(ctx context.Context, rec brokercp.AssetReco
 	if err := s.ensureStore(); err != nil {
 		return err
 	}
-	if rec.Name == "" || rec.Environment == "" {
-		return fmt.Errorf("%w: asset name and environment are required", brokercp.ErrGovernanceInvalid)
+	if rec.Name == "" {
+		return fmt.Errorf("%w: asset name is required", brokercp.ErrGovernanceInvalid)
 	}
 	version := rec.Version
 	if version == 0 {

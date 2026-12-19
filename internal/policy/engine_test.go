@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -42,7 +43,7 @@ func compile(t *testing.T, src Source) *Compiled {
 func call(tool string, access broker.AccessLevel, args map[string]any, facts map[string]any) *broker.Call {
 	return &broker.Call{
 		Timestamp: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC),
-		Principal: broker.Principal{Subject: "observer", Agent: "agent", Environment: "staging", AllowedScopes: map[string][]string{"namespace": {"orders"}}},
+		Principal: broker.Principal{Subject: "observer", Agent: "agent", AllowedScopes: map[string][]string{"namespace": {"orders"}}},
 		Binding:   broker.BindingMeta{Name: tool, Access: access, Scope: "namespace", Impact: "change"},
 		Access:    access, Args: args, Facts: facts,
 	}
@@ -54,15 +55,15 @@ func TestLayersMergeMonotonically(t *testing.T) {
 	if d, err := engine.Evaluate(t.Context(), read); err != nil || d.Kind != broker.DecisionAllow {
 		t.Fatalf("expected allow: %v %v", d, err)
 	}
-	// Guardrails beat the tenant allow-list; the asset decides the environment.
+	// Guardrails beat the tenant allow-list.
 	shell := call("k8s.list", broker.AccessRead, map[string]any{"namespace": "orders", "env": "dev"}, map[string]any{
-		"asset": map[string]any{"environment": "prod"}, "shell": map[string]any{"programs": []any{"rm"}},
+		"shell": map[string]any{"programs": []any{"rm"}},
 	})
-	if d, _ := engine.Evaluate(t.Context(), shell); d.Kind != broker.DecisionDeny || d.Reason() != "prod_destructive_command" {
+	if d, _ := engine.Evaluate(t.Context(), shell); d.Kind != broker.DecisionDeny || d.Reason() != "destructive_command" {
 		t.Fatalf("guardrail ignored: %v", d)
 	}
-	// Environment layer raises approval for P0 assets even outside production.
-	write := call("awx.deploy", broker.AccessWrite, map[string]any{}, map[string]any{"asset": map[string]any{"environment": "staging", "criticality": "P0"}})
+	// Asset policy raises the approval quorum for P0 assets.
+	write := call("awx.deploy", broker.AccessWrite, map[string]any{}, map[string]any{"asset": map[string]any{"criticality": "P0"}})
 	write.Binding.Scope = "upstream" // AWX has no namespaces
 	if d, _ := engine.Evaluate(t.Context(), write); d.Kind != broker.DecisionRequireApproval || d.Obligations.ApprovalQuorum != 2 {
 		t.Fatalf("P0 quorum missing: %+v", d)
@@ -217,8 +218,8 @@ func TestSignedBundleLoader(t *testing.T) {
 	}))
 	defer server.Close()
 	engine := NewEngine(compile(t, Source{}))
-	loader := &Loader{Engine: engine, Tools: func() []string { return []string{"k8s.list"} }, BundleURL: server.URL, PublicKeyPEM: public, Logger: engine.Logger, Client: server.Client()}
-	if err := loader.Load(t.Context()); err != nil {
+	loader := &Loader{BundleURL: server.URL, PublicKeyPEM: public, Client: server.Client()}
+	if err := compileFetched(t.Context(), loader, engine); err != nil {
 		t.Fatal(err)
 	}
 	if d, _ := engine.Evaluate(t.Context(), call("k8s.list", broker.AccessRead, map[string]any{"namespace": "orders"}, nil)); d.Reason() != "bundle_lock" {
@@ -271,8 +272,8 @@ func TestMLDSABundleSignature(t *testing.T) {
 	}
 	load := func(server *httptest.Server) (*Engine, error) {
 		engine := NewEngine(compile(t, Source{}))
-		loader := &Loader{Engine: engine, Tools: func() []string { return []string{"k8s.list"} }, BundleURL: server.URL + "/b.tar.gz", PublicKeyPEM: public, MLDSAPublicKey: pqPublic, Logger: engine.Logger, Client: server.Client()}
-		return engine, loader.Load(t.Context())
+		loader := &Loader{BundleURL: server.URL + "/b.tar.gz", PublicKeyPEM: public, MLDSAPublicKey: pqPublic, Client: server.Client()}
+		return engine, compileFetched(t.Context(), loader, engine)
 	}
 	good := serve(signature)
 	defer good.Close()
@@ -365,12 +366,12 @@ func TestLocalChangeAppliesDespiteBundle304(t *testing.T) {
 	}
 	writeLocal("package airlock.custom.local\nimport rego.v1\ndecision := {\"decision\": \"allow\", \"reasons\": [], \"obligations\": {}}\n")
 	engine := NewEngine(compile(t, Source{}))
-	loader := &Loader{Engine: engine, Tools: func() []string { return []string{"k8s.list"} }, Directory: localDir, BundleURL: server.URL, PublicKeyPEM: public, Logger: engine.Logger, Client: server.Client()}
+	loader := &Loader{Directory: localDir, BundleURL: server.URL, PublicKeyPEM: public, Client: server.Client()}
 	read := func() broker.Decision {
 		d, _ := engine.Evaluate(t.Context(), call("k8s.list", broker.AccessRead, map[string]any{"namespace": "orders"}, nil))
 		return d
 	}
-	if err := loader.Load(t.Context()); err != nil {
+	if err := compileFetched(t.Context(), loader, engine); err != nil {
 		t.Fatal(err)
 	}
 	if d := read(); d.Kind != broker.DecisionAllow {
@@ -378,7 +379,7 @@ func TestLocalChangeAppliesDespiteBundle304(t *testing.T) {
 	}
 
 	writeLocal("package airlock.custom.local\nimport rego.v1\ndecision := {\"decision\": \"deny\", \"reasons\": [\"local_lock\"], \"obligations\": {}}\n")
-	if err := loader.Load(t.Context()); err != nil {
+	if err := compileFetched(t.Context(), loader, engine); err != nil {
 		t.Fatal(err)
 	}
 	if notModified != 1 {
@@ -390,7 +391,7 @@ func TestLocalChangeAppliesDespiteBundle304(t *testing.T) {
 	version := engine.Version()
 
 	writeLocal("package airlock.custom.local\nthis is not rego\n")
-	if err := loader.Load(t.Context()); err == nil {
+	if err := compileFetched(t.Context(), loader, engine); err == nil {
 		t.Fatal("invalid local policy accepted")
 	}
 	if d := read(); d.Reason() != "local_lock" || engine.Version() != version {
@@ -417,8 +418,8 @@ func TestPolicyVersionFingerprintsCompiledInputs(t *testing.T) {
 	if got := version(tools, Source{Modules: map[string]string{}, Revision: "123"}); got != base {
 		t.Fatalf("empty source with revision changed version: %q", got)
 	}
-	data := version(tools, Source{Data: map[string]any{"region": "a", "environment": "staging"}})
-	if got := version(tools, Source{Data: map[string]any{"environment": "staging", "region": "a"}}); got != data {
+	data := version(tools, Source{Data: map[string]any{"region": "a", "tier": "standard"}})
+	if got := version(tools, Source{Data: map[string]any{"tier": "standard", "region": "a"}}); got != data {
 		t.Fatalf("data key order changed version: %q", got)
 	}
 	for label, got := range map[string]string{
@@ -440,5 +441,142 @@ func TestMergeRejectsConflictingRedactProfiles(t *testing.T) {
 	)
 	if err != nil || decision.Kind != broker.DecisionDeny || decision.Reason() != "obligation_conflict" {
 		t.Fatalf("unexpected profile conflict result: %+v %v", decision, err)
+	}
+}
+
+type namedTestVeto struct{ vetoFunc }
+
+func (namedTestVeto) ID() string { return "test_guardrail" }
+
+func TestConfiguredGuardrailsAndApproval(t *testing.T) {
+	tools := []string{"ops.exec"}
+	guard := namedTestVeto{func(string) error { return errors.New("denied") }}
+	compileWith := func(opts ...CompileOption) *Compiled {
+		t.Helper()
+		opts = append(opts, WithRegisteredGuardrails(guard))
+		compiled, err := Compile(t.Context(), tools, Source{}, opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return compiled
+	}
+	baseline := compileWith()
+	for _, g := range append(BuiltinGuardrails(), guard) {
+		id := g.ID()
+		changed := compileWith(WithGuardrails(map[string]bool{id: false}))
+		if changed.Version() == baseline.Version() {
+			t.Errorf("%s override kept the policy version", id)
+		}
+	}
+	if changed := compileWith(WithDefaultRequireApproval(false)); changed.Version() == baseline.Version() {
+		t.Error("approval override kept the policy version")
+	}
+
+	engine := NewEngine(baseline)
+	engine.Vetoes = []Veto{guard}
+	write := call("ops.exec", broker.AccessWrite, map[string]any{"namespace": "orders"}, nil)
+	if d, err := engine.Evaluate(t.Context(), write); err != nil || d.Kind != broker.DecisionDeny || d.Reason() != guard.ID() {
+		t.Fatalf("default veto: %+v, %v", d, err)
+	}
+
+	engine.Swap(compileWith(WithGuardrails(map[string]bool{guard.ID(): false}), WithDefaultRequireApproval(false)))
+	if d, err := engine.Evaluate(t.Context(), write); err != nil || d.Kind != broker.DecisionAllow {
+		t.Fatalf("disabled default approval and veto: %+v, %v", d, err)
+	}
+	write.Binding.Approval = true
+	if d, err := engine.Evaluate(t.Context(), write); err != nil || d.Kind != broker.DecisionRequireApproval {
+		t.Fatalf("explicit approval: %+v, %v", d, err)
+	}
+	write.Binding.Approval = false
+	write.Facts = map[string]any{"asset": map[string]any{"criticality": "P0"}}
+	if d, err := engine.Evaluate(t.Context(), write); err != nil || d.Kind != broker.DecisionRequireApproval || d.Obligations.ApprovalQuorum != 2 {
+		t.Fatalf("P0 approval: %+v, %v", d, err)
+	}
+}
+
+func TestInvalidPolicySecuritySettings(t *testing.T) {
+	if _, err := Compile(t.Context(), nil, Source{}, WithGuardrails(map[string]bool{"unknown_guardrail": false})); err == nil {
+		t.Error("accepted unknown guardrail ID")
+	}
+	src := Source{Data: map[string]any{"settings": map[string]any{"environment": map[string]any{}}}}
+	if _, err := Compile(t.Context(), nil, src); err == nil {
+		t.Error("accepted removed policy data")
+	}
+}
+
+func TestBuiltinGuardrailRegistrationMatchesRegoAndExplanations(t *testing.T) {
+	raw, err := embedded.ReadFile("guardrails.rego")
+	if err != nil {
+		t.Fatal(err)
+	}
+	regoIDs := regexp.MustCompile(`(?m)^\s*guardrail_enabled\("([^"]+)"\)`).FindAllStringSubmatch(string(raw), -1)
+	if len(regoIDs) != len(BuiltinGuardrails()) {
+		t.Fatalf("found %d toggle references for %d registrations", len(regoIDs), len(BuiltinGuardrails()))
+	}
+	for _, g := range BuiltinGuardrails() {
+		id := g.ID()
+		if !strings.Contains(string(raw), "reasons contains \""+id+"\" if {\n\tguardrail_enabled(\""+id+"\")") {
+			t.Errorf("Rego rule and toggle do not match %q", id)
+		}
+		call := &broker.Call{Decision: broker.Decision{Reasons: []string{id}}}
+		if got := broker.Explain(call, broker.Reject(broker.OutcomeRejected, "denied")); got.Code != "platform_guardrail" {
+			t.Errorf("%s maps to explanation %q", id, got.Code)
+		}
+	}
+}
+
+func compileFetched(ctx context.Context, loader *Loader, engine *Engine) error {
+	if _, err := loader.Refresh(ctx); err != nil {
+		return err
+	}
+	active, shadow, _, err := loader.CompileSnapshot(ctx, []string{"k8s.list"})
+	if err != nil {
+		return err
+	}
+	engine.Swap(active)
+	engine.SetShadow(shadow)
+	return nil
+}
+
+func TestSnapshotPinsRegoAndGoVeto(t *testing.T) {
+	guard := namedTestVeto{func(string) error { return errors.New("denied") }}
+	tools := []string{"ops.exec"}
+	active, err := Compile(t.Context(), tools, Source{}, WithRegisteredGuardrails(guard))
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := Compile(t.Context(), tools, Source{}, WithRegisteredGuardrails(guard),
+		WithGuardrails(map[string]bool{"sql_ddl": false, guard.ID(): false}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(updated)
+	defer engine.Close()
+	engine.Vetoes = []Veto{guard}
+	type pinnedKey struct{}
+	engine.Snapshot = func(ctx context.Context) (*Compiled, *Compiled) {
+		if pinned, ok := ctx.Value(pinnedKey{}).(*Compiled); ok {
+			return pinned, nil
+		}
+		return updated, nil
+	}
+	pinned := context.WithValue(t.Context(), pinnedKey{}, active)
+	write := call("ops.exec", broker.AccessWrite, map[string]any{"namespace": "orders"}, nil)
+	for _, tc := range []struct {
+		facts map[string]any
+		want  string
+	}{
+		{map[string]any{"sql": map[string]any{"statementType": "DDL"}}, "sql_ddl"},
+		{nil, guard.ID()},
+	} {
+		write.Facts = tc.facts
+		older, err := engine.Evaluate(pinned, write)
+		if err != nil || older.Reason() != tc.want || older.PolicyVersion != active.Version() {
+			t.Fatalf("pinned evaluation = %+v, %v", older, err)
+		}
+		current, err := engine.Evaluate(t.Context(), write)
+		if err != nil || current.Kind != broker.DecisionRequireApproval || current.PolicyVersion != updated.Version() {
+			t.Fatalf("current evaluation = %+v, %v", current, err)
+		}
 	}
 }

@@ -10,7 +10,6 @@ import (
 	"uuid"
 
 	"github.com/gin-gonic/gin"
-	"github.com/kochabx/airlock/internal/approval"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
@@ -47,28 +46,29 @@ type ExportReview interface {
 // Config configures all management-plane routes (/approvals, /grants, /exports,
 // /access, /registry, /events, /admin/*, /account, /oauth/consent).
 type Config struct {
-	Reviewer    broker.AuthN
-	AdminAuth   broker.AuthN
-	Requester   broker.AuthN
-	Plans       broker.PlanDesk
-	Grants      broker.GrantDesk
-	Exports     ExportReview
-	Pending     *controlplane.PendingHub
-	Admin       AdminAPI
-	Upstreams   UpstreamManager
-	Roles         RoleManager
-	Governance    GovernanceManager
-	ExportsConfig ExportsConfigManager
-	AuditSearch func(ctx context.Context, q AuditQuery) ([]broker.AuditEvent, error)
-	Registry    RegistrySource
-	Directory   iam.AccountDirectory
-	APITokens   iam.TokenManager
-	Security    iam.AccountSecurity
-	TOTP        httpserver.TOTPChecker
-	IAMGuard    iam.ChangeGuard
-	UserOptions func(context.Context) (UserOptions, error)
-	OAuth       iam.OAuthServer
-	UI          bool
+	EffectiveConfig func() (any, error)
+	Reviewer        broker.AuthN
+	AdminAuth       broker.AuthN
+	Requester       broker.AuthN
+	Plans           broker.PlanDesk
+	Grants          broker.GrantDesk
+	Exports         ExportReview
+	Pending         *controlplane.PendingHub
+	Admin           AdminAPI
+	Upstreams       UpstreamManager
+	Roles           RoleManager
+	Governance      GovernanceManager
+	ExportsConfig   ExportsConfigManager
+	AuditSearch     func(ctx context.Context, q AuditQuery) ([]broker.AuditEvent, error)
+	Registry        RegistrySource
+	Directory       iam.AccountDirectory
+	APITokens       iam.TokenManager
+	Security        iam.AccountSecurity
+	TOTP            httpserver.TOTPChecker
+	IAMGuard        iam.ChangeGuard
+	UserOptions     func(context.Context) (UserOptions, error)
+	OAuth           iam.OAuthServer
+	UI              bool
 }
 
 // Handler serves the management-plane routes using Config and httpserver.Runtime.
@@ -142,6 +142,9 @@ func Mount(engine *gin.Engine, rt *httpserver.Runtime, cfg Config) {
 		adminGroup := engine.Group("/admin", guards(h.AdminAuth, httpserver.PlaneAdmin)...)
 		adminGroup.POST("/upstreams/:upstream/resume", h.resumeUpstream)
 		adminGroup.POST("/sync", h.syncConfiguration)
+		if cfg.EffectiveConfig != nil {
+			adminGroup.GET("/config/effective", h.effectiveConfig)
+		}
 		h.mountUpstreams(observe, adminGroup)
 		h.mountRoles(observe, adminGroup)
 		h.mountGovernance(observe, adminGroup)
@@ -288,11 +291,11 @@ func (h *Handler) adminGuard(c *gin.Context, action, target string) bool {
 			event.Time = time.Now().UTC()
 			_ = h.writeAudit(ctx, event)
 			switch {
-			case errors.Is(err, approval.ErrTOTPNotEnrolled):
+			case errors.Is(err, broker.ErrTOTPNotEnrolled):
 				httpserver.Problem(c, http.StatusForbidden, "totp_not_enrolled", "the current account has no enrolled TOTP authenticator")
-			case errors.Is(err, approval.ErrTOTPReplay):
+			case errors.Is(err, broker.ErrTOTPReplay):
 				httpserver.Problem(c, http.StatusForbidden, "totp_replayed", "TOTP code already used")
-			case errors.Is(err, approval.ErrTOTPVerificationUnavailable):
+			case errors.Is(err, broker.ErrTOTPVerificationUnavailable):
 				h.logger().ErrorContext(ctx, "admin TOTP verification unavailable", "err", err)
 				httpserver.Problem(c, http.StatusServiceUnavailable, "totp_verification_unavailable", "TOTP verification unavailable")
 			default:
@@ -302,4 +305,21 @@ func (h *Handler) adminGuard(c *gin.Context, action, target string) bool {
 		}
 	}
 	return true
+}
+
+func (h *Handler) effectiveConfig(c *gin.Context) {
+	value, err := h.EffectiveConfig()
+	if err != nil {
+		h.logger().Error("effective configuration projection failed", "error", err)
+		httpserver.Problem(c, http.StatusServiceUnavailable, httpserver.CodeUnavailable, "effective configuration unavailable")
+		return
+	}
+	if err := h.writeAudit(c.Request.Context(), broker.AuditEvent{
+		Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: httpserver.Actor(c).Subject,
+		Agent: httpserver.PlaneAdmin, Tool: "config", Reason: broker.AuditConfigEffectiveRead, Result: "ok",
+	}); err != nil {
+		httpserver.ProblemAuditUnavailable(c)
+		return
+	}
+	httpserver.WriteJSON(c, http.StatusOK, value)
 }

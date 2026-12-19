@@ -12,7 +12,7 @@ import {
 	SkeletonRows,
 	Tooltip,
 } from "../components/ui.tsx";
-import { API, api, get, post } from "../lib/api.ts";
+import { API, api, get, post, resourcePath } from "../lib/api.ts";
 import { queryKeys } from "../lib/query.ts";
 import { useMe } from "../lib/session.tsx";
 import type { APIToken, User, UserOptions } from "../lib/types.ts";
@@ -58,7 +58,7 @@ export function Users() {
 
 	const all = users ?? [];
 	const shown = all.filter((u) => u.kind === kind);
-	const path = (u: User) => API.users + "/" + encodeURIComponent(u.username);
+	const path = (u: User) => resourcePath(API.users, u.username);
 
 	const resetPassword = (u: User) =>
 		guard(async () => {
@@ -202,7 +202,6 @@ export function Users() {
 									<td>
 										<Scope
 											values={[
-												...(u.environments ?? []),
 												...Object.entries(u.scopes ?? {}).flatMap(([k, vs]) =>
 													vs
 														.filter((v) => v && v !== "*")

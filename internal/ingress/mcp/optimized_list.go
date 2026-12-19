@@ -121,14 +121,12 @@ func viewVersion(listing *toolListing, p broker.Principal, active map[string]boo
 		Subject       string              `json:"subject"`
 		AccountKind   string              `json:"accountKind"`
 		Agent         string              `json:"agent"`
-		Environment   string              `json:"environment"`
 		Roles         []string            `json:"roles"`
-		AllowedEnvs   []string            `json:"allowedEnvs"`
 		AllowedScopes map[string][]string `json:"allowedScopes"`
 		Active        []string            `json:"active"`
 	}{
-		listing.version, p.Subject, string(p.AccountKind), p.Agent, p.Environment,
-		p.Roles, p.AllowedEnvs, p.AllowedScopes, activeNames,
+		listing.version, p.Subject, string(p.AccountKind), p.Agent,
+		p.Roles, p.AllowedScopes, activeNames,
 	}, json.Deterministic(true))
 	if err != nil {
 		return "", err

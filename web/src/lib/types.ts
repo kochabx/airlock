@@ -22,56 +22,9 @@ export interface Me {
 	next?: "change_password" | "enroll_totp" | "totp";
 }
 
-export interface Approval {
-	subject: string;
-	at: string;
-}
-
-export interface Plan {
-	id: string;
-	state: PlanState;
-	tool: string;
-	owner?: string;
-	impact?: string;
-	traceId?: string;
-	created: string;
-	expires: string;
-	quorum?: number;
-	approverRoles?: string[];
-	approvals?: Approval[];
-	dryRun?: string;
-	breakGlass?: boolean;
-	breakGlassReason?: string;
-	executionId?: string;
-	policyVersion?: string;
-	[key: string]: unknown;
-}
-
-export type PlanState =
-	| "planned"
-	| "approved"
-	| "executing"
-	| "unknown"
-	| "succeeded"
-	| "failed"
-	| "rejected"
-	| "expired";
-
-export interface Grant {
-	id: string;
-	state: "pending" | "active" | "revoked" | "expired";
-	subject: string;
-	environment: string;
-	scopes?: Record<string, string[]>;
-	upstreams?: string[];
-	ttlSeconds: number;
-	reason: string;
-	requestedBy: string;
-	approvedBy?: string;
-	revokedBy?: string;
-	created: string;
-	expires: string;
-}
+export type Plan = ApiSchemas["Plan"];
+export type PlanState = ApiSchemas["PlanState"];
+export type Grant = ApiSchemas["Grant"];
 
 export interface ScopeGrantOptions {
 	values: string[];
@@ -80,33 +33,12 @@ export interface ScopeGrantOptions {
 
 export interface GrantOptions {
 	subject: string;
-	environments: string[];
 	upstreams: string[];
 	scopes?: Record<string, ScopeGrantOptions>;
 	maxTtlSeconds: number;
 }
 
-export interface ReviewRule {
-	index: number;
-	name?: string;
-	access: "read" | "write" | "deny";
-	approval?: boolean;
-	exposed: string;
-}
-
-export interface ToolReview {
-	id: string;
-	upstream: string;
-	tool: string;
-	sha256: string;
-	state: "pending" | "approved" | "rejected" | "superseded";
-	descriptor: Record<string, unknown>;
-	signals?: string[];
-	rule?: ReviewRule;
-	discovered: string;
-	decided?: string;
-	decidedBy?: string;
-}
+export type ToolReview = ApiSchemas["ToolReview"];
 
 export interface ReviewBatch {
 	approved: ToolReview[];
@@ -136,7 +68,7 @@ export interface UpstreamStatus {
 	stderr?: { lines?: StderrLine[]; dropped?: number; truncated?: number };
 }
 
-export type SyncState = "synced" | "pending" | "syncing" | "failed";
+export type SyncState = ApiSchemas["SyncState"];
 
 export interface GatewayStatus {
 	configVersion?: string;
@@ -157,7 +89,6 @@ export interface AuditEvent {
 	result?: string;
 	reason?: string;
 	error?: string;
-	environment?: string;
 	upstream?: string;
 	scopes?: Record<string, string[]>;
 	client_ip?: string;
@@ -178,7 +109,6 @@ export interface Account {
 	username: string;
 	source: string;
 	roles?: string[];
-	environments?: string[];
 	scopes?: Record<string, string[]>;
 	larkOpenId?: string;
 }
@@ -191,7 +121,6 @@ export interface User extends Account {
 
 export interface UserOptions {
 	roles?: string[];
-	environments?: string[];
 	scopes?: Record<string, string[]>;
 	roleScopes?: Record<string, string[]>;
 	systemRoles?: string[];

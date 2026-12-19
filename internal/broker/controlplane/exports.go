@@ -70,3 +70,11 @@ type ExportsStore interface {
 	GetMeta(ctx context.Context, key string) (string, bool, error)
 	SetMetaOnce(ctx context.Context, key, value string) (bool, error)
 }
+
+// ExportToolBatchItem represents one tool entry in a batch upsert request.
+type ExportToolBatchItem struct {
+	Name    string         `json:"name"`
+	Enabled *bool          `json:"enabled"`
+	Version int64          `json:"version"`
+	Spec    jsontext.Value `json:"spec"`
+}

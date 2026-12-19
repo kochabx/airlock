@@ -2,7 +2,7 @@ import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
 import { SegmentedSwitch } from "../components/SegmentedSwitch.tsx";
 import { Badge, Icon, icons, Tooltip } from "../components/ui.tsx";
-import { API, get } from "../lib/api.ts";
+import { API, get, resourcePath } from "../lib/api.ts";
 import { pendingPlanKey } from "../lib/deeplink.ts";
 import { byNewest, label, shortID } from "../lib/format.ts";
 import { useLatest, useNow } from "../lib/hooks.ts";
@@ -59,12 +59,9 @@ export function Approvals({
 	const open = useCallback(
 		(id: string) =>
 			runOpen(async (signal) => {
-				const plan = await get<Plan>(
-					API.approvals + "/" + encodeURIComponent(id),
-					{
-						signal,
-					},
-				);
+				const plan = await get<Plan>(resourcePath(API.approvals, id), {
+					signal,
+				});
 				setSelected(plan);
 				return plan;
 			}),

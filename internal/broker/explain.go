@@ -24,7 +24,7 @@ var (
 	rateLimited = code{"rate_limited", "Too many concurrent requests; reduce parallel calls and retry with backoff.", true}
 	guardrail   = code{
 		"platform_guardrail",
-		"This operation is never allowed through the gateway in this environment; do not retry it.",
+		"This operation is never allowed through the gateway; do not retry it.",
 		false,
 	}
 	changeWindow = code{
@@ -88,15 +88,15 @@ var byReason = map[string]code{
 		"Use one plain command without variable expansion, command substitution or eval.",
 		false,
 	},
-	"canonicalize_error":   {"command_rejected", "The command could not be analyzed; simplify it.", false},
-	"change_freeze":        changeWindow,
-	"night_write_block":    changeWindow,
-	"scope_not_allowed":    {"scope_not_allowed", "Use a resource scope value you are allowed to access.", false},
-	"not_authorized":       {"not_authorized", "You are not allowed to use this tool with these arguments.", false},
-	"missing_principal":    {"not_authorized", "Authenticate with a valid principal and agent before calling this tool.", false},
-	"tool_not_allowed":     {"not_authorized", "This tool is not on your allowed list.", false},
-	"invalid_access":       {"not_authorized", "This tool call has an invalid access mode.", false},
-	"env_not_allowed":      {"not_authorized", "You are not allowed to act in this environment.", false},
+	"canonicalize_error": {"command_rejected", "The command could not be analyzed; simplify it.", false},
+	"change_freeze":      changeWindow,
+	"night_write_block":  changeWindow,
+	"scope_not_allowed":  {"scope_not_allowed", "Use a resource scope value you are allowed to access.", false},
+	"not_authorized":     {"not_authorized", "You are not allowed to use this tool with these arguments.", false},
+	"missing_principal":  {"not_authorized", "Authenticate with a valid principal and agent before calling this tool.", false},
+	"tool_not_allowed":   {"not_authorized", "This tool is not on your allowed list.", false},
+	"invalid_access":     {"not_authorized", "This tool call has an invalid access mode.", false},
+
 	"missing_impact":       {"invalid_arguments", "Provide a non-empty impact description for write tool calls.", false},
 	"plugin_policy_denied": {"plugin_denied", "A policy extension denied this request.", false},
 	"command_not_granted": {
@@ -124,10 +124,10 @@ var byReason = map[string]code{
 		"This call must be recorded for forensics, which is unavailable; retry later.",
 		true,
 	},
-	"policy_error":             policyError,
-	"prod_destructive_command": guardrail, "pipe_to_interpreter": guardrail, "prod_interpreter": guardrail,
-	"prod_env_override": guardrail, "sensitive_redirect": guardrail, "unbounded_sql_write": guardrail,
-	"prod_ddl": guardrail, "read_tool_mutates": guardrail, "secret_read": guardrail,
+	"policy_error":        policyError,
+	"destructive_command": guardrail, "pipe_to_interpreter": guardrail, "shell_interpreter": guardrail,
+	"env_override": guardrail, "sensitive_redirect": guardrail, "unbounded_sql_write": guardrail,
+	"sql_ddl": guardrail, "sql_privilege_change": guardrail, "read_tool_mutates": guardrail, "secret_read": guardrail,
 	"privilege_escalation": guardrail, "cluster_rbac_change": guardrail, "redis_wildcard_write": guardrail,
 	"unbounded_query": {
 		"query_too_expensive",

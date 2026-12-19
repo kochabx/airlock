@@ -44,7 +44,7 @@ type PluginGrant struct {
 type Agent struct {
 	Discovery AgentDiscovery `json:"discovery"`
 	Responses AgentResponses `json:"responses"`
-	Calls     AgentCalls     `json:"calls"`
+	Calls     AgentCalls     `json:"calls" reload:"hot"`
 }
 
 // Discovery modes.
@@ -101,7 +101,7 @@ func (l LargeResults) Threshold() int {
 }
 
 type AgentCalls struct {
-	Composites []protocol.Composite `json:"composites"`
+	Composites []protocol.Composite `json:"composites" source:"db"`
 }
 
 // Stdio is the fixed identity of the local caller in stdio mode.
@@ -112,8 +112,8 @@ type Stdio struct {
 }
 
 type Config struct {
-	Roles   map[string]Role `json:"roles" sync:"hot"`
-	Agent   Agent           `json:"agent" sync:"agent"`
+	Roles   map[string]Role `json:"roles" reload:"hot" source:"db"`
+	Agent   Agent           `json:"agent"`
 	Plugins Plugins         `json:"plugins"`
 
 	Telemetry bool `json:"telemetry"`
@@ -144,14 +144,14 @@ type Config struct {
 	IAMSignPublicKey string `json:"iamSignPublicKey"`
 	// Stdio identifies the single local caller in stdio mode (no listen);
 	// over HTTP every caller authenticates as itself.
-	Stdio       Stdio  `json:"stdio"`
-	Environment string `json:"environment" validate:"required"`
+	Stdio Stdio `json:"stdio"`
+
 	// Servers and capabilities come from upstreamsFile / exportsFile, or are
 	// written inline below in this file; each pair is one or the other.
-	UpstreamsFile string `json:"upstreamsFile" sync:"hot"`
-	ExportsFile   string `json:"exportsFile" sync:"hot"`
+	UpstreamsFile string `json:"upstreamsFile" reload:"hot"`
+	ExportsFile   string `json:"exportsFile" reload:"hot"`
 	LogFile       string `json:"logFile"`
-	AssetsFile    string `json:"assetsFile" sync:"hot"`
+	AssetsFile    string `json:"assetsFile" reload:"hot"`
 	// Users, their roles, TOTP and API tokens live in the account store
 	// (the approval database), managed in the console; OIDC adds SSO.
 	OIDC *OIDC `json:"oidc"`
@@ -159,28 +159,28 @@ type Config struct {
 	// clients (serve --ui; sign-in and consent use the console).
 	AuthorizationServer *AuthorizationServer `json:"authorizationServer"`
 	// A2A enables the optional Agent-to-Agent (A2A) protocol gateway.
-	A2A *A2A `json:"a2a" sync:"presence"`
+	A2A *A2A `json:"a2a" reload:"hot"`
 	// LLM enables the optional multi-provider LLM routing & streaming DLP proxy.
-	LLM       *LLM                `json:"llm" sync:"presence"`
+	LLM       *LLM                `json:"llm" reload:"hot"`
 	Runtime   *Runtime            `json:"runtime"`
 	TLS       *TLS                `json:"tls"`
 	Policy    Policy              `json:"policy"`
 	Approval  Approval            `json:"approval"`
 	Storage   Storage             `json:"storage"`
-	Limits    Limits              `json:"limits" sync:"hot"`
-	Egress    Egress              `json:"egress" sync:"hot"`
+	Limits    Limits              `json:"limits" reload:"hot" source:"db"`
+	Egress    Egress              `json:"egress" reload:"hot" source:"db"`
 	Secrets   Secrets             `json:"secrets"`
 	Audit     Audit               `json:"audit"`
-	Upstreams map[string]Upstream `json:"upstreams" validate:"dive" sync:"hot"`
-	Tools     []Tool              `json:"tools" validate:"dive" sync:"hot"`
-	Resources []Resource          `json:"resources" validate:"dive" sync:"hot"`
-	Prompts   []Prompt            `json:"prompts" validate:"dive" sync:"hot"`
+	Upstreams map[string]Upstream `json:"upstreams" validate:"dive" reload:"hot" source:"db"`
+	Tools     []Tool              `json:"tools" validate:"dive" reload:"hot" source:"db"`
+	Resources []Resource          `json:"resources" validate:"dive" reload:"hot" source:"db"`
+	Prompts   []Prompt            `json:"prompts" validate:"dive" reload:"hot" source:"db"`
 	// Rules are the batch exposure rules (policy). The downstream
 	// descriptors they expose come from review records in the approval
 	// database, which the gateway expands them from (ExpandFromStore).
-	Rules []Rule `json:"rules" validate:"dive" sync:"hot"`
+	Rules []Rule `json:"rules" validate:"dive" reload:"hot" source:"db"`
 	// Path is the file the configuration was loaded from, for synchronization.
-	Path string `json:"-" sync:"hot"`
+	Path string `json:"-"`
 }
 
 // ConsoleOrigin returns ConsoleURL or falls back to PublicURL.
@@ -256,8 +256,7 @@ type OIDC struct {
 	AgentClaim   string `json:"agentClaim"`
 	// GroupsClaim (default "groups") lists the caller's IdP groups or roles;
 	// it may be a dotted path into nested claims, such as
-	// realm_access.roles. Groups grants roles, environments and
-	// namespaces per group name; grants of several matching groups are
+	// realm_access.roles. Groups grants roles and resource scopes per group name; grants of several matching groups are
 	// merged, and a token that matches no group is refused.
 	GroupsClaim string                `json:"groupsClaim"`
 	Groups      map[string]GroupGrant `json:"groups" validate:"required,min=1,dive"`
@@ -276,9 +275,9 @@ type ConsoleSSO struct {
 
 // GroupGrant is what membership of one IdP group grants.
 type GroupGrant struct {
-	SystemRoles  []string `json:"systemRoles" validate:"dive,required"`
-	Roles        []string `json:"roles" validate:"dive,required"`
-	Environments []string `json:"environments" validate:"dive,required"`
+	SystemRoles []string `json:"systemRoles" validate:"dive,required"`
+	Roles       []string `json:"roles" validate:"dive,required"`
+
 	// Scopes limits scoped tools per dimension (e.g. "namespace", "database"); "*" means all.
 	Scopes map[string][]string `json:"scopes" validate:"dive,dive,required"`
 }
@@ -302,12 +301,13 @@ type TLS struct {
 
 // Policy configures layered OPA policy sources beyond the embedded platform layers.
 type Policy struct {
-	Directory     string `json:"directory"`
-	BundleURL     string `json:"bundleUrl" validate:"omitempty,url,startswith=https://"`
-	PublicKeyFile string `json:"publicKeyFile"`
+	// Guardrails overrides individual default-on checks by ID.
+	Guardrails    map[string]bool `json:"guardrails,omitempty" reload:"hot" audit:"security"`
+	Directory     string          `json:"directory"`
+	BundleURL     string          `json:"bundleUrl" validate:"omitempty,url,startswith=https://"`
+	PublicKeyFile string          `json:"publicKeyFile"`
 	// MLDSAPublicKeyFile requires a detached ML-DSA-65 signature as well.
 	MLDSAPublicKeyFile string `json:"mldsaPublicKeyFile"`
-	PollSeconds        int    `json:"pollSeconds" validate:"min=0,max=86400"`
 	ShadowDir          string `json:"shadowDirectory"`
 }
 
@@ -368,8 +368,10 @@ type Postgres struct {
 }
 
 type Approval struct {
-	ReconcileSeconds int      `json:"reconcileSeconds" validate:"min=0,max=3600"`
-	Notify           []Notify `json:"notify" validate:"dive"`
+	// DefaultRequireApproval enables review for writes when omitted.
+	DefaultRequireApproval *bool    `json:"defaultRequireApproval,omitempty" reload:"hot" audit:"security"`
+	ReconcileSeconds       int      `json:"reconcileSeconds" validate:"min=0,max=3600"`
+	Notify                 []Notify `json:"notify" validate:"dive"`
 	// Lark posts approval cards to Feishu/Lark and takes clicks over the
 	// app's WebSocket connection (no inbound port).
 	Lark *Lark `json:"lark"`
@@ -380,6 +382,18 @@ type Approval struct {
 	AutoExecute bool `json:"autoExecute"`
 	// AlwaysReviewSubjects require individual review for writes and cannot use JIT.
 	AlwaysReviewSubjects []string `json:"alwaysReviewSubjects" validate:"omitempty,unique,dive,required"`
+}
+
+// RequiresApprovalByDefault reports the default approval policy for writes.
+func (a Approval) RequiresApprovalByDefault() bool {
+	return boolDefault(a.DefaultRequireApproval, true)
+}
+
+func boolDefault(value *bool, fallback bool) bool {
+	if value == nil {
+		return fallback
+	}
+	return *value
 }
 
 // Lark is a self-built Feishu/Lark app. Domain is feishu (open.feishu.cn),

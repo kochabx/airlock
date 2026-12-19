@@ -17,12 +17,8 @@ const (
 	SyncFailed  SyncState = "failed"
 )
 
-type RevisionVector struct {
-	Roles      string `json:"roles,omitempty"`
-	Upstreams  string `json:"upstreams,omitempty"`
-	Exports    string `json:"exports,omitempty"`
-	Governance string `json:"governance,omitempty"`
-}
+// RevisionVector maps each source to its latest observed revision.
+type RevisionVector map[string]string
 
 type ReplicaSyncStatus struct {
 	ReplicaID        string         `json:"replicaId"`
@@ -41,6 +37,7 @@ type SyncStatus struct {
 	State            SyncState           `json:"state"`
 	TotalReplicas    int                 `json:"totalReplicas"`
 	SyncedReplicas   int                 `json:"syncedReplicas"`
+	GenerationCount  int                 `json:"generationCount,omitempty"`
 	FailedReplicas   int                 `json:"failedReplicas"`
 	DesiredRevisions RevisionVector      `json:"desiredRevisions"`
 	DesiredEpoch     uint64              `json:"desiredEpoch,omitempty"`

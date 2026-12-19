@@ -1,5 +1,4 @@
 # Production baseline: read-only tools, local accounts, encrypted shared state.
-environment: production
 listen: 0.0.0.0:8080
 adminListen: 0.0.0.0:8081
 secretKey: "${AIRLOCK_SECRET_KEY}"

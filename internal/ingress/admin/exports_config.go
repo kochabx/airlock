@@ -8,7 +8,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/kochabx/airlock/internal/broker/controlplane"
-	"github.com/kochabx/airlock/internal/controlplane/manage"
 	"github.com/kochabx/airlock/internal/ingress/httpserver"
 )
 
@@ -20,7 +19,7 @@ type ExportMutationRequest struct {
 }
 
 type ExportToolsBatchRequest struct {
-	Items []manage.ExportToolBatchItem `json:"items"`
+	Items []controlplane.ExportToolBatchItem `json:"items"`
 }
 
 type ExportRuleReorderRequest struct {
@@ -37,7 +36,7 @@ type ExportPreviewRequest struct {
 type ExportsConfigManager interface {
 	List(ctx context.Context, kind controlplane.ExportKind) ([]controlplane.ExportRecord, error)
 	PutTool(ctx context.Context, name string, spec jsontext.Value, enabled bool, version int64, actor string) (controlplane.ExportRecord, error)
-	BatchPutTools(ctx context.Context, items []manage.ExportToolBatchItem, actor string) ([]controlplane.ExportRecord, error)
+	BatchPutTools(ctx context.Context, items []controlplane.ExportToolBatchItem, actor string) ([]controlplane.ExportRecord, error)
 	Delete(ctx context.Context, kind controlplane.ExportKind, id string, version int64) error
 	CreateRule(ctx context.Context, spec jsontext.Value, enabled bool, actor string) (controlplane.ExportRecord, error)
 	UpdateRule(ctx context.Context, id string, spec jsontext.Value, enabled bool, priority, version int64, actor string) (controlplane.ExportRecord, error)

@@ -50,7 +50,7 @@ func TestBootstrapOnce(t *testing.T) {
 
 func TestPasswordLifecycle(t *testing.T) {
 	s := newStore(t, nil)
-	u, temp, err := s.Create(t.Context(), "alice", Profile{Roles: []string{"sre", "sre"}, Environments: []string{"staging"}, Scopes: map[string][]string{"namespace": {"orders"}}})
+	u, temp, err := s.Create(t.Context(), "alice", Profile{Roles: []string{"sre", "sre"}, Scopes: map[string][]string{"namespace": {"orders"}}})
 	if err != nil || !u.MustChangePassword || len(temp) != 20 || len(u.Roles) != 1 {
 		t.Fatalf("create: %+v %q %v", u, temp, err)
 	}
@@ -83,21 +83,21 @@ func TestPasswordLifecycle(t *testing.T) {
 		t.Fatal("disabled user signed in")
 	}
 	p := u.Principal("")
-	if p.Subject != "alice" || p.Agent != "alice" || p.Environment != "staging" || p.AllowedScopes["namespace"][0] != "orders" {
+	if p.Subject != "alice" || p.Agent != "alice" || p.AllowedScopes["namespace"][0] != "orders" {
 		t.Fatalf("principal: %+v", p)
 	}
 }
 
-func TestServiceAccountWithoutEnvironments(t *testing.T) {
+func TestServiceAccountScopes(t *testing.T) {
 	s := newStore(t, nil)
 	svc, err := s.CreateService(t.Context(), "db-bot", Profile{
 		Roles:  []string{"readonly"},
 		Scopes: map[string][]string{"database": {"analytics"}},
 	}, false)
 	if err != nil {
-		t.Fatalf("CreateService without environments failed: %v", err)
+		t.Fatalf("CreateService failed: %v", err)
 	}
-	if len(svc.Environments) != 0 || !slices.Equal(svc.Scopes["database"], []string{"analytics"}) {
+	if !slices.Equal(svc.Scopes["database"], []string{"analytics"}) {
 		t.Fatalf("unexpected service account: %+v", svc)
 	}
 	updated, err := s.Update(t.Context(), "db-bot", Profile{
@@ -105,7 +105,7 @@ func TestServiceAccountWithoutEnvironments(t *testing.T) {
 		Scopes: map[string][]string{"database": {"analytics", "reporting"}},
 	}, false)
 	if err != nil {
-		t.Fatalf("Update service account without environments failed: %v", err)
+		t.Fatalf("Update service account failed: %v", err)
 	}
 	if !slices.Equal(updated.Scopes["database"], []string{"analytics", "reporting"}) {
 		t.Fatalf("unexpected updated scopes: %+v", updated.Scopes)
@@ -227,7 +227,7 @@ func TestUniqueBindingsAndOIDC(t *testing.T) {
 	if _, err := s.UpsertOIDC(t.Context(), "dave", Profile{}); !errors.Is(err, iam.ErrAccountSource) {
 		t.Fatalf("SSO took over a local user: %v", err)
 	}
-	u, err := s.UpsertOIDC(t.Context(), "frank", Profile{Roles: []string{"dev"}, Environments: []string{"staging"}})
+	u, err := s.UpsertOIDC(t.Context(), "frank", Profile{Roles: []string{"dev"}})
 	if err != nil || u.Source != SourceOIDC || u.Roles[0] != "dev" {
 		t.Fatalf("oidc create: %+v %v", u, err)
 	}
@@ -391,5 +391,35 @@ func TestIAMChangeLifecycle(t *testing.T) {
 	consumed, err := s.GetChange(t.Context(), intent.ID)
 	if err != nil || consumed.ConsumedAt.IsZero() {
 		t.Fatalf("consumed GetChange = (%+v, %v), want non-zero ConsumedAt", consumed, err)
+	}
+}
+
+func TestLegacyScopeRequiresAccountReauthorization(t *testing.T) {
+	s := newStore(t, nil)
+	ctx := t.Context()
+	u, err := s.CreateService(ctx, "deploy-bot", Profile{Roles: []string{"deploy"}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, token, err := s.IssueToken(ctx, u.Username, "automation", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE airlock_users SET profile = $1 WHERE username = $2`,
+		`{"roles":["deploy"],"environments":["production"]}`, u.Username); err != nil {
+		t.Fatal(err)
+	}
+	if account, err := s.Get(ctx, u.Username); err != nil || !account.Disabled {
+		t.Fatalf("legacy account was not disabled: %+v, %v", account, err)
+	}
+	if _, _, err := s.Authenticate(ctx, token); err == nil {
+		t.Fatal("legacy token authenticated with broader access")
+	}
+	profile := Profile{Roles: []string{"deploy"}, Scopes: map[string][]string{"namespace": {"orders"}}}
+	if _, err := s.Update(ctx, u.Username, profile, false); err != nil {
+		t.Fatal(err)
+	}
+	if account, _, err := s.Authenticate(ctx, token); err != nil || !slices.Equal(account.Scopes["namespace"], []string{"orders"}) {
+		t.Fatalf("updated token permissions: %+v, %v", account, err)
 	}
 }

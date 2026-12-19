@@ -27,14 +27,16 @@ import (
 // Plugin changes still need a restart because hooks are separate processes.
 func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime], error) {
 	baseStatic := gw.currentStaticCfg()
+	details := controlplane.BuildDetails(ctx)
 	var rawNext, next controlplane.Config
 	if gw.cfg.Path != "" {
 		var err error
-		rawNext, err = controlplane.Load(gw.cfg.Path)
+		rawNext, err = controlplane.LoadContext(ctx, gw.cfg.Path)
 		if err != nil {
 			return nil, err
 		}
-		if err := controlplane.CheckSync(baseStatic, rawNext); err != nil {
+		details.Changes = controlplane.Diff(baseStatic, rawNext)
+		if err := controlplane.CheckReload(baseStatic, rawNext, nil); err != nil {
 			return nil, err
 		}
 		next = rawNext
@@ -42,11 +44,21 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 		rawNext = baseStatic
 		next = baseStatic
 	}
+	if gw.loader.BundleURL != "" && controlplane.ShouldRefreshBundle(ctx) {
+		if _, err := gw.loader.Refresh(ctx); err != nil {
+			return nil, fmt.Errorf("refresh policy bundle: %w", err)
+		}
+	}
+	if err := gw.resolveUpstreamImages(ctx); err != nil {
+		return nil, err
+	}
 	next, rev, err := gw.overlays.Apply(ctx, next, false)
 	if err != nil {
 		return nil, err
 	}
-	upRev, expRev, govRev, rolesRev := rev.Upstreams, rev.Exports, rev.Governance, rev.Roles
+	declared := next
+	details.Changes = controlplane.Diff(*gw.rt().declaredCfg, next)
+	details.Revisions = rev
 	var revision string
 	if len(next.Rules) > 0 {
 		if gw.ToolReviews == nil {
@@ -64,7 +76,7 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 	if err != nil {
 		return nil, err
 	}
-	calls, err := gw.newControls(applied)
+	calls, assetDigest, err := gw.newControls(ctx, applied)
 	if err != nil {
 		return nil, err
 	}
@@ -72,21 +84,36 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 	if err != nil {
 		return nil, err
 	}
-	rt, err := gw.build(ctx, applied, gw.plugins, gw.rt(), upRev)
+	rt, err := gw.build(ctx, applied, gw.plugins, gw.rt(), rev["upstreams"])
 	if err != nil {
 		return nil, err
 	}
 	rt.policyModules = modules
+	rt.declaredCfg, rt.assetDigest = &declared, assetDigest
 	staticCopy := rawNext
-	rt.config, rt.calls, rt.revision = &next, calls, revision
-	rt.upstreamsRev, rt.exportsRev, rt.governanceRev, rt.rolesRev, rt.staticCfg = upRev, expRev, govRev, rolesRev, &staticCopy
+	rt.config, rt.calls, rt.staticCfg = &next, calls, &staticCopy
+	rt.revisions = rev
+	if revision != "" {
+		rt.revisions["reviews"] = revision
+	}
+	err = gw.compileRuntimePolicy(ctx, rt)
+	details.Revisions = revisionsOf(rt)
+	if err != nil {
+		gw.discard(rt)
+		return nil, err
+	}
 	if env := gw.protocolEnv.Load(); env != nil {
 		if rt.protocols, err = gw.buildProtocols(*env, next, gw.protocols.Load()); err != nil {
 			gw.discard(rt)
 			return nil, err
 		}
 	}
-	return &controlplane.Snapshot[*runtime]{Value: rt, Version: rt.catalog.Version(), Loaded: time.Now()}, nil
+	version, err := generationVersion(rt)
+	if err != nil {
+		gw.discard(rt)
+		return nil, err
+	}
+	return &controlplane.Snapshot[*runtime]{Value: rt, Version: version, Loaded: time.Now()}, nil
 }
 
 func (gw *Gateway) limits(ctx context.Context, kind, name string) egress.Limits {
@@ -103,9 +130,6 @@ type callRuntimeKey struct{}
 
 func (gw *Gateway) pinRuntime(next broker.Handler) broker.Handler {
 	return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
-		if call.Principal.AccountKind == broker.AccountKindService {
-			call.Principal.Environment = gw.cfg.Environment
-		}
 		return next(context.WithValue(ctx, callRuntimeKey{}, gw.rt()), call)
 	}
 }
@@ -179,8 +203,7 @@ func (gw *Gateway) bindServiceTarget(next broker.Handler) broker.Handler {
 			data, err := json.Marshal(struct {
 				Upstream      controlplane.Upstream
 				CredentialRef string
-				Environment   string
-			}{target, target.SecretRef, call.Environment()}, json.Deterministic(true))
+			}{target, target.SecretRef}, json.Deterministic(true))
 			if err != nil {
 				return nil, fmt.Errorf("fingerprint approval target: %w", err)
 			}

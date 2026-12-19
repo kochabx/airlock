@@ -166,7 +166,6 @@ func (gw *Gateway) startBackground(ctx context.Context) {
 	run := func(f func(context.Context)) {
 		gw.background.Go(func() { f(ctx) })
 	}
-	run(gw.loader.Run)
 	run(gw.runReconciler)
 	run(gw.reportSyncStatus)
 	run(gw.watchRevisions)
@@ -174,7 +173,7 @@ func (gw *Gateway) startBackground(ctx context.Context) {
 		gw.Plane.WatchSignals(ctx, func() { gw.requestSync("signal") })
 	})
 	run(func(ctx context.Context) {
-		gw.Plane.WatchFiles(ctx, gw.watchedFiles, configPoll, func() { gw.requestSync("files") })
+		gw.Plane.WatchFiles(ctx, gw.watchedFiles, []string{gw.loader.Directory, gw.loader.ShadowDir}, func() { gw.requestSync("file") })
 	})
 	reconciler := approval.Reconciler{
 		Store:    gw.Plans,
@@ -276,7 +275,7 @@ func (gw *Gateway) pruneAudit(ctx context.Context) {
 // adds an asset or policy file is watched from then on.
 func (gw *Gateway) watchedFiles() []string {
 	if cfg := gw.rt().config; cfg != nil {
-		return cfg.Files()
+		return append(cfg.Files(), gw.loader.Files()...)
 	}
 	return gw.cfg.Files()
 }

@@ -74,6 +74,13 @@ func RunHTTP(
 		UserOptions:   gw.userOptions,
 		UI:            opts.UI,
 	}
+	if cfg.AdminListen != "" {
+		adminCfg.EffectiveConfig = func() (any, error) {
+			snapshot := gw.Plane.Current()
+			rt := snapshot.Value
+			return controlplane.ProjectEffective(snapshot.Version, *rt.staticCfg, *rt.declaredCfg)
+		}
+	}
 	if gw.TOTP != nil {
 		adminCfg.TOTP = gw.TOTP
 	}
@@ -145,22 +152,14 @@ func RunHTTP(
 	if cfg.AdminListen != "" {
 		logger.Info("management plane on a separate listener", "listen", cfg.Listen, "adminListen", cfg.AdminListen)
 	}
-	protoCfg := cfg
-	if rt := gw.rt(); rt != nil && rt.config != nil {
-		protoCfg = *rt.config
-	}
-	protos, err := gw.startProtocols(protocolEnv{ctx: ctx, sink: sink, logger: logger}, protoCfg)
-	if err != nil {
+	if err := gw.Plane.WithCurrent(func(snapshot *controlplane.Snapshot[*runtime]) error {
+		_, err := gw.startProtocols(protocolEnv{ctx: ctx, sink: sink, logger: logger}, *snapshot.Value.config)
+		return err
+	}); err != nil {
 		return err
 	}
-	if protos.a2a != nil {
-		dataCfg.A2A = gw.protocolHandler(a2aHandler)
-		logger.Info("modular A2A protocol gateway enabled")
-	}
-	if protos.llm != nil {
-		dataCfg.LLM = gw.protocolHandler(llmHandler)
-		logger.Info("modular LLM routing proxy enabled")
-	}
+	dataCfg.A2A, dataCfg.PinA2A = gw.protocolHandler(a2aHandler), gw.pinProtocol(a2aHandler)
+	dataCfg.LLM, dataCfg.PinLLM = gw.protocolHandler(llmHandler), gw.pinProtocol(llmHandler)
 	var onShutdown func()
 	if gw.pendingHub != nil {
 		onShutdown = gw.pendingHub.Shutdown
@@ -275,13 +274,17 @@ func newTOTP(account string, key []byte) (console.TOTPOffer, error) {
 	return console.TOTPOffer{Key: key, URI: uri, QR: qr}, nil
 }
 
+// ErrConfigPathRequired is returned when no configuration file was selected.
+var ErrConfigPathRequired = errors.New("set AIRLOCK_CONFIG or --config")
+
 // Serve loads the configuration at path and runs the gateway until ctx ends:
 // Streamable HTTP when listen is set, otherwise stdio.
 func Serve(ctx context.Context, path string, logger *slog.Logger, opts ServeOptions) error {
 	if path == "" {
-		return fmt.Errorf("set AIRLOCK_CONFIG or --config")
+		return ErrConfigPathRequired
 	}
-	cfg, err := controlplane.Load(path)
+	ctx = controlplane.WithFileReads(ctx)
+	cfg, err := controlplane.LoadContext(ctx, path)
 	if err != nil {
 		return err
 	}

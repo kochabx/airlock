@@ -8,7 +8,14 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { ApiError, clearCache, get, setUnauthorizedHandler } from "./api.ts";
+import {
+	ApiError,
+	AUTH,
+	clearCache,
+	get,
+	post,
+	setUnauthorizedHandler,
+} from "./api.ts";
 import type { Me, SystemRole } from "./types.ts";
 
 // The console session lives in an encrypted HttpOnly cookie; the page only
@@ -23,6 +30,12 @@ interface Session {
 	state: SessionState;
 	refresh: () => Promise<void>;
 	hasRole: (...roles: SystemRole[]) => boolean;
+}
+
+export async function logout() {
+	await post(AUTH.logout).catch(() => undefined);
+	clearCache();
+	location.reload();
 }
 
 const SessionContext = createContext<Session | null>(null);
@@ -46,7 +59,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 	const refresh = useCallback(async () => {
 		let me: Me | null = null;
 		try {
-			me = await get<Me>("/ui/auth/me");
+			me = await get<Me>(AUTH.me);
 		} catch (err) {
 			if (!(err instanceof ApiError && err.status === 401)) throw err;
 		}

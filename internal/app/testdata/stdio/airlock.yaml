@@ -9,7 +9,6 @@ roles:
       - {kind: tool, match: ["*"]}
       - {kind: prompt, match: ["*"]}
       - {kind: resource, match: ["*"]}
-environment: production
 upstreamsFile: upstreams.yaml
 exportsFile: exports.yaml
 audit:

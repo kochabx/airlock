@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -160,7 +161,7 @@ func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
 			Access: t.Access, Scope: t.Scope, ScopeArg: t.ScopeArg, Impact: t.Impact,
 			Approval: t.Approval, SchemaSHA256: t.SchemaSHA256, SecretRef: t.SecretRef,
 			InputSchema: t.InputSchema,
-			DryRunTool: t.DryRunTool, DryRunArgs: t.DryRunArgs, StatusTool: t.StatusTool,
+			DryRunTool:  t.DryRunTool, DryRunArgs: t.DryRunArgs, StatusTool: t.StatusTool,
 			ParamLocks: t.ParamLocks,
 			Limits: exports.Limits{
 				Timeout:      t.Timeout,
@@ -279,24 +280,22 @@ func upstreamSettings(b controlplane.Upstream) connector.Upstream {
 
 // assetEntry is one asset as written in the assets file (camelCase keys).
 type assetEntry struct {
-	Environment string            `json:"environment" validate:"required"`
 	OwnerTeam   string            `json:"ownerTeam"`
 	Criticality string            `json:"criticality"`
 	Labels      map[string]string `json:"labels"`
 }
 
-func loadInventoryWithOverlay(path string, extra []brokercp.AssetRecord) (*canonicalizer.FileInventory, error) {
+func loadInventoryWithOverlay(ctx context.Context, path string, extra []brokercp.AssetRecord) (*canonicalizer.FileInventory, error) {
 	assets := map[string]canonicalizer.Asset{}
 	if path != "" {
 		var document struct {
 			Assets map[string]assetEntry `json:"assets"`
 		}
-		if err := controlplane.DecodeFile(path, &document); err != nil {
+		if err := controlplane.DecodeFileContext(ctx, path, &document); err != nil {
 			return nil, err
 		}
 		for id, a := range document.Assets {
 			assets[id] = canonicalizer.Asset{
-				Environment: a.Environment,
 				OwnerTeam:   a.OwnerTeam,
 				Criticality: a.Criticality,
 				Labels:      a.Labels,
@@ -305,7 +304,6 @@ func loadInventoryWithOverlay(path string, extra []brokercp.AssetRecord) (*canon
 	}
 	for _, a := range extra {
 		assets[a.Name] = canonicalizer.Asset{
-			Environment: a.Environment,
 			OwnerTeam:   a.OwnerTeam,
 			Criticality: a.Criticality,
 			Labels:      a.Labels,

@@ -1,0 +1,36 @@
+{{- if and .Values.metrics.enabled .Values.metrics.prometheusRule.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ .Release.Name }}-config
+  labels: {{- include "airlock.labels" . | nindent 4 }}
+spec:
+  groups:
+    - name: airlock.config
+      rules:
+        - alert: AirlockConfigReloadFailed
+          expr: airlock_config_reload_last_successful{namespace={{ .Release.Namespace | quote }},service={{ .Release.Name | quote }}} == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Airlock configuration reload has failed for at least five minutes
+        - alert: AirlockConfigGenerationsDiverged
+          expr: |
+            count by (namespace, service) (
+              count by (namespace, service, version) (
+                airlock_config_generation_info{namespace={{ .Release.Namespace | quote }},service={{ .Release.Name | quote }}}
+              )
+            ) > 1
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: Airlock replicas are serving different configuration generations
+        - alert: AirlockSecurityConfigChanged
+          expr: increase(airlock_config_security_changes_total{namespace={{ .Release.Namespace | quote }},service={{ .Release.Name | quote }}}[5m]) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: An Airlock security configuration field changed
+{{- end }}

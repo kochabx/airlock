@@ -33,7 +33,7 @@ decision := {"decision": "allow", "reasons": [], "obligations": {"dryRunFirst": 
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(path)
-	_ = os.WriteFile(path, append(raw, []byte("policy: {directory: policy}\n")...), 0o600)
+	_ = os.WriteFile(path, append(raw, []byte("policy: {directory: policy}\napproval: {defaultRequireApproval: false}\n")...), 0o600)
 	approveAll(t, path)
 	gw, session, _ := start(t, path)
 

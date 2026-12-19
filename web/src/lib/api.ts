@@ -4,6 +4,21 @@ import { queryClient, queryKeys } from "./query.ts";
 const approvalsPath = "/approvals";
 export const approvalsLimit = 200;
 const exportsPath = "/exports";
+const governancePath = "/admin/governance";
+const authPath = "/ui/auth";
+const authPrefix = `${authPath}/`;
+
+export const AUTH = {
+	me: `${authPrefix}me`,
+	methods: `${authPrefix}methods`,
+	logout: `${authPrefix}logout`,
+	login: `${authPrefix}login`,
+	setup: `${authPrefix}setup`,
+	password: `${authPrefix}password`,
+	changePassword: `${authPrefix}password/change`,
+	totp: `${authPrefix}totp`,
+	enrollTOTP: `${authPrefix}totp/enroll`,
+} as const;
 
 export const API = {
 	approvals: approvalsPath,
@@ -30,9 +45,12 @@ export const API = {
 	userOptions: "/admin/users/options",
 	tokens: "/admin/tokens",
 	accountTokens: "/account/tokens",
-	governanceEgress: "/admin/governance/egress",
-	governanceEgressRules: "/admin/governance/egress/rules",
-	governanceLimits: "/admin/governance/limits",
+	governance: governancePath,
+	governanceEgress: `${governancePath}/egress`,
+	governanceNotify: `${governancePath}/notify`,
+	governancePolicies: `${governancePath}/policies`,
+	governanceEgressRules: `${governancePath}/egress/rules`,
+	governanceLimits: `${governancePath}/limits`,
 	exportTools: "/admin/exports/tools",
 	exportToolsBatch: "/admin/exports/tools/batch",
 	exportRules: "/admin/exports/rules",
@@ -43,6 +61,10 @@ export const API = {
 	configImport: "/admin/config/import",
 	configExport: "/admin/config/export",
 } as const;
+
+export function resourcePath(base: string, id: string): string {
+	return `${base}/${encodeURIComponent(id)}`;
+}
 
 // API client for the console's JSON endpoints. Every call goes to this
 // gateway's own authenticated routes with the session cookie; no token is
@@ -185,13 +207,13 @@ function invalidateWrite(path: string) {
 		[API.account, queryKeys.account],
 		[API.grants, queryKeys.grants],
 		[API.access, queryKeys.grants],
-		["/admin/governance", queryKeys.governance],
-		["/admin/exports/tools", queryKeys.exportTools],
-		["/admin/exports/tools", queryKeys.registry],
-		["/admin/exports/rules", queryKeys.exportRules],
-		["/admin/exports/rules", queryKeys.registry],
-		["/admin/exports/resources", queryKeys.exportResources],
-		["/admin/exports/prompts", queryKeys.exportPrompts],
+		[API.governance, queryKeys.governance],
+		[API.exportTools, queryKeys.exportTools],
+		[API.exportTools, queryKeys.registry],
+		[API.exportRules, queryKeys.exportRules],
+		[API.exportRules, queryKeys.registry],
+		[API.exportResources, queryKeys.exportResources],
+		[API.exportPrompts, queryKeys.exportPrompts],
 		[API.configImport, queryKeys.exportTools],
 		[API.configImport, queryKeys.exportRules],
 		[API.configImport, queryKeys.exportResources],
@@ -204,7 +226,7 @@ function invalidateWrite(path: string) {
 			void queryClient.invalidateQueries({ queryKey, refetchType: "none" });
 		}
 	}
-	if (!changed.startsWith("/ui/auth/")) {
+	if (!changed.startsWith(authPrefix)) {
 		void queryClient.invalidateQueries({
 			queryKey: queryKeys.audit,
 			refetchType: "none",
@@ -273,7 +295,7 @@ export async function api<T = unknown>(
 		if (
 			res.status === 401 &&
 			sessionGeneration === generation &&
-			!path.startsWith("/ui/auth/")
+			!path.startsWith(authPrefix)
 		) {
 			clearCache();
 			onUnauthorized?.();

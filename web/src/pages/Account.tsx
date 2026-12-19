@@ -10,7 +10,7 @@ import {
 	Select,
 	Tooltip,
 } from "../components/ui.tsx";
-import { API, ApiError, get, post } from "../lib/api.ts";
+import { API, ApiError, AUTH, get, post, resourcePath } from "../lib/api.ts";
 import { byNewest, fmtTime } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
 import type { OAuthSession } from "../lib/oauth.ts";
@@ -74,7 +74,7 @@ export function Account() {
 		);
 	const revokeSession = (s: OAuthSession) =>
 		guard(async () => {
-			await post(API.accountOAuth + "/" + encodeURIComponent(s.id) + "/revoke");
+			await post(resourcePath(API.accountOAuth, s.id) + "/revoke");
 			notify("已撤销 " + (s.clientName || s.clientId) + " 的授权");
 			await load();
 		});
@@ -85,7 +85,7 @@ export function Account() {
 				return fail(new Error("新密码至少需要 10 个字符"));
 			if (password !== confirm) return fail(new Error("两次密码不一致"));
 			await guard(async () => {
-				await post("/ui/auth/password/change", { current, password });
+				await post(AUTH.changePassword, { current, password });
 				setCurrent("");
 				setPassword("");
 				setConfirm("");
@@ -123,12 +123,7 @@ export function Account() {
 									/>
 								</dd>
 							</div>
-							<div>
-								<dt>环境</dt>
-								<dd>
-									<Scope values={account.environments} />
-								</dd>
-							</div>
+
 							{Object.entries(account.scopes ?? {}).map(([key, vals]) => (
 								<div key={key}>
 									<dt>作用域 ({key})</dt>

@@ -125,3 +125,32 @@ app.kubernetes.io/part-of: airlock
 {{- end }}
 {{- end }}
 {{- end -}}
+
+{{- define "airlock.controlPlanePort" -}}
+8181
+{{- end -}}
+
+{{- define "airlock.runnerPort" -}}
+8443
+{{- end -}}
+
+{{- define "airlock.configDir" -}}
+/etc/airlock
+{{- end -}}
+
+{{- define "airlock.podSecurityContext" -}}
+runAsNonRoot: true
+runAsUser: 65532
+runAsGroup: 65532
+fsGroup: 65532
+seccompProfile:
+  type: RuntimeDefault
+{{- end -}}
+
+{{- define "airlock.containerSecurityContext" -}}
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+capabilities:
+  drop:
+    - ALL
+{{- end -}}

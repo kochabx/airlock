@@ -5,7 +5,7 @@ package controlplane
 type A2A struct {
 	MaxHops         int                 `json:"maxHops" validate:"min=0,max=32"`
 	CardPollSeconds int                 `json:"cardPollSeconds" validate:"min=0,max=3600"`
-	Agents          map[string]A2AAgent `json:"agents" validate:"dive"`
+	Agents          map[string]A2AAgent `json:"agents" validate:"dive" source:"db"`
 }
 
 // A2AAgent describes one downstream A2A agent reachable through the gateway.
@@ -27,7 +27,7 @@ type LLM struct {
 	Pseudonymize         bool   `json:"pseudonymize"`
 
 	Providers map[string]LLMProvider `json:"providers" validate:"dive"`
-	Routes    map[string]LLMRoute    `json:"routes" validate:"dive"`
+	Routes    map[string]LLMRoute    `json:"routes" validate:"dive" source:"db"`
 	Quotas    LLMQuotas              `json:"quotas"`
 }
 

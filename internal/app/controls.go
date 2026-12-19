@@ -14,10 +14,9 @@ import (
 // inventory, egress tuning and coarse limits. They are built with the
 // runtime and swapped with it, so a call sees one consistent generation.
 type callControls struct {
-	assetEnvs []string
-	egress    egress.Processor
-	quota     broker.Middleware
-	loop      broker.Middleware
+	egress egress.Processor
+	quota  broker.Middleware
+	loop   broker.Middleware
 	// agentLoop is the agent loop guard (a pass-through when it is off).
 	agentLoop broker.Middleware
 	canonical broker.Middleware
@@ -26,18 +25,18 @@ type callControls struct {
 
 // newControls builds the controls cfg asks for. It needs the stores, salts
 // and post-call hooks, so it runs once those exist.
-func (gw *Gateway) newControls(cfg controlplane.Config) (*callControls, error) {
-	assets, err := gw.listGovernanceAssets(context.Background())
+func (gw *Gateway) newControls(ctx context.Context, cfg controlplane.Config) (*callControls, string, error) {
+	assets, err := gw.listGovernanceAssets(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	inventory, err := loadInventoryWithOverlay(cfg.AssetsFile, assets)
+	inventory, err := loadInventoryWithOverlay(ctx, cfg.AssetsFile, assets)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	engine, err := cfg.Egress.Compile()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	processor := egress.Processor{
 		Observe:      observeResponses(cfg),
@@ -54,8 +53,7 @@ func (gw *Gateway) newControls(cfg controlplane.Config) (*callControls, error) {
 		agentLoop = (&connector.AgentLoop{Traces: gw.store.LoopTraces, Limit: cfg.Limits.RepeatFailureLimit}).Middleware()
 	}
 	return &callControls{
-		assetEnvs: inventory.Environments(),
-		egress:    processor,
+		egress: processor,
 		quota: connector.QuotaMiddleware(gw.store.Limiter, connector.Quotas{
 			PerPrincipal: cfg.Limits.PerPrincipal,
 			Global:       cfg.Limits.Global,
@@ -67,7 +65,7 @@ func (gw *Gateway) newControls(cfg controlplane.Config) (*callControls, error) {
 		agentLoop: agentLoop,
 		canonical: canonicalizer.Middleware(canonicalizer.Canonicalizer{Inventory: inventory}),
 		egressMW:  egress.Middleware(processor),
-	}, nil
+	}, controlplane.FileDigest(ctx, cfg.AssetsFile), nil
 }
 
 // perRuntime runs the middleware the call's runtime holds.

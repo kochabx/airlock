@@ -3,6 +3,7 @@ package manage
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"uuid"
 
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/controlplane"
 )
 
 const (
@@ -198,10 +200,11 @@ func (r *Reconciler) Run(ctx context.Context) {
 			r.status.UpdatedAt = now
 			r.status.LastError = ""
 			r.status.Reason = r.reason
+			source := r.reason
 			r.mu.Unlock()
 			wakeSignal(r.report)
 
-			version, applied, epoch, err := r.syncOnce(ctx)
+			version, applied, epoch, err := r.syncOnce(controlplane.WithSyncSource(ctx, source))
 
 			r.mu.Lock()
 			now = time.Now().UTC()
@@ -271,7 +274,11 @@ func (r *Reconciler) syncOnce(ctx context.Context) (string, brokercp.RevisionVec
 	} else {
 		epoch = r.status.AppliedEpoch
 	}
+	refreshBundle := epoch > r.status.AppliedEpoch || controlplane.SyncSource(ctx) == "admin"
 	r.mu.Unlock()
+	if refreshBundle {
+		ctx = controlplane.WithBundleRefresh(ctx)
+	}
 
 	version, applied, err := r.deps.Sync(ctx)
 	return version, applied, epoch, err
@@ -315,7 +322,7 @@ func (r *Reconciler) syncRevisions(ctx context.Context) {
 	if r.status.State == brokercp.SyncRunning || r.status.State == brokercp.SyncFailed {
 		applied, appliedEpoch = r.target, r.epoch
 	}
-	if (revErr == nil && rev != applied) || (epochErr == nil && epoch > appliedEpoch) {
+	if (revErr == nil && !maps.Equal(rev, applied)) || (epochErr == nil && epoch > appliedEpoch) {
 		r.enqueue("revision")
 	}
 }
@@ -392,8 +399,12 @@ func AggregateSync(replicas []brokercp.ReplicaSyncStatus, desired brokercp.Revis
 		return strings.Compare(a.ReplicaID, b.ReplicaID)
 	})
 	out := brokercp.SyncStatus{State: brokercp.SyncSynced, TotalReplicas: len(replicas), DesiredRevisions: desired, DesiredEpoch: epoch, Replicas: replicas}
+	versions := map[string]bool{}
 	for i := range replicas {
 		st := &replicas[i]
+		if st.ConfigVersion != "" {
+			versions[st.ConfigVersion] = true
+		}
 		switch {
 		case st.State == brokercp.SyncFailed:
 			out.FailedReplicas++
@@ -405,7 +416,7 @@ func AggregateSync(replicas []brokercp.ReplicaSyncStatus, desired brokercp.Revis
 			if out.State != brokercp.SyncFailed {
 				out.State = brokercp.SyncRunning
 			}
-		case st.State == brokercp.SyncPending || st.AppliedRevisions != desired || st.AppliedEpoch < epoch:
+		case st.State == brokercp.SyncPending || !maps.Equal(st.AppliedRevisions, desired) || st.AppliedEpoch < epoch:
 			st.State = brokercp.SyncPending
 			if out.State == brokercp.SyncSynced {
 				out.State = brokercp.SyncPending
@@ -415,5 +426,6 @@ func AggregateSync(replicas []brokercp.ReplicaSyncStatus, desired brokercp.Revis
 			out.SyncedReplicas++
 		}
 	}
+	out.GenerationCount = len(versions)
 	return out
 }

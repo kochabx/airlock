@@ -109,7 +109,6 @@ func TestMultiprotocolA2AAndLLMEndToEnd(t *testing.T) {
 	t.Setenv("TEST_LLM_INT_KEY", "sk-internal-secret")
 	dir := t.TempDir()
 	cfgYAML := fmt.Sprintf(`
-environment: prod
 listen: 127.0.0.1:18080
 audit:
   file: %s
@@ -189,7 +188,7 @@ llm:
 
 	tok := "alice-test-token"
 	h := httpserver.Server{Data: httpserver.DataPlaneConfig{
-		Agent:  httpserver.Tokens{tok: {Subject: "alice", Agent: "alice-agent", Roles: []string{"sre"}, Environment: "prod"}},
+		Agent:  httpserver.Tokens{tok: {Subject: "alice", Agent: "alice-agent", Roles: []string{"sre"}}},
 		Server: gw.Server(nil).MCP,
 		A2A:    a2aGW,
 		LLM:    llmProxy,

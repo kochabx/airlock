@@ -24,7 +24,6 @@ type Grant struct {
 	ID          string              `json:"id"`
 	State       GrantState          `json:"state"`
 	Subject     string              `json:"subject"`
-	Environment string              `json:"environment"`
 	Scopes      map[string][]string `json:"scopes,omitempty"`
 	Upstreams   []string            `json:"upstreams,omitempty"`
 	TTLSeconds  int                 `json:"ttlSeconds"`
@@ -53,13 +52,15 @@ func (g Grant) Live(now time.Time) bool {
 
 // Covers reports whether an active grant waives approval for call.
 func (g Grant) Covers(call *broker.Call, now time.Time) bool {
-	if g.Effective(now) != GrantActive || g.Subject != call.Principal.Subject || g.Environment != call.Environment() {
+	if g.Effective(now) != GrantActive || g.Subject != call.Principal.Subject {
 		return false
 	}
+	bounded := len(g.Upstreams) > 0
 	for key, allowed := range g.Scopes {
 		if len(allowed) == 0 {
 			continue
 		}
+		bounded = true
 		vals := callScopeValues(call, key)
 		if len(vals) == 0 {
 			return false
@@ -70,43 +71,83 @@ func (g Grant) Covers(call *broker.Call, now time.Time) bool {
 			}
 		}
 	}
-	return len(g.Upstreams) == 0 || slices.Contains(g.Upstreams, callUpstream(call))
+	return bounded && (len(g.Upstreams) == 0 || slices.Contains(g.Upstreams, CallUpstream(call)))
+}
+
+// CallScopeValues returns all canonical targets of the binding's declared scope.
+func CallScopeValues(call *broker.Call) []string {
+	return callScopeValues(call, call.Binding.Scope)
 }
 
 func callScopeValues(call *broker.Call, key string) []string {
+	if !broker.IsScoped(key) {
+		return nil
+	}
 	if key == "namespace" {
-		if facts, ok := call.Facts["k8s"].(map[string]any); ok {
-			if ns, ok := facts["namespace"].(string); ok && ns != "" {
-				return []string{ns}
-			}
+		var targets []string
+		for _, fact := range []string{"k8s", "k8s_manifest"} {
+			facts, _ := call.Facts[fact].(map[string]any)
+			targets = append(targets, scopeStrings(facts["namespace"])...)
+			targets = append(targets, scopeStrings(facts["namespaces"])...)
 		}
-		if facts, ok := call.Facts["k8s_manifest"].(map[string]any); ok {
-			if nss, ok := facts["namespaces"].([]string); ok && len(nss) > 0 {
-				return nss
-			}
-			if ns, ok := facts["namespace"].(string); ok && ns != "" {
-				return []string{ns}
-			}
+		if len(targets) > 0 {
+			return targets
 		}
 	}
 	arg := key
 	if call.Binding.Scope == key && call.Binding.ScopeArg != "" {
 		arg = call.Binding.ScopeArg
 	}
-	if v, ok := call.Args[arg].(string); ok && v != "" {
-		return []string{v}
+	return scopeStrings(call.Args[arg])
+}
+
+func scopeStrings(value any) []string {
+	switch v := value.(type) {
+	case string:
+		if v != "" {
+			return []string{v}
+		}
+	case []string:
+		return slices.DeleteFunc(slices.Clone(v), func(s string) bool { return s == "" })
+	case []any:
+		var out []string
+		for _, item := range v {
+			if s, ok := item.(string); ok && s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
 	}
 	return nil
 }
 
-// callUpstream is the server the call goes to (the route target if routed).
-func callUpstream(call *broker.Call) string {
+// CallUpstream is the server the call goes to (the route target if routed).
+func CallUpstream(call *broker.Call) string {
 	if route, ok := call.Facts["route"].(map[string]any); ok {
 		if server, ok := route["upstream"].(string); ok && server != "" {
 			return server
 		}
 	}
 	return call.Binding.Connector
+}
+
+// ReviewerCoversScopes checks that a review does not authorize values outside
+// the reviewer's own limits. A restricted dimension must have known targets.
+func ReviewerCoversScopes(allowed, targets map[string][]string) bool {
+	for key, values := range allowed {
+		if len(values) == 0 || slices.Contains(values, "*") {
+			continue
+		}
+		if len(targets[key]) == 0 {
+			return false
+		}
+		for _, value := range targets[key] {
+			if !slices.Contains(values, value) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // GrantStore keeps access windows; it is shared by replicas when the plan
@@ -144,7 +185,7 @@ const ExecutingGrace = 15 * time.Minute
 // View is the window as the desk returns it, with its state at now.
 func (g Grant) View(now time.Time) broker.GrantView {
 	return broker.GrantView{
-		ID: g.ID, State: string(g.Effective(now)), Subject: g.Subject, Environment: g.Environment,
+		ID: g.ID, State: string(g.Effective(now)), Subject: g.Subject,
 		Scopes: g.Scopes, Upstreams: g.Upstreams, TTLSeconds: g.TTLSeconds, Reason: g.Reason,
 		RequestedBy: g.RequestedBy, ApprovedBy: g.ApprovedBy, RevokedBy: g.RevokedBy,
 		Created: g.Created, Expires: g.Expires,

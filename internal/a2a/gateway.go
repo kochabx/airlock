@@ -110,7 +110,7 @@ func (g *Gateway) logger() *slog.Logger {
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	meta, ok := protocol.ExtractRequestMeta(r)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		protocol.WriteJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
 	switch {
@@ -124,7 +124,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			publicURL = (&url.URL{Scheme: scheme, Host: r.Host}).String()
 		}
-		writeJSON(w, http.StatusOK, g.aggregatedCard(meta.Principal, publicURL))
+		protocol.WriteJSON(w, http.StatusOK, g.aggregatedCard(meta.Principal, publicURL))
 	case r.Method == http.MethodPost && (r.URL.Path == "/a2a" || strings.HasPrefix(r.URL.Path, "/a2a/")):
 		g.handleRPC(w, r, meta.Principal, meta.TraceID)
 	default:
@@ -213,14 +213,8 @@ func (g *Gateway) handleRPC(w http.ResponseWriter, r *http.Request, principal br
 	g.forwardDownstream(w, r, &req, agent, principal, target, traceID, chain, decision, scrubOpts, streaming)
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.MarshalWrite(w, v)
-}
-
 func writeRPCError(w http.ResponseWriter, status int, id any, code int, message string, data any) {
-	writeJSON(w, status, RPCResponse{
+	protocol.WriteJSON(w, status, RPCResponse{
 		JSONRPC: "2.0",
 		ID:      id,
 		Error:   &RPCError{Code: code, Message: message, Data: data},

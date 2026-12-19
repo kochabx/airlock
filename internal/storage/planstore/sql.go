@@ -512,9 +512,19 @@ func (s *SQL) unmarshalGrant(id, doc string) (plans.Grant, error) {
 	if err != nil {
 		return plans.Grant{}, err
 	}
-	var g plans.Grant
-	err = json.Unmarshal(raw, &g)
-	return g, err
+	var stored struct {
+		plans.Grant
+		LegacyEnvironment string `json:"environment"`
+	}
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return plans.Grant{}, err
+	}
+	g := stored.Grant
+	// An existing approval was bounded by a dimension that no longer exists.
+	if stored.LegacyEnvironment != "" && g.Live(s.Clock.Now()) {
+		g.State = plans.GrantExpired
+	}
+	return g, nil
 }
 
 func (s *SQL) GetGrant(ctx context.Context, id string) (plans.Grant, error) {

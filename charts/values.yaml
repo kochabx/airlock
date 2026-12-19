@@ -168,10 +168,17 @@ metrics:
     enabled: false
     interval: 30s
     labels: {}
+  prometheusRule:
+    enabled: false
 controlPlane:
   enabled: false
   signingKeySecret: airlock-bundle-signing
   policyConfigMap: airlock-policy
+  notify:
+    # Gateway management URL. An empty URL leaves notifications disabled.
+    url: ''
+    existingSecret: ''
+    tokenKey: token
   resources:
     requests:
       cpu: 50m

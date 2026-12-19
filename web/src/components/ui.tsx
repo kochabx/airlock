@@ -100,7 +100,7 @@ export function RoleTags({ roles }: { roles?: string[] }) {
 	);
 }
 
-// Scope shows an environment or namespace limit; an empty list (or "*")
+// Scope shows a resource scope limit; an empty list (or "*")
 // places no limit.
 export function Scope({ values }: { values?: string[] }) {
 	if (!values?.length || values.includes("*")) {

@@ -4,6 +4,7 @@ import {
 	byNewest,
 	fmtSeconds,
 	label,
+	list,
 	shortID,
 	tone,
 	ttlChoices,
@@ -55,4 +56,9 @@ test("yamlScalar quotes ambiguous values", () => {
 		shortID("0190c8e2-7b3a-7c1d-9e4f-0123456789ab"),
 		"0190c8e2…89ab",
 	);
+});
+
+test("list splits and trims non-empty comma-separated entries", () => {
+	assert.deepEqual(list(" a, b , ,c "), ["a", "b", "c"]);
+	assert.deepEqual(list(""), []);
 });

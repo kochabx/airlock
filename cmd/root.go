@@ -3,7 +3,6 @@
 package cmd
 
 import (
-	"fmt"
 	"log/slog"
 	"os"
 
@@ -81,7 +80,7 @@ func resolveConfigPath(path string) string {
 func loadConfig(path *string) (controlplane.Config, error) {
 	p := resolveConfigPath(*path)
 	if p == "" {
-		return controlplane.Config{}, fmt.Errorf("set AIRLOCK_CONFIG or --config")
+		return controlplane.Config{}, app.ErrConfigPathRequired
 	}
 	return controlplane.Load(p)
 }

@@ -4,17 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
 
 	"github.com/kochabx/airlock/internal/broker"
 )
 
 // Asset is trusted inventory metadata. It is the only source of a target's
-// environment; tool arguments can name an asset but never describe it.
+// metadata. Tool arguments can name an asset.
 type Asset struct {
 	ID          string            `json:"id"`
-	Environment string            `json:"environment"`
 	OwnerTeam   string            `json:"ownerTeam"`
 	Criticality string            `json:"criticality"`
 	Labels      map[string]string `json:"labels,omitempty"`
@@ -37,9 +35,6 @@ func NewInventory(assets map[string]Asset) (*FileInventory, error) {
 	inventory := &FileInventory{assets: map[string]Asset{}}
 	for id, asset := range assets {
 		asset.ID = id
-		if asset.Environment == "" {
-			return nil, fmt.Errorf("asset %q has no environment", id)
-		}
 		inventory.assets[id] = asset
 	}
 	return inventory, nil
@@ -50,20 +45,6 @@ func (i *FileInventory) Lookup(_ context.Context, id string) (Asset, bool, error
 	defer i.mu.RUnlock()
 	asset, ok := i.assets[id]
 	return asset, ok, nil
-}
-
-// Environments lists the distinct environments of the inventory's assets.
-func (i *FileInventory) Environments() []string {
-	i.mu.RLock()
-	defer i.mu.RUnlock()
-	var out []string
-	for _, asset := range i.assets {
-		if !slices.Contains(out, asset.Environment) {
-			out = append(out, asset.Environment)
-		}
-	}
-	slices.Sort(out)
-	return out
 }
 
 // Canonicalizer implements broker.Canonicalizer.

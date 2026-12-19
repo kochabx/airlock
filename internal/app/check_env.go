@@ -150,8 +150,7 @@ func (d *checker) managementPlane() {
 		return
 	}
 	host, _, _ := net.SplitHostPort(cfg.Listen)
-	production := broker.IsProduction(cfg.Environment) || !controlplane.Loopback(host)
-	if !production {
+	if controlplane.Loopback(host) {
 		return
 	}
 	d.add(

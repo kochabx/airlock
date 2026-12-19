@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"sync/atomic"
-	"time"
 
 	"github.com/kochabx/airlock/internal/approval"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
@@ -128,8 +127,7 @@ func (gw *Gateway) setupState() error {
 	if gw.lark != nil {
 		gw.lark.Store, gw.lark.Desk = gw.Plans, gw.Desk()
 	}
-	ttl := time.Duration(gw.cfg.Egress.PseudonymTTLSeconds) * time.Second
-	gw.Salts = gw.store.Salts(ttl)
+	gw.Salts = gw.store.Salts((controlplane.Egress{}).PseudonymTTL())
 	return nil
 }
 
@@ -176,7 +174,7 @@ func (gw *Gateway) setupLark(l *controlplane.Lark) error {
 			if err != nil || u.Disabled {
 				return plans.Reviewer{}, false
 			}
-			return plans.Reviewer{Subject: u.Username, SystemRoles: u.SystemRoles, AllowedEnvs: u.Environments}, true
+			return plans.Reviewer{Subject: u.Username, SystemRoles: u.SystemRoles, AllowedScopes: u.Scopes}, true
 		},
 		Logger: gw.logger,
 	}

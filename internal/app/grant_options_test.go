@@ -38,10 +38,6 @@ func TestGrantOptionsFromConfig(t *testing.T) {
 	sre := broker.Principal{Subject: "sre", Roles: []string{"sre"}}
 
 	opts := gw.grantOptions(sre)
-	// The gateway environment plus the asset inventory's environments.
-	if !slices.Equal(opts.Environments, []string{"prod", "staging"}) {
-		t.Errorf("environments: %v", opts.Environments)
-	}
 	if !slices.Equal(opts.Upstreams, []string{"ops"}) {
 		t.Errorf("upstreams from visible write tools: %v", opts.Upstreams)
 	}
@@ -50,9 +46,9 @@ func TestGrantOptionsFromConfig(t *testing.T) {
 	}
 
 	limited := sre
-	limited.AllowedEnvs, limited.AllowedScopes = []string{"STAGING"}, map[string][]string{"namespace": {"orders", "orders"}}
+	limited.AllowedScopes = map[string][]string{"namespace": {"orders", "orders"}}
 	opts = gw.grantOptions(limited)
-	if k, ok := opts.Scopes["namespace"]; !slices.Equal(opts.Environments, []string{"staging"}) || !ok || k.Open || !slices.Equal(k.Values, []string{"orders"}) {
+	if k, ok := opts.Scopes["namespace"]; !ok || k.Open || !slices.Equal(k.Values, []string{"orders"}) {
 		t.Errorf("limited principal: %+v", opts)
 	}
 	wildcard := sre

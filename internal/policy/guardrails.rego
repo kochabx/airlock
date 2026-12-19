@@ -1,5 +1,5 @@
 # Layer 1: guardrails. Nothing below this layer can relax them.
-package airlock.guardrails
+package airlock.guardrail_layer
 
 import rego.v1
 
@@ -7,7 +7,7 @@ default decision := {"decision": "allow", "reasons": [], "obligations": {}}
 
 decision := {"decision": "deny", "reasons": sort([r | some r in reasons]), "obligations": {}} if count(reasons) > 0
 
-prod if lower(input.env) in {"prod", "production"}
+guardrail_enabled(name) if not data.airlock.guardrails[name] == false
 
 destructive_programs := {
 	"rm", "dd", "shred", "wipefs", "fdisk", "sfdisk", "parted", "mkswap",
@@ -35,21 +35,21 @@ sensitive_path(t) if startswith(t, "/dev/nvme")
 
 sensitive_path(t) if startswith(t, "/proc/sys")
 
-reasons contains "prod_destructive_command" if {
-	prod
+reasons contains "destructive_command" if {
+	guardrail_enabled("destructive_command")
 	some p in input.facts.shell.programs
 	destructive(p)
 }
 
 reasons contains "pipe_to_interpreter" if input.facts.shell.pipesToInterpreter
 
-reasons contains "prod_interpreter" if {
-	prod
+reasons contains "shell_interpreter" if {
+	guardrail_enabled("shell_interpreter")
 	input.facts.shell.hasInterpreter
 }
 
-reasons contains "prod_env_override" if {
-	prod
+reasons contains "env_override" if {
+	guardrail_enabled("env_override")
 	input.facts.shell.hasEnvOverride
 }
 
@@ -63,13 +63,13 @@ reasons contains "unbounded_sql_write" if {
 	not input.facts.sql.hasWhere
 }
 
-reasons contains "prod_ddl" if {
-	prod
+reasons contains "sql_ddl" if {
+	guardrail_enabled("sql_ddl")
 	input.facts.sql.statementType == "DDL"
 }
 
-reasons contains "prod_sql_privilege_change" if {
-	prod
+reasons contains "sql_privilege_change" if {
+	guardrail_enabled("sql_privilege_change")
 	input.facts.sql.statementType in {"PRIVILEGE", "DYNAMIC", "ADMIN"}
 }
 
@@ -91,7 +91,7 @@ reasons contains "read_tool_mutates" if {
 	lower(input.facts.k8s.verb) in k8s_mutating_verbs
 }
 
-# Container escapes through manifests or patches (any environment).
+# Container escapes through manifests or patches.
 reasons contains "privileged_container" if input.facts.k8s_manifest.privileged
 
 reasons contains "privilege_escalation" if input.facts.k8s_manifest.allowPrivilegeEscalation
@@ -104,7 +104,7 @@ cluster_privileged_kinds := {
 }
 
 reasons contains "cluster_rbac_change" if {
-	prod
+	guardrail_enabled("cluster_rbac_change")
 	some k in input.facts.k8s_manifest.kinds
 	k in cluster_privileged_kinds
 }
@@ -174,7 +174,7 @@ reasons contains "read_tool_mutates" if {
 }
 
 reasons contains "redis_wildcard_write" if {
-	prod
+	guardrail_enabled("redis_wildcard_write")
 	redis.isWrite
 	redis.hasWildcardKey
 }

@@ -15,25 +15,7 @@ var (
 	syncBackoff   = manage.SyncBackoff
 )
 
-func combineExportRevision(exportsRev, reviewRev string) string {
-	switch {
-	case exportsRev == "":
-		return reviewRev
-	case reviewRev == "":
-		return exportsRev
-	default:
-		return exportsRev + "/" + reviewRev
-	}
-}
-
-func revisionsOf(rt *runtime) brokercp.RevisionVector {
-	return brokercp.RevisionVector{
-		Upstreams:  rt.upstreamsRev,
-		Exports:    combineExportRevision(rt.exportsRev, rt.revision),
-		Governance: rt.governanceRev,
-		Roles:      rt.rolesRev,
-	}
-}
+func revisionsOf(rt *runtime) brokercp.RevisionVector { return rt.revisions }
 
 func (gw *Gateway) initServices(cfg controlplane.Config) {
 	var (
@@ -130,9 +112,6 @@ func (gw *Gateway) initReconciler() {
 			return snap.Version, revisionsOf(snap.Value)
 		},
 		Sync: func(ctx context.Context) (string, brokercp.RevisionVector, error) {
-			if err := gw.resolveUpstreamImages(ctx); err != nil {
-				return "", brokercp.RevisionVector{}, err
-			}
 			snap, err := gw.Plane.Sync(ctx)
 			if err != nil {
 				return "", brokercp.RevisionVector{}, err
@@ -159,7 +138,14 @@ func (gw *Gateway) desiredRevisions(ctx context.Context) (brokercp.RevisionVecto
 		if err != nil {
 			return rev, err
 		}
-		rev.Exports = combineExportRevision(rev.Exports, reviewRev)
+		if reviewRev != "" {
+			rev["reviews"] = reviewRev
+		}
+	}
+	if gw.loader != nil {
+		if bundle := gw.loader.Revision(); bundle != "" {
+			rev["bundle"] = bundle
+		}
 	}
 	return rev, nil
 }

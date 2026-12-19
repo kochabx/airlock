@@ -195,7 +195,7 @@ func TestSetupRunsOnce(t *testing.T) {
 func TestPasswordSignIn(t *testing.T) {
 	f := newConsole(t)
 	admin := []*http.Cookie{f.setupAdmin(t)}
-	w := f.send("POST", "/admin/users", `{"username":"alice","roles":["sre"],"environments":["staging"]}`, admin)
+	w := f.send("POST", "/admin/users", `{"username":"alice","roles":["sre"]}`, admin)
 	created := decodeJSON[struct {
 		Password string        `json:"password"`
 		User     accounts.User `json:"user"`
@@ -261,8 +261,8 @@ func TestPasswordSignIn(t *testing.T) {
 	if w := f.send("PUT", "/admin/users/root", `{"systemRoles":["admin","approver","break-glass","auditor"]}`, admin); w.Code != http.StatusConflict {
 		t.Fatalf("self-escalate auditor: %d", w.Code)
 	}
-	if w := f.send("PUT", "/admin/users/root", `{"systemRoles":["admin","approver","break-glass"],"environments":["production"]}`, admin); w.Code != http.StatusConflict {
-		t.Fatalf("change own environment: %d", w.Code)
+	if w := f.send("PUT", "/admin/users/root", `{"systemRoles":["admin","approver","break-glass"],"scopes":{"namespace":["orders"]}}`, admin); w.Code != http.StatusConflict {
+		t.Fatalf("change own resource scope: %d", w.Code)
 	}
 	if w := f.send("PUT", "/admin/users/root", `{"systemRoles":["admin","approver","break-glass"],"larkOpenId":"ou_root"}`, admin); w.Code != http.StatusOK {
 		t.Fatalf("update own larkOpenId: %d %s", w.Code, w.Body)
@@ -444,7 +444,7 @@ func TestServiceAccountCredentialBoundary(t *testing.T) {
 	f := newConsole(t)
 	admin := []*http.Cookie{f.setupAdmin(t)}
 	create := func(roles string) *httptest.ResponseRecorder {
-		return f.send("POST", "/admin/users", `{"username":"multica","kind":"service","roles":[`+roles+`],"environments":["local"]}`, admin)
+		return f.send("POST", "/admin/users", `{"username":"multica","kind":"service","roles":[`+roles+`]}`, admin)
 	}
 	if w := create(`"admin"`); w.Code != http.StatusBadRequest {
 		t.Fatalf("system role on service account: %d", w.Code)

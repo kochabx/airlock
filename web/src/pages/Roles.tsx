@@ -12,7 +12,7 @@ import {
 	Select,
 	SkeletonRows,
 } from "../components/ui.tsx";
-import { API, api, get } from "../lib/api.ts";
+import { API, api, get, resourcePath } from "../lib/api.ts";
 import { list } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
 import { queryKeys } from "../lib/query.ts";
@@ -58,7 +58,7 @@ const readRoleExample = JSON.stringify(
 	null,
 	2,
 );
-const path = (name: string) => API.roles + "/" + encodeURIComponent(name);
+const path = (name: string) => resourcePath(API.roles, name);
 
 export function Roles({ readOnly }: { readOnly: boolean }) {
 	const [editing, setEditing] = useState<RoleView | "new" | null>(null);

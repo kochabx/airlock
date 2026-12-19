@@ -27,10 +27,11 @@ type Veto interface {
 // Engine evaluates the active policy and, optionally, a shadow candidate.
 // Both are swapped atomically without locking the request path.
 type Engine struct {
-	current atomic.Pointer[Compiled]
-	shadow  atomic.Pointer[Compiled]
-	Vetoes  []Veto
-	Logger  *slog.Logger
+	Snapshot func(context.Context) (active, shadow *Compiled)
+	current  atomic.Pointer[Compiled]
+	shadow   atomic.Pointer[Compiled]
+	Vetoes   []Veto
+	Logger   *slog.Logger
 	// OnShadowDiff is called (from a shadow worker) when the shadow
 	// decision differs from the active one.
 	OnShadowDiff func(diff ShadowDiff)
@@ -136,8 +137,11 @@ func (e *Engine) compareShadow(job shadowJob) {
 	// comparison is between what each would enforce.
 	if err == nil && candidate.Kind != broker.DecisionDeny {
 		for _, veto := range e.Vetoes {
+			if !job.compiled.vetoEnabled(veto) {
+				continue
+			}
 			if veto.Check(ctx, job.tool, job.input) != nil {
-				candidate.Kind, candidate.Reasons = broker.DecisionDeny, []string{"plugin_policy_denied"}
+				candidate.Kind, candidate.Reasons = broker.DecisionDeny, []string{vetoReason(veto)}
 				break
 			}
 		}
@@ -193,24 +197,32 @@ func (e *Engine) Swap(c *Compiled) { e.current.Store(c) }
 // and compared but never enforced.
 func (e *Engine) SetShadow(c *Compiled) { e.shadow.Store(c) }
 
-func (e *Engine) Version() string { return e.current.Load().Version() }
+// Snapshot selects the serving policy for the supplied request context.
+func (e *Engine) Version() string {
+	if e.Snapshot != nil {
+		active, _ := e.Snapshot(context.Background())
+		return active.Version()
+	}
+	return e.current.Load().Version()
+}
 
 // Input is the OPA input document. Identity comes from the trusted principal.
-// The environment comes from the administrator's route table when the tool
-// routes by argument, else from the asset inventory when the call names an
-// asset, else from the principal; never from what the model claims.
 func Input(call *broker.Call) map[string]any {
-	env := call.Environment()
 	facts := call.Facts
 	if facts == nil {
 		facts = map[string]any{}
 	}
 	out := map[string]any{
 		"subject": call.Principal.Subject, "agent": call.Principal.Agent, "session": call.Principal.SessionID,
-		"systemRoles": orEmpty(call.Principal.SystemRoles), "roles": orEmpty(call.Principal.Roles), "allowedEnvs": orEmpty(call.Principal.AllowedEnvs),
+		"systemRoles": orEmpty(call.Principal.SystemRoles), "roles": orEmpty(call.Principal.Roles),
 		"allowedScopes": orEmptyScopeMap(call.Principal.AllowedScopes),
-		"env":           env, "principalEnv": call.Principal.Environment, "kind": call.Kind,
-		"tool": call.Binding.Name, "access": string(call.Binding.Access), "scope": call.Binding.Scope, "scopeArg": call.Binding.ScopeArg, "args": call.Args, "facts": facts,
+		"kind":          call.Kind,
+		"tool":          call.Binding.Name,
+		"access":        string(call.Binding.Access),
+		"scope":         call.Binding.Scope,
+		"scopeArg":      call.Binding.ScopeArg,
+		"args":          call.Args,
+		"facts":         facts,
 		"time": call.Timestamp.UTC().
 			Format(time.RFC3339Nano),
 		"impact": call.Binding.Impact, "approval": call.Binding.Approval,
@@ -244,17 +256,23 @@ func (e *Engine) Evaluate(ctx context.Context, call *broker.Call) (broker.Decisi
 		call.Timestamp = time.Now()
 	}
 	input := Input(call)
-	active := e.current.Load()
+	active, shadow := e.current.Load(), e.shadow.Load()
+	if e.Snapshot != nil {
+		active, shadow = e.Snapshot(ctx)
+	}
 	decision, err := evaluate(ctx, active, input)
 	if err == nil && decision.Kind != broker.DecisionDeny {
 		for _, veto := range e.Vetoes {
+			if !active.vetoEnabled(veto) {
+				continue
+			}
 			if vetoErr := veto.Check(ctx, call.Binding.Name, input); vetoErr != nil {
-				decision.Kind, decision.Reasons = broker.DecisionDeny, []string{"plugin_policy_denied"}
+				decision.Kind, decision.Reasons = broker.DecisionDeny, []string{vetoReason(veto)}
 				break
 			}
 		}
 	}
-	if shadow := e.shadow.Load(); shadow != nil {
+	if shadow != nil {
 		e.queueShadow(ctx, shadowJob{
 			compiled: shadow, input: input, active: decision,
 			tool: call.Binding.Name, subject: call.Principal.Subject, traceID: call.TraceID,
@@ -616,4 +634,20 @@ func Middleware(engine broker.PolicyEngine, validate func(context.Context, *brok
 // for offline regression and shadow comparison.
 func EvaluateInput(ctx context.Context, compiled *Compiled, input map[string]any) (broker.Decision, error) {
 	return evaluate(ctx, compiled, input)
+}
+
+func (c *Compiled) vetoEnabled(veto Veto) bool {
+	guard, ok := veto.(Guardrail)
+	if !ok {
+		return true
+	}
+	enabled, configured := c.guardrails[guard.ID()]
+	return !configured || enabled
+}
+
+func vetoReason(veto Veto) string {
+	if guard, ok := veto.(Guardrail); ok {
+		return guard.ID()
+	}
+	return "plugin_policy_denied"
 }

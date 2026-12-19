@@ -41,9 +41,10 @@ type UpstreamStatus struct {
 
 // Status is the gateway's read-only runtime state.
 type Status struct {
-	ConfigVersion string    `json:"configVersion"`
-	Loaded        time.Time `json:"loaded"`
-	PolicyVersion string    `json:"policyVersion"`
+	ConfigVersion  string         `json:"configVersion"`
+	Loaded         time.Time      `json:"loaded"`
+	PolicyVersion  string         `json:"policyVersion"`
+	SecurityFields map[string]any `json:"securityFields"`
 	// ToolReviews counts rule-matched downstream descriptors by review state.
 	ToolReviews map[string]int          `json:"toolReviews,omitempty"`
 	Upstreams   []UpstreamStatus        `json:"upstreams"`
@@ -80,11 +81,12 @@ func (gw *Gateway) statusWithMaxAge(ctx context.Context, maxAge time.Duration) S
 	snapshot := gw.Plane.Current()
 	rt := snapshot.Value
 	out := Status{
-		ConfigVersion: snapshot.Version,
-		Loaded:        snapshot.Loaded,
-		PolicyVersion: gw.Policy.Version(),
-		Sync:          gw.syncStatus(ctx),
-		Upstreams:     []UpstreamStatus{},
+		ConfigVersion:  snapshot.Version,
+		Loaded:         snapshot.Loaded,
+		PolicyVersion:  rt.policy.Version(),
+		SecurityFields: gw.securityFields(rt),
+		Sync:           gw.syncStatus(ctx),
+		Upstreams:      []UpstreamStatus{},
 	}
 	if gw.ToolReviews != nil {
 		if reviews, err := gw.ToolReviews.List(ctx, ""); err == nil {

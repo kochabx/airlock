@@ -10,7 +10,7 @@ import {
 	Tags,
 	Tooltip,
 } from "../components/ui.tsx";
-import { API, get, post } from "../lib/api.ts";
+import { API, get, post, resourcePath } from "../lib/api.ts";
 import {
 	byNewest,
 	fmtSeconds,
@@ -38,7 +38,6 @@ export function MyGrants() {
 	const { guard, notify } = useFeedback();
 	const [submitting, submitRun] = useBusy();
 
-	const [environment, setEnvironment] = useState("");
 	const [ttl, setTTL] = useState("");
 	const [reason, setReason] = useState("");
 	const [upstreams, setUpstreams] = useState<string[]>([]);
@@ -66,9 +65,7 @@ export function MyGrants() {
 	const mine = data ? byNewest(data.mine, (g) => g.created) : null;
 	useEffect(() => {
 		if (!options) return;
-		setEnvironment((e) =>
-			options.environments?.includes(e) ? e : (options.environments?.[0] ?? ""),
-		);
+
 		const choices = ttlChoices(options.maxTtlSeconds);
 		setTTL((t) =>
 			choices.includes(Number(t))
@@ -80,7 +77,6 @@ export function MyGrants() {
 	const scopeOpts = options?.scopes ?? {};
 	const scopeEntries = Object.entries(scopeOpts);
 	const noWriteTools = !options?.upstreams?.length;
-	const noEnvironment = !options?.environments?.length;
 
 	const request = () =>
 		submitRun(() =>
@@ -93,7 +89,6 @@ export function MyGrants() {
 					if (vals.length) reqScopes[key] = vals;
 				}
 				const body = {
-					environment,
 					scopes: reqScopes,
 					upstreams,
 					ttlSeconds: Number(ttl),
@@ -115,7 +110,7 @@ export function MyGrants() {
 
 	const withdraw = (g: Grant) =>
 		guard(async () => {
-			await post(API.access + "/" + encodeURIComponent(g.id) + "/revoke");
+			await post(resourcePath(API.access, g.id) + "/revoke");
 			notify("窗口已撤回");
 			await load();
 		});
@@ -137,18 +132,6 @@ export function MyGrants() {
 						}}
 					>
 						<div className="form-grid">
-							<div className="field">
-								环境{" "}
-								<Select
-									label="环境"
-									value={environment}
-									options={(options.environments ?? []).map((e) => ({
-										value: e,
-										label: e,
-									}))}
-									onChange={setEnvironment}
-								/>
-							</div>
 							<div className="field">
 								时长{" "}
 								<Select
@@ -219,14 +202,9 @@ export function MyGrants() {
 							<span className="foot-status" role="status">
 								{noWriteTools
 									? "当前账号没有可申请 JIT 的写工具。只读查询无需申请。"
-									: noEnvironment
-										? "当前账号没有可申请 JIT 的环境。"
-										: ""}
+									: ""}
 							</span>
-							<button
-								type="submit"
-								disabled={noWriteTools || noEnvironment || submitting}
-							>
+							<button type="submit" disabled={noWriteTools || submitting}>
 								{submitting ? "提交中…" : "提交申请"}
 							</button>
 						</div>
@@ -241,7 +219,7 @@ export function MyGrants() {
 					<thead>
 						<tr>
 							<th>窗口</th>
-							<th>环境</th>
+
 							<th>范围</th>
 							<th>时长</th>
 							<th>理由</th>
@@ -258,7 +236,7 @@ export function MyGrants() {
 										<span className="mono">{shortID(g.id)}</span>
 									</Tooltip>
 								</td>
-								<td>{g.environment}</td>
+
 								<td>
 									<Tags values={scope(g)} />
 								</td>

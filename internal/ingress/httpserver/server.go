@@ -228,18 +228,35 @@ func (s *Server) mountData(engine *gin.Engine) {
 			mcpHTTPResponseBytes.Record(r.Context(), int64(size))
 		}
 	})
+	authAgent := s.authenticate(s.Data.Agent, PlaneAgent)
 	if s.Data.A2A != nil {
 		forwardA2A := s.forwardMultiprotocol(s.Data.A2A)
-		engine.GET("/.well-known/agent-card.json", s.authenticate(s.Data.Agent, PlaneAgent), forwardA2A)
-		engine.Any("/a2a", s.authenticate(s.Data.Agent, PlaneAgent), LimitBody(4<<20), forwardA2A)
-		engine.Any("/a2a/*path", s.authenticate(s.Data.Agent, PlaneAgent), LimitBody(4<<20), forwardA2A)
+		pin := pinProtocol(s.Data.PinA2A)
+		engine.GET("/.well-known/agent-card.json", pin, authAgent, forwardA2A)
+		engine.Any("/a2a", pin, authAgent, LimitBody(4<<20), forwardA2A)
+		engine.Any("/a2a/*path", pin, authAgent, LimitBody(4<<20), forwardA2A)
 	}
 	if s.Data.LLM != nil {
 		forwardLLM := s.forwardMultiprotocol(s.Data.LLM)
-		engine.GET("/v1/models", s.authenticate(s.Data.Agent, PlaneAgent), forwardLLM)
-		engine.POST("/v1/chat/completions", s.authenticate(s.Data.Agent, PlaneAgent), LimitBody(8<<20), forwardLLM)
-		engine.POST("/v1/responses", s.authenticate(s.Data.Agent, PlaneAgent), LimitBody(8<<20), forwardLLM)
-		engine.POST("/v1/messages", s.authenticate(s.Data.Agent, PlaneAgent), LimitBody(8<<20), forwardLLM)
+		pin := pinProtocol(s.Data.PinLLM)
+		engine.GET("/v1/models", pin, authAgent, forwardLLM)
+		engine.POST("/v1/chat/completions", pin, authAgent, LimitBody(8<<20), forwardLLM)
+		engine.POST("/v1/responses", pin, authAgent, LimitBody(8<<20), forwardLLM)
+		engine.POST("/v1/messages", pin, authAgent, LimitBody(8<<20), forwardLLM)
+	}
+}
+
+func pinProtocol(pin func(context.Context) (context.Context, bool)) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if pin != nil {
+			ctx, enabled := pin(c.Request.Context())
+			if !enabled {
+				c.AbortWithStatus(http.StatusNotFound)
+				return
+			}
+			c.Request = c.Request.WithContext(ctx)
+		}
+		c.Next()
 	}
 }
 

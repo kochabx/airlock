@@ -17,6 +17,6 @@ func main() {
 	stop()
 	if err != nil {
 		logger.Error("airlock stopped", "error", err)
-		os.Exit(1)
+		os.Exit(cmd.ExitCode(err))
 	}
 }

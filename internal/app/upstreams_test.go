@@ -51,10 +51,10 @@ func TestDynamicUpstreamsEndToEnd(t *testing.T) {
 	}
 
 	cfg := controlplane.Config{
-		Environment: "development",
-		SecretKey:   controlplane.SecretFromEnv("AIRLOCK_UPSTREAMS_SECRET_KEY"),
-		Storage:     controlplane.Storage{Path: filepath.Join(dir, "airlock.db")},
-		TLS:         &controlplane.TLS{CAFile: caFile},
+
+		SecretKey: controlplane.SecretFromEnv("AIRLOCK_UPSTREAMS_SECRET_KEY"),
+		Storage:   controlplane.Storage{Path: filepath.Join(dir, "airlock.db")},
+		TLS:       &controlplane.TLS{CAFile: caFile},
 		Upstreams: map[string]controlplane.Upstream{
 			"static-http": {Transport: broker.TransportHTTP, Endpoint: httpSrv.URL},
 		},
@@ -252,8 +252,8 @@ func TestDynamicUpstreamSurvivesRestartNotShadowed(t *testing.T) {
 	t.Cleanup(httpSrv.Close)
 
 	cfg := controlplane.Config{
-		Environment: "development",
-		Storage:     controlplane.Storage{Path: filepath.Join(dir, "airlock.db")},
+
+		Storage: controlplane.Storage{Path: filepath.Join(dir, "airlock.db")},
 	}
 	gw1, err := New(t.Context(), cfg, &audit.JSONL{Writer: io.Discard}, slog.New(slog.DiscardHandler))
 	if err != nil {
@@ -303,8 +303,8 @@ func TestDynamicUpstreamActiveWithoutRules(t *testing.T) {
 	t.Cleanup(httpSrv.Close)
 
 	cfg := controlplane.Config{
-		Environment: "development",
-		Storage:     controlplane.Storage{Path: filepath.Join(dir, "airlock.db")},
+
+		Storage: controlplane.Storage{Path: filepath.Join(dir, "airlock.db")},
 	}
 	gw, err := New(t.Context(), cfg, &audit.JSONL{Writer: io.Discard}, slog.New(slog.DiscardHandler))
 	if err != nil {

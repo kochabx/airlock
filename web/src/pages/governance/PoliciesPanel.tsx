@@ -55,7 +55,7 @@ export function PoliciesPanel({
 							},
 							{
 								name: "input",
-								desc: "包含 tool、args、principal、environment 等上下文",
+								desc: "包含 tool、args、subject、facts 等上下文",
 							},
 						]}
 						code={policyExample}

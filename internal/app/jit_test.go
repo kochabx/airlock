@@ -64,10 +64,10 @@ func TestJITWindowEndToEnd(t *testing.T) {
 	}
 	desk := gw.GrantDesk()
 	opts, _ := desk.GrantOptions(t.Context(), gw.Principal)
-	if !slices.Contains(opts.Upstreams, "k8s") || !slices.Contains(opts.Environments, gw.Principal.Environment) {
+	if !slices.Contains(opts.Upstreams, "k8s") {
 		t.Fatalf("options from config: %+v", opts)
 	}
-	request := broker.GrantRequest{Environment: gw.Principal.Environment, Upstreams: []string{"k8s"}, TTLSeconds: 600, Reason: "INC-7"}
+	request := broker.GrantRequest{Upstreams: []string{"k8s"}, TTLSeconds: 600, Reason: "INC-7"}
 	id, err := desk.RequestGrant(t.Context(), request, gw.Principal)
 	if err != nil {
 		t.Fatal(err)

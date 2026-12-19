@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useFeedback } from "../../components/feedback.tsx";
 import { ttlDayOptions } from "../../components/Tokens.tsx";
 import { Secret, Select } from "../../components/ui.tsx";
-import { post } from "../../lib/api.ts";
+import { API, post, resourcePath } from "../../lib/api.ts";
 import { useBusy } from "../../lib/hooks.ts";
 
 export function ServiceTokenEditor({
@@ -26,7 +26,7 @@ export function ServiceTokenEditor({
 				setSecret("");
 				const issued = await withIAMSign((iamSignature) =>
 					post<{ secret: string }>(
-						"/admin/users/" + encodeURIComponent(owner) + "/tokens",
+						`${resourcePath(API.users, owner)}/tokens`,
 						{ name: name.trim(), ttlDays: Number(ttl) },
 						{ iamSignature },
 					),

@@ -178,6 +178,9 @@ components:
             - rate_limited
             - cross_origin_rejected
             - totp_invalid
+            - totp_not_enrolled
+            - totp_replayed
+            - totp_verification_unavailable
             - totp_unavailable
             - iam_signature_invalid
             - iam_signature_unavailable
@@ -275,8 +278,6 @@ components:
         result:
           description: Tool result once executed
         connector:
-          type: string
-        environment:
           type: string
     PlanState:
       type: string
@@ -543,22 +544,19 @@ components:
     GovernanceAssetInput:
       type: object
       additionalProperties: false
-      required: [environment]
       properties:
         version: {type: integer, minimum: 1}
         name: {type: string}
-        environment: {type: string}
         ownerTeam: {type: string}
         criticality: {type: string}
         labels: {type: object, additionalProperties: {type: string}}
     GovernanceAsset:
       type: object
       additionalProperties: false
-      required: [name, environment]
+      required: [name]
       properties:
         version: {type: integer, minimum: 1}
         name: {type: string}
-        environment: {type: string}
         ownerTeam: {type: string}
         criticality: {type: string}
         labels: {type: object, additionalProperties: {type: string}}
@@ -766,7 +764,6 @@ components:
         - id
         - state
         - subject
-        - environment
         - ttlSeconds
         - reason
         - requestedBy
@@ -785,12 +782,8 @@ components:
             - expired
         subject:
           type: string
-        environment:
-          type: string
-        namespaces:
-          type: array
-          items:
-            type: string
+        scopes:
+          $ref: "#/components/schemas/ResourceScopes"
         upstreams:
           type: array
           items:
@@ -812,35 +805,40 @@ components:
           type: string
           format: date-time
           description: Request deadline while pending; window end once active
+    ResourceScopes:
+      type: object
+      description: Allowed values by resource scope
+      additionalProperties:
+        type: array
+        items:
+          type: string
     GrantOptions:
       type: object
       required:
         - subject
-        - environments
         - upstreams
         - maxTtlSeconds
       properties:
         subject:
           type: string
-        environments:
-          type: array
-          items:
-            type: string
         upstreams:
           type: array
           items:
             type: string
-        kubernetes:
+        scopes:
           type: object
-          description: Set only when a visible write tool is namespace-scoped
-          properties:
-            namespaces:
-              type: array
-              items:
-                type: string
-            open:
-              type: boolean
-              description: The caller may name any namespace
+          description: Options by resource scope of a visible write tool
+          additionalProperties:
+            type: object
+            required: [open, values]
+            properties:
+              open:
+                type: boolean
+                description: The caller may name any valid value for this scope
+              values:
+                type: array
+                items:
+                  type: string
         maxTtlSeconds:
           type: integer
           description: approval.jitMaxSeconds
@@ -959,14 +957,8 @@ components:
           type: array
           items:
             type: string
-        environments:
-          type: array
-          items:
-            type: string
-        namespaces:
-          type: array
-          items:
-            type: string
+        scopes:
+          $ref: "#/components/schemas/ResourceScopes"
         larkOpenId:
           type: string
         disabled:
@@ -1001,18 +993,8 @@ components:
           items:
             type: string
             maxLength: 128
-        environments:
-          type: array
-          maxItems: 64
-          items:
-            type: string
-            maxLength: 128
-        namespaces:
-          type: array
-          maxItems: 64
-          items:
-            type: string
-            maxLength: 128
+        scopes:
+          $ref: "#/components/schemas/ResourceScopes"
         larkOpenId:
           type: string
           maxLength: 128
@@ -1453,11 +1435,8 @@ components:
             boundAccounts: {type: integer, minimum: 0}
     RevisionVector:
       type: object
-      properties:
-        roles: {type: string}
-        upstreams: {type: string}
-        exports: {type: string}
-        governance: {type: string}
+      description: Source names and the corresponding configuration revisions
+      additionalProperties: {type: string}
     ReplicaSyncStatus:
       type: object
       required: [replicaId, state, updatedAt]
@@ -1480,6 +1459,7 @@ components:
         totalReplicas: {type: integer, minimum: 0}
         syncedReplicas: {type: integer, minimum: 0}
         failedReplicas: {type: integer, minimum: 0}
+        generationCount: {type: integer, minimum: 0}
         desiredRevisions: {$ref: "#/components/schemas/RevisionVector"}
         desiredEpoch: {type: integer, minimum: 0}
         lastError: {type: string}
@@ -1583,6 +1563,9 @@ components:
           format: date-time
         policyVersion:
           type: string
+        securityFields:
+          type: object
+          additionalProperties: true
         toolReviews:
           type: object
           additionalProperties:
@@ -2413,19 +2396,11 @@ paths:
               type: object
               additionalProperties: false
               required:
-                - environment
                 - ttlSeconds
                 - reason
               properties:
-                environment:
-                  type: string
-                  maxLength: 64
-                namespaces:
-                  type: array
-                  maxItems: 32
-                  items:
-                    type: string
-                    maxLength: 253
+                scopes:
+                  $ref: "#/components/schemas/ResourceScopes"
                 upstreams:
                   type: array
                   maxItems: 32
@@ -2470,7 +2445,7 @@ paths:
       summary: What the caller may ask a window for
       responses:
         "200":
-          description: Environments, upstreams, namespaces and the longest window
+          description: Upstreams, resource scopes and the longest window
           content:
             application/json:
               schema:
@@ -2731,6 +2706,31 @@ paths:
                 $ref: "#/components/schemas/APIToken"
         "404":
           $ref: "#/components/responses/NotFound"
+  /admin/config/effective:
+    get:
+      tags: [admin]
+      operationId: effectiveConfiguration
+      summary: Read the redacted effective configuration on the dedicated management listener
+      responses:
+        "200":
+          description: Effective configuration and overlay provenance
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, config, sources]
+                properties:
+                  version: {type: string}
+                  config: {type: object, additionalProperties: true}
+                  sources:
+                    type: object
+                    additionalProperties: {type: string, enum: [file, db]}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          description: Effective configuration or audit unavailable
   /admin/snapshot:
     get:
       tags:
@@ -3800,7 +3800,7 @@ paths:
       tags:
         - users
       operationId: userOptions
-      summary: Business roles, staff roles, environments and scopes
+      summary: Business roles, staff roles and scopes
       responses:
         "200":
           description: Options
@@ -3818,14 +3818,10 @@ paths:
                     description: Management roles a service account cannot hold
                     items:
                       type: string
-                  environments:
-                    type: array
-                    items:
-                      type: string
-                  namespaces:
-                    type: array
-                    items:
-                      type: string
+                  scopes:
+                    $ref: "#/components/schemas/ResourceScopes"
+                  roleScopes:
+                    $ref: "#/components/schemas/ResourceScopes"
   /admin/users/{name}:
     parameters:
       - $ref: "#/components/parameters/Username"
@@ -3833,7 +3829,7 @@ paths:
       tags:
         - users
       operationId: updateUser
-      summary: Replace a user's roles, environments, namespaces and disabled flag
+      summary: Replace a user's roles, resource scopes and disabled flag
       requestBody:
         required: true
         content:

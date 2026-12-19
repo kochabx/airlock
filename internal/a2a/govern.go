@@ -124,7 +124,7 @@ func (g *Gateway) governRequest(
 			raw, _ := json.Marshal(response)
 			_ = protocol.WriteSSEData(w, "", string(raw))
 		} else {
-			writeJSON(w, http.StatusOK, response)
+			protocol.WriteJSON(w, http.StatusOK, response)
 		}
 		return broker.Decision{}, protocol.TextScrubOptions{}, false
 	}

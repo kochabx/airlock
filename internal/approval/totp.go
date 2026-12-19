@@ -19,12 +19,6 @@ import (
 	"github.com/pquerna/otp/totp"
 )
 
-var (
-	ErrTOTPNotEnrolled             = errors.New("TOTP is not enrolled")
-	ErrTOTPReplay                  = errors.New("TOTP code already used")
-	ErrTOTPVerificationUnavailable = errors.New("TOTP verification unavailable")
-)
-
 // RFC 6238 parameters every authenticator app uses by default.
 const (
 	totpPeriodSeconds = 30
@@ -73,14 +67,14 @@ func (t *TOTP) Verify(ctx context.Context, subject, code string) error {
 		return nil
 	}
 	if t.Lookup == nil {
-		return fmt.Errorf("%w: %w", broker.ErrTOTPInvalid, ErrTOTPVerificationUnavailable)
+		return fmt.Errorf("%w: %w", broker.ErrTOTPInvalid, broker.ErrTOTPVerificationUnavailable)
 	}
 	key, err := t.Lookup(ctx, subject)
 	if errors.Is(err, iam.ErrAccountNotFound) || (err == nil && len(key) == 0) {
-		return fmt.Errorf("%w: %w", broker.ErrTOTPInvalid, ErrTOTPNotEnrolled)
+		return fmt.Errorf("%w: %w", broker.ErrTOTPInvalid, broker.ErrTOTPNotEnrolled)
 	}
 	if err != nil {
-		return fmt.Errorf("%w: %w: %w", broker.ErrTOTPInvalid, ErrTOTPVerificationUnavailable, err)
+		return fmt.Errorf("%w: %w: %w", broker.ErrTOTPInvalid, broker.ErrTOTPVerificationUnavailable, err)
 	}
 	return t.VerifyKey(ctx, subject, key, code)
 }
@@ -110,9 +104,9 @@ func (t *TOTP) VerifyKey(ctx context.Context, subject string, key []byte, code s
 		fresh, err := t.Replay.Claim(ctx, subject+":"+strconv.FormatInt(step, 10), (2*totpSkew+2)*totpStep)
 		switch {
 		case err != nil:
-			return fmt.Errorf("%w: %w: replay check: %w", broker.ErrTOTPInvalid, ErrTOTPVerificationUnavailable, err)
+			return fmt.Errorf("%w: %w: replay check: %w", broker.ErrTOTPInvalid, broker.ErrTOTPVerificationUnavailable, err)
 		case !fresh:
-			return fmt.Errorf("%w: %w", broker.ErrTOTPInvalid, ErrTOTPReplay)
+			return fmt.Errorf("%w: %w", broker.ErrTOTPInvalid, broker.ErrTOTPReplay)
 		}
 		return nil
 	}

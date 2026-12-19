@@ -9,7 +9,7 @@ import {
 	Tags,
 	Tooltip,
 } from "../../components/ui.tsx";
-import { API, get, post } from "../../lib/api.ts";
+import { API, get, post, resourcePath } from "../../lib/api.ts";
 import { byNewest, fmtSeconds, fmtTime, shortID } from "../../lib/format.ts";
 import { queryKeys } from "../../lib/query.ts";
 import type { Grant } from "../../lib/types.ts";
@@ -55,14 +55,13 @@ export function GrantReview({
 			if (kind === "approve") {
 				const done = await askTOTP(
 					"批准 JIT 窗口",
-					`${g.subject} 申请 ${g.environment} 环境 ${fmtSeconds(g.ttlSeconds)} 写权限：${g.reason}`,
-					(totp) =>
-						post(`${API.grants}/${encodeURIComponent(g.id)}/approve`, { totp }),
+					`${g.subject} 申请 ${fmtSeconds(g.ttlSeconds)} 写权限：${g.reason}`,
+					(totp) => post(`${resourcePath(API.grants, g.id)}/approve`, { totp }),
 				);
 				if (!done) return;
 				notify("窗口已批准");
 			} else {
-				await post(`${API.grants}/${encodeURIComponent(g.id)}/revoke`);
+				await post(`${resourcePath(API.grants, g.id)}/revoke`);
 				notify("窗口已吊销");
 			}
 			await load();
@@ -88,7 +87,6 @@ export function GrantReview({
 						<tr>
 							<th>窗口</th>
 							<th>主体</th>
-							<th>环境</th>
 							<th>范围</th>
 							<th>时长</th>
 							<th>理由</th>
@@ -106,7 +104,7 @@ export function GrantReview({
 									</Tooltip>
 								</td>
 								<td>{g.subject}</td>
-								<td>{g.environment}</td>
+
 								<td>
 									<Tags values={scope(g)} />
 								</td>

@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
@@ -113,12 +114,18 @@ func (raw *rawRow) targets() [12]any {
 
 func (raw *rawRow) row() (row, error) {
 	r := raw.r
-	if err := json.Unmarshal([]byte(raw.profile), &r.AccountProfile); err != nil {
+	var stored struct {
+		iam.AccountProfile
+		LegacyEnvironments []string `json:"environments"`
+	}
+	if err := json.Unmarshal([]byte(raw.profile), &stored); err != nil {
 		return row{}, fmt.Errorf("user %s profile: %w", r.Username, err)
 	}
-	r.AccountProfile = normalized(r.AccountProfile)
+	r.AccountProfile = normalized(stored.AccountProfile)
 	r.deleted = raw.deleted == 1
-	r.Disabled, r.MustChangePassword, r.TOTPEnrolled = raw.disabled == 1, raw.mustChange == 1, r.totp != ""
+	// A constrained legacy account must be explicitly reauthorized with scopes.
+	legacyRestricted := len(stored.LegacyEnvironments) > 0 && !slices.Contains(stored.LegacyEnvironments, "*")
+	r.Disabled, r.MustChangePassword, r.TOTPEnrolled = raw.disabled == 1 || legacyRestricted, raw.mustChange == 1, r.totp != ""
 	r.Created, r.Updated = sqldb.FromUnixNano(raw.created), sqldb.FromUnixNano(raw.updated)
 	return r, nil
 }

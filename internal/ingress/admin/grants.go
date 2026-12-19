@@ -1,8 +1,8 @@
 package admin
 
 import (
-	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	"errors"
+	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	"net/http"
 	"time"
 	"uuid"
@@ -64,7 +64,7 @@ func (h *Handler) writeGrants(c *gin.Context, grants []broker.GrantView, err err
 	httpserver.WriteJSON(c, http.StatusOK, map[string]any{"grants": grants})
 }
 
-// grantOptions lists the environments, upstreams and namespaces the caller
+// grantOptions lists the upstreams and resource scopes the caller
 // may request, so the console offers choices instead of free text.
 func (h *Handler) grantOptions(c *gin.Context) {
 	opts, err := h.Grants.GrantOptions(c.Request.Context(), httpserver.Actor(c))
@@ -87,7 +87,7 @@ func (h *Handler) requestGrant(c *gin.Context) {
 	}
 	id, err := h.Grants.RequestGrant(
 		c.Request.Context(),
-		broker.GrantRequest{Environment: body.Environment, Scopes: body.Scopes,
+		broker.GrantRequest{Scopes: body.Scopes,
 			Upstreams: body.Upstreams, TTLSeconds: body.TTLSeconds, Reason: body.Reason},
 		requester,
 	)

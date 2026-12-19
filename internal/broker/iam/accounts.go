@@ -69,9 +69,8 @@ var (
 
 // AccountProfile is what a user may do: the same fields an OIDC group grants.
 type AccountProfile struct {
-	SystemRoles  []string `json:"systemRoles"`
-	Roles        []string `json:"roles"`
-	Environments []string `json:"environments"`
+	SystemRoles []string `json:"systemRoles"`
+	Roles       []string `json:"roles"`
 	// Scopes limits scoped tools per dimension; empty or "*" places no limit.
 	Scopes map[string][]string `json:"scopes"`
 	// LarkOpenID is the Feishu/Lark open_id whose card clicks act as this user.
@@ -99,17 +98,14 @@ type Account struct {
 func (u Account) Principal(agent string) broker.Principal {
 	p := broker.Principal{
 		Subject: u.Username, Agent: agent, AccountKind: u.Kind,
-		Roles:       slices.Clone(u.Roles),
-		AllowedEnvs: slices.Clone(u.Environments), AllowedScopes: broker.CloneScopes(u.Scopes),
+		Roles:         slices.Clone(u.Roles),
+		AllowedScopes: broker.CloneScopes(u.Scopes),
 	}
 	if u.Kind != AccountKindService {
 		p.SystemRoles = slices.Clone(u.SystemRoles)
 	}
 	if p.Agent == "" {
 		p.Agent = u.Username
-	}
-	if len(p.AllowedEnvs) == 1 {
-		p.Environment = p.AllowedEnvs[0]
 	}
 	return p
 }

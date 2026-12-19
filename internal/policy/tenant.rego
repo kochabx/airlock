@@ -47,19 +47,6 @@ deny_reasons contains "missing_impact" if {
 	object.get(input, "impact", "") == ""
 }
 
-deny_reasons contains "env_not_allowed" if {
-	not environment_allowed
-}
-
-# Principals limited to some environments may not act on others.
-allowed_envs := object.get(input, "allowedEnvs", [])
-
-environment_allowed if count(allowed_envs) == 0
-
-environment_allowed if "*" in allowed_envs
-
-environment_allowed if lower(object.get(input, "env", "")) in {lower(e) | some e in allowed_envs}
-
 # Generic resource scope isolation: a principal limited on input.scope
 # (via allowedScopes[input.scope]) may use a scoped tool only on those
 # targets. For "namespace", the target is the union of the canonicalized K8s
@@ -125,4 +112,4 @@ target_scope_values := canonical_namespaces if {
 } else := arg_scope_values
 
 approval_required if input.approval == true
-approval_required if lower(object.get(input, "env", "")) in {"production", "prod"}
+approval_required if not data.airlock.defaultRequireApproval == false

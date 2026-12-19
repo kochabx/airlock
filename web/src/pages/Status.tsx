@@ -15,7 +15,7 @@ import {
 	SkeletonRows,
 	Tooltip,
 } from "../components/ui.tsx";
-import { API, get, post } from "../lib/api.ts";
+import { API, get, post, resourcePath } from "../lib/api.ts";
 import { clock, fmtTime } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
 import { queryClient, queryKeys } from "../lib/query.ts";
@@ -178,7 +178,7 @@ export function Status() {
 				))
 			)
 				return;
-			await post(API.upstreams + "/" + encodeURIComponent(u.name) + "/resume");
+			await post(resourcePath(API.upstreams, u.name) + "/resume");
 			notify(u.name + " 已恢复");
 			await fetchStatus();
 		});
@@ -427,6 +427,11 @@ function ConfigurationSyncError({ sync }: { sync: SyncStatus }) {
 				</div>
 			</div>
 			{sync.lastError && <p className="config-sync-error">{sync.lastError}</p>}
+			{(sync.generationCount ?? 0) > 1 && (
+				<p className="config-sync-error">
+					副本尚未收敛，当前有 {sync.generationCount} 个生效配置版本。
+				</p>
+			)}
 			{Boolean(sync.replicas?.length) && (
 				<details open>
 					<summary>副本明细</summary>

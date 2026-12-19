@@ -30,7 +30,6 @@ func stringList(s []string) []any {
 func (a Asset) policyInput() map[string]any {
 	m := map[string]any{
 		"id":          a.ID,
-		"environment": a.Environment,
 		"ownerTeam":   a.OwnerTeam,
 		"criticality": a.Criticality,
 	}

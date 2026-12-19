@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
@@ -57,9 +56,9 @@ func (c Clock) Now() time.Time {
 
 // Reviewer is an authenticated approver.
 type Reviewer struct {
-	Subject     string
-	SystemRoles  []string
-	AllowedEnvs []string
+	AllowedScopes map[string][]string
+	Subject       string
+	SystemRoles   []string
 }
 
 type Approval struct {
@@ -89,7 +88,7 @@ type Plan struct {
 	ExecutionID      string
 	Result           any
 	Connector        string
-	Environment      string `json:",omitzero"`
+	ReviewScopes     map[string][]string `json:",omitzero"`
 	// Requester is the identity the plan was created under (no session), so
 	// an approved plan can be executed in the background as its owner.
 	Requester *broker.Principal `json:",omitzero"`
@@ -216,9 +215,7 @@ func (p Plan) reviewerRole(r Reviewer) bool {
 
 func (p Plan) serviceReviewer(r Reviewer) bool {
 	return r.Subject != "" && r.Subject != p.Owner && slices.Contains(r.SystemRoles, iam.RoleApprover) && p.reviewerRole(r) &&
-		(len(r.AllowedEnvs) == 0 || slices.ContainsFunc(r.AllowedEnvs, func(env string) bool {
-			return strings.EqualFold(env, p.Environment)
-		}))
+		ReviewerCoversScopes(r.AllowedScopes, p.ReviewScopes)
 }
 
 // Reviewable checks that reviewer may approve or reject the plan: it awaits
@@ -233,7 +230,7 @@ func (p Plan) Reviewable(reviewer Reviewer) error {
 		return ErrSelfReview
 	}
 	if !slices.Contains(reviewer.SystemRoles, iam.RoleApprover) || !p.reviewerRole(reviewer) ||
-		p.serviceRequest() && !p.serviceReviewer(reviewer) {
+		!ReviewerCoversScopes(reviewer.AllowedScopes, p.ReviewScopes) {
 		return ErrRole
 	}
 	return nil
@@ -342,6 +339,6 @@ func (p Plan) View() broker.PlanView {
 		PolicyVersion: p.PolicyVersion, Created: p.Created, Expires: p.Expires, NeedsApproval: p.NeedsApproval,
 		Quorum: p.Quorum, ApproverRoles: p.ApproverRoles, DryRun: p.DryRun, State: string(p.State),
 		Approvals: approvals, BreakGlass: p.BreakGlass, BreakGlassReason: p.BreakGlassReason,
-		ExecutionID: p.ExecutionID, Result: p.Result, Connector: p.Connector, Environment: p.Environment,
+		ExecutionID: p.ExecutionID, Result: p.Result, Connector: p.Connector,
 	}
 }

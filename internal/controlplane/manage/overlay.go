@@ -24,7 +24,7 @@ type OverlayPipeline struct {
 // Apply executes every configured provider in order and returns the overlaid
 // configuration along with the revision vector.
 func (p *OverlayPipeline) Apply(ctx context.Context, cfg controlplane.Config, starting bool) (controlplane.Config, brokercp.RevisionVector, error) {
-	var rev brokercp.RevisionVector
+	rev := make(brokercp.RevisionVector)
 	if p == nil {
 		return cfg, rev, nil
 	}
@@ -34,18 +34,27 @@ func (p *OverlayPipeline) Apply(ctx context.Context, cfg controlplane.Config, st
 			continue
 		}
 		var r string
-		cfg, r, err = prov.Apply(ctx, cfg, starting)
+		before := cfg
+		cfg, r, err = prov.Apply(ctx, controlplane.CloneConfig(before), starting)
 		if err != nil {
 			return cfg, rev, err
 		}
-		setRevision(&rev, prov.Name(), r)
+		if r != "" {
+			rev[prov.Name()] = r
+		}
+		changes := controlplane.Diff(before, cfg)
+		if err := controlplane.CheckChanges(nil, changes); err != nil {
+			details := controlplane.BuildDetails(ctx)
+			details.OverlayChanges, details.Revisions = changes, rev
+			return cfg, rev, err
+		}
 	}
 	return cfg, rev, nil
 }
 
 // Revisions reads the current desired revision of every provider.
 func (p *OverlayPipeline) Revisions(ctx context.Context) (brokercp.RevisionVector, error) {
-	var rev brokercp.RevisionVector
+	rev := make(brokercp.RevisionVector)
 	if p == nil {
 		return rev, nil
 	}
@@ -57,20 +66,9 @@ func (p *OverlayPipeline) Revisions(ctx context.Context) (brokercp.RevisionVecto
 		if err != nil {
 			return rev, err
 		}
-		setRevision(&rev, prov.Name(), r)
+		if r != "" {
+			rev[prov.Name()] = r
+		}
 	}
 	return rev, nil
-}
-
-func setRevision(rev *brokercp.RevisionVector, name, value string) {
-	switch name {
-	case "upstreams":
-		rev.Upstreams = value
-	case "governance":
-		rev.Governance = value
-	case "roles":
-		rev.Roles = value
-	case "exports":
-		rev.Exports = value
-	}
 }

@@ -228,7 +228,7 @@ func decideReviewCommand(open reviewOpener, use, short string, approve bool) *co
 	return c
 }
 
-// snapshotCommand moves approved descriptors between environments: export
+// snapshotCommand moves approved descriptors between gateways: export
 // here, review the file, import there.
 func snapshotCommand(open func(*cobra.Command) (controlplane.Config, *app.ReviewStore, func() error, error)) *cobra.Command {
 	root := &cobra.Command{

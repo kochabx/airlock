@@ -43,6 +43,13 @@ func (e Engine) CreatePlan(ctx context.Context, call *broker.Call, dryRunDiff st
 		return "", err
 	}
 	o := call.Decision.Obligations
+	reviewScopes := map[string][]string{}
+	if upstream := plans.CallUpstream(call); upstream != "" {
+		reviewScopes["upstream"] = []string{upstream}
+	}
+	if scope := call.Binding.Scope; broker.IsScoped(scope) {
+		reviewScopes[scope] = plans.CallScopeValues(call)
+	}
 	plan, err := e.Store.Create(ctx, plans.Plan{
 		TraceID: call.TraceID, Owner: call.Principal.Subject, Tool: call.Binding.Name, Impact: call.Binding.Impact, Args: call.Args,
 		Hash: hash, PolicyVersion: call.Decision.PolicyVersion, Expires: call.Timestamp.Add(planTTL(call)),
@@ -51,8 +58,8 @@ func (e Engine) CreatePlan(ctx context.Context, call *broker.Call, dryRunDiff st
 		Quorum: max(
 			1,
 			o.ApprovalQuorum,
-		), ApproverRoles: o.ApproverRoles, DryRun: dryRunDiff, Connector: call.Binding.Connector,
-		Requester: requester(call.Principal), Environment: call.Environment(),
+		), ApproverRoles: o.ApproverRoles, DryRun: dryRunDiff, Connector: call.Binding.Connector, ReviewScopes: reviewScopes,
+		Requester: requester(call.Principal),
 	})
 	return plan.ID, err
 }

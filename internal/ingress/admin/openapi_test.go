@@ -19,7 +19,6 @@ import (
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
-	"github.com/kochabx/airlock/internal/controlplane/manage"
 	"github.com/kochabx/airlock/internal/ingress/console"
 	"github.com/kochabx/airlock/internal/oauth"
 	"github.com/kochabx/airlock/internal/storage/planstore"
@@ -149,7 +148,8 @@ func declaresPathParam(components, item, op map[string]any, name string) bool {
 func TestOpenAPICoversRoutes(t *testing.T) {
 	accounts := newAccounts(t)
 	handler := HTTP{
-		Directory: accounts, APITokens: accounts, Security: accounts,
+		EffectiveConfig: func() (any, error) { return nil, nil },
+		Directory:       accounts, APITokens: accounts, Security: accounts,
 		Requester: Tokens{"alice": {Subject: "alice"}},
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
 		Reviewer:  Tokens{"alice": {Subject: "alice", SystemRoles: []string{iam.RoleApprover}}},
@@ -353,7 +353,7 @@ func (fakeExportsConfig) List(context.Context, controlplane.ExportKind) ([]contr
 func (fakeExportsConfig) PutTool(context.Context, string, jsontext.Value, bool, int64, string) (controlplane.ExportRecord, error) {
 	return controlplane.ExportRecord{}, nil
 }
-func (fakeExportsConfig) BatchPutTools(context.Context, []manage.ExportToolBatchItem, string) ([]controlplane.ExportRecord, error) {
+func (fakeExportsConfig) BatchPutTools(context.Context, []controlplane.ExportToolBatchItem, string) ([]controlplane.ExportRecord, error) {
 	return nil, nil
 }
 func (fakeExportsConfig) Delete(context.Context, controlplane.ExportKind, string, int64) error {

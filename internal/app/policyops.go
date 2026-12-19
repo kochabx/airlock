@@ -9,12 +9,13 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"strings"
+	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/kochabx/airlock/internal/audit"
 	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/controlplane/manage"
 	"github.com/kochabx/airlock/internal/policy"
 )
 
@@ -37,7 +38,7 @@ func ShadowCompare(
 		if err != nil {
 			return nil, err
 		}
-		return policy.Compile(ctx, tools, src)
+		return policy.Compile(ctx, tools, src, manage.PolicyCompileOptions(cfg)...)
 	}
 	active, err := compile(cfg.Policy.Directory)
 	if err != nil {
@@ -72,92 +73,151 @@ func ShadowCompare(
 	return scanner.Err()
 }
 
-// BundleServer serves the policy directory as a signed bundle at
-// /bundles/airlock.tar.gz, rebuilt when the sources change, plus a detached
-// ML-DSA-65 signature when mldsaSeed is set.
-// bundleRecheck is how long BundleServer serves its cached bundle without
-// re-reading the policy directory.
-const bundleRecheck = 2 * time.Second
+// BundlePublisher serves signed releases and can notify gateways when a
+// newly signed release becomes available.
+type BundlePublisher struct {
+	http.Handler
+	dir    string
+	build  func() (*publishedBundle, error)
+	logger *slog.Logger
+}
 
-func BundleServer(dir, rsaKey, mldsaSeed string, logger *slog.Logger) http.Handler {
+type publishedBundle struct {
+	body            []byte
+	signature, etag string
+	revision        int64
+}
+
+func BundleServer(dir, rsaKey, mldsaSeed string, logger *slog.Logger) *BundlePublisher {
 	var mu sync.Mutex
-	var cached []byte
-	var signature, etag string
-	var checked time.Time
-	build := func() ([]byte, string, error) {
-		// Polling gateways hit this often: the directory is re-read at
-		// most every bundleRecheck, and rebuilt and re-signed only when
-		// its content changed.
-		mu.Lock()
-		if cached != nil && time.Since(checked) < bundleRecheck {
-			defer mu.Unlock()
-			return cached, etag, nil
-		}
-		mu.Unlock()
-		src, err := policy.LoadDirectoryWith(dir, controlplane.Decode)
-		if err != nil {
-			return nil, "", err
-		}
-		digest := sha256.New()
-		raw, _ := json.Marshal(src, json.Deterministic(true))
-		digest.Write(raw)
-		tag := fmt.Sprintf(`"%x"`, digest.Sum(nil)[:12])
+	var cached *publishedBundle
+	build := func() (*publishedBundle, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		if tag == etag {
-			checked = time.Now()
-			return cached, etag, nil
+		src, err := policy.LoadDirectoryWith(dir, controlplane.Decode)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := json.Marshal(src, json.Deterministic(true))
+		if err != nil {
+			return nil, err
+		}
+		digest := sha256.Sum256(raw)
+		tag := fmt.Sprintf(`"%x"`, digest[:12])
+		if cached != nil && tag == cached.etag {
+			return cached, nil
+		}
+		release := &publishedBundle{etag: tag, revision: time.Now().UnixNano()}
+		if cached != nil {
+			release.revision = max(release.revision, cached.revision+1)
 		}
 		var buffer bytes.Buffer
-		if err := policy.BuildBundle(&buffer, dir, rsaKey, strings.Trim(tag, `"`), controlplane.Decode); err != nil {
-			return nil, "", err
+		if err := policy.BuildBundleFromSource(&buffer, src, rsaKey, fmt.Sprint(release.revision)); err != nil {
+			return nil, err
 		}
+		release.body = buffer.Bytes()
 		if mldsaSeed != "" {
-			if signature, err = policy.SignDetached(buffer.Bytes(), mldsaSeed); err != nil {
-				return nil, "", err
+			release.signature, err = policy.SignDetached(release.body, mldsaSeed)
+			if err != nil {
+				return nil, err
 			}
 		}
-		cached, etag, checked = buffer.Bytes(), tag, time.Now()
-		return cached, etag, nil
+		cached = release
+		return release, nil
 	}
+
 	mux := http.NewServeMux()
-	// healthz answers while the process serves; readyz only once the policy
-	// directory builds into a signed bundle.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if _, _, err := build(); err != nil {
+		if _, err := build(); err != nil {
 			http.Error(w, "bundle unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /bundles/airlock.tar.gz", func(w http.ResponseWriter, r *http.Request) {
-		body, tag, err := build()
+		release, err := build()
 		if err != nil {
 			logger.Error("bundle build failed", "error", err)
 			http.Error(w, "bundle unavailable", http.StatusInternalServerError)
 			return
 		}
-		w.Header().Set("ETag", tag)
-		if r.Header.Get("If-None-Match") == tag {
+		w.Header().Set("ETag", release.etag)
+		if r.Header.Get("If-None-Match") == release.etag {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
 		w.Header().Set("Content-Type", "application/gzip")
-		_, _ = w.Write(body)
+		_, _ = w.Write(release.body)
 	})
 	mux.HandleFunc("GET /bundles/airlock.tar.gz.mldsa", func(w http.ResponseWriter, r *http.Request) {
 		if mldsaSeed == "" {
 			http.NotFound(w, r)
 			return
 		}
-		if _, _, err := build(); err != nil {
+		release, err := build()
+		if err != nil {
 			http.Error(w, "bundle unavailable", http.StatusInternalServerError)
 			return
 		}
-		mu.Lock()
-		defer mu.Unlock()
-		_, _ = w.Write([]byte(signature))
+		_, _ = w.Write([]byte(release.signature))
 	})
-	return mux
+	return &BundlePublisher{Handler: mux, dir: dir, build: build, logger: logger}
+}
+
+// WatchPublications signs initial and changed policy inputs, then delivers
+// the notification. Retries run only while a release awaits delivery.
+func (p *BundlePublisher) WatchPublications(ctx context.Context, notify func(context.Context) error) {
+	dir, err := filepath.Abs(p.dir)
+	if err != nil {
+		p.logger.Error("policy directory unavailable", "error", err)
+		return
+	}
+	loader := &policy.Loader{Directory: dir}
+	watcher := controlplane.New(&controlplane.Snapshot[struct{}]{})
+	watcher.Logger = p.logger
+	pending := make(chan struct{}, 1)
+	done := make(chan struct{})
+	watchCtx, cancel := context.WithCancel(ctx)
+	go func() {
+		defer close(done)
+		watcher.WatchFilesAndRequest(watchCtx, loader.Files, []string{dir}, func() {
+			select {
+			case pending <- struct{}{}:
+			default:
+			}
+		})
+	}()
+	defer func() { cancel(); <-done }()
+
+	var delivered int64
+	var retry <-chan time.Time
+	failures := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-done:
+			return
+		case <-pending:
+		case <-retry:
+		}
+		retry = nil
+		release, err := p.build()
+		if err != nil {
+			p.logger.Warn("bundle publication failed", "error", err)
+			continue
+		}
+		if release.revision == delivered {
+			continue
+		}
+		if err := notify(ctx); err != nil {
+			p.logger.Warn("bundle notification failed", "revision", release.revision, "error", err)
+			retry = time.After(manage.SyncBackoff[min(failures, len(manage.SyncBackoff)-1)])
+			failures++
+			continue
+		}
+		delivered, failures = release.revision, 0
+		p.logger.Info("bundle publication notified", "revision", release.revision)
+	}
 }

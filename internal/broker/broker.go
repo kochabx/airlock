@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -60,17 +59,6 @@ const ScopeUpstream = "upstream"
 
 // AgentConsole is the agent identifier used by management console operations.
 const AgentConsole = "console"
-
-// Environment names recognized by built-in policies and checks.
-const (
-	EnvProduction = "production"
-	EnvProd       = "prod"
-)
-
-// IsProduction reports whether env names a production environment ("prod" or "production", case-insensitive).
-func IsProduction(env string) bool {
-	return strings.EqualFold(env, EnvProduction) || strings.EqualFold(env, EnvProd)
-}
 
 var scopeKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
@@ -122,9 +110,7 @@ type Principal struct {
 	Subject     string
 	AccountKind AccountKind
 	Agent       string
-	Environment string
 	Roles       []string
-	AllowedEnvs []string
 	// AllowedScopes limits scoped tools per dimension (e.g. "namespace", "database");
 	// an omitted/empty slice or one containing "*" places no limit for that dimension.
 	AllowedScopes map[string][]string
@@ -279,25 +265,6 @@ type Call struct {
 
 	// JITGrant is the access window that waived per-call approval.
 	JITGrant string
-}
-
-// Environment is the call's effective environment: the administrator's
-// route table when the tool routes by argument, else the asset inventory
-// when the call names an asset, else the principal's; never what the model
-// claims.
-func (c *Call) Environment() string {
-	env := c.Principal.Environment
-	if asset, ok := c.Facts["asset"].(map[string]any); ok {
-		if assetEnv, ok := asset["environment"].(string); ok && assetEnv != "" {
-			env = assetEnv
-		}
-	}
-	if route, ok := c.Facts["route"].(map[string]any); ok {
-		if routeEnv, ok := route["environment"].(string); ok && routeEnv != "" {
-			env = routeEnv
-		}
-	}
-	return env
 }
 
 // InlineBudget applies to complete JSON after egress inspection.

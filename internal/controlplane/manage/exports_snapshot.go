@@ -14,7 +14,7 @@ import (
 // SnapshotKind identifies a review snapshot document.
 const SnapshotKind = "airlock.toolReviewSnapshot"
 
-// Snapshot is the approved review records of one environment.
+// Snapshot is the approved review records from one gateway.
 type Snapshot struct {
 	Kind     string          `json:"kind"`
 	Version  int             `json:"version"`

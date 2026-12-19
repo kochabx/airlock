@@ -49,7 +49,7 @@ func reviewError(err error) error {
 }
 
 func reviewer(p broker.Principal) plans.Reviewer {
-	return plans.Reviewer{Subject: p.Subject, SystemRoles: p.SystemRoles, AllowedEnvs: p.AllowedEnvs}
+	return plans.Reviewer{Subject: p.Subject, SystemRoles: p.SystemRoles, AllowedScopes: p.AllowedScopes}
 }
 
 func (d Desk) List(ctx context.Context, q broker.PlanQuery) ([]broker.PlanView, error) {

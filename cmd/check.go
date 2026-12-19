@@ -14,7 +14,7 @@ func checkCommand(path *string) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			p := resolveConfigPath(*path)
 			if p == "" {
-				return fmt.Errorf("set AIRLOCK_CONFIG or --config")
+				return app.ErrConfigPathRequired
 			}
 			report := app.Check(cmd.Context(), p)
 			if err := report.Write(cmd.OutOrStdout(), asJSON); err != nil {

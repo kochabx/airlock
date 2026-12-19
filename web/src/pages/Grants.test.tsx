@@ -74,7 +74,7 @@ describe("GrantReview", () => {
 						id: "g-initial",
 						state: "pending",
 						subject: "bob",
-						environment: "staging",
+
 						upstreams: ["sql"],
 						ttlSeconds: 1800,
 						reason: "initial-grant-reason",
@@ -102,7 +102,7 @@ describe("GrantReview", () => {
 						id: "g-fresh",
 						state: "pending",
 						subject: "alice",
-						environment: "prod",
+
 						upstreams: ["k8s"],
 						ttlSeconds: 3600,
 						reason: "fresh-grant-reason",

@@ -51,14 +51,6 @@ func (s *ExportsConfigService) List(ctx context.Context, kind brokercp.ExportKin
 	return s.Store.List(ctx, kind)
 }
 
-// ExportToolBatchItem represents one tool entry in a batch upsert request.
-type ExportToolBatchItem struct {
-	Name    string         `json:"name"`
-	Enabled *bool          `json:"enabled"`
-	Version int64          `json:"version"`
-	Spec    jsontext.Value `json:"spec"`
-}
-
 func validateToolSpec(name string, raw jsontext.Value) error {
 	var t controlplane.Tool
 	if err := json.Unmarshal(raw, &t, json.RejectUnknownMembers(true)); err != nil {
@@ -103,7 +95,7 @@ func (s *ExportsConfigService) PutTool(ctx context.Context, name string, raw jso
 
 // BatchPutTools validates and stores multiple tool overrides in one batch,
 // triggering a single sync afterward.
-func (s *ExportsConfigService) BatchPutTools(ctx context.Context, items []ExportToolBatchItem, actor string) ([]brokercp.ExportRecord, error) {
+func (s *ExportsConfigService) BatchPutTools(ctx context.Context, items []brokercp.ExportToolBatchItem, actor string) ([]brokercp.ExportRecord, error) {
 	if err := s.checkStore(); err != nil {
 		return nil, err
 	}

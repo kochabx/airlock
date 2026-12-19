@@ -24,9 +24,9 @@ func writeConfig(t *testing.T, tools string) (string, string) {
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	t.Setenv("XDG_STATE_HOME", dir) // default sqlite store, one per test
 	files := map[string]string{
-		"airlock.yaml":   "stdio: {principal: sre-bot, agent: test, roles: [fixture]}\nroles:\n  fixture:\n    enabled: true\n    permissions: [{kind: tool, match: ['*']}, {kind: resource, match: ['*']}, {kind: prompt, match: ['*']}]\n  sre:\n    enabled: true\n    permissions: [{kind: tool, match: [ops.restart]}]\n  readonly:\n    enabled: true\n    permissions: [{kind: tool, access: [read], match: [ops.run]}]\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\nassetsFile: assets.yaml\naudit:\n  file: audit.jsonl\n  hashChain: true\n",
+		"airlock.yaml":   "stdio: {principal: sre-bot, agent: test, roles: [fixture]}\nroles:\n  fixture:\n    enabled: true\n    permissions: [{kind: tool, match: ['*']}, {kind: resource, match: ['*']}, {kind: prompt, match: ['*']}]\n  sre:\n    enabled: true\n    permissions: [{kind: tool, match: [ops.restart]}]\n  readonly:\n    enabled: true\n    permissions: [{kind: tool, access: [read], match: [ops.run]}]\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\nassetsFile: assets.yaml\naudit:\n  file: audit.jsonl\n  hashChain: true\n",
 		"upstreams.yaml": "upstreams:\n  ops:\n    transport: stdio\n    container:\n      image: mock/ops:latest\n      args: [\"-test.run=^TestMCPChild$\"]\n",
-		"assets.yaml":    "assets:\n  web-prod: {environment: prod, ownerTeam: sre, criticality: P1}\n  web-stg: {environment: staging, ownerTeam: sre, criticality: P3}\n",
+		"assets.yaml":    "assets:\n  web-prod: {ownerTeam: sre, criticality: P1}\n  web-stg: {ownerTeam: sre, criticality: P3}\n",
 		"exports.yaml":   tools,
 	}
 	for name, body := range files {
@@ -72,7 +72,8 @@ func start(t *testing.T, path string) (*Gateway, *mcp.ClientSession, func() stri
 // startWith is start with client options, for tests that observe
 // notifications.
 func startWith(t *testing.T, path string, options *mcp.ClientOptions) (*Gateway, *mcp.ClientSession, func() string) {
-	cfg, err := controlplane.Load(path)
+	ctx := controlplane.WithFileReads(t.Context())
+	cfg, err := controlplane.LoadContext(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +81,7 @@ func startWith(t *testing.T, path string, options *mcp.ClientOptions) (*Gateway,
 	if err != nil {
 		t.Fatal(err)
 	}
-	gw, err := New(t.Context(), cfg, sink, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	gw, err := New(ctx, cfg, sink, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,9 +129,9 @@ func TestShellGuardrailsEndToEnd(t *testing.T) {
 		reason        string
 	}{
 		{"uptime", "web-prod", true, ""},
-		{"rm -rf /var/log/app", "web-stg", true, ""},
-		{"rm -rf /var/log/app", "web-prod", false, "prod_destructive_command"},
-		{"r''m -fr /", "web-prod", false, "prod_destructive_command"},
+		{"rm -rf /var/log/app", "web-stg", false, "destructive_command"},
+		{"rm -rf /var/log/app", "web-prod", false, "destructive_command"},
+		{"r''m -fr /", "web-prod", false, "destructive_command"},
 		{"echo cm0gLXJmIC8= | base64 -d | sh", "web-stg", false, "pipe_to_interpreter"},
 		{"echo $(id)", "web-stg", false, "canonicalize_rejected"},
 		{"uptime", "unknown-host", false, "canonicalize_rejected"},
@@ -240,7 +241,7 @@ func TestAgentGetsStructuredDenial(t *testing.T) {
 	if denial["error"] != "platform_guardrail" || denial["retryable"] != false || denial["hint"] == "" {
 		t.Fatalf("unexpected denial %v", denial)
 	}
-	if strings.Contains(text(result), "prod_destructive_command") {
+	if strings.Contains(text(result), "destructive_command") {
 		t.Fatal("denial leaks the policy rule name")
 	}
 	result, _ = session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ops.run", Arguments: map[string]any{"command": "uptime"}})

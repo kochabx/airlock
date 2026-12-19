@@ -5,7 +5,6 @@ import (
 	"context"
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/iam"
@@ -16,8 +15,6 @@ import (
 // configuration alone, so the console and gateway.request_access offer
 // choices instead of free text and the desk can refuse anything else:
 //
-//   - environments: the gateway environment, routing targets and asset
-//     environments, narrowed to the principal's allowed environments;
 //   - upstreams: those behind the write tools the principal can see;
 //   - scopes: per scope key when a visible write tool is scoped
 //     (scope != "" && scope != "upstream"), the principal's limit for that
@@ -28,8 +25,6 @@ func (gw *Gateway) grantOptions(p broker.Principal) broker.GrantOptions {
 	if p.AccountKind == broker.AccountKindService || slices.Contains(gw.cfg.Approval.AlwaysReviewSubjects, p.Subject) {
 		return opts
 	}
-	envs := []string{gw.cfg.Environment}
-	envs = append(envs, gw.rt().calls.assetEnvs...)
 	var upstreams []string
 	suggested := map[string][]string{}
 	scopedKeys := map[string]bool{}
@@ -44,12 +39,6 @@ func (gw *Gateway) grantOptions(p broker.Principal) broker.GrantOptions {
 			if val, ok := b.Meta.ParamLocks[arg].(string); ok {
 				suggested[b.Meta.Scope] = append(suggested[b.Meta.Scope], val)
 			}
-		}
-	}
-	for _, env := range unique(envs) {
-		if len(p.AllowedEnvs) == 0 ||
-			slices.ContainsFunc(p.AllowedEnvs, func(a string) bool { return strings.EqualFold(a, env) }) {
-			opts.Environments = append(opts.Environments, env)
 		}
 	}
 	opts.Upstreams = unique(upstreams)
@@ -87,7 +76,6 @@ func (gw *Gateway) userOptions(ctx context.Context) (admin.UserOptions, error) {
 			roles = append(roles, role.Name)
 		}
 	}
-	envs := append([]string{gw.cfg.Environment}, rt.calls.assetEnvs...)
 	scopes := map[string][]string{}
 	roleScopes := map[string][]string{}
 	for _, b := range rt.catalog.All(broker.KindTool) {
@@ -106,7 +94,6 @@ func (gw *Gateway) userOptions(ctx context.Context) (admin.UserOptions, error) {
 	}
 	if o := gw.cfg.OIDC; o != nil {
 		for _, g := range o.Groups {
-			envs = append(envs, g.Environments...)
 			for key, vals := range g.Scopes {
 				scopes[key] = append(scopes[key], vals...)
 			}
@@ -125,10 +112,9 @@ func (gw *Gateway) userOptions(ctx context.Context) (admin.UserOptions, error) {
 		cleanRoleScopes[role] = unique(keys)
 	}
 	return admin.UserOptions{
-		Roles:        unique(roles),
-		SystemRoles:   iam.SystemRoles,
-		Environments: unique(envs),
-		Scopes:       cleanScopes,
-		RoleScopes:   cleanRoleScopes,
+		Roles:       unique(roles),
+		SystemRoles: iam.SystemRoles,
+		Scopes:      cleanScopes,
+		RoleScopes:  cleanRoleScopes,
 	}, nil
 }

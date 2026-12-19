@@ -7,7 +7,7 @@ import {
 } from "../../components/SuggestInput.tsx";
 import { TagInput } from "../../components/TagInput.tsx";
 import { Choices, Tooltip } from "../../components/ui.tsx";
-import { API, api, post } from "../../lib/api.ts";
+import { API, api, post, resourcePath } from "../../lib/api.ts";
 import { coreSystemRoles, list, systemRoleMeta } from "../../lib/format.ts";
 import { useBusy } from "../../lib/hooks.ts";
 import type { Editing, Kind } from "./types.ts";
@@ -31,8 +31,7 @@ export function UserEditor({
 	const service = kind === "service";
 	const oidc = user?.source === "oidc";
 	// "*" means no limit, the same as selecting nothing, so it is not a choice.
-	const initial = (field: "roles" | "environments") =>
-		(user?.[field] ?? []).filter((v) => v !== "*");
+
 	const nextRowId = useRef(1);
 	const initialScopeRows = () => {
 		const rows: { id: number; key: string; value: string }[] = [];
@@ -54,13 +53,13 @@ export function UserEditor({
 	const [systemRoles, setSystemRoles] = useState<string[]>(
 		user?.systemRoles ?? [],
 	);
-	const [roles, setRoles] = useState(initial("roles"));
-	const [environments, setEnvironments] = useState(initial("environments"));
+	const [roles, setRoles] = useState(
+		(user?.roles ?? []).filter((role) => role !== "*"),
+	);
+
 	const [scopeRows, setScopeRows] = useState(initialScopeRows);
-	const available = (field: "roles" | "environments", picked: string[]) => [
-		...new Set([...(options[field] ?? []), ...picked]),
-	];
-	const toolChoices = available("roles", roles);
+
+	const toolChoices = [...new Set([...(options.roles ?? []), ...roles])];
 	const noRoles = service && toolChoices.length === 0;
 	const hasApprover = systemRoles.includes("approver");
 	const permsLocked = oidc || self;
@@ -70,14 +69,8 @@ export function UserEditor({
 			...scopeRows.map((r) => r.key.trim()).filter(Boolean),
 		]),
 	].sort();
-	const envChoices = available("environments", environments);
-	const showScope =
-		service ||
-		roles.length > 0 ||
-		environments.length > 0 ||
-		scopeRows.length > 0;
-	const showEnvironments =
-		showScope && (envChoices.length > 1 || environments.length > 0);
+
+	const showScope = service || roles.length > 0 || scopeRows.length > 0;
 
 	const addScopeRow = () => {
 		const used = new Set(scopeRows.map((r) => r.key.trim()));
@@ -141,14 +134,14 @@ export function UserEditor({
 					disabled,
 					systemRoles: service ? [] : systemRoles,
 					roles,
-					environments,
+
 					scopes: cleanScopes,
 				};
 				const result = await withIAMSign((iamSignature) =>
 					user
 						? api<{ password?: string }>(
 								"PUT",
-								API.users + "/" + encodeURIComponent(user.username),
+								resourcePath(API.users, user.username),
 								body,
 								{ iamSignature },
 							)
@@ -292,108 +285,94 @@ export function UserEditor({
 					)}
 				</div>
 				{showScope ? (
-					<>
-						{showEnvironments && (
-							<div className="field choice-field">
-								环境（不选即不限）{" "}
-								<Choices
-									label="环境"
-									options={envChoices}
-									selected={environments}
-									onChange={setEnvironments}
-									disabled={permsLocked}
-								/>
-							</div>
-						)}
-						{(relevantScopeKeys.length > 0 || scopeRows.length > 0) && (
-							<div className="field choice-field">
-								作用域限制（不选即不限）
-								{scopeRows.map((row) => {
-									const key = row.key.trim();
-									const knownVals = key ? (options.scopes?.[key] ?? []) : [];
-									const keySuggestions: SuggestOption[] = [
-										...new Set([
-											...relevantScopeKeys,
-											"namespace",
-											"database",
-											"cluster",
-										]),
-									].map((k) => ({ value: k }));
-									return (
-										<div key={row.id} className="inline-row scope-row">
-											{permsLocked ? (
-												<>
-													<input
-														className="scope-key"
-														aria-label="作用域维度"
+					(relevantScopeKeys.length > 0 || scopeRows.length > 0) && (
+						<div className="field choice-field">
+							作用域限制（不选即不限）
+							{scopeRows.map((row) => {
+								const key = row.key.trim();
+								const knownVals = key ? (options.scopes?.[key] ?? []) : [];
+								const keySuggestions: SuggestOption[] = [
+									...new Set([
+										...relevantScopeKeys,
+										"namespace",
+										"database",
+										"cluster",
+									]),
+								].map((k) => ({ value: k }));
+								return (
+									<div key={row.id} className="inline-row scope-row">
+										{permsLocked ? (
+											<>
+												<input
+													className="scope-key"
+													aria-label="作用域维度"
+													maxLength={64}
+													placeholder="维度（如 namespace / database）"
+													value={row.key}
+													disabled
+												/>
+												<input
+													aria-label="作用域允许值"
+													placeholder="允许的值"
+													value={row.value}
+													disabled
+												/>
+											</>
+										) : (
+											<>
+												<div className="scope-key">
+													<SuggestInput
+														ariaLabel="作用域维度"
 														maxLength={64}
 														placeholder="维度（如 namespace / database）"
 														value={row.key}
-														disabled
+														suggestions={keySuggestions}
+														onChange={(next) =>
+															updateScopeRow(row.id, { key: next })
+														}
 													/>
-													<input
-														aria-label="作用域允许值"
-														placeholder="允许的值"
-														value={row.value}
-														disabled
+												</div>
+												<div className="scope-vals">
+													<TagInput
+														ariaLabel="作用域允许值"
+														placeholder={
+															knownVals.length
+																? `回车添加（如 ${knownVals.slice(0, 2).join(", ")}）`
+																: "回车添加允许值（如 orders, *）"
+														}
+														values={list(row.value)}
+														onChange={(vals) =>
+															updateScopeRow(row.id, {
+																value: vals.join(", "),
+															})
+														}
 													/>
-												</>
-											) : (
-												<>
-													<div className="scope-key">
-														<SuggestInput
-															ariaLabel="作用域维度"
-															maxLength={64}
-															placeholder="维度（如 namespace / database）"
-															value={row.key}
-															suggestions={keySuggestions}
-															onChange={(next) =>
-																updateScopeRow(row.id, { key: next })
-															}
-														/>
-													</div>
-													<div className="scope-vals">
-														<TagInput
-															ariaLabel="作用域允许值"
-															placeholder={
-																knownVals.length
-																	? `回车添加（如 ${knownVals.slice(0, 2).join(", ")}）`
-																	: "回车添加允许值（如 orders, *）"
-															}
-															values={list(row.value)}
-															onChange={(vals) =>
-																updateScopeRow(row.id, {
-																	value: vals.join(", "),
-																})
-															}
-														/>
-													</div>
-													<button
-														type="button"
-														className="danger-outline small"
-														onClick={() => removeScopeRow(row.id)}
-													>
-														删除
-													</button>
-												</>
-											)}
-										</div>
-									);
-								})}
-								{!permsLocked && (
-									<div className="actions">
-										<button
-											type="button"
-											className="secondary"
-											onClick={addScopeRow}
-										>
-											+ 添加作用域
-										</button>
+												</div>
+												<button
+													type="button"
+													className="danger-outline small"
+													onClick={() => removeScopeRow(row.id)}
+												>
+													删除
+												</button>
+											</>
+										)}
 									</div>
-								)}
-							</div>
-						)}
-					</>
+								);
+							})}
+							{!permsLocked && (
+								<div className="actions">
+									<button
+										type="button"
+										className="secondary"
+										onClick={addScopeRow}
+									>
+										+ 添加作用域
+									</button>
+								</div>
+							)}
+						</div>
+					)
 				) : (
 					<p className="dim choice-field">
 						勾选访问角色后，可按需配置该用户的访问范围。
@@ -418,8 +397,8 @@ export function UserEditor({
 				)}
 				{oidc && (
 					<p className="callout">
-						SSO 用户：角色、环境和作用域来自 oidc.groups，只能修改 Lark
-						open_id 和禁用状态。
+						SSO 用户：角色、环境和作用域来自 oidc.groups，只能修改 Lark open_id
+						和禁用状态。
 					</p>
 				)}
 				<div className="card-foot">

@@ -1,4 +1,5 @@
 {{- if .Values.controlPlane.enabled }}
+{{- $port := include "airlock.controlPlanePort" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -21,13 +22,7 @@ spec:
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets: {{- toYaml . | nindent 8 }}
       {{- end }}
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 65532
-        runAsGroup: 65532
-        fsGroup: 65532
-        seccompProfile:
-          type: RuntimeDefault
+      securityContext: {{- include "airlock.podSecurityContext" . | nindent 8 }}
       containers:
         - name: bundles
           image: "{{ include "airlock.image" . }}"
@@ -40,10 +35,22 @@ spec:
             - "--signing-key"
             - "/keys/signing.pem"
             - "--listen"
-            - "0.0.0.0:8181"
+            - "0.0.0.0:{{ $port }}"
+          {{- with .Values.controlPlane.notify }}
+          {{- if .url }}
+          env:
+            - name: AIRLOCK_BUNDLE_NOTIFY_URL
+              value: {{ .url | quote }}
+            - name: AIRLOCK_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "controlPlane.notify.existingSecret is required when controlPlane.notify.url is configured" .existingSecret | quote }}
+                  key: {{ .tokenKey | quote }}
+          {{- end }}
+          {{- end }}
           ports:
             - name: bundles
-              containerPort: 8181
+              containerPort: {{ $port }}
           # Ready once the policy directory builds into a signed bundle.
           readinessProbe:
             httpGet:
@@ -58,12 +65,7 @@ spec:
             periodSeconds: 20
             timeoutSeconds: 3
           resources: {{- toYaml .Values.controlPlane.resources | nindent 12 }}
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop:
-                - ALL
+          securityContext: {{- include "airlock.containerSecurityContext" . | nindent 12 }}
           volumeMounts:
             - name: policy
               mountPath: /policy
@@ -90,6 +92,6 @@ spec:
     app.kubernetes.io/instance: {{ .Release.Name }}
   ports:
     - name: bundles
-      port: 8181
+      port: {{ $port }}
       targetPort: bundles
 {{- end }}

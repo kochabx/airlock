@@ -28,10 +28,10 @@ func TestOIDCCannotTakeOverReservedSubjects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := users.CreateService(t.Context(), "bot", accounts.Profile{Roles: []string{"deployer"}, Environments: []string{"prod"}}, false); err != nil {
+	if _, err := users.CreateService(t.Context(), "bot", accounts.Profile{Roles: []string{"deployer"}}, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := users.CreateService(t.Context(), "oldbot", accounts.Profile{Roles: []string{"deployer"}, Environments: []string{"prod"}}, false); err != nil {
+	if _, err := users.CreateService(t.Context(), "oldbot", accounts.Profile{Roles: []string{"deployer"}}, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := users.Delete(t.Context(), "oldbot"); err != nil {

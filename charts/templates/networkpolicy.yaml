@@ -74,7 +74,7 @@ spec:
               app.kubernetes.io/component: control-plane
               app.kubernetes.io/instance: {{ $.Release.Name }}
       ports:
-        - port: 8181
+        - port: {{ include "airlock.controlPlanePort" $ }}
     {{- end }}
     {{- if $.Values.runner.enabled }}
     - to:
@@ -83,7 +83,7 @@ spec:
               app.kubernetes.io/component: runner
               app.kubernetes.io/instance: {{ $.Release.Name }}
       ports:
-        - port: 8443
+        - port: {{ include "airlock.runnerPort" $ }}
     {{- end }}
     {{- with $np.egress.rules }}
     {{- toYaml . | nindent 4 }}
@@ -133,7 +133,7 @@ spec:
         - podSelector:
             matchLabels: {{- include "airlock.selector" $ | nindent 14 }}
       ports:
-        - port: 8181
+        - port: {{ include "airlock.controlPlanePort" $ }}
 {{- end }}
 {{- if $.Values.runner.enabled }}
 ---
@@ -155,6 +155,6 @@ spec:
         - podSelector:
             matchLabels: {{- include "airlock.selector" $ | nindent 14 }}
       ports:
-        - port: 8443
+        - port: {{ include "airlock.runnerPort" $ }}
 {{- end }}
 {{- end }}

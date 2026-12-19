@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -122,7 +123,7 @@ func TestReconcilerRetriesAndKeepsServingSnapshot(t *testing.T) {
 }
 
 func TestAggregateReplicaSync(t *testing.T) {
-	target := brokercp.RevisionVector{Upstreams: "2", Exports: "1"}
+	target := brokercp.RevisionVector{"upstreams": "2", "exports": "1"}
 	replicas := []brokercp.ReplicaSyncStatus{
 		{ReplicaID: "a", State: brokercp.SyncSynced, AppliedRevisions: target, AppliedEpoch: 2},
 		{ReplicaID: "b", State: brokercp.SyncSynced, AppliedRevisions: target, AppliedEpoch: 1},
@@ -236,7 +237,7 @@ func TestReconcilerExportsRevisionConverges(t *testing.T) {
 		t.Fatalf("desiredRevisions: %v", err)
 	}
 	applied := revisionsOf(gw.rt())
-	if desired != applied {
+	if !maps.Equal(desired, applied) {
 		t.Fatalf("revisions did not converge: desired=%+v applied=%+v", desired, applied)
 	}
 

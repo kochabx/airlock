@@ -4,7 +4,7 @@ airlock 是通用的 MCP 安全网关。它位于 AI Agent 与各类下游工具
 
 ## 设计原则
 
-1. **默认拒绝、最小权限**：未注册、未声明 `access`、标记 `access: deny`、缺少匹配的业务角色或未通过策略的能力一律不可见、不可调。身份、租户、环境由网关从凭据和资产库解析，不采信模型传入的 `env`、`owner`、`role`。
+1. **默认拒绝、最小权限**：未注册、未声明 `access`、标记 `access: deny`、缺少匹配的业务角色或未通过策略的能力一律不可见、不可调。网关从凭据解析主体和角色，从资产库读取资产等级与标签。
 2. **凭据零透传**：下游凭据只在调用期间以租约注入，不进入 Prompt、参数、审计或结果。
 3. **先规范化再决策**：命令和查询先解析成结构化事实，再交给 OPA，不对原始字符串做正则放行。
 4. **策略单调收紧**：下层策略和插件只能收紧；未知的必填义务 Fail-Closed。
@@ -22,7 +22,7 @@ airlock 是通用的 MCP 安全网关。它位于 AI Agent 与各类下游工具
 | 4 | 计划装载 | approval | 把 `gateway.execute_plan` 还原为计划中的工具调用 |
 | 5 | 能力解析 | exports | 按调用者的角色视图解析工具、资源、提示词；按 `paramLocks` 校验并补齐锁定参数（不匹配即拒绝）后校验参数 Schema |
 | 6 | 工具配额 | connector | 按工具限流（需要先解析出绑定） |
-| 7 | 规范化 | canonicalizer | Shell、MySQL、K8s Manifest/Patch、PromQL/LogQL、Redis 命令和 K8s GVR 转为结构化事实；从资产库补全环境与等级 |
+| 7 | 规范化 | canonicalizer | Shell、MySQL、K8s Manifest/Patch、PromQL/LogQL、Redis 命令和 K8s GVR 转为结构化事实；从资产库补全等级与标签 |
 | 8 | 策略决策 | policy | 先附上本会话近期调用摘要（`facts.history`，不含参数值），再做四层 OPA 单调合并；执行 Obligations（强制参数；与静态 `paramLocks` 冲突或未知必填义务均 Fail-Closed） |
 | 9 | 取证 | audit | 策略要求时，先把原始参数用 HPKE 封装写入取证库 |
 | 10 | 风险闸门 | approval | 写操作生成带 `plan_hash` 的计划（可附 Dry Run 差异）；执行时校验哈希、会签、写意图审计、CAS 领取 |
@@ -50,7 +50,7 @@ airlock 是通用的 MCP 安全网关。它位于 AI Agent 与各类下游工具
 | ingress/admin | 管理面与审批面 REST 路由（`/approvals`、`/grants`、`/exports`、`/access`、`/registry`、`/admin/*`、`/account`）及 `/events` SSE |
 | ingress/console | 控制台静态资源托管（`ingress/ui`）、本地密码 / TOTP 登录与 OIDC SSO 会话签发 |
 | canonicalizer | `mvdan.cc/sh` Shell 语法树、TiDB parser（MySQL 8.0）、K8s Manifest/Patch 逃逸信号、Prometheus PromQL 解析与 LogQL 选择器、Redis 命令分类、YAML 资产库 |
-| policy | 平台红线、环境资产、租户 RBAC、自定义与插件四层；签名 Bundle、热切换、Shadow 对比、Rego 测试 |
+| policy | 平台红线、资产策略、租户 RBAC、自定义与插件四层；签名 Bundle 缓存、快照内策略编译、Shadow 对比、Rego 测试 |
 | approval | 审批工作流：Gate、会签、审批角色、紧急破窗（`Desk`）、JIT（`GrantDesk`）、TOTP；通知；Reconciler 对账 |
 | dlp | 独立的出站内容检测、策略决策、变换与流式引擎。无网关依赖 |
 | egress | 将 DLP 接入网关输出与进度，处理会话盐、注入检测与预算 |
@@ -59,7 +59,7 @@ airlock 是通用的 MCP 安全网关。它位于 AI Agent 与各类下游工具
 | secrets | 即时凭据：环境变量、凭据助手（KMS / STS / TokenRequest）、Vault KV 与动态租约 |
 | audit | Fail-Closed 审计、Hash 链、加密取证库、ClickHouse、Syslog（SIEM）、OTel 追踪与指标 |
 | plugin | 插件发现与授权、签名验签（Ed25519 / ML-DSA-65）、Pack 约束、插件 Rego、进程外 gRPC Hook |
-| controlplane | 配置加载与校验、版本化原子快照、SIGHUP / 文件变更 / 管理 API 热加载 |
+| controlplane | 配置加载与校验、字段登记与差异检查、版本化原子快照、重载审计钩子 |
 | storage/sqldb | 持久库连接：SQLite 文件或 PostgreSQL，统一 `$n` 占位符（`Rebind`）；绝对叶子包 |
 | storage/planstore | 计划与 JIT 窗口的 SQL（SQLite / PostgreSQL）与内存实现 |
 | storage/seal | 落盘文档加密（HKDF + AES-256-GCM，绑定记录 ID） |
@@ -79,11 +79,11 @@ airlock 是通用的 MCP 安全网关。它位于 AI Agent 与各类下游工具
 
 ## 静态配置与动态控制面叠加
 
-静态 YAML 为不可变基础设施基线，`internal/controlplane/manage` 通过统一的 `OverlayProvider` 与 `OverlayPipeline` 按确定顺序叠加动态配置（`roles`、`upstreams`、`governance`），生成统一 `RevisionVector` 并驱动 `Reconciler` 多副本防抖同步。写入动态角色、动态上游或扩展配置（`llm/routes`、`a2a/agents`、`composites`）时若与静态基线同名，管理 API 直接返回 `409 Conflict` 拒绝静默覆盖。
+静态 YAML 为不可变基础设施基线，`internal/controlplane/manage` 通过统一的 `OverlayProvider` 与 `OverlayPipeline` 按确定顺序叠加动态配置（`roles`、`upstreams`、`governance`），通过字段登记表验证 overlay 来源，并生成统一 `RevisionVector`。文件、SIGHUP、数据库、管理 API 和已验签 Bundle 更新由 `Reconciler` 去抖与重试。发布结果写入审计链和指标，失败保留旧快照。写入动态角色、动态上游或扩展配置（`llm/routes`、`a2a/agents`、`composites`）时若与静态基线同名，管理 API 直接返回 `409 Conflict` 拒绝静默覆盖。
 
 ## 能力暴露：工具目录与审核
 
-控制面持久化业务配置（可通过 `seed.yaml` 首次导入，并在控制台「工具目录」批量或单条审核暴露，或由 `rules` 按后端用通配符批量暴露下游工具），工具说明和 Schema 来自审批人批准过的下游描述。`storage.ReviewStore`（审批库中的 `airlock_tool_reviews` 表）记录每个描述及其 SHA-256 和审核状态（待审核、已批准、已拒绝、已被替代）；网关在运行配置发布、会话重连和收到工具列表变更通知时发现下游工具，空闲时不扫描。多副本在读取前领取序号，完整快照按已提交序号更新；批准时核对当前指纹。上游静默变更会等到下一次发现事件，新的或变化的描述进入待审核，从不自动批准（`memory` 开发模式除外）。`controlplane.Load` 不展开规则；网关在构建运行时前从已批准集合组装 `controlplane.ReviewedSet`（重新计算指纹，手改的记录被拒绝），再由 `controlplane.ExpandRules` 展开为普通工具，展开结果带固定指纹，并改为拒绝 Schema 之外的参数。没有批准记录的 upstream 不暴露任何工具。暴露配置（工具/规则）是策略，审核记录是下游契约的信任状态（存审批库，可用快照在环境间迁移），两者独立变更、同时满足才暴露。合并顺序：显式 `tools:` 优先，其次按规则先后，`access: deny` 表示永不暴露，未命中任何规则或未显式暴露的工具一律隐藏。连接器在启动时和每次调用前比对下游实际描述与固定指纹，不一致时暂停该 server（启动时也一样：网关照常启动，便于在控制台审核新版本），批准新版本并重载后恢复。审核结果变化时通过 Redis 通知各副本后台同步，15 秒的数据库修订号检查用于补足遗漏的通知。
+控制面持久化业务配置（可通过 `seed.yaml` 首次导入，并在控制台「工具目录」批量或单条审核暴露，或由 `rules` 按后端用通配符批量暴露下游工具），工具说明和 Schema 来自审批人批准过的下游描述。`storage.ReviewStore`（审批库中的 `airlock_tool_reviews` 表）记录每个描述及其 SHA-256 和审核状态（待审核、已批准、已拒绝、已被替代）；网关在运行配置发布、会话重连和收到工具列表变更通知时发现下游工具，空闲时不扫描。多副本在读取前领取序号，完整快照按已提交序号更新；批准时核对当前指纹。上游静默变更会等到下一次发现事件，新的或变化的描述进入待审核，从不自动批准（`memory` 开发模式除外）。`controlplane.Load` 不展开规则；网关在构建运行时前从已批准集合组装 `controlplane.ReviewedSet`（重新计算指纹，手改的记录被拒绝），再由 `controlplane.ExpandRules` 展开为普通工具，展开结果带固定指纹，并改为拒绝 Schema 之外的参数。没有批准记录的 upstream 不暴露任何工具。暴露配置（工具/规则）是策略，审核记录是下游契约的信任状态（存审批库，可用快照在网关实例间迁移），两者独立变更、同时满足才暴露。合并顺序：显式 `tools:` 优先，其次按规则先后，`access: deny` 表示永不暴露，未命中任何规则或未显式暴露的工具一律隐藏。连接器在启动时和每次调用前比对下游实际描述与固定指纹，不一致时暂停该 server（启动时也一样：网关照常启动，便于在控制台审核新版本），批准新版本并重载后恢复。审核结果变化时通过 Redis 通知各副本后台同步，15 秒的数据库修订号检查用于补足遗漏的通知。
 
 ## 命名约定
 
@@ -91,12 +91,12 @@ YAML 配置、返回给 Agent 的结果信封、OPA `input`（含全部 `facts`�
 
 ## 策略分层
 
-1. **平台红线**（`internal/policy/guardrails.rego`）：生产环境破坏性命令、管道送入解释器、无 WHERE 的 UPDATE / DELETE、生产 DDL、只读工具里的写 SQL、读取 K8s Secret。
+1. **平台红线**（`internal/policy/guardrails.rego`）：破坏性命令、管道送入解释器、无 WHERE 的 UPDATE / DELETE、DDL、只读工具里的写 SQL、读取 K8s Secret。
 2. **资产与写入策略**（`assets.rego`，数据来自 `data.settings.assets`）：封网窗口、夜间禁写、P0 资产会签。
-3. **租户 RBAC**（`tenant.rego`）：默认拒绝的工具白名单、主体环境隔离（`allowedEnvs`）以及作用域隔离（`allowedScopes`）。
-4. **自定义与插件**：`package airlock.custom.<name>` 模块，以及插件 Rego。自定义策略可用模板授权 Shell 命令：按角色、环境、资产通配符、程序、子命令、参数模式和允许的 flag 匹配；只接受单条简单命令（不允许链式、管道、重定向、子 Shell、通配符或环境变量覆盖）。
+3. **租户 RBAC**（`tenant.rego`）：默认拒绝的工具白名单及作用域隔离（`allowedScopes`）。
+4. **自定义与插件**：`package airlock.custom.<name>` 模块，以及插件 Rego。自定义策略可用模板授权 Shell 命令：按角色、资产通配符、程序、子命令、参数模式和允许的 flag 匹配；只接受单条简单命令（不允许链式、管道、重定向、子 Shell、通配符或环境变量覆盖）。
 
-合并规则：取最严格的决策；输出上限取最小，会签人数取最大，策略层对脱敏 Profile 必须一致，指定不同 Profile 时拒绝请求，冲突的强制参数直接拒绝；未知的 Obligation 字段视为策略错误并拒绝。策略可来自目录或签名 Bundle（必须验签），失败时保留旧策略。Shadow 策略只记录差异，不影响结果。环境以资产库为准，不采信模型传入的 `env`。
+合并规则：取最严格的决策；输出上限取最小，会签人数取最大，策略层对脱敏 Profile 必须一致，指定不同 Profile 时拒绝请求，冲突的强制参数直接拒绝；未知的 Obligation 字段视为策略错误并拒绝。策略可来自目录或签名 Bundle（必须验签），失败时保留旧策略。Shadow 策略只记录差异，不影响结果。可切换的护栏和写审批默认开启，网关配置经保留的 `data.airlock` 文档注入并计入策略版本。
 
 ## 两阶段审批
 
@@ -109,7 +109,7 @@ YAML 配置、返回给 Agent 的结果信封、OPA `input`（含全部 `facts`�
 - 下游返回内容一律视为不可信数据：经过脱敏/注入检测后的载荷直接内联返回，或超阈值时返回 `{artifact_id, structure, next_step}` 句柄；`kind`（`untrusted_tool_output`）、`tool`、`traceId`、`delivery` 及 `redactionsApplied`、`truncated`、`injectionSuspected` 等网关元数据随 MCP `_meta.airlock` 传递。
 - 容器型 MCP 由独立 Runner 管理，容器运行环境和资源约束由 Docker 或 Kubernetes 驱动应用。
 - 热加载可以更新工具、资源、提示词、资产、策略、批准的指纹和后端。新批准的指纹会先和下游实际描述比对，不一致则拒绝重载。新增或修改的后端在切换前建好连接；被替换的旧连接留出宽限期（至少 30 秒），让在途请求完成后再关闭。只有插件变更仍需重启，因为 Hook 是独立进程。
-- 运行时快照（`internal/app/runtime.go`）一起持有目录、连接器、执行控制和提示词，随 `atomic.Pointer` 整体切换。热路径只读 map，取执行控制时没有内存分配。
+- 运行时快照（`internal/app/runtime.go`）一起持有目录、连接器、执行控制、提示词、主策略与 Shadow 策略，随 `atomic.Pointer` 整体切换。请求固定一代运行时，Rego 和 Go Veto 从同一编译策略读取开关。内置发布端签名并发布 Bundle 后通过管理员同步接口通知网关。协调构建按配置地址拉取 Bundle，验签后编译并随新一代快照生效。热路径只读 map，取执行控制时没有内存分配。
 
 ## 已知边界
 

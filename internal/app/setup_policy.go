@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/plans"
 	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/controlplane/manage"
 	"github.com/kochabx/airlock/internal/plugin"
 	"github.com/kochabx/airlock/internal/policy"
 )
@@ -67,46 +69,73 @@ func (gw *Gateway) registerGauges() error {
 	return nil
 }
 
-// setupPolicy compiles the layered policy and starts bundle polling.
-func (gw *Gateway) setupPolicy(ctx context.Context, plugins []plugin.Loaded) error {
+// setupPolicy loads the initial bundle and compiles the layered policy.
+func (gw *Gateway) setupPolicy(ctx context.Context, plugins []plugin.Loaded, client *http.Client) error {
 	guards, err := plugin.CompilePolicies(ctx, plugins)
 	if err != nil {
 		return err
 	}
-	tools := func() []string { return gw.rt().names() }
-	initial, err := policy.Compile(ctx, tools(), policy.Source{})
-	if err != nil {
-		return err
-	}
-	gw.Policy = policy.NewEngine(initial)
+	gw.Policy = policy.NewEngine(nil)
 	gw.Policy.Logger = gw.logger
 	gw.stops = append(gw.stops, gw.Policy.Close)
 	for _, guard := range guards {
 		gw.Policy.Vetoes = append(gw.Policy.Vetoes, guard)
 	}
-	publicKey := ""
-	if gw.cfg.Policy.PublicKeyFile != "" {
-		raw, err := os.ReadFile(gw.cfg.Policy.PublicKeyFile)
-		if err != nil {
-			return err
-		}
-		publicKey = string(raw)
+	gw.Policy.Snapshot = func(ctx context.Context) (*policy.Compiled, *policy.Compiled) {
+		rt := gw.callRuntime(ctx)
+		return rt.policy, rt.shadow
 	}
-	mldsaKey := ""
-	if gw.cfg.Policy.MLDSAPublicKeyFile != "" {
-		raw, err := os.ReadFile(gw.cfg.Policy.MLDSAPublicKeyFile)
-		if err != nil {
-			return err
-		}
-		mldsaKey = string(raw)
+	publicKey, mldsaKey, err := loadPolicyKeys(gw.cfg.Policy)
+	if err != nil {
+		return err
 	}
 	gw.loader = &policy.Loader{
-		Engine: gw.Policy, Tools: tools, Directory: gw.cfg.Policy.Directory,
+		ReadFile:  controlplane.ReadFile,
+		Client:    client,
+		Directory: gw.cfg.Policy.Directory,
 		BundleURL: gw.cfg.Policy.BundleURL, PublicKeyPEM: publicKey, MLDSAPublicKey: mldsaKey,
 		ShadowDir: gw.cfg.Policy.ShadowDir, DecodeData: controlplane.Decode,
 		ExtraModules: gw.customPolicyModules,
-		Poll:         time.Duration(gw.cfg.Policy.PollSeconds) * time.Second, Logger: gw.logger,
 	}
 	gw.stops = append(gw.stops, gw.loader.Close)
-	return gw.loader.Load(ctx)
+	if _, err := gw.loader.Refresh(ctx); err != nil {
+		return err
+	}
+	return gw.compileRuntimePolicy(ctx, gw.rt())
+}
+
+func (gw *Gateway) compileRuntimePolicy(ctx context.Context, rt *runtime) error {
+	options := manage.PolicyCompileOptions(*rt.config)
+	for _, veto := range gw.Policy.Vetoes {
+		if guard, ok := veto.(policy.Guardrail); ok {
+			options = append(options, policy.WithRegisteredGuardrails(guard))
+		}
+	}
+	var err error
+	var bundle string
+	rt.policy, rt.shadow, bundle, err = gw.loader.CompileSnapshot(
+		context.WithValue(ctx, policyModulesKey{}, rt.policyModules), rt.names(), options...)
+	if bundle != "" {
+		rt.revisions["bundle"] = bundle
+	}
+	return err
+}
+
+func loadPolicyKeys(cfg controlplane.Policy) (publicKey, mldsaKey string, err error) {
+	for _, key := range []struct {
+		path  string
+		value *string
+	}{
+		{cfg.PublicKeyFile, &publicKey}, {cfg.MLDSAPublicKeyFile, &mldsaKey},
+	} {
+		if key.path == "" {
+			continue
+		}
+		raw, err := os.ReadFile(key.path)
+		if err != nil {
+			return "", "", err
+		}
+		*key.value = string(raw)
+	}
+	return publicKey, mldsaKey, nil
 }

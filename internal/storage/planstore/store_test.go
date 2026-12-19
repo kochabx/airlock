@@ -316,3 +316,24 @@ func TestInspectRejectedAndExpiredPlans(t *testing.T) {
 		})
 	}
 }
+
+func TestLegacyGrantExpiresOnRead(t *testing.T) {
+	store, err := openTestSQL(t, "sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []plans.GrantState{plans.GrantPending, plans.GrantActive, plans.GrantRevoked} {
+		doc := `{"state":"` + string(state) + `","subject":"requester","environment":"production","expires":"2099-01-01T00:00:00Z"}`
+		got, err := store.unmarshalGrant("legacy", doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := plans.GrantExpired
+		if state == plans.GrantRevoked {
+			want = state
+		}
+		if got.State != want || got.Subject != "requester" {
+			t.Errorf("legacy %s window: got %+v, want %s", state, got, want)
+		}
+	}
+}

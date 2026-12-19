@@ -24,30 +24,30 @@ import (
 )
 
 type (
-	Tokens                 = httpserver.Tokens
-	Static                 = httpserver.Static
-	Chain                  = httpserver.Chain
-	OIDC                   = httpserver.OIDC
-	GroupGrant             = httpserver.GroupGrant
-	RateLimits             = httpserver.RateLimits
-	ProtectedResource      = httpserver.ProtectedResource
-	UIAuth                 = console.UIAuth
-	AuditQuery             = admin.AuditQuery
-	AdminAPI               = admin.AdminAPI
-	ExportReview           = admin.ExportReview
-	UpstreamManager        = admin.UpstreamManager
-	RoleManager            = admin.RoleManager
-	GovernanceManager      = admin.GovernanceManager
-	RegistrySource         = admin.RegistrySource
-	RegistryView           = admin.RegistryView
-	UserOptions            = admin.UserOptions
-	UpstreamCreateRequest  = admin.UpstreamCreateRequest
-	UpstreamUpdateRequest  = admin.UpstreamUpdateRequest
-	UpstreamUpgradeRequest = admin.UpstreamUpgradeRequest
+	Tokens                  = httpserver.Tokens
+	Static                  = httpserver.Static
+	Chain                   = httpserver.Chain
+	OIDC                    = httpserver.OIDC
+	GroupGrant              = httpserver.GroupGrant
+	RateLimits              = httpserver.RateLimits
+	ProtectedResource       = httpserver.ProtectedResource
+	UIAuth                  = console.UIAuth
+	AuditQuery              = admin.AuditQuery
+	AdminAPI                = admin.AdminAPI
+	ExportReview            = admin.ExportReview
+	UpstreamManager         = admin.UpstreamManager
+	RoleManager             = admin.RoleManager
+	GovernanceManager       = admin.GovernanceManager
+	RegistrySource          = admin.RegistrySource
+	RegistryView            = admin.RegistryView
+	UserOptions             = admin.UserOptions
+	UpstreamCreateRequest   = admin.UpstreamCreateRequest
+	UpstreamUpdateRequest   = admin.UpstreamUpdateRequest
+	UpstreamUpgradeRequest  = admin.UpstreamUpgradeRequest
 	UpstreamRollbackRequest = admin.UpstreamRollbackRequest
-	Access                 = ingressmcp.Access
-	OptimizationSettings   = ingressmcp.OptimizationSettings
-	ToolSearch             = ingressmcp.ToolSearch
+	Access                  = ingressmcp.Access
+	OptimizationSettings    = ingressmcp.OptimizationSettings
+	ToolSearch              = ingressmcp.ToolSearch
 )
 
 const (
@@ -67,6 +67,7 @@ var (
 )
 
 type HTTP struct {
+	EffectiveConfig func() (any, error)
 	MCPSessions     broker.MCPSessionStore
 	Agent           broker.AuthN
 	Server          *mcp.Server
@@ -131,27 +132,28 @@ func (h HTTP) toServer() httpserver.Server {
 			OnShutdown: onShutdown,
 			Mount: func(engine *gin.Engine, rt *httpserver.Runtime) {
 				admin.Mount(engine, rt, admin.Config{
-					Reviewer:    h.Reviewer,
-					AdminAuth:   h.AdminAuth,
-					Requester:   h.Requester,
-					Plans:       h.Plans,
-					Grants:      h.Grants,
-					Exports:     h.Exports,
-					Pending:     h.Pending,
-					Admin:       h.Admin,
-					Upstreams:   h.Upstreams,
-					Roles:         h.Roles,
-					Governance:    h.Governance,
-					ExportsConfig: h.ExportsConfig,
-					AuditSearch: h.AuditSearch,
-					Registry:    h.Registry,
-					Directory:   h.Directory,
-					APITokens:   h.APITokens,
-					Security:    h.Security,
-					TOTP:        h.TOTP,
-					UserOptions: h.UserOptions,
-					OAuth:       h.OAuth,
-					UI:          h.UI,
+					Reviewer:        h.Reviewer,
+					AdminAuth:       h.AdminAuth,
+					EffectiveConfig: h.EffectiveConfig,
+					Requester:       h.Requester,
+					Plans:           h.Plans,
+					Grants:          h.Grants,
+					Exports:         h.Exports,
+					Pending:         h.Pending,
+					Admin:           h.Admin,
+					Upstreams:       h.Upstreams,
+					Roles:           h.Roles,
+					Governance:      h.Governance,
+					ExportsConfig:   h.ExportsConfig,
+					AuditSearch:     h.AuditSearch,
+					Registry:        h.Registry,
+					Directory:       h.Directory,
+					APITokens:       h.APITokens,
+					Security:        h.Security,
+					TOTP:            h.TOTP,
+					UserOptions:     h.UserOptions,
+					OAuth:           h.OAuth,
+					UI:              h.UI,
 				})
 			},
 		},

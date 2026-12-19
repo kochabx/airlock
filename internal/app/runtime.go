@@ -19,6 +19,7 @@ import (
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/exports"
 	"github.com/kochabx/airlock/internal/plugin"
+	"github.com/kochabx/airlock/internal/policy"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/sync/errgroup"
@@ -39,16 +40,13 @@ type runtime struct {
 	calls *callControls
 	// config is the configuration this runtime serves (before plugins), so
 	// tool review follows what is live, never a reload that failed.
-	config *controlplane.Config
-	// revision is the approved-set revision the catalog was expanded from;
-	// it is committed only once this runtime is live.
-	revision        string
-	upstreamsRev    string
-	exportsRev      string
-	rolesRev        string
-	governanceRev   string
+	config          *controlplane.Config
+	revisions       brokercp.RevisionVector
 	staticCfg       *controlplane.Config
+	declaredCfg     *controlplane.Config
+	assetDigest     string
 	policyModules   runtimePolicyModules
+	policy, shadow  *policy.Compiled
 	runnerWorkloads []brokercp.RunnerWorkload
 	runnerRevision  int64
 	// started are backends this generation created; retired are backends of
@@ -560,9 +558,6 @@ func (rt *runtime) validate() error {
 // activate runs after a runtime goes live: reused MCP backends adopt new
 // pins, and backends the runtime no longer uses drain and then stop.
 func (gw *Gateway) activate(rt *runtime) {
-	if rt.governanceRev != "" {
-		gw.governanceRev.Store(rt.governanceRev)
-	}
 	if rt.staticCfg != nil {
 		gw.staticCfgPtr.Store(rt.staticCfg)
 	}

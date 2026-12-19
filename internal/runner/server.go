@@ -18,6 +18,7 @@ import (
 
 	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/netguard"
+	"github.com/kochabx/airlock/internal/broker/protocol"
 )
 
 // ServerConfig configures the airlock runner HTTP server.
@@ -55,12 +56,12 @@ func NewServer(driver Driver, token string, logger *slog.Logger) *Server {
 // Handler returns the HTTP handler for the runner server.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", s.healthz)
-	mux.HandleFunc("GET /v1/capabilities", s.auth(s.capabilities))
-	mux.HandleFunc("POST /v1/resolve-image", s.auth(s.resolveImage))
-	mux.HandleFunc("PUT /v1/reconcile", s.auth(s.reconcile))
-	mux.HandleFunc("GET /v1/status", s.auth(s.status))
-	mux.HandleFunc("GET /v1/logs/{name}", s.auth(s.logs))
+	mux.HandleFunc(http.MethodGet+" "+healthPath, s.healthz)
+	mux.HandleFunc(http.MethodGet+" "+capabilitiesPath, s.auth(s.capabilities))
+	mux.HandleFunc(http.MethodPost+" "+resolveImagePath, s.auth(s.resolveImage))
+	mux.HandleFunc(http.MethodPut+" "+reconcilePath, s.auth(s.reconcile))
+	mux.HandleFunc(http.MethodGet+" "+statusPath, s.auth(s.status))
+	mux.HandleFunc(http.MethodGet+" "+logsPath+"{name}", s.auth(s.logs))
 	mux.HandleFunc("/mcp/{name}", s.auth(s.mcpProxy))
 	return mux
 }
@@ -147,13 +148,11 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.driver.Capabilities(r.Context()))
+	protocol.WriteJSON(w, http.StatusOK, s.driver.Capabilities(r.Context()))
 }
 
 func (s *Server) resolveImage(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Image string `json:"image"`
-	}
+	var req resolveImageRequest
 	if err := json.UnmarshalRead(http.MaxBytesReader(w, r.Body, 1<<20), &req, json.RejectUnknownMembers(true)); err != nil || strings.TrimSpace(req.Image) == "" {
 		http.Error(w, "image is required", http.StatusBadRequest)
 		return
@@ -163,14 +162,11 @@ func (s *Server) resolveImage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	writeJSON(w, http.StatusOK, meta)
+	protocol.WriteJSON(w, http.StatusOK, meta)
 }
 
 func (s *Server) reconcile(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Revision  int64                         `json:"revision"`
-		Workloads []controlplane.RunnerWorkload `json:"workloads"`
-	}
+	var req reconcileRequest
 	if err := json.UnmarshalRead(http.MaxBytesReader(w, r.Body, 8<<20), &req, json.RejectUnknownMembers(true)); err != nil {
 		http.Error(w, "invalid reconcile payload", http.StatusBadRequest)
 		return
@@ -178,7 +174,7 @@ func (s *Server) reconcile(w http.ResponseWriter, r *http.Request) {
 	s.reconcileMu.Lock()
 	defer s.reconcileMu.Unlock()
 	if req.Revision > 0 && req.Revision < s.lastRev {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ignored_stale"})
+		protocol.WriteJSON(w, http.StatusOK, map[string]any{"status": "ignored_stale"})
 		return
 	}
 	if err := s.driver.Reconcile(r.Context(), req.Workloads); err != nil {
@@ -189,16 +185,16 @@ func (s *Server) reconcile(w http.ResponseWriter, r *http.Request) {
 	if req.Revision > s.lastRev {
 		s.lastRev = req.Revision
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	protocol.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 }
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.driver.Status(r.Context()))
+	protocol.WriteJSON(w, http.StatusOK, s.driver.Status(r.Context()))
 }
 
 func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	sinceSeq, _ := strconv.ParseUint(r.URL.Query().Get("sinceSeq"), 10, 64)
+	sinceSeq, _ := strconv.ParseUint(r.URL.Query().Get(logsSinceSeq), 10, 64)
 	logs, err := s.driver.Logs(r.Context(), name, sinceSeq)
 	if err != nil {
 		if errors.Is(err, controlplane.ErrUpstreamNotFound) {
@@ -208,7 +204,7 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, logs)
+	protocol.WriteJSON(w, http.StatusOK, logs)
 }
 
 func (s *Server) mcpProxy(w http.ResponseWriter, r *http.Request) {
@@ -223,10 +219,4 @@ func (s *Server) mcpProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.ServeHTTP(w, r)
-}
-
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.MarshalWrite(w, v)
 }

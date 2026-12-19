@@ -147,7 +147,7 @@ func TestSQLMySQL8(t *testing.T) {
 }
 
 func TestCanonicalizeWithAssets(t *testing.T) {
-	inventory, err := NewInventory(map[string]Asset{"web-1": {Environment: "prod", OwnerTeam: "sre", Criticality: "P0"}})
+	inventory, err := NewInventory(map[string]Asset{"web-1": {Labels: map[string]string{"env": "prod"}, OwnerTeam: "sre", Criticality: "P0"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,8 +158,8 @@ func TestCanonicalizeWithAssets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if facts["asset"].(map[string]any)["environment"] != "prod" {
-		t.Fatalf("environment not taken from inventory: %v", facts["asset"])
+	if facts["asset"].(map[string]any)["labels"].(map[string]any)["env"] != "prod" {
+		t.Fatalf("labels not taken from inventory: %v", facts["asset"])
 	}
 	call.Args["host_id"] = "unknown"
 	if _, err := c.Canonicalize(t.Context(), call, binding); err == nil {

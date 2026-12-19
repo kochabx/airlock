@@ -15,29 +15,27 @@ import (
 )
 
 // UserOptions are the values the console offers when an administrator
-// assigns roles, environments and namespaces.
+// assigns roles and resource scopes.
 type UserOptions struct {
-	Roles        []string            `json:"roles"`
-	SystemRoles   []string            `json:"systemRoles"`
-	Environments []string            `json:"environments"`
-	Scopes       map[string][]string `json:"scopes"`
-	RoleScopes   map[string][]string `json:"roleScopes"`
+	Roles       []string            `json:"roles"`
+	SystemRoles []string            `json:"systemRoles"`
+	Scopes      map[string][]string `json:"scopes"`
+	RoleScopes  map[string][]string `json:"roleScopes"`
 }
 
 // UserRequest creates (with username) or updates a user.
 type UserRequest struct {
-	SystemRoles   []string            `json:"systemRoles" binding:"max=4,dive,required,max=16"`
-	Username     string              `json:"username" binding:"max=128"`
-	Kind         broker.AccountKind  `json:"kind" binding:"omitempty,oneof=user service"`
-	Roles        []string            `json:"roles" binding:"max=64,dive,required,max=128"`
-	Environments []string            `json:"environments" binding:"max=64,dive,required,max=128"`
-	Scopes       map[string][]string `json:"scopes" binding:"max=32,dive,keys,required,max=64,endkeys,max=64,dive,required,max=128"`
-	LarkOpenID   string              `json:"larkOpenId" binding:"max=128"`
-	Disabled     bool                `json:"disabled"`
+	SystemRoles []string            `json:"systemRoles" binding:"max=4,dive,required,max=16"`
+	Username    string              `json:"username" binding:"max=128"`
+	Kind        broker.AccountKind  `json:"kind" binding:"omitempty,oneof=user service"`
+	Roles       []string            `json:"roles" binding:"max=64,dive,required,max=128"`
+	Scopes      map[string][]string `json:"scopes" binding:"max=32,dive,keys,required,max=64,endkeys,max=64,dive,required,max=128"`
+	LarkOpenID  string              `json:"larkOpenId" binding:"max=128"`
+	Disabled    bool                `json:"disabled"`
 }
 
 func (r UserRequest) profile() iam.AccountProfile {
-	return iam.AccountProfile{SystemRoles: r.SystemRoles, Roles: r.Roles, Environments: r.Environments,
+	return iam.AccountProfile{SystemRoles: r.SystemRoles, Roles: r.Roles,
 		Scopes: r.Scopes, LarkOpenID: r.LarkOpenID}
 }
 
@@ -94,7 +92,7 @@ func (h *Handler) listUsers(c *gin.Context) {
 }
 
 func (h *Handler) userOptions(c *gin.Context) {
-	opts := UserOptions{Roles: []string{}, SystemRoles: iam.SystemRoles, Environments: []string{}, Scopes: map[string][]string{}, RoleScopes: map[string][]string{}}
+	opts := UserOptions{Roles: []string{}, SystemRoles: iam.SystemRoles, Scopes: map[string][]string{}, RoleScopes: map[string][]string{}}
 	if h.UserOptions != nil {
 		var err error
 		opts, err = h.UserOptions(c.Request.Context())
@@ -128,8 +126,8 @@ func (h *Handler) createUser(c *gin.Context) {
 	if kind == "" {
 		kind = string(broker.AccountKindUser)
 	}
-	summary := fmt.Sprintf("create %s %s (system=%s, roles=%s, envs=%s)",
-		kind, body.Username, strings.Join(body.SystemRoles, ","), strings.Join(body.Roles, ","), strings.Join(body.Environments, ","))
+	summary := fmt.Sprintf("create %s %s (system=%s, roles=%s)",
+		kind, body.Username, strings.Join(body.SystemRoles, ","), strings.Join(body.Roles, ","))
 	if !h.requireIAMSign(c, "user.create", body.Username, body, summary) {
 		return
 	}
@@ -184,13 +182,12 @@ func (h *Handler) updateUser(c *gin.Context) {
 	if isSelf && (body.Disabled ||
 		!sameSet(existing.SystemRoles, body.SystemRoles, false) ||
 		!sameSet(existing.Roles, body.Roles, false) ||
-		!sameSet(existing.Environments, body.Environments, true) ||
 		!sameScopeMap(existing.Scopes, body.Scopes)) {
 		httpserver.Problem(c, http.StatusConflict, httpserver.CodeConflict, "you cannot modify your own roles, scope, or disabled state")
 		return
 	}
-	summary := fmt.Sprintf("update %s (system=%s, roles=%s, envs=%s, disabled=%t)",
-		uri.Name, strings.Join(body.SystemRoles, ","), strings.Join(body.Roles, ","), strings.Join(body.Environments, ","), body.Disabled)
+	summary := fmt.Sprintf("update %s (system=%s, roles=%s, disabled=%t)",
+		uri.Name, strings.Join(body.SystemRoles, ","), strings.Join(body.Roles, ","), body.Disabled)
 	if !h.requireIAMSign(c, "user.update", uri.Name, body, summary) {
 		return
 	}

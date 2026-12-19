@@ -26,9 +26,10 @@ type protocols struct {
 // protocolEnv is what building protocols needs beyond the configuration;
 // it exists once the HTTP server is being assembled.
 type protocolEnv struct {
-	ctx    context.Context
-	sink   broker.AuditSink
-	logger *slog.Logger
+	initial *protocols
+	ctx     context.Context
+	sink    broker.AuditSink
+	logger  *slog.Logger
 }
 
 // closeUnshared closes the parts of p that keep is not also serving.
@@ -75,6 +76,7 @@ func (gw *Gateway) startProtocols(env protocolEnv, cfg controlplane.Config) (*pr
 		return nil, err
 	}
 	gw.protocols.Store(p)
+	env.initial = p
 	gw.protocolEnv.Store(&env)
 	gw.stops = append(gw.stops, func() { gw.protocols.Load().closeUnshared(nil) })
 	return p, nil
@@ -97,17 +99,34 @@ func (gw *Gateway) swapProtocols(rt *runtime) {
 // effect without remounting routes.
 type protocolHandler func(*protocols) http.Handler
 
+func (gw *Gateway) protocolSet(rt *runtime) *protocols {
+	if rt.protocols != nil {
+		return rt.protocols
+	}
+	if env := gw.protocolEnv.Load(); env != nil {
+		return env.initial
+	}
+	return nil
+}
+
+func (gw *Gateway) pinProtocol(pick protocolHandler) func(context.Context) (context.Context, bool) {
+	return func(ctx context.Context) (context.Context, bool) {
+		rt := gw.rt()
+		p := gw.protocolSet(rt)
+		return context.WithValue(ctx, callRuntimeKey{}, rt), p != nil && pick(p) != nil
+	}
+}
+
 func (gw *Gateway) protocolHandler(pick protocolHandler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var h http.Handler
-		if p := gw.protocols.Load(); p != nil {
-			h = pick(p)
+		rt := gw.callRuntime(r.Context())
+		if p := gw.protocolSet(rt); p != nil {
+			if h := pick(p); h != nil {
+				h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callRuntimeKey{}, rt)))
+				return
+			}
 		}
-		if h == nil {
-			http.Error(w, "protocol not enabled", http.StatusNotFound)
-			return
-		}
-		h.ServeHTTP(w, r)
+		http.NotFound(w, r)
 	})
 }
 

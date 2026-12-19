@@ -51,7 +51,7 @@ func TestAPITokenActsAsItsOwner(t *testing.T) {
 	if gw.Accounts == nil || gw.TOTP == nil {
 		t.Fatal("sqlite store did not open the account store with required TOTP")
 	}
-	if _, _, err := gw.Accounts.Create(t.Context(), "alice", accounts.Profile{Roles: []string{"fixture"}, Environments: []string{cfg.Environment}}); err != nil {
+	if _, _, err := gw.Accounts.Create(t.Context(), "alice", accounts.Profile{Roles: []string{"fixture"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := gw.Accounts.Create(t.Context(), "bob", accounts.Profile{SystemRoles: []string{"approver", "break-glass"}}); err != nil {
@@ -63,7 +63,7 @@ func TestAPITokenActsAsItsOwner(t *testing.T) {
 	}
 	agent, management := Authenticators(cfg, gw.Accounts)
 	p, err := agent.Authenticate(t.Context(), secret, nil)
-	if err != nil || p.Subject != "alice" || p.Agent != "sre-agent" || p.Environment != cfg.Environment {
+	if err != nil || p.Subject != "alice" || p.Agent != "sre-agent" {
 		t.Fatalf("agent plane: %+v %v", p, err)
 	}
 	if _, err := management.Authenticate(t.Context(), secret, nil); err != nil {
@@ -82,7 +82,7 @@ func TestAPITokenActsAsItsOwner(t *testing.T) {
 		t.Fatal("write did not need approval before the window")
 	}
 	desk := gw.GrantDesk()
-	id, err := desk.RequestGrant(t.Context(), broker.GrantRequest{Environment: cfg.Environment, Upstreams: []string{"k8s"}, TTLSeconds: 600, Reason: "INC-9"}, p)
+	id, err := desk.RequestGrant(t.Context(), broker.GrantRequest{Upstreams: []string{"k8s"}, TTLSeconds: 600, Reason: "INC-9"}, p)
 	if err != nil {
 		t.Fatal(err)
 	}

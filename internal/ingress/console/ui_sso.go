@@ -34,7 +34,7 @@ import (
 
 // SSO is the console's httpserver.OIDC client (oidc.ui).
 type SSO struct {
-	OIDC *httpserver.OIDC
+	OIDC         *httpserver.OIDC
 	ClientID     string
 	ClientSecret string
 	RedirectURL  string
@@ -231,7 +231,7 @@ func (a *UIAuth) callback(c *gin.Context) {
 	if exp, ok := tokenExpiry(tokens.AccessToken); ok && exp.Before(notAfter) {
 		notAfter = exp
 	}
-	grants := iam.AccountProfile{SystemRoles: p.SystemRoles, Roles: p.Roles, Environments: p.AllowedEnvs, Scopes: p.AllowedScopes}
+	grants := iam.AccountProfile{SystemRoles: p.SystemRoles, Roles: p.Roles, Scopes: p.AllowedScopes}
 	u, err := a.Accounts.UpsertOIDC(ctx, p.Subject, grants)
 	if err != nil {
 		_ = a.audit(ctx, p.Subject, "sso", broker.DecisionDeny, "sso_rejected")

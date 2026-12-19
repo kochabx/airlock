@@ -14,9 +14,6 @@
         "roles": [
           "sre"
         ],
-        "environments": [
-          "staging"
-        ],
         "assetGlob": "*-stg-*",
         "program": "systemctl",
         "subcommands": [
@@ -38,9 +35,6 @@
       {
         "roles": [
           "sre"
-        ],
-        "environments": [
-          "production"
         ],
         "assetGlob": "orders-prod-*",
         "program": "systemctl",

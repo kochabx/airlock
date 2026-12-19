@@ -3,7 +3,7 @@
 export interface components {
 	schemas: {
 		Problem: {
-			error: "invalid_request" | "invalid_role" | "role_conflict" | "role_not_found" | "role_operation_failed" | "unauthorized" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "rate_limited" | "cross_origin_rejected" | "totp_invalid" | "totp_unavailable" | "iam_signature_invalid" | "iam_signature_unavailable" | "invalid_credentials" | "setup_token_invalid" | "sso_failed" | "sso_unavailable" | "self_delete" | "review_changed" | "sync_rejected" | "sync_unavailable" | "audit_unavailable" | "audit_unsearchable" | "registry_unavailable" | "console_not_built" | "internal_error" | "unavailable";
+			error: "invalid_request" | "invalid_role" | "role_conflict" | "role_not_found" | "role_operation_failed" | "unauthorized" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "rate_limited" | "cross_origin_rejected" | "totp_invalid" | "totp_not_enrolled" | "totp_replayed" | "totp_verification_unavailable" | "totp_unavailable" | "iam_signature_invalid" | "iam_signature_unavailable" | "invalid_credentials" | "setup_token_invalid" | "sso_failed" | "sso_unavailable" | "self_delete" | "review_changed" | "sync_rejected" | "sync_unavailable" | "audit_unavailable" | "audit_unsearchable" | "registry_unavailable" | "console_not_built" | "internal_error" | "unavailable";
 			message: string;
 		};
 		TOTPCode: string;
@@ -31,7 +31,6 @@ export interface components {
 			executionId?: string;
 			result?: unknown;
 			connector: string;
-			environment?: string;
 		};
 		PlanState: "planned" | "approved" | "rejected" | "expired" | "executing" | "succeeded" | "failed" | "unknown";
 		ReviewAction: {
@@ -203,7 +202,6 @@ export interface components {
 		GovernanceAssetInput: {
 			version?: number;
 			name?: string;
-			environment: string;
 			ownerTeam?: string;
 			criticality?: string;
 			labels?: Record<string, string>;
@@ -211,7 +209,6 @@ export interface components {
 		GovernanceAsset: {
 			version?: number;
 			name: string;
-			environment: string;
 			ownerTeam?: string;
 			criticality?: string;
 			labels?: Record<string, string>;
@@ -353,8 +350,7 @@ export interface components {
 			id: string;
 			state: "pending" | "active" | "revoked" | "expired";
 			subject: string;
-			environment: string;
-			namespaces?: (string)[];
+			scopes?: components["schemas"]["ResourceScopes"];
 			upstreams?: (string)[];
 			ttlSeconds: number;
 			reason: string;
@@ -364,14 +360,14 @@ export interface components {
 			created: string;
 			expires: string;
 		};
+		ResourceScopes: Record<string, (string)[]>;
 		GrantOptions: {
 			subject: string;
-			environments: (string)[];
 			upstreams: (string)[];
-			kubernetes?: {
-				namespaces?: (string)[];
-				open?: boolean;
-			};
+			scopes?: Record<string, {
+				open: boolean;
+				values: (string)[];
+			}>;
 			maxTtlSeconds: number;
 		};
 		ToolReview: {
@@ -406,8 +402,7 @@ export interface components {
 			source: string;
 			systemRoles?: ("admin" | "approver" | "auditor" | "break-glass")[];
 			roles?: (string)[];
-			environments?: (string)[];
-			namespaces?: (string)[];
+			scopes?: components["schemas"]["ResourceScopes"];
 			larkOpenId?: string;
 			disabled: boolean;
 			mustChangePassword: boolean;
@@ -420,8 +415,7 @@ export interface components {
 			kind?: "user" | "service";
 			systemRoles?: ("admin" | "approver" | "auditor" | "break-glass")[];
 			roles?: (string)[];
-			environments?: (string)[];
-			namespaces?: (string)[];
+			scopes?: components["schemas"]["ResourceScopes"];
 			larkOpenId?: string;
 			disabled?: boolean;
 		};
@@ -686,12 +680,7 @@ export interface components {
 			shadowed?: boolean;
 			boundAccounts: number;
 		};
-		RevisionVector: {
-			roles?: string;
-			upstreams?: string;
-			exports?: string;
-			governance?: string;
-		};
+		RevisionVector: Record<string, string>;
 		ReplicaSyncStatus: {
 			replicaId: string;
 			state: components["schemas"]["SyncState"];
@@ -709,6 +698,7 @@ export interface components {
 			totalReplicas: number;
 			syncedReplicas: number;
 			failedReplicas: number;
+			generationCount?: number;
 			desiredRevisions?: components["schemas"]["RevisionVector"];
 			desiredEpoch?: number;
 			lastError?: string;
@@ -769,6 +759,7 @@ export interface components {
 			configVersion?: string;
 			loaded?: string;
 			policyVersion?: string;
+			securityFields?: Record<string, unknown>;
 			toolReviews?: Record<string, number>;
 			upstreams?: ({
 				name: string;

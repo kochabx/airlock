@@ -1,7 +1,6 @@
 # profile: standalone. One replica keeps users, plans, tool reviews and the
 # audit index in SQLite on the chart's volume; the chart generates and keeps
 # the root secret key.
-environment: production
 listen: 0.0.0.0:8080
 adminListen: 0.0.0.0:8081
 secretKey: "${AIRLOCK_SECRET_KEY}"

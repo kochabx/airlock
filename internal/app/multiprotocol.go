@@ -11,9 +11,9 @@ import (
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/protocol"
 	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/controlplane/manage"
 	"github.com/kochabx/airlock/internal/llm"
 	"github.com/kochabx/airlock/internal/secrets"
-	"github.com/kochabx/airlock/internal/controlplane/manage"
 )
 
 type secretLeaserAdapter struct {
@@ -41,19 +41,19 @@ func (f forensicsAdapter) Record(traceID string, payload any) error {
 }
 
 type dynamicScrubber struct {
-	get func() protocol.ContentScrubber
+	get func(context.Context) protocol.ContentScrubber
 }
 
 func (d dynamicScrubber) ScrubText(ctx context.Context, opts protocol.TextScrubOptions, text string) (protocol.TextScrubResult, error) {
-	return d.get().ScrubText(ctx, opts, text)
+	return d.get(ctx).ScrubText(ctx, opts, text)
 }
 
 func (d dynamicScrubber) NewTextScrubber(ctx context.Context, opts protocol.TextScrubOptions) (protocol.TextScrubber, error) {
-	return d.get().NewTextScrubber(ctx, opts)
+	return d.get(ctx).NewTextScrubber(ctx, opts)
 }
 
 func (d dynamicScrubber) NewStreamScrubber(ctx context.Context, opts protocol.TextScrubOptions) (protocol.StreamScrubber, error) {
-	return d.get().NewStreamScrubber(ctx, opts)
+	return d.get(ctx).NewStreamScrubber(ctx, opts)
 }
 
 func newA2AGateway(
@@ -96,7 +96,7 @@ func newA2AGateway(
 		return nil, err
 	}
 	a2aGW.Policy = gw.Policy
-	a2aGW.Scrub = dynamicScrubber{get: func() protocol.ContentScrubber { return gw.rt().calls.egress }}
+	a2aGW.Scrub = dynamicScrubber{get: func(ctx context.Context) protocol.ContentScrubber { return gw.callRuntime(ctx).calls.egress }}
 	a2aGW.Secrets = secretLeaserAdapter{broker: gw.Secrets}
 	a2aGW.Audit = sink
 	a2aGW.Drift = gw.drift
@@ -182,7 +182,7 @@ func newLLMProxy(
 		return nil, err
 	}
 	proxy.Policy = gw.Policy
-	proxy.Scrub = dynamicScrubber{get: func() protocol.ContentScrubber { return gw.rt().calls.egress }}
+	proxy.Scrub = dynamicScrubber{get: func(ctx context.Context) protocol.ContentScrubber { return gw.callRuntime(ctx).calls.egress }}
 	proxy.Secrets = secretLeaserAdapter{broker: gw.Secrets}
 	proxy.Audit = sink
 	proxy.Logger = logger

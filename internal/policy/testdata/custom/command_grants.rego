@@ -3,7 +3,6 @@
 #
 # A grant (data.settings.commandGrants[_]) is:
 #   roles:         caller needs one of these roles (omit for any)
-#   environments:  asset environment must be one of these (omit for any)
 #   assetGlob:     glob over the inventory asset ID (omit for any)
 #   program:       the program name, after path and quoting are normalized
 #   subcommands:   allowed first positional argument (omit for none)
@@ -61,7 +60,6 @@ matching contains grant if {
 	some grant in grants
 	command.program == grant.program
 	role_allowed(grant)
-	environment_allowed(grant)
 	asset_allowed(grant)
 	flags_allowed(grant, command)
 	args_allowed(grant, command.positionalArgs)
@@ -74,9 +72,7 @@ role_allowed(grant) if {
 	role in input.roles
 }
 
-environment_allowed(grant) if not grant.environments
 
-environment_allowed(grant) if lower(input.env) in {lower(e) | some e in grant.environments}
 
 asset_allowed(grant) if not grant.assetGlob
 

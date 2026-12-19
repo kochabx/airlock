@@ -18,7 +18,7 @@ import (
 )
 
 func accessOptions(p broker.Principal) broker.GrantOptions {
-	return broker.GrantOptions{Environments: []string{"staging"}, Upstreams: []string{"k8s"}, Scopes: map[string]broker.ScopeGrantOptions{"namespace": {Values: []string{"orders"}}}}
+	return broker.GrantOptions{Upstreams: []string{"k8s"}, Scopes: map[string]broker.ScopeGrantOptions{"namespace": {Values: []string{"orders"}}}}
 }
 
 // TestAccessIsSelfService: any signed-in requester sees its own options and
@@ -41,12 +41,12 @@ func TestAccessIsSelfService(t *testing.T) {
 	if w := send(h, "", "GET", "/access/options", ""); w.Code != http.StatusUnauthorized {
 		t.Fatalf("anonymous options: %d", w.Code)
 	}
-	body := `{"environment":"staging","scopes":{"namespace":["orders"]},"ttlSeconds":600,"reason":"INC-1"}`
+	body := `{"scopes":{"namespace":["orders"]},"ttlSeconds":600,"reason":"INC-1"}`
 	if w := send(h, "dev-token", "POST", "/access", strings.Replace(body, "{", `{"subject":"someone-else",`, 1)); w.Code != http.StatusBadRequest {
 		t.Fatalf("subject in body accepted: %d", w.Code)
 	}
-	if w := send(h, "dev-token", "POST", "/access", strings.Replace(body, "staging", "production", 1)); w.Code != http.StatusConflict {
-		t.Fatalf("environment outside the options: %d %s", w.Code, w.Body)
+	if w := send(h, "dev-token", "POST", "/access", strings.Replace(body, "{", `{"upstreams":["other"],`, 1)); w.Code != http.StatusConflict {
+		t.Fatalf("upstream outside the options: %d %s", w.Code, w.Body)
 	}
 	w = send(h, "dev-token", "POST", "/access", body)
 	var created struct {
@@ -91,7 +91,7 @@ func TestAccessTools(t *testing.T) {
 	if r := call(AccessOptionsTool, map[string]any{}); r.IsError || !strings.Contains(text(r), `"subject":"sre-bot"`) {
 		t.Fatalf("options: %s", text(r))
 	}
-	args := map[string]any{"environment": "staging", "upstreams": []string{"k8s"}, "ttlSeconds": 600, "reason": "INC-9"}
+	args := map[string]any{"upstreams": []string{"k8s"}, "ttlSeconds": 600, "reason": "INC-9"}
 	r := call(RequestAccessTool, args)
 	if r.IsError {
 		t.Fatalf("request: %s", text(r))

@@ -10,10 +10,9 @@ import (
 
 // Governance setting keys stored in airlock_settings.
 const (
-	SettingEgress      = "egress"
-	SettingEnvironment = "environment"
-	SettingLimits      = "limits"
-	SettingNotify      = "notify"
+	SettingEgress = "egress"
+	SettingLimits = "limits"
+	SettingNotify = "notify"
 )
 
 // GovernanceResource identifies a versioned governance table.
@@ -39,7 +38,6 @@ type GovernanceSetting struct {
 type AssetRecord struct {
 	Version     int64             `json:"version,omitempty"`
 	Name        string            `json:"name"`
-	Environment string            `json:"environment"`
 	OwnerTeam   string            `json:"ownerTeam,omitempty"`
 	Criticality string            `json:"criticality,omitempty"`
 	Labels      map[string]string `json:"labels,omitempty"`

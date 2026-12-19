@@ -29,26 +29,35 @@ function jsonResponse(body: unknown, status = 200): Response {
 	});
 }
 
-const plan1: Plan = {
-	id: "plan-1",
+const planDefaults = {
 	state: "planned",
+	policyVersion: "test-policy",
+	needsApproval: true,
+	quorum: 1,
+	approvals: [],
+	connector: "test",
+} satisfies Partial<Plan>;
+
+const plan1: Plan = {
+	...planDefaults,
+	id: "plan-1",
+	traceId: "trace-1",
 	tool: "kubectl.apply",
 	owner: "alice",
 	impact: "dev",
 	created: "2026-12-08T01:00:00Z",
 	expires: "2099-12-08T02:00:00Z",
-	quorum: 1,
 };
 
 const plan2: Plan = {
+	...planDefaults,
 	id: "plan-2",
-	state: "planned",
+	traceId: "trace-2",
 	tool: "sql.exec",
 	owner: "bob",
 	impact: "prod",
 	created: "2026-12-08T01:01:00Z",
 	expires: "2099-12-08T02:00:00Z",
-	quorum: 1,
 };
 
 describe("Approvals", () => {

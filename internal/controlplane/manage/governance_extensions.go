@@ -245,7 +245,7 @@ func (s *GovernanceService) PutCustomPolicy(ctx context.Context, rec brokercp.Cu
 		}
 	}
 	src.Modules["db_"+rec.Name+".rego"] = rec.Rego
-	if _, err := policy.Compile(ctx, nil, src); err != nil {
+	if _, err := policy.Compile(ctx, nil, src, PolicyCompileOptions(s.BootCfg)...); err != nil {
 		return brokercp.CustomPolicyRecord{}, fmt.Errorf("%w: rego compile failed: %v", brokercp.ErrGovernanceInvalid, err)
 	}
 	if rec.TestRego != "" {

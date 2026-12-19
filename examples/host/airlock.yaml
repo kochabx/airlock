@@ -2,7 +2,6 @@
 # Caddy terminates the web TLS for agents and the console; Airlock listens on
 # loopback only and reaches the MCP Gateway with its own mTLS client
 # certificate (tls below). One instance, so SQLite holds accounts, plans and audit.
-environment: production
 listen: 127.0.0.1:8080
 adminListen: 127.0.0.1:8081
 secretKey: "${AIRLOCK_SECRET_KEY}"

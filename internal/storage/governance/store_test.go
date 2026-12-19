@@ -39,7 +39,7 @@ func TestGovernanceStoreLifecycle(t *testing.T) {
 	}
 
 	// Assets
-	if err := st.PutAsset(t.Context(), controlplane.AssetRecord{Name: "web-prod", Environment: "prod", OwnerTeam: "sre", Criticality: "P1"}, "admin", 0); err != nil {
+	if err := st.PutAsset(t.Context(), controlplane.AssetRecord{Name: "web-prod", OwnerTeam: "sre", Criticality: "P1"}, "admin", 0); err != nil {
 		t.Fatal(err)
 	}
 	assets, err := st.ListAssets(t.Context())
@@ -125,7 +125,7 @@ func testGovernanceCAS(t *testing.T, db *sqldb.DB) {
 			return err
 		}, nil},
 		{Assets, func(v int64) error {
-			return st.PutAsset(ctx, controlplane.AssetRecord{Name: name, Environment: "prod"}, "admin", v)
+			return st.PutAsset(ctx, controlplane.AssetRecord{Name: name}, "admin", v)
 		}, func(v int64) error { return st.DeleteAsset(ctx, name, v) }},
 		{LLMRoutes, func(v int64) error { return st.PutLLMRoute(ctx, name, spec, "admin", v) },
 			func(v int64) error { return st.DeleteLLMRoute(ctx, name, v) }},

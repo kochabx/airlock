@@ -5,8 +5,8 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { errorMessage, get, post } from "../lib/api.ts";
-import { useSession } from "../lib/session.tsx";
+import { AUTH, errorMessage, get, post } from "../lib/api.ts";
+import { logout, useSession } from "../lib/session.tsx";
 import type { Me } from "../lib/types.ts";
 import { Logo, Wordmark } from "./Logo.tsx";
 import { OTPInput, useShake } from "./ui.tsx";
@@ -49,7 +49,7 @@ export function SignIn({ pending }: { pending: Me | null }) {
 
 	useEffect(() => {
 		if (pending?.next) return;
-		get<Methods>("/ui/auth/methods")
+		get<Methods>(AUTH.methods)
 			.then(setMethods)
 			.catch((err) => setError(errorMessage(err)));
 	}, [pending]);
@@ -61,7 +61,7 @@ export function SignIn({ pending }: { pending: Me | null }) {
 	useEffect(() => {
 		if (step !== "enroll_totp" || enroll) return;
 		if (!enrollRequest.current) {
-			const request = post<Enrollment>("/ui/auth/totp/enroll");
+			const request = post<Enrollment>(AUTH.enrollTOTP);
 			enrollRequest.current = request;
 			request.catch(() => {
 				if (enrollRequest.current === request) enrollRequest.current = null; // allow a retry
@@ -86,7 +86,7 @@ export function SignIn({ pending }: { pending: Me | null }) {
 		setBusy(true);
 		setError("");
 		try {
-			await post("/ui/auth/" + endpoint, body);
+			await post(endpoint, body);
 			await refresh();
 		} catch (err) {
 			setError(errorMessage(err));
@@ -100,17 +100,13 @@ export function SignIn({ pending }: { pending: Me | null }) {
 			setBusy(false);
 		}
 	};
-	const logout = async () => {
-		await post("/ui/auth/logout").catch(() => undefined);
-		location.reload();
-	};
 	const submitCode = (value = code) => {
 		if (!/^[0-9]{6}$/.test(value)) {
 			setError("请输入 6 位数字验证码");
 			replay();
 			return;
 		}
-		void send("totp", { code: value });
+		void send(AUTH.totp, { code: value });
 	};
 
 	if (!step) return <div className="auth" aria-busy="true" />;
@@ -130,7 +126,7 @@ export function SignIn({ pending }: { pending: Me | null }) {
 				{step === "setup" && (
 					<SetupForm
 						busy={busy}
-						onSubmit={(b) => send("setup", b)}
+						onSubmit={(b) => send(AUTH.setup, b)}
 						onError={setError}
 					/>
 				)}
@@ -138,14 +134,14 @@ export function SignIn({ pending }: { pending: Me | null }) {
 					<LoginForm
 						busy={busy}
 						sso={Boolean(methods?.sso)}
-						onSubmit={(b) => send("password", b)}
+						onSubmit={(b) => send(AUTH.password, b)}
 						onError={setError}
 					/>
 				)}
 				{step === "change_password" && (
 					<ChangeForm
 						busy={busy}
-						onSubmit={(b) => send("password/change", b)}
+						onSubmit={(b) => send(AUTH.changePassword, b)}
 						onError={setError}
 					/>
 				)}
@@ -400,7 +396,7 @@ function LoginForm({
 			{sso && (
 				<div className="auth-sso">
 					<span className="auth-or">或</span>
-					<a className="button secondary lg" href="/ui/auth/login">
+					<a className="button secondary lg" href={AUTH.login}>
 						使用 SSO 登录
 					</a>
 				</div>

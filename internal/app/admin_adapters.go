@@ -93,7 +93,7 @@ func (a adminAPI) Sync(ctx context.Context, wait bool) (string, brokercp.SyncSta
 	if err != nil {
 		return "", brokercp.SyncStatus{}, fmt.Errorf("%w: %w", brokercp.ErrSyncUnavailable, err)
 	}
-	attempt := gw.requestSync("manual", brokercp.PendingSync)
+	attempt := gw.requestSync("admin", brokercp.PendingSync)
 	if wait {
 		version, err := gw.waitSync(ctx, attempt)
 		return version, brokercp.SyncStatus{}, err

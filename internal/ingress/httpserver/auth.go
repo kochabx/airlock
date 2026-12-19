@@ -74,7 +74,7 @@ func (c Chain) Authenticate(ctx context.Context, rawToken string, md map[string]
 
 // OIDC validates JWT access tokens against an issuer's JWKS and maps them
 // to a principal. Only asymmetric algorithms are accepted. Every grant
-// (roles, tenant, environments, namespaces) comes from Groups: the token
+// (roles and resource scopes) comes from Groups: the token
 // only says who the caller is and which groups they are in, so a role
 // string the IdP emits is never trusted on its own.
 type OIDC struct {
@@ -136,21 +136,18 @@ func (o *OIDC) Authenticate(ctx context.Context, rawToken string, _ map[string]s
 	if p.Agent == "" {
 		p.Agent = p.Subject
 	}
-	if len(p.AllowedEnvs) == 1 {
-		p.Environment = p.AllowedEnvs[0]
-	}
 	return p, nil
 }
 
 // GroupGrant is what membership of one IdP group grants.
 type GroupGrant struct {
-	SystemRoles         []string
-	Roles, Environments []string
-	Scopes              map[string][]string
+	SystemRoles []string
+	Roles       []string
+	Scopes      map[string][]string
 }
 
 // applyGroups merges the grants of every configured group the caller is in:
-// roles, environments and scopes are unions (a "*" value in a scope dimension means all).
+// roles and scopes are unions (a "*" value in a scope dimension means all).
 // It reports whether any group matched.
 func applyGroups(p *broker.Principal, groups []string, grants map[string]GroupGrant) bool {
 	matched := false
@@ -162,7 +159,6 @@ func applyGroups(p *broker.Principal, groups []string, grants map[string]GroupGr
 		matched = true
 		p.SystemRoles = union(p.SystemRoles, g.SystemRoles)
 		p.Roles = union(p.Roles, g.Roles)
-		p.AllowedEnvs = union(p.AllowedEnvs, g.Environments)
 		for key, vals := range g.Scopes {
 			if len(vals) == 0 {
 				continue

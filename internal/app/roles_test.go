@@ -30,9 +30,9 @@ func TestDynamicUpstreamBusinessRole(t *testing.T) {
 	ctx := t.Context()
 	t.Setenv("AIRLOCK_TEST_CHILD_MARKER", filepath.Join(t.TempDir(), "closed"))
 	cfg := controlplane.Config{
-		Environment: "development",
-		Storage:     controlplane.Storage{Path: filepath.Join(t.TempDir(), "roles.db")},
-		Roles:       map[string]controlplane.Role{"yaml-role": {Enabled: true}},
+
+		Storage: controlplane.Storage{Path: filepath.Join(t.TempDir(), "roles.db")},
+		Roles:   map[string]controlplane.Role{"yaml-role": {Enabled: true}},
 	}
 	gw, err := New(ctx, cfg, &audit.JSONL{Writer: io.Discard}, slog.New(slog.DiscardHandler))
 	if err != nil {

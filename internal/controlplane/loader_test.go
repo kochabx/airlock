@@ -19,7 +19,7 @@ func writeFiles(t *testing.T, files map[string]string) string {
 	return dir
 }
 
-const mainFile = "stdio: {principal: p, agent: a}\nenvironment: staging\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\naudit: {stderr: true}\n"
+const mainFile = "stdio: {principal: p, agent: a}\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\naudit: {stderr: true}\n"
 
 const upstreamsFile = "upstreams:\n  Grafana-Prod: {transport: http, endpoint: https://grafana.example/mcp, secretRef: 'env:TOKEN'}\n"
 
@@ -99,7 +99,7 @@ const oidcBase = "oidc:\n  issuer: https://idp.example\n  audience: airlock\n  j
 // Over HTTP every caller authenticates as itself, so principal, agent and
 // the gateway-wide namespaces are optional.
 func TestHTTPModeNeedsNoStdioIdentity(t *testing.T) {
-	const httpMain = "environment: production\nlisten: 127.0.0.1:8080\naudit: {stderr: true}\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\n" +
+	const httpMain = "listen: 127.0.0.1:8080\naudit: {stderr: true}\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\n" +
 		"storage: {path: plans.db}\n" + oidcBase +
 		"  groups:\n    sre: {roles: [sre], scopes: {namespace: ['*']}}\n"
 	dir := writeFiles(t, map[string]string{"airlock.yaml": httpMain, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
@@ -154,7 +154,7 @@ func TestEnvironmentOverrides(t *testing.T) {
 }
 
 func TestInlineConfiguration(t *testing.T) {
-	inline := "stdio: {principal: p, agent: a}\nenvironment: staging\naudit: {stderr: true}\n" + upstreamsFile + exportsFile
+	inline := "stdio: {principal: p, agent: a}\naudit: {stderr: true}\n" + upstreamsFile + exportsFile
 	dir := writeFiles(t, map[string]string{"airlock.yaml": inline})
 	cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
 	if err != nil {
@@ -167,15 +167,15 @@ func TestInlineConfiguration(t *testing.T) {
 		t.Fatalf("inline config watches %v", files)
 	}
 	// Durable sqlite storage allows starting an empty gateway (UI installs upstreams later).
-	emptyDurable := "stdio: {principal: p, agent: a}\nenvironment: staging\naudit: {stderr: true}\n"
+	emptyDurable := "stdio: {principal: p, agent: a}\naudit: {stderr: true}\n"
 	if _, err := Load(filepath.Join(writeFiles(t, map[string]string{"airlock.yaml": emptyDurable}), "airlock.yaml")); err != nil {
 		t.Fatalf("empty durable config rejected: %v", err)
 	}
 	for name, body := range map[string]string{
 		"both backends": inline + "upstreamsFile: upstreams.yaml\n",
 		"both tools":    inline + "exportsFile: exports.yaml\n",
-		"no backends":   "stdio: {principal: p, agent: a}\nenvironment: staging\nstorage: {memory: true}\naudit: {stderr: true}\n" + exportsFile,
-		"no tools":      "stdio: {principal: p, agent: a}\nenvironment: staging\nstorage: {memory: true}\naudit: {stderr: true}\n" + upstreamsFile,
+		"no backends":   "stdio: {principal: p, agent: a}\nstorage: {memory: true}\naudit: {stderr: true}\n" + exportsFile,
+		"no tools":      "stdio: {principal: p, agent: a}\nstorage: {memory: true}\naudit: {stderr: true}\n" + upstreamsFile,
 	} {
 		dir := writeFiles(t, map[string]string{"airlock.yaml": body, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil {
@@ -186,11 +186,29 @@ func TestInlineConfiguration(t *testing.T) {
 
 func TestDataDocumentsKeepEveryKey(t *testing.T) {
 	var data map[string]any
-	if err := Decode([]byte("settings:\n  environment:\n    criticalQuorum: 2\n    night_write_block: {startHour: 22}\n"), &data); err != nil {
+	if err := Decode([]byte("settings:\n  assets:\n    criticalQuorum: 2\n    night_write_block: {startHour: 22}\n"), &data); err != nil {
 		t.Fatal(err)
 	}
-	env := data["settings"].(map[string]any)["environment"].(map[string]any)
-	if env["criticalQuorum"] == nil || env["night_write_block"].(map[string]any)["startHour"] == nil {
-		t.Fatalf("data keys changed: %v", env)
+	assets := data["settings"].(map[string]any)["assets"].(map[string]any)
+	if assets["criticalQuorum"] == nil || assets["night_write_block"].(map[string]any)["startHour"] == nil {
+		t.Fatalf("data keys changed: %v", assets)
+	}
+}
+
+func TestGuardrailConfigRequiresExplicitBooleanOverrides(t *testing.T) {
+	for _, raw := range []string{
+		"policy: {guardrails: {sql_ddl: null}}",
+		"policy: {guardrails: {sql_ddl: 'false'}}",
+	} {
+		if err := Decode([]byte(raw), new(Config)); err == nil {
+			t.Errorf("accepted non-boolean override %q", raw)
+		}
+	}
+	var cfg Config
+	if err := Decode([]byte("policy: {guardrails: {sql_ddl: false}}"), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if enabled, exists := cfg.Policy.Guardrails["sql_ddl"]; !exists || enabled || !cfg.Approval.RequiresApprovalByDefault() {
+		t.Fatalf("unexpected guardrail or approval configuration: %+v", cfg)
 	}
 }

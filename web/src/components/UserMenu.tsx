@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { clearCache, post } from "../lib/api.ts";
+import { logout } from "../lib/session.tsx";
 import { go } from "../lib/tabs.ts";
 import { useFeedback } from "./feedback.tsx";
 import { Avatar, Icon, icons } from "./ui.tsx";
@@ -23,12 +23,6 @@ export function UserMenu({ subject }: { subject: string }) {
 			document.removeEventListener("keydown", esc);
 		};
 	}, [open]);
-	const logout = () =>
-		guard(async () => {
-			await post("/ui/auth/logout").catch(() => undefined);
-			clearCache();
-			location.reload();
-		});
 	return (
 		<div id="me" ref={wrap}>
 			<button
@@ -65,7 +59,7 @@ export function UserMenu({ subject }: { subject: string }) {
 						type="button"
 						role="menuitem"
 						className="me-danger"
-						onClick={() => void logout()}
+						onClick={() => void guard(logout)}
 					>
 						<svg viewBox="0 0 24 24" aria-hidden="true">
 							<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10" />

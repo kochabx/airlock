@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
@@ -48,28 +47,29 @@ type DataDecoder func(raw []byte, target any) error
 // LoadDirectoryWith is LoadDirectory with the YAML decoder to use for
 // data.yaml (nil uses yaml.v3 directly).
 func LoadDirectoryWith(dir string, decode DataDecoder) (Source, error) {
+	return loadDirectory(dir, decode, os.ReadFile)
+}
+
+func loadDirectory(dir string, decode DataDecoder, read func(string) ([]byte, error)) (Source, error) {
 	src := Source{Modules: map[string]string{}, Data: map[string]any{}}
 	if dir == "" {
 		return src, nil
 	}
-	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return err
-		}
-		name := entry.Name()
+	err := walkPolicyFiles(dir, func(path string) error {
+		name := filepath.Base(path)
 		rel, _ := filepath.Rel(dir, path)
 		switch {
 		case strings.HasSuffix(name, "_test.rego"):
 		case strings.HasSuffix(name, ".rego"):
 			//nolint:gosec // G304: operator-configured policy file path
-			raw, err := os.ReadFile(path)
+			raw, err := read(path)
 			if err != nil {
 				return err
 			}
 			src.Modules[filepath.ToSlash(rel)] = string(raw)
 		case name == "data.json" || name == "data.yaml" || name == "data.yml":
 			//nolint:gosec // G304: operator-configured policy file path
-			raw, err := os.ReadFile(path)
+			raw, err := read(path)
 			if err != nil {
 				return err
 			}
@@ -93,6 +93,40 @@ func LoadDirectoryWith(dir string, decode DataDecoder) (Source, error) {
 		return nil
 	})
 	return src, err
+}
+
+func walkPolicyFiles(dir string, visit func(string) error) error {
+	if dir == "" {
+		return nil
+	}
+	return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if path != dir && strings.HasPrefix(entry.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		name := entry.Name()
+		if (strings.HasSuffix(name, ".rego") && !strings.HasSuffix(name, "_test.rego")) ||
+			name == "data.json" || name == "data.yaml" || name == "data.yml" {
+			return visit(path)
+		}
+		return nil
+	})
+}
+
+func (l *Loader) Files() []string {
+	var files []string
+	for _, directory := range []string{l.Directory, l.ShadowDir} {
+		_ = walkPolicyFiles(directory, func(path string) error {
+			files = append(files, path)
+			return nil
+		})
+	}
+	return files
 }
 
 func mergeData(dst, src map[string]any) error {
@@ -143,6 +177,11 @@ func BuildBundle(w io.Writer, dir, privateKeyPEM, revision string, decode DataDe
 	if err != nil {
 		return err
 	}
+	return BuildBundleFromSource(w, src, privateKeyPEM, revision)
+}
+
+// BuildBundleFromSource signs the same source snapshot used to identify the release.
+func BuildBundleFromSource(w io.Writer, src Source, privateKeyPEM, revision string) error {
 	b := bundle.Bundle{Data: src.Data, Manifest: bundle.Manifest{Revision: revision}}
 	if b.Data == nil {
 		b.Data = map[string]any{}
@@ -160,11 +199,10 @@ func BuildBundle(w io.Writer, dir, privateKeyPEM, revision string, decode DataDe
 	return bundle.NewWriter(w).Write(b)
 }
 
-// Loader keeps an Engine's active and shadow policies current. Failed reloads
-// keep the previous policy, so a bad bundle never opens the gateway.
+// Loader caches verified remote sources and compiles serving snapshots from
+// the sources selected by the gateway.
 type Loader struct {
-	Engine       *Engine
-	Tools        func() []string
+	ReadFile     func(context.Context, string) ([]byte, error)
 	Directory    string
 	BundleURL    string
 	PublicKeyPEM string
@@ -176,108 +214,113 @@ type Loader struct {
 	DecodeData DataDecoder
 	// ExtraModules supplies additional Rego modules (e.g. from DB governance store).
 	ExtraModules func(context.Context) (enforce, shadow map[string]string, err error)
-	Poll         time.Duration
 	Client       *http.Client
-	Logger       *slog.Logger
 
 	// client is built once from Client, so each poll reuses its pool.
 	clientOnce sync.Once
 	client     *http.Client
 
-	// mu serializes Load: the poll loop and Plane.OnSwap both reload.
-	mu            sync.Mutex
-	lastSignature string
-	lastRemote    Source
-	lastRevision  string
-	etag          string
+	refreshMu    sync.Mutex
+	cacheMu      sync.RWMutex
+	compileMu    sync.Mutex
+	lastRemote   Source
+	lastRevision string
+	bundleDigest string
+	etag         string
 	// lastInputs digests what the installed policy was compiled from, so a
 	// poll that finds nothing changed reuses it instead of recompiling.
 	lastInputs           string
 	lastCompiled, lastSh *Compiled
 }
 
-// Prepared is a compiled policy ready to install. Preparing changes
-// nothing, so a reload can fail at this step and leave everything live.
-type Prepared struct {
-	compiled, shadow *Compiled
-	inputs           string  // digest of the sources and tools
-	remote           *Source // a newly fetched bundle, nil when unchanged
-	etag             string
+// Refresh caches a verified remote bundle. It is also used for the first
+// synchronous load before the gateway begins serving.
+func (l *Loader) Refresh(ctx context.Context) (bool, error) {
+	l.refreshMu.Lock()
+	defer l.refreshMu.Unlock()
+	return l.refresh(ctx)
 }
 
-// Load compiles the configured sources for the current tools and installs
-// them (the poll loop).
-func (l *Loader) Load(ctx context.Context) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	p, err := l.prepare(ctx, l.Tools())
-	if err != nil {
-		return err
+func (l *Loader) refresh(ctx context.Context) (bool, error) {
+	if l.BundleURL == "" {
+		return false, nil
 	}
-	l.install(p)
-	return nil
-}
-
-// Prepare compiles the configured sources for tools without installing
-// anything.
-func (l *Loader) Prepare(ctx context.Context, tools []string) (*Prepared, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.prepare(ctx, tools)
-}
-
-// Install activates a prepared policy; it cannot fail.
-func (l *Loader) Install(p *Prepared) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.install(p)
-}
-
-func (l *Loader) prepare(ctx context.Context, tools []string) (*Prepared, error) {
-	src, err := LoadDirectoryWith(l.Directory, l.DecodeData)
-	if err != nil {
-		return nil, err
+	l.cacheMu.RLock()
+	previousETag, lastDigest, lastRevision := l.etag, l.bundleDigest, l.lastRevision
+	l.cacheMu.RUnlock()
+	remote, etag, changed, err := l.fetch(ctx, previousETag, lastDigest != "")
+	if err != nil || !changed {
+		return false, err
 	}
-	p := &Prepared{}
+	if older(remote.Revision, lastRevision) {
+		return false, fmt.Errorf("policy bundle revision %q is older than the loaded %q: refusing a rollback", remote.Revision, lastRevision)
+	}
+	digest, err := digestInputs(nil, remote, nil, nil)
+	if err != nil {
+		return false, err
+	}
+	changed = digest != lastDigest
+	l.cacheMu.Lock()
+	defer l.cacheMu.Unlock()
+	l.lastRemote, l.lastRevision, l.etag, l.bundleDigest = remote, remote.Revision, etag, digest
+	return changed, nil
+}
+
+func (l *Loader) Revision() string {
+	l.cacheMu.RLock()
+	defer l.cacheMu.RUnlock()
+	return l.revision()
+}
+
+func (l *Loader) CompileSnapshot(ctx context.Context, tools []string, options ...CompileOption) (*Compiled, *Compiled, string, error) {
+	l.cacheMu.RLock()
+	remote, revision := l.lastRemote, l.revision()
+	l.cacheMu.RUnlock()
+	l.compileMu.Lock()
+	defer l.compileMu.Unlock()
+	return l.compile(ctx, tools, options, remote, revision)
+}
+
+func (l *Loader) revision() string {
+	if l.lastRevision == "" {
+		return l.bundleDigest
+	}
+	return l.lastRevision + "@" + l.bundleDigest
+}
+
+func (l *Loader) compile(ctx context.Context, tools []string, options []CompileOption, remote Source, revision string) (*Compiled, *Compiled, string, error) {
+	read := os.ReadFile
+	if l.ReadFile != nil {
+		read = func(path string) ([]byte, error) { return l.ReadFile(ctx, path) }
+	}
+	src, err := loadDirectory(l.Directory, l.DecodeData, read)
+	if err != nil {
+		return nil, nil, revision, err
+	}
 	if l.BundleURL != "" {
-		remote, etag, changed, err := l.fetch(ctx)
-		if err != nil {
-			return nil, err
-		}
-		// A 304 only means the remote bundle is unchanged; the local directory
-		// may still have changed, so always recompile with the cached bundle.
-		if !changed {
-			remote = l.lastRemote
-		} else {
-			if older(remote.Revision, l.lastRevision) {
-				return nil, fmt.Errorf("policy bundle revision %q is older than the loaded %q: refusing a rollback",
-					remote.Revision, l.lastRevision)
-			}
-			p.remote, p.etag = &remote, etag
-		}
 		maps.Copy(src.Modules, remote.Modules)
 		// Merge a deep copy: the cached bundle must never alias data that
 		// a later reload mutates.
 		data, err := cloneData(remote.Data)
 		if err != nil {
-			return nil, err
+			return nil, nil, revision, err
 		}
 		if err := mergeData(src.Data, data); err != nil {
-			return nil, err
+			return nil, nil, revision, err
 		}
 	}
 	var shadow *Source
 	if l.ShadowDir != "" {
-		loaded, err := LoadDirectoryWith(l.ShadowDir, l.DecodeData)
+		loaded, err := loadDirectory(l.ShadowDir, l.DecodeData, read)
 		if err != nil {
-			return nil, err
+			return nil, nil, revision, err
 		}
 		shadow = &loaded
 	}
 	if l.ExtraModules != nil {
 		extraEnforce, extraShadow, err := l.ExtraModules(ctx)
 		if err != nil {
-			return nil, err
+			return nil, nil, revision, err
 		}
 		if len(extraEnforce) > 0 {
 			if src.Modules == nil {
@@ -295,48 +338,43 @@ func (l *Loader) prepare(ctx context.Context, tools []string) (*Prepared, error)
 			maps.Copy(shadow.Modules, extraShadow)
 		}
 	}
-	if p.inputs, err = digestInputs(tools, src, shadow); err != nil {
-		return nil, err
+	inputs, err := digestInputs(tools, src, shadow, options)
+	if err != nil {
+		return nil, nil, revision, err
 	}
-	if p.inputs == l.lastInputs && l.lastCompiled != nil {
-		// Unchanged directory and bundle (a 304): nothing to recompile.
-		p.compiled, p.shadow = l.lastCompiled, l.lastSh
-		return p, nil
+	if inputs == l.lastInputs && l.lastCompiled != nil {
+		return l.lastCompiled, l.lastSh, revision, nil
 	}
-	if p.compiled, err = Compile(ctx, tools, src); err != nil {
-		return nil, err
+	active, err := Compile(ctx, tools, src, options...)
+	if err != nil {
+		return nil, nil, revision, err
 	}
+	var comparison *Compiled
 	if shadow != nil {
-		if p.shadow, err = Compile(ctx, tools, *shadow); err != nil {
-			return nil, err
+		comparison, err = Compile(ctx, tools, *shadow, options...)
+		if err != nil {
+			return nil, nil, revision, err
 		}
 	}
-	return p, nil
+	l.lastInputs, l.lastCompiled, l.lastSh = inputs, active, comparison
+	return active, comparison, revision, nil
 }
 
-// digestInputs identifies everything a compile depends on.
-func digestInputs(tools []string, src Source, shadow *Source) (string, error) {
-	raw, err := json.Marshal([]any{tools, src.Modules, src.Data, shadow}, json.Deterministic(true))
+func digestInputs(tools []string, src Source, shadow *Source, options []CompileOption) (string, error) {
+	cfg := compileConfig{defaultRequireApproval: true}
+	for _, opt := range options {
+		opt(&cfg)
+	}
+	var ids []string
+	for _, guard := range cfg.registered {
+		ids = append(ids, guard.ID())
+	}
+	raw, err := json.Marshal([]any{tools, src, shadow, cfg.overrides, ids, cfg.defaultRequireApproval}, json.Deterministic(true))
 	if err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:]), nil
-}
-
-func (l *Loader) install(p *Prepared) {
-	l.lastInputs, l.lastCompiled, l.lastSh = p.inputs, p.compiled, p.shadow
-	if p.remote != nil {
-		l.lastRemote, l.lastRevision, l.etag = *p.remote, p.remote.Revision, p.etag
-	}
-	if p.compiled.Version() != l.lastSignature {
-		l.Engine.Swap(p.compiled)
-		l.lastSignature = p.compiled.Version()
-		if l.Logger != nil {
-			l.Logger.Info("policy loaded", "version", p.compiled.Version())
-		}
-	}
-	l.Engine.SetShadow(p.shadow)
 }
 
 // older reports whether revision is older than last. Numeric revisions
@@ -401,8 +439,6 @@ func bundleClient(base *http.Client) *http.Client {
 	return &client
 }
 
-// fetch downloads the bundle unless the server reports it unchanged. The
-// returned ETag is recorded only when the bundle is installed.
 func (l *Loader) httpClient() *http.Client {
 	l.clientOnce.Do(func() { l.client = bundleClient(l.Client) })
 	return l.client
@@ -416,7 +452,7 @@ func (l *Loader) Close() {
 	}
 }
 
-func (l *Loader) fetch(ctx context.Context) (Source, string, bool, error) {
+func (l *Loader) fetch(ctx context.Context, etag string, cached bool) (Source, string, bool, error) {
 	if u, err := url.Parse(l.BundleURL); err != nil || u.Scheme != "https" {
 		return Source{}, "", false, errors.New("policy bundleUrl must be an https:// URL")
 	}
@@ -424,8 +460,8 @@ func (l *Loader) fetch(ctx context.Context) (Source, string, bool, error) {
 	if err != nil {
 		return Source{}, "", false, err
 	}
-	if l.etag != "" {
-		req.Header.Set("If-None-Match", l.etag)
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
 	}
 	resp, err := l.httpClient().Do(req)
 	if err != nil {
@@ -436,6 +472,9 @@ func (l *Loader) fetch(ctx context.Context) (Source, string, bool, error) {
 		return Source{}, "", false, errors.New("policy bundle must be served over TLS 1.2 or later")
 	}
 	if resp.StatusCode == http.StatusNotModified {
+		if !cached {
+			return Source{}, "", false, errors.New("policy bundle returned HTTP 304 before a verified bundle was loaded")
+		}
 		return Source{}, "", false, nil
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -488,25 +527,4 @@ func (l *Loader) get(ctx context.Context, client *http.Client, url string) ([]by
 		return nil, errors.New("signature too large")
 	}
 	return raw, err
-}
-
-// Run reloads on every poll interval until ctx ends.
-func (l *Loader) Run(ctx context.Context) {
-	if l.Poll <= 0 {
-		return
-	}
-	ticker := time.NewTicker(l.Poll)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if err := l.Load(ctx); err != nil {
-				if l.Logger != nil {
-					l.Logger.Warn("policy reload failed; keeping previous policy", "error", err)
-				}
-			}
-		}
-	}
 }

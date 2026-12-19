@@ -190,7 +190,7 @@ func TestOIDCAndCertificates(t *testing.T) {
 	}))
 	defer jwks.Close()
 	o := &OIDC{Issuer: "https://idp.example", Audience: "airlock", JWKSURL: jwks.URL,
-		Groups: map[string]GroupGrant{"ops": {Roles: []string{"sre"}, Environments: []string{"staging"}}}}
+		Groups: map[string]GroupGrant{"ops": {Roles: []string{"sre"}}}}
 	sign := func(claims jwt.MapClaims, k *rsa.PrivateKey) string {
 		token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 		token.Header["kid"] = "k1"
@@ -202,7 +202,7 @@ func TestOIDCAndCertificates(t *testing.T) {
 	}
 	good := jwt.MapClaims{"iss": "https://idp.example", "aud": "airlock", "sub": "u1", "azp": "ide", "groups": []any{"ops"}, "exp": time.Now().Add(time.Hour).Unix()}
 	p, err := o.Authenticate(t.Context(), sign(good, key), nil)
-	if err != nil || p.Subject != "u1" || !slices.Equal(p.Roles, []string{"sre"}) || p.Environment != "staging" {
+	if err != nil || p.Subject != "u1" || !slices.Equal(p.Roles, []string{"sre"}) {
 		t.Fatalf("claims not mapped: %+v %v", p, err)
 	}
 	other, _ := rsa.GenerateKey(rand.Reader, 2048)

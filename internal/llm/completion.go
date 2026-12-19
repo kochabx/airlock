@@ -380,7 +380,7 @@ func (p *Proxy) handleJSONResponse(
 		writeErr(w, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
 		return
 	}
-	writeJSON(w, http.StatusOK, respDoc)
+	protocol.WriteJSON(w, http.StatusOK, respDoc)
 }
 
 func recordFailoverMetric(ctx context.Context, model, provider string) {

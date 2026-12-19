@@ -1,7 +1,6 @@
 package admin
 
 import (
-	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	"bytes"
 	"context"
 	"encoding/json/v2"
@@ -15,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/ingress/httpserver"
 )
 
 // GET /events streams change signals for the console's pending badges as
@@ -65,6 +65,27 @@ func (s *eventStreams) release(subject string) {
 	}
 }
 
+func startEventStream(c *gin.Context) (func(string) bool, bool) {
+	rc := http.NewResponseController(c.Writer)
+	write := func(s string) bool {
+		_ = rc.SetWriteDeadline(time.Now().Add(eventsWriteGrace))
+		if _, err := c.Writer.WriteString(s); err != nil {
+			return false
+		}
+		if rc.Flush() != nil {
+			return false
+		}
+		// Between writes the stream may idle: no deadline then.
+		_ = rc.SetWriteDeadline(time.Time{})
+		return true
+	}
+	c.Header("Content-Type", "text/event-stream")
+	c.Header("Cache-Control", "no-cache")
+	c.Header("X-Accel-Buffering", "no")
+	c.Status(http.StatusOK)
+	return write, write("retry: " + strconv.FormatInt(eventsRetry.Milliseconds(), 10) + "\n\n")
+}
+
 // pendingEvents serves the stream from hub. Every heartbeat re-checks the
 // viewer's credentials with authn, so a logout, a revoked token or a lost
 // role ends the stream instead of leaving it open until the browser leaves.
@@ -80,28 +101,12 @@ func (h *Handler) pendingEvents(hub *controlplane.PendingHub, authn broker.AuthN
 
 		listener := hub.Listen()
 		defer listener.Close()
-		rc := http.NewResponseController(c.Writer)
-		write := func(s string) bool {
-			_ = rc.SetWriteDeadline(time.Now().Add(eventsWriteGrace))
-			if _, err := c.Writer.WriteString(s); err != nil {
-				return false
-			}
-			if rc.Flush() != nil {
-				return false
-			}
-			// Between writes the stream may idle: no deadline then.
-			_ = rc.SetWriteDeadline(time.Time{})
-			return true
-		}
 		stillAllowed := func() bool {
 			p, err := h.rt.ResolvePrincipal(c.Request.Context(), c.Request, authn, plane, httpserver.PlaneRoles(plane))
 			return err == nil && p.Subject == principal.Subject
 		}
-		c.Header("Content-Type", "text/event-stream")
-		c.Header("Cache-Control", "no-cache")
-		c.Header("X-Accel-Buffering", "no")
-		c.Status(http.StatusOK)
-		if !write("retry: " + strconv.FormatInt(eventsRetry.Milliseconds(), 10) + "\n\n") {
+		write, ok := startEventStream(c)
+		if !ok {
 			return
 		}
 
@@ -166,18 +171,6 @@ func (h *Handler) adminStatusStream() gin.HandlerFunc {
 		}
 		defer streams.release(principal.Subject)
 
-		rc := http.NewResponseController(c.Writer)
-		write := func(s string) bool {
-			_ = rc.SetWriteDeadline(time.Now().Add(eventsWriteGrace))
-			if _, err := c.Writer.WriteString(s); err != nil {
-				return false
-			}
-			if rc.Flush() != nil {
-				return false
-			}
-			_ = rc.SetWriteDeadline(time.Time{})
-			return true
-		}
 		stillAllowed := func() bool {
 			p, err := h.rt.ResolvePrincipal(c.Request.Context(), c.Request, h.AdminAuth, httpserver.PlaneObserve, httpserver.PlaneRoles(httpserver.PlaneObserve))
 			return err == nil && p.Subject == principal.Subject
@@ -194,11 +187,8 @@ func (h *Handler) adminStatusStream() gin.HandlerFunc {
 			return json.Marshal(v)
 		}
 
-		c.Header("Content-Type", "text/event-stream")
-		c.Header("Cache-Control", "no-cache")
-		c.Header("X-Accel-Buffering", "no")
-		c.Status(http.StatusOK)
-		if !write("retry: " + strconv.FormatInt(eventsRetry.Milliseconds(), 10) + "\n\n") {
+		write, ok := startEventStream(c)
+		if !ok {
 			return
 		}
 

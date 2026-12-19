@@ -62,7 +62,7 @@ func (c *Client) Endpoint() string { return c.endpoint }
 func (c *Client) Token() string    { return c.token }
 
 func (c *Client) Check(ctx context.Context) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+"/healthz", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+healthPath, nil)
 	if err != nil {
 		return err
 	}
@@ -80,32 +80,29 @@ func (c *Client) Check(ctx context.Context) error {
 
 func (c *Client) Capabilities(ctx context.Context) (controlplane.RunnerCapabilities, error) {
 	var out controlplane.RunnerCapabilities
-	err := c.doJSON(ctx, http.MethodGet, "/v1/capabilities", nil, &out)
+	err := c.doJSON(ctx, http.MethodGet, capabilitiesPath, nil, &out)
 	return out, err
 }
 
 func (c *Client) ResolveImage(ctx context.Context, image string) (controlplane.RunnerImageMeta, error) {
 	var out controlplane.RunnerImageMeta
-	err := c.doJSON(ctx, http.MethodPost, "/v1/resolve-image", map[string]string{"image": image}, &out)
+	err := c.doJSON(ctx, http.MethodPost, resolveImagePath, resolveImageRequest{Image: image}, &out)
 	return out, err
 }
 
 func (c *Client) Reconcile(ctx context.Context, revision int64, workloads []controlplane.RunnerWorkload) error {
-	return c.doJSON(ctx, http.MethodPut, "/v1/reconcile", map[string]any{
-		"revision":  revision,
-		"workloads": workloads,
-	}, nil)
+	return c.doJSON(ctx, http.MethodPut, reconcilePath, reconcileRequest{Revision: revision, Workloads: workloads}, nil)
 }
 
 func (c *Client) Status(ctx context.Context) (map[string]controlplane.UpstreamRuntimeState, error) {
 	var out map[string]controlplane.UpstreamRuntimeState
-	err := c.doJSON(ctx, http.MethodGet, "/v1/status", nil, &out)
+	err := c.doJSON(ctx, http.MethodGet, statusPath, nil, &out)
 	return out, err
 }
 
 func (c *Client) Logs(ctx context.Context, name string, sinceSeq uint64) (controlplane.RunnerLogs, error) {
 	var out controlplane.RunnerLogs
-	path := fmt.Sprintf("/v1/logs/%s?sinceSeq=%d", url.PathEscape(name), sinceSeq)
+	path := fmt.Sprintf("%s%s?%s=%d", logsPath, url.PathEscape(name), logsSinceSeq, sinceSeq)
 	err := c.doJSON(ctx, http.MethodGet, path, nil, &out)
 	return out, err
 }

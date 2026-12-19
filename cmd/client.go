@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json/v2"
@@ -35,6 +36,10 @@ type apiClient struct {
 }
 
 func (a apiClient) call(cmd *cobra.Command, method, path string, body any) ([]byte, error) {
+	return a.callContext(cmd.Context(), method, path, body)
+}
+
+func (a apiClient) callContext(ctx context.Context, method, path string, body any) ([]byte, error) {
 	if a.base == "" {
 		return nil, errors.New("set --url or AIRLOCK_URL")
 	}
@@ -62,7 +67,7 @@ func (a apiClient) call(cmd *cobra.Command, method, path string, body any) ([]by
 		}
 		reader = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(cmd.Context(), method, strings.TrimRight(a.base, "/")+path, reader)
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(a.base, "/")+path, reader)
 	if err != nil {
 		return nil, err
 	}

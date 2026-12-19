@@ -34,7 +34,6 @@ type PlanView struct {
 	ExecutionID      string         `json:"executionId,omitzero"`
 	Result           any            `json:"result,omitzero"`
 	Connector        string         `json:"connector"`
-	Environment      string         `json:"environment,omitzero"`
 }
 
 // GrantView is a just-in-time access window with its effective state.
@@ -42,7 +41,6 @@ type GrantView struct {
 	ID          string              `json:"id"`
 	State       string              `json:"state"`
 	Subject     string              `json:"subject"`
-	Environment string              `json:"environment"`
 	Scopes      map[string][]string `json:"scopes,omitzero"`
 	Upstreams   []string            `json:"upstreams,omitzero"`
 	TTLSeconds  int                 `json:"ttlSeconds"`

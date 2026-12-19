@@ -161,7 +161,7 @@ func TestSeedKubernetesExamples(t *testing.T) {
 	}
 	ov := &manage.ExportsOverlay{Store: expStore}
 	cfg, _, err := ov.Apply(ctx, controlplane.Config{
-		Environment: "production",
+
 		Upstreams: map[string]controlplane.Upstream{
 			"k8s":     {},
 			"grafana": {},
@@ -197,7 +197,7 @@ func TestBatchPutTools(t *testing.T) {
 	}
 	svc := &manage.ExportsConfigService{Store: expStore}
 
-	recs, err := svc.BatchPutTools(ctx, []manage.ExportToolBatchItem{
+	recs, err := svc.BatchPutTools(ctx, []brokercp.ExportToolBatchItem{
 		{
 			Name: "k8s.pods_list",
 			Spec: jsontext.Value(`{"name":"k8s.pods_list","upstream":"k8s","tool":"pods_list","access":"read","scope":"namespace"}`),

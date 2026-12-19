@@ -38,7 +38,7 @@ func (fakeGrants) MyGrants(context.Context, broker.Principal) ([]broker.GrantVie
 	return nil, nil
 }
 func (fakeGrants) GrantOptions(_ context.Context, p broker.Principal) (broker.GrantOptions, error) {
-	return broker.GrantOptions{Subject: p.Subject, Environments: []string{"staging"}}, nil
+	return broker.GrantOptions{Subject: p.Subject}, nil
 }
 
 type fakeExports struct{}
@@ -154,16 +154,20 @@ func TestUIBuildSelfContained(t *testing.T) {
 	}
 }
 
-// TestUISourceAvoidsDangerousSinks scans the console sources: no raw HTML
+// TestUISourceAvoidsDangerousSinks scans the shipped console sources: no raw HTML
 // sinks, no eval and no persistent browser storage. React escapes all
 // rendered text; the bundle is not scanned because React itself names
 // these APIs.
 func TestUISourceAvoidsDangerousSinks(t *testing.T) {
 	sinks := []string{"dangerouslySetInnerHTML", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "localStorage", "document.cookie"}
+	origin := regexp.MustCompile(`(?i)https?://[a-z0-9.-]+\.[a-z]{2,}`)
 	files := 0
 	err := filepath.WalkDir(webSource, func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(name, ".ts") && !strings.HasSuffix(name, ".tsx") {
 			return err
+		}
+		if strings.HasSuffix(name, ".test.ts") || strings.HasSuffix(name, ".test.tsx") {
+			return nil
 		}
 		files++
 		raw, err := os.ReadFile(name)
@@ -175,7 +179,7 @@ func TestUISourceAvoidsDangerousSinks(t *testing.T) {
 				t.Errorf("%s uses %s", name, sink)
 			}
 		}
-		if m := regexp.MustCompile(`(?i)https?://[a-z0-9.-]+\.[a-z]{2,}`).FindString(string(raw)); m != "" && !strings.Contains(m, "k8s-mcp.prod.svc") && !strings.Contains(m, "127.0.0.1") {
+		if m := origin.FindString(string(raw)); m != "" && !strings.Contains(m, "k8s-mcp.prod.svc") && !strings.Contains(m, "127.0.0.1") {
 			t.Errorf("%s references an external origin: %q", name, m)
 		}
 		return nil

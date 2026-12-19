@@ -49,7 +49,6 @@ func TestOAuthEndToEnd(t *testing.T) {
 	files := map[string]string{
 		"airlock.yaml": `listen: ` + addr + `
 publicUrl: ` + base + `
-environment: development
 storage: {path: airlock.db}
 secretKey: "${E2E_SESSION_KEY}"
 audit: {file: audit.jsonl}

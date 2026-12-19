@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"errors"
 	"slices"
 	"time"
@@ -72,6 +73,8 @@ type EgressProcessor interface {
 	Process(ctx context.Context, call *Call, raw *Result) (*Result, error)
 }
 
+const AuditConfigEffectiveRead = "config_effective_read"
+
 type AuditEvent struct {
 	Time      time.Time `json:"time"`
 	TraceID   string    `json:"trace_id"`
@@ -83,10 +86,9 @@ type AuditEvent struct {
 	Reason    string    `json:"reason,omitzero"`
 	Error     string    `json:"error,omitzero"`
 
-	Environment string              `json:"environment,omitzero"`
-	Upstream    string              `json:"upstream,omitzero"`
-	Scopes      map[string][]string `json:"scopes,omitzero"`
-	ClientIP    string              `json:"client_ip,omitzero"`
+	Upstream string              `json:"upstream,omitzero"`
+	Scopes   map[string][]string `json:"scopes,omitzero"`
+	ClientIP string              `json:"client_ip,omitzero"`
 
 	PlanID      string `json:"plan_id,omitzero"`
 	ExecutionID string `json:"execution_id,omitzero"`
@@ -100,8 +102,9 @@ type AuditEvent struct {
 	// EstimatedTokens is the estimated size of the output returned to the model.
 	EstimatedTokens int `json:"estimated_tokens,omitzero"`
 	// Injection lists prompt-injection signals found in the output.
-	Injection   []string       `json:"injection,omitzero"`
-	DLPFindings map[string]int `json:"dlpFindings,omitempty"`
+	Injection     []string       `json:"injection,omitzero"`
+	DLPFindings   map[string]int `json:"dlpFindings,omitempty"`
+	ConfigDetails jsontext.Value `json:"config_details,omitzero"`
 }
 
 type AuditSink interface {
@@ -146,18 +149,20 @@ var (
 	ErrUnknownUpstream = errors.New("unknown upstream")
 	// ErrTOTPInvalid: the reviewer's second factor is missing, wrong,
 	// expired or already used.
-	ErrTOTPInvalid = errors.New("TOTP verification failed")
+	ErrTOTPInvalid                 = errors.New("TOTP verification failed")
+	ErrTOTPNotEnrolled             = errors.New("TOTP is not enrolled")
+	ErrTOTPReplay                  = errors.New("TOTP code already used")
+	ErrTOTPVerificationUnavailable = errors.New("TOTP verification unavailable")
 )
 
 // GrantRequest asks for a time-boxed write window for the requester itself:
-// per-call approval is waived for its writes in Environment within the
-// listed namespaces and upstreams, while forensics recording is forced.
+// per-call approval is waived for its writes within the
+// listed resource scopes and upstreams, while forensics recording is forced.
 type GrantRequest struct {
-	Environment string
-	Scopes      map[string][]string
-	Upstreams   []string
-	TTLSeconds  int
-	Reason      string
+	Scopes     map[string][]string
+	Upstreams  []string
+	TTLSeconds int
+	Reason     string
 }
 
 // GrantDesk issues, lists and revokes access windows. Issuing needs a
@@ -179,9 +184,8 @@ type GrantDesk interface {
 
 // GrantOptions are the values a requester may choose for a window.
 type GrantOptions struct {
-	Subject      string   `json:"subject"`
-	Environments []string `json:"environments"`
-	Upstreams    []string `json:"upstreams"`
+	Subject   string   `json:"subject"`
+	Upstreams []string `json:"upstreams"`
 	// Scopes is set per scope key when a visible write tool is scoped
 	// (scope != "" && scope != "upstream"); without it a window is bounded by upstreams alone.
 	Scopes        map[string]ScopeGrantOptions `json:"scopes,omitempty"`

@@ -9,7 +9,7 @@ import {
 	SkeletonRows,
 	Tooltip,
 } from "../components/ui.tsx";
-import { API, get, post } from "../lib/api.ts";
+import { API, get, post, resourcePath } from "../lib/api.ts";
 import { type DiffLine, diffLines, pretty, summarize } from "../lib/diff.ts";
 import { byNewest, fmtTime, type Tone } from "../lib/format.ts";
 import { queryKeys } from "../lib/query.ts";
@@ -165,7 +165,7 @@ export function Exports({
 
 	const act = (r: ToolReview, kind: "approve" | "reject") =>
 		guard(async () => {
-			const path = API.exports + "/" + encodeURIComponent(r.id) + "/" + kind;
+			const path = resourcePath(API.exports, r.id) + "/" + kind;
 			let res: { live?: boolean } | true | null;
 			if (kind === "approve") {
 				const description = r.signals?.length

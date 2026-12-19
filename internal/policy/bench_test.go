@@ -13,7 +13,7 @@ func BenchmarkEvaluate(b *testing.B) {
 	}
 	engine := NewEngine(compiled)
 	call := &broker.Call{
-		Principal: broker.Principal{Subject: "observer", Agent: "agent", Environment: "staging"},
+		Principal: broker.Principal{Subject: "observer", Agent: "agent"},
 		Binding:   broker.BindingMeta{Name: "k8s.list", Access: broker.AccessRead, Scope: "namespace"},
 		Access:    broker.AccessRead, Args: map[string]any{"namespace": "orders"},
 		Facts: map[string]any{"shell": map[string]any{"programs": []any{"journalctl", "grep"}}},

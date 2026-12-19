@@ -241,7 +241,7 @@ func (g *Gateway) forwardJSONResponse(
 		writeRPCError(w, http.StatusServiceUnavailable, reqID, -32000, "audit unavailable", nil)
 		return
 	}
-	writeJSON(w, resp.StatusCode, rpcResp)
+	protocol.WriteJSON(w, resp.StatusCode, rpcResp)
 }
 
 func (g *Gateway) forwardSSE(

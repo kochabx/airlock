@@ -1,4 +1,4 @@
-import { API, del, get, post, put } from "./api.ts";
+import { API, del, get, post, put, resourcePath } from "./api.ts";
 
 import type { components } from "./openapi.gen.ts";
 
@@ -7,7 +7,7 @@ export type EgressRuleList = {
 	rules: components["schemas"]["DLPRuleStatus"][];
 	builtinProfiles?: NonNullable<EgressConfig["profiles"]>;
 	appliedVersion: number;
-	syncState: "synced" | "pending" | "syncing" | "failed";
+	syncState: components["schemas"]["SyncState"];
 	syncError?: string;
 };
 export type EgressConfig = components["schemas"]["GovernanceEgress"];
@@ -60,49 +60,48 @@ export const getEgress = () => get<EgressSettings>(API.governanceEgress);
 export const putEgress = (settings: EgressSettings, totp?: string) =>
 	put<EgressSettings>(API.governanceEgress, settings, { totp });
 export const previewEgress = (request: EgressPreviewRequest) =>
-	post<EgressPreviewResult>("/admin/governance/egress/preview", request);
+	post<EgressPreviewResult>(`${API.governanceEgress}/preview`, request);
 
 export const getLimits = () => get<LimitsConfig>(API.governanceLimits);
 export const putLimits = (cfg: LimitsConfig, totp?: string) =>
 	put<LimitsConfig>(API.governanceLimits, cfg, { totp });
 
-export const listNamed = (kind: "llm/routes" | "a2a/agents" | "composites") =>
-	get<{ items: NamedJSONRecord[] }>(`/admin/governance/${kind}`).then(
+type GovernanceKind = "llm/routes" | "a2a/agents" | "composites";
+
+export const listNamed = (kind: GovernanceKind) =>
+	get<{ items: NamedJSONRecord[] }>(`${API.governance}/${kind}`).then(
 		(r) => r.items ?? [],
 	);
 export const putNamed = (
-	kind: "llm/routes" | "a2a/agents" | "composites",
+	kind: GovernanceKind,
 	name: string,
 	spec: unknown,
 	totp?: string,
 ) =>
-	put<NamedJSONRecord>(
-		`/admin/governance/${kind}/${encodeURIComponent(name)}`,
-		spec,
-		{ totp },
-	);
+	put<NamedJSONRecord>(resourcePath(`${API.governance}/${kind}`, name), spec, {
+		totp,
+	});
 export const deleteNamed = (
-	kind: "llm/routes" | "a2a/agents" | "composites",
+	kind: GovernanceKind,
 	name: string,
 	totp?: string,
-) =>
-	del<void>(`/admin/governance/${kind}/${encodeURIComponent(name)}`, { totp });
+) => del<void>(resourcePath(`${API.governance}/${kind}`, name), { totp });
 
 export const getNotify = () =>
-	get<NotifyDTO[] | null>("/admin/governance/notify").then(
+	get<NotifyDTO[] | null>(API.governanceNotify).then(
 		(targets) => targets ?? [],
 	);
 export const putNotify = (targets: NotifyDTO[], totp?: string) =>
-	put<NotifyDTO[]>("/admin/governance/notify", targets, { totp });
+	put<NotifyDTO[]>(API.governanceNotify, targets, { totp });
 export const testNotify = (message: string, totp?: string) =>
 	post<{ sent: number; errors?: string[] }>(
-		"/admin/governance/notify/test",
+		`${API.governanceNotify}/test`,
 		{ message },
 		{ totp },
 	);
 
 export const listPolicies = () =>
-	get<{ policies: CustomPolicyRecord[] }>("/admin/governance/policies").then(
+	get<{ policies: CustomPolicyRecord[] }>(API.governancePolicies).then(
 		(r) => r.policies ?? [],
 	);
 export const putPolicy = (
@@ -110,17 +109,8 @@ export const putPolicy = (
 	rec: CustomPolicyRecord,
 	totp?: string,
 ) =>
-	put<CustomPolicyRecord>(
-		`/admin/governance/policies/${encodeURIComponent(name)}`,
-		rec,
-		{ totp },
-	);
+	put<CustomPolicyRecord>(resourcePath(API.governancePolicies, name), rec, {
+		totp,
+	});
 export const deletePolicy = (name: string, totp?: string) =>
-	del<void>(`/admin/governance/policies/${encodeURIComponent(name)}`, { totp });
-
-export function parseCSVList(text: string): string[] {
-	return text
-		.split(",")
-		.map((s) => s.trim())
-		.filter(Boolean);
-}
+	del<void>(resourcePath(API.governancePolicies, name), { totp });

@@ -42,7 +42,7 @@
 - `secrets.oauth.<name>` 定义 `oauth:<name>`：配置 `subjectTokenFile` 时做 RFC 8693 Token Exchange，用网关自己的工作负载 Token（如投射的 ServiceAccount Token，每次交换时重新读取）换取只对该下游有效的 Token（`audience` / `resource` / `scope`）；不配则用 client credentials。`tokenUrl` 必须是 https（仅 localhost 可用 http），`clientSecret` 写成 `${ENV}`，`caFile` 可选。Token 签发给网关而非调用者，缓存到过期前 30 秒；Agent 的 Token 从不转发给下游。需要下游看到调用者身份时改用 `exec:`。
 - `access` 取值 `deny | read | write | destructive`：`deny` 永不暴露（替代旧的 `risk: unknown`），未声明 `access` 的工具同样不暴露；OPA 中对应 `input.access`。
 - `access: write` 工具必须声明 `impact`、使用封闭参数 Schema，且不重试；可声明 `dryRunTool` / `dryRunArgs`（策略要求 `dryRunFirst` 时必需）和 `statusTool`（Reconciler 查询终态）。下游返回的 `executionId`（或 `jobId`、`operationId`、`id`）记为审计的 `execution_id`。
-- `canonical: {kind, arg}` 声明哪个参数是命令或查询，`canonical.assetArg` 指向资产库（`assetsFile`）中的资产，环境和等级以资产库为准，不采信调用方传入的 `env`。
+- `canonical: {kind, arg}` 声明哪个参数是命令或查询，`canonical.assetArg` 指向资产库（`assetsFile`）中的资产，从资产库读取等级及可选的 `labels`。
 
 ### 工具审核
 
@@ -86,7 +86,7 @@ paramLocks:
 - **HTTP**：`/mcp` 支持 MCP `2026-07-28` 的无状态 Streamable HTTP，接受账户签发的 API Token 或 `oidc` JWT。`tools/list` 只返回调用者可见的工具。`GET /healthz` 检查进程。`GET /readyz` 检查配置已生效、存储可达（PostgreSQL 和 Redis，或 SQLite）。它故意不看下游：某个 MCP Server 不可用时，只有它的工具失败（熔断，`/admin/status` 可见），网关照常服务其他工具、审批和控制台。
 - **Runner 容器兼容性**：`transport: stdio` 优先使用 `server/discover` 探测容器是否支持 MCP `2026-07-28`。仅支持握手协议的容器会继续通过 `initialize` 协商版本，例如 `2025-03-26`。不同上游可使用不同协议版本。
 - **OIDC 声明映射**：`subjectClaim`、`agentClaim` 和 `groupsClaim` 支持点分路径，例如 `realm_access.roles`。群组声明可使用字符串数组或空格分隔的字符串。
-- **群组授权（`oidc.groups`）**：`groupsClaim`（默认 `groups`）给出调用方所在的 IdP 群组，`groups` 以群组名为键声明 `{systemRoles, roles, tenant, environments, scopes}`。命中多个群组时 `systemRoles`、`roles`、`environments` 与 `scopes` 的各维度分别去重取并集（某维度含 `"*"` 即不限该维度），`tenant` 取按 Token 中群组顺序首个命中的非空值。未命中任何已配置群组时返回 401。
+- **群组授权（`oidc.groups`）**：`groupsClaim`（默认 `groups`）给出调用方所在的 IdP 群组，`groups` 以群组名为键声明 `{systemRoles, roles, scopes}`。命中多个群组时 `systemRoles`、`roles` 与 `scopes` 的各维度分别去重取并集（某维度含 `"*"` 即不限该维度）。未命中任何已配置群组时返回 401。
 - **`scope` 与 `scopeArg`**：工具或规则上的 `scope` 默认 `upstream`，表示资源范围由下游凭据兜底；需要按资源维度隔离时，可声明任意合法标识符（如 `namespace`、`database`、`repo`），并用可选的 `scopeArg` 指定参数名（默认与 `scope` 同名）。
 - **作用域隔离**：调用方的 `allowedScopes`（来自账户资料的 `scopes` 或 `oidc.groups.*.scopes`）进入 `broker.Principal` 与 OPA `input.allowedScopes`。对声明了非 `upstream` `scope` 的工具，若该维度名单非空且不含 `"*"`（为空或含 `"*"` 表示不限），内置策略要求目标值（`scope == "namespace"` 时优先取规范化 K8s 结果，否则取 `args[scopeArg]`）在名单内，否则拒绝（`scope_not_allowed`）。不同业务组可共用同一个工具名（如 `k8s.pods_log`、`db.query`），无需按组复制工具或手写 Rego。
 - **授权发现（RFC 9728）**：同时配置 `oidc` 和对外 HTTPS origin `publicUrl` 后，网关在 `/.well-known/oauth-protected-resource/mcp`（及不带路径的 `/.well-known/oauth-protected-resource`）发布受保护资源元数据，授权服务器为 `oidc.issuer`；`/mcp` 返回 401 时 `WWW-Authenticate` 带 `resource_metadata`，按 MCP 授权规范实现的客户端可以自动发现登录入口。网关只做资源服务器；JWT 仍按 `oidc.audience` 校验，通常把它设为 `<publicUrl>/mcp`。
@@ -107,7 +107,7 @@ paramLocks:
     redirectUris: [https://chat.example/oauth/callback]
   ```
 - **按需发现工具**：`agent.discovery.mode: search` 时，`tools/list` 只列出 `alwaysList` 匹配的工具和网关元工具，其余工具由 Agent 用 `gateway.search_tools`（按名称、别名和关键词检索，只返回调用者可用的工具及其 Schema，命中的工具随后出现在该会话的列表中）查找，再用 `gateway.call_tool {name, arguments}` 调用。代理调用以真实工具名走完整管道，鉴权、策略、审批和审计与直接调用相同；未列出的工具仍可直接按名调用。默认 `mode: full` 直接列出全部可见工具；只有可见工具很多、需要节省上下文时才用 search，它会让每个新工具多一轮模型推理。详见下文 [Agent 调用设置](#agent-调用设置)。
-- **端口隔离**：`adminListen`（或 `AIRLOCK_ADMIN_LISTEN`）把管理面（`/approvals`、`/grants`、`/access`、`/admin`、`/ui`）挪到独立监听，`listen` 只剩 `/mcp`、`/healthz`、`/readyz`；两边互访对方路由返回 404，两个端口一起启停。`adminListen` 不能与 `listen`、`metrics.listen` 冲突。不配置时共用一个端口；生产环境或非本机监听时，启用了账户存储或 OIDC 而未配 `adminListen`，`airlock check` 告警。建议：开发 `127.0.0.1:8080` + `127.0.0.1:8081`，生产 `0.0.0.0:8080` + `0.0.0.0:8081`（只对反向代理和受控网络开放，HTTPS 由代理提供），指标 `9464`。
+- **端口隔离**：`adminListen`（或 `AIRLOCK_ADMIN_LISTEN`）把管理面（`/approvals`、`/grants`、`/access`、`/admin`、`/ui`）挪到独立监听，`listen` 只剩 `/mcp`、`/healthz`、`/readyz`；两边互访对方路由返回 404，两个端口一起启停。`adminListen` 不能与 `listen`、`metrics.listen` 冲突。不配置时共用一个端口；监听在非回环地址且未配 `adminListen` 时，`airlock check` 告警。建议：开发 `127.0.0.1:8080` + `127.0.0.1:8081`，生产 `0.0.0.0:8080` + `0.0.0.0:8081`（只对反向代理和受控网络开放，HTTPS 由代理提供），指标 `9464`。
 - **反向代理（`trustedProxies`）**：可信反向代理的地址或 CIDR 列表。只有来自这些地址的请求，网关才采信 `X-Forwarded-For` 作为客户端地址（用于登录、初始化的按地址限流）；默认为空，即不信任任何代理，按 TCP 对端地址计算，防止客户端伪造来源绕过限流。部署在 Ingress、负载均衡后面时填上它们的网段，如 `[10.0.0.0/8]`。
 - **假名会话**：无状态 HTTP 模式下，`/mcp` 请求可带 `X-Airlock-Session: <8 到 128 位，[A-Za-z0-9._-]>` 让多次请求的假名保持一致；会话按调用主体隔离，不带时每个请求独立。
 
@@ -115,20 +115,23 @@ paramLocks:
 
 - 四层 OPA 单调合并：平台红线、资产与写入策略、租户 RBAC、自定义与插件（`package airlock.custom.<name>`）。取最严格的决策，输出上限取最小，会签人数取最大，脱敏级别取最严格，冲突的强制参数和未知的义务字段均拒绝。
 - `policy.directory` 放自定义 Rego 和 `data.json`（封网窗口、夜间禁写、P0 会签、命令授权）；`policy.bundleUrl` 拉取签名 Bundle 并热切换，失败保留旧策略；`policy.mldsaPublicKeyFile` 额外要求 ML-DSA-65 分离签名；`policy.shadowDirectory` 只记录差异。
+- `policy.guardrails` 按 ID 配置默认开启的护栏，只有显式设置为 `false` 才会关闭对应检查。内置 ID 为 `destructive_command`、`shell_interpreter`、`env_override`、`sql_ddl`、`sql_privilege_change`、`cluster_rbac_change`、`redis_wildcard_write`。未知 ID 会导致策略编译失败。网关通过保留的 `data.airlock` 注入开关，开关变化会更新策略版本。
 - 运维语言规范化（在请求到达下游前拦截）：
   - `shell`：Shell 语法树（破坏性命令、管道到解释器、敏感重定向等）。
-  - `sql`：MySQL 8.0 语法（TiDB parser），只允许单条语句；无 `WHERE` 的写、生产 DDL、读工具执行写语句被拒绝。`dialect` 默认 `mysql`。
+  - `sql`：MySQL 8.0 语法（TiDB parser），只允许单条语句；无 `WHERE` 的写、DDL、读工具执行写语句被拒绝。`dialect` 默认 `mysql`。
   - `k8s_manifest`：YAML / JSON、合并补丁和 JSON Patch；拒绝 `privileged`、`hostNetwork` / `hostPID` / `hostIPC`、敏感 `hostPath` 和危险 capability。
   - `promql` / `logql`：拒绝匹配全部序列的选择器；时间窗超过 `maxQueryRangeSeconds`（默认 7 天）、子查询嵌套超过 `maxSubqueryDepth`（默认 1）、或不带 `requiredLabels`（默认 `namespace`/`service`/`job`/`app`）且时间窗超过 1 小时的查询被拒绝。
   - `redis`：规范化命令名、空白和引号；拒绝 `KEYS`、`FLUSHALL`、`FLUSHDB`、`CONFIG SET`、`EVAL`、`DEBUG`、`SHUTDOWN`、`REPLICAOF`、`MODULE`、`MONITOR` 等及读工具里的写命令。
 - **会话链路**：策略输入带 `input.facts.history`：本会话（同一主体、同一会话 ID）最近 32 次调用的工具、风险、结果，以及出口是否脱敏过（`redacted`）、是否检测到注入（`injection`），不含参数和结果内容。两个同名汇总标志在会话内一旦置位就保持，1 小时无调用后清空。没有持续会话的调用方（stdio，或不带 `X-Airlock-Session` 的无状态 HTTP）按主体共用一份历史，所以不发会话头也甩不掉之前的记录；记录只在本副本内存中。可用自定义策略实现以下规则：会话里出现过注入就禁止写操作，出现过脱敏数据则写操作一律转人工审批，只读调用不受影响。
 - **死循环熔断**：`limits.maxCallsPerSession` 限制单个 MCP 会话的调用总数（1 小时无调用清零；stdio 进程算一个会话）。`limits.repeatFailureLimit` 在同一会话里同一工具、同一组参数连续失败达到阈值后直接拒绝（`repeated_failure`），成功一次清零，15 分钟无新失败过期；检查位于参数校验之前，因此重复的 `invalid_arguments`、`unknown_tool`、`param_locked` 拒绝同样会计数并拦截。审计结果为 `loop_blocked`。配置 `storage.postgres` 和 `storage.redis` 时计数经 Redis 跨副本共享，计数器不可用时拒绝调用。
 
+升级前，将旧账号和 OIDC 群组依赖的环境限制显式映射到上游工具角色及资源作用域，并删除配置和资产记录中的旧字段。升级时，带旧环境限制的账户需要重新授权。已有的待审和生效 JIT 窗口视为过期，使用新范围重新申请。需要按资产分类编写策略时，可通过 `input.facts.asset.labels` 读取标签，例如 `labels: {env: prod}`。
+
 ## 审批
 
 ### 两阶段执行
 
-1. 调用写工具生成计划（有效期 10 分钟）。生产写操作和显式要求审批的操作都需要审批。
+1. 调用写工具生成计划（有效期 10 分钟）。写操作默认需要审批。设置 `approval.defaultRequireApproval: false` 可关闭默认审批。工具的 `approval: true`、P0 资产及其他策略要求的审批仍然生效。
 2. 具有 `approver` 角色的本地或 OIDC 用户查看并批准或拒绝。请求人不能审批自己的计划；策略要求会签时需要多名不同审批人；持 `break-glass` 角色可凭理由紧急放行（一人即可，替代会签人数），所有通知渠道收到复核提醒。
 3. 手动模式下，用户确认批准后，Agent 直接调用 `gateway.execute_plan`。网关重新校验参数、策略、审批和 `plan_hash`，随后写审计意图、通过 CAS 领取并执行。已提交的计划返回原结果，状态不明的计划进入 `unknown`，交由现有对账流程处理。
 
@@ -155,9 +158,9 @@ paramLocks:
 
 窗口只能为自己申请，主体就是认证后的申请人。入口有两个：控制台 JIT 页（任何 SSO 登录的 OIDC 用户，不需要 `approver` 角色，对应 `GET /access/options`、`POST /access`），以及 MCP 元工具 `gateway.access_options` / `gateway.request_access`（HTTP 模式下有写工具时出现，Token、证书、OIDC 身份的 Agent 都能为自己申请）。审批人不能再替别人开窗口。
 
-可选值全部从现有配置推出，不新增配置项，服务端对每个请求重新校验：环境取 `environment`、路由目标和资产库中的环境，再与主体的可用环境取交集；upstream 取主体可见的写工具所在的 upstream；资源作用域只在主体可见的写工具声明了非 `upstream` `scope` 时出现在选项的 `scopes` 字段下（否则窗口只按 upstream 划定范围，带作用域的申请被拒绝），主体受限时只能从账户或 `oidc.groups.*.scopes` 允许的值中选，不受限（为空或含 `"*"`）时可填合法名称（`namespace` 校验 RFC 1123），`paramLocks` 固定的值作为候选；时长 60 秒到 `approval.jitMaxSeconds`（默认 4 小时）。至少要选一个作用域或 upstream。
+可选值全部从现有配置推出，不新增配置项，服务端对每个请求重新校验：upstream 取主体可见的写工具所在的 upstream；资源作用域只在主体可见的写工具声明了非 `upstream` `scope` 时出现在选项的 `scopes` 字段下（否则窗口只按 upstream 划定范围，带作用域的申请被拒绝），主体受限时只能从账户或 `oidc.groups.*.scopes` 允许的值中选，不受限（为空或含 `"*"`）时可填合法名称（`namespace` 校验 RFC 1123），`paramLocks` 固定的值作为候选；时长 60 秒到 `approval.jitMaxSeconds`（默认 4 小时）。至少要选一个作用域或 upstream。
 
-另一名持 `approver` 角色的审批人批准（TOTP 规则同上），申请人自己不能批准，待批准申请 10 分钟失效；申请人可随时撤回自己的窗口（`POST /access/{id}/revoke`），审批人可吊销任何窗口。窗口内命中范围的写调用跳过逐条审批，但强制 `recordForensics`（未配置或写入失败即拒绝），审计带 `jit_grant`。窗口不放行策略拒绝，也不绕过两人以上会签。吊销或到期后立即恢复逐条审批，窗口内创建但未执行的计划需重新审批。
+另一名持 `approver` 角色且审批范围覆盖窗口的审批人批准（TOTP 规则同上），申请人自己不能批准，待批准申请 10 分钟失效；申请人可随时撤回自己的窗口（`POST /access/{id}/revoke`），审批人可吊销其审批范围内的窗口。窗口内命中范围的写调用跳过逐条审批，但强制 `recordForensics`（未配置或写入失败即拒绝），审计带 `jit_grant`。窗口不放行策略拒绝，也不绕过两人以上会签。吊销或到期后立即恢复逐条审批，窗口内创建但未执行的计划需重新审批。
 
 ### 通知
 
@@ -253,7 +256,7 @@ egress:
 
 ## 共享 Agent 审批
 
-在控制台「账户管理」中创建 `kind: service` 的服务账户，例如 `multica-agent`，明确授权环境和工具角色。服务账户只可调用与其角色显式匹配的导出工具。对于 Kubernetes 命名空间隔离，导出规则还需配置 `scope: namespace`。
+在控制台「账户管理」中创建 `kind: service` 的服务账户，例如 `multica-agent`，明确授权上游工具角色及资源作用域。服务账户只可调用与其角色显式匹配的导出工具。对于 Kubernetes 命名空间隔离，导出规则还需配置 `scope: namespace`。
 
 管理员在服务账户行点击「签发令牌」，把一次性展示的令牌配置到 Multica 的 MCP HTTP 请求头。服务账户不能登录控制台、管理网关、审批或使用 JIT，写调用始终生成审批计划。配置控制台 URL 后，MCP 计划结果会返回 `review_url`：
 
@@ -261,7 +264,7 @@ egress:
 consoleUrl: https://airlock.example
 ```
 
-审批人登录 Airlock 后打开链接，按计划的环境、角色及会签要求输入自己的 TOTP。获批的服务账户计划自动执行，网关定期拾取仍处于已批准状态的计划。Agent 用 `gateway.plan_status` 查看结果。普通用户继续遵循原有 `autoExecute` 和 `alwaysReviewSubjects` 设置。
+审批人登录 Airlock 后打开链接，按计划的资源作用域、角色及会签要求输入自己的 TOTP。获批的服务账户计划自动执行，网关定期拾取仍处于已批准状态的计划。Agent 用 `gateway.plan_status` 查看结果。普通用户继续遵循原有 `autoExecute` 和 `alwaysReviewSubjects` 设置。
 
 ## 管理控制台（`serve --ui`）
 
@@ -272,7 +275,7 @@ consoleUrl: https://airlock.example
 导航按账户角色显示：审批中心需要 `approver` 或 `break-glass`，工具审核与 JIT 审批需要 `approver`，运行观测、审计和配置概览对 `admin` 和 `auditor` 开放（`auditor` 只读），YAML 生成和用户管理需要 `admin`；JIT 申请和个人中心对所有人开放。会话失效时只重新检查一次，不会循环弹窗；会话确认前显示启动页，不会闪出未登录内容。
 
 - **审批中心**：计划统计、按状态筛选与搜索，详情抽屉含影响、会签进度、Dry Run 差异、时间线和 6 位 TOTP 表单；持有 `break-glass` 的审批人可以填理由加 TOTP 紧急放行；执行结果未知的计划可由审批人对账（`succeeded` / `failed` 加 `executionId`）。提交期间按钮锁定，防止重复提交。`?plan=<id>` 深链直接打开计划。
-- **JIT 窗口**：为自己申请（环境、upstream、命名空间只能从可选项中选，时长选项按 `approval.jitMaxSeconds` 生成）、查看与撤回自己的窗口；审批人看到申请理由、时长和到期时间后批准或吊销。
+- **JIT 窗口**：为自己申请（按可用的 upstream 和资源作用域划定范围，时长选项按 `approval.jitMaxSeconds` 生成）、查看与撤回自己的窗口；审批人看到申请理由、时长和到期时间后批准或吊销。
 - **运行观测**：「同步配置」按钮调用 `POST /admin/sync`，返回 `202 Accepted` 后由副本后台处理。自动化可用 `?wait=true` 等待接收请求的副本，成功返回配置版本，失败返回 `422`。运行观测显示已同步副本数、每个副本的状态及同步错误。状态流同时推送上游健康、熔断、漂移暂停和脱敏 stderr。stderr 按 `seq` 追加，跳过的行显示为缺口，最多保留 500 行。
 - **审计检索**：`GET /admin/audit?traceId=&tool=&subject=&outcome=&planId=&limit=`，返回最新的匹配事件（默认 100 条、最多 500 条）。审计事件同时写入存储库的 `airlock_audit` 表并从中检索，多副本共用 PostgreSQL 时任一副本都能查到全部事件；保留 `audit.retentionDays` 天（默认 90），每小时清理一次（`memory` 模式下随进程清空）。
 - **上游配置与运行治理**：管理员可以安装和维护动态上游，并调整出站脱敏、限流、通知、自定义策略和协议扩展。审计员可查看配置和治理数据。静态上游与插件通过配置文件维护。
@@ -302,7 +305,7 @@ Upstream 插件、Pack 和进程外 gRPC Hook 的安装、签名与 CLI 见 [plu
 
 ## 初始化与 IAM 变更签名
 
-- **`airlock init`**：`--profile standalone|ha`、`--upstream name=url`（可重复）、`--dir`、`--environment`、`--offline`、`--force`。它会写出以下文件，生成后按 `.env.example` 填写并加载环境变量，再用 `airlock check -c <dir>/airlock.yaml` 校验：
+- **`airlock init`**：`--profile standalone|ha`、`--upstream name=url`（可重复）、`--dir`、`--offline`、`--force`。它会写出以下文件，生成后按 `.env.example` 填写并加载环境变量，再用 `airlock check -c <dir>/airlock.yaml` 校验：
   - `airlock.yaml`、`upstreams.yaml`、`exports.yaml`、`.env.example`（列出要填写的变量）。
   - 每个上游一条只读规则：能连上时列出声明为只读的工具名，连不上时写一个占位名，修改之前不会暴露任何工具。
   - 写规则只以注释示例给出。
@@ -323,8 +326,38 @@ Upstream 插件、Pack 和进程外 gRPC Hook 的安装、签名与 CLI 见 [plu
 - `policy`：`airlock policy test [dir...]`（或 `make policy-test`）运行内置和自定义 Rego 测试，`shadow`（`--candidate`、`--input`）对比候选策略，Bundle 签名与发布见 `airlock policy build --help`、`airlock policy serve --help` 与 `mldsa-keygen`。
 - `audit`：`audit query` 按 `--trace`、`--tool`、`--subject`、`--outcome`、`--plan`、`--since` / `--until` 筛选，普通和 Hash 链格式都能读（只读不校验链）；校验用 `audit verify`，取证密钥生成与离线解密用 `audit keygen` 与 `audit decrypt <forensics.jsonl> [trace-id] --private-key`。
 - `account`（`setup-token` / `reset-password` / `reset-totp`）与 `iam`（`sign` / `keygen`）：见[TOTP](#totp)与[初始化与 IAM 变更签名](#初始化与-iam-变更签名)。
-- **配置同步**：`kill -HUP`、配置文件变化（每 10 秒检查一次）或 `POST /admin/sync` 均触发后台同步。可热加载：工具/资源/提示词与 `rules`、下游 `upstreams`、策略内容、工具审核结果、资产清单（`assetsFile`）、出站脱敏配置（`egress`）、粗粒度 `limits` 与 `agent.calls.composites`。新运行时和策略准备完成后，网关原子切换快照。失败时保留旧快照，并按 2、5、15、30 秒的间隔重试。已有运行器工作负载如在同步中被替换，会尝试恢复旧工作负载。旧连接在成功切换后按宽限期关闭。
-- **需要重启的设置**：`listen`、`adminListen`、`trustedProxies`、`stdio`、`environment`、`logFile`、`tls`、`console`、`oidc`、`authorizationServer`、`secrets`、`storage`、`audit`、`approval`、`policy`（来源与密钥）、`plugins`、`telemetry`、`metrics` 及 `agent` 中除 `calls.composites` 以外的设置。修改它们的重载会被拒绝并在错误中列出字段名。
+### 配置同步与重启
+
+SIGHUP、配置文件变化、数据库治理变更、`POST /admin/sync` 和已验签的远程策略 Bundle 都进入同一后台协调器。网关先校验配置来源、编译策略并构建运行时，再原子切换。失败时继续使用上一代，并按 2、5、15、30 秒的间隔重试。旧连接在成功切换后经过宽限期关闭。网关监听配置所在目录的文件系统事件，收到事件后读取配置文件并校验内容 SHA-256。内容变化会触发整份配置的校验和重建。仅修改时间戳不会触发同步，Kubernetes ConfigMap 的符号链接切换会触发内容检查。
+
+字段级规则见[配置字段登记表](../internal/controlplane/testdata/config_fields.golden)。`reload:"hot"` 标记可热重载字段，其他字段默认需要重启。`source:"db"` 授权数据库 overlay，其余字段只能从文件设置。子字段继承父字段的重载和来源规则，`*` 表示 map 键或列表元素。开发者新增或调整字段时应明确 `reload`、`source` 与 `audit`，并运行 `go test ./internal/controlplane -run TestConfigFieldsGolden -update` 更新登记表，随代码评审。
+
+| 类别 | 字段 |
+|---|---|
+| 文件和数据库可热重载 | `roles`、`upstreams`、`tools`、`resources`、`prompts`、`rules`、`limits`、`egress`、`agent.calls.composites`、`a2a.agents`、`llm.routes` |
+| 仅文件可热重载 | `upstreamsFile`、`exportsFile`、`assetsFile`、`a2a` 和 `llm` 的静态启停及其余设置 |
+| 仅文件可热重载，并记录安全事件 | `policy.guardrails`、`approval.defaultRequireApproval` |
+| 需要重启 | 监听、认证、存储、审计、插件、指标、`agent` 下其余设置，以及策略信任锚和 Lark 凭据等字段 |
+
+策略目录内容和已验签 Bundle 内容可热重载；目录位置、Bundle URL 和验签公钥需要重启。护栏或默认审批的有效开关改变时会轮换策略版本。已批准但未执行的旧计划需要按新策略重新生成和审批。收紧可以通过热重载快速生效；放宽也应通过 GitOps PR 评审及统一发布，减少副本持有不同安全设置的时间。
+
+使用内置发布端时，启动 `airlock policy serve` 时设置 `--notify-url`（或 `AIRLOCK_BUNDLE_NOTIFY_URL`），并通过 `AIRLOCK_ADMIN_TOKEN` 提供网关管理令牌。此后发布端监听策略目录，签名后的 Bundle 及分离签名可下载时自动调用 `POST /admin/sync`。Helm 可设置 `controlPlane.notify.url` 和 `controlPlane.notify.existingSecret`。使用自定义 CA 时，命令行可设置 `--notify-ca-file`。共享存储部署通过同步代号通知其他副本。网关启动时拉取初始 Bundle，之后在发布通知、手动管理同步或 SIGHUP 时拉取。升级时从配置中移除 `policy.pollSeconds`。
+
+在 CI 中使用 `airlock config check -c airlock.yaml --against baseline.yaml --output json`。基线使用主分支对应配置，且相对文件在两份配置各自的目录解析。退出码 `0` 表示通过，`1` 表示校验失败，`2` 表示有需要重启的字段，应走滚动发布。预检加载本地配置与辅助文件并编译本地策略。集群中的数据库记录、远程策略和上游连通性由运行时或 `airlock check` 校验。Helm Deployment 的 `checksum/config` 注解会在 Helm 配置变更时触发滚动重启，信任锚变更可以随版本灰度与回滚。
+
+通过 `--against-gateway https://管理监听地址` 可读取当前副本生效配置作基线。使用 `AIRLOCK_ADMIN_TOKEN`，自签 CA 可配 `--ca-file`。接口仅挂载到独立 `adminListen`，读取需要管理员权限并写入 `config_effective_read` 审计。响应标记数据库覆盖的字段，并在服务端遮蔽凭据；双方都配置的凭据引用在 CLI 结果中列为 `unverifiedSecrets`，可通过两份原始配置文件比较其引用。
+
+每次重载记录 `config.generation_applied` 或 `config.generation_rejected`，包含触发来源、代号、来源修订号、文件哈希和脱敏字段差异。护栏及默认审批开关变更额外写入 `config.security_changed`，发出 WARN 和告警。`/admin/status` 展示生效安全开关，运行观测列出各副本代号和收敛情况。
+
+| Prometheus 指标 | 含义 |
+|---|---|
+| `airlock_config_reload_last_successful` | 最近一次尝试成功为 1，失败或拒绝为 0 |
+| `airlock_config_reload_last_success_timestamp` | 最近成功生效的 Unix 秒 |
+| `airlock_config_reload_total` | 按结果和触发来源计数 |
+| `airlock_config_generation_info` | 当前代号与策略版本，值为 1 |
+| `airlock_config_security_changes_total` | 按登记表中的安全字段计数 |
+
+配置 `metrics.enabled` 和 `metrics.prometheusRule.enabled` 可启用 [Helm 告警规则](../charts/templates/prometheusrule.yaml)。默认告警条件为重载持续失败 5 分钟、同一部署持有多个代号 10 分钟，以及安全字段变更。
 
 ## 部署
 

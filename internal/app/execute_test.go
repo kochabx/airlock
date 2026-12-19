@@ -39,7 +39,7 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	cfg.Upstreams["k8s"] = controlplane.Upstream{Transport: "stdio", Container: &controlplane.Container{Image: "mock/k8s:latest", Args: []string{"-test.run=^TestMCPChild$"}}}
 	cfg.Tools = append(cfg.Tools, controlplane.Tool{
-		Name: "k8s.scale", Description: "Scale a deployment.", Upstream: "k8s", Tool: "scale_deployment", Access: "write", Impact: "Changes replica count.", Approval: false,
+		Name: "k8s.scale", Description: "Scale a deployment.", Upstream: "k8s", Tool: "scale_deployment", Access: "write", Impact: "Changes replica count.", Scope: "namespace",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"namespace": map[string]any{"type": "string"}}, "additionalProperties": false},
 	})
 	cfg.Approval.AutoExecute = !service
@@ -63,7 +63,7 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 	var code string
 	if service {
 		u, err := gw.Accounts.CreateService(t.Context(), "multica", accounts.Profile{
-			Roles: []string{"deployer"}, Environments: []string{cfg.Environment},
+			Roles: []string{"deployer"},
 		}, false)
 		if err != nil {
 			t.Fatal(err)
@@ -78,7 +78,7 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 			t.Fatal(err)
 		}
 		reviewer.SystemRoles = []string{iam.RoleApprover}
-		reviewer.AllowedEnvs = []string{cfg.Environment}
+
 		key := []byte("12345678901234567890")
 		if _, _, err := gw.Accounts.Create(t.Context(), reviewer.Subject, accounts.Profile{SystemRoles: reviewer.SystemRoles}); err != nil {
 			t.Fatal(err)
@@ -104,7 +104,7 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 		t.Fatalf("review link = %v, want %s", got, want)
 	}
 	if _, err := gw.GrantDesk().RequestGrant(t.Context(), broker.GrantRequest{
-		Environment: cfg.Environment, Upstreams: []string{"k8s"}, TTLSeconds: 600, Reason: "test",
+		Upstreams: []string{"k8s"}, TTLSeconds: 600, Reason: "test",
 	}, requester); err == nil {
 		t.Fatal("shared subject was allowed to request JIT")
 	}
@@ -123,11 +123,12 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 		t.Fatalf("status before approval: %v", s)
 	}
 	if service {
-		wrongEnv := reviewer
-		wrongEnv.AllowedEnvs = []string{"wrong-environment"}
-		if _, err := gw.Desk().View(t.Context(), id, wrongEnv); err == nil {
-			t.Fatal("reviewer outside the plan environment could view it")
+		outside := reviewer
+		outside.AllowedScopes = map[string][]string{"namespace": {"payments"}}
+		if _, err := gw.Desk().View(t.Context(), id, outside); err == nil {
+			t.Fatal("reviewer outside the plan scope could view it")
 		}
+		reviewer.AllowedScopes = map[string][]string{"namespace": {"orders"}}
 		if err := gw.Desk().Approve(t.Context(), id, reviewer, ""); err == nil {
 			t.Fatal("service plan approved without a TOTP")
 		}

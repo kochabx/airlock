@@ -170,7 +170,7 @@ func (s *Store) ListAssets(ctx context.Context) ([]controlplane.AssetRecord, err
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT name, environment, owner_team, criticality, labels_json, version, updated_by, updated_unix
+		SELECT name, owner_team, criticality, labels_json, version, updated_by, updated_unix
 		FROM airlock_assets ORDER BY name`)
 	if err != nil {
 		return nil, err
@@ -183,7 +183,7 @@ func (s *Store) ListAssets(ctx context.Context) ([]controlplane.AssetRecord, err
 			labelsJSON string
 			ts         int64
 		)
-		if err := rows.Scan(&r.Name, &r.Environment, &r.OwnerTeam, &r.Criticality, &labelsJSON, &r.Version, &r.UpdatedBy, &ts); err != nil {
+		if err := rows.Scan(&r.Name, &r.OwnerTeam, &r.Criticality, &labelsJSON, &r.Version, &r.UpdatedBy, &ts); err != nil {
 			return nil, err
 		}
 		if labelsJSON != "" && labelsJSON != "{}" {
@@ -207,13 +207,13 @@ func (s *Store) PutAsset(ctx context.Context, r controlplane.AssetRecord, actor 
 	}
 	_, err := s.mutate(ctx, Assets, r.Name, expected, false, func(ctx context.Context, tx *sql.Tx, next int64) error {
 		_, err := tx.ExecContext(ctx, s.db.Rebind(`
-			INSERT INTO airlock_assets (name, environment, owner_team, criticality, labels_json, version, updated_by, updated_unix)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-			ON CONFLICT (name) DO UPDATE SET
-				environment = excluded.environment, owner_team = excluded.owner_team,
+			INSERT INTO airlock_assets (name, owner_team, criticality, labels_json, version, updated_by, updated_unix)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)
+ ON CONFLICT (name) DO UPDATE SET
+ owner_team = excluded.owner_team,
 				criticality = excluded.criticality, labels_json = excluded.labels_json,
 				version = excluded.version, updated_by = excluded.updated_by, updated_unix = excluded.updated_unix`),
-			r.Name, r.Environment, r.OwnerTeam, r.Criticality, labels, next, actor, sqldb.UnixNano(s.now()))
+			r.Name, r.OwnerTeam, r.Criticality, labels, next, actor, sqldb.UnixNano(s.now()))
 		return err
 	})
 	return err

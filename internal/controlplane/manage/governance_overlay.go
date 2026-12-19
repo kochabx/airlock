@@ -59,17 +59,6 @@ func (o *GovernanceOverlay) Apply(ctx context.Context, cfg controlplane.Config, 
 	} else if !errors.Is(err, brokercp.ErrGovernanceNotFound) {
 		return cfg, "", fmt.Errorf("read egress setting: %w", err)
 	}
-	if s, err := o.Store.GetSetting(ctx, brokercp.SettingEnvironment); err == nil {
-		var env string
-		if err := json.Unmarshal(s.Value, &env); err != nil {
-			return cfg, "", fmt.Errorf("decode environment setting: %w", err)
-		}
-		if env != "" {
-			out.Environment = env
-		}
-	} else if !errors.Is(err, brokercp.ErrGovernanceNotFound) {
-		return cfg, "", fmt.Errorf("read environment setting: %w", err)
-	}
 	if s, err := o.Store.GetSetting(ctx, brokercp.SettingLimits); err == nil {
 		var lim controlplane.Limits
 		if err := json.Unmarshal(s.Value, &lim); err != nil {

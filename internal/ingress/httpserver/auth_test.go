@@ -70,26 +70,26 @@ func TestClaimPath(t *testing.T) {
 
 func TestApplyGroups(t *testing.T) {
 	grants := map[string]GroupGrant{
-		"team-a":   {Roles: []string{"dev"}, Environments: []string{"staging"}, Scopes: map[string][]string{"namespace": {"team-a"}}},
-		"team-b":   {Roles: []string{"dev", "observer"}, Environments: []string{"staging", "prod"}, Scopes: map[string][]string{"namespace": {"team-b"}}},
+		"team-a":   {Roles: []string{"dev"}, Scopes: map[string][]string{"namespace": {"team-a"}}},
+		"team-b":   {Roles: []string{"dev", "observer"}, Scopes: map[string][]string{"namespace": {"team-b"}}},
 		"platform": {Roles: []string{"sre"}, Scopes: map[string][]string{"namespace": {"*"}}},
 		"observer": {Roles: []string{"observer"}},
 	}
 	for name, c := range map[string]struct {
-		groups     []string
-		roles      []string
-		envs, nses []string
-		matched    bool
+		groups  []string
+		roles   []string
+		nses    []string
+		matched bool
 	}{
-		"single":   {[]string{"team-a"}, []string{"dev"}, []string{"staging"}, []string{"team-a"}, true},
-		"union":    {[]string{"team-a", "team-b"}, []string{"dev", "observer"}, []string{"staging", "prod"}, []string{"team-a", "team-b"}, true},
-		"merged":   {[]string{"observer", "team-b", "team-a"}, []string{"observer", "dev"}, []string{"staging", "prod"}, []string{"team-b", "team-a"}, true},
-		"wildcard": {[]string{"team-a", "platform"}, []string{"dev", "sre"}, []string{"staging"}, []string{"*"}, true},
-		"unknown":  {[]string{"elsewhere"}, nil, nil, nil, false},
+		"single":   {[]string{"team-a"}, []string{"dev"}, []string{"team-a"}, true},
+		"union":    {[]string{"team-a", "team-b"}, []string{"dev", "observer"}, []string{"team-a", "team-b"}, true},
+		"merged":   {[]string{"observer", "team-b", "team-a"}, []string{"observer", "dev"}, []string{"team-b", "team-a"}, true},
+		"wildcard": {[]string{"team-a", "platform"}, []string{"dev", "sre"}, []string{"*"}, true},
+		"unknown":  {[]string{"elsewhere"}, nil, nil, false},
 	} {
 		var p broker.Principal
 		matched := applyGroups(&p, c.groups, grants)
-		if matched != c.matched || !slices.Equal(p.Roles, c.roles) || !slices.Equal(p.AllowedEnvs, c.envs) || !slices.Equal(p.AllowedScopes["namespace"], c.nses) {
+		if matched != c.matched || !slices.Equal(p.Roles, c.roles) || !slices.Equal(p.AllowedScopes["namespace"], c.nses) {
 			t.Errorf("%s: %+v matched=%v", name, p, matched)
 		}
 	}

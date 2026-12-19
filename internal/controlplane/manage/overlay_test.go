@@ -3,6 +3,7 @@ package manage
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 
@@ -37,6 +38,7 @@ func TestOverlayPipelineApplyAndRevisions(t *testing.T) {
 			stubProvider{name: "upstreams", rev: "3", order: &order},
 			stubProvider{name: "governance", rev: "7", order: &order},
 			stubProvider{name: "roles", rev: "2", order: &order},
+			stubProvider{name: "future", rev: "9", order: &order},
 		},
 	}
 
@@ -44,10 +46,10 @@ func TestOverlayPipelineApplyAndRevisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(order, []string{"upstreams", "governance", "roles"}) {
+	if !slices.Equal(order, []string{"upstreams", "governance", "roles", "future"}) {
 		t.Fatalf("order=%v", order)
 	}
-	if rev.Upstreams != "3" || rev.Governance != "7" || rev.Roles != "2" {
+	if rev["upstreams"] != "3" || rev["governance"] != "7" || rev["roles"] != "2" || rev["future"] != "9" {
 		t.Fatalf("rev=%+v", rev)
 	}
 
@@ -55,7 +57,7 @@ func TestOverlayPipelineApplyAndRevisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if desired != rev {
+	if !maps.Equal(desired, rev) {
 		t.Fatalf("desired=%+v, want %+v", desired, rev)
 	}
 }

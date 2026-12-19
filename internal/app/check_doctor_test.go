@@ -11,11 +11,10 @@ func TestCheckManagementPlaneWarning(t *testing.T) {
 		cfg  controlplane.Config
 		warn bool
 	}{
-		"stdio":                  {controlplane.Config{Environment: "production"}, false},
-		"production shared port": {controlplane.Config{Environment: "production", Listen: "127.0.0.1:8080"}, true},
-		"exposed staging":        {controlplane.Config{Environment: "staging", Listen: "0.0.0.0:8080"}, true},
-		"loopback dev":           {controlplane.Config{Environment: "staging", Listen: "127.0.0.1:8080"}, false},
-		"split":                  {controlplane.Config{Environment: "production", Listen: "0.0.0.0:8443", AdminListen: "0.0.0.0:9443"}, false},
+		"stdio":               {controlplane.Config{}, false},
+		"exposed shared port": {controlplane.Config{Listen: "0.0.0.0:8080"}, true},
+		"loopback":            {controlplane.Config{Listen: "127.0.0.1:8080"}, false},
+		"split":               {controlplane.Config{Listen: "0.0.0.0:8443", AdminListen: "0.0.0.0:9443"}, false},
 	} {
 		d := &checker{cfg: c.cfg}
 		d.managementPlane()

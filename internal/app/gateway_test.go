@@ -179,9 +179,9 @@ func TestNonAWXWritePlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// This test exercises execution without production approval; shipped
-	// examples now default to production, which requires an independent reviewer.
-	cfg.Environment = "staging"
+	// Exercise execution when the operator has disabled default write approval.
+	cfg.Approval.DefaultRequireApproval = new(false)
+
 	t.Setenv("AIRLOCK_TEST_CHILD_MARKER", filepath.Join(t.TempDir(), "closed"))
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	cfg.Upstreams["k8s"] = controlplane.Upstream{Transport: "stdio", Container: &controlplane.Container{Image: "mock/k8s:latest", Args: []string{"-test.run=^TestMCPChild$"}}}

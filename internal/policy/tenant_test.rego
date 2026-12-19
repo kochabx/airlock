@@ -22,25 +22,15 @@ test_tool_not_allowed_reason if {
 	"tool_not_allowed" in decision.reasons with input as {"subject": "observer", "agent": "agent", "access": "read", "tool": "k8s.delete_pod"} with data.airlock.allowedTools as ["k8s.list_pods"]
 }
 
-test_production_approval if {
-	decision.decision == "require_approval" with input as {"subject": "runner", "agent": "agent", "access": "write", "tool": "awx.deploy", "impact": "deploy", "env": "production"} with data.airlock.allowedTools as ["awx.deploy"]
-}
-
 test_write_requires_impact if {
-	decision.decision == "deny" with input as {"subject": "runner", "agent": "agent", "access": "write", "tool": "awx.deploy", "env": "staging"} with data.airlock.allowedTools as ["awx.deploy"]
-	"missing_impact" in decision.reasons with input as {"subject": "runner", "agent": "agent", "access": "write", "tool": "awx.deploy", "env": "staging"} with data.airlock.allowedTools as ["awx.deploy"]
-}
-
-test_environment_restriction if {
-	"env_not_allowed" in decision.reasons with input as {"subject": "observer", "agent": "agent", "access": "read", "tool": "k8s.list_pods", "scope": "upstream", "env": "prod", "allowedEnvs": ["staging"]} with data.airlock.allowedTools as ["k8s.list_pods"]
-	decision.decision == "allow" with input as {"subject": "observer", "agent": "agent", "access": "read", "tool": "k8s.list_pods", "scope": "upstream", "env": "prod", "allowedEnvs": ["*"]} with data.airlock.allowedTools as ["k8s.list_pods"]
+	decision.decision == "deny" with input as {"subject": "runner", "agent": "agent", "access": "write", "tool": "awx.deploy"} with data.airlock.allowedTools as ["awx.deploy"]
+	"missing_impact" in decision.reasons with input as {"subject": "runner", "agent": "agent", "access": "write", "tool": "awx.deploy"} with data.airlock.allowedTools as ["awx.deploy"]
 }
 
 ns_call(allowed, extra) := object.union({
 	"subject": "observer",
 	"agent": "agent",
 	"tool": "k8s.list_pods",
-	"env": "dev",
 	"access": "read",
 	"scope": "namespace",
 	"allowedScopes": {"namespace": allowed},
@@ -88,7 +78,6 @@ test_generic_scope_isolation if {
 		"subject": "observer",
 		"agent": "agent",
 		"tool": "db.query",
-		"env": "dev",
 		"access": "read",
 		"scope": "database",
 		"scopeArg": "dbname",
@@ -99,4 +88,13 @@ test_generic_scope_isolation if {
 	"scope_not_allowed" in decision.reasons with input as object.union(db_call, {"args": {"dbname": ["analytics", "billing"]}}) with data.airlock.allowedTools as ["db.query"]
 	decision.decision == "allow" with input as object.union(db_call, {"args": {"dbname": ["analytics"]}}) with data.airlock.allowedTools as ["db.query"]
 	"scope_not_allowed" in decision.reasons with input as db_call with data.airlock.allowedTools as ["db.query"]
+}
+
+write_input := {"subject": "runner", "agent": "agent", "access": "write", "tool": "awx.deploy", "impact": "deploy"}
+
+test_default_write_approval if {
+	decision.decision == "require_approval" with input as write_input with data.airlock.allowedTools as ["awx.deploy"]
+	decision.decision == "require_approval" with input as write_input with data.airlock.allowedTools as ["awx.deploy"] with data.airlock.defaultRequireApproval as true
+	decision.decision == "allow" with input as write_input with data.airlock.allowedTools as ["awx.deploy"] with data.airlock.defaultRequireApproval as false
+	decision.decision == "require_approval" with input as object.union(write_input, {"approval": true}) with data.airlock.allowedTools as ["awx.deploy"] with data.airlock.defaultRequireApproval as false
 }

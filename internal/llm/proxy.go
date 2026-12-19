@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"encoding/json/v2"
 	"log/slog"
 	"net/http"
 
@@ -76,7 +75,7 @@ func (p *Proxy) handleModels(w http.ResponseWriter, principal broker.Principal) 
 			"owned_by": "airlock",
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
+	protocol.WriteJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
 }
 
 func isCompletionPath(path string) bool {
@@ -103,14 +102,8 @@ func (p *Proxy) Close() {
 	}
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.MarshalWrite(w, v)
-}
-
 func writeErr(w http.ResponseWriter, status int, code, message string) {
-	writeJSON(w, status, map[string]any{
+	protocol.WriteJSON(w, status, map[string]any{
 		"error": map[string]any{
 			"code":    code,
 			"message": message,

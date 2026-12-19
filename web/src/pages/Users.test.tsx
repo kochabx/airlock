@@ -70,7 +70,7 @@ describe("Users", () => {
 				return Promise.resolve(
 					jsonResponse({
 						roles: ["readonly"],
-						environments: ["prod"],
+
 						scopes: { namespace: ["default"] },
 						roleScopes: { readonly: ["namespace"] },
 						systemRoles: ["approver", "admin"],

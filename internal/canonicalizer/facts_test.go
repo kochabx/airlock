@@ -20,7 +20,7 @@ func TestToMapMatchesJSONRoundTrip(t *testing.T) {
 	redis, _ := Redis([]any{"GET", "k"})
 	cases := []any{
 		shell, sql, manifest, query, logs, redis, ShellFacts{}, SQLFacts{}, ManifestFacts{}, QueryFacts{}, RedisFacts{},
-		Asset{ID: "web", Environment: "prod"},
+		Asset{ID: "web"},
 		Asset{ID: "web", Labels: map[string]string{"team": "sre"}},
 		Command{Program: "ls", WrappedBy: "sudo"},
 	}

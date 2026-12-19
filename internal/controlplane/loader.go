@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -44,6 +45,15 @@ func Decode(raw []byte, target any) error {
 	if doc == nil {
 		return nil
 	}
+	if _, ok := target.(*Config); ok {
+		block, _ := doc["policy"].(map[string]any)
+		guardrails, _ := block["guardrails"].(map[string]any)
+		for id, value := range guardrails {
+			if _, ok := value.(bool); !ok {
+				return fmt.Errorf("policy.guardrails.%s must be a boolean", id)
+			}
+		}
+	}
 	encoded, err := json.Marshal(doc)
 	if err != nil {
 		return err
@@ -53,7 +63,11 @@ func Decode(raw []byte, target any) error {
 
 // DecodeFile reads a file through an os.Root on its directory and decodes it.
 func DecodeFile(path string, target any) error {
-	raw, err := readRooted(path)
+	return DecodeFileContext(context.Background(), path, target)
+}
+
+func DecodeFileContext(ctx context.Context, path string, target any) error {
+	raw, err := ReadFile(ctx, path)
 	if err != nil {
 		return err
 	}

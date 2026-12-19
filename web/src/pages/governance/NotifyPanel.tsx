@@ -31,24 +31,26 @@ const notifyEventOptions = [
 	{ value: "unknown", label: "状态未知" },
 ];
 
+const defaultNotifyEvents = ["approval_requested", "break_glass"] as const;
+
 const notifyExample = JSON.stringify(
 	[
 		{
 			type: "lark",
 			urlEnv: "LARK_WEBHOOK_URL",
 			secretEnv: "LARK_WEBHOOK_SECRET",
-			events: ["approval_requested", "break_glass"],
+			events: [...defaultNotifyEvents],
 		},
 		{
 			type: "slack",
 			urlEnv: "SLACK_WEBHOOK_URL",
-			events: ["approval_requested", "break_glass"],
+			events: [...defaultNotifyEvents],
 		},
 		{
 			type: "telegram",
 			secretEnv: "TG_BOT_TOKEN",
 			chatId: "-1001234567890",
-			events: ["approval_requested", "break_glass"],
+			events: [...defaultNotifyEvents],
 		},
 	],
 	null,
@@ -196,7 +198,7 @@ export function NotifyPanel({
 				type: "lark",
 				url: "",
 				secret: "",
-				events: ["approval_requested", "break_glass"],
+				events: [...defaultNotifyEvents],
 			},
 		]);
 

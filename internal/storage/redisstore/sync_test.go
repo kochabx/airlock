@@ -1,6 +1,7 @@
 package redisstore
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -30,7 +31,7 @@ func TestRedisSyncStatus(t *testing.T) {
 
 	status := controlplane.ReplicaSyncStatus{
 		ReplicaID: "first", State: controlplane.SyncRunning, AppliedEpoch: 1,
-		AppliedRevisions: controlplane.RevisionVector{Governance: "3"},
+		AppliedRevisions: controlplane.RevisionVector{"governance": "3"},
 	}
 	if err := store.Report(ctx, status, 45*time.Second); err != nil {
 		t.Fatal(err)
@@ -44,7 +45,7 @@ func TestRedisSyncStatus(t *testing.T) {
 	}
 	server.FastForward(31 * time.Second)
 	got, err := store.List(ctx)
-	if err != nil || len(got) != 1 || got[0] != status {
+	if err != nil || len(got) != 1 || !reflect.DeepEqual(got[0], status) {
 		t.Fatalf("active replicas: %+v, %v", got, err)
 	}
 	if n, err := client.SCard(ctx, Prefix+"sync:replicas").Result(); n != 1 || err != nil {

@@ -13,10 +13,10 @@ import (
 	"github.com/kochabx/airlock/internal/broker/iam"
 )
 
-func jitCall(subject, env, namespace string) *broker.Call {
+func jitCall(subject, namespace string) *broker.Call {
 	return &broker.Call{
-		Principal: broker.Principal{Subject: subject, Environment: env},
-		Binding:   broker.BindingMeta{Name: "k8s.scale", Access: broker.AccessWrite, Connector: "k8s-prod"},
+		Principal: broker.Principal{Subject: subject},
+		Binding:   broker.BindingMeta{Name: "k8s.scale", Access: broker.AccessWrite, Scope: "namespace", Connector: "k8s-prod"},
 		Facts:     map[string]any{"k8s": map[string]any{"namespace": namespace}},
 		Decision:  broker.Decision{Kind: broker.DecisionRequireApproval, Obligations: broker.Obligations{ApproverRoles: []string{"sre"}}},
 	}
@@ -47,12 +47,12 @@ func TestJITWindowLifecycle(t *testing.T) {
 			alice := broker.Principal{Subject: "alice", Roles: []string{"sre"}}
 			bob := broker.Principal{Subject: "bob", Roles: []string{"sre"}, SystemRoles: []string{iam.RoleApprover}}
 			bot := broker.Principal{Subject: "sre-bot"}
-			request := broker.GrantRequest{Environment: "production", Scopes: map[string][]string{"namespace": {"orders"}}, TTLSeconds: 3600, Reason: "INC-42"}
+			request := broker.GrantRequest{Scopes: map[string][]string{"namespace": {"orders"}}, TTLSeconds: 3600, Reason: "INC-42"}
 
 			for name, bad := range map[string]broker.GrantRequest{
-				"no scope":  {Environment: "production", TTLSeconds: 3600, Reason: "x"},
-				"no reason": {Environment: "production", Scopes: map[string][]string{"namespace": {"orders"}}, TTLSeconds: 3600},
-				"ttl long":  {Environment: "production", Scopes: map[string][]string{"namespace": {"orders"}}, TTLSeconds: 5 * 3600, Reason: "x"},
+				"no scope":  {TTLSeconds: 3600, Reason: "x"},
+				"no reason": {Scopes: map[string][]string{"namespace": {"orders"}}, TTLSeconds: 3600},
+				"ttl long":  {Scopes: map[string][]string{"namespace": {"orders"}}, TTLSeconds: 5 * 3600, Reason: "x"},
 			} {
 				if _, err := desk.RequestGrant(t.Context(), bad, bot); err == nil {
 					t.Errorf("%s accepted", name)
@@ -70,13 +70,18 @@ func TestJITWindowLifecycle(t *testing.T) {
 				_, _ = middleware(func(_ context.Context, c *broker.Call) (*broker.Result, error) { seen = c; return nil, nil })(t.Context(), call)
 				return seen.Decision.Kind == broker.DecisionAllow && seen.Decision.Obligations.RecordForensics && seen.JITGrant == id && len(seen.Decision.Obligations.ApproverRoles) == 0
 			}
-			if waived(jitCall("sre-bot", "production", "orders")) {
+			if waived(jitCall("sre-bot", "orders")) {
 				t.Fatal("pending window waived approval")
 			}
 			// Only a second reviewer with the role and a valid TOTP code activates it.
 			code := TOTPCode(key, time.Now().Unix()/30)
 			if err := desk.ApproveGrant(t.Context(), id, alice, code); !errors.Is(err, broker.ErrReviewDenied) {
 				t.Fatalf("approver without role: %v", err)
+			}
+			restrictedReviewer := bob
+			restrictedReviewer.AllowedScopes = map[string][]string{"namespace": {"payments"}}
+			if err := desk.ApproveGrant(t.Context(), id, restrictedReviewer, code); !errors.Is(err, broker.ErrReviewDenied) {
+				t.Fatalf("reviewer outside grant scope: %v", err)
 			}
 			if err := desk.ApproveGrant(t.Context(), id, bob, "000000"); !errors.Is(err, broker.ErrTOTPInvalid) {
 				t.Fatalf("wrong TOTP: %v", err)
@@ -91,10 +96,10 @@ func TestJITWindowLifecycle(t *testing.T) {
 			if err := desk.ApproveGrant(t.Context(), id, bob, code); err != nil {
 				t.Fatal(err)
 			}
-			if !waived(jitCall("sre-bot", "production", "orders")) {
+			if !waived(jitCall("sre-bot", "orders")) {
 				t.Fatal("active window did not waive approval")
 			}
-			restricted := jitCall(bot.Subject, "production", "orders")
+			restricted := jitCall(bot.Subject, "orders")
 			restricted.Access = broker.AccessWrite
 			verify := JIT(store, []string{bot.Subject})(func(_ context.Context, call *broker.Call) (*broker.Result, error) {
 				if call.Decision.Kind != broker.DecisionRequireApproval || call.JITGrant != "" ||
@@ -107,20 +112,24 @@ func TestJITWindowLifecycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			for name, call := range map[string]*broker.Call{
-				"other subject":   jitCall("other-bot", "production", "orders"),
-				"other env":       jitCall("sre-bot", "staging", "orders"),
-				"other namespace": jitCall("sre-bot", "production", "payments"),
+				"other subject":   jitCall("other-bot", "orders"),
+				"other namespace": jitCall("sre-bot", "payments"),
 			} {
 				if waived(call) {
 					t.Errorf("%s waived", name)
 				}
 			}
-			quorum := jitCall("sre-bot", "production", "orders")
+			mixed := jitCall("sre-bot", "orders")
+			mixed.Facts["k8s_manifest"] = map[string]any{"namespaces": []string{"orders", "payments"}}
+			if waived(mixed) {
+				t.Fatal("window covered a manifest outside its scope")
+			}
+			quorum := jitCall("sre-bot", "orders")
 			quorum.Decision.Obligations.ApprovalQuorum = 2
 			if waived(quorum) {
 				t.Fatal("window lifted a two-person quorum")
 			}
-			denied := jitCall("sre-bot", "production", "orders")
+			denied := jitCall("sre-bot", "orders")
 			denied.Decision.Kind = broker.DecisionDeny
 			if waived(denied) {
 				t.Fatal("window lifted a denial")
@@ -135,7 +144,7 @@ func TestJITWindowLifecycle(t *testing.T) {
 			if err := desk.RevokeGrant(t.Context(), id, bob); err != nil {
 				t.Fatal(err)
 			}
-			if waived(jitCall("sre-bot", "production", "orders")) {
+			if waived(jitCall("sre-bot", "orders")) {
 				t.Fatal("revoked window still waives approval")
 			}
 			if err := desk.RevokeGrant(t.Context(), id, bob); !errors.Is(err, broker.ErrPlanConflict) {
@@ -153,7 +162,7 @@ func TestJITWindowLifecycle(t *testing.T) {
 				g.State, g.Expires = plans.GrantActive, time.Now().Add(-time.Second)
 				return nil
 			})
-			if g.Covers(jitCall("bob", "production", "orders"), time.Now()) {
+			if g.Covers(jitCall("bob", "orders"), time.Now()) {
 				t.Fatal("expired window covers calls")
 			}
 		})
@@ -161,12 +170,12 @@ func TestJITWindowLifecycle(t *testing.T) {
 }
 
 func TestJITServerScope(t *testing.T) {
-	g := plans.Grant{State: plans.GrantActive, Subject: "sre-bot", Environment: "production", Upstreams: []string{"k8s-prod"}, Expires: time.Now().Add(time.Hour)}
-	call := jitCall("sre-bot", "production", "")
+	g := plans.Grant{State: plans.GrantActive, Subject: "sre-bot", Upstreams: []string{"k8s-prod"}, Expires: time.Now().Add(time.Hour)}
+	call := jitCall("sre-bot", "")
 	if !g.Covers(call, time.Now()) {
 		t.Fatal("server scope not matched")
 	}
-	call.Facts["route"] = map[string]any{"upstream": "k8s-dev", "environment": "production"}
+	call.Facts["route"] = map[string]any{"upstream": "k8s-dev"}
 	if g.Covers(call, time.Now()) {
 		t.Fatal("routed call to another server matched")
 	}
@@ -176,19 +185,19 @@ func TestJITServerScope(t *testing.T) {
 // namespace.
 func openOptions(broker.Principal) broker.GrantOptions {
 	return broker.GrantOptions{
-		Environments: []string{"production", "staging"}, Upstreams: []string{"k8s-prod"},
-		Scopes: map[string]broker.ScopeGrantOptions{"namespace": {Values: []string{"orders"}, Open: true}}, MaxTTLSeconds: 14400,
+		Upstreams: []string{"k8s-prod"},
+		Scopes:    map[string]broker.ScopeGrantOptions{"namespace": {Values: []string{"orders"}, Open: true}}, MaxTTLSeconds: 14400,
 	}
 }
 
 func TestJITRequestStaysWithinOptions(t *testing.T) {
 	limited := func(broker.Principal) broker.GrantOptions {
-		return broker.GrantOptions{Environments: []string{"staging"}, Upstreams: []string{"k8s-prod"}, Scopes: map[string]broker.ScopeGrantOptions{"namespace": {Values: []string{"orders"}}}}
+		return broker.GrantOptions{Upstreams: []string{"k8s-prod"}, Scopes: map[string]broker.ScopeGrantOptions{"namespace": {Values: []string{"orders"}}}}
 	}
 	upstreamOnly := func(broker.Principal) broker.GrantOptions {
-		return broker.GrantOptions{Environments: []string{"staging"}, Upstreams: []string{"k8s-prod"}}
+		return broker.GrantOptions{Upstreams: []string{"k8s-prod"}}
 	}
-	ok := broker.GrantRequest{Environment: "staging", Scopes: map[string][]string{"namespace": {"orders"}}, Upstreams: []string{"k8s-prod"}, TTLSeconds: 600, Reason: "x"}
+	ok := broker.GrantRequest{Scopes: map[string][]string{"namespace": {"orders"}}, Upstreams: []string{"k8s-prod"}, TTLSeconds: 600, Reason: "x"}
 	dev := broker.Principal{Subject: "dev"}
 	for name, c := range map[string]struct {
 		options func(broker.Principal) broker.GrantOptions
@@ -196,7 +205,6 @@ func TestJITRequestStaysWithinOptions(t *testing.T) {
 		ok      bool
 	}{
 		"within options":       {limited, func(*broker.GrantRequest) {}, true},
-		"other environment":    {limited, func(r *broker.GrantRequest) { r.Environment = "production" }, false},
 		"other upstream":       {limited, func(r *broker.GrantRequest) { r.Upstreams = []string{"db"} }, false},
 		"other namespace":      {limited, func(r *broker.GrantRequest) { r.Scopes = map[string][]string{"namespace": {"payments"}} }, false},
 		"open namespace":       {openOptions, func(r *broker.GrantRequest) { r.Scopes = map[string][]string{"namespace": {"payments"}} }, true},
@@ -204,7 +212,7 @@ func TestJITRequestStaysWithinOptions(t *testing.T) {
 		"no options":           {nil, func(*broker.GrantRequest) {}, false},
 		"no scope tools":       {upstreamOnly, func(*broker.GrantRequest) {}, false},
 		"upstreams only":       {upstreamOnly, func(r *broker.GrantRequest) { r.Scopes = nil }, true},
-		"ttl over the options": {openOptions, func(r *broker.GrantRequest) { r.Environment, r.TTLSeconds = "production", 20000 }, false},
+		"ttl over the options": {openOptions, func(r *broker.GrantRequest) { r.TTLSeconds = 20000 }, false},
 	} {
 		desk := GrantDesk{Store: planstore.NewMemory(), Options: c.options}
 		request := ok

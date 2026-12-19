@@ -2,6 +2,7 @@
 {{- $standalone := include "airlock.standalone" . }}
 {{- $mtls := include "airlock.mtls" . }}
 {{- $cfg := fromYaml (include "airlock.mainConfig" .) }}
+{{- $configPath := printf "%s/airlock.yaml" (include "airlock.configDir" .) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -43,13 +44,7 @@ spec:
       {{- with .Values.runtimeClassName }}
       runtimeClassName: {{ . }}
       {{- end }}
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 65532
-        runAsGroup: 65532
-        fsGroup: 65532
-        seccompProfile:
-          type: RuntimeDefault
+      securityContext: {{- include "airlock.podSecurityContext" . | nindent 8 }}
       containers:
         - name: gateway
           image: "{{ include "airlock.image" . }}"
@@ -60,10 +55,10 @@ spec:
             - "--ui"
             {{- end }}
             - "--config"
-            - "/etc/airlock/airlock.yaml"
+            - {{ $configPath | quote }}
             {{- if trim (index .Values.config "seed.yaml" | default "") }}
             - "--seed-file"
-            - "/etc/airlock/seed.yaml"
+            - "{{ include "airlock.configDir" . }}/seed.yaml"
             {{- end }}
           ports:
             - name: http
@@ -90,10 +85,10 @@ spec:
             {{- end }}
           env:
             - name: AIRLOCK_CONFIG
-              value: "/etc/airlock/airlock.yaml"
+              value: {{ $configPath | quote }}
             {{- if .Values.runner.enabled }}
             - name: AIRLOCK_RUNNER_ENDPOINT
-              value: {{ printf "http://%s-runner.%s.svc.%s:8443" .Release.Name .Release.Namespace .Values.clusterDomain | quote }}
+              value: {{ printf "http://%s-runner.%s.svc.%s:%s" .Release.Name .Release.Namespace .Values.clusterDomain (include "airlock.runnerPort" .) | quote }}
             - name: AIRLOCK_RUNNER_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -148,15 +143,10 @@ spec:
               sleep:
                 seconds: {{ .Values.preStopSleepSeconds }}
           resources: {{- toYaml .Values.resources | nindent 12 }}
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop:
-                - ALL
+          securityContext: {{- include "airlock.containerSecurityContext" . | nindent 12 }}
           volumeMounts:
             - name: config
-              mountPath: /etc/airlock
+              mountPath: {{ include "airlock.configDir" . }}
               readOnly: true
             {{- if .Values.bundleKeySecret }}
             - name: bundle-key

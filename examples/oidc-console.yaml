@@ -1,5 +1,12 @@
-# airlock.yaml 片段：管理控制台 SSO 登录（serve --ui）。
+# 管理控制台 SSO 登录示例（serve --ui）。
 # 规则见 docs/configuration.md「管理控制台」。
+listen: 127.0.0.1:8080
+audit: {stderr: true}
+secretKey: "${AIRLOCK_SECRET_KEY}"
+roles:
+  readonly:
+    enabled: true
+    permissions: [{kind: tool, access: [read], match: ['*']}]
 consoleUrl: https://console.airlock.example         # 代理上控制台的 HTTPS 地址
 oidc:
   issuer: https://idp.example/realms/ops
@@ -16,8 +23,6 @@ oidc:
         - readonly
       systemRoles:
         - approver
-      environments:
-        - production
       scopes:
         namespace:
           - orders

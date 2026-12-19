@@ -44,7 +44,7 @@ func TestProductionProfileBoundaries(t *testing.T) {
 	for _, name := range []string{"kubernetes"} {
 		t.Run(name, func(t *testing.T) {
 			cfg := loadKubernetesExampleWithSeed(t)
-			if cfg.Environment != "production" || cfg.Listen == cfg.AdminListen {
+			if cfg.Listen == cfg.AdminListen {
 				t.Fatal("profile must isolate management")
 			}
 			for name, u := range cfg.Upstreams {

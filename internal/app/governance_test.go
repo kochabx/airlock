@@ -26,9 +26,9 @@ func TestGovernanceEndToEnd(t *testing.T) {
 	t.Setenv("AIRLOCK_GOV_KEY", strings.Repeat("cd", 32))
 
 	cfg := controlplane.Config{
-		Environment: "staging",
-		SecretKey:   controlplane.SecretFromEnv("AIRLOCK_GOV_KEY"),
-		Storage:     controlplane.Storage{Path: filepath.Join(dir, "airlock.db")},
+
+		SecretKey: controlplane.SecretFromEnv("AIRLOCK_GOV_KEY"),
+		Storage:   controlplane.Storage{Path: filepath.Join(dir, "airlock.db")},
 	}
 	gw, err := New(t.Context(), cfg, &audit.JSONL{Writer: io.Discard}, slog.New(slog.DiscardHandler))
 	if err != nil {
@@ -87,14 +87,15 @@ func TestGovernanceEndToEnd(t *testing.T) {
 	}
 
 	// Assets
-	if err := gw.govSvc.PutAsset(t.Context(), brokercp.AssetRecord{Name: "db-prod", Environment: "production", OwnerTeam: "sre", Criticality: "P1"}, "admin"); err != nil {
+	previousControls := gw.rt().calls
+	if err := gw.govSvc.PutAsset(t.Context(), brokercp.AssetRecord{Name: "db-prod", OwnerTeam: "sre", Criticality: "P1"}, "admin"); err != nil {
 		t.Fatalf("PutAsset: %v", err)
 	}
 	if err := gw.WaitSync(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if !slicesContains(gw.rt().calls.assetEnvs, "production") {
-		t.Fatalf("asset environment not in live controls: %v", gw.rt().calls.assetEnvs)
+	if gw.rt().calls == previousControls {
+		t.Fatal("asset write did not reload call controls")
 	}
 
 	// Phase 2: Limits
@@ -254,15 +255,11 @@ func TestGovernanceWithFileConfigReload(t *testing.T) {
 	}
 }
 
-func slicesContains(s []string, want string) bool {
-	return slices.Contains(s, want)
-}
-
 func TestGovernanceStaticBaselineConflict(t *testing.T) {
 	dir := t.TempDir()
 	cfg := controlplane.Config{
-		Environment: "staging",
-		Storage:     controlplane.Storage{Path: filepath.Join(dir, "airlock.db")},
+
+		Storage: controlplane.Storage{Path: filepath.Join(dir, "airlock.db")},
 		LLM: &controlplane.LLM{
 			Routes: map[string]controlplane.LLMRoute{
 				"static-route": {Targets: []controlplane.LLMTarget{{Provider: "p1"}}},
@@ -323,9 +320,9 @@ func TestEgressPreviewUsesUnsavedDraft(t *testing.T) {
 func TestEgressSyncFailureKeepsAppliedVersion(t *testing.T) {
 	t.Setenv("AIRLOCK_GOV_KEY", strings.Repeat("cd", 32))
 	cfg := controlplane.Config{
-		SecretKey:   controlplane.SecretFromEnv("AIRLOCK_GOV_KEY"),
-		Environment: "staging",
-		Storage:     controlplane.Storage{Path: filepath.Join(t.TempDir(), "airlock.db")},
+		SecretKey: controlplane.SecretFromEnv("AIRLOCK_GOV_KEY"),
+
+		Storage: controlplane.Storage{Path: filepath.Join(t.TempDir(), "airlock.db")},
 	}
 	gw, err := New(t.Context(), cfg, &audit.JSONL{Writer: io.Discard}, slog.New(slog.DiscardHandler))
 	if err != nil {

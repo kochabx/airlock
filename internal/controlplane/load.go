@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -14,7 +15,11 @@ import (
 // rules. Exposure rules stay unexpanded: the gateway expands them from the
 // descriptors approved in the console (ExpandFromStore).
 func Load(path string) (Config, error) {
-	cfg, err := readMain(path)
+	return LoadContext(context.Background(), path)
+}
+
+func LoadContext(ctx context.Context, path string) (Config, error) {
+	cfg, err := readMain(ctx, path)
 	if err != nil {
 		return cfg, err
 	}
@@ -33,7 +38,7 @@ func Load(path string) (Config, error) {
 	if cfg.Path, err = filepath.Abs(path); err != nil {
 		return cfg, err
 	}
-	if err := loadSources(&cfg, base, validate); err != nil {
+	if err := loadSources(ctx, &cfg, base, validate); err != nil {
 		return cfg, err
 	}
 	resolvePaths(&cfg, base)
@@ -45,9 +50,9 @@ func Load(path string) (Config, error) {
 
 // readMain decodes the main file with defaults and environment overrides;
 // unknown keys are rejected.
-func readMain(path string) (Config, error) {
+func readMain(ctx context.Context, path string) (Config, error) {
 	var cfg Config
-	raw, err := readRooted(path)
+	raw, err := ReadFile(ctx, path)
 	if err != nil {
 		return cfg, err
 	}
@@ -79,7 +84,7 @@ func readMain(path string) (Config, error) {
 
 // loadSources fills upstreams and capabilities from their files, or keeps
 // the inline ones; each pair is one or the other.
-func loadSources(cfg *Config, base string, validate *validator.Validate) error {
+func loadSources(ctx context.Context, cfg *Config, base string, validate *validator.Validate) error {
 	inlineServers := len(cfg.Upstreams) > 0
 	inlineTools := len(cfg.Tools)+len(cfg.Rules)+len(cfg.Resources)+len(cfg.Prompts) > 0
 	switch {
@@ -97,7 +102,7 @@ func loadSources(cfg *Config, base string, validate *validator.Validate) error {
 		var sources struct {
 			Upstreams map[string]Upstream `json:"upstreams" validate:"required,dive"`
 		}
-		if err := DecodeFile(cfg.UpstreamsFile, &sources); err != nil {
+		if err := DecodeFileContext(ctx, cfg.UpstreamsFile, &sources); err != nil {
 			return err
 		}
 		if err := validate.Struct(sources); err != nil {
@@ -113,7 +118,7 @@ func loadSources(cfg *Config, base string, validate *validator.Validate) error {
 			Resources []Resource `json:"resources" validate:"dive"`
 			Prompts   []Prompt   `json:"prompts" validate:"dive"`
 		}
-		if err := DecodeFile(cfg.ExportsFile, &exposure); err != nil {
+		if err := DecodeFileContext(ctx, cfg.ExportsFile, &exposure); err != nil {
 			return err
 		}
 		if err := validate.Struct(exposure); err != nil {
