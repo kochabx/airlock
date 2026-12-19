@@ -128,14 +128,12 @@ export function Approvals({
 						onChange={setFilter}
 					/>
 					<button
-						id="load-plans"
 						type="button"
 						className={"secondary" + (loading ? " busy" : "")}
 						onClick={() => void load()}
 						aria-busy={loading}
 						disabled={loading}
 					>
-						<Icon d={icons.refresh} className="spin" />
 						刷新
 					</button>
 				</div>

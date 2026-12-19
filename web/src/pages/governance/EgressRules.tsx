@@ -170,13 +170,7 @@ export function EgressRules({
 							<th scope="col">信息类型</th>
 							<th scope="col">来源</th>
 							<th scope="col">生效状态</th>
-							<th scope="col">
-								默认 Profile 动作{" "}
-								<small className="egress-profile-name">
-									{defaultProfile}
-									{draftText !== null && " · 草稿"}
-								</small>
-							</th>
+							<th scope="col">默认 Profile 动作</th>
 							{!readOnly && <th scope="col">操作</th>}
 						</tr>
 					</thead>

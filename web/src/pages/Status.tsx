@@ -58,6 +58,7 @@ export function Status() {
 	);
 	const [selected, setSelected] = useState<string | null>(null);
 	const [live, setLive] = useState(true);
+	const [streamInterrupted, setStreamInterrupted] = useState(false);
 	const [log, setLog] = useState<LogItem[]>([]);
 	const seen = useRef(new Map<string, number>());
 	const inFlight = useRef(false);
@@ -142,6 +143,7 @@ export function Status() {
 		const source = new EventSource(API.statusStream, {
 			withCredentials: true,
 		});
+		source.addEventListener("open", () => setStreamInterrupted(false));
 		source.addEventListener("status", (ev) => {
 			try {
 				applyStatus(JSON.parse((ev as MessageEvent).data) as GatewayStatus);
@@ -150,6 +152,7 @@ export function Status() {
 			}
 		});
 		source.addEventListener("error", () => {
+			setStreamInterrupted(true);
 			if (source.readyState === EventSource.CLOSED) {
 				setLive(false);
 				fail(new Error("实时状态连接已断开，可点击恢复"));
@@ -204,16 +207,20 @@ export function Status() {
 							<span>{live ? "实时" : "已暂停"}</span>
 						</button>
 					</Tooltip>
-					<Tooltip content="立即刷新">
-						<button
-							type="button"
-							className="ghost icon-button"
-							aria-label="立即刷新"
-							onClick={() => void guard(fetchStatus)}
-						>
-							<Icon d={icons.refresh} />
-						</button>
-					</Tooltip>
+					{(!live ||
+						streamInterrupted ||
+						typeof EventSource === "undefined") && (
+						<Tooltip content="立即刷新">
+							<button
+								type="button"
+								className="ghost icon-button"
+								aria-label="立即刷新"
+								onClick={() => void guard(fetchStatus)}
+							>
+								<Icon d={icons.refresh} />
+							</button>
+						</Tooltip>
+					)}
 				</div>
 				{isAdmin && (
 					<button

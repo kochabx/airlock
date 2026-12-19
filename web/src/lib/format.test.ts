@@ -20,6 +20,11 @@ test("role audit outcomes show the completed action", () => {
 	assert.equal(tone("role.delete"), "danger");
 });
 
+test("applied configuration shows a localized success label", () => {
+	assert.equal(label("applied"), "已应用");
+	assert.equal(tone("applied"), "success");
+});
+
 test("byNewest sorts newest first without mutating input", () => {
 	const input = [
 		{ id: "missing", time: "" },
