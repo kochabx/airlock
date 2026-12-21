@@ -52,7 +52,7 @@ func NewProxy(cfg Config, counter broker.Counter) (*Proxy, error) {
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	meta, ok := protocol.ExtractRequestMeta(r)
 	if !ok {
-		writeErr(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
+		writeErr(w, http.StatusUnauthorized, protocol.CodeUnauthorized, protocol.CodeUnauthorized)
 		return
 	}
 	switch {

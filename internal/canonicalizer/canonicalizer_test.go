@@ -209,18 +209,23 @@ func TestSQLScopeAndLockBypasses(t *testing.T) {
 // across quotes and pairs, and versioned interpreters count.
 func TestShellWrapperAndPathBypasses(t *testing.T) {
 	for cmd, hidden := range map[string]string{
-		"timeout -s KILL 5 rm -rf /data": "rm",
-		"timeout --signal KILL 5s rm x":  "rm",
-		"env -u HOME rm x":               "rm",
-		"ionice -c 3 rm x":               "rm",
-		"stdbuf -o L rm x":               "rm",
-		"xargs -a list.txt rm":           "rm",
-		"nice -n 10 rm x":                "rm",
-		"env -S 'rm -rf /'":              "rm",
-		"watch -n 1 'rm -rf /tmp/x'":     "rm",
-		"flock /tmp/lock rm x":           "rm",
-		"sudo -u root -- timeout 1 rm x": "rm",
-		"sudo -iu root rm -rf /":         "rm",
+		"timeout -s KILL 5 rm -rf /data":      "rm",
+		"timeout --signal KILL 5s rm x":       "rm",
+		"env -u HOME rm x":                    "rm",
+		"ionice -c 3 rm x":                    "rm",
+		"stdbuf -o L rm x":                    "rm",
+		"xargs -a list.txt rm":                "rm",
+		"nice -n 10 rm x":                     "rm",
+		"watch 'printf sample' -x":            "printf",
+		"su -lc 'printf sample'":              "printf",
+		"env -iS 'printf sample'":             "printf",
+		"flock -nc 'printf sample' /tmp/lock": "printf",
+		"runuser -lc 'printf sample'":         "printf",
+		"env -S 'rm -rf /'":                   "rm",
+		"watch -n 1 'rm -rf /tmp/x'":          "rm",
+		"flock /tmp/lock rm x":                "rm",
+		"sudo -u root -- timeout 1 rm x":      "rm",
+		"sudo -iu root rm -rf /":              "rm",
 	} {
 		facts, err := Shell(cmd)
 		if err != nil {

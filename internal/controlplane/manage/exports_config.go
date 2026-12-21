@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/controlplane"
@@ -28,6 +29,7 @@ type ExportsConfigService struct {
 	Upstreams   brokercp.UpstreamStore
 	Roles       iam.RoleStore
 	LiveCfg     func() *controlplane.Config
+	StaticCfg   func() controlplane.Config
 	RequestSync func(reason string, kinds ...brokercp.PendingKind)
 }
 
@@ -40,7 +42,7 @@ func (s *ExportsConfigService) checkStore() error {
 
 func (s *ExportsConfigService) sync() {
 	if s.RequestSync != nil {
-		s.RequestSync("exports", brokercp.PendingExports)
+		s.RequestSync(brokercp.DomainExports, brokercp.PendingExports)
 	}
 }
 
@@ -51,10 +53,37 @@ func (s *ExportsConfigService) List(ctx context.Context, kind brokercp.ExportKin
 	return s.Store.List(ctx, kind)
 }
 
+func staticExportExists(cfg controlplane.Config, kind brokercp.ExportKind, name string) bool {
+	if name == "" {
+		return false
+	}
+	switch kind {
+	case brokercp.ExportKindTool:
+		return slices.ContainsFunc(cfg.Tools, func(t controlplane.Tool) bool { return t.Name == name })
+	case brokercp.ExportKindRule:
+		return slices.ContainsFunc(cfg.Rules, func(r controlplane.Rule) bool { return r.Name == name })
+	case brokercp.ExportKindResource:
+		return slices.ContainsFunc(cfg.Resources, func(r controlplane.Resource) bool { return r.Name == name })
+	case brokercp.ExportKindPrompt:
+		return slices.ContainsFunc(cfg.Prompts, func(p controlplane.Prompt) bool { return p.Name == name })
+	default:
+		return false
+	}
+}
+
+func (s *ExportsConfigService) checkStaticExport(kind brokercp.ExportKind, name string) error {
+	if s.StaticCfg != nil {
+		if staticExportExists(s.StaticCfg(), kind, name) {
+			return fmt.Errorf("%w: %s %q is declared in static configuration", brokercp.ErrExportConflict, kind, name)
+		}
+	}
+	return nil
+}
+
 func validateToolSpec(name string, raw jsontext.Value) error {
 	var t controlplane.Tool
 	if err := json.Unmarshal(raw, &t, json.RejectUnknownMembers(true)); err != nil {
-		return fmt.Errorf("%w: %v", brokercp.ErrExportInvalid, err)
+		return fmt.Errorf("%w: %w", brokercp.ErrExportInvalid, err)
 	}
 	if t.Name == "" {
 		t.Name = name
@@ -62,14 +91,20 @@ func validateToolSpec(name string, raw jsontext.Value) error {
 	if t.Name != name || t.Name == "" || t.Upstream == "" || t.Tool == "" {
 		return fmt.Errorf("%w: name, upstream and tool are required", brokercp.ErrExportInvalid)
 	}
-	if t.Access != "" && !slices.Contains([]string{"deny", "read", "write", "destructive"}, t.Access) {
+	if t.Access != "" && !slices.Contains([]string{
+		string(broker.AccessDeny), string(broker.AccessRead), string(broker.AccessWrite), string(broker.AccessDestructive),
+	}, t.Access) {
 		return fmt.Errorf("%w: invalid access %q", brokercp.ErrExportInvalid, t.Access)
 	}
 	return nil
 }
 
-func (s *ExportsConfigService) PutTool(ctx context.Context, name string, raw jsontext.Value, enabled bool, version int64, actor string) (brokercp.ExportRecord, error) {
+func (s *ExportsConfigService) PutTool(ctx context.Context, name string, raw jsontext.Value, enabled bool,
+	version int64, actor string) (brokercp.ExportRecord, error) {
 	if err := s.checkStore(); err != nil {
+		return brokercp.ExportRecord{}, err
+	}
+	if err := s.checkStaticExport(brokercp.ExportKindTool, name); err != nil {
 		return brokercp.ExportRecord{}, err
 	}
 	if err := validateToolSpec(name, raw); err != nil {
@@ -95,7 +130,8 @@ func (s *ExportsConfigService) PutTool(ctx context.Context, name string, raw jso
 
 // BatchPutTools validates and stores multiple tool overrides in one batch,
 // triggering a single sync afterward.
-func (s *ExportsConfigService) BatchPutTools(ctx context.Context, items []brokercp.ExportToolBatchItem, actor string) ([]brokercp.ExportRecord, error) {
+func (s *ExportsConfigService) BatchPutTools(ctx context.Context, items []brokercp.ExportToolBatchItem,
+	actor string) ([]brokercp.ExportRecord, error) {
 	if err := s.checkStore(); err != nil {
 		return nil, err
 	}
@@ -103,6 +139,9 @@ func (s *ExportsConfigService) BatchPutTools(ctx context.Context, items []broker
 		return nil, fmt.Errorf("%w: items must not be empty", brokercp.ErrExportInvalid)
 	}
 	for _, item := range items {
+		if err := s.checkStaticExport(brokercp.ExportKindTool, item.Name); err != nil {
+			return nil, err
+		}
 		if err := validateToolSpec(item.Name, item.Spec); err != nil {
 			return nil, err
 		}
@@ -145,7 +184,8 @@ func (s *ExportsConfigService) Delete(ctx context.Context, kind brokercp.ExportK
 	return nil
 }
 
-func (s *ExportsConfigService) CreateRule(ctx context.Context, raw jsontext.Value, enabled bool, actor string) (brokercp.ExportRecord, error) {
+func (s *ExportsConfigService) CreateRule(ctx context.Context, raw jsontext.Value, enabled bool,
+	actor string) (brokercp.ExportRecord, error) {
 	if err := s.checkStore(); err != nil {
 		return brokercp.ExportRecord{}, err
 	}
@@ -156,6 +196,9 @@ func (s *ExportsConfigService) CreateRule(ctx context.Context, raw jsontext.Valu
 	id := r.Name
 	if id == "" {
 		id = newRuleID()
+	}
+	if err := s.checkStaticExport(brokercp.ExportKindRule, id); err != nil {
+		return brokercp.ExportRecord{}, err
 	}
 	existing, err := s.Store.List(ctx, brokercp.ExportKindRule)
 	if err != nil {
@@ -181,11 +224,16 @@ func (s *ExportsConfigService) CreateRule(ctx context.Context, raw jsontext.Valu
 	return rec, nil
 }
 
-func (s *ExportsConfigService) UpdateRule(ctx context.Context, id string, raw jsontext.Value, enabled bool, priority, version int64, actor string) (brokercp.ExportRecord, error) {
+func (s *ExportsConfigService) UpdateRule(ctx context.Context, id string, raw jsontext.Value, enabled bool,
+	priority, version int64, actor string) (brokercp.ExportRecord, error) {
 	if err := s.checkStore(); err != nil {
 		return brokercp.ExportRecord{}, err
 	}
-	if _, err := validateRuleSpec(raw); err != nil {
+	rule, err := validateRuleSpec(raw)
+	if err != nil {
+		return brokercp.ExportRecord{}, err
+	}
+	if err := s.checkStaticExport(brokercp.ExportKindRule, rule.Name); err != nil {
 		return brokercp.ExportRecord{}, err
 	}
 	if priority == 0 {
@@ -221,13 +269,17 @@ func (s *ExportsConfigService) ReorderRules(ctx context.Context, ids []string, a
 	return nil
 }
 
-func (s *ExportsConfigService) PutResource(ctx context.Context, name string, raw jsontext.Value, enabled bool, version int64, actor string) (brokercp.ExportRecord, error) {
+func (s *ExportsConfigService) PutResource(ctx context.Context, name string, raw jsontext.Value, enabled bool,
+	version int64, actor string) (brokercp.ExportRecord, error) {
 	if err := s.checkStore(); err != nil {
+		return brokercp.ExportRecord{}, err
+	}
+	if err := s.checkStaticExport(brokercp.ExportKindResource, name); err != nil {
 		return brokercp.ExportRecord{}, err
 	}
 	var res controlplane.Resource
 	if err := json.Unmarshal(raw, &res, json.RejectUnknownMembers(true)); err != nil {
-		return brokercp.ExportRecord{}, fmt.Errorf("%w: %v", brokercp.ErrExportInvalid, err)
+		return brokercp.ExportRecord{}, fmt.Errorf("%w: %w", brokercp.ErrExportInvalid, err)
 	}
 	if res.Name == "" {
 		res.Name = name
@@ -248,13 +300,17 @@ func (s *ExportsConfigService) PutResource(ctx context.Context, name string, raw
 	return rec, nil
 }
 
-func (s *ExportsConfigService) PutPrompt(ctx context.Context, name string, raw jsontext.Value, enabled bool, version int64, actor string) (brokercp.ExportRecord, error) {
+func (s *ExportsConfigService) PutPrompt(ctx context.Context, name string, raw jsontext.Value, enabled bool,
+	version int64, actor string) (brokercp.ExportRecord, error) {
 	if err := s.checkStore(); err != nil {
+		return brokercp.ExportRecord{}, err
+	}
+	if err := s.checkStaticExport(brokercp.ExportKindPrompt, name); err != nil {
 		return brokercp.ExportRecord{}, err
 	}
 	var p controlplane.Prompt
 	if err := json.Unmarshal(raw, &p, json.RejectUnknownMembers(true)); err != nil {
-		return brokercp.ExportRecord{}, fmt.Errorf("%w: %v", brokercp.ErrExportInvalid, err)
+		return brokercp.ExportRecord{}, fmt.Errorf("%w: %w", brokercp.ErrExportInvalid, err)
 	}
 	if p.Name == "" {
 		p.Name = name
@@ -277,7 +333,8 @@ func (s *ExportsConfigService) PutPrompt(ctx context.Context, name string, raw j
 
 // Preview evaluates a draft tool or rule against discovered/reviewed downstream
 // descriptors without persisting anything.
-func (s *ExportsConfigService) Preview(ctx context.Context, kind brokercp.ExportKind, raw jsontext.Value) (brokercp.ExportPreviewResult, error) {
+func (s *ExportsConfigService) Preview(ctx context.Context, kind brokercp.ExportKind,
+	raw jsontext.Value) (brokercp.ExportPreviewResult, error) {
 	var out brokercp.ExportPreviewResult
 	if s.Reviews == nil {
 		return out, nil
@@ -290,7 +347,7 @@ func (s *ExportsConfigService) Preview(ctx context.Context, kind brokercp.Export
 	case brokercp.ExportKindTool:
 		var t controlplane.Tool
 		if err := json.Unmarshal(raw, &t, json.RejectUnknownMembers(true)); err != nil {
-			return out, fmt.Errorf("%w: %v", brokercp.ErrExportInvalid, err)
+			return out, fmt.Errorf("%w: %w", brokercp.ErrExportInvalid, err)
 		}
 		state := "not_discovered"
 		for _, rev := range reviews {
@@ -355,10 +412,7 @@ type exportBundle struct {
 // persists upstreams, tools, rules, resources and prompts into the DB stores.
 // mode must be "create-only" or "replace".
 func (s *ExportsConfigService) ImportYAML(ctx context.Context, raw []byte, mode, actor string) (int, error) {
-	return s.importYAML(ctx, raw, mode, actor, false)
-}
 
-func (s *ExportsConfigService) importYAML(ctx context.Context, raw []byte, mode, actor string, allowPrivateByDefault bool) (int, error) {
 	if err := s.checkStore(); err != nil {
 		return 0, err
 	}
@@ -370,24 +424,24 @@ func (s *ExportsConfigService) importYAML(ctx context.Context, raw []byte, mode,
 	}
 	var bundle exportBundle
 	if err := controlplane.Decode(raw, &bundle); err != nil {
-		return 0, fmt.Errorf("%w: %v", brokercp.ErrExportInvalid, err)
+		return 0, fmt.Errorf("%w: %w", brokercp.ErrExportInvalid, err)
 	}
+	records, err := s.prepareImportExports(bundle)
+	if err != nil {
+		return 0, err
+	}
+
 	applied := 0
 	if s.Upstreams != nil && len(bundle.Upstreams) > 0 {
 		for name, env := range bundle.Upstreams {
 			u := env.toUpstream()
-			if allowPrivateByDefault {
-				u.AllowPrivateNetwork = true
-				if u.OpenAPI != nil {
-					u.OpenAPI.AllowPrivateNetwork = true
-				}
-			}
 			spec, err := MarshalDynamicUpstream(u)
 			if err != nil {
 				return applied, err
 			}
 			existing, err := s.Upstreams.Get(ctx, name)
-			if err == nil {
+			switch {
+			case err == nil:
 				if mode == "create-only" {
 					continue
 				}
@@ -397,14 +451,14 @@ func (s *ExportsConfigService) importYAML(ctx context.Context, raw []byte, mode,
 					return applied, err
 				}
 				applied++
-			} else if errors.Is(err, brokercp.ErrUpstreamNotFound) {
+			case errors.Is(err, brokercp.ErrUpstreamNotFound):
 				if _, err := s.Upstreams.Create(ctx, brokercp.UpstreamRecord{
 					Name: name, Enabled: true, Upstream: spec,
 				}, nil, actor, 0); err != nil {
 					return applied, err
 				}
 				applied++
-			} else {
+			default:
 				return applied, err
 			}
 		}
@@ -420,83 +474,17 @@ func (s *ExportsConfigService) importYAML(ctx context.Context, raw []byte, mode,
 			}
 		}
 	}
-	for _, t := range bundle.Tools {
-		spec, err := json.Marshal(t)
-		if err != nil {
-			return applied, err
-		}
-		var ver int64
-		if existing, err := s.Store.Get(ctx, brokercp.ExportKindTool, t.Name); err == nil {
-			if mode == "create-only" {
+	for _, record := range records {
+		if mode == "create-only" {
+			_, err := s.Store.Get(ctx, record.Kind, record.ID)
+			switch {
+			case err == nil:
 				continue
+			case !errors.Is(err, brokercp.ErrExportNotFound):
+				return applied, err
 			}
-			ver = existing.Version
 		}
-		if _, err := s.Store.Put(ctx, brokercp.ExportRecord{
-			Kind: brokercp.ExportKindTool, ID: t.Name, Enabled: true, Spec: spec,
-		}, actor, ver); err != nil {
-			return applied, err
-		}
-		applied++
-	}
-	for i, r := range bundle.Rules {
-		id := r.Name
-		if id == "" {
-			id = fmt.Sprintf("rule-%03d", i+1)
-			r.Name = id
-		}
-		spec, err := json.Marshal(r)
-		if err != nil {
-			return applied, err
-		}
-		var ver int64
-		if existing, err := s.Store.Get(ctx, brokercp.ExportKindRule, id); err == nil {
-			if mode == "create-only" {
-				continue
-			}
-			ver = existing.Version
-		}
-		if _, err := s.Store.Put(ctx, brokercp.ExportRecord{
-			Kind: brokercp.ExportKindRule, ID: id, Priority: int64(i + 1), Enabled: true, Spec: spec,
-		}, actor, ver); err != nil {
-			return applied, err
-		}
-		applied++
-	}
-	for _, res := range bundle.Resources {
-		spec, err := json.Marshal(res)
-		if err != nil {
-			return applied, err
-		}
-		var ver int64
-		if existing, err := s.Store.Get(ctx, brokercp.ExportKindResource, res.Name); err == nil {
-			if mode == "create-only" {
-				continue
-			}
-			ver = existing.Version
-		}
-		if _, err := s.Store.Put(ctx, brokercp.ExportRecord{
-			Kind: brokercp.ExportKindResource, ID: res.Name, Enabled: true, Spec: spec,
-		}, actor, ver); err != nil {
-			return applied, err
-		}
-		applied++
-	}
-	for _, p := range bundle.Prompts {
-		spec, err := json.Marshal(p)
-		if err != nil {
-			return applied, err
-		}
-		var ver int64
-		if existing, err := s.Store.Get(ctx, brokercp.ExportKindPrompt, p.Name); err == nil {
-			if mode == "create-only" {
-				continue
-			}
-			ver = existing.Version
-		}
-		if _, err := s.Store.Put(ctx, brokercp.ExportRecord{
-			Kind: brokercp.ExportKindPrompt, ID: p.Name, Enabled: true, Spec: spec,
-		}, actor, ver); err != nil {
+		if _, err := s.Store.Put(ctx, record, actor, 0); err != nil {
 			return applied, err
 		}
 		applied++
@@ -505,6 +493,45 @@ func (s *ExportsConfigService) importYAML(ctx context.Context, raw []byte, mode,
 		s.sync()
 	}
 	return applied, nil
+}
+
+func (s *ExportsConfigService) prepareImportExports(bundle exportBundle) ([]brokercp.ExportRecord, error) {
+	records := make([]brokercp.ExportRecord, 0, len(bundle.Tools)+len(bundle.Rules)+len(bundle.Resources)+len(bundle.Prompts))
+	add := func(kind brokercp.ExportKind, id string, priority int64, value any) error {
+		if err := s.checkStaticExport(kind, id); err != nil {
+			return err
+		}
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		records = append(records, brokercp.ExportRecord{Kind: kind, ID: id, Priority: priority, Enabled: true, Spec: raw})
+		return nil
+	}
+	for _, item := range bundle.Tools {
+		if err := add(brokercp.ExportKindTool, item.Name, 0, item); err != nil {
+			return nil, err
+		}
+	}
+	for i, item := range bundle.Rules {
+		if item.Name == "" {
+			item.Name = fmt.Sprintf("rule-%03d", i+1)
+		}
+		if err := add(brokercp.ExportKindRule, item.Name, int64(i+1), item); err != nil {
+			return nil, err
+		}
+	}
+	for _, item := range bundle.Resources {
+		if err := add(brokercp.ExportKindResource, item.Name, 0, item); err != nil {
+			return nil, err
+		}
+	}
+	for _, item := range bundle.Prompts {
+		if err := add(brokercp.ExportKindPrompt, item.Name, 0, item); err != nil {
+			return nil, err
+		}
+	}
+	return records, nil
 }
 
 // ExportYAML renders the current dynamic exports (and dynamic upstreams) as YAML.
@@ -584,7 +611,7 @@ func (s *ExportsConfigService) SeedIfNeeded(ctx context.Context, seedPath string
 	if err != nil {
 		return fmt.Errorf("read seed file %q: %w", seedPath, err)
 	}
-	if _, err := s.importYAML(ctx, raw, "create-only", "bootstrap", true); err != nil {
+	if _, err := s.ImportYAML(ctx, raw, "create-only", "bootstrap"); err != nil {
 		return fmt.Errorf("seed file %q: %w", seedPath, err)
 	}
 	_, err = s.Store.SetMetaOnce(ctx, bootstrapSeedMetaKey, "true")
@@ -594,7 +621,7 @@ func (s *ExportsConfigService) SeedIfNeeded(ctx context.Context, seedPath string
 func validateRuleSpec(raw jsontext.Value) (controlplane.Rule, error) {
 	var r controlplane.Rule
 	if err := json.Unmarshal(raw, &r, json.RejectUnknownMembers(true)); err != nil {
-		return r, fmt.Errorf("%w: %v", brokercp.ErrExportInvalid, err)
+		return r, fmt.Errorf("%w: %w", brokercp.ErrExportInvalid, err)
 	}
 	if len(r.Match) == 0 {
 		return r, fmt.Errorf("%w: match must have at least one pattern", brokercp.ErrExportInvalid)
@@ -602,7 +629,7 @@ func validateRuleSpec(raw jsontext.Value) (controlplane.Rule, error) {
 	if r.Upstream == "" {
 		return r, fmt.Errorf("%w: upstream is required", brokercp.ErrExportInvalid)
 	}
-	if !slices.Contains([]string{"deny", "read", "write"}, r.Access) {
+	if !slices.Contains([]string{string(broker.AccessDeny), string(broker.AccessRead), string(broker.AccessWrite)}, r.Access) {
 		return r, fmt.Errorf("%w: access must be deny, read, or write", brokercp.ErrExportInvalid)
 	}
 	return r, nil

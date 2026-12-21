@@ -65,7 +65,8 @@ func (c Capabilities) Preview(matches func(Capability) bool) iam.RolePreview {
 	for key, group := range c {
 		for _, t := range group {
 			if matches(t) {
-				out.Matched[key] = append(out.Matched[key], iam.RoleMatch{Name: t.name, Upstream: strings.Join(t.upstreams, ", "), Access: t.access})
+				out.Matched[key] = append(out.Matched[key], iam.RoleMatch{Name: t.name,
+					Upstream: strings.Join(t.upstreams, ", "), Access: t.access})
 			}
 		}
 		out.Counts[key] = len(out.Matched[key])
@@ -119,6 +120,33 @@ func (s *RolesService) List(ctx context.Context) ([]iam.RoleView, error) {
 	}
 	slices.SortStableFunc(out, func(a, b iam.RoleView) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
+}
+
+// Get returns the effective role and computes its preview only.
+func (s *RolesService) Get(ctx context.Context, name string) (iam.RoleView, error) {
+	var role iam.Role
+	if s.StaticRoles != nil {
+		if configured, ok := s.StaticRoles()[name]; ok {
+			role = iam.Role{Name: name, Description: configured.Description, Enabled: configured.Enabled,
+				Permissions: configured.Permissions, Source: "yaml"}
+		}
+	}
+	if role.Name == "" {
+		var err error
+		role, err = s.Store.Get(ctx, name)
+		if err != nil {
+			return iam.RoleView{}, err
+		}
+	}
+	count, err := s.BoundCount(ctx, name)
+	if err != nil {
+		return iam.RoleView{}, err
+	}
+	preview := emptyRolePreview()
+	if role.Enabled && s.Targets != nil {
+		preview = s.Targets().Preview(func(t Capability) bool { return slices.Contains(t.roles, name) })
+	}
+	return iam.RoleView{Role: role, BoundAccounts: count, RolePreview: preview}, nil
 }
 
 // Preview evaluates permissions against live capabilities.
@@ -192,7 +220,7 @@ func (s *RolesService) Delete(ctx context.Context, name string, force bool, acto
 
 func (s *RolesService) changed(ctx context.Context, actor, action, name string) {
 	if s.RequestSync != nil {
-		s.RequestSync("roles", brokercp.PendingSync)
+		s.RequestSync(brokercp.DomainRoles, brokercp.PendingSync)
 	}
 	if s.Audit != nil {
 		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditTimeout)
@@ -200,7 +228,7 @@ func (s *RolesService) changed(ctx context.Context, actor, action, name string) 
 		_ = s.Audit.Write(actx, audit.Event{
 			Time: time.Now().UTC(), TraceID: uuid.NewV7().String(),
 			Principal: actor, Agent: broker.AgentConsole, Tool: "role/" + name,
-			Decision: string(broker.DecisionAllow), Result: action,
+			Decision: broker.DecisionAllow, Result: action,
 		})
 	}
 }

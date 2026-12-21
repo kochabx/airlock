@@ -50,6 +50,7 @@ func TestOAuthTokenExchange(t *testing.T) {
 		t.Fatalf("cached lease: %+v %v (%d calls)", lease, err, calls.Load())
 	}
 	o.expires = time.Now().Add(expirySkew / 2) // about to expire
+	o.refreshAt = o.expires.Add(-expirySkew)
 	if lease, err := b.Lease(t.Context(), p, "oauth:k8s"); err != nil || lease.Values["value"] != "narrow-2" {
 		t.Fatalf("renewed lease: %+v %v", lease, err)
 	}

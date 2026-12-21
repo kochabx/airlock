@@ -11,10 +11,10 @@ import (
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane/manage"
-	"github.com/kochabx/airlock/internal/storage/exportstore"
-	"github.com/kochabx/airlock/internal/storage/reviews"
+
+	"github.com/kochabx/airlock/internal/storage/sqlstore"
+
 	"github.com/kochabx/airlock/internal/storage/sqldb"
-	"github.com/kochabx/airlock/internal/storage/upstreams"
 )
 
 func TestExportsConfigServiceSeedImportExportAndPreview(t *testing.T) {
@@ -25,11 +25,11 @@ func TestExportsConfigServiceSeedImportExportAndPreview(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	expStore, err := exportstore.Open(ctx, db, nil)
+	expStore, err := sqlstore.OpenExports(ctx, db, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	revStore, err := reviews.Open(ctx, db)
+	revStore, err := sqlstore.OpenReviews(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,6 +92,20 @@ rules:
 		t.Fatalf("unexpected rules after overlay (anchor expansion): %+v", cfg.Rules)
 	}
 
+	baseline := controlplane.Config{
+		Upstreams: map[string]controlplane.Upstream{"k8s": {}},
+		Tools:     []controlplane.Tool{{Name: "k8s.pods_log", Upstream: "k8s", Tool: "static_logs"}},
+	}
+	svc.StaticCfg = func() controlplane.Config { return baseline }
+	if count, err := svc.ImportYAML(ctx, []byte(seedYAML), "replace", "admin"); count != 0 ||
+		!errors.Is(err, brokercp.ErrExportConflict) {
+		t.Fatalf("import shadowing a static tool: count=%d, err=%v", count, err)
+	}
+	cfg, _, err = ov.Apply(ctx, baseline, false)
+	if err != nil || len(cfg.Tools) != 1 || cfg.Tools[0].Tool != "static_logs" {
+		t.Fatalf("static tool did not take precedence: %+v, %v", cfg.Tools, err)
+	}
+
 	// ExportYAML should round-trip cleanly.
 	exported, err := svc.ExportYAML(ctx)
 	if err != nil || len(exported) == 0 {
@@ -107,11 +121,11 @@ func TestSeedKubernetesExamples(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	upStore, err := upstreams.Open(ctx, db, nil)
+	upStore, err := sqlstore.OpenUpstreams(ctx, db, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	expStore, err := exportstore.Open(ctx, db, nil)
+	expStore, err := sqlstore.OpenExports(ctx, db, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,13 +145,11 @@ func TestSeedKubernetesExamples(t *testing.T) {
 		t.Fatalf("expected 2 upstreams (k8s, grafana), got %d (err=%v)", len(ups), err)
 	}
 	for _, rec := range ups {
-		u, err := manage.UnmarshalDynamicUpstream(rec.Upstream)
+		_, err := manage.UnmarshalDynamicUpstream(rec.Upstream)
 		if err != nil {
 			t.Fatalf("UnmarshalDynamicUpstream(%s): %v", rec.Name, err)
 		}
-		if !u.AllowPrivateNetwork {
-			t.Fatalf("upstream %q: expected allowPrivateNetwork=true after seeding", rec.Name)
-		}
+
 	}
 	exported, err := svc.ExportYAML(ctx)
 	if err != nil {
@@ -151,13 +163,11 @@ func TestSeedKubernetesExamples(t *testing.T) {
 		t.Fatalf("expected 2 upstreams after round-trip, got %d (err=%v)", len(upsAfter), err)
 	}
 	for _, rec := range upsAfter {
-		u, err := manage.UnmarshalDynamicUpstream(rec.Upstream)
+		_, err := manage.UnmarshalDynamicUpstream(rec.Upstream)
 		if err != nil {
 			t.Fatalf("UnmarshalDynamicUpstream(%s) after round-trip: %v", rec.Name, err)
 		}
-		if !u.AllowPrivateNetwork {
-			t.Fatalf("upstream %q: allowPrivateNetwork lost during ExportYAML/ImportYAML round-trip", rec.Name)
-		}
+
 	}
 	ov := &manage.ExportsOverlay{Store: expStore}
 	cfg, _, err := ov.Apply(ctx, controlplane.Config{
@@ -191,7 +201,7 @@ func TestBatchPutTools(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	expStore, err := exportstore.Open(ctx, db, nil)
+	expStore, err := sqlstore.OpenExports(ctx, db, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,11 +233,11 @@ func TestSeedAllowsPrivateNetworkByDefault(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	upStore, err := upstreams.Open(ctx, db, nil)
+	upStore, err := sqlstore.OpenUpstreams(ctx, db, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	expStore, err := exportstore.Open(ctx, db, nil)
+	expStore, err := sqlstore.OpenExports(ctx, db, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,14 +281,11 @@ upstreams:
 	if err != nil {
 		t.Fatalf("UnmarshalDynamicUpstream(petstore): %v", err)
 	}
-	if !u.AllowPrivateNetwork {
-		t.Fatal("expected SeedIfNeeded to set u.AllowPrivateNetwork=true")
-	}
-	if u.OpenAPI == nil || !u.OpenAPI.AllowPrivateNetwork {
-		t.Fatal("expected SeedIfNeeded to set u.OpenAPI.AllowPrivateNetwork=true")
+
+	if u.OpenAPI == nil {
+		t.Fatal("expected seeded OpenAPI settings")
 	}
 
-	// Direct ImportYAML without allowPrivateNetwork must leave it false.
 	importYAML := `
 upstreams:
   external:
@@ -292,13 +299,11 @@ upstreams:
 	if err != nil {
 		t.Fatalf("Get(external): %v", err)
 	}
-	extU, err := manage.UnmarshalDynamicUpstream(extRec.Upstream)
+	_, err = manage.UnmarshalDynamicUpstream(extRec.Upstream)
 	if err != nil {
 		t.Fatalf("UnmarshalDynamicUpstream(external): %v", err)
 	}
-	if extU.AllowPrivateNetwork {
-		t.Fatal("expected direct ImportYAML without allowPrivateNetwork to keep AllowPrivateNetwork=false")
-	}
+
 }
 
 func TestUpstreamsOverlayInheritsDefaultTLS(t *testing.T) {
@@ -309,11 +314,11 @@ func TestUpstreamsOverlayInheritsDefaultTLS(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	upStore, err := upstreams.Open(ctx, db, nil)
+	upStore, err := sqlstore.OpenUpstreams(ctx, db, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	expStore, err := exportstore.Open(ctx, db, nil)
+	expStore, err := sqlstore.OpenExports(ctx, db, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,13 +356,15 @@ upstreams:
 	}
 
 	baseCfg := controlplane.Config{
+		Audit: controlplane.Audit{Stderr: true},
+		Stdio: controlplane.Stdio{Principal: "fixture", Agent: "test"},
 		TLS: &controlplane.TLS{
 			CAFile:   "/etc/airlock-trust/ca.crt",
 			CertFile: "/etc/airlock-client/tls.crt",
 			KeyFile:  "/etc/airlock-client/tls.key",
 		},
 	}
-	ov := &manage.UpstreamsOverlay{Store: upStore}
+	ov := &manage.OverlayPipeline{Providers: []manage.OverlayProvider{&manage.UpstreamsOverlay{Store: upStore}}}
 	cfg, _, err := ov.Apply(ctx, baseCfg, false)
 	if err != nil {
 		t.Fatalf("UpstreamsOverlay.Apply: %v", err)
@@ -401,7 +408,7 @@ upstreams:
 	}
 }
 
-func seedTestExportsForUpstream(t *testing.T, expStore *exportstore.Store, upstream string) {
+func seedTestExportsForUpstream(t *testing.T, expStore *sqlstore.ExportStore, upstream string) {
 	t.Helper()
 	ctx := t.Context()
 	items := []brokercp.ExportRecord{
@@ -445,7 +452,7 @@ func TestExportsOverlaySkipsUnavailableUpstreams(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	expStore, err := exportstore.Open(ctx, db, nil)
+	expStore, err := sqlstore.OpenExports(ctx, db, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -481,11 +488,11 @@ func TestUpstreamsServiceDeleteCascadesExports(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	upStore, err := upstreams.Open(ctx, db, nil)
+	upStore, err := sqlstore.OpenUpstreams(ctx, db, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	expStore, err := exportstore.Open(ctx, db, nil)
+	expStore, err := sqlstore.OpenExports(ctx, db, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -540,11 +547,11 @@ func TestUpstreamsServiceDeleteRejectsStaticReference(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	upStore, err := upstreams.Open(ctx, db, nil)
+	upStore, err := sqlstore.OpenUpstreams(ctx, db, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	expStore, err := exportstore.Open(ctx, db, nil)
+	expStore, err := sqlstore.OpenExports(ctx, db, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

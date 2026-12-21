@@ -13,13 +13,14 @@ import (
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
+	"github.com/kochabx/airlock/internal/broker/plans"
 	"github.com/kochabx/airlock/internal/ingress/httpserver"
 )
 
 // Review actions are also recorded in audit events.
 const (
-	actionApprove    = "approve"
-	actionReject     = "reject"
+	actionApprove    = plans.ActionApprove
+	actionReject     = plans.ActionReject
 	actionBreakGlass = "break_glass"
 	actionResolve    = "resolve"
 	actionRevoke     = "revoke"
@@ -97,7 +98,8 @@ func Mount(engine *gin.Engine, rt *httpserver.Runtime, cfg Config) {
 		grants.POST("/:id/revoke", httpserver.LimitBody(httpserver.MaxSmallJSONBody), h.grantAction(actionRevoke))
 	}
 	if h.Reviewer != nil && h.Exports != nil {
-		review := engine.Group("/exports", append(guards(h.Reviewer, httpserver.PlaneReviewer), httpserver.RequireRole(iam.RoleApprover))...)
+		review := engine.Group("/exports", append(guards(h.Reviewer, httpserver.PlaneReviewer),
+			httpserver.RequireRole(iam.RoleApprover))...)
 		review.GET("", h.listExports)
 		review.POST("/approve", httpserver.LimitBody(64<<10), h.approveExports)
 		review.POST("/:id/approve", httpserver.LimitBody(httpserver.MaxSmallJSONBody), h.exportAction(actionApprove))
@@ -118,7 +120,10 @@ func Mount(engine *gin.Engine, rt *httpserver.Runtime, cfg Config) {
 			httpserver.CrossOrigin(rt.Protect()),
 			byScope(rt.Limiter(httpserver.PlaneReviewer), rt.Limiter(httpserver.PlaneObserve)),
 			httpserver.NoStore,
-			byScope(h.pendingEvents(h.Pending, h.Reviewer, httpserver.PlaneReviewer), h.pendingEvents(h.Pending, h.AdminAuth, httpserver.PlaneObserve)),
+			byScope(
+				h.pendingEvents(h.Pending, h.Reviewer, httpserver.PlaneReviewer),
+				h.pendingEvents(h.Pending, h.AdminAuth, httpserver.PlaneObserve),
+			),
 		)
 	}
 	if h.Requester != nil && h.Grants != nil {
@@ -237,7 +242,7 @@ func (h *Handler) searchAudit(c *gin.Context) {
 func (h *Handler) syncConfiguration(c *gin.Context) {
 	if err := h.writeAudit(c.Request.Context(), broker.AuditEvent{
 		Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: httpserver.Actor(c).Subject,
-		Agent: httpserver.PlaneAdmin, Tool: "configuration_sync", Decision: string(broker.DecisionAllow),
+		Agent: httpserver.PlaneAdmin, Tool: "configuration_sync", Decision: broker.DecisionAllow,
 		Result: "admin_intent",
 	}); err != nil {
 		httpserver.ProblemAuditUnavailable(c)
@@ -276,7 +281,7 @@ func (h *Handler) adminGuard(c *gin.Context, action, target string) bool {
 		Principal: p.Subject,
 		Agent:     httpserver.PlaneAdmin,
 		Tool:      action,
-		Decision:  string(broker.DecisionAllow),
+		Decision:  broker.DecisionAllow,
 		Reason:    target,
 		Result:    "admin_intent",
 	}
@@ -287,7 +292,7 @@ func (h *Handler) adminGuard(c *gin.Context, action, target string) bool {
 	if h.TOTP != nil {
 		code := strings.TrimSpace(c.GetHeader("X-Airlock-TOTP"))
 		if err := h.TOTP.Verify(ctx, p.Subject, code); err != nil {
-			event.Decision, event.Result = string(broker.DecisionDeny), httpserver.AuditTOTPRejected
+			event.Decision, event.Result = broker.DecisionDeny, httpserver.AuditTOTPRejected
 			event.Time = time.Now().UTC()
 			_ = h.writeAudit(ctx, event)
 			switch {

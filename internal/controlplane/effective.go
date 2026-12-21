@@ -5,6 +5,8 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"strings"
+
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 )
 
 // EffectiveConfig is the administrator-facing projection of the serving
@@ -16,23 +18,24 @@ type EffectiveConfig struct {
 }
 
 func ProjectEffective(version string, baseline, effective Config) (EffectiveConfig, error) {
-	raw, err := json.Marshal(effective, json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true), json.WithMarshalers(json.MarshalFunc(func(secret SecretString) ([]byte, error) {
-		if secret.IsZero() {
-			return []byte(`""`), nil
-		}
-		return []byte(`"` + Redacted + `"`), nil
-	})))
+	raw, err := json.Marshal(effective, json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true),
+		json.WithMarshalers(json.MarshalFunc(func(secret SecretString) ([]byte, error) {
+			if secret.IsZero() {
+				return []byte(`""`), nil
+			}
+			return []byte(`"` + Redacted + `"`), nil
+		})))
 	if err != nil {
 		return EffectiveConfig{}, err
 	}
 	sources := map[string]string{}
 	for _, field := range ConfigFields() {
 		if !strings.Contains(field.Path, "*") {
-			sources[field.Path] = "file"
+			sources[field.Path] = brokercp.SourceFile
 		}
 	}
 	for _, change := range Diff(baseline, effective) {
-		sources[change.Path] = "db"
+		sources[change.Path] = brokercp.SourceDB
 	}
 	return EffectiveConfig{Version: version, Config: raw, Sources: sources}, nil
 }

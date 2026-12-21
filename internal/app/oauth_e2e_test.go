@@ -22,8 +22,9 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/approval"
-	"github.com/kochabx/airlock/internal/storage/accounts"
+
 	"github.com/kochabx/airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/storage/sqlstore"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -81,7 +82,7 @@ roles:
 		t.Fatal(err)
 	}
 	defer db.Close()
-	users, err := accounts.Open(t.Context(), db, nil)
+	users, err := sqlstore.OpenAccounts(t.Context(), db, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,11 +90,11 @@ roles:
 	if _, err := users.Bootstrap(t.Context(), "alice", password); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := users.Update(t.Context(), "alice", accounts.Profile{SystemRoles: []string{"admin", "approver", "break-glass"}, Roles: []string{"reader"}}, false); err != nil {
+	if _, err := users.Update(t.Context(), "alice", sqlstore.Profile{SystemRoles: []string{"admin", "approver", "break-glass"}, Roles: []string{"reader"}}, false); err != nil {
 		t.Fatal(err)
 	}
 	// Keep a second active admin so disabling alice later is allowed.
-	if _, _, err := users.Create(t.Context(), "bob", accounts.Profile{SystemRoles: []string{"admin"}}); err != nil {
+	if _, _, err := users.Create(t.Context(), "bob", sqlstore.Profile{SystemRoles: []string{"admin"}}); err != nil {
 		t.Fatal(err)
 	}
 

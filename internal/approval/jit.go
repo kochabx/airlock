@@ -45,11 +45,11 @@ func JIT(grants plans.GrantStore, alwaysReviewSubjects []string) broker.Middlewa
 				o.ApprovalQuorum > 1 {
 				return next(ctx, call)
 			}
-			list, err := grants.Grants(ctx, call.Principal.Subject)
+			now := time.Now()
+			list, err := activeGrants(ctx, grants, call.Principal.Subject, now)
 			if err != nil {
 				return next(ctx, call) // no window known: per-call approval stays
 			}
-			now := time.Now()
 			for _, g := range list {
 				if g.Covers(call, now) {
 					call.Decision.Kind = broker.DecisionAllow
@@ -292,4 +292,11 @@ func (d GrantDesk) list(ctx context.Context, subject string) ([]broker.GrantView
 		out = append(out, g.View(now))
 	}
 	return out, nil
+}
+
+func activeGrants(ctx context.Context, store plans.GrantStore, subject string, now time.Time) ([]plans.Grant, error) {
+	if active, ok := store.(plans.ActiveGrantStore); ok {
+		return active.ActiveGrants(ctx, subject, now)
+	}
+	return store.Grants(ctx, subject)
 }

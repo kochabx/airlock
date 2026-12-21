@@ -17,8 +17,9 @@ import (
 	"github.com/kochabx/airlock/internal/ingress/console"
 	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	ingressmcp "github.com/kochabx/airlock/internal/ingress/mcp"
-	"github.com/kochabx/airlock/internal/storage/accounts"
-	"github.com/kochabx/airlock/internal/storage/seal"
+
+	"github.com/kochabx/airlock/internal/storage/sqlstore"
+
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -174,18 +175,18 @@ func (h HTTP) toServer() httpserver.Server {
 	}
 }
 
-func newAccounts(t *testing.T) *accounts.Store {
+func newAccounts(t *testing.T) *sqlstore.AccountStore {
 	t.Helper()
 	db, err := sqldb.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "plans.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	sealer, err := seal.ParseEncryptionKey(strings.Repeat("ab", 32))
+	sealer, err := sqlstore.ParseEncryptionKey(strings.Repeat("ab", 32))
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := accounts.Open(t.Context(), db, sealer)
+	s, err := sqlstore.OpenAccounts(t.Context(), db, sealer)
 	if err != nil {
 		t.Fatal(err)
 	}

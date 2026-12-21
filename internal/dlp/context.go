@@ -1,5 +1,7 @@
 package dlp
 
+import "slices"
+
 import "strings"
 
 func enhance(ctx ScanContext, start, end int, base float64, hot, cold []string) float64 {
@@ -17,10 +19,8 @@ func enhance(ctx ScanContext, start, end int, base float64, hot, cold []string) 
 	window := left + " " + right
 	words := splitIdentifier(window)
 	for _, word := range cold {
-		for _, candidate := range words {
-			if candidate == word {
-				return max(0, base-.35)
-			}
+		if slices.Contains(words, word) {
+			return max(0, base-.35)
 		}
 	}
 	for _, word := range hot {

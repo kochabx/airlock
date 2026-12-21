@@ -150,11 +150,13 @@ func (s *Server) shapeResult(ctx context.Context, request *mcp.CallToolRequest, 
 			return res
 		}
 		if !canStore {
-			return artifactToolError(broker.Explain(nil, broker.Deny(broker.OutcomeDownstreamError, broker.ReasonResponseTooLarge, "tool response exceeds response envelope budget.")))
+			return artifactToolError(broker.Explain(nil, broker.Deny(broker.OutcomeDownstreamError,
+				broker.ReasonResponseTooLarge, "tool response exceeds response envelope budget.")))
 		}
 	}
 	if !canStore {
-		return artifactToolError(broker.Explain(nil, broker.Deny(broker.OutcomeDownstreamError, broker.ReasonResponseTooLarge, "JSON result exceeds inline budget.")))
+		return artifactToolError(broker.Explain(nil, broker.Deny(broker.OutcomeDownstreamError,
+			broker.ReasonResponseTooLarge, "JSON result exceeds inline budget.")))
 	}
 
 	p := s.sessionPrincipal(request)

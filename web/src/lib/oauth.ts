@@ -1,3 +1,5 @@
+import type { components } from "./openapi.gen.ts";
+
 // The OAuth authorization request reaches the console as #/oauth?<query>
 // (the gateway's /oauth/authorize validated it and redirected here).
 
@@ -12,23 +14,8 @@ export interface AuthorizeRequest {
 	scope: string;
 }
 
-export interface Consent {
-	clientId: string;
-	clientName: string;
-	clientKind: "dcr" | "cimd";
-	redirectHost: string;
-	resource: string;
-	scope: string;
-}
-
-export interface OAuthSession {
-	id: string;
-	clientId: string;
-	clientName: string;
-	created: string;
-	lastUsed: string;
-	expires: string;
-}
+export type Consent = components["schemas"]["OAuthConsent"];
+export type OAuthSession = components["schemas"]["OAuthSession"];
 
 const fields: [keyof AuthorizeRequest, string][] = [
 	["responseType", "response_type"],

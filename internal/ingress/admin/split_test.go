@@ -13,8 +13,8 @@ import (
 
 	"github.com/kochabx/airlock/internal/approval"
 	"github.com/kochabx/airlock/internal/audit"
-	"github.com/kochabx/airlock/internal/storage/planstore"
 
+	"github.com/kochabx/airlock/internal/storage/memstore"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kochabx/airlock/internal/broker/iam"
@@ -26,7 +26,7 @@ func splitGateway(adminListen string) HTTP {
 		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre"}, SystemRoles: []string{iam.RoleApprover}}},
 		AdminAuth: Tokens{"admin-token": {Subject: "admin", SystemRoles: []string{iam.RoleAdmin}}},
 		Admin:     fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans: approval.Desk{Store: planstore.NewMemory(), TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: fakeGrants{}, Audit: &audit.JSONL{Writer: io.Discard},
+		Plans: approval.Desk{Store: memstore.NewPlanStore(), TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: fakeGrants{}, Audit: &audit.JSONL{Writer: io.Discard},
 		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: true, AdminListen: adminListen,
 	}
 }

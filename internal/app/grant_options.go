@@ -22,7 +22,7 @@ import (
 //     as suggestions.
 func (gw *Gateway) grantOptions(p broker.Principal) broker.GrantOptions {
 	opts := broker.GrantOptions{Subject: p.Subject}
-	if p.AccountKind == broker.AccountKindService || slices.Contains(gw.cfg.Approval.AlwaysReviewSubjects, p.Subject) {
+	if p.AccountKind == broker.AccountKindService || slices.Contains(gw.effectiveConfig().Approval.AlwaysReviewSubjects, p.Subject) {
 		return opts
 	}
 	var upstreams []string
@@ -92,7 +92,7 @@ func (gw *Gateway) userOptions(ctx context.Context) (admin.UserOptions, error) {
 			}
 		}
 	}
-	if o := gw.cfg.OIDC; o != nil {
+	if o := gw.effectiveConfig().OIDC; o != nil {
 		for _, g := range o.Groups {
 			for key, vals := range g.Scopes {
 				scopes[key] = append(scopes[key], vals...)

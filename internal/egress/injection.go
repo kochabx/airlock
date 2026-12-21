@@ -258,6 +258,17 @@ var (
 	)
 )
 
+// An incomplete ANSI control sequence must be normalized together with the
+// bytes that finish it, even if those bytes arrive in a later SSE frame.
+var incompleteANSI = regexp.MustCompile(`\x1b(?:\[[\x30-\x3f]*[\x20-\x2f]*|\][^\x07\x1b]*\x1b?)?$`)
+
+func sanitizeBoundary(value string) int {
+	if incomplete := incompleteANSI.FindStringIndex(value); incomplete != nil {
+		return incomplete[0]
+	}
+	return len(value)
+}
+
 func sanitize(value string) string {
 	if printableASCII(value) {
 		// Nothing to strip: no escape sequence, control or invisible

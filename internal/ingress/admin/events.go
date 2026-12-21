@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/broker/protocol"
 	"github.com/kochabx/airlock/internal/ingress/httpserver"
 )
 
@@ -79,9 +80,9 @@ func startEventStream(c *gin.Context) (func(string) bool, bool) {
 		_ = rc.SetWriteDeadline(time.Time{})
 		return true
 	}
-	c.Header("Content-Type", "text/event-stream")
-	c.Header("Cache-Control", "no-cache")
-	c.Header("X-Accel-Buffering", "no")
+	c.Header(protocol.HeaderContentType, protocol.MediaTypeEventStream)
+	c.Header(protocol.HeaderCacheControl, protocol.CacheNoCache)
+	c.Header(protocol.HeaderAccelBuffering, "no")
 	c.Status(http.StatusOK)
 	return write, write("retry: " + strconv.FormatInt(eventsRetry.Milliseconds(), 10) + "\n\n")
 }
@@ -172,7 +173,8 @@ func (h *Handler) adminStatusStream() gin.HandlerFunc {
 		defer streams.release(principal.Subject)
 
 		stillAllowed := func() bool {
-			p, err := h.rt.ResolvePrincipal(c.Request.Context(), c.Request, h.AdminAuth, httpserver.PlaneObserve, httpserver.PlaneRoles(httpserver.PlaneObserve))
+			p, err := h.rt.ResolvePrincipal(c.Request.Context(), c.Request, h.AdminAuth, httpserver.PlaneObserve,
+				httpserver.PlaneRoles(httpserver.PlaneObserve))
 			return err == nil && p.Subject == principal.Subject
 		}
 		readStatus := func(ctx context.Context, maxAge time.Duration) ([]byte, error) {

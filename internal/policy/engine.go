@@ -24,14 +24,19 @@ type Veto interface {
 	Check(ctx context.Context, tool string, input map[string]any) error
 }
 
+type policyState struct {
+	active  *Compiled
+	shadow  *Compiled
+	resolve func(context.Context) (*Compiled, *Compiled)
+}
+
 // Engine evaluates the active policy and, optionally, a shadow candidate.
 // Both are swapped atomically without locking the request path.
 type Engine struct {
-	Snapshot func(context.Context) (active, shadow *Compiled)
-	current  atomic.Pointer[Compiled]
-	shadow   atomic.Pointer[Compiled]
-	Vetoes   []Veto
-	Logger   *slog.Logger
+	stateMu sync.Mutex
+	state   atomic.Pointer[policyState]
+	Vetoes  []Veto
+	Logger  *slog.Logger
 	// OnShadowDiff is called (from a shadow worker) when the shadow
 	// decision differs from the active one.
 	OnShadowDiff func(diff ShadowDiff)
@@ -186,24 +191,54 @@ var _ broker.PolicyEngine = (*Engine)(nil)
 
 func NewEngine(active *Compiled) *Engine {
 	e := &Engine{Logger: slog.New(slog.DiscardHandler)}
-	e.current.Store(active)
+	e.state.Store(&policyState{active: active})
 	return e
 }
 
+// SetSnapshot installs a request-scoped policy resolver, replacing any static
+// active/shadow state. Passing nil resets to an empty static state.
+func (e *Engine) SetSnapshot(fn func(context.Context) (*Compiled, *Compiled)) {
+	e.stateMu.Lock()
+	defer e.stateMu.Unlock()
+	if fn == nil {
+		e.state.Store(&policyState{})
+		return
+	}
+	e.state.Store(&policyState{resolve: fn})
+}
+
 // Swap installs a new active policy for every following call.
-func (e *Engine) Swap(c *Compiled) { e.current.Store(c) }
+func (e *Engine) Swap(c *Compiled) {
+	e.stateMu.Lock()
+	defer e.stateMu.Unlock()
+	prev := e.state.Load()
+	var sh *Compiled
+	if prev != nil && prev.resolve == nil {
+		sh = prev.shadow
+	}
+	e.state.Store(&policyState{active: c, shadow: sh})
+}
 
 // SetShadow installs (or with nil removes) a shadow policy that is evaluated
 // and compared but never enforced.
-func (e *Engine) SetShadow(c *Compiled) { e.shadow.Store(c) }
+func (e *Engine) SetShadow(c *Compiled) {
+	e.stateMu.Lock()
+	defer e.stateMu.Unlock()
+	prev := e.state.Load()
+	var act *Compiled
+	if prev != nil && prev.resolve == nil {
+		act = prev.active
+	}
+	e.state.Store(&policyState{active: act, shadow: c})
+}
 
 // Snapshot selects the serving policy for the supplied request context.
 func (e *Engine) Version() string {
-	if e.Snapshot != nil {
-		active, _ := e.Snapshot(context.Background())
-		return active.Version()
+	active, _ := e.snapshot(context.Background())
+	if active == nil {
+		return ""
 	}
-	return e.current.Load().Version()
+	return active.Version()
 }
 
 // Input is the OPA input document. Identity comes from the trusted principal.
@@ -256,10 +291,7 @@ func (e *Engine) Evaluate(ctx context.Context, call *broker.Call) (broker.Decisi
 		call.Timestamp = time.Now()
 	}
 	input := Input(call)
-	active, shadow := e.current.Load(), e.shadow.Load()
-	if e.Snapshot != nil {
-		active, shadow = e.Snapshot(ctx)
-	}
+	active, shadow := e.snapshot(ctx)
 	decision, err := evaluate(ctx, active, input)
 	if err == nil && decision.Kind != broker.DecisionDeny {
 		for _, veto := range e.Vetoes {
@@ -293,7 +325,7 @@ func evaluate(ctx context.Context, compiled *Compiled, input map[string]any) (br
 	denied := broker.Decision{
 		Kind:          broker.DecisionDeny,
 		PolicyVersion: compiled.Version(),
-		Reasons:       []string{"policy_error"},
+		Reasons:       []string{broker.ReasonPolicyError},
 	}
 	layers, err := compiled.layers(ctx, input)
 	if err != nil {
@@ -490,7 +522,7 @@ func Merge(layers ...layerDecision) (broker.Decision, error) {
 		if !known {
 			return broker.Decision{
 				Kind:    broker.DecisionDeny,
-				Reasons: []string{"policy_error"},
+				Reasons: []string{broker.ReasonPolicyError},
 			}, fmt.Errorf(
 				"unknown decision %q",
 				layer.Decision,
@@ -650,4 +682,15 @@ func vetoReason(veto Veto) string {
 		return guard.ID()
 	}
 	return "plugin_policy_denied"
+}
+
+func (e *Engine) snapshot(ctx context.Context) (*Compiled, *Compiled) {
+	st := e.state.Load()
+	if st == nil {
+		return nil, nil
+	}
+	if st.resolve != nil {
+		return st.resolve(ctx)
+	}
+	return st.active, st.shadow
 }

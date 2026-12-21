@@ -11,42 +11,59 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-type openapiDoc struct{ root map[string]any }
+type operationLocation struct {
+	method, path    string
+	item, operation map[string]any
+}
 
-// find locates the configured operation in the document.
-func (d *openapiDoc) find(id string) (method, path string, item, op map[string]any, err error) {
+type openapiDoc struct {
+	root           map[string]any
+	opByID         map[string][]operationLocation
+	opByMethodPath map[string]operationLocation
+}
+
+func (d *openapiDoc) indexOperations() error {
+	d.opByID = map[string][]operationLocation{}
+	d.opByMethodPath = map[string]operationLocation{}
 	paths, _ := d.root["paths"].(map[string]any)
-	if m, p, ok := strings.Cut(id, " "); ok {
-		method, path = strings.ToLower(m), p
-		item, _ = paths[path].(map[string]any)
-		if item, err = d.deref(item); err != nil {
-			return "", "", nil, nil, err
+	for _, path := range slices.Sorted(maps.Keys(paths)) {
+		item, _ := paths[path].(map[string]any)
+		item, err := d.deref(item)
+		if err != nil {
+			return err
 		}
-		op, _ = item[method].(map[string]any)
-		if op == nil {
-			return "", "", nil, nil, errors.New("not in the document")
-		}
-		return method, path, item, op, nil
-	}
-	for _, p := range slices.Sorted(maps.Keys(paths)) {
-		candidate, _ := paths[p].(map[string]any)
-		if candidate, err = d.deref(candidate); err != nil {
-			return "", "", nil, nil, err
-		}
-		for _, m := range httpMethods {
-			o, _ := candidate[m].(map[string]any)
-			if o != nil && o["operationId"] == id {
-				if op != nil {
-					return "", "", nil, nil, errors.New("operationId is not unique")
-				}
-				method, path, item, op = m, p, candidate, o
+		for _, method := range httpMethods {
+			op, _ := item[method].(map[string]any)
+			if op == nil {
+				continue
+			}
+			loc := operationLocation{method, path, item, op}
+			d.opByMethodPath[method+" "+path] = loc
+			if id, ok := op["operationId"].(string); ok && id != "" {
+				d.opByID[id] = append(d.opByID[id], loc)
 			}
 		}
 	}
-	if op == nil {
+	return nil
+}
+
+func (d *openapiDoc) find(id string) (string, string, map[string]any, map[string]any, error) {
+	var loc operationLocation
+	if m, p, ok := strings.Cut(id, " "); ok {
+		loc = d.opByMethodPath[strings.ToLower(m)+" "+p]
+	} else {
+		found := d.opByID[id]
+		if len(found) > 1 {
+			return "", "", nil, nil, errors.New("operationId is not unique")
+		}
+		if len(found) == 1 {
+			loc = found[0]
+		}
+	}
+	if loc.operation == nil {
 		return "", "", nil, nil, errors.New("not in the document")
 	}
-	return method, path, item, op, nil
+	return loc.method, loc.path, loc.item, loc.operation, nil
 }
 
 func (d *openapiDoc) operation(want OpenAPIOperation) (*openapiOp, error) {

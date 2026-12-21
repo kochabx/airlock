@@ -914,24 +914,6 @@ main {
 		transform: none;
 	}
 }
-.reveal {
-	animation: rise 0.32s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
-}
-.stats .reveal:nth-child(1) {
-	animation-delay: 0.02s;
-}
-.stats .reveal:nth-child(2) {
-	animation-delay: 0.04s;
-}
-.stats .reveal:nth-child(3) {
-	animation-delay: 0.06s;
-}
-.stats .reveal:nth-child(4) {
-	animation-delay: 0.08s;
-}
-.panel.reveal {
-	animation-delay: 0s;
-}
 @keyframes rise {
 	from {
 		opacity: 0;
@@ -3020,27 +3002,6 @@ button.lg {
 .input-wrap input {
 	padding-right: 40px;
 }
-.input-wrap:has(.input-icon) input {
-	padding-left: 40px;
-}
-.input-icon {
-	position: absolute;
-	left: 13px;
-	top: 50%;
-	width: 17px;
-	height: 17px;
-	transform: translateY(-50%);
-	fill: none;
-	stroke: var(--muted);
-	stroke-width: 1.8;
-	stroke-linecap: round;
-	stroke-linejoin: round;
-	pointer-events: none;
-	transition: stroke 0.15s;
-}
-.input-wrap:focus-within .input-icon {
-	stroke: var(--accent);
-}
 .pw-toggle {
 	position: absolute;
 	right: 6px;
@@ -3525,12 +3486,6 @@ html:has(dialog:modal) {
 	background: var(--surface-2);
 	flex: 0 0 auto;
 }
-.rule-item {
-	display: grid;
-	gap: 8px;
-	padding-top: 10px;
-	border-top: 1px solid var(--border);
-}
 .rule-row {
 	display: flex;
 	align-items: center;
@@ -3554,10 +3509,6 @@ html:has(dialog:modal) {
 }
 .rule-row > button {
 	flex: 0 0 auto;
-}
-.rule-item:first-of-type {
-	padding-top: 0;
-	border-top: none;
 }
 .gov-grid {
 	display: grid;
@@ -4218,18 +4169,6 @@ fieldset:not(.segmented) {
 	font-size: 12px;
 	font-weight: 500;
 	line-height: 1.4;
-}
-.inline-add {
-	display: flex;
-	gap: 8px;
-	align-items: center;
-	max-width: 380px;
-}
-.inline-add input {
-	flex: 1;
-}
-.inline-add button {
-	flex: none;
 }
 .skel-row td {
 	pointer-events: none;

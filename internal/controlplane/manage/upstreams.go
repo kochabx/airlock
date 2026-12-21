@@ -20,12 +20,22 @@ type UpstreamsService struct {
 	Store        brokercp.UpstreamStore
 	Exports      brokercp.ExportsStore
 	StaticCfg    func() controlplane.Config
-	BootCfg      controlplane.Config
+	LiveCfg      func() controlplane.Config
 	HasRunner    func() bool
 	Runner       func() brokercp.RunnerClient
 	WriteAudit   func(ctx context.Context, event audit.Event)
 	RequestSync  func(reason string, kinds ...brokercp.PendingKind)
 	MaxUpstreams int
+}
+
+func (s *UpstreamsService) liveConfig() controlplane.Config {
+	if s.LiveCfg != nil {
+		return s.LiveCfg()
+	}
+	if s.StaticCfg != nil {
+		return s.StaticCfg()
+	}
+	return controlplane.Config{}
 }
 
 func (s *UpstreamsService) maxUpstreams() int {
@@ -57,7 +67,7 @@ func (s *UpstreamsService) hasRunner() bool {
 // Capabilities reports what dynamic upstream features are available on this gateway.
 func (s *UpstreamsService) Capabilities(ctx context.Context) brokercp.UpstreamCapabilities {
 	enabled := s.Store != nil
-	var isolated, encrypted, allowHost bool
+	var isolated, encrypted bool
 	var driver string
 	if enabled {
 		encrypted = s.Store.HasEncryption()
@@ -67,7 +77,6 @@ func (s *UpstreamsService) Capabilities(ctx context.Context) brokercp.UpstreamCa
 			if rcaps, err := rc.Capabilities(ctx); err == nil {
 				driver = rcaps.Driver
 				isolated = rcaps.IsolatedNetwork
-				allowHost = rcaps.AllowHostNetwork
 			}
 		}
 	}
@@ -76,7 +85,6 @@ func (s *UpstreamsService) Capabilities(ctx context.Context) brokercp.UpstreamCa
 		ContainerEnabled:  enabled && s.hasRunner(),
 		RunnerDriver:      driver,
 		IsolatedNetwork:   isolated,
-		AllowHostNetwork:  allowHost,
 		EncryptionEnabled: encrypted,
 		MaxUpstreams:      s.maxUpstreams(),
 	}
@@ -130,8 +138,8 @@ func (s *UpstreamsService) Create(
 	if s.isStatic(name) {
 		return brokercp.UpstreamRecord{}, brokercp.ErrUpstreamStaticConflict
 	}
-	if err := controlplane.ValidateDynamicUpstream(s.BootCfg, name, &u, rules); err != nil {
-		return brokercp.UpstreamRecord{}, fmt.Errorf("%w: %v", brokercp.ErrUpstreamInvalid, err)
+	if err := controlplane.ValidateDynamicUpstream(s.liveConfig(), name, &u, rules); err != nil {
+		return brokercp.UpstreamRecord{}, fmt.Errorf("%w: %w", brokercp.ErrUpstreamInvalid, err)
 	}
 	if u.Transport == broker.TransportStdio && !s.hasRunner() {
 		return brokercp.UpstreamRecord{}, fmt.Errorf("%w: container upstreams require airlock runner (set AIRLOCK_RUNNER_ENDPOINT)", brokercp.ErrUpstreamInvalid)
@@ -182,8 +190,8 @@ func (s *UpstreamsService) Update(
 	if s.isStatic(name) {
 		return brokercp.UpstreamRecord{}, brokercp.ErrUpstreamStaticConflict
 	}
-	if err := controlplane.ValidateDynamicUpstream(s.BootCfg, name, &u, rules); err != nil {
-		return brokercp.UpstreamRecord{}, fmt.Errorf("%w: %v", brokercp.ErrUpstreamInvalid, err)
+	if err := controlplane.ValidateDynamicUpstream(s.liveConfig(), name, &u, rules); err != nil {
+		return brokercp.UpstreamRecord{}, fmt.Errorf("%w: %w", brokercp.ErrUpstreamInvalid, err)
 	}
 	if u.Transport == broker.TransportStdio && !s.hasRunner() {
 		return brokercp.UpstreamRecord{}, fmt.Errorf("%w: container upstreams require airlock runner (set AIRLOCK_RUNNER_ENDPOINT)", brokercp.ErrUpstreamInvalid)
@@ -251,7 +259,7 @@ func (s *UpstreamsService) Delete(ctx context.Context, name, actor string) error
 	}
 	s.auditChange(ctx, actor, broker.OutcomeUpstreamDeleted, name, detail)
 	if deletedExports > 0 && s.RequestSync != nil {
-		s.RequestSync("upstreams", brokercp.PendingUpstreams, brokercp.PendingExports)
+		s.RequestSync(brokercp.DomainUpstreams, brokercp.PendingUpstreams, brokercp.PendingExports)
 	} else {
 		s.syncAfterChange()
 	}
@@ -334,7 +342,8 @@ func (s *UpstreamsService) Upgrade(ctx context.Context, name, newImage, actor st
 		return brokercp.UpstreamRecord{}, err
 	}
 	if u.Transport != broker.TransportStdio || u.Container == nil {
-		return brokercp.UpstreamRecord{}, fmt.Errorf("%w: upgrade is only supported for stdio container upstreams", brokercp.ErrUpstreamInvalid)
+		return brokercp.UpstreamRecord{}, fmt.Errorf("%w: upgrade is only supported for stdio container upstreams",
+			brokercp.ErrUpstreamInvalid)
 	}
 	if !s.hasRunner() {
 		return brokercp.UpstreamRecord{}, fmt.Errorf("%w: container upstreams require airlock runner", brokercp.ErrUpstreamInvalid)
@@ -348,8 +357,8 @@ func (s *UpstreamsService) Upgrade(ctx context.Context, name, newImage, actor st
 			return brokercp.UpstreamRecord{}, err
 		}
 	}
-	if err := controlplane.ValidateDynamicUpstream(s.BootCfg, name, &u, rules); err != nil {
-		return brokercp.UpstreamRecord{}, fmt.Errorf("%w: %v", brokercp.ErrUpstreamInvalid, err)
+	if err := controlplane.ValidateDynamicUpstream(s.liveConfig(), name, &u, rules); err != nil {
+		return brokercp.UpstreamRecord{}, fmt.Errorf("%w: %w", brokercp.ErrUpstreamInvalid, err)
 	}
 	raw, err := MarshalDynamicUpstream(u)
 	if err != nil {
@@ -393,7 +402,7 @@ func (s *UpstreamsService) Rollback(ctx context.Context, name string, targetVers
 
 func (s *UpstreamsService) syncAfterChange() {
 	if s.RequestSync != nil {
-		s.RequestSync("upstreams", brokercp.PendingUpstreams)
+		s.RequestSync(brokercp.DomainUpstreams, brokercp.PendingUpstreams)
 	}
 }
 
@@ -409,7 +418,7 @@ func (s *UpstreamsService) auditChange(ctx context.Context, actor, action, name,
 		Principal: actor,
 		Agent:     broker.AgentConsole,
 		Tool:      "upstream/" + name,
-		Decision:  string(broker.DecisionAllow),
+		Decision:  broker.DecisionAllow,
 		Reason:    detail,
 		Result:    action,
 	})

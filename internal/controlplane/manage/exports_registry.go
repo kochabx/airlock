@@ -95,6 +95,7 @@ func RegistryFor(
 					status = string(brokercp.ReviewPending)
 				case brokercp.ReviewRejected:
 					status = string(brokercp.ReviewRejected)
+				default: // Review states without an active binding keep the default status.
 				}
 				view.Tools = append(view.Tools, brokercp.RegistryTool{
 					Name:        upstream + "." + desc.Name,

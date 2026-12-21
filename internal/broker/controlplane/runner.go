@@ -108,10 +108,10 @@ type RunnerImageMeta struct {
 
 // RunnerCapabilities describes the execution capabilities of a connected runner.
 type RunnerCapabilities struct {
-	Driver           string `json:"driver"` // docker | kubernetes
-	IsolatedNetwork  bool   `json:"isolatedNetwork"`
-	AllowHostNetwork bool   `json:"allowHostNetwork"`
-	MaxWorkloads     int    `json:"maxWorkloads"`
+	Driver          string `json:"driver"` // docker | kubernetes
+	IsolatedNetwork bool   `json:"isolatedNetwork"`
+	EgressAllow     bool   `json:"egressAllow"`
+	MaxWorkloads    int    `json:"maxWorkloads"`
 }
 
 // RunnerLogLine is one raw stderr/container log line reported by a runner.

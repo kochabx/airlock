@@ -21,6 +21,7 @@ type RoleRequest struct {
 
 type RoleManager interface {
 	List(context.Context) ([]iam.RoleView, error)
+	Get(context.Context, string) (iam.RoleView, error)
 	Preview([]iam.RolePermission) (iam.RolePreview, error)
 	BoundCount(context.Context, string) (int, error)
 	Create(context.Context, RoleRequest, string) (iam.Role, error)
@@ -33,7 +34,7 @@ func (h *Handler) mountRoles(observe, admin *gin.RouterGroup) {
 		return
 	}
 	observe.GET("/roles", h.listRoles)
-	observe.GET("/roles/:name", h.listRoles)
+	observe.GET("/roles/:name", h.getRole)
 	observe.POST("/roles/preview", httpserver.LimitBody(128<<10), h.previewRole)
 	admin.POST("/roles", httpserver.LimitBody(128<<10), h.putRole)
 	admin.PUT("/roles/:name", httpserver.LimitBody(128<<10), h.putRole)
@@ -46,18 +47,16 @@ func (h *Handler) listRoles(c *gin.Context) {
 		h.roleError(c, err)
 		return
 	}
-	name := c.Param("name")
-	if name == "" {
-		httpserver.WriteJSON(c, http.StatusOK, gin.H{"roles": roles})
+	httpserver.WriteJSON(c, http.StatusOK, gin.H{"roles": roles})
+}
+
+func (h *Handler) getRole(c *gin.Context) {
+	role, err := h.Roles.Get(c.Request.Context(), c.Param("name"))
+	if err != nil {
+		h.roleError(c, err)
 		return
 	}
-	for _, role := range roles {
-		if role.Name == name {
-			httpserver.WriteJSON(c, http.StatusOK, role)
-			return
-		}
-	}
-	h.roleError(c, iam.ErrRoleNotFound)
+	httpserver.WriteJSON(c, http.StatusOK, role)
 }
 
 func (h *Handler) previewRole(c *gin.Context) {

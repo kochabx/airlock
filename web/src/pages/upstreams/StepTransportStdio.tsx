@@ -21,9 +21,7 @@ export function StepTransportStdio({
 		...(caps?.isolatedNetwork !== false
 			? [{ value: "isolated", label: "isolated（隔离网络）" }]
 			: []),
-		...(caps?.allowHostNetwork !== false
-			? [{ value: "host", label: "host（宿主机网络）" }]
-			: []),
+		{ value: "host", label: "host（宿主机网络）" },
 	];
 
 	return (

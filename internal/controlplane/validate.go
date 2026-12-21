@@ -17,7 +17,25 @@ import (
 	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
+	"github.com/kochabx/airlock/internal/broker/netguard"
 )
+
+// ValidateEffective checks the configuration after dynamic overlays have been applied.
+func ValidateEffective(cfg *Config) error {
+	if cfg.Path != "" {
+		return checkConfig(cfg)
+	}
+	// Programmatic gateways supply their listener, audit and policy clients
+	// directly. Validate the sections a database overlay can change.
+	for _, step := range []func(*Config) error{
+		checkUpstreams, checkRules, checkRoles, checkAgent, checkA2A, checkLLM, checkEgress,
+	} {
+		if err := step(cfg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // checkConfig runs the cross-field rules struct tags cannot express. Each
 // step covers one section; the first failure is returned.
@@ -72,7 +90,7 @@ func checkAudit(cfg *Config) error {
 		return fmt.Errorf("audit.syslog over udp cannot guarantee delivery; use tcp:// or set audit.failure: warn")
 	}
 	if c := cfg.Audit.ClickHouse; c != nil {
-		if u, err := url.Parse(c.URL); err != nil || !secureURL(u) {
+		if u, err := url.Parse(c.URL); err != nil || !netguard.IsSecureURL(u) {
 			return fmt.Errorf("audit.clickhouse.url must be https (http only for localhost)")
 		}
 		if !clickHouseTable.MatchString(c.Table) {
@@ -256,7 +274,7 @@ func checkOIDC(cfg *Config) error {
 	}
 	if r := cfg.OIDCResource(); r != "" {
 		u, err := url.Parse(r)
-		if err != nil || !secureURL(u) || u.RawQuery != "" || u.Fragment != "" {
+		if err != nil || !netguard.IsSecureURL(u) || u.RawQuery != "" || u.Fragment != "" {
 			return fmt.Errorf(
 				"publicUrl must be an https origin without query or fragment (http only for localhost)",
 			)
@@ -268,7 +286,7 @@ func checkOIDC(cfg *Config) error {
 			return fmt.Errorf("oidc.ui requires consoleUrl or publicUrl")
 		}
 		u, err := url.Parse(redir)
-		if err != nil || !secureURL(u) || u.RawQuery != "" || u.Fragment != "" {
+		if err != nil || !netguard.IsSecureURL(u) || u.RawQuery != "" || u.Fragment != "" {
 			return fmt.Errorf(
 				"consoleUrl/publicUrl must be an https origin (http only for localhost)",
 			)
@@ -349,7 +367,7 @@ func checkSecrets(cfg *Config) error {
 		if v.Token.IsZero() {
 			return fmt.Errorf("secrets.vault.token is required")
 		}
-		if u, err := url.Parse(v.Address); err != nil || !secureURL(u) || u.Host == "" {
+		if u, err := url.Parse(v.Address); err != nil || !netguard.IsSecureURL(u) || u.Host == "" {
 			return fmt.Errorf("secrets.vault.address must be https (http only for localhost)")
 		}
 	}
@@ -363,7 +381,7 @@ func checkSecrets(cfg *Config) error {
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Secrets.OAuth)) {
 		o := cfg.Secrets.OAuth[name]
-		if u, err := url.Parse(o.TokenURL); err != nil || !secureURL(u) {
+		if u, err := url.Parse(o.TokenURL); err != nil || !netguard.IsSecureURL(u) {
 			return fmt.Errorf("secrets.oauth.%s.tokenUrl must be https (http only for localhost)", name)
 		}
 		if o.ClientID == "" && o.SubjectTokenFile == "" {
@@ -428,7 +446,7 @@ func checkAuthorizationServer(cfg *Config) error {
 			continue
 		}
 		u, err := url.Parse(raw)
-		if err != nil || !secureURL(u) || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Trim(u.Path, "/") != "" {
+		if err != nil || !netguard.IsSecureURL(u) || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Trim(u.Path, "/") != "" {
 			return fmt.Errorf("%s must be an https origin (or http on loopback) without a path", name)
 		}
 	}
@@ -446,7 +464,7 @@ func checkAuthorizationServer(cfg *Config) error {
 	}
 	for _, r := range a.RedirectURIs {
 		u, err := url.Parse(r)
-		insecure := u != nil && (u.Scheme == "http" && !Loopback(u.Hostname()) || u.Scheme == "javascript" || u.Scheme == "data")
+		insecure := u != nil && (u.Scheme == "http" && !netguard.IsLoopbackHost(u.Hostname()) || u.Scheme == "javascript" || u.Scheme == "data")
 		if err != nil || u.Scheme == "" || u.Fragment != "" || insecure {
 			return fmt.Errorf("authorizationServer.redirectUris: %q is not an allowed redirect URI", r)
 		}
@@ -497,14 +515,12 @@ func ReservedEnv(name string) bool {
 	return strings.HasPrefix(name, "AIRLOCK_") && !strings.HasPrefix(name, "AIRLOCK_TOOL_")
 }
 
-// secureURL reports whether u is https, or http to this machine.
-func secureURL(u *url.URL) bool {
-	return u.Scheme == "https" || u.Scheme == "http" && Loopback(u.Hostname())
-}
-
 var (
 	envVarNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	secretRefPrefixes = []string{"store:", "env:", "vault:", "oauth:", "exec:"}
+	secretRefPrefixes = []string{
+		broker.SecretPrefixStore, broker.SecretPrefixEnv, broker.SecretPrefixVault,
+		broker.SecretPrefixOAuth, broker.SecretPrefixExec,
+	}
 )
 
 func validSecretRef(ref string) bool {
@@ -635,16 +651,7 @@ func SameSocket(a, b string) bool {
 		return false
 	}
 	wildcard := func(h string) bool { ip := net.ParseIP(h); return h == "" || ip != nil && ip.IsUnspecified() }
-	return wildcard(ha) || wildcard(hb) || strings.EqualFold(ha, hb) || Loopback(ha) && Loopback(hb)
-}
-
-// Loopback reports whether host is this machine (localhost or a loopback IP).
-func Loopback(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	return wildcard(ha) || wildcard(hb) || strings.EqualFold(ha, hb) || netguard.IsLoopbackHost(ha) && netguard.IsLoopbackHost(hb)
 }
 
 func checkTLSPaths(base, label string, t *TLS) error {
@@ -671,7 +678,7 @@ func checkA2A(cfg *Config) error {
 	}
 	if cfg.PublicURL != "" {
 		u, err := url.Parse(cfg.PublicURL)
-		if err != nil || !secureURL(u) {
+		if err != nil || !netguard.IsSecureURL(u) {
 			return errors.New("publicUrl must be https (http only for localhost)")
 		}
 	}
@@ -679,7 +686,7 @@ func checkA2A(cfg *Config) error {
 	for _, name := range slices.Sorted(maps.Keys(cfg.A2A.Agents)) {
 		agent := cfg.A2A.Agents[name]
 		u, err := url.Parse(agent.Endpoint)
-		if err != nil || !secureURL(u) {
+		if err != nil || !netguard.IsSecureURL(u) {
 			return fmt.Errorf("a2a.agents.%s.endpoint must be https (http only for localhost)", name)
 		}
 		if err := checkTLSPaths(base, "a2a.agents."+name+".tls", agent.TLS); err != nil {
@@ -697,7 +704,7 @@ func checkLLM(cfg *Config) error {
 	for _, name := range slices.Sorted(maps.Keys(cfg.LLM.Providers)) {
 		prov := cfg.LLM.Providers[name]
 		u, err := url.Parse(prov.BaseURL)
-		if err != nil || !secureURL(u) {
+		if err != nil || !netguard.IsSecureURL(u) {
 			return fmt.Errorf("llm.providers.%s.baseUrl must be https (http only for localhost)", name)
 		}
 		if err := checkTLSPaths(base, "llm.providers."+name+".tls", prov.TLS); err != nil {
@@ -705,11 +712,25 @@ func checkLLM(cfg *Config) error {
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.LLM.Routes)) {
-		route := cfg.LLM.Routes[name]
-		for i, target := range route.Targets {
-			if _, ok := cfg.LLM.Providers[target.Provider]; !ok {
-				return fmt.Errorf("llm.routes.%s.targets[%d] references unknown provider %q", name, i, target.Provider)
-			}
+		if err := ValidateLLMRoute(name, cfg.LLM.Routes[name], cfg.LLM.Providers); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ValidateLLMRoute checks target fields and provider references.
+func ValidateLLMRoute(name string, route LLMRoute, providers map[string]LLMProvider) error {
+	if name == "" || len(route.Targets) == 0 {
+		return errors.New("LLM route requires a name and targets")
+	}
+	for i, target := range route.Targets {
+		if strings.TrimSpace(target.Model) == "" || target.Weight < 0 || target.Weight > 1000 ||
+			target.Priority < 0 || target.Priority > 100 {
+			return fmt.Errorf("llm.routes.%s.targets[%d] has an invalid model, weight or priority", name, i)
+		}
+		if _, ok := providers[target.Provider]; !ok {
+			return fmt.Errorf("llm.routes.%s.targets[%d] references unknown provider %q", name, i, target.Provider)
 		}
 	}
 	return nil

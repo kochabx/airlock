@@ -233,37 +233,56 @@ type Loader struct {
 	lastCompiled, lastSh *Compiled
 }
 
-// Refresh caches a verified remote bundle. It is also used for the first
-// synchronous load before the gateway begins serving.
+// BundleCandidate holds verified sources for a generation awaiting publication.
+type BundleCandidate struct {
+	remote       Source
+	etag, digest string
+	changed      bool
+}
+
+// Refresh fetches and commits a bundle during synchronous startup.
 func (l *Loader) Refresh(ctx context.Context) (bool, error) {
 	l.refreshMu.Lock()
 	defer l.refreshMu.Unlock()
-	return l.refresh(ctx)
+	candidate, err := l.Fetch(ctx)
+	if candidate == nil || err != nil {
+		return false, err
+	}
+	l.Commit(candidate)
+	return candidate.changed, nil
 }
 
-func (l *Loader) refresh(ctx context.Context) (bool, error) {
+// Fetch reads and verifies the remote bundle without changing the committed source.
+func (l *Loader) Fetch(ctx context.Context) (*BundleCandidate, error) {
 	if l.BundleURL == "" {
-		return false, nil
+		return nil, nil
 	}
 	l.cacheMu.RLock()
 	previousETag, lastDigest, lastRevision := l.etag, l.bundleDigest, l.lastRevision
 	l.cacheMu.RUnlock()
 	remote, etag, changed, err := l.fetch(ctx, previousETag, lastDigest != "")
 	if err != nil || !changed {
-		return false, err
+		return nil, err
 	}
 	if older(remote.Revision, lastRevision) {
-		return false, fmt.Errorf("policy bundle revision %q is older than the loaded %q: refusing a rollback", remote.Revision, lastRevision)
+		return nil, fmt.Errorf("policy bundle revision %q is older than the loaded %q: refusing a rollback", remote.Revision, lastRevision)
 	}
 	digest, err := digestInputs(nil, remote, nil, nil)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	changed = digest != lastDigest
+	return &BundleCandidate{remote: remote, etag: etag, digest: digest, changed: digest != lastDigest}, nil
+}
+
+// Commit publishes the verified source after its serving generation is installed.
+func (l *Loader) Commit(candidate *BundleCandidate) {
+	if candidate == nil {
+		return
+	}
 	l.cacheMu.Lock()
 	defer l.cacheMu.Unlock()
-	l.lastRemote, l.lastRevision, l.etag, l.bundleDigest = remote, remote.Revision, etag, digest
-	return changed, nil
+	l.lastRemote, l.lastRevision = candidate.remote, candidate.remote.Revision
+	l.etag, l.bundleDigest = candidate.etag, candidate.digest
 }
 
 func (l *Loader) Revision() string {
@@ -273,22 +292,36 @@ func (l *Loader) Revision() string {
 }
 
 func (l *Loader) CompileSnapshot(ctx context.Context, tools []string, options ...CompileOption) (*Compiled, *Compiled, string, error) {
+	return l.CompileCandidate(ctx, nil, tools, options...)
+}
+
+func (l *Loader) CompileCandidate(
+	ctx context.Context, candidate *BundleCandidate, tools []string, options ...CompileOption,
+) (*Compiled, *Compiled, string, error) {
 	l.cacheMu.RLock()
 	remote, revision := l.lastRemote, l.revision()
 	l.cacheMu.RUnlock()
+	if candidate != nil {
+		remote, revision = candidate.remote, bundleRevision(candidate.remote.Revision, candidate.digest)
+	}
 	l.compileMu.Lock()
 	defer l.compileMu.Unlock()
 	return l.compile(ctx, tools, options, remote, revision)
 }
 
 func (l *Loader) revision() string {
-	if l.lastRevision == "" {
-		return l.bundleDigest
-	}
-	return l.lastRevision + "@" + l.bundleDigest
+	return bundleRevision(l.lastRevision, l.bundleDigest)
 }
 
-func (l *Loader) compile(ctx context.Context, tools []string, options []CompileOption, remote Source, revision string) (*Compiled, *Compiled, string, error) {
+func bundleRevision(revision, digest string) string {
+	if revision == "" {
+		return digest
+	}
+	return revision + "@" + digest
+}
+
+func (l *Loader) compile(ctx context.Context, tools []string, options []CompileOption, remote Source,
+	revision string) (*Compiled, *Compiled, string, error) {
 	read := os.ReadFile
 	if l.ReadFile != nil {
 		read = func(path string) ([]byte, error) { return l.ReadFile(ctx, path) }
@@ -430,12 +463,7 @@ func bundleClient(base *http.Client) *http.Client {
 	} else {
 		client = http.Client{Timeout: bundleTimeout, Transport: netguard.NewTransport(netguard.TransportOptions{})}
 	}
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if req.URL.Scheme != "https" || len(via) >= 3 {
-			return errors.New("policy bundle redirect refused")
-		}
-		return nil
-	}
+	client.CheckRedirect = netguard.NoRedirect
 	return &client
 }
 

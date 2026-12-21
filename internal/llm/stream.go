@@ -4,9 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json/v2"
-	"errors"
 	"io"
-	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -37,15 +35,6 @@ type deltaSlot struct {
 	set     func(string)
 }
 
-// channel is one incremental output stream (assistant text, one tool call's
-// arguments, thinking): each gets its own sliding-window scrubber so a
-// secret split across frames is still caught, without mixing streams.
-type channel struct {
-	ss       protocol.StreamScrubber
-	template map[string]any
-	event    string
-}
-
 // sseForwarder governs an OpenAI (chat completions, responses) or Anthropic
 // SSE stream: every delta goes through a per-channel StreamScrubber, every
 // other string through ScrubText, and frames are re-emitted with newlines
@@ -57,8 +46,7 @@ type sseForwarder struct {
 	scrub    protocol.ContentScrubber
 	opts     protocol.TextScrubOptions
 	scrubDoc func(ctx context.Context, v any) (any, int, []string, bool, error)
-	channels map[string]*channel
-	order    []string
+	channels protocol.MultiChannelScrubber
 	sum      streamSummary
 	outBytes int
 }
@@ -72,10 +60,10 @@ func forwardSSEStream(
 	scrubDoc func(ctx context.Context, v any) (any, int, []string, bool, error),
 ) streamSummary {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
-	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set(protocol.HeaderContentType, protocol.MediaTypeEventStream)
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
-	f := &sseForwarder{ctx: ctx, w: w, scrub: scrub, opts: opts, scrubDoc: scrubDoc, channels: map[string]*channel{}}
+	f := &sseForwarder{ctx: ctx, w: w, scrub: scrub, opts: opts, scrubDoc: scrubDoc}
 	f.flusher, _ = w.(http.Flusher)
 	f.run(body)
 	if f.sum.usage.OutputTokens == 0 && f.outBytes > 0 {
@@ -195,7 +183,7 @@ func (f *sseForwarder) frame(event, data string) bool {
 			f.withhold(broker.OutcomeDownstreamError, "stream_governance_error")
 			return true
 		}
-		out, red, sig, blocked := ch.ss.Write(s.text)
+		out, red, sig, blocked := ch.Write(s.text)
 		if f.note(red, sig, blocked) {
 			return true
 		}
@@ -224,7 +212,7 @@ func (f *sseForwarder) rawText(event, text string) bool {
 		f.withhold(broker.OutcomeDownstreamError, "stream_governance_error")
 		return true
 	}
-	out, red, sig, blocked := ch.ss.Write(text)
+	out, red, sig, blocked := ch.Write(text)
 	if f.note(red, sig, blocked) {
 		return true
 	}
@@ -234,58 +222,30 @@ func (f *sseForwarder) rawText(event, text string) bool {
 	return false
 }
 
-func (f *sseForwarder) channelFor(name, event string, doc map[string]any) (*channel, error) {
-	if ch := f.channels[name]; ch != nil {
-		if doc != nil {
-			if ch.template == nil {
-				ch.template = template(doc)
-			}
-			ch.event = event
-		}
-		return ch, nil
-	}
-	if len(f.channels) >= 256 {
-		return nil, errors.New("too many SSE stream channels")
-	}
-	ss, err := f.scrub.NewStreamScrubber(f.ctx, f.opts)
+func (f *sseForwarder) channelFor(name, event string, doc map[string]any) (*protocol.StreamChannel, error) {
+	ch, err := f.channels.Channel(f.ctx, f.scrub, f.opts, name, event, doc)
 	if err != nil {
 		return nil, err
 	}
-	if ss == nil {
-		return nil, errors.New("stream scrubber unavailable")
-	}
-	ch := &channel{ss: ss, event: event}
-	if doc != nil {
-		ch.template = template(doc)
-	}
-	f.channels[name] = ch
-	f.order = append(f.order, name)
+	delete(ch.Template, "usage")
 	return ch, nil
-}
-
-// template keeps a frame to carry a channel's held-back tail at the end.
-func template(doc map[string]any) map[string]any {
-	t := deepClone(doc).(map[string]any)
-	delete(t, "usage")
-	return t
 }
 
 // flushAll releases every channel's held-back text; true means withheld.
 func (f *sseForwarder) flushAll() bool {
-	for _, name := range f.order {
-		ch := f.channels[name]
-		out, red, sig, blocked := ch.ss.Flush()
+	for name, ch := range f.channels.Channels() {
+		out, red, sig, blocked := ch.Flush()
 		if f.note(red, sig, blocked) {
 			return true
 		}
 		if out == "" {
 			continue
 		}
-		if ch.template == nil {
-			f.emit(ch.event, out)
+		if ch.Template == nil {
+			f.emit(ch.Event, out)
 			continue
 		}
-		slots := deltaSlots(ch.template)
+		slots := deltaSlots(ch.Template)
 		for _, s := range slots {
 			if s.channel == name {
 				s.set(out)
@@ -293,12 +253,12 @@ func (f *sseForwarder) flushAll() bool {
 				s.set("")
 			}
 		}
-		raw, err := json.Marshal(ch.template)
+		raw, err := json.Marshal(ch.Template)
 		if err != nil {
 			f.withhold(broker.OutcomeDownstreamError, "stream_governance_error")
 			return true
 		}
-		f.emit(ch.event, string(raw))
+		f.emit(ch.Event, string(raw))
 	}
 	return false
 }
@@ -365,24 +325,6 @@ func deltaSlots(doc map[string]any) []deltaSlot {
 		strField("block:"+idx+":thinking", delta, "thinking")
 	}
 	return out
-}
-
-func deepClone(v any) any {
-	switch val := v.(type) {
-	case map[string]any:
-		out := maps.Clone(val)
-		for k, item := range out {
-			out[k] = deepClone(item)
-		}
-		return out
-	case []any:
-		out := make([]any, len(val))
-		for i, item := range val {
-			out[i] = deepClone(item)
-		}
-		return out
-	}
-	return v
 }
 
 func extractUsageFromFrame(frame map[string]any, u *tokenUsage) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -39,5 +40,32 @@ func TestFlightRecorderSnapshots(t *testing.T) {
 	f.writing.Wait()
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
 		t.Fatal("cooldown not applied")
+	}
+}
+
+func TestFlightSnapshotRetention(t *testing.T) {
+	dir := t.TempDir()
+	names := []string{
+		"airlock-20260101T000000Z-first.trace",
+		"airlock-20260101T000001Z-second.trace",
+		"airlock-20260101T000002Z-third.trace",
+	}
+	for _, name := range append(names, "unrelated.trace") {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("data"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := pruneFlightSnapshots(dir, 2, 4); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names[:2] {
+		if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("old snapshot %s: %v", name, err)
+		}
+	}
+	for _, name := range []string{names[2], "unrelated.trace"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

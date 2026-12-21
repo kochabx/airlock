@@ -6,8 +6,9 @@ import { load as loadYaml } from "js-yaml";
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../..");
 const specPath = resolve(root, "api/openapi.yaml");
-const outPath = process.argv[2]
-	? resolve(process.cwd(), process.argv[2])
+const [outputArg] = process.argv.slice(2).filter((arg) => arg !== "--check");
+const outPath = outputArg
+	? resolve(process.cwd(), outputArg)
 	: resolve(here, "../src/lib/openapi.gen.ts");
 
 const doc = loadYaml(readFileSync(specPath, "utf8"));
@@ -22,7 +23,9 @@ function refName(ref) {
 
 function toTS(schema, indent = "\t") {
 	if (!schema || typeof schema !== "object") return "unknown";
-	if (schema.$ref) return `components["schemas"][${JSON.stringify(refName(schema.$ref))}]`;
+	if (schema.nullable) return `${toTS({ ...schema, nullable: false }, indent)} | null`;
+ if (Object.hasOwn(schema, "const")) return JSON.stringify(schema.const);
+ if (schema.$ref) return `components["schemas"][${JSON.stringify(refName(schema.$ref))}]`;
 	if (Array.isArray(schema.anyOf)) {
 		return schema.anyOf.map((s) => toTS(s, indent)).join(" | ");
 	}
@@ -30,7 +33,9 @@ function toTS(schema, indent = "\t") {
 		return schema.oneOf.map((s) => toTS(s, indent)).join(" | ");
 	}
 	if (Array.isArray(schema.allOf)) {
-		return schema.allOf.map((s) => toTS(s, indent)).join(" & ");
+		const { allOf, ...own } = schema;
+  const parts = own.properties || own.additionalProperties ? [...allOf, { type: "object", ...own }] : allOf;
+  return parts.map((s) => `(${toTS(s, indent)})`).join(" & ");
 	}
 	if (Array.isArray(schema.enum)) {
 		return schema.enum.map((v) => JSON.stringify(v)).join(" | ");

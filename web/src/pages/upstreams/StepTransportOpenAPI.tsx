@@ -1,5 +1,6 @@
-import { useId, useRef, useState } from "react";
+import { useState } from "react";
 import { CodeEditor } from "../../components/CodeEditor.tsx";
+import { FileDropzone } from "../../components/FileDropzone.tsx";
 import { useFeedback } from "../../components/feedback.tsx";
 import type { UpstreamDraft } from "../../lib/upstreams.ts";
 import { nextRowKey } from "./wizardSchema.ts";
@@ -20,10 +21,7 @@ export function StepTransportOpenAPI({
 	setReadingSpec: (v: boolean) => void;
 }) {
 	const { fail } = useFeedback();
-	const specPicker = useRef<HTMLInputElement>(null);
-	const specFileStatus = useId();
 	const [specFileName, setSpecFileName] = useState("");
-	const [dragging, setDragging] = useState(false);
 
 	const handleOpenAPIFile = async (file: File | undefined) => {
 		if (!file) return;
@@ -41,46 +39,20 @@ export function StepTransportOpenAPI({
 	return (
 		<fieldset className="spec-import">
 			<legend>OpenAPI 规范</legend>
-			<section
-				aria-label="上传 OpenAPI 文件"
-				className={`file-dropzone${dragging ? " dragging" : ""}`}
-				onDragOver={(e) => {
-					e.preventDefault();
-					setDragging(true);
-				}}
-				onDragLeave={() => setDragging(false)}
-				onDrop={(e) => {
-					e.preventDefault();
-					setDragging(false);
-					void handleOpenAPIFile(e.dataTransfer.files?.[0]);
-				}}
-			>
-				<button
-					type="button"
-					className="secondary small"
-					aria-describedby={specFileStatus}
-					disabled={readingSpec}
-					onClick={() => specPicker.current?.click()}
-				>
-					{specFileName ? "更换文件" : "选择 OpenAPI 文件"}
-				</button>
-				<span id={specFileStatus} className="spec-import-status" role="status">
-					{readingSpec
+			<FileDropzone
+				label="上传 OpenAPI 文件"
+				className="file-dropzone"
+				dragClassName="dragging"
+				accept=".json,.yaml,.yml"
+				buttonLabel={specFileName ? "更换文件" : "选择 OpenAPI 文件"}
+				status={
+					readingSpec
 						? "正在读取…"
-						: specFileName || "支持 .json、.yaml、.yml，也可拖拽文件到此处"}
-				</span>
-				<input
-					ref={specPicker}
-					hidden
-					type="file"
-					accept=".json,.yaml,.yml"
-					onChange={(e) => {
-						const file = e.currentTarget.files?.[0];
-						e.currentTarget.value = "";
-						void handleOpenAPIFile(file);
-					}}
-				/>
-			</section>
+						: specFileName || "支持 .json、.yaml、.yml，也可拖拽文件到此处"
+				}
+				disabled={readingSpec}
+				onFile={(file) => void handleOpenAPIFile(file)}
+			/>
 			<div className="field">
 				<span>规范内容</span>
 				<CodeEditor

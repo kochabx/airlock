@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/exports"
@@ -19,7 +20,7 @@ type RolesOverlay struct {
 }
 
 // Name implements cpservice.OverlayProvider.
-func (o *RolesOverlay) Name() string { return "roles" }
+func (o *RolesOverlay) Name() string { return brokercp.DomainRoles }
 
 // Revision implements cpservice.OverlayProvider.
 func (o *RolesOverlay) Revision(ctx context.Context) (string, error) {
@@ -105,7 +106,7 @@ func LLMTarget(name string, route controlplane.LLMRoute) Target {
 	for _, target := range route.Targets {
 		upstreams = append(upstreams, target.Provider)
 	}
-	return Target{kind: "llm", name: name, raw: name, access: broker.AccessRead, upstreams: uniqueStrings(upstreams), alternative: name}
+	return Target{kind: broker.KindLLM, name: name, raw: name, access: broker.AccessRead, upstreams: uniqueStrings(upstreams), alternative: name}
 }
 
 // A2ATarget builds a Target for an A2A agent.
@@ -114,7 +115,7 @@ func A2ATarget(name string, agent controlplane.A2AAgent) Target {
 	if access == "" {
 		access = broker.AccessWrite
 	}
-	return Target{kind: "a2a", name: name, raw: name, access: access, upstreams: []string{name}}
+	return Target{kind: broker.KindA2ATask, name: name, raw: name, access: access, upstreams: []string{name}}
 }
 
 // MaterializeRoles assigns matching roles to every binding in catalog.

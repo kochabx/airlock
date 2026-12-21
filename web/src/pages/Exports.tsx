@@ -12,6 +12,7 @@ import {
 import { API, get, post, resourcePath } from "../lib/api.ts";
 import { type DiffLine, diffLines, pretty, summarize } from "../lib/diff.ts";
 import { byNewest, fmtTime, type Tone } from "../lib/format.ts";
+import { useBusy } from "../lib/hooks.ts";
 import { queryKeys } from "../lib/query.ts";
 import type { ReviewBatch, ToolReview } from "../lib/types.ts";
 import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
@@ -78,6 +79,7 @@ export function Exports({
 	embedded?: boolean;
 }) {
 	const { guard, notify, fail, askTOTP } = useFeedback();
+	const [busy, runAction] = useBusy();
 	const [state, setState] = useState("pending");
 	const path =
 		API.exports + (state ? "?state=" + encodeURIComponent(state) : "");
@@ -90,11 +92,12 @@ export function Exports({
 	} = useConsoleQuery({
 		queryKey: [...queryKeys.exports, state],
 		queryFn: async ({ signal }) => {
-			const shown = await get<{ reviews?: ToolReview[] }>(path, { signal });
-			const live =
+			const shownRequest = get<{ reviews?: ToolReview[] }>(path, { signal });
+			const liveRequest =
 				state === "approved"
-					? shown
-					: await get<{ reviews?: ToolReview[] }>(approvedPath, { signal });
+					? shownRequest
+					: get<{ reviews?: ToolReview[] }>(approvedPath, { signal });
+			const [shown, live] = await Promise.all([shownRequest, liveRequest]);
 			return { shown, live };
 		},
 	});
@@ -133,61 +136,66 @@ export function Exports({
 	};
 
 	const approveSelected = () =>
-		guard(async () => {
-			const picked = list.filter((r) => selected.has(r.id));
-			if (!picked.length) return;
-			const flagged = picked.filter((r) => r.signals?.length);
-			let description =
-				"将批准以下 " +
-				picked.length +
-				" 个工具版本：\n" +
-				picked.map(key).join("\n");
-			if (flagged.length)
-				description +=
-					"\n\n⚠ 以下描述命中注入检测，请先人工核对：\n" +
-					flagged
-						.map((r) => key(r) + "（" + r.signals!.join(", ") + "）")
-						.join("\n");
-			const res = await askTOTP("批准选中的工具", description, (totp) =>
-				post<ReviewBatch>(`${API.exports}/approve`, {
-					ids: picked.map((r) => r.id),
-					totp,
-				}),
-			);
-			if (!res || res === true) return;
-			setSelected(new Set());
-			const failed = Object.keys(res.failed ?? {}).length;
-			let message = "已批准 " + res.approved.length + " 个工具";
-			if (failed) message += "；" + failed + " 个工具未批准";
-			if (res.live === false && res.approved.length) message += "，后台同步中";
-			await finish(message, failed > 0);
-		});
+		runAction(() =>
+			guard(async () => {
+				const picked = list.filter((r) => selected.has(r.id));
+				if (!picked.length) return;
+				const flagged = picked.filter((r) => r.signals?.length);
+				let description =
+					"将批准以下 " +
+					picked.length +
+					" 个工具版本：\n" +
+					picked.map(key).join("\n");
+				if (flagged.length)
+					description +=
+						"\n\n⚠ 以下描述命中注入检测，请先人工核对：\n" +
+						flagged
+							.map((r) => key(r) + "（" + r.signals!.join(", ") + "）")
+							.join("\n");
+				const res = await askTOTP("批准选中的工具", description, (totp) =>
+					post<ReviewBatch>(`${API.exports}/approve`, {
+						ids: picked.map((r) => r.id),
+						totp,
+					}),
+				);
+				if (!res || res === true) return;
+				setSelected(new Set());
+				const failed = Object.keys(res.failed ?? {}).length;
+				let message = "已批准 " + res.approved.length + " 个工具";
+				if (failed) message += "；" + failed + " 个工具未批准";
+				if (res.live === false && res.approved.length)
+					message += "，后台同步中";
+				await finish(message, failed > 0);
+			}),
+		);
 
 	const act = (r: ToolReview, kind: "approve" | "reject") =>
-		guard(async () => {
-			const path = resourcePath(API.exports, r.id) + "/" + kind;
-			let res: { live?: boolean } | true | null;
-			if (kind === "approve") {
-				const description = r.signals?.length
-					? "⚠ 该描述命中注入检测（" +
-						r.signals.join(", ") +
-						"），请先人工核对工具描述。"
-					: "批准后该版本会暴露给 Agent。";
-				res = await askTOTP("批准 " + key(r), description, (totp) =>
-					post<{ live?: boolean }>(path, { totp }),
+		runAction(() =>
+			guard(async () => {
+				const path = resourcePath(API.exports, r.id) + "/" + kind;
+				let res: { live?: boolean } | true | null;
+				if (kind === "approve") {
+					const description = r.signals?.length
+						? "⚠ 该描述命中注入检测（" +
+							r.signals.join(", ") +
+							"），请先人工核对工具描述。"
+						: "批准后该版本会暴露给 Agent。";
+					res = await askTOTP("批准 " + key(r), description, (totp) =>
+						post<{ live?: boolean }>(path, { totp }),
+					);
+					if (!res) return;
+				} else {
+					res = await post<{ live?: boolean }>(path, {});
+				}
+				const done =
+					kind === "approve"
+						? "已批准 " + key(r)
+						: "已" + (r.state === "approved" ? "撤回 " : "拒绝 ") + key(r);
+				await finish(
+					res !== true && res?.live === false ? done + "，后台同步中" : done,
 				);
-				if (!res) return;
-			} else {
-				res = await post<{ live?: boolean }>(path, {});
-			}
-			const done =
-				kind === "approve"
-					? "已批准 " + key(r)
-					: "已" + (r.state === "approved" ? "撤回 " : "拒绝 ") + key(r);
-			await finish(
-				res !== true && res?.live === false ? done + "，后台同步中" : done,
-			);
-		});
+			}),
+		);
 
 	const content = (
 		<>
@@ -221,7 +229,7 @@ export function Exports({
 						<button
 							type="button"
 							className="success"
-							disabled={selected.size === 0}
+							disabled={busy || selected.size === 0}
 							onClick={() => void approveSelected()}
 						>
 							{selected.size ? "批准选中（" + selected.size + "）" : "批准选中"}
@@ -320,6 +328,7 @@ export function Exports({
 											<button
 												type="button"
 												className="success"
+												disabled={busy}
 												onClick={() => void act(r, "approve")}
 											>
 												批准
@@ -329,6 +338,7 @@ export function Exports({
 											<button
 												type="button"
 												className="danger-outline"
+												disabled={busy}
 												onClick={() => void act(r, "reject")}
 											>
 												{r.state === "approved" ? "撤回" : "拒绝"}

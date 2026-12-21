@@ -16,7 +16,8 @@ import (
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/ingress/admin"
 	"github.com/kochabx/airlock/internal/ingress/httpserver"
-	"github.com/kochabx/airlock/internal/storage/accounts"
+
+	"github.com/kochabx/airlock/internal/storage/sqlstore"
 )
 
 type stubAdminAPI struct{}
@@ -97,6 +98,10 @@ type stubRoleManager struct {
 	bound map[string]int
 }
 
+func (s *stubRoleManager) Get(context.Context, string) (iam.RoleView, error) {
+	return iam.RoleView{}, iam.ErrRoleNotFound
+}
+
 func (s *stubRoleManager) List(context.Context) ([]iam.RoleView, error) { return nil, nil }
 func (s *stubRoleManager) Preview([]iam.RolePermission) (iam.RolePreview, error) {
 	return iam.RolePreview{}, nil
@@ -112,7 +117,7 @@ func (s *stubRoleManager) Update(_ context.Context, name string, req admin.RoleR
 }
 func (s *stubRoleManager) Delete(context.Context, string, bool, string) error { return nil }
 
-func setupIAMSignAdmin(t *testing.T, hmacKey []byte, roles *stubRoleManager) (http.Handler, *accounts.Store, string) {
+func setupIAMSignAdmin(t *testing.T, hmacKey []byte, roles *stubRoleManager) (http.Handler, *sqlstore.AccountStore, string) {
 	t.Helper()
 	store := newAccounts(t)
 	key := make([]byte, 20)

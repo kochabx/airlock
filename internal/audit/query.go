@@ -43,15 +43,22 @@ func parse(q broker.AuditQuery, line []byte) (Event, jsontext.Value, bool) {
 	if !prefilter(q, raw) {
 		return Event{}, nil, false
 	}
-	var probe struct {
-		Event jsontext.Value `json:"event"`
+	var record struct {
+		Event
+		Chained jsontext.Value `json:"event"`
 	}
-	value := jsontext.Value(raw)
-	if json.Unmarshal(raw, &probe) == nil && len(probe.Event) > 0 && probe.Event.Kind() == '{' {
-		value = probe.Event // hash-chained record
+	if json.Unmarshal(raw, &record) != nil {
+		return Event{}, nil, false
 	}
-	var event Event
-	if json.Unmarshal(value, &event) != nil || event.TraceID == "" || !q.Match(event) {
+	event, value := record.Event, jsontext.Value(raw)
+	if record.Chained.Kind() == '{' {
+		value = record.Chained
+		event = Event{}
+		if json.Unmarshal(value, &event) != nil {
+			return Event{}, nil, false
+		}
+	}
+	if event.TraceID == "" || !q.Match(event) {
 		return Event{}, nil, false
 	}
 	return event, value, true

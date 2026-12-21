@@ -21,7 +21,7 @@ func (s *Server) Check(ctx context.Context, req AuthorizeRequest) (c Consent, fa
 	}
 	client, err := s.client(ctx, req.ClientID)
 	if errors.Is(err, iam.ErrOAuthNotFound) {
-		return c, oauthError(http.StatusBadRequest, "invalid_client", "unknown client"), nil
+		return c, oauthError(http.StatusBadRequest, iam.OAuthErrInvalidClient, "unknown client"), nil
 	}
 	if err != nil {
 		return c, errServer, nil
@@ -38,7 +38,7 @@ func (s *Server) Check(ctx context.Context, req AuthorizeRequest) (c Consent, fa
 	switch {
 	case req.ResponseType != "code":
 		return c, nil, oauthError(http.StatusBadRequest, "unsupported_response_type", "only response_type code is supported")
-	case req.CodeChallengeMethod != "S256" || len(req.CodeChallenge) != 43:
+	case req.CodeChallengeMethod != iam.OAuthPKCEMethodS256 || !challengePattern.MatchString(req.CodeChallenge):
 		return c, nil, invalidRequest("PKCE with code_challenge_method S256 is required")
 	case req.Resource != "" && strings.TrimRight(req.Resource, "/") != s.Resource():
 		return c, nil, oauthError(http.StatusBadRequest, "invalid_target", "resource must be "+s.Resource())
@@ -84,15 +84,15 @@ func (s *Server) Decide(ctx context.Context, p broker.Principal, req AuthorizeRe
 		return s.ErrorRedirect(req, redirectable), nil
 	}
 	if p.AccountKind == broker.AccountKindService {
-		return "", oauthError(http.StatusForbidden, "access_denied", "service accounts cannot authorize clients")
+		return "", oauthError(http.StatusForbidden, iam.OAuthErrAccessDenied, "service accounts cannot authorize clients")
 	}
 	if !approve {
 		_ = s.audit(ctx, p.Subject, "authorize", consent.ClientName, broker.DecisionDeny, "denied", "user_declined")
-		return s.ErrorRedirect(req, oauthError(http.StatusBadRequest, "access_denied", "the user declined")), nil
+		return s.ErrorRedirect(req, oauthError(http.StatusBadRequest, iam.OAuthErrAccessDenied, "the user declined")), nil
 	}
 	user, err := s.Users.Get(ctx, p.Subject)
 	if err != nil || user.Disabled || user.Kind == broker.AccountKindService {
-		return "", oauthError(http.StatusForbidden, "access_denied", "account unavailable")
+		return "", oauthError(http.StatusForbidden, iam.OAuthErrAccessDenied, "account unavailable")
 	}
 	code := secret("alo_")
 	now := s.now()

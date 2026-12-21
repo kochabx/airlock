@@ -11,7 +11,7 @@ import {
 	SkeletonRows,
 	Tags,
 } from "../../components/ui.tsx";
-import { API, get } from "../../lib/api.ts";
+import { API, ApiError, get } from "../../lib/api.ts";
 import {
 	deleteExportPrompt,
 	deleteExportResource,
@@ -108,7 +108,13 @@ export function ResourcesPromptsTab() {
 	const { data: upstreamsResp } = useConsoleQuery({
 		queryKey: queryKeys.upstreams,
 		queryFn: ({ signal }) =>
-			get<{ upstreams?: DynamicUpstream[] }>(API.upstreams, { signal }),
+			get<{ upstreams?: DynamicUpstream[] }>(API.upstreams, { signal }).catch(
+				(err) => {
+					if (err instanceof ApiError && [404, 503].includes(err.status))
+						return { upstreams: [] };
+					throw err;
+				},
+			),
 	});
 	const { data: registryResp } = useConsoleQuery({
 		queryKey: queryKeys.registry,

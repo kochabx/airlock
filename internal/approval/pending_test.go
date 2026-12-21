@@ -4,7 +4,8 @@ import (
 	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/broker/plans"
-	"github.com/kochabx/airlock/internal/storage/planstore"
+
+	"github.com/kochabx/airlock/internal/storage/memstore"
 	"slices"
 	"testing"
 	"time"
@@ -13,7 +14,7 @@ import (
 func TestPendingWrappersSignalSuccessfulWrites(t *testing.T) {
 	var got []controlplane.PendingKind
 	notify := func(k controlplane.PendingKind) { got = append(got, k) }
-	mem := planstore.NewMemory()
+	mem := memstore.NewPlanStore()
 	ps := PendingPlans{Store: mem, Notify: notify}
 	gs := PendingGrants{GrantStore: mem, Notify: notify}
 	ctx := t.Context()

@@ -95,3 +95,24 @@ func TestServeRequiresAuthenticationOnNonLoopback(t *testing.T) {
 		}
 	}
 }
+
+func TestServerStripsAuthorizationBeforeDispatch(t *testing.T) {
+	const name = "demo"
+	var received http.Header
+	driver := &dockerDriver{workloads: map[string]*dockerWorkload{
+		name: {
+			spec: controlplane.RunnerWorkload{Port: 8080},
+			proxy: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				received = r.Header.Clone()
+				w.WriteHeader(http.StatusNoContent)
+			}),
+		},
+	}}
+	req := httptest.NewRequest(http.MethodPost, "/mcp/"+name, nil)
+	req.Header.Set("Authorization", "Bearer runner-secret")
+	w := httptest.NewRecorder()
+	NewServer(driver, "runner-secret", nil).Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent || len(received.Values("Authorization")) != 0 {
+		t.Fatalf("MCP request returned %d, workload received authorization: %v", w.Code, len(received.Values("Authorization")) != 0)
+	}
+}

@@ -11,26 +11,25 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"strings"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/iam"
+	"github.com/kochabx/airlock/internal/broker/protocol"
 	"golang.org/x/time/rate"
 )
 
 // Shared HTTP headers, content types and auth scheme constants.
 const (
-	HeaderAuthorization  = "Authorization"
-	BearerPrefix         = "Bearer "
+	HeaderAuthorization  = protocol.HeaderAuthorization
+	BearerPrefix         = protocol.BearerPrefix
 	headerForwardedProto = "X-Forwarded-Proto"
 	headerForwardedHost  = "X-Forwarded-Host"
-	ContentTypeForm      = "application/x-www-form-urlencoded"
+	ContentTypeForm      = protocol.MediaTypeForm
 	contentTypeForm      = ContentTypeForm
-	ContentTypeJSON      = "application/json"
+	ContentTypeJSON      = protocol.MediaTypeJSON
 	contentTypeJSON      = ContentTypeJSON
 	AuditTOTPRejected    = "totp_rejected"
 
@@ -41,17 +40,18 @@ const (
 
 // These error codes are part of the HTTP response contract.
 const (
-	CodeInvalidRequest     = "invalid_request"
-	CodeNotFound           = "not_found"
-	CodeInternalError      = "internal_error"
-	CodeConflict           = "conflict"
-	CodeAuditUnavailable   = "audit_unavailable"
-	CodeRateLimited        = "rate_limited"
-	CodeUnavailable        = "unavailable"
-	CodeForbidden          = "forbidden"
-	CodeUnauthorized       = "unauthorized"
-	CodeTOTPUnavailable    = "totp_unavailable"
-	CodeMethodNotAllowed   = "method_not_allowed"
+	CodeInvalidRequest   = "invalid_request"
+	CodeNotFound         = "not_found"
+	CodeInternalError    = "internal_error"
+	CodeConflict         = "conflict"
+	CodeAuditUnavailable = "audit_unavailable"
+	CodeRateLimited      = "rate_limited"
+	CodeUnavailable      = "unavailable"
+	CodeForbidden        = "forbidden"
+	CodeUnauthorized     = "unauthorized"
+	CodeTOTPUnavailable  = "totp_unavailable"
+	CodeMethodNotAllowed = "method_not_allowed"
+	//nolint:gosec // This is a public error code.
 	CodeInvalidCredentials = "invalid_credentials"
 	CodeTOTPInvalid        = "totp_invalid"
 )
@@ -85,8 +85,8 @@ func (rt *Runtime) Protect() *http.CrossOriginProtection { return rt.protect }
 func (rt *Runtime) Limiter(plane string) gin.HandlerFunc { return rt.limiters[plane] }
 func (rt *Runtime) Logger() *slog.Logger                 { return rt.server.logger() }
 func (rt *Runtime) SharedLimits() broker.Counter         { return rt.server.Shared.SharedLimits }
-func (rt *Runtime) UIEnabled() bool                    { return rt.server.Console.UI }
-func (rt *Runtime) CookieAuth() CookieAuth             { return rt.server.Console.CookieAuth }
+func (rt *Runtime) UIEnabled() bool                      { return rt.server.Console.UI }
+func (rt *Runtime) CookieAuth() CookieAuth               { return rt.server.Console.CookieAuth }
 
 func (rt *Runtime) Authenticate(a broker.AuthN, plane string) gin.HandlerFunc {
 	return rt.server.authenticate(a, plane)
@@ -247,64 +247,6 @@ func LimitPerPrincipal(plane string, perSecond rate.Limit, shared broker.Counter
 	}
 }
 
-const (
-	MaxBuckets = 10000
-	maxBuckets = MaxBuckets
-)
-
-// Buckets is a bounded table of token buckets.
-type Buckets struct {
-	Every rate.Limit
-	Burst int
-
-	mu    sync.Mutex
-	table map[string]*rate.Limiter
-	swept time.Time
-}
-
-// Len returns the number of tracked keys in the table.
-func (b *Buckets) Len() int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return len(b.table)
-}
-
-func (b *Buckets) Allow(keys ...string) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	now := time.Now()
-	if b.table == nil {
-		b.table, b.swept = map[string]*rate.Limiter{}, now
-	}
-	if len(b.table)+len(keys) > maxBuckets || now.Sub(b.swept) > time.Hour {
-		for key, l := range b.table {
-			if l.TokensAt(now) >= float64(b.Burst) {
-				delete(b.table, key)
-			}
-		}
-		b.swept = now
-	}
-	limiters := make([]*rate.Limiter, 0, len(keys))
-	for _, key := range keys {
-		l, found := b.table[key]
-		if !found {
-			if len(b.table) >= maxBuckets {
-				return false
-			}
-			l = rate.NewLimiter(b.Every, b.Burst)
-			b.table[key] = l
-		}
-		if l.TokensAt(now) < 1 {
-			return false
-		}
-		limiters = append(limiters, l)
-	}
-	for _, l := range limiters {
-		l.AllowN(now, 1)
-	}
-	return true
-}
-
 // RandomToken returns a 256-bit URL-safe random token.
 func RandomToken() string {
 	var b [32]byte
@@ -325,9 +267,4 @@ func PlaneRoles(plane string) []string {
 		return []string{iam.RoleAdmin}
 	}
 	return nil
-}
-
-func bearer(r *http.Request) string {
-	value, _ := strings.CutPrefix(r.Header.Get(HeaderAuthorization), BearerPrefix)
-	return value
 }

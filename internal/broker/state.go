@@ -10,6 +10,9 @@ import (
 // Redis (replicated gateways) and the owning packages keep in-process
 // fallbacks for a single replica.
 
+// MCPSessionKeyPrefix namespaces persisted MCP session records.
+const MCPSessionKeyPrefix = "mcp-session:"
+
 // Limiter is a per-key rate limiter.
 type Limiter interface {
 	Allow(ctx context.Context, key string, perSecond int) (bool, error)

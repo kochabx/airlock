@@ -98,6 +98,7 @@ func GenerateIAMSignKeypair() (pubEncoded string, privPEM []byte, err error) {
 }
 
 func readEd25519PrivateKey(path string) (ed25519.PrivateKey, error) {
+	//nolint:gosec // Reads the operator-configured IAM key file.
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err

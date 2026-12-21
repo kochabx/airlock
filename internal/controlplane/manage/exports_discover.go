@@ -67,34 +67,8 @@ func Discover(
 		rc, rerr = deps.NewRunnerClient(cfg)
 		if rerr == nil && rc != nil {
 			defer func() { _ = rc.Close() }()
-			status, _ := rc.Status(ctx)
-			missing := false
-			var workloads []brokercp.RunnerWorkload
-			for _, name := range names {
-				u := cfg.Upstreams[name]
-				if u.Transport == broker.TransportStdio && u.Container != nil {
-					if _, running := status[name]; !running {
-						missing = true
-					}
-					w := brokercp.RunnerWorkload{
-						Name:         name,
-						Image:        u.Container.Image,
-						PinnedDigest: u.PinnedDigest,
-						Args:         u.Container.Args,
-						Network:      u.Container.Network,
-						MemoryMB:     u.Container.MemoryMB,
-						CPUs:         u.Container.CPUs,
-						PidsLimit:    u.Container.PidsLimit,
-						Port:         u.Container.Port,
-						Path:         u.Container.Path,
-						Env:          u.Container.Env,
-					}
-					w.SpecHash = HashWorkloadSpec(w)
-					workloads = append(workloads, w)
-				}
-			}
-			if missing && len(workloads) > 0 {
-				_ = rc.Reconcile(ctx, 0, workloads)
+			if err := PrepareRunnerDiscovery(ctx, cfg, names, rc); err != nil {
+				return out, err
 			}
 		}
 	}
@@ -128,7 +102,7 @@ func Discover(
 		}
 		var descriptors []broker.Descriptor
 		for _, tool := range tools {
-			descriptors = append(descriptors, tool.Descriptor())
+			descriptors = append(descriptors, tool.Descriptor)
 		}
 		added, approved, err := store.CommitScan(ctx, name, fetched[i].seq, descriptors, DescriptorSignals, BindApprover(approve, name))
 		if err != nil {
@@ -179,14 +153,7 @@ func DiscoverUpstream(
 		if err != nil {
 			return nil, err
 		}
-		tools = append(tools, controlplane.ReviewedTool{
-			Name:         d.Name,
-			Description:  d.Description,
-			Annotations:  d.Annotations,
-			InputSchema:  d.InputSchema,
-			OutputSchema: d.OutputSchema,
-			SHA256:       sum,
-		})
+		tools = append(tools, controlplane.ReviewedTool{Descriptor: d, SHA256: sum})
 	}
 	return tools, nil
 }
@@ -227,10 +194,7 @@ func ApprovedSet(ctx context.Context, store brokercp.ReviewStore) (*controlplane
 	for _, r := range approved {
 		d := r.Descriptor
 		u := set.Upstreams[r.Upstream]
-		u.Tools = append(u.Tools, controlplane.ReviewedTool{
-			Name: d.Name, Description: d.Description, Annotations: d.Annotations,
-			InputSchema: d.InputSchema, OutputSchema: d.OutputSchema, SHA256: r.SHA256,
-		})
+		u.Tools = append(u.Tools, controlplane.ReviewedTool{Descriptor: d, SHA256: r.SHA256})
 		set.Upstreams[r.Upstream] = u
 	}
 	return set, nil

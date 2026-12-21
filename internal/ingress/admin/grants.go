@@ -13,7 +13,8 @@ import (
 
 // grantAudit records a JIT window action before it is applied; failing to
 // record it refuses the action.
-func (h *Handler) grantAudit(c *gin.Context, actor broker.Principal, action, id, decision, result, reason string) bool {
+func (h *Handler) grantAudit(c *gin.Context, actor broker.Principal, action, id string,
+	decision broker.DecisionKind, result, reason string) bool {
 	if err := h.writeGrantAudit(c, actor, action, id, decision, result, reason); err != nil {
 		httpserver.ProblemAuditUnavailable(c)
 		return false
@@ -23,7 +24,8 @@ func (h *Handler) grantAudit(c *gin.Context, actor broker.Principal, action, id,
 
 // writeGrantAudit records one JIT event without touching the response, for
 // follow-up events written after the response status is already decided.
-func (h *Handler) writeGrantAudit(c *gin.Context, actor broker.Principal, action, id, decision, result, reason string) error {
+func (h *Handler) writeGrantAudit(c *gin.Context, actor broker.Principal, action, id string,
+	decision broker.DecisionKind, result, reason string) error {
 	plane := httpserver.PlaneReviewer
 	if action == "request" || action == actionWithdraw {
 		plane = httpserver.PlaneRequest
@@ -82,7 +84,7 @@ func (h *Handler) requestGrant(c *gin.Context) {
 		return
 	}
 	requester := httpserver.Actor(c)
-	if !h.grantAudit(c, requester, "request", "", string(broker.DecisionAllow), "grant_intent", body.Reason) {
+	if !h.grantAudit(c, requester, "request", "", broker.DecisionAllow, "grant_intent", body.Reason) {
 		return
 	}
 	id, err := h.Grants.RequestGrant(
@@ -112,7 +114,7 @@ func (h *Handler) grantAction(action string) gin.HandlerFunc {
 		}
 		reviewer := httpserver.Actor(c)
 		ctx := c.Request.Context()
-		if !h.grantAudit(c, reviewer, action, uri.ID, string(broker.DecisionAllow), "grant_"+action+"_intent", "") {
+		if !h.grantAudit(c, reviewer, action, uri.ID, broker.DecisionAllow, "grant_"+action+"_intent", "") {
 			return
 		}
 		var err error
@@ -125,7 +127,7 @@ func (h *Handler) grantAction(action string) gin.HandlerFunc {
 			err = h.Grants.RevokeGrant(ctx, uri.ID, reviewer)
 		}
 		if errors.Is(err, broker.ErrTOTPInvalid) {
-			_ = h.writeGrantAudit(c, reviewer, action, uri.ID, string(broker.DecisionDeny), httpserver.AuditTOTPRejected, "")
+			_ = h.writeGrantAudit(c, reviewer, action, uri.ID, broker.DecisionDeny, httpserver.AuditTOTPRejected, "")
 		}
 		if err != nil {
 			grantProblem(c, err)

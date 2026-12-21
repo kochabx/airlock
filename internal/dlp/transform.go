@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"slices"
 	"strings"
+	"sync"
 )
 
 type decision struct {
@@ -32,7 +33,8 @@ func priority(f Finding) int {
 
 func resolveOverlaps(spans []decision) []decision {
 	slices.SortStableFunc(spans, func(a, b decision) int {
-		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(priority(b.Finding), priority(a.Finding)), cmp.Compare(b.Confidence, a.Confidence), cmp.Compare(b.End, a.End))
+		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(priority(b.Finding), priority(a.Finding)),
+			cmp.Compare(b.Confidence, a.Confidence), cmp.Compare(b.End, a.End))
 	})
 	out := spans[:0]
 	for _, span := range spans {
@@ -104,7 +106,7 @@ func (r *Report) record(f Finding, action ActionKind) {
 	r.RuleCounts[f.RuleID]++
 	// Paths can contain arbitrary object keys. Only emit simple identifier paths.
 	path := f.Path
-	if len(path) > 256 || strings.ContainsAny(path, "\"'@:/=\\") {
+	if !reportablePath(path) {
 		path = ""
 	}
 	r.Findings = append(r.Findings, SafeFinding{f.Start, f.End, path, f.RuleID, f.InfoType, f.Confidence, action})
@@ -127,7 +129,8 @@ func replacement(d decision, value string, opts Options) string {
 			if c == 0 {
 				c = '*'
 			}
-			return string(runes[:d.KeepHead]) + strings.Repeat(string(c), len(runes)-d.KeepHead-d.KeepTail) + string(runes[len(runes)-d.KeepTail:])
+			return string(runes[:d.KeepHead]) + strings.Repeat(string(c),
+				len(runes)-d.KeepHead-d.KeepTail) + string(runes[len(runes)-d.KeepTail:])
 		}
 	case ActionPseudonymize:
 		if opts.Pseudonymize != nil {
@@ -140,6 +143,7 @@ func replacement(d decision, value string, opts Options) string {
 	case ActionHash:
 		sum := sha256.Sum256([]byte(value))
 		return "[hash:" + hex.EncodeToString(sum[:8]) + "]"
+	case ActionRedact, ActionWithhold, ActionAudit: // Use the generic placeholder.
 	}
 	tag := d.Tag
 	if tag == "" {
@@ -161,12 +165,13 @@ func reportablePath(path string) bool {
 }
 
 // NewPseudonymizer maps entities to stable placeholders within one session.
-// Use the returned function from a single scan or stream.
+// The returned function is safe for concurrent use.
 func NewPseudonymizer(salt []byte) func(string, string) string {
-	return (&pseudonymizer{salt: salt}).replace
+	return (&pseudonymizer{salt: slices.Clone(salt)}).replace
 }
 
 type pseudonymizer struct {
+	mu   sync.Mutex
 	salt []byte
 	keys map[string][]byte
 }
@@ -174,6 +179,7 @@ type pseudonymizer struct {
 func (p *pseudonymizer) replace(entity, value string) string {
 	// Each entity type gets its own HKDF-derived key, so an IP and a host
 	// name with the same text never map to linkable pseudonyms.
+	p.mu.Lock()
 	key, ok := p.keys[entity]
 	if !ok {
 		var err error
@@ -185,6 +191,7 @@ func (p *pseudonymizer) replace(entity, value string) string {
 		}
 		p.keys[entity] = key
 	}
+	p.mu.Unlock()
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(strings.ToLower(value)))
 	return "[" + entity + ":" + hex.EncodeToString(mac.Sum(nil))[:6] + "]"

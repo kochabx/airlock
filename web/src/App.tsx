@@ -7,7 +7,7 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { useNavigate } from "react-router";
+import { Navigate, Route, Routes, useNavigate } from "react-router";
 import { SignIn } from "./components/Auth.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import { GatewayCard } from "./components/GatewayCard.tsx";
@@ -21,11 +21,15 @@ import {
 	planFromSearch,
 	searchWithoutPlan,
 } from "./lib/deeplink.ts";
-import { isConsentHash } from "./lib/oauth.ts";
 import { queryKeys } from "./lib/query.ts";
-import { replaceHash, useHash } from "./lib/router.ts";
 import { useMe, useSession } from "./lib/session.tsx";
-import { canOpen, go, type Tab, tabs, useHashTab } from "./lib/tabs.ts";
+import {
+	canOpen,
+	type Tab,
+	tabs,
+	useHashTab,
+	useTabNavigation,
+} from "./lib/tabs.ts";
 import { usePendingCounts } from "./lib/usePendingCounts.ts";
 import {
 	Account,
@@ -146,7 +150,7 @@ function prefetchTab(tab: Tab) {
 
 export function App() {
 	const { state } = useSession();
-	const hash = useHash();
+	const navigate = useNavigate();
 	const requestedTab = useHashTab();
 	useEffect(() => {
 		if (state.status === "loading" && requestedTab) preloadTab(requestedTab);
@@ -161,28 +165,28 @@ export function App() {
 			"",
 			window.location.pathname + searchWithoutPlan(window.location.search),
 		);
-		replaceHash("/approvals");
-	}, []);
+		void navigate("/approvals", { replace: true });
+	}, [navigate]);
 	// Nothing renders until the session is known: no flash of the console
 	// for a signed-out visitor and no flash of sign-in for a signed-in one.
 	if (state.status === "loading")
 		return <div className="boot" aria-busy="true" />;
 	if (state.status === "signed-out") return <SignIn pending={state.pending} />;
 	// An MCP client's authorization request: consent after sign-in.
-	if (isConsentHash(hash)) {
-		return (
-			<Suspense fallback={<div className="boot" aria-busy="true" />}>
-				<OAuthConsent />
-			</Suspense>
-		);
-	}
-	return <Console />;
+	return (
+		<Suspense fallback={<div className="boot" aria-busy="true" />}>
+			<Routes>
+				<Route path="/oauth" element={<OAuthConsent />} />
+				<Route path="*" element={<Console />} />
+			</Routes>
+		</Suspense>
+	);
 }
 
 function Console() {
 	const me = useMe();
 	const { hasRole } = useSession();
-	const navigateTo = useNavigate();
+	const go = useTabNavigation();
 	const allowed = useCallback((t: Tab) => canOpen(t, hasRole), [hasRole]);
 	const hashTab = useHashTab();
 	const fallback: Tab = allowed("approvals")
@@ -192,9 +196,7 @@ function Console() {
 			: "registry";
 	const tab: Tab = hashTab && allowed(hashTab) ? hashTab : fallback;
 	useEffect(() => prefetchTab(tab), [tab]);
-	useEffect(() => {
-		if (hashTab !== tab) void navigateTo(`/${tab}`, { replace: true });
-	}, [hashTab, tab, navigateTo]);
+
 	const [search, setSearch] = useState("");
 	const searchRef = useRef<HTMLInputElement>(null);
 	const counts = usePendingCounts(
@@ -407,34 +409,68 @@ function Console() {
 						<Suspense
 							fallback={<div className="view-loading" aria-busy="true" />}
 						>
-							{(tab === "approvals" || tab === "grants") && (
-								<ApprovalsSwitch
-									tab={tab}
-									canReviewGrants={allowed("grants")}
-									search={search}
-									plans={counts.plans}
-									grants={counts.grants}
-									plansAtLimit={counts.plansAtLimit}
-									onGrants={counts.setGrants}
+							<Routes>
+								{(["approvals", "grants"] as const)
+									.filter(allowed)
+									.map((page) => (
+										<Route
+											key={page}
+											path={page}
+											element={
+												<ApprovalsSwitch
+													tab={page}
+													canReviewGrants={allowed("grants")}
+													search={search}
+													plans={counts.plans}
+													grants={counts.grants}
+													plansAtLimit={counts.plansAtLimit}
+													onGrants={counts.setGrants}
+												/>
+											}
+										/>
+									))}
+								{(["registry", "exports"] as const)
+									.filter(allowed)
+									.map((page) => (
+										<Route
+											key={page}
+											path={page}
+											element={
+												<ToolsSwitch
+													tab={page}
+													canReview={allowed("exports")}
+													pending={counts.exports}
+													onPending={counts.setExports}
+												/>
+											}
+										/>
+									))}
+								{allowed("status") && (
+									<Route path="status" element={<Status />} />
+								)}
+								{allowed("audit") && <Route path="audit" element={<Audit />} />}
+								{allowed("config") && (
+									<Route path="config" element={<Config />} />
+								)}
+								{allowed("governance") && (
+									<Route
+										path="governance"
+										element={<Governance readOnly={!hasRole("admin")} />}
+									/>
+								)}
+								<Route path="account" element={<Account />} />
+								{allowed("roles") && (
+									<Route
+										path="roles"
+										element={<Roles readOnly={!hasRole("admin")} />}
+									/>
+								)}
+								{allowed("users") && <Route path="users" element={<Users />} />}
+								<Route
+									path="*"
+									element={<Navigate to={`/${fallback}`} replace />}
 								/>
-							)}
-							{(tab === "registry" || tab === "exports") && (
-								<ToolsSwitch
-									tab={tab}
-									canReview={allowed("exports")}
-									pending={counts.exports}
-									onPending={counts.setExports}
-								/>
-							)}
-							{tab === "status" && <Status />}
-							{tab === "audit" && <Audit />}
-							{tab === "config" && <Config />}
-							{tab === "governance" && (
-								<Governance readOnly={!hasRole("admin")} />
-							)}
-							{tab === "account" && <Account />}
-							{tab === "roles" && <Roles readOnly={!hasRole("admin")} />}
-							{tab === "users" && <Users />}
+							</Routes>
 						</Suspense>
 					</ErrorBoundary>
 				</main>

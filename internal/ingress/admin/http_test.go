@@ -21,9 +21,9 @@ import (
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/broker/plans"
 	"github.com/kochabx/airlock/internal/exports"
-	"github.com/kochabx/airlock/internal/storage/planstore"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/kochabx/airlock/internal/storage/memstore"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -128,7 +128,7 @@ func TestPerPrincipalViewsAndIdentity(t *testing.T) {
 }
 
 func TestReviewEndpoints(t *testing.T) {
-	ps := planstore.NewMemory()
+	ps := memstore.NewPlanStore()
 	create := func(quorum int) plans.Plan {
 		plan, err := ps.Create(t.Context(), plans.Plan{Owner: "agent", NeedsApproval: true, Quorum: quorum, Expires: time.Now().Add(time.Minute)})
 		if err != nil {
@@ -158,7 +158,7 @@ func TestReviewEndpoints(t *testing.T) {
 		status                    int
 	}{
 		{"agent-token", "POST", "/approvals/" + plan.ID, "", http.StatusUnauthorized},
-		{"agent", "POST", "/approvals/" + plan.ID, "", http.StatusUnauthorized},
+		{"agent", "POST", "/approvals/" + plan.ID, "", http.StatusForbidden},
 		{"alice", "POST", "/approvals/" + plan.ID, "", http.StatusNoContent},
 		{"alice", "POST", "/approvals/" + plan.ID, "", http.StatusConflict},
 		{"bob", "POST", "/approvals/" + plan.ID, "", http.StatusNoContent},

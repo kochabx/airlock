@@ -39,11 +39,11 @@ func TestDiffMapAndSecrets(t *testing.T) {
 		byPath[c.Path] = c
 	}
 	credential := byPath["secretKey"]
-	if credential.Old != Redacted || credential.New != Redacted || credential.Reload != Restart || credential.DB {
+	if credential.Old != Redacted || credential.New != Redacted || credential.Hot || credential.DB {
 		t.Fatalf("credential change = %+v", credential)
 	}
 	backend := byPath["upstreams.db1.endpoint"]
-	if backend.Old != "https://before.example" || backend.New != "https://after.example" || backend.Reload != Hot || !backend.DB {
+	if backend.Old != "https://before.example" || backend.New != "https://after.example" || !backend.Hot || !backend.DB {
 		t.Fatalf("upstream change = %+v", backend)
 	}
 	for _, update := range []Config{

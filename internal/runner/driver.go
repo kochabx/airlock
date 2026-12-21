@@ -26,7 +26,6 @@ type DriverOptions struct {
 	BridgeImage      string // kubernetes initContainer image containing /usr/local/bin/airlock
 	RuntimeClassName string // kubernetes optional runtimeClassName (e.g. gvisor, kata)
 	ClusterDomain    string // kubernetes cluster DNS suffix (default cluster.local)
-	AllowHostNetwork bool
 	LeaderElection   bool
 	LeaseName        string
 }
@@ -94,10 +93,11 @@ func resolveDockerSocket(explicit string) string {
 	if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" {
 		candidates = append(candidates,
 			filepath.Join(xdg, "docker.sock"),
-			filepath.Join(xdg, "podman/podman.sock"),
+			filepath.Join(xdg, "podman", "podman.sock"),
 		)
 	}
 	for _, p := range candidates {
+		//nolint:gosec // Checks operator-configured local container socket paths.
 		if info, err := os.Stat(p); err == nil && info.Mode()&os.ModeSocket != 0 {
 			return "unix://" + p
 		}

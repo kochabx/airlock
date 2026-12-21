@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -16,17 +17,21 @@ import (
 	"github.com/kochabx/airlock/internal/broker"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
 type Hook struct {
-	name   string
-	points []string
-	dir    string
-	cmd    *exec.Cmd
-	done   chan struct{}
-	conn   *grpc.ClientConn
+	name    string
+	points  []string
+	dir     string
+	cmd     *exec.Cmd
+	done    chan struct{}
+	conn    *grpc.ClientConn
+	stderr  hookStderr
+	waitErr error
+	redact  *strings.Replacer
 
 	closeOnce sync.Once
 }
@@ -40,6 +45,7 @@ const (
 	maxHookMessage = 64 << 10
 	// hookStopGrace is how long a hook may take to exit after SIGTERM.
 	hookStopGrace = 3 * time.Second
+	maxHookStderr = 4096
 )
 
 func StartHook(ctx context.Context, p Loaded) (*Hook, error) {
@@ -59,14 +65,21 @@ func StartHook(ctx context.Context, p Loaded) (*Hook, error) {
 	}
 	h.cmd.Env = []string{"AIRLOCK_HOOK_SOCKET=" + socket}
 	h.cmd.SysProcAttr = hookProcAttr()
+	h.cmd.Stderr = &h.stderr
+	h.cmd.WaitDelay = hookStopGrace
+	var replacements []string
 	for alias, value := range p.Secrets {
+		if value != "" {
+			replacements = append(replacements, value, "[redacted]")
+		}
 		h.cmd.Env = append(h.cmd.Env, alias+"="+value)
 	}
+	h.redact = strings.NewReplacer(replacements...)
 	if err := h.cmd.Start(); err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	go func() { _ = h.cmd.Wait(); close(h.done) }()
+	go func() { h.waitErr = h.cmd.Wait(); close(h.done) }()
 	h.conn, err = grpc.NewClient(
 		"unix://"+socket,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -89,13 +102,15 @@ func StartHook(ctx context.Context, p Loaded) (*Hook, error) {
 	}()
 	var info structpb.Struct
 	if err := h.conn.Invoke(context, hookMethodDescribe, &emptypb.Empty{}, &info, grpc.WaitForReady(true)); err != nil {
-		h.Close()
 		select {
 		case <-h.done:
-			return nil, fmt.Errorf("hook %s exited during the handshake", h.name)
+			if h.waitErr != nil {
+				err = errors.Join(err, h.waitErr)
+			}
 		default:
 		}
-		return nil, fmt.Errorf("hook %s handshake failed: %w", h.name, err)
+		h.Close()
+		return nil, h.rpcError("handshake", err)
 	}
 	if info.Fields["version"].GetStringValue() != "v1" {
 		h.Close()
@@ -120,13 +135,19 @@ func (h *Hook) Close() {
 		if h.conn != nil {
 			_ = h.conn.Close()
 		}
-		if h.cmd.Process != nil {
+		select {
+		case <-h.done:
+		default:
 			_ = signalGroup(h.cmd.Process, syscall.SIGTERM)
 			select {
 			case <-h.done:
 			case <-time.After(hookStopGrace):
-				_ = signalGroup(h.cmd.Process, syscall.SIGKILL)
-				<-h.done
+				select {
+				case <-h.done:
+				default:
+					_ = signalGroup(h.cmd.Process, syscall.SIGKILL)
+					<-h.done
+				}
 			}
 		}
 		_ = os.RemoveAll(h.dir)
@@ -145,7 +166,7 @@ func (h *Hook) PostCall(ctx context.Context, tool string, filtered map[string]an
 	defer cancel()
 	var result structpb.Struct
 	if err := h.conn.Invoke(ctx, hookMethodPostCall, payload, &result); err != nil {
-		return fmt.Errorf("post_call hook %s failed", h.name)
+		return h.rpcError("post_call", err)
 	}
 	if !result.Fields["allow"].GetBoolValue() {
 		return fmt.Errorf("post_call hook %s rejected response", h.name)
@@ -161,18 +182,36 @@ func (h *Hook) Write(ctx context.Context, event broker.AuditEvent) error {
 	if err != nil {
 		return err
 	}
-	var fields map[string]any
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
-	}
-	payload, err := structpb.NewStruct(fields)
-	if err != nil {
+	var payload structpb.Struct
+	if err := protojson.Unmarshal(data, &payload); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hookCallTimeout)
 	defer cancel()
-	if err := h.conn.Invoke(ctx, hookMethodAuditSink, payload, &emptypb.Empty{}); err != nil {
-		return fmt.Errorf("audit_sink hook %s failed", h.name)
+	if err := h.conn.Invoke(ctx, hookMethodAuditSink, &payload, &emptypb.Empty{}); err != nil {
+		return h.rpcError("audit_sink", err)
 	}
 	return nil
+}
+
+type hookStderr struct {
+	mu   sync.Mutex
+	data []byte
+}
+
+func (s *hookStderr) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data = append(s.data, p[:min(len(p), maxHookStderr-len(s.data))]...)
+	return len(p), nil
+}
+
+func (h *Hook) rpcError(operation string, err error) error {
+	h.stderr.mu.Lock()
+	detail := h.redact.Replace(strings.TrimSpace(string(h.stderr.data)))
+	h.stderr.mu.Unlock()
+	if detail == "" {
+		return fmt.Errorf("%s hook %s failed: %w", operation, h.name, err)
+	}
+	return fmt.Errorf("%s hook %s failed (stderr: %q): %w", operation, h.name, detail, err)
 }

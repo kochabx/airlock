@@ -13,12 +13,12 @@ import (
 	"github.com/kochabx/airlock/internal/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane/manage"
-	"github.com/kochabx/airlock/internal/storage/reviews"
+
+	"github.com/kochabx/airlock/internal/storage/sqlstore"
 )
 
 type exportsState struct {
 	live        atomic.Pointer[runtime]
-	config      atomic.Pointer[controlplane.Config]
 	discovering sync.Mutex
 	approve     Approver
 }
@@ -31,9 +31,7 @@ type Approver = manage.Approver
 type Discovery = manage.Discovery
 
 // ReviewStore is the tool review store the CLI drives through app.
-type ReviewStore = reviews.Store
-
-var approvedSet = manage.ApprovedSet
+type ReviewStore = sqlstore.ReviewStore
 
 func discoverDeps() manage.DiscoverDeps {
 	return manage.DiscoverDeps{
@@ -47,12 +45,11 @@ func (gw *Gateway) setupExportLocks(ctx context.Context, cfg *controlplane.Confi
 	if len(cfg.Rules) > 0 && !cfg.Storage.Durable() {
 		gw.logger.Warn("memory storage mode: downstream tools matched by rules are exposed without review")
 	}
-	gw.exports.config.Store(cfg)
 	if len(cfg.Rules) == 0 && !hasHydratableTool(cfg.Tools) {
 		return "", nil
 	}
 	if gw.exports.approve != nil {
-		if _, err := gw.DiscoverExports(ctx); err != nil {
+		if _, err := Discover(ctx, *cfg, gw.ToolReviews, gw.logger, gw.exports.approve); err != nil {
 			return "", err
 		}
 	}
@@ -82,11 +79,7 @@ func (gw *Gateway) scanTools(
 			_, err := read()
 			return err
 		}
-		cfg := rt.config
-		if cfg == nil {
-			cfg = gw.exports.config.Load()
-		}
-		rules := rulesByUpstream(cfg.Rules)[name]
+		rules := manage.RulesByUpstream(rt.declaredCfg.Rules)[name]
 		if len(rules) == 0 {
 			_, err := read()
 			return err
@@ -107,7 +100,8 @@ func (gw *Gateway) scanTools(
 		if gw.exports.live.Load() != rt {
 			return nil
 		}
-		_, _, err = gw.ToolReviews.CommitScan(ctx, name, seq, matched, manage.DescriptorSignals, manage.BindApprover(gw.exports.approve, name))
+		_, _, err = gw.ToolReviews.CommitScan(ctx, name, seq, matched, manage.DescriptorSignals,
+			manage.BindApprover(gw.exports.approve, name))
 		return err
 	}
 }
@@ -116,11 +110,8 @@ func (gw *Gateway) published(rt *runtime) {
 	if gw.ToolReviews == nil {
 		return
 	}
-	if rt.config != nil {
-		gw.exports.config.Store(rt.config)
-	}
 	gw.exports.live.Store(rt)
-	rules := gw.exports.config.Load().Rules
+	rules := rt.declaredCfg.Rules
 	gw.goBackground(func(ctx context.Context) {
 		ctx, cancel := context.WithTimeout(ctx, startupTimeout)
 		defer cancel()
@@ -148,7 +139,7 @@ func (gw *Gateway) DiscoverExports(ctx context.Context) (Discovery, error) {
 	}
 	gw.exports.discovering.Lock()
 	defer gw.exports.discovering.Unlock()
-	return Discover(ctx, *gw.exports.config.Load(), gw.ToolReviews, gw.logger, gw.exports.approve)
+	return Discover(ctx, *gw.rt().declaredCfg, gw.ToolReviews, gw.logger, gw.exports.approve)
 }
 
 func Discover(
@@ -181,7 +172,7 @@ func (gw *Gateway) RejectExport(ctx context.Context, id string, p broker.Princip
 	return gw.exportsSvc.Reject(ctx, id, p)
 }
 
-func OpenReviews(ctx context.Context, cfg controlplane.Config) (*reviews.Store, func() error, error) {
+func OpenReviews(ctx context.Context, cfg controlplane.Config) (*sqlstore.ReviewStore, func() error, error) {
 	if !cfg.Storage.Durable() {
 		return nil, nil, errors.New("memory storage keeps no tool reviews (development mode exposes rule tools without review)")
 	}
@@ -189,7 +180,7 @@ func OpenReviews(ctx context.Context, cfg controlplane.Config) (*reviews.Store, 
 	if err != nil {
 		return nil, nil, err
 	}
-	store, err := reviews.Open(ctx, db)
+	store, err := sqlstore.OpenReviews(ctx, db)
 	if err != nil {
 		_ = db.Close()
 		return nil, nil, err

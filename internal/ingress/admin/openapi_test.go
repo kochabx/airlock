@@ -21,9 +21,9 @@ import (
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/ingress/console"
 	"github.com/kochabx/airlock/internal/oauth"
-	"github.com/kochabx/airlock/internal/storage/planstore"
 
 	"github.com/gin-gonic/gin"
+	"github.com/kochabx/airlock/internal/storage/memstore"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.yaml.in/yaml/v3"
 )
@@ -155,7 +155,7 @@ func TestOpenAPICoversRoutes(t *testing.T) {
 		Reviewer:  Tokens{"alice": {Subject: "alice", SystemRoles: []string{iam.RoleApprover}}},
 		AdminAuth: Tokens{"admin-token": {Subject: "admin", SystemRoles: []string{iam.RoleAdmin}}},
 		Admin:     fakeAdmin{}, Upstreams: fakeUpstreams{}, Roles: struct{ RoleManager }{}, Governance: fakeGovernance{}, ExportsConfig: fakeExportsConfig{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans: approval.Desk{Store: planstore.NewMemory(), TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: fakeGrants{}, Exports: fakeExports{}, Pending: &controlplane.PendingHub{},
+		Plans: approval.Desk{Store: memstore.NewPlanStore(), TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: fakeGrants{}, Exports: fakeExports{}, Pending: &controlplane.PendingHub{},
 		Audit: &audit.JSONL{Writer: io.Discard}, UI: true,
 		AuditSearch: func(context.Context, AuditQuery) ([]broker.AuditEvent, error) { return nil, nil },
 		Registry:    func(context.Context, broker.Principal) (RegistryView, error) { return RegistryView{}, nil },
@@ -210,6 +210,7 @@ func TestOpenAPIProblemCodes(t *testing.T) {
 	}
 	call := regexp.MustCompile(`(?:httpserver\.)?[Pp]roblem\(\s*c,\s*[^,]+,\s*(?:"([a-z_]+)"|(?:httpserver\.)?([Cc]ode[A-Za-z]+))\s*,`)
 	declaration := regexp.MustCompile(`(?m)^\s*([Cc]ode[A-Za-z]+)\s*=\s*"([a-z_]+)"`)
+	bodyCode := regexp.MustCompile(`"error":\s*"(iam_signature_required|role_referenced)"`)
 	codes := map[string]string{}
 	referenced := map[string]bool{}
 	used := map[string]bool{}
@@ -224,6 +225,9 @@ func TestOpenAPIProblemCodes(t *testing.T) {
 		}
 		for _, m := range declaration.FindAllSubmatch(src, -1) {
 			codes[string(m[1])] = string(m[2])
+		}
+		for _, match := range bodyCode.FindAllSubmatch(src, -1) {
+			used[string(match[1])] = true
 		}
 		for _, m := range call.FindAllSubmatch(src, -1) {
 			if len(m[1]) > 0 {
@@ -305,12 +309,13 @@ func (fakeGovernance) ListAssets(context.Context) ([]controlplane.AssetRecord, e
 }
 func (fakeGovernance) PutAsset(context.Context, controlplane.AssetRecord, string) error { return nil }
 func (fakeGovernance) DeleteAsset(context.Context, string, string) error                { return nil }
-func (fakeGovernance) GetLimits(context.Context) (json.RawMessage, error) {
-	return json.RawMessage(`{}`), nil
+func (fakeGovernance) GetLimits(context.Context) (controlplane.Limits, error) {
+	return controlplane.Limits{}, nil
 }
-func (fakeGovernance) UpdateLimits(context.Context, json.RawMessage, string) (json.RawMessage, error) {
-	return json.RawMessage(`{}`), nil
+func (fakeGovernance) UpdateLimits(context.Context, controlplane.Limits, string) (controlplane.Limits, error) {
+	return controlplane.Limits{}, nil
 }
+
 func (fakeGovernance) ListLLMRoutes(context.Context) ([]controlplane.NamedJSONRecord, error) {
 	return nil, nil
 }
@@ -328,12 +333,13 @@ func (fakeGovernance) PutComposite(context.Context, string, json.RawMessage, str
 	return nil
 }
 func (fakeGovernance) DeleteComposite(context.Context, string, string) error { return nil }
-func (fakeGovernance) GetNotify(context.Context) (json.RawMessage, error) {
-	return json.RawMessage(`[]`), nil
+func (fakeGovernance) GetNotify(context.Context) ([]controlplane.NotifyDTO, error) {
+	return nil, nil
 }
-func (fakeGovernance) UpdateNotify(context.Context, json.RawMessage, string) (json.RawMessage, error) {
-	return json.RawMessage(`[]`), nil
+func (fakeGovernance) UpdateNotify(context.Context, []controlplane.NotifyDTO, string) ([]controlplane.NotifyDTO, error) {
+	return nil, nil
 }
+
 func (fakeGovernance) TestNotify(context.Context, string) controlplane.NotifyTestResult {
 	return controlplane.NotifyTestResult{}
 }

@@ -37,7 +37,7 @@ func CheckLocalConfig(ctx context.Context, cfg controlplane.Config) error {
 			opts = append(opts, policy.WithRegisteredGuardrails(guard))
 		}
 	}
-	rt := &runtime{catalog: catalog, config: &applied}
+	rt := &runtime{catalog: catalog, effectiveCfg: &applied}
 	// Include declared tools even when their schemas will be hydrated online.
 	tools := rt.names()
 	present := map[string]bool{}
@@ -49,7 +49,8 @@ func CheckLocalConfig(ctx context.Context, cfg controlplane.Config) error {
 			tools = append(tools, tool.Name)
 		}
 	}
-	loader := &policy.Loader{Directory: cfg.Policy.Directory, ShadowDir: cfg.Policy.ShadowDir, DecodeData: controlplane.Decode, ReadFile: controlplane.ReadFile}
+	loader := &policy.Loader{Directory: cfg.Policy.Directory, ShadowDir: cfg.Policy.ShadowDir,
+		DecodeData: controlplane.Decode, ReadFile: controlplane.ReadFile}
 	_, _, _, err = loader.CompileSnapshot(ctx, tools, opts...)
 	return err
 }

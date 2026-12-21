@@ -2,7 +2,6 @@
 package audit
 
 import (
-	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -14,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/plans"
 )
 
 type Event = broker.AuditEvent
@@ -60,11 +60,11 @@ func ToolName(call *broker.Call, requested string) string {
 }
 
 // DecisionName is the recorded decision; calls stopped before policy count as deny.
-func DecisionName(call *broker.Call) string {
+func DecisionName(call *broker.Call) broker.DecisionKind {
 	if call.Decision.Kind == "" {
-		return string(broker.DecisionDeny)
+		return broker.DecisionDeny
 	}
-	return string(call.Decision.Kind)
+	return call.Decision.Kind
 }
 
 func newEvent(call *broker.Call, requested, outcome, reason string) Event {
@@ -88,30 +88,11 @@ func callUpstream(call *broker.Call) string {
 }
 
 func callScopes(call *broker.Call) map[string][]string {
-	key := call.Binding.Scope
-	if !broker.IsScoped(key) {
+	values := plans.CallScopeValues(call)
+	if len(values) == 0 {
 		return nil
 	}
-	if key == "namespace" {
-		if facts, ok := call.Facts["k8s"].(map[string]any); ok {
-			if ns, ok := facts["namespace"].(string); ok && ns != "" {
-				return map[string][]string{key: {ns}}
-			}
-		}
-		if facts, ok := call.Facts["k8s_manifest"].(map[string]any); ok {
-			if nss, ok := facts["namespaces"].([]string); ok && len(nss) > 0 {
-				return map[string][]string{key: nss}
-			}
-			if ns, ok := facts["namespace"].(string); ok && ns != "" {
-				return map[string][]string{key: {ns}}
-			}
-		}
-	}
-	arg := cmp.Or(call.Binding.ScopeArg, key)
-	if v, ok := call.Args[arg].(string); ok && v != "" {
-		return map[string][]string{key: {v}}
-	}
-	return nil
+	return map[string][]string{call.Binding.Scope: values}
 }
 
 func reason(call *broker.Call, err error) string {

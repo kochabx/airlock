@@ -20,8 +20,8 @@ import (
 	"github.com/kochabx/airlock/internal/ingress/console"
 	"github.com/kochabx/airlock/internal/ingress/ui"
 	"github.com/kochabx/airlock/internal/oauth"
-	"github.com/kochabx/airlock/internal/storage/planstore"
 
+	"github.com/kochabx/airlock/internal/storage/memstore"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -65,7 +65,7 @@ func consoleHandler(t *testing.T, ui bool, search func(context.Context, AuditQue
 		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre"}, SystemRoles: []string{iam.RoleApprover}}},
 		AdminAuth: Tokens{"admin-token": {Subject: "admin", SystemRoles: []string{iam.RoleAdmin}}},
 		Admin:     fakeAdmin{}, Upstreams: fakeUpstreams{}, Roles: struct{ RoleManager }{}, ExportsConfig: fakeExportsConfig{}, Governance: fakeGovernance{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans: approval.Desk{Store: planstore.NewMemory(), TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: fakeGrants{}, Exports: fakeExports{}, Audit: &audit.JSONL{Writer: io.Discard},
+		Plans: approval.Desk{Store: memstore.NewPlanStore(), TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: fakeGrants{}, Exports: fakeExports{}, Audit: &audit.JSONL{Writer: io.Discard},
 		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: ui, AuditSearch: search, OAuth: &oauth.Server{},
 	}.Handler()
 }

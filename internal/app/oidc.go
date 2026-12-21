@@ -8,10 +8,11 @@ import (
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/ingress/httpserver"
-	"github.com/kochabx/airlock/internal/storage/accounts"
+
+	"github.com/kochabx/airlock/internal/storage/sqlstore"
 )
 
-func newOIDC(o *controlplane.OIDC) *httpserver.OIDC {
+func newOIDC(ctx context.Context, o *controlplane.OIDC) *httpserver.OIDC {
 	groups := map[string]httpserver.GroupGrant{}
 	for name, g := range o.Groups {
 		groups[name] = httpserver.GroupGrant{
@@ -22,7 +23,7 @@ func newOIDC(o *controlplane.OIDC) *httpserver.OIDC {
 	return &httpserver.OIDC{
 		Issuer: o.Issuer, Audience: o.Audience, JWKSURL: o.JWKSURL,
 		SubjectClaim: o.SubjectClaim, AgentClaim: o.AgentClaim,
-		GroupsClaim: o.GroupsClaim, Groups: groups,
+		GroupsClaim: o.GroupsClaim, Groups: groups, Lifetime: ctx,
 	}
 }
 
@@ -56,11 +57,15 @@ func (a accountOIDC) Authenticate(ctx context.Context, token string, md map[stri
 
 // Authenticators resolves identities on the MCP and management planes.
 func Authenticators(cfg controlplane.Config, users iam.AccountStore) (agent, management broker.AuthN) {
-	tokens := accounts.TokenAuth{Store: users}
+	return authenticators(context.Background(), cfg, users)
+}
+
+func authenticators(ctx context.Context, cfg controlplane.Config, users iam.AccountStore) (agent, management broker.AuthN) {
+	tokens := sqlstore.TokenAuth{Store: users}
 	agents := httpserver.Chain{tokens}
 	people := httpserver.Chain{tokens}
 	if o := cfg.OIDC; o != nil {
-		oidc := accountOIDC{inner: newOIDC(o), users: users}
+		oidc := accountOIDC{inner: newOIDC(ctx, o), users: users}
 		agents, people = append(agents, oidc), append(people, oidc)
 	}
 	return agents, people

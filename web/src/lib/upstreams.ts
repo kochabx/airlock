@@ -40,7 +40,7 @@ export interface UpstreamDraft {
 	endpoint: string;
 	secretRef: string;
 	header: string;
-	allowPrivateNetwork: boolean;
+
 	openapiSpecData: string;
 	openapiOperations: { id: string; name?: string; readOnly?: boolean }[];
 	rules: UpstreamRule[];
@@ -64,7 +64,7 @@ export function emptyDraft(): UpstreamDraft {
 		endpoint: "",
 		secretRef: "",
 		header: "",
-		allowPrivateNetwork: false,
+
 		openapiSpecData: "",
 		openapiOperations: [],
 		rules: [],
@@ -80,7 +80,7 @@ export function draftFromRecord(rec: DynamicUpstream): UpstreamDraft {
 		transport: u.transport,
 		image: u.container?.image ?? "",
 		argsText: (u.container?.args ?? []).join(" "),
-		network: u.container?.network ?? "none",
+		network: (u.container?.network || "none") as "none" | "isolated" | "host",
 		egressAllowText: (u.container?.egressAllow ?? []).join("\n"),
 		memoryMb: u.container?.memoryMb || 512,
 		cpus: u.container?.cpus || 1,
@@ -90,9 +90,6 @@ export function draftFromRecord(rec: DynamicUpstream): UpstreamDraft {
 		endpoint: u.endpoint ?? "",
 		secretRef: u.secretRef ?? "",
 		header: u.header ?? "",
-		allowPrivateNetwork: Boolean(
-			u.allowPrivateNetwork || u.openapi?.allowPrivateNetwork,
-		),
 		openapiSpecData: u.openapi?.specData ?? "",
 		openapiOperations: u.openapi?.operations ?? [],
 		rules: rec.rules ?? [],
@@ -145,38 +142,46 @@ export function formatKVLines(kv?: Record<string, string>): string {
 		.join("\n");
 }
 
-export function buildUpstreamConfig(d: UpstreamDraft): UpstreamConfig {
+export function buildUpstreamConfig(
+	d: UpstreamDraft,
+	original?: UpstreamConfig,
+): UpstreamConfig {
 	const base: UpstreamConfig = {
+		...original,
 		transport: d.transport,
+		container: undefined,
+		openapi: undefined,
+		endpoint: undefined,
+		secretRef: undefined,
+		header: undefined,
 	};
 	if (d.transport === "stdio") {
 		const egressAllow =
 			d.network === "isolated" ? parseLines(d.egressAllowText) : [];
+		const args = original?.container?.args;
 		base.container = {
+			...original?.container,
 			image: d.image.trim(),
-			args: parseArgsLine(d.argsText),
+			args: args?.join(" ") === d.argsText ? args : parseArgsLine(d.argsText),
 			network: d.network,
-			...(egressAllow.length > 0 ? { egressAllow } : {}),
+			egressAllow: egressAllow.length > 0 ? egressAllow : undefined,
 			memoryMb: d.memoryMb,
 			cpus: d.cpus,
 			pidsLimit: d.pidsLimit,
 			env: parseKVLines(d.envText),
 			secretEnv: parseKVLines(d.secretEnvText),
 		};
-	} else if (d.transport === "http") {
-		base.endpoint = d.endpoint.trim();
-		if (d.secretRef.trim()) base.secretRef = d.secretRef.trim();
-		if (d.header.trim()) base.header = d.header.trim();
-		if (d.allowPrivateNetwork) base.allowPrivateNetwork = true;
 	} else {
 		base.endpoint = d.endpoint.trim();
-		if (d.secretRef.trim()) base.secretRef = d.secretRef.trim();
-		if (d.header.trim()) base.header = d.header.trim();
-		base.openapi = {
-			specData: d.openapiSpecData || undefined,
-			allowPrivateNetwork: d.allowPrivateNetwork,
-			operations: d.openapiOperations,
-		};
+		base.secretRef = d.secretRef.trim() || undefined;
+		base.header = d.header.trim() || undefined;
+		if (d.transport === "openapi") {
+			base.openapi = {
+				...original?.openapi,
+				specData: d.openapiSpecData || undefined,
+				operations: d.openapiOperations,
+			};
+		}
 	}
 	return base;
 }

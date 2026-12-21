@@ -15,8 +15,11 @@ import (
 
 // Token serves the token endpoint.
 func (s *Server) Token(ctx context.Context, req TokenRequest) (TokenResponse, error) {
+	if len(s.Key) < 32 {
+		return TokenResponse{}, errServer
+	}
 	if req.ClientID == "" {
-		return TokenResponse{}, oauthError(http.StatusUnauthorized, "invalid_client", "client_id is required")
+		return TokenResponse{}, oauthError(http.StatusUnauthorized, iam.OAuthErrInvalidClient, "client_id is required")
 	}
 	if req.Resource != "" && strings.TrimRight(req.Resource, "/") != s.Resource() {
 		return TokenResponse{}, oauthError(http.StatusBadRequest, "invalid_target", "resource must be "+s.Resource())
@@ -25,9 +28,9 @@ func (s *Server) Token(ctx context.Context, req TokenRequest) (TokenResponse, er
 		return TokenResponse{}, oauthError(http.StatusBadRequest, "invalid_scope", "the only scope is "+Scope)
 	}
 	switch req.GrantType {
-	case "authorization_code":
+	case iam.OAuthGrantAuthorizationCode:
 		return s.exchangeCode(ctx, req)
-	case "refresh_token":
+	case iam.OAuthGrantRefreshToken:
 		return s.refresh(ctx, req)
 	}
 	return TokenResponse{}, oauthError(http.StatusBadRequest, "unsupported_grant_type",
@@ -98,15 +101,16 @@ func (s *Server) refresh(ctx context.Context, req TokenRequest) (TokenResponse, 
 		return TokenResponse{}, s.refuse(ctx, family.Subject, req.ClientID, "client_mismatch",
 			invalidGrant("refresh token was issued to another client"))
 	}
-	// Check the account and record the intent before spending the token:
-	// a failure here must leave the token unspent, or the client's retry
-	// would look like a replay and revoke the whole authorization.
+	// Check the account and token lifetime before spending the token.
 	user, refused := s.activeUser(ctx, family.Subject, family.Generation)
 	if refused != nil {
 		_ = s.Store.RevokeFamily(ctx, family.ID, "", now)
 		return TokenResponse{}, s.refuse(ctx, family.Subject, family.ClientName, "account_changed", refused)
 	}
-	if err := s.audit(ctx, user.Username, "refresh", family.ClientName, broker.DecisionAllow, "issued", family.ID); err != nil {
+	if min(s.accessTTL(), family.Expires.Sub(now)) < time.Second && family.Expires.After(now) {
+		return TokenResponse{}, invalidGrant("authorization is about to expire")
+	}
+	if err := s.audit(ctx, user.Username, "refresh", family.ClientName, broker.DecisionAllow, "rotate_intent", family.ID); err != nil {
 		return TokenResponse{}, errServer
 	}
 	successor := iam.OAuthRefresh{Hash: hash(next), Family: family.ID, Expires: family.Expires}
@@ -122,6 +126,10 @@ func (s *Server) refresh(ctx context.Context, req TokenRequest) (TokenResponse, 
 		return TokenResponse{}, errServer
 	}
 	family = rotated
+	if err := s.audit(ctx, user.Username, "refresh", family.ClientName, broker.DecisionAllow, "issued", family.ID); err != nil {
+		_ = s.Store.RevokeFamily(context.WithoutCancel(ctx), family.ID, "", now)
+		return TokenResponse{}, errServer
+	}
 	_ = s.Store.TouchClient(ctx, family.ClientID, now)
 	return s.issue(user, family, next, now)
 }
@@ -146,10 +154,13 @@ func (s *Server) issue(user iam.Account, family iam.OAuthFamily, refresh string,
 	if remaining := family.Expires.Sub(now); remaining < ttl {
 		ttl = remaining
 	}
+	if ttl < time.Second {
+		return TokenResponse{}, invalidGrant("authorization is about to expire")
+	}
 	access, err := sign(s.Key, claims{
 		Issuer: strings.TrimRight(s.Issuer, "/"), Subject: user.Username, Audience: family.Resource,
 		Expires: now.Add(ttl).Unix(), IssuedAt: now.Unix(), ID: newID(), ClientID: family.ClientID, Scope: family.Scope,
-		Family: family.ID, Generation: user.Generation, Roles: user.Roles,
+		Family: family.ID, Generation: user.Generation,
 	})
 	if err != nil {
 		return TokenResponse{}, errServer
@@ -179,9 +190,12 @@ func (s *Server) Revoke(ctx context.Context, token, clientID string) error {
 	if family.ClientID != clientID {
 		return nil
 	}
+	auditErr := s.audit(ctx, family.Subject, "revoke", family.ClientName, broker.DecisionAllow, broker.OutcomeRevoked, family.ID)
+	if auditErr != nil {
+		return errServer
+	}
 	if err := s.Store.RevokeFamily(ctx, family.ID, "", now); err != nil && !errors.Is(err, iam.ErrOAuthNotFound) {
 		return errServer
 	}
-	_ = s.audit(ctx, family.Subject, "revoke", family.ClientName, broker.DecisionAllow, broker.OutcomeRevoked, family.ID)
 	return nil
 }

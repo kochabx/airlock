@@ -23,18 +23,19 @@ func TestBuildProtocolsReusesUnchanged(t *testing.T) {
 			},
 		}
 	}
-	first, err := gw.startProtocols(env, controlplane.Config{LLM: llmCfg("https://a.example")})
+	firstCfg := controlplane.Config{LLM: llmCfg("https://a.example")}
+	first, err := gw.startProtocols(env, firstCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if first.llm == nil || first.a2a != nil {
 		t.Fatalf("first = %+v", first)
 	}
-	same, err := gw.buildProtocols(env, controlplane.Config{LLM: llmCfg("https://a.example")}, first)
+	same, err := gw.buildProtocols(env, controlplane.Config{LLM: llmCfg("https://a.example")}, &firstCfg, first)
 	if err != nil || same.llm != first.llm {
 		t.Fatalf("unchanged section rebuilt: %v", err)
 	}
-	changed, err := gw.buildProtocols(env, controlplane.Config{LLM: llmCfg("https://b.example")}, first)
+	changed, err := gw.buildProtocols(env, controlplane.Config{LLM: llmCfg("https://b.example")}, &firstCfg, first)
 	if err != nil || changed.llm == first.llm || changed.llm == nil {
 		t.Fatalf("changed section reused: %v", err)
 	}

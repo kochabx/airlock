@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -15,22 +16,18 @@ import (
 )
 
 func TestK8sDriverReconcileAndOCI(t *testing.T) {
-	// Mock OCI registry v2.
+	// Mock OCI registry v2 with content-addressed manifest and configuration.
+	config := []byte(`{"config":{"Entrypoint":["/usr/bin/mcp"],"Cmd":["--stdio"],"User":"0:0"}}`)
+	configDigest := ociDigest(config)
+	manifest := []byte(`{"config":{"digest":"` + configDigest + `"}}`)
+	manifestDigest := ociDigest(manifest)
 	ociSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/v2/org/mcp/manifests/v1":
-			w.Header().Set("Docker-Content-Digest", "sha256:abcdef0123456789")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"config": map[string]any{"digest": "sha256:cfg123"},
-			})
-		case "/v2/org/mcp/blobs/sha256:cfg123":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"config": map[string]any{
-					"Entrypoint": []string{"/usr/bin/mcp"},
-					"Cmd":        []string{"--stdio"},
-					"User":       "0:0",
-				},
-			})
+		case "/v2/org/mcp/manifests/" + manifestDigest:
+			w.Header().Set("Docker-Content-Digest", manifestDigest)
+			_, _ = w.Write(manifest)
+		case "/v2/org/mcp/blobs/" + configDigest:
+			_, _ = w.Write(config)
 		default:
 			http.NotFound(w, r)
 		}
@@ -112,11 +109,12 @@ func TestK8sDriverReconcileAndOCI(t *testing.T) {
 		t.Fatalf("Check: %v", err)
 	}
 	err := k.Reconcile(ctx, []controlplane.RunnerWorkload{{
-		Name:     "demo",
-		Image:    ociHost + "/org/mcp:v1",
-		Network:  "isolated",
-		SpecHash: "hash-1",
-		Env:      map[string]string{"TOKEN": "val"},
+		Name:         "demo",
+		Image:        ociHost + "/org/mcp:v1",
+		PinnedDigest: manifestDigest,
+		Network:      "isolated",
+		SpecHash:     "hash-1",
+		Env:          map[string]string{"TOKEN": "val"},
 	}})
 	if err != nil {
 		t.Fatalf("Reconcile: %v", err)
@@ -148,28 +146,23 @@ func TestK8sDriverReconcileAndOCI(t *testing.T) {
 }
 
 func TestResolveOCIImageFollowsBlobRedirect(t *testing.T) {
+	config := []byte(`{"config":{"Entrypoint":["/app/docker-entrypoint.sh","postgres-mcp"],"Cmd":["--transport=stdio"],"User":"1000"}}`)
+	configDigest := ociDigest(config)
+	manifest := []byte(`{"config":{"digest":"` + configDigest + `"}}`)
 	cdnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" {
 			t.Errorf("registry Authorization leaked to CDN: %q", r.Header.Get("Authorization"))
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"config": map[string]any{
-				"Entrypoint": []string{"/app/docker-entrypoint.sh", "postgres-mcp"},
-				"Cmd":        []string{"--transport=stdio"},
-				"User":       "1000",
-			},
-		})
+		_, _ = w.Write(config)
 	}))
 	defer cdnSrv.Close()
 
 	regSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v2/crystaldba/postgres-mcp/manifests/latest":
-			w.Header().Set("Docker-Content-Digest", "sha256:deadbeef")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"config": map[string]any{"digest": "sha256:cfg999"},
-			})
-		case "/v2/crystaldba/postgres-mcp/blobs/sha256:cfg999":
+			w.Header().Set("Docker-Content-Digest", ociDigest(manifest))
+			_, _ = w.Write(manifest)
+		case "/v2/crystaldba/postgres-mcp/blobs/" + configDigest:
 			http.Redirect(w, r, cdnSrv.URL+"/signed-blob", http.StatusTemporaryRedirect)
 		default:
 			http.NotFound(w, r)
@@ -204,6 +197,23 @@ func TestBuildNetworkPolicyIsolatedEgressAllow(t *testing.T) {
 	egress := spec["egress"].([]map[string]any)
 	if len(egress) != 4 {
 		t.Fatalf("expected 4 egress rules (DNS, public, 2 allowlist), got %d", len(egress))
+	}
+
+	dns := egress[0]["to"].([]map[string]any)[0]
+	for selector, labels := range map[string]map[string]string{
+		"namespaceSelector": {"kubernetes.io/metadata.name": "kube-system"},
+		"podSelector":       {"k8s-app": "kube-dns"},
+	} {
+		got := dns[selector].(map[string]any)["matchLabels"].(map[string]string)
+		for key, value := range labels {
+			if got[key] != value {
+				t.Fatalf("DNS %s: %v", selector, got)
+			}
+		}
+	}
+	ipv6 := egress[1]["to"].([]map[string]any)[1]["ipBlock"].(map[string]any)
+	if ipv6["cidr"] != "::/0" || !reflect.DeepEqual(ipv6["except"], []string{"fc00::/7", "fe80::/10", "::1/128", "fd00:ec2::254/128", "64:ff9b::/96"}) {
+		t.Fatalf("IPv6 public rule: %v", ipv6)
 	}
 
 	// Verify 100.64.0.0/10 is included in the default except list.

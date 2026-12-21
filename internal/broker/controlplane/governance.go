@@ -106,8 +106,12 @@ var (
 	ErrGovernanceInvalid  = errors.New("invalid governance configuration")
 )
 
+// AnyGovernanceVersion requests a mutation without a record precondition.
+const AnyGovernanceVersion int64 = -1
+
 // GovernanceStore persists dynamic governance settings, assets, routes,
-// agents, composites, and custom OPA policies.
+// agents, composites, and custom OPA policies. Expected versions may be
+// AnyGovernanceVersion for mutations that do not require a precondition.
 type GovernanceStore interface {
 	Revision(ctx context.Context) (string, error)
 	Version(ctx context.Context, resource GovernanceResource, name string) (int64, error)
@@ -128,4 +132,28 @@ type GovernanceStore interface {
 	ListPolicies(ctx context.Context) ([]CustomPolicyRecord, error)
 	PutPolicy(ctx context.Context, p CustomPolicyRecord, actor string) (CustomPolicyRecord, error)
 	DeletePolicy(ctx context.Context, name string, expected int64) error
+}
+
+// Limits are cluster-wide rate limits per second; zero disables a dimension.
+// MaxCallsPerSession, RepeatFailureLimit and LoopGuard stop agents stuck in a loop.
+type Limits struct {
+	PerPrincipal       int  `json:"perPrincipal" validate:"min=0"`
+	Global             int  `json:"global" validate:"min=0"`
+	MaxCallsPerSession int  `json:"maxCallsPerSession" validate:"min=0"`
+	RepeatFailureLimit int  `json:"repeatFailureLimit" validate:"min=0,max=100"`
+	LoopGuard          bool `json:"loopGuard"`
+}
+
+// NotifyDTO is the API representation of an approval notification channel.
+type NotifyDTO struct {
+	ID        string   `json:"id,omitempty"`
+	Type      string   `json:"type"`
+	URLEnv    string   `json:"urlEnv,omitempty"`
+	URL       string   `json:"url,omitempty"`
+	HasURL    bool     `json:"hasUrl,omitempty"`
+	SecretEnv string   `json:"secretEnv,omitempty"`
+	Secret    string   `json:"secret,omitempty"`
+	HasSecret bool     `json:"hasSecret,omitempty"`
+	ChatID    string   `json:"chatId,omitempty"`
+	Events    []string `json:"events,omitempty"`
 }

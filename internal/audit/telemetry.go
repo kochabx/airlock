@@ -151,7 +151,7 @@ func (m MetricsSink) Write(ctx context.Context, event Event) error {
 	s.events.Add(
 		ctx,
 		1,
-		metric.WithAttributes(attribute.String("result", event.Result), attribute.String("decision", event.Decision)),
+		metric.WithAttributes(attribute.String("result", event.Result), attribute.String("decision", string(event.Decision))),
 	)
 	if event.Tool == "break_glass_plan" {
 		s.breakGlass.Add(ctx, 1)
@@ -216,7 +216,7 @@ func TelemetryMiddleware(calls Calls) broker.Middleware {
 				call.TraceID = sc.TraceID().String()
 			}
 			result, err := next(ctx, call)
-			finish(ToolName(call, requested), DecisionName(call), broker.Outcome(result, err))
+			finish(ToolName(call, requested), string(DecisionName(call)), broker.Outcome(result, err))
 			return result, err
 		}
 	}

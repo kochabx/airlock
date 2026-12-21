@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/kochabx/airlock/internal/broker"
@@ -85,6 +86,16 @@ func TestManifestBypasses(t *testing.T) {
 	facts, err := Manifest(list)
 	if err != nil || !facts.HostPID || !slices.Contains(facts.Kinds, "Pod") || !slices.Contains(facts.Namespaces, "kube-system") {
 		t.Fatalf("List items not expanded: %+v %v", facts, err)
+	}
+	if _, err := Manifest("kind: List\nitems: []\n"); err == nil {
+		t.Fatal("empty Kubernetes List accepted")
+	}
+	if _, err := Manifest("[" + strings.Repeat("{},", maxManifestDocs) + "{}]"); err == nil {
+		t.Fatal("oversized JSON document array accepted")
+	}
+	moved, err := Manifest(`[{"op":"move","from":"/spec/volumes/0/hostPath","path":"/spec/volumes/1/hostPath"}]`)
+	if err != nil || len(moved.HostPaths) == 0 || !slices.Contains(moved.ModifiedPaths, "spec.volumes.0.hostPath") {
+		t.Fatalf("move facts: %+v, %v", moved, err)
 	}
 	multi := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  namespace: app\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: x\n"
 	if facts, _ := Manifest(multi); !facts.NamespaceMissing {

@@ -9,9 +9,9 @@ import (
 // BreakerSettings tunes a backend's circuit breaker. Zero values use the
 // defaults; FailureThreshold < 0 disables the breaker.
 type BreakerSettings struct {
-	FailureThreshold int // consecutive failures that open the circuit (default 5)
-	OpenSeconds      int // how long the circuit stays open (default 30)
-	HalfOpenMaxCalls int // trial calls allowed while half-open (default 1)
+	FailureThreshold int `json:"failureThreshold" validate:"min=-1,max=1000"` // consecutive failures that open the circuit (default 5)
+	OpenSeconds      int `json:"openSeconds" validate:"min=0,max=3600"`       // how long the circuit stays open (default 30)
+	HalfOpenMaxCalls int `json:"halfOpenMaxCalls" validate:"min=0,max=100"`   // trial calls allowed while half-open (default 1)
 }
 
 // ErrCircuitOpen is returned without contacting the downstream.

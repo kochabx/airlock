@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/broker/netguard"
 )
 
 type dockerAuthConfig struct {
@@ -26,14 +27,16 @@ type dockerAuthConfig struct {
 
 func parseDockerConfigJSON(raw []byte) dockerAuthConfig {
 	var cfg dockerAuthConfig
-	_ = json.Unmarshal(raw, &cfg)
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return dockerAuthConfig{}
+	}
 	return cfg
 }
 
 func (c dockerAuthConfig) credentialsFor(registry string) (string, string, bool) {
 	candidates := []string{registry, "https://" + registry}
 	if registry == "registry-1.docker.io" {
-		candidates = append(candidates, "https://index.docker.io/v1/", "index.docker.io")
+		candidates = append(candidates, "https://index.docker.io/v1/", "index.docker.io", "docker.io", "https://docker.io")
 	}
 	for _, k := range candidates {
 		entry, ok := c.Auths[k]
@@ -86,12 +89,37 @@ func validateImageRef(ref string) error {
 	return nil
 }
 
-func resolveOCIImage(ctx context.Context, client *http.Client, scheme, imageRef string, auths dockerAuthConfig) (controlplane.RunnerImageMeta, error) {
+func ociDigest(body []byte) string {
+	sum := sha256.Sum256(body)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func validOCIDigest(digest string) bool {
+	value, ok := strings.CutPrefix(digest, "sha256:")
+	if !ok || len(value) != sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
+func readOCIResponse(resp *http.Response, limit int64) ([]byte, error) {
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err == nil && int64(len(body)) > limit {
+		return nil, fmt.Errorf("OCI response exceeds %d bytes", limit)
+	}
+	return body, err
+}
+
+func resolveOCIImage(
+	ctx context.Context, client *http.Client, scheme, imageRef string, auths dockerAuthConfig,
+) (controlplane.RunnerImageMeta, error) {
 	if err := validateImageRef(imageRef); err != nil {
 		return controlplane.RunnerImageMeta{}, err
 	}
 	if client == nil {
-		client = http.DefaultClient
+		client = netguard.NewHTTPClient(netguard.TransportOptions{DenyPrivate: true})
 	}
 	if scheme == "" {
 		scheme = "https"
@@ -109,8 +137,130 @@ func resolveOCIImage(ctx context.Context, client *http.Client, scheme, imageRef 
 		"application/vnd.docker.distribution.manifest.v2+json",
 	}, ", ")
 
+	//nolint:bodyclose // Responses returned by this request factory are closed by readOCIResponse or fetchOCIBlob.
+	doReq := ociRequests(ctx, client, scheme, registry, auths)
+
+	resp, err := doReq(base+"/manifests/"+reference, accept)
+	if err != nil {
+		return controlplane.RunnerImageMeta{}, fmt.Errorf("fetch manifest %q: %w", imageRef, err)
+	}
+	body, err := readOCIResponse(resp, 4<<20)
+	if err != nil {
+		return controlplane.RunnerImageMeta{}, err
+	}
+	if resp.StatusCode >= 300 {
+		return controlplane.RunnerImageMeta{}, fmt.Errorf("fetch manifest %q: HTTP %d: %s", imageRef,
+			resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	digest := ociDigest(body)
+	if header := resp.Header.Get("Docker-Content-Digest"); header != "" && header != digest {
+		return controlplane.RunnerImageMeta{}, fmt.Errorf("registry manifest digest does not match body for %q", imageRef)
+	}
+	if strings.Contains(imageRef, "@") && reference != digest {
+		return controlplane.RunnerImageMeta{}, fmt.Errorf("manifest digest does not match image pin for %q", imageRef)
+	}
+
+	var manifest ociManifest
+	if err := json.Unmarshal(body, &manifest); err != nil {
+		return controlplane.RunnerImageMeta{}, fmt.Errorf("decode manifest %q: %w", imageRef, err)
+	}
+
+	if len(manifest.Manifests) > 0 && manifest.Config.Digest == "" {
+		chosen := manifest.platformDigest()
+		if !validOCIDigest(chosen) {
+			return controlplane.RunnerImageMeta{}, fmt.Errorf("invalid platform manifest digest %q", chosen)
+		}
+		mresp, err := doReq(base+"/manifests/"+chosen, "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json")
+		if err != nil {
+			return controlplane.RunnerImageMeta{}, err
+		}
+		mbody, err := readOCIResponse(mresp, 4<<20)
+		if err != nil {
+			return controlplane.RunnerImageMeta{}, err
+		}
+		if mresp.StatusCode >= 300 {
+			return controlplane.RunnerImageMeta{}, fmt.Errorf("fetch platform manifest %q: HTTP %d", chosen, mresp.StatusCode)
+		}
+		if ociDigest(mbody) != chosen {
+			return controlplane.RunnerImageMeta{}, fmt.Errorf("platform manifest digest mismatch for %q", chosen)
+		}
+		manifest.Config.Digest = ""
+		if err := json.Unmarshal(mbody, &manifest); err != nil {
+			return controlplane.RunnerImageMeta{}, err
+		}
+	}
+
+	meta := controlplane.RunnerImageMeta{Digest: digest}
+	if manifest.Config.Digest != "" {
+		if !validOCIDigest(manifest.Config.Digest) {
+			return controlplane.RunnerImageMeta{}, fmt.Errorf("invalid image configuration digest %q", manifest.Config.Digest)
+		}
+		cbody, err := fetchOCIBlob(ctx, client, scheme, doReq, base+"/blobs/"+manifest.Config.Digest)
+		if err != nil {
+			return controlplane.RunnerImageMeta{}, fmt.Errorf("fetch config blob %q: %w", manifest.Config.Digest, err)
+		}
+		if ociDigest(cbody) != manifest.Config.Digest {
+			return controlplane.RunnerImageMeta{}, fmt.Errorf("image configuration digest mismatch for %q", manifest.Config.Digest)
+		}
+		var imgCfg struct {
+			Config struct {
+				Entrypoint []string `json:"Entrypoint"`
+				Cmd        []string `json:"Cmd"`
+				User       string   `json:"User"`
+			} `json:"config"`
+		}
+		if err := json.Unmarshal(cbody, &imgCfg); err != nil {
+			return controlplane.RunnerImageMeta{}, fmt.Errorf("decode config blob %q: %w", manifest.Config.Digest, err)
+		}
+		meta.Entrypoint = imgCfg.Config.Entrypoint
+		meta.Cmd = imgCfg.Config.Cmd
+		meta.User = imgCfg.Config.User
+	}
+	return meta, nil
+}
+
+type ociManifest struct {
+	Manifests []struct {
+		Digest   string `json:"digest"`
+		Platform struct {
+			OS           string `json:"os"`
+			Architecture string `json:"architecture"`
+		} `json:"platform"`
+	} `json:"manifests"`
+	Config struct {
+		Digest string `json:"digest"`
+	} `json:"config"`
+}
+
+func (manifest ociManifest) platformDigest() string {
+	targetArch := runtime.GOARCH
+	var chosen string
+	for _, m := range manifest.Manifests {
+		if m.Platform.OS == "linux" && m.Platform.Architecture == targetArch {
+			chosen = m.Digest
+			break
+		}
+	}
+	if chosen == "" {
+		for _, m := range manifest.Manifests {
+			if m.Platform.OS == "linux" {
+				chosen = m.Digest
+				break
+			}
+		}
+	}
+	if chosen == "" {
+		chosen = manifest.Manifests[0].Digest
+	}
+	return chosen
+}
+
+func ociRequests(
+	ctx context.Context, client *http.Client, scheme, registry string, auths dockerAuthConfig,
+) func(string, string) (*http.Response, error) {
 	var token string
-	doReq := func(u, hdrAccept string) (*http.Response, error) {
+	return func(u, hdrAccept string) (*http.Response, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
 			return nil, err
@@ -129,7 +279,7 @@ func resolveOCIImage(ctx context.Context, client *http.Client, scheme, imageRef 
 		}
 		if resp.StatusCode == http.StatusUnauthorized {
 			www := resp.Header.Get("WWW-Authenticate")
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			if www == "" {
 				return nil, fmt.Errorf("HTTP 401 unauthorized")
 			}
@@ -154,100 +304,6 @@ func resolveOCIImage(ctx context.Context, client *http.Client, scheme, imageRef 
 		return resp, nil
 	}
 
-	resp, err := doReq(base+"/manifests/"+reference, accept)
-	if err != nil {
-		return controlplane.RunnerImageMeta{}, fmt.Errorf("fetch manifest %q: %w", imageRef, err)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	resp.Body.Close()
-	if err != nil {
-		return controlplane.RunnerImageMeta{}, err
-	}
-	if resp.StatusCode >= 300 {
-		return controlplane.RunnerImageMeta{}, fmt.Errorf("fetch manifest %q: HTTP %d: %s", imageRef, resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-
-	digest := resp.Header.Get("Docker-Content-Digest")
-	if digest == "" {
-		sum := sha256.Sum256(body)
-		digest = "sha256:" + hex.EncodeToString(sum[:])
-	}
-
-	var manifest struct {
-		Manifests []struct {
-			Digest   string `json:"digest"`
-			Platform struct {
-				OS           string `json:"os"`
-				Architecture string `json:"architecture"`
-			} `json:"platform"`
-		} `json:"manifests"`
-		Config struct {
-			Digest string `json:"digest"`
-		} `json:"config"`
-	}
-	if err := json.Unmarshal(body, &manifest); err != nil {
-		return controlplane.RunnerImageMeta{}, fmt.Errorf("decode manifest %q: %w", imageRef, err)
-	}
-
-	if len(manifest.Manifests) > 0 && manifest.Config.Digest == "" {
-		targetArch := runtime.GOARCH
-		var chosen string
-		for _, m := range manifest.Manifests {
-			if m.Platform.OS == "linux" && m.Platform.Architecture == targetArch {
-				chosen = m.Digest
-				break
-			}
-		}
-		if chosen == "" {
-			for _, m := range manifest.Manifests {
-				if m.Platform.OS == "linux" {
-					chosen = m.Digest
-					break
-				}
-			}
-		}
-		if chosen == "" {
-			chosen = manifest.Manifests[0].Digest
-		}
-		mresp, err := doReq(base+"/manifests/"+chosen, "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json")
-		if err != nil {
-			return controlplane.RunnerImageMeta{}, err
-		}
-		mbody, err := io.ReadAll(io.LimitReader(mresp.Body, 4<<20))
-		mresp.Body.Close()
-		if err != nil {
-			return controlplane.RunnerImageMeta{}, err
-		}
-		if mresp.StatusCode >= 300 {
-			return controlplane.RunnerImageMeta{}, fmt.Errorf("fetch platform manifest %q: HTTP %d", chosen, mresp.StatusCode)
-		}
-		manifest.Config.Digest = ""
-		if err := json.Unmarshal(mbody, &manifest); err != nil {
-			return controlplane.RunnerImageMeta{}, err
-		}
-	}
-
-	meta := controlplane.RunnerImageMeta{Digest: digest}
-	if manifest.Config.Digest != "" {
-		cbody, err := fetchOCIBlob(ctx, client, scheme, doReq, base+"/blobs/"+manifest.Config.Digest)
-		if err != nil {
-			return controlplane.RunnerImageMeta{}, fmt.Errorf("fetch config blob %q: %w", manifest.Config.Digest, err)
-		}
-		var imgCfg struct {
-			Config struct {
-				Entrypoint []string `json:"Entrypoint"`
-				Cmd        []string `json:"Cmd"`
-				User       string   `json:"User"`
-			} `json:"config"`
-		}
-		if err := json.Unmarshal(cbody, &imgCfg); err != nil {
-			return controlplane.RunnerImageMeta{}, fmt.Errorf("decode config blob %q: %w", manifest.Config.Digest, err)
-		}
-		meta.Entrypoint = imgCfg.Config.Entrypoint
-		meta.Cmd = imgCfg.Config.Cmd
-		meta.User = imgCfg.Config.User
-	}
-	return meta, nil
 }
 
 // fetchOCIBlob fetches a registry blob while safely following up to 5 HTTP
@@ -275,7 +331,7 @@ func fetchOCIBlob(
 			break
 		}
 		loc := resp.Header.Get("Location")
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if loc == "" {
 			return nil, fmt.Errorf("HTTP %d without Location header", resp.StatusCode)
 		}
@@ -289,7 +345,7 @@ func fetchOCIBlob(
 		if nextURL.Host == "" || nextURL.User != nil {
 			return nil, fmt.Errorf("invalid redirect target %q", loc)
 		}
-		if nextURL.Scheme != "https" && !(defaultScheme == "http" && nextURL.Scheme == "http") {
+		if nextURL.Scheme != "https" && (defaultScheme != "http" || nextURL.Scheme != "http") {
 			return nil, fmt.Errorf("disallowed redirect scheme %q", nextURL.Scheme)
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, nextURL.String(), nil)
@@ -302,8 +358,7 @@ func fetchOCIBlob(
 		}
 		curURL = nextURL
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	resp.Body.Close()
+	body, err := readOCIResponse(resp, 2<<20)
 	if err != nil {
 		return nil, err
 	}
@@ -313,7 +368,8 @@ func fetchOCIBlob(
 	return body, nil
 }
 
-func fetchBearerToken(ctx context.Context, client *http.Client, defaultScheme, wwwAuth, registry string, auths dockerAuthConfig) (string, error) {
+func fetchBearerToken(ctx context.Context, client *http.Client, defaultScheme, wwwAuth, registry string,
+	auths dockerAuthConfig) (string, error) {
 	if !strings.HasPrefix(strings.ToLower(wwwAuth), "bearer ") {
 		return "", nil
 	}
@@ -326,7 +382,7 @@ func fetchBearerToken(ctx context.Context, client *http.Client, defaultScheme, w
 	if err != nil || u.Host == "" || u.User != nil {
 		return "", fmt.Errorf("invalid bearer realm %q", realm)
 	}
-	if u.Scheme != "https" && !(defaultScheme == "http" && u.Scheme == "http") {
+	if u.Scheme != "https" && (defaultScheme != "http" || u.Scheme != "http") {
 		return "", fmt.Errorf("disallowed bearer realm scheme %q", u.Scheme)
 	}
 	q := u.Query()
@@ -343,7 +399,8 @@ func fetchBearerToken(ctx context.Context, client *http.Client, defaultScheme, w
 	}
 	// Only send Basic credentials when the token realm belongs to the same
 	// registry or has explicit credentials for that auth host.
-	if realmHost := u.Hostname(); realmHost == registry || strings.HasSuffix(realmHost, "."+registry) || (strings.HasSuffix(registry, ".docker.io") && strings.HasSuffix(realmHost, ".docker.io")) {
+	if realmHost := u.Hostname(); strings.EqualFold(u.Host, registry) || (strings.HasSuffix(registry,
+		".docker.io") && strings.HasSuffix(realmHost, ".docker.io")) {
 		if user, pass, ok := auths.credentialsFor(registry); ok {
 			req.SetBasicAuth(user, pass)
 		}

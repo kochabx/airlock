@@ -82,8 +82,8 @@ func (gw *Gateway) notifyPending(kind controlplane.PendingKind) {
 	}
 	if gw.store == nil || gw.store.Pending == nil {
 		gw.pendingHub.Publish(kind)
-		if kind == controlplane.PendingExports && gw.reconciler != nil {
-			gw.reconciler.TriggerRevisionCheck()
+		if r := gw.reconciler.Load(); kind == controlplane.PendingExports && r != nil {
+			r.TriggerRevisionCheck()
 		}
 		return
 	}
@@ -139,9 +139,10 @@ func (gw *Gateway) watchPending(ctx context.Context) {
 			gw.pendingHub.Publish(kind)
 			switch kind {
 			case controlplane.PendingExports, controlplane.PendingUpstreams, controlplane.PendingGovernance, controlplane.PendingSync:
-				if gw.reconciler != nil {
-					gw.reconciler.TriggerRevisionCheck()
+				if r := gw.reconciler.Load(); r != nil {
+					r.TriggerRevisionCheck()
 				}
+			default: // Plan and grant notifications need no revision refresh.
 			}
 		})
 		if err != nil && ctx.Err() == nil {
@@ -170,15 +171,15 @@ func (gw *Gateway) startBackground(ctx context.Context) {
 	run(gw.reportSyncStatus)
 	run(gw.watchRevisions)
 	run(func(ctx context.Context) {
-		gw.Plane.WatchSignals(ctx, func() { gw.requestSync("signal") })
+		gw.Plane.WatchSignals(ctx, func() { gw.requestSync(controlplane.SyncSourceSignal) })
 	})
 	run(func(ctx context.Context) {
-		gw.Plane.WatchFiles(ctx, gw.watchedFiles, []string{gw.loader.Directory, gw.loader.ShadowDir}, func() { gw.requestSync("file") })
+		gw.Plane.WatchFiles(ctx, gw.watchedFiles, []string{gw.loader.Directory, gw.loader.ShadowDir}, func() { gw.requestSync(controlplane.SourceFile) })
 	})
 	reconciler := approval.Reconciler{
 		Store:    gw.Plans,
 		Status:   gw.status,
-		Interval: time.Duration(gw.cfg.Approval.ReconcileSeconds) * time.Second,
+		Interval: time.Duration(gw.effectiveConfig().Approval.ReconcileSeconds) * time.Second,
 		Logger:   gw.logger,
 	}
 	run(reconciler.Run)
@@ -187,7 +188,7 @@ func (gw *Gateway) startBackground(ctx context.Context) {
 		run(gw.watchPending)
 		run(gw.relayPending)
 	}
-	if gw.Accounts != nil || gw.cfg.Approval.AutoExecute {
+	if gw.Accounts != nil || gw.effectiveConfig().Approval.AutoExecute {
 		run(gw.resumeApprovedPlans)
 	}
 	run(approval.Expirer{Store: gw.Plans, Interval: planExpirySweep, Logger: gw.logger}.Run)
@@ -233,7 +234,7 @@ func (gw *Gateway) driftAlert(backend string) func(tool, expected, actual string
 			Principal: "airlock",
 			Agent:     "airlock",
 			Tool:      backend + "/" + tool,
-			Decision:  string(broker.DecisionDeny),
+			Decision:  broker.DecisionDeny,
 			Reason:    "descriptor_drift",
 			Result:    broker.OutcomeSchemaPaused,
 		}
@@ -245,7 +246,7 @@ func (gw *Gateway) driftAlert(backend string) func(tool, expected, actual string
 
 // auditRetention is how long the database keeps audit events.
 func (gw *Gateway) auditRetention() time.Duration {
-	days := gw.cfg.Audit.RetentionDays
+	days := gw.effectiveConfig().Audit.RetentionDays
 	if days == 0 {
 		days = 90
 	}
@@ -274,10 +275,10 @@ func (gw *Gateway) pruneAudit(ctx context.Context) {
 // watchedFiles are the files the live configuration reads, so a reload that
 // adds an asset or policy file is watched from then on.
 func (gw *Gateway) watchedFiles() []string {
-	if cfg := gw.rt().config; cfg != nil {
+	if cfg := gw.rt().effectiveCfg; cfg != nil {
 		return append(cfg.Files(), gw.loader.Files()...)
 	}
-	return gw.cfg.Files()
+	return gw.effectiveConfig().Files()
 }
 
 // goBackground runs f under the gateway's background context, so Close

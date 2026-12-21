@@ -44,12 +44,13 @@ type signatureDocument struct {
 // special files are rejected.
 func Digest(root *os.Root) (string, error) {
 	var lines []string
+	var budget artifactBudget
 	err := fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if entry.IsDir() || path == SignatureFile {
-			return nil
+			return budget.add(0)
 		}
 		if !entry.Type().IsRegular() {
 			return fmt.Errorf("plugin file %s is not a regular file", path)
@@ -68,7 +69,11 @@ func Digest(root *os.Root) (string, error) {
 		}
 		defer file.Close()
 		sum := sha256.New()
-		if _, err := io.Copy(sum, file); err != nil {
+		n, err := io.Copy(sum, io.LimitReader(file, maxArtifactBytes-budget.bytes+1))
+		if err != nil {
+			return err
+		}
+		if err := budget.add(n); err != nil {
 			return err
 		}
 		mode := "-"
@@ -138,7 +143,7 @@ func Sign(dir, privateKey string, decode Decoder) error {
 		return err
 	}
 	defer root.Close()
-	raw, err := root.ReadFile("plugin.yaml")
+	raw, err := readPluginFile(root, "plugin.yaml", maxManifestBytes)
 	if err != nil {
 		return err
 	}
@@ -265,19 +270,24 @@ func (v *SignatureVerifier) Verify(name string, root *os.Root) error {
 
 // maxSignatureFile bounds plugin.sig; a real one is well under 8 KiB.
 const maxSignatureFile = 64 << 10
+const maxManifestBytes = 1 << 20
 
 func readSignature(root *os.Root) ([]byte, error) {
-	file, err := root.Open(SignatureFile)
+	return readPluginFile(root, SignatureFile, maxSignatureFile)
+}
+
+func readPluginFile(root *os.Root, path string, limit int64) ([]byte, error) {
+	file, err := root.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	raw, err := io.ReadAll(io.LimitReader(file, maxSignatureFile+1))
+	raw, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) > maxSignatureFile {
-		return nil, fmt.Errorf("%s is larger than %d bytes", SignatureFile, maxSignatureFile)
+	if int64(len(raw)) > limit {
+		return nil, fmt.Errorf("%s is larger than %d bytes", path, limit)
 	}
 	return raw, nil
 }

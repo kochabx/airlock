@@ -112,8 +112,7 @@ func Load(store plans.Store, auto ExecutionAdvice) broker.Middleware {
 				data["next_action"] = auto.nextAction(plan)
 				return &broker.Result{Data: data, Trusted: true}, nil
 			}
-			call.PlanID, call.Executing, call.Approved = plan.ID, true, plan.State == plans.Approved ||
-				len(plan.Approvals) > 0
+			call.PlanID, call.Executing, call.Approved = plan.ID, true, plan.State == plans.Approved
 			call.Name, call.Args = plan.Tool, plan.Args
 			return next(ctx, call)
 		}

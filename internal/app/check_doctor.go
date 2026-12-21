@@ -8,13 +8,9 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
-	"github.com/kochabx/airlock/internal/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/exports"
-	"github.com/kochabx/airlock/internal/secrets"
 )
 
 // Check statuses. Only fail makes check exit non-zero.
@@ -70,15 +66,6 @@ func (r Report) Write(w io.Writer, asJSON bool) error {
 	return tw.Flush()
 }
 
-// Pin describes one tool's configured vs live descriptor fingerprint.
-type doctorPin struct {
-	Upstream   string
-	Tool       string
-	Downstream string
-	Configured string
-	SHA256     string
-}
-
 // doctorStateStores holds opened store handles for state checks.
 type doctorStateStores struct {
 	Accounts iam.AccountStore
@@ -86,23 +73,8 @@ type doctorStateStores struct {
 	Close    func() error
 }
 
-// doctorDeps injects external runtime, storage, and connector factories into Check.
-type doctorDeps struct {
-	ApplyPlugins     func(controlplane.Config) (controlplane.Config, error)
-	CompileCatalog   func(controlplane.Config) (*exports.Catalog, error)
-	ExpandFromStore  func(ctx context.Context, cfg *controlplane.Config) error
-	OpenState        func(ctx context.Context, st controlplane.Storage) (doctorStateStores, error)
-	PingRedis        func(ctx context.Context, r *controlplane.Redis) error
-	NewRunnerClient  func(controlplane.Config) (brokercp.RunnerClient, error)
-	NewConnector     func(cfg controlplane.Config, name string, settings controlplane.Upstream, rc brokercp.RunnerClient) *connector.MCP
-	Fingerprints     func(ctx context.Context, cfg controlplane.Config) ([]doctorPin, error)
-	OAuthCredentials func(map[string]controlplane.OAuthCredential) (map[string]*secrets.OAuth, error)
-	UpstreamOpenAPI  func(controlplane.Upstream) *connector.OpenAPI
-}
-
 type checker struct {
 	cfg    controlplane.Config
-	deps   doctorDeps
 	checks []Finding
 }
 
@@ -130,8 +102,9 @@ func (d *checker) report() Report {
 
 // Check runs every pre-flight check against the configuration at path.
 // It never stops at the first failure, so one run lists every problem.
-func runDoctorCheck(ctx context.Context, path string, deps doctorDeps) Report {
-	d := &checker{deps: deps}
+func Check(ctx context.Context, path string) Report {
+	d := &checker{}
+	//nolint:contextcheck // The local file loader has no request-scoped operations.
 	cfg, err := controlplane.Load(path)
 	if err != nil {
 		hint := "Fix the configuration; keys are camelCase and unknown keys are rejected."
@@ -155,5 +128,3 @@ func runDoctorCheck(ctx context.Context, path string, deps doctorDeps) Report {
 	d.state(ctx)
 	return d.report()
 }
-
-var _ = broker.TransportStdio // keep broker import used if needed

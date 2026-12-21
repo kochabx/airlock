@@ -17,9 +17,11 @@ const DefaultMaxDynamicUpstreams = 64
 
 type dynamicUpstreamEnvelope struct {
 	controlplane.Upstream
-	OpenAPI *struct {
+	LegacyAllowPrivate *bool `json:"allowPrivateNetwork,omitempty"`
+	OpenAPI            *struct {
 		controlplane.OpenAPI
-		SpecData string `json:"specData,omitempty"`
+		SpecData           string `json:"specData,omitempty"`
+		LegacyAllowPrivate *bool  `json:"allowPrivateNetwork,omitempty"`
 	} `json:"openapi,omitempty"`
 }
 
@@ -29,9 +31,6 @@ func (env dynamicUpstreamEnvelope) toUpstream() controlplane.Upstream {
 		oa := env.OpenAPI.OpenAPI
 		if env.OpenAPI.SpecData != "" {
 			oa.SpecData = []byte(env.OpenAPI.SpecData)
-		}
-		if oa.AllowPrivateNetwork {
-			u.AllowPrivateNetwork = true
 		}
 		u.OpenAPI = &oa
 	}
@@ -45,7 +44,8 @@ func toDynamicUpstreamEnvelope(u controlplane.Upstream) dynamicUpstreamEnvelope 
 	if u.OpenAPI != nil {
 		env.OpenAPI = &struct {
 			controlplane.OpenAPI
-			SpecData string `json:"specData,omitempty"`
+			SpecData           string `json:"specData,omitempty"`
+			LegacyAllowPrivate *bool  `json:"allowPrivateNetwork,omitempty"`
 		}{
 			OpenAPI:  *u.OpenAPI,
 			SpecData: string(u.OpenAPI.SpecData),

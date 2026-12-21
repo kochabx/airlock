@@ -3,9 +3,17 @@
 export interface components {
 	schemas: {
 		Problem: {
-			error: "invalid_request" | "invalid_role" | "role_conflict" | "role_not_found" | "role_operation_failed" | "unauthorized" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "rate_limited" | "cross_origin_rejected" | "totp_invalid" | "totp_not_enrolled" | "totp_replayed" | "totp_verification_unavailable" | "totp_unavailable" | "iam_signature_invalid" | "iam_signature_unavailable" | "invalid_credentials" | "setup_token_invalid" | "sso_failed" | "sso_unavailable" | "self_delete" | "review_changed" | "sync_rejected" | "sync_unavailable" | "audit_unavailable" | "audit_unsearchable" | "registry_unavailable" | "console_not_built" | "internal_error" | "unavailable";
+			error: "invalid_request" | "invalid_role" | "role_conflict" | "role_not_found" | "role_operation_failed" | "unauthorized" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "rate_limited" | "cross_origin_rejected" | "totp_invalid" | "totp_not_enrolled" | "totp_replayed" | "totp_verification_unavailable" | "totp_unavailable" | "iam_signature_required" | "role_referenced" | "iam_signature_invalid" | "iam_signature_unavailable" | "invalid_credentials" | "setup_token_invalid" | "sso_failed" | "sso_unavailable" | "self_delete" | "review_changed" | "sync_rejected" | "sync_unavailable" | "audit_unavailable" | "audit_unsearchable" | "registry_unavailable" | "console_not_built" | "internal_error" | "unavailable";
 			message: string;
+			accounts?: (string)[];
 		};
+		IAMSignChallenge: (components["schemas"]["Problem"]) & ({
+			error: "iam_signature_required";
+			changeId: string;
+			command: string;
+			summary: string;
+			expiresAt: string;
+		});
 		TOTPCode: string;
 		Plan: {
 			id: string;
@@ -277,7 +285,7 @@ export interface components {
 		GovernanceA2AAgent: {
 			endpoint: string;
 			secretRef?: string;
-			tls?: Record<string, unknown> | null;
+			tls?: components["schemas"]["DynamicUpstreamTLS"] | null;
 			access?: "read" | "write" | "destructive";
 			approval?: boolean;
 			impact?: string;
@@ -332,16 +340,14 @@ export interface components {
 			description: string;
 			upstream: string;
 			protocol: "http" | "stdio" | "openapi";
-			access: "read" | "write";
+			access: "" | "read" | "write" | "destructive" | "deny";
 			scope: string;
 			impact?: string;
 			approval: boolean;
 			roles: (string)[];
-			team?: string;
-			category?: string;
 			inputSchema?: Record<string, unknown>;
 			available: boolean;
-			status?: string;
+			status?: "available" | "restricted" | "pending" | "rejected" | "unexported";
 		};
 		RegistryView: {
 			tools: (components["schemas"]["RegistryTool"])[];
@@ -433,14 +439,14 @@ export interface components {
 		};
 		ReviewResult: {
 			review: components["schemas"]["ToolReview"];
-			live: boolean;
-			sync: string;
+			live: false;
+			sync: "pending";
 		};
 		BulkReviewResult: {
 			approved: (components["schemas"]["ToolReview"])[];
 			failed?: Record<string, string>;
-			live: boolean;
-			sync: string;
+			live: false;
+			sync: "pending";
 		};
 		TokenCreateRequest: {
 			name: string;
@@ -454,7 +460,12 @@ export interface components {
 			totp: components["schemas"]["TOTPCode"];
 		};
 		AuditEvent: {
-			time?: string;
+			upstream?: string;
+			scopes?: Record<string, (string)[]>;
+			client_ip?: string;
+			dlpFindings?: Record<string, number>;
+			config_details?: Record<string, unknown>;
+			time: string;
 			trace_id?: string;
 			principal?: string;
 			agent?: string;
@@ -505,7 +516,6 @@ export interface components {
 			specFile?: string;
 			specData?: string;
 			sha256?: string;
-			allowPrivateNetwork?: boolean;
 			operations: (components["schemas"]["DynamicUpstreamOperation"])[];
 		};
 		DynamicUpstreamConfig: {
@@ -515,7 +525,6 @@ export interface components {
 			header?: string;
 			tls?: components["schemas"]["DynamicUpstreamTLS"] | null;
 			timeoutSeconds?: number;
-			allowPrivateNetwork?: boolean;
 			container?: components["schemas"]["DynamicUpstreamContainer"] | null;
 			openapi?: components["schemas"]["DynamicUpstreamOpenAPI"] | null;
 			maxConcurrency?: number;
@@ -604,13 +613,12 @@ export interface components {
 			upstreams: (components["schemas"]["DynamicUpstreamRecord"])[];
 		};
 		DynamicUpstreamCapabilities: {
-			enabled?: boolean;
-			containerEnabled?: boolean;
+			enabled: boolean;
+			containerEnabled: boolean;
 			runnerDriver?: "docker" | "kubernetes";
-			isolatedNetwork?: boolean;
-			allowHostNetwork?: boolean;
-			encryptionEnabled?: boolean;
-			maxUpstreams?: number;
+			isolatedNetwork: boolean;
+			encryptionEnabled: boolean;
+			maxUpstreams: number;
 		};
 		DynamicUpstreamProbeTool: {
 			name: string;
@@ -643,7 +651,7 @@ export interface components {
 		};
 		SyncState: "synced" | "pending" | "syncing" | "failed";
 		RolePermission: {
-			kind: "tool" | "resource" | "prompt" | "llm" | "a2a";
+			kind: "tool" | "resource" | "prompt" | "llm" | "a2a_task";
 			upstreams?: (string)[];
 			access?: ("read" | "write" | "destructive")[];
 			match: (string)[];
@@ -676,10 +684,10 @@ export interface components {
 			})[]>;
 			counts: Record<string, number>;
 		};
-		RoleView: components["schemas"]["Role"] & components["schemas"]["RolePreview"] & {
+		RoleView: (components["schemas"]["Role"]) & (components["schemas"]["RolePreview"]) & ({
 			shadowed?: boolean;
 			boundAccounts: number;
-		};
+		});
 		RevisionVector: Record<string, string>;
 		ReplicaSyncStatus: {
 			replicaId: string;
@@ -704,12 +712,69 @@ export interface components {
 			lastError?: string;
 			replicas?: (components["schemas"]["ReplicaSyncStatus"])[];
 		};
+		ExportToolSpec: (components["schemas"]["ExportToolOptions"]) & ({
+			name?: string;
+			description?: string;
+			upstream?: string;
+			tool?: string;
+			access?: "" | "read" | "write" | "destructive" | "deny";
+			impact?: string;
+			schemaSha256?: string;
+			inputSchema?: Record<string, unknown>;
+		});
+		ExportToolOptions: {
+			aliases?: (string)[];
+			keywords?: (string)[];
+			contextArgs?: Record<string, string>;
+			approval?: boolean;
+			scope?: string;
+			scopeArg?: string;
+			timeoutSeconds?: number;
+			retries?: number;
+			concurrency?: number;
+			ratePerSecond?: number;
+			maxBytes?: number;
+			maxLines?: number;
+			cacheSeconds?: number;
+			maxTokens?: number;
+			redactFields?: (string)[];
+			canonical?: components["schemas"]["DynamicUpstreamCanonical"] | null;
+			secretRef?: string;
+			dryRunTool?: string;
+			dryRunArgs?: Record<string, unknown>;
+			statusTool?: string;
+			paramLocks?: Record<string, unknown>;
+		};
+		ExportRuleSpec: (components["schemas"]["ExportToolOptions"]) & ({
+			name?: string;
+			upstream?: string;
+			match?: (string)[];
+			exclude?: (string)[];
+			prefix?: string;
+			impact?: string;
+			access?: "read" | "write" | "deny";
+		});
+		ExportResourceSpec: {
+			name?: string;
+			description: string;
+			upstream: string;
+			uriTemplate: string;
+			allow: (string)[];
+			maxBytes?: number;
+		};
+		ExportPromptSpec: {
+			name?: string;
+			description: string;
+			upstream: string;
+			prompt: string;
+		};
+		ExportSpec: components["schemas"]["ExportToolSpec"] | components["schemas"]["ExportRuleSpec"] | components["schemas"]["ExportResourceSpec"] | components["schemas"]["ExportPromptSpec"];
 		ExportRecord: {
 			kind: "tool" | "rule" | "resource" | "prompt";
 			id: string;
 			priority: number;
 			enabled: boolean;
-			spec: Record<string, unknown>;
+			spec: components["schemas"]["ExportSpec"];
 			version: number;
 			createdBy?: string;
 			updatedBy?: string;
@@ -723,13 +788,13 @@ export interface components {
 			enabled?: boolean;
 			priority?: number;
 			version?: number;
-			spec: Record<string, unknown>;
+			spec: components["schemas"]["ExportSpec"];
 		};
 		ExportToolBatchItem: {
 			name: string;
 			enabled?: boolean;
 			version?: number;
-			spec: Record<string, unknown>;
+			spec: components["schemas"]["ExportToolSpec"];
 		};
 		ExportToolsBatchRequest: {
 			items: (components["schemas"]["ExportToolBatchItem"])[];
@@ -739,7 +804,7 @@ export interface components {
 		};
 		ExportPreviewRequest: {
 			kind: "tool" | "rule" | "resource" | "prompt";
-			spec: Record<string, unknown>;
+			spec: components["schemas"]["ExportSpec"];
 		};
 		ExportPreviewItem: {
 			exposedName: string;
@@ -799,6 +864,163 @@ export interface components {
 			message?: string;
 			hint?: string;
 			retryable?: boolean;
+		};
+		RevokeOAuthTokenRequest: {
+			token: string;
+			token_type_hint?: string;
+			client_id: string;
+		};
+		ConsentInfoResponse: {
+			consent: components["schemas"]["OAuthConsent"];
+			error?: components["schemas"]["OAuthError"];
+			redirectTo?: string;
+		};
+		ConsentDecisionRequest: {
+			request: components["schemas"]["AuthorizeRequest"];
+			approve: boolean;
+		};
+		ConsentDecisionResponse: {
+			redirectTo: string;
+		};
+		MyOAuthSessionsResponse: {
+			sessions: (components["schemas"]["OAuthSession"])[];
+		};
+		ListPlansResponse: {
+			plans: (components["schemas"]["Plan"])[];
+		};
+		BreakGlassPlanRequest: {
+			reason: string;
+			totp?: components["schemas"]["TOTPCode"];
+		};
+		ResolvePlanRequest: {
+			state: "succeeded" | "failed";
+			executionId?: string;
+		};
+		ListGrantsResponse: {
+			grants: (components["schemas"]["Grant"])[];
+		};
+		MyGrantsResponse: {
+			grants: (components["schemas"]["Grant"])[];
+		};
+		RequestGrantRequest: {
+			scopes?: components["schemas"]["ResourceScopes"];
+			upstreams?: (string)[];
+			ttlSeconds: number;
+			reason: string;
+		};
+		RequestGrantResponse: {
+			id: string;
+		};
+		ListExportsResponse: {
+			reviews: (components["schemas"]["ToolReview"])[];
+		};
+		ApproveExportsRequest: {
+			ids: (string)[];
+			totp: components["schemas"]["TOTPCode"];
+		};
+		EffectiveConfigurationResponse: {
+			version: string;
+			config: Record<string, unknown>;
+			sources: Record<string, "file" | "db">;
+		};
+		SnapshotResponse: {
+			upstreams?: (Record<string, unknown>)[];
+			exports?: (Record<string, unknown>)[];
+			plugins?: (Record<string, unknown>)[];
+		};
+		ListGovernanceEgressRulesResponse: {
+			rules: (components["schemas"]["DLPRuleStatus"])[];
+			builtinProfiles?: Record<string, components["schemas"]["DLPProfile"]>;
+			appliedVersion: number;
+			syncState: "synced" | "pending" | "syncing" | "failed";
+			syncError?: string;
+		};
+		GetGovernanceNotifyResponse: (components["schemas"]["GovernanceNotifyTarget"])[];
+		UpdateGovernanceNotifyRequest: (components["schemas"]["GovernanceNotifyTarget"])[];
+		UpdateGovernanceNotifyResponse: (components["schemas"]["GovernanceNotifyTarget"])[];
+		ListRolesResponse: {
+			roles: (components["schemas"]["RoleView"])[];
+		};
+		CreateRoleRequest: (components["schemas"]["RoleWrite"]) & (unknown);
+		PreviewRoleRequest: {
+			permissions?: (components["schemas"]["RolePermission"])[];
+		};
+		UpdateRoleRequest: (components["schemas"]["RoleWrite"]) & (unknown);
+		DeleteRoleResponse409: {
+			error?: string;
+			message?: string;
+			accounts?: (string)[];
+		};
+		SyncConfigurationResponse: {
+			version: string;
+		};
+		SyncConfigurationResponse202: {
+			sync: components["schemas"]["SyncStatus"];
+		};
+		SearchAuditResponse: {
+			events: (components["schemas"]["AuditEvent"])[];
+		};
+		ListUsersResponse: {
+			users: (components["schemas"]["Account"])[];
+		};
+		CreateUserResponse: {
+			user: components["schemas"]["Account"];
+			password?: string;
+		};
+		UserOptionsResponse: {
+			roles?: (string)[];
+			systemRoles?: (string)[];
+			scopes?: components["schemas"]["ResourceScopes"];
+			roleScopes?: components["schemas"]["ResourceScopes"];
+		};
+		ResetPasswordResponse: {
+			password: string;
+		};
+		SignInMethodsResponse: {
+			password: boolean;
+			sso: boolean;
+			setup: boolean;
+		};
+		MeResponse: {
+			username: string;
+			subject: string;
+			source: string;
+			method?: "password" | "sso";
+			stage: "pending" | "active";
+			systemRoles?: ("admin" | "approver" | "auditor" | "break-glass")[];
+			roles?: (string)[];
+			next?: "change_password" | "enroll_totp" | "totp";
+		};
+		SetupRequest: {
+			token: string;
+			username: string;
+			password: string;
+		};
+		PasswordSignInRequest: {
+			username: string;
+			password: string;
+		};
+		ChangePasswordRequest: {
+			current?: string;
+			password: string;
+		};
+		EnrollTOTPResponse: {
+			secret: string;
+			uri: string;
+			qr: string;
+			account: string;
+		};
+		VerifyTOTPRequest: {
+			code: string;
+		};
+		VerifyTOTPResponse: {
+			username: string;
+			systemRoles?: ("admin" | "approver" | "auditor" | "break-glass")[];
+			roles?: (string)[];
+		};
+		ImportConfigBundleResponse: {
+			imported: number;
+			mode: string;
 		};
 	};
 }

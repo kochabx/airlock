@@ -208,8 +208,8 @@ func TestPerCallLeaseAndResponseLimit(t *testing.T) {
 		handler.ServeHTTP(w, r)
 	}))
 	defer httpServer.Close()
-	t.Setenv("STATIC_TOKEN", "static")
 	source := NewMCP(Upstream{Transport: "http", Endpoint: httpServer.URL, SecretRef: "env:STATIC_TOKEN", MaxDownstreamBytes: 32 << 10})
+	source.ResolveCredential = func(context.Context, string) (string, error) { return "static", nil }
 	if err := source.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -433,7 +433,7 @@ func TestHTTPClientStandaloneSSEIgnoresRequestTimeout(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client, err := HTTPClient(Upstream{Timeout: 1}, nil)
+	client, err := HTTPClient(t.Context(), Upstream{Timeout: 1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

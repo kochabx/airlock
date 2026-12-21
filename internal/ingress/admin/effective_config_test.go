@@ -38,7 +38,7 @@ func TestEffectiveConfigIsAdminOnlyAndAudited(t *testing.T) {
 		t.Fatalf("data listener status = %d", w.Code)
 	}
 	management := h.ManagementHandler()
-	if w := request(management, "auditor"); w.Code != http.StatusUnauthorized {
+	if w := request(management, "auditor"); w.Code != http.StatusForbidden {
 		t.Fatalf("auditor status = %d", w.Code)
 	}
 	w := request(management, "admin")

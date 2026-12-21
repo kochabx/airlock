@@ -19,7 +19,7 @@ type ExportsOverlay struct {
 }
 
 // Name implements OverlayProvider.
-func (o *ExportsOverlay) Name() string { return "exports" }
+func (o *ExportsOverlay) Name() string { return brokercp.DomainExports }
 
 // Revision implements OverlayProvider.
 func (o *ExportsOverlay) Revision(ctx context.Context) (string, error) {
@@ -48,103 +48,47 @@ func (o *ExportsOverlay) Apply(ctx context.Context, cfg controlplane.Config, _ b
 	out.Rules = slices.Clone(cfg.Rules)
 	out.Resources = slices.Clone(cfg.Resources)
 	out.Prompts = slices.Clone(cfg.Prompts)
-
-	toolIdx := make(map[string]int, len(out.Tools))
-	for i, t := range out.Tools {
-		toolIdx[t.Name] = i
-	}
-	resIdx := make(map[string]int, len(out.Resources))
-	for i, r := range out.Resources {
-		resIdx[r.Name] = i
-	}
-	promptIdx := make(map[string]int, len(out.Prompts))
-	for i, p := range out.Prompts {
-		promptIdx[p.Name] = i
-	}
-
 	for _, rec := range records {
 		if !rec.Enabled {
 			continue
 		}
 		switch rec.Kind {
 		case brokercp.ExportKindTool:
-			var t controlplane.Tool
-			if err := json.Unmarshal(rec.Spec, &t, json.RejectUnknownMembers(true)); err != nil {
-				if o.Logger != nil {
-					o.Logger.Warn("skipping invalid dynamic tool export", "id", rec.ID, "error", err)
-				}
-				continue
-			}
-			if t.Name == "" {
-				t.Name = rec.ID
-			}
-			if !o.upstreamAvailable(cfg.Upstreams, rec, t.Upstream) {
-				continue
-			}
-			if idx, ok := toolIdx[t.Name]; ok {
-				out.Tools[idx] = t
-			} else {
-				toolIdx[t.Name] = len(out.Tools)
-				out.Tools = append(out.Tools, t)
+			var item controlplane.Tool
+			if o.applyRecord(cfg, rec, &item, &item.Name, &item.Upstream) {
+				out.Tools = append(out.Tools, item)
 			}
 		case brokercp.ExportKindRule:
-			var r controlplane.Rule
-			if err := json.Unmarshal(rec.Spec, &r, json.RejectUnknownMembers(true)); err != nil {
-				if o.Logger != nil {
-					o.Logger.Warn("skipping invalid dynamic rule export", "id", rec.ID, "error", err)
-				}
-				continue
+			var item controlplane.Rule
+			if o.applyRecord(cfg, rec, &item, &item.Name, &item.Upstream) {
+				out.Rules = append(out.Rules, item)
 			}
-			if r.Name == "" {
-				r.Name = rec.ID
-			}
-			if !o.upstreamAvailable(cfg.Upstreams, rec, r.Upstream) {
-				continue
-			}
-			out.Rules = append(out.Rules, r)
 		case brokercp.ExportKindResource:
-			var r controlplane.Resource
-			if err := json.Unmarshal(rec.Spec, &r, json.RejectUnknownMembers(true)); err != nil {
-				if o.Logger != nil {
-					o.Logger.Warn("skipping invalid dynamic resource export", "id", rec.ID, "error", err)
-				}
-				continue
-			}
-			if r.Name == "" {
-				r.Name = rec.ID
-			}
-			if !o.upstreamAvailable(cfg.Upstreams, rec, r.Upstream) {
-				continue
-			}
-			if idx, ok := resIdx[r.Name]; ok {
-				out.Resources[idx] = r
-			} else {
-				resIdx[r.Name] = len(out.Resources)
-				out.Resources = append(out.Resources, r)
+			var item controlplane.Resource
+			if o.applyRecord(cfg, rec, &item, &item.Name, &item.Upstream) {
+				out.Resources = append(out.Resources, item)
 			}
 		case brokercp.ExportKindPrompt:
-			var p controlplane.Prompt
-			if err := json.Unmarshal(rec.Spec, &p, json.RejectUnknownMembers(true)); err != nil {
-				if o.Logger != nil {
-					o.Logger.Warn("skipping invalid dynamic prompt export", "id", rec.ID, "error", err)
-				}
-				continue
-			}
-			if p.Name == "" {
-				p.Name = rec.ID
-			}
-			if !o.upstreamAvailable(cfg.Upstreams, rec, p.Upstream) {
-				continue
-			}
-			if idx, ok := promptIdx[p.Name]; ok {
-				out.Prompts[idx] = p
-			} else {
-				promptIdx[p.Name] = len(out.Prompts)
-				out.Prompts = append(out.Prompts, p)
+			var item controlplane.Prompt
+			if o.applyRecord(cfg, rec, &item, &item.Name, &item.Upstream) {
+				out.Prompts = append(out.Prompts, item)
 			}
 		}
 	}
 	return out, rev, nil
+}
+
+func (o *ExportsOverlay) applyRecord(cfg controlplane.Config, rec brokercp.ExportRecord, value any, name, upstream *string) bool {
+	if err := json.Unmarshal(rec.Spec, value, json.RejectUnknownMembers(true)); err != nil {
+		if o.Logger != nil {
+			o.Logger.Warn("skipping invalid dynamic export", "kind", rec.Kind, "id", rec.ID, "error", err)
+		}
+		return false
+	}
+	if *name == "" {
+		*name = rec.ID
+	}
+	return o.upstreamAvailable(cfg.Upstreams, rec, *upstream) && !o.shadowed(cfg, rec, *name)
 }
 
 func (o *ExportsOverlay) upstreamAvailable(upstreams map[string]controlplane.Upstream, rec brokercp.ExportRecord, upstream string) bool {
@@ -156,4 +100,14 @@ func (o *ExportsOverlay) upstreamAvailable(upstreams map[string]controlplane.Ups
 			"kind", rec.Kind, "id", rec.ID, "upstream", upstream)
 	}
 	return false
+}
+
+func (o *ExportsOverlay) shadowed(cfg controlplane.Config, rec brokercp.ExportRecord, name string) bool {
+	if !staticExportExists(cfg, rec.Kind, name) {
+		return false
+	}
+	if o.Logger != nil {
+		o.Logger.Warn("dynamic export shadowed by static configuration", "kind", rec.Kind, "id", rec.ID, "name", name)
+	}
+	return true
 }

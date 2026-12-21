@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/kochabx/airlock/internal/storage/sqlstore"
 	"io"
 	"log/slog"
 	"net/http"
@@ -23,7 +24,6 @@ import (
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/ingress/admin"
 	"github.com/kochabx/airlock/internal/ingress/httpserver"
-	"github.com/kochabx/airlock/internal/storage/accounts"
 )
 
 func TestDynamicUpstreamBusinessRole(t *testing.T) {
@@ -73,8 +73,8 @@ func TestDynamicUpstreamBusinessRole(t *testing.T) {
 	}
 
 	const roleBody = `{"name":"ops-reader","enabled":true,"permissions":[{"kind":"tool","upstreams":["ops"],"access":["read"],"match":["pods_*"],"exclude":["ops.pods_log"]}]}`
-	call("mixed", http.MethodGet, "/admin/roles", "", http.StatusUnauthorized)
-	call("auditor", http.MethodPost, "/admin/roles", roleBody, http.StatusUnauthorized)
+	call("mixed", http.MethodGet, "/admin/roles", "", http.StatusForbidden)
+	call("auditor", http.MethodPost, "/admin/roles", roleBody, http.StatusForbidden)
 	validCode := code
 	code = ""
 	call("admin", http.MethodPost, "/admin/roles", roleBody, http.StatusForbidden)
@@ -147,7 +147,7 @@ func TestDynamicUpstreamBusinessRole(t *testing.T) {
 		t.Fatalf("raw name grant should follow the renamed exposure: %v", visibleAfterRename)
 	}
 
-	if _, err := gw.Accounts.CreateService(ctx, "bot", accounts.Profile{Roles: []string{"ops-reader"}}, false); err != nil {
+	if _, err := gw.Accounts.CreateService(ctx, "bot", sqlstore.Profile{Roles: []string{"ops-reader"}}, false); err != nil {
 		t.Fatal(err)
 	}
 	raw = call("admin", http.MethodDelete, "/admin/roles/ops-reader", "", http.StatusConflict)

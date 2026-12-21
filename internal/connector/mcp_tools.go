@@ -93,7 +93,7 @@ func (s *MCP) callTool(
 
 // Invoke serves a read call through the downstream MCP server.
 func (s *MCP) Invoke(ctx context.Context, call *broker.Call, lease broker.SecretLease) (*broker.Result, error) {
-	if err := s.openAPIReadGuard(call); err != nil {
+	if err := s.openAPIReadGuard(ctx, call); err != nil {
 		return nil, err
 	}
 	ctx, err := s.withLease(ctx, lease)
@@ -255,7 +255,7 @@ func (s *MCP) readResource(ctx context.Context, call *broker.Call) (*broker.Resu
 		return s.rpcFailed(session, err)
 	})
 	if err != nil {
-		return nil, downstreamRejection(err, "resource")
+		return nil, downstreamRejection(err, broker.KindResource)
 	}
 	result := &broker.Result{}
 	for _, content := range response.Contents {
@@ -279,7 +279,7 @@ func (s *MCP) getPrompt(ctx context.Context, call *broker.Call) (*broker.Result,
 		return s.rpcFailed(session, err)
 	})
 	if err != nil {
-		return nil, downstreamRejection(err, "prompt")
+		return nil, downstreamRejection(err, broker.KindPrompt)
 	}
 	result := &broker.Result{}
 	for _, message := range response.Messages {

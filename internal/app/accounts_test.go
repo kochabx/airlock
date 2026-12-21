@@ -1,6 +1,7 @@
 package app
 
 import (
+	"github.com/kochabx/airlock/internal/storage/sqlstore"
 	"io"
 	"log/slog"
 	"os"
@@ -13,7 +14,6 @@ import (
 	"github.com/kochabx/airlock/internal/audit"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/storage/accounts"
 )
 
 // TestAPITokenActsAsItsOwner: an API token authenticates on every plane as
@@ -51,10 +51,10 @@ func TestAPITokenActsAsItsOwner(t *testing.T) {
 	if gw.Accounts == nil || gw.TOTP == nil {
 		t.Fatal("sqlite store did not open the account store with required TOTP")
 	}
-	if _, _, err := gw.Accounts.Create(t.Context(), "alice", accounts.Profile{Roles: []string{"fixture"}}); err != nil {
+	if _, _, err := gw.Accounts.Create(t.Context(), "alice", sqlstore.Profile{Roles: []string{"fixture"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := gw.Accounts.Create(t.Context(), "bob", accounts.Profile{SystemRoles: []string{"approver", "break-glass"}}); err != nil {
+	if _, _, err := gw.Accounts.Create(t.Context(), "bob", sqlstore.Profile{SystemRoles: []string{"approver", "break-glass"}}); err != nil {
 		t.Fatal(err)
 	}
 	_, secret, err := gw.Accounts.IssueToken(t.Context(), "alice", "sre-agent", time.Hour)

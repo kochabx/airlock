@@ -15,6 +15,7 @@ import (
 
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/protocol"
+	"github.com/kochabx/airlock/internal/connector"
 )
 
 type stubPolicy struct {
@@ -197,7 +198,7 @@ func TestLLMFailoverOpenAIAndAnthropicAndStreamingDLP(t *testing.T) {
 			},
 		},
 		Quotas: Quotas{RPMPerPrincipal: 10, TokensPerMinutePrincipal: 1000},
-	}, nil)
+	}, &connector.MemoryCounter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +286,7 @@ func TestLLMQuotaExceeded(t *testing.T) {
 		Providers: map[string]ProviderConfig{"p1": {Kind: KindOpenAI, BaseURL: srv.URL}},
 		Routes:    map[string]RouteConfig{"m1": {Targets: []TargetConfig{{Provider: "p1", Model: "m1"}}, Roles: []string{"reader"}}},
 		Quotas:    Quotas{RPMPerPrincipal: 1},
-	}, nil)
+	}, &connector.MemoryCounter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,7 +415,7 @@ func TestLLMSessionTaintAndLeaseLifecycle(t *testing.T) {
 			"p1": {Kind: KindOpenAI, BaseURL: srv.URL, SecretRef: "vault:k", Sensitivity: SensitivityPublic},
 		},
 		Routes: map[string]RouteConfig{"m1": {Targets: []TargetConfig{{Provider: "p1", Model: "m1"}}, Roles: []string{"reader"}}},
-	}, nil)
+	}, &connector.MemoryCounter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,5 +470,22 @@ func TestLLMSessionTaintAndLeaseLifecycle(t *testing.T) {
 	secrets.mu.Unlock()
 	if released != 1 {
 		t.Fatalf("expected lease released once after response, got %d", released)
+	}
+}
+
+func TestTokenQuotaReservesBudgetAcrossConcurrentRequests(t *testing.T) {
+	counter := &sharedCounter{vals: map[string]int64{}}
+	tracker := NewQuotaTracker(Quotas{TokensPerMinutePrincipal: 10}, counter)
+	principal := broker.Principal{Subject: "alice"}
+	settle, err := tracker.ReserveTokens(t.Context(), principal, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tracker.ReserveTokens(t.Context(), principal, 6); err == nil {
+		t.Fatal("in-flight input did not count against the shared quota")
+	}
+	settle(2)
+	if _, err := tracker.ReserveTokens(t.Context(), principal, 8); err != nil {
+		t.Fatalf("unused reservation was not released: %v", err)
 	}
 }

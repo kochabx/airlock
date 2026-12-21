@@ -38,7 +38,7 @@ import (
 // only GET and HEAD may be declared read-only, and the read path refuses
 // anything else; requests go only to the configured base URL, never follow
 // redirects, and dial no link-local or cloud metadata address (nor loopback
-// or private ones unless allowPrivateNetwork is set), checked on the address
+// and cloud metadata addresses), checked on the address
 // actually connected to so DNS rebinding cannot get around it.
 
 // OpenAPI configures transport openapi.
@@ -46,9 +46,8 @@ type OpenAPI struct {
 	SpecFile string
 	SpecData []byte
 	// SHA256 pins the document; a different file is refused.
-	SHA256              string
-	AllowPrivateNetwork bool
-	Operations          []OpenAPIOperation
+	SHA256     string
+	Operations []OpenAPIOperation
 }
 
 // OpenAPIOperation exposes one operation: ID is an operationId or
@@ -160,6 +159,9 @@ func loadOpenAPI(cfg *OpenAPI) (map[string]*openapiOp, error) {
 		return nil, fmt.Errorf("%s: only OpenAPI 3.x documents are supported", label)
 	}
 	spec := &openapiDoc{root: doc}
+	if err := spec.indexOperations(); err != nil {
+		return nil, fmt.Errorf("%s: index operations: %w", label, err)
+	}
 	ops := map[string]*openapiOp{}
 	for _, want := range cfg.Operations {
 		op, err := spec.operation(want)
@@ -175,7 +177,8 @@ func loadOpenAPI(cfg *OpenAPI) (map[string]*openapiOp, error) {
 }
 
 // newOpenAPIServer builds the in-process MCP server for settings.
-func newOpenAPIServer(settings Upstream, provider SecretProvider, leases *leaseTable) (*openapiServer, error) {
+func newOpenAPIServer(ctx context.Context, settings Upstream, resolve func(context.Context, string) (string,
+	error), leases *leaseTable) (*openapiServer, error) {
 	ops, err := loadOpenAPI(settings.OpenAPI)
 	if err != nil {
 		return nil, err
@@ -187,14 +190,9 @@ func newOpenAPIServer(settings Upstream, provider SecretProvider, leases *leaseT
 	if settings.Timeout <= 0 {
 		settings.Timeout = int(openapiTimeout / time.Second)
 	}
-	client, err := HTTPClient(settings, provider)
+	client, err := newHTTPClient(ctx, settings, resolve, netguard.TransportOptions{})
 	if err != nil {
 		return nil, err
-	}
-	h := client.Transport.(headerTransport)
-	if tr, ok := h.next.(*http.Transport); ok {
-		tr.Proxy = nil // the guard must see the address actually dialed
-		tr.DialContext = GuardedDialer(settings.OpenAPI.AllowPrivateNetwork)
 	}
 	o := &openapiServer{ops: ops, base: base, client: client, leases: leases}
 	o.server = mcp.NewServer(&mcp.Implementation{Name: "airlock-openapi", Version: "1"}, nil)
@@ -275,24 +273,32 @@ func (s *MCP) withOpenAPILease(ctx context.Context, params *mcp.CallToolParams) 
 // openapiTimeout bounds one OpenAPI request when the upstream sets none.
 const openapiTimeout = 30 * time.Second
 
-// openAPI returns the upstream's in-process server, built once.
-func (s *MCP) openAPI() (*openapiServer, error) {
-	s.openapiOnce.Do(func() {
-		s.openapiSrv, s.openapiErr = newOpenAPIServer(s.Settings, s.Secrets, &s.leases)
-		if s.openapiSrv != nil {
-			s.openapiClient.Store(s.openapiSrv.client)
-		}
-	})
-	return s.openapiSrv, s.openapiErr
+// openAPI caches the server after its credentials and transport are ready.
+func (s *MCP) openAPI(ctx context.Context) (*openapiServer, error) {
+	s.openapiMu.Lock()
+	defer s.openapiMu.Unlock()
+	if s.openapiSrv != nil {
+		return s.openapiSrv, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	srv, err := newOpenAPIServer(ctx, s.Settings, s.ResolveCredential, &s.leases)
+	if err != nil {
+		return nil, err
+	}
+	s.openapiSrv = srv
+	s.openapiClient.Store(srv.client)
+	return srv, nil
 }
 
 // openAPIReadGuard refuses a read call to an operation not declared
 // read-only: an exposure rule cannot turn a POST into a read.
-func (s *MCP) openAPIReadGuard(call *broker.Call) error {
+func (s *MCP) openAPIReadGuard(ctx context.Context, call *broker.Call) error {
 	if s.Settings.Transport != broker.TransportOpenAPI || call.Kind == broker.KindResource || call.Kind == broker.KindPrompt {
 		return nil
 	}
-	srv, err := s.openAPI()
+	srv, err := s.openAPI(ctx)
 	if err != nil {
 		return err
 	}

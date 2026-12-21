@@ -22,6 +22,21 @@ const (
 // PendingKinds lists every kind, in the order listeners report them.
 var PendingKinds = []PendingKind{PendingPlans, PendingGrants, PendingExports, PendingUpstreams, PendingGovernance, PendingSync}
 
+// Configuration sources, sync triggers, and overlay/revision domain keys.
+const (
+	SourceFile             = "file"
+	SourceDB               = "db"
+	SourceYAML             = "yaml"
+	SyncSourceSignal       = "signal"
+	SyncSourcePolicyBundle = "policy-bundle"
+	SyncSourceAdmin        = "admin"
+
+	DomainUpstreams  = string(PendingUpstreams)
+	DomainExports    = string(PendingExports)
+	DomainGovernance = string(PendingGovernance)
+	DomainRoles      = "roles"
+)
+
 // PendingRelay carries change signals between replicas.
 type PendingRelay interface {
 	// Announce tells every replica (this one included) that kind changed.

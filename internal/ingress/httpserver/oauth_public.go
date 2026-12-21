@@ -4,6 +4,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
 	"sync"
@@ -16,7 +17,7 @@ import (
 
 var (
 	errFormBody = &iam.OAuthError{
-		Code: "invalid_request", Description: "body must be application/x-www-form-urlencoded", Status: http.StatusBadRequest,
+		Code: iam.OAuthErrInvalidRequest, Description: "body must be application/x-www-form-urlencoded", Status: http.StatusBadRequest,
 	}
 	errClientMetadata = &iam.OAuthError{
 		Code: "invalid_client_metadata", Description: "body must be JSON client metadata", Status: http.StatusBadRequest,
@@ -67,7 +68,7 @@ func (s *Server) limitOAuth(limits *oauthLimits, b func(*oauthLimits) *Buckets, 
 func oauthFail(c *gin.Context, err error) {
 	e, ok := errors.AsType[*iam.OAuthError](err)
 	if !ok {
-		e = &iam.OAuthError{Code: "server_error", Description: "the authorization server failed", Status: http.StatusInternalServerError}
+		e = &iam.OAuthError{Code: iam.OAuthErrServerError, Description: "the authorization server failed", Status: http.StatusInternalServerError}
 	}
 	c.Header("Cache-Control", "no-store")
 	AbortJSON(c, e.Status, e)
@@ -116,7 +117,10 @@ func (s *Server) mountOAuthPublic(engine *gin.Engine) {
 		})
 	engine.POST("/oauth/revoke", s.limitOAuth(limits, func(l *oauthLimits) *Buckets { return &l.exchange }, "revoke"),
 		LimitBody(MaxOAuthBody), func(c *gin.Context) {
-			if err := c.Request.ParseForm(); err != nil {
+			c.Header("Cache-Control", "no-store")
+			c.Header("Pragma", "no-cache")
+			mediaType, _, err := mime.ParseMediaType(c.GetHeader("Content-Type"))
+			if err != nil || mediaType != contentTypeForm || c.Request.ParseForm() != nil {
 				oauthFail(c, errFormBody)
 				return
 			}

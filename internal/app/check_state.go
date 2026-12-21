@@ -51,11 +51,7 @@ func (d *checker) state(ctx context.Context) {
 		d.add("storage", checkWarn, detail, "Use storage.path (SQLite, one replica) or storage.postgres (several) outside development.")
 		return
 	}
-	var stores doctorStateStores
-	var err error
-	if d.deps.OpenState != nil {
-		stores, err = d.deps.OpenState(sctx, st)
-	}
+	stores, err := openDoctorState(sctx, st)
 	var what string
 	if st.IsPostgres() {
 		what = controlplane.StorageModePostgres
@@ -79,8 +75,11 @@ func (d *checker) state(ctx context.Context) {
 			_ = stores.Close()
 		}
 	}
-	if r := st.Redis; r != nil && d.deps.PingRedis != nil {
-		err := d.deps.PingRedis(sctx, r)
+	if r := st.Redis; r != nil {
+		client, err := ConnectRedis(sctx, r, checkStoreTimeout)
+		if err == nil {
+			err = client.Close()
+		}
 		d.result("redis", err, r.Address+" reachable", "Check storage.redis address, password, TLS and network access.")
 	}
 }

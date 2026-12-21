@@ -134,6 +134,6 @@ func (s *ReviewService) Reject(ctx context.Context, id string, p broker.Principa
 
 func (s *ReviewService) syncExports() {
 	if s.RequestSync != nil {
-		s.RequestSync("exports", brokercp.PendingExports)
+		s.RequestSync(brokercp.DomainExports, brokercp.PendingExports)
 	}
 }

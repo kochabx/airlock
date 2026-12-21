@@ -93,7 +93,7 @@ func LoopGuard(counter broker.Counter, limits LoopLimits) broker.Middleware {
 				if failures > 0 {
 					_ = counter.Reset(ctx, key)
 				}
-			case outcome != "rate_limited" && outcome != loopOutcome:
+			case outcome != broker.OutcomeRateLimited && outcome != loopOutcome:
 				_, _ = counter.Incr(ctx, key, limits.FailureWindow)
 			}
 			return result, err
@@ -101,32 +101,25 @@ func LoopGuard(counter broker.Counter, limits LoopLimits) broker.Middleware {
 	}
 }
 
-// callArgsDigest hashes parsed Args if available, otherwise RawArgs
-// (canonicalized when it is a JSON object, or raw bytes if malformed).
 func callArgsDigest(call *broker.Call) string {
-	if call.Args != nil {
-		return argsDigest(call.Args)
-	}
-	trimmed := bytes.TrimSpace(call.RawArgs)
-	if len(trimmed) == 0 {
-		return argsDigest(nil)
-	}
-	var args map[string]any
-	if err := json.Unmarshal(trimmed, &args); err == nil {
-		return argsDigest(args)
-	}
-	sum := sha256.Sum256(call.RawArgs)
-	return hex.EncodeToString(sum[:12])
-}
-
-// argsDigest identifies arguments independent of key order.
-func argsDigest(args map[string]any) string {
-	raw, err := json.Marshal(args, json.Deterministic(true))
+	sum, err := digestArguments(call)
 	if err != nil {
 		return "unhashable"
 	}
-	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:12])
+}
+
+// digestArguments shares stable argument encoding across loop counters.
+func digestArguments(call *broker.Call) ([sha256.Size]byte, error) {
+	args := call.Args
+	if args == nil {
+		trimmed := bytes.TrimSpace(call.RawArgs)
+		if len(trimmed) != 0 && json.Unmarshal(trimmed, &args) != nil {
+			return sha256.Sum256(call.RawArgs), nil //nolint:nilerr // Preserve an identity for malformed arguments.
+		}
+	}
+	raw, err := json.Marshal(args, json.Deterministic(true))
+	return sha256.Sum256(raw), err
 }
 
 // MemoryCounter is a Counter for one replica.
@@ -145,6 +138,14 @@ func (m *MemoryCounter) Incr(ctx context.Context, key string, ttl time.Duration)
 }
 
 func (m *MemoryCounter) IncrBy(_ context.Context, key string, delta int64, ttl time.Duration) (int64, error) {
+	return m.incr(key, delta, ttl, false)
+}
+
+func (m *MemoryCounter) IncrWindow(_ context.Context, key string, ttl time.Duration) (int64, error) {
+	return m.incr(key, 1, ttl, true)
+}
+
+func (m *MemoryCounter) incr(key string, delta int64, ttl time.Duration, fixed bool) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := time.Now()
@@ -164,11 +165,13 @@ func (m *MemoryCounter) IncrBy(_ context.Context, key string, delta int64, ttl t
 		}
 	}
 	e := m.entries[key]
-	if now.After(e.expires) {
-		e.n = 0
+	if !now.Before(e.expires) {
+		e = counterEntry{expires: now.Add(ttl)}
+	}
+	if !fixed {
+		e.expires = now.Add(ttl)
 	}
 	e.n += delta
-	e.expires = now.Add(ttl)
 	m.entries[key] = e
 	return e.n, nil
 }

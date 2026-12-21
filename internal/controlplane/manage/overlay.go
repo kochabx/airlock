@@ -23,33 +23,35 @@ type OverlayPipeline struct {
 
 // Apply executes every configured provider in order and returns the overlaid
 // configuration along with the revision vector.
-func (p *OverlayPipeline) Apply(ctx context.Context, cfg controlplane.Config, starting bool) (controlplane.Config, brokercp.RevisionVector, error) {
+func (p *OverlayPipeline) Apply(ctx context.Context, cfg controlplane.Config,
+	starting bool) (controlplane.Config, brokercp.RevisionVector, error) {
 	rev := make(brokercp.RevisionVector)
 	if p == nil {
 		return cfg, rev, nil
 	}
+	baseline := cfg
+	cfg = controlplane.CloneConfig(cfg)
 	var err error
 	for _, prov := range p.Providers {
 		if prov == nil {
 			continue
 		}
 		var r string
-		before := cfg
-		cfg, r, err = prov.Apply(ctx, controlplane.CloneConfig(before), starting)
+		cfg, r, err = prov.Apply(ctx, cfg, starting)
 		if err != nil {
 			return cfg, rev, err
 		}
 		if r != "" {
 			rev[prov.Name()] = r
 		}
-		changes := controlplane.Diff(before, cfg)
-		if err := controlplane.CheckChanges(nil, changes); err != nil {
-			details := controlplane.BuildDetails(ctx)
-			details.OverlayChanges, details.Revisions = changes, rev
-			return cfg, rev, err
-		}
 	}
-	return cfg, rev, nil
+	details := controlplane.BuildDetails(ctx)
+	details.OverlayChanges, details.Revisions = controlplane.Diff(baseline, cfg), rev
+	if err := controlplane.CheckChanges(nil, details.OverlayChanges); err != nil {
+		return cfg, rev, err
+	}
+	err = controlplane.ValidateEffective(&cfg)
+	return cfg, rev, err
 }
 
 // Revisions reads the current desired revision of every provider.

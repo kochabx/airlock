@@ -1,6 +1,9 @@
 package canonicalizer
 
 import (
+	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"slices"
 	"strings"
@@ -151,6 +154,8 @@ var keyless = set("INFO", "PING", "ECHO", "TIME", "DBSIZE", "SELECT", "AUTH", "H
 // multiKey commands take only keys as arguments.
 var multiKey = set("DEL", "UNLINK", "EXISTS", "MGET", "TOUCH", "WATCH", "SINTER", "SUNION", "SDIFF", "PFCOUNT")
 
+var twoKeyRedis = set("RENAME", "RENAMENX", "COPY", "SMOVE", "LMOVE", "RPOPLPUSH", "BRPOPLPUSH", "BLMOVE")
+
 func set(items ...string) map[string]bool {
 	out := make(map[string]bool, len(items))
 	for _, item := range items {
@@ -207,6 +212,12 @@ func RedisWith(value any, readOnly []string) (RedisFacts, error) {
 		if facts.Command != "SCAN" && len(rest) > 0 {
 			facts.KeyPatterns = append(facts.KeyPatterns, rest[0])
 		}
+	case facts.Command == "MSET" || facts.Command == "MSETNX":
+		for i := 0; i < len(rest); i += 2 {
+			facts.KeyPatterns = append(facts.KeyPatterns, rest[i])
+		}
+	case twoKeyRedis[facts.Command]:
+		facts.KeyPatterns = append(facts.KeyPatterns, rest[:min(2, len(rest))]...)
 	case multiKey[facts.Command]:
 		facts.KeyPatterns = append(facts.KeyPatterns, rest...)
 	case !containers[facts.Command] && !redisAdmin[facts.Command] && !keyless[facts.Command] && len(rest) > 0:
@@ -221,6 +232,12 @@ func RedisWith(value any, readOnly []string) (RedisFacts, error) {
 
 func redisArgs(value any) ([]string, error) {
 	switch v := value.(type) {
+	case jsontext.Value:
+		var decoded any
+		if err := jsonv2.Unmarshal(v, &decoded); err != nil {
+			return nil, illegal("Redis arguments must be valid JSON")
+		}
+		return redisArgs(decoded)
 	case []any:
 		out := make([]string, 0, len(v))
 		for _, item := range v {
@@ -230,7 +247,7 @@ func redisArgs(value any) ([]string, error) {
 					return nil, illegal("Redis arguments must not contain line breaks or NUL bytes")
 				}
 				out = append(out, t)
-			case float64, int, int64, bool:
+			case float64, int, int64, bool, json.Number:
 				out = append(out, fmt.Sprint(t))
 			default:
 				return nil, illegal("Redis arguments must be strings or numbers")

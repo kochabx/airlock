@@ -17,6 +17,7 @@ import { list } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
 import { queryKeys } from "../lib/query.ts";
 import type {
+	ApiSchemas,
 	RegistryTool,
 	RegistryView,
 	Role,
@@ -34,7 +35,7 @@ const kindLabels: Record<RolePermissionKind, string> = {
 	resource: "资源",
 	prompt: "提示词",
 	llm: "LLM 路由",
-	a2a: "A2A 代理",
+	a2a_task: "A2A 代理",
 };
 const kindOptions = Object.entries(kindLabels).map(([value, label]) => ({
 	value,
@@ -317,7 +318,7 @@ function RoleEditor({
 					);
 				if (permissions.some((p) => !p.match.length))
 					throw new Error("每个授权条目至少需要一个匹配模式");
-				const body: Role = {
+				const body: ApiSchemas["RoleWrite"] = {
 					name,
 					description: description.trim(),
 					enabled,
@@ -492,12 +493,16 @@ function RoleEditor({
 										<Choices
 											label="访问级别"
 											options={
-												row.kind === "tool" || row.kind === "a2a"
+												row.kind === "tool" || row.kind === "a2a_task"
 													? ["read", "write", "destructive"]
 													: ["read"]
 											}
 											selected={row.access ?? []}
-											onChange={(access) => update(row.id, { access })}
+											onChange={(access) =>
+												update(row.id, {
+													access: access as RolePermission["access"],
+												})
+											}
 											disabled={readOnly || busy}
 										/>
 									</div>
@@ -548,7 +553,10 @@ function RoleEditor({
 											.filter(
 												(t) =>
 													Boolean(t.access) &&
-													(!acc.length || acc.includes(t.access ?? "")),
+													(!acc.length ||
+														(t.access !== "" &&
+															t.access !== "deny" &&
+															acc.includes(t.access))),
 											)
 											.map((t) => t.name);
 										const unexposedCount = inScope.filter(

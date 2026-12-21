@@ -14,7 +14,9 @@ import (
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/protocol"
 	"github.com/kochabx/airlock/internal/exports"
-	"github.com/kochabx/airlock/internal/storage/session"
+
+	"github.com/kochabx/airlock/internal/storage/memstore"
+	"github.com/kochabx/airlock/internal/storage/redisstore"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/redis/go-redis/v9"
 )
@@ -22,7 +24,7 @@ import (
 func TestOptimizedDiscoveryActivationOverMCP(t *testing.T) {
 	c := catalog(t)
 	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
-	s.Sessions = &session.Memory{}
+	s.Sessions = &memstore.Sessions{}
 	s.ConfigureOptimization(OptimizationSettings{CompactDescriptions: true, Artifacts: true})
 	s.Search = &ToolSearch{}
 	s.Sync(nil)
@@ -93,15 +95,15 @@ func TestCompositeThreeReadsOverMCP(t *testing.T) {
 func TestMCPArtifactSessionsOverHTTP(t *testing.T) {
 	for _, backend := range []string{"memory", "redis"} {
 		t.Run(backend, func(t *testing.T) {
-			var storeA, storeB broker.SessionStore = &session.Memory{}, nil
-			storeB = storeA
+			var storeA broker.SessionStore = &memstore.Sessions{}
+			storeB := storeA
 			if backend == "redis" {
 				redisServer := miniredis.RunT(t)
 				clientA := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
 				clientB := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
 				t.Cleanup(func() { _ = clientA.Close(); _ = clientB.Close() })
-				storeA = session.Redis{Client: clientA, Prefix: "airlock:"}
-				storeB = session.Redis{Client: clientB, Prefix: "airlock:"}
+				storeA = redisstore.Sessions{Client: clientA, Prefix: "airlock:"}
+				storeB = redisstore.Sessions{Client: clientB, Prefix: "airlock:"}
 			}
 			c := catalog(t)
 			newHandler := func(store broker.SessionStore) http.Handler {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/broker/netguard"
 	"github.com/kochabx/airlock/internal/broker/protocol"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/policy"
@@ -21,7 +22,7 @@ import (
 
 func parseNotifyURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || (u.Scheme != "https" && (u.Scheme != "http" || !controlplane.Loopback(u.Hostname()))) {
+	if err != nil || u.Host == "" || (u.Scheme != "https" && (u.Scheme != "http" || !netguard.IsLoopbackHost(u.Hostname()))) {
 		return nil, fmt.Errorf("notify webhook URL must be https (http only for loopback)")
 	}
 	return u, nil
@@ -46,25 +47,18 @@ func (s *GovernanceService) PutLLMRoute(ctx context.Context, name string, spec j
 			return brokercp.ErrGovernanceConflict
 		}
 	}
-	version, err := s.Store.Version(ctx, brokercp.ResourceLLMRoutes, name)
-	if err != nil {
-		return err
-	}
 	var r controlplane.LLMRoute
 	if err := json.Unmarshal(spec, &r, json.RejectUnknownMembers(true)); err != nil || name == "" || len(r.Targets) == 0 {
 		return fmt.Errorf("%w: invalid LLM route", brokercp.ErrGovernanceInvalid)
 	}
-	for _, t := range r.Targets {
-		if t.Provider == "" || t.Weight < 0 {
-			return fmt.Errorf("%w: invalid LLM route target", brokercp.ErrGovernanceInvalid)
-		}
-		if llmCfg := s.BootCfg.LLM; llmCfg != nil {
-			if _, ok := llmCfg.Providers[t.Provider]; !ok {
-				return fmt.Errorf("%w: unknown LLM provider %q", brokercp.ErrGovernanceInvalid, t.Provider)
-			}
-		}
+	var providers map[string]controlplane.LLMProvider
+	if llm := s.liveConfig().LLM; llm != nil {
+		providers = llm.Providers
 	}
-	if err := s.Store.PutLLMRoute(ctx, name, spec, actor, version); err != nil {
+	if err := controlplane.ValidateLLMRoute(name, r, providers); err != nil {
+		return fmt.Errorf("%w: %w", brokercp.ErrGovernanceInvalid, err)
+	}
+	if err := s.Store.PutLLMRoute(ctx, name, spec, actor, brokercp.AnyGovernanceVersion); err != nil {
 		return err
 	}
 	s.sync()
@@ -76,11 +70,7 @@ func (s *GovernanceService) DeleteLLMRoute(ctx context.Context, name, _ string) 
 	if err := s.ensureStore(); err != nil {
 		return err
 	}
-	version, err := s.Store.Version(ctx, brokercp.ResourceLLMRoutes, name)
-	if err != nil {
-		return err
-	}
-	if err := s.Store.DeleteLLMRoute(ctx, name, version); err != nil {
+	if err := s.Store.DeleteLLMRoute(ctx, name, brokercp.AnyGovernanceVersion); err != nil {
 		return err
 	}
 	s.sync()
@@ -106,21 +96,18 @@ func (s *GovernanceService) PutA2AAgent(ctx context.Context, name string, spec j
 			return brokercp.ErrGovernanceConflict
 		}
 	}
-	version, err := s.Store.Version(ctx, brokercp.ResourceA2AAgents, name)
-	if err != nil {
-		return err
-	}
 	var a controlplane.A2AAgent
 	if err := json.Unmarshal(spec, &a, json.RejectUnknownMembers(true)); err != nil || name == "" || a.Endpoint == "" {
 		return fmt.Errorf("%w: invalid A2A agent", brokercp.ErrGovernanceInvalid)
 	}
-	if u, err := url.Parse(a.Endpoint); err != nil || u.Host == "" || (u.Scheme != "https" && (u.Scheme != "http" || !controlplane.Loopback(u.Hostname()))) {
+	if u, err := url.Parse(a.Endpoint); err != nil || u.Host == "" || (u.Scheme != "https" && (u.Scheme !=
+		"http" || !netguard.IsLoopbackHost(u.Hostname()))) {
 		return fmt.Errorf("%w: A2A agent endpoint must be https (http only for loopback)", brokercp.ErrGovernanceInvalid)
 	}
 	if a.TLS != nil && (a.TLS.CAFile != "" || a.TLS.CertFile != "" || a.TLS.KeyFile != "") {
 		return fmt.Errorf("%w: dynamic A2A agents cannot configure host TLS file paths", brokercp.ErrGovernanceInvalid)
 	}
-	if err := s.Store.PutA2AAgent(ctx, name, spec, actor, version); err != nil {
+	if err := s.Store.PutA2AAgent(ctx, name, spec, actor, brokercp.AnyGovernanceVersion); err != nil {
 		return err
 	}
 	s.sync()
@@ -132,11 +119,7 @@ func (s *GovernanceService) DeleteA2AAgent(ctx context.Context, name, _ string) 
 	if err := s.ensureStore(); err != nil {
 		return err
 	}
-	version, err := s.Store.Version(ctx, brokercp.ResourceA2AAgents, name)
-	if err != nil {
-		return err
-	}
-	if err := s.Store.DeleteA2AAgent(ctx, name, version); err != nil {
+	if err := s.Store.DeleteA2AAgent(ctx, name, brokercp.AnyGovernanceVersion); err != nil {
 		return err
 	}
 	s.sync()
@@ -162,10 +145,6 @@ func (s *GovernanceService) PutComposite(ctx context.Context, name string, spec 
 			return brokercp.ErrGovernanceConflict
 		}
 	}
-	version, err := s.Store.Version(ctx, brokercp.ResourceComposites, name)
-	if err != nil {
-		return err
-	}
 	var c protocol.Composite
 	if err := json.Unmarshal(spec, &c, json.RejectUnknownMembers(true)); err != nil || name == "" || len(c.Steps) == 0 {
 		return fmt.Errorf("%w: invalid composite tool", brokercp.ErrGovernanceInvalid)
@@ -176,9 +155,9 @@ func (s *GovernanceService) PutComposite(ctx context.Context, name string, spec 
 		tools[t.Name] = broker.AccessLevel(t.Access)
 	}
 	if err := protocol.ValidateComposites([]protocol.Composite{c}, tools); err != nil {
-		return fmt.Errorf("%w: %v", brokercp.ErrGovernanceInvalid, err)
+		return fmt.Errorf("%w: %w", brokercp.ErrGovernanceInvalid, err)
 	}
-	if err := s.Store.PutComposite(ctx, name, spec, actor, version); err != nil {
+	if err := s.Store.PutComposite(ctx, name, spec, actor, brokercp.AnyGovernanceVersion); err != nil {
 		return err
 	}
 	s.sync()
@@ -190,11 +169,7 @@ func (s *GovernanceService) DeleteComposite(ctx context.Context, name, _ string)
 	if err := s.ensureStore(); err != nil {
 		return err
 	}
-	version, err := s.Store.Version(ctx, brokercp.ResourceComposites, name)
-	if err != nil {
-		return err
-	}
-	if err := s.Store.DeleteComposite(ctx, name, version); err != nil {
+	if err := s.Store.DeleteComposite(ctx, name, brokercp.AnyGovernanceVersion); err != nil {
 		return err
 	}
 	s.sync()
@@ -215,7 +190,8 @@ var (
 )
 
 // PutCustomPolicy compiles, tests, and persists a custom OPA policy.
-func (s *GovernanceService) PutCustomPolicy(ctx context.Context, rec brokercp.CustomPolicyRecord, actor string) (brokercp.CustomPolicyRecord, error) {
+func (s *GovernanceService) PutCustomPolicy(ctx context.Context, rec brokercp.CustomPolicyRecord,
+	actor string) (brokercp.CustomPolicyRecord, error) {
 	if err := s.ensureStore(); err != nil {
 		return brokercp.CustomPolicyRecord{}, err
 	}
@@ -227,11 +203,12 @@ func (s *GovernanceService) PutCustomPolicy(ctx context.Context, rec brokercp.Cu
 	}
 	pkgMatch := regoPackageDecl.FindStringSubmatch(rec.Rego)
 	if len(pkgMatch) < 2 || !strings.HasPrefix(pkgMatch[1], "airlock.custom.") {
-		return brokercp.CustomPolicyRecord{}, fmt.Errorf("%w: rego must declare a package under airlock.custom.*", brokercp.ErrGovernanceInvalid)
+		return brokercp.CustomPolicyRecord{}, fmt.Errorf("%w: rego must declare a package under airlock.custom.*",
+			brokercp.ErrGovernanceInvalid)
 	}
 	src := policy.Source{Modules: map[string]string{}}
-	if s.BootCfg.Policy.Directory != "" {
-		if dirSrc, err := policy.LoadDirectory(s.BootCfg.Policy.Directory); err == nil {
+	if s.liveConfig().Policy.Directory != "" {
+		if dirSrc, err := policy.LoadDirectory(s.liveConfig().Policy.Directory); err == nil {
 			maps.Copy(src.Modules, dirSrc.Modules)
 		}
 	}
@@ -245,8 +222,8 @@ func (s *GovernanceService) PutCustomPolicy(ctx context.Context, rec brokercp.Cu
 		}
 	}
 	src.Modules["db_"+rec.Name+".rego"] = rec.Rego
-	if _, err := policy.Compile(ctx, nil, src, PolicyCompileOptions(s.BootCfg)...); err != nil {
-		return brokercp.CustomPolicyRecord{}, fmt.Errorf("%w: rego compile failed: %v", brokercp.ErrGovernanceInvalid, err)
+	if _, err := policy.Compile(ctx, nil, src, PolicyCompileOptions(s.liveConfig())...); err != nil {
+		return brokercp.CustomPolicyRecord{}, fmt.Errorf("%w: rego compile failed: %w", brokercp.ErrGovernanceInvalid, err)
 	}
 	if rec.TestRego != "" {
 		tmpDir, err := os.MkdirTemp("", "airlock-policy-test-*")
@@ -261,7 +238,7 @@ func (s *GovernanceService) PutCustomPolicy(ctx context.Context, rec brokercp.Cu
 			return brokercp.CustomPolicyRecord{}, err
 		}
 		if _, err := policy.RunTests(ctx, tmpDir); err != nil {
-			return brokercp.CustomPolicyRecord{}, fmt.Errorf("%w: rego tests failed: %v", brokercp.ErrGovernanceInvalid, err)
+			return brokercp.CustomPolicyRecord{}, fmt.Errorf("%w: rego tests failed: %w", brokercp.ErrGovernanceInvalid, err)
 		}
 	}
 	saved, err := s.Store.PutPolicy(ctx, rec, actor)
@@ -277,11 +254,7 @@ func (s *GovernanceService) DeleteCustomPolicy(ctx context.Context, name, _ stri
 	if err := s.ensureStore(); err != nil {
 		return err
 	}
-	version, err := s.Store.Version(ctx, brokercp.ResourcePolicies, name)
-	if err != nil {
-		return err
-	}
-	if err := s.Store.DeletePolicy(ctx, name, version); err != nil {
+	if err := s.Store.DeletePolicy(ctx, name, brokercp.AnyGovernanceVersion); err != nil {
 		return err
 	}
 	s.sync()

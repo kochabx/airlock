@@ -9,7 +9,6 @@ import (
 	"github.com/kochabx/airlock/internal/broker/plans"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -22,17 +21,10 @@ import (
 // reviewer token comes from an environment variable, never a flag, so it
 // does not land in shell history or the process list.
 func approvalCommand() *cobra.Command {
-	var base, tokenEnv, caFile string
+	client := apiClient{role: "reviewer"}
 	root := &cobra.Command{Use: "approval", Short: "Review plans through the gateway's Headless API"}
-	root.PersistentFlags().
-		StringVar(&base, "url", os.Getenv("AIRLOCK_URL"), "Gateway management base URL: the adminListen address when set (or AIRLOCK_URL)")
-	root.PersistentFlags().
-		StringVar(&tokenEnv, "token-env", "AIRLOCK_REVIEWER_TOKEN", "Environment variable holding the reviewer token")
-	root.PersistentFlags().StringVar(&caFile, "ca-file", "", "CA bundle for the gateway's TLS certificate")
-
-	call := func(cmd *cobra.Command, method, path string, body any) ([]byte, error) {
-		return apiClient{base: base, tokenEnv: tokenEnv, caFile: caFile, role: "reviewer"}.call(cmd, method, path, body)
-	}
+	client.bindFlags(root.PersistentFlags(), "AIRLOCK_REVIEWER_TOKEN")
+	call := client.call
 
 	var state, owner, tool string
 	var limit int
@@ -235,15 +227,7 @@ func grantCommand(call func(cmd *cobra.Command, method, path string, body any) (
 				return err
 			}
 			var body struct {
-				Grants []struct {
-					ID        string              `json:"id"`
-					State     string              `json:"state"`
-					Subject   string              `json:"subject"`
-					Reason    string              `json:"reason"`
-					Scopes    map[string][]string `json:"scopes"`
-					Upstreams []string            `json:"upstreams"`
-					Expires   time.Time           `json:"expires"`
-				} `json:"grants"`
+				Grants []broker.GrantView `json:"grants"`
 			}
 			if err := json.Unmarshal(raw, &body); err != nil {
 				return err

@@ -17,11 +17,11 @@ import (
 func (d *checker) openAPIDocuments() {
 	for _, name := range slices.Sorted(maps.Keys(d.cfg.Upstreams)) {
 		u := d.cfg.Upstreams[name]
-		if u.OpenAPI == nil || d.deps.UpstreamOpenAPI == nil {
+		if u.OpenAPI == nil {
 			continue
 		}
 		check := "openapi " + name
-		tools, err := connector.OpenAPITools(d.deps.UpstreamOpenAPI(u))
+		tools, err := connector.OpenAPITools(upstreamSettings(u).OpenAPI)
 		if err != nil {
 			d.add(check, checkFail, err.Error(), "Fix the document or the operations list in upstreams.yaml.")
 			continue
@@ -61,14 +61,16 @@ func (d *checker) servers(ctx context.Context) {
 			break
 		}
 	}
-	if hasStdio && d.deps.NewRunnerClient != nil {
+	if hasStdio {
 		var rerr error
-		rc, rerr = d.deps.NewRunnerClient(cfg)
-		if rerr != nil {
+		rc, rerr = defaultRunnerClient(cfg)
+		switch {
+		case rerr != nil:
 			d.add("runner", checkFail, rerr.Error(), "Check runtime.endpoint / AIRLOCK_RUNNER_ENDPOINT and TLS settings.")
-		} else if rc == nil {
-			d.add("runner", checkFail, "container upstreams configured without runner endpoint", "Set AIRLOCK_RUNNER_ENDPOINT or runtime.endpoint.")
-		} else {
+		case rc == nil:
+			d.add("runner", checkFail, "container upstreams configured without runner endpoint",
+				"Set AIRLOCK_RUNNER_ENDPOINT or runtime.endpoint.")
+		default:
 			defer func() { _ = rc.Close() }()
 			if err := rc.Check(ctx); err != nil {
 				d.add("runner", checkFail, err.Error(), "Check that airlock runner is running and reachable.")
@@ -77,12 +79,8 @@ func (d *checker) servers(ctx context.Context) {
 			}
 		}
 	}
-	var pins []doctorPin
-	var err error
-	if d.deps.Fingerprints != nil {
-		pins, err = d.deps.Fingerprints(ctx, cfg)
-	}
-	byUpstream := map[string][]doctorPin{}
+	pins, err := Fingerprints(ctx, cfg)
+	byUpstream := map[string][]Pin{}
 	for _, p := range pins {
 		byUpstream[p.Upstream] = append(byUpstream[p.Upstream], p)
 	}
@@ -100,7 +98,7 @@ func (d *checker) servers(ctx context.Context) {
 		if !ok {
 			d.result(
 				"upstream "+name,
-				d.connectOnly(ctx, cfg, name, cfg.Upstreams[name], rc),
+				connectOnly(ctx, cfg, name, cfg.Upstreams[name], rc),
 				"connected; no tools route to this server",
 				"Check that the upstream MCP server is running and reachable, and its credentials.",
 			)
@@ -146,18 +144,14 @@ func (d *checker) servers(ctx context.Context) {
 }
 
 // ConnectOnly starts an MCP session and lists the server's tools.
-func connectOnlyDoctor(
+func connectOnly(
 	ctx context.Context,
 	cfg controlplane.Config,
 	name string,
 	settings controlplane.Upstream,
 	rc brokercp.RunnerClient,
-	newConn func(controlplane.Config, string, controlplane.Upstream, brokercp.RunnerClient) *connector.MCP,
 ) error {
-	if newConn == nil {
-		return nil
-	}
-	source := newConn(cfg, name, settings, rc)
+	source := newRunnerAwareMCP(cfg, name, settings, rc)
 	start, cancel := context.WithTimeout(ctx, startupTimeout)
 	defer cancel()
 	err := source.Start(start)
@@ -170,14 +164,11 @@ func connectOnlyDoctor(
 			lines := logs.Lines[max(0, len(logs.Lines)-3):]
 			texts := make([]string, len(lines))
 			for i, l := range lines {
+				//nolint:contextcheck // Stderr scrubbing is local and uses no request resources.
 				texts[i] = egress.Processor{}.ScrubLine(l.Line)
 			}
 			err = fmt.Errorf("%w; stderr: %s", err, strings.Join(texts, " | "))
 		}
 	}
 	return err
-}
-
-func (d *checker) connectOnly(ctx context.Context, cfg controlplane.Config, name string, settings controlplane.Upstream, rc brokercp.RunnerClient) error {
-	return connectOnlyDoctor(ctx, cfg, name, settings, rc, d.deps.NewConnector)
 }

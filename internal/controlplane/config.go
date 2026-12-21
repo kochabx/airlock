@@ -2,6 +2,8 @@ package controlplane
 
 import (
 	"fmt"
+	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"slices"
 	"strings"
 	"time"
@@ -292,12 +294,7 @@ type GroupGrant struct {
 // caFile is also the default CA of storage.redis with tls: true. Airlock
 // itself listens in plaintext: a reverse proxy (Caddy, an Ingress) terminates
 // HTTPS.
-type TLS struct {
-	CAFile   string   `json:"caFile"`
-	CertFile string   `json:"certFile" validate:"required_with=KeyFile"`
-	KeyFile  string   `json:"keyFile" validate:"required_with=CertFile"`
-	Hosts    []string `json:"hosts,omitempty" validate:"max=64,dive,required,max=253"`
-}
+type TLS = broker.TLSFiles
 
 // Policy configures layered OPA policy sources beyond the embedded platform layers.
 type Policy struct {
@@ -371,7 +368,7 @@ type Approval struct {
 	// DefaultRequireApproval enables review for writes when omitted.
 	DefaultRequireApproval *bool    `json:"defaultRequireApproval,omitempty" reload:"hot" audit:"security"`
 	ReconcileSeconds       int      `json:"reconcileSeconds" validate:"min=0,max=3600"`
-	Notify                 []Notify `json:"notify" validate:"dive"`
+	Notify                 []Notify `json:"notify" validate:"dive" reload:"hot"`
 	// Lark posts approval cards to Feishu/Lark and takes clicks over the
 	// app's WebSocket connection (no inbound port).
 	Lark *Lark `json:"lark"`
@@ -425,15 +422,7 @@ type Redis struct {
 	TLS *TLS `json:"tls"`
 }
 
-// Limits are cluster-wide rate limits per second; zero disables a dimension.
-// MaxCallsPerSession, RepeatFailureLimit and LoopGuard stop agents stuck in a loop.
-type Limits struct {
-	PerPrincipal       int  `json:"perPrincipal" validate:"min=0"`
-	Global             int  `json:"global" validate:"min=0"`
-	MaxCallsPerSession int  `json:"maxCallsPerSession" validate:"min=0"`
-	RepeatFailureLimit int  `json:"repeatFailureLimit" validate:"min=0,max=100"`
-	LoopGuard          bool `json:"loopGuard"`
-}
+type Limits = brokercp.Limits
 
 type Egress struct {
 	AppliedVersion int64 `json:"-"`
@@ -537,9 +526,6 @@ type Upstream struct {
 	SchemaCheckSeconds int             `json:"schemaCheckSeconds" validate:"min=-1,max=86400"`
 	MaxDownstreamBytes int64           `json:"maxDownstreamBytes" validate:"min=0"`
 	CircuitBreaker     *CircuitBreaker `json:"circuitBreaker"`
-	// AllowPrivateNetwork permits loopback and private addresses for HTTP
-	// upstreams; link-local and cloud metadata addresses are always refused.
-	AllowPrivateNetwork bool `json:"allowPrivateNetwork,omitempty"`
 	// Runtime metadata injected by DB overlay (never set in YAML).
 	Source        string `json:"-"` // "yaml" | "db"
 	SecretVersion int64  `json:"-"`
@@ -571,11 +557,7 @@ type Container struct {
 
 // CircuitBreaker fails calls to an unhealthy backend fast. Defaults:
 // 5 consecutive failures, 30 s open, 1 half-open trial; failureThreshold -1 disables it.
-type CircuitBreaker struct {
-	FailureThreshold int `json:"failureThreshold" validate:"min=-1,max=1000"`
-	OpenSeconds      int `json:"openSeconds" validate:"min=0,max=3600"`
-	HalfOpenMaxCalls int `json:"halfOpenMaxCalls" validate:"min=0,max=100"`
-}
+type CircuitBreaker = broker.BreakerSettings
 
 // OpenAPI exposes operations of an OpenAPI 3 document as virtual MCP tools.
 // Operations not listed are never served.
@@ -585,11 +567,8 @@ type OpenAPI struct {
 	// SpecData is inline OpenAPI document bytes injected by DB overlay.
 	SpecData []byte `json:"-"`
 	// SHA256 pins the document; airlock check warns when it is missing.
-	SHA256 string `json:"sha256" validate:"omitempty,len=64,hexadecimal"`
-	// AllowPrivateNetwork permits loopback and private addresses; link-local
-	// and cloud metadata addresses are always refused.
-	AllowPrivateNetwork bool               `json:"allowPrivateNetwork"`
-	Operations          []OpenAPIOperation `json:"operations" validate:"required,min=1,max=512,dive"`
+	SHA256     string             `json:"sha256" validate:"omitempty,len=64,hexadecimal"`
+	Operations []OpenAPIOperation `json:"operations" validate:"required,min=1,max=512,dive"`
 }
 
 // OpenAPIOperation is one exposed operation.
@@ -658,26 +637,7 @@ type Tool struct {
 }
 
 // Canonical says how a tool argument is parsed into policy facts.
-type Canonical struct {
-	Kind string `json:"kind" validate:"oneof=shell sql k8s k8s_manifest promql logql redis"`
-	Arg  string `json:"arg" validate:"required_unless=Kind k8s"`
-	// Dialect of a sql argument: mysql (default); postgres is reserved.
-	Dialect string `json:"dialect" validate:"omitempty,oneof=mysql postgres"`
-	// RequiredLabels for promql/logql: a selector must match on at least one
-	// of them (default: namespace, service, job, app).
-	RequiredLabels []string `json:"requiredLabels" validate:"dive,required"`
-	// ReadOnlyCommands extends the strict Redis read-only whitelist (for
-	// example module read commands such as "JSON.GET"); everything not
-	// listed counts as a write.
-	ReadOnlyCommands []string `json:"readOnlyCommands" validate:"dive,required,max=64"`
-	AssetArg         string   `json:"assetArg"`
-	NamespaceArg     string   `json:"namespaceArg"`
-	NameArg          string   `json:"nameArg"`
-	Group            string   `json:"group"`
-	Version          string   `json:"version"`
-	Resource         string   `json:"resource" validate:"required_if=Kind k8s"`
-	Verb             string   `json:"verb" validate:"required_if=Kind k8s"`
-}
+type Canonical = broker.CanonicalSpec
 
 // Resource exposes downstream MCP resources whose URIs match an allow-list.
 type Resource struct {

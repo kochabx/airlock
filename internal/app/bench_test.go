@@ -16,8 +16,8 @@ import (
 	"github.com/kochabx/airlock/internal/egress"
 	"github.com/kochabx/airlock/internal/exports"
 	"github.com/kochabx/airlock/internal/policy"
-	"github.com/kochabx/airlock/internal/storage/planstore"
 
+	"github.com/kochabx/airlock/internal/storage/memstore"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -46,12 +46,12 @@ func BenchmarkPipelineOverhead(b *testing.B) {
 	}
 	p := broker.NewPipeline(terminal,
 		audit.Middleware(sink, "block", slog.New(slog.DiscardHandler)),
-		approval.Load(planstore.NewMemory(), nil),
+		approval.Load(memstore.NewPlanStore(), nil),
 		exports.Middleware(func(context.Context) exports.View { return catalog }),
 		canonicalizer.Middleware(canonicalizer.Canonicalizer{}),
 		policy.Middleware(engine, nil),
 		connector.QuotaMiddleware(&connector.LocalLimiter{}, connector.Quotas{}),
-		approval.Gate(planstore.NewMemory(), audit.Intent(sink), nil, "", nil, nil),
+		approval.Gate(memstore.NewPlanStore(), audit.Intent(sink), nil, "", nil, nil),
 		egress.Middleware(egress.Processor{}),
 		connector.ResilienceMiddleware(func(context.Context, string) *connector.Control { return control }),
 	)

@@ -23,7 +23,8 @@ func generationVersion(rt *runtime) (string, error) {
 	if rt.shadow != nil {
 		shadow = rt.shadow.Version()
 	}
-	raw, err := json.Marshal([]any{rt.config, rt.catalog.Version(), rt.policy.Version(), shadow, rt.assetDigest, revisionsOf(rt)}, json.Deterministic(true))
+	facts := []any{rt.effectiveCfg, rt.catalog.Version(), rt.policy.Version(), shadow, rt.assetDigest, revisionsOf(rt)}
+	raw, err := json.Marshal(facts, json.Deterministic(true))
 	if err != nil {
 		return "", err
 	}
@@ -33,7 +34,7 @@ func generationVersion(rt *runtime) (string, error) {
 func (gw *Gateway) securityFields(rt *runtime) map[string]any {
 	return map[string]any{
 		"policy.guardrails":               rt.policy.Guardrails(),
-		"approval.defaultRequireApproval": rt.config.Approval.RequiresApprovalByDefault(),
+		"approval.defaultRequireApproval": rt.effectiveCfg.Approval.RequiresApprovalByDefault(),
 	}
 }
 
@@ -81,7 +82,7 @@ func (gw *Gateway) setupReloadTelemetry() error {
 	if err != nil {
 		return err
 	}
-	gw.stops = append(gw.stops, func() { _ = reg.Unregister() })
+	gw.addStop(func() { _ = reg.Unregister() })
 	gw.Plane.OnAttempt = func(ctx context.Context, attempt controlplane.Attempt[*runtime]) {
 		result := "applied"
 		if attempt.Err != nil {
@@ -119,6 +120,7 @@ func (gw *Gateway) auditReload(ctx context.Context, attempt controlplane.Attempt
 	}
 	message := ""
 	if attempt.Err != nil {
+		//nolint:contextcheck // The reload diagnostic is scrubbed locally.
 		message = sanitizeStatusMessage(gw.scrubLine(attempt.Err.Error()))
 	}
 	event := audit.Event{
@@ -148,6 +150,7 @@ func (gw *Gateway) auditReload(ctx context.Context, attempt controlplane.Attempt
 			"new", change.New, "direction", change.Direction(), "version", active.Version, "source", attempt.Source)
 		event.Reason = audit.ConfigSecurityChanged
 		alert, _ := gw.alerts.Load().(alertSink)
-		write(alert.Sink, event, map[string]any{"change": change, "direction": change.Direction(), "version": active.Version, "source": attempt.Source})
+		write(alert.Sink, event, map[string]any{"change": change, "direction": change.Direction(),
+			"version": active.Version, "source": attempt.Source})
 	}
 }

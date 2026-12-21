@@ -9,7 +9,8 @@ import (
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/plans"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/storage/seal"
+
+	"github.com/kochabx/airlock/internal/storage/sqlstore"
 )
 
 // Shared state assembly: the storage backend, notifiers, TOTP and the Lark
@@ -53,7 +54,7 @@ func (gw *Gateway) openStorage(ctx context.Context, cfg controlplane.Config) err
 }
 
 // encryptionKey parses secretKey (nil when unset).
-func encryptionKey(cfg controlplane.Config) (*seal.Sealer, error) {
+func encryptionKey(cfg controlplane.Config) (*sqlstore.Sealer, error) {
 	key := cfg.SecretKey
 	if key.IsZero() {
 		return nil, nil
@@ -62,7 +63,7 @@ func encryptionKey(cfg controlplane.Config) (*seal.Sealer, error) {
 	if err != nil {
 		return nil, err
 	}
-	sealer, err := seal.ParseEncryptionKey(text)
+	sealer, err := sqlstore.ParseEncryptionKey(text)
 	if err != nil {
 		return nil, fmt.Errorf("secretKey: %w", err)
 	}
@@ -93,7 +94,7 @@ func (gw *Gateway) setupState() error {
 		gw.Grants = approval.PendingGrants{GrantStore: grants, Notify: gw.notifyPending}
 	}
 	store = approval.PendingPlans{Store: store, Notify: gw.notifyPending}
-	if l := gw.cfg.Approval.Lark; l != nil {
+	if l := gw.effectiveConfig().Approval.Lark; l != nil {
 		if err := gw.setupLark(l); err != nil {
 			return err
 		}
@@ -104,7 +105,7 @@ func (gw *Gateway) setupState() error {
 	}
 	gw.dynNotifier.set(notifiers)
 	queue := approval.NewQueue(notifyWorkers, notifyBacklog)
-	gw.stops = append(gw.stops, func() {
+	gw.addStop(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 		defer cancel()
 		if err := queue.Close(ctx); err != nil {
@@ -114,7 +115,7 @@ func (gw *Gateway) setupState() error {
 	store = approval.Notifying{
 		Store:         store,
 		NotifiersFunc: gw.dynNotifier.current,
-		ReviewURL:     gw.cfg.ReviewURL(),
+		ReviewURL:     gw.effectiveConfig().ReviewURL(),
 		Logger:        gw.logger,
 		Queue:         queue,
 	}
@@ -135,7 +136,7 @@ func (gw *Gateway) setupState() error {
 // shared through Redis when replicas share one.
 func (gw *Gateway) totp() (*approval.TOTP, error) {
 	if gw.Accounts == nil {
-		if gw.cfg.Storage.IsMemory() {
+		if gw.effectiveConfig().Storage.IsMemory() {
 			// Development mode has no accounts to enroll: it opts out of
 			// the second factor explicitly. Any other mode fails closed.
 			gw.logger.Warn("memory storage: approvals do not require TOTP (development only)")

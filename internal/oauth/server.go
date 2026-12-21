@@ -48,16 +48,16 @@ const (
 	Scope = "mcp"
 )
 
-var verifierPattern = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)
+var (
+	verifierPattern  = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)
+	challengePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
+)
 
 // Config is the server's configuration.
 type Config struct {
 	// Issuer is the public origin (https://airlock.example); the MCP
 	// resource is Issuer + "/mcp".
 	Issuer string
-	// ConsoleURL is the origin serving /ui (default Issuer); it differs
-	// when the management plane has its own listener.
-	ConsoleURL string
 	// Key signs access tokens (HMAC-SHA256, at least 32 bytes).
 	Key        []byte
 	AccessTTL  time.Duration
@@ -111,14 +111,14 @@ func oauthError(status int, code, description string) *Error {
 }
 
 func invalidRequest(description string) *Error {
-	return oauthError(http.StatusBadRequest, "invalid_request", description)
+	return oauthError(http.StatusBadRequest, iam.OAuthErrInvalidRequest, description)
 }
 
 func invalidGrant(description string) *Error {
 	return oauthError(http.StatusBadRequest, "invalid_grant", description)
 }
 
-var errServer = oauthError(http.StatusInternalServerError, "server_error", "the authorization server failed")
+var errServer = oauthError(http.StatusInternalServerError, iam.OAuthErrServerError, "the authorization server failed")
 
 func (s *Server) now() time.Time {
 	if s.Now != nil {
@@ -156,9 +156,9 @@ func (s *Server) Metadata() map[string]any {
 		"token_endpoint":                                 base + "/oauth/token",
 		"registration_endpoint":                          base + "/oauth/register",
 		"revocation_endpoint":                            base + "/oauth/revoke",
-		"response_types_supported":                       []string{"code"},
-		"grant_types_supported":                          []string{"authorization_code", "refresh_token"},
-		"code_challenge_methods_supported":               []string{"S256"},
+		"response_types_supported":                       []string{iam.OAuthResponseTypeCode},
+		"grant_types_supported":                          []string{iam.OAuthGrantAuthorizationCode, iam.OAuthGrantRefreshToken},
+		"code_challenge_methods_supported":               []string{iam.OAuthPKCEMethodS256},
 		"token_endpoint_auth_methods_supported":          []string{"none"},
 		"revocation_endpoint_auth_methods_supported":     []string{"none"},
 		"scopes_supported":                               []string{Scope},
@@ -175,7 +175,7 @@ func (s *Server) audit(ctx context.Context, subject, action, client string, deci
 	}
 	err := s.Audit.Write(ctx, broker.AuditEvent{
 		Time: s.now().UTC(), TraceID: newID(), Principal: subject, Agent: "oauth:" + agentName(client),
-		Tool: "oauth_" + action, Decision: string(decision), Result: result, Reason: reason,
+		Tool: "oauth_" + action, Decision: decision, Result: result, Reason: reason,
 	})
 	if err != nil {
 		s.logger().Error("oauth audit failed", "action", action, "error", err)

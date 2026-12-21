@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -10,10 +11,11 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/broker/netguard"
 )
 
 var sharedProxyTransport = func() *http.Transport {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr := netguard.NewTransport(netguard.TransportOptions{})
 	tr.MaxIdleConns = 128
 	tr.MaxIdleConnsPerHost = 64
 	tr.IdleConnTimeout = 90 * time.Second
@@ -35,27 +37,30 @@ func pinnedImageRef(image, digest string) string {
 	return base + "@" + digest
 }
 
-func validateWorkloads(workloads []controlplane.RunnerWorkload, allowHostNetwork, checkName bool) error {
+var errInvalidWorkloads = errors.New("invalid runner workloads")
+
+func validateWorkloads(workloads []controlplane.RunnerWorkload, checkName, supportsEgressAllow bool) error {
 	if len(workloads) > defaultMaxWorkloads {
-		return fmt.Errorf("too many workloads (%d > %d)", len(workloads), defaultMaxWorkloads)
+		return fmt.Errorf("%w: too many workloads (%d > %d)", errInvalidWorkloads, len(workloads), defaultMaxWorkloads)
 	}
 	for _, w := range workloads {
 		if checkName && !validWorkloadName.MatchString(w.Name) {
-			return fmt.Errorf("invalid workload name %q", w.Name)
-		}
-		if w.Network == "host" && !allowHostNetwork {
-			return fmt.Errorf("workload %q: network=host is disabled by runner policy", w.Name)
+			return fmt.Errorf("%w: invalid workload name %q", errInvalidWorkloads, w.Name)
 		}
 		if len(w.EgressAllow) > 0 {
+			if !supportsEgressAllow {
+				return fmt.Errorf("%w: workload %q: egressAllow requires a Kubernetes runner", errInvalidWorkloads, w.Name)
+			}
 			if w.Network != "isolated" {
-				return fmt.Errorf("workload %q: egressAllow is only supported when network=isolated", w.Name)
+				return fmt.Errorf("%w: workload %q: egressAllow is only supported when network=isolated", errInvalidWorkloads, w.Name)
 			}
 			if len(w.EgressAllow) > 32 {
-				return fmt.Errorf("workload %q: too many egressAllow entries (%d > 32)", w.Name, len(w.EgressAllow))
+				return fmt.Errorf("%w: workload %q: too many egressAllow entries (%d > 32)", errInvalidWorkloads, w.Name,
+					len(w.EgressAllow))
 			}
 			for _, raw := range w.EgressAllow {
 				if _, err := controlplane.ParseEgressRule(raw); err != nil {
-					return fmt.Errorf("workload %q: %w", w.Name, err)
+					return fmt.Errorf("%w: workload %q: %w", errInvalidWorkloads, w.Name, err)
 				}
 			}
 		}
@@ -89,6 +94,8 @@ func newReverseProxy(targetURL, path, bearerToken string) (*httputil.ReverseProx
 			pr.Out.URL.Path = path
 			if bearerToken != "" {
 				pr.Out.Header.Set("Authorization", "Bearer "+bearerToken)
+			} else {
+				pr.Out.Header.Del("Authorization")
 			}
 		},
 	}, nil

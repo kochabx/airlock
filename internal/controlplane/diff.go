@@ -50,37 +50,20 @@ func (n *configField) diff(a, b reflect.Value, path string, changes *[]Change) {
 		}
 		before := len(*changes)
 		for _, child := range n.children {
-			child.diff(a.Field(child.index), b.Field(child.index), joinField(path, childName(child.Path)), changes)
+			child.diff(child.field(a), child.field(b), joinField(path, childName(child.Path)), changes)
 		}
-		if presenceChanged && (n.Reload == Restart || before == len(*changes)) {
+		if presenceChanged && (!n.Hot || before == len(*changes)) {
 			add(oldPresence, newPresence)
 		}
 		return
 	}
 	if n.element != nil {
 		if a.IsValid() && b.IsValid() && a.Len() == 0 && b.Len() == 0 {
-			add(fieldValue(a), fieldValue(b))
 			return
 		}
 		switch {
 		case a.Kind() == reflect.Map || b.Kind() == reflect.Map:
-			keys := map[string]reflect.Value{}
-			for _, m := range []reflect.Value{a, b} {
-				if m.IsValid() {
-					for _, k := range m.MapKeys() {
-						keys[fmt.Sprint(k.Interface())] = k
-					}
-				}
-			}
-			names := make([]string, 0, len(keys))
-			for name := range keys {
-				names = append(names, name)
-			}
-			slices.Sort(names)
-			for _, name := range names {
-				key := keys[name]
-				n.element.diff(mapField(a, key), mapField(b, key), joinField(path, name), changes)
-			}
+			n.diffMap(a, b, path, changes)
 			return
 		case len(n.element.children) > 0 && (a.IsValid() || b.IsValid()):
 			for i := range max(fieldLen(a), fieldLen(b)) {
@@ -95,6 +78,26 @@ func (n *configField) diff(a, b reflect.Value, path string, changes *[]Change) {
 		return
 	}
 	add(fieldValue(a), fieldValue(b))
+}
+
+func (n *configField) diffMap(a, b reflect.Value, path string, changes *[]Change) {
+	keys := map[string]reflect.Value{}
+	for _, m := range []reflect.Value{a, b} {
+		if m.IsValid() {
+			for _, k := range m.MapKeys() {
+				keys[fmt.Sprint(k.Interface())] = k
+			}
+		}
+	}
+	names := make([]string, 0, len(keys))
+	for name := range keys {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		key := keys[name]
+		n.element.diff(mapField(a, key), mapField(b, key), joinField(path, name), changes)
+	}
 }
 
 func childName(path string) string {
@@ -159,12 +162,12 @@ func CheckReload(cur, next Config, fromOverlay []Change) error {
 func CheckChanges(changes, fromOverlay []Change) error {
 	rejection := &ReloadError{}
 	for _, c := range changes {
-		if c.Reload == Restart {
+		if !c.Hot {
 			rejection.RestartFields = append(rejection.RestartFields, c.Path)
 		}
 	}
 	for _, c := range fromOverlay {
-		if !c.DB || c.Reload == Restart {
+		if !c.DB || !c.Hot {
 			rejection.OverlayFields = append(rejection.OverlayFields, c.Path)
 		}
 	}
@@ -224,6 +227,7 @@ func cloneField(v reflect.Value) reflect.Value {
 			out.Index(i).Set(cloneField(v.Index(i)))
 		}
 		return out
+	default: // Scalar and opaque values are copied by value.
 	}
 	return v
 }

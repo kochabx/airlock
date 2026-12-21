@@ -11,8 +11,9 @@ import (
 
 	"github.com/kochabx/airlock/internal/audit"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/storage/accounts"
+
 	"github.com/kochabx/airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/storage/sqlstore"
 )
 
 func TestConsoleAuth(t *testing.T) {
@@ -21,7 +22,7 @@ func TestConsoleAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	users, err := accounts.Open(t.Context(), db, nil)
+	users, err := sqlstore.OpenAccounts(t.Context(), db, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

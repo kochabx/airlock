@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/app"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/policy"
 
@@ -136,7 +137,7 @@ func policyServeCommand(logger *slog.Logger) *cobra.Command {
 			if notifyURL != "" && os.Getenv(tokenEnv) == "" {
 				return fmt.Errorf("bundle notification requires %s", tokenEnv)
 			}
-			listener, err := net.Listen("tcp", listen)
+			listener, err := (&net.ListenConfig{}).Listen(cmd.Context(), "tcp", listen)
 			if err != nil {
 				return err
 			}
@@ -145,7 +146,7 @@ func policyServeCommand(logger *slog.Logger) *cobra.Command {
 			if notifyURL != "" {
 				ctx, cancel := context.WithCancel(cmd.Context())
 				done := make(chan struct{})
-				client := apiClient{base: notifyURL, tokenEnv: tokenEnv, caFile: caFile, role: "admin"}
+				client := apiClient{base: notifyURL, tokenEnv: tokenEnv, caFile: caFile, role: iam.RoleAdmin}
 				go func() {
 					defer close(done)
 					publisher.WatchPublications(ctx, func(ctx context.Context) error {

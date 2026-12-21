@@ -56,7 +56,7 @@ func (h *Handler) mountAccounts(engine *gin.Engine, guards func(broker.AuthN, st
 func (h *Handler) accountAudit(c *gin.Context, action, target string) bool {
 	event := broker.AuditEvent{
 		Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: httpserver.Actor(c).Subject, Agent: broker.AgentConsole,
-		Tool: action, Decision: string(broker.DecisionAllow), Reason: target, Result: "account_intent",
+		Tool: action, Decision: broker.DecisionAllow, Reason: target, Result: "account_intent",
 	}
 	if err := h.writeAudit(c.Request.Context(), event); err != nil {
 		httpserver.ProblemAuditUnavailable(c)

@@ -1,6 +1,8 @@
 package canonicalizer
 
 import (
+	"encoding/json"
+	"encoding/json/jsontext"
 	"slices"
 	"testing"
 )
@@ -56,6 +58,20 @@ func TestRedisFacts(t *testing.T) {
 	for _, bad := range []any{[]any{"SET", "k", "v\r\nFLUSHALL"}, []string{"GET", "a\x00b"}, "", "GET a\nFLUSHALL", `GET "unterminated`, 42, []any{map[string]any{}}} {
 		if _, err := Redis(bad); err == nil {
 			t.Errorf("accepted %v", bad)
+		}
+	}
+}
+
+func TestRedisMultipleDestinationKeys(t *testing.T) {
+	for _, input := range []any{
+		"copy inventory:source inventory:destination",
+		"mset inventory:source 1 inventory:destination 2",
+		jsontext.Value(`["COPY","inventory:source","inventory:destination"]`),
+		[]any{"MSET", "inventory:source", json.Number("1"), "inventory:destination", json.Number("2")},
+	} {
+		facts, err := Redis(input)
+		if err != nil || !slices.Equal(facts.KeyPatterns, []string{"inventory:source", "inventory:destination"}) {
+			t.Errorf("%v => %v (%v)", input, facts.KeyPatterns, err)
 		}
 	}
 }

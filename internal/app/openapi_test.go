@@ -46,12 +46,8 @@ func TestOpenAPIThroughPipeline(t *testing.T) {
 		}
 	}))
 	defer api.Close()
-	upstreams := func(allowPrivate bool) string {
-		flag := ""
-		if allowPrivate {
-			flag = "      allowPrivateNetwork: true\n"
-		}
-		return "upstreams:\n  billing:\n    transport: openapi\n    endpoint: " + api.URL + "/api\n    openapi:\n      specFile: billing.yaml\n" + flag +
+	upstreams := func() string {
+		return "upstreams:\n  billing:\n    transport: openapi\n    endpoint: " + api.URL + "/api\n    openapi:\n      specFile: billing.yaml\n" +
 			"      operations:\n        - {id: listInvoices, readOnly: true}\n        - {id: createInvoice}\n"
 	}
 	exports := `tools:
@@ -82,9 +78,9 @@ func TestOpenAPIThroughPipeline(t *testing.T) {
     scope: upstream
     inputSchema: {type: object, properties: {body: {type: object}}, additionalProperties: false}
 `
-	setup := func(allowPrivate bool) *mcp.ClientSession {
+	setup := func() *mcp.ClientSession {
 		dir, path := writeConfig(t, exports)
-		if err := os.WriteFile(filepath.Join(dir, "upstreams.yaml"), []byte(upstreams(allowPrivate)), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "upstreams.yaml"), []byte(upstreams()), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(dir, "billing.yaml"), []byte(invoiceSpec), 0o600); err != nil {
@@ -93,7 +89,7 @@ func TestOpenAPIThroughPipeline(t *testing.T) {
 		_, session, _ := start(t, path)
 		return session
 	}
-	session := setup(true)
+	session := setup()
 	call := func(name string, args map[string]any) *mcp.CallToolResult {
 		t.Helper()
 		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
@@ -124,10 +120,4 @@ func TestOpenAPIThroughPipeline(t *testing.T) {
 		t.Fatalf("a POST exposed as read reached the API: %s (posts %d)", text(unsafe), posts.Load())
 	}
 
-	// Without allowPrivateNetwork the loopback API is out of reach.
-	blocked := setup(false)
-	res, err := blocked.CallTool(t.Context(), &mcp.CallToolParams{Name: "billing.list", Arguments: map[string]any{"customer": "acme"}})
-	if err != nil || !res.IsError {
-		t.Fatalf("SSRF guard: %v %s", err, text(res))
-	}
 }

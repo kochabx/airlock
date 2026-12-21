@@ -43,7 +43,7 @@ var (
 		false,
 	}
 	requiresApproval = code{"requires_approval", "Ask a reviewer to approve the plan, then execute it again.", true}
-	policyError      = code{"policy_error", "The request could not be evaluated safely; contact an operator.", false}
+	policyError      = code{ReasonPolicyError, "The request could not be evaluated safely; contact an operator.", false}
 )
 
 // Reasons and messages that several packages produce and Explain reads.
@@ -55,6 +55,10 @@ const (
 	// ReasonObligationUnsupported starts the reason when policy demands an
 	// obligation the gateway does not implement: obligation_unsupported:<name>.
 	ReasonObligationUnsupported = "obligation_unsupported"
+	// ReasonForensicsUnavailable identifies calls blocked because forensics storage is unavailable.
+	ReasonForensicsUnavailable = "forensics_unavailable"
+	// ReasonPolicyError identifies calls rejected because policy evaluation failed.
+	ReasonPolicyError = "policy_error"
 	// MessagePlanNotAuthorized is what an agent sees when a plan is not (or
 	// no longer) approved for execution.
 	MessagePlanNotAuthorized = "plan not authorized"
@@ -119,12 +123,12 @@ var byReason = map[string]code{
 		"This backend cannot take per-call credentials; contact an operator.",
 		false,
 	},
-	"forensics_unavailable": {
-		"forensics_unavailable",
+	ReasonForensicsUnavailable: {
+		ReasonForensicsUnavailable,
 		"This call must be recorded for forensics, which is unavailable; retry later.",
 		true,
 	},
-	"policy_error":        policyError,
+	ReasonPolicyError:     policyError,
 	"destructive_command": guardrail, "pipe_to_interpreter": guardrail, "shell_interpreter": guardrail,
 	"env_override": guardrail, "sensitive_redirect": guardrail, "unbounded_sql_write": guardrail,
 	"sql_ddl": guardrail, "sql_privilege_change": guardrail, "read_tool_mutates": guardrail, "secret_read": guardrail,

@@ -28,7 +28,7 @@ type GovernanceOverlay struct {
 }
 
 // Name implements cpservice.OverlayProvider.
-func (o *GovernanceOverlay) Name() string { return "governance" }
+func (o *GovernanceOverlay) Name() string { return brokercp.DomainGovernance }
 
 // Revision implements cpservice.OverlayProvider.
 func (o *GovernanceOverlay) Revision(ctx context.Context) (string, error) {
@@ -51,7 +51,7 @@ func (o *GovernanceOverlay) Apply(ctx context.Context, cfg controlplane.Config, 
 
 	if s, err := o.Store.GetSetting(ctx, brokercp.SettingEgress); err == nil {
 		var eg controlplane.Egress
-		if err := json.Unmarshal(s.Value, &eg); err != nil {
+		if err := json.Unmarshal(s.Value, &eg, json.RejectUnknownMembers(true)); err != nil {
 			return cfg, "", fmt.Errorf("decode egress setting: %w", err)
 		}
 		eg.AppliedVersion = s.Version
@@ -61,7 +61,7 @@ func (o *GovernanceOverlay) Apply(ctx context.Context, cfg controlplane.Config, 
 	}
 	if s, err := o.Store.GetSetting(ctx, brokercp.SettingLimits); err == nil {
 		var lim controlplane.Limits
-		if err := json.Unmarshal(s.Value, &lim); err != nil {
+		if err := json.Unmarshal(s.Value, &lim, json.RejectUnknownMembers(true)); err != nil {
 			return cfg, "", fmt.Errorf("decode limits setting: %w", err)
 		}
 		out.Limits = lim
@@ -69,9 +69,23 @@ func (o *GovernanceOverlay) Apply(ctx context.Context, cfg controlplane.Config, 
 		return cfg, "", fmt.Errorf("read limits setting: %w", err)
 	}
 
+	if err := o.applyRoutes(ctx, &out); err != nil {
+		return cfg, "", err
+	}
+	if err := o.applyAgents(ctx, &out); err != nil {
+		return cfg, "", err
+	}
+	if err := o.applyComposites(ctx, &out); err != nil {
+		return cfg, "", err
+	}
+
+	return out, rev, nil
+}
+
+func (o *GovernanceOverlay) applyRoutes(ctx context.Context, out *controlplane.Config) error {
 	routes, err := o.Store.ListLLMRoutes(ctx)
 	if err != nil {
-		return cfg, "", fmt.Errorf("list LLM routes: %w", err)
+		return fmt.Errorf("list LLM routes: %w", err)
 	}
 	if len(routes) > 0 {
 		if out.LLM == nil {
@@ -92,16 +106,19 @@ func (o *GovernanceOverlay) Apply(ctx context.Context, cfg controlplane.Config, 
 				continue
 			}
 			var route controlplane.LLMRoute
-			if err := json.Unmarshal(r.Spec, &route); err != nil {
-				return cfg, "", fmt.Errorf("decode LLM route %q: %w", r.Name, err)
+			if err := json.Unmarshal(r.Spec, &route, json.RejectUnknownMembers(true)); err != nil {
+				return fmt.Errorf("decode LLM route %q: %w", r.Name, err)
 			}
 			out.LLM.Routes[r.Name] = route
 		}
 	}
+	return nil
+}
 
+func (o *GovernanceOverlay) applyAgents(ctx context.Context, out *controlplane.Config) error {
 	agents, err := o.Store.ListA2AAgents(ctx)
 	if err != nil {
-		return cfg, "", fmt.Errorf("list A2A agents: %w", err)
+		return fmt.Errorf("list A2A agents: %w", err)
 	}
 	if len(agents) > 0 {
 		if out.A2A == nil {
@@ -122,16 +139,19 @@ func (o *GovernanceOverlay) Apply(ctx context.Context, cfg controlplane.Config, 
 				continue
 			}
 			var ag controlplane.A2AAgent
-			if err := json.Unmarshal(a.Spec, &ag); err != nil {
-				return cfg, "", fmt.Errorf("decode A2A agent %q: %w", a.Name, err)
+			if err := json.Unmarshal(a.Spec, &ag, json.RejectUnknownMembers(true)); err != nil {
+				return fmt.Errorf("decode A2A agent %q: %w", a.Name, err)
 			}
 			out.A2A.Agents[a.Name] = ag
 		}
 	}
+	return nil
+}
 
+func (o *GovernanceOverlay) applyComposites(ctx context.Context, out *controlplane.Config) error {
 	comps, err := o.Store.ListComposites(ctx)
 	if err != nil {
-		return cfg, "", fmt.Errorf("list composites: %w", err)
+		return fmt.Errorf("list composites: %w", err)
 	}
 	if len(comps) > 0 {
 		out.Agent.Calls.Composites = slices.Clone(out.Agent.Calls.Composites)
@@ -147,16 +167,15 @@ func (o *GovernanceOverlay) Apply(ctx context.Context, cfg controlplane.Config, 
 				continue
 			}
 			var comp protocol.Composite
-			if err := json.Unmarshal(c.Spec, &comp); err != nil {
-				return cfg, "", fmt.Errorf("decode composite %q: %w", c.Name, err)
+			if err := json.Unmarshal(c.Spec, &comp, json.RejectUnknownMembers(true)); err != nil {
+				return fmt.Errorf("decode composite %q: %w", c.Name, err)
 			}
 			comp.Name = c.Name
 			staticComps[c.Name] = true
 			out.Agent.Calls.Composites = append(out.Agent.Calls.Composites, comp)
 		}
 	}
-
-	return out, rev, nil
+	return nil
 }
 
 // ReadCustomPolicyModules loads enabled custom OPA Rego modules from store.

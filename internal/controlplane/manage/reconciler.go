@@ -2,6 +2,7 @@ package manage
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"os"
@@ -64,6 +65,7 @@ type Reconciler struct {
 	latest  *SyncAttempt
 	pending *SyncAttempt
 	reason  string
+	sources controlplane.SyncSourceSet
 	wake    chan struct{}
 	report  chan struct{}
 	check   chan struct{}
@@ -133,6 +135,7 @@ func (r *Reconciler) enqueue(reason string) *SyncAttempt {
 	}
 	r.latest = r.pending
 	r.reason = reason
+	r.sources |= controlplane.SourceSet(reason)
 	if r.status.State != brokercp.SyncRunning {
 		r.status.State = brokercp.SyncPending
 		r.status.Reason = reason
@@ -185,6 +188,7 @@ func (r *Reconciler) Run(ctx context.Context) {
 		case <-time.After(syncDebounce):
 		}
 		retries := 0
+		var sources controlplane.SyncSourceSet
 		for ctx.Err() == nil {
 			r.mu.Lock()
 			attempt := r.pending
@@ -200,11 +204,13 @@ func (r *Reconciler) Run(ctx context.Context) {
 			r.status.UpdatedAt = now
 			r.status.LastError = ""
 			r.status.Reason = r.reason
-			source := r.reason
+			if r.sources != 0 {
+				sources, r.sources = r.sources, 0
+			}
 			r.mu.Unlock()
 			wakeSignal(r.report)
 
-			version, applied, epoch, err := r.syncOnce(controlplane.WithSyncSource(ctx, source))
+			version, applied, epoch, err := r.syncOnce(controlplane.WithSyncSources(ctx, sources))
 
 			r.mu.Lock()
 			now = time.Now().UTC()
@@ -240,7 +246,7 @@ func (r *Reconciler) Run(ctx context.Context) {
 				retries = 0
 				continue
 			}
-			if err == nil {
+			if err == nil || requiresRestart(err) {
 				break
 			}
 			if r.deps.Logger != nil {
@@ -274,7 +280,7 @@ func (r *Reconciler) syncOnce(ctx context.Context) (string, brokercp.RevisionVec
 	} else {
 		epoch = r.status.AppliedEpoch
 	}
-	refreshBundle := epoch > r.status.AppliedEpoch || controlplane.SyncSource(ctx) == "admin"
+	refreshBundle := epoch > r.status.AppliedEpoch || controlplane.SyncSources(ctx)&controlplane.SyncAdmin != 0
 	r.mu.Unlock()
 	if refreshBundle {
 		ctx = controlplane.WithBundleRefresh(ctx)
@@ -398,7 +404,8 @@ func AggregateSync(replicas []brokercp.ReplicaSyncStatus, desired brokercp.Revis
 	slices.SortFunc(replicas, func(a, b brokercp.ReplicaSyncStatus) int {
 		return strings.Compare(a.ReplicaID, b.ReplicaID)
 	})
-	out := brokercp.SyncStatus{State: brokercp.SyncSynced, TotalReplicas: len(replicas), DesiredRevisions: desired, DesiredEpoch: epoch, Replicas: replicas}
+	out := brokercp.SyncStatus{State: brokercp.SyncSynced, TotalReplicas: len(replicas),
+		DesiredRevisions: desired, DesiredEpoch: epoch, Replicas: replicas}
 	versions := map[string]bool{}
 	for i := range replicas {
 		st := &replicas[i]
@@ -428,4 +435,9 @@ func AggregateSync(replicas []brokercp.ReplicaSyncStatus, desired brokercp.Revis
 	}
 	out.GenerationCount = len(versions)
 	return out
+}
+
+func requiresRestart(err error) bool {
+	_, ok := errors.AsType[*controlplane.ReloadError](err)
+	return ok
 }

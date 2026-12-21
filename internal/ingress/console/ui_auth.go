@@ -42,10 +42,11 @@ const (
 
 // Session stages and first-factor methods.
 const (
-	stagePending   = "pending"
-	stageActive    = "active"
-	methodPassword = "password"
-	methodSSO      = "sso"
+	stagePending      = "pending"
+	stageActive       = "active"
+	methodPassword    = "password"
+	methodSSO         = "sso"
+	auditFirstFactor  = "first_factor_ok"
 )
 
 // Next steps a pending session reports to the console.
@@ -186,7 +187,6 @@ func (a *UIAuth) open(name, value string, v any) error {
 	return nil
 }
 
-
 func (a *UIAuth) secure(r *http.Request) bool {
 	return a.SSO != nil && strings.HasPrefix(a.SSO.RedirectURL, "https://") || a.TrustedProxies.HTTPS(r)
 }
@@ -313,7 +313,8 @@ func (a *UIAuth) logout(c *gin.Context) {
 			// valid: tell the user the sign-out did not reach the server.
 			a.logger().Error("ending console sessions failed", "user", u.Username, "error", err)
 			a.clear(c)
-			httpserver.Problem(c, http.StatusServiceUnavailable, httpserver.CodeUnavailable, "signed out here, but other sessions could not be ended")
+			httpserver.Problem(c, http.StatusServiceUnavailable, httpserver.CodeUnavailable,
+				"signed out here, but other sessions could not be ended")
 			return
 		}
 	}

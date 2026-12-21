@@ -40,7 +40,6 @@ func runnerCommand(logger *slog.Logger) *cobra.Command {
 	f.StringVar(&opts.BridgeImage, "bridge-image", "", "Kubernetes initContainer image providing /usr/local/bin/airlock")
 	f.StringVar(&opts.RuntimeClassName, "runtime-class", "", "Optional Kubernetes runtimeClassName (e.g. gvisor, kata)")
 	f.StringVar(&opts.ClusterDomain, "cluster-domain", "cluster.local", "Kubernetes cluster DNS domain")
-	f.BoolVar(&opts.AllowHostNetwork, "allow-host-network", true, "Allow containers to request network: host")
 	f.BoolVar(&opts.LeaderElection, "leader-election", false, "Enable Kubernetes Lease leader election for HA runner replicas")
 	f.StringVar(&opts.LeaseName, "lease-name", "airlock-runner-leader", "Kubernetes Lease name for leader election")
 	return cmd
@@ -63,6 +62,6 @@ func stdioBridgeCommand(logger *slog.Logger) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&listen, "listen", ":8080", "Listen address for Streamable HTTP")
-	cmd.Flags().StringVar(&tokenEnv, "auth-token-env", "AIRLOCK_BRIDGE_TOKEN", "Environment variable holding Bearer token")
+	cmd.Flags().StringVar(&tokenEnv, "auth-token-env", runner.EnvBridgeToken, "Environment variable holding Bearer token")
 	return cmd
 }

@@ -88,8 +88,6 @@ type RegistryTool struct {
 	Impact      string         `json:"impact,omitempty"`
 	Approval    bool           `json:"approval"`
 	Roles       []string       `json:"roles"`
-	Team        string         `json:"team,omitempty"`
-	Category    string         `json:"category,omitempty"`
 	InputSchema map[string]any `json:"inputSchema,omitempty"`
 	Available   bool           `json:"available"`
 	Status      string         `json:"status,omitempty"`

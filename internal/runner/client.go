@@ -13,6 +13,7 @@ import (
 
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/broker/netguard"
 )
 
 // ClientOptions configures a gateway's HTTP client to an airlock runner.
@@ -52,8 +53,9 @@ func NewClient(opts ClientOptions) (*Client, error) {
 		endpoint: ep,
 		token:    opts.Token,
 		http: &http.Client{
-			Transport: tr,
-			Timeout:   130 * time.Second,
+			Transport:     tr,
+			CheckRedirect: netguard.NoRedirect,
+			Timeout:       130 * time.Second,
 		},
 	}, nil
 }

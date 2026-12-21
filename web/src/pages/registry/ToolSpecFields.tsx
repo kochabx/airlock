@@ -8,7 +8,7 @@ import {
 } from "../../components/SuggestInput.tsx";
 import { TagInput } from "../../components/TagInput.tsx";
 import { Select } from "../../components/ui.tsx";
-import type { ToolAccess, ToolSpec } from "../../lib/exports.ts";
+import type { CanonicalSpec, ToolAccess, ToolSpec } from "../../lib/exports.ts";
 
 const accessOptions: { value: ToolAccess; label: string }[] = [
 	{ value: "read", label: "只读 (read)" },
@@ -28,8 +28,11 @@ const canonicalKinds = [
 	{ value: "", label: "不启用" },
 	{ value: "promql", label: "PromQL" },
 	{ value: "sql", label: "SQL" },
-	{ value: "json", label: "JSON" },
-	{ value: "path", label: "Path" },
+	{ value: "shell", label: "Shell" },
+	{ value: "k8s", label: "Kubernetes" },
+	{ value: "k8s_manifest", label: "Kubernetes Manifest" },
+	{ value: "logql", label: "LogQL" },
+	{ value: "redis", label: "Redis" },
 ];
 
 function parseNumber(raw: string): number | undefined {
@@ -419,7 +422,10 @@ export function ToolSpecFields({
 							onChange={(kind) =>
 								onChange({
 									canonical: kind
-										? { kind, arg: spec.canonical?.arg }
+										? {
+												kind: kind as CanonicalSpec["kind"],
+												arg: spec.canonical?.arg,
+											}
 										: undefined,
 								})
 							}
@@ -434,7 +440,7 @@ export function ToolSpecFields({
 								onChange={(e) =>
 									onChange({
 										canonical: {
-											kind: spec.canonical?.kind ?? "",
+											kind: spec.canonical!.kind,
 											arg: e.target.value || undefined,
 										},
 									})

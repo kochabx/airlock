@@ -32,10 +32,10 @@ type Downstream interface {
 var _ Downstream = (*MCP)(nil)
 
 type MCP struct {
-	httpClient *http.Client
-	slots      chan struct{}
-	Settings   Upstream
-	Secrets    SecretProvider
+	httpClient        *http.Client
+	slots             chan struct{}
+	Settings          Upstream
+	ResolveCredential func(context.Context, string) (string, error)
 	// SchemaPins are the expected descriptor fingerprints set before Start;
 	// SetPins replaces them while the connector is running.
 	SchemaPins map[string]string
@@ -77,11 +77,10 @@ type MCP struct {
 	upstreamPaused atomic.Bool
 	Logger         *slog.Logger
 	// transport openapi: the in-process server and per-call credentials.
-	openapiOnce sync.Once
+	openapiMu sync.Mutex
 	// openapiClient is openapiSrv's HTTP client once built, for Stop.
 	openapiClient atomic.Pointer[http.Client]
 	openapiSrv    *openapiServer
-	openapiErr    error
 	leases        leaseTable
 }
 

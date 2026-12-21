@@ -11,12 +11,16 @@ const MaxStreamHold = 16 << 10
 
 type Stream struct {
 	Normalize func(string) string
-	engine    *Engine
-	options   Options
-	pending   string
-	before    string
-	discard   bool
-	overlap   int
+	// NormalizeBoundary returns a prefix length safe to normalize independently
+	// when the current chunk ends inside a control sequence.
+	NormalizeBoundary func(string) int
+	raw               string
+	engine            *Engine
+	options           Options
+	pending           string
+	before            string
+	discard           bool
+	overlap           int
 }
 
 func (e *Engine) NewStream(opts Options) *Stream {
@@ -30,11 +34,14 @@ func (s *Stream) Write(chunk string) (string, Report) {
 	var output strings.Builder
 	var report Report
 	for chunk != "" {
-		take := min(len(chunk), MaxStreamHold-len(s.pending))
-		s.pending += chunk[:take]
+		take := min(len(chunk), MaxStreamHold-len(s.pending)-len(s.raw))
+		s.append(chunk[:take])
 		chunk = chunk[take:]
-		if !s.engine.holdDocument && len(s.pending) > s.overlap && s.canCut() {
+		if !s.engine.holdDocument && len(s.pending) > s.overlap {
 			limit := len(s.pending) - s.overlap
+			for !utf8.RuneStart(s.pending[limit]) {
+				limit--
+			}
 			if cut := streamCut(s.pending, limit); cut > 0 {
 				out, r := s.scan(s.pending[:cut], s.pending[cut:])
 				output.WriteString(out)
@@ -47,7 +54,7 @@ func (s *Stream) Write(chunk string) (string, Report) {
 				}
 			}
 		}
-		if len(s.pending) >= MaxStreamHold {
+		if len(s.pending)+len(s.raw) >= MaxStreamHold {
 			out, r := s.withhold("stream.limit")
 			output.WriteString(out)
 			report.Add(r)
@@ -58,44 +65,55 @@ func (s *Stream) Write(chunk string) (string, Report) {
 }
 
 func (s *Stream) withhold(rule string) (string, Report) {
-	s.pending = ""
+	s.pending, s.raw = "", ""
 	s.discard = true
 	var r Report
 	r.record(Finding{Start: -1, End: -1, RuleID: rule, InfoType: "CREDENTIAL_SECRET", Confidence: 1}, ActionWithhold)
 	return "[redacted:withheld]", r
 }
 
+func (s *Stream) append(chunk string) {
+	raw := s.raw + chunk
+	end := len(raw)
+	for i := end - 1; i >= max(0, end-utf8.UTFMax); i-- {
+		if utf8.RuneStart(raw[i]) {
+			if !utf8.FullRuneInString(raw[i:]) {
+				end = i
+			}
+			break
+		}
+	}
+	if s.NormalizeBoundary != nil {
+		end = s.NormalizeBoundary(raw[:end])
+	}
+	s.raw = strings.Clone(raw[end:])
+	text := raw[:end]
+	if s.Normalize != nil {
+		text = s.Normalize(text)
+	}
+	s.pending += strings.ToValidUTF8(text, "�")
+}
+
 func (s *Stream) Flush() (string, Report) {
-	pending := s.pending
-	s.pending = ""
-	if pending == "" || s.discard {
+	pending, raw := s.pending, s.raw
+	s.pending, s.raw = "", ""
+	if s.discard {
 		return "", Report{}
 	}
-	if !utf8.ValidString(pending) {
-		pending = strings.ToValidUTF8(pending, "�")
-	}
-	check := pending
 	if s.Normalize != nil {
-		check = s.Normalize(check)
+		raw = s.Normalize(raw)
 	}
-	if streamCut(check+"\n", len(check)+1) == 0 {
+	pending += strings.ToValidUTF8(raw, "�")
+	if pending == "" {
+		return "", Report{}
+	}
+	if streamCut(pending+"\n", len(pending)+1) == 0 {
 		return s.withhold("stream.boundary")
 	}
 	return s.scan(pending, "")
 }
 
-// If normalization changes offsets, retain the whole segment until flush.
-// A control character can hide an opening PEM marker from the raw lexer.
-func (s *Stream) canCut() bool {
-	return s.Normalize == nil || s.Normalize(s.pending) == s.pending
-}
-
 func (s *Stream) scan(text, after string) (string, Report) {
-	if s.Normalize != nil {
-		text = s.Normalize(text)
-		after = s.Normalize(after[:min(128, len(after))])
-	}
-	text = strings.ToValidUTF8(text, "�")
 	if !s.engine.HasProfile(s.options.Profile) {
 		return s.withhold("stream.boundary")
 	}
@@ -200,6 +218,8 @@ func patternWidth(re *syntax.Regexp) (int, bool) {
 		return utf8.UTFMax, false
 	case syntax.OpAnyChar:
 		return utf8.UTFMax, true
+	default:
+		// Composite expressions aggregate their operands below.
 	}
 	width, crossesLine := 0, false
 	for _, child := range re.Sub {
@@ -211,13 +231,11 @@ func patternWidth(re *syntax.Regexp) (int, bool) {
 			width = min(MaxStreamHold, width+n)
 		}
 	}
-	switch re.Op {
-	case syntax.OpRepeat:
-		if re.Max < 0 {
-			return width, crossesLine
-		}
+	if re.Op == syntax.OpRepeat && re.Max >= 0 {
 		return min(MaxStreamHold, width*re.Max), crossesLine
-	default:
-		return width, crossesLine
 	}
+	if crossesLine && width > 0 && (re.Op == syntax.OpStar || re.Op == syntax.OpPlus || re.Op == syntax.OpRepeat) {
+		return MaxStreamHold, true
+	}
+	return width, crossesLine
 }

@@ -5,7 +5,8 @@ import (
 	"encoding/json/v2"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/broker/plans"
-	"github.com/kochabx/airlock/internal/storage/planstore"
+
+	"github.com/kochabx/airlock/internal/storage/memstore"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -52,7 +53,7 @@ func (r *recorder) events(t *testing.T, want int) []string {
 
 func TestLifecycleNotifications(t *testing.T) {
 	rec := &recorder{}
-	store := Notifying{Store: planstore.NewMemory(), Notifiers: []Notifier{rec}, Logger: discard()}
+	store := Notifying{Store: memstore.NewPlanStore(), Notifiers: []Notifier{rec}, Logger: discard()}
 	secret := map[string]any{"password": "hunter2-arg"}
 	plan, _ := store.Create(t.Context(), plans.Plan{Owner: "agent", Tool: "k8s.scale", NeedsApproval: true, Quorum: 2, Hash: "h", Args: secret, Expires: time.Now().Add(time.Minute)})
 	if _, err := store.Approve(t.Context(), plan.ID, plans.Reviewer{Subject: "r1", SystemRoles: []string{iam.RoleApprover}}); err != nil {

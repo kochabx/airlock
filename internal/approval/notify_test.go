@@ -6,12 +6,14 @@ import (
 	"errors"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/broker/plans"
-	"github.com/kochabx/airlock/internal/storage/planstore"
+
+	"github.com/kochabx/airlock/internal/storage/memstore"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -116,7 +118,7 @@ func TestNotificationsAndReconciler(t *testing.T) {
 		received <- body
 	}))
 	defer server.Close()
-	store := Notifying{Store: planstore.NewMemory(), Notifiers: []Notifier{Webhook{Kind: "feishu", URL: server.URL, Client: server.Client()}}, ReviewURL: "https://gate.example/approvals"}
+	store := Notifying{Store: memstore.NewPlanStore(), Notifiers: []Notifier{Webhook{Kind: "feishu", URL: server.URL, Client: server.Client()}}, ReviewURL: "https://gate.example/approvals"}
 	plan, err := store.Create(t.Context(), plans.Plan{Owner: "agent", Tool: "k8s.scale", NeedsApproval: true, Hash: "h", Expires: time.Now().Add(time.Minute)})
 	if err != nil {
 		t.Fatal(err)
@@ -150,5 +152,22 @@ func TestNotificationsAndReconciler(t *testing.T) {
 	r.Once(t.Context())
 	if got, _ := store.Get(t.Context(), plan.ID); got.State != plans.Failed {
 		t.Fatalf("reconciler did not settle plan: %s", got.State)
+	}
+}
+
+type notifyRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f notifyRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestTelegramDoesNotExposeBotTokenInTransportError(t *testing.T) {
+	const token = "test-telegram-token"
+	client := &http.Client{Transport: notifyRoundTripper(func(r *http.Request) (*http.Response, error) {
+		return nil, &url.Error{Op: "dial", URL: r.URL.String(), Err: context.DeadlineExceeded}
+	})}
+	w := Webhook{Kind: "telegram", Secret: token, Client: client}
+	if err := w.Notify(t.Context(), Notice{}); err == nil || strings.Contains(err.Error(), token) {
+		t.Fatal("Telegram transport failure was missing or disclosed a token")
 	}
 }

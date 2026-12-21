@@ -13,7 +13,7 @@ import (
 
 // Accounts are the people who use the gateway: console users with a local
 // password or an OIDC identity, their TOTP second factor, and the API
-// tokens they issue for themselves and their agents. internal/storage/accounts
+// tokens they issue for themselves and their agents. internal/storage/sqlstore
 // stores them; ingress serves sign-in and administration through the
 // AccountAuthenticator, AccountDirectory, AccountBootstrap, AccountSecurity
 // and TokenManager ports.

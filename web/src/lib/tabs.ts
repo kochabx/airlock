@@ -1,4 +1,4 @@
-import { navigate, useHash } from "./router.ts";
+import { useLocation, useNavigate } from "react-router";
 import type { SystemRole } from "./types.ts";
 
 export type Tab =
@@ -45,10 +45,11 @@ export function canOpen(
 }
 
 export function useHashTab(): Tab | "" {
-	const name = useHash().replace(/^#\/?/, "");
+	const name = useLocation().pathname.slice(1);
 	return name in tabs ? (name as Tab) : "";
 }
 
-export function go(tab: Tab) {
-	navigate("/" + tab);
+export function useTabNavigation() {
+	const navigate = useNavigate();
+	return (tab: Tab) => void navigate(`/${tab}`);
 }

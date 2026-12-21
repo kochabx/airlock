@@ -76,6 +76,7 @@ func (s *Server) indexedSearch(ctx context.Context, p broker.Principal, query st
 		return nil
 	}
 	terms := queryTerms(query)
+	exact := strings.ToLower(strings.TrimSpace(query))
 	type candidate struct {
 		entry *indexedTool
 		score int
@@ -85,14 +86,9 @@ func (s *Server) indexedSearch(ctx context.Context, p broker.Principal, query st
 		entry := &index.entries[i]
 		score, covered := 0, 0
 		for _, term := range terms {
-			matched := false
-			for i, text := range []string{entry.name, entry.aliases, entry.keywords, entry.description} {
-				if strings.Contains(text, term) {
-					score += []int{8, 6, 4, 1}[i]
-					matched = true
-				}
-			}
-			if matched {
+			part := searchTermScore(entry, term)
+			if part > 0 {
+				score += part
 				covered++
 			}
 		}
@@ -100,7 +96,6 @@ func (s *Server) indexedSearch(ctx context.Context, p broker.Principal, query st
 			continue
 		}
 		score += covered * 100
-		exact := strings.ToLower(strings.TrimSpace(query))
 		if entry.name == exact {
 			score += 100000
 		}
@@ -148,4 +143,21 @@ func (s *Server) indexedSearch(ctx context.Context, p broker.Principal, query st
 		}
 	}
 	return hits
+}
+
+func searchTermScore(entry *indexedTool, term string) int {
+	score := 0
+	if strings.Contains(entry.name, term) {
+		score += 8
+	}
+	if strings.Contains(entry.aliases, term) {
+		score += 6
+	}
+	if strings.Contains(entry.keywords, term) {
+		score += 4
+	}
+	if strings.Contains(entry.description, term) {
+		score++
+	}
+	return score
 }

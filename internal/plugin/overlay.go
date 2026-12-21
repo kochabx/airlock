@@ -26,6 +26,10 @@ type ToolRef struct {
 func Overlay(existing map[string]bool, tools []ToolRef, plugins []Loaded) (map[string]Upstream, []ToolRef, error) {
 	tools = slices.Clone(tools)
 	backends := map[string]Upstream{}
+	exposed := make(map[string]int, len(tools))
+	for i, tool := range tools {
+		exposed[tool.Name] = i
+	}
 	for _, p := range plugins {
 		id := p.Metadata.Name
 		if source := p.Spec.Upstream; source != nil {
@@ -45,10 +49,6 @@ func Overlay(existing map[string]bool, tools []ToolRef, plugins []Loaded) (map[s
 		}
 		if p.Metadata.Kind != "Pack" {
 			continue
-		}
-		exposed := map[string]int{}
-		for i, tool := range tools {
-			exposed[tool.Name] = i
 		}
 		for _, tool := range p.Spec.Tools {
 			name := tool.Name

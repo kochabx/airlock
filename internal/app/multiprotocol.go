@@ -165,7 +165,7 @@ func newLLMProxy(
 		}
 	}
 	var counter broker.Counter
-	if gw.store != nil && gw.store.Shared() {
+	if gw.store != nil {
 		counter = gw.store.Counter
 	}
 	proxy, err := llm.NewProxy(llm.Config{

@@ -10,17 +10,17 @@ import {
 	Tooltip,
 } from "../../components/ui.tsx";
 import { API, get, post, resourcePath } from "../../lib/api.ts";
-import { byNewest, fmtSeconds, fmtTime, shortID } from "../../lib/format.ts";
+import {
+	byNewest,
+	fmtSeconds,
+	fmtTime,
+	formatScopes,
+	shortID,
+} from "../../lib/format.ts";
+import { useBusy } from "../../lib/hooks.ts";
 import { queryKeys } from "../../lib/query.ts";
 import type { Grant } from "../../lib/types.ts";
 import { useConsoleQuery } from "../../lib/useConsoleQuery.ts";
-
-const scope = (g: Grant) => [
-	...Object.entries(g.scopes ?? {}).flatMap(([k, vs]) =>
-		vs.map((v) => `${k}:${v}`),
-	),
-	...(g.upstreams ?? []),
-];
 
 export function GrantReview({
 	toggle,
@@ -32,6 +32,7 @@ export function GrantReview({
 	embedded?: boolean;
 }) {
 	const { guard, notify, askTOTP } = useFeedback();
+	const [busy, runAction] = useBusy();
 	const {
 		data,
 		isFetching: loading,
@@ -51,21 +52,24 @@ export function GrantReview({
 	}, [all, onPending]);
 
 	const act = (g: Grant, kind: "approve" | "revoke") =>
-		guard(async () => {
-			if (kind === "approve") {
-				const done = await askTOTP(
-					"批准 JIT 窗口",
-					`${g.subject} 申请 ${fmtSeconds(g.ttlSeconds)} 写权限：${g.reason}`,
-					(totp) => post(`${resourcePath(API.grants, g.id)}/approve`, { totp }),
-				);
-				if (!done) return;
-				notify("窗口已批准");
-			} else {
-				await post(`${resourcePath(API.grants, g.id)}/revoke`);
-				notify("窗口已吊销");
-			}
-			await load();
-		});
+		runAction(() =>
+			guard(async () => {
+				if (kind === "approve") {
+					const done = await askTOTP(
+						"批准 JIT 窗口",
+						`${g.subject} 申请 ${fmtSeconds(g.ttlSeconds)} 写权限：${g.reason}`,
+						(totp) =>
+							post(`${resourcePath(API.grants, g.id)}/approve`, { totp }),
+					);
+					if (!done) return;
+					notify("窗口已批准");
+				} else {
+					await post(`${resourcePath(API.grants, g.id)}/revoke`);
+					notify("窗口已吊销");
+				}
+				await load();
+			}),
+		);
 
 	const content = (
 		<>
@@ -106,7 +110,7 @@ export function GrantReview({
 								<td>{g.subject}</td>
 
 								<td>
-									<Tags values={scope(g)} />
+									<Tags values={formatScopes(g.scopes, g.upstreams)} />
 								</td>
 								<td>{fmtSeconds(g.ttlSeconds)}</td>
 								<td>
@@ -132,6 +136,7 @@ export function GrantReview({
 											<button
 												type="button"
 												className="success"
+												disabled={busy}
 												onClick={() => void act(g, "approve")}
 											>
 												批准
@@ -141,6 +146,7 @@ export function GrantReview({
 											<button
 												type="button"
 												className="danger-outline"
+												disabled={busy}
 												onClick={() => void act(g, "revoke")}
 											>
 												吊销
@@ -150,12 +156,12 @@ export function GrantReview({
 								</td>
 							</tr>
 						))}
-						{all === null && !isError && <SkeletonRows cols={9} rows={3} />}
+						{all === null && !isError && <SkeletonRows cols={8} rows={3} />}
 						{all === null && isError && (
-							<EmptyRow cols={9} text="加载失败，请刷新重试" />
+							<EmptyRow cols={8} text="加载失败，请刷新重试" />
 						)}
 						{all !== null && !all.length && (
-							<EmptyRow cols={9} text="暂无 JIT 窗口" />
+							<EmptyRow cols={8} text="暂无 JIT 窗口" />
 						)}
 					</tbody>
 				</table>

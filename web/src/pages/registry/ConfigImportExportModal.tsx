@@ -1,6 +1,7 @@
-import { useId, useRef, useState } from "react";
+import { useState } from "react";
 import { CodeEditor } from "../../components/CodeEditor.tsx";
 import { ExamplePopover } from "../../components/ExamplePopover.tsx";
+import { FileDropzone } from "../../components/FileDropzone.tsx";
 import { useFeedback } from "../../components/feedback.tsx";
 import { SegmentedSwitch } from "../../components/SegmentedSwitch.tsx";
 import { Icon, icons, Modal } from "../../components/ui.tsx";
@@ -44,10 +45,7 @@ export function ConfigImportExportModal({
 }) {
 	const { guard, notify, askTOTP, copy } = useFeedback();
 	const [busy, run] = useBusy();
-	const fileInputRef = useRef<HTMLInputElement>(null);
-	const fileStatusID = useId();
 	const [fileName, setFileName] = useState("");
-	const [dragging, setDragging] = useState(false);
 	const [yamlText, setYamlText] = useState("");
 	const [mode, setMode] = useState<"create-only" | "replace">("create-only");
 
@@ -121,34 +119,16 @@ export function ConfigImportExportModal({
 
 			<div className="field">
 				<span>从本地 YAML 文件读取</span>
-				<section
-					aria-label="选择或拖拽 YAML 文件"
-					className={
-						dragging ? "spec-import-picker drag-over" : "spec-import-picker"
-					}
-					onDragOver={(e) => {
-						e.preventDefault();
-						setDragging(true);
-					}}
-					onDragLeave={() => setDragging(false)}
-					onDrop={(e) => {
-						e.preventDefault();
-						setDragging(false);
-						readFile(e.dataTransfer.files?.[0]);
-					}}
+				<FileDropzone
+					label="选择或拖拽 YAML 文件"
+					className="spec-import-picker"
+					dragClassName="drag-over"
+					accept=".yaml,.yml,application/yaml,text/yaml"
+					buttonLabel={fileName ? "更换文件" : "选择 YAML 文件"}
+					status={fileName || "支持 .yaml、.yml，也可拖拽文件到此处"}
+					disabled={busy}
+					onFile={readFile}
 				>
-					<button
-						type="button"
-						className="secondary small"
-						aria-describedby={fileStatusID}
-						disabled={busy}
-						onClick={() => fileInputRef.current?.click()}
-					>
-						{fileName ? "更换文件" : "选择 YAML 文件"}
-					</button>
-					<span id={fileStatusID} className="spec-import-status" role="status">
-						{fileName || "支持 .yaml、.yml，也可拖拽文件到此处"}
-					</span>
 					{fileName && (
 						<button
 							type="button"
@@ -162,18 +142,7 @@ export function ConfigImportExportModal({
 							清除
 						</button>
 					)}
-					<input
-						ref={fileInputRef}
-						hidden
-						type="file"
-						accept=".yaml,.yml,application/yaml,text/yaml"
-						onChange={(e) => {
-							const file = e.currentTarget.files?.[0];
-							e.currentTarget.value = "";
-							readFile(file);
-						}}
-					/>
-				</section>
+				</FileDropzone>
 			</div>
 
 			<div className="field">

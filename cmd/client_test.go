@@ -28,7 +28,7 @@ func TestAPIClientRejectsOversizedResponse(t *testing.T) {
 			t.Setenv("AIRLOCK_TEST_TOKEN", "secret")
 			cmd := &cobra.Command{}
 			cmd.SetContext(t.Context())
-			raw, err := apiClient{base: server.URL, tokenEnv: "AIRLOCK_TEST_TOKEN", role: "admin"}.call(cmd, http.MethodGet, "/x", nil)
+			raw, err := (&apiClient{base: server.URL, tokenEnv: "AIRLOCK_TEST_TOKEN", role: "admin"}).call(cmd, http.MethodGet, "/x", nil)
 			if tc.ok {
 				if err != nil || len(raw) != tc.size {
 					t.Fatalf("got %d bytes, err %v", len(raw), err)

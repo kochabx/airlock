@@ -2,34 +2,22 @@ package llm
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
 )
 
 // QuotaTracker enforces per-principal RPM, per-principal TPM, and per-tenant TPM
-// using a shared broker.Counter (Redis in HA mode) or a bounded in-memory window.
+// using the gateway storage mode’s counter.
 type QuotaTracker struct {
 	Quotas  Quotas
 	Counter broker.Counter
-
-	mu    sync.Mutex
-	local map[string]localBucket
-}
-
-type localBucket struct {
-	count   int64
-	expires time.Time
 }
 
 func NewQuotaTracker(q Quotas, counter broker.Counter) *QuotaTracker {
-	return &QuotaTracker{
-		Quotas:  q,
-		Counter: counter,
-		local:   make(map[string]localBucket),
-	}
+	return &QuotaTracker{Quotas: q, Counter: counter}
 }
 
 // CheckRPM increments and checks the per-principal requests-per-minute budget.
@@ -39,7 +27,7 @@ func (q *QuotaTracker) CheckRPM(ctx context.Context, principal broker.Principal)
 	}
 	minute := time.Now().UTC().Format("200601021504")
 	key := fmt.Sprintf("llm:rpm:{%s}:%s", principal.Subject, minute)
-	n, err := q.incr(ctx, key, 1, 2*time.Minute)
+	n, err := q.increment(ctx, key, 1)
 	if err != nil {
 		return err
 	}
@@ -49,90 +37,37 @@ func (q *QuotaTracker) CheckRPM(ctx context.Context, principal broker.Principal)
 	return nil
 }
 
-// CheckTokens checks whether principal still has TPM budget before
-// dispatching a request.
-func (q *QuotaTracker) CheckTokens(ctx context.Context, principal broker.Principal, estimatedInput int) error {
-	if q == nil {
-		return nil
+// ReserveTokens atomically holds the estimated input budget in the current
+// window. Settlement uses the same window even if the response crosses it.
+func (q *QuotaTracker) ReserveTokens(ctx context.Context, principal broker.Principal, estimate int) (func(int), error) {
+	if q == nil || q.Quotas.TokensPerMinutePrincipal <= 0 {
+		return func(int) {}, nil
 	}
-	minute := time.Now().UTC().Format("200601021504")
-	if q.Quotas.TokensPerMinutePrincipal > 0 {
-		key := fmt.Sprintf("llm:tpm:p:{%s}:%s", principal.Subject, minute)
-		cur, err := q.get(ctx, key)
-		if err != nil {
-			return err
+	window := time.Now().UTC().Truncate(time.Minute)
+	key := fmt.Sprintf("llm:tpm:p:{%s}:%s", principal.Subject, window.Format("200601021504"))
+	total, err := q.increment(ctx, key, int64(estimate))
+	if err != nil {
+		return nil, err
+	}
+	settle := func(actual int) {
+		delta := int64(actual - estimate)
+		if delta == 0 || time.Since(window) >= 2*time.Minute {
+			return
 		}
-		if cur+int64(estimatedInput) > int64(q.Quotas.TokensPerMinutePrincipal) {
-			return fmt.Errorf("principal tpm quota exceeded (%d/%d)", cur, q.Quotas.TokensPerMinutePrincipal)
-		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		_, _ = q.increment(cleanup, key, delta)
 	}
-	return nil
+	if total > int64(q.Quotas.TokensPerMinutePrincipal) {
+		settle(0)
+		return nil, fmt.Errorf("principal tpm quota exceeded (%d/%d)", total, q.Quotas.TokensPerMinutePrincipal)
+	}
+	return settle, nil
 }
 
-// RecordTokens records consumed tokens against the principal TPM window.
-func (q *QuotaTracker) RecordTokens(ctx context.Context, principal broker.Principal, total int) {
-	if q == nil || total <= 0 {
-		return
+func (q *QuotaTracker) increment(ctx context.Context, key string, delta int64) (int64, error) {
+	if q.Counter == nil {
+		return 0, errors.New("LLM quota counter is unavailable")
 	}
-	minute := time.Now().UTC().Format("200601021504")
-	if q.Quotas.TokensPerMinutePrincipal > 0 {
-		key := fmt.Sprintf("llm:tpm:p:{%s}:%s", principal.Subject, minute)
-		_, _ = q.incrBy(ctx, key, int64(total), 2*time.Minute)
-	}
-}
-
-func (q *QuotaTracker) incr(ctx context.Context, key string, delta int, ttl time.Duration) (int64, error) {
-	if q.Counter != nil && delta == 1 {
-		return q.Counter.Incr(ctx, key, ttl)
-	}
-	return q.incrBy(ctx, key, int64(delta), ttl)
-}
-
-func (q *QuotaTracker) incrBy(ctx context.Context, key string, delta int64, ttl time.Duration) (int64, error) {
-	if q.Counter != nil {
-		return q.Counter.IncrBy(ctx, key, delta, ttl)
-	}
-	return q.incrLocal(key, int(delta), ttl), nil
-}
-
-func (q *QuotaTracker) get(ctx context.Context, key string) (int64, error) {
-	if q.Counter != nil {
-		return q.Counter.Get(ctx, key)
-	}
-	return q.getLocal(key), nil
-}
-
-func (q *QuotaTracker) incrLocal(key string, delta int, ttl time.Duration) int64 {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	now := time.Now()
-	if len(q.local) > 4096 {
-		for k, b := range q.local {
-			if now.After(b.expires) {
-				delete(q.local, k)
-			}
-		}
-		if len(q.local) >= 8192 {
-			if _, exists := q.local[key]; !exists {
-				return int64(delta)
-			}
-		}
-	}
-	b := q.local[key]
-	if now.After(b.expires) {
-		b = localBucket{expires: now.Add(ttl)}
-	}
-	b.count += int64(delta)
-	q.local[key] = b
-	return b.count
-}
-
-func (q *QuotaTracker) getLocal(key string) int64 {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	b, ok := q.local[key]
-	if !ok || time.Now().After(b.expires) {
-		return 0
-	}
-	return b.count
+	return q.Counter.IncrBy(ctx, key, delta, 2*time.Minute)
 }

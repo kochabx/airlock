@@ -18,13 +18,13 @@ import (
 	"github.com/kochabx/airlock/internal/broker/plans"
 	"github.com/kochabx/airlock/internal/ingress/admin"
 	"github.com/kochabx/airlock/internal/ingress/httpserver"
-	"github.com/kochabx/airlock/internal/storage/planstore"
 
+	"github.com/kochabx/airlock/internal/storage/memstore"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestApprovalCLI(t *testing.T) {
-	ps := planstore.NewMemory()
+	ps := memstore.NewPlanStore()
 	plan, _ := ps.Create(t.Context(), plans.Plan{Owner: "agent", Tool: "k8s.scale", Impact: "Scale orders", NeedsApproval: true, Expires: time.Now().Add(time.Hour)})
 	server := httptest.NewServer(httpserver.Server{
 		Data: httpserver.DataPlaneConfig{Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil)},
@@ -81,7 +81,7 @@ func TestApprovalCLI(t *testing.T) {
 // TestApprovalCLITOTP: with requireTotp the approve call needs the
 // reviewer's current code, a failed code is audited, and a code works once.
 func TestApprovalCLITOTP(t *testing.T) {
-	ps := planstore.NewMemory()
+	ps := memstore.NewPlanStore()
 	plan, _ := ps.Create(t.Context(), plans.Plan{Owner: "agent", Tool: "k8s.scale", Impact: "Scale orders", NeedsApproval: true, Quorum: 2, Expires: time.Now().Add(time.Hour)})
 	key := []byte("12345678901234567890")
 	totp := &approval.TOTP{Lookup: func(_ context.Context, subject string) ([]byte, error) {
@@ -128,7 +128,7 @@ func TestApprovalCLITOTP(t *testing.T) {
 // TestGrantCLI drives JIT windows: alice requests one for herself over
 // /access (an OIDC token in production), bob approves it over /grants.
 func TestGrantCLI(t *testing.T) {
-	store := planstore.NewMemory()
+	store := memstore.NewPlanStore()
 	var trail bytes.Buffer
 	alice := broker.Principal{Subject: "alice", Roles: []string{"sre"}, SystemRoles: []string{iam.RoleApprover}}
 	options := func(broker.Principal) broker.GrantOptions {

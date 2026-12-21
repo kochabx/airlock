@@ -40,14 +40,16 @@ func BuiltinProfiles() map[string]Profile {
 		"BANK_CARD": {Kind: ActionRedact, Tag: "pii"}, "CN_MOBILE": {Kind: ActionMask, KeepHead: 3, KeepTail: 4},
 	}
 	strict := make(map[string]Action)
-	for k, v := range standard {
-		strict[k] = v
-	}
+	maps.Copy(strict, standard)
 	for _, k := range []string{"NET_HOST", "NET_IP", "PII_EMAIL"} {
 		strict[k] = Action{Kind: ActionPseudonymize}
 	}
-	maximum := Profile{MinConfidence: .50, Actions: strict}
-	return map[string]Profile{"standard": {MinConfidence: .75, Actions: standard}, "strict": {MinConfidence: .55, Actions: strict}, "maximum": maximum}
+	maximum := Profile{MinConfidence: .50, Actions: maps.Clone(strict)}
+	return map[string]Profile{
+		"standard": {MinConfidence: .75, Actions: standard},
+		"strict":   {MinConfidence: .55, Actions: strict},
+		"maximum":  maximum,
+	}
 }
 
 func (p Profile) action(f Finding) (Action, bool) {

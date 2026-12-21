@@ -21,8 +21,8 @@ import (
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/broker/plans"
 	"github.com/kochabx/airlock/internal/exports"
-	"github.com/kochabx/airlock/internal/storage/planstore"
 
+	"github.com/kochabx/airlock/internal/storage/memstore"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -99,7 +99,7 @@ func send(h http.Handler, token, method, path, body string, headers ...string) *
 }
 
 func TestShouldBindContracts(t *testing.T) {
-	ps := planstore.NewMemory()
+	ps := memstore.NewPlanStore()
 	plan, _ := ps.Create(t.Context(), plans.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
 	unknown, _ := ps.Create(t.Context(), plans.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
 	h := ginHandler(t, ps, fakeAdmin{})
@@ -143,7 +143,7 @@ func TestShouldBindContracts(t *testing.T) {
 }
 
 func TestCrossOriginAndRateLimit(t *testing.T) {
-	ps := planstore.NewMemory()
+	ps := memstore.NewPlanStore()
 	plan, _ := ps.Create(t.Context(), plans.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
 	h := ginHandler(t, ps, fakeAdmin{})
 	if w := send(h, "alice", "POST", "/approvals/"+plan.ID, "", "Sec-Fetch-Site", "cross-site"); w.Code != http.StatusForbidden {
@@ -163,7 +163,7 @@ func TestCrossOriginAndRateLimit(t *testing.T) {
 }
 
 func TestAdminRoutes(t *testing.T) {
-	ps := planstore.NewMemory()
+	ps := memstore.NewPlanStore()
 	ok := ginHandler(t, ps, fakeAdmin{})
 	if w := send(ok, "alice", "POST", "/admin/sync", ""); w.Code != http.StatusUnauthorized {
 		t.Fatalf("reviewer reached admin: %d", w.Code)
@@ -221,7 +221,7 @@ func TestSessionHeaderScopesPseudonymSessions(t *testing.T) {
 }
 
 func TestListPlansQuery(t *testing.T) {
-	ps := planstore.NewMemory()
+	ps := memstore.NewPlanStore()
 	for _, tool := range []string{"k8s.scale", "k8s.scale", "awx.deploy"} {
 		_, _ = ps.Create(t.Context(), plans.Plan{Owner: "agent", Tool: tool, NeedsApproval: true, Expires: time.Now().Add(time.Minute)})
 	}
@@ -328,8 +328,8 @@ func TestAuditorReadOnlyAccess(t *testing.T) {
 		{"GET", "/admin/users"},
 		{"GET", "/admin/tokens"},
 	} {
-		if got := send(h, "auditor-token", tc.method, tc.path, "").Code; got != http.StatusUnauthorized {
-			t.Fatalf("auditor %s %s = %d, want 401", tc.method, tc.path, got)
+		if got := send(h, "auditor-token", tc.method, tc.path, "").Code; got != http.StatusForbidden {
+			t.Fatalf("auditor %s %s = %d, want 403", tc.method, tc.path, got)
 		}
 	}
 }

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -60,15 +59,15 @@ var (
 
 // IsRemote reports whether source names a remote artifact.
 func IsRemote(source string) bool {
-	return strings.HasPrefix(source, "https://") || strings.HasPrefix(source, "http://") ||
-		strings.HasPrefix(source, "github:")
+	scheme, _, _ := strings.Cut(source, ":")
+	return strings.EqualFold(scheme, "https") || strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "github")
 }
 
 // ResolveRemote turns a remote source into the HTTPS URL to download.
 // github:<owner>/<repo>@<tag> maps to the release asset <repo>.tar.gz of that
 // tag; floating references such as latest or main are refused.
 func ResolveRemote(source, githubBase string) (string, error) {
-	if spec, ok := strings.CutPrefix(source, "github:"); ok {
+	if scheme, spec, ok := strings.Cut(source, ":"); ok && strings.EqualFold(scheme, "github") {
 		repo, tag, found := strings.Cut(spec, "@")
 		m := githubRepo.FindStringSubmatch(repo)
 		switch {
@@ -85,7 +84,13 @@ func ResolveRemote(source, githubBase string) (string, error) {
 		if base == "" {
 			base = "https://github.com"
 		}
-		return fmt.Sprintf("%s/%s/%s/releases/download/%s/%s.tar.gz", base, m[1], m[2], url.PathEscape(tag), m[2]), nil
+		u, err := url.Parse(base)
+		if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" || u.User != nil ||
+			u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+			return "", errors.New("GitHub release base must be an HTTPS URL without credentials, query or fragment")
+		}
+		u.Scheme = "https"
+		return fmt.Sprintf("%s/%s/%s/releases/download/%s/%s.tar.gz", u.String(), m[1], m[2], url.PathEscape(tag), m[2]), nil
 	}
 	u, err := url.Parse(source)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" {
@@ -114,7 +119,7 @@ func Fetch(ctx context.Context, source string, verified bool, opts FetchOptions)
 	if err != nil {
 		return "", noop, err
 	}
-	client := remoteClient(opts.Client, target)
+	client := remoteClient(opts.Client)
 	timeout := opts.Timeout
 	if timeout <= 0 {
 		timeout = 5 * time.Minute
@@ -169,44 +174,24 @@ func Fetch(ctx context.Context, source string, verified bool, opts FetchOptions)
 	return path, cleanup, nil
 }
 
-// remoteClient enforces TLS 1.2+ and https-only redirects on top of base.
-// The origin URL is the operator's choice and may be internal; any other
-// host a redirect leads to is dialed through netguard, which checks the
-// address actually connected to (no DNS-rebinding window).
-func remoteClient(base *http.Client, origin string) *http.Client {
+// remoteClient guards every destination in production. Tests can inject a
+// transport to serve fixture archives from a local HTTPS server.
+func remoteClient(base *http.Client) *http.Client {
 	var client http.Client
 	if base != nil {
 		client = *base
 	}
-	transport, ok := client.Transport.(*http.Transport)
-	if ok {
-		transport = transport.Clone()
-	} else if client.Transport == nil {
-		transport = http.DefaultTransport.(*http.Transport).Clone()
-	}
-	if transport != nil {
-		if transport.TLSClientConfig == nil {
-			transport.TLSClientConfig = &tls.Config{}
+	switch transport := client.Transport.(type) {
+	case nil:
+		client.Transport = netguard.NewTransport(netguard.TransportOptions{DenyPrivate: true})
+	case *http.Transport:
+		tr := transport.Clone()
+		tr.Proxy = nil
+		if tr.TLSClientConfig == nil {
+			tr.TLSClientConfig = &tls.Config{}
 		}
-		transport.TLSClientConfig.MinVersion = max(transport.TLSClientConfig.MinVersion, tls.VersionTLS12)
-		transport.Proxy = http.ProxyFromEnvironment
-		trusted := map[string]bool{}
-		if u, err := url.Parse(origin); err == nil && u.Host != "" {
-			trusted[u.Hostname()] = true
-		}
-		plain := transport.DialContext
-		if plain == nil {
-			plain = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
-		}
-		guarded := netguard.GuardedDialContext(false)
-		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, _, err := net.SplitHostPort(addr)
-			if err == nil && trusted[host] {
-				return plain(ctx, network, addr)
-			}
-			return guarded(ctx, network, addr)
-		}
-		client.Transport = transport
+		tr.TLSClientConfig.MinVersion = max(tr.TLSClientConfig.MinVersion, tls.VersionTLS12)
+		client.Transport = tr
 	}
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 5 {

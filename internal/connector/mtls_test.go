@@ -63,7 +63,7 @@ func TestHTTPClientMutualTLS(t *testing.T) {
 	}
 	certFile, keyFile := writeClientCert(t, dir, "airlock-1")
 
-	anonymous, err := HTTPClient(Upstream{TLS: &TLS{CAFile: caFile}}, nil)
+	anonymous, err := HTTPClient(t.Context(), Upstream{TLS: &TLS{CAFile: caFile}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestHTTPClientMutualTLS(t *testing.T) {
 		t.Fatal("server requiring a client certificate accepted none")
 	}
 
-	client, err := HTTPClient(Upstream{TLS: &TLS{CAFile: caFile, CertFile: certFile, KeyFile: keyFile}}, nil)
+	client, err := HTTPClient(t.Context(), Upstream{TLS: &TLS{CAFile: caFile, CertFile: certFile, KeyFile: keyFile}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestHTTPClientMutualTLS(t *testing.T) {
 	if len(seen) != 2 || seen[0] != "airlock-1" || seen[1] != "airlock-2" {
 		t.Fatalf("client certificates seen %v", seen)
 	}
-	if _, err := HTTPClient(Upstream{TLS: &TLS{CertFile: certFile}}, nil); err == nil {
+	if _, err := HTTPClient(t.Context(), Upstream{TLS: &TLS{CertFile: certFile}}, nil); err == nil {
 		t.Fatal("certificate without key accepted")
 	}
 }

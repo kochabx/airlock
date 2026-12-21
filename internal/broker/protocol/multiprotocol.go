@@ -19,6 +19,29 @@ const (
 	HeaderDataSensitivity = "X-Airlock-Data-Sensitivity"
 )
 
+// Standard HTTP, MCP wire headers, media types, and shared API error codes.
+const (
+	HeaderAuthorization  = "Authorization"
+	BearerPrefix         = "Bearer "
+	HeaderContentType    = "Content-Type"
+	HeaderAccept         = "Accept"
+	HeaderCacheControl   = "Cache-Control"
+	HeaderMCPSessionID   = "Mcp-Session-Id"
+	HeaderMCPMethod      = "Mcp-Method"
+	HeaderAccelBuffering = "X-Accel-Buffering"
+
+	MediaTypeJSON        = "application/json"
+	MediaTypeForm        = "application/x-www-form-urlencoded"
+	MediaTypeEventStream = "text/event-stream"
+	CacheNoStore         = "no-store"
+	CacheNoCache         = "no-cache"
+
+	CodeInvalidRequest = "invalid_request"
+	CodeUnauthorized   = "unauthorized"
+	CodeForbidden      = "forbidden"
+	CodeRateLimited    = "rate_limited"
+)
+
 type multiprotocolPrincipalKey struct{}
 
 // WithPrincipal attaches an authenticated Principal to ctx for modular
@@ -42,7 +65,10 @@ func SanitizeTraceID(raw string) string {
 		valid := true
 		for i := 0; i < len(s); i++ {
 			c := s[i]
-			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == ':') {
+			letter := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+			digit := c >= '0' && c <= '9'
+			punctuation := c == '.' || c == '_' || c == '-' || c == ':'
+			if !letter && !digit && !punctuation {
 				valid = false
 				break
 			}

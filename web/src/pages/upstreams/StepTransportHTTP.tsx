@@ -41,14 +41,6 @@ export function StepTransportHTTP({
 							Authorization 时，凭据需填完整的 Bearer Token。
 						</small>
 					)}
-					<label className="choice toggle">
-						<input
-							type="checkbox"
-							checked={draft.allowPrivateNetwork}
-							onChange={(e) => set("allowPrivateNetwork", e.target.checked)}
-						/>
-						允许连接内网服务
-					</label>
 				</div>
 			</details>
 		</>

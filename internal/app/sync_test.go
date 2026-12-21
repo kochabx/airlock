@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"github.com/kochabx/airlock/internal/storage/sqlstore"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,7 +14,6 @@ import (
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/storage/accounts"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -201,7 +201,7 @@ func TestBatchApproveUsesOneCode(t *testing.T) {
 		t.Fatalf("want several pending tools, got %d", len(pending))
 	}
 	key := []byte("12345678901234567890")
-	if _, _, err := gw.Accounts.Create(t.Context(), "alice", accounts.Profile{SystemRoles: []string{iam.RoleApprover}}); err != nil {
+	if _, _, err := gw.Accounts.Create(t.Context(), "alice", sqlstore.Profile{SystemRoles: []string{iam.RoleApprover}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Accounts.EnrollTOTP(t.Context(), "alice", key); err != nil {

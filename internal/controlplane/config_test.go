@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kochabx/airlock/internal/broker/netguard"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -528,7 +529,7 @@ func TestHostBundle(t *testing.T) {
 	}
 	for _, addr := range []string{cfg.Listen, cfg.AdminListen} {
 		host, _, _ := strings.Cut(addr, ":")
-		if !Loopback(host) {
+		if !netguard.IsLoopbackHost(host) {
 			t.Fatalf("%s must listen on loopback behind Caddy", addr)
 		}
 	}

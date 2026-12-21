@@ -45,11 +45,10 @@ type UpstreamHistoryEntry struct {
 
 type UpstreamCapabilities struct {
 	Enabled           bool   `json:"enabled"`
-	ContainerEnabled  bool   `json:"containerEnabled"`           // true when an airlock runner is configured
-	RunnerDriver      string `json:"runnerDriver,omitempty"`     // docker | kubernetes
-	IsolatedNetwork   bool   `json:"isolatedNetwork"`            // runner supports isolated network mode
-	AllowHostNetwork  bool   `json:"allowHostNetwork,omitempty"` // runner permits network: host
-	EncryptionEnabled bool   `json:"encryptionEnabled"`          // whether secretKey is configured
+	ContainerEnabled  bool   `json:"containerEnabled"`       // true when an airlock runner is configured
+	RunnerDriver      string `json:"runnerDriver,omitempty"` // docker | kubernetes
+	IsolatedNetwork   bool   `json:"isolatedNetwork"`        // runner supports isolated network mode
+	EncryptionEnabled bool   `json:"encryptionEnabled"`      // whether secretKey is configured
 	MaxUpstreams      int    `json:"maxUpstreams"`
 }
 
@@ -94,8 +93,11 @@ type UpstreamStore interface {
 	List(ctx context.Context) ([]UpstreamRecord, error)
 	Get(ctx context.Context, name string) (UpstreamRecord, error)
 	Create(ctx context.Context, rec UpstreamRecord, secretKV map[string]string, actor string, maxUpstreams int) (UpstreamRecord, error)
-	Update(ctx context.Context, rec UpstreamRecord, expectedVersion int64, secretAction UpstreamSecretAction, secretUpdates map[string]string, secretDeletes []string, actor string) (UpstreamRecord, error)
-	UpdateImage(ctx context.Context, rec UpstreamRecord, expectedVersion int64, secretAction UpstreamSecretAction, secretUpdates map[string]string, secretDeletes []string, actor string) (UpstreamRecord, error)
+	Update(ctx context.Context, rec UpstreamRecord, expectedVersion int64, secretAction UpstreamSecretAction,
+		secretUpdates map[string]string, secretDeletes []string, actor string) (UpstreamRecord, error)
+	UpdateImage(ctx context.Context, rec UpstreamRecord, expectedVersion int64,
+		secretAction UpstreamSecretAction, secretUpdates map[string]string, secretDeletes []string,
+		actor string) (UpstreamRecord, error)
 	ResolveDigest(ctx context.Context, record UpstreamRecord, digest string) error
 	UpgradeDigest(ctx context.Context, name, newDigest, actor string) (UpstreamRecord, error)
 	ListHistory(ctx context.Context, name string) ([]UpstreamHistoryEntry, error)

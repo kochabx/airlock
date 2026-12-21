@@ -1,4 +1,5 @@
-import { useEffect, useEffectEvent, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { Drawer } from "../../components/Drawer.tsx";
 import { useFeedback } from "../../components/feedback.tsx";
 import { SegmentedSwitch } from "../../components/SegmentedSwitch.tsx";
 import {
@@ -93,7 +94,6 @@ export function PlanDrawer({
 		"succeeded",
 	);
 	const [executionId, setExecutionId] = useState(plan.executionId ?? "");
-	const closeOnEscape = useEffectEvent(onClose);
 	const planned = plan.state === "planned";
 	const canBreakGlass =
 		planned && hasRole("break-glass") && plan.owner !== me.subject;
@@ -109,20 +109,6 @@ export function PlanDrawer({
 		setExecutionId(plan.executionId ?? "");
 		setOTPKey((k) => k + 1);
 	}, [plan.id, plan.state, plan.executionId]);
-	useEffect(() => {
-		const opener = document.activeElement;
-		document.body.classList.add("drawer-open");
-		const esc = (e: KeyboardEvent) => {
-			if (e.key === "Escape" && !document.querySelector("dialog[open]"))
-				closeOnEscape();
-		};
-		document.addEventListener("keydown", esc);
-		return () => {
-			document.body.classList.remove("drawer-open");
-			document.removeEventListener("keydown", esc);
-			if (opener instanceof HTMLElement) opener.focus({ preventScroll: true });
-		};
-	}, []);
 
 	const totpOK = () => {
 		if (code && !/^[0-9]{6}$/.test(code)) {
@@ -193,223 +179,209 @@ export function PlanDrawer({
 		[plan.dryRun],
 	);
 	return (
-		<>
-			<button
-				type="button"
-				className="scrim"
-				aria-label="关闭抽屉"
-				tabIndex={-1}
-				onClick={onClose}
-			/>
-			<aside
-				className="drawer"
-				role="dialog"
-				aria-modal="true"
-				aria-labelledby="plan-tool"
-			>
-				<div className="drawer-head">
-					<PlanIcon plan={plan} large />
-					<div className="drawer-title">
-						<h2 id="plan-tool" className="mono">
-							{plan.tool}
-						</h2>
-						<div className="drawer-meta">
-							<Badge value={plan.state}>
-								{(label(plan.state) || plan.state) +
-									(plan.breakGlass ? " · 破窗" : "")}
-							</Badge>
-							<span className="mono dim">{plan.id}</span>
-						</div>
+		<Drawer onClose={onClose} labelledBy="plan-tool">
+			<div className="drawer-head">
+				<PlanIcon plan={plan} large />
+				<div className="drawer-title">
+					<h2 id="plan-tool" className="mono">
+						{plan.tool}
+					</h2>
+					<div className="drawer-meta">
+						<Badge value={plan.state}>
+							{(label(plan.state) || plan.state) +
+								(plan.breakGlass ? " · 破窗" : "")}
+						</Badge>
+						<span className="mono dim">{plan.id}</span>
 					</div>
-					{ringActive && (
-						<Tooltip content="剩余有效期">
-							<div className={"ring " + level}>
-								<svg viewBox="0 0 58 58" aria-hidden="true">
-									<circle className="ring-track" cx="29" cy="29" r="25" />
-									<circle
-										className="ring-arc"
-										cx="29"
-										cy="29"
-										r="25"
-										style={{ strokeDashoffset: String(157.08 * (1 - ratio)) }}
-									/>
-								</svg>
-								<b>{left > 0 ? fmtClock(left) : "过期"}</b>
-							</div>
-						</Tooltip>
+				</div>
+				{ringActive && (
+					<Tooltip content="剩余有效期">
+						<div className={"ring " + level}>
+							<svg viewBox="0 0 58 58" aria-hidden="true">
+								<circle className="ring-track" cx="29" cy="29" r="25" />
+								<circle
+									className="ring-arc"
+									cx="29"
+									cy="29"
+									r="25"
+									style={{ strokeDashoffset: String(157.08 * (1 - ratio)) }}
+								/>
+							</svg>
+							<b>{left > 0 ? fmtClock(left) : "过期"}</b>
+						</div>
+					</Tooltip>
+				)}
+				<button
+					className="ghost icon-only"
+					type="button"
+					aria-label="关闭"
+					onClick={onClose}
+				>
+					<Icon d={icons.close} />
+				</button>
+			</div>
+			<div className="drawer-body">
+				<dl className="kv">
+					<div>
+						<dt>发起人</dt>
+						<dd>{plan.owner || "—"}</dd>
+					</div>
+					<div>
+						<dt>会签</dt>
+						<dd>
+							{(plan.approvals ?? []).length} / {plan.quorum || 1}
+							{(plan.approvals ?? []).length
+								? " · " +
+									(plan.approvals ?? []).map((a) => a.subject).join(", ")
+								: ""}
+						</dd>
+					</div>
+					<div className="wide">
+						<dt>影响范围</dt>
+						<dd>{plan.impact || "—"}</dd>
+					</div>
+				</dl>
+				<div>
+					<h3 className="section-label">Dry Run</h3>
+					<pre className="code diff">
+						{dryRun.map(({ id, text: line }) => (
+							<span key={id} className={dryRunClass(line)}>
+								{line || " "}
+							</span>
+						))}
+					</pre>
+				</div>
+				<div>
+					<h3 className="section-label">进度</h3>
+					<Timeline plan={plan} />
+				</div>
+				<details className="disclosure">
+					<summary>完整计划（JSON）</summary>
+					<pre className="code">{JSON.stringify(plan, null, 2)}</pre>
+				</details>
+			</div>
+			{(planned || canResolve) && (
+				<div className="drawer-foot">
+					{planned && canBreakGlass && (
+						<SegmentedSwitch
+							label="处理方式"
+							value={mode}
+							className="segmented account-switch"
+							options={[
+								{ value: "review", label: "会签审批" },
+								{ value: "break-glass", label: "紧急破窗" },
+							]}
+							onChange={setMode}
+						/>
 					)}
-					<button
-						className="ghost icon-only"
-						type="button"
-						aria-label="关闭"
-						onClick={onClose}
-					>
-						<Icon d={icons.close} />
-					</button>
-				</div>
-				<div className="drawer-body">
-					<dl className="kv">
-						<div>
-							<dt>发起人</dt>
-							<dd>{plan.owner || "—"}</dd>
-						</div>
-						<div>
-							<dt>会签</dt>
-							<dd>
-								{(plan.approvals ?? []).length} / {plan.quorum || 1}
-								{(plan.approvals ?? []).length
-									? " · " +
-										(plan.approvals ?? []).map((a) => a.subject).join(", ")
-									: ""}
-							</dd>
-						</div>
-						<div className="wide">
-							<dt>影响范围</dt>
-							<dd>{plan.impact || "—"}</dd>
-						</div>
-					</dl>
-					<div>
-						<h3 className="section-label">Dry Run</h3>
-						<pre className="code diff">
-							{dryRun.map(({ id, text: line }) => (
-								<span key={id} className={dryRunClass(line)}>
-									{line || " "}
-								</span>
-							))}
-						</pre>
-					</div>
-					<div>
-						<h3 className="section-label">进度</h3>
-						<Timeline plan={plan} />
-					</div>
-					<details className="disclosure">
-						<summary>完整计划（JSON）</summary>
-						<pre className="code">{JSON.stringify(plan, null, 2)}</pre>
-					</details>
-				</div>
-				{(planned || canResolve) && (
-					<div className="drawer-foot">
-						{planned && canBreakGlass && (
-							<SegmentedSwitch
-								label="处理方式"
-								value={mode}
-								className="segmented account-switch"
-								options={[
-									{ value: "review", label: "会签审批" },
-									{ value: "break-glass", label: "紧急破窗" },
-								]}
-								onChange={setMode}
-							/>
-						)}
-						{mode === "resolve" ? (
-							<>
-								<p className="callout warn">
-									执行结果未知（下游超时或连接中断）。请到目标系统核实后记录真实结果，记入审计。
-								</p>
-								<div className="form-grid">
-									<div className="field">
-										执行结果{" "}
-										<SegmentedSwitch
-											label="执行结果"
-											value={resolveState}
-											className="segmented account-switch"
-											options={[
-												{ value: "succeeded", label: label("succeeded") },
-												{ value: "failed", label: label("failed") },
-											]}
-											onChange={setResolveState}
-										/>
-									</div>
-									<label className="field">
-										executionId{" "}
-										<input
-											maxLength={128}
-											placeholder="目标系统的执行 ID（可选）"
-											value={executionId}
-											onChange={(e) => setExecutionId(e.target.value)}
-										/>
-									</label>
+					{mode === "resolve" ? (
+						<>
+							<p className="callout warn">
+								执行结果未知（下游超时或连接中断）。请到目标系统核实后记录真实结果，记入审计。
+							</p>
+							<div className="form-grid">
+								<div className="field">
+									执行结果{" "}
+									<SegmentedSwitch
+										label="执行结果"
+										value={resolveState}
+										className="segmented account-switch"
+										options={[
+											{ value: "succeeded", label: label("succeeded") },
+											{ value: "failed", label: label("failed") },
+										]}
+										onChange={setResolveState}
+									/>
 								</div>
-								<div className="decision">
+								<label className="field">
+									executionId{" "}
+									<input
+										maxLength={128}
+										placeholder="目标系统的执行 ID（可选）"
+										value={executionId}
+										onChange={(e) => setExecutionId(e.target.value)}
+									/>
+								</label>
+							</div>
+							<div className="decision">
+								<button
+									type="button"
+									className="approve lg"
+									disabled={busy}
+									onClick={() => void act("resolve")}
+								>
+									<Icon d={icons.check} />
+									<span>记录结果</span>
+								</button>
+							</div>
+						</>
+					) : (
+						<>
+							{mode === "break-glass" && (
+								<p className="callout warn">
+									破窗跳过会签直接执行，只用于事故处置。理由与操作人会记入审计并通知审批人。
+								</p>
+							)}
+							<div className="otp-head">
+								<span className="section-label">TOTP 验证码</span>
+							</div>
+							<OTPInput
+								key={otpKey}
+								className={shake.trim()}
+								disabled={busy}
+								onChange={setCode}
+								onEnter={() =>
+									void act(mode === "break-glass" ? "break-glass" : "approve")
+								}
+							/>
+							<div className="decision">
+								<input
+									maxLength={500}
+									placeholder={
+										mode === "break-glass"
+											? "破窗理由（必填，记入审计）"
+											: "审批理由（可选，记入审计）"
+									}
+									aria-label="理由"
+									value={reason}
+									disabled={busy}
+									onChange={(e) => setReason(e.target.value)}
+								/>
+								{mode === "break-glass" ? (
 									<button
 										type="button"
-										className="approve lg"
-										disabled={busy}
-										onClick={() => void act("resolve")}
+										className="danger lg"
+										disabled={busy || !reason.trim()}
+										onClick={() => void act("break-glass")}
 									>
-										<Icon d={icons.check} />
-										<span>记录结果</span>
+										破窗执行
 									</button>
-								</div>
-							</>
-						) : (
-							<>
-								{mode === "break-glass" && (
-									<p className="callout warn">
-										破窗跳过会签直接执行，只用于事故处置。理由与操作人会记入审计并通知审批人。
-									</p>
-								)}
-								<div className="otp-head">
-									<span className="section-label">TOTP 验证码</span>
-								</div>
-								<OTPInput
-									key={otpKey}
-									className={shake.trim()}
-									disabled={busy}
-									onChange={setCode}
-									onEnter={() =>
-										void act(mode === "break-glass" ? "break-glass" : "approve")
-									}
-								/>
-								<div className="decision">
-									<input
-										maxLength={500}
-										placeholder={
-											mode === "break-glass"
-												? "破窗理由（必填，记入审计）"
-												: "审批理由（可选，记入审计）"
-										}
-										aria-label="理由"
-										value={reason}
-										disabled={busy}
-										onChange={(e) => setReason(e.target.value)}
-									/>
-									{mode === "break-glass" ? (
+								) : (
+									<>
 										<button
 											type="button"
-											className="danger lg"
-											disabled={busy || !reason.trim()}
-											onClick={() => void act("break-glass")}
+											className="danger-outline lg"
+											disabled={busy}
+											onClick={() => void act("reject")}
 										>
-											破窗执行
+											拒绝
 										</button>
-									) : (
-										<>
-											<button
-												type="button"
-												className="danger-outline lg"
-												disabled={busy}
-												onClick={() => void act("reject")}
-											>
-												拒绝
-											</button>
-											<button
-												type="button"
-												className="approve lg"
-												disabled={busy}
-												onClick={() => void act("approve")}
-											>
-												<Icon d={icons.check} />
-												<span>{busy ? "提交中…" : "同意"}</span>
-											</button>
-										</>
-									)}
-								</div>
-							</>
-						)}
-					</div>
-				)}
-			</aside>
-		</>
+										<button
+											type="button"
+											className="approve lg"
+											disabled={busy}
+											onClick={() => void act("approve")}
+										>
+											<Icon d={icons.check} />
+											<span>{busy ? "提交中…" : "同意"}</span>
+										</button>
+									</>
+								)}
+							</div>
+						</>
+					)}
+				</div>
+			)}
+		</Drawer>
 	);
 }

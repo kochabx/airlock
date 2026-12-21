@@ -162,6 +162,11 @@ type GrantStore interface {
 	Grants(ctx context.Context, subject string) ([]Grant, error)
 }
 
+// ActiveGrantStore supports a bounded hot-path query for active access windows.
+type ActiveGrantStore interface {
+	ActiveGrants(ctx context.Context, subject string, now time.Time) ([]Grant, error)
+}
+
 // SortGrants orders live windows before history, newest first within each,
 // so a long history never hides a current window.
 func SortGrants(grants []Grant, now time.Time) {

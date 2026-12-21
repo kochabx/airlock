@@ -4,7 +4,8 @@ import (
 	"context"
 	"errors"
 	"github.com/kochabx/airlock/internal/broker/plans"
-	"github.com/kochabx/airlock/internal/storage/planstore"
+
+	"github.com/kochabx/airlock/internal/storage/memstore"
 	"log/slog"
 	"strings"
 	"testing"
@@ -39,7 +40,7 @@ func call(name, raw string) *broker.Call {
 }
 
 func TestPlanApprovalExecutionAndAudit(t *testing.T) {
-	store := planstore.NewMemory()
+	store := memstore.NewPlanStore()
 	decision := broker.Decision{Kind: broker.DecisionRequireApproval, PolicyVersion: "v1"}
 	intentOK := func(context.Context, *broker.Call) error { return nil }
 	launches := 0
@@ -87,7 +88,7 @@ func TestPlanApprovalExecutionAndAudit(t *testing.T) {
 }
 
 func TestExecutePlanRejectsBadInput(t *testing.T) {
-	store := planstore.NewMemory()
+	store := memstore.NewPlanStore()
 	decision := broker.Decision{Kind: broker.DecisionAllow, PolicyVersion: "v1"}
 	launches := 0
 	p := pipeline(store, &decision, func(context.Context, *broker.Call) error { return nil }, &launches)
@@ -106,7 +107,7 @@ func TestExecutePlanRejectsBadInput(t *testing.T) {
 }
 
 func TestQuorumAndDryRun(t *testing.T) {
-	store := planstore.NewMemory()
+	store := memstore.NewPlanStore()
 	decision := broker.Decision{Kind: broker.DecisionAllow, PolicyVersion: "v1", Obligations: broker.Obligations{ApprovalQuorum: 2, ApproverRoles: []string{"sre"}, DryRunFirst: true}}
 	launches := 0
 	binding := broker.BindingMeta{Name: "k8s.scale", Access: broker.AccessWrite, Impact: "scale", Fingerprint: "fp"}
@@ -163,7 +164,7 @@ func TestQuorumAndDryRun(t *testing.T) {
 // TestBreakGlassSatisfiesQuorum: a break-glass approval stands in for the
 // quorum the policy demands, but only for the exact plan that was approved.
 func TestBreakGlassSatisfiesQuorum(t *testing.T) {
-	store := planstore.NewMemory()
+	store := memstore.NewPlanStore()
 	decision := broker.Decision{Kind: broker.DecisionRequireApproval, PolicyVersion: "v1", Obligations: broker.Obligations{ApprovalQuorum: 2}}
 	intent := func(context.Context, *broker.Call) error { return nil }
 	launches := 0
@@ -203,7 +204,7 @@ func TestBreakGlassSatisfiesQuorum(t *testing.T) {
 }
 
 func TestPlanLinksToConsoleWithoutReviewURL(t *testing.T) {
-	store := planstore.NewMemory()
+	store := memstore.NewPlanStore()
 	decision := broker.Decision{Kind: broker.DecisionRequireApproval, PolicyVersion: "v1"}
 	launches := 0
 	p := pipeline(store, &decision, func(context.Context, *broker.Call) error { return nil }, &launches)
@@ -243,7 +244,7 @@ func TestPlanTextHighlightsReviewLink(t *testing.T) {
 }
 
 func TestFailedExecutionKeepsCauseAndStatusIsAllowed(t *testing.T) {
-	store := planstore.NewMemory()
+	store := memstore.NewPlanStore()
 	decision := broker.Decision{Kind: broker.DecisionRequireApproval, PolicyVersion: "v1"}
 	binding := broker.BindingMeta{Name: "awx.deploy", Access: broker.AccessWrite, Impact: "deploy", Fingerprint: "fp"}
 	resolve := func(next broker.Handler) broker.Handler {

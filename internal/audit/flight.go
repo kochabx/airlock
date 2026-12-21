@@ -2,11 +2,14 @@ package audit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime/trace"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,8 +19,10 @@ import (
 const (
 	// flightWindow is how much recent execution trace a snapshot keeps;
 	// flightMaxBytes caps the in-memory trace.
-	flightWindow   = 10 * time.Second
-	flightMaxBytes = 16 << 20
+	flightWindow    = 10 * time.Second
+	flightMaxBytes  = 16 << 20
+	flightMaxFiles  = 16
+	flightDiskBytes = 128 << 20
 )
 
 // FlightRecorder keeps the last few seconds of execution trace in memory
@@ -33,6 +38,7 @@ type FlightRecorder struct {
 	last      time.Time
 	stopped   bool
 	writing   sync.WaitGroup
+	diskMu    sync.Mutex
 }
 
 // abnormal outcomes always trigger a snapshot.
@@ -86,7 +92,7 @@ func (f *FlightRecorder) goWrite(fn func()) {
 func (f *FlightRecorder) claim() (time.Time, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if time.Since(f.last) < f.cooldown {
+	if f.stopped || time.Since(f.last) < f.cooldown {
 		return time.Time{}, false
 	}
 	f.last = time.Now()
@@ -104,6 +110,8 @@ func (f *FlightRecorder) Snapshot(reason, traceID string) (string, error) {
 }
 
 func (f *FlightRecorder) write(at time.Time, reason, traceID string) (string, error) {
+	f.diskMu.Lock()
+	defer f.diskMu.Unlock()
 	path := filepath.Join(f.dir, fmt.Sprintf("airlock-%s-%s.trace", at.UTC().Format("20060102T150405Z"), safeTraceID(traceID)))
 	// Write a temporary file and rename it: readers never see a partial
 	// trace, and the final name is created exactly once.
@@ -130,10 +138,58 @@ func (f *FlightRecorder) write(at time.Time, reason, traceID string) (string, er
 	if err := os.Rename(tmp, path); err != nil {
 		return "", err
 	}
+	if err := pruneFlightSnapshots(f.dir, flightMaxFiles, flightDiskBytes); err != nil {
+		return path, err
+	}
 	if f.logger != nil {
 		f.logger.Warn("flight recorder snapshot written", "path", path, "reason", reason, "trace_id", traceID)
 	}
 	return path, nil
+}
+
+func pruneFlightSnapshots(dir string, maxFiles int, maxBytes int64) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	type snapshot struct {
+		name string
+		size int64
+	}
+	var snapshots []snapshot
+	var total int64
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !strings.HasPrefix(entry.Name(), "airlock-") || !strings.HasSuffix(entry.Name(), ".trace") {
+			continue
+		}
+		name := entry.Name()
+		if len(name) < len("airlock-20060102T150405Z-a.trace") {
+			continue
+		}
+		if _, err := time.Parse("20060102T150405Z", name[8:24]); err != nil || name[24] != '-' {
+			continue
+		}
+		info, err := entry.Info()
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		snapshots = append(snapshots, snapshot{name, info.Size()})
+		total += info.Size()
+	}
+	slices.SortFunc(snapshots, func(a, b snapshot) int { return strings.Compare(a.name, b.name) })
+	for i, file := range snapshots {
+		if len(snapshots)-i <= maxFiles && total <= maxBytes {
+			break
+		}
+		if err := os.Remove(filepath.Join(dir, file.name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		total -= file.size
+	}
+	return nil
 }
 
 // Middleware snapshots calls slower than the threshold or ending abnormally.

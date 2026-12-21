@@ -23,7 +23,7 @@ type UpstreamsOverlay struct {
 }
 
 // Name implements cpservice.OverlayProvider.
-func (o *UpstreamsOverlay) Name() string { return "upstreams" }
+func (o *UpstreamsOverlay) Name() string { return brokercp.DomainUpstreams }
 
 // Revision implements cpservice.OverlayProvider.
 func (o *UpstreamsOverlay) Revision(ctx context.Context) (string, error) {
@@ -34,7 +34,7 @@ func (o *UpstreamsOverlay) Revision(ctx context.Context) (string, error) {
 }
 
 // Apply implements cpservice.OverlayProvider.
-func (o *UpstreamsOverlay) Apply(ctx context.Context, cfg controlplane.Config, starting bool) (controlplane.Config, string, error) {
+func (o *UpstreamsOverlay) Apply(ctx context.Context, cfg controlplane.Config, _ bool) (controlplane.Config, string, error) {
 	if o == nil || o.Store == nil {
 		return cfg, "", nil
 	}
@@ -50,13 +50,14 @@ func (o *UpstreamsOverlay) Apply(ctx context.Context, cfg controlplane.Config, s
 	out := cfg
 	out.Upstreams = make(map[string]controlplane.Upstream, len(cfg.Upstreams)+len(records))
 	for name, u := range cfg.Upstreams {
-		u.Source = "yaml"
+		u.Source = brokercp.SourceYAML
 		out.Upstreams[name] = u
 	}
 	out.Rules = slices.Clone(cfg.Rules)
+	var pendingImage bool
 
 	for _, rec := range records {
-		if !rec.Enabled && !starting {
+		if !rec.Enabled {
 			continue
 		}
 		if _, exists := out.Upstreams[rec.Name]; exists {
@@ -73,22 +74,18 @@ func (o *UpstreamsOverlay) Apply(ctx context.Context, cfg controlplane.Config, s
 			continue
 		}
 		if u.Transport == broker.TransportStdio && u.Container != nil && rec.ImageDigest == "" {
-			if starting {
-				rev = ""
-				continue
+			pendingImage = true
+			if o.Logger != nil {
+				o.Logger.Warn("image resolution pending", "upstream", rec.Name)
 			}
-			return cfg, "", fmt.Errorf("image resolution pending for upstream %q", rec.Name)
-		}
-		if !rec.Enabled {
 			continue
 		}
-		u.Source = "db"
+		u.Source = brokercp.SourceDB
 		u.SecretVersion = rec.SecretVersion
 		u.PinnedDigest = rec.ImageDigest
 		if rec.HasSecret && u.SecretRef == "" && u.Transport != broker.TransportStdio {
-			u.SecretRef = "store:" + rec.Name
+			u.SecretRef = broker.SecretPrefixStore + rec.Name
 		}
-		controlplane.ApplyDefaultTLS(&u, cfg.TLS)
 		out.Upstreams[rec.Name] = u
 
 		if len(rec.Rules) > 0 {
@@ -104,6 +101,9 @@ func (o *UpstreamsOverlay) Apply(ctx context.Context, cfg controlplane.Config, s
 				out.Rules = append(out.Rules, r)
 			}
 		}
+	}
+	if pendingImage {
+		rev += ":pending"
 	}
 	return out, rev, nil
 }
@@ -123,36 +123,68 @@ func ResolveImages(
 	if err != nil {
 		return err
 	}
+	var failures []error
 	for _, rec := range records {
-		if rec.ImageDigest != "" || (isStatic != nil && isStatic(rec.Name)) {
+		if !rec.Enabled || rec.ImageDigest != "" || (isStatic != nil && isStatic(rec.Name)) {
 			continue
 		}
 		u, err := UnmarshalDynamicUpstream(rec.Upstream)
 		if err != nil {
-			return err
+			failures = append(failures, fmt.Errorf("read upstream %q: %w", rec.Name, err))
+			continue
 		}
 		if u.Transport != broker.TransportStdio || u.Container == nil {
 			continue
 		}
 		meta, err := runner.ResolveImage(ctx, u.Container.Image)
 		if err != nil {
-			return fmt.Errorf("resolve image for upstream %q: %w", rec.Name, err)
+			failures = append(failures, fmt.Errorf("resolve image for upstream %q: %w", rec.Name, err))
+			continue
 		}
 		if meta.Digest == "" {
-			return fmt.Errorf("runner returned no image digest for upstream %q", rec.Name)
+			failures = append(failures, fmt.Errorf("runner returned no image digest for upstream %q", rec.Name))
+			continue
 		}
 		err = store.ResolveDigest(ctx, rec, meta.Digest)
 		switch {
 		case errors.Is(err, brokercp.ErrUpstreamConflict), errors.Is(err, brokercp.ErrUpstreamNotFound):
 			continue
 		case err != nil:
-			return err
+			failures = append(failures, err)
 		default:
 			if onResolved != nil {
 				onResolved()
 			}
 		}
 	}
+	return errors.Join(failures...)
+}
+
+// PrepareRunnerDiscovery starts missing workloads before an offline scan.
+func PrepareRunnerDiscovery(ctx context.Context, cfg controlplane.Config, names []string, rc brokercp.RunnerClient) error {
+	var status map[string]brokercp.UpstreamRuntimeState
+	for _, name := range names {
+		upstream := cfg.Upstreams[name]
+		if upstream.Transport != broker.TransportStdio || upstream.Container == nil {
+			continue
+		}
+		if status == nil {
+			var err error
+			status, err = rc.Status(ctx)
+			if err != nil {
+				return err
+			}
+		}
+		if _, running := status[name]; running {
+			continue
+		}
+		workloads, err := BuildRunnerWorkloads(ctx, cfg, nil, nil, broker.Principal{}, nil)
+		if err != nil {
+			return err
+		}
+		return rc.Reconcile(ctx, 0, workloads)
+	}
+
 	return nil
 }
 
@@ -176,7 +208,7 @@ func BuildRunnerWorkloads(
 			maps.Copy(env, p.Secrets)
 		}
 		maps.Copy(env, u.Container.Env)
-		if u.Source == "db" && store != nil {
+		if u.Source == brokercp.SourceDB && store != nil {
 			kv, err := store.ResolveSecretMap(ctx, name)
 			if err != nil {
 				return nil, fmt.Errorf("upstream %q secrets: %w", name, err)

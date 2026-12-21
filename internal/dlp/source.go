@@ -1,6 +1,7 @@
 package dlp
 
 import (
+	"errors"
 	"io"
 	"strconv"
 	"strings"
@@ -46,44 +47,15 @@ func locateFindings(text string, report *Report) {
 				visit(child, path+"["+strconv.Itoa(i)+"]")
 			}
 		case yaml.ScalarNode:
-			if node.Line <= 0 || node.Line > len(lines) || node.Column <= 0 {
-				return
-			}
-			at := lines[node.Line-1]
-			for col := 1; col < node.Column && at < len(text); col++ {
-				_, width := utf8.DecodeRuneInString(text[at:])
-				at += width
-			}
-			if at >= len(text) {
-				return
-			}
-			end := at
-			if text[at] == '"' || text[at] == '\'' {
-				quote := text[at]
-				at++
-				end = at
-				for end < len(text) && text[end] != quote {
-					if text[end] == '\\' && quote == '"' && end+1 < len(text) {
-						end++
-					}
-					end++
-				}
-			} else if strings.HasPrefix(text[at:], node.Value) {
-				end = at + len(node.Value)
-			}
-			if end > at {
-				if _, ok := spans[path]; ok {
-					ambiguous[path] = true
-				}
-				spans[path] = sourceSpan{at, end}
-			}
+			indexScalarSpan(node, path, text, lines, spans, ambiguous)
+		case yaml.AliasNode: // The alias does not contain a scalar span at this source location.
 		}
 	}
 	reader := yaml.NewDecoder(strings.NewReader(text))
 	for {
 		var doc yaml.Node
 		if err := reader.Decode(&doc); err != nil {
-			if err != io.EOF {
+			if !errors.Is(err, io.EOF) {
 				return
 			}
 			break
@@ -106,5 +78,39 @@ func locateFindings(text string, report *Report) {
 			}
 			path = path[:end]
 		}
+	}
+}
+
+func indexScalarSpan(node *yaml.Node, path, text string, lines []int, spans map[string]sourceSpan, ambiguous map[string]bool) {
+	if node.Line <= 0 || node.Line > len(lines) || node.Column <= 0 {
+		return
+	}
+	at := lines[node.Line-1]
+	for col := 1; col < node.Column && at < len(text); col++ {
+		_, width := utf8.DecodeRuneInString(text[at:])
+		at += width
+	}
+	if at >= len(text) {
+		return
+	}
+	end := at
+	if text[at] == '"' || text[at] == '\'' {
+		quote := text[at]
+		at++
+		end = at
+		for end < len(text) && text[end] != quote {
+			if text[end] == '\\' && quote == '"' && end+1 < len(text) {
+				end++
+			}
+			end++
+		}
+	} else if strings.HasPrefix(text[at:], node.Value) {
+		end = at + len(node.Value)
+	}
+	if end > at {
+		if _, ok := spans[path]; ok {
+			ambiguous[path] = true
+		}
+		spans[path] = sourceSpan{at, end}
 	}
 }

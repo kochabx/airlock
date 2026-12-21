@@ -58,35 +58,8 @@ func Compile(c Config, nodes ...NodeInspector) (*Engine, error) {
 	if e.defaultProfile == "" {
 		e.defaultProfile = "standard"
 	}
-	for name, p := range c.Profiles {
-		if !safeID.MatchString(name) || !(p.MinConfidence >= 0 && p.MinConfidence <= 1) {
-			return nil, fmt.Errorf("invalid DLP profile")
-		}
-		actions := maps.Clone(e.profiles[name].Actions)
-		if actions == nil {
-			actions = make(map[string]Action)
-		}
-		maps.Copy(actions, p.Actions)
-		p.Actions = actions
-		p.compilePaths()
-		for path := range p.PathActions {
-			if !strings.HasPrefix(path, "$") || len(path) > 256 {
-				return nil, fmt.Errorf("invalid DLP action path")
-			}
-		}
-		for _, action := range slices.Concat(slices.Collect(maps.Values(p.Actions)), slices.Collect(maps.Values(p.PathActions))) {
-			switch action.Kind {
-			case ActionRedact, ActionMask, ActionPseudonymize, ActionHash, ActionWithhold, ActionAudit:
-			default:
-				return nil, fmt.Errorf("invalid DLP action")
-			}
-			if action.KeepHead < 0 || action.KeepTail < 0 ||
-				action.MaskChar != 0 && !unicode.IsPrint(action.MaskChar) ||
-				action.Tag != "" && !safeID.MatchString(action.Tag) {
-				return nil, fmt.Errorf("invalid DLP action parameters")
-			}
-		}
-		e.profiles[name] = p
+	if err := e.compileProfiles(c.Profiles); err != nil {
+		return nil, err
 	}
 	if !e.HasProfile(e.defaultProfile) {
 		return nil, fmt.Errorf("unknown default DLP profile")
@@ -181,13 +154,54 @@ func Compile(c Config, nodes ...NodeInspector) (*Engine, error) {
 		if err := add(definition, SourceCustomRule, d.Allowlist); err != nil {
 			return nil, err
 		}
-		width, crossesLine := streamPattern(d.Pattern)
-		e.lookahead = max(e.lookahead, width)
-		e.holdDocument = e.holdDocument || crossesLine
+		e.configureStreamRule(d.ID, d.Pattern)
 	}
 	sortRuleStatuses(e.ruleStatuses)
 	e.prefilter = buildAutomaton(e.rules)
 	return e, nil
+}
+
+func (e *Engine) compileProfiles(profiles map[string]Profile) error {
+	for name, p := range profiles {
+		if !safeID.MatchString(name) || !(p.MinConfidence >= 0 && p.MinConfidence <= 1) {
+			return fmt.Errorf("invalid DLP profile")
+		}
+		actions := maps.Clone(e.profiles[name].Actions)
+		if actions == nil {
+			actions = make(map[string]Action)
+		}
+		maps.Copy(actions, p.Actions)
+		p.Actions = actions
+		p.compilePaths()
+		for path := range p.PathActions {
+			if !strings.HasPrefix(path, "$") || len(path) > 256 {
+				return fmt.Errorf("invalid DLP action path")
+			}
+		}
+		for _, action := range slices.Concat(slices.Collect(maps.Values(p.Actions)), slices.Collect(maps.Values(p.PathActions))) {
+			switch action.Kind {
+			case ActionRedact, ActionMask, ActionPseudonymize, ActionHash, ActionWithhold, ActionAudit:
+			default:
+				return fmt.Errorf("invalid DLP action")
+			}
+			if action.KeepHead < 0 || action.KeepTail < 0 ||
+				action.MaskChar != 0 && !unicode.IsPrint(action.MaskChar) ||
+				action.Tag != "" && !safeID.MatchString(action.Tag) {
+				return fmt.Errorf("invalid DLP action parameters")
+			}
+		}
+		e.profiles[name] = p
+	}
+	return nil
+}
+
+func (e *Engine) configureStreamRule(id, pattern string) {
+	if e.disabled[id] {
+		return
+	}
+	width, crossesLine := streamPattern(pattern)
+	e.lookahead = max(e.lookahead, width)
+	e.holdDocument = e.holdDocument || crossesLine
 }
 
 func (e *Engine) HasProfile(name string) bool {

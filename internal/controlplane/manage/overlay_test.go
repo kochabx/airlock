@@ -42,7 +42,7 @@ func TestOverlayPipelineApplyAndRevisions(t *testing.T) {
 		},
 	}
 
-	_, rev, err := pipe.Apply(t.Context(), controlplane.Config{}, false)
+	_, rev, err := pipe.Apply(t.Context(), controlplane.Config{Audit: controlplane.Audit{Stderr: true}, Stdio: controlplane.Stdio{Principal: "fixture", Agent: "test"}}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

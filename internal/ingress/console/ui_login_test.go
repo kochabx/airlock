@@ -18,27 +18,28 @@ import (
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/connector"
-	"github.com/kochabx/airlock/internal/storage/accounts"
-	"github.com/kochabx/airlock/internal/storage/planstore"
-	"github.com/kochabx/airlock/internal/storage/seal"
+
+	"github.com/kochabx/airlock/internal/storage/sqlstore"
+
+	"github.com/kochabx/airlock/internal/storage/memstore"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
-func newAccounts(t *testing.T) *accounts.Store {
+func newAccounts(t *testing.T) *sqlstore.AccountStore {
 	t.Helper()
 	db, err := sqldb.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "plans.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	sealer, err := seal.ParseEncryptionKey(strings.Repeat("ab", 32))
+	sealer, err := sqlstore.ParseEncryptionKey(strings.Repeat("ab", 32))
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := accounts.Open(t.Context(), db, sealer)
+	s, err := sqlstore.OpenAccounts(t.Context(), db, sealer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +137,7 @@ func newConsole(t *testing.T) *ssoFixture {
 	if _, err := f.store.IssueSetupToken(t.Context(), "setup-token", time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	tokens := accounts.TokenAuth{Store: f.store}
+	tokens := sqlstore.TokenAuth{Store: f.store}
 	f.auth = &UIAuth{
 		Accounts: f.store, Bootstrap: f.store, Security: f.store, SessionKey: key, Now: func() time.Time { return f.now }, NewTOTP: testNewTOTP,
 		TOTP: &approval.TOTP{Lookup: f.store.TOTPKey, Replay: &approval.MemoryReplay{}, Now: func() time.Time { return f.now }},
@@ -144,7 +145,7 @@ func newConsole(t *testing.T) *ssoFixture {
 	f.handler = HTTP{
 		Agent: tokens, Reviewer: tokens, AdminAuth: tokens, Requester: tokens,
 		Admin: fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans: approval.Desk{Store: planstore.NewMemory(), TOTP: approval.InsecureAcceptAnyTOTP()}, Audit: &audit.JSONL{Writer: io.Discard},
+		Plans: approval.Desk{Store: memstore.NewPlanStore(), TOTP: approval.InsecureAcceptAnyTOTP()}, Audit: &audit.JSONL{Writer: io.Discard},
 		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: true, UIAuth: f.auth, Directory: f.store, APITokens: f.store, Security: f.store, TOTP: f.auth.TOTP,
 		UserOptions: func(context.Context) (UserOptions, error) {
 			return UserOptions{SystemRoles: iam.SystemRoles, Roles: []string{"sre"}}, nil
@@ -198,7 +199,7 @@ func TestPasswordSignIn(t *testing.T) {
 	w := f.send("POST", "/admin/users", `{"username":"alice","roles":["sre"]}`, admin)
 	created := decodeJSON[struct {
 		Password string        `json:"password"`
-		User     accounts.User `json:"user"`
+		User     sqlstore.User `json:"user"`
 	}](t, w)
 	if w.Code != http.StatusCreated || len(created.Password) < 10 || !created.User.MustChangePassword {
 		t.Fatalf("create user: %d %s", w.Code, w.Body)
@@ -227,7 +228,7 @@ func TestPasswordSignIn(t *testing.T) {
 		t.Fatalf("account: %d %s", w.Code, w.Body)
 	}
 	for _, path := range []string{"/approvals", "/admin/users", "/admin/status"} {
-		if w := f.do("GET", path, session); w.Code != http.StatusUnauthorized {
+		if w := f.do("GET", path, session); w.Code != http.StatusForbidden {
 			t.Errorf("%s without its role: %d", path, w.Code)
 		}
 	}
@@ -403,9 +404,9 @@ func TestAPITokensActAsTheirOwner(t *testing.T) {
 	w = f.send("POST", "/account/tokens", `{"name":"ci-agent","ttlDays":30}`, session)
 	issued := decodeJSON[struct {
 		Secret string         `json:"secret"`
-		Token  accounts.Token `json:"token"`
+		Token  sqlstore.Token `json:"token"`
 	}](t, w)
-	if w.Code != http.StatusCreated || !strings.HasPrefix(issued.Secret, accounts.TokenPrefix) {
+	if w.Code != http.StatusCreated || !strings.HasPrefix(issued.Secret, sqlstore.TokenPrefix) {
 		t.Fatalf("issue: %d %s", w.Code, w.Body)
 	}
 	if list := f.do("GET", "/account/tokens", session); strings.Contains(list.Body.String(), issued.Secret) || !strings.Contains(list.Body.String(), "ci-agent") {
@@ -415,12 +416,12 @@ func TestAPITokensActAsTheirOwner(t *testing.T) {
 	if w := f.do("GET", "/account", nil, "Authorization", bearer); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"carol"`) {
 		t.Fatalf("token as its owner: %d %s", w.Code, w.Body)
 	}
-	p, err := accounts.TokenAuth{Store: f.store}.Authenticate(t.Context(), issued.Secret, nil)
+	p, err := sqlstore.TokenAuth{Store: f.store}.Authenticate(t.Context(), issued.Secret, nil)
 	if err != nil || p.Subject != "carol" || p.Agent != "ci-agent" || p.AllowedScopes["namespace"][0] != "orders" {
 		t.Fatalf("principal: %+v %v", p, err)
 	}
 	for _, path := range []string{"/admin/users", "/admin/tokens"} {
-		if w := f.do("GET", path, session); w.Code != http.StatusUnauthorized {
+		if w := f.do("GET", path, session); w.Code != http.StatusForbidden {
 			t.Errorf("non-admin %s: %d", path, w.Code)
 		}
 	}
@@ -437,7 +438,7 @@ func TestAPITokensActAsTheirOwner(t *testing.T) {
 	if w := f.do("POST", "/mcp", session); w.Code != http.StatusUnauthorized {
 		t.Fatalf("/mcp with a console cookie: %d", w.Code)
 	}
-	var _ broker.AuthN = accounts.TokenAuth{}
+	var _ broker.AuthN = sqlstore.TokenAuth{}
 }
 
 func TestServiceAccountCredentialBoundary(t *testing.T) {
@@ -459,10 +460,10 @@ func TestServiceAccountCredentialBoundary(t *testing.T) {
 	}
 	issued := decodeJSON[struct {
 		Secret string         `json:"secret"`
-		Token  accounts.Token `json:"token"`
+		Token  sqlstore.Token `json:"token"`
 	}](t, w)
 	bearer := "Bearer " + issued.Secret
-	p, err := (accounts.TokenAuth{Store: f.store}).Authenticate(t.Context(), issued.Secret, nil)
+	p, err := (sqlstore.TokenAuth{Store: f.store}).Authenticate(t.Context(), issued.Secret, nil)
 	if err != nil || p.Subject != "multica" || p.AccountKind != broker.AccountKindService {
 		t.Fatalf("service principal: %+v %v", p, err)
 	}
@@ -471,7 +472,7 @@ func TestServiceAccountCredentialBoundary(t *testing.T) {
 		t.Fatalf("service token cannot list MCP tools: %v", err)
 	}
 	for _, path := range []string{"/account", "/admin/users", "/approvals"} {
-		if w := f.do("GET", path, nil, "Authorization", bearer); w.Code != http.StatusUnauthorized {
+		if w := f.do("GET", path, nil, "Authorization", bearer); w.Code != http.StatusForbidden {
 			t.Errorf("service credential accessed %s: %d", path, w.Code)
 		}
 	}
@@ -481,7 +482,7 @@ func TestServiceAccountCredentialBoundary(t *testing.T) {
 	if _, err := session.ListTools(t.Context(), nil); err == nil {
 		t.Fatal("revoked token retained its existing MCP session")
 	}
-	if _, err := (accounts.TokenAuth{Store: f.store}).Authenticate(t.Context(), issued.Secret, nil); err == nil {
+	if _, err := (sqlstore.TokenAuth{Store: f.store}).Authenticate(t.Context(), issued.Secret, nil); err == nil {
 		t.Fatal("revoked service token authenticated")
 	}
 }
@@ -502,5 +503,21 @@ func TestLoginLimiterShared(t *testing.T) {
 	}
 	if a.allow(t.Context(), shared, "user:root") || b.allow(t.Context(), shared, "user:root") {
 		t.Fatal("replicas granted more than the shared budget")
+	}
+}
+
+func TestSharedLoginLimiterStopsAtIP(t *testing.T) {
+	shared := &connector.MemoryCounter{}
+	var limiter loginLimiter
+	for range loginBurst {
+		if !limiter.allow(t.Context(), shared, "ip:192.0.2.1") {
+			t.Fatal("IP budget exhausted early")
+		}
+	}
+	if limiter.allow(t.Context(), shared, "ip:192.0.2.1", "user:root") {
+		t.Fatal("IP budget exceeded")
+	}
+	if n, err := shared.Get(t.Context(), "login:user:root"); err != nil || n != 0 {
+		t.Fatalf("user counter = %d, %v", n, err)
 	}
 }

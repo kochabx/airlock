@@ -2,8 +2,9 @@ package app
 
 import (
 	"context"
-	"github.com/kochabx/airlock/internal/storage/reviews"
+
 	"github.com/kochabx/airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/storage/sqlstore"
 	"io"
 	"log/slog"
 	"net/http"
@@ -40,7 +41,7 @@ func discoverTime(t *testing.T, n int) (time.Duration, int) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	store, err := reviews.Open(t.Context(), db)
+	store, err := sqlstore.OpenReviews(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}

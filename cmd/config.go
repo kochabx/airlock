@@ -4,11 +4,13 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"slices"
 
 	"github.com/kochabx/airlock/internal/app"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/spf13/cobra"
 )
@@ -110,7 +112,7 @@ func configCheckCommand(cfgPath *string) *cobra.Command {
 				}
 				changes = controlplane.Diff(base, cfg)
 			case gateway != "":
-				client := apiClient{base: gateway, caFile: ca, tokenEnv: "AIRLOCK_ADMIN_TOKEN", role: "admin"}
+				client := apiClient{base: gateway, caFile: ca, tokenEnv: envAdminToken, role: iam.RoleAdmin}
 				raw, err := client.call(c, http.MethodGet, "/admin/config/effective", nil)
 				if err != nil {
 					return err
@@ -126,14 +128,7 @@ func configCheckCommand(cfgPath *string) *cobra.Command {
 				}
 				slices.Sort(unverified)
 			}
-			type reportedChange struct {
-				controlplane.FieldMeta
-				Old           *any   `json:"old,omitzero"`
-				New           *any   `json:"new,omitzero"`
-				Changed       bool   `json:"changed,omitempty"`
-				Direction     string `json:"direction,omitempty"`
-				CurrentSource string `json:"currentSource,omitempty"`
-			}
+
 			report := struct {
 				Valid             bool             `json:"valid"`
 				Changes           []reportedChange `json:"changes"`
@@ -143,7 +138,8 @@ func configCheckCommand(cfgPath *string) *cobra.Command {
 			reloadErr := controlplane.CheckChanges(changes, nil)
 			report.RestartRequired = reloadErr != nil
 			for _, change := range changes {
-				entry := reportedChange{FieldMeta: change.FieldMeta, Direction: change.Direction(), CurrentSource: effectiveSources[change.Path]}
+				entry := reportedChange{FieldMeta: change.FieldMeta, Direction: change.Direction(),
+					CurrentSource: effectiveSources[change.Path]}
 				if change.Secret {
 					entry.Changed = true
 				} else {
@@ -161,44 +157,8 @@ func configCheckCommand(cfgPath *string) *cobra.Command {
 				if _, err := fmt.Fprintln(w, string(raw)); err != nil {
 					return err
 				}
-			} else {
-				if len(changes) == 0 {
-					if _, err := fmt.Fprintln(w, "Configuration valid. No changes detected."); err != nil {
-						return err
-					}
-				}
-				for _, change := range report.Changes {
-					source := "file only"
-					if change.DB {
-						source = "file or DB"
-					}
-					if change.CurrentSource != "" {
-						source += ", current " + change.CurrentSource
-					}
-					if change.Security {
-						source += ", security " + change.Direction
-					}
-					values := "changed"
-					if !change.Changed {
-						old, err := json.Marshal(change.Old, json.Deterministic(true))
-						if err != nil {
-							return err
-						}
-						next, err := json.Marshal(change.New, json.Deterministic(true))
-						if err != nil {
-							return err
-						}
-						values = string(old) + " → " + string(next)
-					}
-					if _, err := fmt.Fprintf(w, "%s (%s, %s) %s\n", change.Path, change.Reload, source, values); err != nil {
-						return err
-					}
-				}
-				for _, path := range unverified {
-					if _, err := fmt.Fprintln(w, path, "(credential reference redacted by gateway)"); err != nil {
-						return err
-					}
-				}
+			} else if err := writeConfigChanges(w, report.Changes, unverified); err != nil {
+				return err
 			}
 			return reloadErr
 		},
@@ -209,6 +169,60 @@ func configCheckCommand(cfgPath *string) *cobra.Command {
 	command.Flags().StringVarP(&output, "output", "o", "text", "Output format (text or json)")
 	command.MarkFlagsMutuallyExclusive("against", "against-gateway")
 	return command
+}
+
+type reportedChange struct {
+	controlplane.FieldMeta
+	Old           *any   `json:"old,omitzero"`
+	New           *any   `json:"new,omitzero"`
+	Changed       bool   `json:"changed,omitempty"`
+	Direction     string `json:"direction,omitempty"`
+	CurrentSource string `json:"currentSource,omitempty"`
+}
+
+func writeConfigChanges(w io.Writer, changes []reportedChange, unverified []string) error {
+	if len(changes) == 0 {
+		if _, err := fmt.Fprintln(w, "Configuration valid. No changes detected."); err != nil {
+			return err
+		}
+	}
+	for _, change := range changes {
+		source := "file only"
+		if change.DB {
+			source = "file or DB"
+		}
+		if change.CurrentSource != "" {
+			source += ", current " + change.CurrentSource
+		}
+		if change.Security {
+			source += ", security " + change.Direction
+		}
+		values := "changed"
+		if !change.Changed {
+			old, err := json.Marshal(change.Old, json.Deterministic(true))
+			if err != nil {
+				return err
+			}
+			next, err := json.Marshal(change.New, json.Deterministic(true))
+			if err != nil {
+				return err
+			}
+			values = string(old) + " → " + string(next)
+		}
+		mode := "restart"
+		if change.Hot {
+			mode = "hot"
+		}
+		if _, err := fmt.Fprintf(w, "%s (%s, %s) %s\n", change.Path, mode, source, values); err != nil {
+			return err
+		}
+	}
+	for _, path := range unverified {
+		if _, err := fmt.Fprintln(w, path, "(credential reference redacted by gateway)"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ExitCode maps a valid configuration that requires a rolling restart to 2.

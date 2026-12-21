@@ -145,6 +145,7 @@ sensitive_host_dirs := {
 }
 
 dangerous_capabilities := {
+	"*",
 	"ALL", "SYS_ADMIN", "SYS_PTRACE", "SYS_MODULE", "SYS_RAWIO", "SYS_BOOT",
 	"NET_ADMIN", "DAC_READ_SEARCH", "BPF", "PERFMON", "MAC_ADMIN",
 }

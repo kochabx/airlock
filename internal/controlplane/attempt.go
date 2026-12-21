@@ -1,24 +1,65 @@
 package controlplane
 
-import "context"
+import (
+	"context"
+
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
+)
 
 type syncSourceKey struct{}
 type attemptKey struct{}
 
+type SyncSourceSet uint8
+
+const (
+	SyncFile SyncSourceSet = 1 << iota
+	SyncSignal
+	SyncPolicyBundle
+	SyncAdmin
+	SyncDB
+)
+
+func SourceSet(source string) SyncSourceSet {
+	switch source {
+	case brokercp.SourceFile:
+		return SyncFile
+	case brokercp.SyncSourceSignal:
+		return SyncSignal
+	case brokercp.SyncSourcePolicyBundle:
+		return SyncPolicyBundle
+	case "", brokercp.SyncSourceAdmin:
+		return SyncAdmin
+	default:
+		return SyncDB
+	}
+}
+
 func WithSyncSource(ctx context.Context, source string) context.Context {
-	return context.WithValue(ctx, syncSourceKey{}, source)
+	return WithSyncSources(ctx, SourceSet(source))
+}
+
+func WithSyncSources(ctx context.Context, sources SyncSourceSet) context.Context {
+	return context.WithValue(ctx, syncSourceKey{}, sources)
+}
+
+func SyncSources(ctx context.Context) SyncSourceSet {
+	if sources, ok := ctx.Value(syncSourceKey{}).(SyncSourceSet); ok {
+		return sources
+	}
+	return SyncAdmin
 }
 
 func SyncSource(ctx context.Context) string {
-	source, _ := ctx.Value(syncSourceKey{}).(string)
-	switch source {
-	case "file", "signal", "policy-bundle", "admin":
-		return source
-	case "":
-		return "admin"
-	default:
-		return "db"
+	sources := SyncSources(ctx)
+	for _, source := range []string{
+		brokercp.SourceFile, brokercp.SyncSourceSignal, brokercp.SyncSourcePolicyBundle,
+		brokercp.SyncSourceAdmin, brokercp.SourceDB,
+	} {
+		if sources&SourceSet(source) != 0 {
+			return source
+		}
 	}
+	return brokercp.SourceDB
 }
 
 type AttemptDetails struct {
@@ -52,6 +93,5 @@ func WithBundleRefresh(ctx context.Context) context.Context {
 type bundleRefreshKey struct{}
 
 func ShouldRefreshBundle(ctx context.Context) bool {
-	source := SyncSource(ctx)
-	return ctx.Value(bundleRefreshKey{}) == true || source == "signal" || source == "policy-bundle"
+	return ctx.Value(bundleRefreshKey{}) == true || SyncSources(ctx)&(SyncSignal|SyncPolicyBundle) != 0
 }

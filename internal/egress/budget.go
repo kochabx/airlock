@@ -17,9 +17,12 @@ var keyLine = regexp.MustCompile(`(?i)\b(error|fatal|panic|exception|traceback|c
 func budget(data string, maxBytes, maxLines int) (string, bool) {
 	truncated := false
 	lines := strings.Split(data, "\n")
+	if maxLines <= 0 {
+		return "", data != ""
+	}
 	if len(lines) > maxLines {
-		head := max(1, maxLines/4)
-		tail := max(1, maxLines/2)
+		head := maxLines / 4
+		tail := min(maxLines-head-1, max(1, maxLines/2))
 		quota := max(0, maxLines-head-tail-1)
 		middle := lines[head : len(lines)-tail]
 		var kept []string
@@ -41,10 +44,19 @@ func budget(data string, maxBytes, maxLines int) (string, bool) {
 		truncated = true
 	}
 	if len(data) > maxBytes {
-		marker := "\n... [truncated] ...\n"
+		marker := "... [truncated] ..."
+		if maxLines >= 3 {
+			marker = "\n" + marker + "\n"
+		}
+		if maxBytes <= len(marker) {
+			return cutRunes(data, max(0, maxBytes), false), true
+		}
 		keep := max(0, maxBytes-len(marker))
 		head := cutRunes(data, keep/3, false)
 		tail := cutRunes(data, keep-len(head), true)
+		if strings.Count(head, "\n")+strings.Count(tail, "\n")+strings.Count(marker, "\n") >= maxLines {
+			return cutRunes(data, maxBytes, false), true
+		}
 		data = head + marker + tail
 		truncated = true
 	}

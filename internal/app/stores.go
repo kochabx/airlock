@@ -12,12 +12,12 @@ import (
 	"fmt"
 	"github.com/kochabx/airlock/internal/broker/plans"
 	"github.com/kochabx/airlock/internal/policy"
-	"github.com/kochabx/airlock/internal/storage/auditstore"
-	"github.com/kochabx/airlock/internal/storage/planstore"
+
+	"github.com/kochabx/airlock/internal/storage/sqlstore"
+
+	"github.com/kochabx/airlock/internal/storage/memstore"
 	"github.com/kochabx/airlock/internal/storage/redisstore"
-	"github.com/kochabx/airlock/internal/storage/reviews"
-	"github.com/kochabx/airlock/internal/storage/seal"
-	"github.com/kochabx/airlock/internal/storage/session"
+
 	"io"
 	"slices"
 	"sync"
@@ -30,18 +30,14 @@ import (
 	"github.com/kochabx/airlock/internal/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/egress"
-	"github.com/kochabx/airlock/internal/storage/accounts"
-	"github.com/kochabx/airlock/internal/storage/exportstore"
-	"github.com/kochabx/airlock/internal/storage/governance"
-	"github.com/kochabx/airlock/internal/storage/roles"
+
 	"github.com/kochabx/airlock/internal/storage/sqldb"
-	"github.com/kochabx/airlock/internal/storage/upstreams"
 )
 
 // StoreOptions are the parts of the gateway configuration the stores need.
 type StoreOptions struct {
 	// Sealer derives domain-separated encryption keys (nil: plaintext).
-	Sealer *seal.Sealer
+	Sealer *sqlstore.Sealer
 	// Timeout bounds connecting to Redis (default 15 * time.Second).
 	Timeout time.Duration
 	// DB replaces the configured database (tests that run replicas without
@@ -99,86 +95,26 @@ func (b *Stores) open(ctx context.Context, cfg controlplane.Storage, opts StoreO
 		}
 		b.closers = append(b.closers, b.DB)
 	}
-	rev, err := reviews.Open(ctx, b.DB)
+	rev, err := sqlstore.OpenReviews(ctx, b.DB)
 	if err != nil {
 		return fmt.Errorf("tool review store: %w", err)
 	}
 	b.Reviews = rev
-	aud, err := auditstore.Open(ctx, b.DB)
+	aud, err := sqlstore.OpenAudit(ctx, b.DB)
 	if err != nil {
 		return fmt.Errorf("audit store: %w", err)
 	}
 	b.Audit = aud
-	rol, err := roles.Open(ctx, b.DB)
+	rol, err := sqlstore.OpenRoles(ctx, b.DB)
 	if err != nil {
 		return fmt.Errorf("role store: %w", err)
 	}
 	b.Roles = rol
 	if !cfg.Durable() {
-		b.Plans = planstore.NewMemory()
+		b.Plans = memstore.NewPlanStore()
 	} else {
-		var (
-			plansSealer    *seal.Sealer
-			totpSealer     broker.Sealer
-			upstreamSealer *seal.Sealer
-			exportsSealer  *seal.Sealer
-		)
-		if opts.Sealer != nil {
-			if plansSealer, err = opts.Sealer.Derive("airlock:plans:v1"); err != nil {
-				return err
-			}
-			if totpSealer, err = opts.Sealer.Derive("airlock:totp:v1"); err != nil {
-				return err
-			}
-			if upstreamSealer, err = opts.Sealer.Derive("airlock:upstream-secrets:v1"); err != nil {
-				return err
-			}
-			if exportsSealer, err = opts.Sealer.Derive("airlock:exports:v1"); err != nil {
-				return err
-			}
-			ns, err := opts.Sealer.Derive("airlock:governance-notify:v1")
-			if err != nil {
-				return err
-			}
-			if ns != nil {
-				b.NotifySealer = ns
-			}
-		}
-		sqlPlans, err := planstore.OpenSQL(ctx, b.DB)
-		if err != nil {
+		if err := b.openDurable(ctx, opts); err != nil {
 			return err
-		}
-		if err := sqlPlans.Encrypt(plansSealer, opts.Sealer != nil); err != nil {
-			return err
-		}
-		b.Plans = sqlPlans
-		acc, err := accounts.Open(ctx, b.DB, totpSealer)
-		if err != nil {
-			return err
-		}
-		if acc != nil {
-			b.Accounts = acc
-		}
-		ups, err := upstreams.Open(ctx, b.DB, upstreamSealer)
-		if err != nil {
-			return err
-		}
-		if ups != nil {
-			b.Upstreams = ups
-		}
-		gov, err := governance.Open(ctx, b.DB)
-		if err != nil {
-			return err
-		}
-		if gov != nil {
-			b.Governance = gov
-		}
-		exp, err := exportstore.Open(ctx, b.DB, exportsSealer)
-		if err != nil {
-			return err
-		}
-		if exp != nil {
-			b.Exports = exp
 		}
 	}
 	if cfg.IsPostgres() {
@@ -193,7 +129,7 @@ func (b *Stores) open(ctx context.Context, cfg controlplane.Storage, opts StoreO
 		b.SyncStatus = b.redis.SyncStatus()
 		b.Replay = b.redis.Replay()
 		b.LoopTraces = b.redis.LoopTraces()
-		b.Sessions = session.Redis{Client: b.redis.Client(), Prefix: redisstore.Prefix}
+		b.Sessions = redisstore.Sessions{Client: b.redis.Client(), Prefix: redisstore.Prefix}
 		b.History = b.redis.History()
 		return nil
 	}
@@ -203,13 +139,81 @@ func (b *Stores) open(ctx context.Context, cfg controlplane.Storage, opts StoreO
 	b.Drift = &connector.MemoryDrift{}
 	b.Replay = &approval.MemoryReplay{}
 	b.LoopTraces = &connector.MemoryLoopTraces{}
-	b.Sessions = &session.Memory{}
+	b.Sessions = &memstore.Sessions{}
 	b.History = &policy.MemoryHistory{}
 	return nil
 }
 
 // OpenDB opens only the durable database (the CLI's recovery and review
 // commands). Memory mode gets a private in-memory SQLite database.
+func (b *Stores) openDurable(ctx context.Context, opts StoreOptions) error {
+	var err error
+	var (
+		plansSealer    *sqlstore.Sealer
+		totpSealer     broker.Sealer
+		upstreamSealer *sqlstore.Sealer
+		exportsSealer  *sqlstore.Sealer
+	)
+	if opts.Sealer != nil {
+		if plansSealer, err = opts.Sealer.Derive("airlock:plans:v1"); err != nil {
+			return err
+		}
+		if totpSealer, err = opts.Sealer.Derive("airlock:totp:v1"); err != nil {
+			return err
+		}
+		if upstreamSealer, err = opts.Sealer.Derive("airlock:upstream-secrets:v1"); err != nil {
+			return err
+		}
+		if exportsSealer, err = opts.Sealer.Derive("airlock:exports:v1"); err != nil {
+			return err
+		}
+		ns, err := opts.Sealer.Derive("airlock:governance-notify:v1")
+		if err != nil {
+			return err
+		}
+		if ns != nil {
+			b.NotifySealer = ns
+		}
+	}
+	sqlPlans, err := sqlstore.OpenPlans(ctx, b.DB)
+	if err != nil {
+		return err
+	}
+	if err := sqlPlans.Encrypt(plansSealer, opts.Sealer != nil); err != nil {
+		return err
+	}
+	b.Plans = sqlPlans
+	acc, err := sqlstore.OpenAccounts(ctx, b.DB, totpSealer)
+	if err != nil {
+		return err
+	}
+	if acc != nil {
+		b.Accounts = acc
+	}
+	ups, err := sqlstore.OpenUpstreams(ctx, b.DB, upstreamSealer)
+	if err != nil {
+		return err
+	}
+	if ups != nil {
+		b.Upstreams = ups
+	}
+	gov, err := sqlstore.OpenGovernance(ctx, b.DB)
+	if err != nil {
+		return err
+	}
+	if gov != nil {
+		b.Governance = gov
+	}
+	exp, err := sqlstore.OpenExports(ctx, b.DB, exportsSealer)
+	if err != nil {
+		return err
+	}
+	if exp != nil {
+		b.Exports = exp
+	}
+	return nil
+}
+
 func OpenDB(ctx context.Context, cfg controlplane.Storage) (*sqldb.DB, error) {
 	return openDB(ctx, cfg, false)
 }

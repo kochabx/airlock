@@ -4,7 +4,6 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"net/http"
-	"os"
 	"text/tabwriter"
 	"time"
 
@@ -17,18 +16,13 @@ import (
 // statusCommand shows a running gateway's downstream health, circuit
 // breakers, drift pauses and configuration versions (admin API).
 func statusCommand() *cobra.Command {
-	var base, tokenEnv, caFile string
+	client := apiClient{role: iam.RoleAdmin}
 	var asJSON bool
 	var tail int
 	c := &cobra.Command{
 		Use: "status", Short: "Show downstream health, circuit breakers, drift pauses and lock version of a running gateway", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			raw, err := apiClient{
-				base:     base,
-				tokenEnv: tokenEnv,
-				caFile:   caFile,
-				role:     iam.RoleAdmin,
-			}.call(
+			raw, err := client.call(
 				cmd,
 				http.MethodGet,
 				"/admin/status",
@@ -54,7 +48,8 @@ func statusCommand() *cobra.Command {
 				status.PolicyVersion,
 			)
 			if r := status.ToolReviews; r != nil {
-				fmt.Fprintf(out, "tools   %d approved, %d pending review\n", r[string(controlplane.ReviewApproved)], r[string(controlplane.ReviewPending)])
+				fmt.Fprintf(out, "tools   %d approved, %d pending review\n", r[string(controlplane.ReviewApproved)],
+					r[string(controlplane.ReviewPending)])
 			}
 			fmt.Fprintln(out)
 			w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
@@ -93,10 +88,7 @@ func statusCommand() *cobra.Command {
 			return nil
 		},
 	}
-	c.Flags().
-		StringVar(&base, "url", os.Getenv("AIRLOCK_URL"), "Gateway management base URL: the adminListen address when set (or AIRLOCK_URL)")
-	c.Flags().StringVar(&tokenEnv, "token-env", "AIRLOCK_ADMIN_TOKEN", "Environment variable holding the admin token")
-	c.Flags().StringVar(&caFile, "ca-file", "", "CA bundle for the gateway's TLS certificate")
+	client.bindFlags(c.Flags(), envAdminToken)
 	c.Flags().BoolVar(&asJSON, "json", false, "Print the raw JSON response")
 	c.Flags().IntVar(&tail, "stderr-lines", 10, "Scrubbed stderr lines to show per stdio upstream (0 hides them)")
 	return c

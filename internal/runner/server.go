@@ -122,7 +122,7 @@ func Serve(ctx context.Context, cfg ServerConfig, driver Driver) error {
 	case runErr = <-errCh:
 	}
 
-	shutCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutCtx)
 	_ = driver.Close()
@@ -131,8 +131,8 @@ func Serve(ctx context.Context, cfg ServerConfig, driver Driver) error {
 
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.token != "" && !bearerMatch(r.Header.Get("Authorization"), s.token) {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		if s.token != "" && !bearerMatch(r.Header.Get(protocol.HeaderAuthorization), s.token) {
+			http.Error(w, protocol.CodeUnauthorized, http.StatusUnauthorized)
 			return
 		}
 		next(w, r)
@@ -153,7 +153,8 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) resolveImage(w http.ResponseWriter, r *http.Request) {
 	var req resolveImageRequest
-	if err := json.UnmarshalRead(http.MaxBytesReader(w, r.Body, 1<<20), &req, json.RejectUnknownMembers(true)); err != nil || strings.TrimSpace(req.Image) == "" {
+	if err := json.UnmarshalRead(http.MaxBytesReader(w, r.Body, 1<<20), &req,
+		json.RejectUnknownMembers(true)); err != nil || strings.TrimSpace(req.Image) == "" {
 		http.Error(w, "image is required", http.StatusBadRequest)
 		return
 	}
@@ -179,7 +180,11 @@ func (s *Server) reconcile(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.driver.Reconcile(r.Context(), req.Workloads); err != nil {
 		s.logger.Warn("runner reconcile failed", "revision", req.Revision, "error", err)
-		http.Error(w, "reconcile failed", http.StatusBadRequest)
+		status := http.StatusServiceUnavailable
+		if errors.Is(err, errInvalidWorkloads) {
+			status = http.StatusBadRequest
+		}
+		http.Error(w, "reconcile failed", status)
 		return
 	}
 	if req.Revision > s.lastRev {
@@ -208,6 +213,7 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) mcpProxy(w http.ResponseWriter, r *http.Request) {
+	r.Header.Del(protocol.HeaderAuthorization)
 	name := r.PathValue("name")
 	h, err := s.driver.Handler(r.Context(), name)
 	if err != nil {

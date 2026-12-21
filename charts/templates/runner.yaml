@@ -38,7 +38,6 @@ spec:
             {{- if .Values.runner.runtimeClassName }}
             - "--runtime-class={{ .Values.runner.runtimeClassName }}"
             {{- end }}
-            - "--allow-host-network={{ .Values.runner.allowHostNetwork }}"
             {{- if gt (int .Values.runner.replicaCount) 1 }}
             - "--leader-election"
             {{- end }}

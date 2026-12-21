@@ -244,7 +244,9 @@ func (s *MCP) Descriptors(ctx context.Context) ([]broker.Descriptor, error) {
 	var out []broker.Descriptor
 	for tool, err := range session.Tools(ctx, nil) {
 		if err != nil {
-			s.invalidate(session, err)
+			if s.broken(err) {
+				s.invalidate(session, err)
+			}
 			return nil, err
 		}
 		d, err := Describe(tool)

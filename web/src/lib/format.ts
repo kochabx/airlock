@@ -313,3 +313,15 @@ export async function copyText(text: string): Promise<void> {
 	area.remove();
 	if (!ok) throw new Error("浏览器不允许复制，请手动选择文本");
 }
+
+export function formatScopes(
+	scopes?: Record<string, string[]>,
+	upstreams?: string[],
+): string[] {
+	return [
+		...Object.entries(scopes ?? {}).flatMap(([kind, values]) =>
+			values.map((value) => `${kind}:${value}`),
+		),
+		...(upstreams ?? []),
+	];
+}

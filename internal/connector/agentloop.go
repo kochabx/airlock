@@ -3,7 +3,6 @@ package connector
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json/v2"
 	"fmt"
 	"sync"
 	"time"
@@ -67,7 +66,7 @@ func (g *MemoryLoopTraces) Update(_ context.Context, key, signature, operation, 
 		}
 	}
 	if operation == "record" {
-		if outcome == "success" {
+		if outcome == broker.OutcomeSuccess {
 			trace.Calls = nil
 		} else {
 			trace.Calls = append(trace.Calls, signature)
@@ -102,17 +101,8 @@ func (g *AgentLoop) Middleware() broker.Middleware {
 				session = p.Subject + "/" + p.Agent
 			}
 			key := fmt.Sprintf("agentloop:%x", sha256.Sum256([]byte(p.Subject+"\x00"+session)))
-			args := call.Args
-			raw := []byte(nil)
-			if args == nil {
-				if err := json.Unmarshal(call.RawArgs, &args); err != nil {
-					raw = call.RawArgs
-				}
-			}
-			if raw == nil {
-				raw, _ = json.Marshal(args, json.Deterministic(true))
-			}
-			signature := fmt.Sprintf("%s:%x", call.Name, sha256.Sum256(raw))
+			digest, _ := digestArguments(call)
+			signature := fmt.Sprintf("%s:%x", call.Name, digest)
 			blocked, err := g.update(ctx, key, signature, "check", "")
 			if err != nil {
 				return nil, broker.Deny(broker.OutcomeLoopBlocked, "loop_guard_unavailable", "loop history unavailable")
@@ -131,7 +121,7 @@ func (g *AgentLoop) Middleware() broker.Middleware {
 			}
 			outcome := "failure"
 			if err == nil {
-				outcome = "success"
+				outcome = broker.OutcomeSuccess
 			}
 			recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 			defer cancel()

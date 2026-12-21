@@ -301,8 +301,9 @@ func bindingFingerprint(b Binding) (string, error) {
 		"canonical": b.Meta.Canonical, "secret": b.Meta.SecretRef, "roles": b.Meta.Roles,
 		"dryRunTool": b.Meta.DryRunTool, "dryRunArgs": b.Meta.DryRunArgs, "statusTool": b.Meta.StatusTool,
 		"paramLocks": b.Meta.ParamLocks,
-		"access": b.Meta.Access, "impact": b.Meta.Impact, "approval": b.Meta.Approval, "scope": b.Meta.Scope, "scopeArg": b.Meta.ScopeArg,
-		"limits": b.Limits,
+		"access":     b.Meta.Access, "impact": b.Meta.Impact, "approval": b.Meta.Approval, "scope": b.Meta.Scope,
+		"scopeArg": b.Meta.ScopeArg,
+		"limits":   b.Limits,
 	}
 	if len(b.allow) > 0 {
 		patterns := make([]string, len(b.allow))

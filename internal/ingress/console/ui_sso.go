@@ -1,6 +1,7 @@
 package console
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -13,7 +14,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
@@ -23,7 +23,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/kochabx/airlock/internal/broker/netguard"
-	"golang.org/x/sync/singleflight"
 )
 
 // Backend-for-frontend SSO for the --ui console. The browser never sees a
@@ -40,11 +39,7 @@ type SSO struct {
 	RedirectURL  string
 	Scopes       []string
 
-	mu       sync.Mutex // guards metadata, fetched and failed
-	metadata *providerMetadata
-	fetched  time.Time
-	failed   time.Time
-	discover singleflight.Group
+	metadata httpserver.IdPCache[*providerMetadata]
 }
 
 type providerMetadata struct {
@@ -62,43 +57,11 @@ type uiTransaction struct {
 
 func (a *UIAuth) provider(ctx context.Context) (*providerMetadata, error) {
 	sso := a.SSO
-	sso.mu.Lock()
-	metadata, fetched, failed := sso.metadata, sso.fetched, sso.failed
-	sso.mu.Unlock()
-	if metadata != nil && time.Since(fetched) < time.Hour {
-		return metadata, nil
-	}
-	if time.Since(failed) < httpserver.IdPRetryBackoff {
-		if metadata != nil {
-			return metadata, nil
-		}
-		return nil, errors.New("httpserver.OIDC discovery unavailable")
-	}
-	ch := sso.discover.DoChan("discover", func() (any, error) {
-		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), httpserver.IdPFetchTimeout)
-		defer cancel()
-		m, err := discoverProvider(fetchCtx, sso.OIDC)
-		sso.mu.Lock()
-		defer sso.mu.Unlock()
-		if err != nil {
-			sso.failed = time.Now()
-			return nil, err
-		}
-		sso.metadata, sso.fetched = m, time.Now()
-		return m, nil
+	return sso.metadata.Get(ctx, sso.OIDC.Lifetime, time.Hour, 0, func(m *providerMetadata) bool {
+		return m != nil
+	}, func(ctx context.Context) (*providerMetadata, error) {
+		return discoverProvider(ctx, sso.OIDC)
 	})
-	if metadata != nil {
-		return metadata, nil // stale metadata serves while discovery refreshes
-	}
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case res := <-ch:
-		if res.Err != nil {
-			return nil, res.Err
-		}
-		return res.Val.(*providerMetadata), nil
-	}
 }
 
 // discoverProvider fetches and checks the issuer's httpserver.OIDC metadata.
@@ -123,9 +86,15 @@ func discoverProvider(ctx context.Context, o *httpserver.OIDC) (*providerMetadat
 	if strings.TrimSuffix(m.Issuer, "/") != issuer {
 		return nil, errors.New("httpserver.OIDC discovery issuer does not match oidc.issuer")
 	}
+	base, err := url.Parse(issuer)
+	if err != nil {
+		return nil, err
+	}
 	for _, endpoint := range []string{m.AuthorizationEndpoint, m.TokenEndpoint} {
-		if u, err := url.Parse(endpoint); err != nil || u.Scheme != "https" || u.Host == "" {
-			return nil, errors.New("httpserver.OIDC discovery endpoints must be https")
+		u, err := url.Parse(endpoint)
+		if err != nil || u.Scheme != "https" || u.User != nil || u.Fragment != "" ||
+			!strings.EqualFold(u.Hostname(), base.Hostname()) || cmp.Or(u.Port(), "443") != cmp.Or(base.Port(), "443") {
+			return nil, errors.New("OIDC discovery endpoints must use the issuer's HTTPS origin")
 		}
 	}
 	return &m, nil
@@ -162,7 +131,7 @@ func (a *UIAuth) login(c *gin.Context) {
 	query := url.Values{
 		"response_type": {"code"}, "client_id": {a.SSO.ClientID}, "redirect_uri": {a.SSO.RedirectURL},
 		"scope": {strings.Join(scopes, " ")}, "state": {tx.State}, "nonce": {tx.Nonce},
-		"code_challenge": {base64.RawURLEncoding.EncodeToString(challenge[:])}, "code_challenge_method": {"S256"},
+		"code_challenge": {base64.RawURLEncoding.EncodeToString(challenge[:])}, "code_challenge_method": {iam.OAuthPKCEMethodS256},
 	}
 	target, _ := url.Parse(m.AuthorizationEndpoint)
 	existing := target.Query()
@@ -223,7 +192,7 @@ func (a *UIAuth) callback(c *gin.Context) {
 	// Both tokens must name the same person: a mixed-up or substituted
 	// access token never signs someone in as another subject.
 	if subtle.ConstantTimeCompare([]byte(idSubject), []byte(p.Subject)) != 1 {
-		_ = a.audit(ctx, p.Subject, "sso", broker.DecisionDeny, "sso_subject_mismatch")
+		_ = a.audit(ctx, p.Subject, methodSSO, broker.DecisionDeny, "sso_subject_mismatch")
 		fail("ID token and access token name different subjects")
 		return
 	}
@@ -234,16 +203,16 @@ func (a *UIAuth) callback(c *gin.Context) {
 	grants := iam.AccountProfile{SystemRoles: p.SystemRoles, Roles: p.Roles, Scopes: p.AllowedScopes}
 	u, err := a.Accounts.UpsertOIDC(ctx, p.Subject, grants)
 	if err != nil {
-		_ = a.audit(ctx, p.Subject, "sso", broker.DecisionDeny, "sso_rejected")
+		_ = a.audit(ctx, p.Subject, methodSSO, broker.DecisionDeny, "sso_rejected")
 		fail("this identity cannot sign in here (a local user has the same name, or the account is invalid)")
 		return
 	}
 	if u.Disabled {
-		_ = a.audit(ctx, u.Username, "sso", broker.DecisionDeny, "account_disabled")
+		_ = a.audit(ctx, u.Username, methodSSO, broker.DecisionDeny, "account_disabled")
 		fail("account disabled")
 		return
 	}
-	if !a.audit(ctx, u.Username, "sso", broker.DecisionAllow, "first_factor_ok") {
+	if !a.audit(ctx, u.Username, methodSSO, broker.DecisionAllow, auditFirstFactor) {
 		a.setCookie(c, UITransactionCookie, "", "/ui/auth/", -1, http.SameSiteLaxMode)
 		httpserver.ProblemAuditUnavailable(c)
 		return
@@ -266,7 +235,7 @@ type tokenResponse struct {
 
 func (a *UIAuth) redeem(ctx context.Context, m *providerMetadata, code, verifier string) (tokenResponse, error) {
 	form := url.Values{
-		"grant_type":    {"authorization_code"},
+		"grant_type":    {iam.OAuthGrantAuthorizationCode},
 		"code":          {code},
 		"redirect_uri":  {a.SSO.RedirectURL},
 		"code_verifier": {verifier},
@@ -308,7 +277,8 @@ func (a *UIAuth) checkIDToken(ctx context.Context, raw, nonce string) (subject s
 	_, err = jwt.ParseWithClaims(raw, claims, func(token *jwt.Token) (any, error) {
 		kid, _ := token.Header["kid"].(string)
 		return a.SSO.OIDC.Key(ctx, kid)
-	}, jwt.WithIssuer(a.SSO.OIDC.Issuer), jwt.WithAudience(a.SSO.ClientID), jwt.WithExpirationRequired(), jwt.WithLeeway(httpserver.ClockSkew),
+	}, jwt.WithIssuer(a.SSO.OIDC.Issuer), jwt.WithAudience(a.SSO.ClientID), jwt.WithExpirationRequired(),
+		jwt.WithLeeway(httpserver.ClockSkew),
 		jwt.WithValidMethods([]string{"RS256", "RS384", "RS512", "ES256", "ES384", "PS256"}))
 	if err != nil {
 		return "", time.Time{}, err

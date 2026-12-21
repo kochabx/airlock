@@ -56,7 +56,7 @@ func TestVaultDynamicAndKV(t *testing.T) {
 		case "/v1/database/creds/readonly":
 			_ = json.MarshalWrite(w, map[string]any{"lease_id": "database/creds/readonly/abc", "lease_duration": 300, "data": map[string]any{"username": "v-ro", "password": "p"}})
 		case "/v1/kv/data/app":
-			_ = json.MarshalWrite(w, map[string]any{"data": map[string]any{"data": map[string]any{"token": "t1", "other": "o"}}})
+			_ = json.MarshalWrite(w, map[string]any{"data": map[string]any{"data": map[string]any{"token": "t1", "other": "o"}, "metadata": map[string]any{"version": 1}}})
 		case "/v1/sys/leases/revoke":
 			var body map[string]string
 			_ = json.UnmarshalRead(r.Body, &body)

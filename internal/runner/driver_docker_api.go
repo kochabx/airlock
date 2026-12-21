@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -92,7 +93,8 @@ func (d *dockerDriver) inspectImage(ctx context.Context, ref string) (controlpla
 	}
 	if resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return controlplane.RunnerImageMeta{}, false, fmt.Errorf("inspect image %q: HTTP %d: %s", ref, resp.StatusCode, strings.TrimSpace(string(body)))
+		return controlplane.RunnerImageMeta{}, false, fmt.Errorf("inspect image %q: HTTP %d: %s", ref,
+			resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var payload struct {
 		ID          string   `json:"Id"`
@@ -176,40 +178,21 @@ func dockerRegistryAuth(image string) string {
 		}
 		dir = filepath.Join(home, ".docker")
 	}
+	//nolint:gosec // Reads Docker credentials from the operator-configured directory.
 	raw, err := os.ReadFile(filepath.Join(dir, "config.json"))
 	if err != nil {
 		return ""
 	}
-	var cfg struct {
-		Auths map[string]struct {
-			Auth     string `json:"auth"`
-			Username string `json:"username"`
-			Password string `json:"password"`
-		} `json:"auths"`
-	}
-	if json.Unmarshal(raw, &cfg) != nil {
+	registry, _, _ := parseImageRef(image)
+	user, pass, found := parseDockerConfigJSON(raw).credentialsFor(registry)
+	if !found || user == "" && pass == "" {
 		return ""
 	}
-	host := "https://index.docker.io/v1/"
-	if first, _, ok := strings.Cut(image, "/"); ok && (strings.Contains(first, ".") || strings.Contains(first, ":")) {
-		host = first
+	host := registry
+	if registry == "registry-1.docker.io" {
+		host = "https://index.docker.io/v1/"
 	}
-	entry, ok := cfg.Auths[host]
-	if !ok {
-		entry, ok = cfg.Auths["https://"+host]
-	}
-	if !ok {
-		return ""
-	}
-	user, pass := entry.Username, entry.Password
-	if user == "" && entry.Auth != "" {
-		if dec, err := base64.StdEncoding.DecodeString(entry.Auth); err == nil {
-			user, pass, _ = strings.Cut(string(dec), ":")
-		}
-	}
-	if user == "" && pass == "" {
-		return ""
-	}
+
 	payload, _ := json.Marshal(map[string]string{
 		"username":      user,
 		"password":      pass,
@@ -223,14 +206,12 @@ func (d *dockerDriver) ensureIsolatedNetwork(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	resp, err := d.client.Do(req)
-	if err == nil {
-		resp.Body.Close()
-		if resp.StatusCode == http.StatusOK {
-			return nil
-		}
+	exists, err := d.inspectIsolatedNetwork(ctx, req)
+	if err != nil || exists {
+		return err
 	}
 	body, _ := json.Marshal(map[string]any{
+		"Internal":       true,
 		"Name":           dockerIsolatedNet,
 		"Driver":         "bridge",
 		"CheckDuplicate": true,
@@ -248,14 +229,48 @@ func (d *dockerDriver) ensureIsolatedNetwork(ctx context.Context) error {
 		return err
 	}
 	defer cresp.Body.Close()
-	if cresp.StatusCode >= 300 && cresp.StatusCode != http.StatusConflict {
+	if cresp.StatusCode == http.StatusConflict {
+		_ = cresp.Body.Close()
+		exists, err := d.inspectIsolatedNetwork(ctx, req)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return errors.New("isolated network could not be verified after create conflict")
+		}
+		return nil
+	}
+	if cresp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(cresp.Body, 2048))
 		return fmt.Errorf("create isolated network: HTTP %d: %s", cresp.StatusCode, strings.TrimSpace(string(msg)))
 	}
 	return nil
 }
 
-func (d *dockerDriver) createContainer(ctx context.Context, imageRef string, spec controlplane.RunnerWorkload) (string, error) {
+func (d *dockerDriver) inspectIsolatedNetwork(ctx context.Context, req *http.Request) (bool, error) {
+	resp, err := d.client.Do(req.Clone(ctx))
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusNotFound:
+		return false, nil
+	case http.StatusOK:
+		var network struct{ Internal bool }
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&network); err != nil {
+			return false, fmt.Errorf("inspect isolated network: %w", err)
+		}
+		if !network.Internal {
+			return false, fmt.Errorf("network %s is not internal; remove it before starting isolated workloads", dockerIsolatedNet)
+		}
+		return true, nil
+	default:
+		return false, fmt.Errorf("inspect isolated network: HTTP %d", resp.StatusCode)
+	}
+}
+
+func (d *dockerDriver) createContainer(ctx context.Context, imageRef, imageUser string, spec controlplane.RunnerWorkload) (string, error) {
 	memMB := spec.MemoryMB
 	if memMB <= 0 {
 		memMB = defaultContainerMemMB
@@ -268,16 +283,13 @@ func (d *dockerDriver) createContainer(ctx context.Context, imageRef string, spe
 	if pids <= 0 {
 		pids = defaultContainerPids
 	}
-	netMode := "none"
+	var netMode string
 	switch spec.Network {
 	case "", "none":
 		netMode = "none"
 	case "isolated":
 		netMode = dockerIsolatedNet
 	case "host":
-		if !d.allowHostNetwork {
-			return "", errors.New("network: host is disabled")
-		}
 		netMode = "host"
 	default:
 		return "", fmt.Errorf("unsupported network mode %q", spec.Network)
@@ -289,8 +301,14 @@ func (d *dockerDriver) createContainer(ctx context.Context, imageRef string, spe
 		envSlice = append(envSlice, k+"="+v)
 	}
 
+	user, _, _ := strings.Cut(strings.TrimSpace(imageUser), ":")
+	uid, uidErr := strconv.ParseUint(user, 10, 32)
+	if user == "" || user == "root" || (uidErr == nil && uid == 0) {
+		imageUser = "65532:65532"
+	}
 	payload := map[string]any{
 		"Image":        imageRef,
+		"User":         imageUser,
 		"Env":          envSlice,
 		"AttachStdin":  spec.Port == 0,
 		"AttachStdout": spec.Port == 0,
@@ -342,12 +360,16 @@ func (d *dockerDriver) createContainer(ctx context.Context, imageRef string, spe
 	return out.ID, nil
 }
 
-func (d *dockerDriver) attachContainer(ctx context.Context, cid string) (net.Conn, error) {
+func (d *dockerDriver) attachContainer(ctx context.Context, cid string, stdio bool) (net.Conn, error) {
 	conn, err := d.dialRaw(ctx)
 	if err != nil {
 		return nil, err
 	}
-	reqStr := fmt.Sprintf("POST /containers/%s/attach?stream=1&stdin=1&stdout=1&stderr=1 HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n", url.PathEscape(cid))
+	streams := "stream=1&stderr=1"
+	if stdio {
+		streams += "&stdin=1&stdout=1"
+	}
+	reqStr := fmt.Sprintf("POST /containers/%s/attach?%s HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n", url.PathEscape(cid), streams)
 	if _, err := io.WriteString(conn, reqStr); err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -439,6 +461,9 @@ func (d *dockerDriver) inspectContainerIP(ctx context.Context, cid, network stri
 		return "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("inspect container network: HTTP %d", resp.StatusCode)
+	}
 	var out struct {
 		NetworkSettings struct {
 			IPAddress string `json:"IPAddress"`
@@ -469,6 +494,9 @@ func (d *dockerDriver) waitContainer(ctx context.Context, cid string) (int, erro
 		return -1, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return -1, fmt.Errorf("wait for container: HTTP %d", resp.StatusCode)
+	}
 	var out struct {
 		StatusCode int `json:"StatusCode"`
 	}
@@ -482,7 +510,7 @@ func (d *dockerDriver) stopAndRemoveContainer(ctx context.Context, cid string) e
 	stopURL := fmt.Sprintf("%s/containers/%s/stop?t=%d", d.endpoint, url.PathEscape(cid), dockerStopSeconds)
 	if req, err := http.NewRequestWithContext(ctx, http.MethodPost, stopURL, nil); err == nil {
 		if resp, err := d.client.Do(req); err == nil {
-			resp.Body.Close()
+			_ = resp.Body.Close()
 		}
 	}
 	rmURL := fmt.Sprintf("%s/containers/%s?force=true", d.endpoint, url.PathEscape(cid))
@@ -494,7 +522,7 @@ func (d *dockerDriver) stopAndRemoveContainer(ctx context.Context, cid string) e
 	if err != nil {
 		return err
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	return nil
 }
 

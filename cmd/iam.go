@@ -39,7 +39,8 @@ func iamSignCommand(path *string) *cobra.Command {
 			}
 			errOut := cmd.ErrOrStderr()
 			_, _ = fmt.Fprintf(errOut, "Change ID:    %s\nAction:       %s\nTarget:       %s\nActor:        %s\nSummary:      %s\nPayload SHA:  %s\nExpires At:   %s\n",
-				intent.ID, intent.Action, intent.Target, intent.Actor, intent.Summary, intent.PayloadHash, intent.ExpiresAt.UTC().Format(time.RFC3339))
+				intent.ID, intent.Action, intent.Target, intent.Actor, intent.Summary, intent.PayloadHash,
+				intent.ExpiresAt.UTC().Format(time.RFC3339))
 			if !yes {
 				_, _ = fmt.Fprint(errOut, "Sign this IAM change? [y/N]: ")
 				line, _ := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')

@@ -77,7 +77,7 @@ func TestReloadContract(t *testing.T) {
 	if gw.rt().calls == calls {
 		t.Fatal("new call controls were not installed")
 	}
-	if gw.rt().config.Limits.MaxCallsPerSession != 7 {
+	if gw.rt().effectiveCfg.Limits.MaxCallsPerSession != 7 {
 		t.Fatal("new limits not live")
 	}
 }
@@ -93,7 +93,7 @@ func TestReloadColdEquivalenceAndApproval(t *testing.T) {
 	gw, _, auditLog := start(t, path)
 	enableProtocols := func(gw *Gateway) {
 		t.Helper()
-		if _, err := gw.startProtocols(protocolEnv{ctx: t.Context(), logger: gw.logger, sink: gw.Audit}, *gw.rt().config); err != nil {
+		if _, err := gw.startProtocols(protocolEnv{ctx: t.Context(), logger: gw.logger, sink: gw.Audit}, *gw.rt().effectiveCfg); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -170,11 +170,11 @@ func TestReloadColdEquivalenceAndApproval(t *testing.T) {
 	defer cold.Close()
 	enableProtocols(cold)
 	hotRT, coldRT := gw.rt(), cold.rt()
-	if !reflect.DeepEqual(hotRT.config.Limits, coldRT.config.Limits) ||
-		!reflect.DeepEqual(hotRT.config.Egress, coldRT.config.Egress) ||
+	if !reflect.DeepEqual(hotRT.effectiveCfg.Limits, coldRT.effectiveCfg.Limits) ||
+		!reflect.DeepEqual(hotRT.effectiveCfg.Egress, coldRT.effectiveCfg.Egress) ||
 		hotRT.calls.egress.PseudonymTTL != 37*time.Second || hotRT.calls.egress.PseudonymTTL != coldRT.calls.egress.PseudonymTTL ||
 		!slices.Equal(hotRT.names(), coldRT.names()) || hotRT.catalog.Version() != coldRT.catalog.Version() ||
-		gw.Plane.Current().Version != cold.Plane.Current().Version || !reflect.DeepEqual(hotRT.config.Tools, coldRT.config.Tools) {
+		gw.Plane.Current().Version != cold.Plane.Current().Version || !reflect.DeepEqual(hotRT.effectiveCfg.Tools, coldRT.effectiveCfg.Tools) {
 		t.Fatal("hot and cold generation state diverged")
 	}
 	if hotRT.protocols.a2a == nil || hotRT.protocols.llm == nil || cold.protocols.Load().a2a == nil || cold.protocols.Load().llm == nil {
@@ -211,6 +211,9 @@ func (outOfScopeOverlay) Apply(_ context.Context, cfg controlplane.Config, _ boo
 func TestReloadRejectsAndAuditsUnauthorizedOverlay(t *testing.T) {
 	_, path := writeConfig(t, opsTools)
 	gw, _, auditLog := start(t, path)
+	// Stop revision polling before adding the fixture overlay.
+	gw.cancel()
+	gw.background.Wait()
 	gw.overlays.Providers = append(gw.overlays.Providers, outOfScopeOverlay{})
 	live := gw.Plane.Current()
 	_, err := gw.Plane.Sync(controlplane.WithSyncSource(t.Context(), "db"))
@@ -230,7 +233,7 @@ func TestReloadProtocolRoutesEnableAndDisable(t *testing.T) {
 		t.Fatal(err)
 	}
 	gw, _, _ := start(t, path)
-	if _, err := gw.startProtocols(protocolEnv{ctx: t.Context(), logger: gw.logger, sink: gw.Audit}, *gw.rt().config); err != nil {
+	if _, err := gw.startProtocols(protocolEnv{ctx: t.Context(), logger: gw.logger, sink: gw.Audit}, *gw.rt().effectiveCfg); err != nil {
 		t.Fatal(err)
 	}
 	server := httpserver.Server{Data: httpserver.DataPlaneConfig{
@@ -306,7 +309,7 @@ func TestFileEventAppliesWholeGeneration(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if snapshot := gw.Plane.Current(); snapshot != current {
-			if snapshot.Value.config.Limits.Global != 12 || snapshot.Value.policy.Guardrails()["sql_ddl"] {
+			if snapshot.Value.effectiveCfg.Limits.Global != 12 || snapshot.Value.policy.Guardrails()["sql_ddl"] {
 				t.Fatal("file event did not apply limits and policy in the same generation")
 			}
 			raw, err := os.ReadFile(cfg.Audit.File)

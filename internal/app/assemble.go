@@ -97,6 +97,13 @@ func ApplyPlugins(cfg controlplane.Config) (controlplane.Config, []plugin.Loaded
 		return cfg, nil, err
 	}
 	cfg.Upstreams = maps.Clone(cfg.Upstreams)
+	if cfg.Upstreams == nil {
+		cfg.Upstreams = map[string]controlplane.Upstream{}
+	}
+	cfg.Secrets.Env = maps.Clone(cfg.Secrets.Env)
+	if cfg.Secrets.Env == nil {
+		cfg.Secrets.Env = map[string]string{}
+	}
 	for name, b := range backends {
 		upstream := controlplane.Upstream{
 			Transport: b.Transport,
@@ -115,7 +122,12 @@ func ApplyPlugins(cfg controlplane.Config) (controlplane.Config, []plugin.Loaded
 			if source == "" {
 				return cfg, nil, fmt.Errorf("plugin %s: credential %q is not granted", name, b.Credential)
 			}
-			upstream.SecretRef = "env:" + source
+			alias := "plugin/" + name + "/" + b.Credential
+			if _, exists := cfg.Secrets.Env[alias]; exists {
+				return cfg, nil, fmt.Errorf("plugin %s: credential alias %q is already declared", name, alias)
+			}
+			cfg.Secrets.Env[alias] = source
+			upstream.SecretRef = broker.SecretPrefixEnv + alias
 		}
 		cfg.Upstreams[name] = upstream
 	}
@@ -176,22 +188,7 @@ func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
 			},
 		}
 		tool.Aliases, tool.Keywords, tool.ContextArgs = t.Aliases, t.Keywords, t.ContextArgs
-		if c := t.Canonical; c != nil {
-			tool.Canonical = &broker.CanonicalSpec{
-				Kind:             c.Kind,
-				Arg:              c.Arg,
-				AssetArg:         c.AssetArg,
-				NamespaceArg:     c.NamespaceArg,
-				NameArg:          c.NameArg,
-				Group:            c.Group,
-				Version:          c.Version,
-				Resource:         c.Resource,
-				Verb:             c.Verb,
-				Dialect:          c.Dialect,
-				RequiredLabels:   c.RequiredLabels,
-				ReadOnlyCommands: c.ReadOnlyCommands,
-			}
-		}
+		tool.Canonical = t.Canonical
 		spec.Tools = append(spec.Tools, tool)
 	}
 	for _, r := range cfg.Resources {
@@ -233,48 +230,21 @@ func upstreamSettings(b controlplane.Upstream) connector.Upstream {
 		Timeout: b.Timeout, Transport: b.Transport, Endpoint: b.Endpoint,
 		SecretRef: b.SecretRef, Header: b.Header,
 		MaxConcurrency: b.MaxConcurrency, SchemaCheckSeconds: b.SchemaCheckSeconds, MaxDownstreamBytes: b.MaxDownstreamBytes,
-		FromDB: b.Source == "db", AllowPrivateNetwork: b.AllowPrivateNetwork, PinnedDigest: b.PinnedDigest,
+		FromDB: b.Source == brokercp.SourceDB, PinnedDigest: b.PinnedDigest,
 	}
-	if b.TLS != nil {
-		out.TLS = &connector.TLS{
-			CAFile:   b.TLS.CAFile,
-			CertFile: b.TLS.CertFile,
-			KeyFile:  b.TLS.KeyFile,
-		}
-	}
-	if c := b.Container; c != nil {
-		out.Container = &connector.Container{
-			Image:     c.Image,
-			Args:      c.Args,
-			Network:   c.Network,
-			MemoryMB:  c.MemoryMB,
-			CPUs:      c.CPUs,
-			PidsLimit: c.PidsLimit,
-			Port:      c.Port,
-			Path:      c.Path,
-			Env:       c.Env,
-			SecretEnv: c.SecretEnv,
-		}
-	}
+	out.TLS = b.TLS
 	if o := b.OpenAPI; o != nil {
 		out.OpenAPI = &connector.OpenAPI{
-			SpecFile:            o.SpecFile,
-			SpecData:            o.SpecData,
-			SHA256:              o.SHA256,
-			AllowPrivateNetwork: o.AllowPrivateNetwork,
+			SpecFile: o.SpecFile,
+			SpecData: o.SpecData,
+			SHA256:   o.SHA256,
 		}
 		for _, op := range o.Operations {
 			out.OpenAPI.Operations = append(out.OpenAPI.Operations,
 				connector.OpenAPIOperation{ID: op.ID, Name: op.Name, ReadOnly: op.ReadOnly})
 		}
 	}
-	if c := b.CircuitBreaker; c != nil {
-		out.CircuitBreaker = &broker.BreakerSettings{
-			FailureThreshold: c.FailureThreshold,
-			OpenSeconds:      c.OpenSeconds,
-			HalfOpenMaxCalls: c.HalfOpenMaxCalls,
-		}
-	}
+	out.CircuitBreaker = b.CircuitBreaker
 	return out
 }
 

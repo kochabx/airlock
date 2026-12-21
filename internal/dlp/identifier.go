@@ -65,11 +65,13 @@ func classifyKey(key string) (int, string) {
 		case "password", "passwd", "pwd", "passphrase", "credential", "credentials", "passwords":
 			return 1, info
 		case "key", "keys":
-			if i > 0 && slices.Contains([]string{"api", "access", "secret", "private", "signing", "client", "master", "encryption", "session"}, words[i-1]) {
+			if i > 0 && slices.Contains([]string{"api", "access", "secret", "private", "signing", "client", "master",
+				"encryption", "session"}, words[i-1]) {
 				return 1, info
 			}
 			tier = 2
-		case "auth", "sig", "signature", "sign", "hmac", "cred", "creds", "salt", "nonce", "seed", "webhook", "dsn", "oauth", "jwt", "bearer", "api", "private", "session", "access", "license", "verifier", "challenge":
+		case "auth", "sig", "signature", "sign", "hmac", "cred", "creds", "salt", "nonce", "seed", "webhook", "dsn",
+			"oauth", "jwt", "bearer", "api", "private", "session", "access", "license", "verifier", "challenge":
 			tier = 2
 		}
 	}

@@ -57,10 +57,8 @@ func TestGovernanceEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved, err := gw.govSvc.UpdateEgress(t.Context(), controlplane.Egress{
-		Config: dlp.Config{
-			DisabledRules: []string{"aws_access_key"},
-			CustomRules:   []dlp.CustomRule{{ID: "corp.token", InfoType: "CREDENTIAL_TOKEN", Pattern: `CORP-[0-9]{4}`, Confidence: .95}},
-		},
+		DisabledRules: []string{"aws_access_key"},
+		CustomRules:   []dlp.CustomRule{{ID: "corp.token", InfoType: "CREDENTIAL_TOKEN", Pattern: `CORP-[0-9]{4}`, Confidence: .95}},
 	}, "admin", *first.Version)
 	if err != nil {
 		t.Fatalf("UpdateEgressConfig: %v", err)
@@ -105,8 +103,8 @@ func TestGovernanceEndToEnd(t *testing.T) {
 	if err := gw.WaitSync(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if gw.rt().config.Limits.PerPrincipal != 42 {
-		t.Fatalf("limits overlay not applied: %+v", gw.rt().config.Limits)
+	if gw.rt().effectiveCfg.Limits.PerPrincipal != 42 {
+		t.Fatalf("limits overlay not applied: %+v", gw.rt().effectiveCfg.Limits)
 	}
 
 	// Phase 3: Notify hot-swap + test send
@@ -243,7 +241,7 @@ func TestGovernanceWithFileConfigReload(t *testing.T) {
 	defer func() { _ = gw.Close() }()
 
 	if _, err := gw.govSvc.UpdateEgress(t.Context(), controlplane.Egress{
-		Config: dlp.Config{CustomRules: []dlp.CustomRule{{ID: "corp.token", InfoType: "CREDENTIAL_TOKEN", Pattern: `CORP-[0-9]{4}`, Confidence: .95}}},
+		CustomRules: []dlp.CustomRule{{ID: "corp.token", InfoType: "CREDENTIAL_TOKEN", Pattern: `CORP-[0-9]{4}`, Confidence: .95}},
 	}, "admin", 0); err != nil {
 		t.Fatalf("UpdateEgressConfig: %v", err)
 	}
@@ -261,8 +259,9 @@ func TestGovernanceStaticBaselineConflict(t *testing.T) {
 
 		Storage: controlplane.Storage{Path: filepath.Join(dir, "airlock.db")},
 		LLM: &controlplane.LLM{
+			Providers: map[string]controlplane.LLMProvider{"p1": {Kind: "openai", BaseURL: "https://llm.example.com"}},
 			Routes: map[string]controlplane.LLMRoute{
-				"static-route": {Targets: []controlplane.LLMTarget{{Provider: "p1"}}},
+				"static-route": {Targets: []controlplane.LLMTarget{{Provider: "p1", Model: "fixture"}}},
 			},
 		},
 		A2A: &controlplane.A2A{
@@ -283,7 +282,7 @@ func TestGovernanceStaticBaselineConflict(t *testing.T) {
 		InputSchema: map[string]any{"type": "object"},
 		Steps:       []protocol.CompositeStep{{ID: "s1", Tool: "t1"}},
 	}}
-	gw.staticCfgPtr.Store(&staticWithComp)
+	gw.govSvc.StaticCfg = func() controlplane.Config { return staticWithComp }
 
 	if err := gw.govSvc.PutLLMRoute(t.Context(), "static-route", []byte(`{"targets":[{"provider":"p1"}]}`), "admin"); !errors.Is(err, brokercp.ErrGovernanceConflict) {
 		t.Fatalf("PutLLMRoute static conflict: got %v, want ErrGovernanceConflict", err)

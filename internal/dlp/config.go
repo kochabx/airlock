@@ -3,9 +3,9 @@ package dlp
 type Config struct {
 	DefaultProfile string             `json:"defaultProfile,omitempty"`
 	MaxDecodeDepth int                `json:"maxDecodeDepth,omitempty"`
-	Entropy        EntropyConfig      `json:"entropy,omitempty"`
+	Entropy        EntropyConfig      `json:"entropy"`
 	DisabledRules  []string           `json:"disabledRules,omitempty"`
-	Allowlist      Allowlist          `json:"allowlist,omitempty"`
+	Allowlist      Allowlist          `json:"allowlist"`
 	CustomRules    []CustomRule       `json:"customRules,omitempty"`
 	Profiles       map[string]Profile `json:"profiles,omitempty"`
 }
@@ -30,7 +30,7 @@ type CustomRule struct {
 	Pattern    string    `json:"pattern"`
 	Keywords   []string  `json:"keywords,omitempty"`
 	Confidence float64   `json:"confidence"`
-	Allowlist  Allowlist `json:"allowlist,omitempty"`
+	Allowlist  Allowlist `json:"allowlist"`
 }
 
 type Options struct {

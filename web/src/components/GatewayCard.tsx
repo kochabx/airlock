@@ -1,42 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { API, ApiError, get } from "../lib/api.ts";
+import { useQuery } from "@tanstack/react-query";
+import { API, get } from "../lib/api.ts";
 import { fmtTime } from "../lib/format.ts";
-import { usePending } from "../lib/hooks.ts";
-import { queryClient, queryKeys } from "../lib/query.ts";
-import { go } from "../lib/tabs.ts";
+import { queryKeys } from "../lib/query.ts";
+import { useTabNavigation } from "../lib/tabs.ts";
 import type { GatewayStatus } from "../lib/types.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
 // GatewayCard summarizes upstream health in the sidebar (admins only).
 // Refresh on synchronization events and when the console reconnects.
 export function GatewayCard() {
-	const [status, setStatus] = useState<GatewayStatus | null>(null);
-	const [denied, setDenied] = useState(false);
-	const request = useRef(0);
-	const load = useCallback(() => {
-		if (denied) return;
-		const current = ++request.current;
-		get<GatewayStatus>(API.status)
-			.then((status) => {
-				if (request.current === current) setStatus(status);
-			})
-			.catch((err: unknown) => {
-				if (request.current !== current) return;
-				setStatus(null);
-				if (
-					err instanceof ApiError &&
-					(err.status === 401 || err.status === 403)
-				)
-					setDenied(true);
-			});
-	}, [denied]);
-	useEffect(load, [load]);
-	usePending("sync", () => {
-		void queryClient.invalidateQueries({
-			queryKey: queryKeys.status,
-			refetchType: "none",
-		});
-		load();
+	const go = useTabNavigation();
+	const { data: status } = useQuery({
+		queryKey: queryKeys.status,
+		queryFn: ({ signal }) => get<GatewayStatus>(API.status, { signal }),
 	});
 	const sync = status?.sync;
 	const ups = status?.upstreams ?? [];

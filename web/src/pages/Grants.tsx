@@ -15,6 +15,7 @@ import {
 	byNewest,
 	fmtSeconds,
 	fmtTime,
+	formatScopes,
 	list,
 	shortID,
 	ttlChoices,
@@ -26,13 +27,6 @@ import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
 
 // JIT grants split into self-service (MyGrants in Account) and approver
 // review (GrantReview in Approvals).
-
-const scope = (g: Grant) => [
-	...Object.entries(g.scopes ?? {}).flatMap(([k, vs]) =>
-		vs.map((v) => `${k}:${v}`),
-	),
-	...(g.upstreams ?? []),
-];
 
 export function MyGrants() {
 	const { guard, notify } = useFeedback();
@@ -109,11 +103,13 @@ export function MyGrants() {
 		);
 
 	const withdraw = (g: Grant) =>
-		guard(async () => {
-			await post(resourcePath(API.access, g.id) + "/revoke");
-			notify("窗口已撤回");
-			await load();
-		});
+		submitRun(() =>
+			guard(async () => {
+				await post(resourcePath(API.access, g.id) + "/revoke");
+				notify("窗口已撤回");
+				await load();
+			}),
+		);
 
 	return (
 		<>
@@ -238,7 +234,7 @@ export function MyGrants() {
 								</td>
 
 								<td>
-									<Tags values={scope(g)} />
+									<Tags values={formatScopes(g.scopes, g.upstreams)} />
 								</td>
 								<td>{fmtSeconds(g.ttlSeconds)}</td>
 								<td>
@@ -256,6 +252,7 @@ export function MyGrants() {
 											<button
 												type="button"
 												className="danger-outline"
+												disabled={submitting}
 												onClick={() => void withdraw(g)}
 											>
 												撤回
@@ -265,12 +262,12 @@ export function MyGrants() {
 								</td>
 							</tr>
 						))}
-						{mine === null && !isError && <SkeletonRows cols={8} rows={3} />}
+						{mine === null && !isError && <SkeletonRows cols={7} rows={3} />}
 						{mine === null && isError && (
-							<EmptyRow cols={8} text="加载失败，请刷新重试" />
+							<EmptyRow cols={7} text="加载失败，请刷新重试" />
 						)}
 						{mine !== null && !mine.length && (
-							<EmptyRow cols={8} text="还没有申请过窗口" />
+							<EmptyRow cols={7} text="还没有申请过窗口" />
 						)}
 					</tbody>
 				</table>

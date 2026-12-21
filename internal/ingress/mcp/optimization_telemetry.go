@@ -30,9 +30,9 @@ func (s *Server) callTool(ctx context.Context, request *mcp.CallToolRequest) (*m
 		meta = meta || plan.Name == request.Params.Name
 	}
 	if meta && err == nil && result != nil && s.AuditMeta != nil {
-		call := s.newCall(request, "", "tool", request.Params.Name, nil)
+		call := s.newCall(request, "", broker.KindTool, request.Params.Name, nil)
 		call.Binding.Name = request.Params.Name
-		outcome := "success"
+		outcome := broker.OutcomeSuccess
 		if result.IsError {
 			outcome = "error"
 		}
@@ -41,7 +41,7 @@ func (s *Server) callTool(ctx context.Context, request *mcp.CallToolRequest) (*m
 			return explainedError(broker.Explain(call, auditErr)), nil
 		}
 	}
-	outcome := "success"
+	outcome := broker.OutcomeSuccess
 	if err != nil || result == nil || result.IsError {
 		outcome = "error"
 	}

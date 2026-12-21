@@ -17,7 +17,7 @@ var (
 
 func revisionsOf(rt *runtime) brokercp.RevisionVector { return rt.revisions }
 
-func (gw *Gateway) initServices(cfg controlplane.Config) {
+func (gw *Gateway) initServices() {
 	var (
 		upStore  brokercp.UpstreamStore
 		expStore brokercp.ExportsStore
@@ -42,7 +42,7 @@ func (gw *Gateway) initServices(cfg controlplane.Config) {
 		StaticRoles: func() map[string]controlplane.Role { return gw.currentStaticCfg().Roles },
 		Targets: func() manage.Capabilities {
 			rt := gw.rt()
-			return manage.BuildCapabilities(rt.bindings(), rt.config)
+			return manage.BuildCapabilities(rt.bindings(), rt.effectiveCfg)
 		},
 		Audit:       gw.Audit,
 		RequestSync: func(reason string, kinds ...brokercp.PendingKind) { gw.requestSync(reason, kinds...) },
@@ -52,7 +52,7 @@ func (gw *Gateway) initServices(cfg controlplane.Config) {
 		Store:     upStore,
 		Exports:   expStore,
 		StaticCfg: gw.currentStaticCfg,
-		BootCfg:   cfg,
+		LiveCfg:   gw.effectiveConfig,
 		HasRunner: func() bool { return gw.runner != nil },
 		Runner:    func() brokercp.RunnerClient { return gw.runner },
 		WriteAudit: func(ctx context.Context, ev audit.Event) {
@@ -65,11 +65,10 @@ func (gw *Gateway) initServices(cfg controlplane.Config) {
 	gw.govSvc = &manage.GovernanceService{
 		Store:        govStore,
 		NotifySealer: sealer,
-		BootCfg:      cfg,
 		StaticCfg:    gw.currentStaticCfg,
 		LiveCfg: func() *controlplane.Config {
 			if rt := gw.rt(); rt != nil {
-				return rt.config
+				return rt.effectiveCfg
 			}
 			return nil
 		},
@@ -86,18 +85,19 @@ func (gw *Gateway) initServices(cfg controlplane.Config) {
 		Store:       gw.ToolReviews,
 		HasTOTP:     func() bool { return gw.TOTP != nil },
 		VerifyTOTP:  func(ctx context.Context, subject, code string) error { return gw.TOTP.Verify(ctx, subject, code) },
-		LiveRules:   func() []controlplane.Rule { return gw.exports.config.Load().Rules },
+		LiveRules:   func() []controlplane.Rule { return gw.rt().declaredCfg.Rules },
 		RequestSync: func(reason string, kinds ...brokercp.PendingKind) { gw.requestSync(reason, kinds...) },
 		Logger:      gw.logger,
 	}
 	gw.exportsCfgSvc = &manage.ExportsConfigService{
+		StaticCfg: gw.currentStaticCfg,
 		Store:     expStore,
 		Reviews:   gw.ToolReviews,
 		Upstreams: upStore,
 		Roles:     gw.store.Roles,
 		LiveCfg: func() *controlplane.Config {
 			if rt := gw.rt(); rt != nil {
-				return rt.config
+				return rt.effectiveCfg
 			}
 			return nil
 		},
@@ -106,7 +106,7 @@ func (gw *Gateway) initServices(cfg controlplane.Config) {
 }
 
 func (gw *Gateway) initReconciler() {
-	gw.reconciler = manage.NewReconciler(manage.ReconcilerDeps{
+	gw.reconciler.Store(manage.NewReconciler(manage.ReconcilerDeps{
 		Current: func() (string, brokercp.RevisionVector) {
 			snap := gw.Plane.Current()
 			return snap.Version, revisionsOf(snap.Value)
@@ -125,7 +125,7 @@ func (gw *Gateway) initReconciler() {
 		NotifyPending:    gw.notifyPending,
 		SanitizeError:    func(s string) string { return sanitizeStatusMessage(gw.scrubLine(s)) },
 		Logger:           gw.logger,
-	})
+	}))
 }
 
 func (gw *Gateway) desiredRevisions(ctx context.Context) (brokercp.RevisionVector, error) {
@@ -151,35 +151,38 @@ func (gw *Gateway) desiredRevisions(ctx context.Context) (brokercp.RevisionVecto
 }
 
 func (gw *Gateway) requestSync(reason string, kinds ...brokercp.PendingKind) *manage.SyncAttempt {
-	if gw.reconciler == nil {
+	reconciler := gw.reconciler.Load()
+	if reconciler == nil {
 		return nil
 	}
-	return gw.reconciler.RequestSync(reason, kinds...)
+	return reconciler.RequestSync(reason, kinds...)
 }
 
 // WaitSync waits for the first attempt covering requests queued before this call.
 func (gw *Gateway) WaitSync(ctx context.Context) error {
-	if gw.reconciler == nil {
+	reconciler := gw.reconciler.Load()
+	if reconciler == nil {
 		return nil
 	}
-	return gw.reconciler.WaitSync(ctx, gw.bgctx.Done())
+	return reconciler.WaitSync(ctx, gw.bgctx.Done())
 }
 
 func (gw *Gateway) waitSync(ctx context.Context, attempt *manage.SyncAttempt) (string, error) {
-	if gw.reconciler == nil {
+	reconciler := gw.reconciler.Load()
+	if reconciler == nil {
 		return "", nil
 	}
-	return gw.reconciler.WaitAttempt(ctx, gw.bgctx.Done(), attempt)
+	return reconciler.WaitAttempt(ctx, gw.bgctx.Done(), attempt)
 }
 
-func (gw *Gateway) runReconciler(ctx context.Context)    { gw.reconciler.Run(ctx) }
-func (gw *Gateway) watchRevisions(ctx context.Context)   { gw.reconciler.WatchRevisions(ctx) }
-func (gw *Gateway) reportSyncStatus(ctx context.Context) { gw.reconciler.ReportStatus(ctx) }
+func (gw *Gateway) runReconciler(ctx context.Context)    { gw.reconciler.Load().Run(ctx) }
+func (gw *Gateway) watchRevisions(ctx context.Context)   { gw.reconciler.Load().WatchRevisions(ctx) }
+func (gw *Gateway) reportSyncStatus(ctx context.Context) { gw.reconciler.Load().ReportStatus(ctx) }
 func (gw *Gateway) removeSyncStatus() {
-	if gw.reconciler != nil {
-		gw.reconciler.RemoveStatus()
+	if r := gw.reconciler.Load(); r != nil {
+		r.RemoveStatus()
 	}
 }
 func (gw *Gateway) syncStatus(ctx context.Context) brokercp.SyncStatus {
-	return gw.reconciler.Status(ctx)
+	return gw.reconciler.Load().Status(ctx)
 }

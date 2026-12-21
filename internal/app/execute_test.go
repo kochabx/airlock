@@ -1,6 +1,7 @@
 package app
 
 import (
+	"github.com/kochabx/airlock/internal/storage/sqlstore"
 	"io"
 	"log/slog"
 	"os"
@@ -15,7 +16,6 @@ import (
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/broker/plans"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/storage/accounts"
 )
 
 // TestAutoExecuteAfterApproval: with approval.autoExecute the reviewer's
@@ -62,7 +62,7 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 	reviewer := broker.Principal{Subject: "alice", SystemRoles: []string{iam.RoleApprover}}
 	var code string
 	if service {
-		u, err := gw.Accounts.CreateService(t.Context(), "multica", accounts.Profile{
+		u, err := gw.Accounts.CreateService(t.Context(), "multica", sqlstore.Profile{
 			Roles: []string{"deployer"},
 		}, false)
 		if err != nil {
@@ -80,7 +80,7 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 		reviewer.SystemRoles = []string{iam.RoleApprover}
 
 		key := []byte("12345678901234567890")
-		if _, _, err := gw.Accounts.Create(t.Context(), reviewer.Subject, accounts.Profile{SystemRoles: reviewer.SystemRoles}); err != nil {
+		if _, _, err := gw.Accounts.Create(t.Context(), reviewer.Subject, sqlstore.Profile{SystemRoles: reviewer.SystemRoles}); err != nil {
 			t.Fatal(err)
 		}
 		if err := gw.Accounts.EnrollTOTP(t.Context(), reviewer.Subject, key); err != nil {

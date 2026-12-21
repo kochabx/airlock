@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker/netguard"
+	"golang.org/x/sync/singleflight"
 )
 
 // OAuth token-exchange grant (RFC 8693) and its token types.
@@ -52,10 +53,11 @@ type OAuth struct {
 	Scope            []string
 	Client           *http.Client
 
-	mu       sync.Mutex
-	token    string
-	expires  time.Time
-	inflight chan struct{}
+	mu        sync.Mutex
+	token     string
+	expires   time.Time
+	flight    singleflight.Group
+	refreshAt time.Time
 }
 
 // defaultClient is shared by endpoints without their own CA: TLS 1.2+,
@@ -91,42 +93,44 @@ func NewOAuthClient(caFile string) (*http.Client, error) {
 // read returns the cached token or fetches a new one. The network round
 // trip runs outside the lock; concurrent callers wait for the one fetch.
 func (o *OAuth) read(ctx context.Context, lease *Lease) error {
-	for {
+	type credential struct {
+		token   string
+		expires time.Time
+	}
+	cached := func() (credential, bool) {
 		o.mu.Lock()
-		if o.token != "" && time.Now().Before(o.expires.Add(-expirySkew)) {
-			lease.Values["value"], lease.Expires = o.token, o.expires
-			o.mu.Unlock()
-			return nil
+		defer o.mu.Unlock()
+		return credential{o.token, o.expires}, o.token != "" && time.Now().Before(o.refreshAt)
+	}
+	if token, ok := cached(); ok {
+		lease.Values["value"], lease.Expires = token.token, token.expires
+		return nil
+	}
+	result := o.flight.DoChan("token", func() (any, error) {
+		if token, ok := cached(); ok {
+			return token, nil
 		}
-		if wait := o.inflight; wait != nil {
-			o.mu.Unlock()
-			select {
-			case <-wait:
-				continue
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-		done := make(chan struct{})
-		o.inflight = done
-		o.mu.Unlock()
-
-		// The fetch serves every waiter: it must not die with the caller
-		// that happened to start it.
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestTimeout)
+		defer cancel()
 		token, expires, err := o.fetch(fctx)
-		cancel()
-		o.mu.Lock()
-		o.inflight = nil
-		if err == nil {
-			o.token, o.expires = token, expires
-		}
-		o.mu.Unlock()
-		close(done)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		lease.Values["value"], lease.Expires = token, expires
+		o.mu.Lock()
+		o.token, o.expires = token, expires
+		o.refreshAt = expires.Add(-min(expirySkew, time.Until(expires)/2))
+		o.mu.Unlock()
+		return credential{token, expires}, nil
+	})
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case fetched := <-result:
+		if fetched.Err != nil {
+			return fetched.Err
+		}
+		token := fetched.Val.(credential)
+		lease.Values["value"], lease.Expires = token.token, token.expires
 		return nil
 	}
 }
@@ -138,11 +142,19 @@ func (o *OAuth) fetch(ctx context.Context) (string, time.Time, error) {
 	form := url.Values{}
 	if o.SubjectTokenFile != "" {
 		// Read on every exchange: projected tokens rotate on disk.
-		raw, err := os.ReadFile(o.SubjectTokenFile)
+		file, err := os.Open(o.SubjectTokenFile) //nolint:gosec // Configured subject token path.
 		if err != nil {
 			return "", time.Time{}, fmt.Errorf("subject token: %w", err)
 		}
+		defer file.Close()
+		raw, err := io.ReadAll(io.LimitReader(file, maxResponseBytes+1))
 		defer wipe(raw)
+		if err != nil {
+			return "", time.Time{}, fmt.Errorf("subject token: %w", err)
+		}
+		if len(raw) > maxResponseBytes {
+			return "", time.Time{}, errors.New("subject token file too large")
+		}
 		form.Set("grant_type", GrantTokenExchange)
 		form.Set("subject_token", strings.TrimSpace(string(raw)))
 		form.Set("subject_token_type", cmpOrString(o.SubjectTokenType, TokenTypeJWT))

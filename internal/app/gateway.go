@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -79,7 +80,7 @@ type Gateway struct {
 	pendingDirty  atomic.Uint32
 	pendingWake   chan struct{}
 	statusCache   statusHealthCache
-	reconciler    *manage.Reconciler
+	reconciler    atomic.Pointer[manage.Reconciler]
 	overlays      *manage.OverlayPipeline
 	rolesSvc      *manage.RolesService
 	upstreamsSvc  *manage.UpstreamsService
@@ -87,8 +88,6 @@ type Gateway struct {
 	exportsSvc    *manage.ReviewService
 	exportsCfgSvc *manage.ExportsConfigService
 
-	cfg          controlplane.Config
-	staticCfgPtr atomic.Pointer[controlplane.Config]
 	// store is the opened storage backend.
 	store *Stores
 	// Audit receives events raised outside the call pipeline (console
@@ -116,6 +115,8 @@ type Gateway struct {
 	protocolEnv atomic.Pointer[protocolEnv]
 	hooks       []*plugin.Hook
 	closers     []io.Closer
+	stopsMu     sync.Mutex
+	stopped     bool
 	stops       []func()
 	servers     []*ingressmcp.Server
 	logger      *slog.Logger
@@ -141,10 +142,11 @@ type Gateway struct {
 }
 
 func (gw *Gateway) currentStaticCfg() controlplane.Config {
-	if p := gw.staticCfgPtr.Load(); p != nil {
-		return *p
-	}
-	return gw.cfg
+	return *gw.rt().staticCfg
+}
+
+func (gw *Gateway) effectiveConfig() controlplane.Config {
+	return *gw.rt().effectiveCfg
 }
 
 var defaultRunnerClient = func(cfg controlplane.Config) (brokercp.RunnerClient, error) {
@@ -184,18 +186,18 @@ func New(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *
 	return newGateway(ctx, cfg, sink, logger, nil)
 }
 
-func newGateway(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *slog.Logger, bundleClient *http.Client) (_ *Gateway, err error) {
+func newGateway(ctx context.Context, cfg controlplane.Config, sink audit.Sink, logger *slog.Logger,
+	bundleClient *http.Client) (_ *Gateway, err error) {
 	ctx = controlplane.WithFileReads(ctx)
 	gw := &Gateway{
-		cfg:       cfg,
 		logger:    logger,
 		Principal: broker.Principal{Roles: slices.Clone(cfg.Stdio.Roles), Subject: cfg.Stdio.Principal, Agent: cfg.Stdio.Agent},
 	}
 	staticInit := cfg
-	gw.staticCfgPtr.Store(&staticInit)
 	gw.alerts.Store(alertSink{sink})
 	// gw is a local, not the named result, so `return nil, err` cannot hide
 	// it from this cleanup: a failed startup stops everything it started.
+	//nolint:contextcheck // Failed startup cleanup outlives the startup context.
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, gw.Close())
@@ -204,7 +206,7 @@ func newGateway(ctx context.Context, cfg controlplane.Config, sink audit.Sink, l
 	if err := gw.openStorage(ctx, cfg); err != nil {
 		return nil, err
 	}
-	gw.initServices(cfg)
+	gw.initServices()
 	var rev brokercp.RevisionVector
 	if cfg, rev, err = gw.overlays.Apply(ctx, cfg, true); err != nil {
 		return nil, err
@@ -221,8 +223,7 @@ func newGateway(ctx context.Context, cfg controlplane.Config, sink audit.Sink, l
 			return nil, err
 		}
 	}
-	gw.cfg = cfg
-	if err := gw.setupSecrets(); err != nil {
+	if err := gw.setupSecrets(cfg); err != nil {
 		return nil, err
 	}
 	if gw.runner == nil {
@@ -237,17 +238,18 @@ func newGateway(ctx context.Context, cfg controlplane.Config, sink audit.Sink, l
 		return nil, err
 	}
 	gw.plugins = plugins
-	initial, err := gw.build(ctx, applied, plugins, nil, rev["upstreams"])
+	gw.Secrets.Env = applied.Secrets.Env
+	initial, err := gw.build(ctx, applied, plugins, nil, rev[brokercp.DomainUpstreams])
 	if err != nil {
 		return nil, err
 	}
-	served := cfg
-	initial.config, initial.revisions = &served, rev
+	initial.revisions = rev
 	if revision != "" {
 		initial.revisions["reviews"] = revision
 	}
 	initial.staticCfg, initial.declaredCfg = &staticInit, &declared
 	if initial.policyModules, err = gw.readCustomPolicyModules(ctx); err != nil {
+		//nolint:contextcheck // Runner restoration must finish after failed startup cancels its context.
 		gw.discard(initial)
 		return nil, err
 	}
@@ -256,6 +258,7 @@ func newGateway(ctx context.Context, cfg controlplane.Config, sink audit.Sink, l
 	)
 	gw.Plane.Logger = logger
 	gw.Plane.Build = gw.rebuild
+	//nolint:contextcheck // The discard callback rolls back using a bounded cleanup context.
 	gw.Plane.OnDiscard = func(s *controlplane.Snapshot[*runtime]) { gw.discard(s.Value) }
 	gw.activate(initial)
 	gw.published(initial)
@@ -263,6 +266,7 @@ func newGateway(ctx context.Context, cfg controlplane.Config, sink audit.Sink, l
 	if err := gw.setupPolicy(ctx, plugins, bundleClient); err != nil {
 		return nil, err
 	}
+	//nolint:contextcheck // Initial state reads use the bounded startup context.
 	if err := gw.setupState(); err != nil {
 		return nil, err
 	}
@@ -286,30 +290,34 @@ func newGateway(ctx context.Context, cfg controlplane.Config, sink audit.Sink, l
 		return nil, err
 	}
 	gw.Plane.Current().Version = version
+	//nolint:contextcheck // The reconciler starts with the gateway lifecycle context.
 	gw.initReconciler()
 	if err := gw.buildPipeline(cfg, sink); err != nil {
 		return nil, err
 	}
 	gw.Plane.Prepare = append(gw.Plane.Prepare, func(ctx context.Context, next *controlplane.Snapshot[*runtime]) (func(), error) {
-		if next.Value.revisions["governance"] == gw.rt().revisions["governance"] {
+		if next.Value.revisions[brokercp.DomainGovernance] == gw.rt().revisions[brokercp.DomainGovernance] &&
+			reflect.DeepEqual(next.Value.effectiveCfg.Approval.Notify, gw.rt().effectiveCfg.Approval.Notify) {
 			return nil, nil
 		}
-		notifiers, err := gw.prepareNotifiers(ctx)
+		notifiers, err := gw.govSvc.PrepareNotifiersFor(ctx, next.Value.effectiveCfg.Approval.Notify)
 		if err != nil {
 			return nil, err
 		}
 		return func() { gw.dynNotifier.set(notifiers) }, nil
 	})
 	gw.Plane.OnSwap = append(gw.Plane.OnSwap, func(ctx context.Context, next *controlplane.Snapshot[*runtime]) {
+		gw.loader.Commit(next.Value.bundle)
 		gw.activate(next.Value)
 		gw.published(next.Value)
 		gw.serversMu.Lock()
 		defer gw.serversMu.Unlock()
 		for _, s := range gw.servers {
-			gw.configureOptimization(s, next.Value.config)
+			gw.configureOptimization(s, next.Value.effectiveCfg)
 			s.Sync(gw.promptArguments)
 		}
 	})
+	//nolint:contextcheck // Telemetry instruments the gateway lifecycle.
 	if err := gw.setupReloadTelemetry(); err != nil {
 		return nil, err
 	}
@@ -322,8 +330,7 @@ func newGateway(ctx context.Context, cfg controlplane.Config, sink audit.Sink, l
 }
 
 // setupSecrets wires the secret broker: env, exec, OAuth and Vault sources.
-func (gw *Gateway) setupSecrets() (err error) {
-	cfg := gw.cfg
+func (gw *Gateway) setupSecrets(cfg controlplane.Config) (err error) {
 	gw.Secrets = &secrets.Broker{
 		Env:      cfg.Secrets.Env,
 		Exec:     cfg.Secrets.Exec,
@@ -394,7 +401,7 @@ func (gw *Gateway) buildPipeline(cfg controlplane.Config, sink audit.Sink) error
 		if err != nil {
 			return fmt.Errorf("flight recorder: %w", err)
 		}
-		gw.stops = append(gw.stops, recorder.Stop)
+		gw.addStop(recorder.Stop)
 		middlewares = append(middlewares, recorder.Middleware())
 	}
 	gw.authorize = gw.buildReadAuthorizationPipeline(cfg)
@@ -486,6 +493,17 @@ func (gw *Gateway) Ready(ctx context.Context) error {
 }
 
 // Close stops background work, downstreams, hooks and stores.
+func (gw *Gateway) addStop(stop func()) {
+	gw.stopsMu.Lock()
+	if !gw.stopped {
+		gw.stops = append(gw.stops, stop)
+		gw.stopsMu.Unlock()
+		return
+	}
+	gw.stopsMu.Unlock()
+	stop()
+}
+
 func (gw *Gateway) Close() error {
 	if gw.cancel != nil {
 		gw.bgMu.Lock()
@@ -512,7 +530,11 @@ func (gw *Gateway) Close() error {
 	}
 	// Stops (telemetry callbacks, monitors, the notification queue) still
 	// read the stores, so they run before the database and Redis close.
-	for _, stop := range gw.stops {
+	gw.stopsMu.Lock()
+	stops := gw.stops
+	gw.stopped, gw.stops = true, nil
+	gw.stopsMu.Unlock()
+	for _, stop := range stops {
 		stop()
 	}
 	for _, c := range gw.closers {
@@ -522,7 +544,7 @@ func (gw *Gateway) Close() error {
 		errs = append(errs, gw.runner.Close())
 		gw.runner = nil
 	}
-	gw.hooks, gw.closers, gw.stops = nil, nil, nil
+	gw.hooks, gw.closers = nil, nil
 	return errors.Join(errs...)
 }
 
@@ -536,10 +558,7 @@ func (gw *Gateway) Server(logger *slog.Logger) *ingressmcp.Server {
 		hasWrites,
 		logger,
 	)
-	cfg := gw.cfg
-	if rt := gw.rt(); rt != nil && rt.config != nil {
-		cfg = *rt.config
-	}
+	cfg := gw.effectiveConfig()
 	if d := cfg.Agent.Discovery; d.Search() {
 		s.Search = &ingressmcp.ToolSearch{AlwaysList: d.AlwaysList, MaxResults: d.MaxResults}
 	}
@@ -555,7 +574,7 @@ func (gw *Gateway) Server(logger *slog.Logger) *ingressmcp.Server {
 	s.AuditMeta = func(ctx context.Context, call *broker.Call, result *broker.Result) (*broker.Result, error) {
 		handler := audit.Middleware(
 			gw.alerts.Load().(alertSink).Sink,
-			gw.cfg.Audit.Failure,
+			gw.callRuntime(ctx).effectiveCfg.Audit.Failure,
 			gw.logger,
 		)(
 			func(context.Context, *broker.Call) (*broker.Result, error) { return result, nil },
@@ -584,7 +603,9 @@ func Run(
 	if err != nil {
 		return err
 	}
+	//nolint:contextcheck // Graceful cleanup must outlive the serving context.
 	defer func() { err = errors.Join(err, gw.Close()) }()
+	//nolint:contextcheck // Server construction installs callbacks that receive their own request contexts.
 	return gw.Server(logger).Run(ctx, transport)
 }
 
@@ -594,6 +615,7 @@ func CheckPlugins(ctx context.Context, cfg controlplane.Config, sink audit.Sink,
 	if err != nil {
 		return err
 	}
+	//nolint:contextcheck // Cleanup uses a bounded context after the run context ends.
 	return gw.Close()
 }
 

@@ -1,74 +1,21 @@
-import { API, ApiError, del, get, post, put, resourcePath } from "./api.ts";
+import { API, del, get, post, put, resourcePath } from "./api.ts";
 
 import type { ApiSchemas, ExportKind, ExportPreviewResult } from "./types.ts";
 export type ToolAccess = "read" | "write" | "destructive" | "deny";
 
-export interface CanonicalSpec {
-	kind: string;
-	arg?: string;
-}
+export type CanonicalSpec = ApiSchemas["DynamicUpstreamCanonical"];
+export type ToolSpec = ApiSchemas["ExportToolSpec"];
+export type RuleSpec = ApiSchemas["ExportRuleSpec"];
 
-export interface ToolSpec {
-	name?: string;
-	upstream?: string;
-	tool?: string;
-	description?: string;
-	access?: ToolAccess;
-	approval?: boolean;
-	scope?: string;
-	scopeArg?: string;
-	aliases?: string[];
-	keywords?: string[];
-	timeoutSeconds?: number;
-	retries?: number;
-	concurrency?: number;
-	ratePerSecond?: number;
-	cacheSeconds?: number;
-	maxBytes?: number;
-	maxLines?: number;
-	maxTokens?: number;
-	paramLocks?: Record<string, unknown>;
-	contextArgs?: Record<string, string>;
-	secretRef?: string;
-	redactFields?: string[];
-	canonical?: CanonicalSpec;
-	dryRunTool?: string;
-	dryRunArgs?: Record<string, unknown>;
-	statusTool?: string;
-	inputSchema?: Record<string, unknown>;
-}
-
-export interface RuleSpec extends ToolSpec {
-	match?: string[];
-	exclude?: string[];
-	prefix?: string;
-}
-
-export interface ResourceSpec {
-	name?: string;
-	description: string;
-	upstream: string;
-	uriTemplate: string;
-	allow: string[];
-	maxBytes?: number;
-}
-
-export interface PromptSpec {
-	name?: string;
-	description: string;
-	upstream: string;
-	prompt: string;
-}
+export type ResourceSpec = ApiSchemas["ExportResourceSpec"];
+export type PromptSpec = ApiSchemas["ExportPromptSpec"];
 
 export type ExportRecord<T = ApiSchemas["ExportRecord"]["spec"]> = Omit<
 	ApiSchemas["ExportRecord"],
 	"spec"
 > & { spec: T };
 
-export interface ConfigImportResult {
-	imported: number;
-	mode: string;
-}
+export type ConfigImportResult = ApiSchemas["ImportConfigBundleResponse"];
 
 export const READ_LIMITS_PRESET: Partial<ToolSpec> = {
 	access: "read",
@@ -99,12 +46,7 @@ export const putExportTool = (
 export const deleteExportTool = (name: string, totp?: string) =>
 	del(resourcePath(API.exportTools, name), { totp });
 
-export interface ExportToolBatchItem {
-	name: string;
-	spec: ToolSpec;
-	enabled?: boolean;
-	version?: number;
-}
+export type ExportToolBatchItem = ApiSchemas["ExportToolBatchItem"];
 
 export const batchPutExportTools = (
 	items: ExportToolBatchItem[],
@@ -202,40 +144,19 @@ export const previewExport = (
 	signal?: AbortSignal,
 ) => post<ExportPreviewResult>(API.exportPreview, { kind, spec }, { signal });
 
-export async function importConfigYAML(
+export function importConfigYAML(
 	raw: string,
 	mode: "create-only" | "replace",
 	totp?: string,
 ): Promise<ConfigImportResult> {
-	const headers: Record<string, string> = {
-		"Content-Type": "application/yaml",
-	};
-	if (totp) headers["X-Airlock-TOTP"] = totp;
-	const res = await fetch(
+	return post<ConfigImportResult>(
 		`${API.configImport}?mode=${encodeURIComponent(mode)}`,
+		raw,
 		{
-			method: "POST",
-			headers,
-			credentials: "same-origin",
-			body: raw,
+			totp,
+			contentType: "application/yaml",
 		},
 	);
-	const data = (await res.json().catch(() => null)) as
-		| (ConfigImportResult & {
-				message?: string;
-				error?: string;
-				code?: string;
-		  })
-		| null;
-	if (!res.ok) {
-		throw new ApiError(
-			data?.message || data?.error || `${res.status} 导入失败`,
-			res.status,
-			data?.code ?? "",
-			data,
-		);
-	}
-	return data as ConfigImportResult;
 }
 
 export async function exportConfigYAML(): Promise<string> {

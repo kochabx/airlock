@@ -26,7 +26,7 @@ func (gw *Gateway) Desk() approval.Desk {
 }
 
 func (gw *Gateway) autoExecutes(plan plans.Plan) bool {
-	return plan.Requester != nil && (gw.cfg.Approval.AutoExecute ||
+	return plan.Requester != nil && (gw.effectiveConfig().Approval.AutoExecute ||
 		plan.Requester.AccountKind == broker.AccountKindService)
 }
 
@@ -35,7 +35,7 @@ func (gw *Gateway) GrantDesk() approval.GrantDesk {
 	return approval.GrantDesk{
 		Store:   gw.Grants,
 		TOTP:    gw.TOTP,
-		MaxTTL:  time.Duration(gw.cfg.Approval.JITMaxSeconds) * time.Second,
+		MaxTTL:  time.Duration(gw.effectiveConfig().Approval.JITMaxSeconds) * time.Second,
 		Options: gw.grantOptions,
 	}
 }
@@ -135,7 +135,7 @@ func (gw *Gateway) resumeApprovedPlans(ctx context.Context) {
 	ticker := time.NewTicker(approvedPlanPollInterval)
 	defer ticker.Stop()
 	for {
-		if gw.cfg.Approval.AutoExecute {
+		if gw.effectiveConfig().Approval.AutoExecute {
 			gw.runApprovedPlans(ctx, plans.Filter{State: plans.Approved, WithRequester: true, Limit: 200})
 		} else {
 			gw.runApprovedServicePlans(ctx)

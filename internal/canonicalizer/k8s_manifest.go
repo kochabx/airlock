@@ -77,12 +77,22 @@ func Manifest(value any) (ManifestFacts, error) {
 	if err != nil {
 		return facts, err
 	}
-	if len(docs) == 0 {
-		return facts, illegal("manifest is empty")
+	if len(docs) > maxManifestDocs {
+		return facts, illegal("manifest has more than %d documents", maxManifestDocs)
+	}
+	nodes := 0
+	for _, doc := range docs {
+		nodes = countNodes(doc, nodes)
+		if nodes > maxManifestNodes {
+			return facts, illegal("manifest expands to too many values")
+		}
 	}
 	docs, err = expandLists(docs, 0)
 	if err != nil {
 		return facts, err
+	}
+	if len(docs) == 0 {
+		return facts, illegal("manifest is empty")
 	}
 	for _, doc := range docs {
 		if ops, ok := doc.([]any); ok && isJSONPatch(ops) {
@@ -100,9 +110,8 @@ func Manifest(value any) (ManifestFacts, error) {
 						facts.addPath(dotted(from))
 					}
 					facts.addPath(dotted(path))
-					facts.suppressPaths = true
-					facts.scan(fromPointer(path, true), "")
-					facts.suppressPaths = false
+					facts.unknownPatchSignals(path)
+					facts.unknownPatchSignals(from)
 				default:
 					facts.suppressPaths = true
 					facts.scan(fromPointer(path, o["value"]), "")
@@ -209,6 +218,9 @@ func expandLists(docs []any, depth int) ([]any, error) {
 		items, isList := object["items"].([]any)
 		if !ok || !isList || !strings.HasSuffix(kind, "List") {
 			out = append(out, doc)
+			if len(out) > maxManifestDocs {
+				return nil, illegal("manifest has too many objects")
+			}
 			continue
 		}
 		expanded, err := expandLists(items, depth+1)
@@ -216,7 +228,7 @@ func expandLists(docs []any, depth int) ([]any, error) {
 			return nil, err
 		}
 		out = append(out, expanded...)
-		if len(out) > maxManifestDocs*10 {
+		if len(out) > maxManifestDocs {
 			return nil, illegal("manifest has too many objects")
 		}
 	}
@@ -380,6 +392,21 @@ func (f *ManifestFacts) addPath(path string) {
 	if _, seen := f.seenPaths[path]; !seen {
 		f.seenPaths[path] = struct{}{}
 		f.ModifiedPaths = append(f.ModifiedPaths, path)
+	}
+}
+
+func (f *ManifestFacts) unknownPatchSignals(pointer string) {
+	for part := range strings.SplitSeq(dotted(pointer), ".") {
+		switch part {
+		case "hostPath":
+			f.signal(part, map[string]any{})
+		case "capabilities":
+			f.signal(part, map[string]any{"add": []any{"*"}})
+		case "secret":
+			f.signal(part, map[string]any{})
+		default:
+			f.signal(part, true)
+		}
 	}
 }
 

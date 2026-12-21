@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
+import { useLocation, useNavigate } from "react-router";
 import { Logo, Wordmark } from "../components/Logo.tsx";
 import { API, errorMessage, get, post } from "../lib/api.ts";
 import { type Consent, parseAuthorize, safeRedirect } from "../lib/oauth.ts";
-import { replaceHash } from "../lib/router.ts";
 import { useMe } from "../lib/session.tsx";
 import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
 
@@ -12,9 +12,13 @@ import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
 
 export function OAuthConsent() {
 	const me = useMe();
-	const parsed = parseAuthorize(window.location.hash);
+	const { pathname, search, state } = useLocation();
+	const navigate = useNavigate();
+	const parsed = parseAuthorize(`#${pathname}${search}`);
 	const [consent, setConsent] = useState<Consent | null>(null);
-	const [error, setError] = useState(parsed ? "" : "授权请求无效");
+	const [error, setError] = useState(
+		parsed ? "" : (state?.error ?? "授权请求无效"),
+	);
 	const [busy, setBusy] = useState(false);
 
 	const query = parsed?.query ?? "";
@@ -37,8 +41,7 @@ export function OAuthConsent() {
 		if (res.redirectTo && safeRedirect(res.redirectTo)) {
 			// Leave no consent request in the address: going back must not
 			// replay it.
-			replaceHash("", true);
-			window.location.assign(res.redirectTo);
+			window.location.replace(res.redirectTo);
 			return;
 		}
 		setConsent(res.consent);
@@ -46,11 +49,10 @@ export function OAuthConsent() {
 
 	useEffect(() => {
 		if (!consentQuery.error) return;
-		setError(errorMessage(consentQuery.error));
-		// The request is unusable: a reload opens the console, not this
-		// error again. The error stays on screen until then.
-		replaceHash("", true);
-	}, [consentQuery.error]);
+		const message = errorMessage(consentQuery.error);
+		setError(message);
+		void navigate("/oauth", { replace: true, state: { error: message } });
+	}, [consentQuery.error, navigate]);
 
 	const decide = async (approve: boolean) => {
 		if (!parsed || busy) return;
@@ -62,8 +64,7 @@ export function OAuthConsent() {
 				approve,
 			});
 			if (!safeRedirect(res.redirectTo)) throw new Error("客户端回调地址无效");
-			replaceHash("", true);
-			window.location.assign(res.redirectTo);
+			window.location.replace(res.redirectTo);
 		} catch (err) {
 			setError(errorMessage(err));
 			setBusy(false);

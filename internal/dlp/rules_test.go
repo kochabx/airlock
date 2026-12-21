@@ -234,3 +234,15 @@ func TestEncodedQueryPreservesSurroundingURL(t *testing.T) {
 		t.Fatalf("%s %+v", got, r)
 	}
 }
+
+func TestEncodedPEMAlignments(t *testing.T) {
+	engine := DefaultEngine()
+	pem := "-----BEGIN PRIVATE KEY-----\nfixture-private-data\n-----END PRIVATE KEY-----"
+	for offset := range 3 {
+		raw := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", offset) + pem))
+		out, report := engine.ScanDocument("artifact="+raw, Options{})
+		if report.Redactions == 0 || strings.Contains(out, raw) {
+			t.Errorf("encoded PEM at byte offset %d was retained", offset)
+		}
+	}
+}

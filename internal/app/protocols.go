@@ -16,11 +16,8 @@ import (
 // A reload builds a new set beside the live one (reusing a part whose
 // section did not change) and swaps it in with the runtime.
 type protocols struct {
-	roles  map[string]controlplane.Role
-	a2aCfg *controlplane.A2A
-	llmCfg *controlplane.LLM
-	a2a    *a2a.Gateway
-	llm    *llm.Proxy
+	a2a *a2a.Gateway
+	llm *llm.Proxy
 }
 
 // protocolEnv is what building protocols needs beyond the configuration;
@@ -48,19 +45,21 @@ func (p *protocols) closeUnshared(keep *protocols) {
 // buildProtocols builds the protocol handlers cfg enables, reusing prev's
 // A2A gateway or LLM proxy when its section is unchanged. On error nothing
 // it started is left running.
-func (gw *Gateway) buildProtocols(env protocolEnv, cfg controlplane.Config, prev *protocols) (_ *protocols, err error) {
-	next := &protocols{roles: cfg.Roles, a2aCfg: cfg.A2A, llmCfg: cfg.LLM}
+func (gw *Gateway) buildProtocols(
+	env protocolEnv, cfg controlplane.Config, previous *controlplane.Config, prev *protocols,
+) (_ *protocols, err error) {
+	next := &protocols{}
 	defer func() {
 		if err != nil {
 			next.closeUnshared(prev)
 		}
 	}()
-	if prev != nil && reflect.DeepEqual(prev.roles, cfg.Roles) && reflect.DeepEqual(prev.a2aCfg, cfg.A2A) {
+	if prev != nil && previous != nil && reflect.DeepEqual(previous.Roles, cfg.Roles) && reflect.DeepEqual(previous.A2A, cfg.A2A) {
 		next.a2a = prev.a2a
 	} else if next.a2a, err = newA2AGateway(env.ctx, cfg, gw, env.sink, env.logger); err != nil {
 		return nil, err
 	}
-	if prev != nil && reflect.DeepEqual(prev.roles, cfg.Roles) && reflect.DeepEqual(prev.llmCfg, cfg.LLM) {
+	if prev != nil && previous != nil && reflect.DeepEqual(previous.Roles, cfg.Roles) && reflect.DeepEqual(previous.LLM, cfg.LLM) {
 		next.llm = prev.llm
 	} else if next.llm, err = newLLMProxy(cfg, gw, env.sink, env.logger); err != nil {
 		return nil, err
@@ -71,14 +70,14 @@ func (gw *Gateway) buildProtocols(env protocolEnv, cfg controlplane.Config, prev
 // startProtocols builds the first protocol set and records env for
 // reloads; the live set is closed at shutdown.
 func (gw *Gateway) startProtocols(env protocolEnv, cfg controlplane.Config) (*protocols, error) {
-	p, err := gw.buildProtocols(env, cfg, nil)
+	p, err := gw.buildProtocols(env, cfg, nil, nil)
 	if err != nil {
 		return nil, err
 	}
 	gw.protocols.Store(p)
 	env.initial = p
 	gw.protocolEnv.Store(&env)
-	gw.stops = append(gw.stops, func() { gw.protocols.Load().closeUnshared(nil) })
+	gw.addStop(func() { gw.protocols.Load().closeUnshared(nil) })
 	return p, nil
 }
 

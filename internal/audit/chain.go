@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/hpke"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json/jsontext"
@@ -52,11 +51,15 @@ type Chained struct {
 	size, durableSize int64
 	durablePrev       string
 	durableSeq        uint64
-	// written counts appended records; syncedThrough and failedThrough are
-	// the last record a sync made durable or failed.
-	written, syncedThrough, failedThrough uint64
-	syncing                               bool
-	syncErr                               error
+	pending           *syncBatch
+	syncing           bool
+	failed            error
+}
+
+type syncBatch struct {
+	maxSeq uint64
+	done   bool
+	err    error
 }
 
 type chainRecord struct {
@@ -126,6 +129,9 @@ func (c *Chained) Write(_ context.Context, event Event) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.failed != nil {
+		return c.failed
+	}
 	if c.prev == "" {
 		c.prev = genesis
 	}
@@ -159,14 +165,20 @@ func (c *Chained) Write(_ context.Context, event Event) error {
 		if n > 0 {
 			// Cut a partial record off, so the chain stays verifiable and
 			// the next record continues from the last complete one.
-			_ = file.Truncate(c.size)
+			if truncateErr := file.Truncate(c.size); truncateErr != nil {
+				c.failed = errors.Join(err, truncateErr)
+				return c.failed
+			}
 		}
 		return err
 	}
 	c.size += int64(n)
 	c.prev, c.seq = hash, seq
-	c.written++
-	return c.awaitSync(file, c.written)
+	if c.pending == nil {
+		c.pending = &syncBatch{}
+	}
+	c.pending.maxSeq = seq
+	return c.awaitSync(file, c.pending)
 }
 
 // loadSize reads the file's length once; afterwards it is tracked in
@@ -188,38 +200,44 @@ func (c *Chained) loadSize(file *os.File) error {
 	return nil
 }
 
-// awaitSync returns once record mine is on disk, running the sync itself
-// when none is in progress. Called with c.mu held.
-func (c *Chained) awaitSync(file *os.File, mine uint64) error {
-	for {
-		switch {
-		case mine <= c.syncedThrough:
-			return nil
-		case mine <= c.failedThrough:
-			return c.syncErr
-		case c.syncing:
+// awaitSync returns the outcome of the batch containing this write. Called
+// with c.mu held. A failed fsync also discards the batch queued behind it.
+func (c *Chained) awaitSync(file syncFile, mine *syncBatch) error {
+	for !mine.done {
+		if c.syncing {
 			c.synced.Wait()
 			continue
 		}
+		batch := c.pending
+		c.pending = nil
 		c.syncing = true
-		through, size, prev, seq := c.written, c.size, c.prev, c.seq
+		size, prev := c.size, c.prev
 		c.mu.Unlock()
 		err := file.Sync()
 		c.mu.Lock()
 		c.syncing = false
 		if err != nil {
-			// Nothing after the durable prefix counts: cut it off and
-			// fail every record written since, so the chain resumes from
-			// the last record known to be on disk.
-			_ = file.Truncate(c.durableSize)
+			if truncateErr := file.Truncate(c.durableSize); truncateErr != nil {
+				err = errors.Join(err, truncateErr)
+				c.failed = err
+			}
 			c.size, c.prev, c.seq = c.durableSize, c.durablePrev, c.durableSeq
-			c.failedThrough, c.syncErr = c.written, err
+			if c.pending != nil {
+				c.pending.err, c.pending.done = err, true
+				c.pending = nil
+			}
 		} else {
-			c.syncedThrough = through
-			c.durableSize, c.durablePrev, c.durableSeq = size, prev, seq
+			c.durableSize, c.durablePrev, c.durableSeq = size, prev, batch.maxSeq
 		}
+		batch.err, batch.done = err, true
 		c.synced.Broadcast()
 	}
+	return mine.err
+}
+
+type syncFile interface {
+	Sync() error
+	Truncate(int64) error
 }
 
 // VerifyReport summarizes a verified chain.
@@ -348,8 +366,18 @@ func (f *Forensics) Record(traceID string, payload any) error {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	_, err = f.Writer.Write(append(line, '\n'))
-	return err
+	line = append(line, '\n')
+	n, err := f.Writer.Write(line)
+	if err != nil {
+		return err
+	}
+	if n != len(line) {
+		return io.ErrShortWrite
+	}
+	if durable, ok := f.Writer.(interface{ Sync() error }); ok {
+		return durable.Sync()
+	}
+	return nil
 }
 
 // OpenForensic decrypts one record line with the base64 private key.
@@ -395,20 +423,15 @@ var clickHouseTable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}(\.[A-Za-z
 // clickHouseClient is shared by every sink without its own client, so
 // inserts reuse keep-alive connections.
 var clickHouseClient = &http.Client{
-	Timeout: clickHouseTimeout,
-	Transport: &http.Transport{
-		Proxy:               http.ProxyFromEnvironment,
-		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
-		MaxIdleConnsPerHost: 16,
-		IdleConnTimeout:     90 * time.Second,
-	},
+	Timeout:       clickHouseTimeout,
+	Transport:     netguard.NewTransport(netguard.TransportOptions{}),
 	CheckRedirect: netguard.NoRedirect,
 }
 
 // NewClickHouse validates the endpoint and table name.
 func NewClickHouse(rawURL, table, user, password string) (ClickHouse, error) {
 	u, err := url.Parse(rawURL)
-	if err != nil || u.Host == "" || (u.Scheme != "https" && (u.Scheme != "http" || !loopbackHost(u.Hostname()))) {
+	if err != nil || u.Host == "" || (u.Scheme != "https" && (u.Scheme != "http" || !netguard.IsLoopbackHost(u.Hostname()))) {
 		return ClickHouse{}, errors.New("audit.clickhouse.url must be https (http only for localhost)")
 	}
 	if !clickHouseTable.MatchString(table) {
@@ -454,14 +477,6 @@ func (c ClickHouse) Write(ctx context.Context, event Event) error {
 	return nil
 }
 
-func loopbackHost(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
-
 // Syslog forwards events to a SIEM as syslog messages. TCP connections get
 // a write deadline, so a stalled collector cannot hang calls.
 type Syslog struct {
@@ -489,7 +504,8 @@ func DialSyslog(target string) (*Syslog, error) {
 		return nil, fmt.Errorf("invalid syslog target %q", target)
 	}
 	if network == "tcp" {
-		t := &tcpSyslog{address: address}
+		host, _ := os.Hostname()
+		t := &tcpSyslog{address: address, host: cmpHost(host), pid: os.Getpid(), writing: make(chan struct{}, 1)}
 		if _, err := t.dial(context.Background()); err != nil {
 			return nil, err
 		}
@@ -523,8 +539,12 @@ func (s *Syslog) Close() error {
 // tcpSyslog writes RFC 5424 messages with octet-counting framing (RFC 6587).
 type tcpSyslog struct {
 	address string
+	host    string
+	pid     int
+	writing chan struct{}
 	mu      sync.Mutex
 	conn    net.Conn
+	closed  bool
 }
 
 func (t *tcpSyslog) dial(ctx context.Context) (net.Conn, error) {
@@ -532,6 +552,10 @@ func (t *tcpSyslog) dial(ctx context.Context) (net.Conn, error) {
 		return nil, err
 	}
 	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return nil, net.ErrClosed
+	}
 	if t.conn != nil {
 		conn := t.conn
 		t.mu.Unlock()
@@ -546,6 +570,10 @@ func (t *tcpSyslog) dial(ctx context.Context) (net.Conn, error) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.closed {
+		_ = conn.Close()
+		return nil, net.ErrClosed
+	}
 	if t.conn != nil {
 		_ = conn.Close()
 		return t.conn, nil
@@ -555,38 +583,39 @@ func (t *tcpSyslog) dial(ctx context.Context) (net.Conn, error) {
 }
 
 func (t *tcpSyslog) write(ctx context.Context, msg []byte) error {
-	host, _ := os.Hostname()
+	select {
+	case t.writing <- struct{}{}:
+		defer func() { <-t.writing }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	// PRI 38 = facility auth (4) * 8 + severity info (6).
-	frame := fmt.Sprintf("<38>1 %s %s airlock %d - - %s", time.Now().UTC().Format(time.RFC3339Nano), cmpHost(host), os.Getpid(), msg)
+	frame := fmt.Sprintf("<38>1 %s %s airlock %d - - %s", time.Now().UTC().Format(time.RFC3339Nano), t.host, t.pid, msg)
 	payload := fmt.Appendf(nil, "%d %s", len(frame), frame)
 	for attempt := range 2 {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if _, err := t.dial(ctx); err != nil {
+		conn, err := t.dial(ctx)
+		if err != nil {
 			return err
 		}
 		deadline := time.Now().Add(syslogWriteTimeout)
 		if cd, ok := ctx.Deadline(); ok && cd.Before(deadline) {
 			deadline = cd
 		}
-		t.mu.Lock()
-		conn := t.conn
-		if conn == nil {
-			t.mu.Unlock()
-			if attempt == 1 {
-				return net.ErrClosed
+		if err = conn.SetWriteDeadline(deadline); err == nil {
+			var n int
+			n, err = conn.Write(payload)
+			if err == nil && n != len(payload) {
+				err = io.ErrShortWrite
 			}
-			continue
 		}
-		_ = conn.SetWriteDeadline(deadline)
-		_, err := conn.Write(payload)
 		if err == nil {
-			t.mu.Unlock()
 			return nil
 		}
 		_ = conn.Close()
-		t.conn = nil
+		t.mu.Lock()
+		if t.conn == conn {
+			t.conn = nil
+		}
 		t.mu.Unlock()
 		if attempt == 1 {
 			return err
@@ -597,13 +626,14 @@ func (t *tcpSyslog) write(ctx context.Context, msg []byte) error {
 
 func (t *tcpSyslog) close() error {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.conn == nil {
+	t.closed = true
+	conn := t.conn
+	t.conn = nil
+	t.mu.Unlock()
+	if conn == nil {
 		return nil
 	}
-	err := t.conn.Close()
-	t.conn = nil
-	return err
+	return conn.Close()
 }
 
 func cmpHost(h string) string {
@@ -634,7 +664,7 @@ func ForensicsMiddleware(f *Forensics) broker.Middleware {
 			if f == nil {
 				return nil, broker.Deny(
 					broker.OutcomeRejected,
-					"forensics_unavailable",
+					broker.ReasonForensicsUnavailable,
 					"request requires forensic recording, which is not configured",
 				)
 			}
@@ -649,7 +679,7 @@ func ForensicsMiddleware(f *Forensics) broker.Middleware {
 			if err := f.Record(call.TraceID, record); err != nil {
 				return nil, broker.Deny(
 					broker.OutcomeRejected,
-					"forensics_unavailable",
+					broker.ReasonForensicsUnavailable,
 					"request requires forensic recording, which failed",
 				)
 			}

@@ -54,6 +54,21 @@ const (
 	TransportOpenAPI = "openapi"
 )
 
+// Secret reference schemes and prefixes.
+const (
+	SecretSchemeEnv   = "env"
+	SecretSchemeStore = "store"
+	SecretSchemeVault = "vault"
+	SecretSchemeOAuth = "oauth"
+	SecretSchemeExec  = "exec"
+
+	SecretPrefixEnv   = SecretSchemeEnv + ":"
+	SecretPrefixStore = SecretSchemeStore + ":"
+	SecretPrefixVault = SecretSchemeVault + ":"
+	SecretPrefixOAuth = SecretSchemeOAuth + ":"
+	SecretPrefixExec  = SecretSchemeExec + ":"
+)
+
 // ScopeUpstream describes tools whose target is the entire upstream.
 const ScopeUpstream = "upstream"
 
@@ -213,21 +228,21 @@ func (m BindingMeta) Exposed() Descriptor {
 
 // CanonicalSpec says which argument holds a command and how to parse it.
 type CanonicalSpec struct {
-	Kind         string `json:"kind,omitempty"` // "shell" | "sql" | "k8s"
-	Arg          string `json:"arg,omitempty"`
+	Kind         string `json:"kind,omitempty" validate:"oneof=shell sql k8s k8s_manifest promql logql redis"` // shell | sql | k8s | k8s_manifest | promql | logql | redis
+	Arg          string `json:"arg,omitempty" validate:"required_unless=Kind k8s"`
 	AssetArg     string `json:"assetArg,omitempty"`
 	NamespaceArg string `json:"namespaceArg,omitempty"`
 	NameArg      string `json:"nameArg,omitempty"`
 	Group        string `json:"group,omitempty"`
 	Version      string `json:"version,omitempty"`
-	Resource     string `json:"resource,omitempty"`
-	Verb         string `json:"verb,omitempty"`
+	Resource     string `json:"resource,omitempty" validate:"required_if=Kind k8s"`
+	Verb         string `json:"verb,omitempty" validate:"required_if=Kind k8s"`
 	// Dialect of SQL ("" means mysql).
-	Dialect string `json:"dialect,omitempty"`
+	Dialect string `json:"dialect,omitempty" validate:"omitempty,oneof=mysql postgres"`
 	// RequiredLabels a PromQL/LogQL selector must match on (one of them).
-	RequiredLabels []string `json:"requiredLabels,omitempty"`
+	RequiredLabels []string `json:"requiredLabels,omitempty" validate:"dive,required"`
 	// ReadOnlyCommands extends the Redis read-only whitelist.
-	ReadOnlyCommands []string `json:"readOnlyCommands,omitempty"`
+	ReadOnlyCommands []string `json:"readOnlyCommands,omitempty" validate:"dive,required,max=64"`
 }
 
 // Call is the context carried through the whole pipeline.

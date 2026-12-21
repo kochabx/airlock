@@ -16,11 +16,15 @@ type LoopTraces struct {
 }
 
 var traceScript = redis.NewScript(`
+if ARGV[1]=='record' and ARGV[3]=='success' then
+ redis.call('DEL',KEYS[1])
+ return 0
+end
 local raw=redis.call('GET',KEYS[1])
 local calls={}
 if raw then calls=cjson.decode(raw) end
 if ARGV[1]=='record' then
- if ARGV[3]=='success' then calls={} else table.insert(calls,ARGV[2]) end
+ table.insert(calls,ARGV[2])
  while #calls>tonumber(ARGV[5]) do table.remove(calls,1) end
  redis.call('SET',KEYS[1],cjson.encode(calls),'EX',tonumber(ARGV[6]))
  return 0

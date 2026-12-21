@@ -16,7 +16,8 @@ import (
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/protocol"
 	"github.com/kochabx/airlock/internal/exports"
-	"github.com/kochabx/airlock/internal/storage/session"
+
+	"github.com/kochabx/airlock/internal/storage/redisstore"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/redis/go-redis/v9"
 )
@@ -198,7 +199,7 @@ func TestArtifactRedisSharingExpiryAndReauthorization(t *testing.T) {
 	p := broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "session"}
 	makeServer := func() *Server {
 		s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, p, false, nil)
-		s.Sessions = session.Redis{Client: client}
+		s.Sessions = redisstore.Sessions{Client: client}
 		return s
 	}
 	a, b := makeServer(), makeServer()

@@ -20,20 +20,20 @@ import (
 
 // claims of an access token.
 type claims struct {
-	Issuer     string   `json:"iss"`
-	Subject    string   `json:"sub"`
-	Audience   string   `json:"aud"`
-	Expires    int64    `json:"exp"`
-	IssuedAt   int64    `json:"iat"`
-	ID         string   `json:"jti"`
-	ClientID   string   `json:"client_id"`
-	Scope      string   `json:"scope,omitempty"`
-	Family     string   `json:"fam"`
-	Generation int64    `json:"gen"`
-	Roles      []string `json:"roles,omitempty"`
+	Issuer     string `json:"iss"`
+	Subject    string `json:"sub"`
+	Audience   string `json:"aud"`
+	Expires    int64  `json:"exp"`
+	IssuedAt   int64  `json:"iat"`
+	ID         string `json:"jti"`
+	ClientID   string `json:"client_id"`
+	Scope      string `json:"scope,omitempty"`
+	Family     string `json:"fam"`
+	Generation int64  `json:"gen"`
 }
 
 var (
+	errShortKey  = errors.New("access token signing key must be at least 32 bytes")
 	errMalformed = errors.New("malformed access token")
 	errSignature = errors.New("access token signature invalid")
 	jwtHeader    = b64([]byte(`{"alg":"HS256","typ":"at+jwt"}`))
@@ -42,6 +42,9 @@ var (
 func b64(raw []byte) string { return base64.RawURLEncoding.EncodeToString(raw) }
 
 func sign(key []byte, c claims) (string, error) {
+	if len(key) < 32 {
+		return "", errShortKey
+	}
 	payload, err := json.Marshal(c)
 	if err != nil {
 		return "", err
@@ -56,6 +59,9 @@ func sign(key []byte, c claims) (string, error) {
 // caller checks issuer, audience and expiry.
 func verify(key []byte, token string) (claims, error) {
 	var c claims
+	if len(key) < 32 {
+		return c, errShortKey
+	}
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 || len(token) > 4096 {
 		return c, errMalformed

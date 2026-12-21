@@ -203,14 +203,14 @@ func TestReconcilerSharedEpochAndRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForCluster(1)
-	if got := second.rt().config.Limits.PerPrincipal; got != 11 {
+	if got := second.rt().effectiveCfg.Limits.PerPrincipal; got != 11 {
 		t.Fatalf("other replica's applied limit = %d, want 11", got)
 	}
 	if _, err := (roleAPI{first}).Create(ctx, admin.RoleRequest{Name: "shared-role", Enabled: true}, "admin"); err != nil {
 		t.Fatal(err)
 	}
 	waitForCluster(1)
-	if got := second.rt().config.Roles["shared-role"]; !got.Enabled {
+	if got := second.rt().effectiveCfg.Roles["shared-role"]; !got.Enabled {
 		t.Fatal("role revision did not reach the other replica")
 	}
 }
@@ -247,7 +247,7 @@ func TestReconcilerExportsRevisionConverges(t *testing.T) {
 		syncs.Add(1)
 		return origBuild(ctx)
 	}
-	gw.reconciler.TriggerRevisionCheck()
+	gw.reconciler.Load().TriggerRevisionCheck()
 	time.Sleep(250 * time.Millisecond)
 	if n := syncs.Load(); n != 0 {
 		t.Fatalf("expected 0 extra syncs after convergence, got %d", n)

@@ -160,3 +160,47 @@ func TestDLPWithholdReasons(t *testing.T) {
 		t.Fatalf("stream limit classified as blocked=%t, %q, %q", blocked, outcome, reason)
 	}
 }
+
+func TestStreamEmitsNormalizedCompleteLines(t *testing.T) {
+	ss, err := (Processor{}).NewStreamScrubber(t.Context(), protocol.TextScrubOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	for _, chunk := range []string{"line \x1b[3", "1m界"[:len("1m界")-1]} {
+		part, _, _, blocked := ss.Write(chunk)
+		if blocked {
+			t.Fatal("stream blocked on incomplete input")
+		}
+		out.WriteString(part)
+	}
+	emitted, _, _, blocked := ss.Write("界"[len("界")-1:] + "\x1b[0m\r\n" + strings.Repeat("ordinary line\r\n", 1000))
+	if blocked || emitted == "" {
+		t.Fatal("normalized stream did not emit complete lines")
+	}
+	out.WriteString(emitted)
+	final, _, _, blocked := ss.Flush()
+	out.WriteString(final)
+	if blocked || !strings.HasPrefix(out.String(), "line 界\n") || strings.ContainsAny(out.String(), "\r\x1b�") {
+		t.Fatal("normalization lost text or retained control bytes")
+	}
+}
+
+func TestTextScrubberClearsWithholdBetweenCalls(t *testing.T) {
+	engine, err := dlp.Compile(dlp.Config{Profiles: map[string]dlp.Profile{
+		"standard": {MinConfidence: .75, Actions: map[string]dlp.Action{"CREDENTIAL_SECRET": {Kind: dlp.ActionWithhold}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scrubber, err := (Processor{Engine: engine}).NewTextScrubber(t.Context(), protocol.TextScrubOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := scrubber.Scrub("password=fixture"); !result.Blocked {
+		t.Fatal("fixture was not withheld")
+	}
+	if result := scrubber.Scrub("safe text"); result.Blocked || result.Text != "safe text" {
+		t.Fatalf("healthy response after withholding: %+v", result)
+	}
+}

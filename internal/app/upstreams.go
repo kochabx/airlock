@@ -8,8 +8,8 @@ import (
 
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/plugin"
 	"github.com/kochabx/airlock/internal/controlplane/manage"
+	"github.com/kochabx/airlock/internal/plugin"
 )
 
 func (gw *Gateway) storeSecretProvider() func(ctx context.Context, name, key string) (string, error) {
@@ -30,11 +30,11 @@ func (gw *Gateway) ProbeUpstream(ctx context.Context, name string) (brokercp.Ups
 	rt := gw.rt()
 	source, ok := rt.downstreams[name]
 	if !ok {
-		uCfg, exists := rt.config.Upstreams[name]
+		uCfg, exists := rt.effectiveCfg.Upstreams[name]
 		if !exists {
 			return brokercp.UpstreamProbeResult{}, brokercp.ErrUpstreamNotFound
 		}
-		tmp := gw.newMCP(name, uCfg, nil)
+		tmp := gw.newMCP(gw.rt().effectiveCfg, name, uCfg)
 		probeCtx, cancel := context.WithTimeout(ctx, statusProbeTimeout)
 		defer cancel()
 		start := time.Now()
@@ -93,7 +93,8 @@ func (gw *Gateway) resolveUpstreamImages(ctx context.Context) error {
 	})
 }
 
-func (gw *Gateway) runnerWorkloads(ctx context.Context, cfg controlplane.Config, pluginBackends map[string]plugin.Loaded) ([]brokercp.RunnerWorkload, error) {
+func (gw *Gateway) runnerWorkloads(ctx context.Context, cfg controlplane.Config,
+	pluginBackends map[string]plugin.Loaded) ([]brokercp.RunnerWorkload, error) {
 	var upStore brokercp.UpstreamStore
 	if gw.store != nil {
 		upStore = gw.store.Upstreams

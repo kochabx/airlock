@@ -12,7 +12,7 @@ import (
 
 func locked(name, description string) ReviewedTool {
 	t := ReviewedTool{Name: name, Description: description, InputSchema: map[string]any{"type": "object", "properties": map[string]any{"namespace": map[string]any{"type": "string"}}}}
-	t.SHA256, _ = broker.Fingerprint(t.Descriptor())
+	t.SHA256, _ = broker.Fingerprint(t.Descriptor)
 	return t
 }
 

@@ -11,8 +11,8 @@ import (
 	"github.com/kochabx/airlock/internal/approval"
 	"github.com/kochabx/airlock/internal/audit"
 	"github.com/kochabx/airlock/internal/broker/plans"
-	"github.com/kochabx/airlock/internal/storage/planstore"
 
+	"github.com/kochabx/airlock/internal/storage/memstore"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kochabx/airlock/internal/broker/iam"
@@ -21,7 +21,7 @@ import (
 // BenchmarkReviewRoute measures the Gin entry: authentication, CSRF check,
 // rate limit, ShouldBindUri and the JSON response for GET /approvals/:id.
 func BenchmarkReviewRoute(b *testing.B) {
-	ps := planstore.NewMemory()
+	ps := memstore.NewPlanStore()
 	plan, _ := ps.Create(b.Context(), plans.Plan{Owner: "agent", NeedsApproval: true, Expires: time.Now().Add(time.Hour)})
 	h := HTTP{
 		Reviewer: Tokens{"alice": {Subject: "alice", SystemRoles: []string{iam.RoleApprover}}}, Server: mcp.NewServer(&mcp.Implementation{Name: "b", Version: "1"}, nil),

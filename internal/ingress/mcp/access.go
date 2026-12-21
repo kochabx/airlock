@@ -97,7 +97,7 @@ func (s *Server) callAccess(ctx context.Context, request *mcp.CallToolRequest) (
 	}
 	event := broker.AuditEvent{
 		Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: principal.Subject,
-		Agent: principal.Agent, Tool: "jit_request", Decision: string(broker.DecisionAllow),
+		Agent: principal.Agent, Tool: "jit_request", Decision: broker.DecisionAllow,
 		Result: "grant_intent", Reason: in.Reason,
 	}
 	if s.Access.Audit == nil || s.Access.Audit.Write(ctx, event) != nil {

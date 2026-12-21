@@ -57,7 +57,7 @@ type HookSpec struct {
 }
 
 // Decoder decodes one YAML document into a struct with camelCase json tags,
-// rejecting unknown keys. The gateway passes its shared Viper loader.
+// rejecting unknown keys. The gateway passes its shared configuration decoder.
 type Decoder func(raw []byte, target any) error
 
 // strictYAML is the fallback decoder: YAML to JSON, then a strict
@@ -149,6 +149,11 @@ func discoverOne(directory, name string, grant Grant, verify Verifier, decode De
 		return Loaded{}, err
 	}
 	defer root.Close()
+	unlock, err := lockPlugin(root, name)
+	if err != nil {
+		return Loaded{}, err
+	}
+	defer unlock()
 	artifact, err := root.OpenRoot(name)
 	if err != nil {
 		return Loaded{}, err
@@ -159,25 +164,30 @@ func discoverOne(directory, name string, grant Grant, verify Verifier, decode De
 
 func loadManifest(root *os.Root, name string, grant *Grant, verify Verifier, decode Decoder) (Loaded, error) {
 	var out Loaded
-	data, err := root.ReadFile("plugin.yaml")
+	data, err := readPluginFile(root, "plugin.yaml", maxManifestBytes)
 	if err != nil {
 		return out, err
 	}
-	// The signature is checked before the manifest is parsed: untrusted
-	// YAML never reaches the decoder. The signed message binds the name,
-	// so the name used here must be the one the manifest then declares.
+	// Installed artifacts have a known name. For an incoming artifact, parse
+	// the bounded manifest to obtain the name bound to its signature.
 	signedName := name
 	if signedName == "" {
-		signedName = peekName(data)
+		out.Manifest, err = decodeManifest(data, "", decode)
+		if err != nil {
+			return out, err
+		}
+		signedName = out.Manifest.Metadata.Name
 	}
 	if verify != nil {
 		if err := verify.Verify(signedName, root); err != nil {
 			return out, err
 		}
 	}
-	out.Manifest, err = decodeManifest(data, signedName, decode)
-	if err != nil {
-		return out, err
+	if name != "" {
+		out.Manifest, err = decodeManifest(data, name, decode)
+		if err != nil {
+			return out, err
+		}
 	}
 	for _, capability := range out.Spec.Requires {
 		if grant != nil && !slices.Contains(grant.Capabilities, capability) {
@@ -349,32 +359,6 @@ func decodeManifest(data []byte, name string, decode Decoder) (Manifest, error) 
 		return manifest, errors.New("invalid apiVersion or metadata.name")
 	}
 	return manifest, nil
-}
-
-// peekName reads metadata.name from plugin.yaml without a YAML decoder: a
-// line "  name: <identifier>" under "metadata:". The full decode, after
-// signature verification, must agree with it.
-func peekName(data []byte) string {
-	inMetadata := false
-	for line := range strings.SplitSeq(string(data), "\n") {
-		trimmed := strings.TrimRight(line, "\r")
-		switch {
-		case strings.HasPrefix(trimmed, "metadata:"):
-			inMetadata = true
-		case inMetadata && strings.HasPrefix(trimmed, " "):
-			key, value, ok := strings.Cut(strings.TrimSpace(trimmed), ":")
-			if ok && key == "name" {
-				value = strings.Trim(strings.TrimSpace(value), `"'`)
-				if identifier.MatchString(value) {
-					return value
-				}
-				return ""
-			}
-		case trimmed != "" && !strings.HasPrefix(trimmed, "#"):
-			inMetadata = false
-		}
-	}
-	return ""
 }
 
 func envSecret(name string) (string, error) {

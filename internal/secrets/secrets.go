@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -67,7 +66,9 @@ type Lease struct {
 func (l *Lease) Release(ctx context.Context) error {
 	var err error
 	if l.release != nil {
-		err = l.release(ctx)
+		revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestTimeout)
+		defer cancel()
+		err = l.release(revokeCtx)
 	}
 	for k := range l.Values {
 		l.Values[k] = ""
@@ -83,6 +84,32 @@ func (b *Broker) Lease(ctx context.Context, principal broker.Principal, ref stri
 	return lease, err
 }
 
+// EnvValue reads a declared environment alias for a connector's static
+// credential, applying the same restrictions as an env: lease.
+func (b *Broker) EnvValue(alias string) (value string, err error) {
+	protect(func() { value, err = b.resolveEnv(alias) })
+	return value, err
+}
+
+func (b *Broker) resolveEnv(alias string) (string, error) {
+	if b == nil {
+		return "", errors.New("secret broker is unavailable")
+	}
+	name, ok := b.Env[alias]
+	ref := broker.SecretPrefixEnv + alias
+	if !ok || name == "" {
+		return "", fmt.Errorf("secret %q is not declared in secrets.env", ref)
+	}
+	if slices.Contains(b.Reserved, name) || strings.HasPrefix(name, "AIRLOCK_") && !strings.HasPrefix(name, "AIRLOCK_TOOL_") {
+		return "", fmt.Errorf("secret %q refers to a reserved gateway variable", ref)
+	}
+	value := os.Getenv(name)
+	if value == "" {
+		return "", fmt.Errorf("secret %q is not set", ref)
+	}
+	return value, nil
+}
+
 // wipe zeroes a buffer that held credential bytes.
 func wipe(b []byte) { clear(b) }
 
@@ -93,22 +120,13 @@ func (b *Broker) lease(ctx context.Context, principal broker.Principal, ref stri
 	}
 	kind, target, _ := strings.Cut(ref, ":")
 	switch kind {
-	case "env":
-		// Only declared aliases resolve: env:<NAME> never reads an
-		// arbitrary gateway variable.
-		name, ok := b.Env[target]
-		if !ok || name == "" {
-			return nil, fmt.Errorf("secret %q is not declared in secrets.env", ref)
-		}
-		if slices.Contains(b.Reserved, name) || strings.HasPrefix(name, "AIRLOCK_") && !strings.HasPrefix(name, "AIRLOCK_TOOL_") {
-			return nil, fmt.Errorf("secret %q refers to a reserved gateway variable", ref)
-		}
-		value := os.Getenv(name)
-		if value == "" {
-			return nil, fmt.Errorf("secret %q is not set", ref)
+	case broker.SecretSchemeEnv:
+		value, err := b.resolveEnv(target)
+		if err != nil {
+			return nil, err
 		}
 		lease.Values["value"] = value
-	case "exec":
+	case broker.SecretSchemeExec:
 		command, ok := b.Exec[target]
 		if !ok || len(command) == 0 {
 			return nil, fmt.Errorf("credential helper %q is not configured", target)
@@ -116,14 +134,14 @@ func (b *Broker) lease(ctx context.Context, principal broker.Principal, ref stri
 		if err := runHelper(ctx, command, principal, lease); err != nil {
 			return nil, err
 		}
-	case "vault":
+	case broker.SecretSchemeVault:
 		if b.Vault == nil {
 			return nil, errors.New("vault is not configured")
 		}
 		if err := b.Vault.read(ctx, target, lease); err != nil {
 			return nil, err
 		}
-	case "oauth":
+	case broker.SecretSchemeOAuth:
 		o, ok := b.OAuth[target]
 		if !ok {
 			return nil, fmt.Errorf("oauth credential %q is not configured", target)
@@ -131,7 +149,7 @@ func (b *Broker) lease(ctx context.Context, principal broker.Principal, ref stri
 		if err := o.read(ctx, lease); err != nil {
 			return nil, fmt.Errorf("oauth credential %q: %w", target, err)
 		}
-	case "store":
+	case broker.SecretSchemeStore:
 		if b.Store == nil {
 			return nil, errors.New("dynamic upstream secret store is not configured")
 		}
@@ -157,6 +175,7 @@ func runHelper(ctx context.Context, command []string, principal broker.Principal
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...) //nolint:gosec // G204: operator-configured secret provider command
+	defer configureHelperProcess(cmd)()
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
 		"AIRLOCK_SUBJECT=" + principal.Subject,
@@ -164,10 +183,13 @@ func runHelper(ctx context.Context, command []string, principal broker.Principal
 	// A helper that leaves children holding stdout open cannot hang the call.
 	cmd.WaitDelay = time.Second
 	stdout := &cappedBuffer{limit: maxResponseBytes}
-	cmd.Stdout = stdout
+	stderr := &cappedBuffer{limit: 4096}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	defer stdout.wipe()
+	defer stderr.wipe()
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("credential helper failed: %w", err)
+		return fmt.Errorf("credential helper failed (stderr bytes retained: %d, truncated: %t): %w",
+			stderr.buf.Len(), stderr.overflow, err)
 	}
 	if stdout.overflow {
 		return errors.New("credential helper output is too large")
@@ -226,7 +248,7 @@ type Vault struct {
 
 func NewVault(address, token, caFile string) (*Vault, error) {
 	u, err := url.Parse(address)
-	if err != nil || u.Host == "" || (u.Scheme != "https" && (u.Scheme != "http" || !loopback(u.Hostname()))) {
+	if err != nil || u.Host == "" || (u.Scheme != "https" && (u.Scheme != "http" || !netguard.IsLoopbackHost(u.Hostname()))) {
 		return nil, errors.New("vault address must be https (http only for localhost)")
 	}
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
@@ -257,8 +279,8 @@ func (v *Vault) do(ctx context.Context, method, path string, body any) (map[stri
 	// A path is joined under /v1/: dot segments, encoded or not, could
 	// climb out of it to another API.
 	for segment := range strings.SplitSeq(path, "/") {
-		if segment == ".." || segment == "." || strings.Contains(strings.ToLower(segment), "%2e") ||
-			strings.ContainsAny(segment, "?#\\") {
+		decoded, err := url.PathUnescape(segment)
+		if err != nil || decoded == ".." || decoded == "." || strings.ContainsAny(decoded, "/%?#\\") {
 			return nil, fmt.Errorf("vault path %q is not allowed", path)
 		}
 	}
@@ -275,6 +297,9 @@ func (v *Vault) do(ctx context.Context, method, path string, body any) (map[stri
 		return nil, err
 	}
 	req.Header.Set("X-Vault-Token", v.Token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := v.Client.Do(req)
 	if err != nil {
 		return nil, err
@@ -284,12 +309,16 @@ func (v *Vault) do(ctx context.Context, method, path string, body any) (map[stri
 		return map[string]any{}, nil
 	}
 	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
 		return nil, fmt.Errorf("vault %s %s returned HTTP %d", method, path, resp.StatusCode)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	defer wipe(raw)
 	if err != nil {
 		return nil, err
+	}
+	if len(raw) > maxResponseBytes {
+		return nil, errors.New("Vault response too large")
 	}
 	var out map[string]any
 	if err := json.Unmarshal(raw, &out); err != nil {
@@ -299,15 +328,26 @@ func (v *Vault) do(ctx context.Context, method, path string, body any) (map[stri
 }
 
 // read fetches path (KV v2 or a dynamic engine). Dynamic leases are revoked on release.
-func (v *Vault) read(ctx context.Context, target string, lease *Lease) error {
+func (v *Vault) read(ctx context.Context, target string, lease *Lease) (readErr error) {
 	path, field, _ := strings.Cut(target, "#")
 	out, err := v.do(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return err
 	}
+	if id, _ := out["lease_id"].(string); id != "" {
+		lease.release = func(ctx context.Context) error {
+			_, err := v.do(ctx, http.MethodPut, "sys/leases/revoke", map[string]any{"lease_id": id})
+			return err
+		}
+	}
+	defer func() {
+		if readErr != nil {
+			readErr = errors.Join(readErr, lease.Release(ctx))
+		}
+	}()
 	data, _ := out["data"].(map[string]any)
-	if inner, ok := data["data"].(map[string]any); ok {
-		data = inner // KV v2 nests the secret
+	if _, kv2 := data["metadata"].(map[string]any); kv2 {
+		data, _ = data["data"].(map[string]any) // KV v2 nests the secret
 	}
 	for k, value := range data {
 		if s, ok := value.(string); ok && (field == "" || k == field) {
@@ -327,19 +367,6 @@ func (v *Vault) read(ctx context.Context, target string, lease *Lease) error {
 	if seconds, ok := out["lease_duration"].(float64); ok && seconds > 0 {
 		lease.Expires = time.Now().Add(time.Duration(seconds) * time.Second)
 	}
-	if id, _ := out["lease_id"].(string); id != "" {
-		lease.release = func(ctx context.Context) error {
-			_, err := v.do(ctx, http.MethodPut, "sys/leases/revoke", map[string]any{"lease_id": id})
-			return err
-		}
-	}
-	return nil
-}
 
-func loopback(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	return nil
 }

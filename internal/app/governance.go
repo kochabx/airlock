@@ -39,5 +39,5 @@ func (gw *Gateway) prepareNotifiers(ctx context.Context) ([]approval.Notifier, e
 	if gw.govSvc != nil {
 		return gw.govSvc.PrepareNotifiers(ctx)
 	}
-	return (&manage.GovernanceService{BootCfg: gw.cfg, NotifyClient: gw.notifyClient}).PrepareNotifiers(ctx)
+	return (&manage.GovernanceService{NotifyClient: gw.notifyClient}).PrepareNotifiersFor(ctx, gw.effectiveConfig().Approval.Notify)
 }

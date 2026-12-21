@@ -2,7 +2,11 @@ import { type FormEvent, useRef, useState } from "react";
 import { useFeedback } from "../../components/feedback.tsx";
 import { SegmentedSwitch } from "../../components/SegmentedSwitch.tsx";
 import { Badge, Modal, Select } from "../../components/ui.tsx";
-import type { DynamicUpstream, UpstreamCapabilities } from "../../lib/types.ts";
+import type {
+	DynamicUpstream,
+	UpstreamCapabilities,
+	UpstreamRule,
+} from "../../lib/types.ts";
 import {
 	buildUpstreamConfig,
 	createUpstream,
@@ -194,9 +198,9 @@ function UpstreamForm({
 		setBusy(true);
 		void guard(async () => {
 			try {
-				const upstream = buildUpstreamConfig(submitDraft);
+				const upstream = buildUpstreamConfig(submitDraft, editing?.upstream);
 				const rules = draft.rules.map((r) => {
-					const scope = r.scope?.trim() || undefined;
+					const scope = (r.scope?.trim() || undefined) as UpstreamRule["scope"];
 					const scopeArg = scope ? r.scopeArg?.trim() || undefined : undefined;
 					return { ...r, upstream: upstreamName, scope, scopeArg };
 				});

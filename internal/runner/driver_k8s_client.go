@@ -25,33 +25,40 @@ func (k *k8sDriver) loadPullSecretAuths(ctx context.Context) dockerAuthConfig {
 		Password string `json:"password"`
 	}{}}
 	path := fmt.Sprintf("/api/v1/namespaces/%s/secrets", url.PathEscape(k.namespace))
-	body, status, err := k.k8sDo(ctx, http.MethodGet, path, nil)
-	if err != nil || status >= 300 {
-		return merged
-	}
-	var list struct {
-		Items []struct {
-			Type string            `json:"type"`
-			Data map[string]string `json:"data"`
-		} `json:"items"`
-	}
-	if json.Unmarshal(body, &list) != nil {
-		return merged
-	}
-	for _, s := range list.Items {
-		if s.Type != "kubernetes.io/dockerconfigjson" {
-			continue
+	const pullSecretType = "kubernetes.io/dockerconfigjson" //nolint:gosec // Kubernetes object type name.
+	query := url.Values{"fieldSelector": {"type=" + pullSecretType}, "limit": {"100"}}
+	for ctx.Err() == nil {
+		body, status, err := k.k8sDo(ctx, http.MethodGet, path+"?"+query.Encode(), nil)
+		if err != nil || status != http.StatusOK {
+			return merged
 		}
-		b64 := s.Data[".dockerconfigjson"]
-		if b64 == "" {
-			continue
+		var list struct {
+			Metadata struct {
+				Continue string `json:"continue"`
+			} `json:"metadata"`
+			Items []struct {
+				Type string            `json:"type"`
+				Data map[string]string `json:"data"`
+			} `json:"items"`
 		}
-		raw, err := base64.StdEncoding.DecodeString(b64)
-		if err != nil {
-			continue
+		if json.Unmarshal(body, &list) != nil {
+			return merged
 		}
-		parsed := parseDockerConfigJSON(raw)
-		maps.Copy(merged.Auths, parsed.Auths)
+		for _, secret := range list.Items {
+			if secret.Type != pullSecretType {
+				continue
+			}
+			raw, err := base64.StdEncoding.DecodeString(secret.Data[".dockerconfigjson"])
+			if err != nil {
+				continue
+			}
+			parsed := parseDockerConfigJSON(raw)
+			maps.Copy(merged.Auths, parsed.Auths)
+		}
+		if list.Metadata.Continue == "" || list.Metadata.Continue == query.Get("continue") {
+			break
+		}
+		query.Set("continue", list.Metadata.Continue)
 	}
 	return merged
 }
@@ -90,12 +97,20 @@ func (k *k8sDriver) acquireLease(ctx context.Context) (bool, error) {
 	if err := json.Unmarshal(body, &existing); err != nil {
 		return false, err
 	}
-	spec, _ := existing["spec"].(map[string]any)
+	spec, ok := existing["spec"].(map[string]any)
+	if !ok || spec == nil {
+		return false, errors.New("lease has no valid spec")
+	}
 	holder, _ := spec["holderIdentity"].(string)
 	renewStr, _ := spec["renewTime"].(string)
-	renewTime, _ := time.Parse(time.RFC3339Nano, renewStr)
-	if holder != "" && holder != k.holderID && now.Sub(renewTime) < 30*time.Second {
-		return false, nil
+	if holder != "" && holder != k.holderID {
+		renewTime, err := time.Parse(time.RFC3339Nano, renewStr)
+		if err != nil {
+			return false, fmt.Errorf("invalid lease renewal: %w", err)
+		}
+		if now.Sub(renewTime) < 30*time.Second {
+			return false, nil
+		}
 	}
 	spec["holderIdentity"] = k.holderID
 	spec["leaseDurationSeconds"] = 30
@@ -105,6 +120,40 @@ func (k *k8sDriver) acquireLease(ctx context.Context) (bool, error) {
 		return false, perr
 	}
 	return leaseWriteResult("update", pstatus)
+}
+
+// renewLease keeps the leader's lease alive between reconciliation requests.
+func (k *k8sDriver) renewLease(ctx context.Context) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.closed || k.leaseCancel != nil {
+		return
+	}
+	lifetime, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	k.leaseCancel = cancel
+	k.leaseWG.Go(func() {
+		defer func() {
+			cancel()
+			k.mu.Lock()
+			k.leaseCancel = nil
+			k.mu.Unlock()
+		}()
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-lifetime.Done():
+				return
+			case <-ticker.C:
+				renewal, stop := context.WithTimeout(lifetime, 5*time.Second)
+				leader, err := k.acquireLease(renewal)
+				stop()
+				if err == nil && !leader {
+					return
+				}
+			}
+		}
+	})
 }
 
 func leaseWriteResult(operation string, status int) (bool, error) {
@@ -150,7 +199,7 @@ func (k *k8sDriver) lookupBridgeToken(ctx context.Context, name string) (string,
 	}
 	raw, err := base64.StdEncoding.DecodeString(s.Data[k8sBridgeTokenKey])
 	if err != nil || len(raw) == 0 {
-		return "", errBridgeTokenMissing
+		return "", errors.New("invalid bridge token secret")
 	}
 	tok = string(raw)
 	k.mu.Lock()
@@ -159,11 +208,12 @@ func (k *k8sDriver) lookupBridgeToken(ctx context.Context, name string) (string,
 	return tok, nil
 }
 
-func (k *k8sDriver) getOrCreateBridgeToken(ctx context.Context, name string) string {
-	if tok, err := k.lookupBridgeToken(ctx, name); err == nil && tok != "" {
-		return tok
+func (k *k8sDriver) getOrCreateBridgeToken(ctx context.Context, name string) (string, error) {
+	tok, err := k.lookupBridgeToken(ctx, name)
+	if errors.Is(err, errBridgeTokenMissing) {
+		return randomHex(24), nil
 	}
-	return randomHex(24)
+	return tok, err
 }
 
 func (k *k8sDriver) upsert(ctx context.Context, collectionPath, name string, obj map[string]any) error {
@@ -256,136 +306,158 @@ func (k *k8sDriver) Status(ctx context.Context) map[string]controlplane.Upstream
 		return out
 	}
 	var list struct {
-		Items []struct {
-			Metadata struct {
-				Labels map[string]string `json:"labels"`
-			} `json:"metadata"`
-			Status struct {
-				Phase                 string `json:"phase"`
-				InitContainerStatuses []struct {
-					Name  string `json:"name"`
-					Ready bool   `json:"ready"`
-					State struct {
-						Waiting *struct {
-							Reason  string `json:"reason"`
-							Message string `json:"message"`
-						} `json:"waiting"`
-						Terminated *struct {
-							ExitCode int    `json:"exitCode"`
-							Reason   string `json:"reason"`
-							Message  string `json:"message"`
-						} `json:"terminated"`
-					} `json:"state"`
-				} `json:"initContainerStatuses"`
-				ContainerStatuses []struct {
-					Ready        bool `json:"ready"`
-					RestartCount int  `json:"restartCount"`
-					State        struct {
-						Waiting *struct {
-							Reason  string `json:"reason"`
-							Message string `json:"message"`
-						} `json:"waiting"`
-						Terminated *struct {
-							ExitCode int    `json:"exitCode"`
-							Reason   string `json:"reason"`
-							Message  string `json:"message"`
-						} `json:"terminated"`
-					} `json:"state"`
-					LastState struct {
-						Terminated *struct {
-							ExitCode int    `json:"exitCode"`
-							Reason   string `json:"reason"`
-							Message  string `json:"message"`
-						} `json:"terminated"`
-					} `json:"lastState"`
-				} `json:"containerStatuses"`
-			} `json:"status"`
-		} `json:"items"`
+		Items []runnerPod `json:"items"`
 	}
 	if json.Unmarshal(body, &list) != nil {
 		return out
 	}
+	type podVersion struct {
+		created time.Time
+		name    string
+	}
+	versions := make(map[string]podVersion)
 	for _, pod := range list.Items {
 		up := pod.Metadata.Labels[k8sUpstreamLabel]
 		if up == "" {
 			continue
 		}
-		st := controlplane.UpstreamRuntimeState{Phase: "starting"}
-		if len(pod.Status.ContainerStatuses) > 0 {
-			cs := pod.Status.ContainerStatuses[0]
-			st.ConsecutiveFailures = cs.RestartCount
-			if cs.LastState.Terminated != nil {
-				code := cs.LastState.Terminated.ExitCode
-				st.LastExitCode = &code
+		if selected, ok := versions[up]; ok {
+			if pod.Metadata.Created.Before(selected.created) ||
+				(pod.Metadata.Created.Equal(selected.created) && pod.Metadata.Name <= selected.name) {
+				continue
 			}
-			switch {
-			case cs.Ready:
-				st.Phase = "ready"
-				st.PullProgress = 100
-			case cs.State.Waiting != nil:
-				reason := cs.State.Waiting.Reason
-				st.LastError = cs.State.Waiting.Message
-				if st.LastError == "" {
-					st.LastError = reason
+		}
+		versions[up] = podVersion{created: pod.Metadata.Created, name: pod.Metadata.Name}
+
+		out[up] = pod.runtimeState()
+	}
+	return out
+}
+
+type runnerPod struct {
+	Metadata struct {
+		Name    string            `json:"name"`
+		Created time.Time         `json:"creationTimestamp"`
+		Labels  map[string]string `json:"labels"`
+	} `json:"metadata"`
+	Status struct {
+		Phase                 string `json:"phase"`
+		InitContainerStatuses []struct {
+			Name  string `json:"name"`
+			Ready bool   `json:"ready"`
+			State struct {
+				Waiting *struct {
+					Reason  string `json:"reason"`
+					Message string `json:"message"`
+				} `json:"waiting"`
+				Terminated *struct {
+					ExitCode int    `json:"exitCode"`
+					Reason   string `json:"reason"`
+					Message  string `json:"message"`
+				} `json:"terminated"`
+			} `json:"state"`
+		} `json:"initContainerStatuses"`
+		ContainerStatuses []struct {
+			Ready        bool `json:"ready"`
+			RestartCount int  `json:"restartCount"`
+			State        struct {
+				Waiting *struct {
+					Reason  string `json:"reason"`
+					Message string `json:"message"`
+				} `json:"waiting"`
+				Terminated *struct {
+					ExitCode int    `json:"exitCode"`
+					Reason   string `json:"reason"`
+					Message  string `json:"message"`
+				} `json:"terminated"`
+			} `json:"state"`
+			LastState struct {
+				Terminated *struct {
+					ExitCode int    `json:"exitCode"`
+					Reason   string `json:"reason"`
+					Message  string `json:"message"`
+				} `json:"terminated"`
+			} `json:"lastState"`
+		} `json:"containerStatuses"`
+	} `json:"status"`
+}
+
+func (pod runnerPod) runtimeState() controlplane.UpstreamRuntimeState {
+	st := controlplane.UpstreamRuntimeState{Phase: "starting"}
+	if len(pod.Status.ContainerStatuses) > 0 {
+		cs := pod.Status.ContainerStatuses[0]
+		st.ConsecutiveFailures = cs.RestartCount
+		if cs.LastState.Terminated != nil {
+			code := cs.LastState.Terminated.ExitCode
+			st.LastExitCode = &code
+		}
+		switch {
+		case cs.Ready:
+			st.Phase = "ready"
+			st.PullProgress = 100
+		case cs.State.Waiting != nil:
+			reason := cs.State.Waiting.Reason
+			st.LastError = cs.State.Waiting.Message
+			if st.LastError == "" {
+				st.LastError = reason
+			}
+			if strings.Contains(reason, "ImagePull") || reason == "Pulling" {
+				st.Phase = "pulling"
+			} else if reason == "CrashLoopBackOff" {
+				st.Phase = "backoff"
+				if cs.LastState.Terminated != nil && cs.LastState.Terminated.Message != "" {
+					st.LastError = cs.LastState.Terminated.Message
+				}
+			}
+		case cs.State.Terminated != nil:
+			code := cs.State.Terminated.ExitCode
+			st.LastExitCode = &code
+			st.Phase = "backoff"
+			st.LastError = cs.State.Terminated.Message
+			if st.LastError == "" && cs.State.Terminated.Reason != "" {
+				st.LastError = fmt.Sprintf("%s (exit code %d)", cs.State.Terminated.Reason, code)
+			}
+		}
+	}
+	if st.Phase == "starting" {
+		for _, ics := range pod.Status.InitContainerStatuses {
+			if ics.Ready {
+				continue
+			}
+			if ics.State.Waiting != nil {
+				reason := ics.State.Waiting.Reason
+				msg := ics.State.Waiting.Message
+				if msg == "" {
+					msg = reason
 				}
 				if strings.Contains(reason, "ImagePull") || reason == "Pulling" {
 					st.Phase = "pulling"
+					st.LastError = msg
 				} else if reason == "CrashLoopBackOff" {
 					st.Phase = "backoff"
-					if cs.LastState.Terminated != nil && cs.LastState.Terminated.Message != "" {
-						st.LastError = cs.LastState.Terminated.Message
-					}
+					st.LastError = msg
 				}
-			case cs.State.Terminated != nil:
-				code := cs.State.Terminated.ExitCode
+			} else if ics.State.Terminated != nil && ics.State.Terminated.ExitCode != 0 {
+				code := ics.State.Terminated.ExitCode
 				st.LastExitCode = &code
 				st.Phase = "backoff"
-				st.LastError = cs.State.Terminated.Message
-				if st.LastError == "" && cs.State.Terminated.Reason != "" {
-					st.LastError = fmt.Sprintf("%s (exit code %d)", cs.State.Terminated.Reason, code)
+				st.LastError = ics.State.Terminated.Message
+				if st.LastError == "" {
+					st.LastError = fmt.Sprintf("init container %s exited with code %d", ics.Name, code)
 				}
 			}
 		}
-		if st.Phase == "starting" {
-			for _, ics := range pod.Status.InitContainerStatuses {
-				if ics.Ready {
-					continue
-				}
-				if ics.State.Waiting != nil {
-					reason := ics.State.Waiting.Reason
-					msg := ics.State.Waiting.Message
-					if msg == "" {
-						msg = reason
-					}
-					if strings.Contains(reason, "ImagePull") || reason == "Pulling" {
-						st.Phase = "pulling"
-						st.LastError = msg
-					} else if reason == "CrashLoopBackOff" {
-						st.Phase = "backoff"
-						st.LastError = msg
-					}
-				} else if ics.State.Terminated != nil && ics.State.Terminated.ExitCode != 0 {
-					code := ics.State.Terminated.ExitCode
-					st.LastExitCode = &code
-					st.Phase = "backoff"
-					st.LastError = ics.State.Terminated.Message
-					if st.LastError == "" {
-						st.LastError = fmt.Sprintf("init container %s exited with code %d", ics.Name, code)
-					}
-				}
-			}
-		}
-		out[up] = st
 	}
-	return out
+	return st
 }
 
 func (k *k8sDriver) Logs(ctx context.Context, name string, sinceSeq uint64) (controlplane.RunnerLogs, error) {
 	if !validWorkloadName.MatchString(name) {
 		return controlplane.RunnerLogs{}, controlplane.ErrUpstreamNotFound
 	}
-	sel := url.QueryEscape(fmt.Sprintf("%s=%s", k8sUpstreamLabel, name))
-	path := fmt.Sprintf("/api/v1/namespaces/%s/pods?labelSelector=%s&limit=1", url.PathEscape(k.namespace), sel)
+	sel := url.QueryEscape(fmt.Sprintf("%s=%s,%s=%s,%s=%s",
+		k8sUpstreamLabel, name, k8sManagedByLabel, k8sManagedByValue, k8sPartOfLabel, k8sPartOfValue))
+	path := fmt.Sprintf("/api/v1/namespaces/%s/pods?labelSelector=%s", url.PathEscape(k.namespace), sel)
 	body, status, err := k.k8sDo(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return controlplane.RunnerLogs{}, err
@@ -396,7 +468,8 @@ func (k *k8sDriver) Logs(ctx context.Context, name string, sinceSeq uint64) (con
 	var list struct {
 		Items []struct {
 			Metadata struct {
-				Name string `json:"name"`
+				Name    string    `json:"name"`
+				Created time.Time `json:"creationTimestamp"`
 			} `json:"metadata"`
 		} `json:"items"`
 	}
@@ -406,8 +479,16 @@ func (k *k8sDriver) Logs(ctx context.Context, name string, sinceSeq uint64) (con
 	if len(list.Items) == 0 {
 		return controlplane.RunnerLogs{}, nil
 	}
-	podName := list.Items[0].Metadata.Name
-	logPath := fmt.Sprintf("/api/v1/namespaces/%s/pods/%s/log?tailLines=100", url.PathEscape(k.namespace), url.PathEscape(podName))
+	newest := list.Items[0].Metadata
+	for _, item := range list.Items[1:] {
+		pod := item.Metadata
+		if pod.Created.After(newest.Created) || (pod.Created.Equal(newest.Created) && pod.Name > newest.Name) {
+			newest = pod
+		}
+	}
+	podName := newest.Name
+	logPath := fmt.Sprintf("/api/v1/namespaces/%s/pods/%s/log?tailLines=100&timestamps=true",
+		url.PathEscape(k.namespace), url.PathEscape(podName))
 	raw, status, err := k.k8sDo(ctx, http.MethodGet, logPath, nil)
 	if err != nil {
 		return controlplane.RunnerLogs{}, err
@@ -416,21 +497,22 @@ func (k *k8sDriver) Logs(ctx context.Context, name string, sinceSeq uint64) (con
 		return controlplane.RunnerLogs{}, fmt.Errorf("read pod logs %q: HTTP %d", podName, status)
 	}
 	var out controlplane.RunnerLogs
-	seq := uint64(0)
-	now := time.Now().UTC()
+	var seq uint64
 	for line := range strings.SplitSeq(strings.TrimRight(string(raw), "\n"), "\n") {
-		if line == "" {
+		stamp, message, ok := strings.Cut(line, " ")
+		if !ok {
 			continue
 		}
-		seq++
-		if seq <= sinceSeq {
+		at, err := time.Parse(time.RFC3339Nano, stamp)
+		if err != nil || at.UnixNano() <= 0 {
 			continue
 		}
-		out.Lines = append(out.Lines, controlplane.RunnerLogLine{
-			Seq:  seq,
-			Time: now,
-			Line: line,
-		})
+		// Use epoch microseconds to leave room for equal timestamps while
+		// keeping cursor values representable by the console's JSON numbers.
+		seq = max(seq+1, uint64(at.UnixMicro()))
+		if seq > sinceSeq {
+			out.Lines = append(out.Lines, controlplane.RunnerLogLine{Seq: seq, Time: at, Line: message})
+		}
 	}
 	return out, nil
 }
@@ -444,6 +526,7 @@ func (k *k8sDriver) currentToken(forceRefresh bool) string {
 	if file == "" || (!forceRefresh && age < 30*time.Second) {
 		return tok
 	}
+	//nolint:gosec // Reads the configured projected service-account token.
 	if b, err := os.ReadFile(file); err == nil {
 		fresh := strings.TrimSpace(string(b))
 		k.mu.Lock()
@@ -469,6 +552,7 @@ func (k *k8sDriver) k8sDo(ctx context.Context, method, path string, payload any)
 		if bodyBytes != nil {
 			body = bytes.NewReader(bodyBytes)
 		}
+		//nolint:gosec // Requests use the configured Kubernetes API endpoint with escaped path segments.
 		req, err := http.NewRequestWithContext(ctx, method, k.apiServer+path, body)
 		if err != nil {
 			return nil, 0, err
@@ -479,6 +563,7 @@ func (k *k8sDriver) k8sDo(ctx context.Context, method, path string, payload any)
 		if payload != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
+		//nolint:gosec // Uses the configured TLS client for the Kubernetes API.
 		resp, err := k.client.Do(req)
 		if err != nil {
 			return nil, 0, err

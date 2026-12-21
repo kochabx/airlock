@@ -31,6 +31,7 @@ type OptimizationSettings struct {
 	// Derived by ConfigureOptimization: resolved composite input schemas
 	// and a digest of the settings for artifact versions.
 	compositeSchemas map[string]*jsonschema.Resolved
+	compositeByName  map[string]protocol.Composite
 	version          string
 }
 
@@ -42,7 +43,9 @@ type optimizationState struct {
 // A composite whose input schema does not resolve is refused when called.
 func (s *Server) ConfigureOptimization(settings OptimizationSettings) {
 	settings.compositeSchemas = make(map[string]*jsonschema.Resolved, len(settings.Composites))
+	settings.compositeByName = make(map[string]protocol.Composite, len(settings.Composites))
 	for _, plan := range settings.Composites {
+		settings.compositeByName[plan.Name] = plan
 		if resolved, err := resolveSchema(plan.InputSchema); err == nil {
 			settings.compositeSchemas[plan.Name] = resolved
 		} else if s.logger != nil {

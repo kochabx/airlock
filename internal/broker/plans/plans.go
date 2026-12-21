@@ -31,6 +31,12 @@ const (
 	Unknown   State = "unknown" // outcome uncertain; never retried automatically
 )
 
+// Review actions applied to plans and tool reviews.
+const (
+	ActionApprove = "approve"
+	ActionReject  = "reject"
+)
+
 // Claimed reports whether execution has started.
 func (s State) Claimed() bool {
 	return s == Executing || s == Succeeded || s == Failed || s == Unknown
@@ -127,8 +133,9 @@ var (
 
 // Filter selects plans for review queues and reconciliation.
 type Filter struct {
-	State State
-	Owner string
+	Reviewer *Reviewer
+	State    State
+	Owner    string
 	// Owners, when set, matches plans of any of these owners.
 	Owners        []string
 	Tool          string
@@ -143,7 +150,7 @@ func (f Filter) Match(p Plan) bool {
 	return (f.State == "" || p.State == f.State) && (f.Owner == "" || p.Owner == f.Owner) &&
 		(f.Owners == nil || slices.Contains(f.Owners, p.Owner)) &&
 		(f.Tool == "" || p.Tool == f.Tool) && (!f.WithRequester || p.Requester != nil) &&
-		(f.CreatedBefore.IsZero() || p.Created.Before(f.CreatedBefore))
+		(f.CreatedBefore.IsZero() || p.Created.Before(f.CreatedBefore)) && (f.Reviewer == nil || p.VisibleTo(*f.Reviewer))
 }
 
 // Cap is the effective result limit.
@@ -238,7 +245,8 @@ func (p Plan) Reviewable(reviewer Reviewer) error {
 
 // BreakGlassable checks that reviewer may force-approve the plan.
 func (p Plan) BreakGlassable(reviewer Reviewer, reason string) error {
-	if p.serviceRequest() || !slices.Contains(reviewer.SystemRoles, iam.RoleBreakGlass) {
+	if p.serviceRequest() || !p.VisibleTo(reviewer) || !slices.Contains(reviewer.SystemRoles, iam.RoleBreakGlass) ||
+		!ReviewerCoversScopes(reviewer.AllowedScopes, p.ReviewScopes) {
 		return ErrRole
 	}
 	if p.State != Planned || reviewer.Subject == "" || reason == "" {

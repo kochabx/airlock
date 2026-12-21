@@ -48,7 +48,7 @@ func (a adminAPI) Snapshot(context.Context) map[string]any {
 		u := s.Value.upstreams[name]
 		src := u.Source
 		if src == "" {
-			src = "yaml"
+			src = brokercp.SourceYAML
 		}
 		item := map[string]any{"name": name, "transport": u.Transport, "source": src}
 		if u.Transport == broker.TransportStdio && u.Container != nil {
@@ -59,15 +59,16 @@ func (a adminAPI) Snapshot(context.Context) map[string]any {
 		upstreams = append(upstreams, item)
 	}
 	plugins := []map[string]any{}
-	if installed, err := plugin.ListInstalled(PluginSettings(a.gw.cfg.Plugins)); err == nil {
+	if installed, err := plugin.ListInstalled(PluginSettings(a.gw.effectiveConfig().Plugins)); err == nil {
 		for _, p := range installed {
 			plugins = append(plugins, map[string]any{"name": p.Name, "kind": p.Kind, "enabled": p.Enabled})
 		}
 	}
 	return map[string]any{
-		"version":        s.Version,
-		"loaded":         s.Loaded,
-		"tools":          tools,
+		"version": s.Version,
+		"loaded":  s.Loaded,
+		"tools":   tools,
+		//nolint:contextcheck // Version reads the current policy snapshot without a request.
 		"policy_version": a.gw.Policy.Version(),
 		"upstreams":      upstreams,
 		"exports":        exported,
@@ -93,7 +94,7 @@ func (a adminAPI) Sync(ctx context.Context, wait bool) (string, brokercp.SyncSta
 	if err != nil {
 		return "", brokercp.SyncStatus{}, fmt.Errorf("%w: %w", brokercp.ErrSyncUnavailable, err)
 	}
-	attempt := gw.requestSync("admin", brokercp.PendingSync)
+	attempt := gw.requestSync(brokercp.SyncSourceAdmin, brokercp.PendingSync)
 	if wait {
 		version, err := gw.waitSync(ctx, attempt)
 		return version, brokercp.SyncStatus{}, err
@@ -124,26 +125,27 @@ func (a upstreamAPI) Get(ctx context.Context, name string) (brokercp.UpstreamRec
 func (a upstreamAPI) Create(ctx context.Context, req admin.UpstreamCreateRequest, actor string) (brokercp.UpstreamRecord, error) {
 	u, err := manage.UnmarshalDynamicUpstream(req.Upstream, json.RejectUnknownMembers(true))
 	if err != nil {
-		return brokercp.UpstreamRecord{}, fmt.Errorf("%w: invalid upstream JSON: %v", brokercp.ErrUpstreamInvalid, err)
+		return brokercp.UpstreamRecord{}, fmt.Errorf("%w: invalid upstream JSON: %w", brokercp.ErrUpstreamInvalid, err)
 	}
 	var rules []controlplane.Rule
 	if len(req.Rules) > 0 {
 		if err := json.Unmarshal(req.Rules, &rules, json.RejectUnknownMembers(true)); err != nil {
-			return brokercp.UpstreamRecord{}, fmt.Errorf("%w: invalid rules JSON: %v", brokercp.ErrUpstreamInvalid, err)
+			return brokercp.UpstreamRecord{}, fmt.Errorf("%w: invalid rules JSON: %w", brokercp.ErrUpstreamInvalid, err)
 		}
 	}
 	return a.svc.Create(ctx, req.Name, req.Enabled, u, rules, req.Secrets, actor)
 }
 
-func (a upstreamAPI) Update(ctx context.Context, name string, req admin.UpstreamUpdateRequest, actor string) (brokercp.UpstreamRecord, error) {
+func (a upstreamAPI) Update(ctx context.Context, name string, req admin.UpstreamUpdateRequest,
+	actor string) (brokercp.UpstreamRecord, error) {
 	u, err := manage.UnmarshalDynamicUpstream(req.Upstream, json.RejectUnknownMembers(true))
 	if err != nil {
-		return brokercp.UpstreamRecord{}, fmt.Errorf("%w: invalid upstream JSON: %v", brokercp.ErrUpstreamInvalid, err)
+		return brokercp.UpstreamRecord{}, fmt.Errorf("%w: invalid upstream JSON: %w", brokercp.ErrUpstreamInvalid, err)
 	}
 	var rules []controlplane.Rule
 	if len(req.Rules) > 0 {
 		if err := json.Unmarshal(req.Rules, &rules, json.RejectUnknownMembers(true)); err != nil {
-			return brokercp.UpstreamRecord{}, fmt.Errorf("%w: invalid rules JSON: %v", brokercp.ErrUpstreamInvalid, err)
+			return brokercp.UpstreamRecord{}, fmt.Errorf("%w: invalid rules JSON: %w", brokercp.ErrUpstreamInvalid, err)
 		}
 	}
 	return a.svc.Update(ctx, name, req.Version, req.Enabled, u, rules, req.SecretAction, req.Secrets, req.SecretDeletes, actor)
@@ -157,7 +159,8 @@ func (a upstreamAPI) Probe(ctx context.Context, name string) (brokercp.UpstreamP
 	return a.gw.ProbeUpstream(ctx, name)
 }
 
-func (a upstreamAPI) Upgrade(ctx context.Context, name string, req admin.UpstreamUpgradeRequest, actor string) (brokercp.UpstreamRecord, error) {
+func (a upstreamAPI) Upgrade(ctx context.Context, name string, req admin.UpstreamUpgradeRequest,
+	actor string) (brokercp.UpstreamRecord, error) {
 	return a.svc.Upgrade(ctx, name, req.Image, actor)
 }
 
@@ -165,7 +168,8 @@ func (a upstreamAPI) History(ctx context.Context, name string) ([]brokercp.Upstr
 	return a.svc.ListHistory(ctx, name)
 }
 
-func (a upstreamAPI) Rollback(ctx context.Context, name string, req admin.UpstreamRollbackRequest, actor string) (brokercp.UpstreamRecord, error) {
+func (a upstreamAPI) Rollback(ctx context.Context, name string, req admin.UpstreamRollbackRequest,
+	actor string) (brokercp.UpstreamRecord, error) {
 	return a.svc.Rollback(ctx, name, req.Version, actor)
 }
 
@@ -180,7 +184,7 @@ func (a governanceAPI) ListEgressRules(ctx context.Context) (brokercp.EgressRule
 		return brokercp.EgressRuleList{
 			BuiltinProfiles: dlp.BuiltinProfiles(),
 			Rules:           snapshot.Value.calls.egress.Engine.RuleStatuses(),
-			AppliedVersion:  snapshot.Value.config.Egress.AppliedVersion,
+			AppliedVersion:  snapshot.Value.effectiveCfg.Egress.AppliedVersion,
 			SyncState:       status.State, SyncError: status.LastError,
 		}, nil
 	}
@@ -197,7 +201,7 @@ func (a governanceAPI) UpdateEgress(ctx context.Context, req brokercp.EgressSett
 		return brokercp.EgressSettings{}, fmt.Errorf("%w: config and version are required", brokercp.ErrGovernanceInvalid)
 	}
 	if err := json.Unmarshal(req.Config, &eg, json.RejectUnknownMembers(true)); err != nil {
-		return brokercp.EgressSettings{}, fmt.Errorf("%w: %v", brokercp.ErrGovernanceInvalid, err)
+		return brokercp.EgressSettings{}, fmt.Errorf("%w: %w", brokercp.ErrGovernanceInvalid, err)
 	}
 	return a.svc.UpdateEgress(ctx, eg, actor, *req.Version)
 }
@@ -218,24 +222,12 @@ func (a governanceAPI) DeleteAsset(ctx context.Context, name, actor string) erro
 	return a.svc.DeleteAsset(ctx, name, actor)
 }
 
-func (a governanceAPI) GetLimits(ctx context.Context) (jsontext.Value, error) {
-	v, err := a.svc.GetLimits(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(v)
+func (a governanceAPI) GetLimits(ctx context.Context) (brokercp.Limits, error) {
+	return a.svc.GetLimits(ctx)
 }
 
-func (a governanceAPI) UpdateLimits(ctx context.Context, raw jsontext.Value, actor string) (jsontext.Value, error) {
-	var lim controlplane.Limits
-	if err := json.Unmarshal(raw, &lim, json.RejectUnknownMembers(true)); err != nil {
-		return nil, fmt.Errorf("%w: %v", brokercp.ErrGovernanceInvalid, err)
-	}
-	out, err := a.svc.UpdateLimits(ctx, lim, actor)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(out)
+func (a governanceAPI) UpdateLimits(ctx context.Context, input brokercp.Limits, actor string) (brokercp.Limits, error) {
+	return a.svc.UpdateLimits(ctx, input, actor)
 }
 
 func (a governanceAPI) ListLLMRoutes(ctx context.Context) ([]brokercp.NamedJSONRecord, error) {
@@ -274,24 +266,12 @@ func (a governanceAPI) DeleteComposite(ctx context.Context, name, actor string) 
 	return a.svc.DeleteComposite(ctx, name, actor)
 }
 
-func (a governanceAPI) GetNotify(ctx context.Context) (jsontext.Value, error) {
-	v, err := a.svc.GetNotifyDTOs(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(v)
+func (a governanceAPI) GetNotify(ctx context.Context) ([]brokercp.NotifyDTO, error) {
+	return a.svc.GetNotifyDTOs(ctx)
 }
 
-func (a governanceAPI) UpdateNotify(ctx context.Context, raw jsontext.Value, actor string) (jsontext.Value, error) {
-	var dtos []notifyDTO
-	if err := json.Unmarshal(raw, &dtos, json.RejectUnknownMembers(true)); err != nil {
-		return nil, fmt.Errorf("%w: %v", brokercp.ErrGovernanceInvalid, err)
-	}
-	out, err := a.svc.UpdateNotifyDTOs(ctx, dtos, actor)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(out)
+func (a governanceAPI) UpdateNotify(ctx context.Context, input []brokercp.NotifyDTO, actor string) ([]brokercp.NotifyDTO, error) {
+	return a.svc.UpdateNotifyDTOs(ctx, input, actor)
 }
 
 func (a governanceAPI) TestNotify(ctx context.Context, msg string) brokercp.NotifyTestResult {

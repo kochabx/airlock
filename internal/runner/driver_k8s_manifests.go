@@ -9,7 +9,8 @@ import (
 	"github.com/kochabx/airlock/internal/broker/controlplane"
 )
 
-func (k *k8sDriver) buildSecretManifest(w controlplane.RunnerWorkload, resName string, labels map[string]string, bridgeToken string) map[string]any {
+func (k *k8sDriver) buildSecretManifest(w controlplane.RunnerWorkload, resName string,
+	labels map[string]string, bridgeToken string) map[string]any {
 	secretData := make(map[string]string, len(w.Env)+2)
 	maps.Copy(secretData, w.Env)
 	secretData["HOME"] = "/tmp"
@@ -189,7 +190,8 @@ func (k *k8sDriver) buildServiceManifest(resName string, port int, labels map[st
 	}
 }
 
-func (k *k8sDriver) buildNetworkPolicyManifest(w controlplane.RunnerWorkload, resName string, port int, labels map[string]string) map[string]any {
+func (k *k8sDriver) buildNetworkPolicyManifest(w controlplane.RunnerWorkload, resName string, port int,
+	labels map[string]string) map[string]any {
 	policyTypes := []string{"Ingress", "Egress"}
 	var egress []map[string]any
 	switch w.Network {
@@ -198,6 +200,10 @@ func (k *k8sDriver) buildNetworkPolicyManifest(w controlplane.RunnerWorkload, re
 	case "isolated":
 		egress = []map[string]any{
 			{
+				"to": []map[string]any{{
+					"namespaceSelector": map[string]any{"matchLabels": map[string]string{"kubernetes.io/metadata.name": "kube-system"}},
+					"podSelector":       map[string]any{"matchLabels": map[string]string{"k8s-app": "kube-dns"}},
+				}},
 				"ports": []map[string]any{
 					{"port": 53, "protocol": "UDP"},
 					{"port": 53, "protocol": "TCP"},
@@ -209,6 +215,12 @@ func (k *k8sDriver) buildNetworkPolicyManifest(w controlplane.RunnerWorkload, re
 						"ipBlock": map[string]any{
 							"cidr":   "0.0.0.0/0",
 							"except": []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10"},
+						},
+					},
+					{
+						"ipBlock": map[string]any{
+							"cidr":   "::/0",
+							"except": []string{"fc00::/7", "fe80::/10", "::1/128", "fd00:ec2::254/128", "64:ff9b::/96"},
 						},
 					},
 				},
@@ -241,8 +253,10 @@ func (k *k8sDriver) buildNetworkPolicyManifest(w controlplane.RunnerWorkload, re
 			{
 				"from": []map[string]any{
 					{
-						"namespaceSelector": map[string]any{"matchLabels": map[string]string{"kubernetes.io/metadata.name": k.runnerNamespace}},
-						"podSelector":       map[string]any{"matchLabels": map[string]string{"app.kubernetes.io/component": "runner"}},
+						"namespaceSelector": map[string]any{
+							"matchLabels": map[string]string{"kubernetes.io/metadata.name": k.runnerNamespace},
+						},
+						"podSelector": map[string]any{"matchLabels": map[string]string{"app.kubernetes.io/component": "runner"}},
 					},
 				},
 				"ports": []map[string]any{{"port": port}},

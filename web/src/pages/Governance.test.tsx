@@ -80,9 +80,9 @@ function openGovernance(readOnly = false) {
 it("keeps the limits draft when loading extension records and prompts for TOTP before saving", async () => {
 	const fetchMock = openGovernance();
 	fireEvent.click(screen.getByText("限流防护", { exact: true }));
-	const input = screen.getByLabelText(
+	const input = (await screen.findByLabelText(
 		"单主体速率（次/秒）",
-	) as HTMLInputElement;
+	)) as HTMLInputElement;
 	await waitFor(() => expect(input.value).toBe("4"));
 	fireEvent.change(input, { target: { value: "17" } });
 

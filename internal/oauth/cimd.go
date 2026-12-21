@@ -37,34 +37,38 @@ func (s *Server) client(ctx context.Context, id string) (iam.OAuthClient, error)
 	if err == nil && now.Sub(cached.Fetched) < cimdFresh {
 		return cached, nil
 	}
-	if errors.Is(err, iam.ErrOAuthNotFound) {
-		// A new document client takes a slot like a registration does, so
-		// unauthenticated authorize requests cannot fill the table.
-		count, cerr := s.Store.CountClients(ctx)
-		if cerr != nil {
-			return iam.OAuthClient{}, cerr
-		}
-		if count >= s.maxClients() {
-			_ = s.audit(ctx, "", "register", "", broker.DecisionDeny, "denied", "client_limit")
-			return iam.OAuthClient{}, iam.ErrOAuthNotFound
-		}
+	if err != nil && !errors.Is(err, iam.ErrOAuthNotFound) {
+		return iam.OAuthClient{}, err
 	}
 	// Concurrent requests for one client_id share a single fetch, which
 	// does not die with the request that started it.
 	v, fetchErr, _ := s.documents.Do(id, func() (any, error) {
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cimdFetchTimeout)
 		defer cancel()
-		return s.fetchDocument(fctx, id, now)
-	})
-	if fetchErr == nil {
-		fresh := v.(iam.OAuthClient)
-		if !cached.Created.IsZero() {
-			fresh.Created = cached.Created
+		current, err := s.Store.Client(fctx, id)
+		if err == nil && now.Sub(current.Fetched) < cimdFresh {
+			return current, nil
 		}
-		if err := s.Store.SaveClient(ctx, fresh); err != nil {
-			return iam.OAuthClient{}, err
+		if err != nil && !errors.Is(err, iam.ErrOAuthNotFound) {
+			return nil, err
+		}
+		fresh, err := s.fetchDocument(fctx, id, now)
+		if err != nil {
+			return nil, err
+		}
+		if !current.Created.IsZero() {
+			fresh.Created = current.Created
+		}
+		if err := s.Store.SaveClientLimited(fctx, fresh, s.maxClients()); err != nil {
+			if errors.Is(err, iam.ErrOAuthClientLimit) {
+				_ = s.audit(fctx, "", "register", "", broker.DecisionDeny, "denied", "client_limit")
+			}
+			return nil, err
 		}
 		return fresh, nil
+	})
+	if fetchErr == nil {
+		return v.(iam.OAuthClient), nil
 	}
 	s.logger().Warn("client metadata document unavailable", "client", agentName(id), "error", fetchErr)
 	if err == nil && now.Sub(cached.Fetched) < cimdStale {
@@ -75,7 +79,8 @@ func (s *Server) client(ctx context.Context, id string) (iam.OAuthClient, error)
 
 func (s *Server) fetchDocument(ctx context.Context, id string, now time.Time) (iam.OAuthClient, error) {
 	u, err := url.Parse(id)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" || u.Path == "" || u.Path == "/" {
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" ||
+		u.RawQuery != "" || u.ForceQuery || hasParentSegment(u.Path) || u.Path == "" || u.Path == "/" {
 		return iam.OAuthClient{}, errors.New("client_id is not a metadata document URL")
 	}
 	raw, err := s.Fetch(ctx, id)
@@ -101,4 +106,13 @@ func (s *Server) fetchDocument(ctx context.Context, id string, now time.Time) (i
 		ID: id, Kind: iam.OAuthClientCIMD, Name: clientName(doc.ClientName), RedirectURIs: doc.RedirectURIs,
 		Created: now, LastUsed: now, Fetched: now,
 	}, nil
+}
+
+func hasParentSegment(path string) bool {
+	for segment := range strings.SplitSeq(path, "/") {
+		if segment == ".." {
+			return true
+		}
+	}
+	return false
 }

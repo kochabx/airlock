@@ -5,9 +5,9 @@ import (
 
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/controlplane/manage"
 	"github.com/kochabx/airlock/internal/exports"
 	"github.com/kochabx/airlock/internal/ingress/admin"
-	"github.com/kochabx/airlock/internal/controlplane/manage"
 )
 
 func materializeRoles(catalog *exports.Catalog, roles map[string]controlplane.Role) error {
@@ -18,6 +18,10 @@ type roleAPI struct{ gw *Gateway }
 
 func (a roleAPI) List(ctx context.Context) ([]iam.RoleView, error) {
 	return a.gw.rolesSvc.List(ctx)
+}
+
+func (a roleAPI) Get(ctx context.Context, name string) (iam.RoleView, error) {
+	return a.gw.rolesSvc.Get(ctx, name)
 }
 
 func (a roleAPI) Preview(permissions []iam.RolePermission) (iam.RolePreview, error) {

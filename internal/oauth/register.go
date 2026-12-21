@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/iam"
+	"github.com/kochabx/airlock/internal/broker/netguard"
 )
 
 func invalidMetadata(description string) *Error {
@@ -25,7 +27,7 @@ func (s *Server) Register(ctx context.Context, req RegisterRequest) (RegisterRes
 		return RegisterResponse{}, invalidMetadata("only public clients (token_endpoint_auth_method none) can register")
 	}
 	for _, g := range req.GrantTypes {
-		if g != "authorization_code" && g != "refresh_token" {
+		if g != iam.OAuthGrantAuthorizationCode && g != iam.OAuthGrantRefreshToken {
 			return RegisterResponse{}, invalidMetadata("unsupported grant type " + g)
 		}
 	}
@@ -44,14 +46,6 @@ func (s *Server) Register(ctx context.Context, req RegisterRequest) (RegisterRes
 				"redirect URIs must be loopback http (RFC 8252) or one the administrator allowed: "+uri)
 		}
 	}
-	count, err := s.Store.CountClients(ctx)
-	if err != nil {
-		return RegisterResponse{}, errServer
-	}
-	if count >= s.maxClients() {
-		_ = s.audit(ctx, "", "register", "", broker.DecisionDeny, "denied", "client_limit")
-		return RegisterResponse{}, oauthError(http.StatusServiceUnavailable, "temporarily_unavailable", "client registration limit reached")
-	}
 	client := iam.OAuthClient{
 		ID: "alc_" + newID(), Kind: iam.OAuthClientDCR, Name: clientName(req.ClientName),
 		RedirectURIs: slices.Clone(req.RedirectURIs), Created: now, LastUsed: now,
@@ -59,12 +53,17 @@ func (s *Server) Register(ctx context.Context, req RegisterRequest) (RegisterRes
 	if err := s.audit(ctx, "", "register", client.ID, broker.DecisionAllow, "registered", client.Name); err != nil {
 		return RegisterResponse{}, errServer
 	}
-	if err := s.Store.SaveClient(ctx, client); err != nil {
+	if err := s.Store.SaveClientLimited(ctx, client, s.maxClients()); err != nil {
+		if errors.Is(err, iam.ErrOAuthClientLimit) {
+			_ = s.audit(ctx, "", "register", "", broker.DecisionDeny, "denied", "client_limit")
+			return RegisterResponse{}, oauthError(http.StatusServiceUnavailable,
+				"temporarily_unavailable", "client registration limit reached")
+		}
 		return RegisterResponse{}, errServer
 	}
 	return RegisterResponse{
 		ClientID: client.ID, ClientIDIssuedAt: now.Unix(), ClientName: client.Name, RedirectURIs: client.RedirectURIs,
-		GrantTypes: []string{"authorization_code", "refresh_token"}, ResponseTypes: []string{"code"}, TokenEndpointAuthMethod: "none",
+		GrantTypes: []string{iam.OAuthGrantAuthorizationCode, iam.OAuthGrantRefreshToken}, ResponseTypes: []string{iam.OAuthResponseTypeCode}, TokenEndpointAuthMethod: "none",
 	}, nil
 }
 
@@ -111,14 +110,6 @@ func clientName(name string) string {
 	return b.String()
 }
 
-func loopback(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
-
 // redirectAllowed: loopback http (any port), an administrator-listed URI,
 // or for a metadata document an https URI on the document's own host.
 func (s *Server) redirectAllowed(raw, documentHost string) bool {
@@ -132,7 +123,7 @@ func (s *Server) redirectAllowed(raw, documentHost string) bool {
 	switch {
 	case slices.Contains(s.RedirectURIs, raw):
 		return true
-	case u.Scheme == "http" && loopback(u.Hostname()):
+	case u.Scheme == "http" && netguard.IsLoopbackHost(u.Hostname()):
 		return true
 	case documentHost != "" && u.Scheme == "https" && strings.EqualFold(u.Hostname(), documentHost):
 		return true
@@ -143,13 +134,20 @@ func (s *Server) redirectAllowed(raw, documentHost string) bool {
 // redirectMatches compares a requested redirect URI with a registered one:
 // exactly, except that a loopback URI may use any port (RFC 8252 7.3).
 func redirectMatches(registered, requested string) bool {
+	a, errA := url.Parse(registered)
+	b, errB := url.Parse(requested)
+	if errA != nil || errB != nil || a.User != nil || b.User != nil || b.Fragment != "" {
+		return false
+	}
 	if registered == requested {
 		return true
 	}
-	a, errA := url.Parse(registered)
-	b, errB := url.Parse(requested)
-	if errA != nil || errB != nil || a.Scheme != "http" || !loopback(a.Hostname()) {
+	if a.Scheme != "http" || !netguard.IsLoopbackHost(a.Hostname()) || b.Scheme != "http" {
 		return false
 	}
-	return b.Scheme == "http" && a.Hostname() == b.Hostname() && a.Path == b.Path && a.RawQuery == b.RawQuery && b.Fragment == ""
+	hostMatch := strings.EqualFold(a.Hostname(), b.Hostname())
+	if ip := net.ParseIP(a.Hostname()); ip != nil {
+		hostMatch = ip.Equal(net.ParseIP(b.Hostname()))
+	}
+	return hostMatch && a.EscapedPath() == b.EscapedPath() && a.RawQuery == b.RawQuery && a.ForceQuery == b.ForceQuery
 }

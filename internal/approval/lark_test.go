@@ -5,7 +5,8 @@ import (
 	"encoding/json/v2"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/broker/plans"
-	"github.com/kochabx/airlock/internal/storage/planstore"
+
+	"github.com/kochabx/airlock/internal/storage/memstore"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -117,7 +118,7 @@ func newLarkRig(t *testing.T, quorum int) (*larkRig, plans.Plan) {
 			return reviewer, ok
 		},
 		Audit: &audit.JSONL{Writer: lockedWriter{b: r.trail}}}
-	r.store = Notifying{Store: planstore.NewMemory(), Notifiers: []Notifier{r.lark}}
+	r.store = Notifying{Store: memstore.NewPlanStore(), Notifiers: []Notifier{r.lark}}
 	r.lark.Store = r.store
 	totp := &TOTP{Lookup: func(_ context.Context, subject string) ([]byte, error) {
 		return map[string][]byte{"alice": r.key, "bob": r.key, "carol": r.key}[subject], nil

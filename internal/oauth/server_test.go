@@ -5,15 +5,18 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/iam"
-	"github.com/kochabx/airlock/internal/storage/oauthstore"
+
 	"github.com/kochabx/airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/storage/sqlstore"
 )
 
 type stubUsers map[string]iam.Account
@@ -46,7 +49,7 @@ func newTestServer(t *testing.T, users stubUsers, audit *stubAudit) (*Server, ia
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	store, err := oauthstore.Open(t.Context(), db)
+	store, err := sqlstore.OpenOAuth(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,6 +170,16 @@ func TestServerRegisterCheckDecideTokenRefreshRevoke(t *testing.T) {
 		t.Fatalf("refresh: %+v %v", refreshed, err)
 	}
 
+	issued := 0
+	for _, event := range audit.events {
+		if event.Tool == "oauth_refresh" && event.Result == "issued" {
+			issued++
+		}
+	}
+	if issued != 1 {
+		t.Fatalf("successful refresh audit count = %d", issued)
+	}
+
 	// Replay of spent refresh token revokes the family.
 	if _, err := srv.Token(t.Context(), TokenRequest{
 		GrantType:    "refresh_token",
@@ -176,6 +189,14 @@ func TestServerRegisterCheckDecideTokenRefreshRevoke(t *testing.T) {
 		t.Fatal("expected replay detection to fail")
 	}
 
+	for _, event := range audit.events {
+		if event.Tool == "oauth_refresh" && event.Result == "issued" {
+			issued--
+		}
+	}
+	if issued != 0 {
+		t.Fatal("replayed refresh token produced an issued audit event")
+	}
 	// Revoke on unknown token returns nil (RFC 7009).
 	if err := srv.Revoke(t.Context(), "air_rt_nonexistent", reg.ClientID); err != nil {
 		t.Fatalf("revoke unknown: %v", err)
@@ -205,5 +226,65 @@ func TestServerCIMDSingleflight(t *testing.T) {
 	}
 	if fetches.Load() != 1 {
 		t.Fatalf("expected 1 cached CIMD fetch, got %d", fetches.Load())
+	}
+}
+
+func TestOAuthValidationBoundaries(t *testing.T) {
+	if redirectMatches("http://localhost:8080/callback", "http://user@localhost:3000/callback") {
+		t.Fatal("redirect with user info was accepted")
+	}
+	if !redirectMatches("http://[::1]:8080/callback", "http://[0:0:0:0:0:0:0:1]:3000/callback") {
+		t.Fatal("equivalent IPv6 loopback redirects did not match")
+	}
+	if _, err := sign([]byte("short"), claims{}); !errors.Is(err, errShortKey) {
+		t.Fatalf("signing with a short key returned %v", err)
+	}
+	srv, _ := newTestServer(t, stubUsers{}, &stubAudit{})
+	reg, err := srv.Register(t.Context(), RegisterRequest{RedirectURIs: []string{"http://localhost/callback"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, fatal, invalid := srv.Check(t.Context(), AuthorizeRequest{
+		ClientID: reg.ClientID, RedirectURI: "http://localhost/callback", ResponseType: "code",
+		CodeChallengeMethod: "S256", CodeChallenge: strings.Repeat("=", 43),
+	})
+	if fatal != nil || invalid == nil || invalid.Code != "invalid_request" {
+		t.Fatalf("invalid PKCE result: %v %v", fatal, invalid)
+	}
+}
+
+func TestCIMDConcurrentClientLimit(t *testing.T) {
+	srv, store := newTestServer(t, stubUsers{}, &stubAudit{})
+	srv.MaxClients = 1
+	srv.Audit = nil
+	ids := []string{"https://first.example/client", "https://second.example/client"}
+	arrived := make(chan struct{}, len(ids))
+	release := make(chan struct{})
+	srv.Fetch = func(_ context.Context, url string) ([]byte, error) {
+		arrived <- struct{}{}
+		<-release
+		return []byte(fmt.Sprintf(`{"client_id":%q,"redirect_uris":["http://localhost/callback"]}`, url)), nil
+	}
+	out := make(chan error, len(ids))
+	for _, id := range ids {
+		go func() {
+			_, err := srv.client(t.Context(), id)
+			out <- err
+		}()
+	}
+	for range ids {
+		<-arrived
+	}
+	close(release)
+	ok := 0
+	for range ids {
+		if err := <-out; err == nil {
+			ok++
+		} else if !errors.Is(err, iam.ErrOAuthNotFound) {
+			t.Fatalf("unexpected CIMD error: %v", err)
+		}
+	}
+	if count, err := store.CountClients(t.Context()); err != nil || count != 1 || ok != 1 {
+		t.Fatalf("saved %d clients, %d successful requests, error %v", count, ok, err)
 	}
 }

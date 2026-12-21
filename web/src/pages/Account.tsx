@@ -30,6 +30,7 @@ export function Account() {
 	const [confirm, setConfirm] = useState("");
 	const [issuing, runIssue] = useBusy();
 	const [changing, runChange] = useBusy();
+	const [revoking, runRevoke] = useBusy();
 
 	const { data, refetch: load } = useConsoleQuery({
 		queryKey: queryKeys.account,
@@ -73,11 +74,13 @@ export function Account() {
 			}),
 		);
 	const revokeSession = (s: OAuthSession) =>
-		guard(async () => {
-			await post(resourcePath(API.accountOAuth, s.id) + "/revoke");
-			notify("已撤销 " + (s.clientName || s.clientId) + " 的授权");
-			await load();
-		});
+		runRevoke(() =>
+			guard(async () => {
+				await post(resourcePath(API.accountOAuth, s.id) + "/revoke");
+				notify("已撤销 " + (s.clientName || s.clientId) + " 的授权");
+				await load();
+			}),
+		);
 	const change = () =>
 		runChange(async () => {
 			if (!current) return fail(new Error("请输入当前密码"));
@@ -284,6 +287,7 @@ export function Account() {
 												<button
 													type="button"
 													className="danger-outline"
+													disabled={revoking}
 													onClick={() => void revokeSession(s)}
 												>
 													撤销

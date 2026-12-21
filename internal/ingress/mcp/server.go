@@ -231,16 +231,14 @@ func (s *Server) callToolInner(ctx context.Context, request *mcp.CallToolRequest
 			}
 		}
 	}
-	for _, plan := range s.compositePlans() {
-		if name == plan.Name {
-			if request.Params.Name != name {
-				inner, params := *request, *request.Params
-				params.Name, params.Arguments = name, raw
-				inner.Params = &params
-				request = &inner
-			}
-			return s.executeComposite(ctx, request, plan), nil
+	if plan, ok := s.settings().compositeByName[name]; ok {
+		if request.Params.Name != name {
+			inner, params := *request, *request.Params
+			params.Name, params.Arguments = name, raw
+			inner.Params = &params
+			request = &inner
 		}
+		return s.executeComposite(ctx, request, plan), nil
 	}
 	call := s.newCall(request, id, broker.KindTool, name, raw)
 	call.AllowDeferredJSON = name != broker.ExecutePlanTool && ctx.Value(compositeParentKey{}) == nil

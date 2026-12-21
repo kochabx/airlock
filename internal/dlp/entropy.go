@@ -107,7 +107,7 @@ func isHex(value string) bool {
 	}
 	for i := range len(value) {
 		c := lowerByte(value[i])
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 			return false
 		}
 	}
@@ -115,5 +115,8 @@ func isHex(value string) bool {
 }
 
 func isPlaceholder(value string) bool {
-	return strings.HasPrefix(value, "[redacted:") && strings.HasSuffix(value, "]") && safeID.MatchString(value[len("[redacted:"):len(value)-1])
+	if !strings.HasPrefix(value, "[redacted:") || !strings.HasSuffix(value, "]") {
+		return false
+	}
+	return safeID.MatchString(value[len("[redacted:") : len(value)-1])
 }

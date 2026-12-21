@@ -75,7 +75,7 @@ func TestDynamicUpstreamsEndToEnd(t *testing.T) {
 	_, err = gw.upstreamsSvc.Create(t.Context(), "static-http", true, controlplane.Upstream{
 		Transport: broker.TransportHTTP, Endpoint: httpSrv.URL,
 	}, nil, nil, "admin")
-	if err != brokercp.ErrUpstreamStaticConflict {
+	if !errors.Is(err, brokercp.ErrUpstreamStaticConflict) {
 		t.Fatalf("expected ErrUpstreamStaticConflict, got %v", err)
 	}
 
@@ -201,7 +201,7 @@ func TestDynamicUpstreamsEndToEnd(t *testing.T) {
 		"name": "dyn-http", "enabled": true,
 		"upstream": map[string]any{
 			"transport": "http", "endpoint": httpSrv.URL + "/authenticated",
-			"allowPrivateNetwork": true, "secretRef": "store:dyn-http#token",
+			"secretRef": "store:dyn-http#token",
 		},
 		"secrets": map[string]string{"token": "upstream-test-token"},
 	})
@@ -259,7 +259,7 @@ func TestDynamicUpstreamSurvivesRestartNotShadowed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u := controlplane.Upstream{Transport: broker.TransportHTTP, Endpoint: httpSrv.URL, AllowPrivateNetwork: true}
+	u := controlplane.Upstream{Transport: broker.TransportHTTP, Endpoint: httpSrv.URL}
 	created, err := gw1.upstreamsSvc.Create(t.Context(), "dyn-restart", true, u, nil, nil, "admin")
 	if err != nil {
 		_ = gw1.Close()
@@ -312,7 +312,7 @@ func TestDynamicUpstreamActiveWithoutRules(t *testing.T) {
 	}
 	defer func() { _ = gw.Close() }()
 
-	u := controlplane.Upstream{Transport: broker.TransportHTTP, Endpoint: httpSrv.URL, AllowPrivateNetwork: true}
+	u := controlplane.Upstream{Transport: broker.TransportHTTP, Endpoint: httpSrv.URL}
 	created, err := gw.upstreamsSvc.Create(t.Context(), "dyn-no-rules", true, u, nil, nil, "admin")
 	if err != nil {
 		t.Fatalf("Create dynamic upstream: %v", err)

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/go-playground/validator/v10"
+	"github.com/kochabx/airlock/internal/broker"
 )
 
 // Load runs the loading steps in order: read the main file, load the
@@ -64,17 +65,6 @@ func readMain(ctx context.Context, path string) (Config, error) {
 	}
 	if err := applyEnvOverrides(&cfg); err != nil {
 		return cfg, fmt.Errorf("%s: %w", path, err)
-	}
-	if ep := os.Getenv("AIRLOCK_RUNNER_ENDPOINT"); ep != "" {
-		if cfg.Runtime == nil {
-			cfg.Runtime = &Runtime{}
-		}
-		if cfg.Runtime.Endpoint == "" {
-			cfg.Runtime.Endpoint = ep
-		}
-		if cfg.Runtime.Token.IsZero() && os.Getenv("AIRLOCK_RUNNER_TOKEN") != "" {
-			cfg.Runtime.Token = SecretFromEnv("AIRLOCK_RUNNER_TOKEN")
-		}
 	}
 	if cfg.Plugins.Directory == "" {
 		cfg.Plugins.Directory = "plugins"
@@ -237,7 +227,7 @@ func ExpandFromStore(cfg *Config, reviewed *ReviewedSet) ([]string, error) {
 		if t.SchemaSHA256 == "" {
 			t.SchemaSHA256 = found.SHA256
 		}
-		if t.Access == "write" && t.Impact == "" {
+		if t.Access == string(broker.AccessWrite) && t.Impact == "" {
 			t.Impact = fmt.Sprintf("Runs %s on %s", t.Tool, t.Upstream)
 		}
 		hydrated = append(hydrated, t)

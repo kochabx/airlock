@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -58,19 +57,34 @@ func (g *Gateway) forwardDownstream(
 		downReq.Header["A2a-Extensions"] = extensions
 	}
 	if streaming {
-		downReq.Header.Set("Accept", "text/event-stream")
+		downReq.Header.Set(protocol.HeaderAccept, protocol.MediaTypeEventStream)
 	} else {
 		downReq.Header.Set("Accept", "application/json")
 	}
 	downReq.Header.Set(HeaderDelegationChain, strings.Join(chain, ","))
 	downReq.Header.Set(HeaderTraceID, traceID)
 
+	if streaming {
+		if err := protocol.RecordForensics(g.Forensics, decision, traceID, map[string]any{
+			"agent": target, "request": req, "response": "stream",
+		}); err != nil {
+			g.recordAudit(r.Context(), a2aAuditEntry{
+				principal: principal, target: target, traceID: traceID,
+				decision: decision.Kind, outcome: broker.OutcomeError, reason: broker.ReasonForensicsUnavailable,
+				ms: time.Since(start).Milliseconds(),
+			})
+			writeRPCError(w, http.StatusServiceUnavailable, req.ID, -32000, "forensic record unavailable", nil)
+			return
+		}
+	}
+
 	var resp *http.Response
 	err = protocol.WithSecretLease(r.Context(), g.Secrets, principal, agent.cfg.SecretRef, func(lease broker.SecretLease) error {
 		if tok := protocol.LeaseToken(lease); tok != "" {
-			downReq.Header.Set("Authorization", "Bearer "+tok)
+			downReq.Header.Set(protocol.HeaderAuthorization, protocol.BearerPrefix+tok)
 		}
 		var doErr error
+		//nolint:bodyclose // The response escapes the lease callback and is closed by forwardDownstream.
 		resp, doErr = agent.client.Do(downReq)
 		if doErr != nil {
 			return errDownstreamCall{doErr}
@@ -96,18 +110,8 @@ func (g *Gateway) forwardDownstream(
 	}
 	defer resp.Body.Close()
 
-	if streaming && resp.StatusCode == http.StatusOK && strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
-		if err := protocol.RecordForensics(g.Forensics, decision, traceID, map[string]any{
-			"agent": target, "request": req, "response": "stream",
-		}); err != nil {
-			g.recordAudit(r.Context(), a2aAuditEntry{
-				principal: principal, target: target, traceID: traceID,
-				decision: decision.Kind, outcome: broker.OutcomeError, reason: "forensics_unavailable",
-				ms: time.Since(start).Milliseconds(),
-			})
-			writeRPCError(w, http.StatusServiceUnavailable, req.ID, -32000, "forensic record unavailable", nil)
-			return
-		}
+	if streaming && resp.StatusCode == http.StatusOK && strings.Contains(resp.Header.Get(protocol.HeaderContentType), protocol.MediaTypeEventStream) {
+
 		g.forwardSSE(w, r, resp, req.ID, principal, target, traceID, decision, scrubOpts, start)
 		return
 	}
@@ -143,7 +147,8 @@ func (g *Gateway) forwardJSONResponse(
 	}
 
 	var rpcResp RPCResponse
-	if err := json.Unmarshal(respBody, &rpcResp); err != nil || !validResponse(rpcResp, request) || (resp.StatusCode >= 400 && rpcResp.Error == nil) {
+	if err := json.Unmarshal(respBody, &rpcResp); err != nil || !validResponse(rpcResp,
+		request) || (resp.StatusCode >= 400 && rpcResp.Error == nil) {
 		g.recordAudit(r.Context(), a2aAuditEntry{
 			principal: principal, target: target, traceID: traceID,
 			decision: decision.Kind, outcome: broker.OutcomeDownstreamError,
@@ -167,7 +172,8 @@ func (g *Gateway) forwardJSONResponse(
 		data, sig2, blocked2 := scrubAnyWith(ts, rpcResp.Error.Data)
 		if blocked || blocked2 {
 			outcome, reason := protocol.EgressWithhold(r.Context())
-			g.recordAudit(r.Context(), a2aAuditEntry{principal: principal, target: target, traceID: traceID, decision: decision.Kind, outcome: outcome, reason: reason, ms: ms, signals: append(sig, sig2...)})
+			g.recordAudit(r.Context(), a2aAuditEntry{principal: principal, target: target, traceID: traceID,
+				decision: decision.Kind, outcome: outcome, reason: reason, ms: ms, signals: append(sig, sig2...)})
 			writeRPCError(w, http.StatusBadGateway, reqID, -32000, "downstream error withheld by egress", nil)
 			return
 		}
@@ -181,10 +187,6 @@ func (g *Gateway) forwardJSONResponse(
 		var sig []string
 		rpcResp.Result, sig, blocked = scrubAnyWith(ts, rpcResp.Result)
 		signals = append(signals, sig...)
-		if err != nil {
-			writeRPCError(w, http.StatusBadGateway, reqID, -32000, "egress scrub failed", nil)
-			return
-		}
 		if blocked {
 			outcome, reason := protocol.EgressWithhold(r.Context())
 			g.recordAudit(r.Context(), a2aAuditEntry{
@@ -219,7 +221,7 @@ func (g *Gateway) forwardJSONResponse(
 			Principal:    principal.Subject,
 			Agent:        principal.Agent,
 			Tool:         driftUpstreamPrefix + target,
-			Decision:     string(decision.Kind),
+			Decision:     decision.Kind,
 			Reason:       reason,
 			Result:       outcome,
 			DownstreamMS: ms,
@@ -231,7 +233,7 @@ func (g *Gateway) forwardJSONResponse(
 	if errors.Is(err, protocol.ErrForensicsUnavailable) {
 		g.recordAudit(r.Context(), a2aAuditEntry{
 			principal: principal, target: target, traceID: traceID,
-			decision: decision.Kind, outcome: broker.OutcomeError, reason: "forensics_unavailable", ms: ms,
+			decision: decision.Kind, outcome: broker.OutcomeError, reason: broker.ReasonForensicsUnavailable, ms: ms,
 		})
 		writeRPCError(w, http.StatusServiceUnavailable, reqID, -32000, "forensic record unavailable", nil)
 		return
@@ -256,10 +258,10 @@ func (g *Gateway) forwardSSE(
 	start time.Time,
 ) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
-	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set(protocol.HeaderContentType, protocol.MediaTypeEventStream)
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
-	sf := &a2aStream{g: g, ctx: r.Context(), w: w, opts: scrubOpts, requestID: requestID, channels: map[string]*a2aChannel{}}
+	sf := &a2aStream{g: g, ctx: r.Context(), w: w, opts: scrubOpts, requestID: requestID}
 	sf.flusher, _ = w.(http.Flusher)
 	readErr := sf.run(resp.Body)
 	outcome := broker.OutcomeSuccess
@@ -286,17 +288,11 @@ type a2aStream struct {
 	opts      protocol.TextScrubOptions
 	ts        protocol.TextScrubber
 	requestID any
-	channels  map[string]*a2aChannel
-	order     []string
+	channels  protocol.MultiChannelScrubber
 	signals   []string
 	blocked   bool
 	outcome   string
 	reason    string
-}
-
-type a2aChannel struct {
-	ss       protocol.StreamScrubber
-	template map[string]any
 }
 
 func (s *a2aStream) emit(event, payload string) {
@@ -309,7 +305,8 @@ func (s *a2aStream) emit(event, payload string) {
 func (s *a2aStream) withhold(outcome, reason string) {
 	s.blocked = true
 	s.outcome, s.reason = outcome, reason
-	raw, _ := json.Marshal(RPCResponse{JSONRPC: "2.0", ID: s.requestID, Error: &RPCError{Code: -32000, Message: "withheld by egress", Data: map[string]string{"reason": reason}}})
+	raw, _ := json.Marshal(RPCResponse{JSONRPC: "2.0", ID: s.requestID, Error: &RPCError{Code: -32000,
+		Message: "withheld by egress", Data: map[string]string{"reason": reason}}})
 	s.emit("", string(raw))
 }
 
@@ -403,8 +400,7 @@ func (s *a2aStream) frame(doc map[string]any) bool {
 		appendChunk, _ := update["append"].(bool)
 		if !appendChunk {
 			for _, part := range parts {
-				delete(s.channels, part.channel)
-				s.order = slices.DeleteFunc(s.order, func(name string) bool { return name == part.channel })
+				s.channels.Delete(part.channel)
 			}
 		}
 	}
@@ -434,27 +430,26 @@ func (s *a2aStream) frame(doc map[string]any) bool {
 		return true
 	}
 	for i, p := range fresh {
-		ch, err := s.channel(p.channel, doc)
+		ch, err := s.channels.Channel(s.ctx, s.g.Scrub, s.opts, p.channel, "", doc)
 		if err != nil {
 			s.withhold(broker.OutcomeDownstreamError, "stream_governance_error")
 			return true
 		}
-		out, _, sig, blocked := ch.ss.Write(texts[i])
+		out, _, sig, blocked := ch.Write(texts[i])
 		s.signals = append(s.signals, sig...)
 		if blocked {
 			s.withhold(protocol.EgressWithhold(s.ctx))
 			return true
 		}
 		if result, _ := doc["result"].(map[string]any); isLastArtifactChunk(result) {
-			tail, _, extraSignals, blocked := ch.ss.Flush()
+			tail, _, extraSignals, blocked := ch.Flush()
 			s.signals = append(s.signals, extraSignals...)
 			if blocked {
 				s.withhold(protocol.EgressWithhold(s.ctx))
 				return true
 			}
 			out += tail
-			delete(s.channels, p.channel)
-			s.order = slices.DeleteFunc(s.order, func(name string) bool { return name == p.channel })
+			s.channels.Delete(p.channel)
 		}
 		p.set(out)
 	}
@@ -467,36 +462,9 @@ func (s *a2aStream) frame(doc map[string]any) bool {
 	return false
 }
 
-func (s *a2aStream) channel(name string, doc map[string]any) (*a2aChannel, error) {
-	ch := s.channels[name]
-	if ch == nil {
-		if len(s.channels) >= 256 {
-			return nil, errors.New("too many SSE stream channels")
-		}
-		ss, err := s.g.Scrub.NewStreamScrubber(s.ctx, s.opts)
-		if err != nil {
-			return nil, err
-		}
-		if ss == nil {
-			return nil, errors.New("stream scrubber unavailable")
-		}
-		ch = &a2aChannel{ss: ss}
-		s.channels[name] = ch
-		s.order = append(s.order, name)
-	}
-	if doc != nil {
-		var clone map[string]any
-		raw, _ := json.Marshal(doc)
-		_ = json.Unmarshal(raw, &clone)
-		ch.template = clone
-	}
-	return ch, nil
-}
-
 func (s *a2aStream) flushAll() bool {
-	for _, name := range s.order {
-		ch := s.channels[name]
-		out, _, sig, blocked := ch.ss.Flush()
+	for name, ch := range s.channels.Channels() {
+		out, _, sig, blocked := ch.Flush()
 		s.signals = append(s.signals, sig...)
 		if blocked {
 			s.withhold(protocol.EgressWithhold(s.ctx))
@@ -505,26 +473,25 @@ func (s *a2aStream) flushAll() bool {
 		if out == "" {
 			continue
 		}
-		result, _ := ch.template["result"].(map[string]any)
+		result, _ := ch.Template["result"].(map[string]any)
 		update, _ := result["artifactUpdate"].(map[string]any)
 		update["append"] = true
 		update["lastChunk"] = false
-		for _, p := range artifactParts(ch.template) {
+		for _, p := range artifactParts(ch.Template) {
 			if p.channel == name {
 				p.set(out)
 			} else {
 				p.set("")
 			}
 		}
-		raw, err := json.Marshal(ch.template)
+		raw, err := json.Marshal(ch.Template)
 		if err != nil {
 			s.withhold(broker.OutcomeDownstreamError, "stream_governance_error")
 			return true
 		}
 		s.emit("", string(raw))
 	}
-	clear(s.channels)
-	s.order = nil
+	s.channels.Clear()
 	return false
 }
 

@@ -61,22 +61,8 @@ func (r Rule) Matches(name string) bool {
 
 // ReviewedTool is a downstream tool descriptor and its pinned fingerprint.
 type ReviewedTool struct {
-	Name         string         `json:"name"`
-	Description  string         `json:"description,omitempty"`
-	Annotations  map[string]any `json:"annotations,omitempty"`
-	InputSchema  map[string]any `json:"inputSchema,omitempty"`
-	OutputSchema map[string]any `json:"outputSchema,omitempty"`
-	SHA256       string         `json:"sha256"`
-}
-
-func (t ReviewedTool) Descriptor() broker.Descriptor {
-	return broker.Descriptor{
-		Name:         t.Name,
-		Description:  t.Description,
-		Annotations:  t.Annotations,
-		InputSchema:  t.InputSchema,
-		OutputSchema: t.OutputSchema,
-	}
+	broker.Descriptor
+	SHA256 string `json:"sha256"`
 }
 
 // ReviewedSet is the approved downstream descriptors, by upstream: the

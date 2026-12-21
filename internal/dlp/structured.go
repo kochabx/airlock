@@ -7,7 +7,6 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"io"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -238,28 +237,9 @@ func (e *Engine) walk(value any, path, key string, opts Options, depth int, inhe
 	if _, ok := e.profile(opts).pathAction(path); ok && !e.disabled["path.policy"] {
 		structural = append(structural, structuralFinding(path, "path.policy"))
 	}
-	var descendants []Finding
-	if len(structural) > 0 {
-		for _, f := range structural {
-			if f.Path != path {
-				descendants = append(descendants, f)
-				continue
-			}
-			if p, ok := e.profile(opts).action(f); ok && !e.disabled[f.RuleID] {
-				if s, ok := value.(string); ok && isPlaceholder(s) {
-					continue
-				}
-				report.record(f, p.Kind)
-				if p.Kind == ActionAudit {
-					continue
-				}
-				if p.Kind == ActionWithhold {
-					return nil
-				}
-				s, _ := value.(string)
-				return replacement(decision{f, p}, s, opts)
-			}
-		}
+	out, descendants, done := e.applyStructuralFindings(value, path, opts, report, structural)
+	if done {
+		return out
 	}
 	switch v := value.(type) {
 	case map[string]any:
@@ -307,6 +287,35 @@ func (e *Engine) walk(value any, path, key string, opts Options, depth int, inhe
 		}
 		return value
 	}
+}
+
+func (e *Engine) applyStructuralFindings(
+	value any, path string, opts Options, report *Report, structural []Finding,
+) (any, []Finding, bool) {
+	var descendants []Finding
+	if len(structural) > 0 {
+		for _, f := range structural {
+			if f.Path != path {
+				descendants = append(descendants, f)
+				continue
+			}
+			if p, ok := e.profile(opts).action(f); ok && !e.disabled[f.RuleID] {
+				if s, ok := value.(string); ok && isPlaceholder(s) {
+					continue
+				}
+				report.record(f, p.Kind)
+				if p.Kind == ActionAudit {
+					continue
+				}
+				if p.Kind == ActionWithhold {
+					return nil, descendants, true
+				}
+				s, _ := value.(string)
+				return replacement(decision{f, p}, s, opts), descendants, true
+			}
+		}
+	}
+	return value, descendants, false
 }
 
 func childFindings(path string, lists ...[]Finding) []Finding {
@@ -387,44 +396,11 @@ func (e *Engine) scanNestedText(text string, ctx ScanContext, opts Options, dept
 			return out, outer
 		}
 	}
-	if strings.Contains(text, "LS0tLS1CRUdJTi") {
-		for start := 0; start < len(text); {
-			i := strings.Index(text[start:], "LS0tLS1CRUdJTi")
-			if i < 0 {
-				break
-			}
-			start += i
-			end := start
-			for end < len(text) && (keyByte(text[end]) || strings.IndexByte("+/=", text[end]) >= 0) {
-				end++
-			}
-			for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
-				if decoded, err := encoding.DecodeString(text[start:end]); err == nil {
-					for _, f := range e.inspect(ScanContext{Text: string(decoded), Path: ctx.Path}, opts) {
-						f.Start, f.End = start, end
-						findings = append(findings, f)
-					}
-					break
-				}
-			}
-			start = end
-		}
+	if hasEncodedPEMMarker(text) {
+		findings = append(findings, e.encodedPEMFindings(text, ctx.Path, opts)...)
 	}
 	if strings.Contains(text, "%") {
-		decoded := text
-		var positions []int
-		for range depth {
-			value, err := url.PathUnescape(decoded)
-			if err != nil || value == decoded {
-				break
-			}
-			positions = percentOffsets(decoded, len(value), positions)
-			decoded = value
-			for _, f := range e.inspect(ScanContext{Text: decoded, Path: ctx.Path, Key: ctx.Key}, opts) {
-				f.Start, f.End = positions[f.Start], positions[f.End]
-				findings = append(findings, f)
-			}
-		}
+		findings = append(findings, e.percentFindings(text, ctx, opts, depth)...)
 	}
 
 	if strings.Contains(text, "{") || strings.Contains(text, "[") {
@@ -486,24 +462,122 @@ func nestedJSON(text string) (any, bool) {
 	return decoded, ok
 }
 
-// percentOffsets maps each decoded byte boundary to an original byte boundary.
-// PathUnescape has already verified every percent escape in encoded.
-func percentOffsets(encoded string, size int, previous []int) []int {
-	out := make([]int, 0, size+1)
-	for i := 0; i <= len(encoded); {
-		if previous != nil {
-			out = append(out, previous[i])
-		} else {
-			out = append(out, i)
-		}
-		if i == len(encoded) {
+func (e *Engine) percentFindings(text string, ctx ScanContext, opts Options, depth int) []Finding {
+	var findings []Finding
+	var positions []int
+	for range depth {
+		value, offsets := unescapePercent(text, positions)
+		if offsets == nil {
 			break
 		}
-		if encoded[i] == '%' {
-			i += 3
-		} else {
-			i++
+		positions, text = offsets, value
+		ctx.Text = value
+		for _, f := range e.inspect(ctx, opts) {
+			if f.Start >= 0 && f.End < len(positions) {
+				f.Start, f.End = positions[f.Start], positions[f.End]
+			}
+			findings = append(findings, f)
 		}
 	}
-	return out
+	return findings
+}
+
+// encodedPEMFindings checks complete base64 tokens. A PEM marker can begin at
+// any of the three byte offsets within a base64 group.
+func (e *Engine) encodedPEMFindings(text, path string, opts Options) []Finding {
+	var findings []Finding
+	for start := 0; start < len(text); {
+		end := start
+		for end < len(text) && base64Byte(text[end]) {
+			end++
+		}
+		if end == start {
+			start++
+			continue
+		}
+		for range 2 {
+			if end == len(text) || text[end] != '=' {
+				break
+			}
+			end++
+		}
+		token := text[start:end]
+		if !hasEncodedPEMMarker(token) {
+			start = end
+			continue
+		}
+		for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+			decoded, err := encoding.DecodeString(token)
+			if err != nil {
+				continue
+			}
+			if strings.Contains(string(decoded), "-----BEGIN ") {
+				for _, f := range e.inspect(ScanContext{Text: string(decoded), Path: path}, opts) {
+					f.Start, f.End = start, end
+					findings = append(findings, f)
+				}
+			}
+			break
+		}
+		start = end
+	}
+	return findings
+}
+
+func hasEncodedPEMMarker(text string) bool {
+	return strings.Contains(text, "LS0tLS1CRUdJTi") ||
+		strings.Contains(text, "0tLS0tQkVHSU4") ||
+		strings.Contains(text, "tLS0tLUJFR0lO")
+}
+
+func base64Byte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' ||
+		strings.IndexByte("+/-_", b) >= 0
+}
+
+// unescapePercent decodes valid escapes and retains each original byte
+// boundary. Malformed escapes remain literal and do not stop the scan.
+func unescapePercent(text string, previous []int) (string, []int) {
+	var out strings.Builder
+	offsets := make([]int, 0, len(text)+1)
+	changed := false
+	for i := 0; i < len(text); {
+		if previous == nil {
+			offsets = append(offsets, i)
+		} else {
+			offsets = append(offsets, previous[i])
+		}
+		if text[i] == '%' && i+2 < len(text) {
+			hi, validHi := hexNibble(text[i+1])
+			lo, validLo := hexNibble(text[i+2])
+			if validHi && validLo {
+				out.WriteByte(hi<<4 | lo)
+				i += 3
+				changed = true
+				continue
+			}
+		}
+		out.WriteByte(text[i])
+		i++
+	}
+	if !changed {
+		return text, nil
+	}
+	if previous == nil {
+		offsets = append(offsets, len(text))
+	} else {
+		offsets = append(offsets, previous[len(text)])
+	}
+	return out.String(), offsets
+}
+
+func hexNibble(b byte) (byte, bool) {
+	switch {
+	case b >= '0' && b <= '9':
+		return b - '0', true
+	case b|32 >= 'a' && b|32 <= 'f':
+		return (b | 32) - 'a' + 10, true
+	default:
+		return 0, false
+	}
 }

@@ -19,10 +19,11 @@ import (
 	"github.com/kochabx/airlock/internal/approval"
 	"github.com/kochabx/airlock/internal/audit"
 	"github.com/kochabx/airlock/internal/broker/iam"
-	"github.com/kochabx/airlock/internal/storage/accounts"
-	"github.com/kochabx/airlock/internal/storage/planstore"
+
+	"github.com/kochabx/airlock/internal/storage/sqlstore"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/kochabx/airlock/internal/storage/memstore"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -118,7 +119,7 @@ func (idp *mockIdP) authorize(t *testing.T, location string) url.Values {
 type ssoFixture struct {
 	idp     *mockIdP
 	auth    *UIAuth
-	store   *accounts.Store
+	store   *sqlstore.AccountStore
 	handler http.Handler
 	now     time.Time
 	// totpKeys remembers enrolled keys per user so a test can sign in again.
@@ -145,7 +146,7 @@ func newSSO(t *testing.T) *ssoFixture {
 		AdminAuth: Chain{Tokens{"admin-token": {Subject: "admin", SystemRoles: []string{iam.RoleAdmin}}}, oidc},
 		Requester: Chain{Tokens{"rev-token": {Subject: "bob"}}, oidc},
 		Admin:     fakeAdmin{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans: approval.Desk{Store: planstore.NewMemory(), TOTP: approval.InsecureAcceptAnyTOTP()}, Audit: &audit.JSONL{Writer: io.Discard},
+		Plans: approval.Desk{Store: memstore.NewPlanStore(), TOTP: approval.InsecureAcceptAnyTOTP()}, Audit: &audit.JSONL{Writer: io.Discard},
 		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: true, UIAuth: f.auth, Directory: f.store, APITokens: f.store, Security: f.store,
 	}.Handler()
 	return f
@@ -229,7 +230,7 @@ func TestSSOLoginFlow(t *testing.T) {
 		}
 	}
 	u, err := f.store.Get(t.Context(), "alice")
-	if err != nil || u.Source != accounts.SourceOIDC || !u.HasRole("admin") || !u.HasRole("approver") {
+	if err != nil || u.Source != sqlstore.SourceOIDC || !u.HasRole("admin") || !u.HasRole("approver") {
 		t.Fatalf("SSO user not recorded with group grants: %+v %v", u, err)
 	}
 	session := f.completeTOTP(t, pending)
@@ -240,7 +241,7 @@ func TestSSOLoginFlow(t *testing.T) {
 
 	me := f.do("GET", "/ui/auth/me", cookies)
 	var who struct {
-		Subject    string   `json:"subject"`
+		Subject     string   `json:"subject"`
 		SystemRoles []string `json:"systemRoles"`
 	}
 	if me.Code != http.StatusOK || json.Unmarshal(me.Body.Bytes(), &who) != nil || who.Subject != "alice" || len(who.SystemRoles) != 2 {
@@ -295,7 +296,7 @@ func TestSSORoleIsolation(t *testing.T) {
 	if w := f.do("GET", "/approvals", cookies); w.Code != http.StatusOK {
 		t.Errorf("approver on review route: %d", w.Code)
 	}
-	if w := f.do("GET", "/admin/status", cookies); w.Code != http.StatusUnauthorized {
+	if w := f.do("GET", "/admin/status", cookies); w.Code != http.StatusForbidden {
 		t.Errorf("approver-only session on admin route: %d", w.Code)
 	}
 }
@@ -426,5 +427,16 @@ func TestSSODisabledAndCSPUnchanged(t *testing.T) {
 	}
 	if w := f.do("GET", "/ui/auth/methods", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"sso":false`) {
 		t.Errorf("methods without SSO: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestConsoleRejectsUnsupportedAuthorizationWithSession(t *testing.T) {
+	f := newSSO(t)
+	cookies := []*http.Cookie{f.signIn(t)}
+	if w := f.do("GET", "/account", cookies); w.Code != http.StatusOK {
+		t.Fatalf("session status = %d", w.Code)
+	}
+	if w := f.do("GET", "/account", cookies, "Authorization", "Basic Zml4dHVyZQ=="); w.Code != http.StatusUnauthorized {
+		t.Fatalf("unsupported authorization status = %d", w.Code)
 	}
 }

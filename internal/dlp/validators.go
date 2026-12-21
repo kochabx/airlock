@@ -69,7 +69,8 @@ func validLuhn(number string) bool {
 
 // validGB11643 checks the GB 11643-1999 resident identity number checksum.
 func validGB11643(id string) bool {
-	if len(id) != 18 || !strings.Contains(" 11 12 13 14 15 21 22 23 31 32 33 34 35 36 37 41 42 43 44 45 46 50 51 52 53 54 61 62 63 64 65 71 81 82 ", " "+id[:2]+" ") {
+	const regionCodes = " 11 12 13 14 15 21 22 23 31 32 33 34 35 36 37 41 42 43 44 45 46 50 51 52 53 54 61 62 63 64 65 71 81 82 "
+	if len(id) != 18 || !strings.Contains(regionCodes, " "+id[:2]+" ") {
 		return false
 	}
 	birth, err := time.Parse("20060102", id[6:14])

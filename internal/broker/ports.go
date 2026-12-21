@@ -76,15 +76,15 @@ type EgressProcessor interface {
 const AuditConfigEffectiveRead = "config_effective_read"
 
 type AuditEvent struct {
-	Time      time.Time `json:"time"`
-	TraceID   string    `json:"trace_id"`
-	Principal string    `json:"principal"`
-	Agent     string    `json:"agent"`
-	Tool      string    `json:"tool"`
-	Decision  string    `json:"decision"`
-	Result    string    `json:"result"`
-	Reason    string    `json:"reason,omitzero"`
-	Error     string    `json:"error,omitzero"`
+	Time      time.Time    `json:"time"`
+	TraceID   string       `json:"trace_id"`
+	Principal string       `json:"principal"`
+	Agent     string       `json:"agent"`
+	Tool      string       `json:"tool"`
+	Decision  DecisionKind `json:"decision"`
+	Result    string       `json:"result"`
+	Reason    string       `json:"reason,omitzero"`
+	Error     string       `json:"error,omitzero"`
 
 	Upstream string              `json:"upstream,omitzero"`
 	Scopes   map[string][]string `json:"scopes,omitzero"`

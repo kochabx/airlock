@@ -7,10 +7,20 @@ import (
 )
 
 // UnixNano encodes t as UTC nanoseconds since the Unix epoch.
-func UnixNano(t time.Time) int64 { return t.UnixNano() }
+func UnixNano(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixNano()
+}
 
 // FromUnixNano decodes a UTC nanosecond epoch timestamp.
-func FromUnixNano(ns int64) time.Time { return time.Unix(0, ns).UTC() }
+func FromUnixNano(ns int64) time.Time {
+	if ns == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns).UTC()
+}
 
 // Execer is the minimal interface satisfied by *sql.DB and *sql.Tx for writes.
 type Execer interface {
@@ -68,3 +78,6 @@ func NormalizePage(limit, offset, defaultLimit, maxLimit int) (int, int) {
 	}
 	return limit, offset
 }
+
+// RowScanner is implemented by single rows and streaming rows.
+type RowScanner interface{ Scan(...any) error }

@@ -13,6 +13,7 @@ import (
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/controlplane/manage"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -105,7 +106,7 @@ func TestReloadPinsAndBackends(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := store.CommitScan(t.Context(), "ops", seq, []broker.Descriptor{stale}, descriptorSignals, nil); err != nil {
+	if _, _, err := store.CommitScan(t.Context(), "ops", seq, []broker.Descriptor{stale}, manage.DescriptorSignals, nil); err != nil {
 		t.Fatal(err)
 	}
 	pending, _ := store.List(t.Context(), brokercp.ReviewPending)

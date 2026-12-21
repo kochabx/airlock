@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	iamChangeTTL       = 5 * time.Minute
-	iamSignHKDFInfo    = "airlock-iam-change-sign-v1"
+	iamChangeTTL    = 5 * time.Minute
+	iamSignHKDFInfo = "airlock-iam-change-sign-v1"
 )
 
 // DeriveIAMSignHMACKey derives a domain-separated 32-byte HMAC-SHA256 signing key

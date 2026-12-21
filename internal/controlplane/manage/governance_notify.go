@@ -15,19 +15,7 @@ import (
 	"github.com/kochabx/airlock/internal/controlplane"
 )
 
-// NotifyDTO is the API representation of an approval notification channel.
-type NotifyDTO struct {
-	ID        string   `json:"id,omitempty"`
-	Type      string   `json:"type"`
-	URLEnv    string   `json:"urlEnv,omitempty"`
-	URL       string   `json:"url,omitempty"`
-	HasURL    bool     `json:"hasUrl,omitempty"`
-	SecretEnv string   `json:"secretEnv,omitempty"`
-	Secret    string   `json:"secret,omitempty"`
-	HasSecret bool     `json:"hasSecret,omitempty"`
-	ChatID    string   `json:"chatId,omitempty"`
-	Events    []string `json:"events,omitempty"`
-}
+type NotifyDTO = brokercp.NotifyDTO
 
 type storedNotifyDTO struct {
 	ID           string   `json:"id"`
@@ -193,6 +181,10 @@ func (s *GovernanceService) BuildNotifiers(targets []controlplane.Notify) ([]app
 
 // PrepareNotifiers resolves active notifiers from DB or static config, plus Lark.
 func (s *GovernanceService) PrepareNotifiers(ctx context.Context) ([]approval.Notifier, error) {
+	return s.PrepareNotifiersFor(ctx, s.liveConfig().Approval.Notify)
+}
+
+func (s *GovernanceService) PrepareNotifiersFor(ctx context.Context, base []controlplane.Notify) ([]approval.Notifier, error) {
 	var (
 		notifiers []approval.Notifier
 		err       error
@@ -208,7 +200,7 @@ func (s *GovernanceService) PrepareNotifiers(ctx context.Context) ([]approval.No
 	if version > 0 {
 		notifiers, err = s.buildNotifiersFromStored(items)
 	} else {
-		notifiers, err = s.BuildNotifiers(s.BootCfg.Approval.Notify)
+		notifiers, err = s.BuildNotifiers(base)
 	}
 	if err != nil {
 		return nil, err
@@ -239,8 +231,9 @@ func (s *GovernanceService) GetNotifyDTOs(ctx context.Context) ([]NotifyDTO, err
 		}
 		return out, nil
 	}
-	out := make([]NotifyDTO, len(s.BootCfg.Approval.Notify))
-	for i, n := range s.BootCfg.Approval.Notify {
+	base := s.liveConfig().Approval.Notify
+	out := make([]NotifyDTO, len(base))
+	for i, n := range base {
 		out[i] = NotifyDTO{
 			Type:      n.Type,
 			URLEnv:    n.URL.Env(),
@@ -252,7 +245,8 @@ func (s *GovernanceService) GetNotifyDTOs(ctx context.Context) ([]NotifyDTO, err
 	return out, nil
 }
 
-func (s *GovernanceService) sealNotifyValue(aadPrefix, id, plain, envName string, keepExisting bool, prevSealed string) (string, string, error) {
+func (s *GovernanceService) sealNotifyValue(aadPrefix, id, plain, envName string, keepExisting bool,
+	prevSealed string) (string, string, error) {
 	if envName = strings.TrimSpace(envName); envName != "" {
 		return envName, "", nil
 	}
@@ -293,10 +287,8 @@ func (s *GovernanceService) UpdateNotifyDTOs(ctx context.Context, dtos []NotifyD
 			return nil, fmt.Errorf("%w: unsupported notify type %q", brokercp.ErrGovernanceInvalid, d.Type)
 		}
 		if plainURL := strings.TrimSpace(d.URL); plainURL != "" {
-			if u, err := parseNotifyURL(plainURL); err != nil {
-				return nil, fmt.Errorf("%w: %v", brokercp.ErrGovernanceInvalid, err)
-			} else {
-				_ = u
+			if _, err := parseNotifyURL(plainURL); err != nil {
+				return nil, fmt.Errorf("%w: %w", brokercp.ErrGovernanceInvalid, err)
 			}
 		}
 		id := strings.TrimSpace(d.ID)
@@ -324,7 +316,7 @@ func (s *GovernanceService) UpdateNotifyDTOs(ctx context.Context, dtos []NotifyD
 		}
 	}
 	if _, err := s.buildNotifiersFromStored(stored); err != nil {
-		return nil, fmt.Errorf("%w: %v", brokercp.ErrGovernanceInvalid, err)
+		return nil, fmt.Errorf("%w: %w", brokercp.ErrGovernanceInvalid, err)
 	}
 	raw, err := json.Marshal(stored)
 	if err != nil {

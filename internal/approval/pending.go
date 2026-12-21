@@ -77,3 +77,10 @@ func (g PendingGrants) UpdateGrant(ctx context.Context, id string, apply func(*p
 	}
 	return out, err
 }
+
+func (g PendingGrants) ActiveGrants(ctx context.Context, subject string, now time.Time) ([]plans.Grant, error) {
+	if store, ok := g.GrantStore.(plans.ActiveGrantStore); ok {
+		return store.ActiveGrants(ctx, subject, now)
+	}
+	return g.GrantStore.Grants(ctx, subject)
+}

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { go, type Tab } from "../lib/tabs.ts";
+import { type Tab, useTabNavigation } from "../lib/tabs.ts";
 import type { Grant } from "../lib/types.ts";
 import {
 	Approvals,
@@ -27,6 +27,7 @@ function TabSwitch<T extends Tab>({
 		badgeTitle?: string;
 	}[];
 }) {
+	const go = useTabNavigation();
 	return (
 		<SegmentedSwitch
 			label={label}

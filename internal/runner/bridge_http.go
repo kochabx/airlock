@@ -15,6 +15,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/kochabx/airlock/internal/broker/protocol"
 )
 
 // ServeHTTP handles MCP Streamable HTTP requests over the stdio stream.
@@ -28,7 +30,7 @@ func (b *StdioBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.inFlight.Add(1)
 	b.closeMu.RUnlock()
 	defer b.inFlight.Done()
-	if version := r.Header.Get("Mcp-Protocol-Version"); version >= modernMCPVersion {
+	if version := r.Header.Get("Mcp-Protocol-Version"); version == modernMCPVersion {
 		b.serveModern(w, r, version)
 		return
 	}
@@ -46,32 +48,8 @@ func (b *StdioBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	case http.MethodGet:
-		if !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
-			http.Error(w, "SSE stream requires Accept: text/event-stream", http.StatusMethodNotAllowed)
-			return
-		}
-		flusher, ok := w.(http.Flusher)
-		if !ok {
-			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
-			return
-		}
-		lid, lch := b.addStandaloneListener()
-		defer b.removeListener(lid)
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.WriteHeader(http.StatusOK)
-		flusher.Flush()
-		for {
-			select {
-			case <-r.Context().Done():
-				return
-			case <-b.done:
-				return
-			case note := <-lch:
-				_, _ = fmt.Fprintf(w, "event: message\ndata: %s\n\n", note)
-				flusher.Flush()
-			}
-		}
+		b.serveStandalone(w, r)
+		return
 	case http.MethodPost:
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -118,10 +96,10 @@ func (b *StdioBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		out.Result = res
 		out.Error = rpcErr
-		if r.Header.Get("Mcp-Session-Id") == "" {
-			w.Header().Set("Mcp-Session-Id", randomHex(16))
+		if r.Header.Get(protocol.HeaderMCPSessionID) == "" {
+			w.Header().Set(protocol.HeaderMCPSessionID, randomHex(16))
 		} else {
-			w.Header().Set("Mcp-Session-Id", r.Header.Get("Mcp-Session-Id"))
+			w.Header().Set(protocol.HeaderMCPSessionID, r.Header.Get(protocol.HeaderMCPSessionID))
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -138,14 +116,14 @@ func (b *StdioBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	wantsSSE := strings.Contains(r.Header.Get("Accept"), "text/event-stream") && req.Method == "tools/call"
+	wantsSSE := strings.Contains(r.Header.Get(protocol.HeaderAccept), protocol.MediaTypeEventStream) && req.Method == "tools/call"
 	if wantsSSE {
 		flusher, ok := w.(http.Flusher)
 		if ok {
 			var headerSent bool
 			resp, err := b.roundTrip(r.Context(), req.Method, req.Params, func(note []byte) {
 				if !headerSent {
-					w.Header().Set("Content-Type", "text/event-stream")
+					w.Header().Set(protocol.HeaderContentType, protocol.MediaTypeEventStream)
 					w.Header().Set("Cache-Control", "no-cache")
 					w.WriteHeader(http.StatusOK)
 					headerSent = true
@@ -156,6 +134,7 @@ func (b *StdioBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				if !headerSent {
 					http.Error(w, err.Error(), http.StatusBadGateway)
+					return
 				}
 				return
 			}
@@ -186,6 +165,35 @@ func (b *StdioBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(out)
 }
 
+func (b *StdioBridge) serveStandalone(w http.ResponseWriter, r *http.Request) {
+	if !strings.Contains(r.Header.Get(protocol.HeaderAccept), protocol.MediaTypeEventStream) {
+		http.Error(w, "SSE stream requires Accept: text/event-stream", http.StatusMethodNotAllowed)
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	lid, lch := b.addStandaloneListener()
+	defer b.removeListener(lid)
+	w.Header().Set(protocol.HeaderContentType, protocol.MediaTypeEventStream)
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-b.done:
+			return
+		case note := <-lch:
+			_, _ = fmt.Fprintf(w, "event: message\ndata: %s\n\n", note)
+			flusher.Flush()
+		}
+	}
+}
+
 func randomHex(nBytes int) string {
 	b := make([]byte, nBytes)
 	_, _ = rand.Read(b)
@@ -203,7 +211,7 @@ func ServeProcessBridge(ctx context.Context, listen string, token string, cmdArg
 	}
 
 	//nolint:gosec // G204: stdio-bridge explicitly runs the container's configured MCP command
-	cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...)
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), cmdArgs[0], cmdArgs[1:]...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return fmt.Errorf("stdin pipe: %w", err)
@@ -227,8 +235,8 @@ func ServeProcessBridge(ctx context.Context, listen string, token string, cmdArg
 	mux := http.NewServeMux()
 	authWrap := func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if token != "" && !bearerMatch(r.Header.Get("Authorization"), token) {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
+			if token != "" && !bearerMatch(r.Header.Get(protocol.HeaderAuthorization), token) {
+				http.Error(w, protocol.CodeUnauthorized, http.StatusUnauthorized)
 				return
 			}
 			next(w, r)
@@ -272,30 +280,34 @@ func ServeProcessBridge(ctx context.Context, listen string, token string, cmdArg
 	}()
 
 	var runErr error
+	childExited := false
 	select {
 	case <-ctx.Done():
 	case runErr = <-errCh:
 	case waitErr := <-childDone:
+		childExited = true
 		if waitErr != nil {
 			runErr = fmt.Errorf("child process exited: %w", waitErr)
 		}
 	}
 
-	shutCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	_ = srv.Shutdown(shutCtx)
 	_ = bridge.Close()
-	if cmd.Process != nil {
+	_ = srv.Shutdown(shutCtx)
+	if !childExited {
 		_ = cmd.Process.Kill()
+		if err := <-childDone; runErr == nil && ctx.Err() == nil {
+			runErr = err
+		}
 	}
 	return runErr
 }
 
 func bearerMatch(header, expected string) bool {
-	const prefix = "Bearer "
-	if !strings.HasPrefix(header, prefix) {
+	if !strings.HasPrefix(header, protocol.BearerPrefix) {
 		return false
 	}
-	got := header[len(prefix):]
+	got := header[len(protocol.BearerPrefix):]
 	return subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1
 }

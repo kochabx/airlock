@@ -73,7 +73,7 @@ var wrapperValueFlags = map[string][]string{
 		"--user", "--group", "--close-from", "--chdir", "--role", "--type", "--host", "--prompt", "--other-user",
 		"--command-timeout", "--chroot"},
 	"doas":    {"-u", "-C"},
-	"env":     {"-u", "-C", "--unset", "--chdir"},
+	"env":     {"-u", "-C", "-S", "--unset", "--chdir", "--split-string"},
 	"timeout": {"-s", "-k", "--signal", "--kill-after"},
 	"nice":    {"-n", "--adjustment"},
 	"ionice":  {"-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"},
@@ -90,6 +90,7 @@ var wrapperValueFlags = map[string][]string{
 		"--setuid", "--setgid", "--wd", "-w", "--root", "-R",
 	},
 	"nsenter": {"-t", "--target", "-S", "-G", "--setuid", "--setgid", "-r", "--root", "-w", "--wd"},
+	"su":      {"-c", "-s", "-g", "-G", "-w", "--command", "--shell", "--group", "--supp-group", "--whitelist-environment"},
 	"runuser": {"-u", "--user", "-g", "--group", "-G", "--supp-group", "-c", "--command", "-s", "--shell"},
 	"setpriv": {
 		"--reuid", "--regid", "--groups", "--inh-caps", "--ambient-caps",
@@ -341,7 +342,7 @@ func (f *ShellFacts) command(words []string, fromPipe, background bool, wrappedB
 		f.HasInterpreter = true
 		f.mergeInner(inner, fromPipe, background, program)
 	}
-	if program == "watch" && !slices.Contains(rest, "-x") && !slices.Contains(rest, "--exec") {
+	if program == "watch" && !watchExec(rest) {
 		// watch hands its words to sh -c as one command line.
 		if inner := innerCommand(program, rest); len(inner) > 0 {
 			nested, err := shellAt(strings.Join(inner, " "), f.depth)
@@ -389,22 +390,71 @@ func commandString(program string, args []string) (string, bool) {
 	if len(flags) == 0 {
 		return "", false
 	}
-	for i, arg := range args {
-		if arg == "--" {
-			return "", false
+	valueFlags := wrapperValueFlags[program]
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" || program == "env" && !strings.HasPrefix(arg, "-") && !strings.Contains(arg, "=") {
+			break
 		}
-		for _, flag := range flags {
-			switch {
-			case arg == flag && i+1 < len(args):
-				return args[i+1], true
-			case strings.HasPrefix(flag, "--") && strings.HasPrefix(arg, flag+"="):
-				return arg[len(flag)+1:], true
-			case !strings.HasPrefix(flag, "--") && len(arg) > 2 && strings.HasPrefix(arg, flag):
-				return arg[2:], true
+		flag, inlineValue, inline := wrapperOption(arg, valueFlags)
+		if !slices.Contains(valueFlags, flag) {
+			continue
+		}
+		if slices.Contains(flags, flag) {
+			if inline {
+				return inlineValue, true
 			}
+			if i+1 < len(args) {
+				return args[i+1], true
+			}
+		}
+		if !inline {
+			i++
 		}
 	}
 	return "", false
+}
+
+func wrapperOption(arg string, valueFlags []string) (flag, inlineValue string, inline bool) {
+	if strings.HasPrefix(arg, "--") {
+		return strings.Cut(arg, "=")
+	}
+	if len(arg) > 1 && arg[0] == '-' {
+		for i := 1; i < len(arg); i++ {
+			flag = "-" + arg[i:i+1]
+			if slices.Contains(valueFlags, flag) {
+				return flag, arg[i+1:], i+1 < len(arg)
+			}
+		}
+	}
+	return "", "", false
+}
+
+func watchExec(args []string) bool {
+	flags := wrapperValueFlags["watch"]
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" || arg == "-" || !strings.HasPrefix(arg, "-") {
+			break
+		}
+		if arg == "--exec" {
+			return true
+		}
+		if !strings.HasPrefix(arg, "--") {
+			for j := 1; j < len(arg); j++ {
+				if arg[j] == 'x' {
+					return true
+				}
+				if slices.Contains(flags, "-"+arg[j:j+1]) {
+					break
+				}
+			}
+		}
+		if hasValueFlag(arg, flags) {
+			i++
+		}
+	}
+	return false
 }
 
 // innerCommand finds the program a wrapper would run: it skips the

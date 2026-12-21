@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -107,56 +108,7 @@ func (p *Plane[T]) watchFiles(ctx context.Context, files func() []string, trees 
 	var paths, resolved map[string]bool
 	var last map[string]fileRead
 	watch := func() {
-		paths, resolved = map[string]bool{}, map[string]bool{}
-		dirs := map[string]bool{}
-		for _, path := range files() {
-			if path == "" {
-				continue
-			}
-			path = filepath.Clean(path)
-			paths[path] = true
-			dirs[existingDir(filepath.Dir(path))] = true
-			if target, err := filepath.EvalSymlinks(path); err == nil && target != path {
-				resolved[target] = true
-				dirs[existingDir(filepath.Dir(target))] = true
-			}
-		}
-		for _, tree := range trees {
-			if tree == "" {
-				continue
-			}
-			dirs[existingDir(tree)] = true
-			dirs[existingDir(filepath.Dir(tree))] = true
-			_ = filepath.WalkDir(tree, func(path string, entry fs.DirEntry, err error) error {
-				if err != nil {
-					return err
-				}
-				if entry.IsDir() {
-					if path != tree && strings.HasPrefix(entry.Name(), ".") {
-						return filepath.SkipDir
-					}
-					dirs[path] = true
-				}
-				return nil
-			})
-		}
-		watching := map[string]bool{}
-		for _, dir := range watcher.WatchList() {
-			watching[dir] = true
-		}
-		for dir := range dirs {
-			if dir == "" || watching[dir] {
-				continue
-			}
-			if err := watcher.Add(dir); err != nil {
-				p.Logger.Warn("cannot watch configuration directory", "directory", dir, "error", err)
-			}
-		}
-		for dir := range watching {
-			if !dirs[dir] {
-				_ = watcher.Remove(dir)
-			}
-		}
+		paths, resolved = updateFileWatches(watcher, p.Logger, files(), trees)
 	}
 	scan := func() {
 		watch()
@@ -221,6 +173,60 @@ func (p *Plane[T]) watchFiles(ctx context.Context, files func() []string, trees 
 			}
 		}
 	}
+}
+
+func updateFileWatches(watcher *fsnotify.Watcher, logger *slog.Logger, files, trees []string) (map[string]bool, map[string]bool) {
+	paths, resolved := map[string]bool{}, map[string]bool{}
+	dirs := map[string]bool{}
+	for _, path := range files {
+		if path == "" {
+			continue
+		}
+		path = filepath.Clean(path)
+		paths[path] = true
+		dirs[existingDir(filepath.Dir(path))] = true
+		if target, err := filepath.EvalSymlinks(path); err == nil && target != path {
+			resolved[target] = true
+			dirs[existingDir(filepath.Dir(target))] = true
+		}
+	}
+	for _, tree := range trees {
+		if tree == "" {
+			continue
+		}
+		dirs[existingDir(tree)] = true
+		dirs[existingDir(filepath.Dir(tree))] = true
+		_ = filepath.WalkDir(tree, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() {
+				if path != tree && strings.HasPrefix(entry.Name(), ".") {
+					return filepath.SkipDir
+				}
+				dirs[path] = true
+			}
+			return nil
+		})
+	}
+	watching := map[string]bool{}
+	for _, dir := range watcher.WatchList() {
+		watching[dir] = true
+	}
+	for dir := range dirs {
+		if dir == "" || watching[dir] {
+			continue
+		}
+		if err := watcher.Add(dir); err != nil {
+			logger.Warn("cannot watch configuration directory", "directory", dir, "error", err)
+		}
+	}
+	for dir := range watching {
+		if !dirs[dir] {
+			_ = watcher.Remove(dir)
+		}
+	}
+	return paths, resolved
 }
 
 func existingDir(dir string) string {

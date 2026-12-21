@@ -10,6 +10,7 @@ import (
 
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/netguard"
+	"github.com/kochabx/airlock/internal/broker/protocol"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -17,14 +18,14 @@ import (
 // Transports: runner-proxied container MCP (Streamable HTTP), Streamable HTTP
 // with TLS/mTLS and SSRF netguard, and in-process OpenAPI.
 
-func (s *MCP) transport(_ context.Context) (mcp.Transport, error) {
+func (s *MCP) transport(ctx context.Context) (mcp.Transport, error) {
 	if s.Settings.Transport == broker.TransportOpenAPI {
-		return s.openAPI()
+		return s.openAPI(ctx)
 	}
 	if s.Settings.Transport == broker.TransportStdio && s.Settings.Endpoint == "" {
 		return nil, errors.New("container upstream requires airlock runner (set AIRLOCK_RUNNER_ENDPOINT)")
 	}
-	client, err := HTTPClient(s.Settings, s.Secrets)
+	client, err := HTTPClient(ctx, s.Settings, s.ResolveCredential)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +47,12 @@ func (s *MCP) remote() bool {
 // timeout is unset, so a stalled server cannot hold a call forever.
 const defaultHTTPTimeout = 2 * time.Minute
 
-func HTTPClient(settings Upstream, provider SecretProvider) (*http.Client, error) {
+func HTTPClient(ctx context.Context, settings Upstream, resolve func(context.Context, string) (string, error)) (*http.Client, error) {
+	return newHTTPClient(ctx, settings, resolve, netguard.TransportOptions{})
+}
+
+func newHTTPClient(ctx context.Context, settings Upstream, resolve func(context.Context, string) (string,
+	error), options netguard.TransportOptions) (*http.Client, error) {
 	var caFile, certFile, keyFile string
 	if settings.TLS != nil {
 		caFile, certFile, keyFile = settings.TLS.CAFile, settings.TLS.CertFile, settings.TLS.KeyFile
@@ -55,21 +61,8 @@ func HTTPClient(settings Upstream, provider SecretProvider) (*http.Client, error
 	if err != nil {
 		return nil, err
 	}
-	var base http.RoundTripper
-	if settings.FromDB {
-		base = netguard.NewTransport(netguard.TransportOptions{
-			TLS:          tlsCfg,
-			Guard:        true,
-			AllowPrivate: settings.AllowPrivateNetwork,
-		})
-	} else {
-		tr := http.DefaultTransport.(*http.Transport).Clone()
-		tr.MaxIdleConns = 128
-		tr.MaxIdleConnsPerHost = 64
-		tr.IdleConnTimeout = 90 * time.Second
-		tr.TLSClientConfig = tlsCfg
-		base = tr
-	}
+	options.TLS = tlsCfg
+	base := netguard.NewTransport(options)
 	limit := settings.MaxDownstreamBytes
 	if limit <= 0 {
 		limit = defaultMaxResponseBytes
@@ -80,20 +73,20 @@ func HTTPClient(settings Upstream, provider SecretProvider) (*http.Client, error
 	}
 	h := headerTransport{next: base, limit: limit, timeout: timeout}
 	secretKey := settings.StoreSecret
-	if secretKey == "" && strings.HasPrefix(settings.SecretRef, "env:") {
-		secretKey = strings.TrimPrefix(settings.SecretRef, "env:")
+	if secretKey == "" && strings.HasPrefix(settings.SecretRef, broker.SecretPrefixEnv) {
+		secretKey = strings.TrimPrefix(settings.SecretRef, broker.SecretPrefixEnv)
 	}
 	if secretKey != "" {
-		if provider == nil {
-			provider = EnvSecrets{}
+		if resolve == nil {
+			return nil, errors.New("upstream secret provider is unavailable")
 		}
-		token, err := provider.Get(secretKey)
+		token, err := resolve(ctx, secretKey)
 		if err != nil {
 			return nil, err
 		}
 		h.header, h.value = settings.Header, token
 		if h.header == "" {
-			h.header, h.value = "Authorization", "Bearer "+token
+			h.header, h.value = protocol.HeaderAuthorization, protocol.BearerPrefix+token
 		}
 	}
 	return &http.Client{
@@ -113,11 +106,11 @@ type headerTransport struct {
 }
 
 func isSubscriptionStream(r *http.Request) bool {
-	if !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+	if !strings.Contains(r.Header.Get(protocol.HeaderAccept), protocol.MediaTypeEventStream) {
 		return false
 	}
 	return r.Method == http.MethodGet ||
-		(r.Method == http.MethodPost && r.Header.Get("Mcp-Method") == "subscriptions/listen")
+		(r.Method == http.MethodPost && r.Header.Get(protocol.HeaderMCPMethod) == "subscriptions/listen")
 }
 
 func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -229,9 +222,9 @@ func (s *MCP) withLease(ctx context.Context, lease broker.SecretLease) (context.
 	}
 	header, value := s.Settings.Header, token
 	if header == "" {
-		header = "Authorization"
+		header = protocol.HeaderAuthorization
 		if !strings.Contains(token, " ") {
-			value = "Bearer " + token
+			value = protocol.BearerPrefix + token
 		}
 	}
 	return context.WithValue(ctx, credentialKey{}, credential{header: header, value: value}), nil

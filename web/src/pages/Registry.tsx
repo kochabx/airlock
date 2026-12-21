@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { lazy, type ReactNode, useMemo, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
 import { SegmentedSwitch } from "../components/SegmentedSwitch.tsx";
 import {
@@ -41,9 +41,22 @@ import { useSession } from "../lib/session.tsx";
 import type { RegistryTool, RegistryView, Snapshot } from "../lib/types.ts";
 import { transportLabel, transportOptions } from "../lib/upstreams.ts";
 import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
-import { ConfigImportExportModal } from "./registry/ConfigImportExportModal.tsx";
-import { ResourcesPromptsTab } from "./registry/ResourcesPromptsTab.tsx";
-import { ToolExportDrawer } from "./registry/ToolExportDrawer.tsx";
+
+const ConfigImportExportModal = lazy(() =>
+	import("./registry/ConfigImportExportModal.tsx").then((module) => ({
+		default: module.ConfigImportExportModal,
+	})),
+);
+const ResourcesPromptsTab = lazy(() =>
+	import("./registry/ResourcesPromptsTab.tsx").then((module) => ({
+		default: module.ResourcesPromptsTab,
+	})),
+);
+const ToolExportDrawer = lazy(() =>
+	import("./registry/ToolExportDrawer.tsx").then((module) => ({
+		default: module.ToolExportDrawer,
+	})),
+);
 
 const protocols = [{ value: "", label: "全部协议" }, ...transportOptions];
 
@@ -116,8 +129,7 @@ export function Registry({
 	const [checked, setChecked] = useState<Set<string>>(() => new Set());
 	const [batchScope, setBatchScope] = useState("");
 	const [batchScopeArg, setBatchScopeArg] = useState("");
-	const [exports, setExports] = useState<Snapshot["exports"] | null>(null);
-	const [locksError, setLocksError] = useState(false);
+
 	const [filter, setFilter] = useState<RegistryFilter>(emptyFilter);
 	const {
 		data: view = null,
@@ -138,23 +150,13 @@ export function Registry({
 		[exportTools],
 	);
 
-	useEffect(() => {
-		if (!selected || !canViewLocks) return;
-		const request = new AbortController();
-		void get<Snapshot>(API.snapshot, { signal: request.signal }).then(
-			(snapshot) => setExports(snapshot.exports ?? []),
-			() => {
-				if (!request.signal.aborted) setLocksError(true);
-			},
-		);
-		return () => request.abort();
-	}, [selected, canViewLocks]);
-
-	const openDetails = (tool: RegistryTool) => {
-		setExports(null);
-		setLocksError(false);
-		setSelected(tool);
-	};
+	const { data: snapshot, isError: locksError } = useConsoleQuery({
+		queryKey: ["snapshot", "registryDetails"],
+		queryFn: ({ signal }) => get<Snapshot>(API.snapshot, { signal }),
+		enabled: Boolean(selected && canViewLocks && !isAdmin),
+	});
+	const openDetails = setSelected;
+	const exports = snapshot ? (snapshot.exports ?? []) : null;
 	const exportedTool = exports?.find((tool) => tool.name === selected?.name);
 	const locks = Object.entries(exportedTool?.paramLocks ?? {});
 
@@ -572,7 +574,7 @@ export function Registry({
 				</Modal>
 			)}
 
-			{isAdmin && (
+			{isAdmin && importModalOpen && (
 				<ConfigImportExportModal
 					open={importModalOpen}
 					onClose={() => setImportModalOpen(false)}

@@ -258,7 +258,9 @@ export function NotifyPanel({
 									label="渠道类型"
 									value={target.type || "lark"}
 									options={notifyTypeOptions}
-									onChange={(v) => patchTarget(idx, { type: v })}
+									onChange={(v) =>
+										patchTarget(idx, { type: v as NotifyDTO["type"] })
+									}
 								/>
 								<Select
 									label="凭据来源"

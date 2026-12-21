@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"sync"
@@ -27,11 +28,10 @@ const (
 )
 
 type dockerDriver struct {
-	endpoint         string
-	allowHostNetwork bool
-	client           *http.Client
-	dialRaw          func(ctx context.Context) (net.Conn, error)
-	pulls            singleflight.Group
+	endpoint string
+	client   *http.Client
+	dialRaw  func(ctx context.Context) (net.Conn, error)
+	pulls    singleflight.Group
 
 	mu        sync.RWMutex
 	workloads map[string]*dockerWorkload
@@ -67,11 +67,10 @@ func newDockerDriver(opts DriverOptions) (*dockerDriver, error) {
 		IdleConnTimeout: 30 * time.Second,
 	}
 	return &dockerDriver{
-		endpoint:         baseURL,
-		allowHostNetwork: opts.AllowHostNetwork,
-		client:           &http.Client{Transport: tr},
-		dialRaw:          dialFn,
-		workloads:        make(map[string]*dockerWorkload),
+		endpoint:  baseURL,
+		client:    &http.Client{Transport: tr},
+		dialRaw:   dialFn,
+		workloads: make(map[string]*dockerWorkload),
 	}, nil
 }
 
@@ -79,10 +78,9 @@ func (d *dockerDriver) Name() string { return DriverDocker }
 
 func (d *dockerDriver) Capabilities(_ context.Context) controlplane.RunnerCapabilities {
 	return controlplane.RunnerCapabilities{
-		Driver:           DriverDocker,
-		IsolatedNetwork:  true,
-		AllowHostNetwork: d.allowHostNetwork,
-		MaxWorkloads:     defaultMaxWorkloads,
+		Driver:          DriverDocker,
+		IsolatedNetwork: true,
+		MaxWorkloads:    defaultMaxWorkloads,
 	}
 }
 
@@ -107,7 +105,7 @@ func (d *dockerDriver) ResolveImage(ctx context.Context, image string) (controlp
 }
 
 func (d *dockerDriver) Reconcile(ctx context.Context, workloads []controlplane.RunnerWorkload) error {
-	if err := validateWorkloads(workloads, d.allowHostNetwork, false); err != nil {
+	if err := validateWorkloads(workloads, false, d.Capabilities(ctx).EgressAllow); err != nil {
 		return err
 	}
 
@@ -147,7 +145,7 @@ func (d *dockerDriver) Reconcile(ctx context.Context, workloads []controlplane.R
 		if _, exists := d.workloads[name]; exists {
 			continue
 		}
-		wctx, cancel := context.WithCancel(context.Background())
+		wctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 		dw := &dockerWorkload{
 			spec:   want,
 			cancel: cancel,
@@ -175,9 +173,12 @@ func (d *dockerDriver) runWorkload(ctx context.Context, dw *dockerWorkload) {
 		if ctx.Err() != nil {
 			return
 		}
+		dw.mu.Lock()
+		if dw.state.Phase == "ready" {
+			backoff, failures = time.Second, 0
+		}
 		failures++
 		nextRetry := time.Now().UTC().Add(backoff)
-		dw.mu.Lock()
 		dw.state.Phase = "backoff"
 		dw.state.ConsecutiveFailures = failures
 		dw.state.NextRetryAt = nextRetry
@@ -202,9 +203,10 @@ func (d *dockerDriver) runOnce(ctx context.Context, dw *dockerWorkload) error {
 	dw.setState("pulling", 0, "")
 
 	ref := pinnedImageRef(spec.Image, spec.PinnedDigest)
-	if _, err := d.ensureImage(ctx, ref, func(pct int) {
+	meta, err := d.ensureImage(ctx, ref, func(pct int) {
 		dw.setState("pulling", pct, "")
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 
@@ -215,7 +217,7 @@ func (d *dockerDriver) runOnce(ctx context.Context, dw *dockerWorkload) error {
 		}
 	}
 
-	cid, err := d.createContainer(ctx, ref, spec)
+	cid, err := d.createContainer(ctx, ref, meta.User, spec)
 	if err != nil {
 		return err
 	}
@@ -224,7 +226,7 @@ func (d *dockerDriver) runOnce(ctx context.Context, dw *dockerWorkload) error {
 	dw.mu.Unlock()
 
 	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		_ = d.stopAndRemoveContainer(stopCtx, cid)
 		dw.mu.Lock()
@@ -238,23 +240,20 @@ func (d *dockerDriver) runOnce(ctx context.Context, dw *dockerWorkload) error {
 		}
 	}()
 
-	var attachConn net.Conn
-	if spec.Port == 0 {
-		conn, err := d.attachContainer(ctx, cid)
-		if err != nil {
-			return err
-		}
-		attachConn = conn
+	attachConn, err := d.attachContainer(ctx, cid, spec.Port == 0)
+	if err != nil {
+		return err
 	}
+	defer attachConn.Close()
 
 	if err := d.startContainer(ctx, cid); err != nil {
-		if attachConn != nil {
-			_ = attachConn.Close()
-		}
 		return err
 	}
 
 	if spec.Port > 0 {
+		stderr := newDockerDemuxStream(attachConn, dw.stderr)
+		go func() { _, _ = io.Copy(io.Discard, stderr) }()
+		defer stderr.Close()
 		ip, err := d.inspectContainerIP(ctx, cid, spec.Network)
 		if err != nil {
 			return err

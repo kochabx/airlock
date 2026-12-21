@@ -16,6 +16,7 @@ import {
 	Tooltip,
 } from "../components/ui.tsx";
 import { API, get, post, resourcePath } from "../lib/api.ts";
+import { eventStream } from "../lib/eventStream.ts";
 import { clock, fmtTime } from "../lib/format.ts";
 import { useBusy } from "../lib/hooks.ts";
 import { queryClient, queryKeys } from "../lib/query.ts";
@@ -27,6 +28,7 @@ import type {
 	UpstreamStatus,
 } from "../lib/types.ts";
 import { transportLabel } from "../lib/upstreams.ts";
+import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
 
 // Runtime status. While "实时" is on it subscribes to GET /admin/status/stream
 // (SSE) and prepends only stderr lines whose seq is newer than the last one
@@ -52,16 +54,16 @@ const ms = (t: string) => {
 export function Status() {
 	const { hasRole } = useSession();
 	const isAdmin = hasRole("admin");
-	const { guard, notify, fail, confirm, copy } = useFeedback();
-	const [status, setStatus] = useState<GatewayStatus | null>(
-		() => queryClient.getQueryData<GatewayStatus>(queryKeys.status) ?? null,
-	);
+	const { guard, notify, confirm, copy } = useFeedback();
+	const { data: status, refetch } = useConsoleQuery({
+		queryKey: queryKeys.status,
+		queryFn: ({ signal }) => get<GatewayStatus>(API.status, { signal }),
+	});
 	const [selected, setSelected] = useState<string | null>(null);
 	const [live, setLive] = useState(true);
 	const [streamInterrupted, setStreamInterrupted] = useState(false);
 	const [log, setLog] = useState<LogItem[]>([]);
 	const seen = useRef(new Map<string, number>());
-	const inFlight = useRef(false);
 	const statusSequence = useRef(0);
 	const [requestingSync, runSync] = useBusy();
 	const [acceptedSync, setAcceptedSync] = useState<SyncStatus>();
@@ -83,18 +85,18 @@ export function Status() {
 			for (let i = newer.length - 1; i >= 0; i--) {
 				const l = newer[i];
 				added.push({
-					key: u.name + "-" + (l.seq ?? l.time + l.line),
-					time: l.time,
+					key: u.name + "-" + (l.seq ?? (l.time ?? "") + (l.line ?? "")),
+					time: l.time ?? "",
 					src: u.name,
 					hue: hue.get(u.name) ?? 0,
 					line: l.line,
 					fresh: !first,
 				});
 			}
-			if (last && firstSeq > last + 1) {
+			if (last && firstSeq > last + 1 && (u.stderr?.dropped ?? 0) > 0) {
 				added.push({
 					key: u.name + "-gap-" + firstSeq,
-					time: newer[0].time,
+					time: newer[0].time ?? "",
 					src: u.name,
 					hue: hue.get(u.name) ?? 0,
 					gap: firstSeq - last - 1,
@@ -115,51 +117,35 @@ export function Status() {
 		);
 	}, []);
 
-	const applyStatus = useCallback(
-		(s: GatewayStatus) => {
-			statusSequence.current++;
-			setStatus(s);
-			setAcceptedSync(undefined);
-			merge(s.upstreams ?? [], seen.current.size === 0);
-		},
-		[merge],
-	);
+	useEffect(() => {
+		if (!status) return;
+		statusSequence.current++;
+		setAcceptedSync(undefined);
+		merge(status.upstreams ?? [], seen.current.size === 0);
+	}, [status, merge]);
 	const fetchStatus = useCallback(async () => {
-		if (inFlight.current) return;
-		inFlight.current = true;
-		try {
-			applyStatus(await get<GatewayStatus>(API.status));
-		} finally {
-			inFlight.current = false;
-		}
-	}, [applyStatus]);
+		await refetch({ throwOnError: true });
+	}, [refetch]);
 	useEffect(() => {
-		if (!status) {
-			void guard(fetchStatus);
-		}
-	}, [status, guard, fetchStatus]);
-	useEffect(() => {
-		if (!live || typeof EventSource === "undefined") return;
-		const source = new EventSource(API.statusStream, {
-			withCredentials: true,
-		});
-		source.addEventListener("open", () => setStreamInterrupted(false));
-		source.addEventListener("status", (ev) => {
-			try {
-				applyStatus(JSON.parse((ev as MessageEvent).data) as GatewayStatus);
-			} catch {
-				// Ignore malformed frames.
-			}
-		});
-		source.addEventListener("error", () => {
-			setStreamInterrupted(true);
-			if (source.readyState === EventSource.CLOSED) {
-				setLive(false);
-				fail(new Error("实时状态连接已断开，可点击恢复"));
-			}
-		});
-		return () => source.close();
-	}, [live, applyStatus, fail]);
+		if (!live) return;
+		return eventStream(
+			API.statusStream,
+			(source) => {
+				source.addEventListener("status", (event) => {
+					try {
+						const data = JSON.parse(
+							(event as MessageEvent<string>).data,
+						) as GatewayStatus;
+						queryClient.setQueryData(queryKeys.status, data);
+					} catch {
+						// Ignore malformed frames.
+					}
+				});
+			},
+			() => setStreamInterrupted(false),
+			() => setStreamInterrupted(true),
+		);
+	}, [live]);
 
 	const syncConfiguration = () =>
 		runSync(() =>

@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"github.com/kochabx/airlock/internal/broker"
-	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/broker/netguard"
 )
 
 func (d *checker) environment() {
@@ -121,7 +121,7 @@ func (d *checker) transport() {
 			continue
 		}
 		endpoint, err := url.Parse(s.Endpoint)
-		if err != nil || endpoint.Scheme != "http" || controlplane.Loopback(endpoint.Hostname()) {
+		if err != nil || endpoint.Scheme != "http" || netguard.IsLoopbackHost(endpoint.Hostname()) {
 			continue
 		}
 		d.add(
@@ -133,7 +133,7 @@ func (d *checker) transport() {
 	}
 	d.managementPlane()
 	if r := d.cfg.Storage.Redis; r != nil && r.TLS == nil {
-		if host, _, _ := net.SplitHostPort(r.Address); !controlplane.Loopback(host) {
+		if host, _, _ := net.SplitHostPort(r.Address); !netguard.IsLoopbackHost(host) {
 			d.add(
 				"transport redis",
 				checkWarn,
@@ -150,7 +150,7 @@ func (d *checker) managementPlane() {
 		return
 	}
 	host, _, _ := net.SplitHostPort(cfg.Listen)
-	if controlplane.Loopback(host) {
+	if netguard.IsLoopbackHost(host) {
 		return
 	}
 	d.add(

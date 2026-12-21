@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -84,11 +85,8 @@ type TransportOptions struct {
 	// TLS is the client TLS configuration (CA, client certificate); its
 	// MinVersion is raised to TLS 1.2.
 	TLS *tls.Config
-	// Guard checks every dialed address with GuardedDialContext.
-	Guard bool
-	// AllowPrivate lets a guarded transport reach loopback and private
-	// addresses.
-	AllowPrivate bool
+	// DenyPrivate enables strict checks for destinations chosen by clients.
+	DenyPrivate bool
 	// ResponseHeaderTimeout bounds the wait for response headers without
 	// bounding a long streamed body (0: none).
 	ResponseHeaderTimeout time.Duration
@@ -109,12 +107,8 @@ func NewTransport(opts TransportOptions) *http.Transport {
 	}
 	cfg.MinVersion = max(cfg.MinVersion, tls.VersionTLS12)
 	tr.TLSClientConfig = cfg
-	if opts.Guard {
-		tr.DialContext = GuardedDialContext(opts.AllowPrivate)
-		// A proxy would be dialed instead of the destination and defeat
-		// the address check.
-		tr.Proxy = nil
-	}
+	tr.DialContext = GuardedDialContext(!opts.DenyPrivate)
+	tr.Proxy = nil
 	tr.ResponseHeaderTimeout = opts.ResponseHeaderTimeout
 	return tr
 }
@@ -146,11 +140,21 @@ func ValidateSecureURL(raw string, allowLoopbackHTTP bool) error {
 	return fmt.Errorf("URL %q must use https", raw)
 }
 
+// IsSecureURL reports whether u is https, or http on a loopback host.
+func IsSecureURL(u *url.URL) bool {
+	return u != nil && (u.Scheme == "https" || (u.Scheme == "http" && IsLoopbackHost(u.Hostname())))
+}
+
 // IsLoopbackHost reports whether host is localhost or a loopback literal.
 func IsLoopbackHost(host string) bool {
-	if host == "localhost" {
+	if strings.EqualFold(host, "localhost") {
 		return true
 	}
 	ip, err := netip.ParseAddr(host)
 	return err == nil && ip.Unmap().IsLoopback()
+}
+
+// NewHTTPClient applies address checks and refuses redirects.
+func NewHTTPClient(opts TransportOptions) *http.Client {
+	return &http.Client{Transport: NewTransport(opts), CheckRedirect: NoRedirect}
 }

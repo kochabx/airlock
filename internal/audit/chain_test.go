@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/kochabx/airlock/internal/broker"
@@ -133,5 +135,66 @@ func TestClickHouseSink(t *testing.T) {
 	}
 	if query != "INSERT INTO audit.events FORMAT JSONEachRow" || !strings.Contains(body, `"trace_id":"t1"`) {
 		t.Fatalf("unexpected insert %q %q", query, body)
+	}
+}
+
+type failingBatchFile struct {
+	started chan struct{}
+	fail    chan struct{}
+	err     error
+}
+
+func (f *failingBatchFile) Sync() error {
+	select {
+	case <-f.started:
+		return nil
+	default:
+		close(f.started)
+		<-f.fail
+		return f.err
+	}
+}
+
+func (*failingBatchFile) Truncate(int64) error { return nil }
+
+func TestFailedSyncBatchSurvivesLaterSuccess(t *testing.T) {
+	f := &failingBatchFile{started: make(chan struct{}), fail: make(chan struct{}), err: errors.New("sync failed")}
+	first := &syncBatch{maxSeq: 1}
+	c := Chained{pending: first}
+	c.synced = sync.NewCond(&c.mu)
+	firstResult := make(chan error, 1)
+	go func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		firstResult <- c.awaitSync(f, first)
+	}()
+	<-f.started
+	queued := &syncBatch{maxSeq: 2}
+	c.mu.Lock()
+	c.pending = queued
+	c.mu.Unlock()
+	close(f.fail)
+	if err := <-firstResult; !errors.Is(err, f.err) {
+		t.Fatalf("first batch error = %v", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	retry := &syncBatch{maxSeq: 1}
+	c.pending = retry
+	if err := c.awaitSync(f, retry); err != nil {
+		t.Fatalf("subsequent sync failed: %v", err)
+	}
+	if err := c.awaitSync(f, queued); !errors.Is(err, f.err) {
+		t.Fatalf("discarded batch error = %v", err)
+	}
+}
+
+func TestAuditScopeIncludesJSONNamespaces(t *testing.T) {
+	call := &broker.Call{
+		Binding: broker.BindingMeta{Scope: "namespace"},
+		Facts:   map[string]any{"k8s_manifest": map[string]any{"namespaces": []any{"one", "two"}}},
+	}
+	if got := callScopes(call); !slices.Equal(got["namespace"], []string{"one", "two"}) {
+		t.Fatalf("scopes = %v", got)
 	}
 }

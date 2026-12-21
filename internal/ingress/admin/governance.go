@@ -21,8 +21,8 @@ type GovernanceManager interface {
 	PutAsset(ctx context.Context, rec controlplane.AssetRecord, actor string) error
 	DeleteAsset(ctx context.Context, name, actor string) error
 
-	GetLimits(ctx context.Context) (jsontext.Value, error)
-	UpdateLimits(ctx context.Context, raw jsontext.Value, actor string) (jsontext.Value, error)
+	GetLimits(ctx context.Context) (controlplane.Limits, error)
+	UpdateLimits(ctx context.Context, input controlplane.Limits, actor string) (controlplane.Limits, error)
 
 	ListLLMRoutes(ctx context.Context) ([]controlplane.NamedJSONRecord, error)
 	PutLLMRoute(ctx context.Context, name string, spec jsontext.Value, actor string) error
@@ -36,8 +36,8 @@ type GovernanceManager interface {
 	PutComposite(ctx context.Context, name string, spec jsontext.Value, actor string) error
 	DeleteComposite(ctx context.Context, name, actor string) error
 
-	GetNotify(ctx context.Context) (jsontext.Value, error)
-	UpdateNotify(ctx context.Context, raw jsontext.Value, actor string) (jsontext.Value, error)
+	GetNotify(ctx context.Context) ([]controlplane.NotifyDTO, error)
+	UpdateNotify(ctx context.Context, input []controlplane.NotifyDTO, actor string) ([]controlplane.NotifyDTO, error)
 	TestNotify(ctx context.Context, msg string) controlplane.NotifyTestResult
 
 	ListPolicies(ctx context.Context) ([]controlplane.CustomPolicyRecord, error)
@@ -67,12 +67,11 @@ func (h *Handler) mountGovernance(observe, admin *gin.RouterGroup) {
 		httpserver.WriteJSON(c, http.StatusOK, out)
 	})
 	admin.PUT("/governance/egress", httpserver.LimitBody(256<<10), func(c *gin.Context) {
-		var raw controlplane.EgressSettings
-		if err := c.ShouldBindWith(&raw, httpserver.StrictJSON{}); err != nil {
-			httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid egress JSON")
+		raw, ok := bindStrictJSON[controlplane.EgressSettings](c, "invalid egress JSON")
+		if !ok {
 			return
 		}
-		if !h.adminGuard(c, "governance_egress_update", "egress") {
+		if !h.adminGuard(c, "governance_egress_update", controlplane.SettingEgress) {
 			return
 		}
 		out, err := h.Governance.UpdateEgress(c.Request.Context(), raw, httpserver.Actor(c).Subject)
@@ -84,9 +83,8 @@ func (h *Handler) mountGovernance(observe, admin *gin.RouterGroup) {
 		httpserver.WriteJSON(c, http.StatusOK, out)
 	})
 	admin.POST("/governance/egress/preview", httpserver.LimitBody(256<<10), func(c *gin.Context) {
-		var req controlplane.EgressPreviewRequest
-		if err := c.ShouldBindWith(&req, httpserver.StrictJSON{}); err != nil {
-			httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid preview payload")
+		req, ok := bindStrictJSON[controlplane.EgressPreviewRequest](c, "invalid preview payload")
+		if !ok {
 			return
 		}
 		out, err := h.Governance.PreviewEgress(c.Request.Context(), req)
@@ -107,9 +105,8 @@ func (h *Handler) mountGovernance(observe, admin *gin.RouterGroup) {
 		httpserver.WriteJSON(c, http.StatusOK, map[string]any{"assets": list})
 	})
 	admin.PUT("/governance/assets/:name", httpserver.LimitBody(64<<10), func(c *gin.Context) {
-		var rec controlplane.AssetRecord
-		if err := c.ShouldBindWith(&rec, httpserver.StrictJSON{}); err != nil {
-			httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid asset payload")
+		rec, ok := bindStrictJSON[controlplane.AssetRecord](c, "invalid asset payload")
+		if !ok {
 			return
 		}
 		rec.Name = c.Param("name")
@@ -147,12 +144,11 @@ func (h *Handler) mountGovernance(observe, admin *gin.RouterGroup) {
 		httpserver.WriteJSON(c, http.StatusOK, raw)
 	})
 	admin.PUT("/governance/limits", httpserver.LimitBody(64<<10), func(c *gin.Context) {
-		var raw jsontext.Value
-		if err := c.ShouldBindWith(&raw, httpserver.StrictJSON{}); err != nil {
-			httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid limits JSON")
+		raw, ok := bindStrictJSON[controlplane.Limits](c, "invalid limits JSON")
+		if !ok {
 			return
 		}
-		if !h.adminGuard(c, "governance_limits_update", "limits") {
+		if !h.adminGuard(c, "governance_limits_update", controlplane.SettingLimits) {
 			return
 		}
 		out, err := h.Governance.UpdateLimits(c.Request.Context(), raw, httpserver.Actor(c).Subject)
@@ -172,43 +168,7 @@ func (h *Handler) mountGovernance(observe, admin *gin.RouterGroup) {
 	h.mountNamedJSON(observe, admin, "/governance/composites",
 		h.Governance.ListComposites, h.Governance.PutComposite, h.Governance.DeleteComposite)
 
-	// Notify
-	observe.GET("/governance/notify", func(c *gin.Context) {
-		raw, err := h.Governance.GetNotify(c.Request.Context())
-		if err != nil {
-			h.govError(c, err)
-			return
-		}
-		httpserver.WriteJSON(c, http.StatusOK, raw)
-	})
-	admin.PUT("/governance/notify", httpserver.LimitBody(128<<10), func(c *gin.Context) {
-		var raw jsontext.Value
-		if err := c.ShouldBindWith(&raw, httpserver.StrictJSON{}); err != nil {
-			httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid notify JSON")
-			return
-		}
-		if !h.adminGuard(c, "governance_notify_update", "notify") {
-			return
-		}
-		out, err := h.Governance.UpdateNotify(c.Request.Context(), raw, httpserver.Actor(c).Subject)
-		if err != nil {
-			h.govError(c, err)
-			return
-		}
-		markSyncPending(c)
-		httpserver.WriteJSON(c, http.StatusOK, out)
-	})
-	admin.POST("/governance/notify/test", httpserver.LimitBody(httpserver.MaxSmallJSONBody), func(c *gin.Context) {
-		var req controlplane.NotifyTestRequest
-		if err := c.ShouldBindWith(&req, httpserver.StrictJSON{Optional: true}); err != nil {
-			httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid notify test payload")
-			return
-		}
-		if !h.adminGuard(c, "governance_notify_test", "notify") {
-			return
-		}
-		httpserver.WriteJSON(c, http.StatusOK, h.Governance.TestNotify(c.Request.Context(), req.Message))
-	})
+	h.mountGovernanceNotify(observe, admin)
 
 	// Custom OPA Policies
 	observe.GET("/governance/policies", func(c *gin.Context) {
@@ -220,9 +180,8 @@ func (h *Handler) mountGovernance(observe, admin *gin.RouterGroup) {
 		httpserver.WriteJSON(c, http.StatusOK, map[string]any{"policies": list})
 	})
 	admin.PUT("/governance/policies/:name", httpserver.LimitBody(512<<10), func(c *gin.Context) {
-		var rec controlplane.CustomPolicyRecord
-		if err := c.ShouldBindWith(&rec, httpserver.StrictJSON{}); err != nil {
-			httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid policy payload")
+		rec, ok := bindStrictJSON[controlplane.CustomPolicyRecord](c, "invalid policy payload")
+		if !ok {
 			return
 		}
 		rec.Name = c.Param("name")
@@ -249,6 +208,46 @@ func (h *Handler) mountGovernance(observe, admin *gin.RouterGroup) {
 		markSyncPending(c)
 		c.Status(http.StatusNoContent)
 	})
+}
+
+func (h *Handler) mountGovernanceNotify(observe, admin *gin.RouterGroup) {
+	// Notify
+	observe.GET("/governance/notify", func(c *gin.Context) {
+		raw, err := h.Governance.GetNotify(c.Request.Context())
+		if err != nil {
+			h.govError(c, err)
+			return
+		}
+		httpserver.WriteJSON(c, http.StatusOK, raw)
+	})
+	admin.PUT("/governance/notify", httpserver.LimitBody(128<<10), func(c *gin.Context) {
+		raw, ok := bindStrictJSON[[]controlplane.NotifyDTO](c, "invalid notify JSON")
+		if !ok {
+			return
+		}
+		if !h.adminGuard(c, "governance_notify_update", controlplane.SettingNotify) {
+			return
+		}
+		out, err := h.Governance.UpdateNotify(c.Request.Context(), raw, httpserver.Actor(c).Subject)
+		if err != nil {
+			h.govError(c, err)
+			return
+		}
+		markSyncPending(c)
+		httpserver.WriteJSON(c, http.StatusOK, out)
+	})
+	admin.POST("/governance/notify/test", httpserver.LimitBody(httpserver.MaxSmallJSONBody), func(c *gin.Context) {
+		var req controlplane.NotifyTestRequest
+		if err := c.ShouldBindWith(&req, httpserver.StrictJSON{Optional: true}); err != nil {
+			httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid notify test payload")
+			return
+		}
+		if !h.adminGuard(c, "governance_notify_test", controlplane.SettingNotify) {
+			return
+		}
+		httpserver.WriteJSON(c, http.StatusOK, h.Governance.TestNotify(c.Request.Context(), req.Message))
+	})
+
 }
 
 func (h *Handler) mountNamedJSON(

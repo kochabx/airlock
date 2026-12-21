@@ -322,8 +322,19 @@ func TestLocalSHA256AndClientTLS(t *testing.T) {
 	if _, _, err := Resolve(t.Context(), archivePath, false, FetchOptions{SHA256: strings.Repeat("0", 64)}); err == nil {
 		t.Fatal("mismatching local digest accepted")
 	}
-	client := remoteClient(nil, "")
+	client := remoteClient(nil)
 	if transport := client.Transport.(*http.Transport); transport.TLSClientConfig.MinVersion < tls.VersionTLS12 {
 		t.Fatalf("remote client allows TLS below 1.2: %x", transport.TLSClientConfig.MinVersion)
+	}
+}
+
+func TestPluginPolicyRejectsUnboundedCIDRExpansion(t *testing.T) {
+	var p Loaded
+	p.Metadata.Name = "fixture"
+	p.PolicySource = `package airlock.plugin.fixture
+allow if count(net.cidr_expand("192.0.2.0/30")) > 0
+`
+	if _, err := CompilePolicies(t.Context(), []Loaded{p}); err == nil {
+		t.Fatal("CIDR expansion was accepted in a plugin policy")
 	}
 }

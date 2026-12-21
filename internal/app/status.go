@@ -106,11 +106,12 @@ func (gw *Gateway) statusWithMaxAge(ctx context.Context, maxAge time.Duration) S
 	var cached map[string]cachedUpstreamHealth
 	if !needProbe {
 		gw.statusCache.mu.Lock()
-		if maxAge < 0 {
-			cached = maps.Clone(gw.statusCache.byName)
-		} else if gw.statusCache.at.IsZero() || time.Since(gw.statusCache.at) >= maxAge {
+		switch {
+		case maxAge < 0:
+			// Negative maximum age requests cached status only.
+		case gw.statusCache.at.IsZero() || time.Since(gw.statusCache.at) >= maxAge:
 			needProbe = true
-		} else {
+		default:
 			for _, name := range names {
 				if _, ok := gw.statusCache.byName[name]; !ok {
 					needProbe = true
@@ -127,7 +128,7 @@ func (gw *Gateway) statusWithMaxAge(ctx context.Context, maxAge time.Duration) S
 	var wg sync.WaitGroup
 	for i, name := range names {
 		source := rt.downstreams[name]
-		src := "yaml"
+		src := controlplane.SourceYAML
 		if u, ok := rt.upstreams[name]; ok && u.Source != "" {
 			src = u.Source
 		}
@@ -141,33 +142,7 @@ func (gw *Gateway) statusWithMaxAge(ctx context.Context, maxAge time.Duration) S
 			Pins:        len(pins),
 			Fingerprint: upstreamFingerprint(pins),
 		}
-		if source.Settings.Transport == broker.TransportStdio && gw.runner != nil {
-			if st, ok := runnerStates[name]; ok && st.Phase != "" {
-				st.LastError = gw.scrubLine(st.LastError)
-				out.Upstreams[i].Runtime = &st
-			} else if st := source.RuntimeState(); st.Phase != "" {
-				out.Upstreams[i].Runtime = &st
-			}
-			if logs, err := gw.runner.Logs(ctx, name, 0); err == nil && len(logs.Lines) > 0 {
-				snap := connector.StderrSnapshot{
-					Lines:     make([]connector.StderrLine, len(logs.Lines)),
-					Dropped:   logs.Dropped,
-					Truncated: logs.Truncated,
-				}
-				for j, l := range logs.Lines {
-					snap.Lines[j] = connector.StderrLine{
-						Seq:  l.Seq,
-						Time: l.Time,
-						Line: gw.scrubLine(l.Line),
-					}
-				}
-				out.Upstreams[i].Stderr = &snap
-			}
-		} else {
-			if st := source.RuntimeState(); st.Phase != "" {
-				out.Upstreams[i].Runtime = &st
-			}
-		}
+		gw.upstreamRuntimeStatus(ctx, name, source, runnerStates[name], &out.Upstreams[i])
 		if !needProbe {
 			h := cached[name]
 			out.Upstreams[i].Healthy = h.healthy
@@ -179,6 +154,7 @@ func (gw *Gateway) statusWithMaxAge(ctx context.Context, maxAge time.Duration) S
 			if source.Settings.Transport == broker.TransportStdio && gw.runner != nil {
 				if st, ok := runnerStates[name]; ok && st.Phase != "" && st.Phase != "ready" {
 					out.Upstreams[i].Error = st.Phase
+					//nolint:contextcheck // Runner diagnostics are scrubbed locally.
 					out.Upstreams[i].Detail = sanitizeStatusMessage(gw.scrubLine(runtimeStatusDetail(st)))
 					return
 				}
@@ -208,6 +184,40 @@ func (gw *Gateway) statusWithMaxAge(ctx context.Context, maxAge time.Duration) S
 		gw.statusCache.mu.Unlock()
 	}
 	return out
+}
+
+func (gw *Gateway) upstreamRuntimeStatus(
+	ctx context.Context, name string, source *connector.MCP, runnerState controlplane.UpstreamRuntimeState, out *UpstreamStatus,
+) {
+	if source.Settings.Transport == broker.TransportStdio && gw.runner != nil {
+		if st := runnerState; st.Phase != "" {
+			//nolint:contextcheck // Runner diagnostics are scrubbed locally.
+			st.LastError = gw.scrubLine(st.LastError)
+			out.Runtime = &st
+		} else if st := source.RuntimeState(); st.Phase != "" {
+			out.Runtime = &st
+		}
+		if logs, err := gw.runner.Logs(ctx, name, 0); err == nil && len(logs.Lines) > 0 {
+			snap := connector.StderrSnapshot{
+				Lines:     make([]connector.StderrLine, len(logs.Lines)),
+				Dropped:   logs.Dropped,
+				Truncated: logs.Truncated,
+			}
+			for j, l := range logs.Lines {
+				snap.Lines[j] = connector.StderrLine{
+					Seq:  l.Seq,
+					Time: l.Time,
+					//nolint:contextcheck // Runner log lines are scrubbed locally.
+					Line: gw.scrubLine(l.Line),
+				}
+			}
+			out.Stderr = &snap
+		}
+	} else {
+		if st := source.RuntimeState(); st.Phase != "" {
+			out.Runtime = &st
+		}
+	}
 }
 
 func sanitizeStatusError(err error) string {

@@ -11,18 +11,17 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/netguard"
 
 	"github.com/golang-jwt/jwt/v5"
-	"golang.org/x/sync/singleflight"
 )
 
 var ErrUnauthenticated = errors.New("unauthenticated")
@@ -89,26 +88,21 @@ type OIDC struct {
 	GroupsClaim string
 	Groups      map[string]GroupGrant
 	Client      *http.Client
+	// Lifetime ends background JWKS refreshes when the server stops.
+	Lifetime context.Context
 
-	mu      sync.Mutex // guards keys, fetched and failed
-	keys    map[string]any
-	fetched time.Time
-	failed  time.Time // last failed JWKS fetch, for backoff
-	// refresh runs one JWKS fetch at a time; callers wait on their own ctx.
-	refresh singleflight.Group
+	keys IdPCache[map[string]any]
 }
 
 // idpRetryBackoff spaces fetches after an identity provider failed, so a
 // burst of tokens cannot hammer a struggling provider.
 const (
 	IdPRetryBackoff = 10 * time.Second
-	idpRetryBackoff = IdPRetryBackoff
 )
 
 // idpFetchTimeout bounds one fetch from the identity provider.
 const (
 	IdPFetchTimeout = 10 * time.Second
-	idpFetchTimeout = IdPFetchTimeout
 )
 
 func (o *OIDC) Authenticate(ctx context.Context, rawToken string, _ map[string]string) (broker.Principal, error) {
@@ -237,53 +231,21 @@ func cmp(value, fallback string) string {
 // lock is held during the fetch: a caller whose key is cached (even if
 // stale) uses it at once while one refresh runs in the background, and
 // other callers wait for that refresh only as long as their context
-// allows. After a failed fetch, none is tried for idpRetryBackoff.
+// allows. After a failed fetch, none is tried for IdPRetryBackoff.
 func (o *OIDC) key(ctx context.Context, kid string) (any, error) {
-	o.mu.Lock()
-	cached, ok := o.keys[kid]
-	fetched, failed := o.fetched, o.failed
-	o.mu.Unlock()
-	stale := time.Since(fetched) > jwksMaxAge
-	if ok && !stale {
-		return cached, nil
-	}
-	if !stale && time.Since(fetched) < time.Minute {
-		return nil, fmt.Errorf("unknown key id %q", kid)
-	}
-	if time.Since(failed) < idpRetryBackoff {
-		if ok {
-			return cached, nil
-		}
-		return nil, errors.New("identity provider keys unavailable")
-	}
-	ch := o.refresh.DoChan("jwks", func() (any, error) {
-		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), idpFetchTimeout)
-		defer cancel()
-		keys, err := fetchJWKS(fetchCtx, o.client(), o.JWKSURL)
-		o.mu.Lock()
-		defer o.mu.Unlock()
-		if err != nil {
-			o.failed = time.Now()
-			return nil, err
-		}
-		o.keys, o.fetched = keys, time.Now()
-		return keys, nil
+	keys, err := o.keys.Get(ctx, o.Lifetime, jwksMaxAge, time.Minute, func(keys map[string]any) bool {
+		_, found := keys[kid]
+		return found
+	}, func(ctx context.Context) (map[string]any, error) {
+		return fetchJWKS(ctx, o.client(), o.JWKSURL)
 	})
-	if ok {
-		return cached, nil // a stale key still verifies while the refresh runs
+	if err != nil {
+		return nil, err
 	}
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case res := <-ch:
-		if res.Err != nil {
-			return nil, res.Err
-		}
-		if key, found := res.Val.(map[string]any)[kid]; found {
-			return key, nil
-		}
-		return nil, fmt.Errorf("unknown key id %q", kid)
+	if key, found := keys[kid]; found {
+		return key, nil
 	}
+	return nil, fmt.Errorf("unknown key id %q", kid)
 }
 
 // oidcClient is the shared default IdP client: TLS 1.2+, and no redirects,
@@ -307,10 +269,12 @@ func (o *OIDC) client() *http.Client {
 }
 
 func fetchJWKS(ctx context.Context, client *http.Client, url string) (map[string]any, error) {
+	//nolint:gosec // JWKS URL is operator configured and the outbound client uses netguard.
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
+	//nolint:gosec // The JWKS request uses the netguard transport.
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -336,15 +300,18 @@ func fetchJWKS(ctx context.Context, client *http.Client, url string) (map[string
 		return nil, err
 	}
 	keys := map[string]any{}
-	decode := func(s string) []byte { b, _ := base64.RawURLEncoding.DecodeString(s); return b }
+	decode := base64.RawURLEncoding.Strict().DecodeString
 	for _, k := range set.Keys {
 		if k.Use != "" && k.Use != "sig" {
 			continue
 		}
 		switch k.Kty {
 		case "RSA":
-			n, e := new(big.Int).SetBytes(decode(k.N)), new(big.Int).SetBytes(decode(k.E))
-			if n.BitLen() < 2048 || !e.IsInt64() {
+			nRaw, nErr := decode(k.N)
+			eRaw, eErr := decode(k.E)
+			n, e := new(big.Int).SetBytes(nRaw), new(big.Int).SetBytes(eRaw)
+			if nErr != nil || eErr != nil || n.BitLen() < 2048 || !e.IsInt64() ||
+				e.Int64() < 3 || e.Int64() > math.MaxInt {
 				continue
 			}
 			keys[k.Kid] = &rsa.PublicKey{N: n, E: int(e.Int64())}
@@ -353,9 +320,14 @@ func fetchJWKS(ctx context.Context, client *http.Client, url string) (map[string
 			if curve == nil {
 				continue
 			}
+			x, xErr := decode(k.X)
+			y, yErr := decode(k.Y)
+			if xErr != nil || yErr != nil || len(x) == 0 || len(y) == 0 {
+				continue
+			}
 			uncompressed := append(
-				append([]byte{4}, leftPad(decode(k.X), (curve.Params().BitSize+7)/8)...),
-				leftPad(decode(k.Y), (curve.Params().BitSize+7)/8)...)
+				append([]byte{4}, leftPad(x, (curve.Params().BitSize+7)/8)...),
+				leftPad(y, (curve.Params().BitSize+7)/8)...)
 			key, err := ecdsa.ParseUncompressedPublicKey(curve, uncompressed)
 			if err != nil {
 				continue

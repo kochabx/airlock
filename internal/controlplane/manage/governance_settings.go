@@ -20,7 +20,6 @@ import (
 type GovernanceService struct {
 	Store        brokercp.GovernanceStore
 	NotifySealer broker.Sealer
-	BootCfg      controlplane.Config
 	StaticCfg    func() controlplane.Config
 	LiveCfg      func() *controlplane.Config
 	LarkNotifier func() approval.Notifier
@@ -37,7 +36,7 @@ func (s *GovernanceService) ensureStore() error {
 
 func (s *GovernanceService) sync() {
 	if s.RequestSync != nil {
-		s.RequestSync("governance", brokercp.PendingGovernance)
+		s.RequestSync(brokercp.DomainGovernance, brokercp.PendingGovernance)
 	}
 }
 
@@ -47,14 +46,14 @@ func (s *GovernanceService) liveConfig() controlplane.Config {
 			return *cfg
 		}
 	}
-	return s.BootCfg
+	return controlplane.Config{}
 }
 
 func (s *GovernanceService) staticConfig() controlplane.Config {
 	if s.StaticCfg != nil {
 		return s.StaticCfg()
 	}
-	return s.BootCfg
+	return s.liveConfig()
 }
 
 // ListAssets returns all dynamic asset records.
@@ -73,15 +72,8 @@ func (s *GovernanceService) PutAsset(ctx context.Context, rec brokercp.AssetReco
 	if rec.Name == "" {
 		return fmt.Errorf("%w: asset name is required", brokercp.ErrGovernanceInvalid)
 	}
-	version := rec.Version
-	if version == 0 {
-		var err error
-		version, err = s.Store.Version(ctx, brokercp.ResourceAssets, rec.Name)
-		if err != nil {
-			return err
-		}
-	}
-	if err := s.Store.PutAsset(ctx, rec, actor, version); err != nil {
+
+	if err := s.Store.PutAsset(ctx, rec, actor, brokercp.AnyGovernanceVersion); err != nil {
 		return err
 	}
 	s.sync()
@@ -93,11 +85,7 @@ func (s *GovernanceService) DeleteAsset(ctx context.Context, name, _ string) err
 	if err := s.ensureStore(); err != nil {
 		return err
 	}
-	version, err := s.Store.Version(ctx, brokercp.ResourceAssets, name)
-	if err != nil {
-		return err
-	}
-	if err := s.Store.DeleteAsset(ctx, name, version); err != nil {
+	if err := s.Store.DeleteAsset(ctx, name, brokercp.AnyGovernanceVersion); err != nil {
 		return err
 	}
 	s.sync()
@@ -121,13 +109,14 @@ func (s *GovernanceService) GetEgress(ctx context.Context) (brokercp.EgressSetti
 }
 
 // UpdateEgress validates the draft and writes it only at the version read by the editor.
-func (s *GovernanceService) UpdateEgress(ctx context.Context, eg controlplane.Egress, actor string, expected int64) (brokercp.EgressSettings, error) {
+func (s *GovernanceService) UpdateEgress(ctx context.Context, eg controlplane.Egress, actor string,
+	expected int64) (brokercp.EgressSettings, error) {
 	if err := s.ensureStore(); err != nil {
 		return brokercp.EgressSettings{}, err
 	}
 	engine, err := eg.Compile()
 	if err != nil {
-		return brokercp.EgressSettings{}, fmt.Errorf("%w: %v", brokercp.ErrGovernanceInvalid, err)
+		return brokercp.EgressSettings{}, fmt.Errorf("%w: %w", brokercp.ErrGovernanceInvalid, err)
 	}
 	if llm := s.liveConfig().LLM; llm != nil && !engine.HasProfile(llm.DefaultRedactProfile) {
 		return brokercp.EgressSettings{}, fmt.Errorf("%w: LLM default profile is missing from egress configuration", brokercp.ErrGovernanceInvalid)
@@ -155,7 +144,7 @@ func (s *GovernanceService) PreviewEgress(_ context.Context, req brokercp.Egress
 	}
 	engine, err := eg.Compile()
 	if err != nil {
-		return brokercp.EgressPreviewResult{}, fmt.Errorf("%w: %v", brokercp.ErrGovernanceInvalid, err)
+		return brokercp.EgressPreviewResult{}, fmt.Errorf("%w: %w", brokercp.ErrGovernanceInvalid, err)
 	}
 	if !engine.HasProfile(req.Profile) {
 		return brokercp.EgressPreviewResult{}, fmt.Errorf("%w: unknown DLP profile", brokercp.ErrGovernanceInvalid)
@@ -190,10 +179,6 @@ func (s *GovernanceService) UpdateLimits(ctx context.Context, lim controlplane.L
 	if err := s.ensureStore(); err != nil {
 		return controlplane.Limits{}, err
 	}
-	version, err := s.Store.Version(ctx, brokercp.ResourceSettings, brokercp.SettingLimits)
-	if err != nil {
-		return controlplane.Limits{}, err
-	}
 	if lim.PerPrincipal < 0 || lim.Global < 0 || lim.MaxCallsPerSession < 0 || lim.RepeatFailureLimit < 0 {
 		return controlplane.Limits{}, fmt.Errorf("%w: limits cannot be negative", brokercp.ErrGovernanceInvalid)
 	}
@@ -201,7 +186,7 @@ func (s *GovernanceService) UpdateLimits(ctx context.Context, lim controlplane.L
 	if err != nil {
 		return controlplane.Limits{}, err
 	}
-	if _, err := s.Store.PutSetting(ctx, brokercp.SettingLimits, raw, actor, version); err != nil {
+	if _, err := s.Store.PutSetting(ctx, brokercp.SettingLimits, raw, actor, brokercp.AnyGovernanceVersion); err != nil {
 		return controlplane.Limits{}, err
 	}
 	s.sync()

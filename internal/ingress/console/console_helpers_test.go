@@ -19,11 +19,11 @@ import (
 )
 
 type (
-	Tokens     = httpserver.Tokens
-	Static     = httpserver.Static
-	Chain      = httpserver.Chain
-	OIDC       = httpserver.OIDC
-	GroupGrant = httpserver.GroupGrant
+	Tokens      = httpserver.Tokens
+	Static      = httpserver.Static
+	Chain       = httpserver.Chain
+	OIDC        = httpserver.OIDC
+	GroupGrant  = httpserver.GroupGrant
 	RateLimits  = httpserver.RateLimits
 	AuditQuery  = admin.AuditQuery
 	UserOptions = admin.UserOptions

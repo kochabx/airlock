@@ -20,6 +20,19 @@ const (
 	OAuthClientCIMD = "cimd"
 )
 
+// OAuth 2.1 protocol constants and error codes.
+const (
+	OAuthGrantAuthorizationCode = "authorization_code"
+	OAuthGrantRefreshToken      = "refresh_token"
+	OAuthResponseTypeCode       = "code"
+	OAuthPKCEMethodS256         = "S256"
+
+	OAuthErrInvalidRequest = "invalid_request"
+	OAuthErrInvalidClient  = "invalid_client"
+	OAuthErrAccessDenied   = "access_denied"
+	OAuthErrServerError    = "server_error"
+)
+
 // OAuthClient is a public client (no secret; PKCE protects its codes).
 type OAuthClient struct {
 	ID           string    `json:"id"`
@@ -75,12 +88,13 @@ var (
 	ErrOAuthNotFound = errors.New("oauth record not found")
 	// ErrOAuthReplay is a refresh token presented a second time: its family
 	// has been revoked.
-	ErrOAuthReplay = errors.New("refresh token reused; authorization revoked")
+	ErrOAuthClientLimit = errors.New("OAuth client limit reached")
+	ErrOAuthReplay      = errors.New("refresh token reused; authorization revoked")
 )
 
 // OAuthStore keeps clients, codes and refresh token families.
 type OAuthStore interface {
-	SaveClient(ctx context.Context, c OAuthClient) error
+	SaveClientLimited(ctx context.Context, c OAuthClient, maxClients int) error
 	Client(ctx context.Context, id string) (OAuthClient, error)
 	TouchClient(ctx context.Context, id string, at time.Time) error
 	// CountClients counts registered (DCR) clients.

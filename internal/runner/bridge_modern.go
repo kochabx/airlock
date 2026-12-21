@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/kochabx/airlock/internal/broker/protocol"
 )
 
 const modernMCPVersion = "2026-07-28"
@@ -59,7 +61,7 @@ func (b *StdioBridge) serveModern(w http.ResponseWriter, r *http.Request, versio
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, bridgeCallMax))
 	var req rpcEnvelope
 	if err != nil || json.Unmarshal(body, &req) != nil || req.JSONRPC != "2.0" ||
-		req.Method == "" || req.Method != r.Header.Get("Mcp-Method") || req.Method == "initialize" {
+		req.Method == "" || req.Method != r.Header.Get(protocol.HeaderMCPMethod) || req.Method == "initialize" {
 		http.Error(w, "invalid stateless MCP request", http.StatusBadRequest)
 		return
 	}
@@ -97,16 +99,16 @@ func (b *StdioBridge) serveModern(w http.ResponseWriter, r *http.Request, versio
 
 	listening := req.Method == "subscriptions/listen"
 	flusher, canStream := w.(http.Flusher)
-	acceptsStream := strings.Contains(r.Header.Get("Accept"), "text/event-stream")
+	acceptsStream := strings.Contains(r.Header.Get(protocol.HeaderAccept), protocol.MediaTypeEventStream)
 	if listening && (!canStream || !acceptsStream) {
 		http.Error(w, "subscriptions require text/event-stream", http.StatusNotAcceptable)
 		return
 	}
 	var streaming bool
 	startStream := func() {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("X-Accel-Buffering", "no")
+		w.Header().Set(protocol.HeaderContentType, protocol.MediaTypeEventStream)
+		w.Header().Set(protocol.HeaderCacheControl, protocol.CacheNoCache)
+		w.Header().Set(protocol.HeaderAccelBuffering, "no")
 		w.WriteHeader(http.StatusOK)
 		flusher.Flush()
 		streaming = true
@@ -128,6 +130,7 @@ func (b *StdioBridge) serveModern(w http.ResponseWriter, r *http.Request, versio
 	if err != nil {
 		if !streaming && r.Context().Err() == nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
 		}
 		return
 	}

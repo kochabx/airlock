@@ -115,53 +115,7 @@ func (b *StdioBridge) readLoop() {
 			continue
 		}
 		if len(msg.ID) == 0 || string(msg.ID) == "null" {
-			rawCopy := append([]byte(nil), line...)
-			isProgress := msg.Method == "notifications/progress"
-			var progressTok string
-			if isProgress {
-				progressTok = extractProgressToken(msg.Params, false)
-			}
-			b.notifyMu.Lock()
-			if subscriptionID := mcpSubscriptionID(msg.Params); subscriptionID != "" {
-				for _, listener := range b.listeners {
-					if listener.subscriptionID == subscriptionID {
-						select {
-						case listener.ch <- rawCopy:
-						default:
-						}
-						break
-					}
-				}
-				b.notifyMu.Unlock()
-				continue
-			}
-			hasGet := false
-			for _, l := range b.listeners {
-				if l.standalone {
-					hasGet = true
-					break
-				}
-			}
-			for _, l := range b.listeners {
-				if l.subscriptionID != "" {
-					continue
-				}
-				if isProgress {
-					if l.standalone {
-						continue
-					}
-					if progressTok == "" || l.progressToken != progressTok {
-						continue
-					}
-				} else if hasGet && !l.standalone {
-					continue
-				}
-				select {
-				case l.ch <- rawCopy:
-				default:
-				}
-			}
-			b.notifyMu.Unlock()
+			b.relayNotification(msg, line)
 			continue
 		}
 		key := canonicalIDKey(msg.ID)
@@ -177,6 +131,55 @@ func (b *StdioBridge) readLoop() {
 	}
 	if err := scanner.Err(); err != nil {
 		exitErr = fmt.Errorf("stdio stream closed: %w", err)
+	}
+}
+
+func (b *StdioBridge) relayNotification(msg rpcEnvelope, line []byte) {
+	rawCopy := append([]byte(nil), line...)
+	isProgress := msg.Method == "notifications/progress"
+	var progressTok string
+	if isProgress {
+		progressTok = extractProgressToken(msg.Params, false)
+	}
+	b.notifyMu.Lock()
+	defer b.notifyMu.Unlock()
+	if subscriptionID := mcpSubscriptionID(msg.Params); subscriptionID != "" {
+		for _, listener := range b.listeners {
+			if listener.subscriptionID == subscriptionID {
+				select {
+				case listener.ch <- rawCopy:
+				default:
+				}
+				break
+			}
+		}
+		return
+	}
+	hasGet := false
+	for _, l := range b.listeners {
+		if l.standalone {
+			hasGet = true
+			break
+		}
+	}
+	for _, l := range b.listeners {
+		if l.subscriptionID != "" {
+			continue
+		}
+		if isProgress {
+			if l.standalone {
+				continue
+			}
+			if progressTok == "" || l.progressToken != progressTok {
+				continue
+			}
+		} else if hasGet && !l.standalone {
+			continue
+		}
+		select {
+		case l.ch <- rawCopy:
+		default:
+		}
 	}
 }
 
@@ -267,7 +270,8 @@ func (b *StdioBridge) roundTrip(ctx context.Context, method string, params json.
 	return b.exchange(ctx, method, params, nil, onNotify)
 }
 
-func (b *StdioBridge) exchange(ctx context.Context, method string, params, modernRequestID json.RawMessage, onNotify func([]byte)) (rpcEnvelope, error) {
+func (b *StdioBridge) exchange(ctx context.Context, method string, params, modernRequestID json.RawMessage,
+	onNotify func([]byte)) (rpcEnvelope, error) {
 	idNum := b.nextID.Add(1)
 	idRaw, _ := json.Marshal(idNum)
 	key := canonicalIDKey(idRaw)
@@ -391,6 +395,7 @@ func (b *StdioBridge) ensureInitialized(ctx context.Context, params json.RawMess
 		})
 		b.initDone = true
 		b.initResult = resp.Result
+		b.initError = nil
 		b.ready.Store(true)
 	} else {
 		b.initError = resp.Error

@@ -554,12 +554,12 @@ func TestSnapshotPinsRegoAndGoVeto(t *testing.T) {
 	defer engine.Close()
 	engine.Vetoes = []Veto{guard}
 	type pinnedKey struct{}
-	engine.Snapshot = func(ctx context.Context) (*Compiled, *Compiled) {
+	engine.SetSnapshot(func(ctx context.Context) (*Compiled, *Compiled) {
 		if pinned, ok := ctx.Value(pinnedKey{}).(*Compiled); ok {
 			return pinned, nil
 		}
 		return updated, nil
-	}
+	})
 	pinned := context.WithValue(t.Context(), pinnedKey{}, active)
 	write := call("ops.exec", broker.AccessWrite, map[string]any{"namespace": "orders"}, nil)
 	for _, tc := range []struct {

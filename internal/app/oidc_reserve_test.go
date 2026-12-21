@@ -6,8 +6,9 @@ import (
 	"testing"
 
 	"github.com/kochabx/airlock/internal/broker"
-	"github.com/kochabx/airlock/internal/storage/accounts"
+
 	"github.com/kochabx/airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/storage/sqlstore"
 )
 
 type fixedAuthN struct{ subject string }
@@ -24,14 +25,14 @@ func TestOIDCCannotTakeOverReservedSubjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	users, err := accounts.Open(t.Context(), db, nil)
+	users, err := sqlstore.OpenAccounts(t.Context(), db, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := users.CreateService(t.Context(), "bot", accounts.Profile{Roles: []string{"deployer"}}, false); err != nil {
+	if _, err := users.CreateService(t.Context(), "bot", sqlstore.Profile{Roles: []string{"deployer"}}, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := users.CreateService(t.Context(), "oldbot", accounts.Profile{Roles: []string{"deployer"}}, false); err != nil {
+	if _, err := users.CreateService(t.Context(), "oldbot", sqlstore.Profile{Roles: []string{"deployer"}}, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := users.Delete(t.Context(), "oldbot"); err != nil {

@@ -254,7 +254,7 @@ func (h *Handler) confirmReset(c *gin.Context, action string) (string, bool) {
 	if err != nil {
 		event := broker.AuditEvent{
 			Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: self.Subject, Agent: broker.AgentConsole,
-			Tool: action, Decision: string(broker.DecisionDeny), Reason: uri.Name, Result: httpserver.AuditTOTPRejected,
+			Tool: action, Decision: broker.DecisionDeny, Reason: uri.Name, Result: httpserver.AuditTOTPRejected,
 		}
 		_ = h.writeAudit(c.Request.Context(), event)
 		httpserver.ProblemTOTPInvalid(c, http.StatusForbidden)

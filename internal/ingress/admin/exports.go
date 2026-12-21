@@ -1,8 +1,8 @@
 package admin
 
 import (
-	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	"errors"
+	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	"net/http"
 	"time"
 	"uuid"
@@ -42,14 +42,15 @@ func (h *Handler) exportAction(action string) gin.HandlerFunc {
 		}
 		var body ReviewActionRequest
 		if err := c.ShouldBindWith(&body, httpserver.StrictJSON{Optional: true}); err != nil {
-			httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "request body does not match the "+action+" contract")
+			httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest,
+				"request body does not match the "+action+" contract")
 			return
 		}
 		reviewer := httpserver.Actor(c)
 		ctx := c.Request.Context()
-		decision := string(broker.DecisionAllow)
+		decision := broker.DecisionAllow
 		if action == actionReject {
-			decision = string(broker.DecisionDeny)
+			decision = broker.DecisionDeny
 		}
 		event := broker.AuditEvent{
 			Time:      time.Now().UTC(),
@@ -74,7 +75,7 @@ func (h *Handler) exportAction(action string) gin.HandlerFunc {
 			review, err = h.Exports.RejectExport(ctx, uri.ID, reviewer)
 		}
 		if errors.Is(err, broker.ErrTOTPInvalid) {
-			event.Decision, event.Result, event.Reason = string(broker.DecisionDeny), httpserver.AuditTOTPRejected, ""
+			event.Decision, event.Result, event.Reason = broker.DecisionDeny, httpserver.AuditTOTPRejected, ""
 			event.Time = time.Now().UTC()
 			_ = h.writeAudit(ctx, event)
 		}
@@ -114,7 +115,7 @@ func (h *Handler) approveExports(c *gin.Context) {
 			Agent:     httpserver.PlaneReviewer,
 			Tool:      "approve_tool_export",
 			PlanID:    id,
-			Decision:  string(broker.DecisionAllow),
+			Decision:  broker.DecisionAllow,
 			Result:    broker.OutcomeReviewIntent,
 		}
 		if err := h.writeAudit(ctx, events[i]); err != nil {
@@ -126,7 +127,7 @@ func (h *Handler) approveExports(c *gin.Context) {
 	switch {
 	case errors.Is(err, broker.ErrTOTPInvalid):
 		event := events[0]
-		event.Decision, event.Result, event.Time, event.PlanID = string(broker.DecisionDeny), httpserver.AuditTOTPRejected, time.Now().UTC(), ""
+		event.Decision, event.Result, event.Time, event.PlanID = broker.DecisionDeny, httpserver.AuditTOTPRejected, time.Now().UTC(), ""
 		_ = h.writeAudit(ctx, event)
 		httpserver.ProblemTOTPInvalid(c, http.StatusForbidden)
 	case err != nil:
@@ -134,6 +135,7 @@ func (h *Handler) approveExports(c *gin.Context) {
 		httpserver.ProblemInternal(c)
 	default:
 		markSyncPending(c)
-		httpserver.WriteJSON(c, http.StatusAccepted, gin.H{"approved": result.Approved, "failed": result.Failed, "live": false, "sync": controlplane.SyncPending})
+		httpserver.WriteJSON(c, http.StatusAccepted, gin.H{"approved": result.Approved, "failed": result.Failed,
+			"live": false, "sync": controlplane.SyncPending})
 	}
 }

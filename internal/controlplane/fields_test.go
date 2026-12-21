@@ -28,7 +28,11 @@ func TestConfigFieldsGolden(t *testing.T) {
 		if field.Security {
 			security = " security"
 		}
-		fmt.Fprintf(&out, "%s %s %s%s\n", field.Path, field.Reload, source, security)
+		mode := "restart"
+		if field.Hot {
+			mode = "hot"
+		}
+		fmt.Fprintf(&out, "%s %s %s%s\n", field.Path, mode, source, security)
 	}
 	const path = "testdata/config_fields.golden"
 	if *updateConfigFields {
@@ -49,19 +53,19 @@ func TestConfigFieldTags(t *testing.T) {
 	type outer struct {
 		Block struct {
 			Hot  string `json:"hot"`
-			Cold string `json:"cold" reload:"restart"`
+			Cold string `json:"cold"`
 		} `json:"block" reload:"hot" source:"db" audit:"security"`
 		New string `json:"new"`
 	}
-	n := describeType(reflect.TypeFor[outer](), FieldMeta{Reload: Restart}, "")
+	n := describeType(reflect.TypeFor[outer](), FieldMeta{}, "")
 	block := n.children[0]
 	hot, cold := block.children[0], block.children[1]
-	if hot.Reload != Hot || !hot.DB || hot.Security || hot.auditPath != "block" ||
-		cold.Reload != Restart || !cold.DB || n.children[1].Reload != Restart || n.children[1].DB {
+	if !hot.Hot || !hot.DB || hot.Security || hot.auditPath != "block" ||
+		!cold.Hot || !cold.DB || n.children[1].Hot || n.children[1].DB {
 		t.Fatalf("incorrect field inheritance: hot=%+v cold=%+v default=%+v", hot, cold, n.children[1])
 	}
 	for _, tag := range []string{
-		`json:"field" reload:"presence"`, `json:"field" reload:""`, `json:"field" source:"yaml"`,
+		`json:"field" reload:"restart"`, `json:"field" reload:"presence"`, `json:"field" reload:""`, `json:"field" source:"yaml"`,
 		`json:"field" audit:"private"`, `json:"-" audit:"security"`,
 	} {
 		t.Run(tag, func(t *testing.T) {
@@ -71,7 +75,27 @@ func TestConfigFieldTags(t *testing.T) {
 				}
 			}()
 			schema := reflect.StructOf([]reflect.StructField{{Name: "Field", Type: reflect.TypeFor[string](), Tag: reflect.StructTag(tag)}})
-			describeType(schema, FieldMeta{Reload: Restart}, "")
+			describeType(schema, FieldMeta{}, "")
 		})
+	}
+}
+
+func TestConfigFieldPathsAndRunnerEnvironment(t *testing.T) {
+	for _, field := range ConfigFields() {
+		if strings.Contains(field.Path, ".ToolSpec") || strings.HasPrefix(field.Path, "egress.Config") {
+			t.Fatalf("embedded Go field leaked into JSON path: %s", field.Path)
+		}
+	}
+	t.Setenv("AIRLOCK_RUNNER_ENDPOINT", "https://runner.example")
+	t.Setenv("AIRLOCK_RUNNER_TOKEN", "fixture")
+	t.Setenv("AIRLOCK_EGRESS_DEFAULT_PROFILE", "strict")
+	for _, cfg := range []Config{{}, {Runtime: &Runtime{Endpoint: "https://old.example"}}} {
+		if err := applyEnvOverrides(&cfg); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Runtime == nil || cfg.Runtime.Endpoint != "https://runner.example" ||
+			cfg.Runtime.Token.Env() != "AIRLOCK_RUNNER_TOKEN" || cfg.Egress.DefaultProfile != "strict" {
+			t.Fatalf("unexpected config: runtime=%+v default profile=%q", cfg.Runtime, cfg.Egress.DefaultProfile)
+		}
 	}
 }

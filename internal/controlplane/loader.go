@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -80,100 +81,43 @@ func DecodeFileContext(ctx context.Context, path string, target any) error {
 // applyEnvOverrides walks target and applies non-empty AIRLOCK_* environment
 // variables matching each field's JSON path (e.g. AIRLOCK_ADMIN_LISTEN,
 // AIRLOCK_STORAGE_REDIS_ADDRESS) or optional `env:"..."` alias tag.
-func applyEnvOverrides(target any) error {
-	var airlockVars []string
-	for _, entry := range os.Environ() {
-		if k, v, ok := strings.Cut(entry, "="); ok && v != "" && strings.HasPrefix(k, "AIRLOCK_") {
-			airlockVars = append(airlockVars, k)
-		}
-	}
-	if len(airlockVars) == 0 {
-		return nil
-	}
-	_, err := walkEnv(reflect.ValueOf(target), "AIRLOCK", airlockVars)
-	return err
+func applyEnvOverrides(target *Config) error {
+	return configFields().applyEnv(reflect.ValueOf(target).Elem())
 }
 
-func walkEnv(v reflect.Value, prefix string, airlockVars []string) (bool, error) {
+func (n *configField) applyEnv(v reflect.Value) error {
+	if !v.IsValid() {
+		return nil
+	}
 	if v.Kind() == reflect.Pointer {
 		if v.IsNil() {
-			return false, nil
+			if !slices.ContainsFunc(n.envMatchers, func(key string) bool { return os.Getenv(key) != "" }) {
+				return nil
+			}
+			if v.Type().Elem().Kind() != reflect.Struct {
+				return nil
+			}
+			v.Set(reflect.New(v.Type().Elem()))
 		}
 		v = v.Elem()
 	}
-	if v.Kind() != reflect.Struct {
-		return false, nil
+	if len(n.children) != 0 {
+		for _, child := range n.children {
+			if err := child.applyEnv(child.field(v)); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-	t := v.Type()
-	changed := false
-	for i := range t.NumField() {
-		f := t.Field(i)
-		if !f.IsExported() {
-			continue
-		}
-		jsonName, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		if jsonName == "-" {
-			continue
-		}
-		if jsonName == "" {
-			jsonName = f.Name
-		}
-		fullName := prefix + "_" + camelToUpperSnake(jsonName)
-		fv := v.Field(i)
-
-		if fv.Type() == secretType {
-			if envKey, ok := lookupEnvWithAlias(fullName, f.Tag.Get("env")); ok {
-				fv.Set(reflect.ValueOf(SecretFromEnv(envKey)))
-				changed = true
-			}
-			continue
-		}
-
-		if fv.Kind() == reflect.Pointer && fv.Type().Elem().Kind() == reflect.Struct {
-			if fv.IsNil() {
-				if hasEnvPrefix(airlockVars, fullName+"_") {
-					elem := reflect.New(fv.Type().Elem())
-					subChanged, err := walkEnv(elem, fullName, airlockVars)
-					if err != nil {
-						return false, err
-					}
-					if subChanged {
-						fv.Set(elem)
-						changed = true
-					}
-				}
-				continue
-			}
-			subChanged, err := walkEnv(fv, fullName, airlockVars)
-			if err != nil {
-				return false, err
-			}
-			if subChanged {
-				changed = true
-			}
-			continue
-		}
-
-		if fv.Kind() == reflect.Struct {
-			subChanged, err := walkEnv(fv, fullName, airlockVars)
-			if err != nil {
-				return false, err
-			}
-			if subChanged {
-				changed = true
-			}
-			continue
-		}
-
-		if envKey, ok := lookupEnvWithAlias(fullName, f.Tag.Get("env")); ok {
-			raw := os.Getenv(envKey)
-			if err := setScalarOrSlice(fv, envKey, raw); err != nil {
-				return false, err
-			}
-			changed = true
-		}
+	envKey, ok := lookupEnvWithAlias(n.envKey, n.envAlias)
+	if !ok {
+		return nil
 	}
-	return changed, nil
+	if v.Type() == secretType {
+		v.Set(reflect.ValueOf(SecretFromEnv(envKey)))
+		return nil
+	}
+	return setScalarOrSlice(v, envKey, os.Getenv(envKey))
 }
 
 func lookupEnvWithAlias(fullName, alias string) (string, bool) {
@@ -186,15 +130,6 @@ func lookupEnvWithAlias(fullName, alias string) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-func hasEnvPrefix(vars []string, prefix string) bool {
-	for _, k := range vars {
-		if strings.HasPrefix(k, prefix) {
-			return true
-		}
-	}
-	return false
 }
 
 func setScalarOrSlice(fv reflect.Value, envKey, raw string) error {
@@ -229,6 +164,7 @@ func setScalarOrSlice(fv reflect.Value, envKey, raw string) error {
 			}
 			fv.Set(reflect.ValueOf(parts))
 		}
+	default: // Compound fields are handled by their field nodes.
 	}
 	return nil
 }

@@ -254,6 +254,9 @@ func (w Webhook) Notify(ctx context.Context, n Notice) error {
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(raw))
 	if err != nil {
+		if w.Kind == "telegram" {
+			return fmt.Errorf("invalid Telegram notification URL")
+		}
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -268,13 +271,19 @@ func (w Webhook) Notify(ctx context.Context, n Notice) error {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		if w.Kind == "telegram" {
+			if ctx.Err() != nil {
+				return fmt.Errorf("telegram notification request: %w", ctx.Err())
+			}
+			return fmt.Errorf("telegram notification request failed")
+		}
 		return err
 	}
 	// Drain so the connection is reused; a webhook answer is small.
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	_ = resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		if msg := strings.TrimSpace(string(body)); msg != "" {
+		if msg := strings.TrimSpace(string(body)); msg != "" && w.Kind != "telegram" {
 			return fmt.Errorf("%s notification returned HTTP %d: %s", w.Kind, resp.StatusCode, msg)
 		}
 		return fmt.Errorf("%s notification returned HTTP %d", w.Kind, resp.StatusCode)
@@ -298,11 +307,10 @@ func (w Webhook) Notify(ctx context.Context, n Notice) error {
 			}
 		case "telegram":
 			var res struct {
-				OK          *bool  `json:"ok"`
-				Description string `json:"description"`
+				OK *bool `json:"ok"`
 			}
 			if err := json.Unmarshal(body, &res); err == nil && res.OK != nil && !*res.OK {
-				return fmt.Errorf("telegram notification failed: %s", res.Description)
+				return fmt.Errorf("telegram notification was rejected")
 			}
 		}
 	}
@@ -313,7 +321,7 @@ func (w Webhook) Notify(ctx context.Context, n Notice) error {
 // redirect, which could carry a signed notice to another host.
 var webhookClient = &http.Client{
 	Timeout:       webhookTimeout,
-	Transport:     netguard.NewTransport(netguard.TransportOptions{Guard: true}),
+	Transport:     netguard.NewTransport(netguard.TransportOptions{}),
 	CheckRedirect: netguard.NoRedirect,
 }
 
@@ -374,11 +382,19 @@ func (n Notifying) send(plan plans.Plan, event string) {
 	if n.NotifiersFunc != nil {
 		notifiers = n.NotifiersFunc()
 	}
-	for i, notifier := range notifiers {
+	for _, notifier := range notifiers {
 		if s, ok := notifier.(subscriber); ok && !s.Wants(event) {
 			continue
 		}
-		accepted := queue.Submit(plan.ID+"\x00"+strconv.Itoa(i), func(base context.Context) {
+		target := fmt.Sprintf("%T", notifier)
+		switch current := notifier.(type) {
+		case Webhook:
+			target = current.Kind + "\x00" + current.URL + "\x00" + current.ChatID
+		case *Lark:
+			target = "lark-app\x00" + current.ReceiveIDType + "\x00" + current.ReceiveID
+		}
+		key := sha256.Sum256([]byte(target))
+		accepted := queue.Submit(plan.ID+"\x00"+hex.EncodeToString(key[:]), func(base context.Context) {
 			ctx, cancel := context.WithTimeout(base, notifyTimeout)
 			defer cancel()
 			if err := notifier.Notify(ctx, notice); err != nil && n.Logger != nil {

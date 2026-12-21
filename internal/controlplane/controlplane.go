@@ -76,9 +76,8 @@ func (p *Plane[T]) Sync(ctx context.Context) (installed *Snapshot[T], syncErr er
 	defer p.mu.Unlock()
 	previous := p.Current()
 	cache := map[string]fileRead{}
-	if files := p.fileReads.Swap(nil); files != nil {
-		// A file-triggered build consumes the exact bytes used for detection.
-		if SyncSource(ctx) == "file" {
+	if SyncSources(ctx)&SyncFile != 0 {
+		if files := p.fileReads.Swap(nil); files != nil {
 			cache = maps.Clone(*files)
 		}
 	}

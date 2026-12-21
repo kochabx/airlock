@@ -143,6 +143,11 @@ components:
         application/problem+json:
           schema:
             $ref: "#/components/schemas/Problem"
+    IAMSignatureRequired:
+      description: A server-side signature is required to complete this change.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/IAMSignChallenge"}
     Limited:
       description: Too many requests from this principal or address
       content:
@@ -182,6 +187,8 @@ components:
             - totp_replayed
             - totp_verification_unavailable
             - totp_unavailable
+            - iam_signature_required
+            - role_referenced
             - iam_signature_invalid
             - iam_signature_unavailable
             - invalid_credentials
@@ -200,6 +207,17 @@ components:
             - unavailable
         message:
           type: string
+        accounts: {type: array, items: {type: string}}
+    IAMSignChallenge:
+      allOf:
+        - $ref: "#/components/schemas/Problem"
+      properties:
+        error: {const: iam_signature_required}
+        changeId: {type: string}
+        command: {type: string}
+        summary: {type: string}
+        expiresAt: {type: string, format: date-time}
+      required: [error, changeId, command, summary, expiresAt]
     TOTPCode:
       type: string
       pattern: "^[0-9]{6}$"
@@ -656,7 +674,7 @@ components:
       properties:
         endpoint: {type: string, format: uri}
         secretRef: {type: string}
-        tls: {type: [object, "null"]}
+        tls: {anyOf: [{$ref: "#/components/schemas/DynamicUpstreamTLS"}, {type: "null"}]}
         access: {type: string, enum: [read, write, destructive]}
         approval: {type: boolean}
         impact: {type: string}
@@ -740,16 +758,14 @@ components:
         protocol:
           type: string
           enum: [http, stdio, openapi]
-        access: {type: string, enum: [read, write]}
+        access: {type: string, enum: ["", read, write, destructive, deny]}
         scope: {type: string}
         impact: {type: string}
         approval: {type: boolean}
         roles: {type: array, items: {type: string}}
-        team: {type: string}
-        category: {type: string}
         inputSchema: {type: object, additionalProperties: true}
         available: {type: boolean}
-        status: {type: string}
+        status: {type: string, enum: [available, restricted, pending, rejected, unexported]}
     RegistryView:
       type: object
       required: [tools]
@@ -1105,7 +1121,13 @@ components:
     AuditEvent:
       type: object
       description: One audit record, in the audit log's own (snake_case) format
+      required: [time]
       properties:
+        upstream: {type: string}
+        scopes: {type: object, additionalProperties: {type: array, items: {type: string}}}
+        client_ip: {type: string}
+        dlpFindings: {type: object, additionalProperties: {type: integer}}
+        config_details: {type: object}
         time:
           type: string
           format: date-time
@@ -1193,7 +1215,6 @@ components:
         specFile: {type: string}
         specData: {type: string}
         sha256: {type: string}
-        allowPrivateNetwork: {type: boolean}
         operations: {type: array, minItems: 1, maxItems: 512, items: {$ref: "#/components/schemas/DynamicUpstreamOperation"}}
     DynamicUpstreamConfig:
       type: object
@@ -1206,7 +1227,6 @@ components:
         header: {type: string}
         tls: {anyOf: [{$ref: "#/components/schemas/DynamicUpstreamTLS"}, {type: "null"}]}
         timeoutSeconds: {type: integer, minimum: 0, maximum: 300}
-        allowPrivateNetwork: {type: boolean}
         container: {anyOf: [{$ref: "#/components/schemas/DynamicUpstreamContainer"}, {type: "null"}]}
         openapi: {anyOf: [{$ref: "#/components/schemas/DynamicUpstreamOpenAPI"}, {type: "null"}]}
         maxConcurrency: {type: integer, minimum: 0}
@@ -1314,12 +1334,12 @@ components:
     DynamicUpstreamCapabilities:
       type: object
       additionalProperties: false
+      required: [enabled, containerEnabled, isolatedNetwork, encryptionEnabled, maxUpstreams]
       properties:
         enabled: {type: boolean}
         containerEnabled: {type: boolean}
         runnerDriver: {type: string, enum: [docker, kubernetes]}
         isolatedNetwork: {type: boolean}
-        allowHostNetwork: {type: boolean}
         encryptionEnabled: {type: boolean}
         maxUpstreams: {type: integer, minimum: 0}
     DynamicUpstreamProbeTool:
@@ -1376,7 +1396,7 @@ components:
       additionalProperties: false
       required: [kind, match]
       properties:
-        kind: {type: string, enum: [tool, resource, prompt, llm, a2a]}
+        kind: {type: string, enum: [tool, resource, prompt, llm, a2a_task]}
         upstreams: {type: array, items: {type: string}}
         access: {type: array, items: {type: string, enum: [read, write, destructive]}}
         match: {type: array, minItems: 1, items: {type: string}}
@@ -1466,6 +1486,77 @@ components:
         replicas:
           type: array
           items: {$ref: "#/components/schemas/ReplicaSyncStatus"}
+    ExportToolSpec:
+      allOf:
+        - $ref: "#/components/schemas/ExportToolOptions"
+      properties:
+        name: {type: string}
+        description: {type: string}
+        upstream: {type: string}
+        tool: {type: string}
+        access: {type: string, enum: ["", read, write, destructive, deny]}
+        impact: {type: string}
+        schemaSha256: {type: string}
+        inputSchema: {type: object}
+    ExportToolOptions:
+      type: object
+      properties:
+        aliases: {type: array, items: {type: string}}
+        keywords: {type: array, items: {type: string}}
+        contextArgs: {type: object, additionalProperties: {type: string}}
+        approval: {type: boolean}
+        scope: {type: string}
+        scopeArg: {type: string}
+        timeoutSeconds: {type: integer}
+        retries: {type: integer}
+        concurrency: {type: integer}
+        ratePerSecond: {type: integer}
+        maxBytes: {type: integer}
+        maxLines: {type: integer}
+        cacheSeconds: {type: integer}
+        maxTokens: {type: integer}
+        redactFields: {type: array, items: {type: string}}
+        canonical: {anyOf: [{$ref: "#/components/schemas/DynamicUpstreamCanonical"}, {type: "null"}]}
+        secretRef: {type: string}
+        dryRunTool: {type: string}
+        dryRunArgs: {type: object}
+        statusTool: {type: string}
+        paramLocks: {type: object}
+    ExportRuleSpec:
+      allOf:
+        - $ref: "#/components/schemas/ExportToolOptions"
+      properties:
+        name: {type: string}
+        upstream: {type: string}
+        match: {type: array, items: {type: string}}
+        exclude: {type: array, items: {type: string}}
+        prefix: {type: string}
+        impact: {type: string}
+        access: {type: string, enum: [read, write, deny]}
+    ExportResourceSpec:
+      type: object
+      required: [description, upstream, uriTemplate, allow]
+      properties:
+        name: {type: string}
+        description: {type: string}
+        upstream: {type: string}
+        uriTemplate: {type: string}
+        allow: {type: array, items: {type: string}}
+        maxBytes: {type: integer}
+    ExportPromptSpec:
+      type: object
+      required: [description, upstream, prompt]
+      properties:
+        name: {type: string}
+        description: {type: string}
+        upstream: {type: string}
+        prompt: {type: string}
+    ExportSpec:
+      anyOf:
+        - $ref: "#/components/schemas/ExportToolSpec"
+        - $ref: "#/components/schemas/ExportRuleSpec"
+        - $ref: "#/components/schemas/ExportResourceSpec"
+        - $ref: "#/components/schemas/ExportPromptSpec"
     ExportRecord:
       type: object
       additionalProperties: false
@@ -1475,7 +1566,7 @@ components:
         id: {type: string}
         priority: {type: integer}
         enabled: {type: boolean}
-        spec: {type: object}
+        spec: {$ref: "#/components/schemas/ExportSpec"}
         version: {type: integer, minimum: 0}
         createdBy: {type: string}
         updatedBy: {type: string}
@@ -1497,7 +1588,7 @@ components:
         enabled: {type: boolean}
         priority: {type: integer}
         version: {type: integer, minimum: 0}
-        spec: {type: object}
+        spec: {$ref: "#/components/schemas/ExportSpec"}
     ExportToolBatchItem:
       type: object
       additionalProperties: false
@@ -1506,7 +1597,7 @@ components:
         name: {type: string, minLength: 1}
         enabled: {type: boolean}
         version: {type: integer, minimum: 0}
-        spec: {type: object}
+        spec: {$ref: "#/components/schemas/ExportToolSpec"}
     ExportToolsBatchRequest:
       type: object
       additionalProperties: false
@@ -1528,7 +1619,7 @@ components:
       required: [kind, spec]
       properties:
         kind: {type: string, enum: [tool, rule, resource, prompt]}
-        spec: {type: object}
+        spec: {$ref: "#/components/schemas/ExportSpec"}
     ExportPreviewItem:
       type: object
       additionalProperties: false
@@ -1708,6 +1799,411 @@ components:
         retryable:
           type: boolean
           description: Whether the same call may succeed later
+    RevokeOAuthTokenRequest:
+      type: object
+      required: [token, client_id]
+      properties:
+        token: {type: string}
+        token_type_hint: {type: string}
+        client_id: {type: string}
+    ConsentInfoResponse:
+      type: object
+      required: [consent]
+      properties:
+        consent:
+          $ref: "#/components/schemas/OAuthConsent"
+        error:
+          $ref: "#/components/schemas/OAuthError"
+        redirectTo: {type: string}
+    ConsentDecisionRequest:
+      type: object
+      additionalProperties: false
+      required: [request, approve]
+      properties:
+        request:
+          $ref: "#/components/schemas/AuthorizeRequest"
+        approve: {type: boolean}
+    ConsentDecisionResponse:
+      type: object
+      required: [redirectTo]
+      properties:
+        redirectTo: {type: string}
+    MyOAuthSessionsResponse:
+      type: object
+      required: [sessions]
+      properties:
+        sessions:
+          type: array
+          items:
+            $ref: "#/components/schemas/OAuthSession"
+    ListPlansResponse:
+      type: object
+      required:
+        - plans
+      properties:
+        plans:
+          type: array
+          items:
+            $ref: "#/components/schemas/Plan"
+    BreakGlassPlanRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - reason
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+        totp:
+          $ref: "#/components/schemas/TOTPCode"
+    ResolvePlanRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - state
+      properties:
+        state:
+          type: string
+          enum:
+            - succeeded
+            - failed
+        executionId:
+          type: string
+          maxLength: 128
+    ListGrantsResponse:
+      type: object
+      required:
+        - grants
+      properties:
+        grants:
+          type: array
+          items:
+            $ref: "#/components/schemas/Grant"
+    MyGrantsResponse:
+      type: object
+      required:
+        - grants
+      properties:
+        grants:
+          type: array
+          items:
+            $ref: "#/components/schemas/Grant"
+    RequestGrantRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - ttlSeconds
+        - reason
+      properties:
+        scopes:
+          $ref: "#/components/schemas/ResourceScopes"
+        upstreams:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            maxLength: 64
+        ttlSeconds:
+          type: integer
+          minimum: 60
+          maximum: 86400
+          description: At most approval.jitMaxSeconds
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+    RequestGrantResponse:
+      type: object
+      required:
+        - id
+      properties:
+        id:
+          type: string
+          format: uuid
+    ListExportsResponse:
+      type: object
+      required:
+        - reviews
+      properties:
+        reviews:
+          type: array
+          items:
+            $ref: "#/components/schemas/ToolReview"
+    ApproveExportsRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - ids
+        - totp
+      properties:
+        ids:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            type: string
+            format: uuid
+        totp:
+          $ref: "#/components/schemas/TOTPCode"
+    EffectiveConfigurationResponse:
+      type: object
+      required: [version, config, sources]
+      properties:
+        version: {type: string}
+        config: {type: object, additionalProperties: true}
+        sources:
+          type: object
+          additionalProperties: {type: string, enum: [file, db]}
+    SnapshotResponse:
+      type: object
+      properties:
+        upstreams:
+          type: array
+          items:
+            type: object
+        exports:
+          type: array
+          items:
+            type: object
+        plugins:
+          type: array
+          items:
+            type: object
+    ListGovernanceEgressRulesResponse:
+      type: object
+      required: [rules, appliedVersion, syncState]
+      properties:
+        rules: {type: array, items: {$ref: "#/components/schemas/DLPRuleStatus"}}
+        builtinProfiles:
+          type: object
+          additionalProperties: {$ref: "#/components/schemas/DLPProfile"}
+        appliedVersion: {type: integer, minimum: 0}
+        syncState: {type: string, enum: [synced, pending, syncing, failed]}
+        syncError: {type: string}
+    GetGovernanceNotifyResponse: {type: array, items: {$ref: "#/components/schemas/GovernanceNotifyTarget"}}
+    UpdateGovernanceNotifyRequest: {type: array, items: {$ref: "#/components/schemas/GovernanceNotifyTarget"}}
+    UpdateGovernanceNotifyResponse: {type: array, items: {$ref: "#/components/schemas/GovernanceNotifyTarget"}}
+    ListRolesResponse:
+      type: object
+      required: [roles]
+      properties:
+        roles: {type: array, items: {$ref: "#/components/schemas/RoleView"}}
+    CreateRoleRequest:
+      allOf:
+        - $ref: "#/components/schemas/RoleWrite"
+        - required: [name]
+    PreviewRoleRequest:
+      type: object
+      properties:
+        permissions: {type: array, items: {$ref: "#/components/schemas/RolePermission"}}
+    UpdateRoleRequest:
+      allOf:
+        - $ref: "#/components/schemas/RoleWrite"
+        - required: [version]
+    DeleteRoleResponse409:
+      type: object
+      properties:
+        error: {type: string}
+        message: {type: string}
+        accounts: {type: array, items: {type: string}}
+    SyncConfigurationResponse:
+      type: object
+      required: [version]
+      properties:
+        version: {type: string}
+    SyncConfigurationResponse202:
+      type: object
+      required: [sync]
+      properties:
+        sync: {$ref: "#/components/schemas/SyncStatus"}
+    SearchAuditResponse:
+      type: object
+      required:
+        - events
+      properties:
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditEvent"
+    ListUsersResponse:
+      type: object
+      required:
+        - users
+      properties:
+        users:
+          type: array
+          items:
+            $ref: "#/components/schemas/Account"
+    CreateUserResponse:
+      type: object
+      required:
+        - user
+      properties:
+        user:
+          $ref: "#/components/schemas/Account"
+        password:
+          type: string
+    UserOptionsResponse:
+      type: object
+      properties:
+        roles:
+          type: array
+          items:
+            type: string
+        systemRoles:
+          type: array
+          description: Management roles a service account cannot hold
+          items:
+            type: string
+        scopes:
+          $ref: "#/components/schemas/ResourceScopes"
+        roleScopes:
+          $ref: "#/components/schemas/ResourceScopes"
+    ResetPasswordResponse:
+      type: object
+      required:
+        - password
+      properties:
+        password:
+          type: string
+    SignInMethodsResponse:
+      type: object
+      required:
+        - password
+        - sso
+        - setup
+      properties:
+        password:
+          type: boolean
+        sso:
+          type: boolean
+        setup:
+          type: boolean
+    MeResponse:
+      type: object
+      required:
+        - username
+        - subject
+        - source
+        - stage
+      properties:
+        username:
+          type: string
+        subject:
+          type: string
+        source:
+          type: string
+        method:
+          type: string
+          enum:
+            - password
+            - sso
+        stage:
+          type: string
+          enum:
+            - pending
+            - active
+        systemRoles: {type: array, items: {type: string, enum: [admin, approver, auditor, break-glass]}}
+        roles:
+          type: array
+          items:
+            type: string
+        next:
+          type: string
+          enum:
+            - change_password
+            - enroll_totp
+            - totp
+    SetupRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - token
+        - username
+        - password
+      properties:
+        token:
+          type: string
+          maxLength: 256
+        username:
+          type: string
+          maxLength: 128
+        password:
+          type: string
+          maxLength: 72
+    PasswordSignInRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - username
+        - password
+      properties:
+        username:
+          type: string
+          maxLength: 128
+        password:
+          type: string
+          maxLength: 256
+    ChangePasswordRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - password
+      properties:
+        current:
+          type: string
+          maxLength: 256
+          description: Required from an active session
+        password:
+          type: string
+          maxLength: 72
+    EnrollTOTPResponse:
+      type: object
+      required:
+        - secret
+        - uri
+        - qr
+        - account
+      properties:
+        secret:
+          type: string
+          description: Base32 key
+        uri:
+          type: string
+        qr:
+          type: string
+          description: PNG data URL
+        account:
+          type: string
+    VerifyTOTPRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+      properties:
+        code:
+          type: string
+          maxLength: 16
+    VerifyTOTPResponse:
+      type: object
+      required:
+        - username
+      properties:
+        username:
+          type: string
+        systemRoles: {type: array, items: {type: string, enum: [admin, approver, auditor, break-glass]}}
+        roles:
+          type: array
+          items:
+            type: string
+    ImportConfigBundleResponse:
+      type: object
+      required: [imported, mode]
+      properties:
+        imported: {type: integer}
+        mode: {type: string}
+
 paths:
   /mcp:
     post:
@@ -1886,16 +2382,17 @@ paths:
         required: true
         content:
           application/x-www-form-urlencoded:
-            schema:
-              type: object
-              required: [token, client_id]
-              properties:
-                token: {type: string}
-                token_type_hint: {type: string}
-                client_id: {type: string}
+            schema: {$ref: "#/components/schemas/RevokeOAuthTokenRequest"}
       responses:
         "200":
           description: Revoked, or the token was unknown
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
+            Pragma:
+              schema: {type: string, const: no-cache}
+        "400":
+          description: Expected an application/x-www-form-urlencoded request body
   /oauth/consent:
     get:
       tags: [oauth]
@@ -1917,15 +2414,7 @@ paths:
           description: The client asking; with redirectTo when the request must go back with an error
           content:
             application/json:
-              schema:
-                type: object
-                required: [consent]
-                properties:
-                  consent:
-                    $ref: "#/components/schemas/OAuthConsent"
-                  error:
-                    $ref: "#/components/schemas/OAuthError"
-                  redirectTo: {type: string}
+              schema: {$ref: "#/components/schemas/ConsentInfoResponse"}
         "400":
           $ref: "#/components/responses/Invalid"
         "401":
@@ -1942,24 +2431,13 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [request, approve]
-              properties:
-                request:
-                  $ref: "#/components/schemas/AuthorizeRequest"
-                approve: {type: boolean}
+            schema: {$ref: "#/components/schemas/ConsentDecisionRequest"}
       responses:
         "200":
           description: Where to send the browser (the client's redirect URI with a code or access_denied)
           content:
             application/json:
-              schema:
-                type: object
-                required: [redirectTo]
-                properties:
-                  redirectTo: {type: string}
+              schema: {$ref: "#/components/schemas/ConsentDecisionResponse"}
         "400":
           $ref: "#/components/responses/Invalid"
         "401":
@@ -1978,14 +2456,7 @@ paths:
           description: Authorizations, newest first
           content:
             application/json:
-              schema:
-                type: object
-                required: [sessions]
-                properties:
-                  sessions:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/OAuthSession"
+              schema: {$ref: "#/components/schemas/MyOAuthSessionsResponse"}
         "401":
           $ref: "#/components/responses/Unauthorized"
   /account/oauth/{id}/revoke:
@@ -2057,15 +2528,7 @@ paths:
           description: Newest matching plans (up to limit), oldest first
           content:
             application/json:
-              schema:
-                type: object
-                required:
-                  - plans
-                properties:
-                  plans:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/Plan"
+              schema: {$ref: "#/components/schemas/ListPlansResponse"}
         "400":
           $ref: "#/components/responses/Invalid"
         "401":
@@ -2164,18 +2627,7 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required:
-                - reason
-              properties:
-                reason:
-                  type: string
-                  minLength: 1
-                  maxLength: 500
-                totp:
-                  $ref: "#/components/schemas/TOTPCode"
+            schema: {$ref: "#/components/schemas/BreakGlassPlanRequest"}
       responses:
         "204":
           $ref: "#/components/responses/NoContent"
@@ -2201,20 +2653,7 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required:
-                - state
-              properties:
-                state:
-                  type: string
-                  enum:
-                    - succeeded
-                    - failed
-                executionId:
-                  type: string
-                  maxLength: 128
+            schema: {$ref: "#/components/schemas/ResolvePlanRequest"}
       responses:
         "204":
           $ref: "#/components/responses/NoContent"
@@ -2239,15 +2678,7 @@ paths:
           description: Windows with their effective state
           content:
             application/json:
-              schema:
-                type: object
-                required:
-                  - grants
-                properties:
-                  grants:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/Grant"
+              schema: {$ref: "#/components/schemas/ListGrantsResponse"}
         "401":
           $ref: "#/components/responses/Unauthorized"
   /events:
@@ -2372,15 +2803,7 @@ paths:
           description: Windows for the caller
           content:
             application/json:
-              schema:
-                type: object
-                required:
-                  - grants
-                properties:
-                  grants:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/Grant"
+              schema: {$ref: "#/components/schemas/MyGrantsResponse"}
         "401":
           $ref: "#/components/responses/Unauthorized"
     post:
@@ -2392,43 +2815,13 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required:
-                - ttlSeconds
-                - reason
-              properties:
-                scopes:
-                  $ref: "#/components/schemas/ResourceScopes"
-                upstreams:
-                  type: array
-                  maxItems: 32
-                  items:
-                    type: string
-                    maxLength: 64
-                ttlSeconds:
-                  type: integer
-                  minimum: 60
-                  maximum: 86400
-                  description: At most approval.jitMaxSeconds
-                reason:
-                  type: string
-                  minLength: 1
-                  maxLength: 500
+            schema: {$ref: "#/components/schemas/RequestGrantRequest"}
       responses:
         "201":
           description: Pending window created
           content:
             application/json:
-              schema:
-                type: object
-                required:
-                  - id
-                properties:
-                  id:
-                    type: string
-                    format: uuid
+              schema: {$ref: "#/components/schemas/RequestGrantResponse"}
         "400":
           $ref: "#/components/responses/Invalid"
         "403":
@@ -2497,15 +2890,7 @@ paths:
           description: Review records, each with its matching rule
           content:
             application/json:
-              schema:
-                type: object
-                required:
-                  - reviews
-                properties:
-                  reviews:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/ToolReview"
+              schema: {$ref: "#/components/schemas/ListExportsResponse"}
         "400":
           $ref: "#/components/responses/Invalid"
         "401":
@@ -2520,22 +2905,7 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required:
-                - ids
-                - totp
-              properties:
-                ids:
-                  type: array
-                  minItems: 1
-                  maxItems: 500
-                  items:
-                    type: string
-                    format: uuid
-                totp:
-                  $ref: "#/components/schemas/TOTPCode"
+            schema: {$ref: "#/components/schemas/ApproveExportsRequest"}
       responses:
         "202":
           description: Review decision saved and synchronization scheduled
@@ -2716,15 +3086,7 @@ paths:
           description: Effective configuration and overlay provenance
           content:
             application/json:
-              schema:
-                type: object
-                required: [version, config, sources]
-                properties:
-                  version: {type: string}
-                  config: {type: object, additionalProperties: true}
-                  sources:
-                    type: object
-                    additionalProperties: {type: string, enum: [file, db]}
+              schema: {$ref: "#/components/schemas/EffectiveConfigurationResponse"}
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -2742,21 +3104,7 @@ paths:
           description: Upstreams, exported tools, plugins
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  upstreams:
-                    type: array
-                    items:
-                      type: object
-                  exports:
-                    type: array
-                    items:
-                      type: object
-                  plugins:
-                    type: array
-                    items:
-                      type: object
+              schema: {$ref: "#/components/schemas/SnapshotResponse"}
         "401":
           $ref: "#/components/responses/Unauthorized"
   /admin/status:
@@ -2834,17 +3182,7 @@ paths:
           description: Built-in and custom rules from the active runtime, including disabled rules
           content:
             application/json:
-              schema:
-                type: object
-                required: [rules, appliedVersion, syncState]
-                properties:
-                  rules: {type: array, items: {$ref: "#/components/schemas/DLPRuleStatus"}}
-                  builtinProfiles:
-                    type: object
-                    additionalProperties: {$ref: "#/components/schemas/DLPProfile"}
-                  appliedVersion: {type: integer, minimum: 0}
-                  syncState: {type: string, enum: [synced, pending, syncing, failed]}
-                  syncError: {type: string}
+              schema: {$ref: "#/components/schemas/ListGovernanceEgressRulesResponse"}
         "503":
           description: Egress runtime unavailable
   /admin/governance/egress/preview:
@@ -3142,7 +3480,7 @@ paths:
           description: Notification targets
           content:
             application/json:
-              schema: {type: array, items: {$ref: "#/components/schemas/GovernanceNotifyTarget"}}
+              schema: {$ref: "#/components/schemas/GetGovernanceNotifyResponse"}
     put:
       tags: [admin]
       operationId: updateGovernanceNotify
@@ -3153,7 +3491,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: {type: array, items: {$ref: "#/components/schemas/GovernanceNotifyTarget"}}
+            schema: {$ref: "#/components/schemas/UpdateGovernanceNotifyRequest"}
       responses:
         "409":
           description: Governance version conflict. Reload the record before trying again.
@@ -3164,7 +3502,7 @@ paths:
               $ref: "#/components/headers/SyncPending"
           content:
             application/json:
-              schema: {type: array, items: {$ref: "#/components/schemas/GovernanceNotifyTarget"}}
+              schema: {$ref: "#/components/schemas/UpdateGovernanceNotifyResponse"}
         "400":
           $ref: "#/components/responses/Invalid"
   /admin/governance/notify/test:
@@ -3254,11 +3592,7 @@ paths:
           description: Static and database roles
           content:
             application/json:
-              schema:
-                type: object
-                required: [roles]
-                properties:
-                  roles: {type: array, items: {$ref: "#/components/schemas/RoleView"}}
+              schema: {$ref: "#/components/schemas/ListRolesResponse"}
         "403": {$ref: "#/components/responses/Forbidden"}
     post:
       operationId: createRole
@@ -3274,10 +3608,7 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              allOf:
-                - $ref: "#/components/schemas/RoleWrite"
-                - required: [name]
+            schema: {$ref: "#/components/schemas/CreateRoleRequest"}
       responses:
         "201":
           description: Created and queued for synchronization
@@ -3297,10 +3628,7 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              properties:
-                permissions: {type: array, items: {$ref: "#/components/schemas/RolePermission"}}
+            schema: {$ref: "#/components/schemas/PreviewRoleRequest"}
       responses:
         "200":
           description: Matching capabilities and counts
@@ -3342,11 +3670,10 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              allOf:
-                - $ref: "#/components/schemas/RoleWrite"
-                - required: [version]
+            schema: {$ref: "#/components/schemas/UpdateRoleRequest"}
       responses:
+        "428":
+          $ref: "#/components/responses/IAMSignatureRequired"
         "200":
           description: Updated and queued for synchronization
           content:
@@ -3377,12 +3704,7 @@ paths:
           description: Static role or role referenced by accounts
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  error: {type: string}
-                  message: {type: string}
-                  accounts: {type: array, items: {type: string}}
+              schema: {$ref: "#/components/schemas/DeleteRoleResponse409"}
   /admin/upstreams/capabilities:
     get:
       tags:
@@ -3642,11 +3964,7 @@ paths:
           description: The configuration version now serving on the receiving replica
           content:
             application/json:
-              schema:
-                type: object
-                required: [version]
-                properties:
-                  version: {type: string}
+              schema: {$ref: "#/components/schemas/SyncConfigurationResponse"}
         "202":
           description: Synchronization was scheduled
           headers:
@@ -3654,11 +3972,7 @@ paths:
               $ref: "#/components/headers/SyncPending"
           content:
             application/json:
-              schema:
-                type: object
-                required: [sync]
-                properties:
-                  sync: {$ref: "#/components/schemas/SyncStatus"}
+              schema: {$ref: "#/components/schemas/SyncConfigurationResponse202"}
         "401":
           $ref: "#/components/responses/Unauthorized"
         "422":
@@ -3727,15 +4041,7 @@ paths:
           description: Matching events
           content:
             application/json:
-              schema:
-                type: object
-                required:
-                  - events
-                properties:
-                  events:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/AuditEvent"
+              schema: {$ref: "#/components/schemas/SearchAuditResponse"}
         "400":
           $ref: "#/components/responses/Invalid"
         "501":
@@ -3755,15 +4061,7 @@ paths:
           description: Accounts
           content:
             application/json:
-              schema:
-                type: object
-                required:
-                  - users
-                properties:
-                  users:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/Account"
+              schema: {$ref: "#/components/schemas/ListUsersResponse"}
     post:
       tags:
         - users
@@ -3776,19 +4074,13 @@ paths:
             schema:
               $ref: "#/components/schemas/UserRequest"
       responses:
+        "428":
+          $ref: "#/components/responses/IAMSignatureRequired"
         "201":
           description: Created; a user's temporary password is shown once
           content:
             application/json:
-              schema:
-                type: object
-                required:
-                  - user
-                properties:
-                  user:
-                    $ref: "#/components/schemas/Account"
-                  password:
-                    type: string
+              schema: {$ref: "#/components/schemas/CreateUserResponse"}
         "400":
           $ref: "#/components/responses/Invalid"
         "409":
@@ -3806,22 +4098,7 @@ paths:
           description: Options
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  roles:
-                    type: array
-                    items:
-                      type: string
-                  systemRoles:
-                    type: array
-                    description: Management roles a service account cannot hold
-                    items:
-                      type: string
-                  scopes:
-                    $ref: "#/components/schemas/ResourceScopes"
-                  roleScopes:
-                    $ref: "#/components/schemas/ResourceScopes"
+              schema: {$ref: "#/components/schemas/UserOptionsResponse"}
   /admin/users/{name}:
     parameters:
       - $ref: "#/components/parameters/Username"
@@ -3837,6 +4114,8 @@ paths:
             schema:
               $ref: "#/components/schemas/UserRequest"
       responses:
+        "428":
+          $ref: "#/components/responses/IAMSignatureRequired"
         "200":
           description: Updated account
           content:
@@ -3855,6 +4134,8 @@ paths:
       operationId: deleteUser
       summary: Delete a user (the name stays reserved)
       responses:
+        "428":
+          $ref: "#/components/responses/IAMSignatureRequired"
         "204":
           $ref: "#/components/responses/NoContent"
         "409":
@@ -3882,6 +4163,8 @@ paths:
             schema:
               $ref: "#/components/schemas/TokenCreateRequest"
       responses:
+        "428":
+          $ref: "#/components/responses/IAMSignatureRequired"
         "201":
           description: Issued; the secret is shown once
           content:
@@ -3913,13 +4196,7 @@ paths:
           description: The temporary password, shown once
           content:
             application/json:
-              schema:
-                type: object
-                required:
-                  - password
-                properties:
-                  password:
-                    type: string
+              schema: {$ref: "#/components/schemas/ResetPasswordResponse"}
         "400":
           $ref: "#/components/responses/Invalid"
         "403":
@@ -4008,19 +4285,7 @@ paths:
           description: Methods, and whether first-run setup is open
           content:
             application/json:
-              schema:
-                type: object
-                required:
-                  - password
-                  - sso
-                  - setup
-                properties:
-                  password:
-                    type: boolean
-                  sso:
-                    type: boolean
-                  setup:
-                    type: boolean
+              schema: {$ref: "#/components/schemas/SignInMethodsResponse"}
   /ui/auth/me:
     get:
       tags:
@@ -4034,41 +4299,7 @@ paths:
           description: Who is signed in; roles once active, the missing step while pending
           content:
             application/json:
-              schema:
-                type: object
-                required:
-                  - username
-                  - subject
-                  - source
-                  - stage
-                properties:
-                  username:
-                    type: string
-                  subject:
-                    type: string
-                  source:
-                    type: string
-                  method:
-                    type: string
-                    enum:
-                      - password
-                      - sso
-                  stage:
-                    type: string
-                    enum:
-                      - pending
-                      - active
-                  systemRoles: {type: array, items: {type: string, enum: [admin, approver, auditor, break-glass]}}
-                  roles:
-                    type: array
-                    items:
-                      type: string
-                  next:
-                    type: string
-                    enum:
-                      - change_password
-                      - enroll_totp
-                      - totp
+              schema: {$ref: "#/components/schemas/MeResponse"}
         "401":
           $ref: "#/components/responses/Unauthorized"
   /ui/auth/setup:
@@ -4082,23 +4313,7 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required:
-                - token
-                - username
-                - password
-              properties:
-                token:
-                  type: string
-                  maxLength: 256
-                username:
-                  type: string
-                  maxLength: 128
-                password:
-                  type: string
-                  maxLength: 72
+            schema: {$ref: "#/components/schemas/SetupRequest"}
       responses:
         "200":
           description: Administrator created; a pending session continues with TOTP enrollment
@@ -4133,19 +4348,7 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required:
-                - username
-                - password
-              properties:
-                username:
-                  type: string
-                  maxLength: 128
-                password:
-                  type: string
-                  maxLength: 256
+            schema: {$ref: "#/components/schemas/PasswordSignInRequest"}
       responses:
         "200":
           description: A pending session; next names the following step
@@ -4173,19 +4376,7 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required:
-                - password
-              properties:
-                current:
-                  type: string
-                  maxLength: 256
-                  description: Required from an active session
-                password:
-                  type: string
-                  maxLength: 72
+            schema: {$ref: "#/components/schemas/ChangePasswordRequest"}
       responses:
         "200":
           description: Changed; other sessions end
@@ -4218,24 +4409,7 @@ paths:
           description: The new key, its otpauth URI and a QR code
           content:
             application/json:
-              schema:
-                type: object
-                required:
-                  - secret
-                  - uri
-                  - qr
-                  - account
-                properties:
-                  secret:
-                    type: string
-                    description: Base32 key
-                  uri:
-                    type: string
-                  qr:
-                    type: string
-                    description: PNG data URL
-                  account:
-                    type: string
+              schema: {$ref: "#/components/schemas/EnrollTOTPResponse"}
         "401":
           $ref: "#/components/responses/Unauthorized"
         "503":
@@ -4256,32 +4430,13 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required:
-                - code
-              properties:
-                code:
-                  type: string
-                  maxLength: 16
+            schema: {$ref: "#/components/schemas/VerifyTOTPRequest"}
       responses:
         "200":
           description: Signed in
           content:
             application/json:
-              schema:
-                type: object
-                required:
-                  - username
-                properties:
-                  username:
-                    type: string
-                  systemRoles: {type: array, items: {type: string, enum: [admin, approver, auditor, break-glass]}}
-                  roles:
-                    type: array
-                    items:
-                      type: string
+              schema: {$ref: "#/components/schemas/VerifyTOTPResponse"}
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -4652,11 +4807,7 @@ paths:
           description: Import summary
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  imported: {type: integer}
-                  mode: {type: string}
+              schema: {$ref: "#/components/schemas/ImportConfigBundleResponse"}
   /admin/config/export:
     get:
       tags: [admin]

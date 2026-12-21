@@ -13,13 +13,14 @@ import (
 	"github.com/kochabx/airlock/internal/broker/netguard"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/oauth"
-	"github.com/kochabx/airlock/internal/storage/oauthstore"
+
+	"github.com/kochabx/airlock/internal/storage/sqlstore"
 )
 
 // cimdClient fetches metadata documents: guarded dials (no internal or
 // metadata addresses, checked after DNS), no proxy, no redirects.
 var cimdClient = &http.Client{
-	Transport:     netguard.NewTransport(netguard.TransportOptions{Guard: true}),
+	Transport:     netguard.NewTransport(netguard.TransportOptions{DenyPrivate: true}),
 	Timeout:       10 * time.Second,
 	CheckRedirect: netguard.NoRedirect,
 }
@@ -48,12 +49,12 @@ func newOAuthServer(
 		return nil, err
 	}
 	key := derived.MasterBytes()
-	store, err := oauthstore.Open(ctx, gw.store.DB)
+	store, err := sqlstore.OpenOAuth(ctx, gw.store.DB)
 	if err != nil {
 		return nil, err
 	}
 	s := &oauth.Server{
-		Issuer: cfg.OAuthIssuer(), ConsoleURL: cfg.ConsoleOrigin(), Key: key,
+		Issuer: cfg.OAuthIssuer(), Key: key,
 		AccessTTL:    time.Duration(a.AccessTokenSeconds) * time.Second,
 		RefreshTTL:   time.Duration(a.RefreshTokenDays) * 24 * time.Hour,
 		RedirectURIs: a.RedirectURIs, MaxClients: a.MaxClients,

@@ -82,7 +82,8 @@ func (p Processor) scrubber(ctx context.Context, call *broker.Call, limits Limit
 	if !engine.HasProfile(o.RedactProfile) {
 		return nil, broker.Deny(broker.OutcomeRejected, "redact_profile_unknown", "response withheld by egress policy")
 	}
-	s := &scrubber{engine: engine, opts: dlp.Options{Profile: o.RedactProfile, Fields: limits.Fields, Normalize: sanitize}, ctx: ctx, observe: p.Observe, call: call}
+	s := &scrubber{engine: engine, opts: dlp.Options{Profile: o.RedactProfile, Fields: limits.Fields,
+		Normalize: sanitize}, ctx: ctx, observe: p.Observe, call: call}
 	if o.Pseudonymize || p.Salts != nil && engine.NeedsPseudonyms(s.opts) {
 		if p.Salts == nil {
 			return nil, broker.Deny(
@@ -145,6 +146,7 @@ func (p Processor) ScrubProgress(ctx context.Context, call *broker.Call, message
 		return "", false
 	}
 	// One line: progress is a status, not a log stream.
+	//nolint:contextcheck // The scrubber already holds the request context.
 	out, _ := budget(strings.Join(strings.Fields(sanitize(s.document(sanitize(message)))), " "), maxProgressMessage, 1)
 	if s.withheld || len(detectInjection(out)) > 0 {
 		return "", false
@@ -208,6 +210,7 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 	var truncated bool
 	var jsonBudget *broker.InlineBudget
 	if structured {
+		//nolint:contextcheck // The scrubber already holds the request context.
 		value = s.value(sanitizeJSONKeys(value))
 		if s.withheld {
 			return nil, dlpWithheld()
@@ -217,21 +220,25 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 			return nil, broker.Reject(broker.OutcomeDownstreamError, "tool response could not be encoded for redaction")
 		}
 		if len(data) > maxJSONInspectionBytes {
-			return nil, broker.Deny(broker.OutcomeDownstreamError, broker.ReasonResponseTooLarge, "sanitized JSON exceeds inspection limit; narrow the query")
+			return nil, broker.Deny(broker.OutcomeDownstreamError, broker.ReasonResponseTooLarge,
+				"sanitized JSON exceeds inspection limit; narrow the query")
 		}
 		if (o.MaxOutputBytes > 0 && len(data) > o.MaxOutputBytes) ||
 			(o.MaxOutputLines > 0 && strings.Count(data, "\n")+1 > o.MaxOutputLines) {
-			return nil, broker.Deny(broker.OutcomeDownstreamError, broker.ReasonResponseTooLarge, "JSON result exceeds output policy; narrow the query")
+			return nil, broker.Deny(broker.OutcomeDownstreamError, broker.ReasonResponseTooLarge,
+				"JSON result exceeds output policy; narrow the query")
 		}
 		canDefer := call.AllowDeferredJSON && call.Binding.Access == broker.AccessRead && !call.Executing
 		if !canDefer && len(data) > inlineBytes {
-			return nil, broker.Deny(broker.OutcomeDownstreamError, broker.ReasonResponseTooLarge, "JSON result exceeds inline budget; narrow the query")
+			return nil, broker.Deny(broker.OutcomeDownstreamError, broker.ReasonResponseTooLarge,
+				"JSON result exceeds inline budget; narrow the query")
 		}
-		signals = scanInjection(data)
+		signals = detectInjection(data)
 		jsonBudget = &broker.InlineBudget{MaxBytes: inlineBytes, MaxLines: inlineLines}
 	} else {
 		maxBytes := tighter(inlineBytes, o.MaxOutputBytes)
 		maxLines := tighter(inlineLines, o.MaxOutputLines)
+		//nolint:contextcheck // The scrubber already holds the request context.
 		data, signals, truncated = s.scrubTextResult(raw.Content, maxBytes, maxLines)
 	}
 	if s.withheld {
@@ -317,7 +324,7 @@ func decodeResultJSON(raw *broker.Result, encoded string, encodeErr error) (any,
 		return nil, false, broker.Reject(broker.OutcomeDownstreamError, "JSON result exceeds inspection limit; narrow the query")
 	}
 	if jsonUnmarshal(text, &value) != nil {
-		return nil, false, nil
+		return nil, false, nil //nolint:nilerr // A JSON-like text result still goes through text inspection.
 	}
 	return value, true, nil
 }
@@ -331,9 +338,9 @@ func (s *scrubber) scrubTextResult(content []string, maxBytes, maxLines int) (st
 			s.withheld = true
 			return "", nil, false
 		}
-		text, cut := headTail(s.document(sanitize(text)), window)
+		text, cut := headTail(sanitize(text), window)
 		sampled = sampled || cut
-		parts = append(parts, text)
+		parts = append(parts, s.document(text))
 	}
 
 	data := sanitize(strings.Join(parts, "\n"))
@@ -398,9 +405,11 @@ func sanitizeJSONKeys(value any) any {
 	case string:
 		return sanitize(v)
 	case []any:
+		out := slices.Clone(v)
 		for i, item := range v {
-			v[i] = sanitizeJSONKeys(item)
+			out[i] = sanitizeJSONKeys(item)
 		}
+		return out
 	}
 	return value
 }
@@ -454,11 +463,13 @@ func (s *scrubber) record(r dlp.Report) {
 	s.withheld = s.withheld || r.Withheld
 	for _, finding := range r.Findings {
 		if s.observe {
-			dlpFindings.Add(s.ctx, 1, metric.WithAttributes(attribute.String("rule", finding.RuleID), attribute.String("infoType", finding.InfoType), attribute.String("action", string(finding.Action))))
+			dlpFindings.Add(s.ctx, 1, metric.WithAttributes(attribute.String("rule", finding.RuleID),
+				attribute.String("infoType", finding.InfoType), attribute.String("action", string(finding.Action))))
 		}
 	}
 	if len(r.Findings) > 0 {
-		slog.DebugContext(cmp.Or(s.ctx, context.Background()), "egress DLP inspection", "ruleCounts", r.RuleCounts, "redactions", r.Redactions, "audited", r.Audited, "withheld", r.Withheld)
+		slog.DebugContext(cmp.Or(s.ctx, context.Background()), "egress DLP inspection", "ruleCounts", r.RuleCounts,
+			"redactions", r.Redactions, "audited", r.Audited, "withheld", r.Withheld)
 	}
 }
 
@@ -475,5 +486,5 @@ func (s *scrubber) value(value any) any {
 }
 
 func dlpWithheld() error {
-	return broker.Deny(broker.OutcomeDLPWithheld, "dlp_withheld", "response withheld by egress policy")
+	return broker.Deny(broker.OutcomeDLPWithheld, broker.OutcomeDLPWithheld, "response withheld by egress policy")
 }

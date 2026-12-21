@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/kochabx/airlock/internal/broker/protocol"
 	"github.com/kochabx/airlock/internal/controlplane"
 )
 
@@ -31,8 +32,8 @@ func serveMetrics(
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if token != "" &&
-			subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			subtle.ConstantTimeCompare([]byte(r.Header.Get(protocol.HeaderAuthorization)), []byte(protocol.BearerPrefix+token)) != 1 {
+			http.Error(w, protocol.CodeUnauthorized, http.StatusUnauthorized)
 			return
 		}
 		handler.ServeHTTP(w, r)

@@ -21,6 +21,7 @@ import (
 var validWorkloadName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
 const (
+	//nolint:gosec // Filesystem location of the projected service-account token.
 	k8sTokenPath       = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 	k8sCAPath          = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 	k8sNamespacePath   = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
@@ -30,7 +31,9 @@ const (
 	k8sPartOfValue     = "airlock-mcp"
 	k8sUpstreamLabel   = "airlock.io/upstream"
 	k8sSpecHashAnnot   = "airlock.io/spec-hash"
-	k8sBridgeTokenKey  = "AIRLOCK_BRIDGE_TOKEN"
+	// EnvBridgeToken is the default environment variable and Secret key holding the bridge Bearer token.
+	EnvBridgeToken     = "AIRLOCK_BRIDGE_TOKEN"
+	k8sBridgeTokenKey  = EnvBridgeToken
 	defaultBridgeImage = "ghcr.io/kochabx/airlock:latest"
 )
 
@@ -44,7 +47,6 @@ type k8sDriver struct {
 	bridgeImage      string
 	runtimeClassName string
 	clusterDomain    string
-	allowHostNetwork bool
 	leaderElection   bool
 	leaseName        string
 	holderID         string
@@ -59,6 +61,9 @@ type k8sDriver struct {
 	desiredPort map[string]int
 	desiredPath map[string]string
 	proxies     map[string]http.Handler
+	leaseCancel context.CancelFunc
+	leaseWG     sync.WaitGroup
+	closed      bool
 }
 
 func newK8sDriver(opts DriverOptions) (*k8sDriver, error) {
@@ -121,7 +126,6 @@ func newK8sDriver(opts DriverOptions) (*k8sDriver, error) {
 		bridgeImage:      bridgeImg,
 		runtimeClassName: opts.RuntimeClassName,
 		clusterDomain:    domain,
-		allowHostNetwork: opts.AllowHostNetwork,
 		leaderElection:   opts.LeaderElection,
 		leaseName:        lease,
 		holderID:         holder,
@@ -139,7 +143,7 @@ func newK8sDriver(opts DriverOptions) (*k8sDriver, error) {
 		},
 		ociClient: &http.Client{
 			Timeout:       30 * time.Second,
-			Transport:     netguard.NewTransport(netguard.TransportOptions{Guard: true}),
+			Transport:     netguard.NewTransport(netguard.TransportOptions{DenyPrivate: true}),
 			CheckRedirect: netguard.NoRedirect,
 		},
 		ociScheme:   "https",
@@ -155,10 +159,10 @@ func (k *k8sDriver) Name() string { return DriverKubernetes }
 
 func (k *k8sDriver) Capabilities(_ context.Context) controlplane.RunnerCapabilities {
 	return controlplane.RunnerCapabilities{
-		Driver:           DriverKubernetes,
-		IsolatedNetwork:  true,
-		AllowHostNetwork: k.allowHostNetwork,
-		MaxWorkloads:     defaultMaxWorkloads,
+		Driver:          DriverKubernetes,
+		IsolatedNetwork: true,
+		EgressAllow:     true,
+		MaxWorkloads:    defaultMaxWorkloads,
 	}
 }
 
@@ -200,8 +204,16 @@ func (k *k8sDriver) ResolveImage(ctx context.Context, image string) (controlplan
 }
 
 func (k *k8sDriver) Reconcile(ctx context.Context, workloads []controlplane.RunnerWorkload) error {
-	if err := validateWorkloads(workloads, k.allowHostNetwork, true); err != nil {
+	if err := validateWorkloads(workloads, true, k.Capabilities(ctx).EgressAllow); err != nil {
 		return err
+	}
+
+	if k.leaderElection {
+		isLeader, err := k.acquireLease(ctx)
+		if err != nil || !isLeader {
+			return err
+		}
+		k.renewLease(ctx)
 	}
 
 	desired := make(map[string]controlplane.RunnerWorkload, len(workloads))
@@ -227,13 +239,6 @@ func (k *k8sDriver) Reconcile(ctx context.Context, workloads []controlplane.Runn
 	}
 	k.mu.Unlock()
 
-	if k.leaderElection {
-		isLeader, err := k.acquireLease(ctx)
-		if err != nil || !isLeader {
-			return err
-		}
-	}
-
 	for _, w := range workloads {
 		if err := k.reconcileOne(ctx, w); err != nil {
 			return fmt.Errorf("reconcile %q: %w", w.Name, err)
@@ -245,7 +250,7 @@ func (k *k8sDriver) Reconcile(ctx context.Context, workloads []controlplane.Runn
 func (k *k8sDriver) reconcileOne(ctx context.Context, w controlplane.RunnerWorkload) error {
 	var meta controlplane.RunnerImageMeta
 	if w.PinnedDigest == "" || w.Port == 0 {
-		m, err := k.ResolveImage(ctx, w.Image)
+		m, err := k.ResolveImage(ctx, pinnedImageRef(w.Image, w.PinnedDigest))
 		if err != nil {
 			return fmt.Errorf("resolve image %q: %w", w.Image, err)
 		}
@@ -266,7 +271,11 @@ func (k *k8sDriver) reconcileOne(ctx context.Context, w controlplane.RunnerWorkl
 
 	var bridgeToken string
 	if w.Port == 0 {
-		bridgeToken = k.getOrCreateBridgeToken(ctx, w.Name)
+		var err error
+		bridgeToken, err = k.getOrCreateBridgeToken(ctx, w.Name)
+		if err != nil {
+			return err
+		}
 	}
 	secretObj := k.buildSecretManifest(w, resName, labels, bridgeToken)
 	if err := k.upsert(ctx, fmt.Sprintf("/api/v1/namespaces/%s/secrets", url.PathEscape(k.namespace)), resName, secretObj); err != nil {
@@ -278,7 +287,8 @@ func (k *k8sDriver) reconcileOne(ctx context.Context, w controlplane.RunnerWorkl
 		port = 8080
 	}
 	deployObj := k.buildDeploymentManifest(w, resName, pinnedRef, port, meta, labels)
-	if err := k.upsert(ctx, fmt.Sprintf("/apis/apps/v1/namespaces/%s/deployments", url.PathEscape(k.namespace)), resName, deployObj); err != nil {
+	if err := k.upsert(ctx, fmt.Sprintf("/apis/apps/v1/namespaces/%s/deployments", url.PathEscape(k.namespace)),
+		resName, deployObj); err != nil {
 		return err
 	}
 
@@ -288,7 +298,8 @@ func (k *k8sDriver) reconcileOne(ctx context.Context, w controlplane.RunnerWorkl
 	}
 
 	npObj := k.buildNetworkPolicyManifest(w, resName, port, labels)
-	return k.upsert(ctx, fmt.Sprintf("/apis/networking.k8s.io/v1/namespaces/%s/networkpolicies", url.PathEscape(k.namespace)), resName, npObj)
+	return k.upsert(ctx, fmt.Sprintf("/apis/networking.k8s.io/v1/namespaces/%s/networkpolicies",
+		url.PathEscape(k.namespace)), resName, npObj)
 }
 
 func (k *k8sDriver) Handler(ctx context.Context, name string) (http.Handler, error) {
@@ -329,4 +340,17 @@ func (k *k8sDriver) Handler(ctx context.Context, name string) (http.Handler, err
 	return h, nil
 }
 
-func (k *k8sDriver) Close() error { return nil }
+func (k *k8sDriver) Close() error {
+	k.mu.Lock()
+	k.closed = true
+	if k.leaseCancel != nil {
+		k.leaseCancel()
+	}
+	k.mu.Unlock()
+	k.leaseWG.Wait()
+	k.client.CloseIdleConnections()
+	if k.ociClient != nil {
+		k.ociClient.CloseIdleConnections()
+	}
+	return nil
+}

@@ -136,7 +136,7 @@ var petOps = []OpenAPIOperation{
 }
 
 func TestOpenAPIDescriptors(t *testing.T) {
-	backend := openAPIBackend(t, &petAPI{}, OpenAPI{AllowPrivateNetwork: true, Operations: petOps})
+	backend := openAPIBackend(t, &petAPI{}, OpenAPI{Operations: petOps})
 	ctx := context.Background()
 	descriptors, err := backend.Descriptors(ctx)
 	if err != nil {
@@ -177,7 +177,7 @@ func TestOpenAPIDescriptors(t *testing.T) {
 
 func TestOpenAPICalls(t *testing.T) {
 	api := &petAPI{}
-	backend := openAPIBackend(t, api, OpenAPI{AllowPrivateNetwork: true, Operations: petOps})
+	backend := openAPIBackend(t, api, OpenAPI{Operations: petOps})
 	ctx := context.Background()
 
 	res, err := backend.Call(ctx, "listPets", map[string]any{"limit": 2, "tag": []any{"a", "b c"}})
@@ -229,7 +229,7 @@ func TestOpenAPIResponseGuards(t *testing.T) {
   /boom: {get: {operationId: boom}}
 `, 1)
 	path, _ := writeSpec(t, spec)
-	backend := openAPIBackend(t, &petAPI{}, OpenAPI{SpecFile: path, AllowPrivateNetwork: true, Operations: []OpenAPIOperation{
+	backend := openAPIBackend(t, &petAPI{}, OpenAPI{SpecFile: path, Operations: []OpenAPIOperation{
 		{ID: "redirect", ReadOnly: true}, {ID: "big", ReadOnly: true}, {ID: "boom", ReadOnly: true},
 	}})
 	ctx := context.Background()
@@ -246,7 +246,7 @@ func TestOpenAPIResponseGuards(t *testing.T) {
 
 func TestOpenAPIReadGuardAndLease(t *testing.T) {
 	api := &petAPI{}
-	backend := openAPIBackend(t, api, OpenAPI{AllowPrivateNetwork: true, Operations: petOps})
+	backend := openAPIBackend(t, api, OpenAPI{Operations: petOps})
 	ctx := context.Background()
 	read := func(name string, args map[string]any, lease broker.SecretLease) error {
 		_, err := backend.Invoke(ctx, &broker.Call{Kind: broker.KindTool, Args: args,
@@ -276,17 +276,17 @@ func TestOpenAPIReadGuardAndLease(t *testing.T) {
 	}
 }
 
-func TestOpenAPIBlocksPrivateNetwork(t *testing.T) {
+func TestOpenAPIAllowsLoopbackAndBlocksMetadata(t *testing.T) {
 	api := &petAPI{}
 	backend := openAPIBackend(t, api, OpenAPI{Operations: petOps})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_, err := backend.Call(ctx, "listPets", nil)
-	if err == nil || !strings.Contains(err.Error(), ErrBlockedAddress.Error()) {
-		t.Fatalf("loopback API reached without allowPrivateNetwork: %v", err)
+	if err != nil {
+		t.Fatalf("configured loopback API did not respond: %v", err)
 	}
-	if req, _ := api.last(); req != nil {
-		t.Fatal("request reached the API")
+	if req, _ := api.last(); req == nil {
+		t.Fatal("request did not reach the API")
 	}
 	for ip, private := range map[string]bool{"169.254.169.254": false, "100.100.100.200": false, "::": false, "10.0.0.1": true, "127.0.0.1": true,
 		"100.64.1.1": true, "8.8.8.8": false} {
@@ -336,5 +336,21 @@ components:
 	}
 	if _, err := json.Marshal(tools[0].InputSchema); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestOpenAPIRetriesAfterCanceledCredentialLookup(t *testing.T) {
+	backend := openAPIBackend(t, &petAPI{}, OpenAPI{Operations: petOps})
+	backend.Settings.SecretRef = "env:TEST_UPSTREAM_TOKEN"
+	backend.ResolveCredential = func(ctx context.Context, _ string) (string, error) {
+		return "token", ctx.Err()
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := backend.openAPI(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled initialization returned %v", err)
+	}
+	if _, err := backend.openAPI(t.Context()); err != nil {
+		t.Fatalf("retry after canceled initialization failed: %v", err)
 	}
 }

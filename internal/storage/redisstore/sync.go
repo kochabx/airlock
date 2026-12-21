@@ -3,6 +3,7 @@ package redisstore
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker/controlplane"
@@ -63,14 +64,16 @@ func (r SyncStatus) List(ctx context.Context) ([]controlplane.ReplicaSyncStatus,
 	out := make([]controlplane.ReplicaSyncStatus, 0, len(ids))
 	for i, raw := range values {
 		if raw == nil {
-			if err := pruneReplica.Run(ctx, r.Client, []string{keys[i], index}, ids[i]).Err(); err != nil {
-				return nil, err
-			}
+			_ = pruneReplica.Run(ctx, r.Client, []string{keys[i], index}, ids[i]).Err()
+			continue
+		}
+		value, ok := raw.(string)
+		if !ok {
 			continue
 		}
 		var st controlplane.ReplicaSyncStatus
-		if err := json.Unmarshal([]byte(raw.(string)), &st); err != nil {
-			return nil, err
+		if err := json.Unmarshal([]byte(value), &st); err != nil || st.ReplicaID != ids[i] {
+			continue
 		}
 		out = append(out, st)
 	}
@@ -79,12 +82,18 @@ func (r SyncStatus) List(ctx context.Context) ([]controlplane.ReplicaSyncStatus,
 
 func (r SyncStatus) BumpEpoch(ctx context.Context) (uint64, error) {
 	n, err := r.Client.Incr(ctx, r.Prefix+"sync:epoch").Result()
-	return uint64(n), err
+	if err != nil {
+		return 0, err
+	}
+	if n < 0 {
+		return 0, errors.New("sync epoch overflowed")
+	}
+	return uint64(n), nil
 }
 
 func (r SyncStatus) CurrentEpoch(ctx context.Context) (uint64, error) {
 	n, err := r.Client.Get(ctx, r.Prefix+"sync:epoch").Uint64()
-	if err == redis.Nil {
+	if errors.Is(err, redis.Nil) {
 		err = nil
 	}
 	return n, err

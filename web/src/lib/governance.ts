@@ -17,61 +17,40 @@ export type EgressPreviewResult =
 	components["schemas"]["GovernancePreviewResult"];
 export type DLPFinding = components["schemas"]["DLPFinding"];
 
-export interface LimitsConfig {
-	perPrincipal?: number;
-	global?: number;
-	maxCallsPerSession?: number;
-	repeatFailureLimit?: number;
-	loopGuard?: boolean;
-}
+export type LimitsConfig = components["schemas"]["GovernanceLimits"];
 
-export interface NamedJSONRecord {
-	name: string;
-	spec: unknown;
-	updatedBy?: string;
-	updatedAt?: string;
-}
+export type NamedJSONRecord =
+	| components["schemas"]["GovernanceLLMRouteRecord"]
+	| components["schemas"]["GovernanceA2AAgentRecord"]
+	| components["schemas"]["GovernanceCompositeRecord"];
 
-export interface CustomPolicyRecord {
-	name: string;
-	rego: string;
-	testRego?: string;
-	mode: "enforce" | "shadow";
-	enabled: boolean;
-	version?: number;
-}
+export type CustomPolicyRecord =
+	components["schemas"]["GovernancePolicyInput"] & {
+		name: string;
+	};
 
-export interface NotifyDTO {
-	id?: string;
-	type: string;
-	urlEnv?: string;
-	url?: string;
-	hasUrl?: boolean;
-	secretEnv?: string;
-	secret?: string;
-	hasSecret?: boolean;
-	chatId?: string;
-	events?: string[];
-}
+export type NotifyDTO = components["schemas"]["GovernanceNotifyTarget"];
 
 export const getEgressRules = (signal?: AbortSignal) =>
 	get<EgressRuleList>(API.governanceEgressRules, { signal });
-export const getEgress = () => get<EgressSettings>(API.governanceEgress);
+export const getEgress = (signal?: AbortSignal) =>
+	get<EgressSettings>(API.governanceEgress, { signal });
 export const putEgress = (settings: EgressSettings, totp?: string) =>
 	put<EgressSettings>(API.governanceEgress, settings, { totp });
 export const previewEgress = (request: EgressPreviewRequest) =>
 	post<EgressPreviewResult>(`${API.governanceEgress}/preview`, request);
 
-export const getLimits = () => get<LimitsConfig>(API.governanceLimits);
+export const getLimits = (signal?: AbortSignal) =>
+	get<LimitsConfig>(API.governanceLimits, { signal });
 export const putLimits = (cfg: LimitsConfig, totp?: string) =>
 	put<LimitsConfig>(API.governanceLimits, cfg, { totp });
 
 type GovernanceKind = "llm/routes" | "a2a/agents" | "composites";
 
-export const listNamed = (kind: GovernanceKind) =>
-	get<{ items: NamedJSONRecord[] }>(`${API.governance}/${kind}`).then(
-		(r) => r.items ?? [],
-	);
+export const listNamed = (kind: GovernanceKind, signal?: AbortSignal) =>
+	get<{ items: NamedJSONRecord[] }>(`${API.governance}/${kind}`, {
+		signal,
+	}).then((r) => r.items ?? []);
 export const putNamed = (
 	kind: GovernanceKind,
 	name: string,
@@ -87,8 +66,8 @@ export const deleteNamed = (
 	totp?: string,
 ) => del<void>(resourcePath(`${API.governance}/${kind}`, name), { totp });
 
-export const getNotify = () =>
-	get<NotifyDTO[] | null>(API.governanceNotify).then(
+export const getNotify = (signal?: AbortSignal) =>
+	get<NotifyDTO[] | null>(API.governanceNotify, { signal }).then(
 		(targets) => targets ?? [],
 	);
 export const putNotify = (targets: NotifyDTO[], totp?: string) =>
@@ -100,10 +79,10 @@ export const testNotify = (message: string, totp?: string) =>
 		{ totp },
 	);
 
-export const listPolicies = () =>
-	get<{ policies: CustomPolicyRecord[] }>(API.governancePolicies).then(
-		(r) => r.policies ?? [],
-	);
+export const listPolicies = (signal?: AbortSignal) =>
+	get<{ policies: CustomPolicyRecord[] }>(API.governancePolicies, {
+		signal,
+	}).then((r) => r.policies ?? []);
 export const putPolicy = (
 	name: string,
 	rec: CustomPolicyRecord,

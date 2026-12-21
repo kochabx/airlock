@@ -36,14 +36,17 @@ var mcpHTTPResponseBytes, _ = otel.Meter("airlock").Int64Histogram(
 )
 
 const (
-	mcpSessionHeader   = "Mcp-Session-Id"
+	mcpSessionHeader   = protocol.HeaderMCPSessionID
 	mcpSessionStoreKey = "airlock.mcpSessionStore"
 )
 
 type mcpSessionHeaderKey struct{}
 
 // errUnauthorized is any failed plane authentication.
-var errUnauthorized = errors.New("unauthorized")
+var (
+	errUnauthorized = errors.New("unauthorized")
+	errForbidden    = errors.New("forbidden")
+)
 
 func (s *Server) logger() *slog.Logger {
 	if s.Shared.Logger != nil {
@@ -132,6 +135,10 @@ func (s *Server) authenticate(a broker.AuthN, plane string) gin.HandlerFunc {
 	requiredRoles := PlaneRoles(plane)
 	return func(c *gin.Context) {
 		principal, err := s.resolvePrincipal(c.Request.Context(), c.Request, a, plane, requiredRoles)
+		if errors.Is(err, errForbidden) {
+			Problem(c, http.StatusForbidden, CodeForbidden, "forbidden")
+			return
+		}
 		if err != nil {
 			if plane == PlaneAgent {
 				challenge := "Bearer"
@@ -161,19 +168,25 @@ func (s *Server) resolvePrincipal(
 	if a == nil {
 		return broker.Principal{}, errUnauthorized
 	}
-	token := bearer(req)
+	authorization := req.Header.Get(HeaderAuthorization)
+	token, _ := strings.CutPrefix(authorization, BearerPrefix)
+	if authorization != "" && (token == authorization || strings.TrimSpace(token) == "") {
+		return broker.Principal{}, errUnauthorized
+	}
 	var principal broker.Principal
 	var err error
-	if token == "" && plane != PlaneAgent && s.Console.UI && s.Console.CookieAuth != nil {
+	if authorization == "" && plane != PlaneAgent && s.Console.UI && s.Console.CookieAuth != nil {
 		principal, err = s.Console.CookieAuth.PrincipalFromCookie(ctx, req)
 	} else {
 		principal, err = a.Authenticate(ctx, token, nil)
 	}
-	if err != nil ||
-		(plane != PlaneAgent && principal.AccountKind == broker.AccountKindService) ||
+	if err != nil {
+		return broker.Principal{}, errUnauthorized
+	}
+	if (plane != PlaneAgent && principal.AccountKind == broker.AccountKindService) ||
 		(len(requiredRoles) > 0 &&
 			!slices.ContainsFunc(requiredRoles, func(r string) bool { return slices.Contains(principal.SystemRoles, r) })) {
-		return broker.Principal{}, errUnauthorized
+		return broker.Principal{}, errForbidden
 	}
 	return principal, nil
 }
@@ -266,7 +279,7 @@ func (s *Server) forwardMultiprotocol(next http.Handler) gin.HandlerFunc {
 		principal.SessionID = sessionID(c.Request, principal)
 		principal.EphemeralSession = !sessionValue.MatchString(c.Request.Header.Get(SessionHeader))
 		r := c.Request.WithContext(protocol.WithPrincipal(c.Request.Context(), principal))
-		r.Header.Del("Authorization")
+		r.Header.Del(HeaderAuthorization)
 		next.ServeHTTP(c.Writer, r)
 	}
 }
@@ -354,12 +367,15 @@ func (s *Server) applyMCPSession(c *gin.Context, principal *broker.Principal) bo
 // Listen serves plaintext HTTP until ctx ends, then shuts down gracefully.
 func (s Server) Listen(ctx context.Context, addr string) error {
 	if s.Admin.Listen == "" {
+		//nolint:contextcheck // Handler construction registers request-scoped callbacks.
 		return serve(ctx, s.endStreamsOnShutdown(newHTTPServer(addr, s.Handler())))
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	servers := []*http.Server{
+		//nolint:contextcheck // Handler construction registers request-scoped callbacks.
 		newHTTPServer(addr, s.DataHandler()),
+		//nolint:contextcheck // Handler construction registers request-scoped callbacks.
 		s.endStreamsOnShutdown(newHTTPServer(s.Admin.Listen, s.ManagementHandler())),
 	}
 	errs := make(chan error, len(servers))
@@ -397,6 +413,7 @@ func newHTTPServer(addr string, handler http.Handler) *http.Server {
 
 func serve(ctx context.Context, server *http.Server) error {
 	done := make(chan struct{})
+	//nolint:contextcheck // Shutdown work runs after the serving context is canceled.
 	stop := context.AfterFunc(ctx, func() {
 		defer close(done)
 		shutdown, cancel := context.WithTimeout(context.Background(), shutdownGrace)

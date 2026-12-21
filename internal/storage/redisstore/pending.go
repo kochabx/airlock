@@ -2,6 +2,7 @@ package redisstore
 
 import (
 	"context"
+	"errors"
 	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"slices"
 
@@ -46,7 +47,7 @@ func (r Pending) Watch(ctx context.Context, f func(controlplane.PendingKind)) er
 			return nil
 		case msg, ok := <-messages:
 			if !ok {
-				return nil
+				return errors.New("redis pending subscription closed")
 			}
 			switch msg := msg.(type) {
 			case *redis.Subscription:

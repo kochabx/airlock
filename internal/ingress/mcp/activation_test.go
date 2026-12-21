@@ -2,7 +2,9 @@ package mcp
 
 import (
 	"context"
-	"github.com/kochabx/airlock/internal/storage/session"
+
+	"github.com/kochabx/airlock/internal/storage/memstore"
+	"github.com/kochabx/airlock/internal/storage/redisstore"
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
@@ -12,12 +14,12 @@ import (
 
 func TestActivationIsolationAndRedisSharing(t *testing.T) {
 	for _, shared := range []bool{false, true} {
-		var store broker.SessionStore = &session.Memory{}
+		var store broker.SessionStore = &memstore.Sessions{}
 		if shared {
 			server := miniredis.RunT(t)
 			client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 			t.Cleanup(func() { _ = client.Close() })
-			store = session.Redis{Client: client}
+			store = redisstore.Sessions{Client: client}
 		}
 		// Two servers (replicas) over the same store.
 		a, b := &Server{Sessions: store}, &Server{Sessions: store}

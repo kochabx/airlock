@@ -4,7 +4,8 @@ import (
 	"context"
 	"errors"
 	"github.com/kochabx/airlock/internal/broker/plans"
-	"github.com/kochabx/airlock/internal/storage/planstore"
+
+	"github.com/kochabx/airlock/internal/storage/memstore"
 	"path/filepath"
 	"testing"
 	"time"
@@ -27,7 +28,7 @@ func grantStores(t *testing.T) map[string]plans.GrantStore {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := map[string]plans.GrantStore{"memory": planstore.NewMemory(), "sqlite": sqlite}
+	out := map[string]plans.GrantStore{"memory": memstore.NewPlanStore(), "sqlite": sqlite}
 	if pg, ok := postgresPair(t); ok {
 		out["postgres"] = pg[0]
 	}
@@ -214,7 +215,7 @@ func TestJITRequestStaysWithinOptions(t *testing.T) {
 		"upstreams only":       {upstreamOnly, func(r *broker.GrantRequest) { r.Scopes = nil }, true},
 		"ttl over the options": {openOptions, func(r *broker.GrantRequest) { r.TTLSeconds = 20000 }, false},
 	} {
-		desk := GrantDesk{Store: planstore.NewMemory(), Options: c.options}
+		desk := GrantDesk{Store: memstore.NewPlanStore(), Options: c.options}
 		request := ok
 		c.change(&request)
 		id, err := desk.RequestGrant(t.Context(), request, dev)

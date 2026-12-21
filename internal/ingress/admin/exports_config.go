@@ -35,14 +35,18 @@ type ExportPreviewRequest struct {
 // previews and declarative config import/export.
 type ExportsConfigManager interface {
 	List(ctx context.Context, kind controlplane.ExportKind) ([]controlplane.ExportRecord, error)
-	PutTool(ctx context.Context, name string, spec jsontext.Value, enabled bool, version int64, actor string) (controlplane.ExportRecord, error)
+	PutTool(ctx context.Context, name string, spec jsontext.Value, enabled bool, version int64,
+		actor string) (controlplane.ExportRecord, error)
 	BatchPutTools(ctx context.Context, items []controlplane.ExportToolBatchItem, actor string) ([]controlplane.ExportRecord, error)
 	Delete(ctx context.Context, kind controlplane.ExportKind, id string, version int64) error
 	CreateRule(ctx context.Context, spec jsontext.Value, enabled bool, actor string) (controlplane.ExportRecord, error)
-	UpdateRule(ctx context.Context, id string, spec jsontext.Value, enabled bool, priority, version int64, actor string) (controlplane.ExportRecord, error)
+	UpdateRule(ctx context.Context, id string, spec jsontext.Value, enabled bool, priority, version int64,
+		actor string) (controlplane.ExportRecord, error)
 	ReorderRules(ctx context.Context, ids []string, actor string) error
-	PutResource(ctx context.Context, name string, spec jsontext.Value, enabled bool, version int64, actor string) (controlplane.ExportRecord, error)
-	PutPrompt(ctx context.Context, name string, spec jsontext.Value, enabled bool, version int64, actor string) (controlplane.ExportRecord, error)
+	PutResource(ctx context.Context, name string, spec jsontext.Value, enabled bool, version int64,
+		actor string) (controlplane.ExportRecord, error)
+	PutPrompt(ctx context.Context, name string, spec jsontext.Value, enabled bool, version int64,
+		actor string) (controlplane.ExportRecord, error)
 	Preview(ctx context.Context, kind controlplane.ExportKind, spec jsontext.Value) (controlplane.ExportPreviewResult, error)
 	ImportYAML(ctx context.Context, raw []byte, mode, actor string) (int, error)
 	ExportYAML(ctx context.Context) ([]byte, error)
@@ -80,27 +84,7 @@ func mountExportsConfig(observe, admin *gin.RouterGroup, h *Handler) {
 		markSyncPending(c)
 		httpserver.WriteJSON(c, http.StatusOK, map[string]any{"items": items})
 	})
-	admin.PUT("/exports/tools/:name", httpserver.LimitBody(256<<10), func(c *gin.Context) {
-		req, ok := bindStrictJSON[ExportMutationRequest](c, "invalid JSON body")
-		if !ok {
-			return
-		}
-		name := c.Param("name")
-		if !h.adminGuard(c, "export_tool_put", name) {
-			return
-		}
-		enabled := true
-		if req.Enabled != nil {
-			enabled = *req.Enabled
-		}
-		rec, err := h.ExportsConfig.PutTool(c.Request.Context(), name, req.Spec, enabled, req.Version, httpserver.Actor(c).Subject)
-		if err != nil {
-			h.exportCfgError(c, err)
-			return
-		}
-		markSyncPending(c)
-		httpserver.WriteJSON(c, http.StatusOK, rec)
-	})
+	admin.PUT("/exports/tools/:name", httpserver.LimitBody(256<<10), h.putExportHandler("export_tool_put", h.ExportsConfig.PutTool))
 	admin.DELETE("/exports/tools/:name", h.deleteExportHandler(controlplane.ExportKindTool, "export_tool_delete", "name"))
 
 	observe.GET("/exports/rules", listKind(controlplane.ExportKindRule))
@@ -137,7 +121,8 @@ func mountExportsConfig(observe, admin *gin.RouterGroup, h *Handler) {
 		if req.Enabled != nil {
 			enabled = *req.Enabled
 		}
-		rec, err := h.ExportsConfig.UpdateRule(c.Request.Context(), id, req.Spec, enabled, req.Priority, req.Version, httpserver.Actor(c).Subject)
+		rec, err := h.ExportsConfig.UpdateRule(c.Request.Context(), id, req.Spec, enabled, req.Priority,
+			req.Version, httpserver.Actor(c).Subject)
 		if err != nil {
 			h.exportCfgError(c, err)
 			return
@@ -163,51 +148,12 @@ func mountExportsConfig(observe, admin *gin.RouterGroup, h *Handler) {
 	})
 
 	observe.GET("/exports/resources", listKind(controlplane.ExportKindResource))
-	admin.PUT("/exports/resources/:name", httpserver.LimitBody(128<<10), func(c *gin.Context) {
-		req, ok := bindStrictJSON[ExportMutationRequest](c, "invalid JSON body")
-		if !ok {
-			return
-		}
-		name := c.Param("name")
-		if !h.adminGuard(c, "export_resource_put", name) {
-			return
-		}
-		enabled := true
-		if req.Enabled != nil {
-			enabled = *req.Enabled
-		}
-		rec, err := h.ExportsConfig.PutResource(c.Request.Context(), name, req.Spec, enabled, req.Version, httpserver.Actor(c).Subject)
-		if err != nil {
-			h.exportCfgError(c, err)
-			return
-		}
-		markSyncPending(c)
-		httpserver.WriteJSON(c, http.StatusOK, rec)
-	})
+	admin.PUT("/exports/resources/:name", httpserver.LimitBody(128<<10),
+		h.putExportHandler("export_resource_put", h.ExportsConfig.PutResource))
 	admin.DELETE("/exports/resources/:name", h.deleteExportHandler(controlplane.ExportKindResource, "export_resource_delete", "name"))
 
 	observe.GET("/exports/prompts", listKind(controlplane.ExportKindPrompt))
-	admin.PUT("/exports/prompts/:name", httpserver.LimitBody(128<<10), func(c *gin.Context) {
-		req, ok := bindStrictJSON[ExportMutationRequest](c, "invalid JSON body")
-		if !ok {
-			return
-		}
-		name := c.Param("name")
-		if !h.adminGuard(c, "export_prompt_put", name) {
-			return
-		}
-		enabled := true
-		if req.Enabled != nil {
-			enabled = *req.Enabled
-		}
-		rec, err := h.ExportsConfig.PutPrompt(c.Request.Context(), name, req.Spec, enabled, req.Version, httpserver.Actor(c).Subject)
-		if err != nil {
-			h.exportCfgError(c, err)
-			return
-		}
-		markSyncPending(c)
-		httpserver.WriteJSON(c, http.StatusOK, rec)
-	})
+	admin.PUT("/exports/prompts/:name", httpserver.LimitBody(128<<10), h.putExportHandler("export_prompt_put", h.ExportsConfig.PutPrompt))
 	admin.DELETE("/exports/prompts/:name", h.deleteExportHandler(controlplane.ExportKindPrompt, "export_prompt_delete", "name"))
 
 	observe.POST("/exports/preview", httpserver.LimitBody(256<<10), func(c *gin.Context) {
@@ -250,6 +196,30 @@ func mountExportsConfig(observe, admin *gin.RouterGroup, h *Handler) {
 		}
 		c.Data(http.StatusOK, "application/yaml; charset=utf-8", raw)
 	})
+}
+
+func (h *Handler) putExportHandler(
+	action string,
+	put func(context.Context, string, jsontext.Value, bool, int64, string) (controlplane.ExportRecord, error),
+) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		req, ok := bindStrictJSON[ExportMutationRequest](c, "invalid JSON body")
+		if !ok {
+			return
+		}
+		name := c.Param("name")
+		if !h.adminGuard(c, action, name) {
+			return
+		}
+		enabled := req.Enabled == nil || *req.Enabled
+		rec, err := put(c.Request.Context(), name, req.Spec, enabled, req.Version, httpserver.Actor(c).Subject)
+		if err != nil {
+			h.exportCfgError(c, err)
+			return
+		}
+		markSyncPending(c)
+		httpserver.WriteJSON(c, http.StatusOK, rec)
+	}
 }
 
 func (h *Handler) deleteExportHandler(kind controlplane.ExportKind, action, param string) gin.HandlerFunc {

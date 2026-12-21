@@ -100,7 +100,7 @@ linters:
       # Intentional detached-context background spawners and post-response cleanup.
       - linters:
           - contextcheck
-        text: "goBackground|scanLoop|DialSyslog|driftAlert|Server\\$6|setupState\\$1|Serve\\$1|handleRPC\\$1|activate|tcpSyslog|write->dial|engine\\$4|serve\\$1|handleCompletion\\$1|attempt\\$2|handleJSONResponse\\$1|ListenConfig|Connect\\(context\\.Background"
+        text: "goBackground|scanLoop|DialSyslog|driftAlert|activate|tcpSyslog|write->dial|ListenConfig|Connect\\(context\\.Background"
       - path: _test\.go
         linters:
           - gocritic

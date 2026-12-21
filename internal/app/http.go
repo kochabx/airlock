@@ -41,6 +41,7 @@ func RunHTTP(
 	if err != nil {
 		return err
 	}
+	//nolint:contextcheck // Graceful cleanup must outlive the serving context.
 	defer func() { err = errors.Join(err, gw.Close()) }()
 	if gw.Accounts == nil {
 		return errors.New("HTTP mode keeps users in the approval database: set storage.path or storage.postgres")
@@ -53,7 +54,8 @@ func RunHTTP(
 	}
 	// Console and access events go to the database audit log as well.
 	sink = gw.Audit
-	agent, management := Authenticators(cfg, gw.Accounts)
+	agent, management := authenticators(ctx, cfg, gw.Accounts)
+	//nolint:contextcheck // Server construction installs callbacks that receive their own request contexts.
 	server := gw.Server(logger)
 	adminCfg := admin.Config{
 		Reviewer:      management,
@@ -122,6 +124,9 @@ func RunHTTP(
 		Ready:       gw.Ready,
 	}
 	if a := cfg.AuthorizationServer; a != nil {
+		if cfg.OIDC != nil {
+			return errors.New("oidc and authorizationServer both publish /mcp's authorization server: keep one")
+		}
 		if !opts.UI {
 			return errors.New("authorizationServer needs serve --ui: users sign in and consent in the console")
 		}
@@ -153,7 +158,7 @@ func RunHTTP(
 		logger.Info("management plane on a separate listener", "listen", cfg.Listen, "adminListen", cfg.AdminListen)
 	}
 	if err := gw.Plane.WithCurrent(func(snapshot *controlplane.Snapshot[*runtime]) error {
-		_, err := gw.startProtocols(protocolEnv{ctx: ctx, sink: sink, logger: logger}, *snapshot.Value.config)
+		_, err := gw.startProtocols(protocolEnv{ctx: ctx, sink: sink, logger: logger}, *snapshot.Value.effectiveCfg)
 		return err
 	}); err != nil {
 		return err
@@ -173,6 +178,7 @@ func RunHTTP(
 		Admin: httpserver.AdminPlaneConfig{
 			Listen:     cfg.AdminListen,
 			OnShutdown: onShutdown,
+			//nolint:contextcheck // Mounted handlers use the context of each HTTP request.
 			Mount: func(engine *gin.Engine, rt *httpserver.Runtime) {
 				admin.Mount(engine, rt, adminCfg)
 			},
@@ -211,7 +217,7 @@ func consoleAuth(
 	if o := cfg.OIDC; o != nil && o.UI != nil {
 		redirectURL := cfg.OIDCRedirectURL()
 		auth.SSO = &console.SSO{
-			OIDC: newOIDC(o), ClientID: o.UI.ClientID, RedirectURL: redirectURL, Scopes: o.UI.Scopes,
+			OIDC: newOIDC(ctx, o), ClientID: o.UI.ClientID, RedirectURL: redirectURL, Scopes: o.UI.Scopes,
 		}
 		if !o.UI.ClientSecret.IsZero() {
 			secret, err := o.UI.ClientSecret.Reveal()
@@ -222,18 +228,20 @@ func consoleAuth(
 		}
 		logger.Info("console SSO enabled", "issuer", o.Issuer, "redirect", redirectURL)
 	}
-	if sealer, err := encryptionKey(cfg); err != nil {
+	sealer, err := encryptionKey(cfg)
+	switch {
+	case err != nil:
 		return nil, err
-	} else if sealer != nil {
+	case sealer != nil:
 		derived, err := sealer.Derive("airlock:console-session:v1")
 		if err != nil {
 			return nil, err
 		}
 		auth.SessionKey = derived.MasterBytes()
-	} else if gw.store != nil && gw.store.Shared() {
+	case gw.store != nil && gw.store.Shared():
 		// Replicas behind one load balancer must read each other's cookies.
 		return nil, errors.New("storage.postgres with --ui needs secretKey shared by every replica")
-	} else {
+	default:
 		auth.SessionKey = make([]byte, 32)
 		_, _ = rand.Read(auth.SessionKey)
 		logger.Warn("console sessions use a random per-process key; set secretKey when running several replicas")
@@ -308,6 +316,7 @@ func Serve(ctx context.Context, path string, logger *slog.Logger, opts ServeOpti
 		return err
 	}
 	// Telemetry flushes on every exit path, including a failed start below.
+	//nolint:contextcheck // Flushing must survive cancellation of the serving context.
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 		defer cancel()

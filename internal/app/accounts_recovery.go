@@ -34,7 +34,7 @@ func recoverAccount(ctx context.Context, store iam.AccountStore, sink audit.Sink
 	}
 	if err := sink.Write(ctx, broker.AuditEvent{
 		Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: actor, Agent: "cli",
-		Tool: "account_" + action, Decision: string(broker.DecisionAllow), Reason: "user " + username,
+		Tool: "account_" + action, Decision: broker.DecisionAllow, Reason: "user " + username,
 		Result: "recovery_intent",
 	}); err != nil {
 		return "", fmt.Errorf("audit unavailable, nothing changed: %w", err)
@@ -51,7 +51,8 @@ func recoverAccount(ctx context.Context, store iam.AccountStore, sink audit.Sink
 // ReissueSetupToken replaces the pending first-run setup token with a new
 // one and returns it. It refuses once an administrator exists. The audit
 // record is written first and a failed write refuses the change.
-func reissueSetupToken(ctx context.Context, store iam.AccountStore, sink audit.Sink, newToken func() string, ttl time.Duration, actor string) (string, error) {
+func reissueSetupToken(ctx context.Context, store iam.AccountStore, sink audit.Sink, newToken func() string,
+	ttl time.Duration, actor string) (string, error) {
 	need, err := store.NeedsSetup(ctx)
 	if err != nil {
 		return "", err
@@ -61,7 +62,7 @@ func reissueSetupToken(ctx context.Context, store iam.AccountStore, sink audit.S
 	}
 	if err := sink.Write(ctx, broker.AuditEvent{
 		Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: actor, Agent: "cli",
-		Tool: "account_setup_token", Decision: string(broker.DecisionAllow), Reason: "reissue setup token",
+		Tool: "account_setup_token", Decision: broker.DecisionAllow, Reason: "reissue setup token",
 		Result: "recovery_intent",
 	}); err != nil {
 		return "", fmt.Errorf("audit unavailable, nothing changed: %w", err)

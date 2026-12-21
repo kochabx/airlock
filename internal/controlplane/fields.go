@@ -4,33 +4,32 @@ import (
 	"reflect"
 	"strings"
 	"sync"
-)
 
-type ReloadMode string
-
-const (
-	Hot     ReloadMode = "hot"
-	Restart ReloadMode = "restart"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 )
 
 // FieldMeta describes a JSON field. Wildcards represent container elements.
 type FieldMeta struct {
-	Path     string     `json:"path"`
-	Reload   ReloadMode `json:"reload"`
-	DB       bool       `json:"db"`
-	Security bool       `json:"security"`
+	Path     string `json:"path"`
+	Hot      bool   `json:"hot"`
+	DB       bool   `json:"db"`
+	Security bool   `json:"security"`
 }
 
 type configField struct {
 	FieldMeta
-	auditPath string
-	index     int
-	children  []*configField
-	element   *configField
+	auditPath        string
+	indexPath        []int
+	envKey, envAlias string
+	envMatchers      []string
+	children         []*configField
+	element          *configField
 }
 
 var configFields = sync.OnceValue(func() *configField {
-	return describeType(reflect.TypeFor[Config](), FieldMeta{Reload: Restart}, "")
+	root := describeType(reflect.TypeFor[Config](), FieldMeta{}, "")
+	root.describeEnv("AIRLOCK")
+	return root
 })
 
 func describeType(t reflect.Type, meta FieldMeta, auditPath string) *configField {
@@ -58,32 +57,29 @@ func describeType(t reflect.Type, meta FieldMeta, auditPath string) *configField
 				}
 				continue
 			}
-			if name == "" {
-				name = f.Name
+			embeddedType := f.Type
+			if embeddedType.Kind() == reflect.Pointer {
+				embeddedType = embeddedType.Elem()
 			}
-			inherited.Path = joinField(meta.Path, name)
-			if hasReload {
-				inherited.Reload = ReloadMode(reload)
-				if inherited.Reload != Hot && inherited.Reload != Restart {
-					panic("invalid reload tag on " + inherited.Path)
+			inline := f.Anonymous && name == "" && embeddedType.Kind() == reflect.Struct
+			if !inline {
+				if name == "" {
+					name = f.Name
 				}
+				inherited.Path = joinField(meta.Path, name)
 			}
-			if hasSource {
-				if source != "db" {
-					panic("invalid source tag on " + inherited.Path)
-				}
-				inherited.DB = true
-			}
-			if hasAudit {
-				if audit != "security" {
-					panic("invalid audit tag on " + inherited.Path)
-				}
-				path = inherited.Path
-			}
-			inherited.Security = hasAudit
+			inherited, path = fieldTags(inherited, path, reload, source, audit, hasReload, hasSource, hasAudit)
 			child := describeType(f.Type, inherited, path)
-			child.index = i
-			n.children = append(n.children, child)
+			if inline {
+				for _, field := range child.children {
+					field.indexPath = append([]int{i}, field.indexPath...)
+					n.children = append(n.children, field)
+				}
+			} else {
+				child.indexPath = []int{i}
+				child.envAlias = f.Tag.Get("env")
+				n.children = append(n.children, child)
+			}
 		}
 	case t.Kind() == reflect.Map || t.Kind() == reflect.Slice || t.Kind() == reflect.Array:
 		meta.Path = joinField(meta.Path, "*")
@@ -91,6 +87,29 @@ func describeType(t reflect.Type, meta FieldMeta, auditPath string) *configField
 		n.element = describeType(t.Elem(), meta, auditPath)
 	}
 	return n
+}
+
+func fieldTags(meta FieldMeta, path, reload, source, audit string, hasReload, hasSource, hasAudit bool) (FieldMeta, string) {
+	if hasReload {
+		if reload != "hot" {
+			panic("invalid reload tag on " + meta.Path)
+		}
+		meta.Hot = true
+	}
+	if hasSource {
+		if source != brokercp.SourceDB {
+			panic("invalid source tag on " + meta.Path)
+		}
+		meta.DB = true
+	}
+	if hasAudit {
+		if audit != "security" {
+			panic("invalid audit tag on " + meta.Path)
+		}
+		path = meta.Path
+	}
+	meta.Security = hasAudit
+	return meta, path
 }
 
 func joinField(path, field string) string {
@@ -116,4 +135,32 @@ func ConfigFields() []FieldMeta {
 	}
 	walk(configFields())
 	return out
+}
+
+func (n *configField) describeEnv(prefix string) {
+	if len(n.children) == 0 {
+		n.envKey = prefix
+		n.envMatchers = []string{prefix}
+		if n.envAlias != "" {
+			n.envMatchers = append(n.envMatchers, n.envAlias)
+		}
+		return
+	}
+	for _, child := range n.children {
+		child.describeEnv(prefix + "_" + camelToUpperSnake(childName(child.Path)))
+		n.envMatchers = append(n.envMatchers, child.envMatchers...)
+	}
+}
+
+func (n *configField) field(v reflect.Value) reflect.Value {
+	for _, i := range n.indexPath {
+		for v.Kind() == reflect.Pointer {
+			v = v.Elem()
+		}
+		if !v.IsValid() {
+			break
+		}
+		v = v.Field(i)
+	}
+	return v
 }

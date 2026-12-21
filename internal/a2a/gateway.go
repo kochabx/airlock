@@ -110,7 +110,7 @@ func (g *Gateway) logger() *slog.Logger {
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	meta, ok := protocol.ExtractRequestMeta(r)
 	if !ok {
-		protocol.WriteJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		protocol.WriteJSON(w, http.StatusUnauthorized, map[string]string{"error": protocol.CodeUnauthorized})
 		return
 	}
 	switch {

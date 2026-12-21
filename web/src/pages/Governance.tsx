@@ -1,5 +1,12 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useState } from "react";
+import {
+	lazy,
+	Suspense,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import { useFeedback } from "../components/feedback.tsx";
 import { SegmentedSwitch } from "../components/SegmentedSwitch.tsx";
 import { PageHead, RefreshButton } from "../components/ui.tsx";
@@ -30,15 +37,39 @@ import {
 } from "../lib/governance.ts";
 import { useBusy, useLatest, usePending } from "../lib/hooks.ts";
 import { queryKeys } from "../lib/query.ts";
-import { EgressPanel } from "./governance/EgressPanel.tsx";
-import { EgressRules } from "./governance/EgressRules.tsx";
-import {
-	type ExtensionKind,
-	ExtensionsPanel,
-} from "./governance/ExtensionsPanel.tsx";
-import { LimitsPanel } from "./governance/LimitsPanel.tsx";
-import { type KeyedNotifyDTO, NotifyPanel } from "./governance/NotifyPanel.tsx";
-import { PoliciesPanel } from "./governance/PoliciesPanel.tsx";
+import type { ExtensionKind } from "./governance/ExtensionsPanel.tsx";
+import type { KeyedNotifyDTO } from "./governance/NotifyPanel.tsx";
+
+const EgressPanel = lazy(() =>
+	import("./governance/EgressPanel.tsx").then((module) => ({
+		default: module.EgressPanel,
+	})),
+);
+const EgressRules = lazy(() =>
+	import("./governance/EgressRules.tsx").then((module) => ({
+		default: module.EgressRules,
+	})),
+);
+const ExtensionsPanel = lazy(() =>
+	import("./governance/ExtensionsPanel.tsx").then((module) => ({
+		default: module.ExtensionsPanel,
+	})),
+);
+const LimitsPanel = lazy(() =>
+	import("./governance/LimitsPanel.tsx").then((module) => ({
+		default: module.LimitsPanel,
+	})),
+);
+const NotifyPanel = lazy(() =>
+	import("./governance/NotifyPanel.tsx").then((module) => ({
+		default: module.NotifyPanel,
+	})),
+);
+const PoliciesPanel = lazy(() =>
+	import("./governance/PoliciesPanel.tsx").then((module) => ({
+		default: module.PoliciesPanel,
+	})),
+);
 
 type Section = "egress" | "limits" | "notify" | "policies" | "extensions";
 
@@ -69,7 +100,11 @@ function toNotifyPayload(targets: KeyedNotifyDTO[]): NotifyDTO[] {
 			chatId,
 			events,
 		}) => {
-			const base: NotifyDTO = { ...(id ? { id } : {}), type, events };
+			const base: NotifyDTO = {
+				...(id ? { id } : {}),
+				type: type === "feishu" ? "lark" : type,
+				events,
+			};
 			if (mode === "store") {
 				if (type === "slack") {
 					return {
@@ -118,6 +153,7 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 	const { guard, notify, askTOTP } = useFeedback();
 	const queryClient = useQueryClient();
 	const [section, setSection] = useState<Section>("egress");
+	const loadedSections = useRef(new Set<Section>());
 	const [saving, submit] = useBusy();
 	const [busy, run] = useLatest();
 
@@ -184,39 +220,72 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 		}));
 
 	const load = useCallback(
-		(force = true) =>
-			guard(() =>
+		(force = true) => {
+			if (
+				section === "extensions" ||
+				(!force && loadedSections.current.has(section))
+			)
+				return;
+			return guard(() =>
 				run(async (signal) => {
-					const [eg, lim, ntf, pols] = await queryClient.fetchQuery({
-						queryKey: [...queryKeys.governance, "settings"],
+					const fetchOptions = {
+						queryKey: [...queryKeys.governance, section],
 						staleTime: force ? 0 : undefined,
-						queryFn: () =>
-							Promise.all([
-								getEgress(),
-								getLimits(),
-								getNotify(),
-								listPolicies(),
-							]),
-					});
-					if (signal.aborted) return;
-					setEgress((current) =>
-						eg.version >= current.version ? eg : current,
-					);
-					setEgressLoaded(true);
-					setLimits(lim);
-					setNotifyTargets(
-						ntf.map((n) => ({
-							...n,
-							type: n.type === "feishu" ? "lark" : n.type,
-							_mode: n.urlEnv || n.secretEnv ? "ref" : "store",
-							_key: nextGovKey(),
-						})),
-					);
-					setPolicies(pols);
+					};
+					switch (section) {
+						case "egress": {
+							const eg = await queryClient.fetchQuery({
+								...fetchOptions,
+								queryFn: () => getEgress(signal),
+							});
+							if (!signal.aborted) {
+								setEgress((current) =>
+									eg.version >= current.version ? eg : current,
+								);
+								setEgressLoaded(true);
+							}
+							break;
+						}
+						case "limits": {
+							const limits = await queryClient.fetchQuery({
+								...fetchOptions,
+								queryFn: () => getLimits(signal),
+							});
+							if (!signal.aborted) setLimits(limits);
+							break;
+						}
+						case "notify": {
+							const targets = await queryClient.fetchQuery({
+								...fetchOptions,
+								queryFn: () => getNotify(signal),
+							});
+							if (!signal.aborted)
+								setNotifyTargets(
+									targets.map((n) => ({
+										...n,
+										type: n.type === "feishu" ? "lark" : n.type,
+										_mode: n.urlEnv || n.secretEnv ? "ref" : "store",
+										_key: nextGovKey(),
+									})),
+								);
+							break;
+						}
+						case "policies": {
+							const policies = await queryClient.fetchQuery({
+								...fetchOptions,
+								queryFn: () => listPolicies(signal),
+							});
+							if (!signal.aborted) setPolicies(policies);
+							break;
+						}
+					}
+					if (!signal.aborted) loadedSections.current.add(section);
 				}),
-			),
-		[run, guard, queryClient],
+			);
+		},
+		[run, guard, queryClient, section],
 	);
+
 	const [loadingExtensions, runExtensions] = useLatest();
 	const loadExtensions = useCallback(
 		(kind: ExtensionKind, force = true) =>
@@ -225,7 +294,7 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 					const items = await queryClient.fetchQuery({
 						queryKey: [...queryKeys.governance, kind],
 						staleTime: force ? 0 : undefined,
-						queryFn: () => listNamed(kind),
+						queryFn: () => listNamed(kind, signal),
 					});
 					if (!signal.aborted)
 						setExtensions((cur) => ({ ...cur, [kind]: items }));
@@ -451,115 +520,121 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 				</div>
 			</div>
 
-			{section === "egress" && (
-				<>
-					<EgressPanel
-						egress={egress.config}
-						conflict={conflict}
-						draftText={egressDraft?.text ?? null}
-						setDraftText={updateEgressDraft}
-						preview={
-							preview?.draftKey === (egressDraft?.text ?? null) ? preview : null
+			<Suspense fallback={<div className="view-loading" aria-busy="true" />}>
+				{section === "egress" && (
+					<>
+						<EgressPanel
+							egress={egress.config}
+							conflict={conflict}
+							draftText={egressDraft?.text ?? null}
+							setDraftText={updateEgressDraft}
+							preview={
+								preview?.draftKey === (egressDraft?.text ?? null)
+									? preview
+									: null
+							}
+							runPreview={runPreview}
+							saveEgress={saveEgress}
+							readOnly={readOnly}
+							busy={!egressLoaded || busy || saving || previewing}
+						/>
+						<EgressRules
+							config={egress.config}
+							version={egress.version}
+							conflict={conflict}
+							draftText={egressDraft?.text ?? null}
+							setDraftText={updateEgressDraft}
+							saveEgress={saveEgress}
+							readOnly={readOnly}
+							busy={!egressLoaded || busy || saving || previewing}
+						/>
+					</>
+				)}
+				{section === "limits" && (
+					<LimitsPanel
+						limits={limits}
+						setLimits={setLimits}
+						saveLimits={saveLimits}
+						readOnly={readOnly}
+						busy={busy || saving}
+					/>
+				)}
+				{section === "notify" && (
+					<NotifyPanel
+						notifyTargets={notifyTargets}
+						setNotifyTargets={setNotifyTargets}
+						nextKey={nextGovKey}
+						notifyMsg={notifyMsg}
+						setNotifyMsg={setNotifyMsg}
+						saveNotify={saveNotify}
+						sendNotifyTest={sendNotifyTest}
+						readOnly={readOnly}
+						busy={busy || saving}
+						saving={saving}
+					/>
+				)}
+				{section === "policies" && (
+					<PoliciesPanel
+						policies={policies}
+						polDraft={polDraft}
+						setPolDraft={setPolDraft}
+						savePolicy={savePolicy}
+						onDeletePolicy={(name) =>
+							void guard(async () => {
+								if (
+									await askTOTP(
+										"删除策略",
+										`请输入管理员 TOTP 验证码以删除「${name}」`,
+										(code) => deletePolicy(name, code),
+										"删除",
+									)
+								) {
+									setPolicies((cur) =>
+										cur.filter((item) => item.name !== name),
+									);
+								}
+							})
 						}
-						runPreview={runPreview}
-						saveEgress={saveEgress}
 						readOnly={readOnly}
-						busy={!egressLoaded || busy || saving || previewing}
+						busy={busy || saving}
+						saving={saving}
 					/>
-					<EgressRules
-						config={egress.config}
-						version={egress.version}
-						conflict={conflict}
-						draftText={egressDraft?.text ?? null}
-						setDraftText={updateEgressDraft}
-						saveEgress={saveEgress}
+				)}
+				{section === "extensions" && (
+					<ExtensionsPanel
+						extKind={extKind}
+						setExtKind={setExtKind}
+						extName={extName}
+						setExtName={setExtName}
+						extSpec={extSpec}
+						setExtSpec={setExtSpec}
+						extItems={extItems}
+						saveExt={saveExt}
+						onDeleteExt={(name) =>
+							void guard(async () => {
+								if (
+									await askTOTP(
+										"删除扩展项",
+										`请输入管理员 TOTP 验证码以删除「${name}」`,
+										(code) => deleteNamed(extKind, name, code),
+										"删除",
+									)
+								) {
+									setExtensions((cur) => ({
+										...cur,
+										[extKind]: (cur[extKind] ?? []).filter(
+											(record) => record.name !== name,
+										),
+									}));
+								}
+							})
+						}
 						readOnly={readOnly}
-						busy={!egressLoaded || busy || saving || previewing}
+						busy={busy || saving}
+						saving={saving}
 					/>
-				</>
-			)}
-			{section === "limits" && (
-				<LimitsPanel
-					limits={limits}
-					setLimits={setLimits}
-					saveLimits={saveLimits}
-					readOnly={readOnly}
-					busy={busy || saving}
-				/>
-			)}
-			{section === "notify" && (
-				<NotifyPanel
-					notifyTargets={notifyTargets}
-					setNotifyTargets={setNotifyTargets}
-					nextKey={nextGovKey}
-					notifyMsg={notifyMsg}
-					setNotifyMsg={setNotifyMsg}
-					saveNotify={saveNotify}
-					sendNotifyTest={sendNotifyTest}
-					readOnly={readOnly}
-					busy={busy || saving}
-					saving={saving}
-				/>
-			)}
-			{section === "policies" && (
-				<PoliciesPanel
-					policies={policies}
-					polDraft={polDraft}
-					setPolDraft={setPolDraft}
-					savePolicy={savePolicy}
-					onDeletePolicy={(name) =>
-						void guard(async () => {
-							if (
-								await askTOTP(
-									"删除策略",
-									`请输入管理员 TOTP 验证码以删除「${name}」`,
-									(code) => deletePolicy(name, code),
-									"删除",
-								)
-							) {
-								setPolicies((cur) => cur.filter((item) => item.name !== name));
-							}
-						})
-					}
-					readOnly={readOnly}
-					busy={busy || saving}
-					saving={saving}
-				/>
-			)}
-			{section === "extensions" && (
-				<ExtensionsPanel
-					extKind={extKind}
-					setExtKind={setExtKind}
-					extName={extName}
-					setExtName={setExtName}
-					extSpec={extSpec}
-					setExtSpec={setExtSpec}
-					extItems={extItems}
-					saveExt={saveExt}
-					onDeleteExt={(name) =>
-						void guard(async () => {
-							if (
-								await askTOTP(
-									"删除扩展项",
-									`请输入管理员 TOTP 验证码以删除「${name}」`,
-									(code) => deleteNamed(extKind, name, code),
-									"删除",
-								)
-							) {
-								setExtensions((cur) => ({
-									...cur,
-									[extKind]: (cur[extKind] ?? []).filter(
-										(record) => record.name !== name,
-									),
-								}));
-							}
-						})
-					}
-					readOnly={readOnly}
-					busy={busy || saving}
-					saving={saving}
-				/>
-			)}
+				)}
+			</Suspense>
 		</section>
 	);
 }

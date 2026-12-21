@@ -62,12 +62,13 @@ func (l *loginLimiter) allow(ctx context.Context, shared broker.Counter, keys ..
 		l.once.Do(func() { l.local.Every, l.local.Burst = rate.Every(loginEvery), loginBurst })
 		return l.local.Allow(keys...)
 	}
-	ok := true
 	for _, key := range keys {
-		n, err := shared.Incr(ctx, "login:"+key, loginWindow)
-		ok = ok && err == nil && n <= loginBurst
+		n, err := broker.IncrWindow(ctx, shared, "login:"+key, loginWindow)
+		if err != nil || n > loginBurst {
+			return false
+		}
 	}
-	return ok
+	return true
 }
 
 // audit records a sign-in step; the password and code are never logged.
@@ -78,7 +79,7 @@ func (a *UIAuth) audit(ctx context.Context, user, step string, decision broker.D
 	}
 	err := a.Audit.Write(ctx, broker.AuditEvent{
 		Time: time.Now().UTC(), TraceID: uuid.NewV7().String(), Principal: user, Agent: broker.AgentConsole,
-		Tool: "console_" + step, Decision: string(decision), Result: result,
+		Tool: "console_" + step, Decision: decision, Result: result,
 		ClientIP: broker.ClientIPFromContext(ctx),
 	})
 	if err != nil {
@@ -99,6 +100,10 @@ func bindJSON(c *gin.Context, body any) bool {
 // setup creates the first administrator with the one-time token from the
 // gateway log, then continues as a pending session that enrolls TOTP.
 func (a *UIAuth) setup(c *gin.Context) {
+	if a.Bootstrap == nil {
+		httpserver.Problem(c, http.StatusNotFound, httpserver.CodeNotFound, "setup is unavailable")
+		return
+	}
 	ctx := c.Request.Context()
 	need, err := a.Bootstrap.NeedsSetup(ctx)
 	if err != nil || !need {
@@ -157,7 +162,7 @@ func (a *UIAuth) password(c *gin.Context) {
 	}
 	u, err := a.Accounts.CheckPassword(ctx, body.Username, body.Password)
 	if errors.Is(err, iam.ErrBadCredentials) {
-		a.audit(ctx, body.Username, "password", broker.DecisionDeny, "password_rejected")
+		a.audit(ctx, body.Username, methodPassword, broker.DecisionDeny, "password_rejected")
 		httpserver.Problem(c, http.StatusUnauthorized, httpserver.CodeInvalidCredentials, "invalid username or password")
 		return
 	}
@@ -166,7 +171,7 @@ func (a *UIAuth) password(c *gin.Context) {
 		httpserver.ProblemInternal(c)
 		return
 	}
-	if !a.audit(ctx, u.Username, "password", broker.DecisionAllow, "first_factor_ok") {
+	if !a.audit(ctx, u.Username, methodPassword, broker.DecisionAllow, auditFirstFactor) {
 		httpserver.ProblemAuditUnavailable(c)
 		return
 	}
@@ -212,8 +217,18 @@ func (a *UIAuth) changePassword(c *gin.Context) {
 		return
 	}
 	if !passwordBytesOK(body.Password) {
-		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, fmt.Sprintf("the password needs %d to %d bytes", iam.MinPassword, iam.MaxPassword))
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest,
+			fmt.Sprintf("the password needs %d to %d bytes", iam.MinPassword, iam.MaxPassword))
 		return
+	}
+	if body.Current == "" {
+		if _, err := a.Accounts.CheckPassword(ctx, u.Username, body.Password); err == nil {
+			httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "choose a different password")
+			return
+		} else if !errors.Is(err, iam.ErrBadCredentials) {
+			httpserver.ProblemInternal(c)
+			return
+		}
 	}
 	if body.Password == body.Current {
 		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "choose a different password")
@@ -254,7 +269,7 @@ func (a *UIAuth) enroll(c *gin.Context) {
 	}
 	// Refuse before showing a key that could never be stored, so the user
 	// does not burn a code on a doomed enrollment.
-	if !a.Security.CanEnrollTOTP() {
+	if a.Security == nil || !a.Security.CanEnrollTOTP() {
 		httpserver.ProblemTOTPUnavailable(c)
 		return
 	}
@@ -282,6 +297,10 @@ func (a *UIAuth) enroll(c *gin.Context) {
 // verifyTOTP is the second factor: it confirms an enrollment or checks the
 // enrolled key, then opens the signed-in session.
 func (a *UIAuth) verifyTOTP(c *gin.Context) {
+	if a.TOTP == nil {
+		httpserver.ProblemTOTPUnavailable(c)
+		return
+	}
 	ctx := c.Request.Context()
 	s, u, err := a.session(ctx, c.Request)
 	if err != nil || s.Stage != stagePending {
@@ -301,6 +320,10 @@ func (a *UIAuth) verifyTOTP(c *gin.Context) {
 		httpserver.Problem(c, http.StatusConflict, httpserver.CodeConflict, "change the temporary password first")
 		return
 	case nextEnroll:
+		if a.Security == nil || !a.Security.CanEnrollTOTP() {
+			httpserver.ProblemTOTPUnavailable(c)
+			return
+		}
 		if len(s.Enroll) == 0 {
 			httpserver.Problem(c, http.StatusConflict, httpserver.CodeConflict, "start the TOTP enrollment first")
 			return
@@ -310,7 +333,7 @@ func (a *UIAuth) verifyTOTP(c *gin.Context) {
 		err = a.TOTP.Verify(ctx, u.Username, body.Code)
 	}
 	if err != nil {
-		a.audit(ctx, u.Username, "totp", broker.DecisionDeny, httpserver.AuditTOTPRejected)
+		a.audit(ctx, u.Username, nextTOTP, broker.DecisionDeny, httpserver.AuditTOTPRejected)
 		httpserver.ProblemTOTPInvalid(c, http.StatusUnauthorized)
 		return
 	}
@@ -318,11 +341,11 @@ func (a *UIAuth) verifyTOTP(c *gin.Context) {
 	if next(s, u) == nextEnroll {
 		result = "totp_enrolled"
 	}
-	if !a.audit(ctx, u.Username, "totp", broker.DecisionAllow, result) {
-		httpserver.ProblemAuditUnavailable(c)
-		return
-	}
 	if result == "totp_enrolled" {
+		if !a.audit(ctx, u.Username, nextTOTP, broker.DecisionAllow, "totp_enroll_intent") {
+			httpserver.ProblemAuditUnavailable(c)
+			return
+		}
 		if err := a.Security.EnrollTOTP(ctx, u.Username, s.Enroll); err != nil {
 			if errors.Is(err, iam.ErrTOTPUnavailable) {
 				httpserver.ProblemTOTPUnavailable(c)
@@ -331,6 +354,10 @@ func (a *UIAuth) verifyTOTP(c *gin.Context) {
 			httpserver.Problem(c, http.StatusConflict, httpserver.CodeConflict, "TOTP could not be enrolled; sign in again")
 			return
 		}
+	}
+	if !a.audit(ctx, u.Username, nextTOTP, broker.DecisionAllow, result) {
+		httpserver.ProblemAuditUnavailable(c)
+		return
 	}
 	if err := a.issue(c, u, s.Method, stageActive, nil, s.NotAfter); err != nil {
 		httpserver.ProblemInternal(c)

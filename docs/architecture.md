@@ -60,15 +60,10 @@ airlock 是通用的 MCP 安全网关。它位于 AI Agent 与各类下游工具
 | audit | Fail-Closed 审计、Hash 链、加密取证库、ClickHouse、Syslog（SIEM）、OTel 追踪与指标 |
 | plugin | 插件发现与授权、签名验签（Ed25519 / ML-DSA-65）、Pack 约束、插件 Rego、进程外 gRPC Hook |
 | controlplane | 配置加载与校验、字段登记与差异检查、版本化原子快照、重载审计钩子 |
-| storage/sqldb | 持久库连接：SQLite 文件或 PostgreSQL，统一 `$n` 占位符（`Rebind`）；绝对叶子包 |
-| storage/planstore | 计划与 JIT 窗口的 SQL（SQLite / PostgreSQL）与内存实现 |
-| storage/seal | 落盘文档加密（HKDF + AES-256-GCM，绑定记录 ID） |
-| storage/accounts | 账号库：用户、bcrypt 密码、TOTP 密钥（落盘加密）、API Token（只存 SHA-256）、首次初始化 |
-| storage/reviews | 工具审核记录与发现快照 |
-| storage/auditstore | 数据库审计表（控制台跨副本检索） |
-| storage/redisstore | Redis 共享状态：限流、计数、漂移广播、TOTP 防重放、循环检测、会话盐、会话污染历史（History）与待处理事件通知（Pending）；所有键带 `airlock:` 前缀 |
-| storage/session | 会话激活与查询产物（内存或 Redis） |
-| storage/oauthstore | OAuth 2.1 客户端、单次授权码与可吊销 Refresh Token 族持久化 |
+| storage/sqldb | SQLite 与 PostgreSQL 连接、事务及扫描基础设施 |
+| storage/sqlstore | SQL 计划、JIT 窗口、账号、工具审核、审计、动态配置、OAuth、建表与落盘加密 |
+| storage/redisstore | Redis 会话、限流、计数、漂移广播、TOTP 防重放、循环检测、会话污染历史与待处理事件通知 |
+| storage/memstore | 进程内计划、JIT 窗口、会话激活与查询产物 |
 | oauth | 内置轻量 MCP OAuth 2.1 授权服务器（RFC 8414 / PKCE S256 / RFC 8707 / DCR / CIMD） |
 | a2a | 可选模块化 A2A 协议安全网关（`/.well-known/agent-card.json`、`/a2a`、委托链防放大、Card 指纹漂移与审批/脱敏） |
 | llm | 可选模块化多 Provider LLM 路由与流式 SSE 脱敏代理（`/v1/*`、熔断故障转移、RPM/TPM 配额与密级路由） |
@@ -76,6 +71,11 @@ airlock 是通用的 MCP 安全网关。它位于 AI Agent 与各类下游工具
 `internal/app` 是唯一组装根：把 `controlplane` 的配置翻译成各适配器自己的设置类型，打开存储（sqlite 为 SQLite 文件 + 进程内存，postgres 为 PostgreSQL + Redis，memory 仅用于开发），启动下游与插件，构建管道和控制面；其余代码只拿到 `broker` 中的端口接口。`cmd` 包只保留 Cobra 子命令、参数绑定和退出处理，仓库根目录的 `main.go` 调用 `cmd.NewRoot`，`go build .` 即可构建。
 
 依赖方向（`internal/broker/architecture_test.go` 递归校验 `internal/**` 与 `cmd/`，测试文件除外）：`broker` 只依赖标准库，`broker/*` 只依赖标准库与 `broker`；`storage/sqldb` 不导入任何内部包，其余 `storage/*` 只依赖 `broker`、`broker/*` 与其他 `storage` 包；`controlplane/manage` 只依赖 `broker`、`broker/*` 与纯能力端口（严禁导入 `storage/*`、`ingress/*`、`app`、`cmd`）；`ingress/*` 只依赖 `broker`、`broker/*` 与 `ingress/*`；`app` 可以导入任何包，但没有包导入 `app`；`cmd` 只能经 `app` 使用存储；且只有 `storage` 可以导入 go-redis。跨包协作都通过 `broker` 中的接口，由组装根注入实现。下游一律是 MCP server，新增一类外部能力就是接入一个新的 MCP Server，网关代码不需要改。
+
+管理端配置的出站目标可使用内部地址。所有出站拨号都拒绝云元数据地址、链路本地、组播和未指定地址，并关闭环境代理。远程插件和 OAuth 客户端元数据使用更严格的模式，额外拒绝环回、私网及 CGNAT。
+
+Runner 的 `isolated` 网络以显式出口规则控制流量。HTTP 工作负载收不到 Runner 控制面令牌。Stdio 工作负载通过 bridge 接入，bridge 使用独立的认证配置。
+
 
 ## 静态配置与动态控制面叠加
 
@@ -126,7 +126,7 @@ HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的�
 
 - `/healthz`、`/readyz`：探针。
 - `/mcp`：Agent 认证，1 MB 请求体上限，剥离原始 `Authorization` 头，再交给 SDK 的 Streamable HTTP 处理器。
-- `/.well-known/oauth-authorization-server`、`/oauth/register|authorize|token|revoke`（配置 `authorizationServer` 时）：内置 OAuth 2.1 授权服务器的公开端点，与 `/mcp` 同在数据面，注册和换发按地址限流，错误按 RFC 6749 返回。逻辑在 `internal/oauth`（只依赖 `broker` 端口），记录由 `internal/storage/oauthstore` 保存；`/oauth/consent` 与 `/account/oauth` 在管理面，只接受控制台会话。
+- `/.well-known/oauth-authorization-server`、`/oauth/register|authorize|token|revoke`（配置 `authorizationServer` 时）：内置 OAuth 2.1 授权服务器的公开端点，与 `/mcp` 同在数据面，注册和换发按地址限流，错误按 RFC 6749 返回。逻辑在 `internal/oauth`（只依赖 `broker` 端口），记录由 `internal/storage/sqlstore` 保存；`/oauth/consent` 与 `/account/oauth` 在管理面，只接受控制台会话。
 - `/approvals`、`/grants`、`/exports`、`/access`、`/registry`、`/account`、`/admin`：独立认证，`http.NewCrossOriginProtection` 跨站防护，按主体分别限流，`Cache-Control: no-store`。
 - `/ui`（`serve --ui`）：`/ui/auth/*` 是控制台登录接口，其余路径提供 `go:embed` 嵌入的 React 编译产物（`web/` → `internal/ingress/ui/dist`）。
 
@@ -173,7 +173,7 @@ HTTP 层使用 Gin（`gin.New`，Release 模式；不用 `gin.Default`，它的�
 | MCP 协议 | 官方 MCP Go SDK | stdio 与 Streamable HTTP 的 transport、handler 和进程回收都用 SDK |
 | 策略 | OPA Rego SDK（嵌入） | 不另起 OPA 进程；签名 Bundle 用 OPA 自带 RS256，可叠加 ML-DSA-65 |
 | Schema 校验 | google/jsonschema-go | |
-| 配置 | Viper | 解码标签为 `json`，键名小驼峰；自定义 Codec 把 JSON Schema、注解等大小写敏感子树原样保留。下游响应体的 YAML 脱敏直接用 go.yaml.in/yaml/v3 |
+| 配置 | `go.yaml.in/yaml/v3` 与 `encoding/json/v2` | 统一的 `configField` 字段树驱动环境变量、凭据与重载差异。JSON Schema 和注解保留原键名。 |
 | HTTP | Gin（Release 模式） | 参数绑定基于 `encoding/json/v2` 并拒绝未知字段 |
 | 限流 | golang.org/x/time/rate | |
 | 可观测 | OpenTelemetry SDK + OTLP HTTP | 沿用组织已有 Collector |

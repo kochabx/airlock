@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { logout } from "../lib/session.tsx";
-import { go } from "../lib/tabs.ts";
+import { useTabNavigation } from "../lib/tabs.ts";
 import { useFeedback } from "./feedback.tsx";
 import { Avatar, Icon, icons } from "./ui.tsx";
 
 export function UserMenu({ subject }: { subject: string }) {
+	const go = useTabNavigation();
 	const [open, setOpen] = useState(false);
 	const { guard } = useFeedback();
 	const wrap = useRef<HTMLDivElement>(null);

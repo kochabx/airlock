@@ -1,14 +1,8 @@
 package admin
 
 import (
-	"bytes"
-	"encoding/json/v2"
 	"errors"
-	"io"
-	"net/http"
 	"time"
-
-	"github.com/gin-gonic/gin/binding"
 )
 
 // AuditQuery is the read-only audit search contract of GET /admin/audit.
@@ -77,32 +71,6 @@ type ListPlansQuery struct {
 type ResolveRequest struct {
 	State       string `json:"state" binding:"required,oneof=succeeded failed"`
 	ExecutionID string `json:"executionId" binding:"omitempty,max=128"`
-}
-
-// strictJSON decodes with encoding/json/v2 and rejects unknown members, so
-// extra fields cannot be smuggled past the contract; then it runs the
-// binding validator. Gin's default JSON binding silently ignores them.
-type strictJSON struct{ optional bool }
-
-func (strictJSON) Name() string { return "json" }
-
-func (b strictJSON) Bind(req *http.Request, obj any) error {
-	body, err := io.ReadAll(req.Body)
-	if err != nil {
-		return err
-	}
-	return b.BindBody(body, obj)
-}
-
-func (b strictJSON) BindBody(body []byte, obj any) error {
-	if len(bytes.TrimSpace(body)) == 0 {
-		if !b.optional {
-			return errors.New("request body is required")
-		}
-	} else if err := json.Unmarshal(body, obj, json.RejectUnknownMembers(true)); err != nil {
-		return err
-	}
-	return binding.Validator.ValidateStruct(obj)
 }
 
 // ExportsQuery filters GET /exports (pending, approved, rejected,

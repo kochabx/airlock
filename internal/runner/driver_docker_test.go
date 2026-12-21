@@ -20,14 +20,15 @@ import (
 )
 
 type fakeDockerDaemon struct {
-	mu         sync.Mutex
-	pulled     bool
-	created    map[string]any
-	started    bool
-	stopped    bool
-	removed    bool
-	netCreated bool
-	waitCh     chan struct{}
+	mu          sync.Mutex
+	pulled      bool
+	created     map[string]any
+	started     bool
+	stopped     bool
+	removed     bool
+	netCreated  bool
+	netInternal bool
+	waitCh      chan struct{}
 }
 
 func startFakeDocker(t *testing.T) (string, *fakeDockerDaemon) {
@@ -64,12 +65,15 @@ func startFakeDocker(t *testing.T) (string, *fakeDockerDaemon) {
 			"Config": map[string]any{
 				"Entrypoint": []string{"/app/mcp"},
 				"Cmd":        []string{"--stdio"},
-				"User":       "1000:1000",
+				"User":       "0:0",
 			},
 		})
 	})
-	mux.HandleFunc("/networks/create", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/networks/create", func(w http.ResponseWriter, r *http.Request) {
+		var network struct{ Internal bool }
+		_ = json.NewDecoder(r.Body).Decode(&network)
 		f.mu.Lock()
+		f.netInternal = network.Internal
 		f.netCreated = true
 		f.mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
@@ -77,13 +81,13 @@ func startFakeDocker(t *testing.T) (string, *fakeDockerDaemon) {
 	})
 	mux.HandleFunc("/networks/", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		ok := f.netCreated
+		ok, internal := f.netCreated, f.netInternal
 		f.mu.Unlock()
 		if !ok {
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = io.WriteString(w, `{"Name":"airlock-mcp-isolated"}`)
+		_ = json.NewEncoder(w).Encode(map[string]bool{"Internal": internal})
 	})
 	mux.HandleFunc("/containers/create", func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -193,12 +197,14 @@ func TestDockerDriverHardeningAndLifecycle(t *testing.T) {
 		t.Fatalf("expected sha256 digest, got %q", meta.Digest)
 	}
 
-	// Host network must be rejected by default.
-	err = d.Reconcile(ctx, []controlplane.RunnerWorkload{{
-		Name: "bad", Image: "ghcr.io/example/mcp:v1", Network: "host", SpecHash: "h1",
-	}})
-	if err == nil {
-		t.Fatal("expected error for network=host when AllowHostNetwork is false")
+	host := controlplane.RunnerWorkload{Name: "demo", Network: "host"}
+	if err := validateWorkloads([]controlplane.RunnerWorkload{host}, false, false); err != nil {
+		t.Fatalf("host workload: %v", err)
+	}
+	if err := d.Reconcile(ctx, []controlplane.RunnerWorkload{{
+		Name: "demo", Network: "isolated", EgressAllow: []string{"10.1.2.3"},
+	}}); err == nil || !strings.Contains(err.Error(), "Kubernetes") {
+		t.Fatalf("Docker accepted unsupported egressAllow: %v", err)
 	}
 
 	err = d.Reconcile(ctx, []controlplane.RunnerWorkload{{
@@ -229,7 +235,11 @@ func TestDockerDriverHardeningAndLifecycle(t *testing.T) {
 	// Verify hardening in container create payload.
 	fake.mu.Lock()
 	hc, _ := fake.created["HostConfig"].(map[string]any)
+	user, internal := fake.created["User"], fake.netInternal
 	fake.mu.Unlock()
+	if user != "65532:65532" || !internal {
+		t.Fatalf("container user = %v, network internal = %v", user, internal)
+	}
 	if hc == nil {
 		t.Fatal("missing HostConfig")
 	}

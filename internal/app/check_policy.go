@@ -34,7 +34,7 @@ func (d *checker) credentials(ctx context.Context) {
 		}
 	}
 	for name := range cfg.Secrets.OAuth {
-		refs["oauth:"+name] = true
+		refs[broker.SecretPrefixOAuth+name] = true
 	}
 	d.gatewaySecrets()
 	if len(refs) == 0 && cfg.Secrets.Vault == nil {
@@ -42,13 +42,13 @@ func (d *checker) credentials(ctx context.Context) {
 		return
 	}
 	b := &secrets.Broker{Env: cfg.Secrets.Env, Exec: cfg.Secrets.Exec, Reserved: cfg.SecretEnvNames()}
-	if d.deps.OAuthCredentials != nil {
-		oauth, err := d.deps.OAuthCredentials(cfg.Secrets.OAuth)
-		if err != nil {
-			d.add("credentials oauth", checkFail, err.Error(), "Check secrets.oauth.*.tls.caFile paths.")
-		}
-		b.OAuth = oauth
+	oauth, err := oauthCredentials(cfg.Secrets.OAuth, func(secret controlplane.SecretString) (string, error) {
+		return secret.RevealOrEmpty(), nil
+	})
+	if err != nil {
+		d.add("credentials oauth", checkFail, err.Error(), "Check secrets.oauth.*.tls.caFile paths.")
 	}
+	b.OAuth = oauth
 	if v := cfg.Secrets.Vault; v != nil {
 		var caFile string
 		if v.TLS != nil {
@@ -73,11 +73,11 @@ func (d *checker) credentials(ctx context.Context) {
 		cancel()
 		hint := "Check the variable, helper command or Vault path and the gateway's permissions."
 		switch {
-		case strings.HasPrefix(ref, "exec:"):
+		case strings.HasPrefix(ref, broker.SecretPrefixExec):
 			hint = "Run the helper by hand as the gateway user; it must print {\"value\": ...} or {\"values\": {...}}."
 		case strings.HasPrefix(ref, "vault"):
 			hint = "Check secrets.vault.address, the token's policy and that the path or role exists."
-		case strings.HasPrefix(ref, "oauth:"):
+		case strings.HasPrefix(ref, broker.SecretPrefixOAuth):
 			hint = "Check secrets.oauth tokenUrl, the client registration, audience/scope and the subject token file."
 		}
 		d.result("credentials "+ref, err, "issued and released", hint)
@@ -104,39 +104,33 @@ func (d *checker) gatewaySecrets() {
 
 func (d *checker) policy(ctx context.Context) {
 	cfg := d.cfg
-	applied := cfg
-	if d.deps.ApplyPlugins != nil {
-		var err error
-		applied, err = d.deps.ApplyPlugins(cfg)
-		if err != nil {
-			d.add(
-				"plugins",
-				checkFail,
-				err.Error(),
-				"Run `airlock plugin list` and reinstall or disable the broken plugin.",
-			)
-			return
-		}
+	applied, _, err := ApplyPlugins(cfg)
+	if err != nil {
+		d.add(
+			"plugins",
+			checkFail,
+			err.Error(),
+			"Run `airlock plugin list` and reinstall or disable the broken plugin.",
+		)
+		return
 	}
-	if len(applied.Rules) > 0 && applied.Storage.Durable() && d.deps.ExpandFromStore != nil {
+	if len(applied.Rules) > 0 && applied.Storage.Durable() {
 		sctx, cancel := context.WithTimeout(ctx, checkStoreTimeout)
-		err := d.deps.ExpandFromStore(sctx, &applied)
+		err := expandDoctorRules(sctx, &applied)
 		cancel()
 		if err != nil {
 			d.add("rules", checkWarn, err.Error(), "Policy is checked without rule-exposed tools.")
 		}
 	}
 	var names []string
-	if d.deps.CompileCatalog != nil {
-		catalog, err := d.deps.CompileCatalog(applied)
-		if err != nil {
-			d.add("catalog", checkFail, err.Error(), "Fix the tool, resource or prompt definitions.")
-			return
-		}
-		for _, kind := range []string{exports.KindTool, exports.KindResource, exports.KindPrompt} {
-			for _, b := range catalog.Bindings(kind) {
-				names = append(names, b.Meta.Name)
-			}
+	catalog, err := compileCatalog(applied)
+	if err != nil {
+		d.add("catalog", checkFail, err.Error(), "Fix the tool, resource or prompt definitions.")
+		return
+	}
+	for _, kind := range []string{exports.KindTool, exports.KindResource, exports.KindPrompt} {
+		for _, b := range catalog.Bindings(kind) {
+			names = append(names, b.Meta.Name)
 		}
 	}
 	dir := cfg.Policy.Directory

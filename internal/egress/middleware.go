@@ -67,7 +67,7 @@ func withToolError(ctx context.Context, egress broker.EgressProcessor, call *bro
 		return &shown
 	}
 	detail, ok := scrub.ScrubProgress(ctx, call, rejection.Detail)
-	if !ok || detail == "" || len(detectInjection(detail)) > 0 {
+	if !ok || detail == "" {
 		return &shown
 	}
 	shown.Message += ": " + detail
@@ -111,29 +111,31 @@ type textScrubber struct {
 }
 
 func (ts *textScrubber) ScrubValue(value any) (any, int, []string, bool) {
-	before := ts.scrubber.count
-	out := ts.scrubber.value(sanitizeJSONKeys(value))
-	if ts.scrubber.withheld {
-		return nil, ts.scrubber.count - before, nil, true
+	out, report := ts.scrubber.engine.ScanValue(sanitizeJSONKeys(value), ts.scrubber.opts)
+	reporter := *ts.scrubber
+	reporter.record(report)
+	if report.Withheld {
+		return nil, report.Redactions, nil, true
 	}
 	encoded, err := jsonMarshal(out)
 	if err != nil {
-		return nil, ts.scrubber.count - before, nil, true
+		return nil, report.Redactions, nil, true
 	}
-	signals := scanInjection(encoded)
-	return out, ts.scrubber.count - before, signals, ts.blockInj && len(signals) > 0
+	signals := detectInjection(encoded)
+	return out, report.Redactions, signals, ts.blockInj && len(signals) > 0
 }
 
 func (ts *textScrubber) Scrub(text string) protocol.TextScrubResult {
-	before := ts.scrubber.count
-	cleaned := sanitize(text)
-	redacted := sanitize(ts.scrubber.document(cleaned))
+	redacted, report := ts.scrubber.engine.ScanDocument(sanitize(text), ts.scrubber.opts)
+	reporter := *ts.scrubber
+	reporter.record(report)
+	redacted = sanitize(redacted)
 	signals := detectInjection(redacted)
 	return protocol.TextScrubResult{
 		Text:      redacted,
-		Redacted:  ts.scrubber.count - before,
+		Redacted:  report.Redactions,
 		Injection: signals,
-		Blocked:   ts.scrubber.withheld || ts.blockInj && len(signals) > 0,
+		Blocked:   report.Withheld || ts.blockInj && len(signals) > 0,
 	}
 }
 
@@ -156,6 +158,7 @@ func (p Processor) NewStreamScrubber(ctx context.Context, opts protocol.TextScru
 	}
 	stream := s.engine.NewStream(s.opts)
 	stream.Normalize = sanitize
+	stream.NormalizeBoundary = sanitizeBoundary
 	return &streamScrubber{
 		scrubber: s,
 		stream:   stream,

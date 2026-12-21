@@ -85,9 +85,9 @@ func (h *Handler) review(action string) gin.HandlerFunc {
 		}
 		reviewer := httpserver.Actor(c)
 		ctx := c.Request.Context()
-		decision := string(broker.DecisionAllow)
+		decision := broker.DecisionAllow
 		if action == actionReject {
-			decision = string(broker.DecisionDeny)
+			decision = broker.DecisionDeny
 		}
 		event := broker.AuditEvent{
 			Time:      time.Now().UTC(),
@@ -115,7 +115,7 @@ func (h *Handler) review(action string) gin.HandlerFunc {
 			err = h.Plans.Resolve(ctx, uri.ID, reviewer, state, executionID)
 		}
 		if errors.Is(err, broker.ErrTOTPInvalid) {
-			event.Decision, event.Result, event.Reason = string(broker.DecisionDeny), httpserver.AuditTOTPRejected, ""
+			event.Decision, event.Result, event.Reason = broker.DecisionDeny, httpserver.AuditTOTPRejected, ""
 			event.Time = time.Now().UTC()
 			_ = h.writeAudit(ctx, event)
 		}

@@ -14,7 +14,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kochabx/airlock/internal/broker/protocol"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 const (
@@ -24,7 +26,8 @@ const (
 	maxAPIResponse = 8 << 20
 	// serverGrace is the read-header timeout and shutdown grace of the
 	// small servers the CLI runs (`policy serve`).
-	serverGrace = 5 * time.Second
+	serverGrace   = 5 * time.Second
+	envAdminToken = "AIRLOCK_ADMIN_TOKEN"
 )
 
 // apiClient calls the gateway's HTTP API. The token comes from an
@@ -35,7 +38,14 @@ type apiClient struct {
 	role                   string // reviewer | admin, for error messages
 }
 
-func (a apiClient) call(cmd *cobra.Command, method, path string, body any) ([]byte, error) {
+func (a *apiClient) bindFlags(flags *pflag.FlagSet, defaultTokenEnv string) {
+	flags.StringVar(&a.base, "url", os.Getenv("AIRLOCK_URL"),
+		"Gateway management base URL: the adminListen address when set (or AIRLOCK_URL)")
+	flags.StringVar(&a.tokenEnv, "token-env", defaultTokenEnv, "Environment variable holding the "+a.role+" token")
+	flags.StringVar(&a.caFile, "ca-file", "", "CA bundle for the gateway's TLS certificate")
+}
+
+func (a *apiClient) call(cmd *cobra.Command, method, path string, body any) ([]byte, error) {
 	return a.callContext(cmd.Context(), method, path, body)
 }
 
@@ -71,7 +81,7 @@ func (a apiClient) callContext(ctx context.Context, method, path string, body an
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set(protocol.HeaderAuthorization, protocol.BearerPrefix+token)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

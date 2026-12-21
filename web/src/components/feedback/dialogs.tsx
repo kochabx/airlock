@@ -1,5 +1,7 @@
+import { useMutation } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { ApiError, type IAMSignChallenge } from "../../lib/api.ts";
+import { queryClient } from "../../lib/query.ts";
 import { OTPInput, useShake } from "../ui.tsx";
 
 export interface ConfirmState {
@@ -72,6 +74,13 @@ export function ConfirmDialog({
 	);
 }
 
+function useTotpMutation(submit: TOTPState["submit"]) {
+	return useMutation(
+		{ mutationFn: (code: string) => submit(code) },
+		queryClient,
+	);
+}
+
 export function TOTPDialog({
 	state,
 	onDone,
@@ -83,7 +92,7 @@ export function TOTPDialog({
 	useModal(ref);
 	const [code, setCode] = useState("");
 	const [error, setError] = useState("");
-	const [busy, setBusy] = useState(false);
+	const { isPending: busy, mutateAsync } = useTotpMutation(state.submit);
 	const submitting = useRef(false);
 	const [attempt, setAttempt] = useState(0);
 	const [shake, replay] = useShake();
@@ -100,17 +109,15 @@ export function TOTPDialog({
 			return;
 		}
 		submitting.current = true;
-		setBusy(true);
 		setError("");
 		try {
-			finish((await state.submit(value)) ?? true);
+			finish((await mutateAsync(value)) ?? true);
 		} catch (err) {
 			if (
 				err instanceof ApiError &&
 				(err.code === "totp_invalid" || err.code === "totp_replayed")
 			) {
 				submitting.current = false;
-				setBusy(false);
 				setError(err.message);
 				setCode("");
 				setAttempt((n) => n + 1);

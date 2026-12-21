@@ -9,23 +9,24 @@ import (
 
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/storage/accounts"
-	"github.com/kochabx/airlock/internal/storage/seal"
+
+	"github.com/kochabx/airlock/internal/storage/sqlstore"
+
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
-func openTestAppAccounts(t *testing.T, dbPath string) *accounts.Store {
+func openTestAppAccounts(t *testing.T, dbPath string) *sqlstore.AccountStore {
 	t.Helper()
 	db, err := sqldb.OpenSQLite(t.Context(), dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	sealer, err := seal.ParseEncryptionKey("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	sealer, err := sqlstore.ParseEncryptionKey("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := accounts.Open(t.Context(), db, sealer)
+	store, err := sqlstore.OpenAccounts(t.Context(), db, sealer)
 	if err != nil {
 		t.Fatal(err)
 	}

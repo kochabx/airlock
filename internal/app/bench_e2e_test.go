@@ -28,8 +28,8 @@ import (
 	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	ingressmcp "github.com/kochabx/airlock/internal/ingress/mcp"
 	"github.com/kochabx/airlock/internal/policy"
-	"github.com/kochabx/airlock/internal/storage/planstore"
 
+	"github.com/kochabx/airlock/internal/storage/memstore"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -201,12 +201,12 @@ func startBenchGateway(t *testing.T, layer int, upstream string) string {
 		control := connector.NewControl(30, 0, 256, 1<<30)
 		middleware = []broker.Middleware{
 			audit.Middleware(sink, "block", logger),
-			approval.Load(planstore.NewMemory(), nil),
+			approval.Load(memstore.NewPlanStore(), nil),
 			exports.Middleware(view),
 			canonicalizer.Middleware(canonicalizer.Canonicalizer{}),
 			policy.Middleware(engine, nil),
 			quota,
-			approval.Gate(planstore.NewMemory(), audit.Intent(sink), nil, "", nil, nil),
+			approval.Gate(memstore.NewPlanStore(), audit.Intent(sink), nil, "", nil, nil),
 			egress.Middleware(egress.Processor{}),
 			connector.ResilienceMiddleware(func(context.Context, string) *connector.Control { return control }),
 		}

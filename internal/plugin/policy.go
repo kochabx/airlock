@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
@@ -34,7 +35,7 @@ func CompilePolicies(ctx context.Context, plugins []Loaded) ([]Guard, error) {
 		capabilities := ast.CapabilitiesForThisVersion()
 		capabilities.Builtins = slices.DeleteFunc(capabilities.Builtins, func(b *ast.Builtin) bool {
 			return b.Name == "http.send" || b.Name == "net.lookup_ip_addr" || b.Name == "opa.runtime" ||
-				b.Name == "rego.parse_module"
+				b.Name == "rego.parse_module" || b.Name == "net.cidr_expand"
 		})
 		query, err := rego.New(
 			rego.Query(path+".allow"),
@@ -54,8 +55,13 @@ func (g Guard) Check(ctx context.Context, tool string, input map[string]any) err
 	if !strings.HasPrefix(tool, g.prefix) {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 	result, err := g.query.Eval(ctx, rego.EvalInput(input))
-	if err != nil || !result.Allowed() {
+	if err != nil {
+		return fmt.Errorf("plugin policy evaluation failed: %w", err)
+	}
+	if !result.Allowed() {
 		return errors.New("plugin policy rejected request")
 	}
 	return nil

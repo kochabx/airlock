@@ -3,9 +3,11 @@ package app
 import (
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/plans"
-	"github.com/kochabx/airlock/internal/storage/planstore"
+	"github.com/kochabx/airlock/internal/storage/sqlstore"
+
+	"github.com/kochabx/airlock/internal/storage/memstore"
 	"github.com/kochabx/airlock/internal/storage/redisstore"
-	"github.com/kochabx/airlock/internal/storage/session"
+
 	"path/filepath"
 	"testing"
 	"time"
@@ -16,7 +18,7 @@ import (
 	"github.com/kochabx/airlock/internal/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/egress"
-	"github.com/kochabx/airlock/internal/storage/accounts"
+
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
@@ -34,7 +36,7 @@ func TestLocalStorageSurvivesRestart(t *testing.T) {
 	if _, ok := b.Limiter.(*connector.LocalLimiter); !ok {
 		t.Fatalf("local limiter = %T", b.Limiter)
 	}
-	if _, ok := b.Sessions.(*session.Memory); !ok {
+	if _, ok := b.Sessions.(*memstore.Sessions); !ok {
 		t.Fatalf("local sessions = %T", b.Sessions)
 	}
 	if _, ok := b.Salts(0).(*egress.MemorySalts); !ok {
@@ -44,7 +46,7 @@ func TestLocalStorageSurvivesRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := b.Accounts.Create(t.Context(), "alice", accounts.Profile{SystemRoles: []string{"admin"}}); err != nil {
+	if _, _, err := b.Accounts.Create(t.Context(), "alice", sqlstore.Profile{SystemRoles: []string{"admin"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := b.Audit.Write(t.Context(), audit.Event{TraceID: "t1", Tool: "k8s.scale", Result: "success"}); err != nil {
@@ -81,7 +83,7 @@ func TestMemoryStorageHasNoAccounts(t *testing.T) {
 	if b.Accounts != nil || b.Reviews == nil {
 		t.Fatalf("memory backend: accounts %v reviews %v", b.Accounts, b.Reviews)
 	}
-	if _, ok := b.Plans.(*planstore.Memory); !ok {
+	if _, ok := b.Plans.(*memstore.PlanStore); !ok {
 		t.Fatalf("memory plans = %T", b.Plans)
 	}
 }
@@ -109,7 +111,7 @@ func TestSharedStorageUsesRedis(t *testing.T) {
 		"drift":    isType[redisstore.Drift](b.Drift),
 		"replay":   isType[redisstore.Replay](b.Replay),
 		"loop":     isType[redisstore.LoopTraces](b.LoopTraces),
-		"sessions": isType[session.Redis](b.Sessions),
+		"sessions": isType[redisstore.Sessions](b.Sessions),
 		"salts":    isType[redisstore.Salts](b.Salts(0)),
 	} {
 		if !ok {

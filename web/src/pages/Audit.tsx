@@ -198,7 +198,7 @@ export function Audit() {
 					.filter((e) => e.trace_id)
 					.map((e) => ({
 						value: e.trace_id ?? "",
-						hint: [e.subject, e.tool].filter(Boolean).join(" · "),
+						hint: [e.principal, e.tool].filter(Boolean).join(" · "),
 					})),
 			),
 			tool: dedup([
@@ -210,8 +210,8 @@ export function Audit() {
 			]),
 			subject: dedup(
 				events
-					.filter((e) => Boolean(e.subject))
-					.map((e) => ({ value: String(e.subject ?? "") })),
+					.filter((e) => Boolean(e.principal))
+					.map((e) => ({ value: String(e.principal ?? "") })),
 			),
 			outcome: dedup([
 				...events

@@ -25,13 +25,15 @@ type attemptInput struct {
 	reqRedactions       int
 	start               time.Time
 	stream              bool
+	actualTokens        *int
+	estimatedInput      int
 }
 
 func (p *Proxy) handleCompletion(w http.ResponseWriter, r *http.Request, principal broker.Principal, traceID string) {
 	r = r.WithContext(protocol.WithDLPFindings(r.Context()))
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes+1))
 	if err != nil || len(body) > maxRequestBytes {
-		writeErr(w, http.StatusBadRequest, "invalid_request", "request body invalid or too large")
+		writeErr(w, http.StatusBadRequest, protocol.CodeInvalidRequest, "request body invalid or too large")
 		return
 	}
 	var payload map[string]any
@@ -45,6 +47,7 @@ func (p *Proxy) handleCompletion(w http.ResponseWriter, r *http.Request, princip
 		return
 	}
 
+	//nolint:contextcheck // The callback captures the request context for audit.
 	deny := func(status int, code, outcome, reason, message string) {
 		p.recordAudit(r.Context(), llmAuditEntry{
 			principal: principal, model: modelAlias, traceID: traceID,
@@ -55,18 +58,22 @@ func (p *Proxy) handleCompletion(w http.ResponseWriter, r *http.Request, princip
 
 	candidates, _, ok := p.router.Candidates(modelAlias, principal)
 	if !ok || len(candidates) == 0 {
-		deny(http.StatusForbidden, "forbidden", broker.OutcomeRejected, "model_not_allowed",
+		deny(http.StatusForbidden, protocol.CodeForbidden, broker.OutcomeRejected, "model_not_allowed",
 			"model not found or not visible to principal")
 		return
 	}
 
-	if err := p.Quotas.CheckRPM(r.Context(), principal); err != nil {
-		deny(http.StatusTooManyRequests, "rate_limit_exceeded", broker.OutcomeRateLimited, err.Error(), err.Error())
+	estInput := max(len(body)/4, 1)
+	settleTokens, err := p.Quotas.ReserveTokens(r.Context(), principal, estInput)
+	if err != nil {
+		deny(http.StatusTooManyRequests, "token_quota_exceeded", broker.OutcomeRateLimited, err.Error(), err.Error())
 		return
 	}
-	estInput := max(len(body)/4, 1)
-	if err := p.Quotas.CheckTokens(r.Context(), principal, estInput); err != nil {
-		deny(http.StatusTooManyRequests, "token_quota_exceeded", broker.OutcomeRateLimited, err.Error(), err.Error())
+	actualTokens := 0
+	defer func() { settleTokens(actualTokens) }()
+
+	if err := p.Quotas.CheckRPM(r.Context(), principal); err != nil {
+		deny(http.StatusTooManyRequests, "rate_limit_exceeded", broker.OutcomeRateLimited, err.Error(), err.Error())
 		return
 	}
 
@@ -103,22 +110,28 @@ func (p *Proxy) handleCompletion(w http.ResponseWriter, r *http.Request, princip
 	start := time.Now()
 	lastReason, lastProvider := "no_healthy_provider", ""
 	lastStatus, lastDecision := http.StatusBadGateway, compliant[0].decision.Kind
-	for _, att := range compliant {
+	for i, att := range compliant {
+		attemptPayload := payload
+		if i+1 < len(compliant) {
+			attemptPayload = protocol.CloneJSON(payload).(map[string]any)
+		}
 		if p.attempt(w, r, att, attemptInput{
-			modelAlias: modelAlias, traceID: traceID, principal: principal, payload: payload,
-			start: start, stream: streamRequested,
+			modelAlias: modelAlias, traceID: traceID, principal: principal, payload: attemptPayload,
+			start: start, stream: streamRequested, actualTokens: &actualTokens, estimatedInput: estInput,
 		}, &lastReason, &lastStatus) {
 			return
 		}
 		lastProvider, lastDecision = att.provider.name, att.decision.Kind
-		recordFailoverMetric(r.Context(), modelAlias, att.provider.name)
+		if i+1 < len(compliant) {
+			recordFailoverMetric(r.Context(), modelAlias, att.provider.name)
+		}
 	}
 	p.recordAudit(r.Context(), llmAuditEntry{
 		principal: principal, model: modelAlias, provider: lastProvider, traceID: traceID,
 		decision: lastDecision, outcome: broker.OutcomeDownstreamError,
 		reason: lastReason, ms: time.Since(start).Milliseconds(),
 	})
-	if lastReason == "circuit_open" {
+	if lastReason == broker.OutcomeCircuitOpen {
 		writeErr(w, http.StatusServiceUnavailable, broker.OutcomeCircuitOpen, "all LLM providers unavailable")
 		return
 	}
@@ -132,13 +145,13 @@ func (p *Proxy) attempt(
 	if prov := att.provider; prov.breaker != nil {
 		ticket, err := prov.breaker.Allow()
 		if err != nil {
-			*lastReason = "circuit_open"
+			*lastReason = broker.OutcomeCircuitOpen
 			return false
 		}
 		defer func() { prov.breaker.Done(ticket, health) }()
 	}
 
-	payload := deepClone(in.payload).(map[string]any)
+	payload := in.payload
 	in.scrubOpts = p.scrubOptionsFor(att.decision, in.principal)
 	if p.Scrub != nil {
 		var blocked bool
@@ -183,13 +196,14 @@ func (p *Proxy) attempt(
 		*lastReason = "secret_lease_failed"
 		return false
 	}
+	//nolint:contextcheck // Credential cleanup must survive request cancellation.
 	defer func() { _ = release(context.WithoutCancel(r.Context())) }()
 
 	if in.stream {
 		if err := protocol.RecordForensics(p.Forensics, att.decision, in.traceID, map[string]any{
 			"model": in.modelAlias, "provider": att.provider.name, "request": payload, "response": "stream",
 		}); err != nil {
-			*lastReason, *lastStatus = "forensics_unavailable", http.StatusServiceUnavailable
+			*lastReason, *lastStatus = broker.ReasonForensicsUnavailable, http.StatusServiceUnavailable
 			return false
 		}
 	}
@@ -219,7 +233,7 @@ func (p *Proxy) attempt(
 		p.forwardClientError(w, r, resp, att, in)
 		return true
 	}
-	if in.stream && strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+	if in.stream && strings.Contains(resp.Header.Get(protocol.HeaderContentType), protocol.MediaTypeEventStream) {
 		p.handleStreamResponse(w, r, resp, att, in)
 		return true
 	}
@@ -293,7 +307,7 @@ func (p *Proxy) handleStreamResponse(w http.ResponseWriter, r *http.Request, res
 		}
 	}
 	sum := forwardSSEStream(r.Context(), w, resp.Body, p.Scrub, in.scrubOpts, scrubDoc)
-	p.Quotas.RecordTokens(context.WithoutCancel(r.Context()), in.principal, sum.usage.TotalTokens)
+	*in.actualTokens = max(in.estimatedInput, sum.usage.TotalTokens)
 	outcome := broker.OutcomeSuccess
 	reason := ""
 	switch {
@@ -323,6 +337,7 @@ func (p *Proxy) handleJSONResponse(
 		principal: in.principal, model: in.modelAlias, provider: att.provider.name, traceID: in.traceID,
 		decision: att.decision.Kind, redactions: in.reqRedactions,
 	}
+	//nolint:contextcheck // The callback captures the request context for audit.
 	fail := func(status int, code, reason, message string) {
 		entry.outcome, entry.reason = broker.OutcomeDownstreamError, reason
 		entry.ms = time.Since(in.start).Milliseconds()
@@ -340,7 +355,7 @@ func (p *Proxy) handleJSONResponse(
 		return
 	}
 	extractUsageFromFrame(respDoc, &entry.usage)
-	p.Quotas.RecordTokens(r.Context(), in.principal, entry.usage.TotalTokens)
+	*in.actualTokens = max(in.estimatedInput, entry.usage.TotalTokens)
 
 	if p.Scrub != nil {
 		red, signals, blocked, err := p.scrubResponsePayload(r.Context(), in.scrubOpts, respDoc)
@@ -372,7 +387,7 @@ func (p *Proxy) handleJSONResponse(
 	)
 	p.countMetrics(r.Context(), entry)
 	if errors.Is(err, protocol.ErrForensicsUnavailable) {
-		fail(http.StatusServiceUnavailable, "forensics_unavailable", "forensics_unavailable", "forensic record unavailable")
+		fail(http.StatusServiceUnavailable, broker.ReasonForensicsUnavailable, broker.ReasonForensicsUnavailable, "forensic record unavailable")
 		return
 	}
 	if err != nil {

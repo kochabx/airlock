@@ -53,13 +53,16 @@ func reviewer(p broker.Principal) plans.Reviewer {
 }
 
 func (d Desk) List(ctx context.Context, q broker.PlanQuery) ([]broker.PlanView, error) {
-	list, err := d.Store.List(ctx, plans.Filter{State: plans.State(q.State), Owner: q.Owner, Tool: q.Tool, Limit: q.Limit})
+	actor := reviewer(q.Reviewer)
+	list, err := d.Store.List(ctx, plans.Filter{
+		Reviewer: &actor, State: plans.State(q.State), Owner: q.Owner, Tool: q.Tool, Limit: q.Limit,
+	})
 	if err != nil {
 		return nil, err
 	}
 	out := make([]broker.PlanView, 0, len(list))
 	for _, p := range list {
-		if p.VisibleTo(reviewer(q.Reviewer)) {
+		if p.VisibleTo(actor) {
 			out = append(out, p.View())
 		}
 	}
@@ -78,6 +81,10 @@ func (d Desk) View(ctx context.Context, id string, actor broker.Principal) (brok
 }
 
 func (d Desk) Approve(ctx context.Context, id string, p broker.Principal, totp string) error {
+	return d.approve(ctx, id, p, totp, nil)
+}
+
+func (d Desk) approve(ctx context.Context, id string, p broker.Principal, totp string, beforeVerify func() error) error {
 	plan, err := d.Store.Get(ctx, id)
 	if err != nil {
 		return reviewError(err)
@@ -89,6 +96,11 @@ func (d Desk) Approve(ctx context.Context, id string, p broker.Principal, totp s
 	// code is consumed, so a doomed request never burns a code.
 	if err := plan.Reviewable(reviewer(p)); err != nil {
 		return reviewError(err)
+	}
+	if beforeVerify != nil {
+		if err := beforeVerify(); err != nil {
+			return err
+		}
 	}
 	if err := d.TOTP.Verify(ctx, p.Subject, totp); err != nil {
 		return err
@@ -109,13 +121,14 @@ func (d Desk) BreakGlass(ctx context.Context, id string, p broker.Principal, rea
 	if err != nil {
 		return reviewError(err)
 	}
-	if err := plan.BreakGlassable(reviewer(p), reason); err != nil {
+	actor := reviewer(p)
+	if err := plan.BreakGlassable(actor, reason); err != nil {
 		return reviewError(err)
 	}
 	if err := d.TOTP.Verify(ctx, p.Subject, totp); err != nil {
 		return err
 	}
-	plan, err = d.Store.BreakGlass(ctx, id, reviewer(p), reason)
+	plan, err = d.Store.BreakGlass(ctx, id, actor, reason)
 	if err == nil {
 		d.approved(ctx, plan)
 	}

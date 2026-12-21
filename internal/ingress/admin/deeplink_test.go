@@ -14,8 +14,8 @@ import (
 	"github.com/kochabx/airlock/internal/audit"
 	"github.com/kochabx/airlock/internal/broker/plans"
 	"github.com/kochabx/airlock/internal/ingress/console"
-	"github.com/kochabx/airlock/internal/storage/planstore"
 
+	"github.com/kochabx/airlock/internal/storage/memstore"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kochabx/airlock/internal/broker"
@@ -34,7 +34,7 @@ func TestWebhookToWebApproval(t *testing.T) {
 	}))
 	defer hook.Close()
 	store := approval.Notifying{
-		Store:     planstore.NewMemory(),
+		Store:     memstore.NewPlanStore(),
 		Notifiers: []approval.Notifier{approval.Webhook{Kind: "webhook", URL: hook.URL, Client: hook.Client(), Events: []string{approval.EventApprovalRequested, approval.EventApproved}}},
 		ReviewURL: "https://gw.example:9443/ui/",
 	}

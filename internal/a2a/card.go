@@ -170,33 +170,23 @@ func (g *Gateway) Start(ctx context.Context) {
 				marks, err := g.Drift.Marks(bg, driftUpstreamPrefix+name)
 				if err != nil {
 					g.logger().Warn("a2a drift marks unavailable at start", "agent", name, "error", err)
-					continue
 				}
-				if len(marks) > 0 {
+				if err != nil || len(marks) > 0 {
 					agent.mu.Lock()
 					agent.driftPaused = true
 					agent.mu.Unlock()
 				}
 			}
 			g.wg.Go(func() {
-				_ = g.Drift.Watch(bg, func(mark broker.DriftMark) {
-					name, ok := strings.CutPrefix(mark.Upstream, driftUpstreamPrefix)
-					if !ok {
-						return
+				for bg.Err() == nil {
+					if err := g.Drift.Watch(bg, g.applyDriftMark); err != nil && bg.Err() == nil {
+						g.logger().Warn("a2a drift watch interrupted", "error", err)
 					}
-					agent, exists := g.agents[name]
-					if !exists {
-						return
+					select {
+					case <-bg.Done():
+					case <-time.After(time.Second):
 					}
-					agent.mu.Lock()
-					if mark.Tool == "" {
-						// Clear broadcast: resume agent.
-						agent.driftPaused = false
-					} else {
-						agent.driftPaused = true
-					}
-					agent.mu.Unlock()
-				})
+				}
 			})
 		}
 		if g.cfg.CardPollSeconds > 0 {
@@ -215,6 +205,20 @@ func (g *Gateway) Start(ctx context.Context) {
 			})
 		}
 	})
+}
+
+func (g *Gateway) applyDriftMark(mark broker.DriftMark) {
+	name, ok := strings.CutPrefix(mark.Upstream, driftUpstreamPrefix)
+	if !ok {
+		return
+	}
+	agent := g.agents[name]
+	if agent == nil {
+		return
+	}
+	agent.mu.Lock()
+	agent.driftPaused = mark.Tool != ""
+	agent.mu.Unlock()
 }
 
 // Close stops background card polling and drift watching.

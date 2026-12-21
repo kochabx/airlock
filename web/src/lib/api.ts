@@ -1,3 +1,4 @@
+import type { components } from "./openapi.gen.ts";
 import { queryClient, queryKeys } from "./query.ts";
 
 // Shared API endpoints used across prefetch, cache invalidation and pages.
@@ -132,12 +133,10 @@ export function describeError(
 	return data?.message || code || fallback;
 }
 
-export interface IAMSignChallenge {
-	changeId: string;
-	command: string;
-	summary: string;
-	expiresAt: string;
-}
+export type IAMSignChallenge = Omit<
+	components["schemas"]["IAMSignChallenge"],
+	"error" | "message" | "accounts"
+>;
 
 export class ApiError extends Error {
 	readonly status: number;
@@ -223,19 +222,17 @@ function invalidateWrite(path: string) {
 	] as const;
 	for (const [prefix, queryKey] of affected) {
 		if (changed === prefix || changed.startsWith(prefix + "/")) {
-			void queryClient.invalidateQueries({ queryKey, refetchType: "none" });
+			void queryClient.invalidateQueries({ queryKey });
 		}
 	}
 	if (!changed.startsWith(authPrefix)) {
 		void queryClient.invalidateQueries({
 			queryKey: queryKeys.audit,
-			refetchType: "none",
 		});
 	}
 	if (changed.startsWith("/admin/")) {
 		void queryClient.invalidateQueries({
 			queryKey: queryKeys.status,
-			refetchType: "none",
 		});
 	}
 }
@@ -243,6 +240,7 @@ function invalidateWrite(path: string) {
 export type Method = "GET" | "POST" | "PUT" | "DELETE";
 
 export interface RequestOptions {
+	contentType?: string;
 	signal?: AbortSignal;
 	totp?: string;
 	iamSignature?: string;
@@ -274,8 +272,11 @@ export async function api<T = unknown>(
 		signal: opts.signal,
 	};
 	if (body !== undefined) {
-		headers["Content-Type"] = "application/json";
-		init.body = JSON.stringify(body);
+		headers["Content-Type"] = opts.contentType ?? "application/json";
+		init.body =
+			opts.contentType && typeof body === "string"
+				? body
+				: JSON.stringify(body);
 	}
 	if (opts.signal?.aborted) throw abortError();
 	const res = await fetch(path, init);

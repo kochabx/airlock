@@ -5,7 +5,7 @@
 ## 配置文件
 
 - 入口是 `airlock.yaml`（`-c` / `--config` 或环境变量 `AIRLOCK_CONFIG`；两者均未设置且存在 `/etc/airlock/airlock.yaml` 时默认使用该路径），通过 `upstreamsFile`、`exportsFile`、`assetsFile` 引用同目录的其他文件。
-- 所有文件经 Viper 加载，键名一律小驼峰；未知键和多文档 YAML 都会在加载时报错。
+- 配置由 YAML v3 和 JSON v2 严格解码，键名采用小驼峰；未知键和多文档 YAML 都会在加载时报错。
 - `stdio: {principal, agent}` 只在 stdio 模式（未配置 `listen`）下必填，是本地唯一调用方的固定身份（可用 `AIRLOCK_PRINCIPAL`、`AIRLOCK_AGENT` 覆盖）；HTTP 模式下每个调用方以自己的凭据认证。没有顶层 `namespaces`：命名空间只是 Kubernetes 一类下游的概念，按工具（`scope: namespace`）和按主体（账户资料中的命名空间、`oidc.groups.*.namespaces`）声明；stdio 模式需要固定命名空间时用 `paramLocks`（如 `{namespace: orders}`）。
 - **凭据只接受整值 `"${ENV_NAME}"` 引用**：`oidc.ui.clientSecret`、`secretKey`、`storage.postgres.dsn` / `password`、`approval.lark.appId` / `appSecret`、`approval.notify[].url` / `secret`、`storage.redis.password`、`secrets.vault.token`、`audit.clickhouse.password`、`runtime.token`、`metrics.token`。写明文、`$VAR`、`Bearer ${VAR}` 都会报错。只有这些字段解析 `${...}`，其他字段里的 `$1`、`${foo}` 原样保留。凭据在内存中是 `SecretString`，日志、`%+v`、JSON 和配置快照里一律显示 `[redacted:secret]`。YAML 流式写法（`{token: ...}`）中必须加引号。
 
@@ -16,17 +16,19 @@
 - 读调用合并：同一主体、租户、凭据、参数完全相同的只读调用若同时进行，只向下游发一次请求；规则或工具上设 `cacheSeconds`（仅读工具，最大 300）后，结果在这段时间内复用。合并发生在出口之后，每次调用仍单独脱敏、裁剪和审计；写操作、计划执行和失败结果不缓存。
 - 执行控制：`timeoutSeconds`、`retries`（仅读工具）、`concurrency`、`ratePerSecond`、`upstreams.<name>.maxDownstreamBytes`（默认 16 MiB）、`circuitBreaker`（默认 5 次失败 / 打开 30 秒 / 半开 1 次试探）。连接断开后按退避重连。
 - 容器型上游通过 `container.env` 注入普通环境变量，通过 `container.secretEnv` 引用凭据，并由 Runner 应用网络和资源限制。
-- **OpenAPI 转 MCP（`transport: openapi`）**：`endpoint` 是 API 的基础 URL（规则与 `transport: http` 相同：带凭据或证书时必须是 https），`openapi.specFile` 是本地 OpenAPI 3.0/3.1 文档（YAML 或 JSON，最大 8MB，只支持文档内 `$ref`），`openapi.sha256` 锁定文档内容（不一致时拒绝加载；未设置时 `airlock check` 告警）。只有 `operations` 列出的操作会成为工具，其余一律不暴露；`id` 是 `operationId` 或 `METHOD /path`（后者必须写 `name`），`name` 默认取 `operationId`。每个工具的输入 Schema 由路径、查询、header 参数和 `body`（仅 JSON 请求体）组成，顶层及声明了 `properties` 的对象都是闭合的（`additionalProperties: false`）。只有 `GET`/`HEAD` 可以声明 `readOnly: true`（工具带 `readOnlyHint`）；读调用到达未声明 `readOnly` 的操作时网关直接拒绝（`openapi_not_read_only`），所以即使暴露规则写成 `access: read`，`POST`/`PUT`/`PATCH`/`DELETE` 也只能经写操作的计划与审批执行。这些工具与其他 MCP 工具走同一条管道：工具审核与指纹锁定、`paramLocks`、OPA 策略、审批与 `dryRunArgs`、出口 DLP 与注入检测、审计。下游认证使用 `secretRef` 与可选的 `header`，客户端证书配置在 `tls` 下。出站防护：请求只发往 `endpoint` 所在主机，路径参数逐段转义且拒绝 `.`/`..`，不跟随重定向（3xx 作为工具错误返回），响应超过 `maxDownstreamBytes` 即中止；拨号时按实际连接的地址拒绝链路本地、组播、未指定地址和云元数据地址（`169.254.169.254`、`100.100.100.200`、`fd00:ec2::254`），默认也拒绝环回、私网和 CGNAT 地址，内部 API 需要显式写 `openapi.allowPrivateNetwork: true`；不使用环境代理。HTTP 4xx 作为工具错误返回给调用方，5xx 和连接失败计入熔断。文档在连接器创建时读取一次，修改文档后更新 `sha256` 并重载配置。
+- **OpenAPI 转 MCP（`transport: openapi`）**：`endpoint` 是 API 的基础 URL（规则与 `transport: http` 相同：带凭据或证书时必须是 https），`openapi.specFile` 是本地 OpenAPI 3.0/3.1 文档（YAML 或 JSON，最大 8MB，只支持文档内 `$ref`），`openapi.sha256` 锁定文档内容（不一致时拒绝加载；未设置时 `airlock check` 告警）。只有 `operations` 列出的操作会成为工具，其余一律不暴露；`id` 是 `operationId` 或 `METHOD /path`（后者必须写 `name`），`name` 默认取 `operationId`。每个工具的输入 Schema 由路径、查询、header 参数和 `body`（仅 JSON 请求体）组成，顶层及声明了 `properties` 的对象都是闭合的（`additionalProperties: false`）。只有 `GET`/`HEAD` 可以声明 `readOnly: true`（工具带 `readOnlyHint`）；读调用到达未声明 `readOnly` 的操作时网关直接拒绝（`openapi_not_read_only`），所以即使暴露规则写成 `access: read`，`POST`/`PUT`/`PATCH`/`DELETE` 也只能经写操作的计划与审批执行。这些工具与其他 MCP 工具走同一条管道：工具审核与指纹锁定、`paramLocks`、OPA 策略、审批与 `dryRunArgs`、出口 DLP 与注入检测、审计。下游认证使用 `secretRef` 与可选的 `header`，客户端证书配置在 `tls` 下。出站防护：请求只发往 `endpoint` 所在主机，路径参数逐段转义且拒绝 `.`/`..`，不跟随重定向（3xx 作为工具错误返回），响应超过 `maxDownstreamBytes` 即中止；拨号时按实际连接的地址拒绝链路本地、组播、未指定地址和云元数据地址（`169.254.169.254`、`100.100.100.200`、`fd00:ec2::254`），配置中的内部 API 允许使用环回、私网和 CGNAT 地址；不使用环境代理。HTTP 4xx 作为工具错误返回给调用方，5xx 和连接失败计入熔断。文档在连接器创建时读取一次，修改文档后更新 `sha256` 并重载配置。
   ```yaml
+  secrets:
+    env:
+      billing: BILLING_TOKEN
   upstreams:
     billing:
       transport: openapi
       endpoint: https://billing.internal.example/api/v1
-      secretRef: "env:BILLING_TOKEN"
+      secretRef: "env:billing"
       openapi:
         specFile: specs/billing.yaml
         sha256: <sha256sum specs/billing.yaml>
-        allowPrivateNetwork: true
         operations:
           - {id: listInvoices, readOnly: true}
           - {id: "POST /invoices/{id}/void", name: void_invoice}

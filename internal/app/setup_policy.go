@@ -65,7 +65,7 @@ func (gw *Gateway) registerGauges() error {
 	if err != nil {
 		return err
 	}
-	gw.stops = append(gw.stops, func() { _ = registration.Unregister() })
+	gw.addStop(func() { _ = registration.Unregister() })
 	return nil
 }
 
@@ -77,27 +77,27 @@ func (gw *Gateway) setupPolicy(ctx context.Context, plugins []plugin.Loaded, cli
 	}
 	gw.Policy = policy.NewEngine(nil)
 	gw.Policy.Logger = gw.logger
-	gw.stops = append(gw.stops, gw.Policy.Close)
+	gw.addStop(gw.Policy.Close)
 	for _, guard := range guards {
 		gw.Policy.Vetoes = append(gw.Policy.Vetoes, guard)
 	}
-	gw.Policy.Snapshot = func(ctx context.Context) (*policy.Compiled, *policy.Compiled) {
+	gw.Policy.SetSnapshot(func(ctx context.Context) (*policy.Compiled, *policy.Compiled) {
 		rt := gw.callRuntime(ctx)
 		return rt.policy, rt.shadow
-	}
-	publicKey, mldsaKey, err := loadPolicyKeys(gw.cfg.Policy)
+	})
+	publicKey, mldsaKey, err := loadPolicyKeys(gw.effectiveConfig().Policy)
 	if err != nil {
 		return err
 	}
 	gw.loader = &policy.Loader{
 		ReadFile:  controlplane.ReadFile,
 		Client:    client,
-		Directory: gw.cfg.Policy.Directory,
-		BundleURL: gw.cfg.Policy.BundleURL, PublicKeyPEM: publicKey, MLDSAPublicKey: mldsaKey,
-		ShadowDir: gw.cfg.Policy.ShadowDir, DecodeData: controlplane.Decode,
+		Directory: gw.effectiveConfig().Policy.Directory,
+		BundleURL: gw.effectiveConfig().Policy.BundleURL, PublicKeyPEM: publicKey, MLDSAPublicKey: mldsaKey,
+		ShadowDir: gw.effectiveConfig().Policy.ShadowDir, DecodeData: controlplane.Decode,
 		ExtraModules: gw.customPolicyModules,
 	}
-	gw.stops = append(gw.stops, gw.loader.Close)
+	gw.addStop(gw.loader.Close)
 	if _, err := gw.loader.Refresh(ctx); err != nil {
 		return err
 	}
@@ -105,7 +105,7 @@ func (gw *Gateway) setupPolicy(ctx context.Context, plugins []plugin.Loaded, cli
 }
 
 func (gw *Gateway) compileRuntimePolicy(ctx context.Context, rt *runtime) error {
-	options := manage.PolicyCompileOptions(*rt.config)
+	options := manage.PolicyCompileOptions(*rt.effectiveCfg)
 	for _, veto := range gw.Policy.Vetoes {
 		if guard, ok := veto.(policy.Guardrail); ok {
 			options = append(options, policy.WithRegisteredGuardrails(guard))
@@ -113,8 +113,8 @@ func (gw *Gateway) compileRuntimePolicy(ctx context.Context, rt *runtime) error 
 	}
 	var err error
 	var bundle string
-	rt.policy, rt.shadow, bundle, err = gw.loader.CompileSnapshot(
-		context.WithValue(ctx, policyModulesKey{}, rt.policyModules), rt.names(), options...)
+	rt.policy, rt.shadow, bundle, err = gw.loader.CompileCandidate(
+		context.WithValue(ctx, policyModulesKey{}, rt.policyModules), rt.bundle, rt.names(), options...)
 	if bundle != "" {
 		rt.revisions["bundle"] = bundle
 	}
