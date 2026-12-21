@@ -61,7 +61,7 @@ _strata_resolve_chart() {
   local clone_dir="$work_dir/strata-repo"
   if [[ ! -f "$clone_dir/charts/Chart.yaml" ]]; then
     rm -rf "$clone_dir"
-    log "拉取 Strata Helm Chart（$STRATA_REPO @ $STRATA_REF）"
+    log "拉取 Strata Helm Chart（$STRATA_REPO @ $STRATA_REF）" >&2
     git clone --depth 1 --branch "$STRATA_REF" "$STRATA_REPO" "$clone_dir" >/dev/null
   fi
   [[ -f "$clone_dir/charts/Chart.yaml" ]] || die "仓库 $STRATA_REPO 中缺少 charts/Chart.yaml"
