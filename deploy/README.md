@@ -9,7 +9,7 @@
 
 [存储与备份](deps/README.md) · [MCP Server 与 Gateway 部署](kubernetes/mcp/README.md) · [OIDC 控制台配置](../examples/README.md#oidc-控制台登录)
 
-Kubernetes 整套安装可直接运行 [一键部署脚本](kubernetes/install.sh)。操作前先核对 [前置条件](kubernetes/README.md#一键安装)。
+整套安装可直接运行 [一键部署脚本](install.sh)（支持 `--driver k8s` 及按需选择 MCP 模块）。操作前先核对 [前置条件](kubernetes/README.md#一键安装)。
 
 ## HTTPS 入口
 
@@ -18,7 +18,7 @@ Kubernetes 整套安装可直接运行 [一键部署脚本](kubernetes/install.s
 ```bash
 read -rp 'IngressClass: ' INGRESS_CLASS
 read -rp 'Ingress Controller 命名空间: ' INGRESS_NAMESPACE
-read -rp '原 Agent 命名空间: ' AGENT_NAMESPACE
+read -rp 'Agent 命名空间: ' AGENT_NAMESPACE
 read -rp 'Agent HTTPS 域名: ' AGENT_HOST
 read -rp 'Web TLS 证书链 PEM 路径: ' AGENT_TLS_CERT
 read -rp 'Web TLS 私钥 PEM 路径: ' AGENT_TLS_KEY

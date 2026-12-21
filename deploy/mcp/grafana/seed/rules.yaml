@@ -1,0 +1,24 @@
+  - name: grafana-datasources
+    upstream: grafana
+    match:
+      - list_datasources
+    access: read
+    scope: upstream
+    timeoutSeconds: 20
+    retries: 1
+    maxBytes: 262144
+    cacheSeconds: 5
+  - name: grafana-promql
+    upstream: grafana
+    match:
+      - query_prometheus
+    access: read
+    scope: upstream
+    canonical:
+      kind: promql
+      arg: expr
+    timeoutSeconds: 20
+    retries: 1
+    maxBytes: 262144
+    cacheSeconds: 5
+    concurrency: 4

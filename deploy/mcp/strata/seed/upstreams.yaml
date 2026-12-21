@@ -1,0 +1,11 @@
+  strata:
+    transport: http
+    endpoint: https://mcp.internal.example/strata/mcp
+    secretRef: "env:STRATA_MCP_TOKEN"
+    timeoutSeconds: 60
+    maxConcurrency: 8
+    maxDownstreamBytes: 2097152
+    circuitBreaker:
+      failureThreshold: 5
+      openSeconds: 30
+      halfOpenMaxCalls: 1

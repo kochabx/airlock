@@ -23,6 +23,8 @@ usage() {
   data     Chart 内置数据库（postgresql.enabled / redis.enabled）时：用 mcp-ca 签发
            <release>-postgresql、<release>-redis 的服务端证书，并在 Airlock 所在命名空间
            创建 Secret <release>-postgresql-tls、<release>-redis-tls（mcp-ca 已在 ca.crt 中）
+  airlock-pki  无 MCP Gateway 场景：仅初始化 CA 与客户端凭据，并在 Airlock 命名空间创建
+               <ns>/airlock-mcp-client 和 <ns>/airlock-trust Secret
   status   显示各证书的主题、SAN 和到期时间
   all      sign + client + apply（没有内部 CA 时一次完成）
 
@@ -207,7 +209,9 @@ apply() {
 data() {
   [[ $AIRLOCK_NAMESPACE != none ]] || die "AIRLOCK_NAMESPACE=none：集群外主机用 SQLite，不需要内置数据库"
   select_contexts
-  [[ -s mcp-ca.key && -s mcp-ca.crt ]] || die "缺少本地 CA：先运行 certs.sh sign（或 all）"
+  if [[ ! -s mcp-ca.key || ! -s mcp-ca.crt ]]; then
+    new_ca mcp-ca airlock-mcp-ca
+  fi
   rebuild_trust
   local ns=$AIRLOCK_NAMESPACE store name fqdn
   local -a ctx=(--context "$airlock_context")
@@ -230,6 +234,24 @@ data() {
       --dry-run=client -o yaml | kubectl "${ctx[@]}" apply -f - >/dev/null
   done
   log "已更新 $airlock_context:$ns/$AIRLOCK_RELEASE-postgresql-tls、$ns/$AIRLOCK_RELEASE-redis-tls"
+}
+
+# airlock-pki provisions only the Airlock-side trust bundle and client secret
+# (used when Airlock runs in HA mode without an MCP Gateway).
+airlock_pki() {
+  [[ $AIRLOCK_NAMESPACE != none ]] || die "AIRLOCK_NAMESPACE=none：无需在 k8s 创建 Airlock Secret"
+  select_contexts
+  new_ca mcp-ca airlock-mcp-ca
+  rebuild_trust
+  client
+  local ns=$AIRLOCK_NAMESPACE
+  local -a ctx=(--context "$airlock_context")
+  kubectl "${ctx[@]}" create namespace "$ns" --dry-run=client -o yaml | kubectl "${ctx[@]}" apply -f - >/dev/null
+  kubectl "${ctx[@]}" -n "$ns" create secret tls airlock-mcp-client --cert=airlock-client.crt --key=airlock-client.key \
+    --dry-run=client -o yaml | kubectl "${ctx[@]}" apply -f - >/dev/null
+  kubectl "${ctx[@]}" -n "$ns" create secret generic airlock-trust --from-file=ca.crt=ca.crt \
+    --dry-run=client -o yaml | kubectl "${ctx[@]}" apply -f - >/dev/null
+  log "已更新 $airlock_context:$ns/airlock-mcp-client、$ns/airlock-trust（无 Gateway 模式）"
 }
 
 # export writes Airlock's side for a host outside Kubernetes. The file names
@@ -267,7 +289,7 @@ main() {
   [[ -n $command ]] || { usage; exit 1; }
   local database_ca
   case $command in
-    -h|--help|help|request|sign|client|apply|export|data|status|all)
+    -h|--help|help|request|sign|client|apply|export|data|airlock-pki|status|all)
       [[ $# == 1 ]] || die "命令不接受其他参数"
       ;;
     database-ca)
@@ -293,6 +315,7 @@ main() {
     apply) apply ;;
     export) export_host ;;
     data) data ;;
+    airlock-pki) airlock_pki ;;
     database-ca) import_database_ca "$database_ca" ;;
     status) status ;;
     all)

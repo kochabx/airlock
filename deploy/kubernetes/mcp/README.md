@@ -25,11 +25,19 @@ export CERT_DIR="${CERT_DIR:-$PWD/.local/mcp/$EXPECTED_CONTEXT/certs}"
 export MCP_GATEWAY_HOST="${MCP_GATEWAY_HOST:-mcp.mcp-gateway.svc.cluster.local}"
 printf '部署目标：%s\n' "$EXPECTED_CONTEXT"
 (
-  source deploy/kubernetes/install.sh
+  DEPLOY_ROOT="$PWD/deploy" REPO_ROOT="$PWD"
+  source deploy/lib/common.sh
+  source deploy/mcp/registry.sh
+  source deploy/kubernetes/gateway.sh
+  mcp_load_all
   require_tools kubectl helm openssl envsubst
   select_context "$EXPECTED_CONTEXT"
   kubectl get nodes
-  install_mcp
+  install_gateway
+  mcp_call kubernetes prompt
+  mcp_call grafana prompt
+  mcp_call kubernetes k8s_install
+  mcp_call grafana k8s_install
 )
 ```
 

@@ -1,0 +1,52 @@
+  - name: k8s.pods_log
+    upstream: k8s
+    tool: pods_log
+    description: >-
+      读取 Pod 容器的 console 日志（stdout/stderr，等同 kubectl logs）。查看某个现存 Pod
+      的最新日志、报错或启动输出时首选此工具；tail 范围为 1-2000（单次最多返回最近 2000 行，勿传更大值）。
+      仅当容器 restartCount > 0 且需要看上一次退出前的日志时才设 previous=true。Read a pod container's console logs (kubectl logs); tail max 2000, set previous=true only when restartCount > 0.
+    access: read
+    scope: namespace
+    aliases:
+      - "Pod 日志"
+      - "console 日志"
+      - "容器日志"
+      - "kubectl logs"
+    keywords:
+      - "logs"
+      - "stdout"
+      - "stderr"
+      - "最新日志"
+      - "报错"
+    timeoutSeconds: 20
+    retries: 1
+    concurrency: 4
+    maxBytes: 262144
+    maxLines: 2000
+    inputSchema:
+      type: object
+      additionalProperties: false
+      properties:
+        namespace:
+          type: string
+          minLength: 1
+          description: 命名空间名称
+        name:
+          type: string
+          minLength: 1
+          description: Pod 名称
+        container:
+          type: string
+          minLength: 1
+          description: 容器名；Pod 有多个容器时填写
+        tail:
+          type: integer
+          minimum: 1
+          maximum: 2000
+          description: 从末尾读取的行数，默认 100
+        previous:
+          type: boolean
+          description: 读取上一次已退出容器的日志
+      required:
+        - namespace
+        - name

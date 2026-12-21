@@ -7,7 +7,11 @@
 以下命令以仓库根目录为例。也可以从其他目录用脚本的绝对路径执行。脚本会按提示读取目标集群、镜像、存储和 Grafana 凭据，安装 MCP Gateway、两个 MCP Server、Airlock 和 Airlock Runner，然后等待两个 Deployment 就绪并运行 `airlock check`。
 
 ```bash
-./deploy/kubernetes/install.sh
+./deploy/install.sh --driver k8s
+# 非交互示例：仅安装 Airlock（不装 MCP）
+./deploy/install.sh install --driver k8s --profile standalone --mcps none
+# 非交互示例：安装 HA + 内置数据库 + kubernetes 与 strata MCP
+./deploy/install.sh install --driver k8s --profile ha --storage builtin --mcps k8s,strata
 ```
 
 默认使用 `ghcr.io/kochabx/airlock`。镜像 tag 留空时，脚本用 curl 和 jq 查询公开包的 `latest`，并把解析出的 digest 固定到本次部署。也可以直接填写已发布的 tag。
@@ -21,12 +25,15 @@
 ## 升级
 
 ```bash
-./deploy/kubernetes/install.sh upgrade               # 全部组件
-./deploy/kubernetes/install.sh upgrade airlock       # Airlock 与已启用的 Runner
-./deploy/kubernetes/install.sh upgrade k8s-mcp       # 仅 Kubernetes MCP
-./deploy/kubernetes/install.sh upgrade grafana-mcp   # 仅 Grafana MCP
-./deploy/kubernetes/install.sh upgrade mcp-gateway   # 仅 MCP Gateway
-./deploy/kubernetes/install.sh upgrade mcp           # Gateway 与两个 MCP Server
+./deploy/install.sh upgrade --driver k8s               # 全部已安装组件
+./deploy/install.sh upgrade --driver k8s airlock       # Airlock 与已启用的 Runner
+./deploy/install.sh upgrade --driver k8s k8s           # 仅 Kubernetes MCP
+./deploy/install.sh upgrade --driver k8s grafana       # 仅 Grafana MCP
+./deploy/install.sh upgrade --driver k8s strata        # 仅 Strata MCP
+./deploy/install.sh upgrade --driver k8s gateway       # 仅 MCP Gateway
+./deploy/install.sh upgrade --driver k8s mcp           # Gateway 与已安装的 MCP Server
+./deploy/install.sh add --driver k8s grafana           # 事后追加启用 MCP
+./deploy/install.sh remove --driver k8s grafana        # 事后移除 MCP
 ```
 
 升级要求目标 Helm release 已安装，并沿用已有 Helm values、运行时 Secret 和证书。Airlock 默认沿用当前镜像仓库，按提示输入新 tag。使用公开仓库时可留空，脚本会解析并固定 `latest` 的 digest。
@@ -36,7 +43,7 @@
 ## 卸载
 
 ```bash
-./deploy/kubernetes/install.sh uninstall
+./deploy/install.sh uninstall --driver k8s
 ```
 
 确认后会卸载 Helm release，并删除 `airlock`、`mcp-system`、`mcp-gateway`、`envoy-gateway-system` 四个命名空间及其中所有资源，包括内置 PostgreSQL 的 PVC、Redis 和运行时 Secret。底层 PV 的回收由存储的回收策略决定，使用 `Retain` 时需在存储端清理。外部 PostgreSQL、Redis 和共享 CRD 保留。
@@ -117,12 +124,20 @@ Chart 自动配置连接地址和生成密码。证书在下一步签发。配�
 保持第一节的 Bash 会话。按提示输入 Grafana Viewer 服务账户令牌。命令安装 Envoy Gateway、签发 mTLS 证书、部署两个 MCP Server，并等待两条路由就绪。前置条件和实际握手测试见 [MCP 部署指南](mcp/README.md)。
 
 ```bash
-# 在子 Shell 中调用部署脚本的 MCP 安装函数，保留当前会话的变量。
+# 在子 Shell 中调用部署模块安装 Gateway 与指定 MCP，保留当前会话的变量。
 (
-  source deploy/kubernetes/install.sh
+  DEPLOY_ROOT="$PWD/deploy" REPO_ROOT="$PWD"
+  source deploy/lib/common.sh
+  source deploy/mcp/registry.sh
+  source deploy/kubernetes/gateway.sh
+  mcp_load_all
   require_tools kubectl helm openssl envsubst
   select_context "$EXPECTED_CONTEXT"
-  install_mcp
+  install_gateway
+  mcp_call kubernetes prompt
+  mcp_call grafana prompt
+  mcp_call kubernetes k8s_install
+  mcp_call grafana k8s_install
 )
 if [[ "$AIRLOCK_DATA" == builtin ]]; then
   deploy/kubernetes/pki/certs.sh data

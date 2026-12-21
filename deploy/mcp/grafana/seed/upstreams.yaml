@@ -1,0 +1,11 @@
+  grafana:
+    transport: http
+    endpoint: https://mcp.internal.example/grafana/mcp
+    secretRef: "env:GRAFANA_MCP_TOKEN"
+    timeoutSeconds: 30
+    maxConcurrency: 8
+    maxDownstreamBytes: 2097152
+    circuitBreaker:
+      failureThreshold: 5
+      openSeconds: 30
+      halfOpenMaxCalls: 1

@@ -1,0 +1,14 @@
+  - name: k8s-read
+    upstream: k8s
+    match:
+      - namespaces_list
+      - pods_list
+      - pods_list_in_namespace
+      - pods_get
+      - events_list
+    access: read
+    scope: namespace
+    timeoutSeconds: 20
+    retries: 1
+    maxBytes: 262144
+    cacheSeconds: 5
