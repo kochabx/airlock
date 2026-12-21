@@ -21,11 +21,21 @@ uninstall_release() {
 }
 
 check_mcp_route() {
-  local route=$1 condition
+  local route=$1 condition status deadline=$((SECONDS + 120))
   for condition in Accepted ResolvedRefs; do
-    kubectl -n mcp-system wait "httproute/$route" \
-      --for="jsonpath={.status.parents[0].conditions[?(@.type==\"$condition\")].status}=True" --timeout=2m
+    while true; do
+      status=$(kubectl -n mcp-system get "httproute/$route" \
+        -o jsonpath="{.status.parents[*].conditions[?(@.type==\"$condition\")].status}" 2>/dev/null || true)
+      if [[ " $status " == *" True "* ]]; then
+        break
+      fi
+      if (( SECONDS >= deadline )); then
+        die "等待 httproute/$route 条件 $condition=True 超时（当前状态：${status:-未就绪}）。"
+      fi
+      sleep 2
+    done
   done
+  ok "HTTPRoute $route 已就绪（Accepted & ResolvedRefs）"
 }
 
 deploy_envoy() (
