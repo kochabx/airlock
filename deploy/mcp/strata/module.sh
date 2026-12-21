@@ -102,11 +102,6 @@ mcp_strata_k8s_install() {
   )
   if [[ ${SINGLE_NODE:-false} == true ]]; then
     flags+=(--set server.replicaCount=1)
-  elif [[ ${STRATA_INCLUDE_CONTROL_PLANE:-false} != true ]]; then
-    flags+=(
-      --set-json 'agent.tolerations=[]'
-      --set-json 'agent.affinity={"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"node-role.kubernetes.io/control-plane","operator":"DoesNotExist"},{"key":"node-role.kubernetes.io/master","operator":"DoesNotExist"}]}]}}}'
-    )
   fi
   if [[ -n ${STRATA_IMAGE_TAG:-} ]]; then
     flags+=(--set-string "image.tag=$STRATA_IMAGE_TAG")
