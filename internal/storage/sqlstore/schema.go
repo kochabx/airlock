@@ -17,10 +17,6 @@ func Migrate(ctx context.Context, db *sqldb.DB) error {
 
 var migrations = []sqldb.Migration{
 	{Version: 1, Statements: v1, Postgres: v1Postgres},
-	{Version: 2, Statements: []string{
-		`ALTER TABLE airlock_assets DROP COLUMN environment`,
-		`DELETE FROM airlock_settings WHERE key = 'environment'`,
-	}},
 }
 
 // v1Postgres gives airlock_audit a primary key, which PostgreSQL logical
@@ -225,7 +221,6 @@ var v1 = []string{
 	)`,
 	`CREATE TABLE airlock_assets (
 		name TEXT PRIMARY KEY,
-		environment TEXT NOT NULL,
 		owner_team TEXT NOT NULL DEFAULT '',
 		criticality TEXT NOT NULL DEFAULT '',
 		labels_json TEXT NOT NULL DEFAULT '{}',
