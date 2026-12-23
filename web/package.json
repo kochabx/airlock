@@ -13,8 +13,8 @@
     "lint": "biome check --error-on-warnings src vite.config.ts vitest.config.ts",
     "lint:fix": "biome check --write src vite.config.ts vitest.config.ts",
     "test": "vitest run",
-    "gen:types": "node scripts/gen-openapi-types.mjs src/lib/openapi.gen.ts",
-    "check:types": "node scripts/gen-openapi-types.mjs src/lib/openapi.gen.ts --check"
+    "gen:types": "node scripts/gen-openapi-types.mjs src/shared/api/openapi.gen.ts",
+    "check:types": "node scripts/gen-openapi-types.mjs src/shared/api/openapi.gen.ts --check"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.7",

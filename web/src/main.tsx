@@ -2,13 +2,12 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { HashRouter } from "react-router";
-import { App } from "./App.tsx";
-import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
-import { FeedbackProvider } from "./components/feedback.tsx";
-import { queryClient } from "./lib/query.ts";
-import { SessionProvider } from "./lib/session.tsx";
-import "./app.css";
-import "./styles/spatial.css";
+import { App } from "@/app/App.tsx";
+import { SessionProvider } from "@/shared/lib/session.tsx";
+import { queryClient } from "@/shared/query/client.ts";
+import { ErrorBoundary } from "@/shared/ui/ErrorBoundary.tsx";
+import { FeedbackProvider } from "@/shared/ui/feedback.tsx";
+import "@/shared/styles/index.css";
 
 // airlock management console. Every request goes to this gateway's own
 // authenticated API with the session cookie; nothing is stored in the

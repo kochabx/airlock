@@ -9,7 +9,7 @@ const specPath = resolve(root, "api/openapi.yaml");
 const [outputArg] = process.argv.slice(2).filter((arg) => arg !== "--check");
 const outPath = outputArg
 	? resolve(process.cwd(), outputArg)
-	: resolve(here, "../src/lib/openapi.gen.ts");
+	: resolve(here, "../src/shared/api/openapi.gen.ts");
 
 const doc = loadYaml(readFileSync(specPath, "utf8"));
 const schemas = doc?.components?.schemas ?? {};

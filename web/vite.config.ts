@@ -20,6 +20,11 @@ const keepPlaceholder = (): Plugin => ({
 export default defineConfig({
 	base: "/ui/",
 	plugins: [react(), keepPlaceholder()],
+	resolve: {
+		alias: {
+			"@": new URL("./src", import.meta.url).pathname,
+		},
+	},
 	build: {
 		outDir: "../internal/ingress/ui/dist",
 		emptyOutDir: true,
@@ -28,6 +33,23 @@ export default defineConfig({
 		cssCodeSplit: false,
 		sourcemap: false,
 		target: "es2023",
+		rolldownOptions: {
+			output: {
+				manualChunks(id) {
+					if (
+						id.includes("/node_modules/react/") ||
+						id.includes("/node_modules/react-dom/") ||
+						id.includes("/node_modules/react-router/")
+					) {
+						return "vendor-react";
+					}
+					if (id.includes("/node_modules/@tanstack/react-query/")) {
+						return "vendor-query";
+					}
+					return undefined;
+				},
+			},
+		},
 	},
 	server: {
 		// `npm run dev` proxies the API to a local `airlock serve --ui`.

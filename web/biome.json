@@ -1,6 +1,6 @@
 {
 	"$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
-	"files": { "includes": ["src/**", "*.ts", "!src/lib/openapi.gen.ts"] },
+	"files": { "includes": ["src/**", "*.ts", "!src/shared/api/openapi.gen.ts"] },
 	"formatter": { "enabled": true },
 	"assist": { "enabled": true },
 	"linter": {
