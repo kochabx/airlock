@@ -14,7 +14,6 @@ export function GatewayCard() {
 		queryKey: queryKeys.status,
 		queryFn: ({ signal }) => get<GatewayStatus>(API.status, { signal }),
 	});
-	const sync = status?.sync;
 	const ups = status?.upstreams ?? [];
 	const ok = ups.filter((u) => u.healthy && !u.driftPaused).length;
 	const [cls, text] = !status
@@ -31,57 +30,24 @@ export function GatewayCard() {
 			(status.policyVersion || "—") +
 			(status.loaded ? "\n加载于 " + fmtTime(status.loaded) : "")
 		: "";
+	const dotCls =
+		cls === "down" ? " is-down" : cls === "degraded" ? " is-degraded" : "";
 	return (
 		<button
-			className="gw-card"
+			className="cluster-pill"
 			type="button"
 			aria-label="查看运行观测"
 			onClick={() => go("status")}
 		>
-			<span className="gw-top">
-				<span>网关状态</span>
-				<span className={"live " + cls}>
-					<i />
-					<span>{text}</span>
+			<span className="cluster-left">
+				<span className={"pulse-dot" + dotCls} aria-hidden="true" />
+				<span>{text}</span>
+			</span>
+			<Tooltip content={versions || "查看运行观测"}>
+				<span className="tabular mono">
+					{status ? status.configVersion || `${ok}/${ups.length}` : "—"}
 				</span>
-			</span>
-			<span className="gw-bars" aria-hidden="true">
-				{ups.map((u) => (
-					<Tooltip
-						key={u.name}
-						className="gw-bar-anchor"
-						content={
-							u.name +
-							(u.healthy
-								? u.driftPaused
-									? " · 漂移暂停"
-									: " · 正常"
-								: " · 异常")
-						}
-					>
-						<i className={!u.healthy ? "bad" : u.driftPaused ? "paused" : ""} />
-					</Tooltip>
-				))}
-			</span>
-			<span className="gw-meta">
-				<Tooltip content={versions || "查看运行观测"}>
-					<span>
-						{status ? (
-							<>
-								<b>
-									{ok}/{ups.length}
-								</b>{" "}
-								上游正常
-							</>
-						) : (
-							"状态不可用"
-						)}
-					</span>
-				</Tooltip>
-			</span>
-			{(sync?.state === "failed" || sync?.lastError) && (
-				<span className="live down">配置同步失败</span>
-			)}
+			</Tooltip>
 		</button>
 	);
 }

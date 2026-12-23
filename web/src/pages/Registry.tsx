@@ -8,8 +8,6 @@ import {
 import {
 	Badge,
 	EmptyRow,
-	Icon,
-	icons,
 	Modal,
 	PageHead,
 	RefreshButton,
@@ -42,11 +40,6 @@ import type { RegistryTool, RegistryView, Snapshot } from "../lib/types.ts";
 import { transportLabel, transportOptions } from "../lib/upstreams.ts";
 import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
 
-const ConfigImportExportModal = lazy(() =>
-	import("./registry/ConfigImportExportModal.tsx").then((module) => ({
-		default: module.ConfigImportExportModal,
-	})),
-);
 const ResourcesPromptsTab = lazy(() =>
 	import("./registry/ResourcesPromptsTab.tsx").then((module) => ({
 		default: module.ResourcesPromptsTab,
@@ -124,7 +117,6 @@ export function Registry({
 	const isAdmin = hasRole("admin");
 	const canViewLocks = hasRole("admin", "auditor");
 	const [subTab, setSubTab] = useState<"catalog" | "resources">("catalog");
-	const [importModalOpen, setImportModalOpen] = useState(false);
 	const [selected, setSelected] = useState<RegistryTool | null>(null);
 	const [checked, setChecked] = useState<Set<string>>(() => new Set());
 	const [batchScope, setBatchScope] = useState("");
@@ -276,16 +268,6 @@ export function Registry({
 			{!embedded && (
 				<PageHead title="工具目录">
 					{toggle}
-					{isAdmin && (
-						<button
-							type="button"
-							className="secondary btn-icon-label"
-							onClick={() => setImportModalOpen(true)}
-						>
-							<Icon d={icons.importExport} />
-							导入 / 导出 YAML
-						</button>
-					)}
 					<RefreshButton busy={loading} onClick={() => void load()} />
 				</PageHead>
 			)}
@@ -300,16 +282,6 @@ export function Registry({
 						]}
 						onChange={setSubTab}
 					/>
-					{embedded && (
-						<button
-							type="button"
-							className="secondary btn-icon-label"
-							onClick={() => setImportModalOpen(true)}
-						>
-							<Icon d={icons.importExport} />
-							导入 / 导出 YAML
-						</button>
-					)}
 				</div>
 			)}
 			{isAdmin && subTab === "resources" ? (
@@ -572,13 +544,6 @@ export function Registry({
 						</>
 					)}
 				</Modal>
-			)}
-
-			{isAdmin && importModalOpen && (
-				<ConfigImportExportModal
-					open={importModalOpen}
-					onClose={() => setImportModalOpen(false)}
-				/>
 			)}
 		</>
 	);

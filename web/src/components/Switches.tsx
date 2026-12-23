@@ -83,11 +83,6 @@ export function ApprovalsSwitch({
 			<div className="page-head">
 				<div>
 					<h1>{tab === "approvals" ? "审批中心" : "提权审批"}</h1>
-					<p>
-						{tab === "approvals"
-							? "核对写操作计划的 Dry Run 和影响范围，同意后才会执行。"
-							: "审批团队成员申请的临时提权窗口，批准后在窗口期内免逐条审批。"}
-					</p>
 				</div>
 				<div className="head-actions">{toggle}</div>
 			</div>

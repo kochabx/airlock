@@ -9,27 +9,21 @@ import {
 } from "react";
 import { Navigate, Route, Routes, useNavigate } from "react-router";
 import { SignIn } from "./components/Auth.tsx";
+import { CommandPalette } from "./components/CommandPalette.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
-import { GatewayCard } from "./components/GatewayCard.tsx";
-import { Logo, Wordmark } from "./components/Logo.tsx";
 import { ApprovalsSwitch, ToolsSwitch } from "./components/Switches.tsx";
 import { UserMenu } from "./components/UserMenu.tsx";
-import { Icon, icons, Tooltip } from "./components/ui.tsx";
+import { Icon, icons } from "./components/ui.tsx";
 import { API, prefetch } from "./lib/api.ts";
 import {
 	pendingPlanKey,
 	planFromSearch,
 	searchWithoutPlan,
 } from "./lib/deeplink.ts";
+import { PreferencesProvider, usePreferences } from "./lib/preferences.tsx";
 import { queryKeys } from "./lib/query.ts";
 import { useMe, useSession } from "./lib/session.tsx";
-import {
-	canOpen,
-	type Tab,
-	tabs,
-	useHashTab,
-	useTabNavigation,
-} from "./lib/tabs.ts";
+import { canOpen, type Tab, useHashTab, useTabNavigation } from "./lib/tabs.ts";
 import { usePendingCounts } from "./lib/usePendingCounts.ts";
 import {
 	Account,
@@ -48,6 +42,16 @@ const navGroups: {
 	items: { tab: Tab; label: string; icon: ReactNode }[];
 }[] = [
 	{
+		label: "观测",
+		items: [
+			{
+				tab: "status",
+				label: "运行观测",
+				icon: <path d="M3 12h4l3-8 4 16 3-8h4" />,
+			},
+		],
+	},
+	{
 		label: "审批",
 		items: [
 			{
@@ -63,13 +67,8 @@ const navGroups: {
 		],
 	},
 	{
-		label: "观测",
+		label: "审计",
 		items: [
-			{
-				tab: "status",
-				label: "运行观测",
-				icon: <path d="M3 12h4l3-8 4 16 3-8h4" />,
-			},
 			{
 				tab: "audit",
 				label: "审计检索",
@@ -149,6 +148,14 @@ function prefetchTab(tab: Tab) {
 }
 
 export function App() {
+	return (
+		<PreferencesProvider>
+			<AppRoot />
+		</PreferencesProvider>
+	);
+}
+
+function AppRoot() {
 	const { state } = useSession();
 	const navigate = useNavigate();
 	const requestedTab = useHashTab();
@@ -189,16 +196,21 @@ function Console() {
 	const go = useTabNavigation();
 	const allowed = useCallback((t: Tab) => canOpen(t, hasRole), [hasRole]);
 	const hashTab = useHashTab();
-	const fallback: Tab = allowed("approvals")
-		? "approvals"
-		: allowed("status")
-			? "status"
+	const fallback: Tab = allowed("status")
+		? "status"
+		: allowed("approvals")
+			? "approvals"
 			: "registry";
 	const tab: Tab = hashTab && allowed(hashTab) ? hashTab : fallback;
-	useEffect(() => prefetchTab(tab), [tab]);
+	useEffect(() => {
+		prefetchTab(tab);
+		viewStageRef.current?.scrollTo({ top: 0 });
+	}, [tab]);
 
 	const [search, setSearch] = useState("");
-	const searchRef = useRef<HTMLInputElement>(null);
+	const [paletteOpen, setPaletteOpen] = useState(false);
+	const viewStageRef = useRef<HTMLDivElement>(null);
+	const { theme, toggleTheme } = usePreferences();
 	const counts = usePendingCounts(
 		allowed("approvals"),
 		allowed("exports"),
@@ -230,8 +242,7 @@ function Console() {
 		const onKey = (e: KeyboardEvent) => {
 			if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
 				e.preventDefault();
-				searchRef.current?.focus();
-				searchRef.current?.select();
+				setPaletteOpen((open) => !open);
 			}
 		};
 		document.addEventListener("keydown", onKey);
@@ -240,6 +251,23 @@ function Console() {
 
 	const navTab: Tab =
 		tab === "grants" ? "approvals" : tab === "exports" ? "registry" : tab;
+	const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+		try {
+			return localStorage.getItem("airlock.sidebarCollapsed") === "1";
+		} catch {
+			return false;
+		}
+	});
+	useEffect(() => {
+		try {
+			localStorage.setItem(
+				"airlock.sidebarCollapsed",
+				sidebarCollapsed ? "1" : "0",
+			);
+		} catch {
+			// Ignore storage failures in restricted contexts.
+		}
+	}, [sidebarCollapsed]);
 	const navRef = useRef<HTMLElement>(null);
 	const navMountedRef = useRef(false);
 	const [navIndicator, setNavIndicator] = useState<{
@@ -268,13 +296,14 @@ function Console() {
 
 	useLayoutEffect(() => {
 		void navTab;
+		void sidebarCollapsed;
 		measureNav();
 		if (navMountedRef.current) {
 			setNavAnimate(true);
 		} else {
 			navMountedRef.current = true;
 		}
-	}, [navTab, measureNav]);
+	}, [navTab, sidebarCollapsed, measureNav]);
 
 	useLayoutEffect(() => {
 		const nav = navRef.current;
@@ -284,197 +313,277 @@ function Console() {
 		return () => ro.disconnect();
 	}, [measureNav]);
 
-	const crumbGroup = navGroups.find((g) =>
-		g.items.some((i) => i.tab === navTab),
-	)?.label;
+	const totalPending = counts.plans + counts.grants;
+	const kbdLabel =
+		typeof navigator !== "undefined" &&
+		/Mac|iPhone|iPad/.test(navigator.userAgent)
+			? "⌘K"
+			: "Ctrl K";
+
 	return (
 		<>
-			<aside className="sidebar">
-				<div className="brand">
-					<Logo />
-					<Wordmark />
-				</div>
-				<nav
-					ref={navRef}
-					aria-label="控制台"
-					className={[
-						"nav",
-						navIndicator ? "has-indicator" : "",
-						navAnimate ? "nav-animate" : "",
-					]
-						.filter(Boolean)
-						.join(" ")}
+			<div className="mac-window">
+				<div className="ambient-orb orb-1" aria-hidden="true" />
+				<div className="ambient-orb orb-2" aria-hidden="true" />
+				<aside
+					className={"sidebar-island" + (sidebarCollapsed ? " collapsed" : "")}
 				>
-					{navIndicator && (
-						<span
-							className="nav-indicator"
-							aria-hidden="true"
-							style={{
-								width: navIndicator.width,
-								height: navIndicator.height,
-								transform: `translate3d(${navIndicator.left}px, ${navIndicator.top}px, 0)`,
-							}}
-						/>
-					)}
-					{navGroups.map((group) => {
-						const items = group.items.filter((i) => allowed(i.tab));
-						if (!items.length) return null;
-						return (
-							<div key={group.label} className="nav-group">
-								<span className="nav-label" aria-hidden="true">
-									{group.label}
-								</span>
-								{items.map((item) => (
-									<button
-										key={item.tab}
-										type="button"
-										className={item.tab === navTab ? "active" : ""}
-										aria-current={item.tab === navTab ? "page" : undefined}
-										onMouseEnter={() => prefetchTab(item.tab)}
-										onFocus={() => prefetchTab(item.tab)}
-										onClick={() => go(landing(item.tab))}
-									>
-										<svg viewBox="0 0 24 24" aria-hidden="true">
-											{item.icon}
-										</svg>
-										<span>{item.label}</span>
-										{item.tab === "approvals" && approvalsHint && (
-											<Tooltip content={approvalsHint}>
+					<div className="sidebar-header">
+						<div className="brand-name">
+							<span className="brand-mark" aria-hidden="true">
+								<svg
+									width="16"
+									height="16"
+									viewBox="0 0 24 24"
+									fill="none"
+									stroke="currentColor"
+									strokeWidth="2"
+									strokeLinecap="round"
+									strokeLinejoin="round"
+									aria-hidden="true"
+								>
+									<path d="M12 3l7.5 3.6v5.7c0 4.5-3.2 8.2-7.5 9.4-4.3-1.2-7.5-4.9-7.5-9.4V6.6L12 3z" />
+									<circle cx="12" cy="11.5" r="2.2" />
+									<path d="M12 13.7v2.6" />
+								</svg>
+							</span>
+							<span className="brand-text">Airlock</span>
+						</div>
+						<button
+							type="button"
+							className="theme-btn"
+							aria-label={sidebarCollapsed ? "展开导航栏" : "收起导航栏"}
+							aria-expanded={!sidebarCollapsed}
+							title={sidebarCollapsed ? "展开导航栏" : "收起导航栏"}
+							onClick={() => setSidebarCollapsed((c) => !c)}
+						>
+							<svg
+								width="15"
+								height="15"
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								strokeWidth="2"
+								strokeLinecap="round"
+								aria-hidden="true"
+							>
+								<path d="M4 7h16M4 12h16M4 17h16" />
+							</svg>
+						</button>
+					</div>
+					<nav
+						ref={navRef}
+						aria-label="控制台"
+						className={[
+							"nav-list",
+							navIndicator ? "has-indicator" : "",
+							navAnimate ? "nav-animate" : "",
+						]
+							.filter(Boolean)
+							.join(" ")}
+					>
+						{navIndicator && (
+							<div
+								className="nav-glider"
+								aria-hidden="true"
+								style={{
+									height: navIndicator.height,
+									transform: `translateY(${navIndicator.top}px)`,
+								}}
+							/>
+						)}
+						{navGroups.map((group) => {
+							const items = group.items.filter((i) => allowed(i.tab));
+							if (!items.length) return null;
+							return (
+								<div key={group.label} className="nav-group">
+									{items.map((item) => (
+										<button
+											key={item.tab}
+											type="button"
+											className={
+												"nav-item" + (item.tab === navTab ? " active" : "")
+											}
+											aria-current={item.tab === navTab ? "page" : undefined}
+											title={sidebarCollapsed ? item.label : undefined}
+											onMouseEnter={() => prefetchTab(item.tab)}
+											onFocus={() => prefetchTab(item.tab)}
+											onClick={() => go(landing(item.tab))}
+										>
+											<svg viewBox="0 0 24 24" aria-hidden="true">
+												{item.icon}
+											</svg>
+											<span className="nav-item-text">{item.label}</span>
+											{item.tab === "approvals" && approvalsHint && (
 												<span
-													className="nav-count"
+													className="nav-badge pending tabular"
 													role="status"
 													aria-label={approvalsHint}
 												>
 													{counts.plans + counts.grants}
 													{counts.plansAtLimit ? "+" : ""}
 												</span>
-											</Tooltip>
-										)}
-										{item.tab === "registry" && counts.exports > 0 && (
-											<Tooltip content={`${counts.exports} 个工具版本待审核`}>
+											)}
+											{item.tab === "registry" && counts.exports > 0 && (
 												<span
-													className="nav-count"
+													className="nav-badge pending tabular"
 													role="status"
 													aria-label={`${counts.exports} 个工具版本待审核`}
 												>
 													{counts.exports}
 												</span>
-											</Tooltip>
+											)}
+										</button>
+									))}
+								</div>
+							);
+						})}
+					</nav>
+				</aside>
+				<main className="workspace">
+					<header className="floating-topbar">
+						<div className="topbar-right">
+							<button
+								type="button"
+								className="sidebar-toggle-btn"
+								aria-label="切换外观主题"
+								title={
+									theme === "porcelain"
+										? "切换暮色钛金（深色）"
+										: "切换浅瓷晨光（浅色）"
+								}
+								onClick={toggleTheme}
+							>
+								<svg
+									width="14"
+									height="14"
+									viewBox="0 0 24 24"
+									fill="none"
+									stroke="currentColor"
+									strokeWidth="1.8"
+									strokeLinecap="round"
+									strokeLinejoin="round"
+									aria-hidden="true"
+								>
+									{theme === "porcelain" ? (
+										<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+									) : (
+										<>
+											<circle cx="12" cy="12" r="4" />
+											<path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+										</>
+									)}
+								</svg>
+							</button>
+							<button
+								type="button"
+								className="search-pill"
+								aria-label="快速检索"
+								onClick={() => setPaletteOpen(true)}
+							>
+								<Icon d={icons.search} />
+								<span className="search-text">快速检索</span>
+								<span className="kbd-chip">{kbdLabel}</span>
+							</button>
+							<UserMenu subject={me.subject} />
+						</div>
+					</header>
+					<div className="view-stage" ref={viewStageRef}>
+						<div key={tab} className="view-container view-enter">
+							<ErrorBoundary resetKey={tab}>
+								<Suspense
+									fallback={<div className="view-loading" aria-busy="true" />}
+								>
+									<Routes>
+										{(["approvals", "grants"] as const)
+											.filter(allowed)
+											.map((page) => (
+												<Route
+													key={page}
+													path={page}
+													element={
+														<ApprovalsSwitch
+															tab={page}
+															canReviewGrants={allowed("grants")}
+															search={search}
+															plans={counts.plans}
+															grants={counts.grants}
+															plansAtLimit={counts.plansAtLimit}
+															onGrants={counts.setGrants}
+														/>
+													}
+												/>
+											))}
+										{(["registry", "exports"] as const)
+											.filter(allowed)
+											.map((page) => (
+												<Route
+													key={page}
+													path={page}
+													element={
+														<ToolsSwitch
+															tab={page}
+															canReview={allowed("exports")}
+															pending={counts.exports}
+															onPending={counts.setExports}
+														/>
+													}
+												/>
+											))}
+										{allowed("status") && (
+											<Route
+												path="status"
+												element={
+													<Status
+														pendingCount={totalPending}
+														plansAtLimit={counts.plansAtLimit}
+													/>
+												}
+											/>
 										)}
-									</button>
-								))}
-							</div>
-						);
-					})}
-				</nav>
-				{hasRole("admin", "auditor") && <GatewayCard />}
-			</aside>
-			<div className="shell">
-				<header className="topbar">
-					<div className="crumbs">
-						{crumbGroup && (
-							<>
-								<span className="crumb-muted">{crumbGroup}</span>
-								<span className="crumb-sep">/</span>
-							</>
-						)}
-						<span>{tabs[tab].title}</span>
-					</div>
-					{allowed("approvals") && (
-						<label className="search">
-							<Icon d={icons.search} />
-							<input
-								ref={searchRef}
-								type="search"
-								placeholder="搜索计划、工具、发起人、traceId…"
-								aria-label="搜索计划"
-								autoComplete="off"
-								value={search}
-								onChange={(e) => {
-									setSearch(e.target.value);
-									if (tab !== "approvals") go("approvals");
-								}}
-							/>
-							<kbd>
-								{/Mac|iPhone|iPad/.test(navigator.userAgent) ? "⌘K" : "Ctrl K"}
-							</kbd>
-						</label>
-					)}
-					<div className="topbar-actions">
-						<UserMenu subject={me.subject} />
-					</div>
-				</header>
-				<main>
-					<ErrorBoundary resetKey={tab}>
-						<Suspense
-							fallback={<div className="view-loading" aria-busy="true" />}
-						>
-							<Routes>
-								{(["approvals", "grants"] as const)
-									.filter(allowed)
-									.map((page) => (
+										{allowed("audit") && (
+											<Route path="audit" element={<Audit />} />
+										)}
+										{allowed("config") && (
+											<Route path="config" element={<Config />} />
+										)}
+										{allowed("governance") && (
+											<Route
+												path="governance"
+												element={<Governance readOnly={!hasRole("admin")} />}
+											/>
+										)}
+										<Route path="account" element={<Account />} />
+										{allowed("roles") && (
+											<Route
+												path="roles"
+												element={<Roles readOnly={!hasRole("admin")} />}
+											/>
+										)}
+										{allowed("users") && (
+											<Route path="users" element={<Users />} />
+										)}
 										<Route
-											key={page}
-											path={page}
-											element={
-												<ApprovalsSwitch
-													tab={page}
-													canReviewGrants={allowed("grants")}
-													search={search}
-													plans={counts.plans}
-													grants={counts.grants}
-													plansAtLimit={counts.plansAtLimit}
-													onGrants={counts.setGrants}
-												/>
-											}
+											path="*"
+											element={<Navigate to={`/${fallback}`} replace />}
 										/>
-									))}
-								{(["registry", "exports"] as const)
-									.filter(allowed)
-									.map((page) => (
-										<Route
-											key={page}
-											path={page}
-											element={
-												<ToolsSwitch
-													tab={page}
-													canReview={allowed("exports")}
-													pending={counts.exports}
-													onPending={counts.setExports}
-												/>
-											}
-										/>
-									))}
-								{allowed("status") && (
-									<Route path="status" element={<Status />} />
-								)}
-								{allowed("audit") && <Route path="audit" element={<Audit />} />}
-								{allowed("config") && (
-									<Route path="config" element={<Config />} />
-								)}
-								{allowed("governance") && (
-									<Route
-										path="governance"
-										element={<Governance readOnly={!hasRole("admin")} />}
-									/>
-								)}
-								<Route path="account" element={<Account />} />
-								{allowed("roles") && (
-									<Route
-										path="roles"
-										element={<Roles readOnly={!hasRole("admin")} />}
-									/>
-								)}
-								{allowed("users") && <Route path="users" element={<Users />} />}
-								<Route
-									path="*"
-									element={<Navigate to={`/${fallback}`} replace />}
-								/>
-							</Routes>
-						</Suspense>
-					</ErrorBoundary>
+									</Routes>
+								</Suspense>
+							</ErrorBoundary>
+						</div>
+					</div>
 				</main>
 			</div>
+			<CommandPalette
+				open={paletteOpen}
+				onClose={() => setPaletteOpen(false)}
+				allowed={allowed}
+				onNavigate={go}
+				onSelectPlan={(q) => {
+					setSearch(q);
+					go("approvals");
+				}}
+			/>
 		</>
 	);
 }

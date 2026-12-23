@@ -5,7 +5,6 @@ import {
 	render,
 	screen,
 	waitFor,
-	within,
 } from "@testing-library/react";
 import { HashRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -86,7 +85,7 @@ describe("App RBAC", () => {
 		expect(screen.getByRole("button", { name: "运行治理" })).toBeTruthy();
 	});
 
-	it("shows 运行治理 in sidebar and opens 导出 YAML modal for admin users", async () => {
+	it("shows 运行治理 in sidebar for admin users", async () => {
 		let resolveManaged!: (response: Response) => void;
 		const managed = new Promise<Response>((resolve) => {
 			resolveManaged = resolve;
@@ -173,13 +172,6 @@ describe("App RBAC", () => {
 			),
 		).toBe(false);
 		expect(screen.getByRole("button", { name: "运行治理" })).toBeTruthy();
-		const exportBtn = screen.getByRole("button", { name: "导出 YAML" });
-		fireEvent.click(exportBtn);
-		const exportDialog = screen.getByRole("dialog", { name: "导出 YAML" });
-		expect(
-			await within(exportDialog).findByRole("heading", { name: "Upstream" }),
-		).toBeTruthy();
-		fireEvent.click(within(exportDialog).getByRole("button", { name: "关闭" }));
 
 		fireEvent.click(screen.getByRole("button", { name: "编辑" }));
 		await waitFor(() => {

@@ -328,7 +328,7 @@ export function ToolSpecFields({
 				)}
 				<div className="field">
 					<div className="card-head">
-						<span>paramLocks (JSON)</span>
+						<span>paramLocks</span>
 						<ExamplePopover
 							title="paramLocks 参数锁示例"
 							fields={[
@@ -471,7 +471,7 @@ export function ToolSpecFields({
 				</div>
 				<div className="field">
 					<div className="card-head">
-						<span>dryRunArgs (JSON)</span>
+						<span>dryRunArgs</span>
 						<ExamplePopover
 							title="dryRunArgs 预检参数示例"
 							fields={[

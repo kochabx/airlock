@@ -627,17 +627,18 @@ function RoleEditor({
 							<p>角色禁用时，所有能力均不授权。</p>
 						) : previewError ? (
 							<p className="callout warn">{previewError}</p>
-						) : preview ? (
+						) : preview?.counts && preview?.matched ? (
 							Object.entries(groups).map(([key, label]) => {
 								const group = key as RoleMatchGroup;
+								const matched = preview.matched?.[group] ?? [];
 								return (
-									<details key={key} open={!!preview.counts[group]}>
+									<details key={key} open={!!preview.counts?.[group]}>
 										<summary>
-											{label} · {preview.counts[group]}
+											{label} · {preview.counts?.[group] ?? 0}
 										</summary>
-										{preview.matched[group].length > 0 && (
+										{matched.length > 0 && (
 											<ul>
-												{preview.matched[group].map((match) => (
+												{matched.map((match) => (
 													<li key={match.name}>
 														<strong className="mono">{match.name}</strong>
 														<br />

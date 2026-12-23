@@ -48,14 +48,14 @@ export class ErrorBoundary extends Component<Props, State> {
 				<div className="view-error-actions">
 					<button
 						type="button"
-						className="secondary"
+						className="btn btn-secondary"
 						onClick={() => this.setState({ error: null })}
 					>
 						重试
 					</button>
 					<button
 						type="button"
-						className="ghost"
+						className="btn btn-ghost"
 						onClick={() => location.reload()}
 					>
 						刷新页面

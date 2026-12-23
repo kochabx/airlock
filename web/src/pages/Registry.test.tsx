@@ -118,9 +118,6 @@ describe("Registry admin discovery-first exposure UI", () => {
 		);
 
 		const toolBtn = await screen.findByRole("button", { name: "k8s.pods_log" });
-		expect(
-			screen.getByRole("button", { name: "导入 / 导出 YAML" }),
-		).toBeTruthy();
 		expect(screen.queryByRole("tab", { name: "暴露规则" })).toBeNull();
 
 		// Batch expose via checkbox + optional scope / scopeArg

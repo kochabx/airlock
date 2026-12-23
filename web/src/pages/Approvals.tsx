@@ -1,7 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { useFeedback } from "../components/feedback.tsx";
 import { SegmentedSwitch } from "../components/SegmentedSwitch.tsx";
-import { Badge, Icon, icons, Tooltip } from "../components/ui.tsx";
+import { Badge, Icon, icons } from "../components/ui.tsx";
 import { API, get, resourcePath } from "../lib/api.ts";
 import { pendingPlanKey } from "../lib/deeplink.ts";
 import { byNewest, label, shortID } from "../lib/format.ts";
@@ -105,85 +105,112 @@ export function Approvals({
 				<div className="page-head">
 					<div>
 						<h1>审批中心</h1>
-						<p>核对写操作计划的 Dry Run 和影响范围，同意后才会执行。</p>
 					</div>
 					{toggle && <div className="head-actions">{toggle}</div>}
 				</div>
 			)}
 			<Stats plans={list} />
-			<div className="panel">
-				<div className="panel-head">
-					<SegmentedSwitch
-						label="计划状态"
-						value={filter}
-						className="segmented"
-						options={filterLabels.map(([value, label]) => ({
-							value,
-							label,
-							badge:
-								value === ""
-									? undefined
-									: list.filter(filters[value]).length || undefined,
-						}))}
-						onChange={setFilter}
-					/>
-					<button
-						type="button"
-						className={"secondary" + (loading ? " busy" : "")}
-						onClick={() => void load()}
-						aria-busy={loading}
-						disabled={loading}
-					>
-						刷新
-					</button>
-				</div>
-				<div className="plan-list">
-					{plans === null && isError && (
-						<div className="empty">加载失败，请刷新重试</div>
-					)}
-					{plans === null &&
-						!isError &&
-						[0, 1, 2].map((i) => (
-							<div key={i} className="plan-row skeleton">
-								<span className="sk block" />
-								<span>
-									<span className="sk" />
-									<span className="sk short" />
-								</span>
-								<span className="sk" />
-								<span className="sk short" />
-								<span className="sk" />
-								<span className="sk short" />
-								<span />
-							</div>
-						))}
-					{shown.map((p) => (
-						<button
-							key={p.id}
-							type="button"
-							className={
-								"plan-row" + (p.id === selected?.id ? " selected" : "")
-							}
-							onClick={() => void guard(() => open(p.id))}
-						>
-							<PlanIcon plan={p} />
-							<span className="plan-main">
-								<Tooltip content={(p.owner || "—") + " · " + p.id}>
-									<span className="plan-tool">{p.tool}</span>
-								</Tooltip>
-							</span>
-							<span className="plan-impact">{p.impact || "—"}</span>
-							<Quorum plan={p} />
-							<Expiry plan={p} now={now} />
+			<div className="filter-row">
+				<SegmentedSwitch
+					label="计划状态"
+					value={filter}
+					className="segmented-control"
+					options={filterLabels.map(([value, label]) => ({
+						value,
+						label,
+						badge:
+							value === ""
+								? undefined
+								: list.filter(filters[value]).length || undefined,
+					}))}
+					onChange={setFilter}
+				/>
+				<button
+					type="button"
+					className={"btn btn-secondary" + (loading ? " busy" : "")}
+					onClick={() => void load()}
+					aria-busy={loading}
+					disabled={loading}
+				>
+					刷新
+				</button>
+			</div>
+			<div className="approval-stack">
+				{plans === null && isError && (
+					<div className="floating-card empty-state">加载失败，请刷新重试</div>
+				)}
+				{plans === null &&
+					!isError &&
+					[0, 1, 2].map((i) => (
+						<div key={i} className="floating-card plan-row skeleton">
+							<span className="sk block" />
 							<span>
-								<Badge value={p.state} />
+								<span className="sk" />
+								<span className="sk short" />
 							</span>
-							<Icon d={icons.chevronRight} className="chev" />
-						</button>
+						</div>
 					))}
-					{plans !== null && !shown.length && (
-						<div className="plan-empty">
-							<Icon d={q ? icons.search : icons.ok} />
+				{shown.map((p) => (
+					<article
+						key={p.id}
+						className={
+							"floating-card approval-card" +
+							(p.id === selected?.id ? " selected" : "")
+						}
+						onClick={() => void guard(() => open(p.id))}
+						onKeyDown={(e) => {
+							if (e.key === "Enter" || e.key === " ") {
+								e.preventDefault();
+								void guard(() => open(p.id));
+							}
+						}}
+					>
+						<div className="approval-card-head">
+							<div className="approval-card-title-row">
+								<PlanIcon plan={p} />
+								<div>
+									<div className="approval-card-title">{p.tool}</div>
+									<div className="approval-card-meta">
+										<span>
+											上游：<strong>{p.connector || "—"}</strong>
+										</span>
+										<span>
+											主体：<strong>{p.owner || "—"}</strong>
+										</span>
+										<span>
+											范围：<strong>{p.impact || "—"}</strong>
+										</span>
+										<Quorum plan={p} />
+									</div>
+								</div>
+							</div>
+							<Badge value={p.state} />
+						</div>
+						<div className="code-block">
+							{`plan: ${p.id}${p.traceId ? ` · trace: ${p.traceId}` : ""}`}
+						</div>
+						<div className="approval-card-foot">
+							<Expiry plan={p} now={now} />
+							<div className="approval-card-actions">
+								<button
+									type="button"
+									className="btn btn-primary"
+									aria-label={`${p.tool} ${p.state === "planned" ? "审查并审批" : "查看详情"}`}
+									onClick={(e) => {
+										e.stopPropagation();
+										void guard(() => open(p.id));
+									}}
+								>
+									{p.state === "planned" ? "审查并审批" : "查看详情"}
+								</button>
+							</div>
+						</div>
+					</article>
+				))}
+				{plans !== null && !shown.length && (
+					<div className="floating-card empty-state">
+						<Icon d={q ? icons.search : icons.ok} />
+						<div>
 							<b>
 								{q
 									? "没有匹配“" + q + "”的计划"
@@ -191,14 +218,14 @@ export function Approvals({
 										? "暂无待审批的计划"
 										: "没有该状态的计划"}
 							</b>
-							<span>
-								{q
-									? "搜索覆盖工具、发起人、影响范围、计划 ID 与 traceId"
-									: "新计划到达时会出现在这里"}
-							</span>
 						</div>
-					)}
-				</div>
+						<div className="dim" style={{ marginTop: 4 }}>
+							{q
+								? "搜索覆盖工具、发起人、影响范围、计划 ID 与 traceId"
+								: "新计划到达时会出现在这里"}
+						</div>
+					</div>
+				)}
 			</div>
 			{selected && (
 				<PlanDrawer

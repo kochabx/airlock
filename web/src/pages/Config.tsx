@@ -4,14 +4,10 @@ import { useFeedback } from "../components/feedback.tsx";
 import {
 	Badge,
 	EmptyRow,
-	Icon,
-	icons,
 	Modal,
-	PageHead,
 	RefreshButton,
 	SkeletonRows,
 	Tags,
-	Tooltip,
 } from "../components/ui.tsx";
 import { API, ApiError, get } from "../lib/api.ts";
 import { usePending } from "../lib/hooks.ts";
@@ -31,9 +27,6 @@ import {
 } from "../lib/upstreams.ts";
 import { useConsoleQuery } from "../lib/useConsoleQuery.ts";
 
-const Generator = lazy(() =>
-	import("./Generator.tsx").then((module) => ({ default: module.Generator })),
-);
 const UpstreamWizard = lazy(() =>
 	import("./upstreams/UpstreamWizard.tsx").then((module) => ({
 		default: module.UpstreamWizard,
@@ -53,7 +46,6 @@ export function Config() {
 	const viewKey = [...queryKeys.upstreams, isAdmin];
 	const { guard, notify, confirm, askTOTP } = useFeedback();
 	const [wizardOpen, setWizardOpen] = useState(false);
-	const [generatorOpen, setGeneratorOpen] = useState(false);
 	const [editing, setEditing] = useState<DynamicUpstream | null>(null);
 	const [historyTarget, setHistoryTarget] = useState<string | null>(null);
 	const [history, setHistory] = useState<UpstreamHistoryEntry[]>([]);
@@ -176,20 +168,15 @@ export function Config() {
 	].sort();
 	return (
 		<section className="tab">
-			<PageHead title="上游配置">
-				{isAdmin && (
-					<button
-						type="button"
-						className="secondary btn-icon-label"
-						onClick={() => setGeneratorOpen(true)}
-					>
-						<Icon d={icons.download} />
-						导出 YAML
-					</button>
-				)}
-				<RefreshButton busy={busy} onClick={() => void load()} />
-			</PageHead>
-			<div className="card table-card">
+			<div className="editorial-header">
+				<div>
+					<h1 className="editorial-title">上游配置</h1>
+				</div>
+				<div className="toolbar">
+					<RefreshButton busy={busy} onClick={() => void load()} />
+				</div>
+			</div>
+			<div className="card">
 				<div className="card-head">
 					<h2>上游</h2>
 					{isAdmin && managedEnabled && (
@@ -205,20 +192,17 @@ export function Config() {
 						</button>
 					)}
 				</div>
-				<table>
-					<thead>
-						<tr>
-							<th>名称</th>
-							<th>来源</th>
-							<th>协议</th>
-							<th>地址 / 镜像</th>
-							<th>状态</th>
-							<th>版本</th>
-							<th>凭据键</th>
-							<th>操作</th>
-						</tr>
-					</thead>
-					<tbody>
+				{!upstreamNames.length && !view && !isError && (
+					<div className="empty-state">正在加载上游服务…</div>
+				)}
+				{!view && isError && (
+					<div className="empty-state">加载失败，请刷新重试</div>
+				)}
+				{!upstreamNames.length && view && (
+					<div className="empty-state">暂无上游</div>
+				)}
+				{upstreamNames.length > 0 && (
+					<div className="upstreams-grid">
 						{upstreamNames.map((name) => {
 							const active = effective.get(name);
 							const u = managed.get(name);
@@ -226,65 +210,52 @@ export function Config() {
 							const orphanedDynamic = Boolean(
 								active && source === "db" && !u && isAdmin && managedEnabled,
 							);
+							const target = active
+								? active.endpoint || active.image
+								: u?.upstream.endpoint || u?.upstream.container?.image;
 							return (
-								<tr key={name}>
-									<td>
-										<span className="mono">{name}</span>
-									</td>
-									<td>
+								<article key={name} className="upstream-card">
+									<div className="upstream-card-head">
+										<div style={{ minWidth: 0 }}>
+											<div className="upstream-card-title mono">{name}</div>
+											<div className="upstream-card-sub mono">
+												{target || "未配置端点或镜像"}
+											</div>
+										</div>
+										<div className="upstream-card-meta">
+											{orphanedDynamic && (
+												<Badge tone="warning">已删除，等待同步</Badge>
+											)}
+											{active && !orphanedDynamic && (
+												<Badge tone="success">已生效</Badge>
+											)}
+											{u?.shadowed && (
+												<Badge tone="warning">动态配置被覆盖</Badge>
+											)}
+											{!active && !u?.shadowed && (
+												<Badge tone="neutral">
+													{u?.enabled ? "未生效" : "已禁用"}
+												</Badge>
+											)}
+										</div>
+									</div>
+									<div className="upstream-card-meta">
 										<Badge tone={source === "db" ? "info" : "neutral"}>
 											{source === "db" ? "动态安装" : "静态配置"}
 										</Badge>
-									</td>
-									<td>
 										<Badge tone="info">
 											{transportLabel(
 												active?.transport ?? u?.upstream.transport,
 											)}
 										</Badge>
-									</td>
-									<td>
-										{(() => {
-											const target = active
-												? active.endpoint || active.image
-												: u?.upstream.endpoint || u?.upstream.container?.image;
-											return target ? (
-												<Tooltip content={target}>
-													<span className="mono truncate">{target}</span>
-												</Tooltip>
-											) : (
-												<span className="dim">—</span>
-											);
-										})()}
-									</td>
-									<td>
-										{orphanedDynamic && (
-											<Badge tone="warning">已删除，等待同步</Badge>
-										)}
-										{active && !orphanedDynamic && (
-											<Badge tone="success">已生效</Badge>
-										)}
-										{u?.shadowed && (
-											<Badge tone="warning">动态配置被覆盖</Badge>
-										)}
-										{!active && !u?.shadowed && (
-											<Badge tone="neutral">
-												{u?.enabled ? "未生效" : "已禁用"}
-											</Badge>
-										)}
-									</td>
-									<td>
-										{u ? `v${u.version}` : <span className="dim">—</span>}
-									</td>
-									<td>
+										{u && <span className="tag mono">{`v${u.version}`}</span>}
 										{u?.secretKeys?.length ? (
 											<Tags values={u.secretKeys} />
-										) : (
-											<span className="dim">—</span>
-										)}
-									</td>
-									<td>
-										{u ? (
+										) : null}
+									</div>
+									{u && (
+										<div className="upstream-card-foot">
+											<span className="dim">动态托管节点</span>
 											<span className="actions">
 												<button
 													type="button"
@@ -311,24 +282,13 @@ export function Config() {
 													删除
 												</button>
 											</span>
-										) : (
-											<span className="dim">—</span>
-										)}
-									</td>
-								</tr>
+										</div>
+									)}
+								</article>
 							);
 						})}
-						{!upstreamNames.length && !view && !isError && (
-							<SkeletonRows cols={8} rows={3} />
-						)}
-						{!view && isError && (
-							<EmptyRow cols={8} text="加载失败，请刷新重试" />
-						)}
-						{!upstreamNames.length && view && (
-							<EmptyRow cols={8} text="暂无上游" />
-						)}
-					</tbody>
-				</table>
+					</div>
+				)}
 			</div>
 			{wizardOpen && (
 				<Suspense fallback={wizardLoading}>
@@ -367,18 +327,6 @@ export function Config() {
 				</Suspense>
 			)}
 			<Modal
-				open={generatorOpen}
-				title="导出 YAML"
-				wide
-				onClose={() => setGeneratorOpen(false)}
-			>
-				{generatorOpen && (
-					<Suspense fallback={<p role="status">正在加载导出表单…</p>}>
-						<Generator />
-					</Suspense>
-				)}
-			</Modal>
-			<Modal
 				open={Boolean(historyTarget)}
 				title={`版本历史：${historyTarget ?? ""}`}
 				onClose={() => setHistoryTarget(null)}
@@ -393,6 +341,13 @@ export function Config() {
 						</tr>
 					</thead>
 					<tbody>
+						{history.length === 0 && (
+							<tr>
+								<td className="empty" colSpan={4}>
+									暂无版本历史
+								</td>
+							</tr>
+						)}
 						{history.map((h) => (
 							<tr key={h.version}>
 								<td>v{h.version}</td>

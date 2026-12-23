@@ -9,7 +9,7 @@ import {
 } from "react";
 import { useFeedback } from "../components/feedback.tsx";
 import { SegmentedSwitch } from "../components/SegmentedSwitch.tsx";
-import { PageHead, RefreshButton } from "../components/ui.tsx";
+import { RefreshButton } from "../components/ui.tsx";
 import { ApiError } from "../lib/api.ts";
 import {
 	type CustomPolicyRecord,
@@ -236,7 +236,7 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 						case "egress": {
 							const eg = await queryClient.fetchQuery({
 								...fetchOptions,
-								queryFn: () => getEgress(signal),
+								queryFn: ({ signal: querySignal }) => getEgress(querySignal),
 							});
 							if (!signal.aborted) {
 								setEgress((current) =>
@@ -249,16 +249,17 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 						case "limits": {
 							const limits = await queryClient.fetchQuery({
 								...fetchOptions,
-								queryFn: () => getLimits(signal),
+								queryFn: ({ signal: querySignal }) => getLimits(querySignal),
 							});
 							if (!signal.aborted) setLimits(limits);
 							break;
 						}
 						case "notify": {
-							const targets = await queryClient.fetchQuery({
+							const rawTargets = await queryClient.fetchQuery({
 								...fetchOptions,
-								queryFn: () => getNotify(signal),
+								queryFn: ({ signal: querySignal }) => getNotify(querySignal),
 							});
+							const targets = Array.isArray(rawTargets) ? rawTargets : [];
 							if (!signal.aborted)
 								setNotifyTargets(
 									targets.map((n) => ({
@@ -273,7 +274,7 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 						case "policies": {
 							const policies = await queryClient.fetchQuery({
 								...fetchOptions,
-								queryFn: () => listPolicies(signal),
+								queryFn: ({ signal: querySignal }) => listPolicies(querySignal),
 							});
 							if (!signal.aborted) setPolicies(policies);
 							break;
@@ -294,7 +295,7 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 					const items = await queryClient.fetchQuery({
 						queryKey: [...queryKeys.governance, kind],
 						staleTime: force ? 0 : undefined,
-						queryFn: () => listNamed(kind, signal),
+						queryFn: ({ signal: querySignal }) => listNamed(kind, querySignal),
 					});
 					if (!signal.aborted)
 						setExtensions((cur) => ({ ...cur, [kind]: items }));
@@ -500,55 +501,54 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 
 	return (
 		<section className="tab">
-			<PageHead title="运行治理">
+			<div className="editorial-header">
+				<div>
+					<h1 className="editorial-title">运行治理</h1>
+				</div>
 				<RefreshButton
 					busy={busy || saving || loadingExtensions}
 					onClick={() =>
 						void (activeExtension ? loadExtensions(activeExtension) : load())
 					}
 				/>
-			</PageHead>
+			</div>
 
-			<div className="panel">
-				<div className="panel-head">
-					<SegmentedSwitch
-						label="治理模块"
-						value={section}
-						options={sections}
-						onChange={setSection}
-					/>
-				</div>
+			<div className="gov-tabs">
+				<SegmentedSwitch
+					label="治理模块"
+					value={section}
+					options={sections}
+					onChange={setSection}
+				/>
 			</div>
 
 			<Suspense fallback={<div className="view-loading" aria-busy="true" />}>
 				{section === "egress" && (
-					<>
-						<EgressPanel
-							egress={egress.config}
-							conflict={conflict}
-							draftText={egressDraft?.text ?? null}
-							setDraftText={updateEgressDraft}
-							preview={
-								preview?.draftKey === (egressDraft?.text ?? null)
-									? preview
-									: null
-							}
-							runPreview={runPreview}
-							saveEgress={saveEgress}
-							readOnly={readOnly}
-							busy={!egressLoaded || busy || saving || previewing}
-						/>
-						<EgressRules
-							config={egress.config}
-							version={egress.version}
-							conflict={conflict}
-							draftText={egressDraft?.text ?? null}
-							setDraftText={updateEgressDraft}
-							saveEgress={saveEgress}
-							readOnly={readOnly}
-							busy={!egressLoaded || busy || saving || previewing}
-						/>
-					</>
+					<EgressPanel
+						egress={egress.config}
+						conflict={conflict}
+						draftText={egressDraft?.text ?? null}
+						setDraftText={updateEgressDraft}
+						preview={
+							preview?.draftKey === (egressDraft?.text ?? null) ? preview : null
+						}
+						runPreview={runPreview}
+						saveEgress={saveEgress}
+						readOnly={readOnly}
+						busy={!egressLoaded || busy || saving || previewing}
+						rulesSlot={
+							<EgressRules
+								config={egress.config}
+								version={egress.version}
+								conflict={conflict}
+								draftText={egressDraft?.text ?? null}
+								setDraftText={updateEgressDraft}
+								saveEgress={saveEgress}
+								readOnly={readOnly}
+								busy={!egressLoaded || busy || saving || previewing}
+							/>
+						}
+					/>
 				)}
 				{section === "limits" && (
 					<LimitsPanel

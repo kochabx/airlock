@@ -11,7 +11,7 @@ export function StepTransportHTTP({
 	const authHint = useId();
 	return (
 		<>
-			<div className="form-grid">
+			<div className="form-stack">
 				<label className="field">
 					Endpoint URL
 					<input

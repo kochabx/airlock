@@ -80,13 +80,6 @@ export function ExamplePopover({
 									填入示例
 								</button>
 							)}
-							<button
-								type="button"
-								className="secondary small"
-								onClick={onCopy}
-							>
-								复制
-							</button>
 						</div>
 					</div>
 					{fields.length > 0 && (
@@ -99,7 +92,12 @@ export function ExamplePopover({
 							))}
 						</div>
 					)}
-					<pre className="code">{code}</pre>
+					<div className="code-wrap">
+						<button type="button" className="code-copy-btn" onClick={onCopy}>
+							复制
+						</button>
+						<pre className="code">{code}</pre>
+					</div>
 					{tip && <p className="example-tip">{tip}</p>}
 				</div>
 			)}

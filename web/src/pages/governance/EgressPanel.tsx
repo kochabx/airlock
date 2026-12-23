@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { CodeEditor } from "../../components/CodeEditor.tsx";
 import { ExamplePopover } from "../../components/ExamplePopover.tsx";
 import { useFeedback } from "../../components/feedback.tsx";
@@ -92,6 +92,7 @@ export function EgressPanel({
 	saveEgress,
 	readOnly,
 	busy,
+	rulesSlot,
 }: {
 	egress: EgressConfig;
 	conflict?: boolean;
@@ -106,6 +107,7 @@ export function EgressPanel({
 	saveEgress: (draft: EgressConfig) => void;
 	readOnly: boolean;
 	busy: boolean;
+	rulesSlot?: ReactNode;
 }) {
 	const { copy } = useFeedback();
 	const [draftError, setDraftError] = useState(false);
@@ -202,20 +204,52 @@ export function EgressPanel({
 	};
 
 	return (
-		<div className="gov-grid egress-panel">
-			<section className="card">
-				<div className="card-head">
-					<h2>出站脱敏配置</h2>
-					<div className="example-panel-actions">
+		<div className="egress-stack egress-panel">
+			<section className="card egress-config-card">
+				<div className="egress-config-bar">
+					<div className="egress-config-left">
+						<h2>出站脱敏配置</h2>
+						<div className="egress-profile-inline">
+							<span className="egress-profile-label">默认 Profile</span>
+							<Select
+								label="默认 Profile"
+								value={defaultProfile}
+								disabled={readOnly || busy}
+								options={[...new Set([...names, defaultProfile])].map(
+									(name) => ({
+										value: name,
+										label: name,
+									}),
+								)}
+								onChange={(name) =>
+									withDraft((draft) =>
+										setDraftText(
+											JSON.stringify(
+												{ ...draft, defaultProfile: name },
+												null,
+												2,
+											),
+										),
+									)
+								}
+							/>
+						</div>
 						<ExamplePopover
 							title="Profile 动作与白名单示例"
 							fields={[]}
 							code={profileExample}
 							onCopy={() => void copy(profileExample)}
 						/>
+					</div>
+					<div className="egress-config-actions">
+						{draftText !== null && (
+							<span className="egress-draft-status" role="status">
+								草稿待保存
+							</span>
+						)}
 						<button
 							type="button"
-							className="secondary small"
+							className="btn btn-primary btn-mini"
 							disabled={readOnly || busy}
 							aria-haspopup="dialog"
 							onClick={() => {
@@ -226,81 +260,59 @@ export function EgressPanel({
 						>
 							新增规则
 						</button>
-					</div>
-				</div>
-				<div className="form-stack">
-					<div className="field egress-default-profile">
-						默认 Profile
-						<Select
-							label="默认 Profile"
-							value={defaultProfile}
-							disabled={readOnly || busy}
-							options={[...new Set([...names, defaultProfile])].map((name) => ({
-								value: name,
-								label: name,
-							}))}
-							onChange={(name) =>
-								withDraft((draft) =>
-									setDraftText(
-										JSON.stringify({ ...draft, defaultProfile: name }, null, 2),
-									),
-								)
-							}
-						/>
-					</div>
-					<details className="disclosure">
-						<summary>高级配置（JSON）</summary>
-						<CodeEditor
-							language="json"
-							rows={14}
-							ariaLabel="出站脱敏配置草稿"
-							value={text}
-							onChange={(value) => {
-								setDraftText(value);
+						<button
+							type="button"
+							className="btn btn-ghost btn-mini"
+							disabled={readOnly || busy || draftText === null}
+							onClick={() => {
+								setDraftText(null);
 								setDraftError(false);
 							}}
-							readOnly={readOnly || busy}
-						/>
-					</details>
-					{conflict && (
-						<p role="alert">
-							配置已被其他管理员修改。你的草稿已保留。请复制需要保留的修改，再恢复最新保存的配置。
-						</p>
-					)}
-					{draftError && <p role="alert">配置必须是有效的 JSON 对象。</p>}
+						>
+							恢复已保存配置
+						</button>
+						<button
+							type="button"
+							className={
+								"btn btn-mini " +
+								(draftText !== null && !conflict
+									? "btn-primary"
+									: "btn-secondary")
+							}
+							disabled={readOnly || busy || conflict || draftText === null}
+							onClick={() => withDraft(saveEgress)}
+						>
+							保存
+						</button>
+					</div>
 				</div>
-				<div className="card-foot">
-					{draftText !== null && (
-						<p className="egress-draft-status" role="status">
-							草稿待保存
-						</p>
-					)}
-					<button
-						type="button"
-						disabled={readOnly || busy || draftText === null}
-						onClick={() => {
-							setDraftText(null);
+				<details className="disclosure">
+					<summary>高级配置</summary>
+					<CodeEditor
+						language="json"
+						rows={14}
+						ariaLabel="出站脱敏配置草稿"
+						value={text}
+						onChange={(value) => {
+							setDraftText(value);
 							setDraftError(false);
 						}}
-					>
-						恢复已保存配置
-					</button>
-					<button
-						type="button"
-						disabled={readOnly || busy || conflict || draftText === null}
-						onClick={() => withDraft(saveEgress)}
-					>
-						保存
-					</button>
-				</div>
+						readOnly={readOnly || busy}
+					/>
+				</details>
+				{conflict && (
+					<p role="alert">
+						配置已被其他管理员修改。你的草稿已保留。请复制需要保留的修改，再恢复最新保存的配置。
+					</p>
+				)}
+				{draftError && <p role="alert">配置必须是有效的 JSON 对象。</p>}
 			</section>
-			<section className="card">
+
+			<section className="card egress-sandbox-card">
 				<div className="card-head">
 					<h2>草稿预览</h2>
-				</div>
-				<div className="form-stack">
-					<div className="field">
-						预览 Profile
+					<div className="egress-profile-inline">
+						<span className="egress-profile-label">预览 Profile</span>
 						<Select
 							label="预览 Profile"
 							value={names.includes(profile) ? profile : ""}
@@ -314,20 +326,31 @@ export function EgressPanel({
 							onChange={setProfile}
 						/>
 					</div>
-					<div className="field">
-						<span>测试输入文本</span>
-						<CodeEditor
-							language="text"
-							rows={4}
-							ariaLabel="测试输入文本"
-							value={input}
-							onChange={setInput}
-						/>
-					</div>
-					<div className="egress-preview-actions">
+				</div>
+				<div className="form-stack">
+					<div className="egress-sandbox-row">
+						<div className="code-wrap egress-sandbox-input-wrap">
+							<textarea
+								className="egress-sandbox-input"
+								aria-label="测试输入文本"
+								rows={2}
+								spellCheck={false}
+								value={input}
+								onChange={(e) => setInput(e.target.value)}
+							/>
+							{input.trim() && (
+								<button
+									type="button"
+									className="code-copy-btn"
+									onClick={() => void copy(input)}
+								>
+									复制
+								</button>
+							)}
+						</div>
 						<button
 							type="button"
-							className="secondary"
+							className="btn btn-secondary btn-mini"
 							disabled={readOnly || busy}
 							onClick={() =>
 								withDraft((draft) =>
@@ -384,6 +407,9 @@ export function EgressPanel({
 					)}
 				</div>
 			</section>
+
+			{rulesSlot}
+
 			<Modal
 				open={ruleOpen}
 				title="新增规则"

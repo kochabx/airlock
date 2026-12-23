@@ -150,28 +150,32 @@ export function Generator() {
 				<div className="card">
 					<div className="card-head">
 						<h2 className="mono">upstreams.yaml</h2>
+					</div>
+					<div className="code-wrap">
 						<button
 							type="button"
-							className="ghost"
+							className="code-copy-btn"
 							onClick={() => void copy(ups)}
 						>
 							复制
 						</button>
+						<pre className="code">{ups}</pre>
 					</div>
-					<pre className="code">{ups}</pre>
 				</div>
 				<div className="card">
 					<div className="card-head">
 						<h2 className="mono">exports.yaml</h2>
+					</div>
+					<div className="code-wrap">
 						<button
 							type="button"
-							className="ghost"
+							className="code-copy-btn"
 							onClick={() => void copy(exps)}
 						>
 							复制
 						</button>
+						<pre className="code">{exps}</pre>
 					</div>
-					<pre className="code">{exps}</pre>
 				</div>
 			</div>
 		</div>

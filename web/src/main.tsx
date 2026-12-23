@@ -8,6 +8,7 @@ import { FeedbackProvider } from "./components/feedback.tsx";
 import { queryClient } from "./lib/query.ts";
 import { SessionProvider } from "./lib/session.tsx";
 import "./app.css";
+import "./styles/spatial.css";
 
 // airlock management console. Every request goes to this gateway's own
 // authenticated API with the session cookie; nothing is stored in the

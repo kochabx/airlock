@@ -256,7 +256,7 @@ export function PlanDrawer({
 					<Timeline plan={plan} />
 				</div>
 				<details className="disclosure">
-					<summary>完整计划（JSON）</summary>
+					<summary>完整计划</summary>
 					<pre className="code">{JSON.stringify(plan, null, 2)}</pre>
 				</details>
 			</div>

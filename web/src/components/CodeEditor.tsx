@@ -306,18 +306,18 @@ export function CodeEditor({
 							格式化
 						</button>
 					)}
-					{value.trim() && (
-						<button
-							type="button"
-							className="ghost small"
-							onClick={() => void copy(value)}
-						>
-							复制
-						</button>
-					)}
 				</span>
 			</div>
 			<div className="code-editor-body">
+				{value.trim() && (
+					<button
+						type="button"
+						className="code-copy-btn"
+						onClick={() => void copy(value)}
+					>
+						复制
+					</button>
+				)}
 				<div ref={gutterRef} className="code-editor-gutter" aria-hidden="true">
 					{lines.map((_, i) => {
 						const lineNum = i + 1;

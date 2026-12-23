@@ -30,9 +30,9 @@ export function Logo() {
 
 export function Wordmark() {
 	return (
-		<span className="brand-name">
-			<span className="brand-air">AIR</span>
-			<span className="brand-lock">LOCK</span>
+		<span className="brand-copy">
+			<span className="brand-name">Airlock</span>
+			<span className="brand-sub">kochabx/airlock</span>
 		</span>
 	);
 }

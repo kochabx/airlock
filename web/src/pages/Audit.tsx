@@ -14,7 +14,6 @@ import {
 	EmptyRow,
 	Icon,
 	icons,
-	PageHead,
 	Select,
 	SkeletonRows,
 	Tags,
@@ -88,6 +87,7 @@ export function Audit() {
 	const [windowMin, setWindowMin] = useState("");
 	const [limit, setLimit] = useState("50");
 	const [hidePre, setHidePre] = useState(true);
+	const [showAdvanced, setShowAdvanced] = useState(false);
 	const [path, setPath] = useState<string>(API.auditRecent);
 	const queryClient = useQueryClient();
 	const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -255,104 +255,152 @@ export function Audit() {
 
 	return (
 		<section className="tab audit-tab">
-			<PageHead title="审计检索" />
+			<div className="editorial-header">
+				<div>
+					<h1 className="editorial-title">审计检索</h1>
+				</div>
+			</div>
 			<form
-				className="card audit-filters"
 				noValidate
 				onSubmit={(e) => {
 					e.preventDefault();
 					void search();
 				}}
 			>
-				{fields.map(([key, text, placeholder]) => (
-					<div key={key} className="field">
-						<label htmlFor={`audit-${key}`}>{text}</label>
+				<div className="audit-command-bar">
+					<div className="audit-search-group">
+						<Icon d={icons.search} className="audit-search-icon" />
 						<SuggestInput
-							id={`audit-${key}`}
-							placeholder={placeholder}
+							id="audit-tool"
+							placeholder="k8s.pods_list"
 							maxLength={128}
-							value={query[key]}
-							suggestions={suggestions[key]}
-							onChange={(next) => setQuery({ ...query, [key]: next })}
+							value={query.tool}
+							suggestions={suggestions.tool}
+							onChange={(next) => setQuery({ ...query, tool: next })}
 						/>
 					</div>
-				))}
-				<div className="field time-field">
-					<span>时间范围</span>
-					<Select
-						label="时间范围"
-						value={windowMin}
-						options={timeWindowOptions}
-						onChange={(v) => {
-							setWindowMin(v);
-							void search(undefined, v);
-						}}
-					/>
-				</div>
-				<label className="field narrow">
-					<span>条数</span>
-					<input
-						type="number"
-						min={1}
-						max={500}
-						value={limit}
-						onChange={(e) => setLimit(e.target.value)}
-					/>
-				</label>
-				<div className="audit-filter-actions">
-					<Tooltip
-						content={hidePre ? "已隐藏事前记录（点击显示）" : "隐藏事前记录"}
-					>
+					<div className="audit-bar-right">
+						<div className="audit-time-select">
+							<Select
+								label="时间范围"
+								value={windowMin}
+								options={timeWindowOptions}
+								onChange={(v) => {
+									setWindowMin(v);
+									void search(undefined, v);
+								}}
+							/>
+						</div>
 						<button
 							type="button"
-							className={
-								hidePre ? "audit-icon-toggle active" : "audit-icon-toggle"
-							}
-							aria-label="隐藏事前记录"
-							aria-pressed={hidePre}
-							onClick={() => setHidePre((v) => !v)}
+							className={"audit-adv-btn" + (showAdvanced ? " active" : "")}
+							aria-expanded={showAdvanced}
+							onClick={() => setShowAdvanced((v) => !v)}
 						>
-							<Icon d={hidePre ? icons.eyeOff : icons.eye} />
+							{showAdvanced ? "收起筛选" : "高级筛选"}
 						</button>
-					</Tooltip>
-					<button type="button" className="ghost small" onClick={resetFilters}>
-						重置
-					</button>
-					<button
-						type="submit"
-						className="small btn-icon-label"
-						disabled={busy}
-						aria-busy={busy}
-					>
-						<Icon d={icons.search} />
-						检索
-					</button>
+						<button
+							type="submit"
+							className="audit-search-submit"
+							disabled={busy}
+							aria-busy={busy}
+						>
+							检索
+						</button>
+					</div>
 				</div>
+				{showAdvanced && (
+					<div
+						className="floating-card audit-filters"
+						style={{ marginBottom: 16 }}
+					>
+						{fields
+							.filter(([key]) => key !== "tool")
+							.map(([key, text, placeholder]) => (
+								<div key={key} className="field">
+									<label htmlFor={`audit-${key}`}>{text}</label>
+									<SuggestInput
+										id={`audit-${key}`}
+										placeholder={placeholder}
+										maxLength={128}
+										value={query[key]}
+										suggestions={suggestions[key]}
+										onChange={(next) => setQuery({ ...query, [key]: next })}
+									/>
+								</div>
+							))}
+						<label className="field narrow">
+							<span>条数</span>
+							<input
+								type="number"
+								min={1}
+								max={500}
+								value={limit}
+								onChange={(e) => setLimit(e.target.value)}
+							/>
+						</label>
+						<div className="audit-filter-actions">
+							<Tooltip
+								content={
+									hidePre ? "已隐藏事前记录（点击显示）" : "隐藏事前记录"
+								}
+							>
+								<button
+									type="button"
+									className={
+										hidePre ? "audit-icon-toggle active" : "audit-icon-toggle"
+									}
+									aria-label="隐藏事前记录"
+									aria-pressed={hidePre}
+									onClick={() => setHidePre((v) => !v)}
+								>
+									<Icon d={hidePre ? icons.eyeOff : icons.eye} />
+								</button>
+							</Tooltip>
+							<button
+								type="button"
+								className="btn btn-ghost btn-mini"
+								onClick={resetFilters}
+							>
+								重置
+							</button>
+						</div>
+					</div>
+				)}
 			</form>
 			{isError && visibleData && (
 				<p role="status" className="dim">
 					检索失败，仍显示上次结果。
 				</p>
 			)}
-			<div className="card table-card">
-				<table aria-busy={busy}>
-					<thead>
-						<tr>
-							<th>时间</th>
-							<th>traceId</th>
-							<th>主体</th>
-							<th>工具</th>
-							<th>决策</th>
-							<th>结果</th>
-							<th>耗时</th>
-							<th>Token</th>
-						</tr>
-					</thead>
-					<tbody>
-						{shown.map((e) => (
+			<table className="stream-table" aria-busy={busy}>
+				<thead className="stream-thead">
+					<tr className="stream-head-row with-hash">
+						<th>时间</th>
+						<th className="col-proto">决策</th>
+						<th>工具</th>
+						<th className="col-target">主体</th>
+						<th>结果</th>
+						<th className="col-hash">Trace ID</th>
+						<th className="col-latency">耗时</th>
+					</tr>
+				</thead>
+				<tbody className="stream-list">
+					{shown.map((e) => {
+						const rowTone =
+							e.decision === "deny" ||
+							e.result === "rejected" ||
+							e.result === "error"
+								? "rose"
+								: e.result === "planned" || isIntent(e.result ?? "")
+									? "amber"
+									: "sage";
+						return (
 							<tr
 								key={rowKeys.get(e)}
-								className={"clickable" + (selected === e ? " selected" : "")}
+								className={
+									"stream-row with-hash" + (selected === e ? " selected" : "")
+								}
 								tabIndex={0}
 								onClick={() => setSelectedKey(rowKeys.get(e) ?? null)}
 								onKeyDown={(event) => {
@@ -370,66 +418,40 @@ export function Audit() {
 									void search({ traceId });
 								}}
 							>
-								<td>{fmtTime(e.time)}</td>
+								<td className="col-time tabular">{fmtTime(e.time)}</td>
 								<td>
+									<span className="col-proto">
+										{e.decision ? label(e.decision) || e.decision : "—"}
+									</span>
+								</td>
+								<td className="col-cmd">{e.tool || "—"}</td>
+								<td className="col-target">{e.principal || "—"}</td>
+								<td>
+									<span className={`status-pill tone-${rowTone}`}>
+										<span className="status-dot" aria-hidden="true" />
+										<span>{e.result ? label(e.result) || e.result : "—"}</span>
+									</span>
+								</td>
+								<td className="col-hash">
 									<Tooltip content="点击行查看详情；双击按此 traceId 检索">
-										<span className="mono truncate">{e.trace_id}</span>
+										<span>{e.trace_id || "—"}</span>
 									</Tooltip>
 								</td>
-								<td>{e.principal}</td>
-								<td>
-									<span className="mono">{e.tool}</span>
-								</td>
-								<td>
-									{e.decision ? (
-										<Badge value={e.decision} />
-									) : (
-										<span className="dim">—</span>
-									)}
-								</td>
-								<td>
-									{e.error && !isPreRecord(e.result) ? (
-										<Tooltip content={e.error}>
-											<Result result={e.result} />
-										</Tooltip>
-									) : (
-										<Result result={e.result} />
-									)}
-								</td>
-								<td className="mono">
-									{e.downstream_ms ? (
-										fmtMS(e.downstream_ms)
-									) : (
-										<span className="dim">—</span>
-									)}
-								</td>
-								<td className="mono">
-									{e.estimated_tokens ? (
-										e.estimated_tokens >= 10000 ? (
-											<Tooltip content="单次返回超过 10,000 Token，建议开启 largeResults.mode: artifact 或限制查询范围">
-												<Badge tone="warning">
-													{e.estimated_tokens.toLocaleString()}
-												</Badge>
-											</Tooltip>
-										) : (
-											e.estimated_tokens.toLocaleString()
-										)
-									) : (
-										<span className="dim">—</span>
-									)}
+								<td className="col-latency tabular">
+									{e.downstream_ms ? fmtMS(e.downstream_ms) : "—"}
 								</td>
 							</tr>
-						))}
-						{!visibleData && !isError && <SkeletonRows cols={8} rows={5} />}
-						{!visibleData && isError && (
-							<EmptyRow cols={8} text="检索失败，请重试" />
-						)}
-						{visibleData && !shown.length && (
-							<EmptyRow cols={8} text="没有匹配的事件" />
-						)}
-					</tbody>
-				</table>
-			</div>
+						);
+					})}
+					{!visibleData && !isError && <SkeletonRows cols={7} rows={4} />}
+					{!visibleData && isError && (
+						<EmptyRow cols={7} text="检索失败，请重试" />
+					)}
+					{visibleData && !shown.length && (
+						<EmptyRow cols={7} text="没有匹配的事件" />
+					)}
+				</tbody>
+			</table>
 			{selected && (
 				<AuditDetail
 					event={selected}
@@ -472,169 +494,198 @@ function AuditDetail({
 	const scopeTags = Object.entries(e.scopes ?? {}).flatMap(([k, vs]) =>
 		vs.map((v) => `${k}:${v}`),
 	);
+	const dlpTags = Object.entries(e.dlpFindings ?? {})
+		.filter(([, n]) => n > 0)
+		.map(([k, n]) => `${k} × ${n}`);
+	const injectionTags = (e.injection ?? []).filter(Boolean);
 	const outcome = e.result;
+	useEffect(() => {
+		const onKey = (ev: KeyboardEvent) => {
+			if (ev.key === "Escape") {
+				ev.preventDefault();
+				onClose();
+			}
+		};
+		document.addEventListener("keydown", onKey);
+		return () => document.removeEventListener("keydown", onKey);
+	}, [onClose]);
 	return (
-		<div className="card">
-			<div className="card-head">
-				<h2>事件详情</h2>
-				<span className="toolbar">
+		<>
+			<button
+				type="button"
+				className="inspector-scrim"
+				aria-label="关闭事件详情"
+				tabIndex={-1}
+				onClick={onClose}
+			/>
+			<aside className="inspector-sheet open" aria-label="事件详情">
+				<div className="inspector-head">
+					<div className="inspector-title">事件详情</div>
 					<button
 						type="button"
-						className="secondary"
-						onClick={() => onCopy(rawJSON)}
+						className="close-btn"
+						aria-label="关闭"
+						onClick={onClose}
 					>
-						复制 JSON
+						<Icon d={icons.close} />
 					</button>
-					<button type="button" className="ghost" onClick={onClose}>
-						关闭
-					</button>
-				</span>
-			</div>
-			<dl className="kv">
-				<div>
-					<dt>时间</dt>
-					<dd className="mono">{fmtTime(e.time)}</dd>
 				</div>
-				{e.trace_id && (
-					<div>
-						<dt>Trace ID</dt>
-						<dd className="mono">{e.trace_id}</dd>
+				<div className="meta-grid">
+					<span className="meta-k">时间</span>
+					<span className="meta-v mono">{fmtTime(e.time)}</span>
+					{e.trace_id && (
+						<>
+							<span className="meta-k">Trace ID</span>
+							<span className="meta-v mono">{e.trace_id}</span>
+						</>
+					)}
+					{e.principal && (
+						<>
+							<span className="meta-k">主体</span>
+							<span className="meta-v">{e.principal}</span>
+						</>
+					)}
+					{e.agent && (
+						<>
+							<span className="meta-k">Agent</span>
+							<span className="meta-v mono">{e.agent}</span>
+						</>
+					)}
+					{e.client_ip && (
+						<>
+							<span className="meta-k">来源 IP</span>
+							<span className="meta-v mono">{e.client_ip}</span>
+						</>
+					)}
+					{e.upstream && (
+						<>
+							<span className="meta-k">上游</span>
+							<span className="meta-v mono">{e.upstream}</span>
+						</>
+					)}
+					{e.tool && (
+						<>
+							<span className="meta-k">工具</span>
+							<span className="meta-v mono">{e.tool}</span>
+						</>
+					)}
+					{e.policy_version && (
+						<>
+							<span className="meta-k">策略版本</span>
+							<span className="meta-v mono">{e.policy_version}</span>
+						</>
+					)}
+					{e.decision && (
+						<>
+							<span className="meta-k">决策</span>
+							<span className="meta-v">
+								<Badge value={e.decision} />
+							</span>
+						</>
+					)}
+					{outcome && (
+						<>
+							<span className="meta-k">结果</span>
+							<span className="meta-v">
+								<Result result={outcome} />
+							</span>
+						</>
+					)}
+					{e.reason && (
+						<>
+							<span className="meta-k">原因</span>
+							<span className="meta-v mono">{e.reason}</span>
+						</>
+					)}
+					{e.error && (
+						<>
+							<span className="meta-k">错误信息</span>
+							<span
+								className="meta-v mono"
+								style={{ color: "var(--accent-rose)" }}
+							>
+								{e.error}
+							</span>
+						</>
+					)}
+					{scopeTags.length > 0 && (
+						<>
+							<span className="meta-k">作用域</span>
+							<span className="meta-v">
+								<Tags values={scopeTags} />
+							</span>
+						</>
+					)}
+					{e.plan_id && (
+						<>
+							<span className="meta-k">审批单</span>
+							<span className="meta-v mono">{e.plan_id}</span>
+						</>
+					)}
+					{e.jit_grant && (
+						<>
+							<span className="meta-k">临时授权</span>
+							<span className="meta-v mono">{e.jit_grant}</span>
+						</>
+					)}
+					{e.execution_id && (
+						<>
+							<span className="meta-k">执行 ID</span>
+							<span className="meta-v mono">{e.execution_id}</span>
+						</>
+					)}
+					{dlpTags.length > 0 && (
+						<>
+							<span className="meta-k">脱敏命中</span>
+							<span className="meta-v">
+								<Tags values={dlpTags} />
+							</span>
+						</>
+					)}
+					{injectionTags.length > 0 && (
+						<>
+							<span className="meta-k">注入告警</span>
+							<span className="meta-v audit-injection-tags">
+								<Tags values={injectionTags} />
+							</span>
+						</>
+					)}
+					{Boolean(e.argument_count) && (
+						<>
+							<span className="meta-k">参数数</span>
+							<span className="meta-v mono">{e.argument_count}</span>
+						</>
+					)}
+					{Boolean(e.downstream_ms) && (
+						<>
+							<span className="meta-k">耗时</span>
+							<span className="meta-v mono">{fmtMS(e.downstream_ms)}</span>
+						</>
+					)}
+					{Boolean(e.estimated_tokens) && (
+						<>
+							<span className="meta-k">Token</span>
+							<span className="meta-v mono">
+								{e.estimated_tokens?.toLocaleString()}
+							</span>
+						</>
+					)}
+				</div>
+				<details className="disclosure audit-raw-disclosure">
+					<summary>原始字段</summary>
+					<div className="code-wrap">
+						<button
+							type="button"
+							className="code-copy-btn"
+							aria-label="复制 JSON"
+							onClick={() => onCopy(rawJSON)}
+						>
+							复制
+						</button>
+						<pre className="code-block">{rawJSON}</pre>
 					</div>
-				)}
-				{e.principal && (
-					<div>
-						<dt>主体</dt>
-						<dd>{e.principal}</dd>
-					</div>
-				)}
-				{e.agent && (
-					<div>
-						<dt>代理</dt>
-						<dd>{e.agent}</dd>
-					</div>
-				)}
-				{e.tool && (
-					<div>
-						<dt>工具 / 动作</dt>
-						<dd className="mono">{e.tool}</dd>
-					</div>
-				)}
-				{e.decision && (
-					<div>
-						<dt>决策</dt>
-						<dd>
-							<Badge value={e.decision} />
-						</dd>
-					</div>
-				)}
-				{outcome && (
-					<div>
-						<dt>结果</dt>
-						<dd>
-							<Result result={outcome} />
-						</dd>
-					</div>
-				)}
-				{e.reason && (
-					<div>
-						<dt>原因</dt>
-						<dd className="mono">{e.reason}</dd>
-					</div>
-				)}
-				{e.error && (
-					<div className="wide kv-error">
-						<dt>错误信息</dt>
-						<dd className="mono">{e.error}</dd>
-					</div>
-				)}
-				{e.upstream && (
-					<div>
-						<dt>上游</dt>
-						<dd className="mono">{e.upstream}</dd>
-					</div>
-				)}
-				{scopeTags.length > 0 && (
-					<div>
-						<dt>作用域</dt>
-						<dd>
-							<Tags values={scopeTags} />
-						</dd>
-					</div>
-				)}
-				{e.client_ip && (
-					<div>
-						<dt>来源 IP</dt>
-						<dd className="mono">{e.client_ip}</dd>
-					</div>
-				)}
-				{e.plan_id && (
-					<div>
-						<dt>计划 ID</dt>
-						<dd className="mono">{e.plan_id}</dd>
-					</div>
-				)}
-				{e.execution_id && (
-					<div>
-						<dt>执行 ID</dt>
-						<dd className="mono">{e.execution_id}</dd>
-					</div>
-				)}
-				{e.approved && (
-					<div>
-						<dt>已审批</dt>
-						<dd>是</dd>
-					</div>
-				)}
-				{e.jit_grant && (
-					<div>
-						<dt>JIT 窗口</dt>
-						<dd className="mono">{e.jit_grant}</dd>
-					</div>
-				)}
-				{e.policy_version && (
-					<div>
-						<dt>策略版本</dt>
-						<dd className="mono">{e.policy_version}</dd>
-					</div>
-				)}
-				{Boolean(e.argument_count) && (
-					<div>
-						<dt>参数数</dt>
-						<dd className="mono">{e.argument_count}</dd>
-					</div>
-				)}
-				{Boolean(e.downstream_ms) && (
-					<div>
-						<dt>耗时</dt>
-						<dd className="mono">{fmtMS(e.downstream_ms)}</dd>
-					</div>
-				)}
-				{Boolean(e.estimated_tokens) && (
-					<div>
-						<dt>估算 Token</dt>
-						<dd className="mono">{e.estimated_tokens?.toLocaleString()}</dd>
-					</div>
-				)}
-				{e.injection && e.injection.length > 0 && (
-					<div>
-						<dt>注入信号</dt>
-						<dd>
-							<Tags values={e.injection} />
-						</dd>
-					</div>
-				)}
-			</dl>
-			<details style={{ marginTop: "12px" }}>
-				<summary
-					className="dim"
-					style={{ cursor: "pointer", fontSize: "12.5px" }}
-				>
-					原始 JSON
-				</summary>
-				<pre className="code" style={{ marginTop: "8px" }}>
-					{rawJSON}
-				</pre>
-			</details>
-		</div>
+				</details>
+			</aside>
+		</>
 	);
 }
