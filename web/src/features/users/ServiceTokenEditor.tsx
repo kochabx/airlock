@@ -42,47 +42,44 @@ export function ServiceTokenEditor({
 				</button>
 			</div>
 			<form
+				className="token-form"
 				noValidate
 				onSubmit={(e) => {
 					e.preventDefault();
 					void issue();
 				}}
 			>
-				<div className="form-grid">
-					<label className="field">
-						令牌名称{" "}
-						<input
-							maxLength={64}
-							required
-							placeholder="deploy-bot"
-							value={name}
-							onChange={(e) => setName(e.target.value)}
-						/>
-					</label>
-					<div className="field">
-						有效期{" "}
-						<Select
-							label="有效期"
-							value={ttl}
-							options={ttlDayOptions}
-							onChange={setTTL}
-						/>
-					</div>
-				</div>
-				<div className="form-actions">
-					<button type="submit" disabled={busy}>
-						签发
-					</button>
-				</div>
-				{secret && (
-					<Secret
-						title="新令牌"
-						note="只显示这一次；请保存并交给该服务使用。"
-						value={secret}
-						onCopy={(v) => void copy(v)}
+				<label className="field">
+					令牌名称{" "}
+					<input
+						maxLength={64}
+						required
+						placeholder="deploy-bot"
+						value={name}
+						onChange={(e) => setName(e.target.value)}
 					/>
-				)}
+				</label>
+				<div className="field">
+					有效期{" "}
+					<Select
+						label="有效期"
+						value={ttl}
+						options={ttlDayOptions}
+						onChange={setTTL}
+					/>
+				</div>
+				<button type="submit" disabled={busy}>
+					签发
+				</button>
 			</form>
+			{secret && (
+				<Secret
+					title="新令牌"
+					note="只显示这一次；请保存并交给该服务使用。"
+					value={secret}
+					onCopy={(v) => void copy(v)}
+				/>
+			)}
 		</div>
 	);
 }
