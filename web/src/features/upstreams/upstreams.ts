@@ -24,6 +24,13 @@ export function transportLabel(transport?: string): string {
 	);
 }
 
+export interface UpstreamMount {
+	kind: "secret" | "configMap";
+	name: string;
+	mountPath: string;
+	key?: string;
+}
+
 export interface UpstreamDraft {
 	name: string;
 	enabled: boolean;
@@ -37,6 +44,7 @@ export interface UpstreamDraft {
 	pidsLimit: number;
 	envText: string;
 	secretEnvText: string;
+	mounts: UpstreamMount[];
 	endpoint: string;
 	secretRef: string;
 	header: string;
@@ -61,6 +69,7 @@ export function emptyDraft(): UpstreamDraft {
 		pidsLimit: 128,
 		envText: "",
 		secretEnvText: "",
+		mounts: [],
 		endpoint: "",
 		secretRef: "",
 		header: "",
@@ -87,6 +96,12 @@ export function draftFromRecord(rec: DynamicUpstream): UpstreamDraft {
 		pidsLimit: u.container?.pidsLimit || 128,
 		envText: formatKVLines(u.container?.env),
 		secretEnvText: formatKVLines(u.container?.secretEnv),
+		mounts: (u.container?.mounts ?? []).map((m) => ({
+			kind: m.kind,
+			name: m.name,
+			mountPath: m.mountPath,
+			...(m.key ? { key: m.key } : {}),
+		})),
 		endpoint: u.endpoint ?? "",
 		secretRef: u.secretRef ?? "",
 		header: u.header ?? "",
@@ -170,6 +185,7 @@ export function buildUpstreamConfig(
 			pidsLimit: d.pidsLimit,
 			env: parseKVLines(d.envText),
 			secretEnv: parseKVLines(d.secretEnvText),
+			mounts: d.mounts.length > 0 ? d.mounts : undefined,
 		};
 	} else {
 		base.endpoint = d.endpoint.trim();

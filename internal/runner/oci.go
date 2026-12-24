@@ -17,12 +17,14 @@ import (
 	"github.com/kochabx/airlock/internal/broker/netguard"
 )
 
+type dockerAuthEntry struct {
+	Auth     string `json:"auth"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
 type dockerAuthConfig struct {
-	Auths map[string]struct {
-		Auth     string `json:"auth"`
-		Username string `json:"username"`
-		Password string `json:"password"`
-	} `json:"auths"`
+	Auths map[string]dockerAuthEntry `json:"auths"`
 }
 
 func parseDockerConfigJSON(raw []byte) dockerAuthConfig {

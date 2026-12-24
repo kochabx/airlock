@@ -2,7 +2,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { API, approvalsLimit, get } from "@/shared/api/client.ts";
 import { eventStream } from "@/shared/lib/eventStream.ts";
-import type { Grant, Plan, ToolReview } from "@/shared/lib/types.ts";
+import type {
+	GatewayStatus,
+	Grant,
+	Plan,
+	ToolReview,
+} from "@/shared/lib/types.ts";
 import { queryKeys } from "@/shared/query/client.ts";
 
 export type PendingKind =
@@ -23,8 +28,14 @@ export function usePendingCounts(
 	exportsAllowed: boolean,
 	grantsAllowed: boolean,
 	syncAllowed: boolean,
+	includeStatus = false,
 ) {
 	const queryClient = useQueryClient();
+	const [statusStreamFailed, setStatusStreamFailed] = useState(false);
+
+	useEffect(() => {
+		if (!includeStatus) setStatusStreamFailed(false);
+	}, [includeStatus]);
 	const plansKey = [...queryKeys.approvals, "badge"];
 	const exportsKey = [...queryKeys.exports, "badge"];
 	const grantsKey = [...queryKeys.grants, "badge"];
@@ -53,7 +64,15 @@ export function usePendingCounts(
 	const [now, setNow] = useState(() => Date.now());
 	useEffect(() => {
 		const reviewAllowed = plansAllowed || exportsAllowed || grantsAllowed;
-		if (!reviewAllowed && !syncAllowed) return;
+		const topics: string[] = [];
+		if (reviewAllowed) topics.push("pending");
+		else if (syncAllowed) topics.push("sync");
+		if (includeStatus) topics.push("status");
+		if (!topics.length) return;
+		const url =
+			topics.length === 1 && topics[0] === "pending"
+				? API.events
+				: `${API.events}?topics=${topics.join(",")}`;
 		const refresh = (kind: PendingKind) => {
 			const keys: Record<PendingKind, readonly (readonly unknown[])[]> = {
 				plans: [queryKeys.approvals],
@@ -81,18 +100,34 @@ export function usePendingCounts(
 		};
 		let opened = false;
 		const close = eventStream(
-			reviewAllowed ? "/events" : "/events?scope=sync",
+			url,
 			(source) => {
-				source.addEventListener("pending", (event) =>
-					refresh((event as MessageEvent<PendingKind>).data),
-				);
+				if (reviewAllowed || syncAllowed) {
+					source.addEventListener("pending", (event) =>
+						refresh((event as MessageEvent<PendingKind>).data),
+					);
+				}
+				if (includeStatus) {
+					source.addEventListener("status", (event) => {
+						try {
+							const data = JSON.parse(
+								(event as MessageEvent<string>).data,
+							) as GatewayStatus;
+							queryClient.setQueryData(queryKeys.status, data);
+						} catch {
+							// Ignore malformed frames.
+						}
+					});
+				}
 			},
 			() => {
 				if (opened) refreshAll();
 				else if (syncAllowed) refresh("sync");
 				opened = true;
 			},
-			() => undefined,
+			() => {
+				if (includeStatus) setStatusStreamFailed(true);
+			},
 		);
 		const onVisible = () => {
 			if (document.visibilityState === "visible") refreshAll();
@@ -102,7 +137,14 @@ export function usePendingCounts(
 			close?.();
 			document.removeEventListener("visibilitychange", onVisible);
 		};
-	}, [queryClient, plansAllowed, exportsAllowed, grantsAllowed, syncAllowed]);
+	}, [
+		queryClient,
+		plansAllowed,
+		exportsAllowed,
+		grantsAllowed,
+		syncAllowed,
+		includeStatus,
+	]);
 
 	// One timer to the next request deadline, not a poll.
 	const grants = grantDeadlines.filter((t) => t > now).length;
@@ -139,6 +181,8 @@ export function usePendingCounts(
 		grants,
 		setExports,
 		setGrants,
+		statusStreamActive: includeStatus && typeof EventSource !== "undefined",
+		statusStreamFailed,
 	};
 }
 

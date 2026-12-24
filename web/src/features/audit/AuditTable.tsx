@@ -1,5 +1,5 @@
 import { fmtMS } from "@/features/audit/auditUtils.tsx";
-import { fmtTime, isIntent, label } from "@/shared/lib/format.ts";
+import { fmtTime, isIntent, label, tone } from "@/shared/lib/format.ts";
 import type { AuditEvent } from "@/shared/lib/types.ts";
 import { EmptyRow, SkeletonRows, Tooltip } from "@/shared/ui/ui.tsx";
 
@@ -37,14 +37,17 @@ export function AuditTable({
 			</thead>
 			<tbody className="stream-list">
 				{shown.map((e) => {
+					const resultTone = e.result ? tone(e.result) : "neutral";
 					const rowTone =
-						e.decision === "deny" ||
-						e.result === "rejected" ||
-						e.result === "error"
+						e.decision === "deny" || resultTone === "danger"
 							? "rose"
-							: e.result === "planned" || isIntent(e.result ?? "")
+							: resultTone === "warning" || isIntent(e.result ?? "")
 								? "amber"
-								: "sage";
+								: resultTone === "success"
+									? "sage"
+									: resultTone === "info" || resultTone === "violet"
+										? "blue"
+										: "muted";
 					return (
 						<tr
 							key={rowKeys.get(e)}

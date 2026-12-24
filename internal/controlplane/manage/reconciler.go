@@ -213,9 +213,9 @@ func (r *Reconciler) Run(ctx context.Context) {
 			version, applied, epoch, err := r.syncOnce(controlplane.WithSyncSources(ctx, sources))
 
 			r.mu.Lock()
-			now = time.Now().UTC()
-			r.status.FinishedAt = &now
-			r.status.UpdatedAt = now
+			finishedAt := time.Now().UTC()
+			r.status.FinishedAt = &finishedAt
+			r.status.UpdatedAt = finishedAt
 			if err != nil {
 				r.status.State = brokercp.SyncFailed
 				msg := err.Error()
@@ -388,8 +388,19 @@ func (r *Reconciler) Status(ctx context.Context) brokercp.SyncStatus {
 	}
 	r.mu.Lock()
 	local := r.status
+	if local.StartedAt != nil {
+		t := *local.StartedAt
+		local.StartedAt = &t
+	}
+	if local.FinishedAt != nil {
+		t := *local.FinishedAt
+		local.FinishedAt = &t
+	}
+	local.AppliedRevisions = maps.Clone(local.AppliedRevisions)
 	if revErr != nil {
 		desired = local.AppliedRevisions
+	} else {
+		desired = maps.Clone(desired)
 	}
 	if epochErr != nil {
 		epoch = r.epoch

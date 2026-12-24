@@ -69,6 +69,7 @@ func RunHTTP(
 		Governance:    governanceAPI{svc: gw.govSvc, gw: gw},
 		ExportsConfig: gw.exportsCfgSvc,
 		AuditSearch:   AuditSearcher(gw.AuditLog, cfg.Audit.File),
+		AuditSummary:  AuditSummarizer(gw.AuditLog, cfg.Audit.File),
 		Registry:      gw.RegistryFor,
 		Directory:     gw.Accounts,
 		APITokens:     gw.Accounts,

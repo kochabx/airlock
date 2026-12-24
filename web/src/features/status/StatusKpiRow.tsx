@@ -1,25 +1,68 @@
-import type { AuditEvent, GatewayStatus } from "@/shared/lib/types.ts";
+import { buildSparkline } from "@/features/status/sparkline.ts";
+import type { AuditSummary, GatewayStatus } from "@/shared/lib/types.ts";
+
+function Sparkline({
+	id,
+	values,
+	stroke,
+	stopOpacity,
+	zeroBase = true,
+}: {
+	id: string;
+	values: number[];
+	stroke: string;
+	stopOpacity: number;
+	zeroBase?: boolean;
+}) {
+	const spark = buildSparkline(values, { zeroBase });
+	return (
+		<svg className="sparkline" viewBox="0 0 76 24" aria-hidden="true">
+			<defs>
+				<linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
+					<stop offset="0%" stopColor={stroke} stopOpacity={stopOpacity} />
+					<stop offset="100%" stopColor={stroke} stopOpacity="0" />
+				</linearGradient>
+			</defs>
+			{spark.area && (
+				<path className="sparkline-area" d={spark.area} fill={`url(#${id})`} />
+			)}
+			<path
+				className="sparkline-line"
+				pathLength={100}
+				d={spark.line}
+				stroke={stroke}
+			/>
+			<circle
+				className="sparkline-dot"
+				cx={spark.endX}
+				cy={spark.endY}
+				r="2.4"
+				fill={stroke}
+			/>
+		</svg>
+	);
+}
 
 export function StatusKpiRow({
 	canAudit,
-	events,
+	summary,
 	status,
 	okCount,
 	upsLength,
-	dlpTotal,
-	pendingCount,
-	plansAtLimit,
-	avgLatency,
+	requestsSeries,
+	dlpSeries,
+	tokensSeries,
+	latencySeries,
 }: {
 	canAudit: boolean;
-	events?: AuditEvent[];
+	summary?: AuditSummary;
 	status?: GatewayStatus;
 	okCount: number;
 	upsLength: number;
-	dlpTotal: number;
-	pendingCount: number;
-	plansAtLimit: boolean;
-	avgLatency: number | null;
+	requestsSeries: number[];
+	dlpSeries: number[];
+	tokensSeries: number[];
+	latencySeries: number[];
 }) {
 	return (
 		<section
@@ -30,8 +73,8 @@ export function StatusKpiRow({
 				<div className="metric-top">
 					<span className="metric-num tabular">
 						{canAudit
-							? events
-								? events.length.toLocaleString()
+							? summary
+								? summary.requests.toLocaleString()
 								: "—"
 							: status
 								? `${okCount}/${upsLength}`
@@ -41,187 +84,74 @@ export function StatusKpiRow({
 				</div>
 				<div className="metric-foot">
 					<span className="metric-label">
-						{canAudit ? "近期网关请求" : "健康上游节点"}
+						{canAudit ? "近 24h 网关请求" : "健康上游节点"}
 					</span>
-					<svg className="sparkline" viewBox="0 0 76 24" aria-hidden="true">
-						<defs>
-							<linearGradient id="spark-sage" x1="0" y1="0" x2="0" y2="1">
-								<stop
-									offset="0%"
-									stopColor="var(--accent-sage)"
-									stopOpacity="0.28"
-								/>
-								<stop
-									offset="100%"
-									stopColor="var(--accent-sage)"
-									stopOpacity="0"
-								/>
-							</linearGradient>
-						</defs>
-						<path
-							className="sparkline-area"
-							d="M2 18 C14 16, 22 9, 34 11 C46 13, 56 4, 72 6 L72 24 L2 24 Z"
-							fill="url(#spark-sage)"
-						/>
-						<path
-							className="sparkline-line"
-							d="M2 18 C14 16, 22 9, 34 11 C46 13, 56 4, 72 6"
-							stroke="var(--accent-sage)"
-						/>
-						<circle
-							className="sparkline-dot"
-							cx="72"
-							cy="6"
-							r="2.4"
-							fill="var(--accent-sage)"
-						/>
-					</svg>
+					<Sparkline
+						id="spark-sage"
+						values={requestsSeries}
+						stroke="var(--accent-sage)"
+						stopOpacity={0.28}
+						zeroBase
+					/>
 				</div>
 			</div>
 
 			<div className="metric-item">
 				<div className="metric-top">
 					<span className="metric-num tabular">
-						{events ? dlpTotal.toLocaleString() : "—"}
+						{summary ? summary.dlpFindings.toLocaleString() : "—"}
 					</span>
 					<span className="metric-unit">次</span>
 				</div>
 				<div className="metric-foot">
 					<span className="metric-label">DLP 敏感脱敏扫描</span>
-					<svg className="sparkline" viewBox="0 0 76 24" aria-hidden="true">
-						<defs>
-							<linearGradient id="spark-dlp" x1="0" y1="0" x2="0" y2="1">
-								<stop
-									offset="0%"
-									stopColor="var(--accent-blue)"
-									stopOpacity="0.24"
-								/>
-								<stop
-									offset="100%"
-									stopColor="var(--accent-blue)"
-									stopOpacity="0"
-								/>
-							</linearGradient>
-						</defs>
-						<path
-							className="sparkline-area"
-							d="M2 19 C16 15, 28 16, 40 10 C52 5, 62 8, 72 5 L72 24 L2 24 Z"
-							fill="url(#spark-dlp)"
-						/>
-						<path
-							className="sparkline-line"
-							d="M2 19 C16 15, 28 16, 40 10 C52 5, 62 8, 72 5"
-							stroke="var(--accent-blue)"
-						/>
-						<circle
-							className="sparkline-dot"
-							cx="72"
-							cy="5"
-							r="2.4"
-							fill="var(--accent-blue)"
-						/>
-					</svg>
+					<Sparkline
+						id="spark-dlp"
+						values={dlpSeries}
+						stroke="var(--accent-blue)"
+						stopOpacity={0.24}
+						zeroBase
+					/>
 				</div>
 			</div>
 
 			<div className="metric-item">
 				<div className="metric-top">
 					<span className="metric-num tabular">
-						{pendingCount}
-						{plansAtLimit ? "+" : ""}
+						{summary ? summary.estimatedTokens.toLocaleString() : "—"}
 					</span>
-					<span className="metric-unit">项待审</span>
+					<span className="metric-unit">tokens</span>
 				</div>
 				<div className="metric-foot">
-					<span className="metric-label">JIT 临时门禁队列</span>
-					<svg className="sparkline" viewBox="0 0 76 24" aria-hidden="true">
-						<defs>
-							<linearGradient id="spark-jit" x1="0" y1="0" x2="0" y2="1">
-								<stop
-									offset="0%"
-									stopColor={
-										pendingCount > 0
-											? "var(--accent-amber)"
-											: "var(--ink-tertiary)"
-									}
-									stopOpacity="0.24"
-								/>
-								<stop
-									offset="100%"
-									stopColor={
-										pendingCount > 0
-											? "var(--accent-amber)"
-											: "var(--ink-tertiary)"
-									}
-									stopOpacity="0"
-								/>
-							</linearGradient>
-						</defs>
-						<path
-							className="sparkline-area"
-							d="M2 15 C18 17, 30 7, 44 12 C56 16, 64 8, 72 10 L72 24 L2 24 Z"
-							fill="url(#spark-jit)"
-						/>
-						<path
-							className="sparkline-line"
-							d="M2 15 C18 17, 30 7, 44 12 C56 16, 64 8, 72 10"
-							stroke={
-								pendingCount > 0 ? "var(--accent-amber)" : "var(--ink-tertiary)"
-							}
-						/>
-						<circle
-							className="sparkline-dot"
-							cx="72"
-							cy="10"
-							r="2.4"
-							fill={
-								pendingCount > 0 ? "var(--accent-amber)" : "var(--ink-tertiary)"
-							}
-						/>
-					</svg>
+					<span className="metric-label">估算 Token 消耗</span>
+					<Sparkline
+						id="spark-tokens"
+						values={tokensSeries}
+						stroke="var(--accent-amber)"
+						stopOpacity={0.24}
+						zeroBase
+					/>
 				</div>
 			</div>
 
 			<div className="metric-item">
 				<div className="metric-top">
-					<span className="metric-num tabular">{avgLatency ?? 0}</span>
+					<span className="metric-num tabular">
+						{summary?.avgLatencyMs != null
+							? summary.avgLatencyMs.toLocaleString()
+							: "0"}
+					</span>
 					<span className="metric-unit">ms</span>
 				</div>
 				<div className="metric-foot">
 					<span className="metric-label">平均网关延迟</span>
-					<svg className="sparkline" viewBox="0 0 76 24" aria-hidden="true">
-						<defs>
-							<linearGradient id="spark-latency" x1="0" y1="0" x2="0" y2="1">
-								<stop
-									offset="0%"
-									stopColor="var(--ink-tertiary)"
-									stopOpacity="0.22"
-								/>
-								<stop
-									offset="100%"
-									stopColor="var(--ink-tertiary)"
-									stopOpacity="0"
-								/>
-							</linearGradient>
-						</defs>
-						<path
-							className="sparkline-area"
-							d="M2 13 C18 10, 30 16, 46 11 C58 8, 66 12, 72 11 L72 24 L2 24 Z"
-							fill="url(#spark-latency)"
-						/>
-						<path
-							className="sparkline-line"
-							d="M2 13 C18 10, 30 16, 46 11 C58 8, 66 12, 72 11"
-							stroke="var(--ink-tertiary)"
-						/>
-						<circle
-							className="sparkline-dot"
-							cx="72"
-							cy="11"
-							r="2.4"
-							fill="var(--ink-tertiary)"
-						/>
-					</svg>
+					<Sparkline
+						id="spark-latency"
+						values={latencySeries}
+						stroke="var(--ink-tertiary)"
+						stopOpacity={0.22}
+						zeroBase={false}
+					/>
 				</div>
 			</div>
 		</section>

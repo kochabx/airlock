@@ -39,7 +39,7 @@ func pinnedImageRef(image, digest string) string {
 
 var errInvalidWorkloads = errors.New("invalid runner workloads")
 
-func validateWorkloads(workloads []controlplane.RunnerWorkload, checkName, supportsEgressAllow bool) error {
+func validateWorkloads(workloads []controlplane.RunnerWorkload, checkName, supportsK8s bool) error {
 	if len(workloads) > defaultMaxWorkloads {
 		return fmt.Errorf("%w: too many workloads (%d > %d)", errInvalidWorkloads, len(workloads), defaultMaxWorkloads)
 	}
@@ -48,7 +48,7 @@ func validateWorkloads(workloads []controlplane.RunnerWorkload, checkName, suppo
 			return fmt.Errorf("%w: invalid workload name %q", errInvalidWorkloads, w.Name)
 		}
 		if len(w.EgressAllow) > 0 {
-			if !supportsEgressAllow {
+			if !supportsK8s {
 				return fmt.Errorf("%w: workload %q: egressAllow requires a Kubernetes runner", errInvalidWorkloads, w.Name)
 			}
 			if w.Network != "isolated" {
@@ -62,6 +62,14 @@ func validateWorkloads(workloads []controlplane.RunnerWorkload, checkName, suppo
 				if _, err := controlplane.ParseEgressRule(raw); err != nil {
 					return fmt.Errorf("%w: workload %q: %w", errInvalidWorkloads, w.Name, err)
 				}
+			}
+		}
+		if len(w.Mounts) > 0 {
+			if !supportsK8s {
+				return fmt.Errorf("%w: workload %q: mounts requires a Kubernetes runner", errInvalidWorkloads, w.Name)
+			}
+			if err := controlplane.ValidateRunnerMounts(w.Mounts); err != nil {
+				return fmt.Errorf("%w: workload %q: mounts: %w", errInvalidWorkloads, w.Name, err)
 			}
 		}
 	}

@@ -392,6 +392,12 @@ upstreams.*.container.egressAllow hot file,db
 upstreams.*.container.env hot file,db
 upstreams.*.container.image hot file,db
 upstreams.*.container.memoryMb hot file,db
+upstreams.*.container.mounts hot file,db
+upstreams.*.container.mounts.* hot file,db
+upstreams.*.container.mounts.*.key hot file,db
+upstreams.*.container.mounts.*.kind hot file,db
+upstreams.*.container.mounts.*.mountPath hot file,db
+upstreams.*.container.mounts.*.name hot file,db
 upstreams.*.container.network hot file,db
 upstreams.*.container.path hot file,db
 upstreams.*.container.pidsLimit hot file,db

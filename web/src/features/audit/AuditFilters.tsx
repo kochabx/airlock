@@ -9,7 +9,6 @@ import { Icon, icons, Select, Tooltip } from "@/shared/ui/ui.tsx";
 export interface AuditFilterState {
 	query: Record<AuditField, string>;
 	windowMin: string;
-	limit: string;
 	hidePre: boolean;
 	showAdvanced: boolean;
 }
@@ -17,7 +16,6 @@ export interface AuditFilterState {
 export type AuditFilterAction =
 	| { type: "setField"; field: AuditField; value: string }
 	| { type: "setWindow"; value: string }
-	| { type: "setLimit"; value: string }
 	| { type: "toggleHidePre" }
 	| { type: "toggleAdvanced" }
 	| { type: "reset" };
@@ -25,7 +23,6 @@ export type AuditFilterAction =
 export const initialAuditFilterState: AuditFilterState = {
 	query: { traceId: "", tool: "", subject: "", outcome: "", planId: "" },
 	windowMin: "",
-	limit: "50",
 	hidePre: true,
 	showAdvanced: false,
 };
@@ -42,8 +39,6 @@ export function auditFilterReducer(
 			};
 		case "setWindow":
 			return { ...state, windowMin: action.value };
-		case "setLimit":
-			return { ...state, limit: action.value };
 		case "toggleHidePre":
 			return { ...state, hidePre: !state.hidePre };
 		case "toggleAdvanced":
@@ -62,6 +57,7 @@ export function AuditFilters({
 	busy,
 	onDispatch,
 	onSearch,
+	onToggleHidePre,
 	onReset,
 }: {
 	state: AuditFilterState;
@@ -72,8 +68,13 @@ export function AuditFilters({
 		override?: Partial<Record<AuditField, string>>,
 		overrideWindow?: string,
 	) => void;
+	onToggleHidePre: (nextHidePre: boolean) => void;
 	onReset: () => void;
 }) {
+	const activeAdvancedCount = auditFields.filter(
+		([key]) => key !== "tool" && state.query[key].trim() !== "",
+	).length;
+
 	return (
 		<form
 			noValidate
@@ -112,9 +113,19 @@ export function AuditFilters({
 						type="button"
 						className={"audit-adv-btn" + (state.showAdvanced ? " active" : "")}
 						aria-expanded={state.showAdvanced}
+						aria-label={
+							activeAdvancedCount > 0
+								? `${state.showAdvanced ? "收起筛选" : "高级筛选"}（已启用 ${activeAdvancedCount} 项）`
+								: undefined
+						}
 						onClick={() => onDispatch({ type: "toggleAdvanced" })}
 					>
-						{state.showAdvanced ? "收起筛选" : "高级筛选"}
+						<span>{state.showAdvanced ? "收起筛选" : "高级筛选"}</span>
+						{activeAdvancedCount > 0 && (
+							<span className="audit-adv-count" aria-hidden="true">
+								{activeAdvancedCount}
+							</span>
+						)}
 					</button>
 					<button
 						type="submit"
@@ -127,10 +138,7 @@ export function AuditFilters({
 				</div>
 			</div>
 			{state.showAdvanced && (
-				<div
-					className="floating-card audit-filters"
-					style={{ marginBottom: 16 }}
-				>
+				<div className="floating-card audit-filters">
 					{auditFields
 						.filter(([key]) => key !== "tool")
 						.map(([key, text, placeholder]) => (
@@ -148,43 +156,31 @@ export function AuditFilters({
 								/>
 							</div>
 						))}
-					<label className="field narrow">
-						<span>条数</span>
-						<input
-							type="number"
-							min={1}
-							max={500}
-							value={state.limit}
-							onChange={(e) =>
-								onDispatch({ type: "setLimit", value: e.target.value })
-							}
-						/>
-					</label>
-					<div className="audit-filter-actions">
+					<div className="audit-filters-actions">
 						<Tooltip
 							content={
-								state.hidePre ? "已隐藏事前记录（点击显示）" : "隐藏事前记录"
+								state.hidePre
+									? "仅显示已产生执行结果的事件（点击同时显示待执行与意图记录）"
+									: "当前包含待执行与操作意图记录（点击仅看执行结果）"
 							}
 						>
 							<button
 								type="button"
 								className={
-									state.hidePre
-										? "audit-icon-toggle active"
-										: "audit-icon-toggle"
+									"audit-pre-toggle" + (state.hidePre ? " active" : "")
 								}
-								aria-label="隐藏事前记录"
 								aria-pressed={state.hidePre}
-								onClick={() => onDispatch({ type: "toggleHidePre" })}
+								onClick={() => {
+									const next = !state.hidePre;
+									onDispatch({ type: "toggleHidePre" });
+									onToggleHidePre(next);
+								}}
 							>
-								<Icon d={state.hidePre ? icons.eyeOff : icons.eye} />
+								<Icon d={state.hidePre ? icons.ok : icons.eye} />
+								<span>仅看执行结果</span>
 							</button>
 						</Tooltip>
-						<button
-							type="button"
-							className="btn btn-ghost btn-mini"
-							onClick={onReset}
-						>
+						<button type="button" className="audit-reset-btn" onClick={onReset}>
 							重置
 						</button>
 					</div>

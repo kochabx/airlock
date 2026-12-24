@@ -5,10 +5,20 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// RunnerMount describes a read-only Kubernetes Secret or ConfigMap volume mount.
+type RunnerMount struct {
+	Kind      string `json:"kind" validate:"required,oneof=secret configMap"`
+	Name      string `json:"name" validate:"required,max=253"`
+	MountPath string `json:"mountPath" validate:"required,max=256"`
+	Key       string `json:"key,omitempty" validate:"omitempty,max=253"`
+}
 
 // RunnerWorkload describes a single container-managed MCP server workload
 // reconciled by an airlock runner.
@@ -25,6 +35,7 @@ type RunnerWorkload struct {
 	Port         int               `json:"port,omitempty"` // 0 = stdio via bridge; >0 = native Streamable HTTP port
 	Path         string            `json:"path,omitempty"` // HTTP path when Port > 0 (default "/mcp")
 	Env          map[string]string `json:"env,omitempty"`
+	Mounts       []RunnerMount     `json:"mounts,omitempty"`
 	SpecHash     string            `json:"specHash"`
 }
 
@@ -96,6 +107,84 @@ func ParseEgressRule(raw string) (EgressRule, error) {
 		CIDR: prefix.Masked().String(),
 		Port: port,
 	}, nil
+}
+
+var (
+	mountNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`)
+	mountKeyPattern  = regexp.MustCompile(`^[-._a-zA-Z0-9]+$`)
+	forbiddenMounts  = []string{
+		"/proc",
+		"/sys",
+		"/dev",
+		"/tmp",
+		"/airlock-bin",
+		"/etc/passwd",
+		"/etc/group",
+		"/etc/hosts",
+		"/etc/resolv.conf",
+	}
+)
+
+const MaxRunnerMounts = 16
+
+// ValidateRunnerMounts validates Kubernetes Secret / ConfigMap mount entries.
+func ValidateRunnerMounts(mounts []RunnerMount) error {
+	if len(mounts) > MaxRunnerMounts {
+		return fmt.Errorf("too many mounts (%d > %d)", len(mounts), MaxRunnerMounts)
+	}
+	seen := make([]string, 0, len(mounts))
+	for i, m := range mounts {
+		if m.Kind != "secret" && m.Kind != "configMap" {
+			return fmt.Errorf("mount[%d]: invalid kind %q (expected secret or configMap)", i, m.Kind)
+		}
+		if m.Name == "" || len(m.Name) > 253 || !mountNamePattern.MatchString(m.Name) {
+			return fmt.Errorf("mount[%d]: invalid resource name %q", i, m.Name)
+		}
+		if strings.HasPrefix(m.Name, "airlock-") {
+			return fmt.Errorf("mount[%d]: resource name %q cannot use reserved airlock- prefix", i, m.Name)
+		}
+		if err := validateMountPath(m.MountPath); err != nil {
+			return fmt.Errorf("mount[%d]: %w", i, err)
+		}
+		if m.Key != "" {
+			if len(m.Key) > 253 || m.Key == "." || m.Key == ".." || !mountKeyPattern.MatchString(m.Key) {
+				return fmt.Errorf("mount[%d]: invalid key %q", i, m.Key)
+			}
+		}
+		for _, prev := range seen {
+			if m.MountPath == prev {
+				return fmt.Errorf("mount[%d]: duplicate mountPath %q", i, m.MountPath)
+			}
+			if strings.HasPrefix(m.MountPath, prev+"/") || strings.HasPrefix(prev, m.MountPath+"/") {
+				return fmt.Errorf("mount[%d]: mountPath %q conflicts with %q", i, m.MountPath, prev)
+			}
+		}
+		seen = append(seen, m.MountPath)
+	}
+	return nil
+}
+
+func validateMountPath(p string) error {
+	if p == "" || len(p) > 256 {
+		return fmt.Errorf("mountPath must be 1..256 characters")
+	}
+	if !strings.HasPrefix(p, "/") || p == "/" {
+		return fmt.Errorf("mountPath %q must be a non-root absolute path", p)
+	}
+	for i := range len(p) {
+		if p[i] <= ' ' || p[i] == 0x7f {
+			return fmt.Errorf("mountPath %q cannot contain whitespace or control characters", p)
+		}
+	}
+	if path.Clean(p) != p {
+		return fmt.Errorf("mountPath %q must be a clean canonical path", p)
+	}
+	for _, bad := range forbiddenMounts {
+		if p == bad || strings.HasPrefix(p, bad+"/") {
+			return fmt.Errorf("mountPath %q is under reserved path %q", p, bad)
+		}
+	}
+	return nil
 }
 
 // RunnerImageMeta holds immutable OCI image metadata resolved by a runner.

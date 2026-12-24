@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json/v2"
 	"fmt"
 	"maps"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/connector"
+	"golang.org/x/sync/singleflight"
 )
 
 // UpstreamStatus is one downstream as `airlock status` shows it.
@@ -51,7 +53,10 @@ type Status struct {
 	Sync        controlplane.SyncStatus `json:"sync"`
 }
 
-const statusProbeTimeout = 3 * time.Second
+const (
+	statusProbeTimeout  = 3 * time.Second
+	statusRunnerTimeout = 2 * time.Second
+)
 
 type cachedUpstreamHealth struct {
 	healthy bool
@@ -63,12 +68,83 @@ type statusHealthCache struct {
 	mu     sync.Mutex
 	at     time.Time
 	byName map[string]cachedUpstreamHealth
+	flight singleflight.Group
 }
 
 // Status probes every upstream in parallel. Probes never change pins, drift
 // marks or breaker state beyond what a normal ping does.
 func (gw *Gateway) Status(ctx context.Context) Status {
-	return gw.statusWithMaxAge(ctx, 0)
+	st := gw.statusWithMaxAge(ctx, 0)
+	gw.statusObs.publish(st)
+	return st
+}
+
+// StatusSnapshot returns the latest status snapshot immediately from memory
+// without waiting on network, database, or runner probes, overlaying live
+// in-memory config, circuit breaker, and drift-pause state.
+func (gw *Gateway) StatusSnapshot() (Status, []byte) {
+	snapshot := gw.Plane.Current()
+	rt := snapshot.Value
+	out := Status{
+		ConfigVersion:  snapshot.Version,
+		Loaded:         snapshot.Loaded,
+		PolicyVersion:  rt.policy.Version(),
+		SecurityFields: gw.securityFields(rt),
+		Upstreams:      []UpstreamStatus{},
+	}
+	snap := gw.statusObs.latest.Load()
+	var byName map[string]UpstreamStatus
+	if snap != nil {
+		out.Sync = snap.status.Sync
+		out.ToolReviews = snap.status.ToolReviews
+		byName = make(map[string]UpstreamStatus, len(snap.status.Upstreams))
+		for _, u := range snap.status.Upstreams {
+			byName[u.Name] = u
+		}
+	} else {
+		gw.statusObs.requestRefresh()
+	}
+
+	names := slices.Sorted(maps.Keys(rt.downstreams))
+	out.Upstreams = make([]UpstreamStatus, len(names))
+	for i, name := range names {
+		source := rt.downstreams[name]
+		src := controlplane.SourceYAML
+		if u, ok := rt.upstreams[name]; ok && u.Source != "" {
+			src = u.Source
+		}
+		pins := source.Pins()
+		u := UpstreamStatus{
+			Name:        name,
+			Transport:   source.Settings.Transport,
+			Source:      src,
+			Circuit:     string(source.Breaker().State()),
+			DriftPaused: source.Paused(),
+			Pins:        len(pins),
+			Fingerprint: upstreamFingerprint(pins),
+		}
+		if prev, ok := byName[name]; ok {
+			u.Healthy = prev.Healthy
+			u.Error = prev.Error
+			u.Detail = prev.Detail
+			u.Stderr = prev.Stderr
+			if prev.Runtime != nil {
+				u.Runtime = prev.Runtime
+			} else if st := source.RuntimeState(); st.Phase != "" {
+				u.Runtime = &st
+			}
+		} else if st := source.RuntimeState(); st.Phase != "" {
+			u.Runtime = &st
+		}
+		out.Upstreams[i] = u
+	}
+	payload, _ := json.Marshal(out)
+	return out, payload
+}
+
+// SubscribeStatus subscribes to background status snapshot updates.
+func (gw *Gateway) SubscribeStatus() (<-chan []byte, func()) {
+	return gw.statusObs.subscribe()
 }
 
 // CachedStatus returns runtime status, reusing health probe results when
@@ -85,23 +161,11 @@ func (gw *Gateway) statusWithMaxAge(ctx context.Context, maxAge time.Duration) S
 		Loaded:         snapshot.Loaded,
 		PolicyVersion:  rt.policy.Version(),
 		SecurityFields: gw.securityFields(rt),
-		Sync:           gw.syncStatus(ctx),
 		Upstreams:      []UpstreamStatus{},
-	}
-	if gw.ToolReviews != nil {
-		if reviews, err := gw.ToolReviews.List(ctx, ""); err == nil {
-			out.ToolReviews = map[string]int{}
-			for _, r := range reviews {
-				out.ToolReviews[string(r.State)]++
-			}
-		}
 	}
 	names := slices.Sorted(maps.Keys(rt.downstreams))
 	out.Upstreams = make([]UpstreamStatus, len(names))
-	var runnerStates map[string]controlplane.UpstreamRuntimeState
-	if gw.runner != nil {
-		runnerStates, _ = gw.runner.Status(ctx)
-	}
+
 	needProbe := maxAge == 0
 	var cached map[string]cachedUpstreamHealth
 	if !needProbe {
@@ -126,6 +190,34 @@ func (gw *Gateway) statusWithMaxAge(ctx context.Context, maxAge time.Duration) S
 	}
 
 	var wg sync.WaitGroup
+	wg.Go(func() {
+		out.Sync = gw.syncStatus(ctx)
+	})
+	if gw.ToolReviews != nil {
+		wg.Go(func() {
+			if reviews, err := gw.ToolReviews.List(ctx, ""); err == nil {
+				counts := make(map[string]int)
+				for _, r := range reviews {
+					counts[string(r.State)]++
+				}
+				out.ToolReviews = counts
+			}
+		})
+	}
+
+	var runnerStates map[string]controlplane.UpstreamRuntimeState
+	runnerReady := make(chan struct{})
+	if gw.runner != nil {
+		wg.Go(func() {
+			defer close(runnerReady)
+			rctx, cancel := context.WithTimeout(ctx, statusRunnerTimeout)
+			defer cancel()
+			runnerStates, _ = gw.runner.Status(rctx)
+		})
+	} else {
+		close(runnerReady)
+	}
+
 	for i, name := range names {
 		source := rt.downstreams[name]
 		src := controlplane.SourceYAML
@@ -142,48 +234,102 @@ func (gw *Gateway) statusWithMaxAge(ctx context.Context, maxAge time.Duration) S
 			Pins:        len(pins),
 			Fingerprint: upstreamFingerprint(pins),
 		}
-		gw.upstreamRuntimeStatus(ctx, name, source, runnerStates[name], &out.Upstreams[i])
-		if !needProbe {
-			h := cached[name]
-			out.Upstreams[i].Healthy = h.healthy
-			out.Upstreams[i].Error = h.err
-			out.Upstreams[i].Detail = h.detail
-			continue
+		if source.Settings.Transport == broker.TransportStdio && gw.runner != nil {
+			wg.Go(func() {
+				<-runnerReady
+				gw.upstreamRuntimeStatus(ctx, name, source, runnerStates[name], &out.Upstreams[i])
+			})
+		} else {
+			if st := source.RuntimeState(); st.Phase != "" {
+				out.Upstreams[i].Runtime = &st
+			}
 		}
+	}
+
+	healthByName := cached
+	if needProbe {
+		wg.Go(func() {
+			if maxAge > 0 {
+				probeCtx := context.WithoutCancel(ctx)
+				ch := gw.statusCache.flight.DoChan("probe", func() (any, error) {
+					select {
+					case <-runnerReady:
+					case <-probeCtx.Done():
+						return nil, probeCtx.Err()
+					}
+					return gw.probeAll(probeCtx, names, rt.downstreams, runnerStates), nil
+				})
+				select {
+				case <-ctx.Done():
+				case res := <-ch:
+					if res.Val != nil {
+						healthByName = res.Val.(map[string]cachedUpstreamHealth)
+					}
+				}
+				return
+			}
+			select {
+			case <-runnerReady:
+			case <-ctx.Done():
+				return
+			}
+			healthByName = gw.probeAll(ctx, names, rt.downstreams, runnerStates)
+		})
+	}
+	wg.Wait()
+
+	for i, name := range names {
+		h := healthByName[name]
+		out.Upstreams[i].Healthy = h.healthy
+		out.Upstreams[i].Error = h.err
+		out.Upstreams[i].Detail = h.detail
+	}
+	return out
+}
+
+func (gw *Gateway) probeAll(
+	ctx context.Context,
+	names []string,
+	downstreams map[string]*connector.MCP,
+	runnerStates map[string]controlplane.UpstreamRuntimeState,
+) map[string]cachedUpstreamHealth {
+	probed := make([]cachedUpstreamHealth, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		source := downstreams[name]
 		wg.Go(func() {
 			if source.Settings.Transport == broker.TransportStdio && gw.runner != nil {
 				if st, ok := runnerStates[name]; ok && st.Phase != "" && st.Phase != "ready" {
-					out.Upstreams[i].Error = st.Phase
+					probed[i].err = st.Phase
 					//nolint:contextcheck // Runner diagnostics are scrubbed locally.
-					out.Upstreams[i].Detail = sanitizeStatusMessage(gw.scrubLine(runtimeStatusDetail(st)))
+					probed[i].detail = sanitizeStatusMessage(gw.scrubLine(runtimeStatusDetail(st)))
 					return
 				}
 			}
 			probe, cancel := context.WithTimeout(ctx, statusProbeTimeout)
 			defer cancel()
 			if err := source.Health(probe); err != nil {
-				out.Upstreams[i].Error = "unreachable"
+				probed[i].err = "unreachable"
 				if probe.Err() != nil {
-					out.Upstreams[i].Error = "timeout"
+					probed[i].err = "timeout"
 				}
-				out.Upstreams[i].Detail = sanitizeStatusError(err)
+				probed[i].detail = sanitizeStatusError(err)
 				return
 			}
-			out.Upstreams[i].Healthy = true
+			probed[i].healthy = true
 		})
 	}
 	wg.Wait()
-	if needProbe {
-		next := make(map[string]cachedUpstreamHealth, len(out.Upstreams))
-		for _, u := range out.Upstreams {
-			next[u.Name] = cachedUpstreamHealth{healthy: u.Healthy, err: u.Error, detail: u.Detail}
-		}
-		gw.statusCache.mu.Lock()
-		gw.statusCache.byName = next
-		gw.statusCache.at = time.Now()
-		gw.statusCache.mu.Unlock()
+
+	next := make(map[string]cachedUpstreamHealth, len(names))
+	for i, name := range names {
+		next[name] = probed[i]
 	}
-	return out
+	gw.statusCache.mu.Lock()
+	gw.statusCache.byName = next
+	gw.statusCache.at = time.Now()
+	gw.statusCache.mu.Unlock()
+	return next
 }
 
 func (gw *Gateway) upstreamRuntimeStatus(
@@ -197,7 +343,9 @@ func (gw *Gateway) upstreamRuntimeStatus(
 		} else if st := source.RuntimeState(); st.Phase != "" {
 			out.Runtime = &st
 		}
-		if logs, err := gw.runner.Logs(ctx, name, 0); err == nil && len(logs.Lines) > 0 {
+		lctx, cancel := context.WithTimeout(ctx, statusRunnerTimeout)
+		defer cancel()
+		if logs, err := gw.runner.Logs(lctx, name, 0); err == nil && len(logs.Lines) > 0 {
 			snap := connector.StderrSnapshot{
 				Lines:     make([]connector.StderrLine, len(logs.Lines)),
 				Dropped:   logs.Dropped,

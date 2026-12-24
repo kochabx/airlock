@@ -194,6 +194,8 @@ runner:
   # Target namespace for MCP workloads; empty uses the release namespace.
   namespace: ''
   runtimeClassName: ''
+  # Kubernetes imagePullSecrets for MCP workload pods (e.g. [{name: regcred}]).
+  imagePullSecrets: []
   resources:
     requests:
       cpu: 50m

@@ -80,6 +80,7 @@ type Gateway struct {
 	pendingDirty  atomic.Uint32
 	pendingWake   chan struct{}
 	statusCache   statusHealthCache
+	statusObs     statusObserver
 	reconciler    atomic.Pointer[manage.Reconciler]
 	overlays      *manage.OverlayPipeline
 	rolesSvc      *manage.RolesService

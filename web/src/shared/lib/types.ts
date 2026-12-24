@@ -29,6 +29,8 @@ export type StderrLine = NonNullable<
 >[number];
 
 export type AuditEvent = ApiSchemas["AuditEvent"];
+export type AuditSummary = ApiSchemas["AuditSummary"];
+export type AuditSummaryBucket = ApiSchemas["AuditSummaryBucket"];
 
 export type Account = ApiSchemas["Account"];
 export type User = ApiSchemas["Account"];

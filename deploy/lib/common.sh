@@ -112,7 +112,7 @@ read_airlock_image() {
       require_tools curl jq
       local digest
       digest=$(resolve_public_airlock_digest) ||
-        die '无法解析公开镜像的 latest。请检查包可见性、发布状态和网络，或重跑并指定 --image-tag。'
+        die '无法解析公开镜像的 latest。请检查包可见性、发布状态和网络，或设置 IMAGE_TAG 环境变量后重跑。'
       AIRLOCK_IMAGE_FLAGS=(--set-string "image.digest=$digest")
       info "使用镜像 ${image_repository}@${digest}（latest）"
     else

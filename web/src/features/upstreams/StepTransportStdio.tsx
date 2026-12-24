@@ -1,5 +1,9 @@
 import type { UpstreamDraft } from "@/features/upstreams/upstreams.ts";
-import { type EnvRow, nextRowKey } from "@/features/upstreams/wizardSchema.ts";
+import {
+	type EnvRow,
+	type MountRow,
+	nextRowKey,
+} from "@/features/upstreams/wizardSchema.ts";
 import type { UpstreamCapabilities } from "@/shared/lib/types.ts";
 import { Select } from "@/shared/ui/ui.tsx";
 
@@ -9,12 +13,16 @@ export function StepTransportStdio({
 	caps,
 	envRows,
 	setEnvRows,
+	mountRows,
+	setMountRows,
 }: {
 	draft: UpstreamDraft;
 	set: <K extends keyof UpstreamDraft>(k: K, v: UpstreamDraft[K]) => void;
 	caps: UpstreamCapabilities | null;
 	envRows: EnvRow[];
 	setEnvRows: React.Dispatch<React.SetStateAction<EnvRow[]>>;
+	mountRows: MountRow[];
+	setMountRows: React.Dispatch<React.SetStateAction<MountRow[]>>;
 }) {
 	const networkOptions = [
 		{ value: "none", label: "none（无网络，推荐）" },
@@ -145,46 +153,167 @@ export function StepTransportStdio({
 						添加变量
 					</button>
 				</div>
-				{envRows.length === 0 ? (
-					<p className="dim">暂无普通环境变量</p>
-				) : (
-					envRows.map((row) => (
-						<div className="inline-row" key={row.id}>
-							<input
-								placeholder="变量名（如 LOG_LEVEL）"
-								value={row.key}
-								onChange={(e) =>
-									setEnvRows((prev) =>
-										prev.map((r) =>
-											r.id === row.id ? { ...r, key: e.target.value } : r,
-										),
-									)
-								}
-							/>
-							<input
-								placeholder="变量值"
-								value={row.value}
-								onChange={(e) =>
-									setEnvRows((prev) =>
-										prev.map((r) =>
-											r.id === row.id ? { ...r, value: e.target.value } : r,
-										),
-									)
-								}
-							/>
-							<button
-								type="button"
-								className="ghost small"
-								onClick={() =>
-									setEnvRows((prev) => prev.filter((r) => r.id !== row.id))
-								}
-							>
-								移除
-							</button>
-						</div>
-					))
-				)}
+				{envRows.map((row) => (
+					<div className="inline-row" key={row.id}>
+						<input
+							placeholder="变量名（如 LOG_LEVEL）"
+							value={row.key}
+							onChange={(e) =>
+								setEnvRows((prev) =>
+									prev.map((r) =>
+										r.id === row.id ? { ...r, key: e.target.value } : r,
+									),
+								)
+							}
+						/>
+						<input
+							placeholder="变量值"
+							value={row.value}
+							onChange={(e) =>
+								setEnvRows((prev) =>
+									prev.map((r) =>
+										r.id === row.id ? { ...r, value: e.target.value } : r,
+									),
+								)
+							}
+						/>
+						<button
+							type="button"
+							className="ghost small"
+							onClick={() =>
+								setEnvRows((prev) => prev.filter((r) => r.id !== row.id))
+							}
+						>
+							移除
+						</button>
+					</div>
+				))}
 			</div>
+			{(caps?.runnerDriver === "kubernetes" || mountRows.length > 0) && (
+				<div className="subcard">
+					<div className="card-head">
+						<h2>卷挂载</h2>
+						<button
+							type="button"
+							className="secondary small"
+							onClick={() =>
+								setMountRows((prev) => [
+									...prev,
+									{
+										id: nextRowKey(),
+										kind: "secret",
+										name: "",
+										mountPath: "",
+										key: "",
+									},
+								])
+							}
+						>
+							添加挂载
+						</button>
+					</div>
+					{mountRows.map((row) => (
+						<div className="secret-card" key={row.id}>
+							<div className="secret-card-head">
+								<div className="secret-card-toggles">
+									<div className="secret-pill-group">
+										<button
+											type="button"
+											className={`secret-pill-btn${row.kind === "secret" ? " active" : ""}`}
+											aria-pressed={row.kind === "secret"}
+											onClick={() =>
+												setMountRows((prev) =>
+													prev.map((r) =>
+														r.id === row.id ? { ...r, kind: "secret" } : r,
+													),
+												)
+											}
+										>
+											Secret
+										</button>
+										<button
+											type="button"
+											className={`secret-pill-btn${row.kind === "configMap" ? " active" : ""}`}
+											aria-pressed={row.kind === "configMap"}
+											onClick={() =>
+												setMountRows((prev) =>
+													prev.map((r) =>
+														r.id === row.id ? { ...r, kind: "configMap" } : r,
+													),
+												)
+											}
+										>
+											ConfigMap
+										</button>
+									</div>
+								</div>
+								<button
+									type="button"
+									className="ghost small"
+									onClick={() =>
+										setMountRows((prev) => prev.filter((r) => r.id !== row.id))
+									}
+								>
+									移除
+								</button>
+							</div>
+							<div className="secret-card-body">
+								<div className="secret-card-grid">
+									<label className="field">
+										资源名称
+										<input
+											aria-label="挂载资源名称"
+											placeholder="例如 prod-kubeconfig"
+											value={row.name}
+											onChange={(e) =>
+												setMountRows((prev) =>
+													prev.map((r) =>
+														r.id === row.id
+															? { ...r, name: e.target.value }
+															: r,
+													),
+												)
+											}
+										/>
+									</label>
+									<label className="field">
+										容器挂载路径
+										<input
+											aria-label="容器挂载路径"
+											placeholder="例如 /etc/mcp/kubeconfig"
+											value={row.mountPath}
+											onChange={(e) =>
+												setMountRows((prev) =>
+													prev.map((r) =>
+														r.id === row.id
+															? { ...r, mountPath: e.target.value }
+															: r,
+													),
+												)
+											}
+										/>
+									</label>
+								</div>
+								<label className="field">
+									指定 Key（可选）
+									<input
+										aria-label="挂载资源 Key"
+										placeholder="留空挂载整个目录，填写则按单文件 subPath 挂载"
+										value={row.key}
+										onChange={(e) =>
+											setMountRows((prev) =>
+												prev.map((r) =>
+													r.id === row.id ? { ...r, key: e.target.value } : r,
+												),
+											)
+										}
+									/>
+								</label>
+							</div>
+						</div>
+					))}
+				</div>
+			)}
 		</div>
 	);
 }

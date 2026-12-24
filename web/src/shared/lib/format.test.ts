@@ -67,3 +67,40 @@ test("list splits and trims non-empty comma-separated entries", () => {
 	assert.deepEqual(list(" a, b , ,c "), ["a", "b", "c"]);
 	assert.deepEqual(list(""), []);
 });
+
+test("renamed status labels and management/plan/grant outcomes resolve cleanly", () => {
+	assert.equal(label("error"), "网关错误");
+	assert.equal(label("downstream_error"), "下游错误");
+	assert.equal(label("schema_paused"), "Schema 变更暂停");
+	assert.equal(label("dlp_withheld"), "敏感数据拦截");
+	assert.equal(label("hook_rejected"), "Hook 拦截");
+	assert.equal(label("write"), "写入");
+	assert.equal(label("unknown"), "状态未知");
+	assert.equal(label("closed"), "正常");
+	assert.equal(label("open"), "已熔断");
+	assert.equal(label("half_open"), "半开探测");
+	assert.equal(label("ok"), "成功");
+
+	assert.equal(label("role.upsert"), "已保存角色");
+	assert.equal(tone("role.upsert"), "info");
+	assert.equal(label("upstream.upsert"), "已保存上游");
+	assert.equal(tone("upstream.upsert"), "info");
+
+	assert.equal(label("plan.create"), "创建计划");
+	assert.equal(tone("plan.create"), "info");
+	assert.equal(label("plan.approve"), "批准计划");
+	assert.equal(tone("plan.approve"), "success");
+	assert.equal(label("plan.reject"), "拒绝计划");
+	assert.equal(tone("plan.reject"), "danger");
+	assert.equal(label("plan.break_glass"), "紧急破窗");
+	assert.equal(tone("plan.break_glass"), "danger");
+	assert.equal(label("plan.resolve"), "核销计划");
+	assert.equal(tone("plan.resolve"), "info");
+
+	assert.equal(label("grant.request"), "申请窗口");
+	assert.equal(tone("grant.request"), "info");
+	assert.equal(label("grant.approve"), "批准窗口");
+	assert.equal(tone("grant.approve"), "success");
+	assert.equal(label("grant.revoke"), "吊销窗口");
+	assert.equal(tone("grant.revoke"), "danger");
+});

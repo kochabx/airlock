@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/kochabx/airlock/internal/broker"
@@ -88,7 +89,8 @@ type HTTP struct {
 	Roles           admin.RoleManager
 	Governance      admin.GovernanceManager
 	ExportsConfig   admin.ExportsConfigManager
-	AuditSearch     func(ctx context.Context, q admin.AuditQuery) ([]broker.AuditEvent, error)
+	AuditSearch     func(ctx context.Context, q admin.AuditQuery) (broker.AuditPage, error)
+	AuditSummary    func(ctx context.Context, since, until time.Time, buckets int) (broker.AuditSummary, error)
 	Registry        admin.RegistrySource
 	Directory       iam.AccountDirectory
 	APITokens       iam.TokenManager
@@ -147,6 +149,7 @@ func (h HTTP) toServer() httpserver.Server {
 					Governance:      h.Governance,
 					ExportsConfig:   h.ExportsConfig,
 					AuditSearch:     h.AuditSearch,
+					AuditSummary:    h.AuditSummary,
 					Registry:        h.Registry,
 					Directory:       h.Directory,
 					APITokens:       h.APITokens,

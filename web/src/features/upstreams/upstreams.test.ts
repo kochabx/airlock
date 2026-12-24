@@ -81,3 +81,39 @@ test("buildUpstreamConfig includes egressAllow only when network is isolated and
 		"10.10.1.20:27017\n10.10.2.0/24:27017",
 	);
 });
+
+test("buildUpstreamConfig and draftFromRecord round-trip mounts", () => {
+	const d = emptyDraft();
+	d.name = "k8s-ops";
+	d.image = "ghcr.io/example/k8s-mcp:v1";
+	d.mounts = [
+		{
+			kind: "secret",
+			name: "prod-kube",
+			mountPath: "/etc/mcp/kubeconfig",
+			key: "config",
+		},
+		{
+			kind: "configMap",
+			name: "app-cfg",
+			mountPath: "/etc/mcp/conf",
+		},
+	];
+	const cfg = buildUpstreamConfig(d);
+	expect(cfg.container?.mounts).toEqual(d.mounts);
+
+	const roundTripped = draftFromRecord({
+		name: "k8s-ops",
+		enabled: true,
+		version: 1,
+		upstream: cfg,
+		rules: [],
+		hasSecret: false,
+		secretVersion: 0,
+		createdBy: "admin",
+		updatedBy: "admin",
+		createdAt: "2026-12-16T00:00:00Z",
+		updatedAt: "2026-12-16T00:00:00Z",
+	});
+	expect(roundTripped.mounts).toEqual(d.mounts);
+});

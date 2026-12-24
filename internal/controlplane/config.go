@@ -551,8 +551,9 @@ type Container struct {
 	PidsLimit   int               `json:"pidsLimit" validate:"min=0,max=4096"`
 	Port        int               `json:"port" validate:"min=0,max=65535"`
 	Path        string            `json:"path" validate:"max=256"`
-	Env         map[string]string `json:"env" validate:"max=64"`
-	SecretEnv   map[string]string `json:"secretEnv" validate:"max=32"`
+	Env         map[string]string      `json:"env" validate:"max=64"`
+	SecretEnv   map[string]string      `json:"secretEnv" validate:"max=32"`
+	Mounts      []brokercp.RunnerMount `json:"mounts,omitempty" validate:"max=16,dive"`
 }
 
 // CircuitBreaker fails calls to an unhealthy backend fast. Defaults:

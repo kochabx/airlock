@@ -53,6 +53,9 @@ _k8s_prompt_profile_and_storage() {
   esac
 
   if [[ $PROFILE == standalone ]]; then
+    if [[ -n ${STORAGE:-} && $STORAGE != sqlite ]]; then
+      die 'standalone 模式固定使用 SQLite，不支持指定其他 --storage。'
+    fi
     STORAGE=sqlite
     if [[ -z ${RUNNER_ENABLED:-} ]]; then
       RUNNER_ENABLED=false

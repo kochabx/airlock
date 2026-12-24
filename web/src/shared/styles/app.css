@@ -384,13 +384,13 @@ code {
 	line-height: 1.25;
 	color: var(--muted);
 }
-nav {
+nav.nav-list {
 	position: relative;
 	display: flex;
 	flex-direction: column;
 	gap: 2px;
 }
-nav button {
+nav.nav-list button {
 	all: unset;
 	position: relative;
 	z-index: 1;
@@ -409,30 +409,30 @@ nav button {
 		color 0.15s,
 		background 0.15s;
 }
-nav button svg {
+nav.nav-list button svg {
 	opacity: 0.8;
 	transition: opacity 0.15s;
 }
-nav button:hover {
+nav.nav-list button:hover {
 	color: var(--text);
 	background: var(--sunken);
 }
-nav button:hover svg {
+nav.nav-list button:hover svg {
 	opacity: 1;
 }
-nav button:focus-visible {
+nav.nav-list button:focus-visible {
 	box-shadow: var(--ring);
 }
-nav button.active {
+nav.nav-list button.active {
 	color: var(--text);
 	font-weight: 600;
 	background: transparent;
 }
-nav button.active svg {
+nav.nav-list button.active svg {
 	opacity: 1;
 	stroke: var(--text);
 }
-nav.nav-animate .nav-indicator {
+nav.nav-list.nav-animate .nav-indicator {
 	transition:
 		transform 0.22s var(--ease-fluid),
 		width 0.22s var(--ease-fluid),
@@ -1879,67 +1879,6 @@ select {
 	margin-top: 0;
 	flex: none;
 }
-.audit-filters {
-	display: flex;
-	align-items: flex-end;
-	gap: 8px;
-	flex-wrap: wrap;
-	padding: 14px 16px;
-}
-.audit-filters .field {
-	flex: 1 1 108px;
-	min-width: 96px;
-}
-.audit-filters .field input,
-.audit-filters .select-trigger {
-	height: 34px;
-	min-height: 34px;
-	font-size: 13px;
-}
-.audit-filters .field.time-field {
-	flex: 0 0 124px;
-}
-.audit-filters .field.narrow {
-	flex: 0 0 64px;
-}
-.audit-icon-toggle {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	width: 34px;
-	height: 34px;
-	padding: 0;
-	flex: 0 0 auto;
-	border-radius: var(--radius-sm);
-	border: 1px solid var(--border);
-	background: var(--surface);
-	color: var(--muted);
-	box-shadow: none;
-	cursor: pointer;
-}
-.audit-icon-toggle:hover:where(:not(:disabled)) {
-	background: var(--sunken);
-	color: var(--text);
-	border-color: var(--border-strong);
-}
-.audit-icon-toggle.active {
-	background: var(--surface-2);
-	border-color: var(--border-strong);
-	color: var(--text-2);
-}
-.audit-filter-actions {
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	height: 34px;
-	flex: 0 0 auto;
-	margin-left: auto;
-}
-.audit-filter-actions button:not(.audit-icon-toggle) {
-	height: 34px;
-	padding: 0 12px;
-	font-size: 13px;
-}
 .filters button[type="submit"] {
 	flex: none;
 	min-width: 78px;
@@ -2805,7 +2744,8 @@ button.lg {
 .pw-toggle.on {
 	color: var(--accent);
 }
-.auth-error {
+.auth-error,
+p[role="alert"]:not([class]) {
 	margin: 0;
 	padding: 10px 12px;
 	border-radius: var(--radius-sm);
@@ -2813,6 +2753,8 @@ button.lg {
 	border: 1px solid var(--danger-line);
 	color: var(--danger);
 	font-size: 13px;
+	font-weight: 500;
+	line-height: 1.45;
 }
 .auth-sso {
 	display: grid;
@@ -2945,6 +2887,9 @@ td .actions button {
 }
 .account-columns {
 	grid-template-columns: minmax(300px, 420px) minmax(0, 1fr);
+}
+.account-columns .output-stack {
+	position: static;
 }
 .token-form {
 	display: grid;
@@ -3422,6 +3367,9 @@ html:has(dialog:modal) {
 	background: var(--surface-2);
 	border: 1px solid var(--border);
 }
+.subcard > .card-head {
+	margin-bottom: 0;
+}
 .inline-row {
 	display: flex;
 	align-items: center;
@@ -3635,14 +3583,14 @@ td:has(> input[type="checkbox"]:only-child) {
 	.nav-label {
 		display: none;
 	}
-	nav {
+	nav.nav-list {
 		flex-direction: row;
 	}
-	nav button {
+	nav.nav-list button {
 		width: auto;
 		white-space: nowrap;
 	}
-	nav button.active {
+	nav.nav-list button.active {
 		background: var(--sidebar-active);
 	}
 	.crumbs,
@@ -3747,14 +3695,14 @@ td:has(> input[type="checkbox"]:only-child) {
 .nav-group {
 	display: contents;
 }
-nav:not(.has-indicator) button.active {
+nav.nav-list:not(.has-indicator) button.active {
 	background: var(--sidebar-active);
 	box-shadow:
 		0 1px 3px rgba(23, 23, 21, 0.07),
 		0 0 0 1px var(--hairline);
 	color: var(--text);
 }
-nav.has-indicator button.active {
+nav.nav-list.has-indicator button.active {
 	background: transparent;
 	box-shadow: none;
 	color: var(--text);

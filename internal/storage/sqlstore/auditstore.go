@@ -57,9 +57,7 @@ func (s *AuditStore) Write(ctx context.Context, event broker.AuditEvent) error {
 // MaxSearch caps one search, whatever the query asks for.
 const MaxSearch = 1000
 
-// Search returns the newest events that q matches, at most q.Limit
-// (0 or more than MaxSearch: MaxSearch), oldest first.
-func (s *AuditStore) Search(ctx context.Context, q broker.AuditQuery) ([]broker.AuditEvent, error) {
+func buildAuditWhere(q broker.AuditQuery) (string, []any) {
 	var where []string
 	var args []any
 	// add binds one more argument as the next $n.
@@ -82,10 +80,20 @@ func (s *AuditStore) Search(ctx context.Context, q broker.AuditQuery) ([]broker.
 	if !q.Until.IsZero() {
 		add("time_ns <", q.Until.UnixNano())
 	}
-	query := "SELECT document FROM airlock_audit"
-	if len(where) > 0 {
-		query += " WHERE " + strings.Join(where, " AND ")
+	if q.HidePre {
+		where = append(where, "result != 'planned' AND result NOT LIKE '%!_intent' ESCAPE '!'")
 	}
+	if len(where) == 0 {
+		return "", args
+	}
+	return " WHERE " + strings.Join(where, " AND "), args
+}
+
+// Search returns the newest events that q matches, at most q.Limit
+// (0 or more than MaxSearch: MaxSearch), oldest first.
+func (s *AuditStore) Search(ctx context.Context, q broker.AuditQuery) ([]broker.AuditEvent, error) {
+	whereClause, args := buildAuditWhere(q)
+	query := "SELECT document FROM airlock_audit" + whereClause
 	key := "rowid"
 	if s.db.Postgres() {
 		key = "id"
@@ -120,6 +128,93 @@ func (s *AuditStore) Search(ctx context.Context, q broker.AuditQuery) ([]broker.
 	}
 	slices.Reverse(out)
 	return out, nil
+}
+
+// SearchPage returns a paginated slice of matching events (oldest first within the page)
+// along with total match count and whether more events follow.
+func (s *AuditStore) SearchPage(ctx context.Context, q broker.AuditQuery) (broker.AuditPage, error) {
+	whereClause, args := buildAuditWhere(q)
+	limit := q.Limit
+	if limit <= 0 || limit > MaxSearch {
+		limit = MaxSearch
+	}
+	offset := max(q.Offset, 0)
+
+	ctx, cancel := context.WithTimeout(ctx, auditQueryTimeout)
+	defer cancel()
+
+	var total int
+	countQuery := "SELECT COUNT(*) FROM airlock_audit" + whereClause
+	if err := s.db.QueryRowContext(ctx, s.db.Rebind(countQuery), args...).Scan(&total); err != nil {
+		return broker.AuditPage{}, err
+	}
+	if offset >= total {
+		return broker.AuditPage{Events: []broker.AuditEvent{}, Total: total}, nil
+	}
+
+	key := "rowid"
+	if s.db.Postgres() {
+		key = "id"
+	}
+	query := "SELECT document FROM airlock_audit" + whereClause +
+		" ORDER BY time_ns DESC, " + key + " DESC LIMIT " + strconv.Itoa(limit) + " OFFSET " + strconv.Itoa(offset)
+	rows, err := s.db.QueryContext(ctx, s.db.Rebind(query), args...)
+	if err != nil {
+		return broker.AuditPage{}, err
+	}
+	defer rows.Close()
+	var out []broker.AuditEvent
+	for rows.Next() {
+		var document string
+		if err := rows.Scan(&document); err != nil {
+			return broker.AuditPage{}, err
+		}
+		var event broker.AuditEvent
+		if err := json.Unmarshal([]byte(document), &event); err != nil {
+			return broker.AuditPage{}, err
+		}
+		out = append(out, event)
+	}
+	if err := rows.Err(); err != nil {
+		return broker.AuditPage{}, err
+	}
+	slices.Reverse(out)
+	return broker.AuditPage{
+		Events: out,
+		Total:  total,
+	}, nil
+}
+
+// Summarize aggregates audit events in [since, until) into fixed time buckets.
+func (s *AuditStore) Summarize(ctx context.Context, since, until time.Time, buckets int) (broker.AuditSummary, error) {
+	acc := broker.NewAuditSummaryAccumulator(since, until, buckets)
+	ctx, cancel := context.WithTimeout(ctx, auditQueryTimeout)
+	defer cancel()
+	rows, err := s.db.QueryContext(
+		ctx,
+		s.db.Rebind(`SELECT document FROM airlock_audit WHERE time_ns >= $1 AND time_ns < $2`),
+		since.UnixNano(),
+		until.UnixNano(),
+	)
+	if err != nil {
+		return broker.AuditSummary{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var document string
+		if err := rows.Scan(&document); err != nil {
+			return broker.AuditSummary{}, err
+		}
+		var event broker.AuditEvent
+		if err := json.Unmarshal([]byte(document), &event); err != nil {
+			return broker.AuditSummary{}, err
+		}
+		acc.Add(event)
+	}
+	if err := rows.Err(); err != nil {
+		return broker.AuditSummary{}, err
+	}
+	return acc.Build(), nil
 }
 
 // Prune deletes events older than before, pruneBatch rows at a time, and

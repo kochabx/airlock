@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useResumeUpstreamMutation } from "@/features/status/queries.ts";
 import { StatusKpiRow } from "@/features/status/StatusKpiRow.tsx";
 import { StderrConsole } from "@/features/status/StderrConsole.tsx";
+import { deriveStatusKpiSeries } from "@/features/status/sparkline.ts";
 import { TrafficTopology } from "@/features/status/TrafficTopology.tsx";
 import { UpstreamGrid } from "@/features/status/UpstreamGrid.tsx";
 import { useStatusStream } from "@/features/status/useStatusStream.ts";
@@ -9,7 +10,7 @@ import { API, get } from "@/shared/api/client.ts";
 import { useSession } from "@/shared/lib/session.tsx";
 import { useTabNavigation } from "@/shared/lib/tabs.ts";
 import type {
-	AuditEvent,
+	AuditSummary,
 	GatewayStatus,
 	SyncState,
 	SyncStatus,
@@ -78,9 +79,13 @@ function ConfigurationSyncError({ sync }: { sync: SyncStatus }) {
 export function Status({
 	pendingCount = 0,
 	plansAtLimit = false,
+	streamManaged = false,
+	streamFailed = false,
 }: {
 	pendingCount?: number;
 	plansAtLimit?: boolean;
+	streamManaged?: boolean;
+	streamFailed?: boolean;
 }) {
 	const { hasRole } = useSession();
 	const go = useTabNavigation();
@@ -89,18 +94,27 @@ export function Status({
 	const { confirm, copy } = useFeedback();
 	const resumeMutation = useResumeUpstreamMutation();
 
+	const [localStreamFailed, setLocalStreamFailed] = useState(
+		() => typeof EventSource === "undefined",
+	);
+	const fallbackFetch =
+		typeof EventSource === "undefined" ||
+		(streamManaged ? streamFailed : localStreamFailed);
 	const { data: status } = useConsoleQuery({
 		queryKey: queryKeys.status,
 		queryFn: ({ signal }) => get<GatewayStatus>(API.status, { signal }),
+		enabled: fallbackFetch,
 	});
-	const { data: auditData } = useConsoleQuery({
-		queryKey: [...queryKeys.audit, "status-kpi"],
-		queryFn: ({ signal }) =>
-			get<{ events?: AuditEvent[] }>(API.auditRecent, { signal }),
+	const { data: summary } = useConsoleQuery({
+		queryKey: [...queryKeys.audit, "status-summary"],
+		queryFn: ({ signal }) => get<AuditSummary>(API.auditSummary, { signal }),
 		enabled: canAudit,
 	});
 	const [selected, setSelected] = useState<string | null>(null);
-	const log = useStatusStream(status);
+	const log = useStatusStream(status, {
+		enabled: !streamManaged,
+		onStreamError: () => setLocalStreamFailed(true),
+	});
 
 	const resume = async (u: UpstreamStatus) => {
 		if (
@@ -130,29 +144,8 @@ export function Status({
 		return () => window.removeEventListener("keydown", onKey);
 	}, [detail]);
 
-	const events = auditData?.events;
-	const dlpTotal = events
-		? events.reduce(
-				(sum, e) =>
-					sum +
-					Object.values(e.dlpFindings ?? {}).reduce(
-						(inner, n) => inner + (typeof n === "number" ? n : 0),
-						0,
-					),
-				0,
-			)
-		: 0;
-	const latencySamples = events
-		? events
-				.map((e) => e.downstream_ms)
-				.filter((msValue): msValue is number => typeof msValue === "number")
-		: [];
-	const avgLatency =
-		latencySamples.length > 0
-			? Math.round(
-					latencySamples.reduce((sum, n) => sum + n, 0) / latencySamples.length,
-				)
-			: null;
+	const { requestsSeries, dlpSeries, tokensSeries, latencySeries } =
+		deriveStatusKpiSeries(summary, ups, canAudit);
 
 	return (
 		<section className="tab runtime-status">
@@ -168,14 +161,14 @@ export function Status({
 
 			<StatusKpiRow
 				canAudit={canAudit}
-				events={events}
+				summary={summary}
 				status={status}
 				okCount={okCount}
 				upsLength={ups.length}
-				dlpTotal={dlpTotal}
-				pendingCount={pendingCount}
-				plansAtLimit={plansAtLimit}
-				avgLatency={avgLatency}
+				requestsSeries={requestsSeries}
+				dlpSeries={dlpSeries}
+				tokensSeries={tokensSeries}
+				latencySeries={latencySeries}
 			/>
 
 			<TrafficTopology

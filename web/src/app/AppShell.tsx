@@ -81,6 +81,7 @@ export function AppShell() {
 		allowed("exports"),
 		allowed("grants"),
 		allowed("status"),
+		tab === "status" && allowed("status"),
 	);
 	const landing = (t: Tab): Tab => {
 		if (t === "registry" && counts.exports > 0 && allowed("exports"))

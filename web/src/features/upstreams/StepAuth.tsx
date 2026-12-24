@@ -62,145 +62,141 @@ export function StepAuth({
 							添加变量
 						</button>
 					</div>
-					{secretEnvRows.length === 0 ? (
-						<p className="dim">暂无环境变量凭据</p>
-					) : (
-						secretEnvRows.map((row) => (
-							<div className="secret-card" key={row.id}>
-								<div className="secret-card-head">
-									<div className="secret-card-toggles">
-										<div className="secret-pill-group">
-											<button
-												type="button"
-												className={`secret-pill-btn${row.mode === "store" ? " active" : ""}`}
-												aria-pressed={row.mode === "store"}
-												onClick={() =>
-													setSecretEnvRows((prev) =>
-														prev.map((r) =>
-															r.id === row.id ? { ...r, mode: "store" } : r,
-														),
-													)
-												}
-											>
-												加密存储
-											</button>
-											<button
-												type="button"
-												className={`secret-pill-btn${row.mode === "ref" ? " active" : ""}`}
-												aria-pressed={row.mode === "ref"}
-												onClick={() =>
-													setSecretEnvRows((prev) =>
-														prev.map((r) =>
-															r.id === row.id ? { ...r, mode: "ref" } : r,
-														),
-													)
-												}
-											>
-												外部引用
-											</button>
-										</div>
+					{secretEnvRows.map((row) => (
+						<div className="secret-card" key={row.id}>
+							<div className="secret-card-head">
+								<div className="secret-card-toggles">
+									<div className="secret-pill-group">
+										<button
+											type="button"
+											className={`secret-pill-btn${row.mode === "store" ? " active" : ""}`}
+											aria-pressed={row.mode === "store"}
+											onClick={() =>
+												setSecretEnvRows((prev) =>
+													prev.map((r) =>
+														r.id === row.id ? { ...r, mode: "store" } : r,
+													),
+												)
+											}
+										>
+											加密存储
+										</button>
+										<button
+											type="button"
+											className={`secret-pill-btn${row.mode === "ref" ? " active" : ""}`}
+											aria-pressed={row.mode === "ref"}
+											onClick={() =>
+												setSecretEnvRows((prev) =>
+													prev.map((r) =>
+														r.id === row.id ? { ...r, mode: "ref" } : r,
+													),
+												)
+											}
+										>
+											外部引用
+										</button>
 									</div>
-									<button
-										type="button"
-										className="ghost small"
-										onClick={() =>
-											setSecretEnvRows((prev) =>
-												prev.filter((r) => r.id !== row.id),
-											)
-										}
-									>
-										移除
-									</button>
 								</div>
-								<div className="secret-card-body">
-									{row.mode === "ref" ? (
-										<div className="secret-card-grid">
-											<label className="field">
-												变量名
-												<input
-													aria-label="凭据环境变量名"
-													placeholder="例如 DATABASE_URI"
-													value={row.envName}
-													onChange={(e) =>
-														setSecretEnvRows((prev) =>
-															prev.map((r) =>
-																r.id === row.id
-																	? { ...r, envName: e.target.value }
-																	: r,
-															),
-														)
-													}
-												/>
-											</label>
-											<label className="field">
-												外部凭据引用
-												<input
-													aria-label="外部凭据引用"
-													placeholder="例如 env:PG_STDIO_TEST_DSN"
-													value={row.externalRef}
-													onChange={(e) =>
-														setSecretEnvRows((prev) =>
-															prev.map((r) =>
-																r.id === row.id
-																	? { ...r, externalRef: e.target.value }
-																	: r,
-															),
-														)
-													}
-												/>
-											</label>
-										</div>
-									) : (
-										<>
-											<label className="field">
-												变量名
-												<input
-													aria-label="凭据环境变量名"
-													placeholder="例如 DATABASE_URI"
-													value={row.envName}
-													onChange={(e) =>
-														setSecretEnvRows((prev) =>
-															prev.map((r) =>
-																r.id === row.id
-																	? { ...r, envName: e.target.value }
-																	: r,
-															),
-														)
-													}
-												/>
-											</label>
-											<CodeEditor
-												value={row.value}
-												onChange={(next) =>
+								<button
+									type="button"
+									className="ghost small"
+									onClick={() =>
+										setSecretEnvRows((prev) =>
+											prev.filter((r) => r.id !== row.id),
+										)
+									}
+								>
+									移除
+								</button>
+							</div>
+							<div className="secret-card-body">
+								{row.mode === "ref" ? (
+									<div className="secret-card-grid">
+										<label className="field">
+											变量名
+											<input
+												aria-label="凭据环境变量名"
+												placeholder="例如 DATABASE_URI"
+												value={row.envName}
+												onChange={(e) =>
 													setSecretEnvRows((prev) =>
 														prev.map((r) =>
-															r.id === row.id ? { ...r, value: next } : r,
+															r.id === row.id
+																? { ...r, envName: e.target.value }
+																: r,
 														),
 													)
-												}
-												language={row.format ?? "text"}
-												languages={["text", "json", "yaml"]}
-												onLanguageChange={(next: CodeLanguage) =>
-													setSecretEnvRows((prev) =>
-														prev.map((r) =>
-															r.id === row.id ? { ...r, format: next } : r,
-														),
-													)
-												}
-												rows={4}
-												ariaLabel="凭据值"
-												placeholder={
-													row.hasSaved
-														? "已加密保存（留空保持不变）"
-														: "输入凭据值（支持纯文本、JSON、YAML 等）"
 												}
 											/>
-										</>
-									)}
-								</div>
+										</label>
+										<label className="field">
+											外部凭据引用
+											<input
+												aria-label="外部凭据引用"
+												placeholder="例如 env:PG_STDIO_TEST_DSN"
+												value={row.externalRef}
+												onChange={(e) =>
+													setSecretEnvRows((prev) =>
+														prev.map((r) =>
+															r.id === row.id
+																? { ...r, externalRef: e.target.value }
+																: r,
+														),
+													)
+												}
+											/>
+										</label>
+									</div>
+								) : (
+									<>
+										<label className="field">
+											变量名
+											<input
+												aria-label="凭据环境变量名"
+												placeholder="例如 DATABASE_URI"
+												value={row.envName}
+												onChange={(e) =>
+													setSecretEnvRows((prev) =>
+														prev.map((r) =>
+															r.id === row.id
+																? { ...r, envName: e.target.value }
+																: r,
+														),
+													)
+												}
+											/>
+										</label>
+										<CodeEditor
+											value={row.value}
+											onChange={(next) =>
+												setSecretEnvRows((prev) =>
+													prev.map((r) =>
+														r.id === row.id ? { ...r, value: next } : r,
+													),
+												)
+											}
+											language={row.format ?? "text"}
+											languages={["text", "json", "yaml"]}
+											onLanguageChange={(next: CodeLanguage) =>
+												setSecretEnvRows((prev) =>
+													prev.map((r) =>
+														r.id === row.id ? { ...r, format: next } : r,
+													),
+												)
+											}
+											rows={4}
+											ariaLabel="凭据值"
+											placeholder={
+												row.hasSaved
+													? "已加密保存（留空保持不变）"
+													: "输入凭据值（支持纯文本、JSON、YAML 等）"
+											}
+										/>
+									</>
+								)}
 							</div>
-						))
-					)}
+						</div>
+					))}
 				</div>
 			</div>
 		);

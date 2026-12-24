@@ -25,7 +25,7 @@ func statusCommand() *cobra.Command {
 			raw, err := client.call(
 				cmd,
 				http.MethodGet,
-				"/admin/status",
+				"/admin/status?refresh=true",
 				nil,
 			)
 			if err != nil {

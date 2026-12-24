@@ -82,6 +82,14 @@ func (a adminAPI) CachedStatus(ctx context.Context, maxAge time.Duration) any {
 	return a.gw.CachedStatus(ctx, maxAge)
 }
 
+func (a adminAPI) StatusSnapshot() (any, []byte) {
+	return a.gw.StatusSnapshot()
+}
+
+func (a adminAPI) SubscribeStatus() (<-chan []byte, func()) {
+	return a.gw.SubscribeStatus()
+}
+
 func (a adminAPI) ResumeUpstream(ctx context.Context, server string) error {
 	return a.gw.ResumeUpstream(ctx, server)
 }

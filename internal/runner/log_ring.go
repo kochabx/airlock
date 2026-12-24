@@ -119,3 +119,39 @@ func (r *StderrRing) Snapshot(sinceSeq uint64) controlplane.RunnerLogs {
 		Truncated: r.truncated,
 	}
 }
+
+// Push records a pre-split log line with its original timestamp, applying the
+// same line-length truncation and rate limiting as Write.
+func (r *StderrRing) Push(at time.Time, line string) {
+	if line == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	raw := []byte(line)
+	trunc := len(raw) > stderrMaxLine
+	if trunc {
+		raw = raw[:stderrMaxLine]
+		r.truncated++
+	}
+	if at.IsZero() {
+		at = r.now()
+	}
+	if !r.limiter.AllowN(at, 1) {
+		r.dropped++
+		return
+	}
+	r.seq++
+	entry := controlplane.RunnerLogLine{
+		Seq:  r.seq,
+		Time: at,
+		Line: string(raw),
+	}
+	if r.count < stderrRingLines {
+		r.lines[(r.head+r.count)%stderrRingLines] = entry
+		r.count++
+	} else {
+		r.lines[r.head] = entry
+		r.head = (r.head + 1) % stderrRingLines
+	}
+}

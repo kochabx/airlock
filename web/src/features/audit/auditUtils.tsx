@@ -5,7 +5,7 @@ export const auditFields = [
 	["tool", "工具", "k8s.pods_list"],
 	["subject", "主体", "sre-agent"],
 	["outcome", "结果", "rejected"],
-	["traceId", "traceId", "任意"],
+	["traceId", "Trace ID", "任意"],
 	["planId", "计划 ID", "计划 ID"],
 ] as const;
 
@@ -31,7 +31,7 @@ export function Result({ result }: { result?: string }) {
 	return (
 		<Tooltip content={title}>
 			<span className="intent-note">
-				{"事前记录 · " + (preLabels[result] || label(result) || result)}
+				{"待执行 · " + (preLabels[result] || label(result) || result)}
 			</span>
 		</Tooltip>
 	);

@@ -82,5 +82,8 @@ func HashWorkloadSpec(w brokercp.RunnerWorkload) string {
 	for _, k := range slices.Sorted(maps.Keys(w.Env)) {
 		_, _ = fmt.Fprintf(h, "env:%s=%s\n", k, w.Env[k])
 	}
+	for _, m := range w.Mounts {
+		_, _ = fmt.Fprintf(h, "mount:%s:%s:%s:%s\n", m.Kind, m.Name, m.Key, m.MountPath)
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }

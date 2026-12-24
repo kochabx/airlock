@@ -17,6 +17,14 @@ type AuditQuery struct {
 	SinceTime time.Time `form:"-"`
 	UntilTime time.Time `form:"-"`
 	Limit     int       `form:"limit" binding:"omitempty,min=1,max=500"`
+	Offset    int       `form:"offset" binding:"omitempty,min=0,max=1000000"`
+	HidePre   bool      `form:"hidePre"`
+}
+
+// AuditSummaryQuery is the read-only audit summary contract of GET /admin/audit/summary.
+type AuditSummaryQuery struct {
+	Window  string `form:"window" binding:"omitempty,oneof=1h 6h 24h 7d"`
+	Buckets int    `form:"buckets" binding:"omitempty,min=4,max=48"`
 }
 
 // ErrAuditUnsearchable means neither a database audit log nor a local

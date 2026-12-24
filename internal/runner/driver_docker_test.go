@@ -206,6 +206,11 @@ func TestDockerDriverHardeningAndLifecycle(t *testing.T) {
 	}}); err == nil || !strings.Contains(err.Error(), "Kubernetes") {
 		t.Fatalf("Docker accepted unsupported egressAllow: %v", err)
 	}
+	if err := d.Reconcile(ctx, []controlplane.RunnerWorkload{{
+		Name: "demo", Mounts: []controlplane.RunnerMount{{Kind: "secret", Name: "s", MountPath: "/etc/mcp/s"}},
+	}}); err == nil || !strings.Contains(err.Error(), "Kubernetes") {
+		t.Fatalf("Docker accepted unsupported mounts: %v", err)
+	}
 
 	err = d.Reconcile(ctx, []controlplane.RunnerWorkload{{
 		Name:         "demo",

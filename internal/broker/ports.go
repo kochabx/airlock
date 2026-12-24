@@ -115,6 +115,8 @@ type AuditSink interface {
 type AuditStore interface {
 	AuditSink
 	Search(ctx context.Context, q AuditQuery) ([]AuditEvent, error)
+	SearchPage(ctx context.Context, q AuditQuery) (AuditPage, error)
+	Summarize(ctx context.Context, since, until time.Time, buckets int) (AuditSummary, error)
 	Prune(ctx context.Context, before time.Time) (int64, error)
 }
 

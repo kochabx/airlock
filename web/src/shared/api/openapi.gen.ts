@@ -494,6 +494,12 @@ export interface components {
 			openSeconds?: number;
 			halfOpenMaxCalls?: number;
 		};
+		DynamicUpstreamMount: {
+			kind: "secret" | "configMap";
+			name: string;
+			mountPath: string;
+			key?: string;
+		};
 		DynamicUpstreamContainer: {
 			image: string;
 			args?: (string)[];
@@ -506,6 +512,7 @@ export interface components {
 			path?: string;
 			env?: Record<string, string>;
 			secretEnv?: Record<string, string>;
+			mounts?: (components["schemas"]["DynamicUpstreamMount"])[];
 		};
 		DynamicUpstreamOperation: {
 			id: string;
@@ -959,6 +966,25 @@ export interface components {
 		};
 		SearchAuditResponse: {
 			events: (components["schemas"]["AuditEvent"])[];
+			total: number;
+			limit: number;
+			offset: number;
+		};
+		AuditSummaryBucket: {
+			requests: number;
+			dlpFindings: number;
+			estimatedTokens: number;
+			avgLatencyMs?: number | null;
+		};
+		AuditSummary: {
+			window?: string;
+			since: string;
+			until: string;
+			requests: number;
+			dlpFindings: number;
+			estimatedTokens: number;
+			avgLatencyMs?: number | null;
+			buckets: (components["schemas"]["AuditSummaryBucket"])[];
 		};
 		ListUsersResponse: {
 			users: (components["schemas"]["Account"])[];

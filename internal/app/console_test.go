@@ -28,13 +28,41 @@ func TestAuditSearcherReturnsNewestMatches(t *testing.T) {
 	f.Close()
 	search := AuditSearcher(nil, file)
 	got, err := search(t.Context(), admin.AuditQuery{Tool: "k8s.scale", Outcome: "denied", Limit: 2})
-	if err != nil || len(got) != 2 || got[0].TraceID != "t-d" || got[1].TraceID != "t-e" {
-		t.Fatalf("newest matches: %v %v", got, err)
+	if err != nil || got.Total != 5 || len(got.Events) != 2 || got.Events[0].TraceID != "t-d" || got.Events[1].TraceID != "t-e" {
+		t.Fatalf("newest matches: %+v %v", got, err)
 	}
-	if got, _ := search(t.Context(), admin.AuditQuery{TraceID: "other", Limit: 10}); len(got) != 1 {
-		t.Fatalf("trace lookup: %v", got)
+	if page, _ := search(t.Context(), admin.AuditQuery{Tool: "k8s.scale", Outcome: "denied", Limit: 2, Offset: 2}); len(page.Events) != 2 || page.Events[0].TraceID != "t-b" || page.Events[1].TraceID != "t-c" {
+		t.Fatalf("second page: %+v", page)
+	}
+	if got, _ := search(t.Context(), admin.AuditQuery{TraceID: "other", Limit: 10}); len(got.Events) != 1 || got.Total != 1 {
+		t.Fatalf("trace lookup: %+v", got)
 	}
 	if _, err := AuditSearcher(nil, "")(t.Context(), admin.AuditQuery{}); !errors.Is(err, admin.ErrAuditUnsearchable) {
+		t.Fatalf("no audit file: %v", err)
+	}
+}
+
+func TestAuditSummarizerAggregatesFileAndReportsUnsearchable(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "audit-summary.jsonl")
+	f, err := os.Create(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := &audit.Chained{Writer: f}
+	now := time.Now().UTC()
+	_ = sink.Write(t.Context(), audit.Event{Time: now.Add(-2 * time.Hour), TraceID: "t-1", Tool: "k8s.list", Result: "succeeded", DownstreamMS: 100, EstimatedTokens: 150})
+	_ = sink.Write(t.Context(), audit.Event{Time: now.Add(-30 * time.Minute), TraceID: "t-2", Tool: "k8s.scale", Result: "denied", DownstreamMS: 300, EstimatedTokens: 250, DLPFindings: map[string]int{"secret": 2}})
+	f.Close()
+
+	summarize := AuditSummarizer(nil, file)
+	summary, err := summarize(t.Context(), now.Add(-24*time.Hour), now.Add(time.Minute), 12)
+	if err != nil || summary.Requests != 2 || summary.DLPFindings != 2 || summary.EstimatedTokens != 400 {
+		t.Fatalf("summarize: %+v %v", summary, err)
+	}
+	if summary.AvgLatencyMs == nil || *summary.AvgLatencyMs != 200 {
+		t.Fatalf("avgLatencyMs = %v, want 200", summary.AvgLatencyMs)
+	}
+	if _, err := AuditSummarizer(nil, "")(t.Context(), now.Add(-time.Hour), now, 4); !errors.Is(err, admin.ErrAuditUnsearchable) {
 		t.Fatalf("no audit file: %v", err)
 	}
 }

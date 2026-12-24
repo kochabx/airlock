@@ -29,6 +29,8 @@ export function AppRoutes({
 		grants: number;
 		exports: number;
 		plansAtLimit: boolean;
+		statusStreamActive: boolean;
+		statusStreamFailed: boolean;
 		setGrants: (list: Grant[]) => void;
 		setExports: (count: number) => void;
 	};
@@ -74,6 +76,8 @@ export function AppRoutes({
 						<Status
 							pendingCount={totalPending}
 							plansAtLimit={counts.plansAtLimit}
+							streamManaged={counts.statusStreamActive}
+							streamFailed={counts.statusStreamFailed}
 						/>
 					}
 				/>

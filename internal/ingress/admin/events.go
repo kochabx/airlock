@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/protocol"
 	"github.com/kochabx/airlock/internal/ingress/httpserver"
@@ -87,10 +86,49 @@ func startEventStream(c *gin.Context) (func(string) bool, bool) {
 	return write, write("retry: " + strconv.FormatInt(eventsRetry.Milliseconds(), 10) + "\n\n")
 }
 
-// pendingEvents serves the stream from hub. Every heartbeat re-checks the
-// viewer's credentials with authn, so a logout, a revoked token or a lost
-// role ends the stream instead of leaving it open until the browser leaves.
-func (h *Handler) pendingEvents(hub *controlplane.PendingHub, authn broker.AuthN, plane string) gin.HandlerFunc {
+const (
+	statusStreamTick    = 2 * time.Second
+	statusProbeCacheAge = 15 * time.Second
+	sseEventPending     = "pending"
+	sseEventStatus      = "status"
+)
+
+type statusSubscriber interface {
+	StatusSnapshot() (any, []byte)
+	SubscribeStatus() (<-chan []byte, func())
+}
+
+func parseEventTopics(c *gin.Context) (pending, syncOnly, status bool) {
+	if raw := strings.TrimSpace(c.Query("topics")); raw != "" {
+		for tok := range strings.SplitSeq(raw, ",") {
+			switch strings.TrimSpace(tok) {
+			case "pending":
+				pending = true
+			case "sync":
+				syncOnly = true
+			case "status":
+				status = true
+			}
+		}
+		if pending || syncOnly || status {
+			return pending, syncOnly, status
+		}
+		return true, false, false
+	}
+	if c.Query("scope") == "sync" {
+		return false, true, false
+	}
+	return true, false, false
+}
+
+// eventsStream serves the unified Server-Sent Events stream for /events.
+// Callers select topics via ?topics=pending,status (or ?scope=sync):
+//   - pending: review/config change signals (event: pending)
+//   - sync: configuration sync signals only (event: pending, data: sync)
+//   - status: runtime status snapshots (event: status)
+//
+// Credentials are re-checked on every heartbeat.
+func (h *Handler) eventsStream() gin.HandlerFunc {
 	streams := &eventStreams{}
 	return func(c *gin.Context) {
 		principal := httpserver.Actor(c)
@@ -100,25 +138,100 @@ func (h *Handler) pendingEvents(hub *controlplane.PendingHub, authn broker.AuthN
 		}
 		defer streams.release(principal.Subject)
 
-		listener := hub.Listen()
-		defer listener.Close()
+		wantsPending, wantsSync, wantsStatus := parseEventTopics(c)
 		stillAllowed := func() bool {
-			p, err := h.rt.ResolvePrincipal(c.Request.Context(), c.Request, authn, plane, httpserver.PlaneRoles(plane))
-			return err == nil && p.Subject == principal.Subject
+			if wantsPending {
+				if h.Reviewer == nil {
+					return false
+				}
+				p, err := h.rt.ResolvePrincipal(c.Request.Context(), c.Request, h.Reviewer, httpserver.PlaneReviewer,
+					httpserver.PlaneRoles(httpserver.PlaneReviewer))
+				if err != nil || p.Subject != principal.Subject {
+					return false
+				}
+			}
+			if wantsSync || wantsStatus {
+				if h.AdminAuth == nil {
+					return false
+				}
+				p, err := h.rt.ResolvePrincipal(c.Request.Context(), c.Request, h.AdminAuth, httpserver.PlaneObserve,
+					httpserver.PlaneRoles(httpserver.PlaneObserve))
+				if err != nil || p.Subject != principal.Subject {
+					return false
+				}
+			}
+			return true
 		}
+
+		var listener *controlplane.PendingListener
+		var pendingReady, shutdown <-chan struct{}
+		if (wantsPending || wantsSync) && h.Pending != nil {
+			listener = h.Pending.Listen()
+			defer listener.Close()
+			pendingReady, shutdown = listener.Ready(), h.Pending.Done()
+		}
+
+		var statusCh <-chan []byte
+		var statusTickC <-chan time.Time
+		var readStatus func(context.Context, time.Duration) ([]byte, error)
+		var lastStatus []byte
+		var initialStatus []byte
+
+		if wantsStatus && h.Admin != nil {
+			if sub, ok := h.Admin.(statusSubscriber); ok {
+				ch, unsubscribe := sub.SubscribeStatus()
+				defer unsubscribe()
+				statusCh = ch
+				_, initialStatus = sub.StatusSnapshot()
+			} else {
+				readStatus = func(ctx context.Context, maxAge time.Duration) ([]byte, error) {
+					var v any
+					if cached, ok := h.Admin.(interface {
+						CachedStatus(context.Context, time.Duration) any
+					}); ok {
+						v = cached.CachedStatus(ctx, maxAge)
+					} else {
+						v = h.Admin.Status(ctx)
+					}
+					return json.Marshal(v)
+				}
+				if payload, err := readStatus(c.Request.Context(), statusProbeCacheAge); err == nil {
+					initialStatus = payload
+				}
+				tick := time.NewTicker(statusStreamTick)
+				defer tick.Stop()
+				statusTickC = tick.C
+			}
+		}
+
 		write, ok := startEventStream(c)
 		if !ok {
 			return
 		}
+		if len(initialStatus) > 0 {
+			lastStatus = initialStatus
+			if !write("event: " + sseEventStatus + "\ndata: " + string(initialStatus) + "\n\n") {
+				return
+			}
+		}
 
-		ctx, done := c.Request.Context(), hub.Done()
+		ctx := c.Request.Context()
 		heartbeat := time.NewTicker(eventsHeartbeat)
 		defer heartbeat.Stop()
+
+		emitStatus := func(payload []byte) bool {
+			if len(payload) == 0 || bytes.Equal(payload, lastStatus) {
+				return true
+			}
+			lastStatus = payload
+			return write("event: " + sseEventStatus + "\ndata: " + string(payload) + "\n\n")
+		}
+
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-done:
+			case <-shutdown:
 				return
 			case <-heartbeat.C:
 				if !stillAllowed() {
@@ -127,17 +240,18 @@ func (h *Handler) pendingEvents(hub *controlplane.PendingHub, authn broker.AuthN
 				if !write(": ping\n\n") {
 					return
 				}
-			case <-listener.Ready():
+			case <-pendingReady:
 				select {
 				case <-ctx.Done():
 					return
-				case <-done:
+				case <-shutdown:
 					return
 				case <-time.After(eventsCoalesce):
 				}
+				kinds := listener.Take()
 				var b strings.Builder
-				for _, kind := range listener.Take() {
-					if plane == httpserver.PlaneObserve && kind != controlplane.PendingSync {
+				for _, kind := range kinds {
+					if !wantsPending && kind != controlplane.PendingSync {
 						continue
 					}
 					b.WriteString("event: " + sseEventPending + "\ndata: ")
@@ -147,103 +261,26 @@ func (h *Handler) pendingEvents(hub *controlplane.PendingHub, authn broker.AuthN
 				if b.Len() > 0 && !write(b.String()) {
 					return
 				}
-			}
-		}
-	}
-}
-
-const (
-	statusStreamTick    = 2 * time.Second
-	statusProbeCacheAge = 15 * time.Second
-	sseEventPending     = "pending"
-	sseEventStatus      = "status"
-)
-
-// adminStatusStream pushes runtime status snapshots as Server-Sent Events
-// whenever the serialized status (health, circuit, runtime or stderr logs)
-// changes. Credentials are re-checked on every heartbeat.
-func (h *Handler) adminStatusStream() gin.HandlerFunc {
-	streams := &eventStreams{}
-	return func(c *gin.Context) {
-		principal := httpserver.Actor(c)
-		if !streams.acquire(principal.Subject) {
-			httpserver.Problem(c, http.StatusTooManyRequests, httpserver.CodeRateLimited, "too many open event streams")
-			return
-		}
-		defer streams.release(principal.Subject)
-
-		stillAllowed := func() bool {
-			p, err := h.rt.ResolvePrincipal(c.Request.Context(), c.Request, h.AdminAuth, httpserver.PlaneObserve,
-				httpserver.PlaneRoles(httpserver.PlaneObserve))
-			return err == nil && p.Subject == principal.Subject
-		}
-		readStatus := func(ctx context.Context, maxAge time.Duration) ([]byte, error) {
-			var v any
-			if cached, ok := h.Admin.(interface {
-				CachedStatus(context.Context, time.Duration) any
-			}); ok {
-				v = cached.CachedStatus(ctx, maxAge)
-			} else {
-				v = h.Admin.Status(ctx)
-			}
-			return json.Marshal(v)
-		}
-
-		write, ok := startEventStream(c)
-		if !ok {
-			return
-		}
-
-		ctx := c.Request.Context()
-		var listener *controlplane.PendingListener
-		var ready, shutdown <-chan struct{}
-		if h.Pending != nil {
-			listener = h.Pending.Listen()
-			defer listener.Close()
-			ready, shutdown = listener.Ready(), h.Pending.Done()
-		}
-		var last []byte
-		if payload, err := readStatus(ctx, statusProbeCacheAge); err == nil {
-			last = payload
-			if !write("event: " + sseEventStatus + "\ndata: " + string(payload) + "\n\n") {
-				return
-			}
-		}
-
-		tick := time.NewTicker(statusStreamTick)
-		defer tick.Stop()
-		heartbeat := time.NewTicker(eventsHeartbeat)
-		defer heartbeat.Stop()
-
-		for {
-			maxAge := statusProbeCacheAge
-			select {
-			case <-shutdown:
-				return
-			case <-ctx.Done():
-				return
-			case <-heartbeat.C:
-				if !stillAllowed() {
+				if readStatus != nil && slices.Contains(kinds, controlplane.PendingSync) {
+					if payload, err := readStatus(ctx, -1); err == nil {
+						if !emitStatus(payload) {
+							return
+						}
+					}
+				}
+			case payload, ok := <-statusCh:
+				if !ok {
 					return
 				}
-				if !write(": ping\n\n") {
+				if !emitStatus(payload) {
 					return
 				}
-				continue
-			case <-ready:
-				if !slices.Contains(listener.Take(), controlplane.PendingSync) {
-					continue
+			case <-statusTickC:
+				if payload, err := readStatus(ctx, statusProbeCacheAge); err == nil {
+					if !emitStatus(payload) {
+						return
+					}
 				}
-				maxAge = -1 // event updates reuse health without initiating probes
-			case <-tick.C:
-			}
-			payload, err := readStatus(ctx, maxAge)
-			if err != nil || bytes.Equal(payload, last) {
-				continue
-			}
-			last = payload
-			if !write("event: " + sseEventStatus + "\ndata: " + string(payload) + "\n\n") {
-				return
 			}
 		}
 	}

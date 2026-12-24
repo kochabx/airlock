@@ -311,7 +311,7 @@ func TestAuditorReadOnlyAccess(t *testing.T) {
 			"auditor-token": {Subject: "aud", SystemRoles: []string{iam.RoleAuditor}},
 		},
 		Admin:       fakeAdmin{},
-		AuditSearch: func(context.Context, AuditQuery) ([]broker.AuditEvent, error) { return []broker.AuditEvent{}, nil },
+		AuditSearch: func(context.Context, AuditQuery) (broker.AuditPage, error) { return broker.AuditPage{}, nil },
 		Directory:   accounts, APITokens: accounts, Security: accounts,
 		Audit: &audit.JSONL{Writer: io.Discard},
 	}.Handler()

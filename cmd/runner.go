@@ -40,6 +40,7 @@ func runnerCommand(logger *slog.Logger) *cobra.Command {
 	f.StringVar(&opts.BridgeImage, "bridge-image", "", "Kubernetes initContainer image providing /usr/local/bin/airlock")
 	f.StringVar(&opts.RuntimeClassName, "runtime-class", "", "Optional Kubernetes runtimeClassName (e.g. gvisor, kata)")
 	f.StringVar(&opts.ClusterDomain, "cluster-domain", "cluster.local", "Kubernetes cluster DNS domain")
+	f.StringSliceVar(&opts.ImagePullSecrets, "image-pull-secrets", nil, "Kubernetes imagePullSecrets names for MCP workloads and OCI registry auth")
 	f.BoolVar(&opts.LeaderElection, "leader-election", false, "Enable Kubernetes Lease leader election for HA runner replicas")
 	f.StringVar(&opts.LeaseName, "lease-name", "airlock-runner-leader", "Kubernetes Lease name for leader election")
 	return cmd

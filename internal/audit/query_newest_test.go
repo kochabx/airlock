@@ -118,3 +118,77 @@ func TestSearchMatchesEscapedValues(t *testing.T) {
 		t.Fatalf("reverse events = %+v, err = %v", events, err)
 	}
 }
+
+func TestSummarize(t *testing.T) {
+	var file bytes.Buffer
+	sink := &Chained{Writer: &file}
+	base := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
+	records := []Event{
+		{Time: base.Add(-10 * time.Minute), TraceID: "old", Tool: "fs.read", Result: "ok", DownstreamMS: 500},
+		{Time: base.Add(5 * time.Minute), TraceID: "t1", Tool: "fs.read", Result: "ok", DownstreamMS: 120, EstimatedTokens: 300, DLPFindings: map[string]int{"token": 2}},
+		{Time: base.Add(25 * time.Minute), TraceID: "t2", Tool: "fs.write", JITGrant: "g1", Result: "ok", DownstreamMS: 240, EstimatedTokens: 450, DLPFindings: map[string]int{"token": 1}},
+		{Time: base.Add(65 * time.Minute), TraceID: "future", Tool: "fs.read", Result: "ok", DownstreamMS: 500},
+	}
+	for _, ev := range records {
+		if err := sink.Write(t.Context(), ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data := file.Bytes()
+	summary, err := Summarize(t.Context(), bytes.NewReader(data), int64(len(data)), base, base.Add(time.Hour), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.Requests != 2 || summary.DLPFindings != 3 || summary.EstimatedTokens != 750 {
+		t.Fatalf("unexpected summary totals: %+v", summary)
+	}
+	if summary.AvgLatencyMs == nil || *summary.AvgLatencyMs != 180 {
+		t.Fatalf("avgLatencyMs = %v, want 180", summary.AvgLatencyMs)
+	}
+	if len(summary.Buckets) != 4 || summary.Buckets[0].Requests != 1 || summary.Buckets[1].Requests != 1 {
+		t.Fatalf("unexpected buckets: %+v", summary.Buckets)
+	}
+}
+
+func TestSearchPage(t *testing.T) {
+	var file bytes.Buffer
+	sink := &Chained{Writer: &file}
+	base := time.Date(2026, 2, 2, 12, 0, 0, 0, time.UTC)
+	records := []Event{
+		{Time: base.Add(1 * time.Second), TraceID: "t1", Tool: "k8s.get", Result: "ok"},
+		{Time: base.Add(2 * time.Second), TraceID: "t2", Tool: "k8s.get", Result: "planned"},
+		{Time: base.Add(3 * time.Second), TraceID: "t3", Tool: "k8s.get", Result: "ok"},
+		{Time: base.Add(4 * time.Second), TraceID: "t4", Tool: "k8s.get", Result: "review_intent"},
+		{Time: base.Add(5 * time.Second), TraceID: "t5", Tool: "k8s.get", Result: "ok"},
+	}
+	for _, ev := range records {
+		if err := sink.Write(t.Context(), ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data := file.Bytes()
+
+	page1, err := SearchPage(t.Context(), bytes.NewReader(data), int64(len(data)), broker.AuditQuery{Limit: 2, Offset: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page1.Total != 5 || len(page1.Events) != 2 || page1.Events[0].TraceID != "t4" || page1.Events[1].TraceID != "t5" {
+		t.Fatalf("page1 = %+v", page1)
+	}
+
+	page2, err := SearchPage(t.Context(), bytes.NewReader(data), int64(len(data)), broker.AuditQuery{Limit: 2, Offset: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page2.Total != 5 || len(page2.Events) != 2 || page2.Events[0].TraceID != "t2" || page2.Events[1].TraceID != "t3" {
+		t.Fatalf("page2 = %+v", page2)
+	}
+
+	filtered, err := SearchPage(t.Context(), bytes.NewReader(data), int64(len(data)), broker.AuditQuery{Limit: 2, Offset: 1, HidePre: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filtered.Total != 3 || len(filtered.Events) != 2 || filtered.Events[0].TraceID != "t1" || filtered.Events[1].TraceID != "t3" {
+		t.Fatalf("filtered = %+v", filtered)
+	}
+}

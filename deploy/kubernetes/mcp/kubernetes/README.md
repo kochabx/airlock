@@ -23,7 +23,8 @@
 
 | 需求 | 工具 |
 |---|---|
-| 现存 Pod 的最新日志、报错、启动输出 | `k8s.pods_log`（等同 `kubectl logs`） |
-| 容器重启过，看上次退出前的日志 | `k8s.pods_log`，`previous=true` |
+| 单个现存 Pod 容器的控制台输出（stdout/stderr、启动输出、崩溃标准错误） | `k8s.pods_log`（等同 `kubectl logs`） |
+| 容器重启过，看上次退出前的控制台输出 | `k8s.pods_log`，`previous=true` |
+| 容器内日志文件、历史/已销毁 Pod 或跨 Pod 业务日志检索 | 不适合 `k8s.pods_log`，应使用日志平台或专用日志查询工具 |
 
 `aliases` 和 `keywords` 只在 `agent.discovery.mode: search` 时用于中英文召回。日志内容同样经过 Airlock 的出口治理（脱敏、注入检测、`maxLines` 截断）。

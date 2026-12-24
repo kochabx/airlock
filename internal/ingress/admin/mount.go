@@ -60,7 +60,8 @@ type Config struct {
 	Roles           RoleManager
 	Governance      GovernanceManager
 	ExportsConfig   ExportsConfigManager
-	AuditSearch     func(ctx context.Context, q AuditQuery) ([]broker.AuditEvent, error)
+	AuditSearch     func(ctx context.Context, q AuditQuery) (broker.AuditPage, error)
+	AuditSummary    func(ctx context.Context, since, until time.Time, buckets int) (broker.AuditSummary, error)
 	Registry        RegistrySource
 	Directory       iam.AccountDirectory
 	APITokens       iam.TokenManager
@@ -105,25 +106,43 @@ func Mount(engine *gin.Engine, rt *httpserver.Runtime, cfg Config) {
 		review.POST("/:id/approve", httpserver.LimitBody(httpserver.MaxSmallJSONBody), h.exportAction(actionApprove))
 		review.POST("/:id/reject", httpserver.LimitBody(httpserver.MaxSmallJSONBody), h.exportAction(actionReject))
 	}
-	if h.Pending != nil && (h.Reviewer != nil || h.AdminAuth != nil) {
-		byScope := func(review, observe gin.HandlerFunc) gin.HandlerFunc {
-			return func(c *gin.Context) {
-				if c.Query("scope") == "sync" {
-					observe(c)
-				} else {
-					review(c)
-				}
-			}
-		}
+	if (h.Pending != nil && (h.Reviewer != nil || h.AdminAuth != nil)) || (h.AdminAuth != nil && h.Admin != nil) {
+		reviewAuth := rt.Authenticate(h.Reviewer, httpserver.PlaneReviewer)
+		observeAuth := rt.Authenticate(h.AdminAuth, httpserver.PlaneObserve)
+		reviewLimit := rt.Limiter(httpserver.PlaneReviewer)
+		observeLimit := rt.Limiter(httpserver.PlaneObserve)
 		engine.GET("/events",
-			byScope(rt.Authenticate(h.Reviewer, httpserver.PlaneReviewer), rt.Authenticate(h.AdminAuth, httpserver.PlaneObserve)),
+			func(c *gin.Context) {
+				wantsPending, wantsSync, wantsStatus := parseEventTopics(c)
+				if wantsPending {
+					if h.Reviewer == nil {
+						c.AbortWithStatus(http.StatusUnauthorized)
+						return
+					}
+					reviewAuth(c)
+					if c.IsAborted() {
+						return
+					}
+				}
+				if wantsSync || wantsStatus {
+					if h.AdminAuth == nil {
+						c.AbortWithStatus(http.StatusUnauthorized)
+						return
+					}
+					observeAuth(c)
+				}
+			},
 			httpserver.CrossOrigin(rt.Protect()),
-			byScope(rt.Limiter(httpserver.PlaneReviewer), rt.Limiter(httpserver.PlaneObserve)),
+			func(c *gin.Context) {
+				_, wantsSync, wantsStatus := parseEventTopics(c)
+				if wantsSync || wantsStatus {
+					observeLimit(c)
+					return
+				}
+				reviewLimit(c)
+			},
 			httpserver.NoStore,
-			byScope(
-				h.pendingEvents(h.Pending, h.Reviewer, httpserver.PlaneReviewer),
-				h.pendingEvents(h.Pending, h.AdminAuth, httpserver.PlaneObserve),
-			),
+			h.eventsStream(),
 		)
 	}
 	if h.Requester != nil && h.Grants != nil {
@@ -140,9 +159,11 @@ func Mount(engine *gin.Engine, rt *httpserver.Runtime, cfg Config) {
 		observe := engine.Group("/admin", guards(h.AdminAuth, httpserver.PlaneObserve)...)
 		observe.GET("/snapshot", func(c *gin.Context) { httpserver.WriteJSON(c, http.StatusOK, h.Admin.Snapshot(c.Request.Context())) })
 		observe.GET("/status", h.adminStatus)
-		observe.GET("/status/stream", h.adminStatusStream())
 		if h.AuditSearch != nil {
 			observe.GET("/audit", h.searchAudit)
+		}
+		if h.AuditSummary != nil {
+			observe.GET("/audit/summary", h.summarizeAudit)
 		}
 		adminGroup := engine.Group("/admin", guards(h.AdminAuth, httpserver.PlaneAdmin)...)
 		adminGroup.POST("/upstreams/:upstream/resume", h.resumeUpstream)
@@ -168,6 +189,19 @@ func (h *Handler) writeAudit(ctx context.Context, event broker.AuditEvent) error
 }
 
 func (h *Handler) adminStatus(c *gin.Context) {
+	if c.Query("refresh") != "true" {
+		if sub, ok := h.Admin.(statusSubscriber); ok {
+			st, _ := sub.StatusSnapshot()
+			httpserver.WriteJSON(c, http.StatusOK, st)
+			return
+		}
+		if cached, ok := h.Admin.(interface {
+			CachedStatus(context.Context, time.Duration) any
+		}); ok {
+			httpserver.WriteJSON(c, http.StatusOK, cached.CachedStatus(c.Request.Context(), statusProbeCacheAge))
+			return
+		}
+	}
 	httpserver.WriteJSON(c, http.StatusOK, h.Admin.Status(c.Request.Context()))
 }
 
@@ -223,7 +257,7 @@ func (h *Handler) searchAudit(c *gin.Context) {
 	if q.Limit == 0 {
 		q.Limit = 100
 	}
-	events, err := h.AuditSearch(c.Request.Context(), q)
+	page, err := h.AuditSearch(c.Request.Context(), q)
 	switch {
 	case errors.Is(err, ErrAuditUnsearchable):
 		httpserver.Problem(c, http.StatusNotImplemented, "audit_unsearchable", err.Error())
@@ -233,10 +267,57 @@ func (h *Handler) searchAudit(c *gin.Context) {
 		httpserver.ProblemInternal(c)
 		return
 	}
-	if events == nil {
-		events = []broker.AuditEvent{}
+	if page.Events == nil {
+		page.Events = []broker.AuditEvent{}
 	}
-	httpserver.WriteJSON(c, http.StatusOK, map[string]any{"events": events})
+	httpserver.WriteJSON(c, http.StatusOK, map[string]any{
+		"events": page.Events,
+		"total":  page.Total,
+		"limit":  q.Limit,
+		"offset": q.Offset,
+	})
+}
+
+var summaryWindows = map[string]time.Duration{
+	"1h":  time.Hour,
+	"6h":  6 * time.Hour,
+	"24h": 24 * time.Hour,
+	"7d":  7 * 24 * time.Hour,
+}
+
+func (h *Handler) summarizeAudit(c *gin.Context) {
+	logger := h.logger()
+	var q AuditSummaryQuery
+	if err := c.ShouldBindQuery(&q); err != nil {
+		httpserver.Problem(
+			c,
+			http.StatusBadRequest,
+			httpserver.CodeInvalidRequest,
+			"query parameters do not match the audit summary contract",
+		)
+		return
+	}
+	if q.Window == "" {
+		q.Window = "24h"
+	}
+	if q.Buckets == 0 {
+		q.Buckets = 12
+	}
+	dur := summaryWindows[q.Window]
+	until := time.Now().UTC()
+	since := until.Add(-dur)
+	summary, err := h.AuditSummary(c.Request.Context(), since, until, q.Buckets)
+	switch {
+	case errors.Is(err, ErrAuditUnsearchable):
+		httpserver.Problem(c, http.StatusNotImplemented, "audit_unsearchable", err.Error())
+		return
+	case err != nil:
+		logger.Error("audit summary failed", "error", err)
+		httpserver.ProblemInternal(c)
+		return
+	}
+	summary.Window = q.Window
+	httpserver.WriteJSON(c, http.StatusOK, summary)
 }
 
 func (h *Handler) syncConfiguration(c *gin.Context) {

@@ -38,6 +38,21 @@ spec:
             {{- if .Values.runner.runtimeClassName }}
             - "--runtime-class={{ .Values.runner.runtimeClassName }}"
             {{- end }}
+            {{- if .Values.runner.imagePullSecrets }}
+            {{- $pullSecrets := list }}
+            {{- range .Values.runner.imagePullSecrets }}
+            {{- if kindIs "map" . }}
+            {{- if .name }}
+            {{- $pullSecrets = append $pullSecrets .name }}
+            {{- end }}
+            {{- else if . }}
+            {{- $pullSecrets = append $pullSecrets (toString .) }}
+            {{- end }}
+            {{- end }}
+            {{- with $pullSecrets }}
+            - "--image-pull-secrets={{ join "," . }}"
+            {{- end }}
+            {{- end }}
             {{- if gt (int .Values.runner.replicaCount) 1 }}
             - "--leader-election"
             {{- end }}

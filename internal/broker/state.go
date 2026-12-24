@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -123,10 +124,28 @@ type AuditQuery struct {
 	Since, Until                            time.Time
 	// Limit stops after this many matches (0: no limit).
 	Limit int
+	// Offset skips this many newest matches before returning results.
+	Offset int
+	// HidePre excludes pre-execution records ("planned" and "*_intent").
+	HidePre bool
+}
+
+// IsPreRecord reports whether an audit result represents a pre-execution record.
+func IsPreRecord(result string) bool {
+	return result == "planned" || strings.HasSuffix(result, "_intent")
+}
+
+// AuditPage is a paginated audit search result (events are oldest-first within the page).
+type AuditPage struct {
+	Events []AuditEvent `json:"events"`
+	Total  int          `json:"total"`
 }
 
 // Match reports whether e passes the query.
 func (q AuditQuery) Match(e AuditEvent) bool {
+	if q.HidePre && IsPreRecord(e.Result) {
+		return false
+	}
 	return (q.TraceID == "" || e.TraceID == q.TraceID) && (q.Tool == "" || e.Tool == q.Tool) &&
 		(q.Subject == "" || e.Principal == q.Subject) && (q.Outcome == "" || e.Result == q.Outcome) &&
 		(q.PlanID == "" || e.PlanID == q.PlanID) &&

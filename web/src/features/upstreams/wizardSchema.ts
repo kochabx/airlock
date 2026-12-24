@@ -1,4 +1,7 @@
-import type { UpstreamDraft } from "@/features/upstreams/upstreams.ts";
+import type {
+	UpstreamDraft,
+	UpstreamMount,
+} from "@/features/upstreams/upstreams.ts";
 import {
 	parseKVLines,
 	validateUpstreamName,
@@ -14,6 +17,24 @@ export interface EnvRow {
 	id: string;
 	key: string;
 	value: string;
+}
+
+export interface MountRow {
+	id: string;
+	kind: "secret" | "configMap";
+	name: string;
+	mountPath: string;
+	key: string;
+}
+
+export function initMountRows(mounts: UpstreamMount[]): MountRow[] {
+	return mounts.map((m) => ({
+		id: nextRowKey(),
+		kind: m.kind,
+		name: m.name,
+		mountPath: m.mountPath,
+		key: m.key ?? "",
+	}));
 }
 
 export interface SecretEnvRow {

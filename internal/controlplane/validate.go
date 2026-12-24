@@ -567,6 +567,11 @@ func checkUpstream(base, name string, source *Upstream, defaults *TLS) error {
 				}
 			}
 		}
+		if len(c.Mounts) > 0 {
+			if err := brokercp.ValidateRunnerMounts(c.Mounts); err != nil {
+				return fmt.Errorf("upstream %q: container.mounts: %w", name, err)
+			}
+		}
 		return nil
 	}
 	if err := checkOpenAPI(base, name, source.OpenAPI); err != nil {

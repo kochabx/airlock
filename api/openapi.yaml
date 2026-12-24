@@ -1183,6 +1183,15 @@ components:
         failureThreshold: {type: integer, minimum: -1, maximum: 1000}
         openSeconds: {type: integer, minimum: 0}
         halfOpenMaxCalls: {type: integer, minimum: 0}
+    DynamicUpstreamMount:
+      type: object
+      additionalProperties: false
+      required: [kind, name, mountPath]
+      properties:
+        kind: {type: string, enum: [secret, configMap]}
+        name: {type: string, maxLength: 253}
+        mountPath: {type: string, maxLength: 256}
+        key: {type: string, maxLength: 253}
     DynamicUpstreamContainer:
       type: object
       additionalProperties: false
@@ -1199,6 +1208,7 @@ components:
         path: {type: string}
         env: {type: object, additionalProperties: {type: string}}
         secretEnv: {type: object, additionalProperties: {type: string}}
+        mounts: {type: array, maxItems: 16, items: {$ref: "#/components/schemas/DynamicUpstreamMount"}}
     DynamicUpstreamOperation:
       type: object
       additionalProperties: false
@@ -2021,11 +2031,52 @@ components:
       type: object
       required:
         - events
+        - total
+        - limit
+        - offset
       properties:
         events:
           type: array
           items:
             $ref: "#/components/schemas/AuditEvent"
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+    AuditSummaryBucket:
+      type: object
+      required:
+        - requests
+        - dlpFindings
+        - estimatedTokens
+      properties:
+        requests: { type: integer }
+        dlpFindings: { type: integer }
+        estimatedTokens: { type: integer }
+        avgLatencyMs: { type: integer, nullable: true }
+    AuditSummary:
+      type: object
+      required:
+        - since
+        - until
+        - requests
+        - dlpFindings
+        - estimatedTokens
+        - buckets
+      properties:
+        window: { type: string }
+        since: { type: string, format: date-time }
+        until: { type: string, format: date-time }
+        requests: { type: integer }
+        dlpFindings: { type: integer }
+        estimatedTokens: { type: integer }
+        avgLatencyMs: { type: integer, nullable: true }
+        buckets:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditSummaryBucket"
     ListUsersResponse:
       type: object
       required:
@@ -2688,17 +2739,25 @@ paths:
       operationId: pendingEvents
       summary: Stream review and configuration change signals (Server-Sent Events)
       description: |
-        Long-lived `text/event-stream` for the console's pending badges. Each
-        event is `event: pending` with `data:` one of `plans`, `grants`,
-        `exports`, `upstreams`, `governance` or `sync`. Refetch the affected view.
-        Admins and auditors can use `scope=sync` to receive only sync events.
+        Long-lived `text/event-stream` for console updates. Callers select
+        comma-separated `topics` (`pending`, `sync`, `status`):
+        - `pending`: `event: pending` with `data:` one of `plans`, `grants`,
+          `exports`, `upstreams`, `governance` or `sync`.
+        - `sync`: `event: pending` with `data: sync` only (observer plane).
+        - `status`: `event: status` with `GatewayStatus` JSON snapshots when
+          status or stderr logs change (observer plane).
+        Legacy `scope=sync` is equivalent to `topics=sync`.
         Bursts coalesce into one event per kind. A `: ping` comment every
         25 s keeps proxies from closing the stream; `retry: 3000` sets the
         reconnect delay. At most 8 open streams per principal per replica.
       parameters:
+        - name: topics
+          in: query
+          description: Comma-separated stream topics (`pending`, `sync`, `status`). Defaults to `pending`.
+          schema: {type: string}
         - name: scope
           in: query
-          description: Use sync to authenticate as an observer and stream only synchronization changes.
+          description: Deprecated alias; use `topics=sync` instead.
           schema: {type: string, enum: [sync]}
       responses:
         "200":
@@ -3120,21 +3179,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/GatewayStatus"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-  /admin/status/stream:
-    get:
-      tags:
-        - admin
-      operationId: statusStream
-      summary: Stream runtime state snapshots when status or stderr logs change (Server-Sent Events)
-      responses:
-        "200":
-          description: Event stream (open until the client disconnects)
-          content:
-            text/event-stream:
-              schema:
-                type: string
         "401":
           $ref: "#/components/responses/Unauthorized"
   /admin/governance/egress:
@@ -4036,12 +4080,58 @@ paths:
             minimum: 1
             maximum: 500
             default: 100
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 1000000
+            default: 0
+        - name: hidePre
+          in: query
+          schema:
+            type: boolean
+            default: false
       responses:
         "200":
           description: Matching events
           content:
             application/json:
               schema: {$ref: "#/components/schemas/SearchAuditResponse"}
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "501":
+          description: audit_unsearchable (no database audit log or local audit file)
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+  /admin/audit/summary:
+    get:
+      tags:
+        - admin
+      operationId: summarizeAudit
+      summary: Aggregate audit metrics over a fixed time window
+      parameters:
+        - name: window
+          in: query
+          schema:
+            type: string
+            enum: [1h, 6h, 24h, 7d]
+            default: 24h
+        - name: buckets
+          in: query
+          schema:
+            type: integer
+            minimum: 4
+            maximum: 48
+            default: 12
+      responses:
+        "200":
+          description: Aggregated audit summary
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AuditSummary"}
         "400":
           $ref: "#/components/responses/Invalid"
         "501":

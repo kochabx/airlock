@@ -2,20 +2,22 @@ package runner
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"regexp"
 	"strings"
 	"sync"
-	"time"
+	"sync/atomic"
 
 	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/netguard"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	corelisters "k8s.io/client-go/listers/core/v1"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
 )
 
 var validWorkloadName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
@@ -23,7 +25,6 @@ var validWorkloadName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 const (
 	//nolint:gosec // Filesystem location of the projected service-account token.
 	k8sTokenPath       = "/var/run/secrets/kubernetes.io/serviceaccount/token"
-	k8sCAPath          = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 	k8sNamespacePath   = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 	k8sManagedByLabel  = "app.kubernetes.io/managed-by"
 	k8sManagedByValue  = "airlock-runner"
@@ -31,6 +32,7 @@ const (
 	k8sPartOfValue     = "airlock-mcp"
 	k8sUpstreamLabel   = "airlock.io/upstream"
 	k8sSpecHashAnnot   = "airlock.io/spec-hash"
+	k8sManagedSelector = k8sManagedByLabel + "=" + k8sManagedByValue + "," + k8sPartOfLabel + "=" + k8sPartOfValue
 	// EnvBridgeToken is the default environment variable and Secret key holding the bridge Bearer token.
 	EnvBridgeToken     = "AIRLOCK_BRIDGE_TOKEN"
 	k8sBridgeTokenKey  = EnvBridgeToken
@@ -38,20 +40,17 @@ const (
 )
 
 type k8sDriver struct {
-	apiServer        string
-	tokenFile        string
-	token            string
-	tokenReadAt      time.Time
+	clientset        kubernetes.Interface
 	namespace        string
 	runnerNamespace  string
 	bridgeImage      string
 	runtimeClassName string
 	clusterDomain    string
+	imagePullSecrets []string
 	leaderElection   bool
 	leaseName        string
 	holderID         string
 
-	client    *http.Client
 	ociClient *http.Client
 	ociScheme string
 
@@ -61,39 +60,29 @@ type k8sDriver struct {
 	desiredPort map[string]int
 	desiredPath map[string]string
 	proxies     map[string]http.Handler
-	leaseCancel context.CancelFunc
-	leaseWG     sync.WaitGroup
+	logStreams  map[string]*podLogStream
 	closed      bool
+
+	bgCtx           context.Context
+	bgCancel        context.CancelFunc
+	bgWG            sync.WaitGroup
+	podLister       corelisters.PodLister
+	podSynced       atomic.Bool
+	informerStarted atomic.Bool
+
+	leaderOnce     sync.Once
+	isLeader       atomic.Bool
+	leaderObserved chan struct{}
 }
 
 func newK8sDriver(opts DriverOptions) (*k8sDriver, error) {
-	host := os.Getenv("KUBERNETES_SERVICE_HOST")
-	port := os.Getenv("KUBERNETES_SERVICE_PORT")
-	if host == "" {
-		return nil, errors.New("KUBERNETES_SERVICE_HOST is not set")
-	}
-	if port == "" {
-		port = "443"
-	}
-	tokBytes, err := os.ReadFile(k8sTokenPath)
+	cfg, runnerNamespace, err := loadKubeConfig()
 	if err != nil {
-		return nil, fmt.Errorf("read serviceaccount token: %w", err)
+		return nil, err
 	}
-	caBytes, err := os.ReadFile(k8sCAPath)
+	clientset, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("read serviceaccount ca: %w", err)
-	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(caBytes) {
-		return nil, errors.New("invalid serviceaccount CA bundle")
-	}
-	namespaceBytes, err := os.ReadFile(k8sNamespacePath)
-	if err != nil {
-		return nil, fmt.Errorf("read serviceaccount namespace: %w", err)
-	}
-	runnerNamespace := strings.TrimSpace(string(namespaceBytes))
-	if runnerNamespace == "" {
-		return nil, errors.New("serviceaccount namespace is empty")
+		return nil, fmt.Errorf("create kubernetes clientset: %w", err)
 	}
 	ns := opts.Namespace
 	if ns == "" {
@@ -116,43 +105,90 @@ func newK8sDriver(opts DriverOptions) (*k8sDriver, error) {
 		lease = "airlock-runner-leader"
 	}
 
-	return &k8sDriver{
-		apiServer:        fmt.Sprintf("https://%s:%s", host, port),
-		tokenFile:        k8sTokenPath,
-		token:            strings.TrimSpace(string(tokBytes)),
-		tokenReadAt:      time.Now(),
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	k := &k8sDriver{
+		clientset:        clientset,
 		namespace:        ns,
 		runnerNamespace:  runnerNamespace,
 		bridgeImage:      bridgeImg,
 		runtimeClassName: opts.RuntimeClassName,
 		clusterDomain:    domain,
+		imagePullSecrets: normalizePullSecrets(opts.ImagePullSecrets),
 		leaderElection:   opts.LeaderElection,
 		leaseName:        lease,
 		holderID:         holder,
-		client: &http.Client{
-			Timeout: 15 * time.Second,
-			Transport: &http.Transport{
-				MaxIdleConns:        128,
-				MaxIdleConnsPerHost: 64,
-				IdleConnTimeout:     90 * time.Second,
-				TLSClientConfig: &tls.Config{
-					MinVersion: tls.VersionTLS12,
-					RootCAs:    pool,
-				},
-			},
-		},
 		ociClient: &http.Client{
-			Timeout:       30 * time.Second,
+			Timeout:       defaultHTTPTimeout(),
 			Transport:     netguard.NewTransport(netguard.TransportOptions{DenyPrivate: true}),
 			CheckRedirect: netguard.NoRedirect,
 		},
-		ociScheme:   "https",
-		imageCache:  make(map[string]controlplane.RunnerImageMeta),
-		bridgeToks:  make(map[string]string),
-		desiredPort: make(map[string]int),
-		desiredPath: make(map[string]string),
-		proxies:     make(map[string]http.Handler),
-	}, nil
+		ociScheme:      "https",
+		imageCache:     make(map[string]controlplane.RunnerImageMeta),
+		bridgeToks:     make(map[string]string),
+		desiredPort:    make(map[string]int),
+		desiredPath:    make(map[string]string),
+		proxies:        make(map[string]http.Handler),
+		logStreams:     make(map[string]*podLogStream),
+		bgCtx:          bgCtx,
+		bgCancel:       bgCancel,
+		leaderObserved: make(chan struct{}),
+	}
+	k.startPodInformer()
+	return k, nil
+}
+
+func normalizePullSecrets(names []string) []string {
+	if len(names) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(names))
+	out := make([]string, 0, len(names))
+	for _, raw := range names {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func loadKubeConfig() (*rest.Config, string, error) {
+	cfg, err := rest.InClusterConfig()
+	if err == nil {
+		namespaceBytes, nsErr := os.ReadFile(k8sNamespacePath)
+		if nsErr != nil {
+			return nil, "", fmt.Errorf("read serviceaccount namespace: %w", nsErr)
+		}
+		runnerNamespace := strings.TrimSpace(string(namespaceBytes))
+		if runnerNamespace == "" {
+			return nil, "", errors.New("serviceaccount namespace is empty")
+		}
+		return cfg, runnerNamespace, nil
+	}
+	if !errors.Is(err, rest.ErrNotInCluster) {
+		return nil, "", fmt.Errorf("load in-cluster config: %w", err)
+	}
+	kubeConfig := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
+		clientcmd.NewDefaultClientConfigLoadingRules(),
+		&clientcmd.ConfigOverrides{},
+	)
+	cfg, cfgErr := kubeConfig.ClientConfig()
+	if cfgErr != nil {
+		return nil, "", fmt.Errorf("load kubeconfig: %w", cfgErr)
+	}
+	runnerNamespace, _, nsErr := kubeConfig.Namespace()
+	if nsErr != nil || runnerNamespace == "" {
+		runnerNamespace = "default"
+	}
+	return cfg, runnerNamespace, nil
 }
 
 func (k *k8sDriver) Name() string { return DriverKubernetes }
@@ -167,13 +203,8 @@ func (k *k8sDriver) Capabilities(_ context.Context) controlplane.RunnerCapabilit
 }
 
 func (k *k8sDriver) Check(ctx context.Context) error {
-	path := fmt.Sprintf("/api/v1/namespaces/%s/pods?limit=1", url.PathEscape(k.namespace))
-	_, status, err := k.k8sDo(ctx, http.MethodGet, path, nil)
-	if err != nil {
+	if _, err := k.clientset.CoreV1().Pods(k.namespace).List(ctx, metav1.ListOptions{Limit: 1}); err != nil {
 		return fmt.Errorf("k8s api check: %w", err)
-	}
-	if status >= 300 {
-		return fmt.Errorf("k8s api check returned HTTP %d", status)
 	}
 	return nil
 }
@@ -209,11 +240,10 @@ func (k *k8sDriver) Reconcile(ctx context.Context, workloads []controlplane.Runn
 	}
 
 	if k.leaderElection {
-		isLeader, err := k.acquireLease(ctx)
+		isLeader, err := k.ensureLeader(ctx)
 		if err != nil || !isLeader {
 			return err
 		}
-		k.renewLease(ctx)
 	}
 
 	desired := make(map[string]controlplane.RunnerWorkload, len(workloads))
@@ -277,8 +307,7 @@ func (k *k8sDriver) reconcileOne(ctx context.Context, w controlplane.RunnerWorkl
 			return err
 		}
 	}
-	secretObj := k.buildSecretManifest(w, resName, labels, bridgeToken)
-	if err := k.upsert(ctx, fmt.Sprintf("/api/v1/namespaces/%s/secrets", url.PathEscape(k.namespace)), resName, secretObj); err != nil {
+	if err := k.upsertSecret(ctx, k.buildSecret(w, resName, labels, bridgeToken)); err != nil {
 		return err
 	}
 
@@ -286,20 +315,13 @@ func (k *k8sDriver) reconcileOne(ctx context.Context, w controlplane.RunnerWorkl
 	if port == 0 {
 		port = 8080
 	}
-	deployObj := k.buildDeploymentManifest(w, resName, pinnedRef, port, meta, labels)
-	if err := k.upsert(ctx, fmt.Sprintf("/apis/apps/v1/namespaces/%s/deployments", url.PathEscape(k.namespace)),
-		resName, deployObj); err != nil {
+	if err := k.upsertDeployment(ctx, k.buildDeployment(w, resName, pinnedRef, port, meta, labels)); err != nil {
 		return err
 	}
-
-	svcObj := k.buildServiceManifest(resName, port, labels)
-	if err := k.upsert(ctx, fmt.Sprintf("/api/v1/namespaces/%s/services", url.PathEscape(k.namespace)), resName, svcObj); err != nil {
+	if err := k.upsertService(ctx, k.buildService(resName, port, labels)); err != nil {
 		return err
 	}
-
-	npObj := k.buildNetworkPolicyManifest(w, resName, port, labels)
-	return k.upsert(ctx, fmt.Sprintf("/apis/networking.k8s.io/v1/namespaces/%s/networkpolicies",
-		url.PathEscape(k.namespace)), resName, npObj)
+	return k.upsertNetworkPolicy(ctx, k.buildNetworkPolicy(w, resName, port, labels))
 }
 
 func (k *k8sDriver) Handler(ctx context.Context, name string) (http.Handler, error) {
@@ -343,12 +365,18 @@ func (k *k8sDriver) Handler(ctx context.Context, name string) (http.Handler, err
 func (k *k8sDriver) Close() error {
 	k.mu.Lock()
 	k.closed = true
-	if k.leaseCancel != nil {
-		k.leaseCancel()
+	if k.bgCancel != nil {
+		k.bgCancel()
 	}
+	for _, s := range k.logStreams {
+		if s.cancel != nil {
+			s.cancel()
+		}
+	}
+	clear(k.logStreams)
 	k.mu.Unlock()
-	k.leaseWG.Wait()
-	k.client.CloseIdleConnections()
+
+	k.bgWG.Wait()
 	if k.ociClient != nil {
 		k.ociClient.CloseIdleConnections()
 	}

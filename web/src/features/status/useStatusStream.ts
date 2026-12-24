@@ -22,10 +22,16 @@ const ms = (t: string) => {
 	return Number.isNaN(v) ? 0 : v;
 };
 
-export function useStatusStream(status: GatewayStatus | undefined) {
+export function useStatusStream(
+	status: GatewayStatus | undefined,
+	options?: { enabled?: boolean; onStreamError?: () => void },
+) {
+	const enabled = options?.enabled ?? true;
 	const queryClient = useQueryClient();
 	const [log, setLog] = useState<LogItem[]>([]);
 	const seen = useRef(new Map<string, number>());
+	const onStreamErrorRef = useRef(options?.onStreamError);
+	onStreamErrorRef.current = options?.onStreamError;
 
 	const merge = useCallback((upstreams: UpstreamStatus[], first: boolean) => {
 		const hue = new Map(upstreams.map((u, i) => [u.name, i % 6]));
@@ -80,8 +86,9 @@ export function useStatusStream(status: GatewayStatus | undefined) {
 	}, [status, merge]);
 
 	useEffect(() => {
+		if (!enabled) return;
 		return eventStream(
-			API.statusStream,
+			`${API.events}?topics=status`,
 			(source) => {
 				source.addEventListener("status", (event) => {
 					try {
@@ -95,9 +102,9 @@ export function useStatusStream(status: GatewayStatus | undefined) {
 				});
 			},
 			() => {},
-			() => {},
+			() => onStreamErrorRef.current?.(),
 		);
-	}, [queryClient]);
+	}, [queryClient, enabled]);
 
 	return log;
 }

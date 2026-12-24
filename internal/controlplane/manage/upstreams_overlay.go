@@ -242,6 +242,7 @@ func BuildRunnerWorkloads(
 			Port:         u.Container.Port,
 			Path:         u.Container.Path,
 			Env:          env,
+			Mounts:       slices.Clone(u.Container.Mounts),
 		}
 		w.SpecHash = HashWorkloadSpec(w)
 		workloads = append(workloads, w)

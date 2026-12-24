@@ -19,6 +19,59 @@ import { queryKeys } from "@/shared/query/client.ts";
 import { useConsoleQuery } from "@/shared/query/useConsoleQuery.ts";
 import { useFeedback } from "@/shared/ui/feedback.tsx";
 import type { SuggestOption } from "@/shared/ui/SuggestInput.tsx";
+import { Select } from "@/shared/ui/ui.tsx";
+
+interface AuditSearchResponse {
+	events?: AuditEvent[];
+	total?: number;
+	limit?: number;
+	offset?: number;
+}
+
+interface AuditSearchSnapshot {
+	query: Record<AuditField, string>;
+	since?: string;
+	hidePre: boolean;
+	page: number;
+	pageSize: number;
+}
+
+const DEFAULT_PAGE_SIZE = 50;
+const pageSizeOptions = [20, 50, 100, 200].map((n) => ({
+	value: String(n),
+	label: `${n} 条/页`,
+}));
+
+function buildAuditPath(s: AuditSearchSnapshot): string {
+	const params = new URLSearchParams();
+	for (const [key, value] of Object.entries(s.query)) {
+		if (value.trim()) params.set(key, value.trim());
+	}
+	if (s.since) params.set("since", s.since);
+	params.set("limit", String(s.pageSize));
+	if (s.page > 1) {
+		params.set("offset", String((s.page - 1) * s.pageSize));
+	}
+	if (s.hidePre) params.set("hidePre", "true");
+	return "/admin/audit?" + params;
+}
+
+function buildPageItems(
+	current: number,
+	totalPages: number,
+): (number | "left" | "right")[] {
+	if (totalPages <= 7) {
+		return Array.from({ length: totalPages }, (_, i) => i + 1);
+	}
+	const items: (number | "left" | "right")[] = [1];
+	const left = Math.max(2, current - 1);
+	const right = Math.min(totalPages - 1, current + 1);
+	if (left > 2) items.push("left");
+	for (let p = left; p <= right; p++) items.push(p);
+	if (right < totalPages - 1) items.push("right");
+	items.push(totalPages);
+	return items;
+}
 
 export function Audit() {
 	const { guard, copy } = useFeedback();
@@ -26,7 +79,13 @@ export function Audit() {
 		auditFilterReducer,
 		initialAuditFilterState,
 	);
-	const [path, setPath] = useState<string>(API.auditRecent);
+	const [activeSearch, setActiveSearch] = useState<AuditSearchSnapshot>(() => ({
+		query: initialAuditFilterState.query,
+		hidePre: initialAuditFilterState.hidePre,
+		page: 1,
+		pageSize: DEFAULT_PAGE_SIZE,
+	}));
+	const path = useMemo(() => buildAuditPath(activeSearch), [activeSearch]);
 	const queryClient = useQueryClient();
 	const [selectedKey, setSelectedKey] = useState<string | null>(null);
 	const [lastSuccessfulPath, setLastSuccessfulPath] = useState<string | null>(
@@ -41,7 +100,7 @@ export function Audit() {
 		refetch,
 	} = useConsoleQuery({
 		queryKey: [...queryKeys.audit, path],
-		queryFn: ({ signal }) => get<{ events?: AuditEvent[] }>(path, { signal }),
+		queryFn: ({ signal }) => get<AuditSearchResponse>(path, { signal }),
 		placeholderData: keepPreviousData,
 	});
 
@@ -51,7 +110,7 @@ export function Audit() {
 
 	const previous =
 		isError && lastSuccessfulPath
-			? queryClient.getQueryData<{ events?: AuditEvent[] }>([
+			? queryClient.getQueryData<AuditSearchResponse>([
 					...queryKeys.audit,
 					lastSuccessfulPath,
 				])
@@ -61,29 +120,23 @@ export function Audit() {
 	const search = (
 		override?: Partial<Record<AuditField, string>>,
 		overrideWindow?: string,
+		overrideHidePre?: boolean,
 	) =>
 		void guard(async () => {
 			const q = { ...filters.query, ...override };
 			const w = overrideWindow ?? filters.windowMin;
-			const params = new URLSearchParams();
-			for (const [key, value] of Object.entries(q)) {
-				if (value.trim()) params.set(key, value.trim());
-			}
-			if (w) {
-				params.set(
-					"since",
-					new Date(Date.now() - Number(w) * 60_000).toISOString(),
-				);
-			}
-			if (filters.limit.trim()) {
-				const n = Number(filters.limit.trim());
-				if (!Number.isInteger(n) || n < 1 || n > 500)
-					throw new Error("条数需为 1 到 500 之间的整数");
-				params.set("limit", String(n));
-			}
-			const next = params.size ? "/admin/audit?" + params : "/admin/audit";
+			const nextSnapshot: AuditSearchSnapshot = {
+				query: q,
+				since: w
+					? new Date(Date.now() - Number(w) * 60_000).toISOString()
+					: undefined,
+				hidePre: overrideHidePre ?? filters.hidePre,
+				page: 1,
+				pageSize: activeSearch.pageSize,
+			};
+			const next = buildAuditPath(nextSnapshot);
 			if (path === next) await refetch();
-			else setPath(next);
+			else setActiveSearch(nextSnapshot);
 		});
 
 	const shown = byNewest(visibleData?.events ?? [], (e) => e.time).filter(
@@ -109,6 +162,7 @@ export function Audit() {
 			"ok",
 			"rejected",
 			"error",
+			"downstream_error",
 			"planned",
 			"plan.create",
 			"plan.approve",
@@ -171,6 +225,21 @@ export function Audit() {
 	}
 	const selected = shown.find((event) => rowKeys.get(event) === selectedKey);
 
+	const total = visibleData?.total ?? shown.length;
+	const totalPages = Math.max(1, Math.ceil(total / activeSearch.pageSize));
+	const start =
+		total === 0 || shown.length === 0
+			? 0
+			: (activeSearch.page - 1) * activeSearch.pageSize + 1;
+	const end =
+		total === 0 || shown.length === 0
+			? 0
+			: Math.min(
+					(activeSearch.page - 1) * activeSearch.pageSize + shown.length,
+					total,
+				);
+	const pageItems = buildPageItems(activeSearch.page, totalPages);
+
 	return (
 		<section className="tab audit-tab">
 			<div className="editorial-header">
@@ -184,9 +253,17 @@ export function Audit() {
 				busy={busy}
 				onDispatch={dispatch}
 				onSearch={search}
+				onToggleHidePre={(nextHidePre) =>
+					search(undefined, undefined, nextHidePre)
+				}
 				onReset={() => {
 					dispatch({ type: "reset" });
-					setPath(API.auditRecent);
+					setActiveSearch({
+						query: initialAuditFilterState.query,
+						hidePre: initialAuditFilterState.hidePre,
+						page: 1,
+						pageSize: activeSearch.pageSize,
+					});
 				}}
 			/>
 			{isError && visibleData && (
@@ -207,6 +284,77 @@ export function Audit() {
 					search({ traceId });
 				}}
 			/>
+			{visibleData && (total > 0 || activeSearch.page > 1) && (
+				<nav className="audit-pagination" aria-label="审计日志分页">
+					<span className="audit-page-info tabular">
+						{start > 0
+							? `共 ${total} 条 · 第 ${start}–${end} 条`
+							: `共 ${total} 条 · 第 ${activeSearch.page} 页`}
+					</span>
+					<div className="audit-page-controls">
+						<div className="audit-page-size">
+							<Select
+								label="每页条数"
+								value={String(activeSearch.pageSize)}
+								options={pageSizeOptions}
+								onChange={(value) =>
+									setActiveSearch((prev) => ({
+										...prev,
+										page: 1,
+										pageSize: Number(value),
+									}))
+								}
+							/>
+						</div>
+						<button
+							type="button"
+							className="audit-page-btn"
+							disabled={busy || activeSearch.page <= 1}
+							onClick={() =>
+								setActiveSearch((prev) => ({
+									...prev,
+									page: Math.max(1, prev.page - 1),
+								}))
+							}
+						>
+							上一页
+						</button>
+						{pageItems.map((item) =>
+							typeof item === "string" ? (
+								<span key={`ellipsis-${item}`} className="audit-page-ellipsis">
+									…
+								</span>
+							) : (
+								<button
+									key={item}
+									type="button"
+									className={
+										"audit-page-btn" +
+										(item === activeSearch.page ? " active" : "")
+									}
+									aria-current={item === activeSearch.page ? "page" : undefined}
+									disabled={busy}
+									onClick={() =>
+										setActiveSearch((prev) => ({ ...prev, page: item }))
+									}
+								>
+									{item}
+								</button>
+							),
+						)}
+						<button
+							type="button"
+							className="audit-page-btn"
+							disabled={busy || activeSearch.page >= totalPages}
+							onClick={() =>
+								setActiveSearch((prev) => ({ ...prev, page: prev.page + 1 }))
+							}
+						>
+							下一页
+						</button>
+					</div>
+				</nav>
+			)}
 			{selected && (
 				<AuditDetailDrawer
 					event={selected}

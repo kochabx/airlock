@@ -42,3 +42,47 @@ func TestParseEgressRule(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateRunnerMounts(t *testing.T) {
+	valid := []RunnerMount{
+		{Kind: "secret", Name: "prod-kube", MountPath: "/etc/mcp/kubeconfig", Key: "config"},
+		{Kind: "configMap", Name: "app.cfg-1", MountPath: "/etc/mcp/conf"},
+	}
+	if err := ValidateRunnerMounts(valid); err != nil {
+		t.Fatalf("expected valid mounts, got %v", err)
+	}
+
+	invalid := [][]RunnerMount{
+		{{Kind: "hostPath", Name: "a", MountPath: "/etc/mcp/a"}},
+		{{Kind: "secret", Name: "airlock-secret", MountPath: "/etc/mcp/a"}},
+		{{Kind: "secret", Name: "BAD_NAME", MountPath: "/etc/mcp/a"}},
+		{{Kind: "secret", Name: "ok", MountPath: "relative/path"}},
+		{{Kind: "secret", Name: "ok", MountPath: "/"}},
+		{{Kind: "secret", Name: "ok", MountPath: "/etc/mcp/../escape"}},
+		{{Kind: "secret", Name: "ok", MountPath: "/tmp/secret"}},
+		{{Kind: "secret", Name: "ok", MountPath: "/airlock-bin/x"}},
+		{{Kind: "secret", Name: "ok", MountPath: "/etc/passwd"}},
+		{{Kind: "secret", Name: "ok", MountPath: "/etc/mcp/a", Key: "../bad"}},
+		{
+			{Kind: "secret", Name: "a", MountPath: "/etc/mcp"},
+			{Kind: "secret", Name: "b", MountPath: "/etc/mcp/sub"},
+		},
+		{
+			{Kind: "secret", Name: "a", MountPath: "/etc/mcp/a"},
+			{Kind: "configMap", Name: "b", MountPath: "/etc/mcp/a"},
+		},
+	}
+	for i, tc := range invalid {
+		if err := ValidateRunnerMounts(tc); err == nil {
+			t.Errorf("case %d: expected error for %+v", i, tc)
+		}
+	}
+
+	tooMany := make([]RunnerMount, MaxRunnerMounts+1)
+	for i := range tooMany {
+		tooMany[i] = RunnerMount{Kind: "secret", Name: "s", MountPath: "/etc/mcp/" + string(rune('a'+i))}
+	}
+	if err := ValidateRunnerMounts(tooMany); err == nil {
+		t.Fatal("expected error when exceeding MaxRunnerMounts")
+	}
+}

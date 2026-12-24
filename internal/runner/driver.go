@@ -25,7 +25,8 @@ type DriverOptions struct {
 	Namespace        string // kubernetes target namespace (defaults to in-cluster namespace)
 	BridgeImage      string // kubernetes initContainer image containing /usr/local/bin/airlock
 	RuntimeClassName string // kubernetes optional runtimeClassName (e.g. gvisor, kata)
-	ClusterDomain    string // kubernetes cluster DNS suffix (default cluster.local)
+	ClusterDomain    string   // kubernetes cluster DNS suffix (default cluster.local)
+	ImagePullSecrets []string // kubernetes imagePullSecrets names for workloads and OCI auth
 	LeaderElection   bool
 	LeaseName        string
 }

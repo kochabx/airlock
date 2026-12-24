@@ -10,6 +10,7 @@ import (
 	"github.com/kochabx/airlock/internal/broker"
 	"io"
 	"slices"
+	"time"
 )
 
 // Search streams a JSONL audit file (plain or hash-chained) and calls emit
@@ -96,26 +97,19 @@ var ErrLogShrank = errors.New("audit log shrank during search")
 // searchChunk is how much SearchNewest reads from the file at a time.
 var searchChunk int64 = 64 << 10
 
-// SearchNewest returns the newest events that q matches, at most q.Limit
-// (0: all), in file order. It reads the file backwards from its end and
-// stops once it has enough, so a query for recent events does not scan the
-// whole log. It checks ctx between chunks.
-func SearchNewest(ctx context.Context, r io.ReaderAt, size int64, q broker.AuditQuery) ([]Event, error) {
-	var found []Event
-	full := func() bool { return q.Limit > 0 && len(found) >= q.Limit }
-	visit := func(line []byte) {
-		if event, _, ok := parse(q, line); ok {
-			found = append(found, event)
-		}
-	}
+// scanBackwards reads lines from the end of r (of byte length size) in reverse
+// order, calling visit for each line until visit returns true, r is exhausted,
+// or ctx is cancelled.
+func scanBackwards(ctx context.Context, r io.ReaderAt, size int64, visit func(line []byte) (stop bool)) error {
 	// buf[:pending] holds the start of the file side's line in progress: the
 	// bytes after the last chunk boundary up to the first newline seen so
 	// far. One buffer is reused for every chunk.
 	var buf []byte
 	pending := 0
-	for offset := size; offset > 0 && !full(); {
+	stopped := false
+	for offset := size; offset > 0 && !stopped; {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return err
 		}
 		n := int(min(searchChunk, offset))
 		offset -= int64(n)
@@ -132,28 +126,95 @@ func SearchNewest(ctx context.Context, r io.ReaderAt, size int64, q broker.Audit
 			if err == nil || err == io.EOF {
 				err = ErrLogShrank
 			}
-			return nil, err
+			return err
 		}
 		first := bytes.IndexByte(buf, '\n')
 		if first < 0 {
 			if len(buf) > MaxLineBytes {
-				return nil, bufio.ErrTooLong
+				return bufio.ErrTooLong
 			}
 			pending = len(buf)
 			continue
 		}
-		for end := len(buf); end > first && !full(); {
+		for end := len(buf); end > first && !stopped; {
 			start := bytes.LastIndexByte(buf[first+1:end], '\n') + first + 2
-			visit(buf[start:end])
+			stopped = visit(buf[start:end])
 			end = start - 1
 		}
 		pending = first
 	}
-	if !full() {
+	if !stopped {
 		visit(buf[:pending])
+	}
+	return nil
+}
+
+// SearchNewest returns the newest events that q matches, at most q.Limit
+// (0: all), in file order. It reads the file backwards from its end and
+// stops once it has enough, so a query for recent events does not scan the
+// whole log. It checks ctx between chunks.
+func SearchNewest(ctx context.Context, r io.ReaderAt, size int64, q broker.AuditQuery) ([]Event, error) {
+	var found []Event
+	full := func() bool { return q.Limit > 0 && len(found) >= q.Limit }
+	err := scanBackwards(ctx, r, size, func(line []byte) bool {
+		if event, _, ok := parse(q, line); ok {
+			found = append(found, event)
+		}
+		return full()
+	})
+	if err != nil {
+		return nil, err
 	}
 	slices.Reverse(found)
 	return found, nil
+}
+
+// SearchPage returns a paginated slice of events matching q (in file order)
+// along with the total match count.
+func SearchPage(ctx context.Context, r io.ReaderAt, size int64, q broker.AuditQuery) (broker.AuditPage, error) {
+	offset := max(q.Offset, 0)
+	var found []Event
+	total := 0
+	err := scanBackwards(ctx, r, size, func(line []byte) bool {
+		if event, _, ok := parse(q, line); ok {
+			total++
+			if total > offset && (q.Limit <= 0 || len(found) < q.Limit) {
+				found = append(found, event)
+			}
+		}
+		return false
+	})
+	if err != nil {
+		return broker.AuditPage{}, err
+	}
+	slices.Reverse(found)
+	return broker.AuditPage{
+		Events: found,
+		Total:  total,
+	}, nil
+}
+
+// Summarize aggregates audit events in [since, until) from a JSONL file,
+// scanning backwards from the end and stopping once events are older than since
+// (with a 1-minute grace window for minor out-of-order concurrent appends).
+func Summarize(ctx context.Context, r io.ReaderAt, size int64, since, until time.Time, buckets int) (broker.AuditSummary, error) {
+	acc := broker.NewAuditSummaryAccumulator(since, until, buckets)
+	cutoff := since.Add(-time.Minute)
+	err := scanBackwards(ctx, r, size, func(line []byte) bool {
+		event, _, ok := parse(broker.AuditQuery{}, line)
+		if !ok {
+			return false
+		}
+		if event.Time.Before(cutoff) {
+			return true
+		}
+		acc.Add(event)
+		return false
+	})
+	if err != nil {
+		return broker.AuditSummary{}, err
+	}
+	return acc.Build(), nil
 }
 
 // MaxLineBytes bounds one JSONL record (audit event or decision log line).

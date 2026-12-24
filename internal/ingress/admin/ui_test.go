@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kochabx/airlock/internal/approval"
 	"github.com/kochabx/airlock/internal/audit"
@@ -56,7 +57,7 @@ func (fakeExports) RejectExport(context.Context, string, broker.Principal) (cont
 	return controlplane.ToolReview{}, nil
 }
 
-func consoleHandler(t *testing.T, ui bool, search func(context.Context, AuditQuery) ([]broker.AuditEvent, error)) http.Handler {
+func consoleHandler(t *testing.T, ui bool, search func(context.Context, AuditQuery) (broker.AuditPage, error)) http.Handler {
 	accounts := newAccounts(t)
 	return HTTP{
 		Directory: accounts, APITokens: accounts, Security: accounts,
@@ -66,7 +67,9 @@ func consoleHandler(t *testing.T, ui bool, search func(context.Context, AuditQue
 		AdminAuth: Tokens{"admin-token": {Subject: "admin", SystemRoles: []string{iam.RoleAdmin}}},
 		Admin:     fakeAdmin{}, Upstreams: fakeUpstreams{}, Roles: struct{ RoleManager }{}, ExportsConfig: fakeExportsConfig{}, Governance: fakeGovernance{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: memstore.NewPlanStore(), TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: fakeGrants{}, Exports: fakeExports{}, Audit: &audit.JSONL{Writer: io.Discard},
-		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: ui, AuditSearch: search, OAuth: &oauth.Server{},
+		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: ui, AuditSearch: search,
+		AuditSummary: func(context.Context, time.Time, time.Time, int) (broker.AuditSummary, error) { return broker.AuditSummary{}, nil },
+		OAuth:        &oauth.Server{},
 	}.Handler()
 }
 
@@ -192,7 +195,7 @@ func TestUISourceAvoidsDangerousSinks(t *testing.T) {
 // TestUICallsOnlyAuthenticatedRoutes: every API path the console uses
 // exists and rejects calls without a token.
 func TestUICallsOnlyAuthenticatedRoutes(t *testing.T) {
-	h := consoleHandler(t, true, func(context.Context, AuditQuery) ([]broker.AuditEvent, error) { return nil, nil })
+	h := consoleHandler(t, true, func(context.Context, AuditQuery) (broker.AuditPage, error) { return broker.AuditPage{}, nil })
 	paths := regexp.MustCompile("[\"`](/(?:approvals|grants|admin|exports|access|account)[^\"`?$]*)").FindAllStringSubmatch(consoleSource(t), -1)
 	if len(paths) < 15 {
 		t.Fatalf("console API paths not found: %v", paths)
@@ -219,9 +222,12 @@ func TestUICallsOnlyAuthenticatedRoutes(t *testing.T) {
 
 func TestAdminAuditSearch(t *testing.T) {
 	var seen AuditQuery
-	h := consoleHandler(t, true, func(_ context.Context, q AuditQuery) ([]broker.AuditEvent, error) {
+	h := consoleHandler(t, true, func(_ context.Context, q AuditQuery) (broker.AuditPage, error) {
 		seen = q
-		return []broker.AuditEvent{{TraceID: "t-1", Tool: "k8s.scale"}}, nil
+		return broker.AuditPage{
+			Events: []broker.AuditEvent{{TraceID: "t-1", Tool: "k8s.scale"}},
+			Total:  42,
+		}, nil
 	})
 	if w := send(h, "", "GET", "/admin/audit", ""); w.Code != http.StatusUnauthorized {
 		t.Fatalf("audit without token: %d", w.Code)
@@ -232,19 +238,88 @@ func TestAdminAuditSearch(t *testing.T) {
 	if w := send(h, "admin-token", "GET", "/admin/audit?limit=9999", ""); w.Code != http.StatusBadRequest {
 		t.Fatalf("oversized limit: %d", w.Code)
 	}
-	w := send(h, "admin-token", "GET", "/admin/audit?traceId=t-1&tool=k8s.scale&subject=sre-bot&outcome=denied", "")
+	if w := send(h, "admin-token", "GET", "/admin/audit?offset=-1", ""); w.Code != http.StatusBadRequest {
+		t.Fatalf("negative offset: %d", w.Code)
+	}
+	w := send(h, "admin-token", "GET", "/admin/audit?traceId=t-1&tool=k8s.scale&subject=sre-bot&outcome=denied&offset=20&hidePre=true", "")
 	var body struct {
 		Events []map[string]any `json:"events"`
+		Total  int              `json:"total"`
+		Limit  int              `json:"limit"`
+		Offset int              `json:"offset"`
 	}
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil || len(body.Events) != 1 {
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil || len(body.Events) != 1 ||
+		body.Total != 42 || body.Limit != 100 || body.Offset != 20 {
 		t.Fatalf("audit search: %d %s", w.Code, w.Body)
 	}
-	if seen != (AuditQuery{TraceID: "t-1", Tool: "k8s.scale", Subject: "sre-bot", Outcome: "denied", Limit: 100}) {
+	if seen != (AuditQuery{TraceID: "t-1", Tool: "k8s.scale", Subject: "sre-bot", Outcome: "denied", Limit: 100, Offset: 20, HidePre: true}) {
 		t.Fatalf("query not bound: %+v", seen)
 	}
-	unsearchable := consoleHandler(t, true, func(context.Context, AuditQuery) ([]broker.AuditEvent, error) { return nil, ErrAuditUnsearchable })
+	unsearchable := consoleHandler(t, true, func(context.Context, AuditQuery) (broker.AuditPage, error) { return broker.AuditPage{}, ErrAuditUnsearchable })
 	if w := send(unsearchable, "admin-token", "GET", "/admin/audit", ""); w.Code != http.StatusNotImplemented {
 		t.Fatalf("unsearchable audit: %d", w.Code)
+	}
+}
+
+func TestAdminAuditSummary(t *testing.T) {
+	accounts := newAccounts(t)
+	newHandler := func(fn func(context.Context, time.Time, time.Time, int) (broker.AuditSummary, error)) http.Handler {
+		return HTTP{
+			Directory: accounts, APITokens: accounts, Security: accounts,
+			Requester: Tokens{"alice": {Subject: "alice"}},
+			Agent:     Tokens{"agent-token": {Subject: "agent"}},
+			Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre"}, SystemRoles: []string{iam.RoleApprover}}},
+			AdminAuth: Tokens{"admin-token": {Subject: "admin", SystemRoles: []string{iam.RoleAdmin}}},
+			Admin:     fakeAdmin{}, Upstreams: fakeUpstreams{}, Roles: struct{ RoleManager }{}, ExportsConfig: fakeExportsConfig{}, Governance: fakeGovernance{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
+			Plans: approval.Desk{Store: memstore.NewPlanStore(), TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: fakeGrants{}, Exports: fakeExports{}, Audit: &audit.JSONL{Writer: io.Discard},
+			Limits: RateLimits{Review: 1000, Admin: 1000}, UI: true, AuditSummary: fn, OAuth: &oauth.Server{},
+		}.Handler()
+	}
+
+	var seenBuckets int
+	var seenSpan time.Duration
+	h := newHandler(func(_ context.Context, since, until time.Time, buckets int) (broker.AuditSummary, error) {
+		seenBuckets = buckets
+		seenSpan = until.Sub(since)
+		avg := 150
+		return broker.AuditSummary{
+			Since:           since,
+			Until:           until,
+			Requests:        12,
+			DLPFindings:     4,
+			EstimatedTokens: 980,
+			AvgLatencyMs:    &avg,
+			Buckets:         make([]broker.AuditSummaryBucket, buckets),
+		}, nil
+	})
+
+	if w := send(h, "", "GET", "/admin/audit/summary", ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("summary without token: %d", w.Code)
+	}
+	if w := send(h, "alice", "GET", "/admin/audit/summary", ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("summary with reviewer token: %d", w.Code)
+	}
+	if w := send(h, "admin-token", "GET", "/admin/audit/summary?window=99d", ""); w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid window: %d", w.Code)
+	}
+	if w := send(h, "admin-token", "GET", "/admin/audit/summary?buckets=2", ""); w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid buckets: %d", w.Code)
+	}
+
+	w := send(h, "admin-token", "GET", "/admin/audit/summary?window=6h&buckets=8", "")
+	var body broker.AuditSummary
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil {
+		t.Fatalf("summary ok: %d %s", w.Code, w.Body)
+	}
+	if body.Window != "6h" || body.Requests != 12 || body.DLPFindings != 4 || body.EstimatedTokens != 980 || seenBuckets != 8 || seenSpan != 6*time.Hour {
+		t.Fatalf("unexpected summary response: %+v buckets=%d span=%v", body, seenBuckets, seenSpan)
+	}
+
+	unsearchable := newHandler(func(context.Context, time.Time, time.Time, int) (broker.AuditSummary, error) {
+		return broker.AuditSummary{}, ErrAuditUnsearchable
+	})
+	if w := send(unsearchable, "admin-token", "GET", "/admin/audit/summary", ""); w.Code != http.StatusNotImplemented {
+		t.Fatalf("unsearchable summary: %d", w.Code)
 	}
 }
 

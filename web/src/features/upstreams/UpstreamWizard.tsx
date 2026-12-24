@@ -1,4 +1,4 @@
-import { type FormEvent, useReducer, useRef } from "react";
+import { type FormEvent, useEffect, useReducer, useRef } from "react";
 import { StepAuth } from "@/features/upstreams/StepAuth.tsx";
 import { StepTransportHTTP } from "@/features/upstreams/StepTransportHTTP.tsx";
 import { StepTransportOpenAPI } from "@/features/upstreams/StepTransportOpenAPI.tsx";
@@ -12,12 +12,15 @@ import {
 	parseKVLines,
 	transportOptions,
 	type UpstreamDraft,
+	type UpstreamMount,
 	updateUpstream,
 } from "@/features/upstreams/upstreams.ts";
 import {
 	type EnvRow,
 	initHttpAuth,
+	initMountRows,
 	initSecretEnvRows,
+	type MountRow,
 	nextRowKey,
 	type SecretEnvRow,
 	validateWizardDraft,
@@ -44,6 +47,7 @@ interface Props {
 interface WizardState {
 	draft: UpstreamDraft;
 	envRows: EnvRow[];
+	mountRows: MountRow[];
 	secretEnvRows: SecretEnvRow[];
 	initialStoreKeys: string[];
 	httpAuthMode: "none" | "store" | "ref";
@@ -65,6 +69,10 @@ type WizardAction =
 			value: UpstreamDraft[keyof UpstreamDraft];
 	  }
 	| { type: "setEnvRows"; next: EnvRow[] | ((prev: EnvRow[]) => EnvRow[]) }
+	| {
+			type: "setMountRows";
+			next: MountRow[] | ((prev: MountRow[]) => MountRow[]);
+	  }
 	| {
 			type: "setSecretEnvRows";
 			next: SecretEnvRow[] | ((prev: SecretEnvRow[]) => SecretEnvRow[]);
@@ -117,6 +125,7 @@ function initWizardState({
 	return {
 		draft,
 		envRows,
+		mountRows: initMountRows(draft.mounts),
 		secretEnvRows,
 		initialStoreKeys,
 		httpAuthMode: initHttp.mode,
@@ -146,6 +155,15 @@ function wizardReducer(state: WizardState, action: WizardAction): WizardState {
 				envRows:
 					typeof action.next === "function"
 						? action.next(state.envRows)
+						: action.next,
+			};
+		case "setMountRows":
+			return {
+				...state,
+				validationMessage: "",
+				mountRows:
+					typeof action.next === "function"
+						? action.next(state.mountRows)
 						: action.next,
 			};
 		case "setSecretEnvRows":
@@ -203,9 +221,11 @@ function UpstreamForm({
 		initWizardState,
 	);
 	const submitting = useRef(false);
+	const modalBodyRef = useRef<HTMLDivElement>(null);
 	const {
 		draft,
 		envRows,
+		mountRows,
 		secretEnvRows,
 		initialStoreKeys,
 		httpAuthMode,
@@ -219,6 +239,12 @@ function UpstreamForm({
 		tab,
 		validationMessage,
 	} = state;
+
+	useEffect(() => {
+		if (validationMessage) {
+			modalBodyRef.current?.scrollTo?.({ top: 0, behavior: "smooth" });
+		}
+	}, [validationMessage]);
 
 	const set = <K extends keyof UpstreamDraft>(k: K, v: UpstreamDraft[K]) => {
 		dispatch({ type: "setDraft", key: k, value: v });
@@ -253,6 +279,54 @@ function UpstreamForm({
 				if (k) envMap[k] = row.value;
 			}
 			submitDraft.envText = formatKVLines(envMap);
+			const mounts: UpstreamMount[] = [];
+			const seenMountPaths = new Set<string>();
+			for (const row of mountRows) {
+				const name = row.name.trim();
+				const mountPath = row.mountPath.trim();
+				const key = row.key.trim();
+				if (!name && !mountPath && !key) continue;
+				if (!name || !mountPath) {
+					dispatch({
+						type: "setValidation",
+						tab: "basic",
+						message: "请填写卷挂载的资源名称和容器挂载路径",
+					});
+					return;
+				}
+				if (name.startsWith("airlock-")) {
+					dispatch({
+						type: "setValidation",
+						tab: "basic",
+						message: `挂载资源名称 ${name} 不能使用保留前缀 airlock-`,
+					});
+					return;
+				}
+				if (!mountPath.startsWith("/")) {
+					dispatch({
+						type: "setValidation",
+						tab: "basic",
+						message: `容器挂载路径 ${mountPath} 必须以 / 开头`,
+					});
+					return;
+				}
+				if (seenMountPaths.has(mountPath)) {
+					dispatch({
+						type: "setValidation",
+						tab: "basic",
+						message: `容器挂载路径 ${mountPath} 重复`,
+					});
+					return;
+				}
+				seenMountPaths.add(mountPath);
+				mounts.push({
+					kind: row.kind,
+					name,
+					mountPath,
+					...(key ? { key } : {}),
+				});
+			}
+			submitDraft.mounts = mounts;
 			const secretEnvMap: Record<string, string> = {};
 			const activeStoreKeys = new Set<string>();
 			for (const row of secretEnvRows) {
@@ -400,7 +474,7 @@ function UpstreamForm({
 			onClose={onClose}
 		>
 			<form className="modal-form" noValidate onSubmit={handleSubmit}>
-				<div className="modal-body">
+				<div className="modal-body" ref={modalBodyRef}>
 					{validationMessage && <p role="alert">{validationMessage}</p>}
 					<div className="inline-row">
 						<SegmentedSwitch
@@ -475,6 +549,10 @@ function UpstreamForm({
 									caps={caps}
 									envRows={envRows}
 									setEnvRows={(next) => dispatch({ type: "setEnvRows", next })}
+									mountRows={mountRows}
+									setMountRows={(next) =>
+										dispatch({ type: "setMountRows", next })
+									}
 								/>
 							)}
 							{(draft.transport === "http" ||

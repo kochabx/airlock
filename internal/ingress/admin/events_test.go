@@ -175,7 +175,19 @@ func TestAdminStatusStream(t *testing.T) {
 	}.Handler())
 	defer srv.Close()
 
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/admin/status/stream", nil)
+	// Legacy /admin/status/stream endpoint is removed.
+	legacyReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/admin/status/stream", nil)
+	legacyReq.Header.Set("Authorization", "Bearer admin-token")
+	legacyRes, err := srv.Client().Do(legacyReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyRes.Body.Close()
+	if legacyRes.StatusCode != http.StatusNotFound {
+		t.Fatalf("legacy status stream: %d, want 404", legacyRes.StatusCode)
+	}
+
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/events?topics=status", nil)
 	req.Header.Set("Authorization", "Bearer admin-token")
 	res, err := srv.Client().Do(req)
 	if err != nil {

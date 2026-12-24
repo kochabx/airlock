@@ -66,6 +66,7 @@ func (gw *Gateway) ResumeUpstream(ctx context.Context, server string) error {
 		return err
 	}
 	source.SetPins(maps.Clone(source.Pins()))
+	gw.statusObs.requestRefresh()
 	gw.logger.Warn("upstream resumed by an administrator", "upstream", server)
 	return nil
 }
@@ -184,6 +185,7 @@ func (gw *Gateway) startBackground(ctx context.Context) {
 	}
 	run(reconciler.Run)
 	run(gw.watchDrift)
+	run(gw.runStatusObserver)
 	if gw.store != nil && gw.store.Pending != nil {
 		run(gw.watchPending)
 		run(gw.relayPending)

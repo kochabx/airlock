@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kochabx/airlock/internal/approval"
 	"github.com/kochabx/airlock/internal/audit"
@@ -157,7 +158,8 @@ func TestOpenAPICoversRoutes(t *testing.T) {
 		Admin:     fakeAdmin{}, Upstreams: fakeUpstreams{}, Roles: struct{ RoleManager }{}, Governance: fakeGovernance{}, ExportsConfig: fakeExportsConfig{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: memstore.NewPlanStore(), TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: fakeGrants{}, Exports: fakeExports{}, Pending: &controlplane.PendingHub{},
 		Audit: &audit.JSONL{Writer: io.Discard}, UI: true,
-		AuditSearch: func(context.Context, AuditQuery) ([]broker.AuditEvent, error) { return nil, nil },
+		AuditSearch:  func(context.Context, AuditQuery) (broker.AuditPage, error) { return broker.AuditPage{}, nil },
+		AuditSummary: func(context.Context, time.Time, time.Time, int) (broker.AuditSummary, error) { return broker.AuditSummary{}, nil },
 		Registry:    func(context.Context, broker.Principal) (RegistryView, error) { return RegistryView{}, nil },
 		OAuth:       &oauth.Server{},
 		Resource:    &ProtectedResource{Resource: "https://airlock.example/mcp", AuthorizationServers: []string{"https://idp.example"}},
