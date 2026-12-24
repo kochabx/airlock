@@ -246,6 +246,91 @@ _k8s_sync_runtime_and_deploy() {
   check_airlock
 }
 
+_k8s_sync_airlock_runtime() {
+  local chart="$REPO_ROOT/charts"
+  local -a mcps=("$@")
+
+  local key
+  key=$(kubectl -n "$AIRLOCK_NAMESPACE" get secret airlock-runtime -o jsonpath='{.data.AIRLOCK_SECRET_KEY}' | base64 -d || true)
+  [[ -n $key ]] || die '现有 airlock-runtime 缺少 AIRLOCK_SECRET_KEY，请恢复原密钥后重试。'
+
+  local -a mcp_env_keys=()
+  local m env_lines env_line
+  printf 'AIRLOCK_SECRET_KEY=%s\n' "$key" > "$work_dir/runtime.env"
+  for m in ${mcps[@]+"${mcps[@]}"}; do
+    [[ -n $m ]] || continue
+    env_lines=$(mcp_call "$m" env || true)
+    if [[ -n $env_lines ]]; then
+      printf '%s\n' "$env_lines" >> "$work_dir/runtime.env"
+      while IFS= read -r env_line; do
+        [[ $env_line == *=* ]] && mcp_env_keys+=("${env_line%%=*}")
+      done <<< "$env_lines"
+    fi
+  done
+
+  local postgres_dsn="" redis_password=""
+  if [[ $PROFILE == ha && $STORAGE == external ]]; then
+    postgres_dsn=$(kubectl -n "$AIRLOCK_NAMESPACE" get secret airlock-runtime -o jsonpath='{.data.AIRLOCK_PLANS_DSN}' | base64 -d || true)
+    redis_password=$(kubectl -n "$AIRLOCK_NAMESPACE" get secret airlock-runtime -o jsonpath='{.data.AIRLOCK_REDIS_PASSWORD}' | base64 -d || true)
+    [[ -n $postgres_dsn ]] || die '现有 airlock-runtime 缺少 AIRLOCK_PLANS_DSN。'
+    [[ -n $redis_password ]] || die '现有 airlock-runtime 缺少 AIRLOCK_REDIS_PASSWORD。'
+    printf 'AIRLOCK_PLANS_DSN=%s\nAIRLOCK_REDIS_PASSWORD=%s\n' "$postgres_dsn" "$redis_password" >> "$work_dir/runtime.env"
+  fi
+  unset key postgres_dsn redis_password
+
+  kubectl -n "$AIRLOCK_NAMESPACE" create secret generic airlock-runtime --from-env-file="$work_dir/runtime.env" \
+    --dry-run=client -o yaml | kubectl apply --server-side --field-manager=airlock-deploy -f -
+  rm -f "$work_dir/runtime.env"
+
+  local -a upgrade_flags=()
+  if [[ $PROFILE == ha ]]; then
+    local target_redis_addr builtin_pg=false
+    if [[ $STORAGE == builtin ]]; then
+      target_redis_addr="${AIRLOCK_RELEASE}-redis.${AIRLOCK_NAMESPACE}.svc.${CLUSTER_DOMAIN}:6379"
+      builtin_pg=true
+    else
+      target_redis_addr=$(kubectl -n "$AIRLOCK_NAMESPACE" get configmap "${AIRLOCK_RELEASE}-config" \
+        -o jsonpath='{.data.airlock\.yaml}' | awk '
+          /^[[:space:]]*redis:[[:space:]]*$/ { in_redis=1; next }
+          in_redis && /^[[:space:]]*address:[[:space:]]*/ {
+            sub(/^[[:space:]]*address:[[:space:]]*/, "")
+            gsub(/^["'\'']|["'\'']$/, "")
+            print
+            exit
+          }
+          in_redis && /^[^[:space:]]/ { in_redis=0 }
+        ')
+      [[ -n $target_redis_addr ]] || die '无法从现有 ConfigMap 读取 Redis 地址。'
+    fi
+    _k8s_render_ha_airlock_yaml "$work_dir/airlock.yaml" "$target_redis_addr" "$builtin_pg" ${mcp_env_keys[@]+"${mcp_env_keys[@]}"}
+    upgrade_flags+=(--set-file "config.airlock\.yaml=$work_dir/airlock.yaml")
+  else
+    if [[ $GATEWAY_ENABLED == true ]]; then
+      upgrade_flags+=(--set mtls.enabled=true)
+    else
+      upgrade_flags+=(--set mtls.enabled=false)
+    fi
+  fi
+
+  render_seed_yaml "$work_dir/seed.yaml" "$MCP_GATEWAY_HOST" ${mcps[@]+"${mcps[@]}"}
+  if [[ -s "$work_dir/seed.yaml" ]]; then
+    upgrade_flags+=(--set-file "config.seed\.yaml=$work_dir/seed.yaml")
+  else
+    upgrade_flags+=(--set-string "config.seed\.yaml=")
+  fi
+
+  helm upgrade "$AIRLOCK_RELEASE" "$chart" \
+    --kube-context "$EXPECTED_CONTEXT" -n "$AIRLOCK_NAMESPACE" \
+    --reuse-values "${upgrade_flags[@]}" --wait --timeout 10m
+
+  kubectl -n "$AIRLOCK_NAMESPACE" rollout restart "deployment/$AIRLOCK_RELEASE"
+
+  local mcps_csv
+  mcps_csv=$(IFS=,; echo "${mcps[*]}")
+  state_save "$mcps_csv"
+  check_airlock
+}
+
 _k8s_render_ha_airlock_yaml() {
   local out_file=$1 redis_addr=$2 builtin_pg=$3
   shift 3
@@ -414,44 +499,47 @@ driver_add_mcp() {
   RUNNER_ENABLED=$STATE_RUNNER_ENABLED
   SINGLE_NODE=$STATE_SINGLE_NODE
   MCP_GATEWAY_HOST=${STATE_MCP_GATEWAY_HOST:-$MCP_GATEWAY_HOST}
+  local prev_gateway_enabled=${STATE_GATEWAY_ENABLED:-false}
 
   mcp_parse_csv "$STATE_MCPS"
-  local -a current_mcps=("${SELECTED_MCPS[@]}")
+  local -a current_mcps=(${SELECTED_MCPS[@]+"${SELECTED_MCPS[@]}"})
+  local -a added_mcps=()
 
   local arg norm m exists
   for arg in "$@"; do
     norm=$(mcp_normalize_name "$arg")
     mcp_is_registered "$norm" || die "未知的 MCP 模块：$arg"
     exists=false
-    for m in "${current_mcps[@]}"; do
+    for m in ${current_mcps[@]+"${current_mcps[@]}"}; do
       [[ $m == "$norm" ]] && { exists=true; break; }
     done
     if [[ $exists == false ]]; then
       current_mcps+=("$norm")
+      added_mcps+=("$norm")
     fi
   done
 
-  GATEWAY_ENABLED=true
-  for m in "${current_mcps[@]}"; do
+  if [[ ${#added_mcps[@]} -eq 0 ]]; then
+    info '指定的 MCP 模块均已启用，无需重复添加。'
+    return 0
+  fi
+
+  for m in "${added_mcps[@]}"; do
     mcp_call "$m" prompt
   done
 
-  # Reuse current Airlock image.
-  local cur_img
-  cur_img=$(kubectl -n "$AIRLOCK_NAMESPACE" get deployment "$AIRLOCK_RELEASE" \
-    -o jsonpath='{.spec.template.spec.containers[?(@.name=="gateway")].image}')
-  if [[ $cur_img == *@* ]]; then
-    IMAGE_REPOSITORY=${cur_img%%@*}
-    IMAGE_DIGEST=${cur_img#*@}
-  else
-    IMAGE_REPOSITORY=${cur_img%:*}
-    IMAGE_TAG=${cur_img##*:}
-  fi
-  read_airlock_image "$IMAGE_REPOSITORY"
-
   work_dir=$(mktemp -d)
   trap 'rm -rf "${work_dir:-}"' EXIT
-  _k8s_sync_runtime_and_deploy "${current_mcps[@]}"
+
+  GATEWAY_ENABLED=true
+  if [[ $prev_gateway_enabled != true ]]; then
+    install_gateway
+  fi
+  for m in "${added_mcps[@]}"; do
+    mcp_call "$m" k8s_install
+  done
+
+  _k8s_sync_airlock_runtime "${current_mcps[@]}"
   printf '\n'
   ok "已启用 MCP：${current_mcps[*]}"
 }
@@ -469,12 +557,17 @@ driver_remove_mcp() {
   SINGLE_NODE=$STATE_SINGLE_NODE
   MCP_GATEWAY_HOST=${STATE_MCP_GATEWAY_HOST:-$MCP_GATEWAY_HOST}
 
+  local arg norm m drop
+  for arg in "$@"; do
+    norm=$(mcp_normalize_name "$arg")
+    mcp_is_registered "$norm" || die "未知的 MCP 模块：$arg"
+  done
+
   mcp_parse_csv "$STATE_MCPS"
-  local -a current_mcps=("${SELECTED_MCPS[@]}")
+  local -a current_mcps=(${SELECTED_MCPS[@]+"${SELECTED_MCPS[@]}"})
   local -a next_mcps=() removed=()
 
-  local arg norm m drop
-  for m in "${current_mcps[@]}"; do
+  for m in ${current_mcps[@]+"${current_mcps[@]}"}; do
     drop=false
     for arg in "$@"; do
       norm=$(mcp_normalize_name "$arg")
@@ -487,6 +580,11 @@ driver_remove_mcp() {
     fi
   done
 
+  if [[ ${#removed[@]} -eq 0 ]]; then
+    info '指定的 MCP 模块均未启用，无需移除。'
+    return 0
+  fi
+
   for m in "${removed[@]}"; do
     mcp_call "$m" k8s_uninstall
   done
@@ -495,26 +593,16 @@ driver_remove_mcp() {
     GATEWAY_ENABLED=true
   else
     GATEWAY_ENABLED=false
-    uninstall_gateway
+    if [[ ${STATE_GATEWAY_ENABLED:-false} == true ]]; then
+      uninstall_gateway
+    fi
   fi
-
-  local cur_img
-  cur_img=$(kubectl -n "$AIRLOCK_NAMESPACE" get deployment "$AIRLOCK_RELEASE" \
-    -o jsonpath='{.spec.template.spec.containers[?(@.name=="gateway")].image}')
-  if [[ $cur_img == *@* ]]; then
-    IMAGE_REPOSITORY=${cur_img%%@*}
-    IMAGE_DIGEST=${cur_img#*@}
-  else
-    IMAGE_REPOSITORY=${cur_img%:*}
-    IMAGE_TAG=${cur_img##*:}
-  fi
-  read_airlock_image "$IMAGE_REPOSITORY"
 
   work_dir=$(mktemp -d)
   trap 'rm -rf "${work_dir:-}"' EXIT
-  _k8s_sync_runtime_and_deploy "${next_mcps[@]}"
+  _k8s_sync_airlock_runtime ${next_mcps[@]+"${next_mcps[@]}"}
   printf '\n'
-  ok "已移除 MCP：${removed[*]:-无}"
+  ok "已移除 MCP：${removed[*]}"
 }
 
 _k8s_remove_local_certs() {
