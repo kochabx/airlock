@@ -20,7 +20,7 @@ const kindLabels: Record<RolePermissionKind, string> = {
 	resource: "资源",
 	prompt: "提示词",
 	llm: "LLM 路由",
-	a2a_task: "A2A 代理",
+	a2a: "A2A 代理",
 };
 const kindOptions = Object.entries(kindLabels).map(([value, label]) => ({
 	value,
@@ -330,7 +330,7 @@ export function RoleEditor({
 										<Choices
 											label="访问级别"
 											options={
-												row.kind === "tool" || row.kind === "a2a_task"
+												row.kind === "tool" || row.kind === "a2a"
 													? ["read", "write", "destructive"]
 													: ["read"]
 											}

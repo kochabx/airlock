@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,6 +18,12 @@ func TestRegistryFiltersByRole(t *testing.T) {
     scope: upstream
     approval: true
     impact: Restarts a service.
+    aliases: ["重启服务"]
+    keywords: ["restart", "ops"]
+    timeoutSeconds: 30
+    concurrency: 4
+    maxBytes: 65536
+    redactFields: ["token"]
     inputSchema: {type: object, additionalProperties: false}
 resources:
 `, 1)
@@ -48,7 +55,11 @@ resources:
 	for _, tool := range view.Tools {
 		if tool.Name == "ops.restart" {
 			restart = true
-			if tool.Available || !tool.Approval || tool.Access != "write" {
+			if tool.Available || !tool.Approval || tool.Access != "write" ||
+				!slices.Equal(tool.Aliases, []string{"重启服务"}) ||
+				!slices.Equal(tool.Keywords, []string{"restart", "ops"}) ||
+				tool.Timeout != 30 || tool.Concurrency != 4 || tool.MaxBytes != 65536 ||
+				!slices.Equal(tool.RedactFields, []string{"token"}) {
 				t.Errorf("admin view of ops.restart = %+v", tool)
 			}
 		}

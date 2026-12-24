@@ -165,4 +165,97 @@ describe("Registry admin discovery-first exposure UI", () => {
 		});
 		expect(saveTOTP).toBe("123456");
 	});
+
+	it("pre-fills aliases, keywords, and scope for rule-exposed tools in ToolExportDrawer", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (url: string) => {
+				if (url === "/ui/auth/me") {
+					return jsonResponse({
+						username: "admin1",
+						subject: "admin1",
+						source: "local",
+						stage: "active",
+						systemRoles: ["admin"],
+					});
+				}
+				if (url === "/registry") {
+					return jsonResponse({
+						tools: [
+							{
+								name: "strata.search_content",
+								upstream: "strata",
+								protocol: "http",
+								description: "Search text inside Strata-managed files",
+								access: "read",
+								scope: "upstream",
+								approval: false,
+								aliases: ["日志文件检索"],
+								keywords: ["报错"],
+								timeoutSeconds: 45,
+								concurrency: 4,
+								maxBytes: 262144,
+								secretRef: "env:STRATA_MCP_TOKEN",
+								canonical: { kind: "promql", arg: "expr" },
+								roles: [],
+								available: false,
+								status: "restricted",
+							},
+						],
+					});
+				}
+				if (url === "/admin/exports/tools") {
+					return jsonResponse({ items: [] });
+				}
+				return jsonResponse({}, 404);
+			}),
+		);
+
+		render(
+			<QueryClientProvider client={createQueryClient()}>
+				<SessionProvider>
+					<FeedbackProvider>
+						<Registry />
+					</FeedbackProvider>
+				</SessionProvider>
+			</QueryClientProvider>,
+		);
+
+		const toolBtn = await screen.findByRole("button", {
+			name: "strata.search_content",
+		});
+		fireEvent.click(toolBtn);
+
+		const readTab = await screen.findByRole("tab", { name: "只读" });
+		expect(readTab.getAttribute("aria-selected")).toBe("true");
+		expect(screen.getByText("日志文件检索")).toBeTruthy();
+		expect(screen.getByText("报错")).toBeTruthy();
+		const scopeInput = screen.getByLabelText(
+			"作用域 (scope)",
+		) as HTMLInputElement;
+		expect(scopeInput.value).toBe("upstream");
+		expect(
+			(screen.getByLabelText("超时秒数 (timeoutSeconds)") as HTMLInputElement)
+				.value,
+		).toBe("45");
+		expect(
+			(screen.getByLabelText("最大并发 (concurrency)") as HTMLInputElement)
+				.value,
+		).toBe("4");
+		expect(
+			(screen.getByLabelText("最大字节数 (maxBytes)") as HTMLInputElement)
+				.value,
+		).toBe("262144");
+		expect(
+			(screen.getByLabelText("凭据引用 (secretRef)") as HTMLInputElement).value,
+		).toBe("env:STRATA_MCP_TOKEN");
+		expect(screen.getByLabelText("规范化类型").textContent).toContain("PromQL");
+		expect(
+			(
+				screen.getByLabelText(
+					"规范化参数名 (canonical.arg)",
+				) as HTMLInputElement
+			).value,
+		).toBe("expr");
+	});
 });

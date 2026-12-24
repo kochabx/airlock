@@ -184,3 +184,52 @@ it("disables the limits write action for an auditor", async () => {
 			.disabled,
 	).toBe(true);
 });
+
+it("echoes wecom notify type and default events when events are omitted", async () => {
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async (input: RequestInfo | URL) => {
+			const path = String(input);
+			if (path === "/admin/governance/notify") {
+				return Response.json([
+					{
+						type: "wecom",
+						urlEnv: "WECOM_WEBHOOK_URL",
+						events: [],
+					},
+				]);
+			}
+			if (path === "/admin/governance/egress/rules") {
+				return Response.json({
+					rules: [],
+					builtinProfiles: {},
+					appliedVersion: 1,
+					syncState: "synced",
+				});
+			}
+			if (path === "/admin/governance/egress") {
+				return Response.json({ config: {}, version: 1 });
+			}
+			return Response.json({});
+		}),
+	);
+	render(
+		<QueryClientProvider client={createQueryClient()}>
+			<FeedbackProvider>
+				<Governance />
+			</FeedbackProvider>
+		</QueryClientProvider>,
+	);
+	fireEvent.click(screen.getByText("审批通知", { exact: true }));
+	await waitFor(() => {
+		expect(
+			screen.getByRole("button", { name: "渠道类型" }).textContent,
+		).toContain("企业微信 (WeCom)");
+	});
+	expect(screen.getByRole("button", { name: "待审批" }).className).toContain(
+		"chip-on",
+	);
+	expect(screen.getByRole("button", { name: "破窗" }).className).toContain(
+		"chip-on",
+	);
+});

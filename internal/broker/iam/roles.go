@@ -48,8 +48,8 @@ func ValidRoleName(name string) bool { return roleName.MatchString(name) && !IsS
 
 func ValidateRolePermissions(permissions []RolePermission) error {
 	for i, p := range permissions {
-		switch permissionKind(p.Kind) {
-		case broker.KindTool, broker.KindResource, broker.KindPrompt, broker.KindLLM, broker.KindA2ATask:
+		switch p.Kind {
+		case broker.KindTool, broker.KindResource, broker.KindPrompt, broker.KindLLM, broker.KindA2A:
 		default:
 			return fmt.Errorf("%w: permission %d has unknown kind %q", ErrRoleInvalid, i+1, p.Kind)
 		}
@@ -67,7 +67,7 @@ func ValidateRolePermissions(permissions []RolePermission) error {
 			switch broker.AccessLevel(value) {
 			case broker.AccessRead:
 			case broker.AccessWrite, broker.AccessDestructive:
-				if p.Kind == broker.KindTool || permissionKind(p.Kind) == broker.KindA2ATask {
+				if p.Kind == broker.KindTool || p.Kind == broker.KindA2A {
 					continue
 				}
 				fallthrough
@@ -80,7 +80,7 @@ func ValidateRolePermissions(permissions []RolePermission) error {
 }
 
 func (p RolePermission) Allows(kind, upstream string, access broker.AccessLevel, names ...string) bool {
-	return permissionKind(p.Kind) == permissionKind(kind) &&
+	return p.Kind == kind &&
 		(len(p.Upstreams) == 0 || matchesRolePattern(p.Upstreams, upstream)) &&
 		(len(p.Access) == 0 || slices.Contains(p.Access, string(access))) &&
 		matchesRolePattern(p.Match, names...) && !matchesRolePattern(p.Exclude, names...)
@@ -125,11 +125,4 @@ type RoleStore interface {
 	Update(ctx context.Context, role Role, actor string) (Role, error)
 	Delete(ctx context.Context, name string, force bool) error
 	BindingCounts(ctx context.Context) (map[string]int, error)
-}
-
-func permissionKind(kind string) string {
-	if kind == "a2a" {
-		return broker.KindA2ATask
-	}
-	return kind
 }

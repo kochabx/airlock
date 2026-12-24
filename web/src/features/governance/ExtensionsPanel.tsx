@@ -3,7 +3,7 @@ import { copyText } from "@/shared/lib/format.ts";
 import { CodeEditor } from "@/shared/ui/CodeEditor.tsx";
 import { ExamplePopover } from "@/shared/ui/ExamplePopover.tsx";
 import { useFeedback } from "@/shared/ui/feedback.tsx";
-import { EmptyRow, Select } from "@/shared/ui/ui.tsx";
+import { Badge, EmptyRow, Select } from "@/shared/ui/ui.tsx";
 
 export type ExtensionKind = "llm/routes" | "a2a/agents" | "composites";
 
@@ -170,34 +170,39 @@ export function ExtensionsPanel({
 						</tr>
 					</thead>
 					<tbody>
-						{extItems.map((item) => (
-							<tr key={item.name}>
-								<td className="mono">{item.name}</td>
-								<td>{item.updatedBy || <span className="dim">—</span>}</td>
-								<td>
-									<span className="actions">
-										<button
-											type="button"
-											className="ghost small"
-											onClick={() => {
-												setExtName(item.name);
-												setExtSpec(JSON.stringify(item.spec, null, 2));
-											}}
-										>
-											编辑
-										</button>
-										<button
-											type="button"
-											className="danger-outline small"
-											disabled={readOnly || saving}
-											onClick={() => onDeleteExt(item.name)}
-										>
-											删除
-										</button>
-									</span>
-								</td>
-							</tr>
-						))}
+						{extItems.map((item) => {
+							const isStatic = item.source === "static";
+							return (
+								<tr key={item.name}>
+									<td className="mono">
+										{item.name} {isStatic && <Badge tone="neutral">静态</Badge>}
+									</td>
+									<td>{item.updatedBy || <span className="dim">—</span>}</td>
+									<td>
+										<span className="actions">
+											<button
+												type="button"
+												className="ghost small"
+												onClick={() => {
+													setExtName(item.name);
+													setExtSpec(JSON.stringify(item.spec, null, 2));
+												}}
+											>
+												{isStatic ? "查看" : "编辑"}
+											</button>
+											<button
+												type="button"
+												className="danger-outline small"
+												disabled={readOnly || saving || isStatic}
+												onClick={() => onDeleteExt(item.name)}
+											>
+												删除
+											</button>
+										</span>
+									</td>
+								</tr>
+							);
+						})}
 						{!extItems.length && <EmptyRow cols={3} text="暂无记录" />}
 					</tbody>
 				</table>

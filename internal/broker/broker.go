@@ -42,7 +42,7 @@ const (
 	KindTool     = "tool"
 	KindResource = "resource"
 	KindPrompt   = "prompt"
-	KindA2ATask  = "a2a_task"
+	KindA2A      = "a2a"
 	KindLLM      = "llm"
 )
 

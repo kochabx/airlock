@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ToolAccess, ToolSpec } from "@/features/registry/exports.ts";
 import { ToolCanonicalSection } from "@/features/registry/ToolCanonicalSection.tsx";
 import { CodeEditor } from "@/shared/ui/CodeEditor.tsx";
@@ -75,6 +75,48 @@ export function ToolSpecFields({
 	const [contextArgsErr, setContextArgsErr] = useState("");
 	const [lockKey, setLockKey] = useState("");
 	const [lockVal, setLockVal] = useState("");
+
+	useEffect(() => {
+		const next = spec.paramLocks
+			? JSON.stringify(spec.paramLocks, null, 2)
+			: "";
+		setParamLocksText((prev) => {
+			try {
+				if (
+					prev.trim() &&
+					spec.paramLocks &&
+					JSON.stringify(JSON.parse(prev), null, 2) === next
+				) {
+					return prev;
+				}
+			} catch {
+				// ignore
+			}
+			return next;
+		});
+		setParamLocksErr("");
+	}, [spec.paramLocks]);
+
+	useEffect(() => {
+		const next = spec.contextArgs
+			? JSON.stringify(spec.contextArgs, null, 2)
+			: "";
+		setContextArgsText((prev) => {
+			try {
+				if (
+					prev.trim() &&
+					spec.contextArgs &&
+					JSON.stringify(JSON.parse(prev), null, 2) === next
+				) {
+					return prev;
+				}
+			} catch {
+				// ignore
+			}
+			return next;
+		});
+		setContextArgsErr("");
+	}, [spec.contextArgs]);
 
 	const addQuickLock = () => {
 		const k = lockKey.trim();

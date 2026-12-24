@@ -1,4 +1,5 @@
 import { useId } from "react";
+import { RuntimeLimitsSection } from "@/features/upstreams/RuntimeLimitsSection.tsx";
 import type { UpstreamDraft } from "@/features/upstreams/upstreams.ts";
 
 export function StepTransportHTTP({
@@ -43,6 +44,7 @@ export function StepTransportHTTP({
 					)}
 				</div>
 			</details>
+			<RuntimeLimitsSection draft={draft} set={set} includeTimeout />
 		</>
 	);
 }

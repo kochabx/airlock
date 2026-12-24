@@ -1,6 +1,7 @@
 package manage
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/kochabx/airlock/internal/broker"
@@ -28,12 +30,27 @@ func parseNotifyURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-// ListLLMRoutes returns all dynamic LLM routes.
+// ListLLMRoutes returns static YAML and dynamic LLM routes.
 func (s *GovernanceService) ListLLMRoutes(ctx context.Context) ([]brokercp.NamedJSONRecord, error) {
 	if err := s.ensureStore(); err != nil {
 		return nil, err
 	}
-	return s.Store.ListLLMRoutes(ctx)
+	items, err := s.Store.ListLLMRoutes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	static := map[string]bool{}
+	if llm := s.staticConfig().LLM; llm != nil {
+		for name, route := range llm.Routes {
+			raw, merr := json.Marshal(route)
+			if merr != nil {
+				return nil, merr
+			}
+			static[name] = true
+			items = append(items, brokercp.NamedJSONRecord{Name: name, Spec: raw, Source: "static"})
+		}
+	}
+	return mergeNamedRecords(items, static), nil
 }
 
 // PutLLMRoute validates and persists a dynamic LLM route, rejecting names
@@ -77,12 +94,27 @@ func (s *GovernanceService) DeleteLLMRoute(ctx context.Context, name, _ string) 
 	return nil
 }
 
-// ListA2AAgents returns all dynamic A2A agents.
+// ListA2AAgents returns static YAML and dynamic A2A agents.
 func (s *GovernanceService) ListA2AAgents(ctx context.Context) ([]brokercp.NamedJSONRecord, error) {
 	if err := s.ensureStore(); err != nil {
 		return nil, err
 	}
-	return s.Store.ListA2AAgents(ctx)
+	items, err := s.Store.ListA2AAgents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	static := map[string]bool{}
+	if a2a := s.staticConfig().A2A; a2a != nil {
+		for name, agent := range a2a.Agents {
+			raw, merr := json.Marshal(agent)
+			if merr != nil {
+				return nil, merr
+			}
+			static[name] = true
+			items = append(items, brokercp.NamedJSONRecord{Name: name, Spec: raw, Source: "static"})
+		}
+	}
+	return mergeNamedRecords(items, static), nil
 }
 
 // PutA2AAgent validates and persists a dynamic A2A agent, rejecting names
@@ -126,12 +158,41 @@ func (s *GovernanceService) DeleteA2AAgent(ctx context.Context, name, _ string) 
 	return nil
 }
 
-// ListComposites returns all dynamic composite tools.
+// ListComposites returns static YAML and dynamic composite tools.
 func (s *GovernanceService) ListComposites(ctx context.Context) ([]brokercp.NamedJSONRecord, error) {
 	if err := s.ensureStore(); err != nil {
 		return nil, err
 	}
-	return s.Store.ListComposites(ctx)
+	items, err := s.Store.ListComposites(ctx)
+	if err != nil {
+		return nil, err
+	}
+	static := map[string]bool{}
+	for _, comp := range s.staticConfig().Agent.Calls.Composites {
+		raw, merr := json.Marshal(comp)
+		if merr != nil {
+			return nil, merr
+		}
+		static[comp.Name] = true
+		items = append(items, brokercp.NamedJSONRecord{Name: comp.Name, Spec: raw, Source: "static"})
+	}
+	return mergeNamedRecords(items, static), nil
+}
+
+func mergeNamedRecords(items []brokercp.NamedJSONRecord, static map[string]bool) []brokercp.NamedJSONRecord {
+	if len(static) == 0 {
+		slices.SortFunc(items, func(a, b brokercp.NamedJSONRecord) int { return cmp.Compare(a.Name, b.Name) })
+		return items
+	}
+	out := make([]brokercp.NamedJSONRecord, 0, len(items))
+	for _, item := range items {
+		if static[item.Name] && item.Source != "static" {
+			continue
+		}
+		out = append(out, item)
+	}
+	slices.SortFunc(out, func(a, b brokercp.NamedJSONRecord) int { return cmp.Compare(a.Name, b.Name) })
+	return out
 }
 
 // PutComposite validates and persists a dynamic composite tool, rejecting names
@@ -176,12 +237,53 @@ func (s *GovernanceService) DeleteComposite(ctx context.Context, name, _ string)
 	return nil
 }
 
-// ListCustomPolicies returns all custom OPA policies.
+// ListCustomPolicies returns static directory and dynamic custom OPA policies.
 func (s *GovernanceService) ListCustomPolicies(ctx context.Context) ([]brokercp.CustomPolicyRecord, error) {
 	if err := s.ensureStore(); err != nil {
 		return nil, err
 	}
-	return s.Store.ListPolicies(ctx)
+	items, err := s.Store.ListPolicies(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p := s.staticConfig().Policy
+	items = append(items, loadStaticPolicies(p.Directory, "enforce")...)
+	items = append(items, loadStaticPolicies(p.ShadowDir, "shadow")...)
+	slices.SortFunc(items, func(a, b brokercp.CustomPolicyRecord) int {
+		if c := cmp.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Source, b.Source)
+	})
+	return items, nil
+}
+
+func loadStaticPolicies(dir, mode string) []brokercp.CustomPolicyRecord {
+	if dir == "" {
+		return nil
+	}
+	src, err := policy.LoadDirectory(dir)
+	if err != nil {
+		return nil
+	}
+	out := make([]brokercp.CustomPolicyRecord, 0, len(src.Modules))
+	for rel, rego := range src.Modules {
+		base := strings.TrimSuffix(rel, ".rego")
+		var testRego string
+		//nolint:gosec // G304: operator-configured policy directory
+		if raw, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(base+"_test.rego"))); err == nil {
+			testRego = string(raw)
+		}
+		out = append(out, brokercp.CustomPolicyRecord{
+			Name:     base,
+			Rego:     rego,
+			TestRego: testRego,
+			Mode:     mode,
+			Enabled:  true,
+			Source:   "static",
+		})
+	}
+	return out
 }
 
 var (

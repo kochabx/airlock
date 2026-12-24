@@ -51,6 +51,15 @@ export function filterTools(
 			(!f.risk || toolRisk(t) === f.risk) &&
 			(!f.status || toolStatus(t) === f.status) &&
 			(!f.role || t.roles.includes(f.role)) &&
-			has([t.name, t.description, t.upstream], f.text),
+			has(
+				[
+					t.name,
+					t.description,
+					t.upstream,
+					...(t.aliases ?? []),
+					...(t.keywords ?? []),
+				],
+				f.text,
+			),
 	);
 }

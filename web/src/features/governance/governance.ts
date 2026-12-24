@@ -27,6 +27,7 @@ export type NamedJSONRecord =
 export type CustomPolicyRecord =
 	components["schemas"]["GovernancePolicyInput"] & {
 		name: string;
+		source?: "static" | "dynamic";
 	};
 
 export type NotifyDTO = components["schemas"]["GovernanceNotifyTarget"];

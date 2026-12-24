@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CodeEditor } from "@/shared/ui/CodeEditor.tsx";
 import { ExamplePopover } from "@/shared/ui/ExamplePopover.tsx";
 import { useFeedback } from "@/shared/ui/feedback.tsx";
@@ -42,6 +42,23 @@ export function SchemaEditor({
 		value ? JSON.stringify(value, null, 2) : "",
 	);
 	const [rawErr, setRawErr] = useState("");
+
+	useEffect(() => {
+		const nextText = value ? JSON.stringify(value, null, 2) : "";
+		setRawText((prev) => {
+			if (prev === nextText) return prev;
+			try {
+				if (prev.trim() && value) {
+					const parsed = JSON.parse(prev);
+					if (JSON.stringify(parsed, null, 2) === nextText) return prev;
+				}
+			} catch {
+				// Overwrite invalid draft when prop updates externally
+			}
+			return nextText;
+		});
+		setRawErr("");
+	}, [value]);
 
 	const customized = value !== undefined;
 	const schema = cloneSchema(value);

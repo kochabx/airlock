@@ -21,6 +21,15 @@ import { Badge, Icon, icons } from "@/shared/ui/ui.tsx";
 
 type ExposureMode = "unexposed" | ToolAccess;
 
+function initialMode(
+	tool: RegistryTool,
+	existing?: ExportRecord<ToolSpec>,
+): ExposureMode {
+	return existing
+		? ((existing.spec.access || "read") as ExposureMode)
+		: ((tool.access || "unexposed") as ExposureMode);
+}
+
 function initialSpec(
 	tool: RegistryTool,
 	existing?: ExportRecord<ToolSpec>,
@@ -34,6 +43,30 @@ function initialSpec(
 		tool: downstreamTool,
 		description: tool.description || undefined,
 		access: (tool.access as ToolAccess | undefined) ?? "read",
+		scope: tool.scope || undefined,
+		scopeArg: tool.scopeArg || undefined,
+		aliases: tool.aliases?.length ? [...tool.aliases] : undefined,
+		keywords: tool.keywords?.length ? [...tool.keywords] : undefined,
+		approval: tool.approval || undefined,
+		impact: tool.impact || undefined,
+		timeoutSeconds: tool.timeoutSeconds || undefined,
+		retries: tool.retries || undefined,
+		concurrency: tool.concurrency || undefined,
+		ratePerSecond: tool.ratePerSecond || undefined,
+		maxBytes: tool.maxBytes || undefined,
+		maxLines: tool.maxLines || undefined,
+		cacheSeconds: tool.cacheSeconds || undefined,
+		maxTokens: tool.maxTokens || undefined,
+		redactFields: tool.redactFields?.length
+			? [...tool.redactFields]
+			: undefined,
+		canonical: tool.canonical ? { ...tool.canonical } : undefined,
+		secretRef: tool.secretRef || undefined,
+		dryRunTool: tool.dryRunTool || undefined,
+		dryRunArgs: tool.dryRunArgs ? { ...tool.dryRunArgs } : undefined,
+		statusTool: tool.statusTool || undefined,
+		paramLocks: tool.paramLocks ? { ...tool.paramLocks } : undefined,
+		contextArgs: tool.contextArgs ? { ...tool.contextArgs } : undefined,
 	};
 }
 
@@ -53,16 +86,16 @@ export function ToolExportDrawer({
 	const deleteMutation = useDeleteExportToolMutation();
 	const busy = saveMutation.isPending || deleteMutation.isPending;
 	const [mode, setMode] = useState<ExposureMode>(() =>
-		existing ? ((existing.spec.access || "read") as ExposureMode) : "unexposed",
+		initialMode(tool, existing),
+	);
+	const [enabled, setEnabled] = useState<boolean>(() =>
+		existing ? existing.enabled : true,
 	);
 	const [spec, setSpec] = useState<ToolSpec>(() => initialSpec(tool, existing));
 
 	useEffect(() => {
-		setMode(
-			existing
-				? ((existing.spec.access || "read") as ExposureMode)
-				: "unexposed",
-		);
+		setMode(initialMode(tool, existing));
+		setEnabled(existing ? existing.enabled : true);
 		setSpec(initialSpec(tool, existing));
 	}, [tool, existing]);
 
@@ -133,7 +166,7 @@ export function ToolExportDrawer({
 					saveMutation.mutateAsync({
 						name: tool.name,
 						spec: payload,
-						enabled: true,
+						enabled: existing ? enabled : true,
 						version: existing?.version ?? 0,
 						totp: code,
 					}),
@@ -254,6 +287,17 @@ export function ToolExportDrawer({
 					/>
 				</div>
 
+				{existing && mode !== "unexposed" && (
+					<label className="check">
+						<input
+							type="checkbox"
+							checked={enabled}
+							onChange={(e) => setEnabled(e.target.checked)}
+						/>
+						<span>启用此单工具显式配置</span>
+					</label>
+				)}
+
 				{(mode === "write" || mode === "destructive") && (
 					<label className="check">
 						<input
@@ -278,6 +322,21 @@ export function ToolExportDrawer({
 								placeholder="告诉 Agent 何时优先使用此工具、参数边界与注意事项"
 							/>
 						</label>
+
+						{(mode === "write" ||
+							mode === "destructive" ||
+							Boolean(spec.impact)) && (
+							<label className="field">
+								<span>影响说明 (impact)</span>
+								<input
+									value={spec.impact ?? ""}
+									onChange={(e) =>
+										patchSpec({ impact: e.target.value || undefined })
+									}
+									placeholder="写操作必填，简要说明此工具可能产生的变更影响"
+								/>
+							</label>
+						)}
 
 						<div className="form-grid-2">
 							<div className="field">
@@ -310,13 +369,14 @@ export function ToolExportDrawer({
 						</div>
 
 						<SchemaEditor
+							key={`schema-${tool.name}:${existing?.version ?? 0}`}
 							value={spec.inputSchema}
 							downstreamSchema={downstreamSchema}
 							onChange={(inputSchema) => patchSpec({ inputSchema })}
 						/>
 
 						<ToolSpecFields
-							key={tool.name}
+							key={`${tool.name}:${existing?.version ?? 0}`}
 							spec={spec}
 							onChange={patchSpec}
 							hideAccess

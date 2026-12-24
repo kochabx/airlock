@@ -182,12 +182,12 @@ reasons contains "redis_wildcard_write" if {
 
 # A2A delegation guardrails: prevent delegation loops and unbounded hop chains.
 reasons contains "a2a_delegation_loop" if {
-	input.kind == "a2a_task"
+	input.kind == "a2a"
 	input.facts.delegationLoop == true
 }
 
 reasons contains "a2a_delegation_hop_limit" if {
-	input.kind == "a2a_task"
+	input.kind == "a2a"
 	input.facts.delegationHops > input.facts.maxHops
 }
 

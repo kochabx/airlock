@@ -94,15 +94,15 @@ test_redis_get_allowed if {
 }
 
 test_a2a_delegation_loop_denied if {
-	"a2a_delegation_loop" in decision.reasons with input as {"kind": "a2a_task", "facts": {"delegationLoop": true, "delegationHops": 2, "maxHops": 4}}
+	"a2a_delegation_loop" in decision.reasons with input as {"kind": "a2a", "facts": {"delegationLoop": true, "delegationHops": 2, "maxHops": 4}}
 }
 
 test_a2a_delegation_hop_limit_denied if {
-	"a2a_delegation_hop_limit" in decision.reasons with input as {"kind": "a2a_task", "facts": {"delegationLoop": false, "delegationHops": 5, "maxHops": 4}}
+	"a2a_delegation_hop_limit" in decision.reasons with input as {"kind": "a2a", "facts": {"delegationLoop": false, "delegationHops": 5, "maxHops": 4}}
 }
 
 test_a2a_delegation_within_limit_allowed if {
-	decision.decision == "allow" with input as {"kind": "a2a_task", "facts": {"delegationLoop": false, "delegationHops": 2, "maxHops": 4}}
+	decision.decision == "allow" with input as {"kind": "a2a", "facts": {"delegationLoop": false, "delegationHops": 2, "maxHops": 4}}
 }
 
 test_llm_public_model_p0_denied if {

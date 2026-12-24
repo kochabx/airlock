@@ -49,6 +49,7 @@ type NamedJSONRecord struct {
 	Version   int64          `json:"version,omitempty"`
 	Name      string         `json:"name"`
 	Spec      jsontext.Value `json:"spec"`
+	Source    string         `json:"source,omitempty"`
 	UpdatedBy string         `json:"updatedBy,omitempty"`
 	UpdatedAt time.Time      `json:"updatedAt,omitzero"`
 }
@@ -60,6 +61,7 @@ type CustomPolicyRecord struct {
 	Mode      string    `json:"mode"` // enforce | shadow
 	Enabled   bool      `json:"enabled"`
 	Version   int64     `json:"version"`
+	Source    string    `json:"source,omitempty"`
 	UpdatedBy string    `json:"updatedBy,omitempty"`
 	UpdatedAt time.Time `json:"updatedAt,omitzero"`
 }

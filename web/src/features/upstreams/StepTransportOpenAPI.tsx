@@ -28,6 +28,7 @@ export function StepTransportOpenAPI({
 		setReadingSpec(true);
 		try {
 			set("openapiSpecData", await file.text());
+			set("openapiSha256", "");
 			setSpecFileName(file.name);
 		} catch {
 			fail(new Error("无法读取 OpenAPI 文件，请重新选择文件或粘贴规范内容。"));
@@ -66,6 +67,15 @@ export function StepTransportOpenAPI({
 					onChange={(next) => set("openapiSpecData", next)}
 				/>
 			</div>
+			<label className="field">
+				<span>SHA-256 指纹 (sha256)</span>
+				<input
+					className="mono"
+					placeholder="可选，64 位十六进制摘要"
+					value={draft.openapiSha256}
+					onChange={(e) => set("openapiSha256", e.target.value)}
+				/>
+			</label>
 			<div className="subcard">
 				<div className="card-head">
 					<h2>暴露操作 (operations)</h2>

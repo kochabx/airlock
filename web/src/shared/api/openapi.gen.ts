@@ -267,6 +267,7 @@ export interface components {
 			mode: "enforce" | "shadow";
 			enabled: boolean;
 			version: number;
+			source?: "static" | "dynamic";
 			updatedBy?: string;
 			updatedAt?: string;
 		};
@@ -309,6 +310,7 @@ export interface components {
 			version?: number;
 			name: string;
 			spec: components["schemas"]["GovernanceLLMRoute"];
+			source?: "static" | "dynamic";
 			updatedBy?: string;
 			updatedAt?: string;
 		};
@@ -319,6 +321,7 @@ export interface components {
 			version?: number;
 			name: string;
 			spec: components["schemas"]["GovernanceA2AAgent"];
+			source?: "static" | "dynamic";
 			updatedBy?: string;
 			updatedAt?: string;
 		};
@@ -329,6 +332,7 @@ export interface components {
 			version?: number;
 			name: string;
 			spec: components["schemas"]["GovernanceComposite"];
+			source?: "static" | "dynamic";
 			updatedBy?: string;
 			updatedAt?: string;
 		};
@@ -342,8 +346,27 @@ export interface components {
 			protocol: "http" | "stdio" | "openapi";
 			access: "" | "read" | "write" | "destructive" | "deny";
 			scope: string;
+			scopeArg?: string;
 			impact?: string;
 			approval: boolean;
+			aliases?: (string)[];
+			keywords?: (string)[];
+			contextArgs?: Record<string, string>;
+			timeoutSeconds?: number;
+			retries?: number;
+			concurrency?: number;
+			ratePerSecond?: number;
+			maxBytes?: number;
+			maxLines?: number;
+			cacheSeconds?: number;
+			maxTokens?: number;
+			redactFields?: (string)[];
+			canonical?: components["schemas"]["DynamicUpstreamCanonical"] | null;
+			secretRef?: string;
+			dryRunTool?: string;
+			dryRunArgs?: Record<string, unknown>;
+			statusTool?: string;
+			paramLocks?: Record<string, unknown>;
 			roles: (string)[];
 			inputSchema?: Record<string, unknown>;
 			available: boolean;
@@ -658,7 +681,7 @@ export interface components {
 		};
 		SyncState: "synced" | "pending" | "syncing" | "failed";
 		RolePermission: {
-			kind: "tool" | "resource" | "prompt" | "llm" | "a2a_task";
+			kind: "tool" | "resource" | "prompt" | "llm" | "a2a";
 			upstreams?: (string)[];
 			access?: ("read" | "write" | "destructive")[];
 			match: (string)[];

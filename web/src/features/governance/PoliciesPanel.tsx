@@ -175,43 +175,48 @@ export function PoliciesPanel({
 						</tr>
 					</thead>
 					<tbody>
-						{policies.map((p) => (
-							<tr key={p.name}>
-								<td className="mono">{p.name}</td>
-								<td>
-									<Badge tone={p.mode === "shadow" ? "warning" : "info"}>
-										{p.mode}
-									</Badge>
-								</td>
-								<td>
-									{p.enabled ? (
-										<Badge tone="success">启用</Badge>
-									) : (
-										<Badge tone="neutral">禁用</Badge>
-									)}
-								</td>
-								<td>v{p.version ?? 1}</td>
-								<td>
-									<span className="actions">
-										<button
-											type="button"
-											className="ghost small"
-											onClick={() => setPolDraft(p)}
-										>
-											编辑
-										</button>
-										<button
-											type="button"
-											className="danger-outline small"
-											disabled={readOnly || saving}
-											onClick={() => onDeletePolicy(p.name)}
-										>
-											删除
-										</button>
-									</span>
-								</td>
-							</tr>
-						))}
+						{policies.map((p) => {
+							const isStatic = p.source === "static";
+							return (
+								<tr key={`${p.source ?? "dynamic"}:${p.mode}:${p.name}`}>
+									<td className="mono">
+										{p.name} {isStatic && <Badge tone="neutral">静态</Badge>}
+									</td>
+									<td>
+										<Badge tone={p.mode === "shadow" ? "warning" : "info"}>
+											{p.mode}
+										</Badge>
+									</td>
+									<td>
+										{p.enabled ? (
+											<Badge tone="success">启用</Badge>
+										) : (
+											<Badge tone="neutral">禁用</Badge>
+										)}
+									</td>
+									<td>{isStatic ? "—" : `v${p.version ?? 1}`}</td>
+									<td>
+										<span className="actions">
+											<button
+												type="button"
+												className="ghost small"
+												onClick={() => setPolDraft(p)}
+											>
+												{isStatic ? "查看" : "编辑"}
+											</button>
+											<button
+												type="button"
+												className="danger-outline small"
+												disabled={readOnly || saving || isStatic}
+												onClick={() => onDeletePolicy(p.name)}
+											>
+												删除
+											</button>
+										</span>
+									</td>
+								</tr>
+							);
+						})}
 						{!policies.length && (
 							<EmptyRow cols={5} text="暂无自定义 OPA 策略" />
 						)}

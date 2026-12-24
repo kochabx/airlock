@@ -79,18 +79,37 @@ type RegistryView struct {
 // RegistryTool is one live tool. Available is whether the caller may call it
 // with their own roles; administrators also see tools reserved for others.
 type RegistryTool struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	Upstream    string         `json:"upstream"`
-	Protocol    string         `json:"protocol"`
-	Access      string         `json:"access"`
-	Scope       string         `json:"scope"`
-	Impact      string         `json:"impact,omitempty"`
-	Approval    bool           `json:"approval"`
-	Roles       []string       `json:"roles"`
-	InputSchema map[string]any `json:"inputSchema,omitempty"`
-	Available   bool           `json:"available"`
-	Status      string         `json:"status,omitempty"`
+	Name         string                `json:"name"`
+	Description  string                `json:"description"`
+	Upstream     string                `json:"upstream"`
+	Protocol     string                `json:"protocol"`
+	Access       string                `json:"access"`
+	Scope        string                `json:"scope"`
+	ScopeArg     string                `json:"scopeArg,omitempty"`
+	Impact       string                `json:"impact,omitempty"`
+	Approval     bool                  `json:"approval"`
+	Aliases      []string              `json:"aliases,omitempty"`
+	Keywords     []string              `json:"keywords,omitempty"`
+	Roles        []string              `json:"roles"`
+	InputSchema  map[string]any        `json:"inputSchema,omitempty"`
+	Available    bool                  `json:"available"`
+	Status       string                `json:"status,omitempty"`
+	Timeout      int                   `json:"timeoutSeconds,omitempty"`
+	Retries      int                   `json:"retries,omitempty"`
+	Concurrency  int                   `json:"concurrency,omitempty"`
+	Rate         int                   `json:"ratePerSecond,omitempty"`
+	MaxBytes     int                   `json:"maxBytes,omitempty"`
+	MaxLines     int                   `json:"maxLines,omitempty"`
+	CacheSeconds int                   `json:"cacheSeconds,omitempty"`
+	MaxTokens    int                   `json:"maxTokens,omitempty"`
+	RedactFields []string              `json:"redactFields,omitempty"`
+	Canonical    *broker.CanonicalSpec `json:"canonical,omitempty"`
+	SecretRef    string                `json:"secretRef,omitempty"`
+	DryRunTool   string                `json:"dryRunTool,omitempty"`
+	DryRunArgs   map[string]any        `json:"dryRunArgs,omitempty"`
+	StatusTool   string                `json:"statusTool,omitempty"`
+	ParamLocks   map[string]any        `json:"paramLocks,omitempty"`
+	ContextArgs  map[string]string     `json:"contextArgs,omitempty"`
 }
 
 // ReviewStore persists discovered tool descriptors and approval decisions.

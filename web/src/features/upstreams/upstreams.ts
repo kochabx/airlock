@@ -42,6 +42,8 @@ export interface UpstreamDraft {
 	memoryMb: number;
 	cpus: number;
 	pidsLimit: number;
+	containerPort?: number;
+	containerPath: string;
 	envText: string;
 	secretEnvText: string;
 	mounts: UpstreamMount[];
@@ -49,7 +51,16 @@ export interface UpstreamDraft {
 	secretRef: string;
 	header: string;
 
+	timeoutSeconds?: number;
+	maxConcurrency?: number;
+	schemaCheckSeconds?: number;
+	maxDownstreamBytes?: number;
+	circuitBreakerFailureThreshold?: number;
+	circuitBreakerOpenSeconds?: number;
+	circuitBreakerHalfOpenMaxCalls?: number;
+
 	openapiSpecData: string;
+	openapiSha256: string;
 	openapiOperations: { id: string; name?: string; readOnly?: boolean }[];
 	rules: UpstreamRule[];
 	secrets: Record<string, string>;
@@ -67,6 +78,8 @@ export function emptyDraft(): UpstreamDraft {
 		memoryMb: 512,
 		cpus: 1,
 		pidsLimit: 128,
+		containerPort: undefined,
+		containerPath: "",
 		envText: "",
 		secretEnvText: "",
 		mounts: [],
@@ -74,7 +87,16 @@ export function emptyDraft(): UpstreamDraft {
 		secretRef: "",
 		header: "",
 
+		timeoutSeconds: undefined,
+		maxConcurrency: undefined,
+		schemaCheckSeconds: undefined,
+		maxDownstreamBytes: undefined,
+		circuitBreakerFailureThreshold: undefined,
+		circuitBreakerOpenSeconds: undefined,
+		circuitBreakerHalfOpenMaxCalls: undefined,
+
 		openapiSpecData: "",
+		openapiSha256: "",
 		openapiOperations: [],
 		rules: [],
 		secrets: {},
@@ -94,6 +116,8 @@ export function draftFromRecord(rec: DynamicUpstream): UpstreamDraft {
 		memoryMb: u.container?.memoryMb || 512,
 		cpus: u.container?.cpus || 1,
 		pidsLimit: u.container?.pidsLimit || 128,
+		containerPort: u.container?.port,
+		containerPath: u.container?.path ?? "",
 		envText: formatKVLines(u.container?.env),
 		secretEnvText: formatKVLines(u.container?.secretEnv),
 		mounts: (u.container?.mounts ?? []).map((m) => ({
@@ -105,7 +129,15 @@ export function draftFromRecord(rec: DynamicUpstream): UpstreamDraft {
 		endpoint: u.endpoint ?? "",
 		secretRef: u.secretRef ?? "",
 		header: u.header ?? "",
+		timeoutSeconds: u.timeoutSeconds,
+		maxConcurrency: u.maxConcurrency,
+		schemaCheckSeconds: u.schemaCheckSeconds,
+		maxDownstreamBytes: u.maxDownstreamBytes,
+		circuitBreakerFailureThreshold: u.circuitBreaker?.failureThreshold,
+		circuitBreakerOpenSeconds: u.circuitBreaker?.openSeconds,
+		circuitBreakerHalfOpenMaxCalls: u.circuitBreaker?.halfOpenMaxCalls,
 		openapiSpecData: u.openapi?.specData ?? "",
+		openapiSha256: u.openapi?.sha256 ?? "",
 		openapiOperations: u.openapi?.operations ?? [],
 		rules: rec.rules ?? [],
 		secrets: {},
@@ -161,6 +193,10 @@ export function buildUpstreamConfig(
 	d: UpstreamDraft,
 	original?: UpstreamConfig,
 ): UpstreamConfig {
+	const hasCircuitBreaker =
+		d.circuitBreakerFailureThreshold !== undefined ||
+		d.circuitBreakerOpenSeconds !== undefined ||
+		d.circuitBreakerHalfOpenMaxCalls !== undefined;
 	const base: UpstreamConfig = {
 		...original,
 		transport: d.transport,
@@ -169,6 +205,18 @@ export function buildUpstreamConfig(
 		endpoint: undefined,
 		secretRef: undefined,
 		header: undefined,
+		timeoutSeconds:
+			d.transport === "stdio" ? undefined : d.timeoutSeconds || undefined,
+		maxConcurrency: d.maxConcurrency,
+		schemaCheckSeconds: d.schemaCheckSeconds,
+		maxDownstreamBytes: d.maxDownstreamBytes,
+		circuitBreaker: hasCircuitBreaker
+			? {
+					failureThreshold: d.circuitBreakerFailureThreshold,
+					openSeconds: d.circuitBreakerOpenSeconds,
+					halfOpenMaxCalls: d.circuitBreakerHalfOpenMaxCalls,
+				}
+			: undefined,
 	};
 	if (d.transport === "stdio") {
 		const egressAllow =
@@ -183,6 +231,8 @@ export function buildUpstreamConfig(
 			memoryMb: d.memoryMb,
 			cpus: d.cpus,
 			pidsLimit: d.pidsLimit,
+			port: d.containerPort || undefined,
+			path: d.containerPath.trim() || undefined,
 			env: parseKVLines(d.envText),
 			secretEnv: parseKVLines(d.secretEnvText),
 			mounts: d.mounts.length > 0 ? d.mounts : undefined,
@@ -195,6 +245,7 @@ export function buildUpstreamConfig(
 			base.openapi = {
 				...original?.openapi,
 				specData: d.openapiSpecData || undefined,
+				sha256: d.openapiSha256.trim() || undefined,
 				operations: d.openapiOperations,
 			};
 		}

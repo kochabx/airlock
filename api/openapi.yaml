@@ -644,6 +644,7 @@ components:
         mode: {type: string, enum: [enforce, shadow]}
         enabled: {type: boolean}
         version: {type: integer, minimum: 0}
+        source: {type: string, enum: [static, dynamic]}
         updatedBy: {type: string}
         updatedAt: {type: string, format: date-time}
     GovernancePolicies:
@@ -707,6 +708,7 @@ components:
         version: {type: integer, minimum: 1}
         name: {type: string}
         spec: {$ref: "#/components/schemas/GovernanceLLMRoute"}
+        source: {type: string, enum: [static, dynamic]}
         updatedBy: {type: string}
         updatedAt: {type: string, format: date-time}
     GovernanceLLMRouteList:
@@ -723,6 +725,7 @@ components:
         version: {type: integer, minimum: 1}
         name: {type: string}
         spec: {$ref: "#/components/schemas/GovernanceA2AAgent"}
+        source: {type: string, enum: [static, dynamic]}
         updatedBy: {type: string}
         updatedAt: {type: string, format: date-time}
     GovernanceA2AAgentList:
@@ -739,6 +742,7 @@ components:
         version: {type: integer, minimum: 1}
         name: {type: string}
         spec: {$ref: "#/components/schemas/GovernanceComposite"}
+        source: {type: string, enum: [static, dynamic]}
         updatedBy: {type: string}
         updatedAt: {type: string, format: date-time}
     GovernanceCompositeList:
@@ -760,8 +764,27 @@ components:
           enum: [http, stdio, openapi]
         access: {type: string, enum: ["", read, write, destructive, deny]}
         scope: {type: string}
+        scopeArg: {type: string}
         impact: {type: string}
         approval: {type: boolean}
+        aliases: {type: array, items: {type: string}}
+        keywords: {type: array, items: {type: string}}
+        contextArgs: {type: object, additionalProperties: {type: string}}
+        timeoutSeconds: {type: integer}
+        retries: {type: integer}
+        concurrency: {type: integer}
+        ratePerSecond: {type: integer}
+        maxBytes: {type: integer}
+        maxLines: {type: integer}
+        cacheSeconds: {type: integer}
+        maxTokens: {type: integer}
+        redactFields: {type: array, items: {type: string}}
+        canonical: {anyOf: [{$ref: "#/components/schemas/DynamicUpstreamCanonical"}, {type: "null"}]}
+        secretRef: {type: string}
+        dryRunTool: {type: string}
+        dryRunArgs: {type: object}
+        statusTool: {type: string}
+        paramLocks: {type: object}
         roles: {type: array, items: {type: string}}
         inputSchema: {type: object, additionalProperties: true}
         available: {type: boolean}
@@ -1406,7 +1429,7 @@ components:
       additionalProperties: false
       required: [kind, match]
       properties:
-        kind: {type: string, enum: [tool, resource, prompt, llm, a2a_task]}
+        kind: {type: string, enum: [tool, resource, prompt, llm, a2a]}
         upstreams: {type: array, items: {type: string}}
         access: {type: array, items: {type: string, enum: [read, write, destructive]}}
         match: {type: array, minItems: 1, items: {type: string}}

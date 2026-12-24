@@ -1,3 +1,4 @@
+import { RuntimeLimitsSection } from "@/features/upstreams/RuntimeLimitsSection.tsx";
 import type { UpstreamDraft } from "@/features/upstreams/upstreams.ts";
 import {
 	type EnvRow,
@@ -26,7 +27,7 @@ export function StepTransportStdio({
 }) {
 	const networkOptions = [
 		{ value: "none", label: "none（无网络，推荐）" },
-		...(caps?.isolatedNetwork !== false
+		...(caps?.isolatedNetwork !== false || draft.network === "isolated"
 			? [{ value: "isolated", label: "isolated（隔离网络）" }]
 			: []),
 		{ value: "host", label: "host（宿主机网络）" },
@@ -103,6 +104,29 @@ export function StepTransportStdio({
 							onChange={(e) => set("pidsLimit", Number(e.target.value))}
 						/>
 					</label>
+					<label className="field">
+						容器端口 (port)
+						<input
+							type="number"
+							min={1}
+							max={65535}
+							placeholder="可选，例如 8080"
+							value={draft.containerPort ?? ""}
+							onChange={(e) => {
+								const raw = e.target.value.trim();
+								set("containerPort", raw ? Number(raw) : undefined);
+							}}
+						/>
+					</label>
+					<label className="field">
+						MCP 路径 (path)
+						<input
+							className="mono"
+							placeholder="可选，例如 /mcp"
+							value={draft.containerPath}
+							onChange={(e) => set("containerPath", e.target.value)}
+						/>
+					</label>
 				</div>
 				{draft.network === "isolated" && (
 					<label className="field" style={{ marginTop: 12 }}>
@@ -137,6 +161,7 @@ export function StepTransportStdio({
 					</div>
 				)}
 			</details>
+			<RuntimeLimitsSection draft={draft} set={set} />
 			<div className="subcard">
 				<div className="card-head">
 					<h2>环境变量</h2>

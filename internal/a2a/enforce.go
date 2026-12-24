@@ -40,7 +40,7 @@ func (g *Gateway) governRequest(
 	call := &broker.Call{
 		TraceID:   traceID,
 		Timestamp: time.Now(),
-		Kind:      broker.KindA2ATask,
+		Kind:      broker.KindA2A,
 		Name:      req.Method + ":" + target,
 		Principal: principal,
 		Args:      req.Params,

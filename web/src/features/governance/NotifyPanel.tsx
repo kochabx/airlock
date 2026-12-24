@@ -11,8 +11,12 @@ export type KeyedNotifyDTO = NotifyDTO & {
 
 const notifyTypeOptions = [
 	{ value: "lark", label: "Lark" },
+	{ value: "feishu", label: "飞书 (Feishu)" },
 	{ value: "slack", label: "Slack" },
 	{ value: "telegram", label: "Telegram" },
+	{ value: "dingtalk", label: "钉钉 (DingTalk)" },
+	{ value: "wecom", label: "企业微信 (WeCom)" },
+	{ value: "webhook", label: "通用 Webhook" },
 ];
 
 const notifyCredentialModes = [
@@ -91,13 +95,18 @@ function fieldsForTarget(target: KeyedNotifyDTO): CredentialField[] {
 				},
 			];
 		}
-		if (target.type === "slack") {
+		if (target.type === "slack" || target.type === "wecom") {
 			return [
 				{
 					key: "url",
 					label: "Webhook URL",
 					password: true,
-					placeholder: kept(target.hasUrl, "输入 Slack Webhook URL"),
+					placeholder: kept(
+						target.hasUrl,
+						target.type === "wecom"
+							? "输入企业微信 Webhook URL"
+							: "输入 Slack Webhook URL",
+					),
 				},
 			];
 		}
@@ -106,7 +115,7 @@ function fieldsForTarget(target: KeyedNotifyDTO): CredentialField[] {
 				key: "url",
 				label: "Webhook URL",
 				password: true,
-				placeholder: kept(target.hasUrl, "输入 Lark Webhook URL"),
+				placeholder: kept(target.hasUrl, "输入 Webhook URL"),
 			},
 			{
 				key: "secret",
@@ -138,13 +147,14 @@ function fieldsForTarget(target: KeyedNotifyDTO): CredentialField[] {
 			},
 		];
 	}
-	if (target.type === "slack") {
+	if (target.type === "slack" || target.type === "wecom") {
 		return [
 			{
 				key: "urlEnv",
 				label: "Webhook URL 环境变量名",
 				mono: true,
-				placeholder: "SLACK_WEBHOOK_URL",
+				placeholder:
+					target.type === "wecom" ? "WECOM_WEBHOOK_URL" : "SLACK_WEBHOOK_URL",
 			},
 		];
 	}
@@ -298,17 +308,20 @@ export function NotifyPanel({
 							</div>
 							<div className="inline-row">
 								{notifyEventOptions.map((ev) => {
-									const active = (target.events ?? []).includes(ev.value);
+									const effectiveEvents =
+										target.events && target.events.length > 0
+											? target.events
+											: [...defaultNotifyEvents];
+									const active = effectiveEvents.includes(ev.value);
 									return (
 										<button
 											key={ev.value}
 											type="button"
 											className={`small ${active ? "chip-on" : "ghost"}`}
 											onClick={() => {
-												const cur = target.events ?? [];
-												const next = cur.includes(ev.value)
-													? cur.filter((x) => x !== ev.value)
-													: [...cur, ev.value];
+												const next = effectiveEvents.includes(ev.value)
+													? effectiveEvents.filter((x) => x !== ev.value)
+													: [...effectiveEvents, ev.value];
 												patchTarget(idx, { events: next });
 											}}
 										>

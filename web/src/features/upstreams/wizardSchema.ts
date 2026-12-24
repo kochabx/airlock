@@ -84,10 +84,19 @@ export function initHttpAuth(
 	secretRef: string,
 	upstreamName: string,
 	savedKeys?: string[],
+	hasSecret?: boolean,
 ) {
 	const trimmed = secretRef.trim();
 	const storePrefix = upstreamName ? `store:${upstreamName}#` : "";
 	if (!trimmed) {
+		if (hasSecret) {
+			return {
+				mode: "store" as const,
+				storeKey: savedKeys?.[0] || "token",
+				hasSaved: true,
+				externalRef: "",
+			};
+		}
 		return {
 			mode: "none" as const,
 			storeKey: "token",

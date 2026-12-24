@@ -121,6 +121,7 @@ function initWizardState({
 		draft.secretRef,
 		draft.name,
 		editing?.secretKeys,
+		editing?.hasSecret,
 	);
 	return {
 		draft,

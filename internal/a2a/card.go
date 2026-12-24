@@ -318,7 +318,7 @@ func (a *agentState) bindingMeta(name string) broker.BindingMeta {
 		access = broker.AccessWrite
 	}
 	return broker.BindingMeta{
-		Kind:      broker.KindA2ATask,
+		Kind:      broker.KindA2A,
 		Name:      name,
 		Access:    access,
 		Scope:     broker.ScopeUpstream,

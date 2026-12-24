@@ -115,7 +115,7 @@ func A2ATarget(name string, agent controlplane.A2AAgent) Target {
 	if access == "" {
 		access = broker.AccessWrite
 	}
-	return Target{kind: broker.KindA2ATask, name: name, raw: name, access: access, upstreams: []string{name}}
+	return Target{kind: broker.KindA2A, name: name, raw: name, access: access, upstreams: []string{name}}
 }
 
 // MaterializeRoles assigns matching roles to every binding in catalog.

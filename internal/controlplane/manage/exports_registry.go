@@ -50,8 +50,31 @@ func RegistryFor(
 		tool := brokercp.RegistryTool{
 			Name: meta.Name, Description: meta.Description, Upstream: meta.Connector,
 			Protocol: upstreamProtocol(cfg.Upstreams[meta.Connector]), Access: string(meta.Access), Scope: meta.Scope,
-			Impact: meta.Impact, Approval: meta.Approval, Roles: meta.Roles, InputSchema: meta.InputSchema,
+			ScopeArg: meta.ScopeArg, Impact: meta.Impact, Approval: meta.Approval,
+			Aliases: slices.Clone(meta.Aliases), Keywords: slices.Clone(meta.Keywords),
+			Roles: meta.Roles, InputSchema: meta.InputSchema,
 			Available: available, Status: status,
+		}
+		if canInspectAll {
+			tool.Timeout = b.Limits.Timeout
+			tool.Retries = b.Limits.Retries
+			tool.Concurrency = b.Limits.Concurrency
+			tool.Rate = b.Limits.Rate
+			tool.MaxBytes = b.Limits.MaxBytes
+			tool.MaxLines = b.Limits.MaxLines
+			tool.CacheSeconds = b.Limits.CacheSeconds
+			tool.MaxTokens = b.Limits.MaxTokens
+			tool.RedactFields = slices.Clone(b.Limits.RedactFields)
+			tool.SecretRef = meta.SecretRef
+			tool.DryRunTool = meta.DryRunTool
+			tool.DryRunArgs = maps.Clone(meta.DryRunArgs)
+			tool.StatusTool = meta.StatusTool
+			tool.ParamLocks = maps.Clone(meta.ParamLocks)
+			tool.ContextArgs = maps.Clone(meta.ContextArgs)
+			if meta.Canonical.Kind != "" {
+				c := meta.Canonical
+				tool.Canonical = &c
+			}
 		}
 		if tool.Roles == nil {
 			tool.Roles = []string{}
