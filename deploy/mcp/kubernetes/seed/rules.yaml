@@ -12,3 +12,21 @@
     retries: 1
     maxBytes: 262144
     cacheSeconds: 5
+  - name: k8s-pods-log
+    upstream: k8s
+    match:
+      - pods_log
+    access: read
+    scope: namespace
+    aliases:
+      - "Pod 控制台日志"
+      - "console 日志"
+      - "容器标准输出"
+      - "kubectl logs"
+    keywords:
+      - "console"
+      - "stdout"
+      - "stderr"
+      - "控制台日志"
+      - "标准输出"
+      - "启动输出"

@@ -1,0 +1,41 @@
+  - name: strata-search-content
+    upstream: strata
+    match:
+      - search_content
+    access: read
+    scope: upstream
+    aliases:
+      - "日志文件检索"
+      - "业务日志查询"
+      - "历史日志检索"
+      - "归档日志搜索"
+      - "search log files"
+    keywords:
+      - "日志文件"
+      - "业务日志"
+      - "日志检索"
+      - "报错"
+      - "关键词"
+      - "正则"
+      - "归档日志"
+      - "log file"
+      - "grep"
+      - "search"
+  - name: strata-read-file
+    upstream: strata
+    match:
+      - read_file
+    access: read
+    scope: upstream
+    aliases:
+      - "读取日志文件"
+      - "查看日志文件末尾"
+      - "tail 日志文件"
+      - "read log file"
+    keywords:
+      - "读日志"
+      - "日志文件"
+      - "tail"
+      - "上下文"
+      - "归档文件"
+      - "read file"
