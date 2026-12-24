@@ -281,7 +281,6 @@ func (k *k8sDriver) runPodLogTailer(ctx context.Context, podName string, s *podL
 		}).Stream(ctx)
 		if err == nil {
 			s.connected.Store(true)
-			backoff = time.Second
 			scanner := bufio.NewScanner(rc)
 			scanner.Buffer(make([]byte, 0, 4096), 64*1024)
 			for scanner.Scan() {
@@ -294,6 +293,9 @@ func (k *k8sDriver) runPodLogTailer(ctx context.Context, podName string, s *podL
 					continue
 				}
 				s.ring.Push(at, message)
+			}
+			if scanner.Err() == nil {
+				backoff = time.Second
 			}
 			_ = rc.Close()
 		}
