@@ -93,9 +93,21 @@ export function SignIn({ pending }: { pending: Me | null }) {
 
 	useEffect(() => {
 		if (pending?.next) return;
-		get<Methods>(AUTH.methods)
-			.then((methods) => dispatch({ type: "methods", methods }))
-			.catch((err) => dispatch({ type: "error", message: errorMessage(err) }));
+		const controller = new AbortController();
+		let live = true;
+		get<Methods>(AUTH.methods, { signal: controller.signal })
+			.then((methods) => {
+				if (live) dispatch({ type: "methods", methods });
+			})
+			.catch((err) => {
+				if (live && !controller.signal.aborted) {
+					dispatch({ type: "error", message: errorMessage(err) });
+				}
+			});
+		return () => {
+			live = false;
+			controller.abort();
+		};
 	}, [pending]);
 
 	const enrollRequest = useRef<Promise<Enrollment> | null>(null);
@@ -149,7 +161,39 @@ export function SignIn({ pending }: { pending: Me | null }) {
 		void send(AUTH.totp, { code: value });
 	};
 
-	if (!step) return <div className="auth" aria-busy="true" />;
+	if (!step) {
+		if (state.error) {
+			return (
+				<div id="auth" className="auth">
+					<div className="auth-card">
+						<div className="auth-brand">
+							<Logo />
+							<Wordmark />
+						</div>
+						<h1>登录异常</h1>
+						<p className="auth-error" role="alert">
+							{state.error}
+						</p>
+						<button
+							className="primary"
+							type="button"
+							onClick={() => {
+								dispatch({ type: "error", message: "" });
+								get<Methods>(AUTH.methods)
+									.then((methods) => dispatch({ type: "methods", methods }))
+									.catch((err) =>
+										dispatch({ type: "error", message: errorMessage(err) }),
+									);
+							}}
+						>
+							重试
+						</button>
+					</div>
+				</div>
+			);
+		}
+		return <div className="auth" aria-busy="true" />;
+	}
 	return (
 		<div id="auth" className="auth">
 			<div className="auth-card">

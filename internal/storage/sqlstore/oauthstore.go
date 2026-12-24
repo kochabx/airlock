@@ -126,43 +126,17 @@ func (s *OAuthStore) PruneClients(ctx context.Context, idleBefore, now time.Time
 		`DELETE FROM airlock_oauth_refresh WHERE hash IN (SELECT hash FROM airlock_oauth_refresh WHERE expires_unix < $1 LIMIT 5000)`,
 		`DELETE FROM airlock_oauth_families WHERE id IN (SELECT id FROM airlock_oauth_families WHERE expires_unix < $1 LIMIT 5000)`,
 	} {
-		rebound := s.db.Rebind(q)
-		for {
-			res, err := s.db.ExecContext(ctx, rebound, sqldb.UnixNano(now))
-			if err != nil {
-				return 0, err
-			}
-			n, err := res.RowsAffected()
-			if err != nil {
-				return 0, err
-			}
-			if n < oauthPruneBatch || ctx.Err() != nil {
-				break
-			}
+		if _, err := s.db.DeleteBatched(ctx, oauthPruneBatch, 0, q, sqldb.UnixNano(now)); err != nil {
+			return 0, err
 		}
 	}
-	rebound := s.db.Rebind(`DELETE FROM airlock_oauth_clients WHERE id IN (
+	total, err := s.db.DeleteBatched(ctx, oauthPruneBatch, 0, `DELETE FROM airlock_oauth_clients WHERE id IN (
 		SELECT id FROM airlock_oauth_clients
 		WHERE kind IN ($1, $2) AND last_used_unix < $3
 			AND NOT EXISTS (SELECT 1 FROM airlock_oauth_families f WHERE f.client_id = airlock_oauth_clients.id AND f.revoked_unix = 0)
 		LIMIT 5000
-	)`)
-	total := 0
-	for {
-		res, err := s.db.ExecContext(ctx, rebound, iam.OAuthClientDCR, iam.OAuthClientCIMD, sqldb.UnixNano(idleBefore))
-		if err != nil {
-			return total, err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return total, err
-		}
-		total += int(n)
-		if n < oauthPruneBatch || ctx.Err() != nil {
-			break
-		}
-	}
-	return total, nil
+	)`, iam.OAuthClientDCR, iam.OAuthClientCIMD, sqldb.UnixNano(idleBefore))
+	return int(total), err
 }
 
 // codeDocument is the stored part of a code beyond its hash and expiry.

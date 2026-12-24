@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useSaveUserMutation } from "@/features/users/queries.ts";
 import type { Editing, Kind } from "@/features/users/types.ts";
 import { coreSystemRoles, list, systemRoleMeta } from "@/shared/lib/format.ts";
@@ -55,26 +55,6 @@ export function UserEditor({
 	);
 
 	const [scopeRows, setScopeRows] = useState(initialScopeRows);
-
-	useEffect(() => {
-		setUsername(user?.username ?? "");
-		setLark(user?.larkOpenId ?? "");
-		setDisabled(Boolean(user?.disabled));
-		setSystemRoles(user?.systemRoles ?? []);
-		setRoles((user?.roles ?? []).filter((role) => role !== "*"));
-		const nextRows: { id: number; key: string; value: string }[] = [];
-		for (const [k, vals] of Object.entries(user?.scopes ?? {})) {
-			const clean = vals.filter((v) => v && v !== "*");
-			if (clean.length) {
-				nextRows.push({
-					id: nextRowId.current++,
-					key: k,
-					value: clean.join(", "),
-				});
-			}
-		}
-		setScopeRows(nextRows);
-	}, [user]);
 
 	const toolChoices = [...new Set([...(options.roles ?? []), ...roles])];
 	const noRoles = service && toolChoices.length === 0;

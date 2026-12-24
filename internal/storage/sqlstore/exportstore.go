@@ -126,48 +126,8 @@ func (s *ExportStore) Put(ctx context.Context, rec controlplane.ExportRecord, ac
 	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
 	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
-		nowUnix := sqldb.UnixNano(s.now())
-		enabled := int64(0)
-		if rec.Enabled {
-			enabled = 1
-		}
-		if expectedVersion == 0 {
-			var exists int
-			if err := tx.QueryRowContext(ctx, s.db.Rebind(`SELECT COUNT(*) FROM airlock_exports WHERE kind = $1 AND id = $2`),
-				string(rec.Kind), rec.ID).Scan(&exists); err != nil {
-				return err
-			}
-			if exists > 0 {
-				return controlplane.ErrExportConflict
-			}
-			if _, err := tx.ExecContext(ctx, s.db.Rebind(`
-				INSERT INTO airlock_exports
-				(kind, id, priority, enabled, spec_sealed, version, created_by, updated_by, created_unix, updated_unix)
-				VALUES ($1, $2, $3, $4, $5, 1, $6, $6, $7, $7)`),
-				string(rec.Kind), rec.ID, rec.Priority, enabled, sealed, actor, nowUnix); err != nil {
-				return err
-			}
-		} else {
-			var curVer int64
-			err := tx.QueryRowContext(ctx, s.db.Rebind(`SELECT version FROM airlock_exports WHERE kind = $1 AND id = $2`),
-				string(rec.Kind), rec.ID).Scan(&curVer)
-			if errors.Is(err, sql.ErrNoRows) {
-				return controlplane.ErrExportNotFound
-			}
-			if err != nil {
-				return err
-			}
-			if curVer != expectedVersion {
-				return controlplane.ErrExportConflict
-			}
-			if err := s.db.ExecCAS(ctx, tx, `
-				UPDATE airlock_exports
-				SET priority = $1, enabled = $2, spec_sealed = $3, version = $4, updated_by = $5, updated_unix = $6
-				WHERE kind = $7 AND id = $8 AND version = $9`,
-				controlplane.ErrExportConflict,
-				rec.Priority, enabled, sealed, expectedVersion+1, actor, nowUnix, string(rec.Kind), rec.ID, expectedVersion); err != nil {
-				return err
-			}
+		if err := s.putExportTx(ctx, tx, rec, sealed, actor, sqldb.UnixNano(s.now()), expectedVersion); err != nil {
+			return err
 		}
 		return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainExports)
 	})
@@ -175,6 +135,117 @@ func (s *ExportStore) Put(ctx context.Context, rec controlplane.ExportRecord, ac
 		return controlplane.ExportRecord{}, err
 	}
 	return s.Get(ctx, rec.Kind, rec.ID)
+}
+
+func (s *ExportStore) BatchPut(ctx context.Context, items []controlplane.ExportBatchPutItem,
+	actor string) ([]controlplane.ExportRecord, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	sealed := make([]string, len(items))
+	for i, item := range items {
+		if !controlplane.ValidExportKind(item.Record.Kind) || item.Record.ID == "" {
+			return nil, controlplane.ErrExportInvalid
+		}
+		var err error
+		sealed[i], err = s.sealSpec(item.Record.Kind, item.Record.ID, item.Record.Spec)
+		if err != nil {
+			return nil, err
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
+	defer cancel()
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		nowUnix := sqldb.UnixNano(s.now())
+		for i, item := range items {
+			if err := s.putExportTx(ctx, tx, item.Record, sealed[i], actor, nowUnix, item.ExpectedVersion); err != nil {
+				return err
+			}
+		}
+		return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainExports)
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]controlplane.ExportRecord, 0, len(items))
+	for _, item := range items {
+		rec, err := s.Get(ctx, item.Record.Kind, item.Record.ID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, nil
+}
+
+func (s *ExportStore) ReplaceAll(ctx context.Context, records []controlplane.ExportRecord, actor string) error {
+	sealed := make([]string, len(records))
+	for i, rec := range records {
+		if !controlplane.ValidExportKind(rec.Kind) || rec.ID == "" {
+			return controlplane.ErrExportInvalid
+		}
+		var err error
+		sealed[i], err = s.sealSpec(rec.Kind, rec.ID, rec.Spec)
+		if err != nil {
+			return err
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
+	defer cancel()
+	return s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM airlock_exports`); err != nil {
+			return err
+		}
+		nowUnix := sqldb.UnixNano(s.now())
+		for i, rec := range records {
+			if err := s.putExportTx(ctx, tx, rec, sealed[i], actor, nowUnix, 0); err != nil {
+				return err
+			}
+		}
+		return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainExports)
+	})
+}
+
+func (s *ExportStore) putExportTx(ctx context.Context, tx *sql.Tx, rec controlplane.ExportRecord,
+	sealed, actor string, nowUnix, expectedVersion int64) error {
+	enabled := int64(0)
+	if rec.Enabled {
+		enabled = 1
+	}
+	if expectedVersion == 0 {
+		var exists int
+		if err := tx.QueryRowContext(ctx, s.db.Rebind(`SELECT COUNT(*) FROM airlock_exports WHERE kind = $1 AND id = $2`),
+			string(rec.Kind), rec.ID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists > 0 {
+			return controlplane.ErrExportConflict
+		}
+		_, err := tx.ExecContext(ctx, s.db.Rebind(`
+			INSERT INTO airlock_exports
+			(kind, id, priority, enabled, spec_sealed, version, created_by, updated_by, created_unix, updated_unix)
+			VALUES ($1, $2, $3, $4, $5, 1, $6, $6, $7, $7)`),
+			string(rec.Kind), rec.ID, rec.Priority, enabled, sealed, actor, nowUnix)
+		return err
+	}
+	var curVer int64
+	err := tx.QueryRowContext(ctx, s.db.Rebind(`SELECT version FROM airlock_exports WHERE kind = $1 AND id = $2`),
+		string(rec.Kind), rec.ID).Scan(&curVer)
+	if errors.Is(err, sql.ErrNoRows) {
+		return controlplane.ErrExportNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if curVer != expectedVersion {
+		return controlplane.ErrExportConflict
+	}
+	return s.db.ExecCAS(ctx, tx, `
+		UPDATE airlock_exports
+		SET priority = $1, enabled = $2, spec_sealed = $3, version = $4, updated_by = $5, updated_unix = $6
+		WHERE kind = $7 AND id = $8 AND version = $9`,
+		controlplane.ErrExportConflict,
+		rec.Priority, enabled, sealed, expectedVersion+1, actor, nowUnix, string(rec.Kind), rec.ID, expectedVersion)
 }
 
 func (s *ExportStore) Delete(ctx context.Context, kind controlplane.ExportKind, id string, expectedVersion int64) error {

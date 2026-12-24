@@ -20,11 +20,9 @@ import (
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/broker/plans"
-	"github.com/kochabx/airlock/internal/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane/manage"
 	"github.com/kochabx/airlock/internal/egress"
-	"github.com/kochabx/airlock/internal/exports"
 	ingressmcp "github.com/kochabx/airlock/internal/ingress/mcp"
 	"github.com/kochabx/airlock/internal/plugin"
 	"github.com/kochabx/airlock/internal/policy"
@@ -114,7 +112,9 @@ type Gateway struct {
 	// reload (nil until the HTTP server is assembled).
 	protocols   atomic.Pointer[protocols]
 	protocolEnv atomic.Pointer[protocolEnv]
+	hooksMu     sync.Mutex
 	hooks       []*plugin.Hook
+	hookSink    *hookAuditSink
 	closers     []io.Closer
 	stopsMu     sync.Mutex
 	stopped     bool
@@ -244,6 +244,7 @@ func newGateway(ctx context.Context, cfg controlplane.Config, sink audit.Sink, l
 	if err != nil {
 		return nil, err
 	}
+	initial.plugins = plugins
 	initial.revisions = rev
 	if revision != "" {
 		initial.revisions["reviews"] = revision
@@ -274,16 +275,27 @@ func newGateway(ctx context.Context, cfg controlplane.Config, sink audit.Sink, l
 	gw.AuditLog = gw.store.Audit
 	sink = audit.Sinks{sink, gw.AuditLog}
 	gw.alerts.Store(alertSink{sink})
-	sink, postCall, err := gw.startHooks(ctx, sink)
+	hooks, postCall, err := startHooksFor(ctx, plugins)
 	if err != nil {
 		return nil, err
+	}
+	gw.hookSink = &hookAuditSink{base: sink}
+	gw.hookSink.set(hooks)
+	gw.hooks = hooks
+	if len(hooks) > 0 {
+		sink = gw.hookSink
+		gw.alerts.Store(alertSink{sink})
+	}
+	if gw.lark != nil {
+		gw.lark.Audit = sink
 	}
 	// Set once the audit_sink hooks are attached: everything that audits
 	// through gw.Audit (the console, A2A, the LLM proxy) reaches them too.
 	gw.Audit = sink
 	gw.rolesSvc.Audit = sink
 	gw.postCall = postCall
-	if initial.calls, initial.assetDigest, err = gw.newControls(ctx, applied); err != nil {
+	initial.hooks, initial.postCall = hooks, postCall
+	if initial.calls, initial.assetDigest, err = gw.newControls(ctx, applied, postCall); err != nil {
 		return nil, err
 	}
 	version, err := generationVersion(initial)
@@ -311,6 +323,24 @@ func newGateway(ctx context.Context, cfg controlplane.Config, sink audit.Sink, l
 		gw.loader.Commit(next.Value.bundle)
 		gw.activate(next.Value)
 		gw.published(next.Value)
+		if next.Value.hooksStarted {
+			gw.hookSink.set(next.Value.hooks)
+			gw.Secrets.SetEnv(next.Value.effectiveCfg.Secrets.Env)
+			gw.Policy.SetVetoes(next.Value.vetoes)
+			gw.hooksMu.Lock()
+			gw.plugins = next.Value.plugins
+			gw.hooks = next.Value.hooks
+			gw.postCall = next.Value.postCall
+			gw.hooksMu.Unlock()
+			if prev := next.Value.previous; prev != nil && len(prev.hooks) > 0 {
+				oldHooks := prev.hooks
+				gw.drain(func() {
+					for _, h := range oldHooks {
+						h.Close()
+					}
+				}, drainMinimum)
+			}
+		}
 		gw.serversMu.Lock()
 		defer gw.serversMu.Unlock()
 		for _, s := range gw.servers {
@@ -357,135 +387,54 @@ func (gw *Gateway) setupSecrets(cfg controlplane.Config) (err error) {
 	return nil
 }
 
-// startHooks starts plugin hook processes; each one also receives audit
-// events and post-call results, so the returned sink fans out to them.
-func (gw *Gateway) startHooks(ctx context.Context, sink audit.Sink) (audit.Sink, []egress.PostCallHook, error) {
-	sinks := audit.Sinks{sink}
+type hookAuditSink struct {
+	base  audit.Sink
+	hooks atomic.Pointer[[]*plugin.Hook]
+}
+
+func (s *hookAuditSink) set(hooks []*plugin.Hook) {
+	cp := slices.Clone(hooks)
+	s.hooks.Store(&cp)
+}
+
+func (s *hookAuditSink) Write(ctx context.Context, event audit.Event) error {
+	if err := s.base.Write(ctx, event); err != nil {
+		return err
+	}
+	if ptr := s.hooks.Load(); ptr != nil {
+		for _, h := range *ptr {
+			if err := h.Write(ctx, event); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// startHooksFor starts plugin hook processes for the given plugin list.
+// On error any processes already started are closed before returning.
+func startHooksFor(ctx context.Context, plugins []plugin.Loaded) ([]*plugin.Hook, []egress.PostCallHook, error) {
+	var hooks []*plugin.Hook
 	var postCall []egress.PostCallHook
-	for _, p := range gw.plugins {
+	for _, p := range plugins {
 		if p.Spec.Hooks == nil {
 			continue
 		}
 		hook, err := plugin.StartHook(ctx, p)
 		if err != nil {
+			for _, h := range hooks {
+				h.Close()
+			}
 			return nil, nil, err
 		}
-		gw.hooks = append(gw.hooks, hook)
-		sinks = append(sinks, hook)
+		hooks = append(hooks, hook)
 		postCall = append(postCall, hook)
 	}
-	if len(gw.hooks) > 0 {
-		sink = sinks
-		gw.alerts.Store(alertSink{sink})
-	}
-	if gw.lark != nil {
-		gw.lark.Audit = sink
-	}
-	return sink, postCall, nil
+	return hooks, postCall, nil
 }
 
 // buildPipeline assembles the call pipeline; the order of the middlewares
 // is the order every call passes through.
-func (gw *Gateway) buildPipeline(cfg controlplane.Config, sink audit.Sink) error {
-	logger := gw.logger
-	forensics, err := openForensics(cfg, gw)
-	if err != nil {
-		return err
-	}
-	calls, err := audit.NewCalls()
-	if err != nil {
-		return err
-	}
-	middlewares := []broker.Middleware{gw.pinRuntime, audit.TelemetryMiddleware(calls)}
-	if fr := cfg.Audit.FlightRecorder; fr != nil {
-		recorder, err := audit.StartFlightRecorder(fr.Directory, time.Duration(fr.LatencyMS)*time.Millisecond, logger)
-		if err != nil {
-			return fmt.Errorf("flight recorder: %w", err)
-		}
-		gw.addStop(recorder.Stop)
-		middlewares = append(middlewares, recorder.Middleware())
-	}
-	gw.authorize = gw.buildReadAuthorizationPipeline(cfg)
-	gw.metaGuard = gw.buildMetaToolPipeline()
-	gw.Pipeline = gw.buildCallPipeline(cfg, sink, middlewares, forensics)
-	return nil
-}
-
-func (gw *Gateway) buildReadAuthorizationPipeline(cfg controlplane.Config) *broker.Pipeline {
-	view := func(ctx context.Context) exports.View { return gw.callRuntime(ctx).catalog }
-	// AuthorizeRead re-checks a read against the live catalog, policy and
-	// access windows without running it: no audit record, loop count,
-	// history entry, egress or post-call hook.
-	return broker.NewPipeline(
-		func(context.Context, *broker.Call) (*broker.Result, error) { return &broker.Result{}, nil },
-		gw.pinRuntime,
-		exports.Middleware(view),
-		broker.ReadOnlyExecutionGuard,
-		gw.perRuntime(func(c *callControls) broker.Middleware { return c.canonical }),
-		(&policy.History{Store: gw.store.History}).Attach(),
-		policy.Middleware(gw.Policy, gw.revalidate),
-		gw.bindServiceTarget,
-		approval.JIT(gw.Grants, cfg.Approval.AlwaysReviewSubjects),
-	)
-}
-
-func (gw *Gateway) buildMetaToolPipeline() *broker.Pipeline {
-	// Meta tools (search, access requests, artifact reads) never reach a
-	// downstream but still spend the caller's quotas and session budget.
-	return broker.NewPipeline(
-		func(context.Context, *broker.Call) (*broker.Result, error) { return &broker.Result{}, nil },
-		gw.pinRuntime,
-		gw.perRuntime(func(c *callControls) broker.Middleware { return c.quota }),
-		gw.perRuntime(func(c *callControls) broker.Middleware { return c.loop }),
-	)
-}
-
-func (gw *Gateway) buildCallPipeline(
-	cfg controlplane.Config,
-	sink audit.Sink,
-	middlewares []broker.Middleware,
-	forensics *audit.Forensics,
-) *broker.Pipeline {
-	view := func(ctx context.Context) exports.View { return gw.callRuntime(ctx).catalog }
-	return broker.NewPipeline(gw.terminal, append(
-		middlewares,
-		audit.Middleware(sink, cfg.Audit.Failure, gw.logger, gw.scrubLine),
-		// Coarse quotas run before any parsing, policy or database work, so a
-		// flood of requests cannot amplify into AST, OPA or plan-store load.
-		gw.perRuntime(func(c *callControls) broker.Middleware { return c.quota }),
-		approval.Load(gw.Plans, gw.autoExecutes),
-		gw.perRuntime(func(c *callControls) broker.Middleware { return c.agentLoop }),
-		// Loop protection runs before exports.Middleware so repeated
-		// invalid_arguments, unknown_tool, and param_locked failures are tracked.
-		gw.perRuntime(func(c *callControls) broker.Middleware { return c.loop }),
-		exports.Middleware(view),
-		broker.ReadOnlyExecutionGuard,
-		// Per-tool quotas need the resolved binding.
-		connector.QuotaMiddleware(gw.store.Limiter, connector.Quotas{PerTool: gw.toolRate}),
-		gw.perRuntime(func(c *callControls) broker.Middleware { return c.canonical }),
-		// Policy sees the session's recent calls (input.facts.history), so
-		// it can stop toxic flows such as a write after a secret was read.
-		(&policy.History{Store: gw.store.History}).Middleware(),
-		policy.Middleware(gw.Policy, gw.revalidate),
-		gw.bindServiceTarget,
-		// An active access window waives single approvals and forces forensics.
-		approval.JIT(gw.Grants, cfg.Approval.AlwaysReviewSubjects),
-		audit.ForensicsMiddleware(forensics),
-		approval.Gate(gw.Plans, audit.Intent(sink), gw.dryRun, cfg.ReviewURL(), gw.logger, gw.autoExecutes),
-		gw.perRuntime(func(c *callControls) broker.Middleware { return c.egressMW }),
-		// Identical in-flight reads share one downstream request; with
-		// cacheSeconds the raw result is reused. Egress still runs per call.
-		gw.cacheReads,
-		connector.ResilienceMiddleware(gw.callControl),
-	)...)
-}
-
-// Ready reports whether a configuration is serving and the stores answer.
-// Downstream health is deliberately not part of it: an unreachable MCP
-// server fails only its own tools (circuit breaker, /admin/status), while
-// the gateway keeps serving the others, approvals and the console. Tying
-// readiness to every upstream would take all of that offline, and with a
-// startup probe on /readyz restart the pod in a loop.
 func (gw *Gateway) Ready(ctx context.Context) error {
 	if gw.Plane == nil || gw.rt() == nil {
 		return errors.New("no configuration is serving yet")
@@ -526,7 +475,11 @@ func (gw *Gateway) Close() error {
 			errs = append(errs, gw.rt().stopUpstream(name))
 		}
 	}
-	for _, hook := range gw.hooks {
+	gw.hooksMu.Lock()
+	hooks := gw.hooks
+	gw.hooks = nil
+	gw.hooksMu.Unlock()
+	for _, hook := range hooks {
 		hook.Close()
 	}
 	// Stops (telemetry callbacks, monitors, the notification queue) still
@@ -545,7 +498,7 @@ func (gw *Gateway) Close() error {
 		errs = append(errs, gw.runner.Close())
 		gw.runner = nil
 	}
-	gw.hooks, gw.closers = nil, nil
+	gw.closers = nil
 	return errors.Join(errs...)
 }
 

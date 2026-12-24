@@ -101,7 +101,9 @@ export function ExtensionsPanel({
 						title="扩展配置示例"
 						fields={extExamples[extKind].fields}
 						code={extExamples[extKind].code}
-						onApply={() => setExtSpec(extExamples[extKind].code)}
+						onApply={
+							readOnly ? undefined : () => setExtSpec(extExamples[extKind].code)
+						}
 						onCopy={() =>
 							void guard(async () => {
 								await copyText(extExamples[extKind].code);
@@ -110,12 +112,17 @@ export function ExtensionsPanel({
 						}
 					/>
 				</div>
-				<div className="form-stack">
+				<fieldset
+					disabled={readOnly}
+					className="form-stack"
+					style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
+				>
 					<div className="form-pair">
 						<div className="field">
 							扩展类型
 							<Select
 								label="扩展类型"
+								disabled={readOnly}
 								value={extKind}
 								options={[
 									{ value: "llm/routes", label: "LLM 路由" },
@@ -149,7 +156,7 @@ export function ExtensionsPanel({
 							onChange={setExtSpec}
 						/>
 					</div>
-				</div>
+				</fieldset>
 				<div className="card-foot">
 					<button type="button" disabled={readOnly || busy} onClick={saveExt}>
 						保存

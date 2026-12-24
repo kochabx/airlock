@@ -15,6 +15,7 @@ type Finding struct {
 	Path, RuleID, InfoType, Entity string
 	Confidence                     float64
 	Source                         SourceKind
+	quoteJSON                      bool
 }
 
 type SafeFinding struct {

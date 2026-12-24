@@ -223,3 +223,30 @@ func TestAdminStatusStream(t *testing.T) {
 		t.Fatalf("expected status JSON payload, got %q", got)
 	}
 }
+
+func TestEventsDeniesReviewerOnMixedTopics(t *testing.T) {
+	hub := &controlplane.PendingHub{}
+	auth := Tokens{
+		"reviewer-token": {Subject: "carol", SystemRoles: []string{iam.RoleApprover}},
+	}
+	srv := httptest.NewServer(HTTP{
+		Pending:   hub,
+		Reviewer:  auth,
+		AdminAuth: auth,
+		Admin:     &fakeAdmin{},
+	}.Handler())
+	defer srv.Close()
+
+	for _, query := range []string{"?topics=pending,status", "?topics=pending,sync"} {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/events"+query, nil)
+		req.Header.Set("Authorization", "Bearer reviewer-token")
+		res, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s: got %d, want 403", query, res.StatusCode)
+		}
+	}
+}

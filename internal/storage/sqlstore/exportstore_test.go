@@ -129,3 +129,49 @@ func TestExportStoreMetaOnce(t *testing.T) {
 		t.Fatalf("GetMeta = %q, %v, %v", val, ok, err)
 	}
 }
+
+func TestExportStoreBatchPutRollbackAndReplaceAll(t *testing.T) {
+	st := openTestExports(t, false)
+	ctx := t.Context()
+
+	_, err := st.BatchPut(ctx, []controlplane.ExportBatchPutItem{
+		{
+			Record: controlplane.ExportRecord{
+				Kind:    controlplane.ExportKindTool,
+				ID:      "t1",
+				Enabled: true,
+				Spec:    jsontext.Value(`{"name":"t1","upstream":"k8s","tool":"a","access":"read"}`),
+			},
+		},
+		{
+			Record: controlplane.ExportRecord{
+				Kind:    controlplane.ExportKindTool,
+				ID:      "t2",
+				Enabled: true,
+				Spec:    jsontext.Value(`{"name":"t2","upstream":"k8s","tool":"b","access":"read"}`),
+			},
+			ExpectedVersion: 99, // triggers ErrExportNotFound -> rolls back t1
+		},
+	}, "alice")
+	if !errors.Is(err, controlplane.ErrExportNotFound) {
+		t.Fatalf("expected ErrExportNotFound, got %v", err)
+	}
+	if list, err := st.List(ctx, ""); err != nil || len(list) != 0 {
+		t.Fatalf("expected rolled-back empty store, got %d items (err=%v)", len(list), err)
+	}
+
+	if err := st.ReplaceAll(ctx, []controlplane.ExportRecord{
+		{
+			Kind:    controlplane.ExportKindTool,
+			ID:      "t3",
+			Enabled: true,
+			Spec:    jsontext.Value(`{"name":"t3","upstream":"k8s","tool":"c","access":"read"}`),
+		},
+	}, "alice"); err != nil {
+		t.Fatalf("ReplaceAll: %v", err)
+	}
+	list, err := st.List(ctx, "")
+	if err != nil || len(list) != 1 || list[0].ID != "t3" {
+		t.Fatalf("unexpected ReplaceAll state: %+v (err=%v)", list, err)
+	}
+}

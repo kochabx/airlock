@@ -400,6 +400,32 @@ func TestK8sDriverLogsFromRingAndFallback(t *testing.T) {
 	}
 }
 
+func TestK8sDriverNonLeaderUpdatesLocalRoutes(t *testing.T) {
+	cs := fake.NewClientset()
+	k := newTestK8sDriver(cs, nil)
+	k.leaderElection = true
+	// isLeader defaults to false; ensureLeader returns (false, nil) when lease is held by another replica.
+	defer func() { _ = k.Close() }()
+
+	w := controlplane.RunnerWorkload{
+		Name:         "http-mcp",
+		Image:        "ghcr.io/example/mcp:v1",
+		PinnedDigest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		Port:         8080,
+		Path:         "/mcp",
+	}
+	if err := k.Reconcile(t.Context(), []controlplane.RunnerWorkload{w}); err != nil {
+		t.Fatalf("non-leader Reconcile: %v", err)
+	}
+	k.mu.RLock()
+	port := k.desiredPort["http-mcp"]
+	path := k.desiredPath["http-mcp"]
+	k.mu.RUnlock()
+	if port != 8080 || path != "/mcp" {
+		t.Fatalf("non-leader did not update local routes: port=%d path=%q", port, path)
+	}
+}
+
 func TestK8sDriverUpsertPreservesServiceClusterIP(t *testing.T) {
 	cs := fake.NewClientset()
 	k := newTestK8sDriver(cs, nil)

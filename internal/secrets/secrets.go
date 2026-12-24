@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
@@ -54,6 +55,17 @@ type Broker struct {
 	// Reserved are variables holding the gateway's own credentials; no
 	// alias may resolve to them even if configuration validation missed it.
 	Reserved []string
+	envMu    sync.RWMutex
+}
+
+// SetEnv replaces the alias->env mapping used by env: secret lookups.
+func (b *Broker) SetEnv(env map[string]string) {
+	if b == nil {
+		return
+	}
+	b.envMu.Lock()
+	b.Env = maps.Clone(env)
+	b.envMu.Unlock()
 }
 
 // Lease is a broker.SecretLease plus its release function.
@@ -95,7 +107,9 @@ func (b *Broker) resolveEnv(alias string) (string, error) {
 	if b == nil {
 		return "", errors.New("secret broker is unavailable")
 	}
+	b.envMu.RLock()
 	name, ok := b.Env[alias]
+	b.envMu.RUnlock()
 	ref := broker.SecretPrefixEnv + alias
 	if !ok || name == "" {
 		return "", fmt.Errorf("secret %q is not declared in secrets.env", ref)

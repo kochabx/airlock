@@ -227,17 +227,22 @@ func (p *Proxy) attempt(
 		*lastReason, *lastStatus = fmt.Sprintf("http_%d", resp.StatusCode), resp.StatusCode
 		return false
 	}
-	health = broker.CallHealthy
-
 	if resp.StatusCode >= 400 {
+		health = broker.CallHealthy
 		p.forwardClientError(w, r, resp, att, in)
 		return true
 	}
+	var healthy bool
 	if in.stream && strings.Contains(resp.Header.Get(protocol.HeaderContentType), protocol.MediaTypeEventStream) {
-		p.handleStreamResponse(w, r, resp, att, in)
-		return true
+		healthy = p.handleStreamResponse(w, r, resp, att, in)
+	} else {
+		healthy = p.handleJSONResponse(w, r, resp, att, in, payload)
 	}
-	p.handleJSONResponse(w, r, resp, att, in, payload)
+	if healthy {
+		health = broker.CallHealthy
+	} else {
+		health = broker.CallFailed
+	}
 	return true
 }
 
@@ -290,7 +295,7 @@ func (p *Proxy) forwardClientError(w http.ResponseWriter, r *http.Request, resp 
 	_, _ = w.Write(errBody)
 }
 
-func (p *Proxy) handleStreamResponse(w http.ResponseWriter, r *http.Request, resp *http.Response, att targetAttempt, in attemptInput) {
+func (p *Proxy) handleStreamResponse(w http.ResponseWriter, r *http.Request, resp *http.Response, att targetAttempt, in attemptInput) bool {
 	var scrubDoc func(context.Context, any) (any, int, []string, bool, error)
 	if p.Scrub != nil {
 		var ts protocol.TextScrubber
@@ -323,6 +328,7 @@ func (p *Proxy) handleStreamResponse(w http.ResponseWriter, r *http.Request, res
 		ms: time.Since(in.start).Milliseconds(), usage: sum.usage,
 		redactions: in.reqRedactions + sum.redactions, signals: sum.signals,
 	})
+	return sum.readErr == nil
 }
 
 func (p *Proxy) handleJSONResponse(
@@ -332,7 +338,7 @@ func (p *Proxy) handleJSONResponse(
 	att targetAttempt,
 	in attemptInput,
 	payload map[string]any,
-) {
+) bool {
 	entry := llmAuditEntry{
 		principal: in.principal, model: in.modelAlias, provider: att.provider.name, traceID: in.traceID,
 		decision: att.decision.Kind, redactions: in.reqRedactions,
@@ -347,12 +353,12 @@ func (p *Proxy) handleJSONResponse(
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil || len(respBody) > maxResponseBytes {
 		fail(http.StatusBadGateway, "provider_error", "invalid_upstream_response", "invalid upstream response")
-		return
+		return false
 	}
 	var respDoc map[string]any
 	if err := json.Unmarshal(respBody, &respDoc); err != nil {
 		fail(http.StatusBadGateway, "provider_error", "malformed_upstream_json", "malformed upstream JSON")
-		return
+		return false
 	}
 	extractUsageFromFrame(respDoc, &entry.usage)
 	*in.actualTokens = max(in.estimatedInput, entry.usage.TotalTokens)
@@ -363,14 +369,14 @@ func (p *Proxy) handleJSONResponse(
 		entry.signals = signals
 		if err != nil {
 			fail(http.StatusBadGateway, "egress_error", "egress_error", "response governance failed")
-			return
+			return true
 		}
 		if blocked {
 			entry.outcome, entry.reason = protocol.EgressWithhold(r.Context())
 			entry.ms = time.Since(in.start).Milliseconds()
 			p.recordAudit(r.Context(), entry)
 			writeErr(w, http.StatusForbidden, entry.reason, "response withheld by egress")
-			return
+			return true
 		}
 	}
 
@@ -385,17 +391,18 @@ func (p *Proxy) handleJSONResponse(
 		map[string]any{"model": in.modelAlias, "provider": att.provider.name, "request": payload, "response": respDoc},
 		p.buildAuditEvent(r.Context(), entry),
 	)
-	p.countMetrics(r.Context(), entry)
 	if errors.Is(err, protocol.ErrForensicsUnavailable) {
 		fail(http.StatusServiceUnavailable, broker.ReasonForensicsUnavailable, broker.ReasonForensicsUnavailable, "forensic record unavailable")
-		return
+		return true
 	}
+	p.countMetrics(r.Context(), entry)
 	if err != nil {
 		p.logger().Error("llm audit write failed", "trace_id", in.traceID, "err", err)
 		writeErr(w, http.StatusServiceUnavailable, "audit_unavailable", "audit unavailable")
-		return
+		return true
 	}
 	protocol.WriteJSON(w, http.StatusOK, respDoc)
+	return true
 }
 
 func recordFailoverMetric(ctx context.Context, model, provider string) {

@@ -107,30 +107,19 @@ func Mount(engine *gin.Engine, rt *httpserver.Runtime, cfg Config) {
 		review.POST("/:id/reject", httpserver.LimitBody(httpserver.MaxSmallJSONBody), h.exportAction(actionReject))
 	}
 	if (h.Pending != nil && (h.Reviewer != nil || h.AdminAuth != nil)) || (h.AdminAuth != nil && h.Admin != nil) {
-		reviewAuth := rt.Authenticate(h.Reviewer, httpserver.PlaneReviewer)
-		observeAuth := rt.Authenticate(h.AdminAuth, httpserver.PlaneObserve)
 		reviewLimit := rt.Limiter(httpserver.PlaneReviewer)
 		observeLimit := rt.Limiter(httpserver.PlaneObserve)
 		engine.GET("/events",
 			func(c *gin.Context) {
 				wantsPending, wantsSync, wantsStatus := parseEventTopics(c)
+				var checks []httpserver.PlaneCheck
 				if wantsPending {
-					if h.Reviewer == nil {
-						c.AbortWithStatus(http.StatusUnauthorized)
-						return
-					}
-					reviewAuth(c)
-					if c.IsAborted() {
-						return
-					}
+					checks = append(checks, httpserver.PlaneCheck{Auth: h.Reviewer, Plane: httpserver.PlaneReviewer})
 				}
 				if wantsSync || wantsStatus {
-					if h.AdminAuth == nil {
-						c.AbortWithStatus(http.StatusUnauthorized)
-						return
-					}
-					observeAuth(c)
+					checks = append(checks, httpserver.PlaneCheck{Auth: h.AdminAuth, Plane: httpserver.PlaneObserve})
 				}
+				rt.RequirePlanes(checks...)(c)
 			},
 			httpserver.CrossOrigin(rt.Protect()),
 			func(c *gin.Context) {

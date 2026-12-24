@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -50,10 +51,12 @@ func resolveOverlaps(spans []decision) []decision {
 		}
 		if end != previous.End || span.Start == previous.Start && priority(span.Finding) > priority(previous.Finding) {
 			start := previous.Start
+			quoteJSON := previous.quoteJSON || (span.Start == previous.Start && span.quoteJSON)
 			if priority(span.Finding) > priority(previous.Finding) {
 				*previous = span
 			}
 			previous.Start, previous.End = start, end
+			previous.quoteJSON = quoteJSON
 			if previous.Kind == ActionMask && (span.Kind != ActionMask || start != span.Start || end != span.End) {
 				previous.Action = Action{Kind: ActionRedact, Tag: "secret"}
 			}
@@ -91,7 +94,11 @@ func (e *Engine) transform(text string, findings []Finding, opts Options, key st
 	offset := 0
 	for _, d := range resolveOverlaps(spans) {
 		out.WriteString(text[offset:d.Start])
-		out.WriteString(replacement(d, text[d.Start:d.End], opts))
+		rep := replacement(d, text[d.Start:d.End], opts)
+		if d.quoteJSON {
+			rep = strconv.Quote(rep)
+		}
+		out.WriteString(rep)
 		report.record(d.Finding, d.Kind)
 		offset = d.End
 	}

@@ -58,6 +58,26 @@ func SQLDialect(source, dialect string) (SQLFacts, error) {
 		return facts, illegal("exactly one SQL statement is allowed")
 	}
 	statement := statements[0]
+	classifyStatement(statement, &facts)
+	// Only real table references count; CTE names, aliases and column
+	// qualifiers do not.
+	collector := &tableCollector{}
+	statement.Accept(collector)
+	for _, name := range collector.tables {
+		if !slices.Contains(facts.Tables, name) {
+			facts.Tables = append(facts.Tables, name)
+		}
+	}
+	// A locking read or INTO anywhere (CTE, subquery, derived table) makes
+	// the whole statement a write.
+	if collector.locking {
+		facts.ReadOnly = false
+	}
+	slices.Sort(facts.Tables)
+	return facts, nil
+}
+
+func classifyStatement(statement ast.StmtNode, facts *SQLFacts) {
 	switch s := statement.(type) {
 	case *ast.SelectStmt:
 		facts.StatementType, facts.HasWhere, facts.Limit, facts.ReadOnly = "SELECT", s.Where != nil, limit(s.Limit), readOnlySelect(s)
@@ -78,6 +98,17 @@ func SQLDialect(source, dialect string) (SQLFacts, error) {
 		facts.StatementType, facts.ReadOnly = "SHOW", true
 	case *ast.ExplainStmt:
 		// EXPLAIN ANALYZE runs the statement it explains.
+		if s.Analyze && s.Stmt != nil {
+			var inner SQLFacts
+			classifyStatement(s.Stmt, &inner)
+			if inner.StatementType != "SELECT" {
+				facts.StatementType, facts.HasWhere, facts.Limit = inner.StatementType, inner.HasWhere, inner.Limit
+			} else {
+				facts.StatementType = "OTHER_READ"
+			}
+			facts.ReadOnly = false
+			return
+		}
 		facts.StatementType, facts.ReadOnly = "OTHER_READ", !s.Analyze
 	case *ast.SetStmt:
 		facts.StatementType = "SET"
@@ -96,22 +127,6 @@ func SQLDialect(source, dialect string) (SQLFacts, error) {
 	default:
 		facts.StatementType = "OTHER"
 	}
-	// Only real table references count; CTE names, aliases and column
-	// qualifiers do not.
-	collector := &tableCollector{}
-	statement.Accept(collector)
-	for _, name := range collector.tables {
-		if !slices.Contains(facts.Tables, name) {
-			facts.Tables = append(facts.Tables, name)
-		}
-	}
-	// A locking read or INTO anywhere (CTE, subquery, derived table) makes
-	// the whole statement a write.
-	if collector.locking {
-		facts.ReadOnly = false
-	}
-	slices.Sort(facts.Tables)
-	return facts, nil
 }
 
 // tableCollector gathers schema-qualified table names, skipping names that

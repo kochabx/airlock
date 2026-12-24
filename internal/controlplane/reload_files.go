@@ -275,7 +275,11 @@ func WithFileReads(ctx context.Context) context.Context {
 
 func FileDigest(ctx context.Context, path string) string {
 	if reads, ok := ctx.Value(reloadFilesKey{}).(*reloadFiles); ok {
-		return reads.used[filepath.Clean(path)]
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			abs = filepath.Clean(path)
+		}
+		return reads.used[abs]
 	}
 	return ""
 }

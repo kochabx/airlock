@@ -1,6 +1,9 @@
 import { expect, it } from "vitest";
 import { emptyDraft } from "@/features/upstreams/upstreams.ts";
-import { validateWizardDraft } from "@/features/upstreams/wizardSchema.ts";
+import {
+	buildWizardSubmission,
+	validateWizardDraft,
+} from "@/features/upstreams/wizardSchema.ts";
 
 it("requires HTTPS for stored and external upstream credentials before opening TOTP", () => {
 	const draft = {
@@ -21,4 +24,32 @@ it("requires HTTPS for stored and external upstream credentials before opening T
 			true,
 		),
 	).toBeNull();
+});
+
+it("computes secret-delete diff and store references for HTTP and stdio submissions", () => {
+	const res = buildWizardSubmission({
+		draft: {
+			...emptyDraft(),
+			name: "api",
+			transport: "http",
+			endpoint: "https://api.example.com/mcp",
+		},
+		envRows: [],
+		mountRows: [],
+		secretEnvRows: [],
+		initialStoreKeys: ["old_key"],
+		httpAuthMode: "ref",
+		httpStoreKey: "token",
+		httpSecretValue: "",
+		httpExternalRef: "env:API_TOKEN",
+		httpHasSaved: true,
+	});
+	expect(res).toMatchObject({
+		ok: true,
+		upstreamName: "api",
+		secretDeletes: ["token", "old_key"],
+	});
+	if (res.ok) {
+		expect(res.submitDraft.secretRef).toBe("env:API_TOKEN");
+	}
 });

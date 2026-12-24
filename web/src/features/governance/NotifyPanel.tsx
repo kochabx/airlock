@@ -243,7 +243,7 @@ export function NotifyPanel({
 							]}
 							code={notifyExample}
 							tip="加密存储与外部引用可按渠道自由切换，密文绝不会在界面明文回显"
-							onApply={addTarget}
+							onApply={readOnly ? undefined : addTarget}
 							onCopy={() =>
 								void guard(async () => {
 									await copyText(notifyExample);
@@ -254,13 +254,18 @@ export function NotifyPanel({
 						<button
 							type="button"
 							className="secondary small"
+							disabled={readOnly}
 							onClick={addTarget}
 						>
 							添加渠道
 						</button>
 					</div>
 				</div>
-				<div className="form-stack">
+				<fieldset
+					disabled={readOnly}
+					className="form-stack"
+					style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
+				>
 					{notifyTargets.map((target, idx) => (
 						<div className="subcard" key={target._key}>
 							<div className="inline-row">
@@ -335,7 +340,7 @@ export function NotifyPanel({
 					{notifyTargets.length === 0 && (
 						<p className="dim">暂无通知渠道，点击右上角「添加渠道」配置</p>
 					)}
-				</div>
+				</fieldset>
 				<div className="card-foot">
 					<button
 						type="button"
@@ -355,6 +360,7 @@ export function NotifyPanel({
 					<label className="field">
 						测试消息内容
 						<input
+							disabled={readOnly}
 							value={notifyMsg}
 							onChange={(e) => setNotifyMsg(e.target.value)}
 						/>

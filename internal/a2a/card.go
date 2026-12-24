@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/netguard"
 	"github.com/kochabx/airlock/internal/broker/protocol"
 )
 
@@ -63,7 +64,9 @@ func (g *Gateway) fetchCard(ctx context.Context, name string, agent *agentState)
 		if err != nil {
 			return AgentCard{}, err
 		}
-		defer func() { _ = release(context.WithoutCancel(ctx)) }()
+		if release != nil {
+			defer func() { _ = release(context.WithoutCancel(ctx)) }()
+		}
 		if tok := protocol.LeaseToken(lease); tok != "" {
 			req.Header.Set("Authorization", "Bearer "+tok)
 		}
@@ -72,7 +75,7 @@ func (g *Gateway) fetchCard(ctx context.Context, name string, agent *agentState)
 	if err != nil {
 		return AgentCard{}, err
 	}
-	defer resp.Body.Close()
+	defer netguard.DrainAndClose(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		return AgentCard{}, fmt.Errorf("agent %q card HTTP %d", name, resp.StatusCode)
 	}

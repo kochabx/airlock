@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -117,6 +118,36 @@ func NewTransport(opts TransportOptions) *http.Transport {
 // response back instead of following it, so credentials set on the request
 // never reach another host or a downgraded scheme.
 func NoRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// ClientOptions configures NewClient.
+type ClientOptions struct {
+	Transport       TransportOptions
+	Timeout         time.Duration
+	FollowRedirects bool
+}
+
+// NewClient constructs a hardened outbound *http.Client using NewTransport.
+// Redirects are refused by default unless FollowRedirects is true.
+func NewClient(opts ClientOptions) *http.Client {
+	c := &http.Client{
+		Transport: NewTransport(opts.Transport),
+		Timeout:   opts.Timeout,
+	}
+	if !opts.FollowRedirects {
+		c.CheckRedirect = NoRedirect
+	}
+	return c
+}
+
+// DrainAndClose drains up to 64 KiB from body so HTTP/1.1 keep-alive
+// connections can be reused, then closes body.
+func DrainAndClose(body io.ReadCloser) {
+	if body == nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, 64<<10))
+	_ = body.Close()
+}
 
 // ValidateSecureURL accepts an absolute https URL, or an http URL on a
 // loopback host when allowLoopbackHTTP.

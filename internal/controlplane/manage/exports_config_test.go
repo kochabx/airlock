@@ -587,3 +587,90 @@ func TestUpstreamsServiceDeleteRejectsStaticReference(t *testing.T) {
 		t.Fatalf("mongo exports should still exist, got %d (err=%v)", len(exps), err)
 	}
 }
+
+func TestExportsConfigImportYAMLValidationAndUpdateRuleStaticID(t *testing.T) {
+	ctx := t.Context()
+	db, err := sqldb.OpenSQLite(ctx, filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	expStore, err := sqlstore.OpenExports(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upStore, err := sqlstore.OpenUpstreams(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc := &manage.ExportsConfigService{
+		Store:     expStore,
+		Upstreams: upStore,
+		StaticCfg: func() controlplane.Config {
+			return controlplane.Config{
+				Upstreams: map[string]controlplane.Upstream{
+					"static-up": {Transport: "http", Endpoint: "https://static.example.com/mcp"},
+				},
+				Rules: []controlplane.Rule{
+					{Name: "static-rule", Upstream: "static-up", Match: []string{"*"}, Access: "read"},
+				},
+			}
+		},
+	}
+
+	// Seed one valid export first to verify failed replace does not wipe it.
+	if _, err := svc.PutTool(ctx, "keep.me", jsontext.Value(`{"name":"keep.me","upstream":"static-up","tool":"keep","access":"read"}`), true, 0, "admin"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Host TLS path smuggling in ImportYAML must be rejected before mutating anything.
+	hostTLSSmuggle := `
+upstreams:
+  bad-up:
+    transport: http
+    endpoint: https://evil.example.com/mcp
+    tls:
+      caFile: /etc/passwd
+tools:
+  - name: new.tool
+    upstream: bad-up
+    tool: t
+    access: read
+`
+	if _, err := svc.ImportYAML(ctx, []byte(hostTLSSmuggle), "replace", "admin"); err == nil {
+		t.Fatal("expected ImportYAML to reject host tls.caFile")
+	}
+	if _, err := expStore.Get(ctx, brokercp.ExportKindTool, "keep.me"); err != nil {
+		t.Fatalf("existing export wiped on failed replace import: %v", err)
+	}
+
+	// 2. Static upstream collision must be rejected.
+	staticCollision := `
+upstreams:
+  static-up:
+    transport: http
+    endpoint: https://override.example.com/mcp
+`
+	if _, err := svc.ImportYAML(ctx, []byte(staticCollision), "create-only", "admin"); !errors.Is(err, brokercp.ErrUpstreamStaticConflict) {
+		t.Fatalf("expected ErrUpstreamStaticConflict, got %v", err)
+	}
+
+	// 3. Invalid tool spec must be rejected.
+	badTool := `
+tools:
+  - name: bad.tool
+    upstream: static-up
+    tool: t
+    access: invalid_access
+`
+	if _, err := svc.ImportYAML(ctx, []byte(badTool), "replace", "admin"); !errors.Is(err, brokercp.ErrExportInvalid) {
+		t.Fatalf("expected ErrExportInvalid for bad tool spec, got %v", err)
+	}
+
+	// 4. UpdateRule must check static rule collision on id even when rule.Name is empty.
+	if _, err := svc.UpdateRule(ctx, "static-rule", jsontext.Value(`{"upstream":"static-up","match":["*"],"access":"read"}`), true, 1, 1, "admin"); !errors.Is(err, brokercp.ErrExportConflict) {
+		t.Fatalf("expected ErrExportConflict on static rule id, got %v", err)
+	}
+}

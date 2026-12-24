@@ -98,6 +98,9 @@ export function TokenTable({
 										<button
 											type="button"
 											className="secondary"
+											disabled={
+												revokeMutation.isPending || deleteMutation.isPending
+											}
 											onClick={() => void act(t, "revoke")}
 										>
 											吊销
@@ -106,6 +109,9 @@ export function TokenTable({
 									<button
 										type="button"
 										className="danger-outline"
+										disabled={
+											revokeMutation.isPending || deleteMutation.isPending
+										}
 										onClick={() => void act(t, "delete")}
 									>
 										删除

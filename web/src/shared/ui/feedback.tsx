@@ -241,6 +241,37 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
 		[askIAMSign],
 	);
 
+	const [, setDialogTick] = useState(0);
+	const toastTarget = (() => {
+		if (!toast) return document.body;
+		const activeDialog =
+			document.activeElement?.closest("dialog[open]") ??
+			Array.from(document.querySelectorAll("dialog[open]")).at(-1);
+		return activeDialog ?? document.body;
+	})();
+
+	useEffect(() => {
+		if (!toast || toastTarget === document.body) return;
+		const refresh = () => setDialogTick((n) => n + 1);
+		toastTarget.addEventListener("close", refresh);
+		const observer = new MutationObserver(() => {
+			if (!toastTarget.isConnected || !toastTarget.hasAttribute("open")) {
+				refresh();
+			}
+		});
+		observer.observe(toastTarget, {
+			attributes: true,
+			attributeFilter: ["open"],
+		});
+		if (toastTarget.parentElement) {
+			observer.observe(toastTarget.parentElement, { childList: true });
+		}
+		return () => {
+			toastTarget.removeEventListener("close", refresh);
+			observer.disconnect();
+		};
+	}, [toast, toastTarget]);
+
 	const value = useMemo<Feedback>(
 		() => ({
 			notify,
@@ -283,9 +314,7 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
 						</button>
 						<span className="toast-life" aria-hidden="true" />
 					</div>,
-					document.activeElement?.closest("dialog[open]") ??
-						Array.from(document.querySelectorAll("dialog[open]")).at(-1) ??
-						document.body,
+					toastTarget,
 				)}
 			{confirmState && (
 				<ConfirmDialog

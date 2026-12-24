@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import {
 	actionLabels,
 	profileNames,
@@ -121,14 +121,16 @@ export function EgressPanel({
 	const [ruleKind, setRuleKind] = useState<DLPFinding["action"]>("redact");
 	const [ruleError, setRuleError] = useState("");
 	const text = draftText ?? JSON.stringify(egress, null, 2);
-	let currentConfig = egress;
-	try {
-		const parsed = JSON.parse(text);
-		if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
-			currentConfig = parsed;
-	} catch {
-		// Keep the last saved options available while editing incomplete JSON.
-	}
+	const currentConfig = useMemo<EgressConfig>(() => {
+		try {
+			const parsed = JSON.parse(text);
+			if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+				return parsed as EgressConfig;
+		} catch {
+			// Keep the last saved options available while editing incomplete JSON.
+		}
+		return egress;
+	}, [text, egress]);
 	const defaultProfile = currentConfig.defaultProfile || "standard";
 	const names = profileNames(currentConfig);
 	const findings = preview?.result.report.findings ?? [];

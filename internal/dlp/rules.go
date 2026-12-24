@@ -105,7 +105,7 @@ func (r compiledRule) Inspect(ctx *ScanContext, out []Finding) []Finding {
 		if ctx.Key != "" && confidence == r.Confidence {
 			confidence = enhance(ScanContext{Text: ctx.Key}, 0, 0, r.Confidence, r.Hotwords, r.Coldwords)
 		}
-		out = append(out, Finding{start, end, path, r.ID(), r.InfoType, r.Entity, confidence, r.source})
+		out = append(out, Finding{Start: start, End: end, Path: path, RuleID: r.ID(), InfoType: r.InfoType, Entity: r.Entity, Confidence: confidence, Source: r.source})
 	}
 	return out
 }

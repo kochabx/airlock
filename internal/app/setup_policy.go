@@ -78,9 +78,9 @@ func (gw *Gateway) setupPolicy(ctx context.Context, plugins []plugin.Loaded, cli
 	gw.Policy = policy.NewEngine(nil)
 	gw.Policy.Logger = gw.logger
 	gw.addStop(gw.Policy.Close)
-	for _, guard := range guards {
-		gw.Policy.Vetoes = append(gw.Policy.Vetoes, guard)
-	}
+	vetoes := guardsToVetoes(guards)
+	gw.Policy.SetVetoes(vetoes)
+	gw.rt().vetoes = vetoes
 	gw.Policy.SetSnapshot(func(ctx context.Context) (*policy.Compiled, *policy.Compiled) {
 		rt := gw.callRuntime(ctx)
 		return rt.policy, rt.shadow
@@ -106,7 +106,11 @@ func (gw *Gateway) setupPolicy(ctx context.Context, plugins []plugin.Loaded, cli
 
 func (gw *Gateway) compileRuntimePolicy(ctx context.Context, rt *runtime) error {
 	options := manage.PolicyCompileOptions(*rt.effectiveCfg)
-	for _, veto := range gw.Policy.Vetoes {
+	vetoes := rt.vetoes
+	if vetoes == nil && gw.Policy != nil {
+		vetoes = gw.Policy.Vetoes
+	}
+	for _, veto := range vetoes {
 		if guard, ok := veto.(policy.Guardrail); ok {
 			options = append(options, policy.WithRegisteredGuardrails(guard))
 		}
@@ -138,4 +142,12 @@ func loadPolicyKeys(cfg controlplane.Policy) (publicKey, mldsaKey string, err er
 		*key.value = string(raw)
 	}
 	return publicKey, mldsaKey, nil
+}
+
+func guardsToVetoes(guards []plugin.Guard) []policy.Veto {
+	out := make([]policy.Veto, 0, len(guards))
+	for _, g := range guards {
+		out = append(out, g)
+	}
+	return out
 }

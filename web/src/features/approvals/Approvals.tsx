@@ -76,10 +76,10 @@ export function Approvals({
 	useEffect(() => {
 		const id = sessionStorage.getItem(pendingPlanKey);
 		if (!id || state.status !== "active") return;
-		sessionStorage.removeItem(pendingPlanKey);
 		open(id)
 			.then((plan) => {
 				if (!plan) return;
+				sessionStorage.removeItem(pendingPlanKey);
 				setFilter(
 					(Object.keys(filters) as Filter[]).find(
 						(k) => k && filters[k](plan),

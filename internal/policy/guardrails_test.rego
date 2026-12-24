@@ -156,3 +156,10 @@ test_guardrail_overrides_are_independent if {
 		}
 	}
 }
+
+test_explain_analyze_unbounded_write_denied if {
+	"unbounded_sql_write" in decision.reasons with input as {
+		"tool": {"access": "write"},
+		"facts": {"sql": {"statementType": "DELETE", "hasWhere": false, "readOnly": false}},
+	}
+}

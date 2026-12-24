@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 	"uuid"
@@ -68,35 +69,45 @@ func (s *GovernanceService) openNotifySecret(aadPrefix, id, envName, sealed stri
 	return string(plain), nil
 }
 
-func (s *GovernanceService) buildNotifiersFromStored(items []storedNotifyDTO) ([]approval.Notifier, error) {
-	var notifiers []approval.Notifier
-	for _, item := range items {
-		if item.Type == "telegram" {
-			if item.SecretEnv == "" && item.SecretSealed == "" {
-				return nil, fmt.Errorf("telegram requires bot token")
-			}
-			if strings.TrimSpace(item.ChatID) == "" {
-				return nil, fmt.Errorf("telegram requires chatId")
-			}
-			secret, err := s.openNotifySecret("notify:secret:", item.ID, item.SecretEnv, item.SecretSealed)
-			if err != nil {
-				return nil, err
-			}
-			u, err := s.openNotifySecret("notify:url:", item.ID, item.URLEnv, item.URLSealed)
-			if err != nil {
-				return nil, err
-			}
-			notifiers = append(notifiers, approval.Webhook{
-				Kind:   "telegram",
-				URL:    u,
-				Secret: secret,
-				ChatID: strings.TrimSpace(item.ChatID),
-				Events: item.Events,
-				Client: s.NotifyClient,
-			})
-			continue
+func buildWebhookNotifier(kind, chatID, u, secret string, events []string, client *http.Client) (approval.Notifier, error) {
+	if kind == "telegram" {
+		if secret == "" {
+			return nil, fmt.Errorf("telegram requires bot token")
 		}
-		if item.URLEnv == "" && item.URLSealed == "" {
+		if strings.TrimSpace(chatID) == "" {
+			return nil, fmt.Errorf("telegram requires chatId")
+		}
+		return approval.Webhook{
+			Kind:   "telegram",
+			URL:    u,
+			Secret: secret,
+			ChatID: strings.TrimSpace(chatID),
+			Events: events,
+			Client: client,
+		}, nil
+	}
+	if u == "" {
+		return nil, fmt.Errorf("%s requires webhook URL", kind)
+	}
+	if secret != "" && (kind == "slack" || kind == "wecom") {
+		return nil, fmt.Errorf("%s does not support signing secret", kind)
+	}
+	return approval.Webhook{
+		Kind:   kind,
+		URL:    u,
+		Events: events,
+		Secret: secret,
+		Client: client,
+	}, nil
+}
+
+func (s *GovernanceService) buildNotifiersFromStored(items []storedNotifyDTO) ([]approval.Notifier, error) {
+	notifiers := make([]approval.Notifier, 0, len(items))
+	for _, item := range items {
+		if item.Type == "telegram" && item.SecretEnv == "" && item.SecretSealed == "" {
+			return nil, fmt.Errorf("telegram requires bot token")
+		}
+		if item.Type != "telegram" && item.URLEnv == "" && item.URLSealed == "" {
 			return nil, fmt.Errorf("%s requires webhook URL", item.Type)
 		}
 		u, err := s.openNotifySecret("notify:url:", item.ID, item.URLEnv, item.URLSealed)
@@ -107,74 +118,42 @@ func (s *GovernanceService) buildNotifiersFromStored(items []storedNotifyDTO) ([
 		if err != nil {
 			return nil, err
 		}
-		if secret != "" && (item.Type == "slack" || item.Type == "wecom") {
-			return nil, fmt.Errorf("%s does not support signing secret", item.Type)
+		n, err := buildWebhookNotifier(item.Type, item.ChatID, u, secret, item.Events, s.NotifyClient)
+		if err != nil {
+			return nil, err
 		}
-		notifiers = append(notifiers, approval.Webhook{
-			Kind:   item.Type,
-			URL:    u,
-			Events: item.Events,
-			Secret: secret,
-			Client: s.NotifyClient,
-		})
+		notifiers = append(notifiers, n)
 	}
 	return notifiers, nil
 }
 
 // BuildNotifiers constructs approval.Notifiers from static config entries.
 func (s *GovernanceService) BuildNotifiers(targets []controlplane.Notify) ([]approval.Notifier, error) {
-	var notifiers []approval.Notifier
-	for _, n := range targets {
-		if n.Type == "telegram" {
-			if n.Secret.IsZero() {
-				return nil, fmt.Errorf("telegram requires bot token secretEnv")
-			}
-			if strings.TrimSpace(n.ChatID) == "" {
-				return nil, fmt.Errorf("telegram requires chatId")
-			}
-			secret, err := n.Secret.Reveal()
-			if err != nil {
+	notifiers := make([]approval.Notifier, 0, len(targets))
+	for _, target := range targets {
+		if target.Type == "telegram" && target.Secret.IsZero() {
+			return nil, fmt.Errorf("telegram requires bot token secretEnv")
+		}
+		if target.Type != "telegram" && target.URL.IsZero() {
+			return nil, fmt.Errorf("%s requires urlEnv", target.Type)
+		}
+		var u, secret string
+		var err error
+		if !target.URL.IsZero() {
+			if u, err = target.URL.Reveal(); err != nil {
 				return nil, err
 			}
-			u := ""
-			if !n.URL.IsZero() {
-				if u, err = n.URL.Reveal(); err != nil {
-					return nil, err
-				}
+		}
+		if !target.Secret.IsZero() {
+			if secret, err = target.Secret.Reveal(); err != nil {
+				return nil, err
 			}
-			notifiers = append(notifiers, approval.Webhook{
-				Kind:   "telegram",
-				URL:    u,
-				Secret: secret,
-				ChatID: strings.TrimSpace(n.ChatID),
-				Events: n.Events,
-				Client: s.NotifyClient,
-			})
-			continue
 		}
-		if n.URL.IsZero() {
-			return nil, fmt.Errorf("%s requires urlEnv", n.Type)
-		}
-		u, err := n.URL.Reveal()
+		n, err := buildWebhookNotifier(target.Type, target.ChatID, u, secret, target.Events, s.NotifyClient)
 		if err != nil {
 			return nil, err
 		}
-		secret := ""
-		if !n.Secret.IsZero() {
-			if n.Type == "slack" || n.Type == "wecom" {
-				return nil, fmt.Errorf("%s does not support signing secret", n.Type)
-			}
-			if secret, err = n.Secret.Reveal(); err != nil {
-				return nil, err
-			}
-		}
-		notifiers = append(notifiers, approval.Webhook{
-			Kind:   n.Type,
-			URL:    u,
-			Events: n.Events,
-			Secret: secret,
-			Client: s.NotifyClient,
-		})
+		notifiers = append(notifiers, n)
 	}
 	return notifiers, nil
 }

@@ -34,7 +34,7 @@ func (b *Buckets) Allow(keys ...string) bool {
 	if b.table == nil {
 		b.table, b.swept = map[string]*rate.Limiter{}, now
 	}
-	if len(b.table)+len(keys) > MaxBuckets || now.Sub(b.swept) > time.Hour {
+	if now.Sub(b.swept) > time.Hour || (len(b.table)+len(keys) > MaxBuckets && now.Sub(b.swept) >= time.Second) {
 		for key, l := range b.table {
 			if l.TokensAt(now) >= float64(b.Burst) {
 				delete(b.table, key)

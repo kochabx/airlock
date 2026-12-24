@@ -121,6 +121,7 @@ export function usePendingCounts(
 				}
 			},
 			() => {
+				if (includeStatus) setStatusStreamFailed(false);
 				if (opened) refreshAll();
 				else if (syncAllowed) refresh("sync");
 				opened = true;

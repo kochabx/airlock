@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/kochabx/airlock/internal/safeparse"
 )
 
 const maxDecodeBytes = 1 << 20
@@ -32,14 +34,50 @@ func keyByte(c byte) bool {
 	return l >= 'a' && l <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.'
 }
 
+// scanJSONContainer scans a balanced {...} or [...] starting at start,
+// skipping JSON string literals. Returns (0, false) if unbalanced.
+func scanJSONContainer(text string, start int) (int, bool) {
+	if start >= len(text) || (text[start] != '{' && text[start] != '[') {
+		return 0, false
+	}
+	depth := 0
+	inString := false
+	for i := start; i < len(text); i++ {
+		c := text[i]
+		if inString {
+			if c == '\\' && i+1 < len(text) {
+				i++
+				continue
+			}
+			if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inString = true
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+			if depth == 0 {
+				return i + 1, true
+			}
+		}
+	}
+	return 0, false
+}
+
 // walkPairs visits assignment values at token boundaries, preserving quotes.
-func walkPairs(text string, visit func(string, int, int)) {
+func walkPairs(text string, visit func(string, int, int, bool)) {
 	for i := 0; i < len(text); {
 		if i > 0 && !strings.ContainsRune(" \t\r\n{,;\"'", rune(text[i-1])) {
 			i++
 			continue
 		}
 		start := i
+		keyOpenQuote := i > 0 && text[i-1] == '"'
 		for i < len(text) && keyByte(text[i]) {
 			i++
 		}
@@ -48,7 +86,9 @@ func walkPairs(text string, visit func(string, int, int)) {
 			continue
 		}
 		key := text[start:i]
+		keyQuoted := false
 		if i < len(text) && (text[i] == '"' || text[i] == '\'') {
+			keyQuoted = keyOpenQuote && text[i] == '"'
 			i++
 		}
 		for i < len(text) && (text[i] == ' ' || text[i] == '\t') {
@@ -75,7 +115,7 @@ func walkPairs(text string, visit func(string, int, int)) {
 				}
 				i++
 			}
-			visit(key, begin, i)
+			visit(key, begin, i, false)
 			if i < len(text) && text[i] == quote {
 				i++
 			}
@@ -84,11 +124,25 @@ func walkPairs(text string, visit func(string, int, int)) {
 		if delimiter == ':' && strings.HasPrefix(text[i:], "//") {
 			continue
 		}
+		if text[i] == '{' || text[i] == '[' {
+			end, ok := scanJSONContainer(text, i)
+			if !ok {
+				// Truncated container: do not redact a lone '{' or '[' as a scalar.
+				i++
+				continue
+			}
+			if end == len(text) || strings.ContainsRune(" \t\r\n,}]\"'", rune(text[end])) {
+				visit(key, i, end, keyQuoted && delimiter == ':')
+				// Advance by 1 so non-sensitive containers still have their inner pairs visited.
+				i++
+				continue
+			}
+		}
 		begin := i
 		for i < len(text) && !strings.ContainsRune(" \t\r\n,}\"'", rune(text[i])) {
 			i++
 		}
-		visit(key, begin, i)
+		visit(key, begin, i, keyQuoted && delimiter == ':')
 	}
 }
 
@@ -151,23 +205,27 @@ func (e *Engine) document(text string, opts Options, depth int, ctx ScanContext)
 }
 
 func (e *Engine) yamlStream(text string, opts Options, depth int) (string, Report, bool) {
-	reader := yaml.NewDecoder(strings.NewReader(text))
-	var docs []any
-	for {
-		var v any
-		err := reader.Decode(&v)
-		if errors.Is(err, io.EOF) {
-			break
+	docs, err := safeparse.DecodeYAMLStream([]byte(text), safeparse.YAMLOptions{
+		MaxBytes: maxDecodeBytes,
+		MaxDocs:  safeparse.DefaultMaxYAMLDocs,
+		MaxNodes: safeparse.DefaultMaxYAMLNodes,
+		MaxDepth: safeparse.DefaultMaxYAMLDepth,
+	})
+	if err != nil {
+		if errors.Is(err, safeparse.ErrTooLarge) ||
+			errors.Is(err, safeparse.ErrTooManyDocs) ||
+			errors.Is(err, safeparse.ErrTooManyNodes) ||
+			errors.Is(err, safeparse.ErrTooDeep) {
+			return "[redacted:withheld]", Report{Withheld: true}, true
 		}
-		if err != nil {
-			return "", Report{}, false
-		}
+		return "", Report{}, false
+	}
+	for _, v := range docs {
 		switch v.(type) {
 		case map[string]any, map[any]any, []any:
 		default:
 			return "", Report{}, false
 		}
-		docs = append(docs, v)
 	}
 	if len(docs) == 0 {
 		return "", Report{}, false
@@ -281,6 +339,12 @@ func (e *Engine) walk(value any, path, key string, opts Options, depth int, inhe
 		report.Add(r)
 		return out
 	default:
+		if value == nil {
+			return value
+		}
+		if _, isBool := value.(bool); isBool {
+			return value
+		}
 		out, changed := e.protectNode(v, path, key, opts, report)
 		if changed {
 			return out
@@ -340,7 +404,7 @@ func scalarKey(key any) string {
 }
 
 func (e *Engine) protectNode(value any, path, key string, opts Options, report *Report) (any, bool) {
-	findings := e.inspectKey(nil, path, key, "node", 0, 4, opts)
+	findings := e.inspectKey(nil, path, key, "node", 0, 4, false, opts)
 	for _, f := range findings {
 		action, ok := e.profile(opts).action(f)
 		if !ok {
@@ -404,7 +468,7 @@ func (e *Engine) scanNestedText(text string, ctx ScanContext, opts Options, dept
 	}
 
 	if strings.Contains(text, "{") || strings.Contains(text, "[") {
-		walkPairs(text, func(key string, start, end int) {
+		walkPairs(text, func(key string, start, end int, jsonUnquoted bool) {
 			part := text[start:end]
 			value, ok := nestedJSON(part)
 			if !ok {
@@ -420,7 +484,10 @@ func (e *Engine) scanNestedText(text string, ctx ScanContext, opts Options, dept
 			var report Report
 			e.walk(value, childPath(ctx.Path, key), "", opts, depth-1, nil, &report)
 			for _, f := range report.Findings {
-				findings = append(findings, Finding{start, end, f.Path, f.RuleID, f.InfoType, "", f.Confidence, SourceStructural})
+				if jsonUnquoted && !report.Withheld && f.RuleID != "path.policy" && !strings.HasPrefix(f.RuleID, "k8s.") {
+					continue
+				}
+				findings = append(findings, Finding{Start: start, End: end, Path: f.Path, RuleID: f.RuleID, InfoType: f.InfoType, Confidence: f.Confidence, Source: SourceStructural, quoteJSON: jsonUnquoted})
 			}
 		})
 	}

@@ -1,4 +1,4 @@
-import { lazy, type ReactNode, useMemo, useState } from "react";
+import { lazy, type ReactNode, Suspense, useMemo, useState } from "react";
 import {
 	type ExportRecord,
 	listExportTools,
@@ -280,7 +280,9 @@ export function Registry({
 				</div>
 			)}
 			{isAdmin && subTab === "resources" ? (
-				<ResourcesPromptsTab />
+				<Suspense fallback={<div className="view-loading" />}>
+					<ResourcesPromptsTab />
+				</Suspense>
 			) : (
 				<>
 					<div className="card filters">
@@ -438,14 +440,16 @@ export function Registry({
 			)}
 
 			{isAdmin && selected ? (
-				<ToolExportDrawer
-					tool={selected}
-					existing={exportToolMap.get(selected.name)}
-					downstreamSchema={
-						selected.inputSchema as Record<string, unknown> | undefined
-					}
-					onClose={() => setSelected(null)}
-				/>
+				<Suspense fallback={<div className="view-loading" />}>
+					<ToolExportDrawer
+						tool={selected}
+						existing={exportToolMap.get(selected.name)}
+						downstreamSchema={
+							selected.inputSchema as Record<string, unknown> | undefined
+						}
+						onClose={() => setSelected(null)}
+					/>
+				</Suspense>
 			) : (
 				<RegistryToolModal
 					selected={selected}

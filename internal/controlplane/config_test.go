@@ -689,3 +689,31 @@ func TestValidateDynamicUpstreamDoesNotMutateTLS(t *testing.T) {
 		t.Fatalf("ValidateDynamicUpstream must not persist host cfg.TLS into upstream, got %+v", u.TLS)
 	}
 }
+
+func TestValidateEffectiveChecksApprovalAndUpstreamSecretRef(t *testing.T) {
+	cfg := Config{
+		Upstreams: map[string]Upstream{
+			"api": {
+				Transport: "http",
+				Endpoint:  "https://api.example.com/mcp",
+				SecretRef: "invalid-secret-ref",
+			},
+		},
+	}
+	if err := ValidateEffective(&cfg); err == nil || !strings.Contains(err.Error(), "invalid secretRef") {
+		t.Fatalf("expected invalid secretRef error, got %v", err)
+	}
+
+	cfgApproval := Config{
+		Approval: Approval{
+			Notify: []Notify{
+				{
+					Type: "telegram",
+				},
+			},
+		},
+	}
+	if err := ValidateEffective(&cfgApproval); err == nil {
+		t.Fatal("expected ValidateEffective to run checkApproval when Path is empty")
+	}
+}

@@ -40,7 +40,7 @@ func (kubernetes) InspectNode(path, key string, value any, out []Finding) []Find
 }
 
 func structuralFinding(path, id string) Finding {
-	return Finding{-1, -1, path, id, "CREDENTIAL_SECRET", "", .99, SourceStructural}
+	return Finding{Start: -1, End: -1, Path: path, RuleID: id, InfoType: "CREDENTIAL_SECRET", Confidence: .99, Source: SourceStructural}
 }
 
 func isEnvPath(path string) bool {

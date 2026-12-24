@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSaveRoleMutation } from "@/features/roles/queries.ts";
 import { API, api } from "@/shared/api/client.ts";
 import { list } from "@/shared/lib/format.ts";
@@ -142,6 +142,35 @@ export function RoleEditor({
 		);
 	};
 
+	const toolCandidatesByRow = useMemo(() => {
+		const map = new Map<
+			number,
+			{ candidates: string[]; unexposedCount: number }
+		>();
+		if (readOnly) return map;
+		for (const row of rows) {
+			if (row.kind !== "tool") continue;
+			const ups = list(row.upstreams);
+			const acc = row.access ?? [];
+			const inScope = tools.filter(
+				(t) => !ups.length || ups.some((p) => matchGlob(p, t.upstream)),
+			);
+			const candidates = inScope
+				.filter(
+					(t) =>
+						Boolean(t.access) &&
+						(!acc.length ||
+							(t.access !== "" &&
+								t.access !== "deny" &&
+								acc.includes(t.access))),
+				)
+				.map((t) => t.name);
+			const unexposedCount = inScope.filter((t) => !t.access).length;
+			map.set(row.id, { candidates, unexposedCount });
+		}
+		return map;
+	}, [rows, tools, readOnly]);
+
 	const save = async () => {
 		if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name) || reserved.includes(name)) {
 			fail(
@@ -162,11 +191,11 @@ export function RoleEditor({
 			permissions,
 			version: role?.version,
 		};
-		const result = await withIAMSign((iamSignature) =>
-			askTOTP(
-				role ? "更新角色" : "新建角色",
-				`输入验证码以保存「${name}」。`,
-				(totp) =>
+		const result = await askTOTP(
+			role ? "更新角色" : "新建角色",
+			`输入验证码以保存「${name}」。`,
+			(totp) =>
+				withIAMSign((iamSignature) =>
 					saveMutation.mutateAsync({
 						isUpdate: Boolean(role),
 						name,
@@ -174,8 +203,8 @@ export function RoleEditor({
 						totp,
 						iamSignature,
 					}),
-				"保存",
-			),
+				),
+			"保存",
 		).catch((err) => {
 			fail(err);
 			return null;
@@ -379,26 +408,9 @@ export function RoleEditor({
 								{row.kind === "tool" &&
 									!readOnly &&
 									(() => {
-										const ups = list(row.upstreams);
-										const acc = row.access ?? [];
-										const inScope = tools.filter(
-											(t) =>
-												!ups.length ||
-												ups.some((p) => matchGlob(p, t.upstream)),
-										);
-										const candidates = inScope
-											.filter(
-												(t) =>
-													Boolean(t.access) &&
-													(!acc.length ||
-														(t.access !== "" &&
-															t.access !== "deny" &&
-															acc.includes(t.access))),
-											)
-											.map((t) => t.name);
-										const unexposedCount = inScope.filter(
-											(t) => !t.access,
-										).length;
+										const entry = toolCandidatesByRow.get(row.id);
+										if (!entry) return null;
+										const { candidates, unexposedCount } = entry;
 										if (!candidates.length && unexposedCount === 0) return null;
 										return (
 											<>

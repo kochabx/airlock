@@ -137,7 +137,8 @@ type formBinding struct{}
 func (formBinding) Name() string { return "oauth-form" }
 
 func (formBinding) Bind(r *http.Request, obj any) error {
-	if !strings.HasPrefix(r.Header.Get("Content-Type"), contentTypeForm) {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != contentTypeForm {
 		return errors.New("form body required")
 	}
 	if err := r.ParseForm(); err != nil {

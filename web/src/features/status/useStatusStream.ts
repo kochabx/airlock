@@ -24,12 +24,18 @@ const ms = (t: string) => {
 
 export function useStatusStream(
 	status: GatewayStatus | undefined,
-	options?: { enabled?: boolean; onStreamError?: () => void },
+	options?: {
+		enabled?: boolean;
+		onStreamOpen?: () => void;
+		onStreamError?: () => void;
+	},
 ) {
 	const enabled = options?.enabled ?? true;
 	const queryClient = useQueryClient();
 	const [log, setLog] = useState<LogItem[]>([]);
 	const seen = useRef(new Map<string, number>());
+	const onStreamOpenRef = useRef(options?.onStreamOpen);
+	onStreamOpenRef.current = options?.onStreamOpen;
 	const onStreamErrorRef = useRef(options?.onStreamError);
 	onStreamErrorRef.current = options?.onStreamError;
 
@@ -101,7 +107,7 @@ export function useStatusStream(
 					}
 				});
 			},
-			() => {},
+			() => onStreamOpenRef.current?.(),
 			() => onStreamErrorRef.current?.(),
 		);
 	}, [queryClient, enabled]);

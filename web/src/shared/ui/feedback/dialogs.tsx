@@ -1,5 +1,5 @@
-import { useMutation } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { QueryClientContext, useMutation } from "@tanstack/react-query";
+import { useContext, useEffect, useRef, useState } from "react";
 import { ApiError, type IAMSignChallenge } from "@/shared/api/client.ts";
 import { queryClient } from "@/shared/query/client.ts";
 import { OTPInput, useShake } from "@/shared/ui/ui.tsx";
@@ -75,9 +75,10 @@ export function ConfirmDialog({
 }
 
 function useTotpMutation(submit: TOTPState["submit"]) {
+	const ctxClient = useContext(QueryClientContext);
 	return useMutation(
 		{ mutationFn: (code: string) => submit(code) },
-		queryClient,
+		ctxClient ?? queryClient,
 	);
 }
 

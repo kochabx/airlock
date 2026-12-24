@@ -60,12 +60,15 @@ export function PoliciesPanel({
 						]}
 						code={policyExample}
 						tip="支持影子模式观测差异，确认无误再切到强制模式"
-						onApply={() =>
-							setPolDraft({
-								...polDraft,
-								name: polDraft.name || "require_ticket",
-								rego: policyExample,
-							})
+						onApply={
+							readOnly
+								? undefined
+								: () =>
+										setPolDraft({
+											...polDraft,
+											name: polDraft.name || "require_ticket",
+											rego: policyExample,
+										})
 						}
 						onCopy={() =>
 							void guard(async () => {
@@ -75,7 +78,11 @@ export function PoliciesPanel({
 						}
 					/>
 				</div>
-				<div className="form-stack">
+				<fieldset
+					disabled={readOnly}
+					className="form-stack"
+					style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
+				>
 					<div className="form-grid">
 						<label className="field">
 							策略名称
@@ -99,6 +106,7 @@ export function PoliciesPanel({
 							执行模式
 							<Select
 								label="执行模式"
+								disabled={readOnly}
 								value={polDraft.mode}
 								options={[
 									{ value: "shadow", label: "影子模式" },
@@ -148,7 +156,7 @@ export function PoliciesPanel({
 							/>
 						</div>
 					</div>
-				</div>
+				</fieldset>
 				<div className="card-foot">
 					<button
 						type="button"

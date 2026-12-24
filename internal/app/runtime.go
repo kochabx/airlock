@@ -21,6 +21,7 @@ import (
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/egress"
 	"github.com/kochabx/airlock/internal/exports"
 	"github.com/kochabx/airlock/internal/plugin"
 	"github.com/kochabx/airlock/internal/policy"
@@ -50,6 +51,11 @@ type runtime struct {
 	assetDigest     string
 	policyModules   runtimePolicyModules
 	policy, shadow  *policy.Compiled
+	plugins         []plugin.Loaded
+	hooks           []*plugin.Hook
+	postCall        []egress.PostCallHook
+	vetoes          []policy.Veto
+	hooksStarted    bool
 	runnerWorkloads []brokercp.RunnerWorkload
 	runnerRevision  int64
 	bundle          *policy.BundleCandidate
@@ -589,6 +595,11 @@ func (gw *Gateway) restoreRunner(rt *runtime) {
 func (gw *Gateway) discard(rt *runtime) {
 	defer gw.restoreRunner(rt)
 	rt.protocols.closeUnshared(gw.protocols.Load())
+	if rt.hooksStarted {
+		for _, hook := range rt.hooks {
+			hook.Close()
+		}
+	}
 	for _, name := range rt.started {
 		_ = rt.stopUpstream(name)
 	}

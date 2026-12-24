@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -32,14 +33,18 @@ func (m *PlanStore) Create(ctx context.Context, plan plans.Plan) (plans.Plan, er
 		return plans.Plan{}, errors.New("plan capacity reached")
 	}
 	plan.ID, plan.State, plan.Created = uuid.NewV7().String(), plans.Planned, now
-	m.plans[plan.ID] = plan
-	return plan, nil
+	m.plans[plan.ID] = clonePlan(plan)
+	return clonePlan(plan), nil
 }
 
 func (m *PlanStore) Get(ctx context.Context, id string) (plans.Plan, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.active(id)
+	p, err := m.active(id)
+	if err != nil {
+		return plans.Plan{}, err
+	}
+	return clonePlan(p), nil
 }
 
 // Inspect returns any stored plan for read-only review, including rejected and
@@ -54,7 +59,7 @@ func (m *PlanStore) Inspect(ctx context.Context, id string) (plans.Plan, error) 
 	if plan.ExpiredAt(m.Clock.Now()) {
 		plan.State = plans.Expired
 	}
-	return plan, nil
+	return clonePlan(plan), nil
 }
 
 // active returns a live plan. Expiry applies only before execution starts.
@@ -79,7 +84,7 @@ func (m *PlanStore) Expire(ctx context.Context, now time.Time) ([]plans.Plan, er
 		if plan.Expirable(now) {
 			plan.State = plans.Expired
 			m.plans[id] = plan
-			out = append(out, plan)
+			out = append(out, clonePlan(plan))
 		}
 	}
 	slices.SortFunc(out, func(a, b plans.Plan) int { return a.Created.Compare(b.Created) })
@@ -93,11 +98,12 @@ func (m *PlanStore) update(id string, apply func(*plans.Plan) error) (plans.Plan
 	if err != nil {
 		return plans.Plan{}, err
 	}
+	plan = clonePlan(plan)
 	if err := apply(&plan); err != nil {
 		return plans.Plan{}, err
 	}
 	m.plans[id] = plan
-	return plan, nil
+	return clonePlan(plan), nil
 }
 
 func (m *PlanStore) Approve(ctx context.Context, id string, reviewer plans.Reviewer) (plans.Plan, error) {
@@ -179,7 +185,7 @@ func (m *PlanStore) List(ctx context.Context, filter plans.Filter) ([]plans.Plan
 			p.State = plans.Expired // the sweep records the transition later
 		}
 		if filter.Match(p) {
-			out = append(out, p)
+			out = append(out, clonePlan(p))
 		}
 	}
 	slices.SortFunc(out, func(a, b plans.Plan) int { return a.Created.Compare(b.Created) })
@@ -187,6 +193,25 @@ func (m *PlanStore) List(ctx context.Context, filter plans.Filter) ([]plans.Plan
 		out = out[len(out)-filter.Cap():]
 	}
 	return out, nil
+}
+
+func clonePlan(p plans.Plan) plans.Plan {
+	p.Args = maps.Clone(p.Args)
+	p.ApproverRoles = slices.Clone(p.ApproverRoles)
+	p.Approvals = slices.Clone(p.Approvals)
+	if p.ReviewScopes != nil {
+		scopes := make(map[string][]string, len(p.ReviewScopes))
+		for k, v := range p.ReviewScopes {
+			scopes[k] = slices.Clone(v)
+		}
+		p.ReviewScopes = scopes
+	}
+	if p.Requester != nil {
+		req := *p.Requester
+		req.Roles = slices.Clone(req.Roles)
+		p.Requester = &req
+	}
+	return p
 }
 
 type grantMemory struct {

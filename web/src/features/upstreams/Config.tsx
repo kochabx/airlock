@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useRef, useState } from "react";
 import {
 	useDeleteUpstreamMutation,
 	useRollbackUpstreamMutation,
@@ -126,9 +126,13 @@ export function Config() {
 			await load();
 		});
 
+	const historyReqSeq = useRef(0);
 	const openHistory = (name: string) =>
 		void guard(async () => {
-			setHistory(await listUpstreamHistory(name));
+			const seq = ++historyReqSeq.current;
+			const list = await listUpstreamHistory(name);
+			if (seq !== historyReqSeq.current) return;
+			setHistory(list);
 			setHistoryTarget(name);
 		});
 

@@ -124,7 +124,7 @@ func validateCompositeRefs(value any, allowed map[string]bool) error {
 				return nil
 			}
 			parts := strings.Split(ref, "/")
-			if len(parts) < 3 || parts[1] != "steps" || !allowed[parts[2]] {
+			if !strings.HasPrefix(ref, "/steps/") || len(parts) < 3 || !allowed[parts[2]] {
 				return fmt.Errorf("invalid or undeclared dependency reference %q", ref)
 			}
 			return nil

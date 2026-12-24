@@ -263,22 +263,27 @@ func (k *k8sDriver) syncPodLogTailer(upstream string) {
 		ring:    NewStderrRing(),
 	}
 	k.logStreams[upstream] = stream
-	k.mu.Unlock()
-
 	k.bgWG.Go(func() {
 		k.runPodLogTailer(tailCtx, newest.Name, stream)
 	})
+	k.mu.Unlock()
 }
 
 func (k *k8sDriver) runPodLogTailer(ctx context.Context, podName string, s *podLogStream) {
 	backoff := time.Second
+	var lastSeen time.Time
 	for ctx.Err() == nil {
-		rc, err := k.clientset.CoreV1().Pods(k.namespace).GetLogs(podName, &corev1.PodLogOptions{
+		opts := &corev1.PodLogOptions{
 			Container:  "mcp",
 			Follow:     true,
-			TailLines:  ptr.To[int64](100),
 			Timestamps: true,
-		}).Stream(ctx)
+		}
+		if lastSeen.IsZero() {
+			opts.TailLines = ptr.To[int64](100)
+		} else {
+			opts.SinceTime = &metav1.Time{Time: lastSeen.Add(time.Nanosecond)}
+		}
+		rc, err := k.clientset.CoreV1().Pods(k.namespace).GetLogs(podName, opts).Stream(ctx)
 		if err == nil {
 			s.connected.Store(true)
 			scanner := bufio.NewScanner(rc)
@@ -292,6 +297,10 @@ func (k *k8sDriver) runPodLogTailer(ctx context.Context, podName string, s *podL
 				if parseErr != nil || at.UnixNano() <= 0 {
 					continue
 				}
+				if !lastSeen.IsZero() && !at.After(lastSeen) {
+					continue
+				}
+				lastSeen = at
 				s.ring.Push(at, message)
 			}
 			if scanner.Err() == nil {
@@ -350,9 +359,7 @@ func parseK8sPodLogs(raw []byte, sinceSeq uint64) controlplane.RunnerLogs {
 		if err != nil || at.UnixNano() <= 0 {
 			continue
 		}
-		// Use epoch microseconds to leave room for equal timestamps while
-		// keeping cursor values representable by the console's JSON numbers.
-		seq = max(seq+1, uint64(at.UnixMicro()))
+		seq++
 		if seq > sinceSeq {
 			out.Lines = append(out.Lines, controlplane.RunnerLogLine{Seq: seq, Time: at, Line: message})
 		}

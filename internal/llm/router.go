@@ -63,7 +63,7 @@ func NewRouter(cfg Config) (*Router, error) {
 			timeout: timeout,
 			// No whole-request timeout: a stream may run long. Headers are
 			// bounded by the transport, non-stream bodies by attempt.
-			client: &http.Client{Transport: netguard.NewTransport(opts), CheckRedirect: netguard.NoRedirect},
+			client: netguard.NewClient(netguard.ClientOptions{Transport: opts}),
 			breaker: broker.NewBreaker(broker.BreakerSettings{
 				FailureThreshold: maxFail,
 				OpenSeconds:      cooldown,

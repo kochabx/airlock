@@ -239,13 +239,6 @@ func (k *k8sDriver) Reconcile(ctx context.Context, workloads []controlplane.Runn
 		return err
 	}
 
-	if k.leaderElection {
-		isLeader, err := k.ensureLeader(ctx)
-		if err != nil || !isLeader {
-			return err
-		}
-	}
-
 	desired := make(map[string]controlplane.RunnerWorkload, len(workloads))
 	for _, w := range workloads {
 		desired[w.Name] = w
@@ -268,6 +261,13 @@ func (k *k8sDriver) Reconcile(ctx context.Context, workloads []controlplane.Runn
 		k.desiredPath[w.Name] = w.Path
 	}
 	k.mu.Unlock()
+
+	if k.leaderElection {
+		isLeader, err := k.ensureLeader(ctx)
+		if err != nil || !isLeader {
+			return err
+		}
+	}
 
 	for _, w := range workloads {
 		if err := k.reconcileOne(ctx, w); err != nil {

@@ -66,8 +66,17 @@ func violation(pkg, path string) string {
 	}
 	external := !internal && strings.Contains(strings.Split(path, "/")[0], ".")
 	switch {
+	case pkg == "internal/safeparse":
+		if internal || (external && path != "go.yaml.in/yaml/v3") {
+			return "safeparse is a leaf and may only import stdlib and go.yaml.in/yaml/v3"
+		}
 	case pkg == "internal/dlp" && internal:
+		if target == "safeparse" {
+			return ""
+		}
 		return "dlp is a leaf and cannot depend on gateway packages"
+	case target == "safeparse" && !under(pkg, "internal/broker") && pkg != "internal/storage/sqldb":
+		return ""
 	case target == "dlp" && (pkg == "internal/controlplane" || pkg == "internal/broker/controlplane" || pkg == "internal/egress"):
 		return ""
 	case under(path, "github.com/redis/go-redis/v9") && !under(pkg, "internal/storage"):
@@ -151,6 +160,10 @@ func TestDependencyRuleCases(t *testing.T) {
 		{"internal/a2a", "github.com/kochabx/airlock/internal/ingress", true},
 		{"internal/a2a", "github.com/kochabx/airlock/internal/storage/redisstore", true},
 		{"internal/a2a", "github.com/redis/go-redis/v9", true},
+		{"internal/safeparse", "go.yaml.in/yaml/v3", false},
+		{"internal/safeparse", "github.com/kochabx/airlock/internal/broker", true},
+		{"internal/dlp", "github.com/kochabx/airlock/internal/safeparse", false},
+		{"internal/broker", "github.com/kochabx/airlock/internal/safeparse", true},
 		{"internal/llm", "github.com/kochabx/airlock/internal/broker", false},
 		{"internal/llm", "github.com/kochabx/airlock/internal/broker/protocol", false},
 		{"internal/llm", "github.com/kochabx/airlock/internal/connector", true},

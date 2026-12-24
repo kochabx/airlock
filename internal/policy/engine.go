@@ -33,9 +33,10 @@ type policyState struct {
 // Engine evaluates the active policy and, optionally, a shadow candidate.
 // Both are swapped atomically without locking the request path.
 type Engine struct {
-	stateMu sync.Mutex
-	state   atomic.Pointer[policyState]
-	Vetoes  []Veto
+	stateMu  sync.Mutex
+	state    atomic.Pointer[policyState]
+	vetoesMu sync.RWMutex
+	Vetoes   []Veto
 	Logger  *slog.Logger
 	// OnShadowDiff is called (from a shadow worker) when the shadow
 	// decision differs from the active one.
@@ -286,6 +287,20 @@ func orEmptyScopeMap(m map[string][]string) map[string][]string {
 	return out
 }
 
+// SetVetoes replaces the active veto guards in a race-free manner.
+func (e *Engine) SetVetoes(vetoes []Veto) {
+	e.vetoesMu.Lock()
+	e.Vetoes = slices.Clone(vetoes)
+	e.vetoesMu.Unlock()
+}
+
+func (e *Engine) currentVetoes() []Veto {
+	e.vetoesMu.RLock()
+	out := slices.Clone(e.Vetoes)
+	e.vetoesMu.RUnlock()
+	return out
+}
+
 func (e *Engine) Evaluate(ctx context.Context, call *broker.Call) (broker.Decision, error) {
 	if call.Timestamp.IsZero() {
 		call.Timestamp = time.Now()
@@ -294,7 +309,7 @@ func (e *Engine) Evaluate(ctx context.Context, call *broker.Call) (broker.Decisi
 	active, shadow := e.snapshot(ctx)
 	decision, err := evaluate(ctx, active, input)
 	if err == nil && decision.Kind != broker.DecisionDeny {
-		for _, veto := range e.Vetoes {
+		for _, veto := range e.currentVetoes() {
 			if !active.vetoEnabled(veto) {
 				continue
 			}
@@ -322,6 +337,12 @@ type layerDecision struct {
 }
 
 func evaluate(ctx context.Context, compiled *Compiled, input map[string]any) (broker.Decision, error) {
+	if compiled == nil {
+		return broker.Decision{
+			Kind:    broker.DecisionDeny,
+			Reasons: []string{broker.ReasonPolicyError},
+		}, errors.New("no active policy")
+	}
 	denied := broker.Decision{
 		Kind:          broker.DecisionDeny,
 		PolicyVersion: compiled.Version(),

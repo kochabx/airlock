@@ -489,3 +489,17 @@ func TestTokenQuotaReservesBudgetAcrossConcurrentRequests(t *testing.T) {
 		t.Fatalf("unused reservation was not released: %v", err)
 	}
 }
+
+func TestForwardSSEStreamMultilineData(t *testing.T) {
+	sse := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}],\n" +
+		"data: \"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\n" +
+		"data: [DONE]\n\n"
+	rec := httptest.NewRecorder()
+	sum := forwardSSEStream(t.Context(), rec, strings.NewReader(sse), nil, protocol.TextScrubOptions{}, nil)
+	if sum.readErr != nil {
+		t.Fatalf("unexpected readErr: %v", sum.readErr)
+	}
+	if sum.usage.TotalTokens != 5 {
+		t.Fatalf("expected usage.TotalTokens=5 from multiline SSE frame, got %d", sum.usage.TotalTokens)
+	}
+}

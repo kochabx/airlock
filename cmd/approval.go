@@ -91,8 +91,8 @@ func approvalCommand() *cobra.Command {
 			return err
 		},
 	}
-	var reason, totp string
 	review := func(use, short, suffix string, needsReason, takesTOTP bool) *cobra.Command {
+		var reason, totp string
 		c := &cobra.Command{
 			Use: use + " <plan-id>", Short: short, Args: cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {

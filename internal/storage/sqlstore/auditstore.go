@@ -3,13 +3,13 @@ package sqlstore
 import (
 	"context"
 	"encoding/json/v2"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
-
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
@@ -44,12 +44,19 @@ func (s *AuditStore) Write(ctx context.Context, event broker.AuditEvent) error {
 	if err != nil {
 		return err
 	}
+	dlpCount := 0
+	for _, n := range event.DLPFindings {
+		if n > 0 {
+			dlpCount += n
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, auditQueryTimeout)
 	defer cancel()
 	_, err = s.db.ExecContext(ctx, s.db.Rebind(
-		`INSERT INTO airlock_audit (time_ns, trace_id, tool, principal, result, plan_id, document)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`),
-		event.Time.UnixNano(), event.TraceID, event.Tool, event.Principal, event.Result, event.PlanID, string(document),
+		`INSERT INTO airlock_audit (time_ns, trace_id, tool, principal, result, plan_id, dlp_findings, estimated_tokens, downstream_ms, document)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`),
+		event.Time.UnixNano(), event.TraceID, event.Tool, event.Principal, event.Result, event.PlanID,
+		dlpCount, event.EstimatedTokens, event.DownstreamMS, string(document),
 	)
 	return err
 }
@@ -185,36 +192,118 @@ func (s *AuditStore) SearchPage(ctx context.Context, q broker.AuditQuery) (broke
 	}, nil
 }
 
-// Summarize aggregates audit events in [since, until) into fixed time buckets.
+// Summarize aggregates audit events in [since, until) into fixed time buckets
+// directly in SQL using indexed summary columns.
 func (s *AuditStore) Summarize(ctx context.Context, since, until time.Time, buckets int) (broker.AuditSummary, error) {
-	acc := broker.NewAuditSummaryAccumulator(since, until, buckets)
+	if buckets < 1 {
+		buckets = 1
+	}
+	out := broker.AuditSummary{
+		Since:   since,
+		Until:   until,
+		Buckets: make([]broker.AuditSummaryBucket, buckets),
+	}
+	sinceNs := since.UnixNano()
+	untilNs := until.UnixNano()
+	spanNs := untilNs - sinceNs
+	if spanNs <= 0 {
+		return out, nil
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, auditQueryTimeout)
 	defer cancel()
-	rows, err := s.db.QueryContext(
-		ctx,
-		s.db.Rebind(`SELECT document FROM airlock_audit WHERE time_ns >= $1 AND time_ns < $2`),
-		since.UnixNano(),
-		until.UnixNano(),
-	)
+
+	var query string
+	var args []any
+	if buckets == 1 {
+		query = s.db.Rebind(`
+			SELECT 0 AS bucket,
+				COUNT(*),
+				COALESCE(SUM(dlp_findings), 0),
+				COALESCE(SUM(CASE WHEN estimated_tokens > 0 THEN estimated_tokens ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN downstream_ms > 0 THEN downstream_ms ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN downstream_ms > 0 THEN 1 ELSE 0 END), 0)
+			FROM airlock_audit
+			WHERE time_ns >= $1 AND time_ns < $2`)
+		args = []any{sinceNs, untilNs}
+	} else {
+		query = s.db.Rebind(`
+			SELECT CAST((CAST(time_ns - $1 AS DOUBLE PRECISION) / CAST($3 AS DOUBLE PRECISION)) * $4 AS BIGINT) AS bucket,
+				COUNT(*),
+				COALESCE(SUM(dlp_findings), 0),
+				COALESCE(SUM(CASE WHEN estimated_tokens > 0 THEN estimated_tokens ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN downstream_ms > 0 THEN downstream_ms ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN downstream_ms > 0 THEN 1 ELSE 0 END), 0)
+			FROM airlock_audit
+			WHERE time_ns >= $1 AND time_ns < $2
+			GROUP BY bucket`)
+		args = []any{sinceNs, untilNs, spanNs, buckets}
+	}
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return broker.AuditSummary{}, err
 	}
 	defer rows.Close()
+
+	type agg struct {
+		requests        int
+		dlpFindings     int
+		estimatedTokens int64
+		latencySum      int64
+		latencyCount    int
+	}
+	bucketAggs := make([]agg, buckets)
+	var total agg
+
 	for rows.Next() {
-		var document string
-		if err := rows.Scan(&document); err != nil {
+		var idx, reqs, dlp, latCount int
+		var tokens, latSum int64
+		if err := rows.Scan(&idx, &reqs, &dlp, &tokens, &latSum, &latCount); err != nil {
 			return broker.AuditSummary{}, err
 		}
-		var event broker.AuditEvent
-		if err := json.Unmarshal([]byte(document), &event); err != nil {
-			return broker.AuditSummary{}, err
+		if idx < 0 {
+			idx = 0
+		} else if idx >= buckets {
+			idx = buckets - 1
 		}
-		acc.Add(event)
+		b := &bucketAggs[idx]
+		b.requests += reqs
+		b.dlpFindings += dlp
+		b.estimatedTokens += tokens
+		b.latencySum += latSum
+		b.latencyCount += latCount
+
+		total.requests += reqs
+		total.dlpFindings += dlp
+		total.estimatedTokens += tokens
+		total.latencySum += latSum
+		total.latencyCount += latCount
 	}
 	if err := rows.Err(); err != nil {
 		return broker.AuditSummary{}, err
 	}
-	return acc.Build(), nil
+
+	avgPtr := func(sum int64, count int) *int {
+		if count <= 0 {
+			return nil
+		}
+		v := int(math.Round(float64(sum) / float64(count)))
+		return &v
+	}
+	out.Requests = total.requests
+	out.DLPFindings = total.dlpFindings
+	out.EstimatedTokens = total.estimatedTokens
+	out.AvgLatencyMs = avgPtr(total.latencySum, total.latencyCount)
+	for i, b := range bucketAggs {
+		out.Buckets[i] = broker.AuditSummaryBucket{
+			Requests:        b.requests,
+			DLPFindings:     b.dlpFindings,
+			EstimatedTokens: b.estimatedTokens,
+			AvgLatencyMs:    avgPtr(b.latencySum, b.latencyCount),
+		}
+	}
+	return out, nil
 }
 
 // Prune deletes events older than before, pruneBatch rows at a time, and
@@ -224,27 +313,7 @@ func (s *AuditStore) Prune(ctx context.Context, before time.Time) (int64, error)
 	if s.db.Postgres() {
 		key = "id"
 	}
-	query := s.db.Rebind(`DELETE FROM airlock_audit WHERE ` + key + ` IN (SELECT ` + key +
-		` FROM airlock_audit WHERE time_ns < $1 LIMIT ` + strconv.Itoa(pruneBatch) + `)`)
-	var total int64
-	for {
-		n, err := s.pruneOnce(ctx, query, before)
-		total += n
-		if err != nil || n < pruneBatch {
-			return total, err
-		}
-		if err := ctx.Err(); err != nil {
-			return total, err
-		}
-	}
-}
-
-func (s *AuditStore) pruneOnce(ctx context.Context, query string, before time.Time) (int64, error) {
-	ctx, cancel := context.WithTimeout(ctx, sweepTimeout)
-	defer cancel()
-	result, err := s.db.ExecContext(ctx, query, before.UnixNano())
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
+	query := `DELETE FROM airlock_audit WHERE ` + key + ` IN (SELECT ` + key +
+		` FROM airlock_audit WHERE time_ns < $1 LIMIT ` + strconv.Itoa(pruneBatch) + `)`
+	return s.db.DeleteBatched(ctx, pruneBatch, sweepTimeout, query, before.UnixNano())
 }

@@ -229,7 +229,6 @@ func (g *Gateway) forwardJSONResponse(
 			DLPFindings:  protocol.DLPFindings(r.Context()),
 		},
 	)
-	g.countTask(r.Context(), target, outcome)
 	if errors.Is(err, protocol.ErrForensicsUnavailable) {
 		g.recordAudit(r.Context(), a2aAuditEntry{
 			principal: principal, target: target, traceID: traceID,
@@ -238,6 +237,7 @@ func (g *Gateway) forwardJSONResponse(
 		writeRPCError(w, http.StatusServiceUnavailable, reqID, -32000, "forensic record unavailable", nil)
 		return
 	}
+	g.countTask(r.Context(), target, outcome)
 	if err != nil {
 		g.logger().Error("a2a audit write failed", "trace_id", traceID, "err", err)
 		writeRPCError(w, http.StatusServiceUnavailable, reqID, -32000, "audit unavailable", nil)

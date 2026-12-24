@@ -113,6 +113,7 @@ export function Status({
 	const [selected, setSelected] = useState<string | null>(null);
 	const log = useStatusStream(status, {
 		enabled: !streamManaged,
+		onStreamOpen: () => setLocalStreamFailed(false),
 		onStreamError: () => setLocalStreamFailed(true),
 	});
 

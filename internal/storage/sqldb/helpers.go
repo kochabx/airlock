@@ -81,3 +81,32 @@ func NormalizePage(limit, offset, defaultLimit, maxLimit int) (int, int) {
 
 // RowScanner is implemented by single rows and streaming rows.
 type RowScanner interface{ Scan(...any) error }
+
+// DeleteBatched repeatedly executes a bounded DELETE statement (with LIMIT)
+// until fewer than batchSize rows are affected, or ctx is canceled.
+func (d *DB) DeleteBatched(ctx context.Context, batchSize int64, batchTimeout time.Duration, query string, args ...any) (int64, error) {
+	rebound := d.Rebind(query)
+	var total int64
+	for {
+		execCtx := ctx
+		var cancel context.CancelFunc
+		if batchTimeout > 0 {
+			execCtx, cancel = context.WithTimeout(ctx, batchTimeout)
+		}
+		res, err := d.ExecContext(execCtx, rebound, args...)
+		if cancel != nil {
+			cancel()
+		}
+		if err != nil {
+			return total, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, err
+		}
+		total += n
+		if n < batchSize || ctx.Err() != nil {
+			return total, ctx.Err()
+		}
+	}
+}

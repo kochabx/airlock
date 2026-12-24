@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
 	actionLabels,
 	profileNames,
@@ -11,6 +11,7 @@ import {
 	type EgressConfig,
 	getEgressRules,
 } from "@/features/governance/governance.ts";
+import { queryKeys } from "@/shared/query/client.ts";
 import { Select } from "@/shared/ui/Select.tsx";
 import { Badge, Modal } from "@/shared/ui/ui.tsx";
 
@@ -73,13 +74,16 @@ export function EgressRules({
 	busy: boolean;
 }) {
 	const { data, isPending, isError, isFetching, refetch } = useQuery({
-		queryKey: ["governance", "egress", "rules"],
+		queryKey: [...queryKeys.governance, "egress", "rules"],
 		queryFn: ({ signal }) => getEgressRules(signal),
 	});
 	const rules = data?.rules ?? [];
 	const [selectedID, setSelectedID] = useState<string | null>(null);
 	const selectedRule = rules.find((rule) => rule.id === selectedID);
-	const draft = readDraft(draftText, config);
+	const draft = useMemo(
+		() => readDraft(draftText, config),
+		[draftText, config],
+	);
 	const draftConfig = draft ?? config;
 	const defaultProfile = draftConfig.defaultProfile || "standard";
 	const [editingProfile, setEditingProfile] = useState("");

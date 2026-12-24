@@ -111,11 +111,35 @@ func (r Sessions) LoadArtifact(ctx context.Context, id, owner string) ([]byte, e
 }
 
 func (r Sessions) LoadArtifactRange(ctx context.Context, id, owner string, start, end int) ([]byte, error) {
-	raw, err := r.Client.GetRange(ctx, r.artifactKey(owner, id), int64(start), int64(end-1)).Bytes()
-	if err == nil && len(raw) == 0 {
-		return nil, broker.ErrArtifactGone
+	key := r.artifactKey(owner, id)
+	if start < 0 {
+		start = 0
 	}
-	return raw, err
+	if end <= start {
+		n, err := r.Client.Exists(ctx, key).Result()
+		if err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			return nil, broker.ErrArtifactGone
+		}
+		return []byte{}, nil
+	}
+	raw, err := r.Client.GetRange(ctx, key, int64(start), int64(end-1)).Bytes()
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		n, exErr := r.Client.Exists(ctx, key).Result()
+		if exErr != nil {
+			return nil, exErr
+		}
+		if n == 0 {
+			return nil, broker.ErrArtifactGone
+		}
+		return []byte{}, nil
+	}
+	return raw, nil
 }
 
 const mcpSessionTTL = 30 * time.Minute

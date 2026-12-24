@@ -46,7 +46,11 @@ func auditCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			defer clear(key)
+			opener, err := audit.NewForensicsOpener(string(key))
+			clear(key)
+			if err != nil {
+				return err
+			}
 			f, err := os.Open(args[0])
 			if err != nil {
 				return err
@@ -60,7 +64,13 @@ func auditCommand() *cobra.Command {
 				if len(line) == 0 {
 					continue
 				}
-				trace, plain, err := audit.OpenForensic(string(key), line)
+				if len(args) == 2 {
+					traceID, peekErr := audit.PeekForensicTraceID(line)
+					if peekErr == nil && traceID != args[1] {
+						continue
+					}
+				}
+				trace, plain, err := opener.Open(line)
 				if err != nil {
 					return fmt.Errorf("line %d (record for %s): %w", n, trace, err)
 				}
@@ -72,6 +82,7 @@ func auditCommand() *cobra.Command {
 		},
 	}
 	decrypt.Flags().StringVar(&privateKeyFile, "private-key", "", "Base64 forensics private key file")
+	_ = decrypt.MarkFlagRequired("private-key")
 	var outDir string
 	keygen := &cobra.Command{
 		Use: "keygen", Short: "Create a forensics key pair (ML-KEM-768 + X25519)", Args: cobra.NoArgs,

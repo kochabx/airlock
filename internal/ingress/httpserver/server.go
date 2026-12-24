@@ -131,26 +131,41 @@ func (s *Server) engine() *gin.Engine {
 	return engine
 }
 
+// PlaneCheck pairs an authenticator with the plane whose roles are required.
+type PlaneCheck struct {
+	Auth  broker.AuthN
+	Plane string
+}
+
 func (s *Server) authenticate(a broker.AuthN, plane string) gin.HandlerFunc {
-	requiredRoles := PlaneRoles(plane)
+	return s.requirePlanes(PlaneCheck{Auth: a, Plane: plane})
+}
+
+func (s *Server) requirePlanes(checks ...PlaneCheck) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		principal, err := s.resolvePrincipal(c.Request.Context(), c.Request, a, plane, requiredRoles)
-		if errors.Is(err, errForbidden) {
-			Problem(c, http.StatusForbidden, CodeForbidden, "forbidden")
-			return
-		}
-		if err != nil {
-			if plane == PlaneAgent {
-				challenge := "Bearer"
-				if s.Data.Resource != nil {
-					challenge += ` resource_metadata="` + s.Data.Resource.MetadataURL() + `"`
-				}
-				c.Header("WWW-Authenticate", challenge)
+		var principal broker.Principal
+		for _, check := range checks {
+			p, err := s.resolvePrincipal(c.Request.Context(), c.Request, check.Auth, check.Plane, PlaneRoles(check.Plane))
+			if errors.Is(err, errForbidden) {
+				Problem(c, http.StatusForbidden, CodeForbidden, "forbidden")
+				return
 			}
-			Problem(c, http.StatusUnauthorized, CodeUnauthorized, "unauthorized")
-			return
+			if err != nil {
+				if check.Plane == PlaneAgent {
+					challenge := "Bearer"
+					if s.Data.Resource != nil {
+						challenge += ` resource_metadata="` + s.Data.Resource.MetadataURL() + `"`
+					}
+					c.Header("WWW-Authenticate", challenge)
+				}
+				Problem(c, http.StatusUnauthorized, CodeUnauthorized, "unauthorized")
+				return
+			}
+			principal = p
 		}
-		c.Set(principalCtxKeyName, principal)
+		if len(checks) > 0 {
+			c.Set(principalCtxKeyName, principal)
+		}
 		c.Next()
 	}
 }

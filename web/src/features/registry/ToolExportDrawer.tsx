@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
 	ExportRecord,
 	ToolAccess,
@@ -93,11 +93,16 @@ export function ToolExportDrawer({
 	);
 	const [spec, setSpec] = useState<ToolSpec>(() => initialSpec(tool, existing));
 
+	const existingKey = existing ? `${existing.id}:${existing.version}` : "none";
+	const loadedKey = `${tool.upstream}:${tool.name}:${existingKey}`;
+	const lastLoadedKey = useRef(loadedKey);
 	useEffect(() => {
+		if (lastLoadedKey.current === loadedKey) return;
+		lastLoadedKey.current = loadedKey;
 		setMode(initialMode(tool, existing));
 		setEnabled(existing ? existing.enabled : true);
 		setSpec(initialSpec(tool, existing));
-	}, [tool, existing]);
+	}, [loadedKey, tool, existing]);
 
 	const patchSpec = (patch: Partial<ToolSpec>) =>
 		setSpec((s) => ({ ...s, ...patch }));

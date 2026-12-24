@@ -1,16 +1,14 @@
 package canonicalizer
 
 import (
-	"bytes"
 	"encoding/json/v2"
 	"errors"
-	"io"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
 
-	"go.yaml.in/yaml/v3"
+	"github.com/kochabx/airlock/internal/safeparse"
 )
 
 // ManifestFacts describe Kubernetes objects or patches an agent wants to
@@ -80,12 +78,8 @@ func Manifest(value any) (ManifestFacts, error) {
 	if len(docs) > maxManifestDocs {
 		return facts, illegal("manifest has more than %d documents", maxManifestDocs)
 	}
-	nodes := 0
-	for _, doc := range docs {
-		nodes = countNodes(doc, nodes)
-		if nodes > maxManifestNodes {
-			return facts, illegal("manifest expands to too many values")
-		}
+	if err := safeparse.CheckValueBounds(docs, maxManifestNodes, safeparse.DefaultMaxYAMLDepth); err != nil {
+		return facts, illegal("manifest expands to too many values")
 	}
 	docs, err = expandLists(docs, 0)
 	if err != nil {
@@ -179,26 +173,24 @@ func manifestDocuments(value any) ([]any, error) {
 			}
 			return manifestDocuments(doc)
 		}
-		var docs []any
-		decoder := yaml.NewDecoder(bytes.NewReader([]byte(v)))
-		for {
-			var doc any
-			err := decoder.Decode(&doc)
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			if err != nil {
+		rawDocs, err := safeparse.DecodeYAMLStream([]byte(v), safeparse.YAMLOptions{
+			MaxDocs:  maxManifestDocs,
+			MaxNodes: maxManifestNodes,
+			MaxDepth: safeparse.DefaultMaxYAMLDepth,
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, safeparse.ErrTooManyNodes), errors.Is(err, safeparse.ErrTooDeep):
+				return nil, illegal("manifest YAML expands to too many values (aliases?)")
+			case errors.Is(err, safeparse.ErrTooManyDocs):
+				return nil, illegal("manifest has more than %d documents", maxManifestDocs)
+			default:
 				return nil, illegal("manifest YAML does not parse")
 			}
-			if doc == nil {
-				continue
-			}
-			if countNodes(doc, 0) > maxManifestNodes {
-				return nil, illegal("manifest YAML expands to too many values (aliases?)")
-			}
-			if docs = append(docs, normalizeYAML(doc)); len(docs) > maxManifestDocs {
-				return nil, illegal("manifest has more than %d documents", maxManifestDocs)
-			}
+		}
+		docs := make([]any, 0, len(rawDocs))
+		for _, doc := range rawDocs {
+			docs = append(docs, normalizeYAML(doc))
 		}
 		return docs, nil
 	}
@@ -264,36 +256,6 @@ func normalizeYAML(v any) any {
 		}
 	}
 	return v
-}
-
-// countNodes counts values up to limit+1; shared (aliased) subtrees count
-// once per reference, as they would after expansion.
-func countNodes(v any, n int) int {
-	n++
-	if n > maxManifestNodes {
-		return n
-	}
-	switch t := v.(type) {
-	case map[string]any:
-		for _, child := range t {
-			if n = countNodes(child, n); n > maxManifestNodes {
-				return n
-			}
-		}
-	case map[any]any:
-		for _, child := range t {
-			if n = countNodes(child, n); n > maxManifestNodes {
-				return n
-			}
-		}
-	case []any:
-		for _, child := range t {
-			if n = countNodes(child, n); n > maxManifestNodes {
-				return n
-			}
-		}
-	}
-	return n
 }
 
 func stringKey(k any) string {

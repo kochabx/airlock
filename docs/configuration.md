@@ -209,7 +209,7 @@ storage:
 egress:
   defaultProfile: standard
   pseudonymTtlSeconds: 3600
-  maxDecodeDepth: 1
+  maxDecodeDepth: 2
   entropy:
     minLength: 20
     minEffectiveBits: 64

@@ -50,7 +50,7 @@ func Compile(c Config, nodes ...NodeInspector) (*Engine, error) {
 		disabled: make(map[string]bool), lookahead: 1024,
 	}
 	if e.depth == 0 {
-		e.depth = 1
+		e.depth = 2
 	}
 	if e.depth < 1 || e.depth > 2 {
 		return nil, fmt.Errorf("maxDecodeDepth must be 1 or 2")
@@ -256,11 +256,11 @@ func (e *Engine) inspect(ctx ScanContext, opts Options) []Finding {
 	var findings []Finding
 	if strings.ContainsAny(text, "=:") {
 		scoped := e.scopedRules || len(e.allow.keys)+len(e.allow.paths)+len(e.profile(opts).paths) > 0
-		walkPairs(text, func(key string, start, end int) {
+		walkPairs(text, func(key string, start, end int, jsonUnquoted bool) {
 			if scoped {
 				ctx.fields = append(ctx.fields, fieldSpan{key, start, end})
 			}
-			findings = e.inspectField(findings, ctx.Path, key, text, start, end, opts)
+			findings = e.inspectField(findings, ctx.Path, key, text, start, end, jsonUnquoted, opts)
 		})
 	}
 	for i, r := range e.rules {
@@ -281,21 +281,24 @@ func (e *Engine) inspect(ctx ScanContext, opts Options) []Finding {
 		}
 	}
 	if ctx.Key != "" {
-		findings = e.inspectKey(findings, ctx.Path, ctx.Key, text, 0, len(text), opts)
+		findings = e.inspectKey(findings, ctx.Path, ctx.Key, text, 0, len(text), false, opts)
 	}
 	return findings
 }
 
-func (e *Engine) inspectField(out []Finding, parent, key, text string, start, end int, opts Options) []Finding {
+func (e *Engine) inspectField(out []Finding, parent, key, text string, start, end int, jsonUnquoted bool, opts Options) []Finding {
 	tier, _ := classifyKey(key)
 	if tier == 0 && len(opts.Fields) == 0 {
 		return out
 	}
-	return e.inspectKey(out, childPath(parent, key), key, text, start, end, opts)
+	return e.inspectKey(out, childPath(parent, key), key, text, start, end, jsonUnquoted, opts)
 }
 
-func (e *Engine) inspectKey(out []Finding, path, key, text string, start, end int, opts Options) []Finding {
+func (e *Engine) inspectKey(out []Finding, path, key, text string, start, end int, jsonUnquoted bool, opts Options) []Finding {
 	value := text[start:end]
+	if jsonUnquoted && (value == "null" || value == "true" || value == "false") {
+		return out
+	}
 	tier, info := classifyKey(key)
 	for _, field := range opts.Fields {
 		if strings.EqualFold(field, key) {
@@ -311,9 +314,9 @@ func (e *Engine) inspectKey(out []Finding, path, key, text string, start, end in
 	}
 	switch {
 	case tier == 1 && !e.disabled["key.definite"]:
-		return append(out, Finding{start, end, path, "key.definite", info, "", .99, SourceKeyDefinite})
+		return append(out, Finding{Start: start, End: end, Path: path, RuleID: "key.definite", InfoType: info, Confidence: .99, Source: SourceKeyDefinite, quoteJSON: jsonUnquoted})
 	case tier == 2 && !e.disabled["key.entropy"] && e.entropy.high(value):
-		return append(out, Finding{start, end, path, "key.entropy", info, "", .80, SourceKeyEntropy})
+		return append(out, Finding{Start: start, End: end, Path: path, RuleID: "key.entropy", InfoType: info, Confidence: .80, Source: SourceKeyEntropy, quoteJSON: jsonUnquoted})
 	default:
 		return out
 	}

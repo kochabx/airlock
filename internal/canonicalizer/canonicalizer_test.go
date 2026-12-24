@@ -283,3 +283,51 @@ func TestCanonicalizeK8sKind(t *testing.T) {
 		t.Fatalf("unexpected k8s facts: %+v", facts)
 	}
 }
+
+func TestShellEnvWrapperSetsHasEnvOverride(t *testing.T) {
+	for _, cmd := range []string{
+		"env LD_PRELOAD=/evil.so ls",
+		"env -i ls",
+		"env --ignore-environment ls",
+		"env -u PATH ls",
+		"env --unset=HOME ls",
+		"env -iu PATH ls",
+	} {
+		facts, err := Shell(cmd)
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", cmd, err)
+		}
+		if !facts.HasEnvOverride {
+			t.Errorf("%s: expected HasEnvOverride=true, got false", cmd)
+		}
+	}
+	if facts, err := Shell("env ls"); err != nil || facts.HasEnvOverride {
+		t.Errorf("plain env ls: expected HasEnvOverride=false, got %v (err=%v)", facts.HasEnvOverride, err)
+	}
+}
+
+func TestSQLExplainAnalyzeClassifiesInnerStatement(t *testing.T) {
+	facts, err := SQLDialect("EXPLAIN ANALYZE DELETE FROM users", "mysql")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if facts.StatementType != "DELETE" || facts.HasWhere || facts.ReadOnly {
+		t.Fatalf("EXPLAIN ANALYZE DELETE: got %+v, want DELETE with HasWhere=false, ReadOnly=false", facts)
+	}
+
+	facts, err = SQLDialect("EXPLAIN ANALYZE UPDATE users SET active = 0 WHERE id = 1", "mysql")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if facts.StatementType != "UPDATE" || !facts.HasWhere || facts.ReadOnly {
+		t.Fatalf("EXPLAIN ANALYZE UPDATE: got %+v, want UPDATE with HasWhere=true, ReadOnly=false", facts)
+	}
+
+	facts, err = SQLDialect("EXPLAIN DELETE FROM users", "mysql")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if facts.StatementType != "OTHER_READ" || !facts.ReadOnly {
+		t.Fatalf("EXPLAIN DELETE (no ANALYZE): got %+v, want OTHER_READ with ReadOnly=true", facts)
+	}
+}

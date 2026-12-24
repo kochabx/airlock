@@ -66,6 +66,9 @@ var v1 = []string{
 		principal TEXT NOT NULL,
 		result TEXT NOT NULL,
 		plan_id TEXT NOT NULL,
+		dlp_findings INTEGER NOT NULL DEFAULT 0,
+		estimated_tokens BIGINT NOT NULL DEFAULT 0,
+		downstream_ms BIGINT NOT NULL DEFAULT 0,
 		document TEXT NOT NULL
 	)`,
 	`CREATE INDEX airlock_audit_time ON airlock_audit (time_ns)`,

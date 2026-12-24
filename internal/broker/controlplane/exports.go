@@ -60,10 +60,17 @@ type ExportPreviewResult struct {
 	Warnings []string            `json:"warnings,omitempty"`
 }
 
+type ExportBatchPutItem struct {
+	Record          ExportRecord
+	ExpectedVersion int64
+}
+
 type ExportsStore interface {
 	List(ctx context.Context, kind ExportKind) ([]ExportRecord, error)
 	Get(ctx context.Context, kind ExportKind, id string) (ExportRecord, error)
 	Put(ctx context.Context, rec ExportRecord, actor string, expectedVersion int64) (ExportRecord, error)
+	BatchPut(ctx context.Context, items []ExportBatchPutItem, actor string) ([]ExportRecord, error)
+	ReplaceAll(ctx context.Context, records []ExportRecord, actor string) error
 	Delete(ctx context.Context, kind ExportKind, id string, expectedVersion int64) error
 	ReorderRules(ctx context.Context, ids []string, actor string) error
 	Revision(ctx context.Context) (string, error)

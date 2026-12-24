@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
@@ -15,6 +16,7 @@ import (
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/egress"
 	"github.com/kochabx/airlock/internal/exports"
+	"github.com/kochabx/airlock/internal/plugin"
 	"github.com/kochabx/airlock/internal/policy"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -77,22 +79,57 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 			return nil, err
 		}
 	}
-	applied, _, err := ApplyPlugins(next)
+	applied, nextPlugins, err := ApplyPlugins(next)
 	if err != nil {
 		return nil, err
 	}
-	calls, assetDigest, err := gw.newControls(ctx, applied)
+	prev := gw.rt()
+	var (
+		hooks        = prev.hooks
+		postCall     = prev.postCall
+		vetoes       = prev.vetoes
+		hooksStarted bool
+	)
+	if !reflect.DeepEqual(prev.plugins, nextPlugins) {
+		guards, err := plugin.CompilePolicies(ctx, nextPlugins)
+		if err != nil {
+			return nil, err
+		}
+		vetoes = guardsToVetoes(guards)
+		hooks, postCall, err = startHooksFor(ctx, nextPlugins)
+		if err != nil {
+			return nil, err
+		}
+		hooksStarted = true
+	}
+	calls, assetDigest, err := gw.newControls(ctx, applied, postCall)
 	if err != nil {
+		if hooksStarted {
+			for _, h := range hooks {
+				h.Close()
+			}
+		}
 		return nil, err
 	}
 	modules, err := gw.readCustomPolicyModules(ctx)
 	if err != nil {
+		if hooksStarted {
+			for _, h := range hooks {
+				h.Close()
+			}
+		}
 		return nil, err
 	}
-	rt, err := gw.build(ctx, applied, gw.plugins, gw.rt(), rev[brokercp.DomainUpstreams])
+	rt, err := gw.build(ctx, applied, nextPlugins, prev, rev[brokercp.DomainUpstreams])
 	if err != nil {
+		if hooksStarted {
+			for _, h := range hooks {
+				h.Close()
+			}
+		}
 		return nil, err
 	}
+	rt.plugins, rt.hooks, rt.postCall, rt.vetoes, rt.hooksStarted = nextPlugins, hooks, postCall, vetoes, hooksStarted
 	rt.policyModules = modules
 	rt.declaredCfg, rt.assetDigest = &declared, assetDigest
 	staticCopy := rawNext

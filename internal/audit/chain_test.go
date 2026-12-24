@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
 )
@@ -60,6 +61,30 @@ func TestChainDetectsTampering(t *testing.T) {
 	}
 	if _, _, err := OpenChain(path); err == nil {
 		t.Fatal("gateway resumed a tampered chain")
+	}
+}
+
+func TestVerifyRejectsUnknownJSONMembers(t *testing.T) {
+	var buf bytes.Buffer
+	chain := &Chained{Writer: &buf}
+	if err := chain.Write(t.Context(), broker.AuditEvent{
+		Time:      time.Now().UTC(),
+		TraceID:   "trace-unknown-1",
+		Principal: "alice",
+		Tool:      "read",
+		Decision:  broker.DecisionAllow,
+		Result:    "ok",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	line := strings.TrimSpace(buf.String())
+	tamperedOuter := strings.TrimSuffix(line, "}") + `,"injected":"evil"}` + "\n"
+	if _, err := Verify(strings.NewReader(tamperedOuter)); err == nil {
+		t.Fatal("Verify accepted record with unknown outer JSON member")
+	}
+	tamperedEvent := strings.Replace(line, `"result":"ok"`, `"result":"ok","injected":"evil"`, 1) + "\n"
+	if _, err := Verify(strings.NewReader(tamperedEvent)); err == nil {
+		t.Fatal("Verify accepted record with unknown event JSON member")
 	}
 }
 

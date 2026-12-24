@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"bufio"
 	"context"
 	"encoding/json/v2"
 	"io"
@@ -96,43 +95,30 @@ func (f *sseForwarder) note(red int, sig []string, blocked bool) bool {
 }
 
 func (f *sseForwarder) run(body io.Reader) {
-	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxSSELineBytes)
-	var event string
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			event = ""
-			continue
-		}
-		if ev, ok := strings.CutPrefix(line, "event:"); ok {
-			event = strings.TrimSpace(ev)
-			continue
-		}
-		data, ok := strings.CutPrefix(line, "data:")
-		if !ok {
-			continue // comments, id:, retry: carry nothing to govern
-		}
-		data = strings.TrimSpace(data)
-		if data == "[DONE]" {
+	done := false
+	err := protocol.ReadSSE(body, maxSSELineBytes, 0, func(event, payload string) bool {
+		payload = strings.TrimSpace(payload)
+		if payload == "[DONE]" {
 			if f.flushAll() {
-				return
+				done = true
+				return false
 			}
 			f.emit("", "[DONE]")
-			return
+			done = true
+			return false
 		}
-		if f.frame(event, data) {
-			return
-		}
-	}
-	if err := scanner.Err(); err != nil {
+		return !f.frame(event, payload)
+	})
+	if err != nil {
 		f.sum.readErr = err
 		if !f.flushAll() {
 			f.emit("", `{"error":{"code":"provider_error","message":"upstream stream interrupted"}}`)
 		}
 		return
 	}
-	f.flushAll()
+	if !done {
+		f.flushAll()
+	}
 }
 
 // frame governs one data payload and reports whether the stream must end.

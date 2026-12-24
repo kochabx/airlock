@@ -92,6 +92,10 @@ func (rt *Runtime) Authenticate(a broker.AuthN, plane string) gin.HandlerFunc {
 	return rt.server.authenticate(a, plane)
 }
 
+func (rt *Runtime) RequirePlanes(checks ...PlaneCheck) gin.HandlerFunc {
+	return rt.server.requirePlanes(checks...)
+}
+
 func (rt *Runtime) Guards(a broker.AuthN, plane string) []gin.HandlerFunc {
 	return []gin.HandlerFunc{rt.server.authenticate(a, plane), CrossOrigin(rt.protect), rt.limiters[plane], NoStore}
 }

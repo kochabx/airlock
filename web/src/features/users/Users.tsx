@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
 	useDeleteUserMutation,
 	useResetPasswordMutation,
@@ -57,9 +57,12 @@ export function Users() {
 	const users = data?.users ?? null;
 	const tokens = data?.tokens ?? null;
 
+	const editReqSeq = useRef(0);
 	const edit = (user: User | null, k: Kind = user?.kind ?? "user") =>
 		guard(async () => {
+			const seq = ++editReqSeq.current;
 			const options = await get<UserOptions>(API.userOptions);
+			if (seq !== editReqSeq.current) return;
 			setEditing({ user, kind: k, options });
 			setTokenOwner("");
 		});

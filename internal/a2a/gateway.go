@@ -92,7 +92,7 @@ func NewGateway(cfg Config) (*Gateway, error) {
 			timeout: timeout,
 			// Streams may run long: headers are bounded by the transport,
 			// unary calls by a per-request deadline.
-			client:     &http.Client{Transport: netguard.NewTransport(opts), CheckRedirect: netguard.NoRedirect},
+			client:     netguard.NewClient(netguard.ClientOptions{Transport: opts}),
 			pinnedHash: ac.PinnedCardHash,
 		}
 	}

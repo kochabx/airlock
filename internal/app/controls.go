@@ -25,7 +25,7 @@ type callControls struct {
 
 // newControls builds the controls cfg asks for. It needs the stores, salts
 // and post-call hooks, so it runs once those exist.
-func (gw *Gateway) newControls(ctx context.Context, cfg controlplane.Config) (*callControls, string, error) {
+func (gw *Gateway) newControls(ctx context.Context, cfg controlplane.Config, postCall []egress.PostCallHook) (*callControls, string, error) {
 	assets, err := gw.listGovernanceAssets(ctx)
 	if err != nil {
 		return nil, "", err
@@ -41,7 +41,7 @@ func (gw *Gateway) newControls(ctx context.Context, cfg controlplane.Config) (*c
 	processor := egress.Processor{
 		Observe:      observeResponses(cfg),
 		Limits:       gw.limits,
-		Hooks:        gw.postCall,
+		Hooks:        postCall,
 		Salts:        gw.Salts,
 		Engine:       engine,
 		PseudonymTTL: cfg.Egress.PseudonymTTL(),

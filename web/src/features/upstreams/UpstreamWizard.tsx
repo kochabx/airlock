@@ -8,14 +8,13 @@ import {
 	createUpstream,
 	draftFromRecord,
 	emptyDraft,
-	formatKVLines,
 	parseKVLines,
 	transportOptions,
 	type UpstreamDraft,
-	type UpstreamMount,
 	updateUpstream,
 } from "@/features/upstreams/upstreams.ts";
 import {
+	buildWizardSubmission,
 	type EnvRow,
 	initHttpAuth,
 	initMountRows,
@@ -268,125 +267,32 @@ function UpstreamForm({
 			});
 			return;
 		}
-		const upstreamName = draft.name.trim();
-		const secretsMap: Record<string, string> = {};
-		const secretDeletes: string[] = [];
-		const submitDraft: UpstreamDraft = { ...draft };
-
-		if (draft.transport === "stdio") {
-			const envMap: Record<string, string> = {};
-			for (const row of envRows) {
-				const k = row.key.trim();
-				if (k) envMap[k] = row.value;
-			}
-			submitDraft.envText = formatKVLines(envMap);
-			const mounts: UpstreamMount[] = [];
-			const seenMountPaths = new Set<string>();
-			for (const row of mountRows) {
-				const name = row.name.trim();
-				const mountPath = row.mountPath.trim();
-				const key = row.key.trim();
-				if (!name && !mountPath && !key) continue;
-				if (!name || !mountPath) {
-					dispatch({
-						type: "setValidation",
-						tab: "basic",
-						message: "请填写卷挂载的资源名称和容器挂载路径",
-					});
-					return;
-				}
-				if (name.startsWith("airlock-")) {
-					dispatch({
-						type: "setValidation",
-						tab: "basic",
-						message: `挂载资源名称 ${name} 不能使用保留前缀 airlock-`,
-					});
-					return;
-				}
-				if (!mountPath.startsWith("/")) {
-					dispatch({
-						type: "setValidation",
-						tab: "basic",
-						message: `容器挂载路径 ${mountPath} 必须以 / 开头`,
-					});
-					return;
-				}
-				if (seenMountPaths.has(mountPath)) {
-					dispatch({
-						type: "setValidation",
-						tab: "basic",
-						message: `容器挂载路径 ${mountPath} 重复`,
-					});
-					return;
-				}
-				seenMountPaths.add(mountPath);
-				mounts.push({
-					kind: row.kind,
-					name,
-					mountPath,
-					...(key ? { key } : {}),
+		const built = buildWizardSubmission({
+			draft,
+			envRows,
+			mountRows,
+			secretEnvRows,
+			initialStoreKeys,
+			httpAuthMode,
+			httpStoreKey,
+			httpSecretValue,
+			httpExternalRef,
+			httpHasSaved,
+		});
+		if (!built.ok) {
+			if (built.toast) {
+				dispatch({ type: "setTab", tab: built.tab });
+				fail(new Error(built.message));
+			} else {
+				dispatch({
+					type: "setValidation",
+					tab: built.tab,
+					message: built.message,
 				});
 			}
-			submitDraft.mounts = mounts;
-			const secretEnvMap: Record<string, string> = {};
-			const activeStoreKeys = new Set<string>();
-			for (const row of secretEnvRows) {
-				const envName = row.envName.trim();
-				if (!envName) continue;
-				if (row.mode === "store") {
-					if (!row.hasSaved && !row.value) {
-						dispatch({ type: "setTab", tab: "auth" });
-						fail(new Error(`请输入加密环境变量 ${envName} 的凭据值`));
-						return;
-					}
-					const key = row.storeKey || envName;
-					secretEnvMap[envName] = `store:${upstreamName}#${key}`;
-					activeStoreKeys.add(key);
-					if (row.value) secretsMap[key] = row.value;
-				} else {
-					if (!row.externalRef.trim()) {
-						dispatch({ type: "setTab", tab: "auth" });
-						fail(new Error(`请输入环境变量 ${envName} 的外部凭据引用`));
-						return;
-					}
-					secretEnvMap[envName] = row.externalRef.trim();
-				}
-			}
-			submitDraft.secretEnvText = formatKVLines(secretEnvMap);
-			for (const oldKey of initialStoreKeys) {
-				if (!activeStoreKeys.has(oldKey)) secretDeletes.push(oldKey);
-			}
-			if (httpHasSaved && httpStoreKey && !activeStoreKeys.has(httpStoreKey)) {
-				secretDeletes.push(httpStoreKey);
-			}
-		} else {
-			if (httpAuthMode === "store") {
-				if (!httpHasSaved && !httpSecretValue) {
-					dispatch({ type: "setTab", tab: "auth" });
-					fail(new Error("请输入鉴权凭据值"));
-					return;
-				}
-				const key = httpStoreKey || "token";
-				submitDraft.secretRef = `store:${upstreamName}#${key}`;
-				if (httpSecretValue) secretsMap[key] = httpSecretValue;
-				for (const oldKey of initialStoreKeys) {
-					if (oldKey !== key) secretDeletes.push(oldKey);
-				}
-			} else if (httpAuthMode === "ref") {
-				if (!httpExternalRef.trim()) {
-					dispatch({ type: "setTab", tab: "auth" });
-					fail(new Error("请输入外部凭据引用"));
-					return;
-				}
-				submitDraft.secretRef = httpExternalRef.trim();
-				if (httpHasSaved && httpStoreKey) secretDeletes.push(httpStoreKey);
-				for (const oldKey of initialStoreKeys) secretDeletes.push(oldKey);
-			} else {
-				submitDraft.secretRef = "";
-				if (httpHasSaved && httpStoreKey) secretDeletes.push(httpStoreKey);
-				for (const oldKey of initialStoreKeys) secretDeletes.push(oldKey);
-			}
+			return;
 		}
+		const { upstreamName, submitDraft, secretsMap, secretDeletes } = built;
 
 		if (Object.keys(secretsMap).length > 0 && caps && !caps.encryptionEnabled) {
 			dispatch({ type: "setTab", tab: "auth" });

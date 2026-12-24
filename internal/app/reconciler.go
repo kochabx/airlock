@@ -161,7 +161,7 @@ func (gw *Gateway) requestSync(reason string, kinds ...brokercp.PendingKind) *ma
 // WaitSync waits for the first attempt covering requests queued before this call.
 func (gw *Gateway) WaitSync(ctx context.Context) error {
 	reconciler := gw.reconciler.Load()
-	if reconciler == nil {
+	if reconciler == nil || gw.bgctx == nil {
 		return nil
 	}
 	return reconciler.WaitSync(ctx, gw.bgctx.Done())
@@ -169,7 +169,7 @@ func (gw *Gateway) WaitSync(ctx context.Context) error {
 
 func (gw *Gateway) waitSync(ctx context.Context, attempt *manage.SyncAttempt) (string, error) {
 	reconciler := gw.reconciler.Load()
-	if reconciler == nil {
+	if reconciler == nil || gw.bgctx == nil {
 		return "", nil
 	}
 	return reconciler.WaitAttempt(ctx, gw.bgctx.Done(), attempt)

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ExtensionKind } from "@/features/governance/ExtensionsPanel.tsx";
 import type {
 	CustomPolicyRecord,
@@ -294,12 +294,14 @@ export function useGovernanceState() {
 		notify("出站脱敏配置已保存，后台同步中");
 	};
 
+	const previewReqSeq = useRef(0);
 	const runPreview = (request: EgressPreviewRequest) => {
+		const seq = ++previewReqSeq.current;
 		setPreview(null);
 		void previewEgressMut
 			.mutateAsync(request)
 			.then((result) => {
-				if (typeof result !== "object") return;
+				if (seq !== previewReqSeq.current || typeof result !== "object") return;
 				setPreview({
 					input: request.text,
 					result,

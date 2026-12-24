@@ -78,7 +78,9 @@ func (h *History) Middleware() broker.Middleware {
 			call.Facts["history"] = facts(snapshot)
 			result, err := next(ctx, call)
 			// The record must land even when the caller has gone.
-			appendErr := h.store().Append(context.WithoutCancel(ctx), key, entry(call, result, err), h.size(), h.idle())
+			appendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			appendErr := h.store().Append(appendCtx, key, entry(call, result, err), h.size(), h.idle())
+			cancel()
 			if appendErr != nil && err == nil {
 				return nil, broker.Reject(broker.OutcomeError, "policy history unavailable")
 			}

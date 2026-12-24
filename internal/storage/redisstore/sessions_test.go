@@ -1,6 +1,7 @@
 package redisstore
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"github.com/kochabx/airlock/internal/storage/memstore"
@@ -113,6 +114,35 @@ func TestActivationBounded(t *testing.T) {
 			}
 			if other, _ := s.Activated(ctx, "other"); len(other) != 0 {
 				t.Fatalf("activation crossed sessions: %v", other)
+			}
+		})
+	}
+}
+
+func TestLoadArtifactRangeEdges(t *testing.T) {
+	for name, s := range sessionTestStores(t) {
+		r, ok := s.(interface {
+			LoadArtifactRange(context.Context, string, string, int, int) ([]byte, error)
+		})
+		if !ok {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			if err := s.SaveArtifact(ctx, "art-1", "alice", []byte("abcdef")); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := r.LoadArtifactRange(ctx, "art-1", "alice", 0, 0); err != nil || len(got) != 0 {
+				t.Fatalf("end==0: got %q, %v; want empty nil", got, err)
+			}
+			if got, err := r.LoadArtifactRange(ctx, "art-1", "alice", 3, 2); err != nil || len(got) != 0 {
+				t.Fatalf("end<=start: got %q, %v; want empty nil", got, err)
+			}
+			if got, err := r.LoadArtifactRange(ctx, "art-1", "alice", 10, 20); err != nil || len(got) != 0 {
+				t.Fatalf("out-of-range live artifact: got %q, %v; want empty nil", got, err)
+			}
+			if _, err := r.LoadArtifactRange(ctx, "missing", "alice", 0, 10); !errors.Is(err, broker.ErrArtifactGone) {
+				t.Fatalf("missing artifact: got %v, want ErrArtifactGone", err)
 			}
 		})
 	}

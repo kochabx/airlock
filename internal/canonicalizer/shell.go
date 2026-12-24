@@ -354,6 +354,9 @@ func (f *ShellFacts) command(words []string, fromPipe, background bool, wrappedB
 		}
 	}
 	if wrappers[program] {
+		if program == "env" && envSetsOverride(rest) {
+			f.HasEnvOverride = true
+		}
 		inner := innerCommand(program, rest)
 		if len(inner) > 0 {
 			return f.command(inner, fromPipe, background, program)
@@ -484,6 +487,40 @@ func innerCommand(wrapper string, args []string) []string {
 		}
 	}
 	return nil
+}
+
+func envSetsOverride(args []string) bool {
+	valueFlags := wrapperValueFlags["env"]
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--" || arg == "-":
+			return false
+		case arg == "--ignore-environment" || arg == "--unset" || strings.HasPrefix(arg, "--unset="):
+			return true
+		case strings.HasPrefix(arg, "--"):
+			if hasValueFlag(arg, valueFlags) {
+				i++
+			}
+		case strings.HasPrefix(arg, "-"):
+			for j := 1; j < len(arg); j++ {
+				if arg[j] == 'i' || arg[j] == 'u' {
+					return true
+				}
+				if slices.Contains(valueFlags, "-"+arg[j:j+1]) {
+					break
+				}
+			}
+			if hasValueFlag(arg, valueFlags) {
+				i++
+			}
+		case strings.Contains(arg, "="):
+			return true
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 func hasValueFlag(arg string, valueFlags []string) bool {
