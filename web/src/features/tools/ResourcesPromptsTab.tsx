@@ -24,13 +24,7 @@ import type {
 import { queryKeys } from "@/shared/query/client.ts";
 import { useConsoleQuery } from "@/shared/query/useConsoleQuery.ts";
 import { useFeedback } from "@/shared/ui/feedback.tsx";
-import {
-	Badge,
-	EmptyRow,
-	RefreshButton,
-	SkeletonRows,
-	Tags,
-} from "@/shared/ui/ui.tsx";
+import { Badge, EmptyRow, SkeletonRows, Tags } from "@/shared/ui/ui.tsx";
 
 export function ResourcesPromptsTab() {
 	const { confirm, askTOTP, fail, copy } = useFeedback();
@@ -44,20 +38,12 @@ export function ResourcesPromptsTab() {
 		savePromptMutation.isPending ||
 		deletePromptMutation.isPending;
 
-	const {
-		data: resources = null,
-		isFetching: resLoading,
-		refetch: loadRes,
-	} = useConsoleQuery({
+	const { data: resources = null } = useConsoleQuery({
 		queryKey: queryKeys.adminResources,
 		queryFn: ({ signal }) => listAdminResources(signal),
 	});
 
-	const {
-		data: prompts = null,
-		isFetching: promptLoading,
-		refetch: loadPrompts,
-	} = useConsoleQuery({
+	const { data: prompts = null } = useConsoleQuery({
 		queryKey: queryKeys.adminPrompts,
 		queryFn: ({ signal }) => listAdminPrompts(signal),
 	});
@@ -221,7 +207,6 @@ export function ResourcesPromptsTab() {
 						</p>
 					</div>
 					<div className="actions">
-						<RefreshButton busy={resLoading} onClick={() => void loadRes()} />
 						<button
 							type="button"
 							className="primary"
@@ -318,10 +303,6 @@ export function ResourcesPromptsTab() {
 						</p>
 					</div>
 					<div className="actions">
-						<RefreshButton
-							busy={promptLoading}
-							onClick={() => void loadPrompts()}
-						/>
 						<button
 							type="button"
 							className="primary"

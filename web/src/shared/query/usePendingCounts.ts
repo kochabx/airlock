@@ -2,12 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { API, approvalsLimit, get } from "@/shared/api/client.ts";
 import { eventStream } from "@/shared/lib/eventStream.ts";
-import type {
-	GatewayStatus,
-	Grant,
-	Plan,
-	ToolRecord,
-} from "@/shared/lib/types.ts";
+import type { GatewayStatus, Grant, Plan } from "@/shared/lib/types.ts";
 import { queryKeys } from "@/shared/query/client.ts";
 
 export type PendingKind =
@@ -25,7 +20,6 @@ export type PendingKind =
 // comes back to the foreground. There is no polling.
 export function usePendingCounts(
 	plansAllowed: boolean,
-	exportsAllowed: boolean,
 	grantsAllowed: boolean,
 	syncAllowed: boolean,
 	includeStatus = false,
@@ -37,7 +31,6 @@ export function usePendingCounts(
 		if (!includeStatus) setStatusStreamFailed(false);
 	}, [includeStatus]);
 	const plansKey = [...queryKeys.approvals, "badge"];
-	const registryPendingKey = [...queryKeys.adminTools, "badge"];
 	const grantsKey = [...queryKeys.grants, "badge"];
 	const { data: plans = 0 } = useQuery({
 		queryKey: plansKey,
@@ -45,20 +38,6 @@ export function usePendingCounts(
 		queryFn: async ({ signal }) =>
 			(await get<{ plans?: Plan[] }>(API.pendingApprovals, { signal })).plans
 				?.length ?? 0,
-	});
-	const { data: exports = 0 } = useQuery({
-		queryKey: registryPendingKey,
-		enabled: exportsAllowed,
-		queryFn: async ({ signal }) => {
-			const res = await get<{ tools?: ToolRecord[] }>(API.adminTools, {
-				signal,
-			});
-			return (
-				res.tools?.filter(
-					(t) => t.state === "discovered" || t.state === "drifted",
-				).length ?? 0
-			);
-		},
 	});
 	const { data: grantDeadlines = [] } = useQuery({
 		queryKey: grantsKey,
@@ -70,7 +49,7 @@ export function usePendingCounts(
 	});
 	const [now, setNow] = useState(() => Date.now());
 	useEffect(() => {
-		const reviewAllowed = plansAllowed || exportsAllowed || grantsAllowed;
+		const reviewAllowed = plansAllowed || grantsAllowed;
 		const topics: string[] = [];
 		if (reviewAllowed) topics.push("pending");
 		else if (syncAllowed) topics.push("sync");
@@ -101,7 +80,6 @@ export function usePendingCounts(
 		};
 		const refreshAll = () => {
 			if (plansAllowed) refresh("plans");
-			if (exportsAllowed) refresh("catalog");
 			if (grantsAllowed) refresh("grants");
 			if (syncAllowed) refresh("sync");
 		};
@@ -145,14 +123,7 @@ export function usePendingCounts(
 			close?.();
 			document.removeEventListener("visibilitychange", onVisible);
 		};
-	}, [
-		queryClient,
-		plansAllowed,
-		exportsAllowed,
-		grantsAllowed,
-		syncAllowed,
-		includeStatus,
-	]);
+	}, [queryClient, plansAllowed, grantsAllowed, syncAllowed, includeStatus]);
 
 	// One timer to the next request deadline, not a poll.
 	const grants = grantDeadlines.filter((t) => t > now).length;
@@ -176,18 +147,10 @@ export function usePendingCounts(
 		},
 		[queryClient],
 	);
-	const setExports = useCallback(
-		(count: number) => {
-			queryClient.setQueryData([...queryKeys.adminTools, "badge"], count);
-		},
-		[queryClient],
-	);
 	return {
 		plans,
 		plansAtLimit: plans >= approvalsLimit,
-		exports,
 		grants,
-		setExports,
 		setGrants,
 		statusStreamActive: includeStatus && typeof EventSource !== "undefined",
 		statusStreamFailed,

@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -17,7 +16,7 @@ import (
 func toolsCommand(path *string, _ *slog.Logger) *cobra.Command {
 	root := &cobra.Command{
 		Use:   "tools",
-		Short: "Inspect, approve, disable, and snapshot tools in the catalog",
+		Short: "Inspect, approve, disable, and reject tools in the catalog",
 	}
 	root.AddCommand(
 		toolsListCommand(path),
@@ -25,7 +24,6 @@ func toolsCommand(path *string, _ *slog.Logger) *cobra.Command {
 		toolsApproveCommand(path),
 		toolsDisableCommand(path),
 		toolsRejectCommand(path),
-		toolsSnapshotCommand(path),
 	)
 	return root
 }
@@ -189,81 +187,4 @@ func toolStateCommand(path *string, use, short string, state brokercp.ToolState)
 			return err
 		},
 	}
-}
-
-func toolsSnapshotCommand(path *string) *cobra.Command {
-	snap := &cobra.Command{
-		Use:   "snapshot",
-		Short: "Export or import catalog snapshots",
-	}
-	var outFile string
-	exp := &cobra.Command{
-		Use:   "export",
-		Short: "Export active tools, variants, resources, and prompts to JSON",
-		Args:  cobra.NoArgs,
-		RunE: func(c *cobra.Command, _ []string) error {
-			cfg, err := loadConfig(path)
-			if err != nil {
-				return err
-			}
-			store, closeStore, err := app.OpenCatalog(c.Context(), cfg)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = closeStore() }()
-			s, err := app.ExportSnapshot(c.Context(), store)
-			if err != nil {
-				return err
-			}
-			raw, err := json.Marshal(s)
-			if err != nil {
-				return err
-			}
-			if outFile == "" || outFile == "-" {
-				_, err = fmt.Fprintln(c.OutOrStdout(), string(raw))
-				return err
-			}
-			return os.WriteFile(outFile, raw, 0o600)
-		},
-	}
-	exp.Flags().StringVarP(&outFile, "output", "o", "", "Output JSON file path (default stdout)")
-
-	var approve bool
-	imp := &cobra.Command{
-		Use:   "import <file>",
-		Short: "Import a catalog snapshot JSON file",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(c *cobra.Command, args []string) error {
-			if args[0] == "" {
-				return errors.New("snapshot file path is required")
-			}
-			//nolint:gosec // G304: operator-specified snapshot file
-			raw, err := os.ReadFile(args[0])
-			if err != nil {
-				return err
-			}
-			cfg, err := loadConfig(path)
-			if err != nil {
-				return err
-			}
-			store, closeStore, err := app.OpenCatalog(c.Context(), cfg)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = closeStore() }()
-			actor := os.Getenv("USER")
-			if actor == "" {
-				actor = "cli"
-			}
-			n, err := app.ImportSnapshot(c.Context(), store, raw, approve, "cli:"+actor)
-			if err != nil {
-				return err
-			}
-			_, err = fmt.Fprintf(c.OutOrStdout(), "imported %d catalog item(s) (approve=%v)\n", n, approve)
-			return err
-		},
-	}
-	imp.Flags().BoolVar(&approve, "approve", false, "Activate imported tools immediately")
-	snap.AddCommand(exp, imp)
-	return snap
 }

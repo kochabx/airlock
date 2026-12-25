@@ -2,10 +2,8 @@ package admin
 
 import (
 	"context"
-	"encoding/json/jsontext"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -43,11 +41,9 @@ type CatalogManager interface {
 	DeletePrompt(ctx context.Context, name string, expectedVersion int64) error
 }
 
-// CatalogOps provides optional sync and snapshot operations for the registry.
+// CatalogOps provides optional sync operations for the registry.
 type CatalogOps interface {
 	Sync(ctx context.Context) (added, drifted, approved int, err error)
-	ExportSnapshot(ctx context.Context) (any, error)
-	ImportSnapshot(ctx context.Context, raw []byte, approve bool, actor string) (int, error)
 }
 
 type toolURI struct {
@@ -78,6 +74,23 @@ type approveToolRequest struct {
 
 type stateActionRequest struct {
 	Version int64 `json:"version"`
+}
+
+type batchToolItem struct {
+	Upstream   string `json:"upstream"`
+	Downstream string `json:"downstream"`
+	SHA256     string `json:"sha256,omitempty"`
+	Version    int64  `json:"version,omitempty"`
+}
+
+type batchToolsRequest struct {
+	Items []batchToolItem `json:"items"`
+}
+
+type batchToolFailure struct {
+	Upstream   string `json:"upstream"`
+	Downstream string `json:"downstream"`
+	Error      string `json:"error"`
 }
 
 type putVariantRequest struct {
@@ -120,6 +133,8 @@ func (h *Handler) mountRegistryAdmin(observe, adminGroup *gin.RouterGroup) {
 		observe.GET("/tools", h.listCatalogTools)
 		observe.GET("/tools/:upstream/:downstream", h.getCatalogTool)
 		adminGroup.PUT("/tools/:upstream/:downstream", httpserver.LimitBody(256<<10), h.putCatalogToolSpec)
+		adminGroup.POST("/tools/approve", httpserver.LimitBody(256<<10), h.batchApproveCatalogTools)
+		adminGroup.POST("/tools/reject", httpserver.LimitBody(256<<10), h.batchRejectCatalogTools)
 		adminGroup.POST("/tools/:upstream/:downstream/approve", httpserver.LimitBody(256<<10), h.approveCatalogTool)
 		adminGroup.POST("/tools/:upstream/:downstream/disable", httpserver.LimitBody(httpserver.MaxSmallJSONBody), h.disableCatalogTool)
 		adminGroup.POST("/tools/:upstream/:downstream/reject", httpserver.LimitBody(httpserver.MaxSmallJSONBody), h.rejectCatalogTool)
@@ -136,8 +151,6 @@ func (h *Handler) mountRegistryAdmin(observe, adminGroup *gin.RouterGroup) {
 	}
 	if h.CatalogOps != nil {
 		adminGroup.POST("/tools/sync", h.syncCatalog)
-		observe.GET("/tools/snapshot", h.exportCatalogSnapshot)
-		adminGroup.POST("/tools/snapshot", httpserver.LimitBody(4<<20), h.importCatalogSnapshot)
 	}
 }
 
@@ -272,6 +285,90 @@ func (h *Handler) rejectCatalogTool(c *gin.Context) {
 		return
 	}
 	httpserver.WriteJSON(c, http.StatusOK, rec)
+}
+
+func validateBatchToolItems(items []batchToolItem) error {
+	if len(items) == 0 {
+		return errors.New("items must not be empty")
+	}
+	if len(items) > 200 {
+		return errors.New("items must not exceed 200")
+	}
+	for i, item := range items {
+		if item.Upstream == "" || item.Downstream == "" {
+			return fmt.Errorf("items[%d]: upstream and downstream are required", i)
+		}
+	}
+	return nil
+}
+
+func (h *Handler) batchApproveCatalogTools(c *gin.Context) {
+	var req batchToolsRequest
+	if err := c.ShouldBindWith(&req, httpserver.StrictJSON{}); err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, err.Error())
+		return
+	}
+	if err := validateBatchToolItems(req.Items); err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, err.Error())
+		return
+	}
+	summary := fmt.Sprintf("batch approve and activate %d tool(s)", len(req.Items))
+	if !h.requireChangeSign(c, "catalog", "tool.batch_approve", "catalog", req, summary) {
+		return
+	}
+	actor := httpserver.Actor(c).Subject
+	approved := make([]brokercp.ToolRecord, 0, len(req.Items))
+	failed := make([]batchToolFailure, 0)
+	for _, item := range req.Items {
+		rec, err := h.Catalog.ApproveTool(c.Request.Context(), item.Upstream, item.Downstream, item.SHA256, nil, actor, item.Version)
+		if err != nil {
+			failed = append(failed, batchToolFailure{
+				Upstream:   item.Upstream,
+				Downstream: item.Downstream,
+				Error:      err.Error(),
+			})
+			continue
+		}
+		approved = append(approved, rec)
+	}
+	httpserver.WriteJSON(c, http.StatusOK, gin.H{
+		"approved": approved,
+		"failed":   failed,
+	})
+}
+
+func (h *Handler) batchRejectCatalogTools(c *gin.Context) {
+	var req batchToolsRequest
+	if err := c.ShouldBindWith(&req, httpserver.StrictJSON{}); err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, err.Error())
+		return
+	}
+	if err := validateBatchToolItems(req.Items); err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, err.Error())
+		return
+	}
+	if !h.adminGuard(c, "catalog.tool.batch_reject", fmt.Sprintf("%d tools", len(req.Items))) {
+		return
+	}
+	actor := httpserver.Actor(c).Subject
+	rejected := make([]brokercp.ToolRecord, 0, len(req.Items))
+	failed := make([]batchToolFailure, 0)
+	for _, item := range req.Items {
+		rec, err := h.Catalog.RejectTool(c.Request.Context(), item.Upstream, item.Downstream, actor, item.Version)
+		if err != nil {
+			failed = append(failed, batchToolFailure{
+				Upstream:   item.Upstream,
+				Downstream: item.Downstream,
+				Error:      err.Error(),
+			})
+			continue
+		}
+		rejected = append(rejected, rec)
+	}
+	httpserver.WriteJSON(c, http.StatusOK, gin.H{
+		"rejected": rejected,
+		"failed":   failed,
+	})
 }
 
 func (h *Handler) putCatalogVariant(c *gin.Context) {
@@ -434,35 +531,6 @@ func (h *Handler) syncCatalog(c *gin.Context) {
 		"drifted":  drifted,
 		"approved": approved,
 	})
-}
-
-func (h *Handler) exportCatalogSnapshot(c *gin.Context) {
-	snap, err := h.CatalogOps.ExportSnapshot(c.Request.Context())
-	if err != nil {
-		h.catalogError(c, err)
-		return
-	}
-	httpserver.WriteJSON(c, http.StatusOK, snap)
-}
-
-func (h *Handler) importCatalogSnapshot(c *gin.Context) {
-	raw, err := io.ReadAll(c.Request.Body)
-	if err != nil {
-		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "failed to read snapshot body")
-		return
-	}
-	approve := c.Query("approve") == "true"
-	if approve {
-		if !h.requireChangeSign(c, "catalog", "snapshot.approve", "catalog", jsontext.Value(raw), "approve imported catalog snapshot") {
-			return
-		}
-	}
-	applied, err := h.CatalogOps.ImportSnapshot(c.Request.Context(), raw, approve, httpserver.Actor(c).Subject)
-	if err != nil {
-		h.catalogError(c, err)
-		return
-	}
-	httpserver.WriteJSON(c, http.StatusOK, gin.H{"applied": applied})
 }
 
 func (h *Handler) catalogError(c *gin.Context, err error) {

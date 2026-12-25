@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useRef, useState } from "react";
+import { useNavigate } from "react-router";
 import {
 	useDeleteUpstreamMutation,
 	useRollbackUpstreamMutation,
@@ -43,6 +44,7 @@ interface ConfigView {
 export function Config() {
 	const { hasRole } = useSession();
 	const isAdmin = hasRole("admin");
+	const navigate = useNavigate();
 	const queryClient = useQueryClient();
 	const viewKey = [...queryKeys.upstreams, isAdmin];
 	const { guard, confirm, askTOTP } = useFeedback();
@@ -111,7 +113,7 @@ export function Config() {
 			if (
 				!(await confirm(
 					"删除上游",
-					`确认删除动态上游「${u.name}」？关联的动态导出配置（工具、规则、资源、提示词）也将一并删除。`,
+					`确认删除动态上游「${u.name}」？关联的工具目录配置（工具、变体、资源、提示词）也将一并删除。`,
 					"删除",
 				))
 			)
@@ -257,37 +259,52 @@ export function Config() {
 											<Tags values={u.secretKeys} />
 										) : null}
 									</div>
-									{u && (
-										<div className="upstream-card-foot">
-											<span className="dim">动态托管节点</span>
-											<span className="actions">
-												<button
-													type="button"
-													className="ghost small"
-													onClick={() => {
-														setEditing(u);
-														setWizardOpen(true);
-													}}
-												>
-													编辑
-												</button>
-												<button
-													type="button"
-													className="ghost small"
-													onClick={() => openHistory(u.name)}
-												>
-													历史
-												</button>
-												<button
-													type="button"
-													className="danger-outline small"
-													onClick={() => handleDelete(u)}
-												>
-													删除
-												</button>
-											</span>
-										</div>
-									)}
+									<div className="upstream-card-foot">
+										<span className="dim">
+											{u ? "动态托管节点" : "静态配置节点"}
+										</span>
+										<span className="actions">
+											<button
+												type="button"
+												className="ghost small"
+												onClick={() =>
+													void navigate(
+														`/tools?upstream=${encodeURIComponent(name)}`,
+													)
+												}
+											>
+												查看工具
+											</button>
+											{u && (
+												<>
+													<button
+														type="button"
+														className="ghost small"
+														onClick={() => {
+															setEditing(u);
+															setWizardOpen(true);
+														}}
+													>
+														编辑
+													</button>
+													<button
+														type="button"
+														className="ghost small"
+														onClick={() => openHistory(u.name)}
+													>
+														历史
+													</button>
+													<button
+														type="button"
+														className="danger-outline small"
+														onClick={() => handleDelete(u)}
+													>
+														删除
+													</button>
+												</>
+											)}
+										</span>
+									</div>
 								</article>
 							);
 						})}

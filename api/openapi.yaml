@@ -4752,24 +4752,21 @@ paths:
       responses:
         "200":
           description: Sync summary
-  /admin/tools/snapshot:
-    get:
-      tags: [tools]
-      operationId: exportCatalogSnapshot
-      summary: Export active catalog snapshot
-      responses:
-        "200":
-          description: Catalog snapshot
+  /admin/tools/approve:
     post:
       tags: [tools]
-      operationId: importCatalogSnapshot
-      summary: Import catalog snapshot
-      parameters:
-        - name: approve
-          in: query
-          schema: {type: boolean}
+      operationId: batchApproveCatalogTools
+      summary: Batch approve and activate tools
       responses:
         "200":
-          description: Import summary
+          description: Batch approval summary
         "428":
           $ref: "#/components/responses/SignatureRequired"
+  /admin/tools/reject:
+    post:
+      tags: [tools]
+      operationId: batchRejectCatalogTools
+      summary: Batch reject tools
+      responses:
+        "200":
+          description: Batch rejection summary

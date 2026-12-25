@@ -11,7 +11,7 @@ import { useNotifyState } from "@/features/governance/hooks/useNotifyState.ts";
 import { usePoliciesState } from "@/features/governance/hooks/usePoliciesState.ts";
 import { queryKeys } from "@/shared/query/client.ts";
 import { SegmentedSwitch } from "@/shared/ui/SegmentedSwitch.tsx";
-import { RefreshButton } from "@/shared/ui/ui.tsx";
+import { PageHead, RefreshButton } from "@/shared/ui/ui.tsx";
 
 const EgressPanel = lazy(() =>
 	import("@/features/governance/EgressPanel.tsx").then((module) => ({
@@ -214,12 +214,9 @@ export function Governance({ readOnly = false }: { readOnly?: boolean }) {
 
 	return (
 		<section className="tab">
-			<div className="editorial-header">
-				<div>
-					<h1 className="editorial-title">运行治理</h1>
-				</div>
+			<PageHead title="运行治理">
 				<RefreshButton busy={fetching} onClick={reloadCurrent} />
-			</div>
+			</PageHead>
 
 			<div className="gov-tabs">
 				<SegmentedSwitch

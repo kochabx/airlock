@@ -62,5 +62,6 @@ describe("Config (Upstreams)", () => {
 		renderWithProviders(<Config />);
 		expect(await screen.findByText("k8s")).toBeTruthy();
 		expect(screen.getByRole("heading", { name: "上游配置" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "查看工具" })).toBeTruthy();
 	});
 });

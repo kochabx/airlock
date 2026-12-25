@@ -12,7 +12,6 @@ import type {
 	PromptSpec,
 	ResourceRecord,
 	ResourceSpec,
-	Snapshot,
 	ToolRecord,
 	ToolSpec,
 	ToolState,
@@ -21,6 +20,19 @@ import type {
 } from "@/shared/lib/types.ts";
 import { queryKeys } from "@/shared/query/client.ts";
 import { useConsoleMutation } from "@/shared/query/useConsoleMutation.ts";
+
+export interface BatchToolItem {
+	upstream: string;
+	downstream: string;
+	sha256?: string;
+	version?: number;
+}
+
+export interface BatchToolFailure {
+	upstream: string;
+	downstream: string;
+	error: string;
+}
 
 export function adminToolPath(
 	upstream: string,
@@ -57,22 +69,6 @@ export const listAdminPrompts = (signal?: AbortSignal) =>
 	get<{ prompts?: PromptRecord[] }>(API.adminPrompts, { signal }).then(
 		(r) => r.prompts ?? [],
 	);
-
-export const exportToolsSnapshot = (signal?: AbortSignal) =>
-	get<Snapshot>(API.adminToolsSnapshot, { signal });
-
-export function useSyncToolsMutation() {
-	return useConsoleMutation({
-		mutationFn: () =>
-			post<{ added?: number; drifted?: number; approved?: number }>(
-				API.adminToolsSync,
-			),
-		invalidateKeys: [queryKeys.adminTools, queryKeys.tools],
-		invalidateStatus: true,
-		successMessage: (data) =>
-			`上游同步完成（新增 ${data.added ?? 0}，漂移 ${data.drifted ?? 0}）`,
-	});
-}
 
 export function useSaveToolSpecMutation() {
 	return useConsoleMutation({
@@ -120,6 +116,34 @@ export function useApproveToolMutation() {
 		invalidateStatus: true,
 		successMessage: (_data, vars) =>
 			`已批准并启用 ${vars.upstream}/${vars.downstream}`,
+	});
+}
+
+export function useBatchApproveToolsMutation() {
+	return useConsoleMutation({
+		mutationFn: (vars: { items: BatchToolItem[] }, signature) =>
+			post<{ approved?: ToolRecord[]; failed?: BatchToolFailure[] }>(
+				API.adminToolsApprove,
+				{ items: vars.items },
+				{ signature },
+			),
+		sign: true,
+		invalidateKeys: [queryKeys.adminTools, queryKeys.tools],
+		invalidateStatus: true,
+	});
+}
+
+export function useBatchRejectToolsMutation() {
+	return useConsoleMutation({
+		mutationFn: (vars: { items: BatchToolItem[]; totp: string }) =>
+			post<{ rejected?: ToolRecord[]; failed?: BatchToolFailure[] }>(
+				API.adminToolsReject,
+				{ items: vars.items },
+				{ totp: vars.totp },
+			),
+		invalidateKeys: [queryKeys.adminTools, queryKeys.tools],
+		invalidateStatus: true,
+		silentError: true,
 	});
 }
 
@@ -214,25 +238,6 @@ export function useDeleteVariantMutation() {
 		invalidateStatus: true,
 		silentError: true,
 		successMessage: (_data, vars) => `已删除变体 ${vars.name}`,
-	});
-}
-
-export function useImportSnapshotMutation() {
-	return useConsoleMutation({
-		mutationFn: (vars: { snapshot: Snapshot; approve: boolean }, signature) =>
-			post<{ tools?: number; resources?: number; prompts?: number }>(
-				`${API.adminToolsSnapshot}?approve=${vars.approve ? "true" : "false"}`,
-				vars.snapshot,
-				{ signature },
-			),
-		sign: true,
-		invalidateKeys: [
-			queryKeys.adminTools,
-			queryKeys.adminResources,
-			queryKeys.adminPrompts,
-			queryKeys.tools,
-		],
-		invalidateStatus: true,
 	});
 }
 

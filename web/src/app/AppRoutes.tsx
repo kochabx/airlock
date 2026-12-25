@@ -28,12 +28,10 @@ export function AppRoutes({
 	counts: {
 		plans: number;
 		grants: number;
-		exports: number;
 		plansAtLimit: boolean;
 		statusStreamActive: boolean;
 		statusStreamFailed: boolean;
 		setGrants: (list: Grant[]) => void;
-		setExports: (count: number) => void;
 	};
 	totalPending: number;
 }) {

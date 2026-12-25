@@ -66,7 +66,6 @@
 - **审核**：审批人在控制台「工具审核」对比新旧描述后批准或拒绝，批准需要 TOTP；可勾选多条（或表头全选）一次批准，一个 TOTP 覆盖整批（`POST /exports/approve`，`{"ids": [...], "totp": "123456"}`），命中注入检测的条目会再次列出确认；也可用 `airlock exports review` / `show` / `approve` / `reject` 在命令行审核（直接写审批库，适用于 stdio 部署、CI 和网关起不来的情况）。批准新版本会替代该工具的旧版本；已批准的版本也可以撤回。**使用持久化审批库时，发现工具不会自动批准任何版本。**
 - **生效**：批准或拒绝后，网关先保存决定，再通知各副本后台同步。副本每 15 秒检查审核修订号，补足遗漏的通知。描述变化后旧的批准版本继续生效；网关在启动时和调用前比对指纹，发现漂移就暂停该 upstream（启动时不会因此失败，控制台照常可用），直到新版本被批准。网关读取审核记录时会重新计算指纹，手改过的记录会被拒绝。
 - **开发模式**：`storage.memory: true` 时审核记录只在进程内，发现的工具立即生效、不经审核，仅用于本地开发。
-- **快照（冷启动、多环境、灾备）**：`airlock exports snapshot export -o reviews.json` 导出全部已批准的描述及批准人；在目标环境先 `airlock exports snapshot import reviews.json` 查看变化（`new` / `replace` / `unchanged` / `rejected` / `no-rule`），复核后用 `--approve` 直接批准，或 `--pending` 只记为待审核、再到控制台逐条审批。导入前会校验所有条目的描述与指纹是否一致。指纹用于校验内容一致性，无法证明快照来源。只对来源可信且已复核的快照使用 `--approve`。目标环境没有规则命中的条目会跳过，新写入的描述会重新做注入检测。快照用于迁移和恢复审核记录。
 
 ### 参数锁（`paramLocks`）
 
@@ -291,7 +290,7 @@ consoleUrl: https://airlock.example
 
 ## 工具目录与治理接口
 
-`GET /tools` 列出可见工具与运行状态，控制台从「工具目录」查看。动态能力发现、审批与快照导入导出通过 `/admin/tools/*`、`/admin/resources/*`、`/admin/prompts/*` 或 `airlock tools` CLI 管理。
+`GET /tools` 列出可见工具与运行状态，控制台从「工具目录」查看。动态能力发现与审批通过 `/admin/tools/*`、`/admin/resources/*`、`/admin/prompts/*` 或 `airlock tools` CLI 管理。
 动态上游由 `/admin/upstreams` 管理，治理配置由 `/admin/governance` 管理。管理员写操作需要 TOTP 和写前审计；审计员可以只读访问这两个配置域。具体请求和响应见 [OpenAPI 契约](../api/openapi.yaml)。
 
 动态配置存入数据库并叠加到静态配置，同名静态上游优先。容器型上游需要 [独立 Runner](../deploy/README.md#容器型-mcp-与-runner)。审计策略、监听与认证、存储、签名公钥和主密钥通过静态配置或部署 Secret 管理。
@@ -315,7 +314,7 @@ Upstream 插件、Pack 和进程外 gRPC Hook 的安装、签名与 CLI 见 [plu
   
   已有文件时不会覆盖，除非加 `--force`。默认不预置访问角色，需由管理员在控制台或 YAML 中显式创建。
 - **工具目录与变更签名**：
-  - 高危 IAM 变更（新建/修改/删除账户、签发服务账户令牌、修改已绑定账户的动态角色）及高危目录变更（批准指纹并激活工具、修改 `active` 工具安全敏感字段、新增/修改 `Variant`、`snapshot import --approve`）返回 `428 signature_required` 并生成一次性挑战 ID；操作员须在网关主机执行 `airlock sign --id <chg_...>` 核对域、变更摘要与负载哈希并取得签名后提交。默认使用由 `secretKey` 派生的 HMAC 密钥；也可通过 `airlock sign keygen` 生成 Ed25519 密钥对并在配置中设置 `signPublicKey`（32 字节 hex 或 base64 公钥），签名时传入 `--key-file`。未配置任何签名密钥时默认 fail-closed（返回 `503 signature_unavailable`）。
+  - 高危 IAM 变更（新建/修改/删除账户、签发服务账户令牌、修改已绑定账户的动态角色）及高危目录变更（批准指纹并激活工具、修改 `active` 工具安全敏感字段、新增/修改 `Variant`）返回 `428 signature_required` 并生成一次性挑战 ID；操作员须在网关主机执行 `airlock sign --id <chg_...>` 核对域、变更摘要与负载哈希并取得签名后提交。默认使用由 `secretKey` 派生的 HMAC 密钥；也可通过 `airlock sign keygen` 生成 Ed25519 密钥对并在配置中设置 `signPublicKey`（32 字节 hex 或 base64 公钥），签名时传入 `--key-file`。未配置任何签名密钥时默认 fail-closed（返回 `503 signature_unavailable`）。
   - 日常审批（写计划、JIT 窗口）与应急止血操作（禁用工具、拒绝待审、删除 `Variant`）使用 6 位 TOTP 验证码。
 
 ## 运维命令
@@ -326,7 +325,7 @@ Upstream 插件、Pack 和进程外 gRPC Hook 的安装、签名与 CLI 见 [plu
 - `check`：一次检查配置、环境变量、凭据签发、策略编译与 `*_test.rego`、下游连通性与固定指纹、存储（SQLite / PostgreSQL 可连且已迁移、Redis 可达）、工具审核（已批准与待审核数量），以及审计、日志和取证路径是否可写；每个失败项附修复建议，有失败时非零退出，`--json` 供 CI 使用。
 - `status`：调用 `GET /admin/status`，并行探测每个下游（MCP ping，3 秒超时），列出健康、熔断状态（`closed` / `open` / `half_open`）、漂移暂停、已锁定工具数、配置 / 策略版本、工具审核计数和 stdio stderr 尾部。
 - `config import`（`-f/--file`）：向控制面数据库导入引导种子包（`--seed-file` 格式）。
-- `tools`（`list` / `show` / `approve` / `disable` / `reject` / `snapshot export` / `snapshot import`）：查看、审核、禁用与迁移统一工具目录。
+- `tools`（`list` / `show` / `approve` / `disable` / `reject`）：查看、审核、禁用与管理统一工具目录。
 - `policy`：`airlock policy test [dir...]`（或 `make policy-test`）运行内置和自定义 Rego 测试，`shadow`（`--candidate`、`--input`）对比候选策略，Bundle 签名与发布见 `airlock policy build --help`、`airlock policy serve --help` 与 `mldsa-keygen`。
 - `audit`：`audit query` 按 `--trace`、`--tool`、`--subject`、`--outcome`、`--plan`、`--since` / `--until` 筛选，普通和 Hash 链格式都能读（只读不校验链）；校验用 `audit verify`，取证密钥生成与离线解密用 `audit keygen` 与 `audit decrypt <forensics.jsonl> [trace-id] --private-key`。
 - `account`（`setup-token` / `reset-password` / `reset-totp`）与 `sign`（`--id` / `keygen`）：见[TOTP](#totp)与工具目录/变更签名。

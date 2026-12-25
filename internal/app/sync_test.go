@@ -1,19 +1,16 @@
 package app
 
 import (
-	"encoding/json/v2"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
-	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func TestCatalogDiscoveryApproveAndSnapshot(t *testing.T) {
+func TestCatalogDiscoveryAndApprove(t *testing.T) {
 	_, path := writeConfig(t, "")
 	t.Setenv("AIRLOCK_TEST_DESCRIPTION", "Fixture tool.")
 	gw, session, _ := start(t, path)
@@ -62,35 +59,6 @@ func TestCatalogDiscoveryApproveAndSnapshot(t *testing.T) {
 	extra, _ := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ops.events_list", Arguments: map[string]any{"undeclared": 1}})
 	if extra == nil || !extra.IsError {
 		t.Fatalf("undeclared argument accepted: %+v", extra)
-	}
-
-	snap, err := ExportSnapshot(t.Context(), gw.Catalog)
-	if err != nil || len(snap.Tools) != 4 {
-		t.Fatalf("ExportSnapshot: %d %v", len(snap.Tools), err)
-	}
-	snapRaw, err := json.Marshal(snap)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	cfg, _ := controlplane.Load(path)
-	cfg.Storage.Path = filepath.Join(t.TempDir(), "other.db")
-	otherStore, closeOther, err := OpenCatalog(t.Context(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = closeOther() }()
-	if _, err := ImportSnapshot(t.Context(), otherStore, snapRaw, true, "snapshot:test"); err != nil {
-		t.Fatalf("ImportSnapshot approve: %v", err)
-	}
-	active, err := otherStore.ListTools(t.Context(), "", brokercp.ToolActive)
-	if err != nil || len(active) != 4 {
-		t.Fatalf("imported active = %d, err=%v", len(active), err)
-	}
-	snap.Tools[0].Descriptor.Description = "edited"
-	tamperedRaw, _ := json.Marshal(snap)
-	if _, err := ImportSnapshot(t.Context(), otherStore, tamperedRaw, true, "x"); err == nil {
-		t.Fatal("tampered snapshot imported")
 	}
 }
 

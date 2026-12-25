@@ -5,7 +5,9 @@ import {
 	render,
 	screen,
 	waitFor,
+	within,
 } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Tools } from "@/features/tools/Tools.tsx";
 import { clearCache } from "@/shared/api/client.ts";
@@ -32,9 +34,9 @@ describe("Registry unified catalog UI", () => {
 		clearCache();
 	});
 
-	it("supports sync, upstream filter, and ToolDetailDrawer save", async () => {
-		let synced = false;
+	it("supports upstream filter, ToolDetailDrawer save, and batch approve", async () => {
 		let savedSpec = false;
+		let batchApprovedItems: unknown[] = [];
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(async (url: string, init?: RequestInit) => {
@@ -98,6 +100,14 @@ describe("Registry unified catalog UI", () => {
 						],
 					});
 				}
+				if (url === "/admin/snapshot") {
+					return jsonResponse({
+						upstreams: [
+							{ name: "k8s", transport: "mcp-http" },
+							{ name: "grafana", transport: "mcp-http" },
+						],
+					});
+				}
 				if (url === "/admin/tools/k8s/pods_log" && init?.method === "PUT") {
 					savedSpec = true;
 					return jsonResponse({
@@ -140,9 +150,45 @@ describe("Registry unified catalog UI", () => {
 						variants: [],
 					});
 				}
-				if (url === "/admin/tools/sync" && init?.method === "POST") {
-					synced = true;
-					return jsonResponse({ added: 1, drifted: 0, approved: 0 });
+				if (url === "/admin/tools/grafana/list_datasources") {
+					return jsonResponse({
+						tool: {
+							upstream: "grafana",
+							downstream: "list_datasources",
+							exposedName: "grafana.list_datasources",
+							state: "discovered",
+							version: 1,
+							discoveredAt: "2026-12-25T00:00:00Z",
+							pendingSha256: "abc123def456",
+							spec: { access: "read" },
+							pendingDescriptor: {
+								name: "list_datasources",
+								description: "List Grafana datasources",
+								inputSchema: { type: "object", properties: {} },
+							},
+						},
+						variants: [],
+					});
+				}
+				if (url === "/admin/tools/approve" && init?.method === "POST") {
+					const parsed = JSON.parse(String(init.body ?? "{}")) as {
+						items?: unknown[];
+					};
+					batchApprovedItems = parsed.items ?? [];
+					return jsonResponse({
+						approved: [
+							{
+								upstream: "grafana",
+								downstream: "list_datasources",
+								exposedName: "grafana.list_datasources",
+								state: "active",
+								version: 2,
+								discoveredAt: "2026-12-25T00:00:00Z",
+								spec: { access: "read" },
+							},
+						],
+						failed: [],
+					});
 				}
 				return jsonResponse({});
 			}),
@@ -151,24 +197,58 @@ describe("Registry unified catalog UI", () => {
 		const qc = createQueryClient();
 		render(
 			<QueryClientProvider client={qc}>
-				<SessionProvider>
-					<FeedbackProvider>
-						<Tools />
-					</FeedbackProvider>
-				</SessionProvider>
+				<MemoryRouter>
+					<SessionProvider>
+						<FeedbackProvider>
+							<Tools />
+						</FeedbackProvider>
+					</SessionProvider>
+				</MemoryRouter>
 			</QueryClientProvider>,
 		);
 
 		expect(await screen.findByText("k8s.pods_log")).toBeTruthy();
 		expect(await screen.findByText("grafana.list_datasources")).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "同步上游工具" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "快照导入/导出" })).toBeNull();
 
-		fireEvent.click(screen.getByRole("button", { name: "同步上游工具" }));
-		await waitFor(() => expect(synced).toBe(true));
+		const pendingTab = screen.getByRole("tab", { name: /待审核/ });
+		expect(pendingTab.textContent).toContain("1");
+		fireEvent.click(pendingTab);
+		expect(screen.queryByText("k8s.pods_log")).toBeNull();
+		expect(screen.getByText("grafana.list_datasources")).toBeTruthy();
+		fireEvent.click(screen.getByRole("tab", { name: "工具目录" }));
+		expect(screen.getByText("k8s.pods_log")).toBeTruthy();
 
 		fireEvent.click(screen.getByRole("button", { name: "k8s.pods_log" }));
 		expect(await screen.findByRole("dialog")).toBeTruthy();
 
 		fireEvent.click(screen.getByRole("button", { name: "保存规格" }));
 		await waitFor(() => expect(savedSpec).toBe(true));
+
+		fireEvent.click(
+			within(screen.getByRole("dialog")).getAllByRole("button", {
+				name: "关闭",
+			})[0],
+		);
+		const reviewBtn = screen.getByRole("button", { name: "审核" });
+		fireEvent.click(reviewBtn);
+		expect(
+			await screen.findByRole("button", { name: "批准并启用" }),
+		).toBeTruthy();
+		fireEvent.click(
+			within(screen.getByRole("dialog")).getAllByRole("button", {
+				name: "关闭",
+			})[0],
+		);
+
+		fireEvent.click(
+			screen.getByRole("checkbox", { name: "选择 grafana.list_datasources" }),
+		);
+		fireEvent.click(screen.getByRole("button", { name: "批量批准 (1)" }));
+		await waitFor(() => expect(batchApprovedItems).toHaveLength(1));
+		await waitFor(() =>
+			expect(screen.queryByRole("button", { name: "批量批准 (1)" })).toBeNull(),
+		);
 	});
 });

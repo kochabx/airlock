@@ -396,8 +396,4 @@ func (fakeCatalog) DeletePrompt(context.Context, string, int64) error { return n
 
 type fakeCatalogOps struct{}
 
-func (fakeCatalogOps) Sync(context.Context) (int, int, int, error)   { return 0, 0, 0, nil }
-func (fakeCatalogOps) ExportSnapshot(context.Context) (any, error)   { return nil, nil }
-func (fakeCatalogOps) ImportSnapshot(context.Context, []byte, bool, string) (int, error) {
-	return 0, nil
-}
+func (fakeCatalogOps) Sync(context.Context) (int, int, int, error) { return 0, 0, 0, nil }

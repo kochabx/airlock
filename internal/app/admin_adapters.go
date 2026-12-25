@@ -116,14 +116,6 @@ func (a catalogOpsAPI) Sync(ctx context.Context) (int, int, int, error) {
 	return a.gw.SyncCatalog(ctx)
 }
 
-func (a catalogOpsAPI) ExportSnapshot(ctx context.Context) (any, error) {
-	return ExportSnapshot(ctx, a.gw.Catalog)
-}
-
-func (a catalogOpsAPI) ImportSnapshot(ctx context.Context, raw []byte, approve bool, actor string) (int, error) {
-	return ImportSnapshot(ctx, a.gw.Catalog, raw, approve, actor)
-}
-
 type upstreamAPI struct {
 	gw  *Gateway
 	svc *manage.UpstreamsService

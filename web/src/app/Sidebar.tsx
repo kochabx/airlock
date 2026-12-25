@@ -124,7 +124,6 @@ export function Sidebar({
 	plans,
 	plansAtLimit,
 	grants,
-	exportsCount,
 }: {
 	navTab: Tab;
 	collapsed: boolean;
@@ -135,7 +134,6 @@ export function Sidebar({
 	plans: number;
 	plansAtLimit: boolean;
 	grants: number;
-	exportsCount: number;
 }) {
 	const navRef = useRef<HTMLElement>(null);
 	const navMountedRef = useRef(false);
@@ -285,15 +283,6 @@ export function Sidebar({
 										>
 											{plans + grants}
 											{plansAtLimit ? "+" : ""}
-										</span>
-									)}
-									{item.tab === "tools" && exportsCount > 0 && (
-										<span
-											className="nav-badge pending tabular"
-											role="status"
-											aria-label={`${exportsCount} 个工具版本待审核`}
-										>
-											{exportsCount}
 										</span>
 									)}
 								</button>

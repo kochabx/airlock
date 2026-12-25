@@ -7,7 +7,6 @@ import (
 	"sync/atomic"
 
 	"github.com/kochabx/airlock/internal/broker"
-	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/dataplane/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane/manage"
@@ -146,17 +145,4 @@ func SeedConfig(ctx context.Context, cfg controlplane.Config, raw []byte, actor 
 	}
 	defer func() { _ = stores.Close() }()
 	return manage.SeedImport(ctx, stores.Catalog, stores.Upstreams, raw, actor, cfg)
-}
-
-type CatalogSnapshot = manage.CatalogSnapshot
-type SnapshotTool = manage.SnapshotTool
-
-// ExportSnapshot captures every active tool's contract fingerprint and governance spec.
-func ExportSnapshot(ctx context.Context, store brokercp.CatalogStore) (CatalogSnapshot, error) {
-	return manage.ExportSnapshot(ctx, store)
-}
-
-// ImportSnapshot validates and imports a catalog snapshot into store.
-func ImportSnapshot(ctx context.Context, store brokercp.CatalogStore, raw []byte, approve bool, actor string) (int, error) {
-	return manage.ImportSnapshot(ctx, store, raw, approve, actor)
 }

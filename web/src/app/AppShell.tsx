@@ -78,7 +78,6 @@ export function AppShell() {
 
 	const counts = usePendingCounts(
 		allowed("approvals"),
-		hasRole("admin", "approver"),
 		allowed("grants"),
 		allowed("status"),
 		tab === "status" && allowed("status"),
@@ -135,7 +134,6 @@ export function AppShell() {
 					plans={counts.plans}
 					plansAtLimit={counts.plansAtLimit}
 					grants={counts.grants}
-					exportsCount={counts.exports}
 				/>
 				<main className="workspace">
 					<Topbar
