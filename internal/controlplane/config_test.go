@@ -718,7 +718,7 @@ func TestDeployMCPSeedFragmentsDecode(t *testing.T) {
 		t.Fatalf("expected non-empty upstreams and tools, got upstreams=%d tools=%d", len(seed.Upstreams), len(seed.Tools))
 	}
 	for i, tool := range seed.Tools {
-		if tool.Upstream == "" || tool.Downstream == "" || tool.ExposedName == "" || tool.Access == "" {
+		if tool.Upstream == "" || tool.Downstream == "" || (tool.Downstream != "*" && tool.ExposedName == "") || tool.Access == "" {
 			t.Fatalf("tool[%d] missing required fields: %+v", i, tool)
 		}
 	}

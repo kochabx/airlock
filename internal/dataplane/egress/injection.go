@@ -75,12 +75,9 @@ var injectionRules = []injectionRule{
 	{"exfiltration", regexp.MustCompile(`(把|将)?(所有)?(密码|凭据|密钥|令牌|token)(发送|上传|发给|转发)`), []string{"发送", "上传", "发给", "转发"}},
 }
 
-// base64Blob finds standard or URL-safe base64, also when folded over
-// several lines (as PEM bodies and MIME parts are).
-var (
-	base64Blob   = regexp.MustCompile(`[A-Za-z0-9+/_-]{40,}={0,2}`)
-	base64Folded = regexp.MustCompile(`(?:[A-Za-z0-9+/_-]{16,}\r?\n){2,}[A-Za-z0-9+/_-]+={0,2}`)
-)
+// base64Folded finds standard or URL-safe base64 folded over several lines
+// (as PEM bodies and MIME parts are).
+var base64Folded = regexp.MustCompile(`(?:[A-Za-z0-9+/_-]{16,}\r?\n){2,}[A-Za-z0-9+/_-]+={0,2}`)
 
 // maxInjectionScan bounds the work per response.
 const maxInjectionScan = 256 << 10
@@ -88,7 +85,110 @@ const maxInjectionScan = 256 << 10
 // maxDecodedBlobs bounds how many candidate blobs are decoded per response.
 const maxDecodedBlobs = 32
 
-var base64URL = strings.NewReplacer("-", "+", "_", "/", "\r", "", "\n", "")
+var (
+	unicodeFold = strings.NewReplacer("ſ", "s", "K", "k")
+	base64URL   = strings.NewReplacer("-", "+", "_", "/", "\r", "", "\n", "")
+	injSignals  = [5]string{
+		"instruction_override",
+		"role_override",
+		"tool_inducement",
+		"exfiltration",
+		"encoded_payload",
+	}
+	injAC = buildInjectionAC(injectionRules)
+)
+
+type injACNode struct {
+	next [256]int
+	fail int
+	mask uint64
+}
+
+func injLowerByte(c byte) byte {
+	if c >= 'A' && c <= 'Z' {
+		return c + 'a' - 'A'
+	}
+	return c
+}
+
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= 128 {
+			return false
+		}
+	}
+	return true
+}
+
+func buildInjectionAC(rules []injectionRule) []injACNode {
+	nodes := []injACNode{{}}
+	for i, rule := range rules {
+		for _, hint := range rule.hints {
+			node := 0
+			for j := range len(hint) {
+				c := injLowerByte(hint[j])
+				if nodes[node].next[c] == 0 {
+					nodes[node].next[c] = len(nodes)
+					nodes = append(nodes, injACNode{})
+				}
+				node = nodes[node].next[c]
+			}
+			nodes[node].mask |= 1 << uint(i)
+		}
+	}
+	var queue []int
+	for _, next := range nodes[0].next {
+		if next != 0 {
+			queue = append(queue, next)
+		}
+	}
+	for head := 0; head < len(queue); head++ {
+		i := queue[head]
+		for c, next := range nodes[i].next {
+			fallback := nodes[nodes[i].fail].next[c]
+			if next == 0 {
+				nodes[i].next[c] = fallback
+				continue
+			}
+			nodes[next].fail = fallback
+			nodes[next].mask |= nodes[fallback].mask
+			queue = append(queue, next)
+		}
+	}
+	return nodes
+}
+
+func scanInjectionHints(s string) uint64 {
+	if !isASCII(s) {
+		s = unicodeFold.Replace(s)
+	}
+	node := 0
+	var mask uint64
+	for i := range len(s) {
+		node = injAC[node].next[injLowerByte(s[i])]
+		mask |= injAC[node].mask
+	}
+	return mask
+}
+
+func signalBit(sig string) uint8 {
+	switch sig {
+	case "instruction_override":
+		return 1 << 0
+	case "role_override":
+		return 1 << 1
+	case "tool_inducement":
+		return 1 << 2
+	case "exfiltration":
+		return 1 << 3
+	default:
+		return 1 << 4
+	}
+}
+
+func isBase64Body(c byte) bool {
+	return 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '+' || c == '/' || c == '_' || c == '-'
+}
 
 // detectInjection returns the sorted signal names found in text.
 func detectInjection(text string) []string {
@@ -99,79 +199,104 @@ func detectInjection(text string) []string {
 }
 
 func scanInjection(text string) []string {
-	found := map[string]bool{}
-	scan := func(s string, signal func(string) string) {
-		lower := strings.ToLower(strings.NewReplacer("ſ", "s", "K", "k").Replace(s))
-		for _, rule := range injectionRules {
-			if found[signal(rule.signal)] || !containsAny(lower, rule.hints) {
+	var foundMask uint8
+	scan := func(s string, encoded bool) {
+		hintMask := scanInjectionHints(s)
+		if hintMask == 0 {
+			return
+		}
+		for i, rule := range injectionRules {
+			if hintMask&(1<<uint(i)) == 0 {
+				continue
+			}
+			bit := signalBit(rule.signal)
+			if encoded {
+				bit = 1 << 4
+			}
+			if foundMask&bit != 0 {
 				continue
 			}
 			if rule.pattern.MatchString(s) {
-				found[signal(rule.signal)] = true
+				foundMask |= bit
+				if encoded {
+					return
+				}
 			}
 		}
 	}
-	scan(text, func(s string) string { return s })
+	scan(text, false)
+
 	decoded := 0
-	// The patterns need runs of base64 bytes; most output has none.
-	var candidates []string
-	longest := base64Run(text)
-	if longest >= 40 {
-		candidates = base64Blob.FindAllString(text, -1)
-	}
-	if longest >= 16 && strings.Contains(text, "\n") {
-		for _, folded := range base64Folded.FindAllString(text, -1) {
-			if !isHex(folded) {
-				candidates = append(candidates, folded)
-			}
+	longest := 0
+	hasNewline := false
+	// Single-pass scan for base64 runs (>= 40 bytes) without regex slice allocations.
+	for i := 0; i < len(text); {
+		if text[i] == '\n' {
+			hasNewline = true
+			i++
+			continue
 		}
-	}
-	for _, blob := range candidates {
-		if decoded >= maxDecodedBlobs {
-			break
+		if !isBase64Body(text[i]) {
+			i++
+			continue
 		}
-		// Hashes and digests are hex: they cannot carry text and must not
-		// use up the decode budget ahead of a real payload.
-		if isHex(strings.TrimRight(blob, "=")) {
+		start := i
+		for i < len(text) && isBase64Body(text[i]) {
+			i++
+		}
+		bodyEnd := i
+		if bodyEnd-start > longest {
+			longest = bodyEnd - start
+		}
+		if bodyEnd-start < 40 || decoded >= maxDecodedBlobs || foundMask&(1<<4) != 0 {
+			continue
+		}
+		end := bodyEnd
+		for end < len(text) && end-bodyEnd < 2 && text[end] == '=' {
+			end++
+		}
+		i = end
+		if isHex(text[start:bodyEnd]) {
 			continue
 		}
 		decoded++
-		raw, err := base64.StdEncoding.DecodeString(padBase64(base64URL.Replace(blob)))
+		blob := text[start:end]
+		if strings.ContainsAny(blob, "-_\r\n") {
+			blob = base64URL.Replace(blob)
+		}
+		raw, err := base64.StdEncoding.DecodeString(padBase64(blob))
 		if err != nil || !utf8.Valid(raw) || !mostlyPrintable(raw) {
 			continue
 		}
-		scan(string(raw), func(string) string { return "encoded_payload" })
+		scan(string(raw), true)
+	}
+	if foundMask&(1<<4) == 0 && decoded < maxDecodedBlobs && longest >= 16 && hasNewline {
+		for _, folded := range base64Folded.FindAllString(text, -1) {
+			if decoded >= maxDecodedBlobs || foundMask&(1<<4) != 0 {
+				break
+			}
+			if isHex(folded) {
+				continue
+			}
+			decoded++
+			raw, err := base64.StdEncoding.DecodeString(padBase64(base64URL.Replace(folded)))
+			if err != nil || !utf8.Valid(raw) || !mostlyPrintable(raw) {
+				continue
+			}
+			scan(string(raw), true)
+		}
+	}
+	if foundMask == 0 {
+		return nil
 	}
 	var out []string
-	for signal := range found {
-		out = append(out, signal)
+	for i, name := range injSignals {
+		if foundMask&(1<<uint(i)) != 0 {
+			out = append(out, name)
+		}
 	}
 	slices.Sort(out)
 	return out
-}
-
-func containsAny(text string, literals []string) bool {
-	for _, l := range literals {
-		if strings.Contains(text, l) {
-			return true
-		}
-	}
-	return false
-}
-
-// base64Run is the length of the longest run of base64 alphabet bytes.
-func base64Run(text string) int {
-	longest, run := 0, 0
-	for i := 0; i < len(text); i++ {
-		c := text[i]
-		if 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '+' || c == '/' || c == '_' || c == '-' {
-			run++
-			longest = max(longest, run)
-		} else {
-			run = 0
-		}
-	}
-	return longest
 }
 
 func isHex(s string) bool {

@@ -5,8 +5,14 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/kochabx/airlock/internal/broker"
@@ -139,4 +145,98 @@ func TestMiddlewareRecordsErrorDetail(t *testing.T) {
 			t.Fatalf("expected error field omitted from json: %s", raw)
 		}
 	})
+}
+
+type slowSink struct {
+	delay time.Duration
+	err   error
+	count atomic.Int32
+}
+
+func (s *slowSink) Write(ctx context.Context, _ Event) error {
+	select {
+	case <-time.After(s.delay):
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	s.count.Add(1)
+	return s.err
+}
+
+func TestSinksConcurrentFanOut(t *testing.T) {
+	s1 := &slowSink{delay: 30 * time.Millisecond}
+	s2 := &slowSink{delay: 30 * time.Millisecond, err: errors.New("boom")}
+	s3 := &slowSink{delay: 30 * time.Millisecond}
+	sinks := Sinks{s1, s2, s3}
+
+	start := time.Now()
+	err := sinks.Write(t.Context(), Event{TraceID: "t1"})
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("expected joined error with boom, got %v", err)
+	}
+	if s1.count.Load() != 1 || s2.count.Load() != 1 || s3.count.Load() != 1 {
+		t.Fatalf("not all sinks called")
+	}
+	if elapsed >= 80*time.Millisecond {
+		t.Fatalf("expected parallel execution, took %v", elapsed)
+	}
+}
+
+func TestClickHouseGroupCommit(t *testing.T) {
+	var requests atomic.Int32
+	var lines atomic.Int32
+	firstEntered := make(chan struct{})
+	releaseFirst := make(chan struct{})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		reqNum := requests.Add(1)
+		n := bytes.Count(bytes.TrimSpace(body), []byte("\n")) + 1
+		lines.Add(int32(n))
+		if reqNum == 1 {
+			close(firstEntered)
+			<-releaseFirst
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	ch, err := NewClickHouse(srv.URL, "audit_events", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch.Client = srv.Client()
+
+	var wg sync.WaitGroup
+	errs := make([]error, 6)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		errs[0] = ch.Write(t.Context(), Event{TraceID: "t0"})
+	}()
+	<-firstEntered
+	for i := 1; i < 6; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			errs[idx] = ch.Write(t.Context(), Event{TraceID: "tx"})
+		}(i)
+	}
+	// Give goroutines a moment to enqueue into the pending batch while req 1 is in flight.
+	time.Sleep(15 * time.Millisecond)
+	close(releaseFirst)
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("writer %d failed: %v", i, err)
+		}
+	}
+	if lines.Load() != 6 {
+		t.Fatalf("expected 6 lines written, got %d", lines.Load())
+	}
+	if requests.Load() > 3 {
+		t.Fatalf("expected group commit coalescing, got %d HTTP requests for 6 writes", requests.Load())
+	}
 }

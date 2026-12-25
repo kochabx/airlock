@@ -37,3 +37,7 @@
       - "上下文"
       - "归档文件"
       - "read file"
+  - upstream: strata
+    downstream: "*"
+    access: read
+    scope: upstream

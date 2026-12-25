@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
@@ -77,8 +78,10 @@ func invalidCursor(message string) error {
 // version fingerprints every descriptor, so it changes with the catalog and
 // is the same on every replica serving the same binding.
 type toolListing struct {
-	tools   []*mcp.Tool
-	version string
+	tools           []*mcp.Tool
+	version         string
+	plans           map[string]protocol.Composite
+	settingsVersion string
 }
 
 // addTool registers a tool with the SDK and records it for the snapshot that
@@ -107,7 +110,12 @@ func (s *Server) publishListing() {
 		hash.Write(raw)
 		hash.Write([]byte{0})
 	}
-	s.listing.Store(&toolListing{tools: tools, version: hex.EncodeToString(hash.Sum(nil))})
+	s.listing.Store(&toolListing{
+		tools:           tools,
+		version:         hex.EncodeToString(hash.Sum(nil)),
+		plans:           s.compositeIndex(),
+		settingsVersion: s.settings().version,
+	})
 }
 
 // viewVersion identifies what one caller sees of a listing: the catalog
@@ -115,23 +123,43 @@ func (s *Server) publishListing() {
 // session activated. A cursor from another view is refused, so a client
 // never stitches pages of two different views together.
 func viewVersion(listing *toolListing, p broker.Principal, active map[string]bool) (string, error) {
-	activeNames := slices.Sorted(maps.Keys(active))
-	raw, err := json.Marshal(struct {
-		Catalog       string              `json:"catalog"`
-		Subject       string              `json:"subject"`
-		AccountKind   string              `json:"accountKind"`
-		Agent         string              `json:"agent"`
-		Roles         []string            `json:"roles"`
-		AllowedScopes map[string][]string `json:"allowedScopes"`
-		Active        []string            `json:"active"`
-	}{
-		listing.version, p.Subject, string(p.AccountKind), p.Agent,
-		p.Roles, p.AllowedScopes, activeNames,
-	}, json.Deterministic(true))
-	if err != nil {
-		return "", err
+	h := sha256.New()
+	var lenBuf [8]byte
+	writeInt := func(n int) {
+		binary.LittleEndian.PutUint64(lenBuf[:], uint64(n))
+		h.Write(lenBuf[:])
 	}
-	sum := sha256.Sum256(raw)
+	writeStr := func(s string) {
+		writeInt(len(s))
+		h.Write([]byte(s))
+	}
+	writeStr(listing.version)
+	writeStr(p.Subject)
+	writeStr(string(p.AccountKind))
+	writeStr(p.Agent)
+	writeInt(len(p.Roles))
+	for _, r := range p.Roles {
+		writeStr(r)
+	}
+	writeInt(len(p.AllowedScopes))
+	if len(p.AllowedScopes) > 0 {
+		for _, k := range slices.Sorted(maps.Keys(p.AllowedScopes)) {
+			writeStr(k)
+			vals := p.AllowedScopes[k]
+			writeInt(len(vals))
+			for _, v := range vals {
+				writeStr(v)
+			}
+		}
+	}
+	writeInt(len(active))
+	if len(active) > 0 {
+		for _, k := range slices.Sorted(maps.Keys(active)) {
+			writeStr(k)
+		}
+	}
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
 	return hex.EncodeToString(sum[:]), nil
 }
 
@@ -177,7 +205,10 @@ func (s *Server) optimizedList(ctx context.Context, request *mcp.ListToolsReques
 			return nil, err
 		}
 	}
-	plans := s.compositeIndex()
+	plans := listing.plans
+	if plans == nil || listing.settingsVersion != s.settings().version {
+		plans = s.compositeIndex()
+	}
 	page := &mcp.ListToolsResult{Tools: []*mcp.Tool{}}
 	for i := offset; i < len(listing.tools); i++ {
 		if err := ctx.Err(); err != nil {

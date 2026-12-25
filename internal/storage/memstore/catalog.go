@@ -2,6 +2,7 @@ package memstore
 
 import (
 	"context"
+	"encoding/json/v2"
 	"maps"
 	"slices"
 	"strconv"
@@ -403,6 +404,13 @@ func (s *CatalogStore) CommitScan(
 		return 0, 0, 0, nil
 	}
 	s.committed[upstream] = seq
+	var wildcardSpec *controlplane.ToolSpec
+	if raw, ok := s.meta[controlplane.SeedDefaultMetaPrefix+upstream]; ok {
+		var spec controlplane.ToolSpec
+		if err := json.Unmarshal([]byte(raw), &spec); err == nil {
+			wildcardSpec = &spec
+		}
+	}
 	var changedCatalog bool
 	for _, d := range tools {
 		sha, err := broker.Fingerprint(d)
@@ -415,9 +423,10 @@ func (s *CatalogStore) CommitScan(
 		var scanCur *controlplane.ToolScanCurrent
 		if exists {
 			scanCur = &controlplane.ToolScanCurrent{
-				State:          cur.State,
-				ApprovedSHA256: cur.ApprovedSHA256,
-				PendingSHA256:  cur.PendingSHA256,
+				State:           cur.State,
+				ApprovedSHA256:  cur.ApprovedSHA256,
+				PendingSHA256:   cur.PendingSHA256,
+				SeedAutoApprove: cur.Spec.AutoApproveFirst,
 			}
 		}
 		outcome := controlplane.EvaluateToolScan(sha, scanCur, autoApprove)
@@ -428,9 +437,37 @@ func (s *CatalogStore) CommitScan(
 		if signals != nil {
 			sigs = signals(d)
 		}
+		if outcome.Action == controlplane.ToolScanApproveSeed && len(sigs) > 0 {
+			outcome = controlplane.ToolScanOutcome{Action: controlplane.ToolScanUpdatePending, Added: 1}
+		}
+		var insertSpec *controlplane.ToolSpec
+		var insertActor string
+		if outcome.Action == controlplane.ToolScanInsertDiscovered && wildcardSpec != nil {
+			spec := *wildcardSpec
+			spec.ExposedName = upstream + "." + d.Name
+			if spec.Access == "" {
+				spec.Access = string(broker.AccessRead)
+			}
+			insertSpec = &spec
+			if wildcardSpec.AutoApproveFirst && len(sigs) == 0 {
+				outcome = controlplane.ToolScanOutcome{Action: controlplane.ToolScanInsertActive, Approved: 1, ChangedCatalog: true}
+				insertActor = "bootstrap"
+			}
+		}
 		switch outcome.Action {
 		case controlplane.ToolScanInsertActive:
 			exposed := upstream + "." + d.Name
+			spec := controlplane.ToolSpec{ExposedName: exposed, Access: string(broker.AccessRead)}
+			if insertSpec != nil {
+				spec = *insertSpec
+				if spec.ExposedName != "" {
+					exposed = spec.ExposedName
+				}
+			}
+			actor := "development-mode"
+			if insertActor != "" {
+				actor = insertActor
+			}
 			s.tools[k] = controlplane.ToolRecord{
 				Upstream:           upstream,
 				Downstream:         d.Name,
@@ -439,16 +476,23 @@ func (s *CatalogStore) CommitScan(
 				ApprovedSHA256:     sha,
 				ApprovedDescriptor: d,
 				InjectionSignals:   sigs,
-				ApprovedBy:         "development-mode",
+				ApprovedBy:         actor,
 				ApprovedAt:         now,
 				DiscoveredAt:       now,
-				Spec:               controlplane.ToolSpec{ExposedName: exposed, Access: string(broker.AccessRead)},
+				Spec:               spec,
 				Version:            1,
-				UpdatedBy:          "development-mode",
+				UpdatedBy:          actor,
 				UpdatedAt:          now,
 			}
 		case controlplane.ToolScanInsertDiscovered:
 			exposed := upstream + "." + d.Name
+			spec := controlplane.ToolSpec{ExposedName: exposed}
+			if insertSpec != nil {
+				spec = *insertSpec
+				if spec.ExposedName != "" {
+					exposed = spec.ExposedName
+				}
+			}
 			s.tools[k] = controlplane.ToolRecord{
 				Upstream:          upstream,
 				Downstream:        d.Name,
@@ -458,10 +502,23 @@ func (s *CatalogStore) CommitScan(
 				PendingDescriptor: d,
 				InjectionSignals:  sigs,
 				DiscoveredAt:      now,
-				Spec:              controlplane.ToolSpec{ExposedName: exposed},
+				Spec:              spec,
 				Version:           1,
 				UpdatedAt:         now,
 			}
+		case controlplane.ToolScanApproveSeed:
+			cur.State = controlplane.ToolActive
+			cur.ApprovedSHA256 = sha
+			cur.ApprovedDescriptor = d
+			cur.PendingSHA256 = ""
+			cur.PendingDescriptor = broker.Descriptor{}
+			cur.InjectionSignals = nil
+			cur.ApprovedBy = "bootstrap"
+			cur.ApprovedAt = now
+			cur.Version++
+			cur.UpdatedBy = "bootstrap"
+			cur.UpdatedAt = now
+			s.tools[k] = cur
 		case controlplane.ToolScanClearPending:
 			cur.PendingSHA256 = ""
 			cur.PendingDescriptor = broker.Descriptor{}

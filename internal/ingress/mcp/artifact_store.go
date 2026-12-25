@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"maps"
 	"strings"
@@ -173,7 +174,11 @@ func (s *Server) shapeResult(ctx context.Context, request *mcp.CallToolRequest, 
 	if encoded, err := json.Marshal(out); err != nil || len(encoded) > responseBudget {
 		return toolError("artifact reference exceeds response budget")
 	}
-	id, structure, failure := s.saveArtifact(ctx, p, name, arguments, value)
+	storeData := value
+	if len(encodedJSON) > 0 {
+		storeData = jsontext.Value(encodedJSON)
+	}
+	id, structure, failure := s.saveArtifact(ctx, p, name, arguments, storeData)
 	if failure != nil {
 		return artifactToolError(*failure)
 	}

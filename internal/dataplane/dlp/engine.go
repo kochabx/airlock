@@ -256,7 +256,22 @@ func (e *Engine) inspect(ctx ScanContext, opts Options) []Finding {
 	var findings []Finding
 	if strings.ContainsAny(text, "=:") {
 		scoped := e.scopedRules || len(e.allow.keys)+len(e.allow.paths)+len(e.profile(opts).paths) > 0
-		walkPairs(text, func(key string, start, end int, jsonUnquoted bool) {
+		var wantContainer func(string) bool
+		if !scoped {
+			wantContainer = func(key string) bool {
+				tier, _ := classifyKey(key)
+				if tier != 0 {
+					return true
+				}
+				for _, field := range opts.Fields {
+					if strings.EqualFold(field, key) {
+						return true
+					}
+				}
+				return false
+			}
+		}
+		walkPairsFiltered(text, wantContainer, func(key string, start, end int, jsonUnquoted bool) {
 			if scoped {
 				ctx.fields = append(ctx.fields, fieldSpan{key, start, end})
 			}

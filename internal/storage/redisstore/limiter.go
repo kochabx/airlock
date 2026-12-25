@@ -21,6 +21,14 @@ local n = redis.call("INCR", KEYS[1])
 if n == 1 then redis.call("PEXPIRE", KEYS[1], 2000) end
 return n`)
 
+var batchWindow = redis.NewScript(`
+for i = 1, #KEYS do
+  local n = redis.call("INCR", KEYS[i])
+  if n == 1 then redis.call("PEXPIRE", KEYS[i], 2000) end
+  if n > tonumber(ARGV[i]) then return i - 1 end
+end
+return -1`)
+
 func (r Limiter) now() time.Time {
 	if r.Now != nil {
 		return r.Now()
@@ -36,6 +44,23 @@ func (r Limiter) allowAt(ctx context.Context, key string, perSecond int, at time
 	second := strconv.FormatInt(at.Unix(), 10)
 	n, err := window.Run(ctx, r.Client, []string{r.Prefix + "rl:" + key + ":" + second}).Int()
 	return n <= perSecond && err == nil, err
+}
+
+// AllowBatch checks multiple quota keys in a single Redis round trip,
+// returning -1 if all are within limits or the 0-based index of the first
+// exceeded key.
+func (r Limiter) AllowBatch(ctx context.Context, keys []string, limits []int) (int, error) {
+	if len(keys) == 0 {
+		return -1, nil
+	}
+	second := strconv.FormatInt(r.now().Unix(), 10)
+	redisKeys := make([]string, len(keys))
+	args := make([]any, len(limits))
+	for i, k := range keys {
+		redisKeys[i] = r.Prefix + "rl:" + k + ":" + second
+		args[i] = limits[i]
+	}
+	return batchWindow.Run(ctx, r.Client, redisKeys, args...).Int()
 }
 
 // AllowWait lets read calls try the next Redis window if it starts within

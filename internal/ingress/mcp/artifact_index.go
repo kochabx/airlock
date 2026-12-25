@@ -70,7 +70,8 @@ func encodeIndexedArtifact(raw []byte, a artifact, arrays map[string]artifactArr
 	}
 	// The index precedes the original fields. Older readers ignore both
 	// added fields and can still decode the complete artifact.
-	out := fmt.Appendf(nil, `%s%08x","_metadata":`, artifactIndexMagic, len(metadata))
+	out := make([]byte, 0, artifactHeaderSize+len(metadata)+len(raw))
+	out = fmt.Appendf(out, `%s%08x","_metadata":`, artifactIndexMagic, len(metadata))
 	out = append(out, metadata...)
 	out = append(out, ',')
 	return append(out, raw[1:]...)
@@ -245,25 +246,35 @@ func (st artifactStructure) hint() string {
 	return b.String()
 }
 
+const artifactHeaderProbeSize = 8192
+
 func loadArtifactMetadata(ctx context.Context, store broker.SessionStore, id, owner string) (artifactIndex, int, error) {
 	var index artifactIndex
 	if ranged, ok := store.(artifactRangeStore); ok {
-		header, err := ranged.LoadArtifactRange(ctx, id, owner, 0, artifactHeaderSize)
+		probe, err := ranged.LoadArtifactRange(ctx, id, owner, 0, artifactHeaderProbeSize)
 		if err != nil {
 			return index, 0, err
 		}
-		if bytes.HasPrefix(header, []byte(artifactIndexMagic)) {
-			if len(header) != artifactHeaderSize {
+		if bytes.HasPrefix(probe, []byte(artifactIndexMagic)) {
+			if len(probe) < artifactHeaderSize {
 				return index, 0, broker.ErrArtifactGone
 			}
-			size, parseErr := strconv.ParseUint(string(header[len(artifactIndexMagic):len(artifactIndexMagic)+8]), 16, 32)
+			size, parseErr := strconv.ParseUint(string(probe[len(artifactIndexMagic):len(artifactIndexMagic)+8]), 16, 32)
 			if parseErr != nil || size == 0 || size > uint64(broker.MaxArtifactBytes-artifactHeaderSize) {
 				return index, 0, broker.ErrArtifactGone
 			}
 			end := artifactHeaderSize + int(size)
-			metadata, err := ranged.LoadArtifactRange(ctx, id, owner, artifactHeaderSize, end)
-			if err != nil {
-				return index, 0, err
+			var metadata []byte
+			if end <= len(probe) {
+				metadata = probe[artifactHeaderSize:end]
+			} else {
+				rest, err := ranged.LoadArtifactRange(ctx, id, owner, len(probe), end)
+				if err != nil {
+					return index, 0, err
+				}
+				metadata = make([]byte, 0, int(size))
+				metadata = append(metadata, probe[artifactHeaderSize:]...)
+				metadata = append(metadata, rest...)
 			}
 			return index, end, json.Unmarshal(metadata, &index, broker.PreserveJSONNumbers)
 		}

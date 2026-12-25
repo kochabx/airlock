@@ -69,10 +69,40 @@ func scanJSONContainer(text string, start int) (int, bool) {
 	return 0, false
 }
 
+var (
+	pairStartTable = func() [256]bool {
+		var t [256]bool
+		for _, c := range []byte(" \t\r\n{,;\"'") {
+			t[c] = true
+		}
+		return t
+	}()
+	containerEndTable = func() [256]bool {
+		var t [256]bool
+		for _, c := range []byte(" \t\r\n,}]\"'") {
+			t[c] = true
+		}
+		return t
+	}()
+	scalarEndTable = func() [256]bool {
+		var t [256]bool
+		for _, c := range []byte(" \t\r\n,}\"'") {
+			t[c] = true
+		}
+		return t
+	}()
+)
+
 // walkPairs visits assignment values at token boundaries, preserving quotes.
 func walkPairs(text string, visit func(string, int, int, bool)) {
+	walkPairsFiltered(text, nil, visit)
+}
+
+// walkPairsFiltered is like walkPairs, but skips scanning balanced JSON
+// containers when wantContainer returns false for the key.
+func walkPairsFiltered(text string, wantContainer func(string) bool, visit func(string, int, int, bool)) {
 	for i := 0; i < len(text); {
-		if i > 0 && !strings.ContainsRune(" \t\r\n{,;\"'", rune(text[i-1])) {
+		if i > 0 && !pairStartTable[text[i-1]] {
 			i++
 			continue
 		}
@@ -125,13 +155,17 @@ func walkPairs(text string, visit func(string, int, int, bool)) {
 			continue
 		}
 		if text[i] == '{' || text[i] == '[' {
+			if wantContainer != nil && !wantContainer(key) {
+				i++
+				continue
+			}
 			end, ok := scanJSONContainer(text, i)
 			if !ok {
 				// Truncated container: do not redact a lone '{' or '[' as a scalar.
 				i++
 				continue
 			}
-			if end == len(text) || strings.ContainsRune(" \t\r\n,}]\"'", rune(text[end])) {
+			if end == len(text) || containerEndTable[text[end]] {
 				visit(key, i, end, keyQuoted && delimiter == ':')
 				// Advance by 1 so non-sensitive containers still have their inner pairs visited.
 				i++
@@ -139,7 +173,7 @@ func walkPairs(text string, visit func(string, int, int, bool)) {
 			}
 		}
 		begin := i
-		for i < len(text) && !strings.ContainsRune(" \t\r\n,}\"'", rune(text[i])) {
+		for i < len(text) && !scalarEndTable[text[i]] {
 			i++
 		}
 		visit(key, begin, i, keyQuoted && delimiter == ':')

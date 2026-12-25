@@ -2,9 +2,11 @@ package manage
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 
+	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"
 )
@@ -56,7 +58,25 @@ func SeedImport(
 		if err := ValidateToolSpec(t.ToolSpec, false); err != nil {
 			return applied, err
 		}
-		if _, err := store.UpsertToolSpec(ctx, t.Upstream, t.Downstream, t.ExposedName, t.ToolSpec, actor, 0); err != nil {
+		spec := t.ToolSpec
+		if spec.Access != "" && spec.Access != string(broker.AccessDeny) {
+			spec.AutoApproveFirst = true
+		}
+		if t.Downstream == "*" {
+			if t.Upstream == "" {
+				return applied, fmt.Errorf("%w: wildcard seed tool requires upstream", brokercp.ErrToolInvalid)
+			}
+			rawSpec, err := json.Marshal(spec)
+			if err != nil {
+				return applied, err
+			}
+			if _, err := store.SetMetaOnce(ctx, brokercp.SeedDefaultMetaPrefix+t.Upstream, string(rawSpec)); err != nil {
+				return applied, err
+			}
+			applied++
+			continue
+		}
+		if _, err := store.UpsertToolSpec(ctx, t.Upstream, t.Downstream, t.ExposedName, spec, actor, 0); err != nil {
 			return applied, err
 		}
 		applied++

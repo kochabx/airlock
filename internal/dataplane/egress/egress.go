@@ -165,20 +165,51 @@ func mergeSignals(a, b []string) []string {
 }
 
 func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.Result) (*broker.Result, error) {
+	if raw.Trusted {
+		if p.Observe {
+			var size int
+			if raw.Data != nil {
+				if encoded, err := jsonMarshal(raw.Data); err == nil {
+					size = len(encoded)
+				}
+			}
+			for _, part := range raw.Content {
+				size += len(part)
+			}
+			responseBytes.Record(ctx, int64(size), metric.WithAttributes(attribute.String("phase", "raw")))
+		}
+		return raw, nil
+	}
 	var encoded string
 	var encodeErr error
-	if raw.Data != nil && (p.Observe || !raw.Trusted) {
-		encoded, encodeErr = jsonMarshal(raw.Data)
-	}
-	if p.Observe {
-		bytes := len(encoded)
+	var value any
+	var structured bool
+	if raw.Data != nil {
+		if !p.Observe {
+			if copied, size, ok := sanitizeGenericJSON(raw.Data, maxJSONInspectionBytes); ok {
+				value = copied
+				structured = true
+				_ = size
+			} else if size > maxJSONInspectionBytes {
+				return nil, broker.Reject(broker.OutcomeDownstreamError, "JSON result cannot be inspected; narrow the query")
+			}
+		}
+		if !structured {
+			encoded, encodeErr = jsonMarshal(raw.Data)
+			if p.Observe {
+				bytes := len(encoded)
+				for _, part := range raw.Content {
+					bytes += len(part)
+				}
+				responseBytes.Record(ctx, int64(bytes), metric.WithAttributes(attribute.String("phase", "raw")))
+			}
+		}
+	} else if p.Observe {
+		bytes := 0
 		for _, part := range raw.Content {
 			bytes += len(part)
 		}
 		responseBytes.Record(ctx, int64(bytes), metric.WithAttributes(attribute.String("phase", "raw")))
-	}
-	if raw.Trusted {
-		return raw, nil
 	}
 	var limits Limits
 	if p.Limits != nil {
@@ -200,9 +231,14 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 	if inlineLines <= 0 {
 		inlineLines = defaultMaxLines
 	}
-	value, structured, err := decodeResultJSON(raw, encoded, encodeErr)
-	if err != nil {
-		return nil, err
+	if !structured {
+		value, structured, err = decodeResultJSON(raw, encoded, encodeErr)
+		if err != nil {
+			return nil, err
+		}
+		if structured {
+			value = sanitizeJSONKeys(value)
+		}
 	}
 
 	var data string
@@ -211,7 +247,7 @@ func (p Processor) Process(ctx context.Context, call *broker.Call, raw *broker.R
 	var jsonBudget *broker.InlineBudget
 	if structured {
 		//nolint:contextcheck // The scrubber already holds the request context.
-		value = s.value(sanitizeJSONKeys(value))
+		value = s.value(value)
 		if s.withheld {
 			return nil, dlpWithheld()
 		}
@@ -343,7 +379,12 @@ func (s *scrubber) scrubTextResult(content []string, maxBytes, maxLines int) (st
 		parts = append(parts, s.document(text))
 	}
 
-	data := sanitize(strings.Join(parts, "\n"))
+	var data string
+	if len(parts) == 1 {
+		data = parts[0]
+	} else if len(parts) > 1 {
+		data = sanitize(strings.Join(parts, "\n"))
+	}
 	signals := detectInjection(data)
 	data, truncated := budget(data, maxBytes, maxLines)
 	if truncated {
@@ -389,6 +430,91 @@ func headTail(text string, window int) (string, bool) {
 	return head + "\n... [" + strconv.Itoa(
 		len(text)-len(head)-len(tail),
 	) + " bytes omitted before redaction] ...\n" + tail, true
+}
+
+// sanitizeGenericJSON deep-copies and sanitizes generic JSON values in a
+// single pass while tracking a conservative encoded-size bound. It returns
+// ok=false if v contains non-generic Go types or exceeds limit.
+func sanitizeGenericJSON(v any, limit int) (any, int, bool) {
+	size := 0
+	out, ok := walkSanitizeGeneric(v, &size, limit)
+	return out, size, ok
+}
+
+func walkSanitizeGeneric(value any, size *int, limit int) (any, bool) {
+	switch v := value.(type) {
+	case map[string]any:
+		*size += 2 // {}
+		if *size > limit {
+			return nil, false
+		}
+		out := make(map[string]any, len(v))
+		first := true
+		for key, item := range v {
+			if !first {
+				*size++ // ,
+			}
+			first = false
+			clean := sanitize(key)
+			*size += len(clean) + 3 // "key":
+			if *size > limit {
+				return nil, false
+			}
+			if _, exists := out[clean]; exists {
+				// Key collision after sanitization: rebuild in deterministic key order.
+				clear(out)
+				for _, k := range slices.Sorted(maps.Keys(v)) {
+					copied, ok := walkSanitizeGeneric(v[k], size, limit)
+					if !ok {
+						return nil, false
+					}
+					out[sanitize(k)] = copied
+				}
+				return out, true
+			}
+			copied, ok := walkSanitizeGeneric(item, size, limit)
+			if !ok {
+				return nil, false
+			}
+			out[clean] = copied
+		}
+		return out, true
+	case []any:
+		*size += 2 // []
+		if *size > limit {
+			return nil, false
+		}
+		out := make([]any, len(v))
+		for i, item := range v {
+			if i > 0 {
+				*size++ // ,
+			}
+			copied, ok := walkSanitizeGeneric(item, size, limit)
+			if !ok {
+				return nil, false
+			}
+			out[i] = copied
+		}
+		return out, true
+	case string:
+		clean := sanitize(v)
+		*size += len(clean) + 2
+		return clean, *size <= limit
+	case bool:
+		*size += 5
+		return v, *size <= limit
+	case nil:
+		*size += 4
+		return nil, *size <= limit
+	case float64, int, int64, uint64:
+		*size += 20
+		return v, *size <= limit
+	case jsontext.Value:
+		*size += len(v)
+		return v.Clone(), *size <= limit
+	default:
+		return nil, false
+	}
 }
 
 // sanitizedCopy deep-copies generic JSON data (what a decoder produces)

@@ -37,14 +37,19 @@ func ValidToolState(s ToolState) bool {
 	}
 }
 
+// SeedDefaultMetaPrefix prefixes catalog metadata keys storing per-upstream
+// wildcard seed ToolSpec templates (keyed as seed_default:<upstream>).
+const SeedDefaultMetaPrefix = "seed_default:"
+
 // ToolSpec holds the administrator-configured governance attributes for a tool.
 type ToolSpec struct {
-	ExposedName  string                `json:"exposedName,omitempty"`
-	Access       string                `json:"access,omitempty"`
-	Scope        string                `json:"scope,omitempty"`
-	ScopeArg     string                `json:"scopeArg,omitempty"`
-	Impact       string                `json:"impact,omitempty"`
-	Approval     bool                  `json:"approval,omitempty"`
+	ExposedName      string                `json:"exposedName,omitempty"`
+	Access           string                `json:"access,omitempty"`
+	Scope            string                `json:"scope,omitempty"`
+	ScopeArg         string                `json:"scopeArg,omitempty"`
+	Impact           string                `json:"impact,omitempty"`
+	Approval         bool                  `json:"approval,omitempty"`
+	AutoApproveFirst bool                  `json:"autoApproveFirst,omitempty"`
 	DryRunTool   string                `json:"dryRunTool,omitempty"`
 	DryRunArgs   map[string]any        `json:"dryRunArgs,omitempty"`
 	StatusTool   string                `json:"statusTool,omitempty"`

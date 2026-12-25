@@ -24,6 +24,7 @@ var migrations = []sqldb.Migration{
 // have a rowid.
 var v1Postgres = []string{
 	`ALTER TABLE airlock_audit ADD COLUMN id BIGSERIAL PRIMARY KEY`,
+	`CREATE INDEX airlock_audit_time_id ON airlock_audit (time_ns DESC, id DESC)`,
 }
 
 // v1 is the first schema.

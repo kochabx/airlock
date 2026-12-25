@@ -43,10 +43,23 @@ func (s *JSONL) Write(_ context.Context, event Event) error {
 type Sinks []Sink
 
 func (s Sinks) Write(ctx context.Context, event Event) error {
-	var errs []error
-	for _, sink := range s {
-		errs = append(errs, sink.Write(ctx, event))
+	switch len(s) {
+	case 0:
+		return nil
+	case 1:
+		return s[0].Write(ctx, event)
 	}
+	errs := make([]error, len(s))
+	var wg sync.WaitGroup
+	wg.Add(len(s) - 1)
+	for i := 1; i < len(s); i++ {
+		go func(idx int) {
+			defer wg.Done()
+			errs[idx] = s[idx].Write(ctx, event)
+		}(i)
+	}
+	errs[0] = s[0].Write(ctx, event)
+	wg.Wait()
 	return errors.Join(errs...)
 }
 

@@ -13,13 +13,15 @@ const (
 	ToolScanRestoreActive
 	ToolScanUpdatePending
 	ToolScanReopenRejected
+	ToolScanApproveSeed
 )
 
 // ToolScanCurrent captures the existing persisted state of a tool before a scan.
 type ToolScanCurrent struct {
-	State          ToolState
-	ApprovedSHA256 string
-	PendingSHA256  string
+	State           ToolState
+	ApprovedSHA256  string
+	PendingSHA256   string
+	SeedAutoApprove bool
 }
 
 // ToolScanOutcome is the pure state-machine decision for one discovered tool.
@@ -58,7 +60,14 @@ func EvaluateToolScan(sha string, cur *ToolScanCurrent, autoApprove bool) ToolSc
 		if sha != cur.PendingSHA256 {
 			return ToolScanOutcome{Action: ToolScanUpdatePending, Drifted: 1}
 		}
-	case ToolDiscovered, ToolDisabled:
+	case ToolDiscovered:
+		if cur.ApprovedSHA256 == "" && cur.SeedAutoApprove {
+			return ToolScanOutcome{Action: ToolScanApproveSeed, Approved: 1, ChangedCatalog: true}
+		}
+		if sha != cur.PendingSHA256 {
+			return ToolScanOutcome{Action: ToolScanUpdatePending, Added: 1}
+		}
+	case ToolDisabled:
 		if sha != cur.PendingSHA256 {
 			return ToolScanOutcome{Action: ToolScanUpdatePending, Added: 1}
 		}

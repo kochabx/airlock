@@ -137,6 +137,28 @@ func (f *sseForwarder) frame(event, data string) bool {
 		f.emit(event, data)
 		return false
 	}
+	if len(slots) > 0 && !hasScrubbableContent(doc, slots) {
+		for _, s := range slots {
+			f.outBytes += len(s.text)
+			ch, err := f.channelFor(s.channel, event, doc)
+			if err != nil {
+				f.withhold(broker.OutcomeDownstreamError, "stream_governance_error")
+				return true
+			}
+			out, red, sig, blocked := ch.Write(s.text)
+			if f.note(red, sig, blocked) {
+				return true
+			}
+			s.set(out)
+		}
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			f.withhold(broker.OutcomeDownstreamError, "stream_governance_error")
+			return true
+		}
+		f.emit(event, string(raw))
+		return false
+	}
 	// Strings outside the delta slots (complete messages, tool names,
 	// error text, response.completed output) are scrubbed whole.
 	for _, s := range slots {
@@ -355,4 +377,47 @@ func toInt(v any) int {
 		return int(n)
 	}
 	return 0
+}
+
+// hasScrubbableContent reports whether doc's governed top-level fields
+// contain any non-empty string outside kept protocol keys and the already
+// extracted delta slots.
+func hasScrubbableContent(doc map[string]any, slots []deltaSlot) bool {
+	for _, s := range slots {
+		s.set("")
+	}
+	dirty := false
+	for _, field := range []string{"choices", "content", "output", "output_text"} {
+		if v, ok := doc[field]; ok && valueHasNonEmptyString(v) {
+			dirty = true
+			break
+		}
+	}
+	for _, s := range slots {
+		s.set(s.text)
+	}
+	return dirty
+}
+
+func valueHasNonEmptyString(v any) bool {
+	switch val := v.(type) {
+	case string:
+		return val != ""
+	case map[string]any:
+		for k, item := range val {
+			if k == "role" || k == "type" || k == "finish_reason" || k == "stop_reason" {
+				continue
+			}
+			if valueHasNonEmptyString(item) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range val {
+			if valueHasNonEmptyString(item) {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -69,6 +69,18 @@ func TestEvaluateToolScan(t *testing.T) {
 			want: ToolScanOutcome{Action: ToolScanUpdatePending, Added: 1},
 		},
 		{
+			name: "discovered_seed_auto_approve",
+			sha:  "sha1",
+			cur:  &ToolScanCurrent{State: ToolDiscovered, SeedAutoApprove: true},
+			want: ToolScanOutcome{Action: ToolScanApproveSeed, Approved: 1, ChangedCatalog: true},
+		},
+		{
+			name: "disabled_does_not_seed_auto_approve",
+			sha:  "sha2",
+			cur:  &ToolScanCurrent{State: ToolDisabled, SeedAutoApprove: true, PendingSHA256: "sha1"},
+			want: ToolScanOutcome{Action: ToolScanUpdatePending, Added: 1},
+		},
+		{
 			name: "rejected_reopened",
 			sha:  "sha2",
 			cur:  &ToolScanCurrent{State: ToolRejected, PendingSHA256: "sha1"},

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
+	"errors"
 
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/controlplane"
@@ -24,9 +25,26 @@ type scannedToolRow struct {
 	version int64
 }
 
+func (s *CatalogStore) loadWildcardSeed(ctx context.Context, tx *sql.Tx, upstream string) (*controlplane.ToolSpec, error) {
+	var raw string
+	err := tx.QueryRowContext(ctx, s.db.Rebind(`SELECT value FROM airlock_meta WHERE key = $1`),
+		controlplane.SeedDefaultMetaPrefix+upstream).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var spec controlplane.ToolSpec
+	if err := json.Unmarshal([]byte(raw), &spec); err != nil {
+		return nil, err
+	}
+	return &spec, nil
+}
+
 func (s *CatalogStore) loadScanRows(ctx context.Context, tx *sql.Tx, upstream string) (map[string]scannedToolRow, error) {
 	rows, err := tx.QueryContext(ctx, s.db.Rebind(`
-		SELECT downstream, state, approved_sha256, pending_sha256, version
+		SELECT downstream, state, approved_sha256, pending_sha256, spec_sealed, version
 		FROM airlock_tools WHERE upstream = $1`), upstream)
 	if err != nil {
 		return nil, err
@@ -34,16 +52,25 @@ func (s *CatalogStore) loadScanRows(ctx context.Context, tx *sql.Tx, upstream st
 	defer rows.Close()
 	existing := make(map[string]scannedToolRow)
 	for rows.Next() {
-		var downstream, stateStr, approvedSHA, pendingSHA string
+		var downstream, stateStr, approvedSHA, pendingSHA, specSealed string
 		var version int64
-		if err := rows.Scan(&downstream, &stateStr, &approvedSHA, &pendingSHA, &version); err != nil {
+		if err := rows.Scan(&downstream, &stateStr, &approvedSHA, &pendingSHA, &specSealed, &version); err != nil {
 			return nil, err
+		}
+		state := controlplane.ToolState(stateStr)
+		var seedAutoApprove bool
+		if state == controlplane.ToolDiscovered && approvedSHA == "" && specSealed != "" {
+			var spec controlplane.ToolSpec
+			if err := s.openJSON(sealKindTool, toolKey(upstream, downstream), specSealed, &spec); err == nil {
+				seedAutoApprove = spec.AutoApproveFirst
+			}
 		}
 		existing[downstream] = scannedToolRow{
 			current: controlplane.ToolScanCurrent{
-				State:          controlplane.ToolState(stateStr),
-				ApprovedSHA256: approvedSHA,
-				PendingSHA256:  pendingSHA,
+				State:           state,
+				ApprovedSHA256:  approvedSHA,
+				PendingSHA256:   pendingSHA,
+				SeedAutoApprove: seedAutoApprove,
 			},
 			version: version,
 		}
@@ -80,6 +107,10 @@ func (s *CatalogStore) CommitScan(
 		if err != nil {
 			return err
 		}
+		wildcardSpec, err := s.loadWildcardSeed(ctx, tx, upstream)
+		if err != nil {
+			return err
+		}
 		for _, d := range tools {
 			sha, err := broker.Fingerprint(d)
 			if err != nil {
@@ -107,11 +138,28 @@ func (s *CatalogStore) CommitScan(
 			if sigs == nil {
 				sigs = []string{}
 			}
+			if outcome.Action == controlplane.ToolScanApproveSeed && len(sigs) > 0 {
+				outcome = controlplane.ToolScanOutcome{Action: controlplane.ToolScanUpdatePending, Added: 1}
+			}
+			var insertSpec *controlplane.ToolSpec
+			var insertActor string
+			if outcome.Action == controlplane.ToolScanInsertDiscovered && wildcardSpec != nil {
+				spec := *wildcardSpec
+				spec.ExposedName = upstream + "." + d.Name
+				if spec.Access == "" {
+					spec.Access = string(broker.AccessRead)
+				}
+				insertSpec = &spec
+				if wildcardSpec.AutoApproveFirst && len(sigs) == 0 {
+					outcome = controlplane.ToolScanOutcome{Action: controlplane.ToolScanInsertActive, Approved: 1, ChangedCatalog: true}
+					insertActor = "bootstrap"
+				}
+			}
 			sigsRaw, err := json.Marshal(sigs)
 			if err != nil {
 				return err
 			}
-			if err := s.applyScanOutcome(ctx, tx, upstream, d.Name, sha, string(descRaw), string(sigsRaw), nowUnix, curVersion, outcome); err != nil {
+			if err := s.applyScanOutcome(ctx, tx, upstream, d.Name, sha, string(descRaw), string(sigsRaw), nowUnix, curVersion, outcome, insertSpec, insertActor); err != nil {
 				return err
 			}
 			added += outcome.Added
@@ -141,11 +189,23 @@ func (s *CatalogStore) applyScanOutcome(
 	upstream, downstream, sha, descRaw, sigsRaw string,
 	nowUnix, curVersion int64,
 	outcome controlplane.ToolScanOutcome,
+	insertSpec *controlplane.ToolSpec,
+	insertActor string,
 ) error {
 	switch outcome.Action {
 	case controlplane.ToolScanInsertActive:
 		exposedName := upstream + "." + downstream
 		spec := controlplane.ToolSpec{ExposedName: exposedName, Access: string(broker.AccessRead)}
+		if insertSpec != nil {
+			spec = *insertSpec
+			if spec.ExposedName != "" {
+				exposedName = spec.ExposedName
+			}
+		}
+		actor := "development-mode"
+		if insertActor != "" {
+			actor = insertActor
+		}
 		sealed, err := s.sealJSON("tool", toolKey(upstream, downstream), spec)
 		if err != nil {
 			return err
@@ -154,12 +214,18 @@ func (s *CatalogStore) applyScanOutcome(
 			INSERT INTO airlock_tools
 			(upstream, downstream, exposed_name, state, approved_sha256, approved_descriptor,
 			 injection_signals, approved_by, approved_unix, discovered_unix, spec_sealed, version, updated_by, updated_unix)
-			VALUES ($1, $2, $3, 'active', $4, $5, $6, 'development-mode', $7, $7, $8, 1, 'development-mode', $7)`),
-			upstream, downstream, exposedName, sha, descRaw, sigsRaw, nowUnix, sealed)
+			VALUES ($1, $2, $3, 'active', $4, $5, $6, $7, $8, $8, $9, 1, $7, $8)`),
+			upstream, downstream, exposedName, sha, descRaw, sigsRaw, actor, nowUnix, sealed)
 		return err
 	case controlplane.ToolScanInsertDiscovered:
 		exposedName := upstream + "." + downstream
 		spec := controlplane.ToolSpec{ExposedName: exposedName}
+		if insertSpec != nil {
+			spec = *insertSpec
+			if spec.ExposedName != "" {
+				exposedName = spec.ExposedName
+			}
+		}
 		sealed, err := s.sealJSON("tool", toolKey(upstream, downstream), spec)
 		if err != nil {
 			return err
@@ -170,6 +236,16 @@ func (s *CatalogStore) applyScanOutcome(
 			 injection_signals, discovered_unix, spec_sealed, version, updated_unix)
 			VALUES ($1, $2, $3, 'discovered', $4, $5, $6, $7, $8, 1, $7)`),
 			upstream, downstream, exposedName, sha, descRaw, sigsRaw, nowUnix, sealed)
+		return err
+	case controlplane.ToolScanApproveSeed:
+		_, err := tx.ExecContext(ctx, s.db.Rebind(`
+			UPDATE airlock_tools
+			SET state = 'active', approved_sha256 = $1, approved_descriptor = $2,
+				pending_sha256 = '', pending_descriptor = '', injection_signals = '[]',
+				approved_by = 'bootstrap', approved_unix = $3,
+				version = $4, updated_by = 'bootstrap', updated_unix = $3
+			WHERE upstream = $5 AND downstream = $6`),
+			sha, descRaw, nowUnix, curVersion+1, upstream, downstream)
 		return err
 	case controlplane.ToolScanClearPending:
 		_, err := tx.ExecContext(ctx, s.db.Rebind(`

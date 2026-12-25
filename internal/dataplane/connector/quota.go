@@ -107,6 +107,10 @@ type waitLimiter interface {
 	AllowWait(ctx context.Context, key string, perSecond int, maxWait time.Duration) (bool, error)
 }
 
+type batchLimiter interface {
+	AllowBatch(ctx context.Context, keys []string, limits []int) (int, error)
+}
+
 // Quotas are cluster-wide limits per second on three dimensions. Zero
 // disables a dimension; per-tool limits come from each binding.
 type Quotas struct {
@@ -134,6 +138,40 @@ func QuotaMiddleware(limiter broker.Limiter, quotas Quotas) broker.Middleware {
 			}
 			wl, canWait := limiter.(waitLimiter)
 			allowReadWait := canWait && call.Binding.Access == broker.AccessRead
+			if !allowReadWait {
+				if bl, canBatch := limiter.(batchLimiter); canBatch {
+					var keys []string
+					var limits []int
+					for _, check := range checks {
+						if check.limit > 0 {
+							keys = append(keys, check.key)
+							limits = append(limits, check.limit)
+						}
+					}
+					if len(keys) > 1 {
+						failedIdx, err := bl.AllowBatch(ctx, keys, limits)
+						if err != nil {
+							if ctx.Err() != nil {
+								return nil, ctx.Err()
+							}
+							return nil, &broker.Rejection{
+								Outcome: broker.OutcomeRateLimited,
+								Reason:  "limiter_unavailable",
+								Message: "rate limiter unavailable",
+								Err:     err,
+							}
+						}
+						if failedIdx >= 0 {
+							return nil, broker.Deny(
+								broker.OutcomeRateLimited,
+								broker.ReasonQuotaPrefix+keys[failedIdx],
+								"rate limit exceeded",
+							)
+						}
+						return next(ctx, call)
+					}
+				}
+			}
 			for _, check := range checks {
 				if check.limit <= 0 {
 					continue

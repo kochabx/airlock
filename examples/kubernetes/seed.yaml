@@ -25,8 +25,9 @@ upstreams:
       openSeconds: 30
       halfOpenMaxCalls: 1
 
-# Seed governance specs for discovered tools. Tools only become active once
-# their downstream descriptor SHA-256 is approved with `airlock sign`.
+# Seed governance specs for discovered tools. Seeded tools activate
+# automatically on their first clean discovery (TOFU) and pin their
+# downstream descriptor SHA-256 against subsequent drift.
 tools:
   - upstream: k8s
     downstream: pods_log

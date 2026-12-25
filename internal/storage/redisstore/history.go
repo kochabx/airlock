@@ -4,9 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"errors"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -14,58 +12,66 @@ import (
 	"github.com/kochabx/airlock/internal/broker"
 )
 
-// History shares policy call history between replicas. One key per session
-// holds {"calls": [...], "redacted", "injection"}; a Lua script appends,
-// trims to the window, keeps the sticky flags and renews the idle TTL in
-// one atomic step.
+// History shares policy call history between replicas using a Redis List
+// for the sliding window of entries and a Hash for the sticky taint flags,
+// avoiding full-history JSON decode/encode in Lua on every append.
 type History struct {
 	Client *redis.Client
 	Prefix string
 }
 
-func (h History) key(session string) string {
+func (h History) keys(session string) (string, string) {
 	sum := sha256.Sum256([]byte(session))
-	return h.Prefix + "history:" + hex.EncodeToString(sum[:])
+	base := h.Prefix + "history:" + hex.EncodeToString(sum[:])
+	return base + ":calls", base + ":meta"
 }
 
-var historyScript = redis.NewScript(`
-local raw = redis.call('GET', KEYS[1])
-local h = {calls = {}, redacted = false, injection = false}
-if raw then h = cjson.decode(raw) end
-if type(h.calls) ~= 'table' then h.calls = {} end
-local e = cjson.decode(ARGV[1])
-table.insert(h.calls, e)
-local size = tonumber(ARGV[2])
-while #h.calls > size do table.remove(h.calls, 1) end
-h.redacted = (h.redacted == true) or (e.redacted == true)
-h.injection = (h.injection == true) or (e.injection == true)
-redis.call('SET', KEYS[1], cjson.encode(h), 'PX', tonumber(ARGV[3]))
+var historyAppendScript = redis.NewScript(`
+redis.call('RPUSH', KEYS[1], ARGV[1])
+redis.call('LTRIM', KEYS[1], -tonumber(ARGV[2]), -1)
+redis.call('PEXPIRE', KEYS[1], tonumber(ARGV[3]))
+if ARGV[4] == '1' then redis.call('HSET', KEYS[2], 'redacted', '1') end
+if ARGV[5] == '1' then redis.call('HSET', KEYS[2], 'injection', '1') end
+if redis.call('EXISTS', KEYS[2]) == 1 then redis.call('PEXPIRE', KEYS[2], tonumber(ARGV[3])) end
 return 1
+`)
+
+var historyLoadScript = redis.NewScript(`
+local calls = redis.call('LRANGE', KEYS[1], 0, -1)
+local r = redis.call('HGET', KEYS[2], 'redacted')
+local inj = redis.call('HGET', KEYS[2], 'injection')
+return {calls, r == '1' and 1 or 0, inj == '1' and 1 or 0}
 `)
 
 func (h History) Load(ctx context.Context, session string) (broker.HistorySnapshot, error) {
 	out := broker.HistorySnapshot{Calls: []broker.HistoryEntry{}}
-	raw, err := h.Client.Get(ctx, h.key(session)).Bytes()
-	if errors.Is(err, redis.Nil) {
-		return out, nil
-	}
+	callsKey, metaKey := h.keys(session)
+	res, err := historyLoadScript.Run(ctx, h.Client, []string{callsKey, metaKey}).Slice()
 	if err != nil {
 		return out, err
 	}
-	var stored struct {
-		Calls     jsontext.Value `json:"calls"` // cjson encodes an empty table as {}
-		Redacted  bool           `json:"redacted"`
-		Injection bool           `json:"injection"`
+	if len(res) != 3 {
+		return out, nil
 	}
-	if err := json.Unmarshal(raw, &stored); err != nil {
-		return out, err
-	}
-	out.Redacted, out.Injection = stored.Redacted, stored.Injection
-	// Decode the calls once, straight from the stored bytes.
-	if stored.Calls.Kind() == '[' {
-		if err := json.Unmarshal(stored.Calls, &out.Calls); err != nil {
-			return out, err
+	if items, ok := res[0].([]any); ok && len(items) > 0 {
+		out.Calls = make([]broker.HistoryEntry, 0, len(items))
+		for _, item := range items {
+			s, ok := item.(string)
+			if !ok {
+				continue
+			}
+			var entry broker.HistoryEntry
+			if err := json.Unmarshal([]byte(s), &entry); err != nil {
+				return out, err
+			}
+			out.Calls = append(out.Calls, entry)
 		}
+	}
+	if v, ok := res[1].(int64); ok && v == 1 {
+		out.Redacted = true
+	}
+	if v, ok := res[2].(int64); ok && v == 1 {
+		out.Injection = true
 	}
 	return out, nil
 }
@@ -75,5 +81,22 @@ func (h History) Append(ctx context.Context, session string, e broker.HistoryEnt
 	if err != nil {
 		return err
 	}
-	return historyScript.Run(ctx, h.Client, []string{h.key(session)}, string(raw), max(size, 1), max(idle.Milliseconds(), 1)).Err()
+	callsKey, metaKey := h.keys(session)
+	redacted, injection := "0", "0"
+	if e.Redacted {
+		redacted = "1"
+	}
+	if e.Injection {
+		injection = "1"
+	}
+	return historyAppendScript.Run(
+		ctx,
+		h.Client,
+		[]string{callsKey, metaKey},
+		string(raw),
+		max(size, 1),
+		max(idle.Milliseconds(), 1),
+		redacted,
+		injection,
+	).Err()
 }
