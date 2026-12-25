@@ -441,8 +441,9 @@ driver_upgrade() {
   local -a installed_mcps=()
   if state_load; then
     mcp_parse_csv "${STATE_MCPS:-}"
-    installed_mcps=("${SELECTED_MCPS[@]}")
+    installed_mcps=(${SELECTED_MCPS[@]+"${SELECTED_MCPS[@]}"})
     GATEWAY_ENABLED=${STATE_GATEWAY_ENABLED:-false}
+    MCP_GATEWAY_HOST=${STATE_MCP_GATEWAY_HOST:-$MCP_GATEWAY_HOST}
   else
     # Fallback for legacy installs without state ConfigMap.
     installed_mcps=(kubernetes grafana)
@@ -498,9 +499,16 @@ driver_upgrade() {
         kubectl -n mcp-gateway wait gateway/mcp --for=condition=Programmed --timeout=5m
         ;;
       airlock)
+        local -a seed_flags=()
+        render_seed_yaml "$work_dir/seed.yaml" "$MCP_GATEWAY_HOST" ${installed_mcps[@]+"${installed_mcps[@]}"}
+        if [[ -s "$work_dir/seed.yaml" ]]; then
+          seed_flags=(--set-file "config.seed\.yaml=$work_dir/seed.yaml")
+        else
+          seed_flags=(--set-string "config.seed\.yaml=")
+        fi
         helm upgrade "$AIRLOCK_RELEASE" "$REPO_ROOT/charts" \
           --kube-context "$EXPECTED_CONTEXT" -n "$AIRLOCK_NAMESPACE" \
-          --reuse-values "${AIRLOCK_IMAGE_FLAGS[@]}" --wait --timeout 10m
+          --reuse-values "${AIRLOCK_IMAGE_FLAGS[@]}" "${seed_flags[@]}" --wait --timeout 10m
         check_airlock
         ;;
       *)
