@@ -55,7 +55,7 @@ standalone:
 # profile's built-in files/airlock-<profile>.yaml.
 config:
   airlock.yaml: ''
-  # Optional first-boot DB seed (tools, rules, resources, prompts). Seeded
+  # Optional first-boot DB seed (tools, variants, resources, prompts). Seeded
   # once via --seed-file without overwriting console edits on upgrade.
   seed.yaml: ''
 # Secret whose keys become environment variables (AIRLOCK_PLANS_DSN,

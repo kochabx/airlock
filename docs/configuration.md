@@ -428,10 +428,10 @@ agent:
 最小只读导出配置写入 `seed.yaml`（或在控制台「工具目录」直接审核暴露）：
 
 ```yaml
-rules:
+tools:
   - upstream: k8s
-    match:
-      - pods_get
+    downstream: pods_get
+    exposedName: k8s.pods_get
     access: read
 ```
 

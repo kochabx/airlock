@@ -7,7 +7,7 @@ render_seed_yaml() {
   local out_file=$1 gateway_host=$2
   shift 2
   local -a mcps=("$@")
-  local upstreams_buf="" tools_buf="" rules_buf=""
+  local upstreams_buf="" tools_buf=""
   local name dir f
 
   for name in "${mcps[@]}"; do
@@ -23,14 +23,10 @@ render_seed_yaml() {
       f=$(<"$dir/tools.yaml")
       tools_buf+="${f}"$'\n'
     fi
-    if [[ -s "$dir/rules.yaml" ]]; then
-      f=$(<"$dir/rules.yaml")
-      rules_buf+="${f}"$'\n'
-    fi
   done
 
   : > "$out_file"
-  if [[ -z $upstreams_buf && -z $tools_buf && -z $rules_buf ]]; then
+  if [[ -z $upstreams_buf && -z $tools_buf ]]; then
     return 0
   fi
 
@@ -41,9 +37,6 @@ render_seed_yaml() {
     fi
     if [[ -n $tools_buf ]]; then
       printf 'tools:\n%s' "$tools_buf"
-    fi
-    if [[ -n $rules_buf ]]; then
-      printf 'rules:\n%s' "$rules_buf"
     fi
   } | sed "s|mcp\.internal\.example|${gateway_host}|g" > "$out_file"
 }

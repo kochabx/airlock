@@ -1,7 +1,6 @@
-  - name: strata-search-content
-    upstream: strata
-    match:
-      - search_content
+  - upstream: strata
+    downstream: search_content
+    exposedName: strata.search_content
     access: read
     scope: upstream
     aliases:
@@ -21,10 +20,9 @@
       - "log file"
       - "grep"
       - "search"
-  - name: strata-read-file
-    upstream: strata
-    match:
-      - read_file
+  - upstream: strata
+    downstream: read_file
+    exposedName: strata.read_file
     access: read
     scope: upstream
     aliases:

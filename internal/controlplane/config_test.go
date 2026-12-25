@@ -682,3 +682,44 @@ func TestValidateEffectiveChecksApprovalAndUpstreamSecretRef(t *testing.T) {
 		t.Fatal("expected ValidateEffective to run checkApproval when Path is empty")
 	}
 }
+
+func TestDeployMCPSeedFragmentsDecode(t *testing.T) {
+	seedDirs, err := filepath.Glob(filepath.Join("..", "..", "deploy", "mcp", "*", "seed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seedDirs) == 0 {
+		t.Fatal("no deploy/mcp/*/seed directories found")
+	}
+	var upstreamsBuf, toolsBuf strings.Builder
+	for _, dir := range seedDirs {
+		if _, err := os.Stat(filepath.Join(dir, "rules.yaml")); err == nil {
+			t.Fatalf("%s still contains obsolete rules.yaml", dir)
+		}
+		if raw, err := os.ReadFile(filepath.Join(dir, "upstreams.yaml")); err == nil && len(raw) > 0 {
+			upstreamsBuf.Write(raw)
+			if raw[len(raw)-1] != '\n' {
+				upstreamsBuf.WriteByte('\n')
+			}
+		}
+		if raw, err := os.ReadFile(filepath.Join(dir, "tools.yaml")); err == nil && len(raw) > 0 {
+			toolsBuf.Write(raw)
+			if raw[len(raw)-1] != '\n' {
+				toolsBuf.WriteByte('\n')
+			}
+		}
+	}
+	combined := "upstreams:\n" + upstreamsBuf.String() + "tools:\n" + toolsBuf.String()
+	var seed SeedDocument
+	if err := Decode([]byte(combined), &seed); err != nil {
+		t.Fatalf("decode combined MCP seed fragments: %v\n%s", err, combined)
+	}
+	if len(seed.Upstreams) == 0 || len(seed.Tools) == 0 {
+		t.Fatalf("expected non-empty upstreams and tools, got upstreams=%d tools=%d", len(seed.Upstreams), len(seed.Tools))
+	}
+	for i, tool := range seed.Tools {
+		if tool.Upstream == "" || tool.Downstream == "" || tool.ExposedName == "" || tool.Access == "" {
+			t.Fatalf("tool[%d] missing required fields: %+v", i, tool)
+		}
+	}
+}

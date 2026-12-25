@@ -1,0 +1,67 @@
+  - upstream: k8s
+    downstream: pods_log
+    exposedName: k8s.pods_log
+    access: read
+    scope: namespace
+    aliases:
+      - "Pod 控制台日志"
+      - "console 日志"
+      - "容器标准输出"
+      - "kubectl logs"
+    keywords:
+      - "console"
+      - "stdout"
+      - "stderr"
+      - "控制台日志"
+      - "标准输出"
+      - "启动输出"
+    timeoutSeconds: 20
+    retries: 1
+    concurrency: 4
+    maxBytes: 262144
+    maxLines: 2000
+  - upstream: k8s
+    downstream: namespaces_list
+    exposedName: k8s.namespaces_list
+    access: read
+    scope: namespace
+    timeoutSeconds: 20
+    retries: 1
+    maxBytes: 262144
+    cacheSeconds: 5
+  - upstream: k8s
+    downstream: pods_list
+    exposedName: k8s.pods_list
+    access: read
+    scope: namespace
+    timeoutSeconds: 20
+    retries: 1
+    maxBytes: 262144
+    cacheSeconds: 5
+  - upstream: k8s
+    downstream: pods_list_in_namespace
+    exposedName: k8s.pods_list_in_namespace
+    access: read
+    scope: namespace
+    timeoutSeconds: 20
+    retries: 1
+    maxBytes: 262144
+    cacheSeconds: 5
+  - upstream: k8s
+    downstream: pods_get
+    exposedName: k8s.pods_get
+    access: read
+    scope: namespace
+    timeoutSeconds: 20
+    retries: 1
+    maxBytes: 262144
+    cacheSeconds: 5
+  - upstream: k8s
+    downstream: events_list
+    exposedName: k8s.events_list
+    access: read
+    scope: namespace
+    timeoutSeconds: 20
+    retries: 1
+    maxBytes: 262144
+    cacheSeconds: 5
