@@ -18,10 +18,10 @@ import (
 	"github.com/kochabx/airlock/internal/controlplane"
 )
 
-// CapabilitiesService manages unified tools, derived variants, resources, prompts,
+// CatalogService manages unified tools, derived variants, resources, prompts,
 // and tool views.
-type CapabilitiesService struct {
-	Store       brokercp.CapabilityStore
+type CatalogService struct {
+	Store       brokercp.CatalogStore
 	Upstreams   brokercp.UpstreamStore
 	Roles       iam.RoleStore
 	LiveCfg     func() *controlplane.Config
@@ -29,20 +29,20 @@ type CapabilitiesService struct {
 	WriteAudit  func(ctx context.Context, event audit.Event)
 }
 
-func (s *CapabilitiesService) checkStore() error {
+func (s *CatalogService) checkStore() error {
 	if s == nil || s.Store == nil {
-		return brokercp.ErrCapabilityDisabled
+		return brokercp.ErrCatalogDisabled
 	}
 	return nil
 }
 
-func (s *CapabilitiesService) sync() {
+func (s *CatalogService) sync() {
 	if s.RequestSync != nil {
-		s.RequestSync(brokercp.DomainCapabilities, brokercp.PendingCapabilities)
+		s.RequestSync(brokercp.DomainCatalog, brokercp.PendingCatalog)
 	}
 }
 
-func (s *CapabilitiesService) auditEvent(ctx context.Context, actor, outcome, target, detail string) {
+func (s *CatalogService) auditEvent(ctx context.Context, actor, outcome, target, detail string) {
 	if s.WriteAudit == nil {
 		return
 	}
@@ -60,21 +60,21 @@ func (s *CapabilitiesService) auditEvent(ctx context.Context, actor, outcome, ta
 	})
 }
 
-func (s *CapabilitiesService) ListTools(ctx context.Context, upstream string, state brokercp.ToolState) ([]brokercp.ToolRecord, error) {
+func (s *CatalogService) ListTools(ctx context.Context, upstream string, state brokercp.ToolState) ([]brokercp.ToolRecord, error) {
 	if err := s.checkStore(); err != nil {
 		return nil, err
 	}
 	return s.Store.ListTools(ctx, upstream, state)
 }
 
-func (s *CapabilitiesService) GetTool(ctx context.Context, upstream, downstream string) (brokercp.ToolRecord, error) {
+func (s *CatalogService) GetTool(ctx context.Context, upstream, downstream string) (brokercp.ToolRecord, error) {
 	if err := s.checkStore(); err != nil {
 		return brokercp.ToolRecord{}, err
 	}
 	return s.Store.GetTool(ctx, upstream, downstream)
 }
 
-func (s *CapabilitiesService) ListVariants(ctx context.Context, upstream, downstream string) ([]brokercp.ToolVariant, error) {
+func (s *CatalogService) ListVariants(ctx context.Context, upstream, downstream string) ([]brokercp.ToolVariant, error) {
 	if err := s.checkStore(); err != nil {
 		return nil, err
 	}
@@ -108,7 +108,7 @@ func RequiresSignForSpecUpdate(cur brokercp.ToolRecord, next brokercp.ToolSpec) 
 	return brokercp.RequiresSignForSpecUpdate(cur, next)
 }
 
-func (s *CapabilitiesService) UpsertToolSpec(
+func (s *CatalogService) UpsertToolSpec(
 	ctx context.Context,
 	upstream, downstream string,
 	spec brokercp.ToolSpec,
@@ -135,7 +135,7 @@ func (s *CapabilitiesService) UpsertToolSpec(
 	return rec, nil
 }
 
-func (s *CapabilitiesService) ApproveTool(
+func (s *CatalogService) ApproveTool(
 	ctx context.Context,
 	upstream, downstream, expectedSHA256 string,
 	spec *brokercp.ToolSpec,
@@ -175,7 +175,7 @@ func (s *CapabilitiesService) ApproveTool(
 	return rec, nil
 }
 
-func (s *CapabilitiesService) DisableTool(ctx context.Context, upstream, downstream, actor string, expectedVersion int64) (brokercp.ToolRecord, error) {
+func (s *CatalogService) DisableTool(ctx context.Context, upstream, downstream, actor string, expectedVersion int64) (brokercp.ToolRecord, error) {
 	if err := s.checkStore(); err != nil {
 		return brokercp.ToolRecord{}, err
 	}
@@ -188,7 +188,7 @@ func (s *CapabilitiesService) DisableTool(ctx context.Context, upstream, downstr
 	return rec, nil
 }
 
-func (s *CapabilitiesService) RejectTool(ctx context.Context, upstream, downstream, actor string, expectedVersion int64) (brokercp.ToolRecord, error) {
+func (s *CatalogService) RejectTool(ctx context.Context, upstream, downstream, actor string, expectedVersion int64) (brokercp.ToolRecord, error) {
 	if err := s.checkStore(); err != nil {
 		return brokercp.ToolRecord{}, err
 	}
@@ -201,7 +201,7 @@ func (s *CapabilitiesService) RejectTool(ctx context.Context, upstream, downstre
 	return rec, nil
 }
 
-func (s *CapabilitiesService) PutVariant(ctx context.Context, v brokercp.ToolVariant, actor string, expectedVersion int64) (brokercp.ToolVariant, error) {
+func (s *CatalogService) PutVariant(ctx context.Context, v brokercp.ToolVariant, actor string, expectedVersion int64) (brokercp.ToolVariant, error) {
 	if err := s.checkStore(); err != nil {
 		return brokercp.ToolVariant{}, err
 	}
@@ -224,7 +224,7 @@ func (s *CapabilitiesService) PutVariant(ctx context.Context, v brokercp.ToolVar
 	return out, nil
 }
 
-func (s *CapabilitiesService) DeleteVariant(ctx context.Context, name, actor string, expectedVersion int64) error {
+func (s *CatalogService) DeleteVariant(ctx context.Context, name, actor string, expectedVersion int64) error {
 	if err := s.checkStore(); err != nil {
 		return err
 	}
@@ -236,14 +236,14 @@ func (s *CapabilitiesService) DeleteVariant(ctx context.Context, name, actor str
 	return nil
 }
 
-func (s *CapabilitiesService) ListResources(ctx context.Context) ([]brokercp.ResourceRecord, error) {
+func (s *CatalogService) ListResources(ctx context.Context) ([]brokercp.ResourceRecord, error) {
 	if err := s.checkStore(); err != nil {
 		return nil, err
 	}
 	return s.Store.ListResources(ctx)
 }
 
-func (s *CapabilitiesService) PutResource(ctx context.Context, r brokercp.ResourceRecord, actor string, expectedVersion int64) (brokercp.ResourceRecord, error) {
+func (s *CatalogService) PutResource(ctx context.Context, r brokercp.ResourceRecord, actor string, expectedVersion int64) (brokercp.ResourceRecord, error) {
 	if err := s.checkStore(); err != nil {
 		return brokercp.ResourceRecord{}, err
 	}
@@ -255,7 +255,7 @@ func (s *CapabilitiesService) PutResource(ctx context.Context, r brokercp.Resour
 	return out, nil
 }
 
-func (s *CapabilitiesService) DeleteResource(ctx context.Context, name string, expectedVersion int64) error {
+func (s *CatalogService) DeleteResource(ctx context.Context, name string, expectedVersion int64) error {
 	if err := s.checkStore(); err != nil {
 		return err
 	}
@@ -266,14 +266,14 @@ func (s *CapabilitiesService) DeleteResource(ctx context.Context, name string, e
 	return nil
 }
 
-func (s *CapabilitiesService) ListPrompts(ctx context.Context) ([]brokercp.PromptRecord, error) {
+func (s *CatalogService) ListPrompts(ctx context.Context) ([]brokercp.PromptRecord, error) {
 	if err := s.checkStore(); err != nil {
 		return nil, err
 	}
 	return s.Store.ListPrompts(ctx)
 }
 
-func (s *CapabilitiesService) PutPrompt(ctx context.Context, p brokercp.PromptRecord, actor string, expectedVersion int64) (brokercp.PromptRecord, error) {
+func (s *CatalogService) PutPrompt(ctx context.Context, p brokercp.PromptRecord, actor string, expectedVersion int64) (brokercp.PromptRecord, error) {
 	if err := s.checkStore(); err != nil {
 		return brokercp.PromptRecord{}, err
 	}
@@ -285,7 +285,7 @@ func (s *CapabilitiesService) PutPrompt(ctx context.Context, p brokercp.PromptRe
 	return out, nil
 }
 
-func (s *CapabilitiesService) DeletePrompt(ctx context.Context, name string, expectedVersion int64) error {
+func (s *CatalogService) DeletePrompt(ctx context.Context, name string, expectedVersion int64) error {
 	if err := s.checkStore(); err != nil {
 		return err
 	}
@@ -310,7 +310,7 @@ func closedSchema(schema map[string]any) map[string]any {
 
 // CompileBindings builds the immutable data-plane catalog from active tools,
 // enabled variants, resources, and prompts in store.
-func CompileBindings(ctx context.Context, store brokercp.CapabilityStore, cfg controlplane.Config) (*binding.Index, error) {
+func CompileBindings(ctx context.Context, store brokercp.CatalogStore, cfg controlplane.Config) (*binding.Index, error) {
 	if store == nil {
 		return binding.Compile(binding.Spec{Upstreams: upstreamSet(cfg.Upstreams)})
 	}
@@ -505,7 +505,7 @@ func ToolsFor(
 	p broker.Principal,
 	cfg *controlplane.Config,
 	cat *binding.Index,
-	store brokercp.CapabilityStore,
+	store brokercp.CatalogStore,
 ) (brokercp.ToolsView, error) {
 	if cfg == nil || cat == nil {
 		return brokercp.ToolsView{}, errors.New("no configuration is serving")

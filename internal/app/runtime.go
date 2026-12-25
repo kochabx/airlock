@@ -148,7 +148,7 @@ func (gw *Gateway) build(
 	prev *runtime,
 	upstreamsRev string,
 ) (_ *runtime, err error) {
-	cat, err := compileCatalog(ctx, gw.Capabilities, cfg)
+	cat, err := compileCatalog(ctx, gw.Catalog, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -460,7 +460,7 @@ func (gw *Gateway) newMCP(cfg *controlplane.Config, name string, settings contro
 	}
 	source := connector.NewMCP(u)
 	source.OnDrift = gw.driftAlert(name)
-	if gw.Capabilities != nil {
+	if gw.Catalog != nil {
 		source.Discover = gw.scanTools(name, source)
 	}
 	source.Name, source.Drift = name, gw.drift

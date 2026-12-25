@@ -83,7 +83,7 @@ func (gw *Gateway) notifyPending(kind controlplane.PendingKind) {
 	}
 	if gw.store == nil || gw.store.Pending == nil {
 		gw.events.hub.Publish(kind)
-		if r := gw.manage.reconciler.Load(); kind == controlplane.PendingCapabilities && r != nil {
+		if r := gw.manage.reconciler.Load(); kind == controlplane.PendingCatalog && r != nil {
 			r.TriggerRevisionCheck()
 		}
 		return
@@ -139,7 +139,7 @@ func (gw *Gateway) watchPending(ctx context.Context) {
 		err := gw.store.Pending.Watch(ctx, func(kind controlplane.PendingKind) {
 			gw.events.hub.Publish(kind)
 			switch kind {
-			case controlplane.PendingCapabilities, controlplane.PendingUpstreams, controlplane.PendingGovernance, controlplane.PendingSync:
+			case controlplane.PendingCatalog, controlplane.PendingUpstreams, controlplane.PendingGovernance, controlplane.PendingSync:
 				if r := gw.manage.reconciler.Load(); r != nil {
 					r.TriggerRevisionCheck()
 				}

@@ -79,7 +79,7 @@ func newOptimizedListFixtureWith(t testing.TB, idx *bindpkg.Index, alwaysList []
 	t.Helper()
 	f := &optimizedListFixture{tokens: httpserver.Tokens{"token": {Subject: "reader", Roles: []string{"reader"}}}}
 	f.index.Store(idx)
-	view := func() broker.CapabilityIndex { return countingCatalog{f.index.Load(), &f.resolves} }
+	view := func() broker.CatalogIndex { return countingCatalog{f.index.Load(), &f.resolves} }
 	f.server = NewServer(echoPipeline(f.index.Load()), view, broker.Principal{}, false, nil)
 	f.server.ConfigureOptimization(OptimizationSettings{CompactDescriptions: true, Artifacts: true, Composites: composites})
 	f.server.Search = &ToolSearch{AlwaysList: alwaysList}

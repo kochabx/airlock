@@ -67,8 +67,8 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 	details.Changes = controlplane.Diff(*gw.rt().declaredCfg, next)
 	details.Revisions = rev
 	var revision string
-	if gw.Capabilities != nil {
-		if revision, err = gw.Capabilities.Revision(ctx); err != nil {
+	if gw.Catalog != nil {
+		if revision, err = gw.Catalog.Revision(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -129,7 +129,7 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 	rt.calls, rt.staticCfg = calls, &staticCopy
 	rt.revisions = rev
 	if revision != "" {
-		rt.revisions[brokercp.DomainCapabilities] = revision
+		rt.revisions[brokercp.DomainCatalog] = revision
 	}
 	rt.bundle = bundle
 	err = gw.compileRuntimePolicy(ctx, rt)

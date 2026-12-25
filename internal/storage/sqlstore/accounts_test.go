@@ -363,7 +363,7 @@ func TestChangeIntentLifecycle(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	intent := brokercp.ChangeIntent{
 		ID:          "chg_test_1",
-		Domain:      "capabilities",
+		Domain:      "catalog",
 		Action:      "approve_tool",
 		Target:      "k8s/pods_log",
 		Actor:       "admin",

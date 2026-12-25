@@ -13,7 +13,7 @@ import (
 func (gw *Gateway) ToolsFor(ctx context.Context, p broker.Principal) (admin.ToolsView, error) {
 	rt := gw.rt()
 	if rt == nil {
-		return manage.ToolsFor(ctx, p, nil, nil, gw.Capabilities)
+		return manage.ToolsFor(ctx, p, nil, nil, gw.Catalog)
 	}
-	return manage.ToolsFor(ctx, p, rt.effectiveCfg, rt.index, gw.Capabilities)
+	return manage.ToolsFor(ctx, p, rt.effectiveCfg, rt.index, gw.Catalog)
 }

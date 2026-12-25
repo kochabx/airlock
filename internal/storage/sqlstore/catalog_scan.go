@@ -10,7 +10,7 @@ import (
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
-func (s *CapabilityStore) BeginScan(ctx context.Context, upstream string) (int64, error) {
+func (s *CatalogStore) BeginScan(ctx context.Context, upstream string) (int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	var seq int64
@@ -24,7 +24,7 @@ type scannedToolRow struct {
 	version int64
 }
 
-func (s *CapabilityStore) loadScanRows(ctx context.Context, tx *sql.Tx, upstream string) (map[string]scannedToolRow, error) {
+func (s *CatalogStore) loadScanRows(ctx context.Context, tx *sql.Tx, upstream string) (map[string]scannedToolRow, error) {
 	rows, err := tx.QueryContext(ctx, s.db.Rebind(`
 		SELECT downstream, state, approved_sha256, pending_sha256, version
 		FROM airlock_tools WHERE upstream = $1`), upstream)
@@ -51,7 +51,7 @@ func (s *CapabilityStore) loadScanRows(ctx context.Context, tx *sql.Tx, upstream
 	return existing, rows.Err()
 }
 
-func (s *CapabilityStore) CommitScan(
+func (s *CatalogStore) CommitScan(
 	ctx context.Context,
 	upstream string,
 	seq int64,
@@ -122,7 +122,7 @@ func (s *CapabilityStore) CommitScan(
 			}
 		}
 		if changedCatalog {
-			return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCapabilities)
+			return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCatalog)
 		}
 		return nil
 	})
@@ -135,7 +135,7 @@ func (s *CapabilityStore) CommitScan(
 	return added, drifted, approved, nil
 }
 
-func (s *CapabilityStore) applyScanOutcome(
+func (s *CatalogStore) applyScanOutcome(
 	ctx context.Context,
 	tx *sql.Tx,
 	upstream, downstream, sha, descRaw, sigsRaw string,

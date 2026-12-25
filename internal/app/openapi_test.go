@@ -60,15 +60,15 @@ func TestOpenAPIThroughPipeline(t *testing.T) {
 			t.Fatal(err)
 		}
 		gw, session, _ := start(t, path)
-		if _, _, _, err := gw.SyncCapabilities(t.Context()); err != nil {
+		if _, _, _, err := gw.SyncCatalog(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := gw.Capabilities.ApproveTool(t.Context(), "billing", "listInvoices", "", &brokercp.ToolSpec{
+		if _, err := gw.Catalog.ApproveTool(t.Context(), "billing", "listInvoices", "", &brokercp.ToolSpec{
 			ExposedName: "billing.list", Access: "read", Scope: "upstream",
 		}, "alice", 0); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := gw.Capabilities.ApproveTool(t.Context(), "billing", "createInvoice", "", &brokercp.ToolSpec{
+		if _, err := gw.Catalog.ApproveTool(t.Context(), "billing", "createInvoice", "", &brokercp.ToolSpec{
 			ExposedName: "billing.create", Access: "write", Scope: "upstream", Impact: "Bills a customer.",
 		}, "alice", 0); err != nil {
 			t.Fatal(err)
@@ -104,7 +104,7 @@ func TestOpenAPIThroughPipeline(t *testing.T) {
 		t.Fatalf("a write must stop at a plan: %s (posts %d)", text(planned), posts.Load())
 	}
 
-	if _, err := gw.Capabilities.ApproveTool(t.Context(), "billing", "createInvoice", "", &brokercp.ToolSpec{
+	if _, err := gw.Catalog.ApproveTool(t.Context(), "billing", "createInvoice", "", &brokercp.ToolSpec{
 		ExposedName: "billing.create_unsafe", Access: "read", Scope: "upstream",
 	}, "alice", 0); err != nil {
 		t.Fatal(err)

@@ -24,7 +24,7 @@ func TestOptimizedSearchAliasesAndPermissions(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	s := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{}, false, nil)
+	s := NewServer(echoPipeline(c), func() broker.CatalogIndex { return c }, broker.Principal{}, false, nil)
 	s.Search = &ToolSearch{}
 	s.Sync(nil)
 	client := connect(t, httpserver.Server{Data: httpserver.DataPlaneConfig{

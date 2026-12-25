@@ -264,7 +264,7 @@ roles:
 	}
 
 	// Approve the discovered tool in catalog store and trigger /admin/sync so runtime picks it up.
-	catalogStore, err := sqlstore.OpenCapabilities(t.Context(), db, nil)
+	catalogStore, err := sqlstore.OpenCatalog(t.Context(), db, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,9 +292,9 @@ roles:
 		}
 		decode(t, resp, &st)
 		if st.Sync.State == "synced" && len(st.Sync.Replicas) > 0 &&
-			st.Sync.DesiredRevisions["capabilities"] != "" &&
-			st.Sync.Replicas[0].AppliedRevisions["capabilities"] == st.Sync.DesiredRevisions["capabilities"] &&
-			st.Sync.Replicas[0].AppliedRevisions["capabilities"] != "1" {
+			st.Sync.DesiredRevisions["catalog"] != "" &&
+			st.Sync.Replicas[0].AppliedRevisions["catalog"] == st.Sync.DesiredRevisions["catalog"] &&
+			st.Sync.Replicas[0].AppliedRevisions["catalog"] != "1" {
 			break
 		}
 		if time.Now().After(deadline) {

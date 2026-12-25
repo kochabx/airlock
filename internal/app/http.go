@@ -48,17 +48,17 @@ func RunHTTP(
 	if gw.Accounts == nil {
 		return errors.New("HTTP mode keeps users in the approval database: set storage.path or storage.postgres")
 	}
-	if opts.SeedFile != "" && gw.Capabilities != nil {
+	if opts.SeedFile != "" && gw.Catalog != nil {
 		raw, err := os.ReadFile(opts.SeedFile)
 		if err != nil {
 			return fmt.Errorf("read seed file: %w", err)
 		}
-		seeded, _, err := manage.SeedOnce(ctx, gw.Capabilities, gw.store.Upstreams, raw, "bootstrap", gw.effectiveConfig())
+		seeded, _, err := manage.SeedOnce(ctx, gw.Catalog, gw.store.Upstreams, raw, "bootstrap", gw.effectiveConfig())
 		if err != nil {
 			return err
 		}
 		if seeded {
-			gw.requestSync("seed", brokercp.PendingCapabilities, brokercp.PendingUpstreams)
+			gw.requestSync("seed", brokercp.PendingCatalog, brokercp.PendingUpstreams)
 			_ = gw.WaitSync(ctx)
 		}
 	}
@@ -77,8 +77,8 @@ func RunHTTP(
 		Upstreams:     upstreamAPI{gw: gw, svc: gw.manage.upstreamsSvc},
 		Roles:       roleAPI{gw},
 		Governance:  governanceAPI{svc: gw.manage.govSvc, gw: gw},
-		Capabilities:     gw.manage.capSvc,
-		CapabilityOps:  catalogOpsAPI{gw},
+		Catalog:          gw.manage.catalogSvc,
+		CatalogOps:  catalogOpsAPI{gw},
 		AuditSearch: AuditSearcher(gw.AuditLog, cfg.Audit.File),
 		AuditSummary:  AuditSummarizer(gw.AuditLog, cfg.Audit.File),
 		Tools:      gw.ToolsFor,

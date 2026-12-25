@@ -227,7 +227,7 @@ func TestReconcilerCatalogRevisionConverges(t *testing.T) {
 	}, "admin", 0); err != nil {
 		t.Fatalf("PutResource: %v", err)
 	}
-	gw.requestSync("catalog", brokercp.PendingCapabilities)
+	gw.requestSync("catalog", brokercp.PendingCatalog)
 	if err := gw.WaitSync(ctx); err != nil {
 		t.Fatalf("WaitSync: %v", err)
 	}

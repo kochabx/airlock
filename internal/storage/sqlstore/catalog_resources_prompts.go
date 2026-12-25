@@ -9,7 +9,7 @@ import (
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
-func (s *CapabilityStore) ListResources(ctx context.Context) ([]controlplane.ResourceRecord, error) {
+func (s *CatalogStore) ListResources(ctx context.Context) ([]controlplane.ResourceRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	rows, err := s.db.QueryContext(ctx, `SELECT name, upstream, enabled, spec_sealed, version, updated_by, updated_unix FROM airlock_resources ORDER BY name ASC`)
@@ -28,7 +28,7 @@ func (s *CapabilityStore) ListResources(ctx context.Context) ([]controlplane.Res
 	return out, rows.Err()
 }
 
-func (s *CapabilityStore) GetResource(ctx context.Context, name string) (controlplane.ResourceRecord, error) {
+func (s *CatalogStore) GetResource(ctx context.Context, name string) (controlplane.ResourceRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	row := s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT name, upstream, enabled, spec_sealed, version, updated_by, updated_unix FROM airlock_resources WHERE name = $1`), name)
@@ -39,7 +39,7 @@ func (s *CapabilityStore) GetResource(ctx context.Context, name string) (control
 	return r, err
 }
 
-func (s *CapabilityStore) scanResource(sc sqldb.RowScanner) (controlplane.ResourceRecord, error) {
+func (s *CatalogStore) scanResource(sc sqldb.RowScanner) (controlplane.ResourceRecord, error) {
 	var r controlplane.ResourceRecord
 	var enabled int64
 	var specSealed string
@@ -55,7 +55,7 @@ func (s *CapabilityStore) scanResource(sc sqldb.RowScanner) (controlplane.Resour
 	return r, nil
 }
 
-func (s *CapabilityStore) PutResource(ctx context.Context, r controlplane.ResourceRecord, actor string, expectedVersion int64) (controlplane.ResourceRecord, error) {
+func (s *CatalogStore) PutResource(ctx context.Context, r controlplane.ResourceRecord, actor string, expectedVersion int64) (controlplane.ResourceRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	if r.Name == "" || r.Upstream == "" {
@@ -85,7 +85,7 @@ func (s *CapabilityStore) PutResource(ctx context.Context, r controlplane.Resour
 				r.Name, r.Upstream, enabled, sealed, actor, nowUnix); err != nil {
 				return err
 			}
-			return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCapabilities)
+			return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCatalog)
 		}
 		if err != nil {
 			return err
@@ -101,7 +101,7 @@ func (s *CapabilityStore) PutResource(ctx context.Context, r controlplane.Resour
 			r.Upstream, enabled, sealed, curVersion+1, actor, nowUnix, r.Name, curVersion); err != nil {
 			return err
 		}
-		return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCapabilities)
+		return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCatalog)
 	})
 	if err != nil {
 		return controlplane.ResourceRecord{}, err
@@ -110,7 +110,7 @@ func (s *CapabilityStore) PutResource(ctx context.Context, r controlplane.Resour
 	return s.GetResource(ctx, r.Name)
 }
 
-func (s *CapabilityStore) DeleteResource(ctx context.Context, name string, expectedVersion int64) error {
+func (s *CatalogStore) DeleteResource(ctx context.Context, name string, expectedVersion int64) error {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
@@ -129,7 +129,7 @@ func (s *CapabilityStore) DeleteResource(ctx context.Context, name string, expec
 			controlplane.ErrToolConflict, name, curVersion); err != nil {
 			return err
 		}
-		return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCapabilities)
+		return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCatalog)
 	})
 	if err != nil {
 		return err
@@ -138,7 +138,7 @@ func (s *CapabilityStore) DeleteResource(ctx context.Context, name string, expec
 	return nil
 }
 
-func (s *CapabilityStore) ListPrompts(ctx context.Context) ([]controlplane.PromptRecord, error) {
+func (s *CatalogStore) ListPrompts(ctx context.Context) ([]controlplane.PromptRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	rows, err := s.db.QueryContext(ctx, `SELECT name, upstream, enabled, spec_sealed, version, updated_by, updated_unix FROM airlock_prompts ORDER BY name ASC`)
@@ -157,7 +157,7 @@ func (s *CapabilityStore) ListPrompts(ctx context.Context) ([]controlplane.Promp
 	return out, rows.Err()
 }
 
-func (s *CapabilityStore) GetPrompt(ctx context.Context, name string) (controlplane.PromptRecord, error) {
+func (s *CatalogStore) GetPrompt(ctx context.Context, name string) (controlplane.PromptRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	row := s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT name, upstream, enabled, spec_sealed, version, updated_by, updated_unix FROM airlock_prompts WHERE name = $1`), name)
@@ -168,7 +168,7 @@ func (s *CapabilityStore) GetPrompt(ctx context.Context, name string) (controlpl
 	return p, err
 }
 
-func (s *CapabilityStore) scanPrompt(sc sqldb.RowScanner) (controlplane.PromptRecord, error) {
+func (s *CatalogStore) scanPrompt(sc sqldb.RowScanner) (controlplane.PromptRecord, error) {
 	var p controlplane.PromptRecord
 	var enabled int64
 	var specSealed string
@@ -184,7 +184,7 @@ func (s *CapabilityStore) scanPrompt(sc sqldb.RowScanner) (controlplane.PromptRe
 	return p, nil
 }
 
-func (s *CapabilityStore) PutPrompt(ctx context.Context, p controlplane.PromptRecord, actor string, expectedVersion int64) (controlplane.PromptRecord, error) {
+func (s *CatalogStore) PutPrompt(ctx context.Context, p controlplane.PromptRecord, actor string, expectedVersion int64) (controlplane.PromptRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	if p.Name == "" || p.Upstream == "" {
@@ -214,7 +214,7 @@ func (s *CapabilityStore) PutPrompt(ctx context.Context, p controlplane.PromptRe
 				p.Name, p.Upstream, enabled, sealed, actor, nowUnix); err != nil {
 				return err
 			}
-			return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCapabilities)
+			return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCatalog)
 		}
 		if err != nil {
 			return err
@@ -230,7 +230,7 @@ func (s *CapabilityStore) PutPrompt(ctx context.Context, p controlplane.PromptRe
 			p.Upstream, enabled, sealed, curVersion+1, actor, nowUnix, p.Name, curVersion); err != nil {
 			return err
 		}
-		return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCapabilities)
+		return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCatalog)
 	})
 	if err != nil {
 		return controlplane.PromptRecord{}, err
@@ -239,7 +239,7 @@ func (s *CapabilityStore) PutPrompt(ctx context.Context, p controlplane.PromptRe
 	return s.GetPrompt(ctx, p.Name)
 }
 
-func (s *CapabilityStore) DeletePrompt(ctx context.Context, name string, expectedVersion int64) error {
+func (s *CatalogStore) DeletePrompt(ctx context.Context, name string, expectedVersion int64) error {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
@@ -258,7 +258,7 @@ func (s *CapabilityStore) DeletePrompt(ctx context.Context, name string, expecte
 			controlplane.ErrToolConflict, name, curVersion); err != nil {
 			return err
 		}
-		return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCapabilities)
+		return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCatalog)
 	})
 	if err != nil {
 		return err

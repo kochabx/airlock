@@ -3,7 +3,7 @@
 export interface components {
 	schemas: {
 		Problem: {
-			error: "invalid_request" | "invalid_role" | "role_conflict" | "role_not_found" | "role_operation_failed" | "unauthorized" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "rate_limited" | "cross_origin_rejected" | "totp_invalid" | "totp_not_enrolled" | "totp_replayed" | "totp_verification_unavailable" | "totp_unavailable" | "signature_required" | "role_referenced" | "signature_invalid" | "signature_unavailable" | "invalid_credentials" | "setup_token_invalid" | "sso_failed" | "sso_unavailable" | "self_delete" | "capability_unavailable" | "sync_rejected" | "sync_unavailable" | "audit_unavailable" | "audit_unsearchable" | "tools_unavailable" | "console_not_built" | "internal_error" | "unavailable";
+			error: "invalid_request" | "invalid_role" | "role_conflict" | "role_not_found" | "role_operation_failed" | "unauthorized" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "rate_limited" | "cross_origin_rejected" | "totp_invalid" | "totp_not_enrolled" | "totp_replayed" | "totp_verification_unavailable" | "totp_unavailable" | "signature_required" | "role_referenced" | "signature_invalid" | "signature_unavailable" | "invalid_credentials" | "setup_token_invalid" | "sso_failed" | "sso_unavailable" | "self_delete" | "catalog_unavailable" | "sync_rejected" | "sync_unavailable" | "audit_unavailable" | "audit_unsearchable" | "tools_unavailable" | "console_not_built" | "internal_error" | "unavailable";
 			message: string;
 			accounts?: (string)[];
 		};

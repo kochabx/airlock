@@ -32,7 +32,7 @@ tags:
   - name: oauth
     description: Built-in OAuth 2.1 authorization server for MCP clients (authorizationServer)
   - name: tools
-    description: Visible tools and capability management (any signed-in user for GET /tools, admins for /admin/*)
+    description: Visible tools and catalog management (any signed-in user for GET /tools, admins for /admin/*)
   - name: account
     description: Own profile and API tokens
   - name: admin
@@ -196,7 +196,7 @@ components:
             - sso_failed
             - sso_unavailable
             - self_delete
-            - capability_unavailable
+            - catalog_unavailable
             - sync_rejected
             - sync_unavailable
             - audit_unavailable
@@ -4755,14 +4755,14 @@ paths:
   /admin/tools/snapshot:
     get:
       tags: [tools]
-      operationId: exportCapabilitySnapshot
+      operationId: exportCatalogSnapshot
       summary: Export active catalog snapshot
       responses:
         "200":
           description: Catalog snapshot
     post:
       tags: [tools]
-      operationId: importCapabilitySnapshot
+      operationId: importCatalogSnapshot
       summary: Import catalog snapshot
       parameters:
         - name: approve

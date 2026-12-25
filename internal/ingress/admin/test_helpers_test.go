@@ -39,8 +39,8 @@ type (
 	UpstreamManager         = admin.UpstreamManager
 	RoleManager             = admin.RoleManager
 	GovernanceManager       = admin.GovernanceManager
-	CapabilityManager          = admin.CapabilityManager
-	CapabilityOps              = admin.CapabilityOps
+	CatalogManager          = admin.CatalogManager
+	CatalogOps              = admin.CatalogOps
 	ToolsSource          = admin.ToolsSource
 	ToolsView            = admin.ToolsView
 	UserOptions             = admin.UserOptions
@@ -88,8 +88,8 @@ type HTTP struct {
 	Upstreams       admin.UpstreamManager
 	Roles           admin.RoleManager
 	Governance      admin.GovernanceManager
-	Capabilities    admin.CapabilityManager
-	CapabilityOps   admin.CapabilityOps
+	Catalog         admin.CatalogManager
+	CatalogOps      admin.CatalogOps
 	AuditSearch     func(ctx context.Context, q admin.AuditQuery) (broker.AuditPage, error)
 	AuditSummary    func(ctx context.Context, since, until time.Time, buckets int) (broker.AuditSummary, error)
 	Tools           admin.ToolsSource
@@ -147,8 +147,8 @@ func (h HTTP) toServer() httpserver.Server {
 					Upstreams:       h.Upstreams,
 					Roles:           h.Roles,
 					Governance:      h.Governance,
-					Capabilities:         h.Capabilities,
-					CapabilityOps:      h.CapabilityOps,
+					Catalog:         h.Catalog,
+					CatalogOps:      h.CatalogOps,
 					AuditSearch:     h.AuditSearch,
 					AuditSummary:    h.AuditSummary,
 					Tools:        h.Tools,

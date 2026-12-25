@@ -108,7 +108,7 @@ func policyCommand(path *string, logger *slog.Logger) *cobra.Command {
 			}
 			defer func() { _ = file.Close() }()
 			var tools []string
-			if store, closeStore, err := app.OpenCapabilities(cmd.Context(), cfg); err == nil {
+			if store, closeStore, err := app.OpenCatalog(cmd.Context(), cfg); err == nil {
 				defer func() { _ = closeStore() }()
 				if active, err := store.ListTools(cmd.Context(), "", "active"); err == nil {
 					for _, t := range active {

@@ -48,7 +48,7 @@ func DescriptorSignals(d broker.Descriptor) []string {
 // changed descriptors are immediately activated.
 func DiscoverUpstream(
 	ctx context.Context,
-	store brokercp.CapabilityStore,
+	store brokercp.CatalogStore,
 	upstream string,
 	source DescriptorSource,
 	autoApprove bool,

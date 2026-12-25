@@ -43,11 +43,11 @@ func (gw *Gateway) openStorage(ctx context.Context, cfg controlplane.Config) err
 	gw.store = b
 	gw.lifecycle.closers = append(gw.lifecycle.closers, b)
 	gw.Accounts = b.Accounts
-	gw.Capabilities = b.Catalog
+	gw.Catalog = b.Catalog
 	gw.events.hub = &brokercp.PendingHub{}
 	gw.events.wake = make(chan struct{}, 1)
 	if b.Catalog != nil {
-		b.Catalog.SetOnChange(func() { gw.notifyPending(brokercp.PendingCapabilities) })
+		b.Catalog.SetOnChange(func() { gw.notifyPending(brokercp.PendingCatalog) })
 	}
 	gw.drift = b.Drift
 	return nil

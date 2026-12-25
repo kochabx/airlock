@@ -80,14 +80,14 @@ func TestPendingEventsStream(t *testing.T) {
 	next() // blank line ending the retry field
 
 	// A burst coalesces into one event per kind, in a fixed order.
-	hub.Publish(controlplane.PendingCapabilities)
-	hub.Publish(controlplane.PendingCapabilities)
+	hub.Publish(controlplane.PendingCatalog)
+	hub.Publish(controlplane.PendingCatalog)
 	hub.Publish(controlplane.PendingGrants)
 	var got []string
 	for len(got) < 6 {
 		got = append(got, next())
 	}
-	want := []string{"event: pending", "data: grants", "", "event: pending", "data: capabilities", ""}
+	want := []string{"event: pending", "data: grants", "", "event: pending", "data: catalog", ""}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("events %q, want %q", got, want)
 	}

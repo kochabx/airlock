@@ -34,7 +34,7 @@ type Server struct {
 	logger         *slog.Logger
 	MCP            *mcp.Server
 	pipeline       *broker.Pipeline
-	current        func() broker.CapabilityIndex
+	current        func() broker.CatalogIndex
 	fallback       broker.Principal
 	plans          bool
 	// Search, when set before Sync, lists only some tools and adds the
@@ -76,7 +76,7 @@ type Server struct {
 // principal for transports without per-request authentication (stdio).
 func NewServer(
 	pipeline *broker.Pipeline,
-	current func() broker.CapabilityIndex,
+	current func() broker.CatalogIndex,
 	fallback broker.Principal,
 	executePlans bool,
 	logger *slog.Logger,

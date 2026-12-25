@@ -212,7 +212,7 @@ func startBenchGateway(t *testing.T, layer int, upstream string) string {
 		}
 	}
 	pipeline := broker.NewPipeline(terminal, middleware...)
-	server := ingressmcp.NewServer(pipeline, func() broker.CapabilityIndex { return catalog }, broker.Principal{}, false, nil)
+	server := ingressmcp.NewServer(pipeline, func() broker.CatalogIndex { return catalog }, broker.Principal{}, false, nil)
 	principal := broker.Principal{Subject: "bench", Agent: "bench"}
 	h := httpserver.Server{Data: httpserver.DataPlaneConfig{Agent: httpserver.Tokens{benchToken: principal}, Server: server.MCP}}
 	srv := httptest.NewServer(h.DataHandler())

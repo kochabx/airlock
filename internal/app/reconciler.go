@@ -20,7 +20,7 @@ func revisionsOf(rt *runtime) brokercp.RevisionVector { return rt.revisions }
 func (gw *Gateway) initServices() {
 	var (
 		upStore  brokercp.UpstreamStore
-		catStore brokercp.CapabilityStore
+		catStore brokercp.CatalogStore
 		govStore brokercp.GovernanceStore
 		sealer   = gw.store.NotifySealer
 	)
@@ -81,7 +81,7 @@ func (gw *Gateway) initServices() {
 		NotifyClient: gw.notifyClient,
 		RequestSync:  func(reason string, kinds ...brokercp.PendingKind) { gw.requestSync(reason, kinds...) },
 	}
-	gw.manage.capSvc = &manage.CapabilitiesService{
+	gw.manage.catalogSvc = &manage.CatalogService{
 		Store:     catStore,
 		Upstreams: upStore,
 		Roles:     gw.store.Roles,
@@ -128,13 +128,13 @@ func (gw *Gateway) desiredRevisions(ctx context.Context) (brokercp.RevisionVecto
 	if err != nil {
 		return rev, err
 	}
-	if gw.Capabilities != nil {
-		catRev, err := gw.Capabilities.Revision(ctx)
+	if gw.Catalog != nil {
+		catRev, err := gw.Catalog.Revision(ctx)
 		if err != nil {
 			return rev, err
 		}
 		if catRev != "" {
-			rev[brokercp.DomainCapabilities] = catRev
+			rev[brokercp.DomainCatalog] = catRev
 		}
 	}
 	if gw.loader != nil {

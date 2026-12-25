@@ -40,7 +40,7 @@ func discoverTime(t *testing.T, n int) (time.Duration, int) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	store, err := sqlstore.OpenCapabilities(t.Context(), db, nil)
+	store, err := sqlstore.OpenCatalog(t.Context(), db, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

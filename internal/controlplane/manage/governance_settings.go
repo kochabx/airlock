@@ -19,7 +19,7 @@ import (
 // LLM routes, A2A agents, composites, and custom OPA policies.
 type GovernanceService struct {
 	Store        brokercp.GovernanceStore
-	Catalog      brokercp.CapabilityStore
+	Catalog      brokercp.CatalogStore
 	NotifySealer broker.Sealer
 	StaticCfg    func() controlplane.Config
 	LiveCfg      func() *controlplane.Config

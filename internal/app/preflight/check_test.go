@@ -11,6 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kochabx/airlock/internal/app"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -151,5 +154,49 @@ func TestCheckWarnsAboutPlaintextServers(t *testing.T) {
 		if c.Name == "transport remote" && !strings.Contains(c.Hint, "tls in airlock.yaml") {
 			t.Fatalf("hint does not say how to turn on TLS: %q", c.Hint)
 		}
+	}
+}
+
+func TestCheckOpensSealedCapabilities(t *testing.T) {
+	t.Setenv("AIRLOCK_TEST_SECRET_KEY", strings.Repeat("ab", 32))
+	dir := t.TempDir()
+	path := filepath.Join(dir, "airlock.yaml")
+	cfgBody := "stdio: {principal: sre-bot, agent: test, roles: [fixture]}\n" +
+		"secretKey: '${AIRLOCK_TEST_SECRET_KEY}'\n" +
+		"storage: {path: airlock.db}\n" +
+		"roles:\n" +
+		"  fixture:\n" +
+		"    enabled: true\n" +
+		"    permissions: [{kind: tool, match: ['*']}]\n" +
+		"audit:\n" +
+		"  file: audit.jsonl\n"
+	if err := os.WriteFile(path, []byte(cfgBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := controlplane.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, closeStore, err := app.OpenCatalog(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertToolSpec(t.Context(), "k8s", "pods_get", "k8s.pods_get", brokercp.ToolSpec{
+		ExposedName: "k8s.pods_get",
+		Access:      "read",
+	}, "test", 0); err != nil {
+		_ = closeStore()
+		t.Fatal(err)
+	}
+	if err := closeStore(); err != nil {
+		t.Fatal(err)
+	}
+
+	report := Check(t.Context(), path)
+	if got := checkStatus(report, "catalog"); got != checkWarn {
+		t.Fatalf("capabilities = %q, want %q (%+v)", got, checkWarn, report.Checks)
+	}
+	if !report.OK {
+		t.Fatalf("expected healthy report with sealed capabilities, got %+v", report.Checks)
 	}
 }

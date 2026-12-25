@@ -11,10 +11,10 @@ import (
 )
 
 var (
-	ErrToolNotFound       = errors.New("capability tool not found")
-	ErrToolConflict       = errors.New("capability version or name conflict")
-	ErrToolInvalid        = errors.New("capability configuration invalid")
-	ErrCapabilityDisabled = errors.New("capability store is not configured")
+	ErrToolNotFound    = errors.New("catalog tool not found")
+	ErrToolConflict    = errors.New("catalog version or name conflict")
+	ErrToolInvalid     = errors.New("catalog configuration invalid")
+	ErrCatalogDisabled = errors.New("catalog store is not configured")
 )
 
 // ToolState represents the single lifecycle state of a discovered downstream tool.
@@ -205,9 +205,9 @@ type ToolView struct {
 	VariantCount       int                   `json:"variantCount,omitempty"`
 }
 
-// CapabilityStore persists unified tools, derived variants, resources, prompts,
+// CatalogStore persists unified tools, derived variants, resources, prompts,
 // and discovery scan state.
-type CapabilityStore interface {
+type CatalogStore interface {
 	SetOnChange(fn func())
 
 	ListTools(ctx context.Context, upstream string, state ToolState) ([]ToolRecord, error)

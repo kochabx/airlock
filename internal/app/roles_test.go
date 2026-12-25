@@ -96,7 +96,7 @@ func TestDynamicUpstreamBusinessRole(t *testing.T) {
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		tools, err := gw.Capabilities.ListTools(ctx, "ops", brokercp.ToolDiscovered)
+		tools, err := gw.Catalog.ListTools(ctx, "ops", brokercp.ToolDiscovered)
 		if err == nil && len(tools) > 0 {
 			break
 		}
@@ -105,7 +105,7 @@ func TestDynamicUpstreamBusinessRole(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if _, err := gw.Capabilities.ApproveTool(ctx, "ops", "pods_get", "", &brokercp.ToolSpec{Access: "read"}, "reviewer", 0); err != nil {
+	if _, err := gw.Catalog.ApproveTool(ctx, "ops", "pods_get", "", &brokercp.ToolSpec{Access: "read"}, "reviewer", 0); err != nil {
 		t.Fatal(err)
 	}
 	gw.requestSync("test role publication")
@@ -136,7 +136,7 @@ func TestDynamicUpstreamBusinessRole(t *testing.T) {
 			t.Fatalf("%s registry: %+v (%v)", kind, registry, err)
 		}
 	}
-	if _, err := gw.Capabilities.UpsertToolSpec(ctx, "ops", "pods_get", "support.pods_get", brokercp.ToolSpec{
+	if _, err := gw.Catalog.UpsertToolSpec(ctx, "ops", "pods_get", "support.pods_get", brokercp.ToolSpec{
 		ExposedName: "support.pods_get", Access: "read",
 	}, "admin", 0); err != nil {
 		t.Fatal(err)

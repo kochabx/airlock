@@ -125,11 +125,11 @@ func ApplyPlugins(cfg controlplane.Config) (controlplane.Config, []plugin.Loaded
 }
 
 // CompileCatalog builds the capability index from static config and durable catalog store.
-func CompileCatalog(ctx context.Context, store brokercp.CapabilityStore, cfg controlplane.Config) (*binding.Index, error) {
+func CompileCatalog(ctx context.Context, store brokercp.CatalogStore, cfg controlplane.Config) (*binding.Index, error) {
 	return compileCatalog(ctx, store, cfg)
 }
 
-func compileCatalog(ctx context.Context, store brokercp.CapabilityStore, cfg controlplane.Config) (*binding.Index, error) {
+func compileCatalog(ctx context.Context, store brokercp.CatalogStore, cfg controlplane.Config) (*binding.Index, error) {
 	cat, err := manage.CompileBindings(ctx, store, cfg)
 	if err != nil {
 		return nil, err

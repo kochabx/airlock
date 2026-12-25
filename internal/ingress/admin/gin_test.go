@@ -195,7 +195,7 @@ func TestSessionHeaderScopesPseudonymSessions(t *testing.T) {
 		return &broker.Result{Data: map[string]any{}, Trusted: true}, nil
 	}
 	pipeline := broker.NewPipeline(terminal, binding.Middleware(func(context.Context) binding.View { return c }))
-	server := NewServer(pipeline, func() broker.CapabilityIndex { return c }, broker.Principal{}, false, nil)
+	server := NewServer(pipeline, func() broker.CatalogIndex { return c }, broker.Principal{}, false, nil)
 	h := HTTP{Agent: Tokens{"t": {Subject: "dev", Roles: []string{"reader"}}}, Server: server.MCP}.Handler()
 	call := func(session string) string {
 		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"k8s.read","arguments":{}}}`

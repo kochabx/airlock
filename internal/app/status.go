@@ -193,9 +193,9 @@ func (gw *Gateway) statusWithMaxAge(ctx context.Context, maxAge time.Duration) S
 	wg.Go(func() {
 		out.Sync = gw.syncStatus(ctx)
 	})
-	if gw.Capabilities != nil {
+	if gw.Catalog != nil {
 		wg.Go(func() {
-			if tools, err := gw.Capabilities.ListTools(ctx, "", ""); err == nil {
+			if tools, err := gw.Catalog.ListTools(ctx, "", ""); err == nil {
 				counts := make(map[string]int)
 				for _, t := range tools {
 					counts[string(t.State)]++

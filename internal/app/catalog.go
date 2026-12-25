@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/dataplane/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane/manage"
@@ -19,8 +20,8 @@ type capState struct {
 	autoApprove bool
 }
 
-// OpenCapabilities opens the durable catalog store for CLI commands.
-func OpenCapabilities(ctx context.Context, cfg controlplane.Config) (*sqlstore.CapabilityStore, func() error, error) {
+// OpenCatalog opens the durable catalog store for CLI commands.
+func OpenCatalog(ctx context.Context, cfg controlplane.Config) (*sqlstore.CatalogStore, func() error, error) {
 	if !cfg.Storage.Durable() {
 		return nil, nil, errors.New("memory storage keeps no durable catalog")
 	}
@@ -41,7 +42,7 @@ func OpenCapabilities(ctx context.Context, cfg controlplane.Config) (*sqlstore.C
 			return nil, nil, err
 		}
 	}
-	store, err := sqlstore.OpenCapabilities(ctx, db, catSealer)
+	store, err := sqlstore.OpenCatalog(ctx, db, catSealer)
 	if err != nil {
 		_ = db.Close()
 		return nil, nil, err
@@ -59,7 +60,7 @@ func (gw *Gateway) scanTools(
 			_, err := read()
 			return err
 		}
-		seq, err := gw.Capabilities.BeginScan(ctx, name)
+		seq, err := gw.Catalog.BeginScan(ctx, name)
 		if err != nil {
 			return err
 		}
@@ -72,7 +73,7 @@ func (gw *Gateway) scanTools(
 		if gw.caps.live.Load() != rt {
 			return nil
 		}
-		_, drifted, _, err := gw.Capabilities.CommitScan(ctx, name, seq, tools, manage.DescriptorSignals, gw.caps.autoApprove)
+		_, drifted, _, err := gw.Catalog.CommitScan(ctx, name, seq, tools, manage.DescriptorSignals, gw.caps.autoApprove)
 		if err != nil {
 			return err
 		}
@@ -84,7 +85,7 @@ func (gw *Gateway) scanTools(
 }
 
 func (gw *Gateway) published(rt *runtime) {
-	if gw.Capabilities == nil {
+	if gw.Catalog == nil {
 		return
 	}
 	gw.caps.live.Store(rt)
@@ -95,9 +96,9 @@ func (gw *Gateway) published(rt *runtime) {
 	}
 }
 
-// SyncCapabilities probes all active downstreams and updates catalog discovery state.
-func (gw *Gateway) SyncCapabilities(ctx context.Context) (added, drifted, approved int, err error) {
-	if gw.Capabilities == nil {
+// SyncCatalog probes all active downstreams and updates catalog discovery state.
+func (gw *Gateway) SyncCatalog(ctx context.Context) (added, drifted, approved int, err error) {
+	if gw.Catalog == nil {
 		return 0, 0, 0, errors.New("catalog store is not configured")
 	}
 	rt := gw.rt()
@@ -107,7 +108,7 @@ func (gw *Gateway) SyncCapabilities(ctx context.Context) (added, drifted, approv
 	gw.caps.discovering.Lock()
 	defer gw.caps.discovering.Unlock()
 	for name, source := range rt.downstreams {
-		a, d, ap, derr := manage.DiscoverUpstream(ctx, gw.Capabilities, name, source, gw.caps.autoApprove, gw.logger)
+		a, d, ap, derr := manage.DiscoverUpstream(ctx, gw.Catalog, name, source, gw.caps.autoApprove, gw.logger)
 		if derr != nil {
 			err = errors.Join(err, derr)
 			continue
@@ -145,4 +146,17 @@ func SeedConfig(ctx context.Context, cfg controlplane.Config, raw []byte, actor 
 	}
 	defer func() { _ = stores.Close() }()
 	return manage.SeedImport(ctx, stores.Catalog, stores.Upstreams, raw, actor, cfg)
+}
+
+type CatalogSnapshot = manage.CatalogSnapshot
+type SnapshotTool = manage.SnapshotTool
+
+// ExportSnapshot captures every active tool's contract fingerprint and governance spec.
+func ExportSnapshot(ctx context.Context, store brokercp.CatalogStore) (CatalogSnapshot, error) {
+	return manage.ExportSnapshot(ctx, store)
+}
+
+// ImportSnapshot validates and imports a catalog snapshot into store.
+func ImportSnapshot(ctx context.Context, store brokercp.CatalogStore, raw []byte, approve bool, actor string) (int, error) {
+	return manage.ImportSnapshot(ctx, store, raw, approve, actor)
 }

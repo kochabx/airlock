@@ -20,10 +20,10 @@ func TestCatalogDiscoveryApproveAndSnapshot(t *testing.T) {
 	if got := toolNames(t, session); slices.ContainsFunc(got, func(n string) bool { return strings.HasPrefix(n, "ops.") }) {
 		t.Fatalf("tools exposed before approval: %v", got)
 	}
-	if _, _, _, err := gw.SyncCapabilities(t.Context()); err != nil {
-		t.Fatalf("SyncCapabilities: err=%v", err)
+	if _, _, _, err := gw.SyncCatalog(t.Context()); err != nil {
+		t.Fatalf("SyncCatalog: err=%v", err)
 	}
-	discovered, err := gw.Capabilities.ListTools(t.Context(), "ops", brokercp.ToolDiscovered)
+	discovered, err := gw.Catalog.ListTools(t.Context(), "ops", brokercp.ToolDiscovered)
 	if err != nil || len(discovered) < 4 {
 		t.Fatalf("expected >=4 discovered ops tools, got %d err=%v", len(discovered), err)
 	}
@@ -36,7 +36,7 @@ func TestCatalogDiscoveryApproveAndSnapshot(t *testing.T) {
 		{"pods_list_in_namespace", brokercp.ToolSpec{Access: "read", Scope: "upstream"}},
 		{"scale_deployment", brokercp.ToolSpec{Access: "write", Scope: "upstream", Impact: "Scale", Approval: true}},
 	} {
-		if _, err := gw.Capabilities.ApproveTool(t.Context(), "ops", tc.downstream, "", &tc.spec, "alice", 0); err != nil {
+		if _, err := gw.Catalog.ApproveTool(t.Context(), "ops", tc.downstream, "", &tc.spec, "alice", 0); err != nil {
 			t.Fatalf("ApproveTool %s: %v", tc.downstream, err)
 		}
 	}
@@ -64,7 +64,7 @@ func TestCatalogDiscoveryApproveAndSnapshot(t *testing.T) {
 		t.Fatalf("undeclared argument accepted: %+v", extra)
 	}
 
-	snap, err := ExportSnapshot(t.Context(), gw.Capabilities)
+	snap, err := ExportSnapshot(t.Context(), gw.Catalog)
 	if err != nil || len(snap.Tools) != 4 {
 		t.Fatalf("ExportSnapshot: %d %v", len(snap.Tools), err)
 	}
@@ -75,7 +75,7 @@ func TestCatalogDiscoveryApproveAndSnapshot(t *testing.T) {
 
 	cfg, _ := controlplane.Load(path)
 	cfg.Storage.Path = filepath.Join(t.TempDir(), "other.db")
-	otherStore, closeOther, err := OpenCapabilities(t.Context(), cfg)
+	otherStore, closeOther, err := OpenCatalog(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func waitPending(t *testing.T, gw *Gateway, want int) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		pending, err := gw.Capabilities.ListTools(t.Context(), "", brokercp.ToolDiscovered)
+		pending, err := gw.Catalog.ListTools(t.Context(), "", brokercp.ToolDiscovered)
 		if err == nil && len(pending) == want {
 			return
 		}
@@ -113,11 +113,11 @@ func TestChangedToolRecordedFromLiveSession(t *testing.T) {
 	_, path := writeConfig(t, "")
 	t.Setenv("AIRLOCK_TEST_DESCRIPTION", "Fixture tool.")
 	gw, session, _ := start(t, path)
-	if _, _, _, err := gw.SyncCapabilities(t.Context()); err != nil {
+	if _, _, _, err := gw.SyncCatalog(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	for _, dn := range []string{"pods_get", "mutate"} {
-		if _, err := gw.Capabilities.ApproveTool(t.Context(), "ops", dn, "", &brokercp.ToolSpec{Access: "read", Scope: "upstream"}, "alice", 0); err != nil {
+		if _, err := gw.Catalog.ApproveTool(t.Context(), "ops", dn, "", &brokercp.ToolSpec{Access: "read", Scope: "upstream"}, "alice", 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -129,7 +129,7 @@ func TestChangedToolRecordedFromLiveSession(t *testing.T) {
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		drifted, err := gw.Capabilities.ListTools(t.Context(), "ops", brokercp.ToolDrifted)
+		drifted, err := gw.Catalog.ListTools(t.Context(), "ops", brokercp.ToolDrifted)
 		if err == nil && len(drifted) == 1 {
 			return
 		}

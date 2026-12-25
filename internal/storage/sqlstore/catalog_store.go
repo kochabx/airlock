@@ -16,9 +16,9 @@ import (
 
 const discoverySweepTimeout = 30 * time.Second
 
-// CapabilityStore persists unified tools, derived variants, resources, prompts,
+// CatalogStore persists unified tools, derived variants, resources, prompts,
 // and discovery scan state in SQLite or PostgreSQL.
-type CapabilityStore struct {
+type CatalogStore struct {
 	db       *sqldb.DB
 	sealer   *Sealer
 	Clock    func() time.Time
@@ -26,23 +26,23 @@ type CapabilityStore struct {
 	onChange func()
 }
 
-var _ controlplane.CapabilityStore = (*CapabilityStore)(nil)
+var _ controlplane.CatalogStore = (*CatalogStore)(nil)
 
-// OpenCapabilities returns a CapabilityStore backed by db. sealer may be nil (plaintext).
-func OpenCapabilities(ctx context.Context, db *sqldb.DB, sealer *Sealer) (*CapabilityStore, error) {
+// OpenCatalog returns a CatalogStore backed by db. sealer may be nil (plaintext).
+func OpenCatalog(ctx context.Context, db *sqldb.DB, sealer *Sealer) (*CatalogStore, error) {
 	if err := Migrate(ctx, db); err != nil {
 		return nil, err
 	}
-	return &CapabilityStore{db: db, sealer: sealer}, nil
+	return &CatalogStore{db: db, sealer: sealer}, nil
 }
 
-func (s *CapabilityStore) SetOnChange(fn func()) {
+func (s *CatalogStore) SetOnChange(fn func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.onChange = fn
 }
 
-func (s *CapabilityStore) changed() {
+func (s *CatalogStore) changed() {
 	s.mu.RLock()
 	fn := s.onChange
 	s.mu.RUnlock()
@@ -51,7 +51,7 @@ func (s *CapabilityStore) changed() {
 	}
 }
 
-func (s *CapabilityStore) now() time.Time {
+func (s *CatalogStore) now() time.Time {
 	if s.Clock != nil {
 		return s.Clock().UTC()
 	}
@@ -62,7 +62,7 @@ func catalogAAD(kind, id string) string {
 	return "catalog:" + kind + ":" + id
 }
 
-func (s *CapabilityStore) sealJSON(kind, id string, v any) (string, error) {
+func (s *CatalogStore) sealJSON(kind, id string, v any) (string, error) {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return "", err
@@ -73,7 +73,7 @@ func (s *CapabilityStore) sealJSON(kind, id string, v any) (string, error) {
 	return s.sealer.Seal(catalogAAD(kind, id), raw)
 }
 
-func (s *CapabilityStore) openJSON(kind, id, stored string, dst any) error {
+func (s *CatalogStore) openJSON(kind, id, stored string, dst any) error {
 	if stored == "" {
 		return nil
 	}
@@ -106,13 +106,13 @@ func isUniqueViolation(err error) bool {
 		strings.Contains(msg, "duplicate key value violates unique constraint")
 }
 
-func (s *CapabilityStore) Revision(ctx context.Context) (string, error) {
+func (s *CatalogStore) Revision(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	return ReadRevision(ctx, s.db, controlplane.DomainCapabilities)
+	return ReadRevision(ctx, s.db, controlplane.DomainCatalog)
 }
 
-func (s *CapabilityStore) GetMeta(ctx context.Context, key string) (string, bool, error) {
+func (s *CatalogStore) GetMeta(ctx context.Context, key string) (string, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	var val string
@@ -126,7 +126,7 @@ func (s *CapabilityStore) GetMeta(ctx context.Context, key string) (string, bool
 	return val, true, nil
 }
 
-func (s *CapabilityStore) SetMetaOnce(ctx context.Context, key, value string) (bool, error) {
+func (s *CatalogStore) SetMetaOnce(ctx context.Context, key, value string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	res, err := s.db.ExecContext(ctx, s.db.Rebind(`

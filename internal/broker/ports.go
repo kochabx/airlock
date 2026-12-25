@@ -12,15 +12,15 @@ type AuthN interface {
 	Authenticate(ctx context.Context, rawToken string, metadata map[string]string) (Principal, error)
 }
 
-type CapabilityStore interface {
+type CatalogReader interface {
 	Resolve(ctx context.Context, principal Principal, kind, name string) (BindingMeta, error)
 	ListVisible(ctx context.Context, principal Principal, kind string) ([]BindingMeta, error)
 }
 
-// CapabilityIndex is a capability store that can also enumerate every
+// CatalogIndex is a catalog reader that can also enumerate every
 // binding regardless of caller, for registration with a protocol server.
-type CapabilityIndex interface {
-	CapabilityStore
+type CatalogIndex interface {
+	CatalogReader
 	All(kind string) []BindingMeta
 }
 

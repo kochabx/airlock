@@ -17,14 +17,14 @@ const bootstrapSeedMetaKey = "bootstrap_seeded"
 // SeedImport imports a SeedDocument once into an empty durable catalog/upstream store.
 func SeedImport(
 	ctx context.Context,
-	store brokercp.CapabilityStore,
+	store brokercp.CatalogStore,
 	upstreams brokercp.UpstreamStore,
 	raw []byte,
 	actor string,
 	liveCfg controlplane.Config,
 ) (int, error) {
 	if store == nil {
-		return 0, brokercp.ErrCapabilityDisabled
+		return 0, brokercp.ErrCatalogDisabled
 	}
 	var doc controlplane.SeedDocument
 	if err := controlplane.Decode(raw, &doc); err != nil {
@@ -108,14 +108,14 @@ func SeedImport(
 // SeedOnce imports raw only if bootstrap_seeded has not yet been recorded.
 func SeedOnce(
 	ctx context.Context,
-	store brokercp.CapabilityStore,
+	store brokercp.CatalogStore,
 	upstreams brokercp.UpstreamStore,
 	raw []byte,
 	actor string,
 	liveCfg controlplane.Config,
 ) (bool, int, error) {
 	if store == nil {
-		return false, 0, brokercp.ErrCapabilityDisabled
+		return false, 0, brokercp.ErrCatalogDisabled
 	}
 	if _, seen, err := store.GetMeta(ctx, bootstrapSeedMetaKey); err != nil {
 		return false, 0, err
@@ -141,9 +141,9 @@ type SnapshotTool struct {
 	Spec       brokercp.ToolSpec   `json:"spec"`
 }
 
-// CapabilitySnapshot is a portable, integrity-checked export of approved tools,
+// CatalogSnapshot is a portable, integrity-checked export of approved tools,
 // variants, resources, and prompts.
-type CapabilitySnapshot struct {
+type CatalogSnapshot struct {
 	Version   int                         `json:"version"`
 	Exported  time.Time                   `json:"exported"`
 	Tools     []SnapshotTool              `json:"tools"`
@@ -153,27 +153,27 @@ type CapabilitySnapshot struct {
 }
 
 // ExportSnapshot exports all active tools and enabled variants/resources/prompts.
-func ExportSnapshot(ctx context.Context, store brokercp.CapabilityStore) (CapabilitySnapshot, error) {
+func ExportSnapshot(ctx context.Context, store brokercp.CatalogStore) (CatalogSnapshot, error) {
 	if store == nil {
-		return CapabilitySnapshot{}, brokercp.ErrCapabilityDisabled
+		return CatalogSnapshot{}, brokercp.ErrCatalogDisabled
 	}
 	tools, err := store.ListTools(ctx, "", brokercp.ToolActive)
 	if err != nil {
-		return CapabilitySnapshot{}, err
+		return CatalogSnapshot{}, err
 	}
 	variants, err := store.ListVariants(ctx, "", "")
 	if err != nil {
-		return CapabilitySnapshot{}, err
+		return CatalogSnapshot{}, err
 	}
 	resources, err := store.ListResources(ctx)
 	if err != nil {
-		return CapabilitySnapshot{}, err
+		return CatalogSnapshot{}, err
 	}
 	prompts, err := store.ListPrompts(ctx)
 	if err != nil {
-		return CapabilitySnapshot{}, err
+		return CatalogSnapshot{}, err
 	}
-	snap := CapabilitySnapshot{
+	snap := CatalogSnapshot{
 		Version:   1,
 		Exported:  time.Now().UTC(),
 		Tools:     make([]SnapshotTool, 0, len(tools)),
@@ -196,11 +196,11 @@ func ExportSnapshot(ctx context.Context, store brokercp.CapabilityStore) (Capabi
 // ImportSnapshot validates descriptor fingerprints and imports snapshot entries.
 // When approve is true, tools are activated immediately; otherwise their specs
 // are saved and descriptors are recorded as pending discovery.
-func ImportSnapshot(ctx context.Context, store brokercp.CapabilityStore, raw []byte, approve bool, actor string) (int, error) {
+func ImportSnapshot(ctx context.Context, store brokercp.CatalogStore, raw []byte, approve bool, actor string) (int, error) {
 	if store == nil {
-		return 0, brokercp.ErrCapabilityDisabled
+		return 0, brokercp.ErrCatalogDisabled
 	}
-	var snap CapabilitySnapshot
+	var snap CatalogSnapshot
 	if err := json.Unmarshal(raw, &snap, json.RejectUnknownMembers(true)); err != nil {
 		return 0, fmt.Errorf("%w: %w", brokercp.ErrToolInvalid, err)
 	}

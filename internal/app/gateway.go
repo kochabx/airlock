@@ -89,7 +89,7 @@ type Gateway struct {
 	// search (nil with the memory store).
 	AuditLog broker.AuditStore
 	// Catalog holds unified discovered/approved tools, variants, resources, and prompts.
-	Capabilities brokercp.CapabilityStore
+	Catalog brokercp.CatalogStore
 	caps capState
 	// postCall are the plugin hooks egress runs after each call.
 	postCall []egress.PostCallHook
@@ -138,7 +138,7 @@ type manageServices struct {
 	rolesSvc     *manage.RolesService
 	upstreamsSvc *manage.UpstreamsService
 	govSvc       *manage.GovernanceService
-	capSvc       *manage.CapabilitiesService
+	catalogSvc       *manage.CatalogService
 }
 
 type pendingState struct {
@@ -234,8 +234,8 @@ func newGateway(ctx context.Context, cfg controlplane.Config, sink audit.Sink, l
 	declared := cfg
 	gw.caps.autoApprove = !cfg.Storage.Durable()
 	var revision string
-	if gw.Capabilities != nil {
-		if revision, err = gw.Capabilities.Revision(ctx); err != nil {
+	if gw.Catalog != nil {
+		if revision, err = gw.Catalog.Revision(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -262,7 +262,7 @@ func newGateway(ctx context.Context, cfg controlplane.Config, sink audit.Sink, l
 	initial.plugins = plugins
 	initial.revisions = rev
 	if revision != "" {
-		initial.revisions[brokercp.DomainCapabilities] = revision
+		initial.revisions[brokercp.DomainCatalog] = revision
 	}
 	initial.staticCfg, initial.declaredCfg = &staticInit, &declared
 	if initial.policyModules, err = gw.readCustomPolicyModules(ctx); err != nil {
@@ -522,7 +522,7 @@ func (gw *Gateway) Server(logger *slog.Logger) *ingressmcp.Server {
 	hasWrites := gw.rt().index.HasWrites()
 	s := ingressmcp.NewServer(
 		gw.Pipeline,
-		func() broker.CapabilityIndex { return gw.rt().index },
+		func() broker.CatalogIndex { return gw.rt().index },
 		gw.Principal,
 		hasWrites,
 		logger,

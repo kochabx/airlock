@@ -55,7 +55,7 @@ type Stores struct {
 	// Accounts are users and API tokens (nil in memory mode).
 	Accounts     iam.AccountStore
 	Changes      brokercp.ChangeStore
-	Catalog      brokercp.CapabilityStore
+	Catalog      brokercp.CatalogStore
 	Audit        broker.AuditStore
 	Upstreams    brokercp.UpstreamStore
 	Governance   brokercp.GovernanceStore
@@ -108,7 +108,7 @@ func (b *Stores) open(ctx context.Context, cfg controlplane.Storage, opts StoreO
 	b.Roles = rol
 	if !cfg.Durable() {
 		b.Plans = memstore.NewPlanStore()
-		b.Catalog = memstore.NewCapabilityStore()
+		b.Catalog = memstore.NewCatalogStore()
 	} else {
 		if err := b.openDurable(ctx, opts); err != nil {
 			return err
@@ -201,7 +201,7 @@ func (b *Stores) openDurable(ctx context.Context, opts StoreOptions) error {
 	if gov != nil {
 		b.Governance = gov
 	}
-	cat, err := sqlstore.OpenCapabilities(ctx, b.DB, catalogSealer)
+	cat, err := sqlstore.OpenCatalog(ctx, b.DB, catalogSealer)
 	if err != nil {
 		return err
 	}

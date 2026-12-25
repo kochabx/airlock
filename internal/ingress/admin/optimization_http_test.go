@@ -23,7 +23,7 @@ import (
 
 func TestOptimizedDiscoveryActivationOverMCP(t *testing.T) {
 	c := catalog(t)
-	s := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{}, false, nil)
+	s := NewServer(echoPipeline(c), func() broker.CatalogIndex { return c }, broker.Principal{}, false, nil)
 	s.Sessions = &memstore.Sessions{}
 	s.ConfigureOptimization(OptimizationSettings{CompactDescriptions: true, Artifacts: true})
 	s.Search = &ToolSearch{}
@@ -71,7 +71,7 @@ func TestCompositeThreeReadsOverMCP(t *testing.T) {
 		downstream.Add(1)
 		return &broker.Result{Data: map[string]any{"ok": true}, Trusted: true}, nil
 	}, binding.Middleware(func(context.Context) binding.View { return c }))
-	s := NewServer(pipeline, func() broker.CapabilityIndex { return c }, broker.Principal{}, false, nil)
+	s := NewServer(pipeline, func() broker.CatalogIndex { return c }, broker.Principal{}, false, nil)
 	plan := protocol.Composite{
 		Name: "gateway.composite.pod_diagnosis", Description: "Fetch pod status, events and logs.",
 		InputSchema: map[string]any{"type": "object"},
@@ -113,7 +113,7 @@ func TestMCPArtifactSessionsOverHTTP(t *testing.T) {
 						Metadata: map[string]any{"kind": "untrusted_tool_output"},
 					}, nil
 				}, binding.Middleware(func(context.Context) binding.View { return c }))
-				s := NewServer(pipeline, func() broker.CapabilityIndex { return c }, broker.Principal{}, false, nil)
+				s := NewServer(pipeline, func() broker.CatalogIndex { return c }, broker.Principal{}, false, nil)
 				s.Sessions = store
 				s.ConfigureOptimization(OptimizationSettings{Artifacts: true, ArtifactThreshold: 1024})
 				s.Sync(nil)

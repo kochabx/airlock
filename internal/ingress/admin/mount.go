@@ -49,8 +49,8 @@ type Config struct {
 	Upstreams       UpstreamManager
 	Roles           RoleManager
 	Governance      GovernanceManager
-	Capabilities    CapabilityManager
-	CapabilityOps   CapabilityOps
+	Catalog         CatalogManager
+	CatalogOps      CatalogOps
 	AuditSearch     func(ctx context.Context, q AuditQuery) (broker.AuditPage, error)
 	AuditSummary    func(ctx context.Context, since, until time.Time, buckets int) (broker.AuditSummary, error)
 	Tools           ToolsSource

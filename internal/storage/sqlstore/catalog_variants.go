@@ -11,7 +11,7 @@ import (
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
-func (s *CapabilityStore) ListVariants(ctx context.Context, upstream, downstream string) ([]controlplane.ToolVariant, error) {
+func (s *CatalogStore) ListVariants(ctx context.Context, upstream, downstream string) ([]controlplane.ToolVariant, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	var clauses []string
@@ -45,7 +45,7 @@ func (s *CapabilityStore) ListVariants(ctx context.Context, upstream, downstream
 	return out, rows.Err()
 }
 
-func (s *CapabilityStore) scanVariant(sc sqldb.RowScanner) (controlplane.ToolVariant, error) {
+func (s *CatalogStore) scanVariant(sc sqldb.RowScanner) (controlplane.ToolVariant, error) {
 	var v controlplane.ToolVariant
 	var enabled int64
 	var specSealed string
@@ -64,7 +64,7 @@ func (s *CapabilityStore) scanVariant(sc sqldb.RowScanner) (controlplane.ToolVar
 	return v, nil
 }
 
-func (s *CapabilityStore) PutVariant(ctx context.Context, v controlplane.ToolVariant, actor string, expectedVersion int64) (controlplane.ToolVariant, error) {
+func (s *CatalogStore) PutVariant(ctx context.Context, v controlplane.ToolVariant, actor string, expectedVersion int64) (controlplane.ToolVariant, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	if v.Name == "" || v.Upstream == "" || v.Downstream == "" {
@@ -102,7 +102,7 @@ func (s *CapabilityStore) PutVariant(ctx context.Context, v controlplane.ToolVar
 				v.Name, v.Upstream, v.Downstream, enabled, sealed, actor, nowUnix); err != nil {
 				return err
 			}
-			return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCapabilities)
+			return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCatalog)
 		}
 		if err != nil {
 			return err
@@ -118,7 +118,7 @@ func (s *CapabilityStore) PutVariant(ctx context.Context, v controlplane.ToolVar
 			v.Upstream, v.Downstream, enabled, sealed, curVersion+1, actor, nowUnix, v.Name, curVersion); err != nil {
 			return err
 		}
-		return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCapabilities)
+		return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCatalog)
 	})
 	if err != nil {
 		return controlplane.ToolVariant{}, err
@@ -132,7 +132,7 @@ func (s *CapabilityStore) PutVariant(ctx context.Context, v controlplane.ToolVar
 	return out, err
 }
 
-func (s *CapabilityStore) DeleteVariant(ctx context.Context, name string, expectedVersion int64) error {
+func (s *CatalogStore) DeleteVariant(ctx context.Context, name string, expectedVersion int64) error {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
@@ -151,7 +151,7 @@ func (s *CapabilityStore) DeleteVariant(ctx context.Context, name string, expect
 			controlplane.ErrToolConflict, name, curVersion); err != nil {
 			return err
 		}
-		return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCapabilities)
+		return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCatalog)
 	})
 	if err != nil {
 		return err

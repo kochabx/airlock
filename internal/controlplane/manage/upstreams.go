@@ -16,7 +16,7 @@ import (
 // UpstreamsService manages dynamic upstreams, validation, history, and runner integration.
 type UpstreamsService struct {
 	Store        brokercp.UpstreamStore
-	Catalog      brokercp.CapabilityStore
+	Catalog      brokercp.CatalogStore
 	StaticCfg    func() controlplane.Config
 	LiveCfg      func() controlplane.Config
 	HasRunner    func() bool
@@ -242,7 +242,7 @@ func (s *UpstreamsService) Delete(ctx context.Context, name, actor string) error
 	}
 	s.auditChange(ctx, actor, broker.OutcomeUpstreamDeleted, name, detail)
 	if deletedCatalog > 0 && s.RequestSync != nil {
-		s.RequestSync(brokercp.DomainUpstreams, brokercp.PendingUpstreams, brokercp.PendingCapabilities)
+		s.RequestSync(brokercp.DomainUpstreams, brokercp.PendingUpstreams, brokercp.PendingCatalog)
 	} else {
 		s.syncAfterChange()
 	}

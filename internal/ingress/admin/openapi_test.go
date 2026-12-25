@@ -154,7 +154,7 @@ func TestOpenAPICoversRoutes(t *testing.T) {
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
 		Reviewer:  Tokens{"alice": {Subject: "alice", SystemRoles: []string{iam.RoleApprover}}},
 		AdminAuth: Tokens{"admin-token": {Subject: "admin", SystemRoles: []string{iam.RoleAdmin}}},
-		Admin:     fakeAdmin{}, Upstreams: fakeUpstreams{}, Roles: struct{ RoleManager }{}, Governance: fakeGovernance{}, Capabilities: fakeCatalog{}, CapabilityOps: fakeCapabilityOps{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
+		Admin:     fakeAdmin{}, Upstreams: fakeUpstreams{}, Roles: struct{ RoleManager }{}, Governance: fakeGovernance{}, Catalog: fakeCatalog{}, CatalogOps: fakeCatalogOps{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: memstore.NewPlanStore(), TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: fakeGrants{}, Pending: &controlplane.PendingHub{},
 		Audit: &audit.JSONL{Writer: io.Discard}, UI: true,
 		AuditSearch:  func(context.Context, AuditQuery) (broker.AuditPage, error) { return broker.AuditPage{}, nil },
@@ -394,10 +394,10 @@ func (fakeCatalog) PutPrompt(context.Context, controlplane.PromptRecord, string,
 }
 func (fakeCatalog) DeletePrompt(context.Context, string, int64) error { return nil }
 
-type fakeCapabilityOps struct{}
+type fakeCatalogOps struct{}
 
-func (fakeCapabilityOps) Sync(context.Context) (int, int, int, error)   { return 0, 0, 0, nil }
-func (fakeCapabilityOps) ExportSnapshot(context.Context) (any, error)   { return nil, nil }
-func (fakeCapabilityOps) ImportSnapshot(context.Context, []byte, bool, string) (int, error) {
+func (fakeCatalogOps) Sync(context.Context) (int, int, int, error)   { return 0, 0, 0, nil }
+func (fakeCatalogOps) ExportSnapshot(context.Context) (any, error)   { return nil, nil }
+func (fakeCatalogOps) ImportSnapshot(context.Context, []byte, bool, string) (int, error) {
 	return 0, nil
 }

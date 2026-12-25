@@ -177,12 +177,12 @@ func TestGatewayStdioChild(t *testing.T) {
 	seedStdioTools(t, gw)
 	// Enable retries on the seeded read tools.
 	for _, dn := range []string{"pods_list_in_namespace", "pods_get", "events_list"} {
-		rec, err := gw.Capabilities.GetTool(ctx, "k8s", dn)
+		rec, err := gw.Catalog.GetTool(ctx, "k8s", dn)
 		if err != nil {
 			t.Fatal(err)
 		}
 		rec.Spec.Retries = 1
-		if _, err := gw.Capabilities.UpsertToolSpec(ctx, "k8s", dn, rec.ExposedName, rec.Spec, "test", rec.Version); err != nil {
+		if _, err := gw.Catalog.UpsertToolSpec(ctx, "k8s", dn, rec.ExposedName, rec.Spec, "test", rec.Version); err != nil {
 			t.Fatal(err)
 		}
 	}

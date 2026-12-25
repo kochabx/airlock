@@ -49,7 +49,7 @@ func (d *checker) state(ctx context.Context) {
 		d.add("storage", checkWarn, detail, "Use storage.path (SQLite, one replica) or storage.postgres (several) outside development.")
 		return
 	}
-	stores, err := openDoctorState(sctx, st)
+	stores, err := openDoctorState(sctx, cfg)
 	var what string
 	if st.IsPostgres() {
 		what = controlplane.StorageModePostgres
@@ -66,7 +66,7 @@ func (d *checker) state(ctx context.Context) {
 		if cfg.Listen != "" {
 			d.accounts(sctx, stores.Accounts)
 		}
-		d.capabilities(sctx, stores.Catalog)
+		d.catalog(sctx, stores.Catalog)
 		if stores.Close != nil {
 			_ = stores.Close()
 		}
@@ -80,13 +80,13 @@ func (d *checker) state(ctx context.Context) {
 	}
 }
 
-func (d *checker) capabilities(ctx context.Context, store brokercp.CapabilityStore) {
+func (d *checker) catalog(ctx context.Context, store brokercp.CatalogStore) {
 	if store == nil {
 		return
 	}
 	all, err := store.ListTools(ctx, "", "")
 	if err != nil {
-		d.add("capabilities", checkFail, err.Error(), "")
+		d.add("catalog", checkFail, err.Error(), "")
 		return
 	}
 	count := map[brokercp.ToolState]int{}
@@ -97,11 +97,11 @@ func (d *checker) capabilities(ctx context.Context, store brokercp.CapabilitySto
 		count[brokercp.ToolActive], count[brokercp.ToolDiscovered], count[brokercp.ToolDrifted])
 	switch {
 	case count[brokercp.ToolDrifted] > 0:
-		d.add("capabilities", checkWarn, detail, "Review drifted tools in the console or with `airlock tools approve`.")
+		d.add("catalog", checkWarn, detail, "Review drifted tools in the console or with `airlock tools approve`.")
 	case count[brokercp.ToolDiscovered] > 0 && count[brokercp.ToolActive] == 0:
-		d.add("capabilities", checkWarn, detail+": no tools active yet",
+		d.add("catalog", checkWarn, detail+": no tools active yet",
 			"Approve tools in the console or with `airlock tools approve`.")
 	default:
-		d.add("capabilities", checkOK, detail, "")
+		d.add("catalog", checkOK, detail, "")
 	}
 }

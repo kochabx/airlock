@@ -11,7 +11,7 @@ import (
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
-func openTestCatalog(t *testing.T, withSealer bool) *CapabilityStore {
+func openTestCatalog(t *testing.T, withSealer bool) *CatalogStore {
 	t.Helper()
 	db, err := sqldb.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "catalog.db"))
 	if err != nil {
@@ -29,14 +29,14 @@ func openTestCatalog(t *testing.T, withSealer bool) *CapabilityStore {
 			t.Fatal(err)
 		}
 	}
-	st, err := OpenCapabilities(t.Context(), db, sealer)
+	st, err := OpenCatalog(t.Context(), db, sealer)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return st
 }
 
-func TestCapabilityStoreToolLifecycleAndDrift(t *testing.T) {
+func TestCatalogStoreToolLifecycleAndDrift(t *testing.T) {
 	ctx := t.Context()
 	st := openTestCatalog(t, true)
 	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
@@ -121,7 +121,7 @@ func TestCapabilityStoreToolLifecycleAndDrift(t *testing.T) {
 	}
 }
 
-func TestCapabilityStoreResourcesPromptsAndMeta(t *testing.T) {
+func TestCatalogStoreResourcesPromptsAndMeta(t *testing.T) {
 	ctx := t.Context()
 	st := openTestCatalog(t, false)
 

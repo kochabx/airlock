@@ -19,10 +19,10 @@ func (s stubDescriptorSource) ListDescriptors(context.Context) ([]broker.Descrip
 	return s.descs, nil
 }
 
-func TestCapabilitiesServiceDiscoverApproveCompileAndVariants(t *testing.T) {
+func TestCatalogServiceDiscoverApproveCompileAndVariants(t *testing.T) {
 	ctx := t.Context()
-	store := memstore.NewCapabilityStore()
-	svc := &CapabilitiesService{Store: store}
+	store := memstore.NewCatalogStore()
+	svc := &CatalogService{Store: store}
 
 	desc := broker.Descriptor{
 		Name:        "pods_log",

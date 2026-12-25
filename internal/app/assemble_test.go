@@ -21,7 +21,7 @@ func TestExampleCatalogs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := memstore.NewCapabilityStore()
+	store := memstore.NewCatalogStore()
 	if _, err := manage.SeedImport(ctx, store, nil, raw, "test", cfg); err != nil {
 		t.Fatal(err)
 	}

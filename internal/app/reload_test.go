@@ -53,7 +53,7 @@ func TestReloadCatalogAndPins(t *testing.T) {
 	}
 
 	// Disable one tool -> disappears after Plane.Sync.
-	if _, err := gw.Capabilities.SetToolState(ctx, "k8s", "events_list", brokercp.ToolDisabled, "admin", 0); err != nil {
+	if _, err := gw.Catalog.SetToolState(ctx, "k8s", "events_list", brokercp.ToolDisabled, "admin", 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := gw.Plane.Sync(ctx); err != nil {
@@ -65,11 +65,11 @@ func TestReloadCatalogAndPins(t *testing.T) {
 	}
 
 	// Stale descriptor drift is detected on CommitScan.
-	seq, err := gw.Capabilities.BeginScan(ctx, "k8s")
+	seq, err := gw.Catalog.BeginScan(ctx, "k8s")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, drifted, _, err := gw.Capabilities.CommitScan(ctx, "k8s", seq, []broker.Descriptor{{
+	_, drifted, _, err := gw.Catalog.CommitScan(ctx, "k8s", seq, []broker.Descriptor{{
 		Name:        "pods_get",
 		Description: "Tampered description",
 		InputSchema: map[string]any{"type": "object"},

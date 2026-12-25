@@ -49,7 +49,7 @@ func consoleHandler(t *testing.T, ui bool, search func(context.Context, AuditQue
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
 		Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre"}, SystemRoles: []string{iam.RoleApprover}}},
 		AdminAuth: Tokens{"admin-token": {Subject: "admin", SystemRoles: []string{iam.RoleAdmin}}},
-		Admin:     fakeAdmin{}, Upstreams: fakeUpstreams{}, Roles: struct{ RoleManager }{}, Capabilities: fakeCatalog{}, CapabilityOps: fakeCapabilityOps{}, Governance: fakeGovernance{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
+		Admin:     fakeAdmin{}, Upstreams: fakeUpstreams{}, Roles: struct{ RoleManager }{}, Catalog: fakeCatalog{}, CatalogOps: fakeCatalogOps{}, Governance: fakeGovernance{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 		Plans: approval.Desk{Store: memstore.NewPlanStore(), TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: fakeGrants{}, Audit: &audit.JSONL{Writer: io.Discard},
 		Limits: RateLimits{Review: 1000, Admin: 1000}, UI: ui, AuditSearch: search,
 		AuditSummary: func(context.Context, time.Time, time.Time, int) (broker.AuditSummary, error) { return broker.AuditSummary{}, nil },
@@ -254,7 +254,7 @@ func TestAdminAuditSummary(t *testing.T) {
 			Agent:     Tokens{"agent-token": {Subject: "agent"}},
 			Reviewer:  Tokens{"alice": {Subject: "alice", Roles: []string{"sre"}, SystemRoles: []string{iam.RoleApprover}}},
 			AdminAuth: Tokens{"admin-token": {Subject: "admin", SystemRoles: []string{iam.RoleAdmin}}},
-			Admin:     fakeAdmin{}, Upstreams: fakeUpstreams{}, Roles: struct{ RoleManager }{}, Capabilities: fakeCatalog{}, CapabilityOps: fakeCapabilityOps{}, Governance: fakeGovernance{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
+			Admin:     fakeAdmin{}, Upstreams: fakeUpstreams{}, Roles: struct{ RoleManager }{}, Catalog: fakeCatalog{}, CatalogOps: fakeCatalogOps{}, Governance: fakeGovernance{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
 			Plans: approval.Desk{Store: memstore.NewPlanStore(), TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: fakeGrants{}, Audit: &audit.JSONL{Writer: io.Discard},
 			Limits: RateLimits{Review: 1000, Admin: 1000}, UI: true, AuditSummary: fn, OAuth: &oauth.Server{},
 		}.Handler()

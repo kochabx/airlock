@@ -12,8 +12,8 @@ import (
 	"github.com/kochabx/airlock/internal/broker/controlplane"
 )
 
-// CapabilityStore is an in-memory CapabilityStore for development mode and tests.
-type CapabilityStore struct {
+// CatalogStore is an in-memory CatalogStore for development mode and tests.
+type CatalogStore struct {
 	mu        sync.RWMutex
 	tools     map[string]controlplane.ToolRecord
 	variants  map[string]controlplane.ToolVariant
@@ -26,10 +26,10 @@ type CapabilityStore struct {
 	onChange  func()
 }
 
-var _ controlplane.CapabilityStore = (*CapabilityStore)(nil)
+var _ controlplane.CatalogStore = (*CatalogStore)(nil)
 
-func NewCapabilityStore() *CapabilityStore {
-	return &CapabilityStore{
+func NewCatalogStore() *CatalogStore {
+	return &CatalogStore{
 		tools:     map[string]controlplane.ToolRecord{},
 		variants:  map[string]controlplane.ToolVariant{},
 		resources: map[string]controlplane.ResourceRecord{},
@@ -41,13 +41,13 @@ func NewCapabilityStore() *CapabilityStore {
 	}
 }
 
-func (s *CapabilityStore) SetOnChange(fn func()) {
+func (s *CatalogStore) SetOnChange(fn func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.onChange = fn
 }
 
-func (s *CapabilityStore) notify() {
+func (s *CatalogStore) notify() {
 	s.mu.RLock()
 	fn := s.onChange
 	s.mu.RUnlock()
@@ -60,7 +60,7 @@ func mToolKey(upstream, downstream string) string {
 	return upstream + "\x00" + downstream
 }
 
-func (s *CapabilityStore) ListTools(_ context.Context, upstream string, state controlplane.ToolState) ([]controlplane.ToolRecord, error) {
+func (s *CatalogStore) ListTools(_ context.Context, upstream string, state controlplane.ToolState) ([]controlplane.ToolRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]controlplane.ToolRecord, 0, len(s.tools))
@@ -91,7 +91,7 @@ func (s *CapabilityStore) ListTools(_ context.Context, upstream string, state co
 	return out, nil
 }
 
-func (s *CapabilityStore) GetTool(_ context.Context, upstream, downstream string) (controlplane.ToolRecord, error) {
+func (s *CatalogStore) GetTool(_ context.Context, upstream, downstream string) (controlplane.ToolRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	t, ok := s.tools[mToolKey(upstream, downstream)]
@@ -101,7 +101,7 @@ func (s *CapabilityStore) GetTool(_ context.Context, upstream, downstream string
 	return t, nil
 }
 
-func (s *CapabilityStore) UpsertToolSpec(_ context.Context, upstream, downstream, exposedName string, spec controlplane.ToolSpec, actor string, expectedVersion int64) (controlplane.ToolRecord, error) {
+func (s *CatalogStore) UpsertToolSpec(_ context.Context, upstream, downstream, exposedName string, spec controlplane.ToolSpec, actor string, expectedVersion int64) (controlplane.ToolRecord, error) {
 	if upstream == "" || downstream == "" {
 		return controlplane.ToolRecord{}, controlplane.ErrToolInvalid
 	}
@@ -162,7 +162,7 @@ func (s *CapabilityStore) UpsertToolSpec(_ context.Context, upstream, downstream
 	return cur, nil
 }
 
-func (s *CapabilityStore) ApproveTool(_ context.Context, upstream, downstream, expectedSHA256 string, spec *controlplane.ToolSpec, actor string, expectedVersion int64) (controlplane.ToolRecord, error) {
+func (s *CatalogStore) ApproveTool(_ context.Context, upstream, downstream, expectedSHA256 string, spec *controlplane.ToolSpec, actor string, expectedVersion int64) (controlplane.ToolRecord, error) {
 	now := time.Now().UTC()
 	s.mu.Lock()
 	k := mToolKey(upstream, downstream)
@@ -221,7 +221,7 @@ func (s *CapabilityStore) ApproveTool(_ context.Context, upstream, downstream, e
 	return cur, nil
 }
 
-func (s *CapabilityStore) SetToolState(_ context.Context, upstream, downstream string, state controlplane.ToolState, actor string, expectedVersion int64) (controlplane.ToolRecord, error) {
+func (s *CatalogStore) SetToolState(_ context.Context, upstream, downstream string, state controlplane.ToolState, actor string, expectedVersion int64) (controlplane.ToolRecord, error) {
 	if !controlplane.ValidToolState(state) {
 		return controlplane.ToolRecord{}, controlplane.ErrToolInvalid
 	}
@@ -252,7 +252,7 @@ func (s *CapabilityStore) SetToolState(_ context.Context, upstream, downstream s
 	return cur, nil
 }
 
-func (s *CapabilityStore) DeleteTool(_ context.Context, upstream, downstream string) error {
+func (s *CatalogStore) DeleteTool(_ context.Context, upstream, downstream string) error {
 	s.mu.Lock()
 	k := mToolKey(upstream, downstream)
 	if _, ok := s.tools[k]; !ok {
@@ -271,14 +271,14 @@ func (s *CapabilityStore) DeleteTool(_ context.Context, upstream, downstream str
 	return nil
 }
 
-func (s *CapabilityStore) BeginScan(_ context.Context, upstream string) (int64, error) {
+func (s *CatalogStore) BeginScan(_ context.Context, upstream string) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.seq[upstream]++
 	return s.seq[upstream], nil
 }
 
-func (s *CapabilityStore) CommitScan(
+func (s *CatalogStore) CommitScan(
 	_ context.Context,
 	upstream string,
 	seq int64,
@@ -417,7 +417,7 @@ func (s *CapabilityStore) CommitScan(
 	return added, drifted, approved, nil
 }
 
-func (s *CapabilityStore) ListVariants(_ context.Context, upstream, downstream string) ([]controlplane.ToolVariant, error) {
+func (s *CatalogStore) ListVariants(_ context.Context, upstream, downstream string) ([]controlplane.ToolVariant, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := []controlplane.ToolVariant{}
@@ -442,7 +442,7 @@ func (s *CapabilityStore) ListVariants(_ context.Context, upstream, downstream s
 	return out, nil
 }
 
-func (s *CapabilityStore) PutVariant(_ context.Context, v controlplane.ToolVariant, actor string, expectedVersion int64) (controlplane.ToolVariant, error) {
+func (s *CatalogStore) PutVariant(_ context.Context, v controlplane.ToolVariant, actor string, expectedVersion int64) (controlplane.ToolVariant, error) {
 	if v.Name == "" || v.Upstream == "" || v.Downstream == "" {
 		return controlplane.ToolVariant{}, controlplane.ErrToolInvalid
 	}
@@ -478,7 +478,7 @@ func (s *CapabilityStore) PutVariant(_ context.Context, v controlplane.ToolVaria
 	return v, nil
 }
 
-func (s *CapabilityStore) DeleteVariant(_ context.Context, name string, expectedVersion int64) error {
+func (s *CatalogStore) DeleteVariant(_ context.Context, name string, expectedVersion int64) error {
 	s.mu.Lock()
 	cur, ok := s.variants[name]
 	if !ok {
@@ -496,7 +496,7 @@ func (s *CapabilityStore) DeleteVariant(_ context.Context, name string, expected
 	return nil
 }
 
-func (s *CapabilityStore) ListResources(_ context.Context) ([]controlplane.ResourceRecord, error) {
+func (s *CatalogStore) ListResources(_ context.Context) ([]controlplane.ResourceRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := slices.Collect(maps.Values(s.resources))
@@ -512,7 +512,7 @@ func (s *CapabilityStore) ListResources(_ context.Context) ([]controlplane.Resou
 	return out, nil
 }
 
-func (s *CapabilityStore) GetResource(_ context.Context, name string) (controlplane.ResourceRecord, error) {
+func (s *CatalogStore) GetResource(_ context.Context, name string) (controlplane.ResourceRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	r, ok := s.resources[name]
@@ -522,7 +522,7 @@ func (s *CapabilityStore) GetResource(_ context.Context, name string) (controlpl
 	return r, nil
 }
 
-func (s *CapabilityStore) PutResource(_ context.Context, r controlplane.ResourceRecord, actor string, expectedVersion int64) (controlplane.ResourceRecord, error) {
+func (s *CatalogStore) PutResource(_ context.Context, r controlplane.ResourceRecord, actor string, expectedVersion int64) (controlplane.ResourceRecord, error) {
 	if r.Name == "" || r.Upstream == "" {
 		return controlplane.ResourceRecord{}, controlplane.ErrToolInvalid
 	}
@@ -553,7 +553,7 @@ func (s *CapabilityStore) PutResource(_ context.Context, r controlplane.Resource
 	return r, nil
 }
 
-func (s *CapabilityStore) DeleteResource(_ context.Context, name string, expectedVersion int64) error {
+func (s *CatalogStore) DeleteResource(_ context.Context, name string, expectedVersion int64) error {
 	s.mu.Lock()
 	cur, ok := s.resources[name]
 	if !ok {
@@ -571,7 +571,7 @@ func (s *CapabilityStore) DeleteResource(_ context.Context, name string, expecte
 	return nil
 }
 
-func (s *CapabilityStore) ListPrompts(_ context.Context) ([]controlplane.PromptRecord, error) {
+func (s *CatalogStore) ListPrompts(_ context.Context) ([]controlplane.PromptRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := slices.Collect(maps.Values(s.prompts))
@@ -587,7 +587,7 @@ func (s *CapabilityStore) ListPrompts(_ context.Context) ([]controlplane.PromptR
 	return out, nil
 }
 
-func (s *CapabilityStore) GetPrompt(_ context.Context, name string) (controlplane.PromptRecord, error) {
+func (s *CatalogStore) GetPrompt(_ context.Context, name string) (controlplane.PromptRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	p, ok := s.prompts[name]
@@ -597,7 +597,7 @@ func (s *CapabilityStore) GetPrompt(_ context.Context, name string) (controlplan
 	return p, nil
 }
 
-func (s *CapabilityStore) PutPrompt(_ context.Context, p controlplane.PromptRecord, actor string, expectedVersion int64) (controlplane.PromptRecord, error) {
+func (s *CatalogStore) PutPrompt(_ context.Context, p controlplane.PromptRecord, actor string, expectedVersion int64) (controlplane.PromptRecord, error) {
 	if p.Name == "" || p.Upstream == "" {
 		return controlplane.PromptRecord{}, controlplane.ErrToolInvalid
 	}
@@ -628,7 +628,7 @@ func (s *CapabilityStore) PutPrompt(_ context.Context, p controlplane.PromptReco
 	return p, nil
 }
 
-func (s *CapabilityStore) DeletePrompt(_ context.Context, name string, expectedVersion int64) error {
+func (s *CatalogStore) DeletePrompt(_ context.Context, name string, expectedVersion int64) error {
 	s.mu.Lock()
 	cur, ok := s.prompts[name]
 	if !ok {
@@ -646,20 +646,20 @@ func (s *CapabilityStore) DeletePrompt(_ context.Context, name string, expectedV
 	return nil
 }
 
-func (s *CapabilityStore) Revision(_ context.Context) (string, error) {
+func (s *CatalogStore) Revision(_ context.Context) (string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return strconv.FormatInt(s.rev, 10), nil
 }
 
-func (s *CapabilityStore) GetMeta(_ context.Context, key string) (string, bool, error) {
+func (s *CatalogStore) GetMeta(_ context.Context, key string) (string, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	v, ok := s.meta[key]
 	return v, ok, nil
 }
 
-func (s *CapabilityStore) SetMetaOnce(_ context.Context, key, value string) (bool, error) {
+func (s *CatalogStore) SetMetaOnce(_ context.Context, key, value string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.meta[key]; ok {

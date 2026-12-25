@@ -17,6 +17,7 @@ func Migrate(ctx context.Context, db *sqldb.DB) error {
 
 var migrations = []sqldb.Migration{
 	{Version: 1, Statements: v1, Postgres: v1Postgres},
+	{Version: 2, Statements: v2},
 }
 
 // v1Postgres gives airlock_audit a primary key, which PostgreSQL logical
@@ -123,7 +124,7 @@ var v1 = []string{
 	`CREATE TABLE airlock_discovery (upstream TEXT PRIMARY KEY, issued BIGINT NOT NULL, committed BIGINT NOT NULL)`,
 	// Monotonic revision counters (replicas compare them instead of clocks).
 	`CREATE TABLE airlock_revisions (name TEXT PRIMARY KEY, revision BIGINT NOT NULL)`,
-	`INSERT INTO airlock_revisions (name, revision) VALUES ('capabilities', 1)`,
+	`INSERT INTO airlock_revisions (name, revision) VALUES ('catalog', 1)`,
 
 	// OAuth 2.1 authorization server: public clients (registered or cached
 	// Client ID Metadata Documents), single-use codes and refresh token
@@ -327,6 +328,13 @@ var v1 = []string{
 		value TEXT NOT NULL,
 		updated_unix BIGINT NOT NULL
 	)`,
+}
+
+// v2 renames the capabilities revision row to catalog on existing databases.
+var v2 = []string{
+	`UPDATE airlock_revisions SET name = 'catalog' WHERE name = 'capabilities' AND NOT EXISTS (SELECT 1 FROM airlock_revisions WHERE name = 'catalog')`,
+	`INSERT INTO airlock_revisions (name, revision) VALUES ('catalog', 1) ON CONFLICT (name) DO NOTHING`,
+	`DELETE FROM airlock_revisions WHERE name = 'capabilities'`,
 }
 
 // ReadRevision returns the monotonic revision counter for a named module.

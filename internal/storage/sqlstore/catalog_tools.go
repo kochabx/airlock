@@ -12,7 +12,7 @@ import (
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
 
-func (s *CapabilityStore) ListTools(ctx context.Context, upstream string, state controlplane.ToolState) ([]controlplane.ToolRecord, error) {
+func (s *CatalogStore) ListTools(ctx context.Context, upstream string, state controlplane.ToolState) ([]controlplane.ToolRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	var clauses []string
@@ -49,7 +49,7 @@ func (s *CapabilityStore) ListTools(ctx context.Context, upstream string, state 
 	return out, rows.Err()
 }
 
-func (s *CapabilityStore) GetTool(ctx context.Context, upstream, downstream string) (controlplane.ToolRecord, error) {
+func (s *CatalogStore) GetTool(ctx context.Context, upstream, downstream string) (controlplane.ToolRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	row := s.db.QueryRowContext(ctx, s.db.Rebind(`
@@ -65,7 +65,7 @@ func (s *CapabilityStore) GetTool(ctx context.Context, upstream, downstream stri
 	return rec, err
 }
 
-func (s *CapabilityStore) scanTool(sc sqldb.RowScanner) (controlplane.ToolRecord, error) {
+func (s *CatalogStore) scanTool(sc sqldb.RowScanner) (controlplane.ToolRecord, error) {
 	var rec controlplane.ToolRecord
 	var stateStr, approvedDesc, pendingDesc, signalsJSON, specSealed string
 	var approvedUnix, discoveredUnix, updatedUnix int64
@@ -108,7 +108,7 @@ func (s *CapabilityStore) scanTool(sc sqldb.RowScanner) (controlplane.ToolRecord
 	return rec, nil
 }
 
-func (s *CapabilityStore) UpsertToolSpec(
+func (s *CatalogStore) UpsertToolSpec(
 	ctx context.Context,
 	upstream, downstream, exposedName string,
 	spec controlplane.ToolSpec,
@@ -173,7 +173,7 @@ func (s *CapabilityStore) UpsertToolSpec(
 		}
 		if controlplane.ToolState(stateStr) == controlplane.ToolActive {
 			stateChanged = true
-			return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCapabilities)
+			return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCatalog)
 		}
 		return nil
 	})
@@ -186,7 +186,7 @@ func (s *CapabilityStore) UpsertToolSpec(
 	return s.GetTool(ctx, upstream, downstream)
 }
 
-func (s *CapabilityStore) ApproveTool(
+func (s *CatalogStore) ApproveTool(
 	ctx context.Context,
 	upstream, downstream, expectedSHA256 string,
 	spec *controlplane.ToolSpec,
@@ -255,7 +255,7 @@ func (s *CapabilityStore) ApproveTool(
 			}
 			return err
 		}
-		return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCapabilities)
+		return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCatalog)
 	})
 	if err != nil {
 		return controlplane.ToolRecord{}, err
@@ -264,7 +264,7 @@ func (s *CapabilityStore) ApproveTool(
 	return s.GetTool(ctx, upstream, downstream)
 }
 
-func (s *CapabilityStore) SetToolState(
+func (s *CatalogStore) SetToolState(
 	ctx context.Context,
 	upstream, downstream string,
 	state controlplane.ToolState,
@@ -303,7 +303,7 @@ func (s *CapabilityStore) SetToolState(
 			string(state), curVersion+1, actor, nowUnix, upstream, downstream, curVersion); err != nil {
 			return err
 		}
-		return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCapabilities)
+		return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCatalog)
 	})
 	if err != nil {
 		return controlplane.ToolRecord{}, err
@@ -312,7 +312,7 @@ func (s *CapabilityStore) SetToolState(
 	return s.GetTool(ctx, upstream, downstream)
 }
 
-func (s *CapabilityStore) DeleteTool(ctx context.Context, upstream, downstream string) error {
+func (s *CatalogStore) DeleteTool(ctx context.Context, upstream, downstream string) error {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
@@ -327,7 +327,7 @@ func (s *CapabilityStore) DeleteTool(ctx context.Context, upstream, downstream s
 		if n == 0 {
 			return controlplane.ErrToolNotFound
 		}
-		return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCapabilities)
+		return BumpRevisionTx(ctx, tx, s.db, controlplane.DomainCatalog)
 	})
 	if err != nil {
 		return err

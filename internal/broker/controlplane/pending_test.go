@@ -9,15 +9,15 @@ func TestPendingHubCoalescesPerListener(t *testing.T) {
 	var hub PendingHub
 	a, b := hub.Listen(), hub.Listen()
 	defer b.Close()
-	hub.Publish(PendingCapabilities)
+	hub.Publish(PendingCatalog)
 	hub.Publish(PendingPlans)
-	hub.Publish(PendingCapabilities)
+	hub.Publish(PendingCatalog)
 	select {
 	case <-a.Ready():
 	default:
 		t.Fatal("listener not signalled")
 	}
-	if got := a.Take(); !slices.Equal(got, []PendingKind{PendingPlans, PendingCapabilities}) {
+	if got := a.Take(); !slices.Equal(got, []PendingKind{PendingPlans, PendingCatalog}) {
 		t.Fatalf("took %v", got)
 	}
 	if got := a.Take(); got != nil {
@@ -28,7 +28,7 @@ func TestPendingHubCoalescesPerListener(t *testing.T) {
 	if got := a.Take(); got != nil {
 		t.Fatalf("closed listener got %v", got)
 	}
-	if got := b.Take(); !slices.Equal(got, []PendingKind{PendingPlans, PendingGrants, PendingCapabilities}) {
+	if got := b.Take(); !slices.Equal(got, []PendingKind{PendingPlans, PendingGrants, PendingCatalog}) {
 		t.Fatalf("other listener took %v", got)
 	}
 }

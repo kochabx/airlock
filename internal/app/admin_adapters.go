@@ -113,15 +113,15 @@ func (a adminAPI) Sync(ctx context.Context, wait bool) (string, brokercp.SyncSta
 type catalogOpsAPI struct{ gw *Gateway }
 
 func (a catalogOpsAPI) Sync(ctx context.Context) (int, int, int, error) {
-	return a.gw.SyncCapabilities(ctx)
+	return a.gw.SyncCatalog(ctx)
 }
 
 func (a catalogOpsAPI) ExportSnapshot(ctx context.Context) (any, error) {
-	return ExportSnapshot(ctx, a.gw.Capabilities)
+	return ExportSnapshot(ctx, a.gw.Catalog)
 }
 
 func (a catalogOpsAPI) ImportSnapshot(ctx context.Context, raw []byte, approve bool, actor string) (int, error) {
-	return ImportSnapshot(ctx, a.gw.Capabilities, raw, approve, actor)
+	return ImportSnapshot(ctx, a.gw.Catalog, raw, approve, actor)
 }
 
 type upstreamAPI struct {

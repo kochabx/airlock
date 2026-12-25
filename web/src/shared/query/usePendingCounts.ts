@@ -13,7 +13,7 @@ import { queryKeys } from "@/shared/query/client.ts";
 export type PendingKind =
 	| "plans"
 	| "grants"
-	| "capabilities"
+	| "catalog"
 	| "upstreams"
 	| "governance"
 	| "sync";
@@ -84,7 +84,7 @@ export function usePendingCounts(
 			const keys: Record<PendingKind, readonly (readonly unknown[])[]> = {
 				plans: [queryKeys.approvals],
 				grants: [queryKeys.grants],
-				capabilities: [queryKeys.adminTools, queryKeys.tools],
+				catalog: [queryKeys.adminTools, queryKeys.tools],
 				upstreams: [queryKeys.upstreams],
 				governance: [queryKeys.governance],
 				sync: [
@@ -101,7 +101,7 @@ export function usePendingCounts(
 		};
 		const refreshAll = () => {
 			if (plansAllowed) refresh("plans");
-			if (exportsAllowed) refresh("capabilities");
+			if (exportsAllowed) refresh("catalog");
 			if (grantsAllowed) refresh("grants");
 			if (syncAllowed) refresh("sync");
 		};

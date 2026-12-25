@@ -85,7 +85,7 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f
 
 func TestPerPrincipalViewsAndIdentity(t *testing.T) {
 	c := catalog(t)
-	server := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{}, false, nil)
+	server := NewServer(echoPipeline(c), func() broker.CatalogIndex { return c }, broker.Principal{}, false, nil)
 	tokens := Tokens{
 		"dev-token": {Subject: "dev", Agent: "a", Roles: []string{"reader"}},
 		"sre-token": {Subject: "oncall", Agent: "a", Roles: []string{"sre"}},
@@ -225,7 +225,7 @@ func TestOIDCAndCertificates(t *testing.T) {
 // call_tool runs them through the pipeline like a direct call.
 func TestToolSearch(t *testing.T) {
 	c := catalog(t)
-	server := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{}, false, nil)
+	server := NewServer(echoPipeline(c), func() broker.CatalogIndex { return c }, broker.Principal{}, false, nil)
 	server.Search = &ToolSearch{AlwaysList: []string{"k8s.re*"}}
 	server.Sync(nil)
 	tokens := Tokens{

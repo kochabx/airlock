@@ -69,7 +69,7 @@ func (r Report) Write(w io.Writer, asJSON bool) error {
 // doctorStateStores holds opened store handles for state checks.
 type doctorStateStores struct {
 	Accounts iam.AccountStore
-	Catalog  brokercp.CapabilityStore
+	Catalog  brokercp.CatalogStore
 	Close    func() error
 }
 

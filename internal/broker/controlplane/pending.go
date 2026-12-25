@@ -11,16 +11,16 @@ import (
 type PendingKind string
 
 const (
-	PendingPlans        PendingKind = "plans"
-	PendingGrants       PendingKind = "grants"
-	PendingCapabilities PendingKind = "capabilities"
-	PendingUpstreams    PendingKind = "upstreams"
-	PendingGovernance   PendingKind = "governance"
-	PendingSync         PendingKind = "sync"
+	PendingPlans      PendingKind = "plans"
+	PendingGrants     PendingKind = "grants"
+	PendingCatalog    PendingKind = "catalog"
+	PendingUpstreams  PendingKind = "upstreams"
+	PendingGovernance PendingKind = "governance"
+	PendingSync       PendingKind = "sync"
 )
 
 // PendingKinds lists every kind, in the order listeners report them.
-var PendingKinds = []PendingKind{PendingPlans, PendingGrants, PendingCapabilities, PendingUpstreams, PendingGovernance, PendingSync}
+var PendingKinds = []PendingKind{PendingPlans, PendingGrants, PendingCatalog, PendingUpstreams, PendingGovernance, PendingSync}
 
 // Configuration sources, sync triggers, and overlay/revision domain keys.
 const (
@@ -31,9 +31,9 @@ const (
 	SyncSourcePolicyBundle = "policy-bundle"
 	SyncSourceAdmin        = "admin"
 
-	DomainUpstreams    = string(PendingUpstreams)
-	DomainCapabilities = string(PendingCapabilities)
-	DomainGovernance   = string(PendingGovernance)
+	DomainUpstreams  = string(PendingUpstreams)
+	DomainCatalog    = string(PendingCatalog)
+	DomainGovernance = string(PendingGovernance)
 	DomainRoles      = "roles"
 )
 

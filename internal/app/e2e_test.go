@@ -153,14 +153,14 @@ func seedLegacyCatalogFile(t *testing.T, gw *Gateway, raw []byte) {
 		})
 	}
 	for _, r := range doc.Resources {
-		if _, err := gw.Capabilities.PutResource(t.Context(), brokercp.ResourceRecord{
+		if _, err := gw.Catalog.PutResource(t.Context(), brokercp.ResourceRecord{
 			Name: r.Name, Upstream: r.Upstream, Enabled: true, Spec: r,
 		}, "test", 0); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, p := range doc.Prompts {
-		if _, err := gw.Capabilities.PutPrompt(t.Context(), brokercp.PromptRecord{
+		if _, err := gw.Catalog.PutPrompt(t.Context(), brokercp.PromptRecord{
 			Name: p.Name, Upstream: p.Upstream, Enabled: true, Spec: p,
 		}, "test", 0); err != nil {
 			t.Fatal(err)

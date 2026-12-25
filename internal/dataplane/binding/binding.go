@@ -111,7 +111,7 @@ type View interface {
 }
 
 // Index is an immutable compiled capability set. It implements View and
-// broker.CapabilityStore.
+// broker.CatalogReader.
 type Index struct {
 	bindings  map[string]Binding
 	resources map[string]Binding
@@ -375,7 +375,7 @@ func (c *Index) VisibleFor(principal broker.Principal, kind string) []Binding {
 
 func (c *Index) Version() string { return c.version }
 
-// All implements broker.CapabilityIndex.
+// All implements broker.CatalogIndex.
 func (c *Index) All(kind string) []broker.BindingMeta {
 	out := make([]broker.BindingMeta, 0, len(c.sorted[kind]))
 	for _, b := range c.sorted[kind] {
@@ -384,7 +384,7 @@ func (c *Index) All(kind string) []broker.BindingMeta {
 	return out
 }
 
-var _ broker.CapabilityIndex = (*Index)(nil)
+var _ broker.CatalogIndex = (*Index)(nil)
 
 func (c *Index) compileResources(cfg Spec) error {
 	for _, r := range cfg.Resources {

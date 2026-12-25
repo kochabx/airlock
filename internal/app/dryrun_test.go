@@ -29,10 +29,10 @@ decision := {"decision": "allow", "reasons": [], "obligations": {"dryRunFirst": 
 	raw, _ := os.ReadFile(path)
 	_ = os.WriteFile(path, append(raw, []byte("policy: {directory: policy}\napproval: {defaultRequireApproval: false}\n")...), 0o600)
 	gw, session, _ := start(t, path)
-	if _, _, _, err := gw.SyncCapabilities(t.Context()); err != nil {
+	if _, _, _, err := gw.SyncCatalog(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gw.Capabilities.ApproveTool(t.Context(), "ops", "patch_app", "", &brokercp.ToolSpec{
+	if _, err := gw.Catalog.ApproveTool(t.Context(), "ops", "patch_app", "", &brokercp.ToolSpec{
 		ExposedName: "ops.patch_app",
 		Access:      "write",
 		Scope:       "upstream",

@@ -339,8 +339,8 @@ func TestDynamicUpstreamActiveWithoutRules(t *testing.T) {
 		t.Fatalf("upstream dyn-no-rules missing from admin snapshot: %+v", upstreams)
 	}
 
-	if _, _, _, err := gw.SyncCapabilities(t.Context()); err != nil {
-		t.Fatalf("SyncCapabilities: %v", err)
+	if _, _, _, err := gw.SyncCatalog(t.Context()); err != nil {
+		t.Fatalf("SyncCatalog: %v", err)
 	}
 	adminPrincipal := broker.Principal{Subject: "admin", SystemRoles: []string{iam.RoleAdmin}}
 	reg, err := gw.ToolsFor(t.Context(), adminPrincipal)

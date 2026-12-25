@@ -18,7 +18,7 @@ func BenchmarkToolDiscovery(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	s := NewServer(nil, func() broker.CapabilityIndex { return c }, broker.Principal{}, false, nil)
+	s := NewServer(nil, func() broker.CatalogIndex { return c }, broker.Principal{}, false, nil)
 	s.Search = &ToolSearch{}
 	s.Sync(nil)
 	request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: []byte(`{"query":"read diagnostic","limit":8}`)}}

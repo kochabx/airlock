@@ -348,11 +348,11 @@ func seedTestTools(t *testing.T, gw *Gateway, tools ...testToolSeed) {
 	t.Helper()
 	ctx := t.Context()
 	// Probe live downstreams first so we approve their real descriptors when available.
-	_, _, _, _ = gw.SyncCapabilities(ctx)
+	_, _, _, _ = gw.SyncCatalog(ctx)
 	var missing []testToolSeed
 	byUpstream := map[string][]broker.Descriptor{}
 	for _, item := range tools {
-		if cur, err := gw.Capabilities.GetTool(ctx, item.Upstream, item.Downstream); err == nil && (cur.PendingSHA256 != "" || cur.ApprovedSHA256 != "") {
+		if cur, err := gw.Catalog.GetTool(ctx, item.Upstream, item.Downstream); err == nil && (cur.PendingSHA256 != "" || cur.ApprovedSHA256 != "") {
 			continue
 		}
 		missing = append(missing, item)
@@ -367,11 +367,11 @@ func seedTestTools(t *testing.T, gw *Gateway, tools ...testToolSeed) {
 		})
 	}
 	for upstream, descs := range byUpstream {
-		seq, err := gw.Capabilities.BeginScan(ctx, upstream)
+		seq, err := gw.Catalog.BeginScan(ctx, upstream)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, _, err := gw.Capabilities.CommitScan(ctx, upstream, seq, descs, nil, false); err != nil {
+		if _, _, _, err := gw.Catalog.CommitScan(ctx, upstream, seq, descs, nil, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -384,7 +384,7 @@ func seedTestTools(t *testing.T, gw *Gateway, tools ...testToolSeed) {
 		if spec.Access == "" {
 			spec.Access = string(broker.AccessRead)
 		}
-		if _, err := gw.Capabilities.ApproveTool(ctx, item.Upstream, item.Downstream, "", &spec, "test", 0); err != nil {
+		if _, err := gw.Catalog.ApproveTool(ctx, item.Upstream, item.Downstream, "", &spec, "test", 0); err != nil {
 			t.Fatal(err)
 		}
 	}

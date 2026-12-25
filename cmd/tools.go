@@ -50,7 +50,7 @@ func toolsListCommand(path *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			store, closeStore, err := app.OpenCapabilities(c.Context(), cfg)
+			store, closeStore, err := app.OpenCatalog(c.Context(), cfg)
 			if err != nil {
 				return err
 			}
@@ -95,7 +95,7 @@ func toolsShowCommand(path *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			store, closeStore, err := app.OpenCapabilities(c.Context(), cfg)
+			store, closeStore, err := app.OpenCatalog(c.Context(), cfg)
 			if err != nil {
 				return err
 			}
@@ -129,7 +129,7 @@ func toolsApproveCommand(path *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			store, closeStore, err := app.OpenCapabilities(c.Context(), cfg)
+			store, closeStore, err := app.OpenCatalog(c.Context(), cfg)
 			if err != nil {
 				return err
 			}
@@ -172,7 +172,7 @@ func toolStateCommand(path *string, use, short string, state brokercp.ToolState)
 			if err != nil {
 				return err
 			}
-			store, closeStore, err := app.OpenCapabilities(c.Context(), cfg)
+			store, closeStore, err := app.OpenCatalog(c.Context(), cfg)
 			if err != nil {
 				return err
 			}
@@ -206,7 +206,7 @@ func toolsSnapshotCommand(path *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			store, closeStore, err := app.OpenCapabilities(c.Context(), cfg)
+			store, closeStore, err := app.OpenCatalog(c.Context(), cfg)
 			if err != nil {
 				return err
 			}
@@ -246,7 +246,7 @@ func toolsSnapshotCommand(path *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			store, closeStore, err := app.OpenCapabilities(c.Context(), cfg)
+			store, closeStore, err := app.OpenCatalog(c.Context(), cfg)
 			if err != nil {
 				return err
 			}

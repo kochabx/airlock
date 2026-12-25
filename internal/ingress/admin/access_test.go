@@ -73,7 +73,7 @@ func TestAccessIsSelfService(t *testing.T) {
 // itself over MCP; values outside its options are refused.
 func TestAccessTools(t *testing.T) {
 	c := catalog(t)
-	server := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{}, false, nil)
+	server := NewServer(echoPipeline(c), func() broker.CatalogIndex { return c }, broker.Principal{}, false, nil)
 	desk := approval.GrantDesk{Store: memstore.NewPlanStore(), Options: accessOptions, TOTP: approval.InsecureAcceptAnyTOTP()}
 	server.Access = &Access{Desk: desk, Audit: &audit.JSONL{Writer: io.Discard}}
 	server.Sync(nil)
