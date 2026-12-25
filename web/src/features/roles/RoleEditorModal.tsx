@@ -242,8 +242,7 @@ export function RoleEditor({
 						</fieldset>
 						{!readOnly && tools.length === 0 && (
 							<p className="callout warn" role="note">
-								暂无已启用工具。新接入的上游工具需先在「工具目录 →
-								待审核」中批准启用后，才会出现在此处供角色授权。
+								暂无已启用工具。新接入的上游工具默认未启用，请先在「工具目录」中启用后，再在此处为角色授权。
 							</p>
 						)}
 						<RolePermissionRows

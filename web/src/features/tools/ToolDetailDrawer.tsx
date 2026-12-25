@@ -22,7 +22,7 @@ import { Badge, Modal } from "@/shared/ui/ui.tsx";
 
 const stateLabel: Record<string, string> = {
 	active: "已启用",
-	discovered: "待审核",
+	discovered: "未启用",
 	drifted: "已漂移",
 	disabled: "已停用",
 	rejected: "已拒绝",
@@ -272,7 +272,17 @@ export function ToolDetailDrawer({
 		>
 			<div className="form-stack">
 				<div className="inline-row">
-					<Badge tone={currentState === "active" ? "success" : "warning"}>
+					<Badge
+						tone={
+							currentState === "active"
+								? "success"
+								: currentState === "drifted"
+									? "warning"
+									: currentState === "rejected"
+										? "danger"
+										: "neutral"
+						}
+					>
 						{stateLabel[currentState] ?? currentState}
 					</Badge>
 					<span className="dim mono">
@@ -417,7 +427,9 @@ export function ToolDetailDrawer({
 							disabled={busy}
 							onClick={() => void handleApprove()}
 						>
-							批准并启用
+							{currentState === "drifted" || signals.length > 0
+								? "批准并启用"
+								: "启用"}
 						</button>
 					)}
 				</div>

@@ -211,14 +211,7 @@ describe("Registry unified catalog UI", () => {
 		expect(await screen.findByText("grafana.list_datasources")).toBeTruthy();
 		expect(screen.queryByRole("button", { name: "同步上游工具" })).toBeNull();
 		expect(screen.queryByRole("button", { name: "快照导入/导出" })).toBeNull();
-
-		const pendingTab = screen.getByRole("tab", { name: /待审核/ });
-		expect(pendingTab.textContent).toContain("1");
-		fireEvent.click(pendingTab);
-		expect(screen.queryByText("k8s.pods_log")).toBeNull();
-		expect(screen.getByText("grafana.list_datasources")).toBeTruthy();
-		fireEvent.click(screen.getByRole("tab", { name: "工具目录" }));
-		expect(screen.getByText("k8s.pods_log")).toBeTruthy();
+		expect(screen.queryByRole("tab", { name: /待审核/ })).toBeNull();
 
 		fireEvent.click(screen.getByRole("button", { name: "k8s.pods_log" }));
 		expect(await screen.findByRole("dialog")).toBeTruthy();
@@ -231,10 +224,12 @@ describe("Registry unified catalog UI", () => {
 				name: "关闭",
 			})[0],
 		);
-		const reviewBtn = screen.getByRole("button", { name: "审核" });
-		fireEvent.click(reviewBtn);
+		const enableBtn = screen.getByRole("button", { name: "启用" });
+		fireEvent.click(enableBtn);
 		expect(
-			await screen.findByRole("button", { name: "批准并启用" }),
+			within(await screen.findByRole("dialog")).getByRole("button", {
+				name: "启用",
+			}),
 		).toBeTruthy();
 		fireEvent.click(
 			within(screen.getByRole("dialog")).getAllByRole("button", {
@@ -245,10 +240,10 @@ describe("Registry unified catalog UI", () => {
 		fireEvent.click(
 			screen.getByRole("checkbox", { name: "选择 grafana.list_datasources" }),
 		);
-		fireEvent.click(screen.getByRole("button", { name: "批量批准 (1)" }));
+		fireEvent.click(screen.getByRole("button", { name: "批量启用 (1)" }));
 		await waitFor(() => expect(batchApprovedItems).toHaveLength(1));
 		await waitFor(() =>
-			expect(screen.queryByRole("button", { name: "批量批准 (1)" })).toBeNull(),
+			expect(screen.queryByRole("button", { name: "批量启用 (1)" })).toBeNull(),
 		);
 	});
 });

@@ -87,14 +87,14 @@ function Risk({ value }: { value: string }) {
 const statuses = [
 	{ value: "", label: "全部状态" },
 	{ value: "active", label: "已启用" },
-	{ value: "discovered", label: "待审核" },
+	{ value: "discovered", label: "未启用" },
 	{ value: "drifted", label: "已漂移" },
 	{ value: "disabled", label: "已停用" },
 	{ value: "rejected", label: "已拒绝" },
 ];
 const statusTone: Record<string, Tone> = {
 	active: "success",
-	discovered: "warning",
+	discovered: "neutral",
 	drifted: "warning",
 	disabled: "neutral",
 	rejected: "danger",
@@ -158,6 +158,14 @@ function toolKey(t: ToolView): string {
 	return `${t.upstream}/${t.downstream || t.name}`;
 }
 
+function needsReview(t: ToolView): boolean {
+	const s = toolStatus(t);
+	return (
+		s === "drifted" ||
+		(s === "discovered" && (t.injectionSignals?.length ?? 0) > 0)
+	);
+}
+
 export function Tools({
 	toggle,
 	embedded,
@@ -173,11 +181,10 @@ export function Tools({
 	const isAdmin = hasRole("admin");
 	const canManage = hasRole("admin", "approver");
 	const canViewRoles = hasRole("admin", "auditor");
-	const [subTab, setSubTab] = useState<"catalog" | "pending" | "resources">(
-		"catalog",
-	);
+	const [subTab, setSubTab] = useState<"catalog" | "resources">("catalog");
 	const [selected, setSelected] = useState<ToolView | null>(null);
 	const [checkedKeys, setCheckedKeys] = useState<Set<string>>(() => new Set());
+	const [onlyAlerts, setOnlyAlerts] = useState(false);
 	const [filter, setFilter] = useState<ToolsFilter>(() => ({
 		...emptyFilter,
 		upstream: initialUpstream,
@@ -280,25 +287,15 @@ export function Tools({
 		return [...byKey.values()];
 	}, [view, adminTools, snapshot]);
 
-	const pendingCount = useMemo(
-		() =>
-			mergedTools.filter((t) => {
-				const s = toolStatus(t);
-				return s === "discovered" || s === "drifted";
-			}).length,
+	const alertTools = useMemo(
+		() => mergedTools.filter(needsReview),
 		[mergedTools],
 	);
 
 	const tools = useMemo(() => {
 		const filtered = filterTools(mergedTools, filter);
-		if (subTab === "pending") {
-			return filtered.filter((t) => {
-				const s = toolStatus(t);
-				return s === "discovered" || s === "drifted";
-			});
-		}
-		return filtered;
-	}, [mergedTools, filter, subTab]);
+		return onlyAlerts ? filtered.filter(needsReview) : filtered;
+	}, [mergedTools, filter, onlyAlerts]);
 
 	const reviewableTools = useMemo(
 		() => tools.filter((t) => toolStatus(t) !== "active"),
@@ -383,10 +380,10 @@ export function Tools({
 			const failCount = res.failed?.length ?? 0;
 			if (failCount > 0) {
 				notify(
-					`已批量批准 ${okCount} 个工具，${failCount} 个失败（${res.failed?.map((f) => `${f.upstream}/${f.downstream}`).join("、")}）`,
+					`已批量启用 ${okCount} 个工具，${failCount} 个失败（${res.failed?.map((f) => `${f.upstream}/${f.downstream}`).join("、")}）`,
 				);
 			} else {
-				notify(`已批量批准并启用 ${okCount} 个工具`);
+				notify(`已批量启用 ${okCount} 个工具`);
 			}
 			clearSucceededKeys(selectedTools, res.failed);
 		} catch {
@@ -445,22 +442,14 @@ export function Tools({
 					/>
 				</PageHead>
 			)}
-			{canManage && (
+			{isAdmin && (
 				<div className="card-head">
 					<SegmentedSwitch
 						label="工具目录管理"
 						value={subTab}
 						options={[
 							{ value: "catalog", label: "工具目录" },
-							{
-								value: "pending",
-								label: "待审核",
-								badge: pendingCount,
-								badgeTitle: `${pendingCount} 个工具待审核`,
-							},
-							...(isAdmin
-								? [{ value: "resources" as const, label: "资源与提示词" }]
-								: []),
+							{ value: "resources", label: "资源与提示词" },
 						]}
 						onChange={setSubTab}
 					/>
@@ -500,14 +489,12 @@ export function Tools({
 							options={risks}
 							onChange={(risk) => set({ risk })}
 						/>
-						{subTab !== "pending" && (
-							<Select
-								label="状态"
-								value={filter.status}
-								options={statuses}
-								onChange={(status) => set({ status })}
-							/>
-						)}
+						<Select
+							label="状态"
+							value={filter.status}
+							options={statuses}
+							onChange={(status) => set({ status })}
+						/>
 						{canViewRoles && (
 							<Select
 								label="角色"
@@ -525,6 +512,22 @@ export function Tools({
 							<RefreshButton busy={loading} onClick={() => void load()} />
 						)}
 					</div>
+
+					{canManage && alertTools.length > 0 && (
+						<div className="alert error" role="alert">
+							<span>
+								检测到 {alertTools.length}{" "}
+								个工具存在契约漂移或注入风险，请及时审核。
+							</span>
+							<button
+								type="button"
+								className="secondary small"
+								onClick={() => setOnlyAlerts((v) => !v)}
+							>
+								{onlyAlerts ? "显示全部" : "仅看异常"}
+							</button>
+						</div>
+					)}
 
 					<div className="card table-card">
 						{canManage && selectedTools.length > 0 && (
@@ -544,7 +547,7 @@ export function Tools({
 										disabled={batchBusy}
 										onClick={() => void handleBatchApprove()}
 									>
-										批量批准 ({selectedTools.length})
+										批量启用 ({selectedTools.length})
 									</button>
 									<button
 										type="button"
@@ -572,7 +575,7 @@ export function Tools({
 										<th>
 											<input
 												type="checkbox"
-												aria-label="全选待审核工具"
+												aria-label="全选未启用工具"
 												disabled={reviewableTools.length === 0}
 												checked={allReviewableChecked}
 												onChange={toggleAllReviewable}
@@ -592,8 +595,7 @@ export function Tools({
 								{tools.map((t) => {
 									const key = toolKey(t);
 									const status = toolStatus(t);
-									const needsReview =
-										status === "discovered" || status === "drifted";
+									const reviewRequired = needsReview(t);
 									const reviewable = status !== "active";
 									return (
 										<tr key={key}>
@@ -650,11 +652,17 @@ export function Tools({
 													<button
 														type="button"
 														className={
-															needsReview ? "primary small" : "secondary small"
+															reviewRequired
+																? "primary small"
+																: "secondary small"
 														}
 														onClick={() => setSelected(t)}
 													>
-														{needsReview ? "审核" : "管理"}
+														{reviewRequired
+															? "审核"
+															: status !== "active"
+																? "启用"
+																: "管理"}
 													</button>
 												</td>
 											)}
