@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/ingress/admin"
 )
 

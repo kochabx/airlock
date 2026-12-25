@@ -9,7 +9,7 @@ export function useDeleteRoleMutation() {
 			api("DELETE", resourcePath(API.roles, vars.name), undefined, {
 				totp: vars.totp,
 			}),
-		invalidateKeys: [queryKeys.roles, queryKeys.registry],
+		invalidateKeys: [queryKeys.roles, queryKeys.tools],
 		invalidateStatus: true,
 		silentError: true,
 		successMessage: "角色已删除，后台同步中",
@@ -23,15 +23,15 @@ export function useSaveRoleMutation() {
 			name: string;
 			body: ApiSchemas["RoleWrite"];
 			totp: string;
-			iamSignature?: string;
+			signature?: string;
 		}) =>
 			api<Role>(
 				vars.isUpdate ? "PUT" : "POST",
 				vars.isUpdate ? resourcePath(API.roles, vars.name) : API.roles,
 				vars.body,
-				{ totp: vars.totp, iamSignature: vars.iamSignature },
+				{ totp: vars.totp, signature: vars.signature },
 			),
-		invalidateKeys: [queryKeys.roles, queryKeys.registry],
+		invalidateKeys: [queryKeys.roles, queryKeys.tools],
 		invalidateStatus: true,
 		silentError: true,
 		successMessage: "角色已保存，后台同步中",

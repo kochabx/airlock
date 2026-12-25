@@ -5,7 +5,6 @@ import type {
 	UpstreamConfig,
 	UpstreamHistoryEntry,
 	UpstreamProbeResult,
-	UpstreamRule,
 } from "@/shared/lib/types.ts";
 
 export const transportOptions: {
@@ -62,7 +61,6 @@ export interface UpstreamDraft {
 	openapiSpecData: string;
 	openapiSha256: string;
 	openapiOperations: { id: string; name?: string; readOnly?: boolean }[];
-	rules: UpstreamRule[];
 	secrets: Record<string, string>;
 }
 
@@ -98,7 +96,6 @@ export function emptyDraft(): UpstreamDraft {
 		openapiSpecData: "",
 		openapiSha256: "",
 		openapiOperations: [],
-		rules: [],
 		secrets: {},
 	};
 }
@@ -139,7 +136,6 @@ export function draftFromRecord(rec: DynamicUpstream): UpstreamDraft {
 		openapiSpecData: u.openapi?.specData ?? "",
 		openapiSha256: u.openapi?.sha256 ?? "",
 		openapiOperations: u.openapi?.operations ?? [],
-		rules: rec.rules ?? [],
 		secrets: {},
 	};
 }
@@ -266,7 +262,6 @@ export const createUpstream = (
 		name: string;
 		enabled: boolean;
 		upstream: UpstreamConfig;
-		rules: UpstreamRule[];
 		secrets?: Record<string, string>;
 	},
 	totp?: string,
@@ -277,7 +272,6 @@ export const updateUpstream = (
 		enabled: boolean;
 		version: number;
 		upstream: UpstreamConfig;
-		rules: UpstreamRule[];
 		secretAction: "keep" | "set" | "clear";
 		secrets?: Record<string, string>;
 		secretDeletes?: string[];

@@ -135,7 +135,7 @@ func (h *Handler) issueAccountToken(c *gin.Context, owner string, requireSign bo
 	}
 	if requireSign {
 		summary := fmt.Sprintf("issue service token %q for %s (ttlDays=%d)", body.Name, owner, body.TTLDays)
-		if !h.requireIAMSign(c, "service.token.issue", owner, body, summary) {
+		if !h.requireChangeSign(c, "iam", "service.token.issue", owner, body, summary) {
 			return
 		}
 	}

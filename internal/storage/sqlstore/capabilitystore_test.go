@@ -1,0 +1,159 @@
+package sqlstore
+
+import (
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
+)
+
+func openTestCatalog(t *testing.T, withSealer bool) *CapabilityStore {
+	t.Helper()
+	db, err := sqldb.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "catalog.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	var sealer *Sealer
+	if withSealer {
+		s, err := ParseEncryptionKey("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealer, err = s.Derive("airlock:catalog:v1")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := OpenCapabilities(t.Context(), db, sealer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func TestCapabilityStoreToolLifecycleAndDrift(t *testing.T) {
+	ctx := t.Context()
+	st := openTestCatalog(t, true)
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	st.Clock = func() time.Time { return now }
+
+	desc1 := broker.Descriptor{
+		Name:        "pods_log",
+		Description: "Read pod logs",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"namespace": map[string]any{"type": "string"}}},
+	}
+	sha1, err := broker.Fingerprint(desc1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Discovery creates tool in 'discovered' state.
+	seq, err := st.BeginScan(ctx, "k8s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	added, drifted, approved, err := st.CommitScan(ctx, "k8s", seq, []broker.Descriptor{desc1}, nil, false)
+	if err != nil || added != 1 || drifted != 0 || approved != 0 {
+		t.Fatalf("CommitScan = (%d,%d,%d,%v)", added, drifted, approved, err)
+	}
+	rec, err := st.GetTool(ctx, "k8s", "pods_log")
+	if err != nil || rec.State != controlplane.ToolDiscovered || rec.PendingSHA256 != sha1 {
+		t.Fatalf("unexpected discovered tool: %+v, err=%v", rec, err)
+	}
+
+	// 2. Edit draft spec, then approve to active.
+	spec := controlplane.ToolSpec{
+		ExposedName: "k8s.pods_log",
+		Access:      "read",
+		Scope:       "namespace",
+		ParamLocks:  map[string]any{"namespace": "orders"},
+	}
+	rec, err = st.ApproveTool(ctx, "k8s", "pods_log", sha1, &spec, "alice", rec.Version)
+	if err != nil {
+		t.Fatalf("ApproveTool: %v", err)
+	}
+	if rec.State != controlplane.ToolActive || rec.ApprovedSHA256 != sha1 || rec.PendingSHA256 != "" || rec.Spec.Scope != "namespace" {
+		t.Fatalf("unexpected approved tool: %+v", rec)
+	}
+
+	// 3. Variants CRUD + parent-child relation.
+	v, err := st.PutVariant(ctx, controlplane.ToolVariant{
+		Name:       "pay.pods_log",
+		Upstream:   "k8s",
+		Downstream: "pods_log",
+		Enabled:    true,
+		Spec:       controlplane.VariantSpec{ParamLocks: map[string]any{"namespace": "pay"}},
+	}, "alice", 0)
+	if err != nil || v.Version != 1 {
+		t.Fatalf("PutVariant: %+v, %v", v, err)
+	}
+
+	// 4. Downstream drift transitions active -> drifted.
+	desc2 := broker.Descriptor{Name: "pods_log", Description: "Injected description"}
+	seq2, _ := st.BeginScan(ctx, "k8s")
+	added, drifted, _, err = st.CommitScan(ctx, "k8s", seq2, []broker.Descriptor{desc2}, func(broker.Descriptor) []string { return []string{"prompt_injection"} }, false)
+	if err != nil || added != 0 || drifted != 1 {
+		t.Fatalf("CommitScan drift = (%d,%d,%v)", added, drifted, err)
+	}
+	rec, _ = st.GetTool(ctx, "k8s", "pods_log")
+	if rec.State != controlplane.ToolDrifted || len(rec.InjectionSignals) != 1 {
+		t.Fatalf("expected drifted tool, got %+v", rec)
+	}
+
+	// 5. Disable & delete variant.
+	rec, err = st.SetToolState(ctx, "k8s", "pods_log", controlplane.ToolDisabled, "alice", rec.Version)
+	if err != nil || rec.State != controlplane.ToolDisabled {
+		t.Fatalf("SetToolState: %+v, %v", rec, err)
+	}
+	if err := st.DeleteVariant(ctx, "pay.pods_log", v.Version); err != nil {
+		t.Fatalf("DeleteVariant: %v", err)
+	}
+	if err := st.DeleteTool(ctx, "k8s", "pods_log"); err != nil {
+		t.Fatalf("DeleteTool: %v", err)
+	}
+	if _, err := st.GetTool(ctx, "k8s", "pods_log"); !errors.Is(err, controlplane.ErrToolNotFound) {
+		t.Fatalf("expected ErrToolNotFound, got %v", err)
+	}
+}
+
+func TestCapabilityStoreResourcesPromptsAndMeta(t *testing.T) {
+	ctx := t.Context()
+	st := openTestCatalog(t, false)
+
+	res, err := st.PutResource(ctx, controlplane.ResourceRecord{
+		Name:     "docs",
+		Upstream: "kb",
+		Enabled:  true,
+		Spec:     controlplane.ResourceSpec{URITemplate: "kb://{path}", Allow: []string{"^kb://public/"}},
+	}, "alice", 0)
+	if err != nil || res.Version != 1 {
+		t.Fatalf("PutResource: %+v, %v", res, err)
+	}
+	pr, err := st.PutPrompt(ctx, controlplane.PromptRecord{
+		Name:     "triage",
+		Upstream: "kb",
+		Enabled:  true,
+		Spec:     controlplane.PromptSpec{Prompt: "triage"},
+	}, "alice", 0)
+	if err != nil || pr.Version != 1 {
+		t.Fatalf("PutPrompt: %+v, %v", pr, err)
+	}
+
+	ok, err := st.SetMetaOnce(ctx, "bootstrap_seeded", "1")
+	if err != nil || !ok {
+		t.Fatalf("first SetMetaOnce = (%v, %v)", ok, err)
+	}
+	ok, err = st.SetMetaOnce(ctx, "bootstrap_seeded", "2")
+	if err != nil || ok {
+		t.Fatalf("second SetMetaOnce = (%v, %v)", ok, err)
+	}
+	val, found, err := st.GetMeta(ctx, "bootstrap_seeded")
+	if err != nil || !found || val != "1" {
+		t.Fatalf("GetMeta = (%q, %v, %v)", val, found, err)
+	}
+}

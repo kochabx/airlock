@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kochabx/airlock/internal/approval"
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/approval"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/iam"
-	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/dataplane/connector"
 
 	"github.com/kochabx/airlock/internal/storage/sqlstore"
 

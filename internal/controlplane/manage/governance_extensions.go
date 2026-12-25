@@ -19,7 +19,7 @@ import (
 	"github.com/kochabx/airlock/internal/broker/netguard"
 	"github.com/kochabx/airlock/internal/broker/protocol"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/policy"
+	"github.com/kochabx/airlock/internal/dataplane/policy"
 )
 
 func parseNotifyURL(raw string) (*url.URL, error) {
@@ -212,8 +212,16 @@ func (s *GovernanceService) PutComposite(ctx context.Context, name string, spec 
 	}
 	c.Name = name
 	tools := map[string]broker.AccessLevel{}
-	for _, t := range s.liveConfig().Tools {
-		tools[t.Name] = broker.AccessLevel(t.Access)
+	if s.Catalog != nil {
+		if activeTools, err := s.Catalog.ListTools(ctx, "", brokercp.ToolActive); err == nil {
+			for _, t := range activeTools {
+				access := broker.AccessLevel(t.Spec.Access)
+				if access == "" {
+					access = broker.AccessRead
+				}
+				tools[t.ExposedName] = access
+			}
+		}
 	}
 	if err := protocol.ValidateComposites([]protocol.Composite{c}, tools); err != nil {
 		return fmt.Errorf("%w: %w", brokercp.ErrGovernanceInvalid, err)

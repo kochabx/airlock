@@ -10,7 +10,7 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/kochabx/airlock/internal/approval"
+	"github.com/kochabx/airlock/internal/dataplane/approval"
 	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"

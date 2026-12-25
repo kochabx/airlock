@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	cfg "github.com/kochabx/airlock/internal/controlplane"

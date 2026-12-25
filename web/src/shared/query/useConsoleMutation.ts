@@ -4,11 +4,11 @@ import { queryKeys } from "@/shared/query/client.ts";
 import { useFeedback } from "@/shared/ui/feedback.tsx";
 
 export interface ConsoleMutationOptions<TData, TVariables> {
-	mutationFn: (variables: TVariables, iamSignature?: string) => Promise<TData>;
+	mutationFn: (variables: TVariables, signature?: string) => Promise<TData>;
 	invalidateKeys?: readonly (readonly unknown[])[];
 	invalidateAudit?: boolean;
 	invalidateStatus?: boolean;
-	iamSign?: boolean;
+	sign?: boolean;
 	successMessage?: string | ((data: TData, variables: TVariables) => string);
 	silentError?: boolean;
 	onSuccess?: (data: TData, variables: TVariables) => void | Promise<void>;
@@ -20,14 +20,14 @@ export interface ConsoleMutationOptions<TData, TVariables> {
 	) => void;
 }
 
-const iamCancelled = Symbol("iamCancelled");
+const signCancelled = Symbol("signCancelled");
 
 export function useConsoleMutation<TData = unknown, TVariables = void>({
 	mutationFn,
 	invalidateKeys = [],
 	invalidateAudit = true,
 	invalidateStatus = false,
-	iamSign = false,
+	sign = false,
 	successMessage,
 	silentError = false,
 	onSuccess,
@@ -35,16 +35,16 @@ export function useConsoleMutation<TData = unknown, TVariables = void>({
 	onSettled,
 }: ConsoleMutationOptions<TData, TVariables>) {
 	const qc = useQueryClient();
-	const { notify, fail, withIAMSign } = useFeedback();
+	const { notify, fail, withSign } = useFeedback();
 
-	return useMutation<TData | typeof iamCancelled, unknown, TVariables>({
+	return useMutation<TData | typeof signCancelled, unknown, TVariables>({
 		mutationFn: async (variables) => {
-			if (!iamSign) return mutationFn(variables);
-			const result = await withIAMSign((sig) => mutationFn(variables, sig));
-			return result === null ? iamCancelled : result;
+			if (!sign) return mutationFn(variables);
+			const result = await withSign((sig) => mutationFn(variables, sig));
+			return result === null ? signCancelled : result;
 		},
 		onSuccess: async (data, variables) => {
-			if (data === iamCancelled) return;
+			if (data === signCancelled) return;
 			for (const queryKey of invalidateKeys) {
 				void qc.invalidateQueries({ queryKey });
 			}
@@ -70,7 +70,7 @@ export function useConsoleMutation<TData = unknown, TVariables = void>({
 			onError?.(error, variables);
 		},
 		onSettled: (data, error, variables) => {
-			onSettled?.(data === iamCancelled ? undefined : data, error, variables);
+			onSettled?.(data === signCancelled ? undefined : data, error, variables);
 		},
 	});
 }

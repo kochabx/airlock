@@ -11,8 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/controlplane"
 )
@@ -25,6 +26,7 @@ func TestJITWindowEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.Path = ""
 	cfg.Storage = controlplane.Storage{Memory: true} // development mode: no enrolled TOTP
 	dir := t.TempDir()
 	t.Setenv("AIRLOCK_TEST_CHILD_MARKER", filepath.Join(dir, "closed"))
@@ -38,16 +40,19 @@ func TestJITWindowEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Upstreams["k8s"] = controlplane.Upstream{Transport: "stdio", Container: &controlplane.Container{Image: "mock/k8s:latest", Args: []string{"-test.run=^TestMCPChild$"}}}
-	cfg.Tools = append(cfg.Tools, controlplane.Tool{
-		Name: "k8s.scale", Description: "Scale a deployment.", Upstream: "k8s", Tool: "scale_deployment", Access: "write", Impact: "Changes replica count.", Approval: true,
-		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"namespace": map[string]any{"type": "string"}}, "additionalProperties": false},
-	})
 	var events bytes.Buffer
 	gw, err := New(t.Context(), cfg, &audit.JSONL{Writer: &events}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer gw.Close()
+	seedTestTools(t, gw, testToolSeed{
+		Upstream:    "k8s",
+		Downstream:  "scale_deployment",
+		Description: "Scale a deployment.",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"namespace": map[string]any{"type": "string"}}},
+		Spec:        brokercp.ToolSpec{ExposedName: "k8s.scale", Access: "write", Impact: "Changes replica count.", Approval: true},
+	})
 	run := func(name, raw string) (*broker.Result, error) {
 		return gw.Pipeline.Execute(t.Context(), &broker.Call{Kind: "tool", Name: name, RawArgs: []byte(raw), Timestamp: time.Now(), Principal: gw.Principal})
 	}

@@ -5,15 +5,15 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/kochabx/airlock/internal/a2a"
-	"github.com/kochabx/airlock/internal/approval"
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/ingress/a2a"
+	"github.com/kochabx/airlock/internal/dataplane/approval"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/protocol"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane/manage"
-	"github.com/kochabx/airlock/internal/llm"
-	"github.com/kochabx/airlock/internal/secrets"
+	"github.com/kochabx/airlock/internal/ingress/llm"
+	"github.com/kochabx/airlock/internal/dataplane/secrets"
 )
 
 type secretLeaserAdapter struct {

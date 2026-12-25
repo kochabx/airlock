@@ -10,9 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kochabx/airlock/internal/approval"
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/approval"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/broker/plans"
 	"github.com/kochabx/airlock/internal/controlplane"
@@ -34,14 +35,11 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.Path = ""
 	cfg.Storage = controlplane.Storage{Memory: true} // development mode: no enrolled TOTP
 	t.Setenv("AIRLOCK_TEST_CHILD_MARKER", filepath.Join(t.TempDir(), "closed"))
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	cfg.Upstreams["k8s"] = controlplane.Upstream{Transport: "stdio", Container: &controlplane.Container{Image: "mock/k8s:latest", Args: []string{"-test.run=^TestMCPChild$"}}}
-	cfg.Tools = append(cfg.Tools, controlplane.Tool{
-		Name: "k8s.scale", Description: "Scale a deployment.", Upstream: "k8s", Tool: "scale_deployment", Access: "write", Impact: "Changes replica count.", Scope: "namespace",
-		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"namespace": map[string]any{"type": "string"}}, "additionalProperties": false},
-	})
 	cfg.Approval.AutoExecute = !service
 	if service {
 		cfg.Storage = controlplane.Storage{Path: filepath.Join(t.TempDir(), "plans.db")}
@@ -58,6 +56,13 @@ func testAutoExecuteAfterApproval(t *testing.T, service, recoverApproved bool) {
 		t.Fatal(err)
 	}
 	defer gw.Close()
+	seedTestTools(t, gw, testToolSeed{
+		Upstream:    "k8s",
+		Downstream:  "scale_deployment",
+		Description: "Scale a deployment.",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"namespace": map[string]any{"type": "string"}}},
+		Spec:        brokercp.ToolSpec{ExposedName: "k8s.scale", Access: "write", Impact: "Changes replica count.", Scope: "namespace"},
+	})
 	requester := gw.Principal
 	reviewer := broker.Principal{Subject: "alice", SystemRoles: []string{iam.RoleApprover}}
 	var code string

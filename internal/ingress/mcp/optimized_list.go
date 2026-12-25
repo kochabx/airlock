@@ -75,7 +75,7 @@ func invalidCursor(message string) error {
 
 // toolListing is the immutable, name-sorted tool snapshot published by Sync.
 // version fingerprints every descriptor, so it changes with the catalog and
-// is the same on every replica serving the same catalog.
+// is the same on every replica serving the same binding.
 type toolListing struct {
 	tools   []*mcp.Tool
 	version string
@@ -101,7 +101,7 @@ func (s *Server) publishListing() {
 		raw, err := json.Marshal(tool, json.Deterministic(true))
 		if err != nil {
 			// Unserializable descriptors cannot be listed either; fall back
-			// to the name so the version still moves with the catalog.
+			// to the name so the version still moves with the binding.
 			raw = []byte(tool.Name)
 		}
 		hash.Write(raw)

@@ -41,14 +41,6 @@ secrets:
     GitLab:
       tokenUrl: https://gitlab.example/oauth/token
       clientId: airlock
-tools:
-  - name: x.y
-    description: d
-    upstream: x
-    tool: y
-    inputSchema: {type: object}
-    contextArgs:
-      userId: subject
 `)
 	path := filepath.Join(t.TempDir(), "c.yaml")
 	if err := os.WriteFile(path, doc, 0o600); err != nil {
@@ -57,7 +49,6 @@ tools:
 	var cfg struct {
 		OIDC    *OIDC   `json:"oidc"`
 		Secrets Secrets `json:"secrets"`
-		Tools   []Tool  `json:"tools"`
 		Agent   any     `json:"agent"`
 	}
 	if err := DecodeFile(path, &cfg); err != nil {
@@ -68,8 +59,5 @@ tools:
 	}
 	if _, ok := cfg.Secrets.OAuth["GitLab"]; !ok {
 		t.Fatalf("oauth name lowercased: %v", cfg.Secrets.OAuth)
-	}
-	if cfg.Tools[0].ContextArgs["userId"] != "subject" {
-		t.Fatalf("contextArgs lowercased: %v", cfg.Tools[0].ContextArgs)
 	}
 }

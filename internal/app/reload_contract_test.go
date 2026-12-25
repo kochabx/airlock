@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/kochabx/airlock/internal/approval"
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/approval"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/broker/plans"
@@ -173,8 +173,8 @@ func TestReloadColdEquivalenceAndApproval(t *testing.T) {
 	if !reflect.DeepEqual(hotRT.effectiveCfg.Limits, coldRT.effectiveCfg.Limits) ||
 		!reflect.DeepEqual(hotRT.effectiveCfg.Egress, coldRT.effectiveCfg.Egress) ||
 		hotRT.calls.egress.PseudonymTTL != 37*time.Second || hotRT.calls.egress.PseudonymTTL != coldRT.calls.egress.PseudonymTTL ||
-		!slices.Equal(hotRT.names(), coldRT.names()) || hotRT.catalog.Version() != coldRT.catalog.Version() ||
-		gw.Plane.Current().Version != cold.Plane.Current().Version || !reflect.DeepEqual(hotRT.effectiveCfg.Tools, coldRT.effectiveCfg.Tools) {
+		!slices.Equal(hotRT.names(), coldRT.names()) || hotRT.index.Version() != coldRT.index.Version() ||
+		gw.Plane.Current().Version != cold.Plane.Current().Version {
 		t.Fatal("hot and cold generation state diverged")
 	}
 	if hotRT.protocols.a2a == nil || hotRT.protocols.llm == nil || cold.protocols.Load().a2a == nil || cold.protocols.Load().llm == nil {
@@ -214,7 +214,7 @@ func TestReloadRejectsAndAuditsUnauthorizedOverlay(t *testing.T) {
 	// Stop revision polling before adding the fixture overlay.
 	gw.cancel()
 	gw.background.Wait()
-	gw.overlays.Providers = append(gw.overlays.Providers, outOfScopeOverlay{})
+	gw.manage.overlays.Providers = append(gw.manage.overlays.Providers, outOfScopeOverlay{})
 	live := gw.Plane.Current()
 	_, err := gw.Plane.Sync(controlplane.WithSyncSource(t.Context(), "db"))
 	if err == nil || !strings.Contains(err.Error(), "policy.bundleUrl") || gw.Plane.Current() != live {

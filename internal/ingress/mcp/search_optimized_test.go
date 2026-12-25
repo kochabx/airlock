@@ -2,21 +2,21 @@ package mcp
 
 import (
 	"github.com/kochabx/airlock/internal/broker"
-	"github.com/kochabx/airlock/internal/exports"
+	bindpkg "github.com/kochabx/airlock/internal/dataplane/binding"
 	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"testing"
 )
 
 func TestOptimizedSearchAliasesAndPermissions(t *testing.T) {
-	c, err := exports.Compile(exports.Spec{Upstreams: map[string]bool{"mock": true}, Tools: []exports.Tool{
+	c, err := bindpkg.Compile(bindpkg.Spec{Upstreams: map[string]bool{"mock": true}, Tools: []bindpkg.Tool{
 		{Name: "pods.logs", Description: "Container output", Upstream: "mock", Tool: "logs", Access: "read", Aliases: []string{"Pod 日志"}, Keywords: []string{"容器 logs"}, InputSchema: map[string]any{"type": "object"}},
 		{Name: "pods.secret", Description: "Container output", Upstream: "mock", Tool: "secret", Access: "read", Aliases: []string{"Pod 日志"}, InputSchema: map[string]any{"type": "object"}},
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.AssignRoles(func(b exports.Binding) []string {
+	if err := c.AssignRoles(func(b bindpkg.Binding) []string {
 		if b.Meta.Name == "pods.secret" {
 			return []string{"sre"}
 		}
@@ -24,7 +24,7 @@ func TestOptimizedSearchAliasesAndPermissions(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
+	s := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{}, false, nil)
 	s.Search = &ToolSearch{}
 	s.Sync(nil)
 	client := connect(t, httpserver.Server{Data: httpserver.DataPlaneConfig{

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
 
 	"github.com/kochabx/airlock/internal/storage/sqldb"
@@ -356,38 +357,40 @@ func TestCreateUserDisabledAtomically(t *testing.T) {
 	}
 }
 
-func TestIAMChangeLifecycle(t *testing.T) {
+func TestChangeIntentLifecycle(t *testing.T) {
 	s := newStore(t, nil)
+	cs := OpenChanges(t.Context(), s.db)
 	now := time.Now().UTC().Truncate(time.Second)
-	intent := iam.ChangeIntent{
+	intent := brokercp.ChangeIntent{
 		ID:          "chg_test_1",
-		Action:      "create_token",
-		Target:      "alice",
+		Domain:      "capabilities",
+		Action:      "approve_tool",
+		Target:      "k8s/pods_log",
 		Actor:       "admin",
 		PayloadHash: "deadbeef",
-		Summary:     "create token for alice",
+		Summary:     "approve k8s.pods_log",
 		ExpiresAt:   now.Add(5 * time.Minute),
 		CreatedAt:   now,
 	}
-	if err := s.CreateChange(t.Context(), intent); err != nil {
+	if err := cs.CreateChange(t.Context(), intent); err != nil {
 		t.Fatalf("CreateChange: %v", err)
 	}
-	got, err := s.GetChange(t.Context(), intent.ID)
+	got, err := cs.GetChange(t.Context(), intent.ID)
 	if err != nil {
 		t.Fatalf("GetChange: %v", err)
 	}
-	if got.ID != intent.ID || got.Action != intent.Action || !got.ConsumedAt.IsZero() {
+	if got.ID != intent.ID || got.Domain != intent.Domain || got.Action != intent.Action || !got.ConsumedAt.IsZero() {
 		t.Fatalf("unexpected change intent: %+v", got)
 	}
-	ok, err := s.ConsumeChange(t.Context(), intent.ID, now.Add(time.Minute))
+	ok, err := cs.ConsumeChange(t.Context(), intent.ID, now.Add(time.Minute))
 	if err != nil || !ok {
 		t.Fatalf("first ConsumeChange = (%v, %v), want (true, nil)", ok, err)
 	}
-	ok, err = s.ConsumeChange(t.Context(), intent.ID, now.Add(2*time.Minute))
+	ok, err = cs.ConsumeChange(t.Context(), intent.ID, now.Add(2*time.Minute))
 	if err != nil || ok {
 		t.Fatalf("second ConsumeChange = (%v, %v), want (false, nil)", ok, err)
 	}
-	consumed, err := s.GetChange(t.Context(), intent.ID)
+	consumed, err := cs.GetChange(t.Context(), intent.ID)
 	if err != nil || consumed.ConsumedAt.IsZero() {
 		t.Fatalf("consumed GetChange = (%+v, %v), want non-zero ConsumedAt", consumed, err)
 	}

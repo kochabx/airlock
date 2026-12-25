@@ -13,34 +13,34 @@ import (
 
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/protocol"
-	"github.com/kochabx/airlock/internal/exports"
+	bindpkg "github.com/kochabx/airlock/internal/dataplane/binding"
 	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func manyToolsCatalog(t testing.TB, n int) *exports.Catalog {
+func manyToolsCatalog(t testing.TB, n int) *bindpkg.Index {
 	return catalogWithHidden(t, n, 0)
 }
 
 // catalogWithHidden adds hidden tools only the sre role may see,
 // interleaved with the public ones so visibility is sparse.
-func catalogWithHidden(t testing.TB, n, hidden int) *exports.Catalog {
+func catalogWithHidden(t testing.TB, n, hidden int) *bindpkg.Index {
 	t.Helper()
 	schema := map[string]any{"type": "object", "additionalProperties": false}
-	tools := make([]exports.Tool, 0, n+hidden+1)
+	tools := make([]bindpkg.Tool, 0, n+hidden+1)
 	for i := range n {
-		tools = append(tools, exports.Tool{Name: fmt.Sprintf("k8s.t%04d", i), Description: "Tool.", Upstream: "k8s", Tool: fmt.Sprintf("t%04d", i), Access: "read", InputSchema: schema})
+		tools = append(tools, bindpkg.Tool{Name: fmt.Sprintf("k8s.t%04d", i), Description: "Tool.", Upstream: "k8s", Tool: fmt.Sprintf("t%04d", i), Access: "read", InputSchema: schema})
 	}
 	for i := range hidden {
-		tools = append(tools, exports.Tool{Name: fmt.Sprintf("k8s.t%04d_sre", i), Description: "SRE tool.", Upstream: "k8s", Tool: fmt.Sprintf("t%04d_sre", i), Access: "read", InputSchema: schema})
+		tools = append(tools, bindpkg.Tool{Name: fmt.Sprintf("k8s.t%04d_sre", i), Description: "SRE tool.", Upstream: "k8s", Tool: fmt.Sprintf("t%04d_sre", i), Access: "read", InputSchema: schema})
 	}
-	tools = append(tools, exports.Tool{Name: "k8s.admin", Description: "Admin only.", Upstream: "k8s", Tool: "admin", Access: "read", InputSchema: schema})
-	c, err := exports.Compile(exports.Spec{Upstreams: map[string]bool{"k8s": true}, Tools: tools})
+	tools = append(tools, bindpkg.Tool{Name: "k8s.admin", Description: "Admin only.", Upstream: "k8s", Tool: "admin", Access: "read", InputSchema: schema})
+	c, err := bindpkg.Compile(bindpkg.Spec{Upstreams: map[string]bool{"k8s": true}, Tools: tools})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.AssignRoles(func(b exports.Binding) []string {
+	if err := c.AssignRoles(func(b bindpkg.Binding) []string {
 		if b.Meta.Name == "k8s.admin" || strings.HasSuffix(b.Meta.Name, "_sre") {
 			return []string{"sre"}
 		}
@@ -51,20 +51,20 @@ func catalogWithHidden(t testing.TB, n, hidden int) *exports.Catalog {
 	return c
 }
 
-// countingCatalog counts visibility checks against the catalog.
+// countingCatalog counts visibility checks against the bindpkg.
 type countingCatalog struct {
-	*exports.Catalog
+	*bindpkg.Index
 	resolves *atomic.Int64
 }
 
 func (c countingCatalog) Resolve(ctx context.Context, p broker.Principal, kind, name string) (broker.BindingMeta, error) {
 	c.resolves.Add(1)
-	return c.Catalog.Resolve(ctx, p, kind, name)
+	return c.Index.Resolve(ctx, p, kind, name)
 }
 
 type optimizedListFixture struct {
 	server   *Server
-	catalog  atomic.Pointer[exports.Catalog]
+	index    atomic.Pointer[bindpkg.Index]
 	client   *mcp.ClientSession
 	tokens   httpserver.Tokens
 	resolves atomic.Int64
@@ -75,12 +75,12 @@ func newOptimizedListFixture(t testing.TB, n int, composites ...protocol.Composi
 	return newOptimizedListFixtureWith(t, manyToolsCatalog(t, n), []string{"k8s.*"}, composites...)
 }
 
-func newOptimizedListFixtureWith(t testing.TB, catalog *exports.Catalog, alwaysList []string, composites ...protocol.Composite) *optimizedListFixture {
+func newOptimizedListFixtureWith(t testing.TB, idx *bindpkg.Index, alwaysList []string, composites ...protocol.Composite) *optimizedListFixture {
 	t.Helper()
 	f := &optimizedListFixture{tokens: httpserver.Tokens{"token": {Subject: "reader", Roles: []string{"reader"}}}}
-	f.catalog.Store(catalog)
-	view := func() broker.CapabilityCatalog { return countingCatalog{f.catalog.Load(), &f.resolves} }
-	f.server = NewServer(echoPipeline(f.catalog.Load()), view, broker.Principal{}, false, nil)
+	f.index.Store(idx)
+	view := func() broker.CapabilityIndex { return countingCatalog{f.index.Load(), &f.resolves} }
+	f.server = NewServer(echoPipeline(f.index.Load()), view, broker.Principal{}, false, nil)
 	f.server.ConfigureOptimization(OptimizationSettings{CompactDescriptions: true, Artifacts: true, Composites: composites})
 	f.server.Search = &ToolSearch{AlwaysList: alwaysList}
 	f.server.Sync(nil)
@@ -179,7 +179,7 @@ func TestOptimizedListCatalogChangeInvalidatesCursor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.catalog.Store(manyToolsCatalog(t, 151))
+	f.index.Store(manyToolsCatalog(t, 151))
 	f.server.Sync(nil)
 	_, err = f.client.ListTools(t.Context(), &mcp.ListToolsParams{Cursor: first.NextCursor})
 	assertInvalidParams(t, err)

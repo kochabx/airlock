@@ -57,22 +57,22 @@ test("validation feedback stays inside the native dialog", () => {
 	);
 });
 
-function IAMSignTrigger({ onSeen }: { onSeen: (sig?: string) => void }) {
-	const { withIAMSign } = useFeedback();
+function SignTrigger({ onSeen }: { onSeen: (sig?: string) => void }) {
+	const { withSign } = useFeedback();
 	return (
 		<button
 			type="button"
 			onClick={() =>
-				void withIAMSign(async (sig) => {
+				void withSign(async (sig) => {
 					onSeen(sig);
 					if (!sig) {
 						throw new ApiError(
 							"signature required",
 							428,
-							"iam_signature_required",
+							"signature_required",
 							{
 								changeId: "chg_abc",
-								command: "airlock iam sign --id chg_abc",
+								command: "airlock sign --id chg_abc",
 								summary: "create user alice",
 								expiresAt: "2026-12-16T06:00:00Z",
 							},
@@ -87,18 +87,16 @@ function IAMSignTrigger({ onSeen }: { onSeen: (sig?: string) => void }) {
 	);
 }
 
-test("withIAMSign opens signature dialog on 428 and retries with signature", async () => {
+test("withSign opens signature dialog on 428 and retries with signature", async () => {
 	const seen: Array<string | undefined> = [];
 	render(
 		<FeedbackProvider>
-			<IAMSignTrigger onSeen={(sig) => seen.push(sig)} />
+			<SignTrigger onSeen={(sig) => seen.push(sig)} />
 		</FeedbackProvider>,
 	);
 	fireEvent.click(screen.getByRole("button", { name: "执行" }));
 	const dialog = await screen.findByRole("dialog");
-	expect(
-		within(dialog).getByText("airlock iam sign --id chg_abc"),
-	).toBeTruthy();
+	expect(within(dialog).getByText("airlock sign --id chg_abc")).toBeTruthy();
 	fireEvent.change(
 		within(dialog).getByRole("textbox", { name: "粘贴服务器输出的签名令牌" }),
 		{

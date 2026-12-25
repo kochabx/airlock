@@ -5,49 +5,40 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/kochabx/airlock/internal/dataplane/binding"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/exports"
+	"github.com/kochabx/airlock/internal/controlplane/manage"
+	"github.com/kochabx/airlock/internal/storage/memstore"
 )
 
-// The stdio fixture and Kubernetes example must compile into a catalog. Rule
-// tools appear only once reviewed; kubernetes declares k8s.pods_log
-// explicitly, so it starts with that one.
 func TestExampleCatalogs(t *testing.T) {
-	k8sDir := t.TempDir()
-	k8sBase, err := os.ReadFile(filepath.Join("..", "..", "examples", "kubernetes", "airlock.yaml"))
+	ctx := t.Context()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "examples", "kubernetes", "seed.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	k8sSeed, err := os.ReadFile(filepath.Join("..", "..", "examples", "kubernetes", "seed.yaml"))
+	cfg, err := controlplane.Load(filepath.Join("testdata", "stdio", "airlock.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	k8sConfig := filepath.Join(k8sDir, "airlock.yaml")
-	if err := os.WriteFile(k8sConfig, append(append(k8sBase, '\n'), k8sSeed...), 0o600); err != nil {
+	store := memstore.NewCapabilityStore()
+	if _, err := manage.SeedImport(ctx, store, nil, raw, "test", cfg); err != nil {
 		t.Fatal(err)
 	}
-
-	for config, tools := range map[string]int{
-		filepath.Join("testdata", "stdio", "airlock.yaml"): 3,
-		k8sConfig: 1,
-	} {
-		cfg, err := controlplane.Load(config)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if tools == 1 && len(cfg.Rules) == 0 {
-			t.Fatal("kubernetes: rules not loaded")
-		}
-		applied, _, err := ApplyPlugins(cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		catalog, err := compileCatalog(applied)
-		if err != nil {
-			t.Fatalf("%s: %v", config, err)
-		}
-		if got := len(catalog.Bindings(exports.KindTool)); got != tools {
-			t.Errorf("%s: %d tools, want %d", config, got, tools)
-		}
+	tools, err := store.ListTools(ctx, "", "")
+	if err != nil || len(tools) == 0 {
+		t.Fatalf("expected seeded tools, got %d err=%v", len(tools), err)
+	}
+	applied, _, err := ApplyPlugins(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat, err := compileCatalog(ctx, store, applied)
+	if err != nil {
+		t.Fatalf("compileCapabilities: %v", err)
+	}
+	// Seeded tools are discovered until approved, so compiled catalog starts empty.
+	if got := len(cat.Bindings(binding.KindTool)); got != 0 {
+		t.Fatalf("expected 0 active tools before approval, got %d", got)
 	}
 }

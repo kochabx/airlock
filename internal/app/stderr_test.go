@@ -8,6 +8,7 @@ import (
 
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/dataplane/egress"
 )
 
 // TestStdioStderrScrubbedByEgress: the composition root injects egress DLP
@@ -28,11 +29,22 @@ func TestStdioStderrScrubbedByEgress(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	err = connectOnly(t.Context(), controlplane.Config{}, "crash", controlplane.Upstream{Transport: "stdio", Container: &controlplane.Container{Image: script}}, rc)
+	source := newRunnerAwareMCP(controlplane.Config{}, "crash", controlplane.Upstream{Transport: "stdio", Container: &controlplane.Container{Image: script}}, rc)
+	err = source.Start(t.Context())
+	_ = source.Stop()
 	if err == nil {
 		t.Fatal("crashing child connected")
 	}
-	if msg := err.Error(); strings.Contains(msg, "hunter2") || !strings.Contains(msg, "password=[redacted:secret]") || !strings.Contains(msg, "Cannot find module") {
+	logs, lerr := rc.Logs(t.Context(), "crash", 0)
+	if lerr != nil || len(logs.Lines) == 0 {
+		t.Fatalf("expected runner logs: %v, %d", lerr, len(logs.Lines))
+	}
+	var scrubbed []string
+	for _, l := range logs.Lines {
+		scrubbed = append(scrubbed, egress.Processor{}.ScrubLine(l.Line))
+	}
+	msg := strings.Join(scrubbed, " | ")
+	if strings.Contains(msg, "hunter2") || !strings.Contains(msg, "password=[redacted:secret]") || !strings.Contains(msg, "Cannot find module") {
 		t.Fatalf("stderr not surfaced or not scrubbed: %s", msg)
 	}
 }

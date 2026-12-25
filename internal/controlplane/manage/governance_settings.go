@@ -6,10 +6,10 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"github.com/kochabx/airlock/internal/dlp"
+	"github.com/kochabx/airlock/internal/dataplane/dlp"
 	"net/http"
 
-	"github.com/kochabx/airlock/internal/approval"
+	"github.com/kochabx/airlock/internal/dataplane/approval"
 	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"
@@ -19,6 +19,7 @@ import (
 // LLM routes, A2A agents, composites, and custom OPA policies.
 type GovernanceService struct {
 	Store        brokercp.GovernanceStore
+	Catalog      brokercp.CapabilityStore
 	NotifySealer broker.Sealer
 	StaticCfg    func() controlplane.Config
 	LiveCfg      func() *controlplane.Config

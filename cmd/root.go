@@ -53,7 +53,7 @@ Run without a command to start the gateway (same as "airlock serve").`,
 		checkCommand(&path),
 		statusCommand(),
 		configCommand(&path),
-		exportsCommand(
+		toolsCommand(
 			&path,
 			logger,
 		),
@@ -61,7 +61,7 @@ Run without a command to start the gateway (same as "airlock serve").`,
 		approvalCommand(),
 		auditCommand(),
 		accountCommand(&path),
-		iamCommand(&path),
+		signCommand(&path),
 		pluginCommand(&path, logger),
 	)
 	return root

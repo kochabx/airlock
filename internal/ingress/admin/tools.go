@@ -1,0 +1,482 @@
+package admin
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/ingress/httpserver"
+)
+
+// ToolsView is the tool registry as one caller sees it: the tools that are live.
+type ToolsView = brokercp.ToolsView
+
+// ToolView is one live tool. Available is whether the caller may call it
+// with their own roles; administrators also see tools reserved for others.
+type ToolView = brokercp.ToolView
+
+// ToolsSource builds the visible tool list for a caller.
+type ToolsSource func(ctx context.Context, p broker.Principal) (ToolsView, error)
+
+// CapabilityManager drives unified tools, variants, resources, and prompts.
+type CapabilityManager interface {
+	ListTools(ctx context.Context, upstream string, state brokercp.ToolState) ([]brokercp.ToolRecord, error)
+	GetTool(ctx context.Context, upstream, downstream string) (brokercp.ToolRecord, error)
+	ListVariants(ctx context.Context, upstream, downstream string) ([]brokercp.ToolVariant, error)
+	UpsertToolSpec(ctx context.Context, upstream, downstream string, spec brokercp.ToolSpec, actor string, expectedVersion int64) (brokercp.ToolRecord, error)
+	ApproveTool(ctx context.Context, upstream, downstream, expectedSHA256 string, spec *brokercp.ToolSpec, actor string, expectedVersion int64) (brokercp.ToolRecord, error)
+	DisableTool(ctx context.Context, upstream, downstream, actor string, expectedVersion int64) (brokercp.ToolRecord, error)
+	RejectTool(ctx context.Context, upstream, downstream, actor string, expectedVersion int64) (brokercp.ToolRecord, error)
+	PutVariant(ctx context.Context, v brokercp.ToolVariant, actor string, expectedVersion int64) (brokercp.ToolVariant, error)
+	DeleteVariant(ctx context.Context, name, actor string, expectedVersion int64) error
+	ListResources(ctx context.Context) ([]brokercp.ResourceRecord, error)
+	PutResource(ctx context.Context, r brokercp.ResourceRecord, actor string, expectedVersion int64) (brokercp.ResourceRecord, error)
+	DeleteResource(ctx context.Context, name string, expectedVersion int64) error
+	ListPrompts(ctx context.Context) ([]brokercp.PromptRecord, error)
+	PutPrompt(ctx context.Context, p brokercp.PromptRecord, actor string, expectedVersion int64) (brokercp.PromptRecord, error)
+	DeletePrompt(ctx context.Context, name string, expectedVersion int64) error
+}
+
+// CapabilityOps provides optional sync and snapshot operations for the registry.
+type CapabilityOps interface {
+	Sync(ctx context.Context) (added, drifted, approved int, err error)
+	ExportSnapshot(ctx context.Context) (any, error)
+	ImportSnapshot(ctx context.Context, raw []byte, approve bool, actor string) (int, error)
+}
+
+type toolURI struct {
+	Upstream   string `uri:"upstream" binding:"required,max=64"`
+	Downstream string `uri:"downstream" binding:"required,max=128"`
+}
+
+type variantURI struct {
+	Upstream   string `uri:"upstream" binding:"required,max=64"`
+	Downstream string `uri:"downstream" binding:"required,max=128"`
+	Name       string `uri:"name" binding:"required,max=64"`
+}
+
+type nameURI struct {
+	Name string `uri:"name" binding:"required,max=64"`
+}
+
+type putToolSpecRequest struct {
+	Version int64             `json:"version"`
+	Spec    brokercp.ToolSpec `json:"spec"`
+}
+
+type approveToolRequest struct {
+	SHA256  string             `json:"sha256"`
+	Version int64              `json:"version"`
+	Spec    *brokercp.ToolSpec `json:"spec,omitempty"`
+}
+
+type stateActionRequest struct {
+	Version int64 `json:"version"`
+}
+
+type putVariantRequest struct {
+	Enabled *bool                `json:"enabled"`
+	Version int64                `json:"version"`
+	Spec    brokercp.VariantSpec `json:"spec"`
+}
+
+type putResourceRequest struct {
+	Enabled *bool                 `json:"enabled"`
+	Version int64                 `json:"version"`
+	Spec    brokercp.ResourceSpec `json:"spec"`
+}
+
+type putPromptRequest struct {
+	Enabled *bool               `json:"enabled"`
+	Version int64               `json:"version"`
+	Spec    brokercp.PromptSpec `json:"spec"`
+}
+
+type toolDetailResponse struct {
+	Tool     brokercp.ToolRecord    `json:"tool"`
+	Variants []brokercp.ToolVariant `json:"variants"`
+}
+
+// registry serves GET /registry.
+func (h *Handler) registry(c *gin.Context) {
+	principal := httpserver.Actor(c)
+	view, err := h.Tools(c.Request.Context(), principal)
+	if err != nil {
+		h.logger().Error("registry unavailable", "error", err)
+		httpserver.Problem(c, http.StatusServiceUnavailable, "tools_unavailable", "the tool registry is unavailable")
+		return
+	}
+	httpserver.WriteJSON(c, http.StatusOK, view)
+}
+
+func (h *Handler) mountRegistryAdmin(observe, adminGroup *gin.RouterGroup) {
+	if h.Capabilities != nil {
+		observe.GET("/tools", h.listCatalogTools)
+		observe.GET("/tools/:upstream/:downstream", h.getCatalogTool)
+		adminGroup.PUT("/tools/:upstream/:downstream", httpserver.LimitBody(256<<10), h.putCatalogToolSpec)
+		adminGroup.POST("/tools/:upstream/:downstream/approve", httpserver.LimitBody(256<<10), h.approveCatalogTool)
+		adminGroup.POST("/tools/:upstream/:downstream/disable", httpserver.LimitBody(httpserver.MaxSmallJSONBody), h.disableCatalogTool)
+		adminGroup.POST("/tools/:upstream/:downstream/reject", httpserver.LimitBody(httpserver.MaxSmallJSONBody), h.rejectCatalogTool)
+		adminGroup.PUT("/tools/:upstream/:downstream/variants/:name", httpserver.LimitBody(128<<10), h.putCatalogVariant)
+		adminGroup.DELETE("/tools/:upstream/:downstream/variants/:name", httpserver.LimitBody(httpserver.MaxSmallJSONBody), h.deleteCatalogVariant)
+
+		observe.GET("/resources", h.listCatalogResources)
+		adminGroup.PUT("/resources/:name", httpserver.LimitBody(128<<10), h.putCatalogResource)
+		adminGroup.DELETE("/resources/:name", h.deleteCatalogResource)
+
+		observe.GET("/prompts", h.listCatalogPrompts)
+		adminGroup.PUT("/prompts/:name", httpserver.LimitBody(128<<10), h.putCatalogPrompt)
+		adminGroup.DELETE("/prompts/:name", h.deleteCatalogPrompt)
+	}
+	if h.CapabilityOps != nil {
+		adminGroup.POST("/tools/sync", h.syncCatalog)
+		observe.GET("/tools/snapshot", h.exportCapabilitySnapshot)
+		adminGroup.POST("/tools/snapshot", httpserver.LimitBody(4<<20), h.importCapabilitySnapshot)
+	}
+}
+
+func (h *Handler) listCatalogTools(c *gin.Context) {
+	upstream := c.Query("upstream")
+	state := brokercp.ToolState(c.Query("state"))
+	if state != "" && !brokercp.ValidToolState(state) {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid tool state filter")
+		return
+	}
+	items, err := h.Capabilities.ListTools(c.Request.Context(), upstream, state)
+	if err != nil {
+		h.catalogError(c, err)
+		return
+	}
+	httpserver.WriteJSON(c, http.StatusOK, gin.H{"tools": items})
+}
+
+func (h *Handler) getCatalogTool(c *gin.Context) {
+	var uri toolURI
+	if err := c.ShouldBindUri(&uri); err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid tool identifier")
+		return
+	}
+	rec, err := h.Capabilities.GetTool(c.Request.Context(), uri.Upstream, uri.Downstream)
+	if err != nil {
+		h.catalogError(c, err)
+		return
+	}
+	variants, err := h.Capabilities.ListVariants(c.Request.Context(), uri.Upstream, uri.Downstream)
+	if err != nil {
+		h.catalogError(c, err)
+		return
+	}
+	httpserver.WriteJSON(c, http.StatusOK, toolDetailResponse{Tool: rec, Variants: variants})
+}
+
+func (h *Handler) putCatalogToolSpec(c *gin.Context) {
+	var uri toolURI
+	if err := c.ShouldBindUri(&uri); err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid tool identifier")
+		return
+	}
+	var req putToolSpecRequest
+	if err := c.ShouldBindWith(&req, httpserver.StrictJSON{}); err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, err.Error())
+		return
+	}
+	cur, err := h.Capabilities.GetTool(c.Request.Context(), uri.Upstream, uri.Downstream)
+	if err != nil && !errors.Is(err, brokercp.ErrToolNotFound) {
+		h.catalogError(c, err)
+		return
+	}
+	if err == nil && brokercp.RequiresSignForSpecUpdate(cur, req.Spec) {
+		target := uri.Upstream + "/" + uri.Downstream
+		summary := fmt.Sprintf("update active tool spec %s (access=%s, scope=%s)", target, req.Spec.Access, req.Spec.Scope)
+		if !h.requireChangeSign(c, "capability", "tool.spec.update", target, req, summary) {
+			return
+		}
+	}
+	rec, err := h.Capabilities.UpsertToolSpec(c.Request.Context(), uri.Upstream, uri.Downstream, req.Spec, httpserver.Actor(c).Subject, req.Version)
+	if err != nil {
+		h.catalogError(c, err)
+		return
+	}
+	httpserver.WriteJSON(c, http.StatusOK, rec)
+}
+
+func (h *Handler) approveCatalogTool(c *gin.Context) {
+	var uri toolURI
+	if err := c.ShouldBindUri(&uri); err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid tool identifier")
+		return
+	}
+	var req approveToolRequest
+	if err := c.ShouldBindWith(&req, httpserver.StrictJSON{Optional: true}); err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, err.Error())
+		return
+	}
+	target := uri.Upstream + "/" + uri.Downstream
+	summary := fmt.Sprintf("approve and activate tool %s (sha256=%s)", target, req.SHA256)
+	if !h.requireChangeSign(c, "capability", "tool.approve", target, req, summary) {
+		return
+	}
+	rec, err := h.Capabilities.ApproveTool(c.Request.Context(), uri.Upstream, uri.Downstream, req.SHA256, req.Spec, httpserver.Actor(c).Subject, req.Version)
+	if err != nil {
+		h.catalogError(c, err)
+		return
+	}
+	httpserver.WriteJSON(c, http.StatusOK, rec)
+}
+
+func (h *Handler) disableCatalogTool(c *gin.Context) {
+	var uri toolURI
+	if err := c.ShouldBindUri(&uri); err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid tool identifier")
+		return
+	}
+	if !h.adminGuard(c, "catalog.tool.disable", uri.Upstream+"/"+uri.Downstream) {
+		return
+	}
+	var req stateActionRequest
+	if err := c.ShouldBindWith(&req, httpserver.StrictJSON{Optional: true}); err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, err.Error())
+		return
+	}
+	rec, err := h.Capabilities.DisableTool(c.Request.Context(), uri.Upstream, uri.Downstream, httpserver.Actor(c).Subject, req.Version)
+	if err != nil {
+		h.catalogError(c, err)
+		return
+	}
+	httpserver.WriteJSON(c, http.StatusOK, rec)
+}
+
+func (h *Handler) rejectCatalogTool(c *gin.Context) {
+	var uri toolURI
+	if err := c.ShouldBindUri(&uri); err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid tool identifier")
+		return
+	}
+	if !h.adminGuard(c, "catalog.tool.reject", uri.Upstream+"/"+uri.Downstream) {
+		return
+	}
+	var req stateActionRequest
+	if err := c.ShouldBindWith(&req, httpserver.StrictJSON{Optional: true}); err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, err.Error())
+		return
+	}
+	rec, err := h.Capabilities.RejectTool(c.Request.Context(), uri.Upstream, uri.Downstream, httpserver.Actor(c).Subject, req.Version)
+	if err != nil {
+		h.catalogError(c, err)
+		return
+	}
+	httpserver.WriteJSON(c, http.StatusOK, rec)
+}
+
+func (h *Handler) putCatalogVariant(c *gin.Context) {
+	var uri variantURI
+	if err := c.ShouldBindUri(&uri); err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid variant identifier")
+		return
+	}
+	var req putVariantRequest
+	if err := c.ShouldBindWith(&req, httpserver.StrictJSON{}); err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, err.Error())
+		return
+	}
+	target := uri.Upstream + "/" + uri.Downstream + "/" + uri.Name
+	summary := fmt.Sprintf("upsert tool variant %s", target)
+	if !h.requireChangeSign(c, "capability", "variant.put", target, req, summary) {
+		return
+	}
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	out, err := h.Capabilities.PutVariant(c.Request.Context(), brokercp.ToolVariant{
+		Name:       uri.Name,
+		Upstream:   uri.Upstream,
+		Downstream: uri.Downstream,
+		Enabled:    enabled,
+		Spec:       req.Spec,
+	}, httpserver.Actor(c).Subject, req.Version)
+	if err != nil {
+		h.catalogError(c, err)
+		return
+	}
+	httpserver.WriteJSON(c, http.StatusOK, out)
+}
+
+func (h *Handler) deleteCatalogVariant(c *gin.Context) {
+	var uri variantURI
+	if err := c.ShouldBindUri(&uri); err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid variant identifier")
+		return
+	}
+	if !h.adminGuard(c, "catalog.variant.delete", uri.Name) {
+		return
+	}
+	if err := h.Capabilities.DeleteVariant(c.Request.Context(), uri.Name, httpserver.Actor(c).Subject, 0); err != nil {
+		h.catalogError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h *Handler) listCatalogResources(c *gin.Context) {
+	items, err := h.Capabilities.ListResources(c.Request.Context())
+	if err != nil {
+		h.catalogError(c, err)
+		return
+	}
+	httpserver.WriteJSON(c, http.StatusOK, gin.H{"resources": items})
+}
+
+func (h *Handler) putCatalogResource(c *gin.Context) {
+	var uri nameURI
+	if err := c.ShouldBindUri(&uri); err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid resource name")
+		return
+	}
+	var req putResourceRequest
+	if err := c.ShouldBindWith(&req, httpserver.StrictJSON{}); err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, err.Error())
+		return
+	}
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	out, err := h.Capabilities.PutResource(c.Request.Context(), brokercp.ResourceRecord{
+		Name:     uri.Name,
+		Upstream: req.Spec.Upstream,
+		Enabled:  enabled,
+		Spec:     req.Spec,
+	}, httpserver.Actor(c).Subject, req.Version)
+	if err != nil {
+		h.catalogError(c, err)
+		return
+	}
+	httpserver.WriteJSON(c, http.StatusOK, out)
+}
+
+func (h *Handler) deleteCatalogResource(c *gin.Context) {
+	var uri nameURI
+	if err := c.ShouldBindUri(&uri); err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid resource name")
+		return
+	}
+	if err := h.Capabilities.DeleteResource(c.Request.Context(), uri.Name, 0); err != nil {
+		h.catalogError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h *Handler) listCatalogPrompts(c *gin.Context) {
+	items, err := h.Capabilities.ListPrompts(c.Request.Context())
+	if err != nil {
+		h.catalogError(c, err)
+		return
+	}
+	httpserver.WriteJSON(c, http.StatusOK, gin.H{"prompts": items})
+}
+
+func (h *Handler) putCatalogPrompt(c *gin.Context) {
+	var uri nameURI
+	if err := c.ShouldBindUri(&uri); err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid prompt name")
+		return
+	}
+	var req putPromptRequest
+	if err := c.ShouldBindWith(&req, httpserver.StrictJSON{}); err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, err.Error())
+		return
+	}
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	out, err := h.Capabilities.PutPrompt(c.Request.Context(), brokercp.PromptRecord{
+		Name:     uri.Name,
+		Upstream: req.Spec.Upstream,
+		Enabled:  enabled,
+		Spec:     req.Spec,
+	}, httpserver.Actor(c).Subject, req.Version)
+	if err != nil {
+		h.catalogError(c, err)
+		return
+	}
+	httpserver.WriteJSON(c, http.StatusOK, out)
+}
+
+func (h *Handler) deleteCatalogPrompt(c *gin.Context) {
+	var uri nameURI
+	if err := c.ShouldBindUri(&uri); err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid prompt name")
+		return
+	}
+	if err := h.Capabilities.DeletePrompt(c.Request.Context(), uri.Name, 0); err != nil {
+		h.catalogError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h *Handler) syncCatalog(c *gin.Context) {
+	added, drifted, approved, err := h.CapabilityOps.Sync(c.Request.Context())
+	if err != nil {
+		h.logger().Error("catalog sync failed", "error", err)
+	}
+	httpserver.WriteJSON(c, http.StatusOK, gin.H{
+		"added":    added,
+		"drifted":  drifted,
+		"approved": approved,
+	})
+}
+
+func (h *Handler) exportCapabilitySnapshot(c *gin.Context) {
+	snap, err := h.CapabilityOps.ExportSnapshot(c.Request.Context())
+	if err != nil {
+		h.catalogError(c, err)
+		return
+	}
+	httpserver.WriteJSON(c, http.StatusOK, snap)
+}
+
+func (h *Handler) importCapabilitySnapshot(c *gin.Context) {
+	raw, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "failed to read snapshot body")
+		return
+	}
+	approve := c.Query("approve") == "true"
+	if approve {
+		if !h.requireChangeSign(c, "capability", "snapshot.approve", "capability", jsontext.Value(raw), "approve imported catalog snapshot") {
+			return
+		}
+	}
+	applied, err := h.CapabilityOps.ImportSnapshot(c.Request.Context(), raw, approve, httpserver.Actor(c).Subject)
+	if err != nil {
+		h.catalogError(c, err)
+		return
+	}
+	httpserver.WriteJSON(c, http.StatusOK, gin.H{"applied": applied})
+}
+
+func (h *Handler) catalogError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, brokercp.ErrToolNotFound):
+		httpserver.Problem(c, http.StatusNotFound, httpserver.CodeNotFound, err.Error())
+	case errors.Is(err, brokercp.ErrToolConflict):
+		httpserver.Problem(c, http.StatusConflict, httpserver.CodeConflict, err.Error())
+	case errors.Is(err, brokercp.ErrToolInvalid):
+		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, err.Error())
+	case errors.Is(err, brokercp.ErrCapabilityDisabled):
+		httpserver.Problem(c, http.StatusServiceUnavailable, "capability_unavailable", err.Error())
+	default:
+		h.logger().Error("catalog operation failed", "error", err)
+		httpserver.ProblemInternal(c)
+	}
+}

@@ -1,7 +1,6 @@
 // Shared API endpoints used across prefetch, cache invalidation and pages.
 const approvalsPath = "/approvals";
 export const approvalsLimit = 200;
-const exportsPath = "/exports";
 const governancePath = "/admin/governance";
 const authPath = "/ui/auth";
 export const authPrefix = `${authPath}/`;
@@ -22,9 +21,12 @@ export const API = {
 	approvals: approvalsPath,
 	recentApprovals: `${approvalsPath}?limit=${approvalsLimit}`,
 	pendingApprovals: `${approvalsPath}?state=planned&limit=${approvalsLimit}`,
-	exports: exportsPath,
-	pendingExports: `${exportsPath}?state=pending`,
-	registry: "/registry",
+	tools: "/tools",
+	adminTools: "/admin/tools",
+	adminResources: "/admin/resources",
+	adminPrompts: "/admin/prompts",
+	adminToolsSync: "/admin/tools/sync",
+	adminToolsSnapshot: "/admin/tools/snapshot",
 	access: "/access",
 	accessOptions: "/access/options",
 	grants: "/grants",
@@ -50,15 +52,6 @@ export const API = {
 	governancePolicies: `${governancePath}/policies`,
 	governanceEgressRules: `${governancePath}/egress/rules`,
 	governanceLimits: `${governancePath}/limits`,
-	exportTools: "/admin/exports/tools",
-	exportToolsBatch: "/admin/exports/tools/batch",
-	exportRules: "/admin/exports/rules",
-	exportRulesReorder: "/admin/exports/rules/reorder",
-	exportResources: "/admin/exports/resources",
-	exportPrompts: "/admin/exports/prompts",
-	exportPreview: "/admin/exports/preview",
-	configImport: "/admin/config/import",
-	configExport: "/admin/config/export",
 } as const;
 
 export function resourcePath(base: string, id: string): string {

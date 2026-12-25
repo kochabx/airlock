@@ -2,7 +2,6 @@ package manage
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,8 +11,8 @@ import (
 	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/plugin"
-	"github.com/kochabx/airlock/internal/secrets"
+	"github.com/kochabx/airlock/internal/controlplane/plugin"
+	"github.com/kochabx/airlock/internal/dataplane/secrets"
 )
 
 // UpstreamsOverlay applies dynamic upstreams from UpstreamStore onto the static YAML baseline.
@@ -53,7 +52,6 @@ func (o *UpstreamsOverlay) Apply(ctx context.Context, cfg controlplane.Config, _
 		u.Source = brokercp.SourceYAML
 		out.Upstreams[name] = u
 	}
-	out.Rules = slices.Clone(cfg.Rules)
 	var pendingImage bool
 
 	for _, rec := range records {
@@ -87,20 +85,6 @@ func (o *UpstreamsOverlay) Apply(ctx context.Context, cfg controlplane.Config, _
 			u.SecretRef = broker.SecretPrefixStore + rec.Name
 		}
 		out.Upstreams[rec.Name] = u
-
-		if len(rec.Rules) > 0 {
-			var rules []controlplane.Rule
-			if err := json.Unmarshal(rec.Rules, &rules, json.RejectUnknownMembers(true)); err != nil {
-				if o.Logger != nil {
-					o.Logger.Warn("skipping invalid dynamic upstream rules", "upstream", rec.Name, "error", err)
-				}
-				continue
-			}
-			for _, r := range rules {
-				r.Upstream = rec.Name
-				out.Rules = append(out.Rules, r)
-			}
-		}
 	}
 	if pendingImage {
 		rev += ":pending"

@@ -23,7 +23,7 @@ install -d -m 700 "$CERT_DIR"
 
 执行以下命令安装 Gateway 和两个 MCP Server，并按提示输入 Grafana Viewer 令牌。安装后按 [Gateway 集群外暴露](../README.md#gateway-对集群外暴露) 配置内网入口、DNS 和来源限制。如果使用 NodePort，安装前设置 `GRAFANA_MCP_AUTHORITY` 为客户端访问的 `域名:NodePort`，让 Grafana MCP 接受带端口的 Host 头。
 
-按 [MCP 部署指南的安装步骤](../kubernetes/mcp/README.md#安装) 执行，沿用本节设置的环境变量。
+按 [MCP 部署指南的安装步骤](../mcp/README.md#安装) 执行，沿用本节设置的环境变量。
 
 将客户端材料和 Grafana 入口令牌通过 SSH 复制到主机。
 

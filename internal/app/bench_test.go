@@ -8,14 +8,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kochabx/airlock/internal/approval"
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/approval"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker"
-	"github.com/kochabx/airlock/internal/canonicalizer"
-	"github.com/kochabx/airlock/internal/connector"
-	"github.com/kochabx/airlock/internal/egress"
-	"github.com/kochabx/airlock/internal/exports"
-	"github.com/kochabx/airlock/internal/policy"
+	"github.com/kochabx/airlock/internal/dataplane/canonicalizer"
+	"github.com/kochabx/airlock/internal/dataplane/connector"
+	"github.com/kochabx/airlock/internal/dataplane/egress"
+	bindpkg "github.com/kochabx/airlock/internal/dataplane/binding"
+	"github.com/kochabx/airlock/internal/dataplane/policy"
 
 	"github.com/kochabx/airlock/internal/storage/memstore"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -26,11 +26,14 @@ import (
 // DLP and execution control, with an in-process downstream.
 func BenchmarkPipelineOverhead(b *testing.B) {
 	schema := map[string]any{"type": "object", "properties": map[string]any{"command": map[string]any{"type": "string"}, "host": map[string]any{"type": "string"}}, "additionalProperties": false}
-	catalog, err := exports.Compile(exports.Spec{
+	catalog, err := bindpkg.Compile(bindpkg.Spec{
 		Upstreams: map[string]bool{"ops": true},
-		Tools:     []exports.Tool{{Name: "ops.run", Description: "Run.", Upstream: "ops", Tool: "run", Access: "read", Scope: "upstream", InputSchema: schema, Canonical: &broker.CanonicalSpec{Kind: "shell", Arg: "command"}}},
+		Tools:     []bindpkg.Tool{{Name: "ops.run", Description: "Run.", Upstream: "ops", Tool: "run", Access: "read", Scope: "upstream", InputSchema: schema, Canonical: &broker.CanonicalSpec{Kind: "shell", Arg: "command"}}},
 	})
 	if err != nil {
+		b.Fatal(err)
+	}
+	if err := catalog.AssignRoles(func(bindpkg.Binding) []string { return []string{"bench"} }); err != nil {
 		b.Fatal(err)
 	}
 	compiled, err := policy.Compile(context.Background(), []string{"ops.run"}, policy.Source{})
@@ -47,7 +50,7 @@ func BenchmarkPipelineOverhead(b *testing.B) {
 	p := broker.NewPipeline(terminal,
 		audit.Middleware(sink, "block", slog.New(slog.DiscardHandler)),
 		approval.Load(memstore.NewPlanStore(), nil),
-		exports.Middleware(func(context.Context) exports.View { return catalog }),
+		bindpkg.Middleware(func(context.Context) bindpkg.View { return catalog }),
 		canonicalizer.Middleware(canonicalizer.Canonicalizer{}),
 		policy.Middleware(engine, nil),
 		connector.QuotaMiddleware(&connector.LocalLimiter{}, connector.Quotas{}),
@@ -60,7 +63,7 @@ func BenchmarkPipelineOverhead(b *testing.B) {
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			call := &broker.Call{Kind: "tool", Name: "ops.run", RawArgs: raw, Timestamp: time.Now(), Principal: broker.Principal{Subject: "bench", Agent: "bench"}}
+			call := &broker.Call{Kind: "tool", Name: "ops.run", RawArgs: raw, Timestamp: time.Now(), Principal: broker.Principal{Subject: "bench", Agent: "bench", Roles: []string{"bench"}}}
 			if _, err := p.Execute(context.Background(), call); err != nil {
 				b.Fatal(err)
 			}

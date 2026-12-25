@@ -10,7 +10,7 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker/protocol"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"go.opentelemetry.io/otel"
@@ -23,7 +23,7 @@ func generationVersion(rt *runtime) (string, error) {
 	if rt.shadow != nil {
 		shadow = rt.shadow.Version()
 	}
-	facts := []any{rt.effectiveCfg, rt.catalog.Version(), rt.policy.Version(), shadow, rt.assetDigest, revisionsOf(rt)}
+	facts := []any{rt.effectiveCfg, rt.index.Version(), rt.policy.Version(), shadow, rt.assetDigest, revisionsOf(rt)}
 	raw, err := json.Marshal(facts, json.Deterministic(true))
 	if err != nil {
 		return "", err

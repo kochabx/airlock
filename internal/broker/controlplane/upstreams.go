@@ -15,14 +15,13 @@ const (
 	SecretClear UpstreamSecretAction = "clear"
 )
 
-// UpstreamRecord 是数据库中托管 upstream 的轻量载体，直接复用原生 Upstream / Rule JSON。
+// UpstreamRecord is the persisted dynamic upstream configuration record.
 type UpstreamRecord struct {
 	Name            string         `json:"name"`
 	Enabled         bool           `json:"enabled"`
 	Shadowed        bool           `json:"shadowed,omitempty"`
 	ImageDigest     string         `json:"imageDigest,omitempty"` // 首次拉取后锁定的不可变 sha256:... 摘要
 	Upstream        jsontext.Value `json:"upstream"`
-	Rules           jsontext.Value `json:"rules"`
 	HasSecret       bool           `json:"hasSecret"`
 	SecretKeys      []string       `json:"secretKeys,omitempty"` // 仅暴露键名列表，绝不返回密文或明文
 	SecretVersion   int64          `json:"secretVersion"`
@@ -38,7 +37,6 @@ type UpstreamHistoryEntry struct {
 	Version     int64          `json:"version"`
 	ImageDigest string         `json:"imageDigest,omitempty"`
 	Upstream    jsontext.Value `json:"upstream"`
-	Rules       jsontext.Value `json:"rules"`
 	UpdatedBy   string         `json:"updatedBy"`
 	UpdatedAt   time.Time      `json:"updatedAt"`
 }

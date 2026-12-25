@@ -10,13 +10,17 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/runner"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const testRunnerToken = "test-runner-token"
@@ -330,4 +334,123 @@ func (d *testSubprocessDriver) Close() error {
 		<-w.done
 	}
 	return nil
+}
+
+type testToolSeed struct {
+	Upstream    string
+	Downstream  string
+	Description string
+	InputSchema map[string]any
+	Spec        brokercp.ToolSpec
+}
+
+func seedTestTools(t *testing.T, gw *Gateway, tools ...testToolSeed) {
+	t.Helper()
+	ctx := t.Context()
+	// Probe live downstreams first so we approve their real descriptors when available.
+	_, _, _, _ = gw.SyncCapabilities(ctx)
+	var missing []testToolSeed
+	byUpstream := map[string][]broker.Descriptor{}
+	for _, item := range tools {
+		if cur, err := gw.Capabilities.GetTool(ctx, item.Upstream, item.Downstream); err == nil && (cur.PendingSHA256 != "" || cur.ApprovedSHA256 != "") {
+			continue
+		}
+		missing = append(missing, item)
+		schema := item.InputSchema
+		if schema == nil {
+			schema = map[string]any{"type": "object"}
+		}
+		byUpstream[item.Upstream] = append(byUpstream[item.Upstream], broker.Descriptor{
+			Name:        item.Downstream,
+			Description: item.Description,
+			InputSchema: schema,
+		})
+	}
+	for upstream, descs := range byUpstream {
+		seq, err := gw.Capabilities.BeginScan(ctx, upstream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := gw.Capabilities.CommitScan(ctx, upstream, seq, descs, nil, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = missing
+	for _, item := range tools {
+		spec := item.Spec
+		if spec.ExposedName == "" {
+			spec.ExposedName = item.Upstream + "." + item.Downstream
+		}
+		if spec.Access == "" {
+			spec.Access = string(broker.AccessRead)
+		}
+		if _, err := gw.Capabilities.ApproveTool(ctx, item.Upstream, item.Downstream, "", &spec, "test", 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := gw.Plane.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func toolNames(t *testing.T, session *mcp.ClientSession) []string {
+	t.Helper()
+	list, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range list.Tools {
+		names = append(names, tool.Name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func seedStdioTools(t *testing.T, gw *Gateway) {
+	t.Helper()
+	seedTestTools(t, gw,
+		testToolSeed{
+			Upstream:    "k8s",
+			Downstream:  "pods_list_in_namespace",
+			Description: "List pods in an authorized namespace.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"namespace": map[string]any{"type": "string", "minLength": 1},
+					"limit":     map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
+				},
+				"required": []string{"namespace"},
+			},
+			Spec: brokercp.ToolSpec{ExposedName: "k8s.list_pods", Access: "read", Scope: "namespace", ParamLocks: map[string]any{"namespace": "orders"}},
+		},
+		testToolSeed{
+			Upstream:    "k8s",
+			Downstream:  "pods_get",
+			Description: "Get a named pod in an authorized namespace.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"namespace": map[string]any{"type": "string", "minLength": 1},
+					"name":      map[string]any{"type": "string", "minLength": 1},
+				},
+				"required": []string{"namespace", "name"},
+			},
+			Spec: brokercp.ToolSpec{ExposedName: "k8s.get_pod", Access: "read", Scope: "namespace", ParamLocks: map[string]any{"namespace": "orders"}},
+		},
+		testToolSeed{
+			Upstream:    "k8s",
+			Downstream:  "events_list",
+			Description: "List events in an authorized namespace.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"namespace": map[string]any{"type": "string", "minLength": 1},
+					"limit":     map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
+				},
+				"required": []string{"namespace"},
+			},
+			Spec: brokercp.ToolSpec{ExposedName: "k8s.list_events", Access: "read", Scope: "namespace", ParamLocks: map[string]any{"namespace": "orders"}},
+		},
+	)
 }

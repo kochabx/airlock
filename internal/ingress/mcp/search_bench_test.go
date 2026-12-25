@@ -3,22 +3,22 @@ package mcp
 import (
 	"fmt"
 	"github.com/kochabx/airlock/internal/broker"
-	"github.com/kochabx/airlock/internal/exports"
+	bindpkg "github.com/kochabx/airlock/internal/dataplane/binding"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"strings"
 	"testing"
 )
 
 func BenchmarkToolDiscovery(b *testing.B) {
-	tools := make([]exports.Tool, 1000)
+	tools := make([]bindpkg.Tool, 1000)
 	for i := range tools {
-		tools[i] = exports.Tool{Name: fmt.Sprintf("tools.read_%04d", i), Description: "Read diagnostic data", Access: "read", Upstream: "mock", Tool: "read", InputSchema: map[string]any{"type": "object", "examples": []any{strings.Repeat("example ", 100)}}}
+		tools[i] = bindpkg.Tool{Name: fmt.Sprintf("tools.read_%04d", i), Description: "Read diagnostic data", Access: "read", Upstream: "mock", Tool: "read", InputSchema: map[string]any{"type": "object", "examples": []any{strings.Repeat("example ", 100)}}}
 	}
-	c, err := exports.Compile(exports.Spec{Upstreams: map[string]bool{"mock": true}, Tools: tools})
+	c, err := bindpkg.Compile(bindpkg.Spec{Upstreams: map[string]bool{"mock": true}, Tools: tools})
 	if err != nil {
 		b.Fatal(err)
 	}
-	s := NewServer(nil, func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
+	s := NewServer(nil, func() broker.CapabilityIndex { return c }, broker.Principal{}, false, nil)
 	s.Search = &ToolSearch{}
 	s.Sync(nil)
 	request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: []byte(`{"query":"read diagnostic","limit":8}`)}}

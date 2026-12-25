@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/kochabx/airlock/internal/app"
+	"github.com/kochabx/airlock/internal/app/cliops"
 	"github.com/spf13/cobra"
 )
 
@@ -23,17 +23,17 @@ func accountCommand(path *string) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				store, closeStore, err := app.OpenAccounts(cmd.Context(), cfg)
+				store, closeStore, err := cliops.OpenAccounts(cmd.Context(), cfg)
 				if err != nil {
 					return err
 				}
 				defer func() { _ = closeStore() }()
-				temp, err := app.RecoverAccount(cmd.Context(), cfg, store, name, args[0], actor)
+				temp, err := cliops.RecoverAccount(cmd.Context(), cfg, store, name, args[0], actor)
 				if err != nil {
 					return err
 				}
 				out := cmd.OutOrStdout()
-				if name == app.ResetPassword {
+				if name == cliops.ResetPassword {
 					_, err = fmt.Fprintf(out, "temporary password for %s: %s\nIt must be changed at the next sign-in; existing sessions have ended.\n", args[0], temp)
 					return err
 				}
@@ -51,12 +51,12 @@ func accountCommand(path *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			store, closeStore, err := app.OpenAccounts(cmd.Context(), cfg)
+			store, closeStore, err := cliops.OpenAccounts(cmd.Context(), cfg)
 			if err != nil {
 				return err
 			}
 			defer func() { _ = closeStore() }()
-			token, err := app.ReissueSetupToken(cmd.Context(), cfg, store, actor)
+			token, err := cliops.ReissueSetupToken(cmd.Context(), cfg, store, actor)
 			if err != nil {
 				return err
 			}
@@ -66,8 +66,8 @@ func accountCommand(path *string) *cobra.Command {
 	}
 	root.AddCommand(
 		setupToken,
-		action("reset-password", "Give a local user a temporary password and end their sessions", app.ResetPassword),
-		action("reset-totp", "Clear a user's TOTP so they enroll again, and end their sessions", app.ResetTOTP),
+		action("reset-password", "Give a local user a temporary password and end their sessions", cliops.ResetPassword),
+		action("reset-totp", "Clear a user's TOTP so they enroll again, and end their sessions", cliops.ResetTOTP),
 	)
 	return root
 }

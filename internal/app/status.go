@@ -15,7 +15,7 @@ import (
 
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/controlplane"
-	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/dataplane/connector"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -47,8 +47,8 @@ type Status struct {
 	Loaded         time.Time      `json:"loaded"`
 	PolicyVersion  string         `json:"policyVersion"`
 	SecurityFields map[string]any `json:"securityFields"`
-	// ToolReviews counts rule-matched downstream descriptors by review state.
-	ToolReviews map[string]int          `json:"toolReviews,omitempty"`
+	// ToolStates counts catalog tools by lifecycle state.
+	ToolStates map[string]int          `json:"toolStates,omitempty"`
 	Upstreams   []UpstreamStatus        `json:"upstreams"`
 	Sync        controlplane.SyncStatus `json:"sync"`
 }
@@ -96,7 +96,7 @@ func (gw *Gateway) StatusSnapshot() (Status, []byte) {
 	var byName map[string]UpstreamStatus
 	if snap != nil {
 		out.Sync = snap.status.Sync
-		out.ToolReviews = snap.status.ToolReviews
+		out.ToolStates = snap.status.ToolStates
 		byName = make(map[string]UpstreamStatus, len(snap.status.Upstreams))
 		for _, u := range snap.status.Upstreams {
 			byName[u.Name] = u
@@ -193,14 +193,14 @@ func (gw *Gateway) statusWithMaxAge(ctx context.Context, maxAge time.Duration) S
 	wg.Go(func() {
 		out.Sync = gw.syncStatus(ctx)
 	})
-	if gw.ToolReviews != nil {
+	if gw.Capabilities != nil {
 		wg.Go(func() {
-			if reviews, err := gw.ToolReviews.List(ctx, ""); err == nil {
+			if tools, err := gw.Capabilities.ListTools(ctx, "", ""); err == nil {
 				counts := make(map[string]int)
-				for _, r := range reviews {
-					counts[string(r.State)]++
+				for _, t := range tools {
+					counts[string(t.State)]++
 				}
-				out.ToolReviews = counts
+				out.ToolStates = counts
 			}
 		})
 	}

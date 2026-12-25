@@ -12,7 +12,7 @@ import (
 	"strings"
 
 	"github.com/kochabx/airlock/internal/broker"
-	"github.com/kochabx/airlock/internal/broker/iam"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/netguard"
 )
 
@@ -24,7 +24,7 @@ func ValidateEffective(cfg *Config) error {
 	// Programmatic gateways supply their listener, audit and policy clients
 	// directly. Validate the sections a database overlay can change.
 	for _, step := range []func(*Config) error{
-		checkUpstreams, checkRules, checkRoles, checkAgent, checkApproval, checkA2A, checkLLM, checkEgress,
+		checkUpstreams, checkRoles, checkAgent, checkApproval, checkA2A, checkLLM, checkEgress,
 	} {
 		if err := step(cfg); err != nil {
 			return err
@@ -37,7 +37,7 @@ func ValidateEffective(cfg *Config) error {
 // step covers one section; the first failure is returned.
 func checkConfig(cfg *Config) error {
 	for _, step := range []func(*Config) error{
-		checkAudit, checkPlugins, checkRuntime, checkDefaultTLS, checkUpstreams, checkRules, checkAccounts,
+		checkAudit, checkPlugins, checkRuntime, checkDefaultTLS, checkUpstreams, checkAccounts,
 		checkListeners, checkStdio, checkRoles, checkOIDC, checkAgent, checkApproval, checkSecrets, checkStorage, checkAuthorizationServer,
 		checkA2A, checkLLM, checkEgress, checkPolicy,
 	} {
@@ -271,8 +271,8 @@ func checkSecrets(cfg *Config) error {
 			return fmt.Errorf("secrets.oauth.%s.clientSecret needs clientId", name)
 		}
 	}
-	if cfg.IAMSignPublicKey != "" {
-		if _, err := iam.ParseEd25519PublicKey(cfg.IAMSignPublicKey); err != nil {
+	if cfg.SignPublicKey != "" {
+		if _, err := brokercp.ParseEd25519PublicKey(cfg.SignPublicKey); err != nil {
 			return err
 		}
 	}

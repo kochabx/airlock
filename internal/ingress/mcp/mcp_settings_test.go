@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/kochabx/airlock/internal/broker"
-	"github.com/kochabx/airlock/internal/exports"
+	bindpkg "github.com/kochabx/airlock/internal/dataplane/binding"
 	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -28,7 +28,7 @@ func listedNames(t *testing.T, s *Server, token string, tokens httpserver.Tokens
 // caller may use is listed directly, with no search meta tools.
 func TestFullDiscoveryListsEveryVisibleTool(t *testing.T) {
 	c := catalog(t)
-	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
+	s := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{}, false, nil)
 	tokens := httpserver.Tokens{"dev": {Subject: "dev", Roles: []string{"reader"}}, "sre": {Subject: "oncall", Roles: []string{"sre"}}}
 	if got := listedNames(t, s, "sre", tokens); !slices.Equal(got, []string{"k8s.admin", "k8s.read"}) {
 		t.Fatalf("sre listed %v", got)
@@ -40,7 +40,7 @@ func TestFullDiscoveryListsEveryVisibleTool(t *testing.T) {
 
 func TestCompactDescriptionsIsItsOwnSwitch(t *testing.T) {
 	long := strings.Repeat("d", 600)
-	c, err := exports.Compile(exports.Spec{Upstreams: map[string]bool{"k8s": true}, Tools: []exports.Tool{{
+	c, err := bindpkg.Compile(bindpkg.Spec{Upstreams: map[string]bool{"k8s": true}, Tools: []bindpkg.Tool{{
 		Name: "k8s.read", Description: long, Upstream: "k8s", Tool: "read", Access: "read",
 		InputSchema: map[string]any{"type": "object", "examples": []any{"x"}},
 	}}})
@@ -48,7 +48,7 @@ func TestCompactDescriptionsIsItsOwnSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, compact := range []bool{false, true} {
-		s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
+		s := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{}, false, nil)
 		s.ConfigureOptimization(OptimizationSettings{CompactDescriptions: compact})
 		s.Sync(nil)
 		tool := s.listing.Load().tools[0]
@@ -81,7 +81,7 @@ func TestLargeResultModes(t *testing.T) {
 		return meta["delivery"] == "artifact"
 	}
 
-	inline := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "s"}, false, nil)
+	inline := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "s"}, false, nil)
 	if slices.Contains(toolNames(inline.listing.Load().tools), ReadArtifactTool) {
 		t.Fatal("read_artifact registered in inline mode")
 	}
@@ -89,7 +89,7 @@ func TestLargeResultModes(t *testing.T) {
 		t.Fatal("inline mode replaced a large result")
 	}
 
-	artifact := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "s"}, false, nil)
+	artifact := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "s"}, false, nil)
 	artifact.ConfigureOptimization(OptimizationSettings{Artifacts: true, ArtifactThreshold: 2048, CompactDescriptions: true})
 	artifact.Sync(nil)
 	if !slices.Contains(toolNames(artifact.listing.Load().tools), ReadArtifactTool) {

@@ -203,7 +203,6 @@ type AccountStore interface {
 	AccountBootstrap
 	AccountSecurity
 	TokenManager
-	ChangeStore
 	Lookup(ctx context.Context, username string) (Account, error)
 	ByLarkOpenID(ctx context.Context, openID string) (Account, error)
 	ReplaceSetupToken(ctx context.Context, token string, ttl time.Duration) error

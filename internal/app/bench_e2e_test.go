@@ -18,16 +18,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kochabx/airlock/internal/approval"
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/approval"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker"
-	"github.com/kochabx/airlock/internal/canonicalizer"
-	"github.com/kochabx/airlock/internal/connector"
-	"github.com/kochabx/airlock/internal/egress"
-	"github.com/kochabx/airlock/internal/exports"
+	"github.com/kochabx/airlock/internal/dataplane/canonicalizer"
+	"github.com/kochabx/airlock/internal/dataplane/connector"
+	"github.com/kochabx/airlock/internal/dataplane/egress"
+	bindpkg "github.com/kochabx/airlock/internal/dataplane/binding"
 	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	ingressmcp "github.com/kochabx/airlock/internal/ingress/mcp"
-	"github.com/kochabx/airlock/internal/policy"
+	"github.com/kochabx/airlock/internal/dataplane/policy"
 
 	"github.com/kochabx/airlock/internal/storage/memstore"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -141,9 +141,9 @@ func startBenchGateway(t *testing.T, layer int, upstream string) string {
 		"required":             []any{"command", "host"},
 		"additionalProperties": false,
 	}
-	catalog, err := exports.Compile(exports.Spec{
+	catalog, err := bindpkg.Compile(bindpkg.Spec{
 		Upstreams: map[string]bool{"ops": true},
-		Tools: []exports.Tool{{
+		Tools: []bindpkg.Tool{{
 			Name: "ops.run", Description: "Run a diagnostic command on a host.", Upstream: "ops", Tool: "run_command",
 			Access: "read", Scope: "upstream", InputSchema: schema,
 			Canonical: &broker.CanonicalSpec{Kind: "shell", Arg: "command"},
@@ -167,14 +167,14 @@ func startBenchGateway(t *testing.T, layer int, upstream string) string {
 	terminal := func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
 		return source.Invoke(ctx, call, broker.SecretLease{})
 	}
-	view := func(context.Context) exports.View { return catalog }
+	view := func(context.Context) bindpkg.View { return catalog }
 	quota := connector.QuotaMiddleware(&connector.LocalLimiter{}, connector.Quotas{PerPrincipal: 1 << 30, Global: 1 << 30})
 	var middleware []broker.Middleware
 	switch layer {
 	case 1:
 		middleware = []broker.Middleware{benchBind(catalog), quota}
 	case 2:
-		middleware = []broker.Middleware{exports.Middleware(view), canonicalizer.Middleware(canonicalizer.Canonicalizer{}), quota}
+		middleware = []broker.Middleware{bindpkg.Middleware(view), canonicalizer.Middleware(canonicalizer.Canonicalizer{}), quota}
 	default:
 		compiled, err := policy.Compile(ctx, []string{"ops.run"}, policy.Source{})
 		if err != nil {
@@ -191,7 +191,7 @@ func startBenchGateway(t *testing.T, layer int, upstream string) string {
 		if layer == 3 {
 			middleware = []broker.Middleware{
 				audit.Middleware(sink, "block", logger),
-				exports.Middleware(view),
+				bindpkg.Middleware(view),
 				canonicalizer.Middleware(canonicalizer.Canonicalizer{}),
 				policy.Middleware(engine, nil),
 				quota,
@@ -202,7 +202,7 @@ func startBenchGateway(t *testing.T, layer int, upstream string) string {
 		middleware = []broker.Middleware{
 			audit.Middleware(sink, "block", logger),
 			approval.Load(memstore.NewPlanStore(), nil),
-			exports.Middleware(view),
+			bindpkg.Middleware(view),
 			canonicalizer.Middleware(canonicalizer.Canonicalizer{}),
 			policy.Middleware(engine, nil),
 			quota,
@@ -212,7 +212,7 @@ func startBenchGateway(t *testing.T, layer int, upstream string) string {
 		}
 	}
 	pipeline := broker.NewPipeline(terminal, middleware...)
-	server := ingressmcp.NewServer(pipeline, func() broker.CapabilityCatalog { return catalog }, broker.Principal{}, false, nil)
+	server := ingressmcp.NewServer(pipeline, func() broker.CapabilityIndex { return catalog }, broker.Principal{}, false, nil)
 	principal := broker.Principal{Subject: "bench", Agent: "bench"}
 	h := httpserver.Server{Data: httpserver.DataPlaneConfig{Agent: httpserver.Tokens{benchToken: principal}, Server: server.MCP}}
 	srv := httptest.NewServer(h.DataHandler())
@@ -222,10 +222,10 @@ func startBenchGateway(t *testing.T, layer int, upstream string) string {
 
 // benchBind resolves the binding and decodes arguments without schema
 // validation: what L1 needs for quotas and the downstream call.
-func benchBind(catalog *exports.Catalog) broker.Middleware {
+func benchBind(cat *bindpkg.Index) broker.Middleware {
 	return func(next broker.Handler) broker.Handler {
 		return func(ctx context.Context, call *broker.Call) (*broker.Result, error) {
-			binding, ok := catalog.Lookup(call.Kind, call.Name)
+			binding, ok := cat.Lookup(call.Kind, call.Name)
 			if !ok {
 				return nil, broker.Deny(broker.OutcomeRejected, "unknown_tool", "tool is not exposed")
 			}

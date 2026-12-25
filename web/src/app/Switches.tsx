@@ -1,11 +1,5 @@
 import type { ReactNode } from "react";
-import {
-	Approvals,
-	Exports,
-	GrantReview,
-	preloadTab,
-	Registry,
-} from "@/app/lazy.ts";
+import { Approvals, GrantReview, preloadTab } from "@/app/lazy.ts";
 import { type Tab, useTabNavigation } from "@/shared/lib/tabs.ts";
 import type { Grant } from "@/shared/lib/types.ts";
 import { SegmentedSwitch } from "@/shared/ui/SegmentedSwitch.tsx";
@@ -91,52 +85,6 @@ export function ApprovalsSwitch({
 					<Approvals search={search} embedded />
 				) : (
 					<GrantReview onPending={onGrants} embedded />
-				)}
-			</div>
-		</section>
-	);
-}
-
-export function ToolsSwitch({
-	tab,
-	canReview,
-	pending,
-	onPending,
-}: {
-	tab: "registry" | "exports";
-	canReview: boolean;
-	pending: number;
-	onPending: (n: number) => void;
-}) {
-	if (!canReview) return <Registry />;
-	const toggle = (
-		<TabSwitch
-			label="工具"
-			tab={tab}
-			options={[
-				{ value: "registry", label: "工具目录" },
-				{
-					value: "exports",
-					label: "版本审核",
-					badge: pending,
-					badgeTitle: `${pending} 个工具版本待审核`,
-				},
-			]}
-		/>
-	);
-	return (
-		<section className="tab">
-			<div className="page-head">
-				<div>
-					<h1>{tab === "registry" ? "工具目录" : "工具版本审核"}</h1>
-				</div>
-				<div className="head-actions">{toggle}</div>
-			</div>
-			<div key={tab} className="tab-pane">
-				{tab === "registry" ? (
-					<Registry embedded />
-				) : (
-					<Exports onPending={onPending} embedded />
 				)}
 			</div>
 		</section>

@@ -4,10 +4,10 @@ import (
 	"context"
 
 	"github.com/kochabx/airlock/internal/broker"
-	"github.com/kochabx/airlock/internal/canonicalizer"
-	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/dataplane/canonicalizer"
+	"github.com/kochabx/airlock/internal/dataplane/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/egress"
+	"github.com/kochabx/airlock/internal/dataplane/egress"
 )
 
 // callControls are the reloadable call controls of one runtime: the asset

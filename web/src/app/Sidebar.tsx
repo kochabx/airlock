@@ -77,7 +77,7 @@ const navGroups: {
 				),
 			},
 			{
-				tab: "registry",
+				tab: "tools",
 				label: "工具目录",
 				icon: (
 					<>
@@ -287,7 +287,7 @@ export function Sidebar({
 											{plansAtLimit ? "+" : ""}
 										</span>
 									)}
-									{item.tab === "registry" && exportsCount > 0 && (
+									{item.tab === "tools" && exportsCount > 0 && (
 										<span
 											className="nav-badge pending tabular"
 											role="status"

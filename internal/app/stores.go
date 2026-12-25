@@ -11,7 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/kochabx/airlock/internal/broker/plans"
-	"github.com/kochabx/airlock/internal/policy"
+	"github.com/kochabx/airlock/internal/dataplane/policy"
 
 	"github.com/kochabx/airlock/internal/storage/sqlstore"
 
@@ -23,13 +23,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kochabx/airlock/internal/approval"
+	"github.com/kochabx/airlock/internal/dataplane/approval"
 	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
-	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/dataplane/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/egress"
+	"github.com/kochabx/airlock/internal/dataplane/egress"
 
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
@@ -54,10 +54,10 @@ type Stores struct {
 	Plans plans.Store
 	// Accounts are users and API tokens (nil in memory mode).
 	Accounts     iam.AccountStore
-	Reviews      brokercp.ReviewStore
+	Changes      brokercp.ChangeStore
+	Catalog      brokercp.CapabilityStore
 	Audit        broker.AuditStore
 	Upstreams    brokercp.UpstreamStore
-	Exports      brokercp.ExportsStore
 	Governance   brokercp.GovernanceStore
 	Roles        iam.RoleStore
 	NotifySealer broker.Sealer
@@ -95,11 +95,7 @@ func (b *Stores) open(ctx context.Context, cfg controlplane.Storage, opts StoreO
 		}
 		b.closers = append(b.closers, b.DB)
 	}
-	rev, err := sqlstore.OpenReviews(ctx, b.DB)
-	if err != nil {
-		return fmt.Errorf("tool review store: %w", err)
-	}
-	b.Reviews = rev
+	b.Changes = sqlstore.OpenChanges(ctx, b.DB)
 	aud, err := sqlstore.OpenAudit(ctx, b.DB)
 	if err != nil {
 		return fmt.Errorf("audit store: %w", err)
@@ -112,6 +108,7 @@ func (b *Stores) open(ctx context.Context, cfg controlplane.Storage, opts StoreO
 	b.Roles = rol
 	if !cfg.Durable() {
 		b.Plans = memstore.NewPlanStore()
+		b.Catalog = memstore.NewCapabilityStore()
 	} else {
 		if err := b.openDurable(ctx, opts); err != nil {
 			return err
@@ -152,7 +149,7 @@ func (b *Stores) openDurable(ctx context.Context, opts StoreOptions) error {
 		plansSealer    *sqlstore.Sealer
 		totpSealer     broker.Sealer
 		upstreamSealer *sqlstore.Sealer
-		exportsSealer  *sqlstore.Sealer
+		catalogSealer  *sqlstore.Sealer
 	)
 	if opts.Sealer != nil {
 		if plansSealer, err = opts.Sealer.Derive("airlock:plans:v1"); err != nil {
@@ -164,7 +161,7 @@ func (b *Stores) openDurable(ctx context.Context, opts StoreOptions) error {
 		if upstreamSealer, err = opts.Sealer.Derive("airlock:upstream-secrets:v1"); err != nil {
 			return err
 		}
-		if exportsSealer, err = opts.Sealer.Derive("airlock:exports:v1"); err != nil {
+		if catalogSealer, err = opts.Sealer.Derive("airlock:catalog:v1"); err != nil {
 			return err
 		}
 		ns, err := opts.Sealer.Derive("airlock:governance-notify:v1")
@@ -204,12 +201,12 @@ func (b *Stores) openDurable(ctx context.Context, opts StoreOptions) error {
 	if gov != nil {
 		b.Governance = gov
 	}
-	exp, err := sqlstore.OpenExports(ctx, b.DB, exportsSealer)
+	cat, err := sqlstore.OpenCapabilities(ctx, b.DB, catalogSealer)
 	if err != nil {
 		return err
 	}
-	if exp != nil {
-		b.Exports = exp
+	if cat != nil {
+		b.Catalog = cat
 	}
 	return nil
 }

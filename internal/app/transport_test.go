@@ -14,7 +14,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -91,29 +90,5 @@ func TestRedisMutualTLS(t *testing.T) {
 				gw.Close()
 			}
 		})
-	}
-}
-
-// TestCheckWarnsAboutPlaintextServers: http to another host is a warning,
-// loopback http is not.
-func TestCheckWarnsAboutPlaintextServers(t *testing.T) {
-	dir, path := writeConfig(t, opsTools)
-	servers := filepath.Join(dir, "upstreams.yaml")
-	b, _ := os.ReadFile(servers)
-	b = append(b, "  remote:\n    transport: http\n    endpoint: http://mcp.internal.example:8080/mcp\n  sidecar:\n    transport: http\n    endpoint: http://127.0.0.1:8080/mcp\n"...)
-	if err := os.WriteFile(servers, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	report := Check(t.Context(), path)
-	if got := checkStatus(report, "transport remote"); got != checkWarn {
-		t.Fatalf("remote plaintext = %q: %+v", got, report.Checks)
-	}
-	if got := checkStatus(report, "transport sidecar"); got != "" {
-		t.Fatalf("loopback plaintext flagged: %q", got)
-	}
-	for _, c := range report.Checks {
-		if c.Name == "transport remote" && !strings.Contains(c.Hint, "tls in airlock.yaml") {
-			t.Fatalf("hint does not say how to turn on TLS: %q", c.Hint)
-		}
 	}
 }

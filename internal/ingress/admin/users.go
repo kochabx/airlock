@@ -69,7 +69,7 @@ func (h *Handler) deleteUser(c *gin.Context) {
 		httpserver.Problem(c, http.StatusConflict, "self_delete", "cannot delete your own account")
 		return
 	}
-	if !h.requireIAMSign(c, "user.delete", uri.Name, nil, "delete account "+uri.Name) {
+	if !h.requireChangeSign(c, "iam", "user.delete", uri.Name, nil, "delete account "+uri.Name) {
 		return
 	}
 	if !h.accountAudit(c, "account_delete", uri.Name) {
@@ -128,7 +128,7 @@ func (h *Handler) createUser(c *gin.Context) {
 	}
 	summary := fmt.Sprintf("create %s %s (system=%s, roles=%s)",
 		kind, body.Username, strings.Join(body.SystemRoles, ","), strings.Join(body.Roles, ","))
-	if !h.requireIAMSign(c, "user.create", body.Username, body, summary) {
+	if !h.requireChangeSign(c, "iam", "user.create", body.Username, body, summary) {
 		return
 	}
 	if !h.accountAudit(c, "user_create", body.Username) {
@@ -188,7 +188,7 @@ func (h *Handler) updateUser(c *gin.Context) {
 	}
 	summary := fmt.Sprintf("update %s (system=%s, roles=%s, disabled=%t)",
 		uri.Name, strings.Join(body.SystemRoles, ","), strings.Join(body.Roles, ","), body.Disabled)
-	if !h.requireIAMSign(c, "user.update", uri.Name, body, summary) {
+	if !h.requireChangeSign(c, "iam", "user.update", uri.Name, body, summary) {
 		return
 	}
 	if !h.accountAudit(c, "user_update", uri.Name) {

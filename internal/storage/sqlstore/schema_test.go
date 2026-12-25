@@ -20,7 +20,7 @@ func TestSchemaMigrateFreshAndIdempotent(t *testing.T) {
 	if err := Migrate(ctx, db); err != nil {
 		t.Fatalf("second migrate: %v", err)
 	}
-	for _, name := range []string{"tool_reviews", "upstreams", "governance", "roles", "exports"} {
+	for _, name := range []string{"capabilities", "upstreams", "governance", "roles"} {
 		rev, err := ReadRevision(ctx, db, name)
 		if err != nil || rev != "1" {
 			t.Fatalf("revision %s = %q, err = %v", name, rev, err)

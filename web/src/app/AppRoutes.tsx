@@ -6,9 +6,10 @@ import {
 	Governance,
 	Roles,
 	Status,
+	Tools,
 	Users,
 } from "@/app/lazy.ts";
-import { ApprovalsSwitch, ToolsSwitch } from "@/app/Switches.tsx";
+import { ApprovalsSwitch } from "@/app/Switches.tsx";
 import type { Tab } from "@/shared/lib/tabs.ts";
 import type { Grant } from "@/shared/lib/types.ts";
 
@@ -55,20 +56,7 @@ export function AppRoutes({
 					}
 				/>
 			))}
-			{(["registry", "exports"] as const).filter(allowed).map((page) => (
-				<Route
-					key={page}
-					path={page}
-					element={
-						<ToolsSwitch
-							tab={page}
-							canReview={allowed("exports")}
-							pending={counts.exports}
-							onPending={counts.setExports}
-						/>
-					}
-				/>
-			))}
+			<Route path="tools" element={<Tools />} />
 			{allowed("status") && (
 				<Route
 					path="status"

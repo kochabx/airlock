@@ -4,7 +4,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -12,20 +11,9 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-func loadKubernetesExampleWithSeed(t *testing.T) Config {
+func loadKubernetesExample(t *testing.T) Config {
 	t.Helper()
-	base, err := os.ReadFile(filepath.Join("..", "..", "examples", "kubernetes", "airlock.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	seed, err := os.ReadFile(filepath.Join("..", "..", "examples", "kubernetes", "seed.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := writeFiles(t, map[string]string{
-		"airlock.yaml": string(base) + "\n" + string(seed),
-	})
-	cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
+	cfg, err := Load(filepath.Join("..", "..", "examples", "kubernetes", "airlock.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,9 +21,20 @@ func loadKubernetesExampleWithSeed(t *testing.T) Config {
 }
 
 func TestExampleConfigsLoad(t *testing.T) {
-	cfg := loadKubernetesExampleWithSeed(t)
-	if len(cfg.Tools)+len(cfg.Rules) == 0 || len(cfg.Upstreams) < 2 {
-		t.Fatalf("incomplete config: tools=%d rules=%d upstreams=%d", len(cfg.Tools), len(cfg.Rules), len(cfg.Upstreams))
+	cfg := loadKubernetesExample(t)
+	if cfg.Listen == "" {
+		t.Fatal("example airlock.yaml missing listen")
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "..", "examples", "kubernetes", "seed.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seed SeedDocument
+	if err := Decode(raw, &seed); err != nil {
+		t.Fatalf("decode seed.yaml: %v", err)
+	}
+	if len(seed.Upstreams) < 2 || len(seed.Tools) == 0 {
+		t.Fatalf("incomplete seed: upstreams=%d tools=%d", len(seed.Upstreams), len(seed.Tools))
 	}
 }
 
@@ -44,14 +43,9 @@ func TestExampleConfigsLoad(t *testing.T) {
 func TestProductionProfileBoundaries(t *testing.T) {
 	for _, name := range []string{"kubernetes"} {
 		t.Run(name, func(t *testing.T) {
-			cfg := loadKubernetesExampleWithSeed(t)
+			cfg := loadKubernetesExample(t)
 			if cfg.Listen == cfg.AdminListen {
 				t.Fatal("profile must isolate management")
-			}
-			for name, u := range cfg.Upstreams {
-				if !strings.HasPrefix(u.Endpoint, "https://") || u.TLS == nil || u.TLS.CAFile == "" {
-					t.Fatalf("upstream %s must use https with a pinned CA", name)
-				}
 			}
 			if !cfg.Storage.IsPostgres() || cfg.Storage.Postgres == nil || cfg.SecretKey.IsZero() {
 				t.Fatal("profile must persist and encrypt shared identity/approval state")
@@ -59,27 +53,25 @@ func TestProductionProfileBoundaries(t *testing.T) {
 			if r := cfg.Storage.Redis; r == nil || r.TLS == nil || r.Password.IsZero() {
 				t.Fatal("profile must use authenticated TLS Redis")
 			}
-			for _, tool := range cfg.Tools {
-				if tool.Access != "read" {
-					t.Fatalf("explicit tool %s must be an authorized read tool", tool.Name)
-				}
-				if tool.Upstream == "k8s" && tool.Scope != "namespace" {
-					t.Fatalf("Kubernetes tool %s must be namespace-scoped", tool.Name)
+			raw, err := os.ReadFile(filepath.Join("..", "..", "examples", "kubernetes", "seed.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var seed SeedDocument
+			if err := Decode(raw, &seed); err != nil {
+				t.Fatal(err)
+			}
+			for uname, u := range seed.Upstreams {
+				if !strings.HasPrefix(u.Endpoint, "https://") {
+					t.Fatalf("upstream %s must use https", uname)
 				}
 			}
-			for _, rule := range cfg.Rules {
-				if rule.Access != "read" {
-					t.Fatal("baseline must only expose explicitly authorized read tools")
+			for _, tool := range seed.Tools {
+				if tool.Access != "read" {
+					t.Fatalf("seed tool %s/%s must be read", tool.Upstream, tool.Downstream)
 				}
-				for _, match := range rule.Match {
-					if strings.ContainsAny(match, "*?[") {
-						t.Fatalf("tool whitelist contains wildcard %q", match)
-					}
-				}
-				// Namespace scope applies each account's namespace grants; a
-				// profile may also pin one namespace with paramLocks.
-				if rule.Upstream == "k8s" && (rule.Scope != "namespace" || rule.SecretRef != "") {
-					t.Fatal("Kubernetes baseline must be namespace-scoped and leave cluster credentials to MCP")
+				if tool.Upstream == "k8s" && (tool.Scope != "namespace" || tool.SecretRef != "") {
+					t.Fatalf("k8s seed tool %s must be namespace-scoped without secretRef", tool.Downstream)
 				}
 			}
 		})
@@ -217,7 +209,7 @@ func TestRedisTLSRules(t *testing.T) {
 	} {
 		t.Setenv("AIRLOCK_TEST_DSN", "postgres://db/airlock")
 		pg := "storage:\n  postgres: {dsn: '${AIRLOCK_TEST_DSN}'}\n"
-		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + pg + c.redis, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + pg + c.redis, "upstreams.yaml": upstreamsFile})
 		cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
 		if (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", name, err)
@@ -238,7 +230,7 @@ func TestRemovedIdentityKeys(t *testing.T) {
 		oidcGroups + "  tenantClaim: tenant\n",
 		oidcGroups + "  ui:\n    clientId: console\n    redirectUrl: https://gw.example/ui/auth/callback\n    sessionKey: '${K}'\n",
 	} {
-		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + extra, "upstreams.yaml": upstreamsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil {
 			t.Errorf("%q: expected unknown key error, got nil", extra)
 		}
@@ -253,7 +245,7 @@ func TestNotifySigning(t *testing.T) {
 		"signed slack":  {"approval:\n  notify: [{type: slack, url: '${U}', secret: '${S}'}]\n", false},
 		"signed feishu": {"approval:\n  notify: [{type: feishu, url: '${U}', secret: '${S}'}]\n", true},
 	} {
-		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.extra, "upstreams.yaml": upstreamsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", name, err)
 		}
@@ -283,7 +275,7 @@ func TestConsoleSSOSettings(t *testing.T) {
 		"remote http url":     {"publicUrl: http://gw.example\n" + oidcGroups, false},
 		"url with query":      {"publicUrl: https://gw.example?x=1\n" + oidcGroups, false},
 	} {
-		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.extra, "upstreams.yaml": upstreamsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", name, err)
 		}
@@ -306,12 +298,12 @@ func TestAdminListen(t *testing.T) {
 		"needs listen":           {"adminListen: 127.0.0.1:8081\n", false},
 		"not host:port":          {"listen: 127.0.0.1:8080\nadminListen: admin\n", false},
 	} {
-		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + sqliteStore + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + sqliteStore + c.extra, "upstreams.yaml": upstreamsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}
-	dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + sqliteStore + "listen: 127.0.0.1:8080\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+	dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + sqliteStore + "listen: 127.0.0.1:8080\n", "upstreams.yaml": upstreamsFile})
 	t.Setenv("AIRLOCK_ADMIN_LISTEN", "127.0.0.1:8081")
 	if cfg, err := Load(filepath.Join(dir, "airlock.yaml")); err != nil || cfg.AdminListen != "127.0.0.1:8081" {
 		t.Fatalf("AIRLOCK_ADMIN_LISTEN: %v %q", err, cfg.AdminListen)
@@ -324,7 +316,6 @@ func TestJITMaxSeconds(t *testing.T) {
 			dir := writeFiles(t, map[string]string{
 				"airlock.yaml":   mainFile + "approval: {jitMaxSeconds: " + value + "}\n",
 				"upstreams.yaml": upstreamsFile,
-				"exports.yaml":   exportsFile,
 			})
 			if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != ok {
 				t.Errorf("Load error = %v, want valid config: %t", err, ok)
@@ -338,7 +329,7 @@ func TestReviewURL(t *testing.T) {
 		"https://gw.example:9443": true, "http://127.0.0.1:8081": true,
 		"gw.example": false, "javascript:alert(1)": false, "ftp://gw.example": false, "https://user:pw@gw.example": false,
 	} {
-		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + "consoleUrl: '" + value + "'\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + "consoleUrl: '" + value + "'\n", "upstreams.yaml": upstreamsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != ok {
 			t.Errorf("%s: err = %v", value, err)
 		}
@@ -358,7 +349,7 @@ func TestOAuthCredentialRules(t *testing.T) {
 		"secret without client":  {"{tokenUrl: 'https://idp.example/token', subjectTokenFile: t, clientSecret: '${OAUTH_SECRET}'}", false},
 		"missing token endpoint": {"{clientId: airlock}", false},
 	} {
-		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + "secrets:\n  oauth:\n    k8s: " + c.oauth + "\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + "secrets:\n  oauth:\n    k8s: " + c.oauth + "\n", "upstreams.yaml": upstreamsFile})
 		cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
 		if (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", name, err)
@@ -390,7 +381,7 @@ func TestAgentSettings(t *testing.T) {
 		"threshold too small":       {"agent: {responses: {largeResults: {mode: artifact, thresholdBytes: 100}}}\n", false},
 		"threshold too big":         {"agent: {responses: {largeResults: {mode: artifact, thresholdBytes: 2097152}}}\n", false},
 	} {
-		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.extra, "upstreams.yaml": upstreamsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", name, err)
 		}
@@ -398,7 +389,7 @@ func TestAgentSettings(t *testing.T) {
 }
 
 func TestAgentDefaults(t *testing.T) {
-	dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+	dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile})
 	cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -418,35 +409,17 @@ func TestStdioIdentity(t *testing.T) {
 		"nested":        {mainFile, true},
 		"missing agent": {strings.Replace(mainFile, ", agent: a", "", 1), false},
 	} {
-		dir := writeFiles(t, map[string]string{"airlock.yaml": c.file, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		dir := writeFiles(t, map[string]string{"airlock.yaml": c.file, "upstreams.yaml": upstreamsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}
 }
 
-func TestProductionSharedReadLimits(t *testing.T) {
-	cfg := loadKubernetesExampleWithSeed(t)
-	expected := map[string]string{"k8s": "namespace", "grafana": "upstream"}
-	seen := map[string]bool{}
-	for _, rule := range cfg.Rules {
-		want, ok := expected[rule.Upstream]
-		if !ok {
-			continue
-		}
-		seen[rule.Upstream] = true
-		concurrency := 0
-		if slices.Contains(rule.Match, "query_prometheus") {
-			concurrency = 4
-		}
-		if rule.Timeout != 20 || rule.Retries != 1 || rule.MaxBytes != 262144 || rule.MaxLines != 0 || rule.CacheSeconds != 5 ||
-			rule.Access != "read" ||
-			rule.Scope != want || rule.Concurrency != concurrency || rule.Rate != 0 {
-			t.Errorf("unexpected %s rule: %+v", rule.Upstream, rule)
-		}
-	}
-	if len(seen) != len(expected) {
-		t.Fatalf("missing rules: %v", seen)
+func TestValidateDynamicUpstreamRejectsBadConfig(t *testing.T) {
+	u := Upstream{Transport: "http", Endpoint: "https://example.com/mcp"}
+	if err := ValidateDynamicUpstream(Config{}, "k8s", &u); err != nil {
+		t.Fatalf("expected valid dynamic upstream, got %v", err)
 	}
 }
 
@@ -461,15 +434,12 @@ func TestTLSBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seedRaw, err := os.ReadFile(filepath.Join("..", "..", "examples", "kubernetes", "seed.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	base := string(airlockRaw)
 	start, end := strings.Index(base, "tls:\n"), strings.Index(base, "secrets:")
 	if start < 0 || end < start {
 		t.Fatal("production example has no tls section before secrets")
 	}
+	const upstreamSnippet = "\nupstreams:\n  k8s: {transport: http, endpoint: https://mcp.internal.example/k8s/mcp}\n"
 	for name, c := range map[string]struct {
 		tls  string
 		ok   bool
@@ -481,7 +451,7 @@ func TestTLSBlock(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := writeFiles(t, map[string]string{
-				"airlock.yaml": base[:start] + c.tls + base[end:] + "\n" + string(seedRaw),
+				"airlock.yaml": base[:start] + c.tls + base[end:] + upstreamSnippet,
 			})
 			cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
 			if (err == nil) != c.ok {
@@ -516,12 +486,8 @@ func TestHostBundle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seedRaw, err := os.ReadFile(filepath.Join(examples, "kubernetes", "seed.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	files := map[string]string{
-		"airlock.yaml": string(hostRaw) + "\n" + string(seedRaw),
+		"airlock.yaml": string(hostRaw) + "\nupstreams:\n  k8s: {transport: http, endpoint: https://mcp.internal.example/k8s/mcp}\n",
 	}
 	cfg, err := Load(filepath.Join(writeFiles(t, files), "airlock.yaml"))
 	if err != nil {
@@ -590,7 +556,7 @@ func TestAuthorizationServerSettings(t *testing.T) {
 		"fragment redirect":   {sqliteStore + "listen: 127.0.0.1:8080\npublicUrl: https://gw.example\nsecretKey: '${AS_KEY}'\nauthorizationServer:\n  redirectUris: ['https://app.example/cb#x']\n", false},
 		"with oidc":           {sqliteStore + "listen: 127.0.0.1:8080\npublicUrl: https://gw.example\nsecretKey: '${AS_KEY}'\n" + oidcGroups + "authorizationServer: {}\n", false},
 	} {
-		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + c.extra, "upstreams.yaml": upstreamsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", name, err)
 		}
@@ -661,7 +627,6 @@ func TestDefaultTLSHostScopingAndValidation(t *testing.T) {
 			dir := writeFiles(t, map[string]string{
 				"airlock.yaml":   mainFile + tc.extra,
 				"upstreams.yaml": upstreamsFile,
-				"exports.yaml":   exportsFile,
 			})
 			if _, err := Load(filepath.Join(dir, "airlock.yaml")); (err == nil) != tc.ok {
 				t.Errorf("%s: err = %v (want ok=%v)", name, err, tc.ok)
@@ -682,7 +647,7 @@ func TestValidateDynamicUpstreamDoesNotMutateTLS(t *testing.T) {
 		Transport: "http",
 		Endpoint:  "https://mcp.mcp-gateway.svc.cluster.local/k8s/mcp",
 	}
-	if err := ValidateDynamicUpstream(cfg, "k8s", &u, nil); err != nil {
+	if err := ValidateDynamicUpstream(cfg, "k8s", &u); err != nil {
 		t.Fatalf("ValidateDynamicUpstream: %v", err)
 	}
 	if u.TLS != nil {

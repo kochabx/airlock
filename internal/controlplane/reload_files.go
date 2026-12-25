@@ -86,6 +86,15 @@ func ReadFile(ctx context.Context, path string) ([]byte, error) {
 	return readRooted(path)
 }
 
+func readRooted(file string) ([]byte, error) {
+	root, err := os.OpenRoot(filepath.Dir(file))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.ReadFile(filepath.Base(file))
+}
+
 // WatchFiles uses directory notifications so atomic saves and ConfigMap
 // symlink replacements are visible even when the file inode changes.
 func (p *Plane[T]) WatchFiles(ctx context.Context, files func() []string, trees []string, request func()) {

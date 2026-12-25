@@ -6,14 +6,14 @@ import type {
 	GatewayStatus,
 	Grant,
 	Plan,
-	ToolReview,
+	ToolRecord,
 } from "@/shared/lib/types.ts";
 import { queryKeys } from "@/shared/query/client.ts";
 
 export type PendingKind =
 	| "plans"
 	| "grants"
-	| "exports"
+	| "capabilities"
 	| "upstreams"
 	| "governance"
 	| "sync";
@@ -37,7 +37,7 @@ export function usePendingCounts(
 		if (!includeStatus) setStatusStreamFailed(false);
 	}, [includeStatus]);
 	const plansKey = [...queryKeys.approvals, "badge"];
-	const exportsKey = [...queryKeys.exports, "badge"];
+	const registryPendingKey = [...queryKeys.adminTools, "badge"];
 	const grantsKey = [...queryKeys.grants, "badge"];
 	const { data: plans = 0 } = useQuery({
 		queryKey: plansKey,
@@ -47,11 +47,18 @@ export function usePendingCounts(
 				?.length ?? 0,
 	});
 	const { data: exports = 0 } = useQuery({
-		queryKey: exportsKey,
+		queryKey: registryPendingKey,
 		enabled: exportsAllowed,
-		queryFn: async ({ signal }) =>
-			(await get<{ reviews?: ToolReview[] }>(API.pendingExports, { signal }))
-				.reviews?.length ?? 0,
+		queryFn: async ({ signal }) => {
+			const res = await get<{ tools?: ToolRecord[] }>(API.adminTools, {
+				signal,
+			});
+			return (
+				res.tools?.filter(
+					(t) => t.state === "discovered" || t.state === "drifted",
+				).length ?? 0
+			);
+		},
 	});
 	const { data: grantDeadlines = [] } = useQuery({
 		queryKey: grantsKey,
@@ -77,15 +84,15 @@ export function usePendingCounts(
 			const keys: Record<PendingKind, readonly (readonly unknown[])[]> = {
 				plans: [queryKeys.approvals],
 				grants: [queryKeys.grants],
-				exports: [queryKeys.exports],
+				capabilities: [queryKeys.adminTools, queryKeys.tools],
 				upstreams: [queryKeys.upstreams],
 				governance: [queryKeys.governance],
 				sync: [
 					queryKeys.status,
 					queryKeys.upstreams,
 					queryKeys.governance,
-					queryKeys.exportRules,
-					queryKeys.registry,
+					queryKeys.adminTools,
+					queryKeys.tools,
 				],
 			};
 			for (const queryKey of keys[kind] ?? []) {
@@ -94,7 +101,7 @@ export function usePendingCounts(
 		};
 		const refreshAll = () => {
 			if (plansAllowed) refresh("plans");
-			if (exportsAllowed) refresh("exports");
+			if (exportsAllowed) refresh("capabilities");
 			if (grantsAllowed) refresh("grants");
 			if (syncAllowed) refresh("sync");
 		};
@@ -171,7 +178,7 @@ export function usePendingCounts(
 	);
 	const setExports = useCallback(
 		(count: number) => {
-			queryClient.setQueryData([...queryKeys.exports, "badge"], count);
+			queryClient.setQueryData([...queryKeys.adminTools, "badge"], count);
 		},
 		[queryClient],
 	);

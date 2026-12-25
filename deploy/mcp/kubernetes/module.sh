@@ -20,7 +20,7 @@ mcp_kubernetes_seed_dir() {
 }
 
 mcp_kubernetes_k8s_install() {
-  local mcp_dir="$DEPLOY_ROOT/kubernetes/mcp/kubernetes"
+  local mcp_dir="$DEPLOY_ROOT/mcp/kubernetes/k8s"
   local replicas=2
   [[ ${SINGLE_NODE:-false} == true ]] && replicas=1
 

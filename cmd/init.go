@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/kochabx/airlock/internal/app"
+	"github.com/kochabx/airlock/internal/app/initwizard"
 
 	"github.com/spf13/cobra"
 )
@@ -15,7 +15,7 @@ import (
 // deployment profile.
 func initCommand() *cobra.Command {
 	var (
-		opts  app.InitOptions
+		opts  initwizard.InitOptions
 		specs []string
 	)
 	command := &cobra.Command{
@@ -43,7 +43,7 @@ with "airlock check -c <dir>/airlock.yaml".`,
 				}
 				opts.Upstreams[name] = endpoint
 			}
-			res, err := app.Init(command.Context(), opts)
+			res, err := initwizard.Init(command.Context(), opts)
 			if err != nil {
 				return err
 			}
@@ -63,7 +63,7 @@ with "airlock check -c <dir>/airlock.yaml".`,
 	}
 	flags := command.Flags()
 	flags.StringVar(&opts.Dir, "dir", ".", "Directory to write into")
-	flags.StringVar(&opts.Profile, "profile", app.ProfileStandalone, "Deployment profile: standalone (one replica, SQLite) or ha (PostgreSQL, Redis, mTLS)")
+	flags.StringVar(&opts.Profile, "profile", initwizard.ProfileStandalone, "Deployment profile: standalone (one replica, SQLite) or ha (PostgreSQL, Redis, mTLS)")
 	flags.StringArrayVar(&specs, "upstream", nil, "Streamable HTTP MCP server as name=url (repeatable)")
 	flags.BoolVar(&opts.Offline, "offline", false, "Do not connect to upstreams to find their read-only tools")
 	flags.BoolVar(&opts.Force, "force", false, "Overwrite existing files")

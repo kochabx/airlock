@@ -10,11 +10,11 @@ import (
 
 	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
-	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/dataplane/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane/manage"
-	"github.com/kochabx/airlock/internal/exports"
-	"github.com/kochabx/airlock/internal/secrets"
+	"github.com/kochabx/airlock/internal/dataplane/binding"
+	"github.com/kochabx/airlock/internal/dataplane/secrets"
 )
 
 // Pin is the current fingerprint of one downstream tool descriptor.
@@ -29,12 +29,12 @@ func Fingerprints(ctx context.Context, cfg controlplane.Config) ([]Pin, error) {
 	if err != nil {
 		return nil, err
 	}
-	catalog, err := compileCatalog(applied)
+	cat, err := compileCatalog(ctx, nil, applied)
 	if err != nil {
 		return nil, err
 	}
-	byBackend := map[string][]exports.Binding{}
-	for _, b := range catalog.Bindings(exports.KindTool) {
+	byBackend := map[string][]binding.Binding{}
+	for _, b := range cat.Bindings(binding.KindTool) {
 		for _, server := range b.Upstreams() {
 			byBackend[server] = append(byBackend[server], b)
 		}
@@ -84,7 +84,11 @@ func Fingerprints(ctx context.Context, cfg controlplane.Config) ([]Pin, error) {
 }
 
 // rulesByUpstream groups exposure rules by every upstream they target.
-// newRunnerAwareMCP builds a short-lived connector for CLI commands (check, pin, dev).
+// NewRunnerAwareMCP builds a short-lived connector for CLI commands (check, pin, dev).
+func NewRunnerAwareMCP(cfg controlplane.Config, name string, settings controlplane.Upstream, rc brokercp.RunnerClient) *connector.MCP {
+	return newRunnerAwareMCP(cfg, name, settings, rc)
+}
+
 func newRunnerAwareMCP(cfg controlplane.Config, name string, settings controlplane.Upstream, rc brokercp.RunnerClient) *connector.MCP {
 	u, tok := runnerMCPSettings(cfg, name, settings, rc)
 	source := connector.NewMCP(u)
@@ -116,29 +120,4 @@ func runnerMCPSettings(cfg controlplane.Config, name string, settings controlpla
 		}
 	}
 	return u, tok
-}
-
-// Poisoned names a reviewed tool whose descriptor reads like instructions to
-// the model rather than documentation.
-type Poisoned struct {
-	Upstream, Tool string
-	Signals        []string
-}
-
-// ScanDescriptors runs the prompt-injection detector over every descriptor:
-// the description plus every string inside annotations and schemas. The
-// fingerprint pins a descriptor's shape; this looks at what it says.
-func ScanDescriptors(set *controlplane.ReviewedSet) []Poisoned {
-	if set == nil {
-		return nil
-	}
-	var out []Poisoned
-	for _, name := range slices.Sorted(maps.Keys(set.Upstreams)) {
-		for _, t := range set.Upstreams[name].Tools {
-			if signals := manage.DescriptorSignals(t.Descriptor); len(signals) > 0 {
-				out = append(out, Poisoned{Upstream: name, Tool: t.Name, Signals: signals})
-			}
-		}
-	}
-	return out
 }

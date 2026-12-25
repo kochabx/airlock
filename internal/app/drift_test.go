@@ -61,7 +61,7 @@ func TestDriftPausesEveryReplica(t *testing.T) {
 	}
 	for _, p := range pins {
 		if p.Tool == "ops.pods_get" {
-			if err := os.WriteFile(filepath.Join(dir, "exports.yaml"), []byte(tools(p.SHA256)), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, "binding.yaml"), []byte(tools(p.SHA256)), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -110,8 +110,16 @@ func TestDriftPausesEveryReplica(t *testing.T) {
 	if err := gwB.ResumeUpstream(t.Context(), "ops"); err != nil {
 		t.Fatal(err)
 	}
-	if r := call(b, "ops.pods_get"); r.IsError {
-		t.Fatalf("resume did not lift the pause on a healthy downstream: %s", text(r))
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		r := call(b, "ops.pods_get")
+		if !r.IsError {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("resume did not lift the pause on a healthy downstream: %s", text(r))
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	// The resume reaches the other replicas too: C's downstream is healthy.
 	deadline = time.Now().Add(5 * time.Second)

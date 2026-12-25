@@ -7,7 +7,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/ingress/admin"
@@ -101,7 +101,7 @@ func openForensics(cfg controlplane.Config, gw *Gateway) (*audit.Forensics, erro
 		_ = file.Close()
 		return nil, err
 	}
-	gw.closers = append(gw.closers, file)
+	gw.lifecycle.closers = append(gw.lifecycle.closers, file)
 	gw.forensics = foren
 	return foren, nil
 }

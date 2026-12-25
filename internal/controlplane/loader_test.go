@@ -19,40 +19,18 @@ func writeFiles(t *testing.T, files map[string]string) string {
 	return dir
 }
 
-const mainFile = "stdio: {principal: p, agent: a}\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\naudit: {stderr: true}\n"
+const mainFile = "stdio: {principal: p, agent: a}\nupstreamsFile: upstreams.yaml\naudit: {stderr: true}\n"
 
 const upstreamsFile = "upstreams:\n  Grafana-Prod: {transport: http, endpoint: https://grafana.example/mcp, secretRef: 'env:TOKEN'}\n"
 
-const exportsFile = `tools:
-  - name: grafana.query
-    description: Query.
-    upstream: Grafana-Prod
-    tool: query_prometheus
-    access: read
-    scope: upstream
-    timeoutSeconds: 10
-    inputSchema:
-      type: object
-      properties:
-        datasourceUid: {type: string, minLength: 1}
-        queryType: {type: string, enum: [instant]}
-      required: [datasourceUid]
-      additionalProperties: false
-`
-
-func TestCamelCaseAndSchemaCasePreserved(t *testing.T) {
-	dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+func TestCamelCasePreserved(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile})
 	cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := cfg.Upstreams["Grafana-Prod"]; !ok {
 		t.Fatalf("backend name lowercased: %v", cfg.Upstreams)
-	}
-	schema := cfg.Tools[0].InputSchema
-	props, _ := schema["properties"].(map[string]any)
-	if schema["additionalProperties"] != false || props["datasourceUid"] == nil || props["queryType"] == nil || cfg.Tools[0].Timeout != 10 {
-		t.Fatalf("schema case or fields lost: %#v", schema)
 	}
 	if cfg.Audit.Failure != "block" {
 		t.Fatalf("default not applied: %q", cfg.Audit.Failure)
@@ -61,31 +39,22 @@ func TestCamelCaseAndSchemaCasePreserved(t *testing.T) {
 
 func TestOldKeysAndMultipleDocumentsRejected(t *testing.T) {
 	for name, files := range map[string]map[string]string{
-		"snake key in main":        {"airlock.yaml": mainFile + "audit_stderr: true\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile},
-		"snake key in tools":       {"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile, "exports.yaml": strings.Replace(exportsFile, "timeoutSeconds", "timeout_seconds", 1)},
-		"snake key in backend":     {"airlock.yaml": mainFile, "upstreams.yaml": strings.Replace(upstreamsFile, "secretRef:", "secret_value:", 1), "exports.yaml": exportsFile},
-		"two tools documents":      {"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile + "---\n" + exportsFile},
-		"two backend documents":    {"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile + "---\n" + upstreamsFile, "exports.yaml": exportsFile},
-		"old backends key":         {"airlock.yaml": strings.Replace(mainFile, "upstreamsFile: upstreams.yaml", "backendsFile: upstreams.yaml", 1), "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile},
-		"old toolsFile key":        {"airlock.yaml": strings.Replace(mainFile, "exportsFile: exports.yaml", "toolsFile: exports.yaml", 1), "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile},
-		"bad paramLockMode":        {"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile, "exports.yaml": strings.Replace(exportsFile, "    access: read\n", "    access: read\n    paramLockMode: relax\n", 1)},
-		"old serversFile key":      {"airlock.yaml": strings.Replace(mainFile, "upstreamsFile:", "serversFile:", 1), "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile},
-		"old capabilitiesFile":     {"airlock.yaml": strings.Replace(mainFile, "exportsFile:", "capabilitiesFile:", 1), "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile},
-		"old capabilitiesLock":     {"airlock.yaml": mainFile + "capabilitiesLockFile: x.lock.yaml\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile},
-		"old servers key":          {"airlock.yaml": mainFile, "upstreams.yaml": strings.Replace(upstreamsFile, "upstreams:", "servers:", 1), "exports.yaml": exportsFile},
-		"old url key":              {"airlock.yaml": mainFile, "upstreams.yaml": strings.Replace(upstreamsFile, "endpoint:", "url:", 1), "exports.yaml": exportsFile},
-		"old server key":           {"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile, "exports.yaml": strings.Replace(exportsFile, "upstream: Grafana-Prod", "server: Grafana-Prod", 1)},
-		"invalid scope":            {"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile, "exports.yaml": strings.Replace(exportsFile, "scope: upstream", "scope: BAD_SCOPE", 1)},
-		"old risk key":             {"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile, "exports.yaml": strings.Replace(exportsFile, "access: read", "risk: read", 1)},
-		"old unknown access":       {"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile, "exports.yaml": strings.Replace(exportsFile, "access: read", "access: unknown", 1)},
-		"old authToken":            {"airlock.yaml": mainFile + "authToken: '${T}'\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile},
-		"old approverToken":        {"airlock.yaml": mainFile + "approverToken: '${T}'\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile},
-		"old auditFile":            {"airlock.yaml": mainFile + "auditFile: a.jsonl\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile},
-		"old auditStderr":          {"airlock.yaml": mainFile + "auditStderr: true\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile},
-		"old auditFailure":         {"airlock.yaml": mainFile + "auditFailure: warn\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile},
-		"old top-level namespaces": {"airlock.yaml": mainFile + "namespaces: [orders]\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile},
-		"old oidc.uiClientId":      {"airlock.yaml": mainFile + oidcBase + "  uiClientId: console\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile},
-		"signature without key":    {"airlock.yaml": mainFile + "plugins: {requireSignature: true}\n", "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile},
+		"snake key in main":        {"airlock.yaml": mainFile + "audit_stderr: true\n", "upstreams.yaml": upstreamsFile},
+		"snake key in backend":     {"airlock.yaml": mainFile, "upstreams.yaml": strings.Replace(upstreamsFile, "secretRef:", "secret_value:", 1)},
+		"two backend documents":    {"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile + "---\n" + upstreamsFile},
+		"old backends key":         {"airlock.yaml": strings.Replace(mainFile, "upstreamsFile: upstreams.yaml", "backendsFile: upstreams.yaml", 1), "upstreams.yaml": upstreamsFile},
+		"removed exportsFile key":  {"airlock.yaml": mainFile + "exportsFile: exports.yaml\n", "upstreams.yaml": upstreamsFile},
+		"old serversFile key":      {"airlock.yaml": strings.Replace(mainFile, "upstreamsFile:", "serversFile:", 1), "upstreams.yaml": upstreamsFile},
+		"old servers key":          {"airlock.yaml": mainFile, "upstreams.yaml": strings.Replace(upstreamsFile, "upstreams:", "servers:", 1)},
+		"old url key":              {"airlock.yaml": mainFile, "upstreams.yaml": strings.Replace(upstreamsFile, "endpoint:", "url:", 1)},
+		"old authToken":            {"airlock.yaml": mainFile + "authToken: '${T}'\n", "upstreams.yaml": upstreamsFile},
+		"old approverToken":        {"airlock.yaml": mainFile + "approverToken: '${T}'\n", "upstreams.yaml": upstreamsFile},
+		"old auditFile":            {"airlock.yaml": mainFile + "auditFile: a.jsonl\n", "upstreams.yaml": upstreamsFile},
+		"old auditStderr":          {"airlock.yaml": mainFile + "auditStderr: true\n", "upstreams.yaml": upstreamsFile},
+		"old auditFailure":         {"airlock.yaml": mainFile + "auditFailure: warn\n", "upstreams.yaml": upstreamsFile},
+		"old top-level namespaces": {"airlock.yaml": mainFile + "namespaces: [orders]\n", "upstreams.yaml": upstreamsFile},
+		"old oidc.uiClientId":      {"airlock.yaml": mainFile + oidcBase + "  uiClientId: console\n", "upstreams.yaml": upstreamsFile},
+		"signature without key":    {"airlock.yaml": mainFile + "plugins: {requireSignature: true}\n", "upstreams.yaml": upstreamsFile},
 	} {
 		dir := writeFiles(t, files)
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil {
@@ -99,32 +68,32 @@ const oidcBase = "oidc:\n  issuer: https://idp.example\n  audience: airlock\n  j
 // Over HTTP every caller authenticates as itself, so principal, agent and
 // the gateway-wide namespaces are optional.
 func TestHTTPModeNeedsNoStdioIdentity(t *testing.T) {
-	const httpMain = "listen: 127.0.0.1:8080\naudit: {stderr: true}\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\n" +
+	const httpMain = "listen: 127.0.0.1:8080\naudit: {stderr: true}\nupstreamsFile: upstreams.yaml\n" +
 		"storage: {path: plans.db}\n" + oidcBase +
 		"  groups:\n    sre: {roles: [sre], scopes: {namespace: ['*']}}\n"
-	dir := writeFiles(t, map[string]string{"airlock.yaml": httpMain, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+	dir := writeFiles(t, map[string]string{"airlock.yaml": httpMain, "upstreams.yaml": upstreamsFile})
 	if _, err := Load(filepath.Join(dir, "airlock.yaml")); err != nil {
 		t.Fatalf("http+oidc without principal/agent/namespaces: %v", err)
 	}
 	memory := strings.Replace(httpMain, "storage: {path: plans.db}\n", "storage: {memory: true}\n", 1)
-	dir = writeFiles(t, map[string]string{"airlock.yaml": memory, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+	dir = writeFiles(t, map[string]string{"airlock.yaml": memory, "upstreams.yaml": upstreamsFile})
 	if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil || !strings.Contains(err.Error(), "storage") {
 		t.Fatalf("HTTP mode with the memory store: %v", err)
 	}
 	noGroups := strings.Replace(httpMain, "  groups:\n    sre: {roles: [sre], scopes: {namespace: ['*']}}\n", "", 1)
-	dir = writeFiles(t, map[string]string{"airlock.yaml": noGroups, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+	dir = writeFiles(t, map[string]string{"airlock.yaml": noGroups, "upstreams.yaml": upstreamsFile})
 	if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil {
 		t.Fatal("oidc without groups accepted")
 	}
 	stdio := strings.Replace(httpMain, "listen: 127.0.0.1:8080\n", "", 1)
-	dir = writeFiles(t, map[string]string{"airlock.yaml": stdio, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+	dir = writeFiles(t, map[string]string{"airlock.yaml": stdio, "upstreams.yaml": upstreamsFile})
 	if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil {
 		t.Fatal("stdio mode accepted without principal and agent")
 	}
 }
 
 func TestEnvironmentOverrides(t *testing.T) {
-	dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+	dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile, "upstreams.yaml": upstreamsFile})
 	t.Setenv("AIRLOCK_PRINCIPAL", "from-env")
 	t.Setenv("AIRLOCK_AUDIT_FILE", "env-audit.jsonl")
 	t.Setenv("AIRLOCK_LIMITS_PER_PRINCIPAL", "42")
@@ -154,14 +123,14 @@ func TestEnvironmentOverrides(t *testing.T) {
 }
 
 func TestInlineConfiguration(t *testing.T) {
-	inline := "stdio: {principal: p, agent: a}\naudit: {stderr: true}\n" + upstreamsFile + exportsFile
+	inline := "stdio: {principal: p, agent: a}\naudit: {stderr: true}\n" + upstreamsFile
 	dir := writeFiles(t, map[string]string{"airlock.yaml": inline})
 	cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Tools) != 1 || cfg.Tools[0].InputSchema["additionalProperties"] != false || cfg.Upstreams["Grafana-Prod"].Endpoint == "" {
-		t.Fatalf("inline configuration not loaded: %+v", cfg.Tools)
+	if cfg.Upstreams["Grafana-Prod"].Endpoint == "" {
+		t.Fatalf("inline configuration not loaded: %+v", cfg.Upstreams)
 	}
 	if files := cfg.Files(); !slices.Equal(files, []string{filepath.Join(dir, "airlock.yaml")}) {
 		t.Fatalf("inline config watches %v", files)
@@ -173,11 +142,9 @@ func TestInlineConfiguration(t *testing.T) {
 	}
 	for name, body := range map[string]string{
 		"both backends": inline + "upstreamsFile: upstreams.yaml\n",
-		"both tools":    inline + "exportsFile: exports.yaml\n",
-		"no backends":   "stdio: {principal: p, agent: a}\nstorage: {memory: true}\naudit: {stderr: true}\n" + exportsFile,
-		"no tools":      "stdio: {principal: p, agent: a}\nstorage: {memory: true}\naudit: {stderr: true}\n" + upstreamsFile,
+		"no backends":   "stdio: {principal: p, agent: a}\nstorage: {memory: true}\naudit: {stderr: true}\n",
 	} {
-		dir := writeFiles(t, map[string]string{"airlock.yaml": body, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		dir := writeFiles(t, map[string]string{"airlock.yaml": body, "upstreams.yaml": upstreamsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil {
 			t.Errorf("%s: accepted", name)
 		}

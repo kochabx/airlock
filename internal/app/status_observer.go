@@ -137,10 +137,10 @@ func (gw *Gateway) runStatusObserver(ctx context.Context) {
 
 	var listener *controlplane.PendingListener
 	var ready, shutdown <-chan struct{}
-	if gw.pendingHub != nil {
-		listener = gw.pendingHub.Listen()
+	if gw.events.hub != nil {
+		listener = gw.events.hub.Listen()
 		defer listener.Close()
-		ready, shutdown = listener.Ready(), gw.pendingHub.Done()
+		ready, shutdown = listener.Ready(), gw.events.hub.Done()
 	}
 
 	wake := gw.statusObs.wakeChan()

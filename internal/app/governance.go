@@ -3,7 +3,7 @@ package app
 import (
 	"context"
 
-	"github.com/kochabx/airlock/internal/approval"
+	"github.com/kochabx/airlock/internal/dataplane/approval"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane/manage"
 )
@@ -36,8 +36,8 @@ func (gw *Gateway) readCustomPolicyModules(ctx context.Context) (runtimePolicyMo
 }
 
 func (gw *Gateway) prepareNotifiers(ctx context.Context) ([]approval.Notifier, error) {
-	if gw.govSvc != nil {
-		return gw.govSvc.PrepareNotifiers(ctx)
+	if gw.manage.govSvc != nil {
+		return gw.manage.govSvc.PrepareNotifiers(ctx)
 	}
 	return (&manage.GovernanceService{NotifyClient: gw.notifyClient}).PrepareNotifiersFor(ctx, gw.effectiveConfig().Approval.Notify)
 }

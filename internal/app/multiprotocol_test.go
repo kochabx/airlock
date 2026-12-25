@@ -14,8 +14,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kochabx/airlock/internal/a2a"
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/ingress/a2a"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -121,15 +121,6 @@ upstreams:
   noop:
     transport: http
     endpoint: %s/mcp
-tools:
-  - name: noop.ping
-    description: ping
-    upstream: noop
-    tool: ping
-    access: read
-    inputSchema:
-      type: object
-      additionalProperties: false
 roles:
   sre:
     enabled: true

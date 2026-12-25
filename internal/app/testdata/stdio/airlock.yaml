@@ -10,7 +10,6 @@ roles:
       - {kind: prompt, match: ["*"]}
       - {kind: resource, match: ["*"]}
 upstreamsFile: upstreams.yaml
-exportsFile: exports.yaml
 audit:
   stderr: true
   hashChain: true

@@ -10,15 +10,17 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/kochabx/airlock/internal/approval"
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/approval"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/controlplane/manage"
 	"github.com/kochabx/airlock/internal/ingress/admin"
 	"github.com/kochabx/airlock/internal/ingress/console"
 	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	ingressmcp "github.com/kochabx/airlock/internal/ingress/mcp"
-	"github.com/kochabx/airlock/internal/oauth"
+	"github.com/kochabx/airlock/internal/controlplane/oauth"
 )
 
 // ServeOptions are command-line switches for `airlock serve`.
@@ -46,11 +48,19 @@ func RunHTTP(
 	if gw.Accounts == nil {
 		return errors.New("HTTP mode keeps users in the approval database: set storage.path or storage.postgres")
 	}
-	if opts.SeedFile != "" && gw.exportsCfgSvc != nil {
-		if err := gw.exportsCfgSvc.SeedIfNeeded(ctx, opts.SeedFile); err != nil {
+	if opts.SeedFile != "" && gw.Capabilities != nil {
+		raw, err := os.ReadFile(opts.SeedFile)
+		if err != nil {
+			return fmt.Errorf("read seed file: %w", err)
+		}
+		seeded, _, err := manage.SeedOnce(ctx, gw.Capabilities, gw.store.Upstreams, raw, "bootstrap", gw.effectiveConfig())
+		if err != nil {
 			return err
 		}
-		_ = gw.WaitSync(ctx)
+		if seeded {
+			gw.requestSync("seed", brokercp.PendingCapabilities, brokercp.PendingUpstreams)
+			_ = gw.WaitSync(ctx)
+		}
 	}
 	// Console and access events go to the database audit log as well.
 	sink = gw.Audit
@@ -62,15 +72,16 @@ func RunHTTP(
 		AdminAuth:     management,
 		Requester:     management,
 		Plans:         gw.Desk(),
-		Pending:       gw.pendingHub,
+		Pending:       gw.events.hub,
 		Admin:         adminAPI{gw},
-		Upstreams:     upstreamAPI{gw: gw, svc: gw.upstreamsSvc},
-		Roles:         roleAPI{gw},
-		Governance:    governanceAPI{svc: gw.govSvc, gw: gw},
-		ExportsConfig: gw.exportsCfgSvc,
-		AuditSearch:   AuditSearcher(gw.AuditLog, cfg.Audit.File),
+		Upstreams:     upstreamAPI{gw: gw, svc: gw.manage.upstreamsSvc},
+		Roles:       roleAPI{gw},
+		Governance:  governanceAPI{svc: gw.manage.govSvc, gw: gw},
+		Capabilities:     gw.manage.capSvc,
+		CapabilityOps:  catalogOpsAPI{gw},
+		AuditSearch: AuditSearcher(gw.AuditLog, cfg.Audit.File),
 		AuditSummary:  AuditSummarizer(gw.AuditLog, cfg.Audit.File),
-		Registry:      gw.RegistryFor,
+		Tools:      gw.ToolsFor,
 		Directory:     gw.Accounts,
 		APITokens:     gw.Accounts,
 		Security:      gw.Accounts,
@@ -87,12 +98,13 @@ func RunHTTP(
 	if gw.TOTP != nil {
 		adminCfg.TOTP = gw.TOTP
 	}
-	adminCfg.IAMGuard, err = buildIAMGuard(cfg, gw.Accounts)
+	var changeStore brokercp.ChangeStore
+	if gw.store != nil {
+		changeStore = gw.store.Changes
+	}
+	adminCfg.ChangeGuard, err = buildChangeGuard(cfg, changeStore)
 	if err != nil {
 		return err
-	}
-	if gw.ToolReviews != nil {
-		adminCfg.Exports = exportDesk{gw}
 	}
 	if gw.Grants != nil {
 		adminCfg.Grants = gw.GrantDesk()
@@ -167,8 +179,8 @@ func RunHTTP(
 	dataCfg.A2A, dataCfg.PinA2A = gw.protocolHandler(a2aHandler), gw.pinProtocol(a2aHandler)
 	dataCfg.LLM, dataCfg.PinLLM = gw.protocolHandler(llmHandler), gw.pinProtocol(llmHandler)
 	var onShutdown func()
-	if gw.pendingHub != nil {
-		onShutdown = gw.pendingHub.Shutdown
+	if gw.events.hub != nil {
+		onShutdown = gw.events.hub.Shutdown
 	}
 	var cookieAuth httpserver.CookieAuth
 	if uiAuth != nil {
@@ -269,6 +281,9 @@ func consoleAuth(
 	}
 	return auth, nil
 }
+
+// SetupTokenTTL bounds how long a first-run setup token works.
+const SetupTokenTTL = setupTokenTTL
 
 // setupTokenTTL bounds how long a first-run setup token works.
 const setupTokenTTL = 24 * time.Hour

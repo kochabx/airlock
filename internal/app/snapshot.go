@@ -4,31 +4,18 @@ import (
 	"context"
 
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
-	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane/manage"
 )
 
-const SnapshotKind = manage.SnapshotKind
+type CapabilitySnapshot = manage.CapabilitySnapshot
+type SnapshotTool = manage.SnapshotTool
 
-type Snapshot = manage.Snapshot
-type SnapshotEntry = manage.SnapshotEntry
-type ImportMode = manage.ImportMode
-type ImportLine = manage.ImportLine
-
-const (
-	ImportPlan    = manage.ImportPlan
-	ImportPending = manage.ImportPending
-	ImportApprove = manage.ImportApprove
-)
-
-// ExportSnapshot captures every approved descriptor.
-func ExportSnapshot(ctx context.Context, store brokercp.ReviewStore) (Snapshot, error) {
+// ExportSnapshot captures every active tool's contract fingerprint and governance spec.
+func ExportSnapshot(ctx context.Context, store brokercp.CapabilityStore) (CapabilitySnapshot, error) {
 	return manage.ExportSnapshot(ctx, store)
 }
 
-// ImportSnapshot applies a snapshot to store.
-func ImportSnapshot(ctx context.Context, store brokercp.ReviewStore, snap Snapshot, rules []controlplane.Rule,
-	mode ImportMode, reviewer string,
-) ([]ImportLine, error) {
-	return manage.ImportSnapshot(ctx, store, snap, rules, mode, reviewer)
+// ImportSnapshot validates and imports a catalog snapshot into store.
+func ImportSnapshot(ctx context.Context, store brokercp.CapabilityStore, raw []byte, approve bool, actor string) (int, error) {
+	return manage.ImportSnapshot(ctx, store, raw, approve, actor)
 }

@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/http/cookiejar"
 	"net/url"
 	"os"
@@ -21,8 +22,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kochabx/airlock/internal/approval"
-
+	"github.com/kochabx/airlock/internal/dataplane/approval"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 	"github.com/kochabx/airlock/internal/storage/sqlstore"
 
@@ -36,7 +37,18 @@ import (
 // replay detection, revocation from the account page, and immediate
 // invalidation when the account is disabled.
 func TestOAuthEndToEnd(t *testing.T) {
-	upstream := startDevMCP(t)
+	srv := mcp.NewServer(&mcp.Implementation{Name: "test-mcp", Version: "1.0.0"}, nil)
+	srv.AddTool(&mcp.Tool{
+		Name:        "pods_list",
+		Description: "List pods",
+		InputSchema: map[string]any{"type": "object"},
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil
+	})
+	ts := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{Stateless: true}))
+	t.Cleanup(ts.Close)
+	upstream := ts.URL
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -54,7 +66,6 @@ storage: {path: airlock.db}
 secretKey: "${E2E_SESSION_KEY}"
 audit: {file: audit.jsonl}
 upstreamsFile: upstreams.yaml
-exportsFile: exports.yaml
 authorizationServer: {}
 roles:
   reader:
@@ -62,15 +73,6 @@ roles:
     permissions: [{kind: tool, upstreams: [dev], match: [pods_list]}]
 `,
 		"upstreams.yaml": "upstreams:\n  dev:\n    transport: http\n    endpoint: " + upstream + "\n",
-		"exports.yaml": `tools:
-  - name: dev.pods_list
-    description: List pods.
-    upstream: dev
-    tool: pods_list
-    access: read
-    scope: upstream
-    inputSchema: {type: object, additionalProperties: false}
-`,
 	}
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
@@ -261,6 +263,46 @@ roles:
 		t.Fatalf("code reuse: %d %+v", status, out)
 	}
 
+	// Approve the discovered tool in catalog store and trigger /admin/sync so runtime picks it up.
+	catalogStore, err := sqlstore.OpenCapabilities(t.Context(), db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalogStore.ApproveTool(t.Context(), "dev", "pods_list", "", &brokercp.ToolSpec{Access: "read", Scope: "upstream"}, "alice", 0); err != nil {
+		t.Fatal(err)
+	}
+	if resp := do(t, browser, http.MethodPost, base+"/admin/sync", "", "", nil); resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		t.Fatalf("sync after approve: %d %s", resp.StatusCode, body)
+	} else {
+		_ = resp.Body.Close()
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		resp := do(t, browser, http.MethodGet, base+"/admin/status", "", "", nil)
+		var st struct {
+			Sync struct {
+				State            string            `json:"state"`
+				DesiredRevisions map[string]string `json:"desiredRevisions"`
+				Replicas         []struct {
+					AppliedRevisions map[string]string `json:"appliedRevisions"`
+				} `json:"replicas"`
+			} `json:"sync"`
+		}
+		decode(t, resp, &st)
+		if st.Sync.State == "synced" && len(st.Sync.Replicas) > 0 &&
+			st.Sync.DesiredRevisions["capabilities"] != "" &&
+			st.Sync.Replicas[0].AppliedRevisions["capabilities"] == st.Sync.DesiredRevisions["capabilities"] &&
+			st.Sync.Replicas[0].AppliedRevisions["capabilities"] != "1" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for sync after approve, state=%q", st.Sync.State)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
 	mcpWorks := func(access string) bool {
 		t.Helper()
 		session, err := mcp.NewClient(&mcp.Implementation{Name: "claude-code", Version: "1"}, nil).Connect(t.Context(),
@@ -270,6 +312,9 @@ roles:
 		}
 		defer session.Close()
 		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "dev.pods_list", Arguments: map[string]any{}})
+		if err != nil || res.IsError {
+			t.Logf("mcpWorks(%q): err=%v res=%+v", access, err, res)
+		}
 		return err == nil && !res.IsError
 	}
 	if !mcpWorks(first.AccessToken) {

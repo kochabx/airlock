@@ -20,7 +20,7 @@ import { ErrorBoundary } from "@/shared/ui/ErrorBoundary.tsx";
 const navPrefetch: Partial<Record<Tab, [readonly unknown[], string][]>> = {
 	approvals: [[queryKeys.approvals, API.recentApprovals]],
 	status: [[queryKeys.status, API.status]],
-	registry: [[queryKeys.registry, API.registry]],
+	tools: [[queryKeys.tools, API.tools]],
 	roles: [[queryKeys.roles, API.roles]],
 };
 
@@ -53,7 +53,7 @@ export function AppShell() {
 		? "status"
 		: allowed("approvals")
 			? "approvals"
-			: "registry";
+			: "tools";
 	const tab: Tab = hashTab && allowed(hashTab) ? hashTab : fallback;
 	const viewStageRef = useRef<HTMLDivElement>(null);
 
@@ -78,14 +78,12 @@ export function AppShell() {
 
 	const counts = usePendingCounts(
 		allowed("approvals"),
-		allowed("exports"),
+		hasRole("admin", "approver"),
 		allowed("grants"),
 		allowed("status"),
 		tab === "status" && allowed("status"),
 	);
 	const landing = (t: Tab): Tab => {
-		if (t === "registry" && counts.exports > 0 && allowed("exports"))
-			return "exports";
 		if (
 			t === "approvals" &&
 			counts.plans === 0 &&
@@ -96,8 +94,7 @@ export function AppShell() {
 		return t;
 	};
 
-	const navTab: Tab =
-		tab === "grants" ? "approvals" : tab === "exports" ? "registry" : tab;
+	const navTab: Tab = tab === "grants" ? "approvals" : tab;
 	const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
 		try {
 			return sessionStorage.getItem("airlock.sidebarCollapsed") === "1";

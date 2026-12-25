@@ -36,12 +36,13 @@ type (
 	UIAuth                  = console.UIAuth
 	AuditQuery              = admin.AuditQuery
 	AdminAPI                = admin.AdminAPI
-	ExportReview            = admin.ExportReview
 	UpstreamManager         = admin.UpstreamManager
 	RoleManager             = admin.RoleManager
 	GovernanceManager       = admin.GovernanceManager
-	RegistrySource          = admin.RegistrySource
-	RegistryView            = admin.RegistryView
+	CapabilityManager          = admin.CapabilityManager
+	CapabilityOps              = admin.CapabilityOps
+	ToolsSource          = admin.ToolsSource
+	ToolsView            = admin.ToolsView
 	UserOptions             = admin.UserOptions
 	UpstreamCreateRequest   = admin.UpstreamCreateRequest
 	UpstreamUpdateRequest   = admin.UpstreamUpdateRequest
@@ -82,16 +83,16 @@ type HTTP struct {
 	Requester       broker.AuthN
 	Plans           broker.PlanDesk
 	Grants          broker.GrantDesk
-	Exports         admin.ExportReview
 	Pending         *controlplane.PendingHub
 	Admin           admin.AdminAPI
 	Upstreams       admin.UpstreamManager
 	Roles           admin.RoleManager
 	Governance      admin.GovernanceManager
-	ExportsConfig   admin.ExportsConfigManager
+	Capabilities    admin.CapabilityManager
+	CapabilityOps   admin.CapabilityOps
 	AuditSearch     func(ctx context.Context, q admin.AuditQuery) (broker.AuditPage, error)
 	AuditSummary    func(ctx context.Context, since, until time.Time, buckets int) (broker.AuditSummary, error)
-	Registry        admin.RegistrySource
+	Tools           admin.ToolsSource
 	Directory       iam.AccountDirectory
 	APITokens       iam.TokenManager
 	Security        iam.AccountSecurity
@@ -141,16 +142,16 @@ func (h HTTP) toServer() httpserver.Server {
 					Requester:       h.Requester,
 					Plans:           h.Plans,
 					Grants:          h.Grants,
-					Exports:         h.Exports,
 					Pending:         h.Pending,
 					Admin:           h.Admin,
 					Upstreams:       h.Upstreams,
 					Roles:           h.Roles,
 					Governance:      h.Governance,
-					ExportsConfig:   h.ExportsConfig,
+					Capabilities:         h.Capabilities,
+					CapabilityOps:      h.CapabilityOps,
 					AuditSearch:     h.AuditSearch,
 					AuditSummary:    h.AuditSummary,
-					Registry:        h.Registry,
+					Tools:        h.Tools,
 					Directory:       h.Directory,
 					APITokens:       h.APITokens,
 					Security:        h.Security,

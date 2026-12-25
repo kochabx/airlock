@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/kochabx/airlock/internal/app"
+	"github.com/kochabx/airlock/internal/app/preflight"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/spf13/cobra"
@@ -20,14 +21,10 @@ func configCommand(cfgPath *string) *cobra.Command {
 		Use:   "config",
 		Short: "Validate configuration and import or export declarative bundles",
 	}
-	var (
-		importFile string
-		importMode string
-		exportOut  string
-	)
+	var importFile string
 	imp := &cobra.Command{
 		Use:   "import",
-		Short: "Import a YAML/JSON bundle into the control-plane database",
+		Short: "Import a YAML/JSON seed bundle into the control-plane database",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			cfg, err := loadConfig(cfgPath)
@@ -39,41 +36,18 @@ func configCommand(cfgPath *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			n, err := app.ImportConfigYAML(c.Context(), cfg, raw, importMode, "cli")
+			n, err := app.SeedConfig(c.Context(), cfg, raw, "cli")
 			if err != nil {
 				return err
 			}
-			_, _ = fmt.Fprintf(c.OutOrStdout(), "imported %d item(s) (%s)\n", n, importMode)
+			_, _ = fmt.Fprintf(c.OutOrStdout(), "imported %d item(s)\n", n)
 			return nil
 		},
 	}
-	imp.Flags().StringVarP(&importFile, "file", "f", "", "YAML or JSON configuration bundle path")
-	imp.Flags().StringVar(&importMode, "mode", "create-only", "Import mode: create-only or replace")
+	imp.Flags().StringVarP(&importFile, "file", "f", "", "YAML or JSON seed bundle path")
 	_ = imp.MarkFlagRequired("file")
 
-	exp := &cobra.Command{
-		Use:   "export",
-		Short: "Export dynamic upstreams and exports as YAML",
-		Args:  cobra.NoArgs,
-		RunE: func(c *cobra.Command, _ []string) error {
-			cfg, err := loadConfig(cfgPath)
-			if err != nil {
-				return err
-			}
-			raw, err := app.ExportConfigYAML(c.Context(), cfg)
-			if err != nil {
-				return err
-			}
-			if exportOut == "" || exportOut == "-" {
-				_, err = c.OutOrStdout().Write(raw)
-				return err
-			}
-			return os.WriteFile(exportOut, raw, 0o600)
-		},
-	}
-	exp.Flags().StringVarP(&exportOut, "output", "o", "", "Output YAML file path (default stdout)")
-
-	cmd.AddCommand(imp, exp, configCheckCommand(cfgPath))
+	cmd.AddCommand(imp, configCheckCommand(cfgPath))
 	return cmd
 }
 
@@ -98,7 +72,7 @@ func configCheckCommand(cfgPath *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := app.CheckLocalConfig(c.Context(), cfg); err != nil {
+			if err := preflight.CheckLocalConfig(c.Context(), cfg); err != nil {
 				return err
 			}
 			var changes []controlplane.Change

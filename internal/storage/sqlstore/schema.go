@@ -120,26 +120,10 @@ var v1 = []string{
 		expires_unix BIGINT NOT NULL
 	)`,
 
-	`CREATE TABLE airlock_tool_reviews (
-		id TEXT PRIMARY KEY,
-		upstream TEXT NOT NULL,
-		tool TEXT NOT NULL,
-		sha256 TEXT NOT NULL,
-		state TEXT NOT NULL,
-		discovered_unix BIGINT NOT NULL,
-		decided_unix BIGINT NOT NULL,
-		decided_by TEXT NOT NULL,
-		signals TEXT NOT NULL,
-		descriptor TEXT NOT NULL,
-		version BIGINT NOT NULL,
-		UNIQUE (upstream, tool, sha256)
-	)`,
-	`CREATE INDEX airlock_tool_reviews_state ON airlock_tool_reviews (state, upstream, tool)`,
 	`CREATE TABLE airlock_discovery (upstream TEXT PRIMARY KEY, issued BIGINT NOT NULL, committed BIGINT NOT NULL)`,
-	`CREATE TABLE airlock_current_tools (upstream TEXT NOT NULL, tool TEXT NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY (upstream, tool))`,
 	// Monotonic revision counters (replicas compare them instead of clocks).
 	`CREATE TABLE airlock_revisions (name TEXT PRIMARY KEY, revision BIGINT NOT NULL)`,
-	`INSERT INTO airlock_revisions (name, revision) VALUES ('tool_reviews', 1)`,
+	`INSERT INTO airlock_revisions (name, revision) VALUES ('capabilities', 1)`,
 
 	// OAuth 2.1 authorization server: public clients (registered or cached
 	// Client ID Metadata Documents), single-use codes and refresh token
@@ -189,7 +173,6 @@ var v1 = []string{
 		version BIGINT NOT NULL,
 		image_digest TEXT NOT NULL DEFAULT '',
 		upstream_json TEXT NOT NULL,
-		rules_json TEXT NOT NULL,
 		created_by TEXT NOT NULL,
 		updated_by TEXT NOT NULL,
 		created_unix BIGINT NOT NULL,
@@ -208,7 +191,6 @@ var v1 = []string{
 		version BIGINT NOT NULL,
 		image_digest TEXT NOT NULL DEFAULT '',
 		upstream_json TEXT NOT NULL,
-		rules_json TEXT NOT NULL,
 		updated_by TEXT NOT NULL,
 		updated_unix BIGINT NOT NULL,
 		PRIMARY KEY (name, version)
@@ -277,8 +259,9 @@ var v1 = []string{
 	)`,
 	`INSERT INTO airlock_revisions (name, revision) VALUES ('roles', 1)`,
 
-	`CREATE TABLE airlock_iam_changes (
+	`CREATE TABLE airlock_change_intents (
 		id TEXT PRIMARY KEY,
+		domain TEXT NOT NULL DEFAULT 'iam',
 		action TEXT NOT NULL,
 		target TEXT NOT NULL,
 		actor TEXT NOT NULL,
@@ -288,28 +271,62 @@ var v1 = []string{
 		consumed_unix BIGINT NOT NULL DEFAULT 0,
 		created_unix BIGINT NOT NULL
 	)`,
-	`CREATE INDEX airlock_iam_changes_expires ON airlock_iam_changes (expires_unix)`,
+	`CREATE INDEX airlock_change_intents_expires ON airlock_change_intents (expires_unix)`,
 
-	`CREATE TABLE airlock_exports (
-		kind TEXT NOT NULL CHECK (kind IN ('tool', 'rule', 'resource', 'prompt')),
-		id TEXT NOT NULL,
-		priority BIGINT NOT NULL DEFAULT 0,
+	`CREATE TABLE airlock_tools (
+		upstream TEXT NOT NULL,
+		downstream TEXT NOT NULL,
+		exposed_name TEXT NOT NULL UNIQUE,
+		state TEXT NOT NULL CHECK (state IN ('discovered', 'active', 'disabled', 'rejected', 'drifted')),
+		approved_sha256 TEXT NOT NULL DEFAULT '',
+		approved_descriptor TEXT NOT NULL DEFAULT '',
+		pending_sha256 TEXT NOT NULL DEFAULT '',
+		pending_descriptor TEXT NOT NULL DEFAULT '',
+		injection_signals TEXT NOT NULL DEFAULT '[]',
+		approved_by TEXT NOT NULL DEFAULT '',
+		approved_unix BIGINT NOT NULL DEFAULT 0,
+		discovered_unix BIGINT NOT NULL,
+		spec_sealed TEXT NOT NULL DEFAULT '',
+		version BIGINT NOT NULL DEFAULT 1,
+		updated_by TEXT NOT NULL DEFAULT '',
+		updated_unix BIGINT NOT NULL,
+		PRIMARY KEY (upstream, downstream)
+	)`,
+	`CREATE INDEX airlock_tools_state ON airlock_tools (state, upstream)`,
+	`CREATE TABLE airlock_tool_variants (
+		name TEXT PRIMARY KEY,
+		upstream TEXT NOT NULL,
+		downstream TEXT NOT NULL,
 		enabled BIGINT NOT NULL DEFAULT 1,
 		spec_sealed TEXT NOT NULL,
-		version BIGINT NOT NULL,
-		created_by TEXT NOT NULL,
+		version BIGINT NOT NULL DEFAULT 1,
 		updated_by TEXT NOT NULL,
-		created_unix BIGINT NOT NULL,
 		updated_unix BIGINT NOT NULL,
-		PRIMARY KEY (kind, id)
+		FOREIGN KEY (upstream, downstream) REFERENCES airlock_tools (upstream, downstream) ON DELETE CASCADE
 	)`,
-	`CREATE INDEX airlock_exports_kind_priority ON airlock_exports (kind, priority, id)`,
+	`CREATE TABLE airlock_resources (
+		name TEXT PRIMARY KEY,
+		upstream TEXT NOT NULL,
+		enabled BIGINT NOT NULL DEFAULT 1,
+		spec_sealed TEXT NOT NULL,
+		version BIGINT NOT NULL DEFAULT 1,
+		updated_by TEXT NOT NULL,
+		updated_unix BIGINT NOT NULL
+	)`,
+	`CREATE TABLE airlock_prompts (
+		name TEXT PRIMARY KEY,
+		upstream TEXT NOT NULL,
+		enabled BIGINT NOT NULL DEFAULT 1,
+		spec_sealed TEXT NOT NULL,
+		version BIGINT NOT NULL DEFAULT 1,
+		updated_by TEXT NOT NULL,
+		updated_unix BIGINT NOT NULL
+	)`,
 	`CREATE TABLE airlock_meta (
 		key TEXT PRIMARY KEY,
 		value TEXT NOT NULL,
 		updated_unix BIGINT NOT NULL
 	)`,
-	`INSERT INTO airlock_revisions (name, revision) VALUES ('exports', 1)`,
 }
 
 // ReadRevision returns the monotonic revision counter for a named module.

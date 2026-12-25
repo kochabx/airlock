@@ -9,7 +9,7 @@ import (
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane/manage"
-	"github.com/kochabx/airlock/internal/plugin"
+	"github.com/kochabx/airlock/internal/controlplane/plugin"
 )
 
 func (gw *Gateway) storeSecretProvider() func(ctx context.Context, name, key string) (string, error) {

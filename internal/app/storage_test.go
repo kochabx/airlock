@@ -14,10 +14,10 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 
-	"github.com/kochabx/airlock/internal/audit"
-	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
+	"github.com/kochabx/airlock/internal/dataplane/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/egress"
+	"github.com/kochabx/airlock/internal/dataplane/egress"
 
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 )
@@ -30,7 +30,7 @@ func TestLocalStorageSurvivesRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.Shared() || b.Accounts == nil || b.Reviews == nil || b.Audit == nil {
+	if b.Shared() || b.Accounts == nil || b.Catalog == nil || b.Audit == nil {
 		t.Fatalf("local backend incomplete: %+v", b)
 	}
 	if _, ok := b.Limiter.(*connector.LocalLimiter); !ok {
@@ -80,8 +80,8 @@ func TestMemoryStorageHasNoAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.Close()
-	if b.Accounts != nil || b.Reviews == nil {
-		t.Fatalf("memory backend: accounts %v reviews %v", b.Accounts, b.Reviews)
+	if b.Accounts != nil || b.Catalog == nil {
+		t.Fatalf("memory backend: accounts %v catalog %v", b.Accounts, b.Catalog)
 	}
 	if _, ok := b.Plans.(*memstore.PlanStore); !ok {
 		t.Fatalf("memory plans = %T", b.Plans)

@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 
 	"github.com/go-playground/validator/v10"
-	"github.com/kochabx/airlock/internal/broker"
 )
 
 // Load runs the loading steps in order: read the main file, load the
@@ -72,20 +71,14 @@ func readMain(ctx context.Context, path string) (Config, error) {
 	return cfg, nil
 }
 
-// loadSources fills upstreams and capabilities from their files, or keeps
-// the inline ones; each pair is one or the other.
+// loadSources fills upstreams from upstreamsFile, or keeps the inline ones.
 func loadSources(ctx context.Context, cfg *Config, base string, validate *validator.Validate) error {
 	inlineServers := len(cfg.Upstreams) > 0
-	inlineTools := len(cfg.Tools)+len(cfg.Rules)+len(cfg.Resources)+len(cfg.Prompts) > 0
 	switch {
 	case cfg.UpstreamsFile != "" && inlineServers:
 		return errors.New("set either upstreamsFile or inline upstreams, not both")
 	case cfg.UpstreamsFile == "" && !inlineServers && cfg.Storage.IsMemory():
 		return errors.New("configure upstreamsFile or inline upstreams")
-	case cfg.ExportsFile != "" && inlineTools:
-		return errors.New("set either exportsFile or inline tools/rules/resources/prompts, not both")
-	case cfg.ExportsFile == "" && !inlineTools && cfg.Storage.IsMemory():
-		return errors.New("configure exportsFile or inline tools, rules, resources or prompts")
 	}
 	if cfg.UpstreamsFile != "" {
 		cfg.UpstreamsFile = relative(base, cfg.UpstreamsFile)
@@ -99,25 +92,6 @@ func loadSources(ctx context.Context, cfg *Config, base string, validate *valida
 			return err
 		}
 		cfg.Upstreams = sources.Upstreams
-	}
-	if cfg.ExportsFile != "" {
-		cfg.ExportsFile = relative(base, cfg.ExportsFile)
-		var exposure struct {
-			Tools     []Tool     `json:"tools" validate:"dive"`
-			Rules     []Rule     `json:"rules" validate:"dive"`
-			Resources []Resource `json:"resources" validate:"dive"`
-			Prompts   []Prompt   `json:"prompts" validate:"dive"`
-		}
-		if err := DecodeFileContext(ctx, cfg.ExportsFile, &exposure); err != nil {
-			return err
-		}
-		if err := validate.Struct(exposure); err != nil {
-			return err
-		}
-		if len(exposure.Tools)+len(exposure.Rules)+len(exposure.Resources)+len(exposure.Prompts) == 0 {
-			return fmt.Errorf("capabilities file declares no tools, rules, resources or prompts")
-		}
-		cfg.Tools, cfg.Rules, cfg.Resources, cfg.Prompts = exposure.Tools, exposure.Rules, exposure.Resources, exposure.Prompts
 	}
 	return nil
 }
@@ -178,66 +152,13 @@ func relative(base, path string) string {
 // Files lists every file the configuration was assembled from.
 func (c Config) Files() []string {
 	files := []string{c.Path}
-	for _, f := range []string{c.UpstreamsFile, c.ExportsFile} {
-		if f != "" {
-			files = append(files, f)
-		}
+	if c.UpstreamsFile != "" {
+		files = append(files, c.UpstreamsFile)
 	}
 	if c.AssetsFile != "" {
 		files = append(files, c.AssetsFile)
 	}
 	return files
-}
-
-// ExpandFromStore expands rules and hydrates dynamic tool exports that omit
-// description or inputSchema from descriptors approved in the console.
-// It returns what it had to withhold.
-func ExpandFromStore(cfg *Config, reviewed *ReviewedSet) ([]string, error) {
-	explicit := map[string]bool{}
-	var hydrated []Tool
-	var preSkipped []string
-	for _, t := range cfg.Tools {
-		explicit[t.Name] = true
-		if t.InputSchema != nil && t.Description != "" {
-			hydrated = append(hydrated, t)
-			continue
-		}
-		var found *ReviewedTool
-		if reviewed != nil {
-			for i := range reviewed.Upstreams[t.Upstream].Tools {
-				if reviewed.Upstreams[t.Upstream].Tools[i].Name == t.Tool {
-					found = &reviewed.Upstreams[t.Upstream].Tools[i]
-					break
-				}
-			}
-		}
-		if found == nil {
-			preSkipped = append(preSkipped, fmt.Sprintf("tool %s: %s.%s is not approved yet", t.Name, t.Upstream, t.Tool))
-			continue
-		}
-		if t.Description == "" {
-			t.Description = found.Description
-			if t.Description == "" {
-				t.Description = found.Name
-			}
-		}
-		if t.InputSchema == nil {
-			t.InputSchema = closedSchema(found.InputSchema)
-		}
-		if t.SchemaSHA256 == "" {
-			t.SchemaSHA256 = found.SHA256
-		}
-		if t.Access == string(broker.AccessWrite) && t.Impact == "" {
-			t.Impact = fmt.Sprintf("Runs %s on %s", t.Tool, t.Upstream)
-		}
-		hydrated = append(hydrated, t)
-	}
-	expanded, skipped, err := ExpandRules(cfg.Rules, reviewed, explicit)
-	if err != nil {
-		return nil, err
-	}
-	cfg.Tools = append(hydrated, expanded...)
-	return append(preSkipped, skipped...), nil
 }
 
 // DefaultStatePath is the SQLite database used when storage.path is not

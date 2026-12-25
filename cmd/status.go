@@ -47,9 +47,9 @@ func statusCommand() *cobra.Command {
 				status.Loaded.Local().Format(time.DateTime),
 				status.PolicyVersion,
 			)
-			if r := status.ToolReviews; r != nil {
-				fmt.Fprintf(out, "tools   %d approved, %d pending review\n", r[string(controlplane.ReviewApproved)],
-					r[string(controlplane.ReviewPending)])
+			if r := status.ToolStates; r != nil {
+				fmt.Fprintf(out, "tools   %d active, %d discovered, %d drifted\n", r[string(controlplane.ToolActive)],
+					r[string(controlplane.ToolDiscovered)], r[string(controlplane.ToolDrifted)])
 			}
 			fmt.Fprintln(out)
 			w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)

@@ -10,8 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kochabx/airlock/internal/approval"
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/approval"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/controlplane"
 )
@@ -24,6 +25,7 @@ func TestAPITokenActsAsItsOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.Path = ""
 	dir := t.TempDir()
 	t.Setenv("AIRLOCK_TEST_CHILD_MARKER", filepath.Join(dir, "closed"))
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
@@ -39,15 +41,19 @@ func TestAPITokenActsAsItsOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Upstreams["k8s"] = controlplane.Upstream{Transport: "stdio", Container: &controlplane.Container{Image: "mock/k8s:latest", Args: []string{"-test.run=^TestMCPChild$"}}}
-	cfg.Tools = append(cfg.Tools, controlplane.Tool{
-		Name: "k8s.scale", Description: "Scale a deployment.", Upstream: "k8s", Tool: "scale_deployment", Access: "write", Impact: "Changes replica count.", Approval: true,
-		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"namespace": map[string]any{"type": "string"}}, "additionalProperties": false},
-	})
 	gw, err := New(t.Context(), cfg, &audit.JSONL{Writer: io.Discard}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer gw.Close()
+	seedStdioTools(t, gw)
+	seedTestTools(t, gw, testToolSeed{
+		Upstream:    "k8s",
+		Downstream:  "scale_deployment",
+		Description: "Scale a deployment.",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"namespace": map[string]any{"type": "string"}}},
+		Spec:        brokercp.ToolSpec{ExposedName: "k8s.scale", Access: "write", Impact: "Changes replica count.", Approval: true},
+	})
 	if gw.Accounts == nil || gw.TOTP == nil {
 		t.Fatal("sqlite store did not open the account store with required TOTP")
 	}

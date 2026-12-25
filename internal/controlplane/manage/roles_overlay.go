@@ -9,8 +9,8 @@ import (
 	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
+	"github.com/kochabx/airlock/internal/dataplane/binding"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/exports"
 )
 
 // RolesOverlay applies dynamic business roles from RoleStore onto the static YAML baseline.
@@ -72,7 +72,7 @@ type Target struct {
 }
 
 // BindingTarget builds a Target for an exported MCP binding.
-func BindingTarget(b exports.Binding) Target {
+func BindingTarget(b binding.Binding) Target {
 	return Target{kind: b.Meta.Kind, name: b.Meta.Name, raw: b.DownstreamID, access: b.Meta.Access, upstreams: b.Upstreams()}
 }
 
@@ -118,9 +118,9 @@ func A2ATarget(name string, agent controlplane.A2AAgent) Target {
 	return Target{kind: broker.KindA2A, name: name, raw: name, access: access, upstreams: []string{name}}
 }
 
-// MaterializeRoles assigns matching roles to every binding in catalog.
-func MaterializeRoles(catalog *exports.Catalog, roles map[string]controlplane.Role) error {
-	return catalog.AssignRoles(func(b exports.Binding) []string { return BindingTarget(b).Roles(roles) })
+// MaterializeRoles assigns matching roles to every binding in binding.
+func MaterializeRoles(cat *binding.Index, roles map[string]controlplane.Role) error {
+	return cat.AssignRoles(func(b binding.Binding) []string { return BindingTarget(b).Roles(roles) })
 }
 
 func uniqueStrings(in []string) []string {

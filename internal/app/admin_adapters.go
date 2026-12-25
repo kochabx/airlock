@@ -13,9 +13,9 @@ import (
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane/manage"
-	"github.com/kochabx/airlock/internal/dlp"
+	"github.com/kochabx/airlock/internal/dataplane/dlp"
 	"github.com/kochabx/airlock/internal/ingress/admin"
-	"github.com/kochabx/airlock/internal/plugin"
+	"github.com/kochabx/airlock/internal/controlplane/plugin"
 )
 
 // adminAPI exposes the control plane to the admin routes.
@@ -27,7 +27,7 @@ func (a adminAPI) Snapshot(context.Context) map[string]any {
 	s := a.gw.Plane.Current()
 	tools := []string{}
 	exported := []map[string]any{}
-	for _, b := range s.Value.catalog.All(broker.KindTool) {
+	for _, b := range s.Value.index.All(broker.KindTool) {
 		tools = append(tools, b.Name)
 		item := map[string]any{
 			"name":     b.Name,
@@ -110,8 +110,19 @@ func (a adminAPI) Sync(ctx context.Context, wait bool) (string, brokercp.SyncSta
 	return "", gw.syncStatus(ctx), nil
 }
 
-// exportDesk adapts the gateway's tool review to admin.ExportReview.
-type exportDesk struct{ *Gateway }
+type catalogOpsAPI struct{ gw *Gateway }
+
+func (a catalogOpsAPI) Sync(ctx context.Context) (int, int, int, error) {
+	return a.gw.SyncCapabilities(ctx)
+}
+
+func (a catalogOpsAPI) ExportSnapshot(ctx context.Context) (any, error) {
+	return ExportSnapshot(ctx, a.gw.Capabilities)
+}
+
+func (a catalogOpsAPI) ImportSnapshot(ctx context.Context, raw []byte, approve bool, actor string) (int, error) {
+	return ImportSnapshot(ctx, a.gw.Capabilities, raw, approve, actor)
+}
 
 type upstreamAPI struct {
 	gw  *Gateway
@@ -135,13 +146,7 @@ func (a upstreamAPI) Create(ctx context.Context, req admin.UpstreamCreateRequest
 	if err != nil {
 		return brokercp.UpstreamRecord{}, fmt.Errorf("%w: invalid upstream JSON: %w", brokercp.ErrUpstreamInvalid, err)
 	}
-	var rules []controlplane.Rule
-	if len(req.Rules) > 0 {
-		if err := json.Unmarshal(req.Rules, &rules, json.RejectUnknownMembers(true)); err != nil {
-			return brokercp.UpstreamRecord{}, fmt.Errorf("%w: invalid rules JSON: %w", brokercp.ErrUpstreamInvalid, err)
-		}
-	}
-	return a.svc.Create(ctx, req.Name, req.Enabled, u, rules, req.Secrets, actor)
+	return a.svc.Create(ctx, req.Name, req.Enabled, u, req.Secrets, actor)
 }
 
 func (a upstreamAPI) Update(ctx context.Context, name string, req admin.UpstreamUpdateRequest,
@@ -150,13 +155,7 @@ func (a upstreamAPI) Update(ctx context.Context, name string, req admin.Upstream
 	if err != nil {
 		return brokercp.UpstreamRecord{}, fmt.Errorf("%w: invalid upstream JSON: %w", brokercp.ErrUpstreamInvalid, err)
 	}
-	var rules []controlplane.Rule
-	if len(req.Rules) > 0 {
-		if err := json.Unmarshal(req.Rules, &rules, json.RejectUnknownMembers(true)); err != nil {
-			return brokercp.UpstreamRecord{}, fmt.Errorf("%w: invalid rules JSON: %w", brokercp.ErrUpstreamInvalid, err)
-		}
-	}
-	return a.svc.Update(ctx, name, req.Version, req.Enabled, u, rules, req.SecretAction, req.Secrets, req.SecretDeletes, actor)
+	return a.svc.Update(ctx, name, req.Version, req.Enabled, u, req.SecretAction, req.Secrets, req.SecretDeletes, actor)
 }
 
 func (a upstreamAPI) Delete(ctx context.Context, name, actor string) error {

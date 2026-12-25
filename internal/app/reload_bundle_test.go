@@ -18,9 +18,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/app/policyops"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/policy"
+	"github.com/kochabx/airlock/internal/dataplane/policy"
 )
 
 func TestReloadRemoteBundleViaReconciler(t *testing.T) {
@@ -147,7 +148,7 @@ func TestBundlePublicationAutomaticallyReloadsGateway(t *testing.T) {
 	}
 	write("initial")
 	logger := slog.New(slog.DiscardHandler)
-	publisher := BundleServer(policyDir, private, "", logger)
+	publisher := policyops.BundleServer(policyDir, private, "", logger)
 	server := httptest.NewTLSServer(publisher)
 	defer server.Close()
 	cfg := controlplane.Config{

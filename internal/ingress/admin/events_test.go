@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
 
@@ -80,14 +80,14 @@ func TestPendingEventsStream(t *testing.T) {
 	next() // blank line ending the retry field
 
 	// A burst coalesces into one event per kind, in a fixed order.
-	hub.Publish(controlplane.PendingExports)
-	hub.Publish(controlplane.PendingExports)
+	hub.Publish(controlplane.PendingCapabilities)
+	hub.Publish(controlplane.PendingCapabilities)
 	hub.Publish(controlplane.PendingGrants)
 	var got []string
 	for len(got) < 6 {
 		got = append(got, next())
 	}
-	want := []string{"event: pending", "data: grants", "", "event: pending", "data: exports", ""}
+	want := []string{"event: pending", "data: grants", "", "event: pending", "data: capabilities", ""}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("events %q, want %q", got, want)
 	}

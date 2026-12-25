@@ -12,12 +12,12 @@ import (
 	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/plans"
-	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/dataplane/binding"
+	"github.com/kochabx/airlock/internal/dataplane/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/egress"
-	"github.com/kochabx/airlock/internal/exports"
-	"github.com/kochabx/airlock/internal/plugin"
-	"github.com/kochabx/airlock/internal/policy"
+	"github.com/kochabx/airlock/internal/dataplane/egress"
+	"github.com/kochabx/airlock/internal/controlplane/plugin"
+	"github.com/kochabx/airlock/internal/dataplane/policy"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -59,7 +59,7 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 	if err := gw.resolveUpstreamImages(ctx); err != nil {
 		gw.logger.Warn("upstream image resolution pending", "error", err)
 	}
-	next, rev, err := gw.overlays.Apply(ctx, next, false)
+	next, rev, err := gw.manage.overlays.Apply(ctx, next, false)
 	if err != nil {
 		return nil, err
 	}
@@ -67,15 +67,8 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 	details.Changes = controlplane.Diff(*gw.rt().declaredCfg, next)
 	details.Revisions = rev
 	var revision string
-	if len(next.Rules) > 0 || hasHydratableTool(next.Tools) {
-		if gw.ToolReviews == nil {
-			return nil, errors.New("adding exposure rules to a memory-store gateway requires a restart")
-		}
-		if revision, err = gw.expandFromStore(ctx, &next); err != nil {
-			return nil, err
-		}
-	} else if gw.ToolReviews != nil {
-		if revision, err = gw.ToolReviews.Revision(ctx); err != nil {
+	if gw.Capabilities != nil {
+		if revision, err = gw.Capabilities.Revision(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -136,7 +129,7 @@ func (gw *Gateway) rebuild(ctx context.Context) (*controlplane.Snapshot[*runtime
 	rt.calls, rt.staticCfg = calls, &staticCopy
 	rt.revisions = rev
 	if revision != "" {
-		rt.revisions["reviews"] = revision
+		rt.revisions[brokercp.DomainCapabilities] = revision
 	}
 	rt.bundle = bundle
 	err = gw.compileRuntimePolicy(ctx, rt)
@@ -187,7 +180,7 @@ func (gw *Gateway) cacheReads(next broker.Handler) broker.Handler {
 }
 
 func (gw *Gateway) toolRate(ctx context.Context, name string) int {
-	b, _ := gw.callRuntime(ctx).lookup(exports.KindTool, name)
+	b, _ := gw.callRuntime(ctx).lookup(binding.KindTool, name)
 	return b.Limits.Rate
 }
 
@@ -312,7 +305,7 @@ func (gw *Gateway) dryRun(ctx context.Context, call *broker.Call) (string, error
 func (gw *Gateway) status(ctx context.Context, plan plans.Plan) (plans.State, error) {
 	rt := gw.rt()
 	source, ok := rt.downstreams[plan.Connector]
-	b, found := rt.lookup(exports.KindTool, plan.Tool)
+	b, found := rt.lookup(binding.KindTool, plan.Tool)
 	if !ok || !found || b.Meta.StatusTool == "" || plan.ExecutionID == "" {
 		return "", errors.New("execution status unavailable")
 	}

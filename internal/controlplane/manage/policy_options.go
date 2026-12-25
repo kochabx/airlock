@@ -2,7 +2,7 @@ package manage
 
 import (
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/policy"
+	"github.com/kochabx/airlock/internal/dataplane/policy"
 )
 
 // PolicyCompileOptions resolves the gateway-owned security settings.

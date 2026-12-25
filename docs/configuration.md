@@ -12,7 +12,7 @@
 ## Upstream
 
 - 三种下游：`transport: stdio`（由独立 Runner 托管容器）、`transport: http`（Streamable HTTP）和 `transport: openapi`（把 OpenAPI 文档中声明的 REST 操作作为虚拟 MCP 工具，见下）。网关不内置原生驱动，Kubernetes、SSH、数据库、云 API、作业平台（如 AWX）都通过各自的 MCP Server 接入，资源级权限由下游自己的最小权限身份兜底。
-- 远程 MCP 支持 HTTPS、Bearer、指定认证 header、附加 CA 和出站 mTLS（`caFile`、`certFile`、`keyFile`）。证书文件变化后在下一次握手自动重载。`airlock.yaml` 的 `tls`（`caFile`、`certFile`、`keyFile`）是访问 MCP 的默认 TLS：`https://` 上游如果三项都没写，就整体沿用它；写了任何一项则只用自己的，不与默认值混用；`http://` 和 stdio 上游不受影响。配了就加密，没配就按 `endpoint` 走，没有强制开关。`tls.caFile` 也是 `storage.redis`（`tls: {}` 或未在 Redis TLS 块中指定 `caFile` 时）的默认 CA；客户端证书不会用于 Redis。`tls` 与网关自己的 HTTPS 无关：网关只监听明文 HTTP，HTTPS 由 Ingress 或 Caddy 等反向代理提供，见 [部署方式](../deploy/README.md)。不支持 mTLS 的 MCP Server 统一放在 [mTLS Gateway](../deploy/kubernetes/mcp/README.md) 后面，由 Gateway 终止 mTLS。
+- 远程 MCP 支持 HTTPS、Bearer、指定认证 header、附加 CA 和出站 mTLS（`caFile`、`certFile`、`keyFile`）。证书文件变化后在下一次握手自动重载。`airlock.yaml` 的 `tls`（`caFile`、`certFile`、`keyFile`）是访问 MCP 的默认 TLS：`https://` 上游如果三项都没写，就整体沿用它；写了任何一项则只用自己的，不与默认值混用；`http://` 和 stdio 上游不受影响。配了就加密，没配就按 `endpoint` 走，没有强制开关。`tls.caFile` 也是 `storage.redis`（`tls: {}` 或未在 Redis TLS 块中指定 `caFile` 时）的默认 CA；客户端证书不会用于 Redis。`tls` 与网关自己的 HTTPS 无关：网关只监听明文 HTTP，HTTPS 由 Ingress 或 Caddy 等反向代理提供，见 [部署方式](../deploy/README.md)。不支持 mTLS 的 MCP Server 统一放在 [mTLS Gateway](../deploy/mcp/README.md) 后面，由 Gateway 终止 mTLS。
 - 读调用合并：同一主体、租户、凭据、参数完全相同的只读调用若同时进行，只向下游发一次请求；规则或工具上设 `cacheSeconds`（仅读工具，最大 300）后，结果在这段时间内复用。合并发生在出口之后，每次调用仍单独脱敏、裁剪和审计；写操作、计划执行和失败结果不缓存。
 - 执行控制：`timeoutSeconds`、`retries`（仅读工具）、`concurrency`、`ratePerSecond`、`upstreams.<name>.maxDownstreamBytes`（默认 16 MiB）、`circuitBreaker`（默认 5 次失败 / 打开 30 秒 / 半开 1 次试探）。连接断开后按退避重连。
 - 容器型上游通过 `container.env` 注入普通环境变量，通过 `container.secretEnv` 引用凭据，并由 Runner 应用网络和资源限制。
@@ -291,7 +291,7 @@ consoleUrl: https://airlock.example
 
 ## 工具目录与治理接口
 
-`GET /registry` 列出可见工具与运行状态，控制台从「工具目录」查看。静态工具声明与审核见本页的导出配置说明。
+`GET /tools` 列出可见工具与运行状态，控制台从「工具目录」查看。动态能力发现、审批与快照导入导出通过 `/admin/tools/*`、`/admin/resources/*`、`/admin/prompts/*` 或 `airlock tools` CLI 管理。
 动态上游由 `/admin/upstreams` 管理，治理配置由 `/admin/governance` 管理。管理员写操作需要 TOTP 和写前审计；审计员可以只读访问这两个配置域。具体请求和响应见 [OpenAPI 契约](../api/openapi.yaml)。
 
 动态配置存入数据库并叠加到静态配置，同名静态上游优先。容器型上游需要 [独立 Runner](../deploy/README.md#容器型-mcp-与-runner)。审计策略、监听与认证、存储、签名公钥和主密钥通过静态配置或部署 Secret 管理。
@@ -314,7 +314,9 @@ Upstream 插件、Pack 和进程外 gRPC Hook 的安装、签名与 CLI 见 [plu
   - `ha` 档还会在 `certs/` 下生成开发用的 CA 和客户端证书（私钥 0600）。上线前请换成自己的 CA，并把 `ca.key` 移出主机。
   
   已有文件时不会覆盖，除非加 `--force`。默认不预置访问角色，需由管理员在控制台或 YAML 中显式创建。
-- **高危 IAM 变更服务器侧签名**：新建/修改/删除账户、签发服务账户令牌，以及修改已绑定账户的动态角色时，控制台请求会返回 `428 iam_signature_required` 并生成一次性挑战 ID；操作员须在网关主机执行 `airlock iam sign --id <chg_...>` 核对变更摘要与负载哈希并取得签名后提交。默认使用由 `secretKey` 派生的 HMAC 密钥；也可通过 `airlock iam keygen` 生成 Ed25519 密钥对并在配置中设置 `iamSignPublicKey`（32 字节 hex 或 base64 公钥），签名时传入 `--key-file`。未配置任何签名密钥时默认 fail-closed（返回 `503 iam_signature_unavailable`）。
+- **工具目录与变更签名**：
+  - 高危 IAM 变更（新建/修改/删除账户、签发服务账户令牌、修改已绑定账户的动态角色）及高危目录变更（批准指纹并激活工具、修改 `active` 工具安全敏感字段、新增/修改 `Variant`、`snapshot import --approve`）返回 `428 signature_required` 并生成一次性挑战 ID；操作员须在网关主机执行 `airlock sign --id <chg_...>` 核对域、变更摘要与负载哈希并取得签名后提交。默认使用由 `secretKey` 派生的 HMAC 密钥；也可通过 `airlock sign keygen` 生成 Ed25519 密钥对并在配置中设置 `signPublicKey`（32 字节 hex 或 base64 公钥），签名时传入 `--key-file`。未配置任何签名密钥时默认 fail-closed（返回 `503 signature_unavailable`）。
+  - 日常审批（写计划、JIT 窗口）与应急止血操作（禁用工具、拒绝待审、删除 `Variant`）使用 6 位 TOTP 验证码。
 
 ## 运维命令
 
@@ -323,11 +325,11 @@ Upstream 插件、Pack 和进程外 gRPC Hook 的安装、签名与 CLI 见 [plu
 - `serve`（默认入口，支持 `--ui`、`--seed-file`）、`runner`（独立容器执行面，见[容器执行器](#容器执行器)）与 `stdio-bridge -- <command> [args...]`（将本地 stdio MCP 服务桥接为 Streamable HTTP）。
 - `check`：一次检查配置、环境变量、凭据签发、策略编译与 `*_test.rego`、下游连通性与固定指纹、存储（SQLite / PostgreSQL 可连且已迁移、Redis 可达）、工具审核（已批准与待审核数量），以及审计、日志和取证路径是否可写；每个失败项附修复建议，有失败时非零退出，`--json` 供 CI 使用。
 - `status`：调用 `GET /admin/status`，并行探测每个下游（MCP ping，3 秒超时），列出健康、熔断状态（`closed` / `open` / `half_open`）、漂移暂停、已锁定工具数、配置 / 策略版本、工具审核计数和 stdio stderr 尾部。
-- `config import`（`-f/--file`、`--mode create-only|replace`）与 `config export`（`-o/--output`）：向控制面数据库导入或从控制面数据库导出配置包。
-- `exports pin`：查看下游工具描述指纹。审核与灾备命令见[工具审核](#工具审核)。
+- `config import`（`-f/--file`）：向控制面数据库导入引导种子包（`--seed-file` 格式）。
+- `tools`（`list` / `show` / `approve` / `disable` / `reject` / `snapshot export` / `snapshot import`）：查看、审核、禁用与迁移统一工具目录。
 - `policy`：`airlock policy test [dir...]`（或 `make policy-test`）运行内置和自定义 Rego 测试，`shadow`（`--candidate`、`--input`）对比候选策略，Bundle 签名与发布见 `airlock policy build --help`、`airlock policy serve --help` 与 `mldsa-keygen`。
 - `audit`：`audit query` 按 `--trace`、`--tool`、`--subject`、`--outcome`、`--plan`、`--since` / `--until` 筛选，普通和 Hash 链格式都能读（只读不校验链）；校验用 `audit verify`，取证密钥生成与离线解密用 `audit keygen` 与 `audit decrypt <forensics.jsonl> [trace-id] --private-key`。
-- `account`（`setup-token` / `reset-password` / `reset-totp`）与 `iam`（`sign` / `keygen`）：见[TOTP](#totp)与[初始化与 IAM 变更签名](#初始化与-iam-变更签名)。
+- `account`（`setup-token` / `reset-password` / `reset-totp`）与 `sign`（`--id` / `keygen`）：见[TOTP](#totp)与工具目录/变更签名。
 ### 配置同步与重启
 
 SIGHUP、配置文件变化、数据库治理变更、`POST /admin/sync` 和已验签的远程策略 Bundle 都进入同一后台协调器。网关先校验配置来源、编译策略并构建运行时，再原子切换。失败时继续使用上一代，并按 2、5、15、30 秒的间隔重试。旧连接在成功切换后经过宽限期关闭。网关监听配置所在目录的文件系统事件，收到事件后读取配置文件并校验内容 SHA-256。内容变化会触发整份配置的校验和重建。仅修改时间戳不会触发同步，Kubernetes ConfigMap 的符号链接切换会触发内容检查。

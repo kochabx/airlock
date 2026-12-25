@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/kochabx/airlock/internal/approval"
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/approval"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
@@ -90,17 +90,22 @@ func TestDynamicUpstreamBusinessRole(t *testing.T) {
 		Transport: broker.TransportStdio,
 		Container: &controlplane.Container{Image: "mock/ops:v1", Args: []string{"-test.run=^TestMCPChild$"}},
 	}
-	rule := controlplane.Rule{Name: "pods", Upstream: "ops", Match: []string{"pods_get"}, Access: "read"}
-	_, err = gw.upstreamsSvc.Create(ctx, "ops", true, upstream, []controlplane.Rule{rule}, nil, "admin")
+	_, err = gw.manage.upstreamsSvc.Create(ctx, "ops", true, upstream, nil, "admin")
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitPending(t, gw, 1)
-	pending, err := gw.ListExports(ctx, "pending")
-	if err != nil {
-		t.Fatal(err)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		tools, err := gw.Capabilities.ListTools(ctx, "ops", brokercp.ToolDiscovered)
+		if err == nil && len(tools) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for discovered tools on ops (err=%v)", err)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	if _, err := gw.ToolReviews.Approve(ctx, pending[0].ID, "reviewer"); err != nil {
+	if _, err := gw.Capabilities.ApproveTool(ctx, "ops", "pods_get", "", &brokercp.ToolSpec{Access: "read"}, "reviewer", 0); err != nil {
 		t.Fatal(err)
 	}
 	gw.requestSync("test role publication")
@@ -122,27 +127,25 @@ func TestDynamicUpstreamBusinessRole(t *testing.T) {
 
 	for _, kind := range []broker.AccountKind{broker.AccountKindUser, broker.AccountKindService} {
 		principal := broker.Principal{Subject: "caller", AccountKind: kind}
-		if visible := gw.rt().catalog.VisibleFor(principal, broker.KindTool); len(visible) != 0 {
+		if visible := gw.rt().index.VisibleFor(principal, broker.KindTool); len(visible) != 0 {
 			t.Fatalf("%s sees grants without roles: %v", kind, visible)
 		}
 		principal.Roles = []string{"ops-reader"}
-		registry, err := gw.RegistryFor(ctx, principal)
+		registry, err := gw.ToolsFor(ctx, principal)
 		if err != nil || len(registry.Tools) != 1 || !registry.Tools[0].Available || registry.Tools[0].Name != "ops.pods_get" {
 			t.Fatalf("%s registry: %+v (%v)", kind, registry, err)
 		}
 	}
-	live, err := gw.upstreamsSvc.Get(ctx, "ops")
-	if err != nil {
+	if _, err := gw.Capabilities.UpsertToolSpec(ctx, "ops", "pods_get", "support.pods_get", brokercp.ToolSpec{
+		ExposedName: "support.pods_get", Access: "read",
+	}, "admin", 0); err != nil {
 		t.Fatal(err)
 	}
-	rule.Prefix = "support."
-	if _, err := gw.upstreamsSvc.Update(ctx, "ops", live.Version, true, upstream, []controlplane.Rule{rule}, brokercp.SecretKeep, nil, nil, "admin"); err != nil {
-		t.Fatal(err)
-	}
+	gw.requestSync("rename tool")
 	if err := gw.WaitSync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	visibleAfterRename := gw.rt().catalog.VisibleFor(broker.Principal{Roles: []string{"ops-reader"}}, broker.KindTool)
+	visibleAfterRename := gw.rt().index.VisibleFor(broker.Principal{Roles: []string{"ops-reader"}}, broker.KindTool)
 	if len(visibleAfterRename) != 1 || visibleAfterRename[0].Meta.Name != "support.pods_get" {
 		t.Fatalf("raw name grant should follow the renamed exposure: %v", visibleAfterRename)
 	}
@@ -160,7 +163,7 @@ func TestDynamicUpstreamBusinessRole(t *testing.T) {
 	if err := gw.WaitSync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if visible := gw.rt().catalog.VisibleFor(broker.Principal{Roles: []string{"ops-reader"}}, broker.KindTool); len(visible) != 0 {
+	if visible := gw.rt().index.VisibleFor(broker.Principal{Roles: []string{"ops-reader"}}, broker.KindTool); len(visible) != 0 {
 		t.Fatalf("disabled role still grants: %v", visible)
 	}
 

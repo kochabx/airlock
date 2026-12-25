@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"sync/atomic"
 
-	"github.com/kochabx/airlock/internal/approval"
+	"github.com/kochabx/airlock/internal/dataplane/approval"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/plans"
 	"github.com/kochabx/airlock/internal/controlplane"
@@ -41,13 +41,13 @@ func (gw *Gateway) openStorage(ctx context.Context, cfg controlplane.Config) err
 		return err
 	}
 	gw.store = b
-	gw.closers = append(gw.closers, b)
+	gw.lifecycle.closers = append(gw.lifecycle.closers, b)
 	gw.Accounts = b.Accounts
-	gw.ToolReviews = b.Reviews
-	gw.pendingHub = &brokercp.PendingHub{}
-	gw.pendingWake = make(chan struct{}, 1)
-	if b.Reviews != nil {
-		b.Reviews.SetOnChange(func() { gw.notifyPending(brokercp.PendingExports) })
+	gw.Capabilities = b.Catalog
+	gw.events.hub = &brokercp.PendingHub{}
+	gw.events.wake = make(chan struct{}, 1)
+	if b.Catalog != nil {
+		b.Catalog.SetOnChange(func() { gw.notifyPending(brokercp.PendingCapabilities) })
 	}
 	gw.drift = b.Drift
 	return nil

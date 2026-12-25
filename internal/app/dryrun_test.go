@@ -1,12 +1,13 @@
 package app
 
 import (
-	"github.com/kochabx/airlock/internal/broker/plans"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
+	"github.com/kochabx/airlock/internal/broker/plans"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -14,14 +15,7 @@ import (
 // tool previews through dryRunArgs, the preview is redacted, and the
 // configured statusTool settles the execution for reconciliation.
 func TestMCPDryRunAndStatus(t *testing.T) {
-	dir, path := writeConfig(t, `rules:
-  - upstream: ops
-    match: ["patch_app"]
-    access: write
-    scope: upstream
-    dryRunArgs: {dryRun: All}
-    statusTool: op_status
-`)
+	dir, path := writeConfig(t, "")
 	if err := os.MkdirAll(filepath.Join(dir, "policy"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -34,8 +28,23 @@ decision := {"decision": "allow", "reasons": [], "obligations": {"dryRunFirst": 
 	}
 	raw, _ := os.ReadFile(path)
 	_ = os.WriteFile(path, append(raw, []byte("policy: {directory: policy}\napproval: {defaultRequireApproval: false}\n")...), 0o600)
-	approveAll(t, path)
 	gw, session, _ := start(t, path)
+	if _, _, _, err := gw.SyncCapabilities(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gw.Capabilities.ApproveTool(t.Context(), "ops", "patch_app", "", &brokercp.ToolSpec{
+		ExposedName: "ops.patch_app",
+		Access:      "write",
+		Scope:       "upstream",
+		Impact:      "Patch application image",
+		DryRunArgs:  map[string]any{"dryRun": "All"},
+		StatusTool:  "op_status",
+	}, "test", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gw.Plane.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 
 	planned, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ops.patch_app", Arguments: map[string]any{}})
 	if err != nil || planned.IsError {

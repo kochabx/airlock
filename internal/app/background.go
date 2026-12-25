@@ -8,8 +8,8 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/kochabx/airlock/internal/approval"
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/approval"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/controlplane"
 )
@@ -78,21 +78,21 @@ func (gw *Gateway) ResumeUpstream(ctx context.Context, server string) error {
 // single relay worker (relayPending), which coalesces bursts so a storm of
 // writes becomes at most one announcement per kind per round.
 func (gw *Gateway) notifyPending(kind controlplane.PendingKind) {
-	if gw.pendingHub == nil {
+	if gw.events.hub == nil {
 		return
 	}
 	if gw.store == nil || gw.store.Pending == nil {
-		gw.pendingHub.Publish(kind)
-		if r := gw.reconciler.Load(); kind == controlplane.PendingExports && r != nil {
+		gw.events.hub.Publish(kind)
+		if r := gw.manage.reconciler.Load(); kind == controlplane.PendingCapabilities && r != nil {
 			r.TriggerRevisionCheck()
 		}
 		return
 	}
 	if i := slices.Index(controlplane.PendingKinds, kind); i >= 0 {
-		gw.pendingDirty.Or(1 << i)
+		gw.events.dirty.Or(1 << i)
 	}
 	select {
-	case gw.pendingWake <- struct{}{}:
+	case gw.events.wake <- struct{}{}:
 	default: // a wake-up is already queued; it will see this bit
 	}
 }
@@ -106,14 +106,14 @@ func (gw *Gateway) relayPending(ctx context.Context) {
 		case <-ctx.Done():
 			gw.announceDirty(context.WithoutCancel(ctx))
 			return
-		case <-gw.pendingWake:
+		case <-gw.events.wake:
 			gw.announceDirty(ctx)
 		}
 	}
 }
 
 func (gw *Gateway) announceDirty(ctx context.Context) {
-	dirty := gw.pendingDirty.Swap(0)
+	dirty := gw.events.dirty.Swap(0)
 	for i, kind := range controlplane.PendingKinds {
 		if dirty&(1<<i) == 0 {
 			continue
@@ -124,7 +124,7 @@ func (gw *Gateway) announceDirty(ctx context.Context) {
 		if err != nil {
 			// If Redis refuses it, at least this replica's console hears it.
 			gw.logger.Warn("pending change signal not relayed to other replicas", "kind", kind, "error", err)
-			gw.pendingHub.Publish(kind)
+			gw.events.hub.Publish(kind)
 		}
 	}
 }
@@ -137,10 +137,10 @@ const pendingAnnounceTimeout = 2 * time.Second
 func (gw *Gateway) watchPending(ctx context.Context) {
 	for ctx.Err() == nil {
 		err := gw.store.Pending.Watch(ctx, func(kind controlplane.PendingKind) {
-			gw.pendingHub.Publish(kind)
+			gw.events.hub.Publish(kind)
 			switch kind {
-			case controlplane.PendingExports, controlplane.PendingUpstreams, controlplane.PendingGovernance, controlplane.PendingSync:
-				if r := gw.reconciler.Load(); r != nil {
+			case controlplane.PendingCapabilities, controlplane.PendingUpstreams, controlplane.PendingGovernance, controlplane.PendingSync:
+				if r := gw.manage.reconciler.Load(); r != nil {
 					r.TriggerRevisionCheck()
 				}
 			default: // Plan and grant notifications need no revision refresh.
@@ -213,7 +213,8 @@ type alertSink struct{ audit.Sink }
 // notification or session discovery) as a warning and an audit event.
 func (gw *Gateway) driftAlert(backend string) func(tool, expected, actual string) {
 	return func(tool, expected, actual string) {
-		gw.logger.Warn(
+		if gw.logger != nil {
+			gw.logger.Warn(
 			"downstream tool paused after descriptor drift",
 			"upstream",
 			backend,
@@ -224,6 +225,7 @@ func (gw *Gateway) driftAlert(backend string) func(tool, expected, actual string
 			"actual",
 			actual,
 		)
+		}
 		sink, _ := gw.alerts.Load().(alertSink)
 		if sink.Sink == nil {
 			return

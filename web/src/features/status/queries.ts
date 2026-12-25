@@ -7,7 +7,7 @@ export function useResumeUpstreamMutation() {
 	return useConsoleMutation({
 		mutationFn: (u: UpstreamStatus) =>
 			post(resourcePath(API.upstreams, u.name) + "/resume"),
-		invalidateKeys: [queryKeys.status, queryKeys.upstreams, queryKeys.registry],
+		invalidateKeys: [queryKeys.status, queryKeys.upstreams, queryKeys.tools],
 		invalidateStatus: true,
 		successMessage: (_data, u) => u.name + " 已恢复",
 	});

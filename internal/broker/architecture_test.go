@@ -66,18 +66,18 @@ func violation(pkg, path string) string {
 	}
 	external := !internal && strings.Contains(strings.Split(path, "/")[0], ".")
 	switch {
-	case pkg == "internal/safeparse":
+	case pkg == "internal/dataplane/safeparse":
 		if internal || (external && path != "go.yaml.in/yaml/v3") {
 			return "safeparse is a leaf and may only import stdlib and go.yaml.in/yaml/v3"
 		}
-	case pkg == "internal/dlp" && internal:
-		if target == "safeparse" {
+	case pkg == "internal/dataplane/dlp" && internal:
+		if target == "dataplane/safeparse" {
 			return ""
 		}
 		return "dlp is a leaf and cannot depend on gateway packages"
-	case target == "safeparse" && !under(pkg, "internal/broker") && pkg != "internal/storage/sqldb":
+	case target == "dataplane/safeparse" && !under(pkg, "internal/broker") && pkg != "internal/storage/sqldb":
 		return ""
-	case target == "dlp" && (pkg == "internal/controlplane" || pkg == "internal/broker/controlplane" || pkg == "internal/egress"):
+	case target == "dataplane/dlp" && (pkg == "internal/controlplane" || pkg == "internal/broker/controlplane" || pkg == "internal/dataplane/egress"):
 		return ""
 	case under(path, "github.com/redis/go-redis/v9") && !under(pkg, "internal/storage"):
 		return "Redis clients belong in internal/storage"
@@ -105,7 +105,7 @@ func violation(pkg, path string) string {
 		if internal && !under(target, "broker") && !under(target, "ingress") {
 			return "ingress packages depend only on broker and ingress"
 		}
-	case pkg == "internal/app":
+	case under(pkg, "internal/app"):
 	case under(pkg, "cmd"):
 		if internal && under(target, "storage") {
 			return "cmd reaches storage only through app"
@@ -129,15 +129,15 @@ func TestDependencyRuleCases(t *testing.T) {
 		{"internal/broker", "context", false},
 		{"internal/broker/plans", "github.com/kochabx/airlock/internal/broker", false},
 		{"internal/broker/plans", "github.com/kochabx/airlock/internal/broker/iam", false},
-		{"internal/broker/plans", "github.com/kochabx/airlock/internal/approval", true},
+		{"internal/broker/plans", "github.com/kochabx/airlock/internal/dataplane/approval", true},
 		{"internal/broker/iam", "github.com/kochabx/airlock/internal/broker", false},
 		{"internal/broker/iam", "github.com/kochabx/airlock/internal/storage/sqlstore", true},
 		{"internal/broker/controlplane", "github.com/kochabx/airlock/internal/broker", false},
 		{"internal/broker/controlplane", "github.com/kochabx/airlock/internal/controlplane", true},
 		{"internal/broker/protocol", "github.com/kochabx/airlock/internal/broker", false},
-		{"internal/broker/protocol", "github.com/kochabx/airlock/internal/a2a", true},
+		{"internal/broker/protocol", "github.com/kochabx/airlock/internal/ingress/a2a", true},
 		{"internal/storage/sqldb", "github.com/kochabx/airlock/internal/broker", true},
-		{"internal/storage/sqlstore", "github.com/kochabx/airlock/internal/approval", true},
+		{"internal/storage/sqlstore", "github.com/kochabx/airlock/internal/dataplane/approval", true},
 		{"internal/storage/sqlstore", "github.com/kochabx/airlock/internal/storage/sqldb", false},
 		{"internal/storage/redisstore", "github.com/redis/go-redis/v9", false},
 		{"internal/controlplane/manage", "github.com/kochabx/airlock/internal/broker/controlplane", false},
@@ -147,29 +147,35 @@ func TestDependencyRuleCases(t *testing.T) {
 		{"internal/controlplane/manage", "github.com/kochabx/airlock/internal/app", true},
 		{"internal/ingress", "github.com/redis/go-redis/v9", true},
 		{"internal/ingress", "github.com/kochabx/airlock/internal/storage/memstore", true},
-		{"internal/ingress", "github.com/kochabx/airlock/internal/approval", true},
+		{"internal/ingress", "github.com/kochabx/airlock/internal/dataplane/approval", true},
 		{"internal/ingress", "github.com/kochabx/airlock/internal/broker/plans", false},
 		{"internal/ingress/admin", "github.com/kochabx/airlock/internal/ingress/httpserver", false},
 		{"internal/ingress/admin", "github.com/kochabx/airlock/internal/storage/sqlstore", true},
 		{"internal/app", "github.com/kochabx/airlock/internal/storage/sqlstore", false},
+		{"internal/app/initwizard", "github.com/kochabx/airlock/internal/dataplane/connector", false},
+		{"internal/app/policyops", "github.com/kochabx/airlock/internal/dataplane/policy", false},
+		{"internal/app/preflight", "github.com/kochabx/airlock/internal/app", false},
+		{"internal/app/cliops", "github.com/kochabx/airlock/internal/app", false},
+		{"internal/dataplane/connector", "github.com/kochabx/airlock/internal/app/initwizard", true},
+		{"internal/ingress/admin", "github.com/kochabx/airlock/internal/app/preflight", true},
 		{"cmd", "github.com/kochabx/airlock/internal/storage/sqlstore", true},
 		{"cmd", "github.com/kochabx/airlock/internal/app", false},
-		{"internal/a2a", "github.com/kochabx/airlock/internal/broker", false},
-		{"internal/a2a", "github.com/kochabx/airlock/internal/broker/protocol", false},
-		{"internal/a2a", "github.com/kochabx/airlock/internal/connector", true},
-		{"internal/a2a", "github.com/kochabx/airlock/internal/ingress", true},
-		{"internal/a2a", "github.com/kochabx/airlock/internal/storage/redisstore", true},
-		{"internal/a2a", "github.com/redis/go-redis/v9", true},
-		{"internal/safeparse", "go.yaml.in/yaml/v3", false},
-		{"internal/safeparse", "github.com/kochabx/airlock/internal/broker", true},
-		{"internal/dlp", "github.com/kochabx/airlock/internal/safeparse", false},
-		{"internal/broker", "github.com/kochabx/airlock/internal/safeparse", true},
-		{"internal/llm", "github.com/kochabx/airlock/internal/broker", false},
-		{"internal/llm", "github.com/kochabx/airlock/internal/broker/protocol", false},
-		{"internal/llm", "github.com/kochabx/airlock/internal/connector", true},
-		{"internal/llm", "github.com/kochabx/airlock/internal/ingress", true},
-		{"internal/llm", "github.com/kochabx/airlock/internal/storage/redisstore", true},
-		{"internal/llm", "github.com/redis/go-redis/v9", true},
+		{"internal/ingress/a2a", "github.com/kochabx/airlock/internal/broker", false},
+		{"internal/ingress/a2a", "github.com/kochabx/airlock/internal/broker/protocol", false},
+		{"internal/ingress/a2a", "github.com/kochabx/airlock/internal/dataplane/connector", true},
+		{"internal/ingress/a2a", "github.com/kochabx/airlock/internal/storage/redisstore", true},
+		{"internal/ingress/a2a", "github.com/redis/go-redis/v9", true},
+		{"internal/dataplane/safeparse", "go.yaml.in/yaml/v3", false},
+		{"internal/dataplane/safeparse", "github.com/kochabx/airlock/internal/broker", true},
+		{"internal/dataplane/dlp", "github.com/kochabx/airlock/internal/dataplane/safeparse", false},
+		{"internal/broker", "github.com/kochabx/airlock/internal/dataplane/safeparse", true},
+		{"internal/ingress/llm", "github.com/kochabx/airlock/internal/broker", false},
+		{"internal/ingress/llm", "github.com/kochabx/airlock/internal/broker/protocol", false},
+		{"internal/ingress/llm", "github.com/kochabx/airlock/internal/dataplane/connector", true},
+		{"internal/ingress/llm", "github.com/kochabx/airlock/internal/storage/redisstore", true},
+		{"internal/ingress/llm", "github.com/redis/go-redis/v9", true},
+		{"internal/controlplane/oauth", "github.com/kochabx/airlock/internal/broker/iam", false},
+		{"internal/controlplane/plugin", "github.com/kochabx/airlock/internal/broker", false},
 	} {
 		if got := violation(c.pkg, c.path) != ""; got != c.bad {
 			t.Errorf("%s -> %s: violation=%v, want %v", c.pkg, c.path, got, c.bad)

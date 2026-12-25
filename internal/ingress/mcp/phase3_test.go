@@ -9,7 +9,7 @@ import (
 
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/protocol"
-	"github.com/kochabx/airlock/internal/exports"
+	bindpkg "github.com/kochabx/airlock/internal/dataplane/binding"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -48,7 +48,7 @@ func TestLargeWriteResultIsNotShaped(t *testing.T) {
 		call.Binding = broker.BindingMeta{Name: call.Name, Access: broker.AccessWrite}
 		return untrusted(data), nil
 	})
-	s := NewServer(pipeline, func() broker.CapabilityCatalog { return catalog(t) }, broker.Principal{Subject: "op", Roles: []string{"reader"}, SessionID: "s"}, true, nil)
+	s := NewServer(pipeline, func() broker.CapabilityIndex { return catalog(t) }, broker.Principal{Subject: "op", Roles: []string{"reader"}, SessionID: "s"}, true, nil)
 	s.ConfigureOptimization(OptimizationSettings{Artifacts: true})
 	result := callTool(t, s, broker.ExecutePlanTool, map[string]any{"plan_id": "p"})
 	if len(result.Content) != 1 || result.Content[0].(*mcp.TextContent).Text != data {
@@ -69,8 +69,8 @@ func TestCompositeKeepsStrictestObligations(t *testing.T) {
 		call.Decision.Obligations = broker.Obligations{RedactProfile: "maximum", MaxOutputBytes: 1 << 20, Pseudonymize: true}
 		call.Injection = []string{"instruction_override"}
 		return untrusted(data), nil
-	}, exports.Middleware(func(context.Context) exports.View { return c }))
-	s := NewServer(pipeline, func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "s"}, false, nil)
+	}, bindpkg.Middleware(func(context.Context) bindpkg.View { return c }))
+	s := NewServer(pipeline, func() broker.CapabilityIndex { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "s"}, false, nil)
 	plan := protocol.Composite{
 		Name: "gateway.composite.big", InputSchema: map[string]any{"type": "object"},
 		Steps:  []protocol.CompositeStep{{ID: "a", Tool: "k8s.read", Arguments: map[string]any{}}},
@@ -104,7 +104,7 @@ func TestCompositeKeepsStrictestObligations(t *testing.T) {
 		call.Decision.Obligations.BlockPromptInjection = true
 		call.Injection = []string{"instruction_override"}
 		return untrusted(`{"ok":true}`), nil
-	}, exports.Middleware(func(context.Context) exports.View { return c }))
+	}, bindpkg.Middleware(func(context.Context) bindpkg.View { return c }))
 	s.pipeline = pipeline
 	if !callTool(t, s, plan.Name, map[string]any{}).IsError {
 		t.Fatal("injection-blocked step output escaped through the composite")
@@ -121,8 +121,8 @@ func TestQueryArtifactHasNoPipelineSideEffects(t *testing.T) {
 	pipeline := broker.NewPipeline(func(context.Context, *broker.Call) (*broker.Result, error) {
 		executed.Add(1)
 		return untrusted(data), nil
-	}, exports.Middleware(func(context.Context) exports.View { return c }))
-	s := NewServer(pipeline, func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "s"}, false, nil)
+	}, bindpkg.Middleware(func(context.Context) bindpkg.View { return c }))
+	s := NewServer(pipeline, func() broker.CapabilityIndex { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "s"}, false, nil)
 	s.ConfigureOptimization(OptimizationSettings{Artifacts: true})
 	s.ArtifactAuthorize = func(context.Context, *broker.Call) error { authorized.Add(1); return nil }
 	s.MetaGuard = func(context.Context, *broker.Call) error { guarded.Add(1); return nil }
@@ -149,7 +149,7 @@ func TestQueryArtifactHasNoPipelineSideEffects(t *testing.T) {
 // meta guard refuses, before doing any work.
 func TestMetaToolsAreRateLimited(t *testing.T) {
 	c := catalog(t)
-	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "s"}, false, nil)
+	s := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "s"}, false, nil)
 	s.Search = &ToolSearch{}
 	s.ConfigureOptimization(OptimizationSettings{Artifacts: true})
 	s.Sync(nil)

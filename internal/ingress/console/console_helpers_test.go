@@ -53,7 +53,6 @@ type HTTP struct {
 	Requester   broker.AuthN
 	Plans       broker.PlanDesk
 	Grants      broker.GrantDesk
-	Exports     admin.ExportReview
 	Pending     *controlplane.PendingHub
 	Admin       admin.AdminAPI
 	Directory   iam.AccountDirectory
@@ -86,7 +85,6 @@ func (h HTTP) Handler() http.Handler {
 					Requester:   h.Requester,
 					Plans:       h.Plans,
 					Grants:      h.Grants,
-					Exports:     h.Exports,
 					Pending:     h.Pending,
 					Admin:       h.Admin,
 					Directory:   h.Directory,

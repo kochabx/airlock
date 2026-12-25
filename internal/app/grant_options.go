@@ -28,7 +28,7 @@ func (gw *Gateway) grantOptions(p broker.Principal) broker.GrantOptions {
 	var upstreams []string
 	suggested := map[string][]string{}
 	scopedKeys := map[string]bool{}
-	for _, b := range gw.rt().catalog.VisibleFor(p, broker.KindTool) {
+	for _, b := range gw.rt().index.VisibleFor(p, broker.KindTool) {
 		if b.Meta.Access != broker.AccessWrite {
 			continue
 		}
@@ -63,7 +63,7 @@ func unique(values []string) []string {
 	return slices.Compact(out)
 }
 
-// userOptions combines the role directory with scopes from the serving catalog.
+// userOptions combines the role directory with scopes from the serving binding.
 func (gw *Gateway) userOptions(ctx context.Context) (admin.UserOptions, error) {
 	rt := gw.rt()
 	roles := slices.AppendSeq([]string{}, maps.Keys(gw.currentStaticCfg().Roles))
@@ -78,7 +78,7 @@ func (gw *Gateway) userOptions(ctx context.Context) (admin.UserOptions, error) {
 	}
 	scopes := map[string][]string{}
 	roleScopes := map[string][]string{}
-	for _, b := range rt.catalog.All(broker.KindTool) {
+	for _, b := range rt.index.All(broker.KindTool) {
 		if broker.IsScoped(b.Scope) {
 			if _, ok := scopes[b.Scope]; !ok {
 				scopes[b.Scope] = nil

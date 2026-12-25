@@ -14,26 +14,30 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/kochabx/airlock/internal/approval"
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/approval"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/broker/plans"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane/manage"
-	"github.com/kochabx/airlock/internal/egress"
+	"github.com/kochabx/airlock/internal/dataplane/egress"
 	ingressmcp "github.com/kochabx/airlock/internal/ingress/mcp"
-	"github.com/kochabx/airlock/internal/plugin"
-	"github.com/kochabx/airlock/internal/policy"
+	"github.com/kochabx/airlock/internal/controlplane/plugin"
+	"github.com/kochabx/airlock/internal/dataplane/policy"
 	"github.com/kochabx/airlock/internal/runner"
-	"github.com/kochabx/airlock/internal/secrets"
+	"github.com/kochabx/airlock/internal/dataplane/secrets"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const (
-	startupTimeout = 15 * time.Second
+	// StartupTimeout bounds initial upstream startup and preflight probes.
+	StartupTimeout    = startupTimeout
+	CheckLeaseTimeout = checkLeaseTimeout
+	CheckStoreTimeout = checkStoreTimeout
+	startupTimeout    = 15 * time.Second
 	// planExpirySweep is how often plans past their expiry are announced.
 	planExpirySweep = 30 * time.Second
 	// auditPruneSweep is how often audit events past retention are deleted.
@@ -70,22 +74,11 @@ type Gateway struct {
 	Principal broker.Principal
 	Secrets   *secrets.Broker
 	Salts     broker.SaltStore
-	drift     broker.DriftStore
-	// pendingHub feeds the console's live badges (GET /events).
-	pendingHub *brokercp.PendingHub
-	// pendingDirty has bit i set when brokercp.PendingKinds[i] changed and
-	// is not yet relayed; pendingWake (capacity 1) wakes relayPending.
-	pendingDirty  atomic.Uint32
-	pendingWake   chan struct{}
-	statusCache   statusHealthCache
-	statusObs     statusObserver
-	reconciler    atomic.Pointer[manage.Reconciler]
-	overlays      *manage.OverlayPipeline
-	rolesSvc      *manage.RolesService
-	upstreamsSvc  *manage.UpstreamsService
-	govSvc        *manage.GovernanceService
-	exportsSvc    *manage.ReviewService
-	exportsCfgSvc *manage.ExportsConfigService
+	drift       broker.DriftStore
+	events      pendingState
+	statusCache statusHealthCache
+	statusObs   statusObserver
+	manage      manageServices
 
 	// store is the opened storage backend.
 	store *Stores
@@ -95,9 +88,9 @@ type Gateway struct {
 	// AuditLog keeps audit events in the approval database for console
 	// search (nil with the memory store).
 	AuditLog broker.AuditStore
-	// ToolReviews holds console-reviewed tool descriptors (LockConsole mode).
-	ToolReviews brokercp.ReviewStore
-	exports     exportsState
+	// Catalog holds unified discovered/approved tools, variants, resources, and prompts.
+	Capabilities brokercp.CapabilityStore
+	caps capState
 	// postCall are the plugin hooks egress runs after each call.
 	postCall []egress.PostCallHook
 	// serversMu guards servers, which reloads walk while new sessions
@@ -115,10 +108,7 @@ type Gateway struct {
 	hooksMu     sync.Mutex
 	hooks       []*plugin.Hook
 	hookSink    *hookAuditSink
-	closers     []io.Closer
-	stopsMu     sync.Mutex
-	stopped     bool
-	stops       []func()
+	lifecycle   lifecycleState
 	servers     []*ingressmcp.Server
 	logger      *slog.Logger
 	cancel      context.CancelFunc
@@ -142,12 +132,41 @@ type Gateway struct {
 	notifyClient *http.Client
 }
 
+type manageServices struct {
+	reconciler   atomic.Pointer[manage.Reconciler]
+	overlays     *manage.OverlayPipeline
+	rolesSvc     *manage.RolesService
+	upstreamsSvc *manage.UpstreamsService
+	govSvc       *manage.GovernanceService
+	capSvc       *manage.CapabilitiesService
+}
+
+type pendingState struct {
+	// hub feeds the console's live badges (GET /events).
+	hub *brokercp.PendingHub
+	// dirty has bit i set when brokercp.PendingKinds[i] changed and
+	// is not yet relayed; wake (capacity 1) wakes relayPending.
+	dirty atomic.Uint32
+	wake  chan struct{}
+}
+
+type lifecycleState struct {
+	closers []io.Closer
+	stopsMu sync.Mutex
+	stopped bool
+	stops   []func()
+}
+
 func (gw *Gateway) currentStaticCfg() controlplane.Config {
 	return *gw.rt().staticCfg
 }
 
 func (gw *Gateway) effectiveConfig() controlplane.Config {
 	return *gw.rt().effectiveCfg
+}
+
+func DefaultRunnerClient(cfg controlplane.Config) (brokercp.RunnerClient, error) {
+	return defaultRunnerClient(cfg)
 }
 
 var defaultRunnerClient = func(cfg controlplane.Config) (brokercp.RunnerClient, error) {
@@ -209,18 +228,14 @@ func newGateway(ctx context.Context, cfg controlplane.Config, sink audit.Sink, l
 	}
 	gw.initServices()
 	var rev brokercp.RevisionVector
-	if cfg, rev, err = gw.overlays.Apply(ctx, cfg, true); err != nil {
+	if cfg, rev, err = gw.manage.overlays.Apply(ctx, cfg, true); err != nil {
 		return nil, err
 	}
 	declared := cfg
-	// Rules expand from the approved descriptors before plugins apply and
-	// the first runtime is built.
-	revision, err := gw.setupExportLocks(ctx, &cfg)
-	if err != nil {
-		return nil, err
-	}
-	if gw.ToolReviews != nil && revision == "" {
-		if revision, err = gw.ToolReviews.Revision(ctx); err != nil {
+	gw.caps.autoApprove = !cfg.Storage.Durable()
+	var revision string
+	if gw.Capabilities != nil {
+		if revision, err = gw.Capabilities.Revision(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -247,7 +262,7 @@ func newGateway(ctx context.Context, cfg controlplane.Config, sink audit.Sink, l
 	initial.plugins = plugins
 	initial.revisions = rev
 	if revision != "" {
-		initial.revisions["reviews"] = revision
+		initial.revisions[brokercp.DomainCapabilities] = revision
 	}
 	initial.staticCfg, initial.declaredCfg = &staticInit, &declared
 	if initial.policyModules, err = gw.readCustomPolicyModules(ctx); err != nil {
@@ -256,7 +271,7 @@ func newGateway(ctx context.Context, cfg controlplane.Config, sink audit.Sink, l
 		return nil, err
 	}
 	gw.Plane = controlplane.New(
-		&controlplane.Snapshot[*runtime]{Value: initial, Version: initial.catalog.Version(), Loaded: time.Now()},
+		&controlplane.Snapshot[*runtime]{Value: initial, Version: initial.index.Version(), Loaded: time.Now()},
 	)
 	gw.Plane.Logger = logger
 	gw.Plane.Build = gw.rebuild
@@ -292,7 +307,7 @@ func newGateway(ctx context.Context, cfg controlplane.Config, sink audit.Sink, l
 	// Set once the audit_sink hooks are attached: everything that audits
 	// through gw.Audit (the console, A2A, the LLM proxy) reaches them too.
 	gw.Audit = sink
-	gw.rolesSvc.Audit = sink
+	gw.manage.rolesSvc.Audit = sink
 	gw.postCall = postCall
 	initial.hooks, initial.postCall = hooks, postCall
 	if initial.calls, initial.assetDigest, err = gw.newControls(ctx, applied, postCall); err != nil {
@@ -313,7 +328,7 @@ func newGateway(ctx context.Context, cfg controlplane.Config, sink audit.Sink, l
 			reflect.DeepEqual(next.Value.effectiveCfg.Approval.Notify, gw.rt().effectiveCfg.Approval.Notify) {
 			return nil, nil
 		}
-		notifiers, err := gw.govSvc.PrepareNotifiersFor(ctx, next.Value.effectiveCfg.Approval.Notify)
+		notifiers, err := gw.manage.govSvc.PrepareNotifiersFor(ctx, next.Value.effectiveCfg.Approval.Notify)
 		if err != nil {
 			return nil, err
 		}
@@ -444,13 +459,13 @@ func (gw *Gateway) Ready(ctx context.Context) error {
 
 // Close stops background work, downstreams, hooks and stores.
 func (gw *Gateway) addStop(stop func()) {
-	gw.stopsMu.Lock()
-	if !gw.stopped {
-		gw.stops = append(gw.stops, stop)
-		gw.stopsMu.Unlock()
+	gw.lifecycle.stopsMu.Lock()
+	if !gw.lifecycle.stopped {
+		gw.lifecycle.stops = append(gw.lifecycle.stops, stop)
+		gw.lifecycle.stopsMu.Unlock()
 		return
 	}
-	gw.stopsMu.Unlock()
+	gw.lifecycle.stopsMu.Unlock()
 	stop()
 }
 
@@ -484,30 +499,30 @@ func (gw *Gateway) Close() error {
 	}
 	// Stops (telemetry callbacks, monitors, the notification queue) still
 	// read the stores, so they run before the database and Redis close.
-	gw.stopsMu.Lock()
-	stops := gw.stops
-	gw.stopped, gw.stops = true, nil
-	gw.stopsMu.Unlock()
+	gw.lifecycle.stopsMu.Lock()
+	stops := gw.lifecycle.stops
+	gw.lifecycle.stopped, gw.lifecycle.stops = true, nil
+	gw.lifecycle.stopsMu.Unlock()
 	for _, stop := range stops {
 		stop()
 	}
-	for _, c := range gw.closers {
+	for _, c := range gw.lifecycle.closers {
 		errs = append(errs, c.Close())
 	}
 	if gw.runner != nil {
 		errs = append(errs, gw.runner.Close())
 		gw.runner = nil
 	}
-	gw.closers = nil
+	gw.lifecycle.closers = nil
 	return errors.Join(errs...)
 }
 
 // Server exposes the gateway to MCP clients.
 func (gw *Gateway) Server(logger *slog.Logger) *ingressmcp.Server {
-	hasWrites := gw.rt().catalog.HasWrites()
+	hasWrites := gw.rt().index.HasWrites()
 	s := ingressmcp.NewServer(
 		gw.Pipeline,
-		func() broker.CapabilityCatalog { return gw.rt().catalog },
+		func() broker.CapabilityIndex { return gw.rt().index },
 		gw.Principal,
 		hasWrites,
 		logger,
@@ -573,8 +588,15 @@ func CheckPlugins(ctx context.Context, cfg controlplane.Config, sink audit.Sink,
 	return gw.Close()
 }
 
-// oauthCredentials builds the oauth:<name> token sources; reveal resolves
+// OAuthCredentials builds the oauth:<name> token sources; reveal resolves
 // client secrets (strictly when serving, leniently for `airlock check`).
+func OAuthCredentials(
+	configured map[string]controlplane.OAuthCredential,
+	reveal func(controlplane.SecretString) (string, error),
+) (map[string]*secrets.OAuth, error) {
+	return oauthCredentials(configured, reveal)
+}
+
 func oauthCredentials(
 	configured map[string]controlplane.OAuthCredential,
 	reveal func(controlplane.SecretString) (string, error),

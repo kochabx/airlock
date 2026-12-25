@@ -15,8 +15,8 @@ import (
 	"github.com/kochabx/airlock/internal/broker/plans"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane/manage"
-	"github.com/kochabx/airlock/internal/plugin"
-	"github.com/kochabx/airlock/internal/policy"
+	"github.com/kochabx/airlock/internal/controlplane/plugin"
+	"github.com/kochabx/airlock/internal/dataplane/policy"
 )
 
 // Policy assembly: OPA bundle, plugin policies and policy metrics.
@@ -123,6 +123,11 @@ func (gw *Gateway) compileRuntimePolicy(ctx context.Context, rt *runtime) error 
 		rt.revisions["bundle"] = bundle
 	}
 	return err
+}
+
+// LoadPolicyKeys reads the configured policy bundle verification keys.
+func LoadPolicyKeys(cfg controlplane.Policy) (publicKey, mldsaKey string, err error) {
+	return loadPolicyKeys(cfg)
 }
 
 func loadPolicyKeys(cfg controlplane.Policy) (publicKey, mldsaKey string, err error) {

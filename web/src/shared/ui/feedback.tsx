@@ -11,18 +11,18 @@ import {
 import { createPortal } from "react-dom";
 import {
 	errorMessage,
-	type IAMSignChallenge,
-	iamSignChallenge,
 	isAbort,
+	type SignChallenge,
+	signChallenge,
 } from "@/shared/api/client.ts";
 import { copyText } from "@/shared/lib/format.ts";
 import {
 	ConfirmDialog,
 	type ConfirmState,
-	IAMSignDialog,
+	SignDialog,
 	TOTPDialog,
 	type TOTPState,
-} from "@/shared/ui/feedback/dialogs.tsx";
+} from "@/shared/ui/feedbackDialogs.tsx";
 import { Icon, icons } from "@/shared/ui/ui.tsx";
 
 interface Toast {
@@ -52,10 +52,8 @@ interface Feedback {
 		submit: (code: string) => Promise<T>,
 		action?: string,
 	) => Promise<T | true | null>;
-	askIAMSign: (challenge: IAMSignChallenge) => Promise<string | null>;
-	withIAMSign: <T>(
-		fn: (iamSignature?: string) => Promise<T>,
-	) => Promise<T | null>;
+	askSign: (challenge: SignChallenge) => Promise<string | null>;
+	withSign: <T>(fn: (signature?: string) => Promise<T>) => Promise<T | null>;
 	copy: (text: string) => Promise<void>;
 }
 
@@ -159,13 +157,13 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
 	const openConfirm = useRef<ConfirmState | null>(null);
 	const openTOTP = useRef<TOTPState | null>(null);
 	const totpSeq = useRef(0);
-	const [iamSign, setIAMSign] = useState<{
+	const [signState, setSignState] = useState<{
 		id: number;
-		challenge: IAMSignChallenge;
+		challenge: SignChallenge;
 		resolve: (sig: string | null) => void;
 	} | null>(null);
-	const openIAMSign = useRef<typeof iamSign>(null);
-	const iamSignSeq = useRef(0);
+	const openSign = useRef<typeof signState>(null);
+	const signSeq = useRef(0);
 	const confirm = useCallback(
 		(title: string, description: string, action: string) =>
 			new Promise<boolean>((resolve) => {
@@ -210,35 +208,33 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
 		},
 		[notify, fail],
 	);
-	const askIAMSign = useCallback(
-		(challenge: IAMSignChallenge) =>
+	const askSign = useCallback(
+		(challenge: SignChallenge) =>
 			new Promise<string | null>((resolve) => {
-				openIAMSign.current?.resolve(null);
+				openSign.current?.resolve(null);
 				const next = {
-					id: ++iamSignSeq.current,
+					id: ++signSeq.current,
 					challenge,
 					resolve,
 				};
-				openIAMSign.current = next;
-				setIAMSign(next);
+				openSign.current = next;
+				setSignState(next);
 			}),
 		[],
 	);
-	const withIAMSign = useCallback(
-		async <T,>(
-			fn: (iamSignature?: string) => Promise<T>,
-		): Promise<T | null> => {
+	const withSign = useCallback(
+		async <T,>(fn: (signature?: string) => Promise<T>): Promise<T | null> => {
 			try {
 				return await fn();
 			} catch (err) {
-				const challenge = iamSignChallenge(err);
+				const challenge = signChallenge(err);
 				if (!challenge) throw err;
-				const sig = await askIAMSign(challenge);
+				const sig = await askSign(challenge);
 				if (!sig) return null;
 				return await fn(sig);
 			}
 		},
-		[askIAMSign],
+		[askSign],
 	);
 
 	const [, setDialogTick] = useState(0);
@@ -279,11 +275,11 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
 			guard,
 			confirm,
 			askTOTP,
-			askIAMSign,
-			withIAMSign,
+			askSign,
+			withSign,
 			copy,
 		}),
-		[notify, fail, guard, confirm, askTOTP, askIAMSign, withIAMSign, copy],
+		[notify, fail, guard, confirm, askTOTP, askSign, withSign, copy],
 	);
 	return (
 		<FeedbackContext.Provider value={value}>
@@ -337,15 +333,15 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
 					}}
 				/>
 			)}
-			{iamSign && (
-				<IAMSignDialog
-					key={iamSign.id}
-					challenge={iamSign.challenge}
+			{signState && (
+				<SignDialog
+					key={signState.id}
+					challenge={signState.challenge}
 					onCopy={copy}
 					onClose={(sig) => {
-						iamSign.resolve(sig);
-						if (openIAMSign.current === iamSign) openIAMSign.current = null;
-						setIAMSign(null);
+						signState.resolve(sig);
+						if (openSign.current === signState) openSign.current = null;
+						setSignState(null);
 					}}
 				/>
 			)}

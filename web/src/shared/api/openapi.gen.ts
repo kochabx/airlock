@@ -3,12 +3,13 @@
 export interface components {
 	schemas: {
 		Problem: {
-			error: "invalid_request" | "invalid_role" | "role_conflict" | "role_not_found" | "role_operation_failed" | "unauthorized" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "rate_limited" | "cross_origin_rejected" | "totp_invalid" | "totp_not_enrolled" | "totp_replayed" | "totp_verification_unavailable" | "totp_unavailable" | "iam_signature_required" | "role_referenced" | "iam_signature_invalid" | "iam_signature_unavailable" | "invalid_credentials" | "setup_token_invalid" | "sso_failed" | "sso_unavailable" | "self_delete" | "review_changed" | "sync_rejected" | "sync_unavailable" | "audit_unavailable" | "audit_unsearchable" | "registry_unavailable" | "console_not_built" | "internal_error" | "unavailable";
+			error: "invalid_request" | "invalid_role" | "role_conflict" | "role_not_found" | "role_operation_failed" | "unauthorized" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "rate_limited" | "cross_origin_rejected" | "totp_invalid" | "totp_not_enrolled" | "totp_replayed" | "totp_verification_unavailable" | "totp_unavailable" | "signature_required" | "role_referenced" | "signature_invalid" | "signature_unavailable" | "invalid_credentials" | "setup_token_invalid" | "sso_failed" | "sso_unavailable" | "self_delete" | "capability_unavailable" | "sync_rejected" | "sync_unavailable" | "audit_unavailable" | "audit_unsearchable" | "tools_unavailable" | "console_not_built" | "internal_error" | "unavailable";
 			message: string;
 			accounts?: (string)[];
 		};
-		IAMSignChallenge: (components["schemas"]["Problem"]) & ({
-			error: "iam_signature_required";
+		SignatureChallenge: (components["schemas"]["Problem"]) & ({
+			error: "signature_required";
+			domain?: string;
 			changeId: string;
 			command: string;
 			summary: string;
@@ -339,7 +340,7 @@ export interface components {
 		GovernanceCompositeList: {
 			items: (components["schemas"]["GovernanceCompositeRecord"])[];
 		};
-		RegistryTool: {
+		ToolView: {
 			name: string;
 			description: string;
 			upstream: string;
@@ -372,8 +373,8 @@ export interface components {
 			available: boolean;
 			status?: "available" | "restricted" | "pending" | "rejected" | "unexported";
 		};
-		RegistryView: {
-			tools: (components["schemas"]["RegistryTool"])[];
+		ToolsView: {
+			tools: (components["schemas"]["ToolView"])[];
 		};
 		Grant: {
 			id: string;

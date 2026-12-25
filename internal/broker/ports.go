@@ -17,9 +17,9 @@ type CapabilityStore interface {
 	ListVisible(ctx context.Context, principal Principal, kind string) ([]BindingMeta, error)
 }
 
-// CapabilityCatalog is a capability store that can also enumerate every
+// CapabilityIndex is a capability store that can also enumerate every
 // binding regardless of caller, for registration with a protocol server.
-type CapabilityCatalog interface {
+type CapabilityIndex interface {
 	CapabilityStore
 	All(kind string) []BindingMeta
 }

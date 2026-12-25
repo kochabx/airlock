@@ -12,11 +12,12 @@ import (
 	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/protocol"
-	"github.com/kochabx/airlock/internal/canonicalizer"
-	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/dataplane/canonicalizer"
+	"github.com/kochabx/airlock/internal/dataplane/binding"
+	"github.com/kochabx/airlock/internal/dataplane/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/exports"
-	"github.com/kochabx/airlock/internal/plugin"
+	"github.com/kochabx/airlock/internal/controlplane/manage"
+	"github.com/kochabx/airlock/internal/controlplane/plugin"
 )
 
 // The composition root translates control-plane configuration into each
@@ -81,18 +82,7 @@ func ApplyPlugins(cfg controlplane.Config) (controlplane.Config, []plugin.Loaded
 	for name := range cfg.Upstreams {
 		existing[name] = true
 	}
-	refs := make([]plugin.ToolRef, len(cfg.Tools))
-	for i, t := range cfg.Tools {
-		refs[i] = plugin.ToolRef{
-			Name:         t.Name,
-			Upstream:     t.Upstream,
-			Access:       t.Access,
-			SchemaSHA256: t.SchemaSHA256,
-			InputSchema:  t.InputSchema,
-			RedactFields: t.RedactFields,
-		}
-	}
-	backends, refs, err := plugin.Overlay(existing, refs, plugins)
+	backends, _, err := plugin.Overlay(existing, nil, plugins)
 	if err != nil {
 		return cfg, nil, err
 	}
@@ -131,16 +121,19 @@ func ApplyPlugins(cfg controlplane.Config) (controlplane.Config, []plugin.Loaded
 		}
 		cfg.Upstreams[name] = upstream
 	}
-	tools := make([]controlplane.Tool, len(cfg.Tools))
-	for i, t := range cfg.Tools {
-		t.InputSchema, t.RedactFields = refs[i].InputSchema, refs[i].RedactFields
-		tools[i] = t
-	}
-	cfg.Tools = tools
 	return cfg, plugins, nil
 }
 
-func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
+// CompileCatalog builds the capability index from static config and durable catalog store.
+func CompileCatalog(ctx context.Context, store brokercp.CapabilityStore, cfg controlplane.Config) (*binding.Index, error) {
+	return compileCatalog(ctx, store, cfg)
+}
+
+func compileCatalog(ctx context.Context, store brokercp.CapabilityStore, cfg controlplane.Config) (*binding.Index, error) {
+	cat, err := manage.CompileBindings(ctx, store, cfg)
+	if err != nil {
+		return nil, err
+	}
 	if composites := cfg.Agent.Calls.Composites; len(composites) > 0 {
 		for _, plan := range composites {
 			raw, err := json.Marshal(plan.InputSchema)
@@ -156,73 +149,21 @@ func compileCatalog(cfg controlplane.Config) (*exports.Catalog, error) {
 			}
 		}
 		tools := map[string]broker.AccessLevel{}
-		for _, tool := range cfg.Tools {
-			tools[tool.Name] = broker.AccessLevel(tool.Access)
+		for _, b := range cat.Bindings(binding.KindTool) {
+			tools[b.Meta.Name] = b.Meta.Access
 		}
-		if err := protocol.ValidateComposites(composites, tools); err != nil {
-			return nil, err
+		if len(tools) > 0 {
+			if err := protocol.ValidateComposites(composites, tools); err != nil {
+				return nil, err
+			}
 		}
 	}
-	spec := exports.Spec{Upstreams: map[string]bool{}}
-	for name := range cfg.Upstreams {
-		spec.Upstreams[name] = true
-	}
-	for _, t := range cfg.Tools {
-		tool := exports.Tool{
-			Name: t.Name, Description: t.Description, Upstream: t.Upstream, Tool: t.Tool,
-			Access: t.Access, Scope: t.Scope, ScopeArg: t.ScopeArg, Impact: t.Impact,
-			Approval: t.Approval, SchemaSHA256: t.SchemaSHA256, SecretRef: t.SecretRef,
-			InputSchema: t.InputSchema,
-			DryRunTool:  t.DryRunTool, DryRunArgs: t.DryRunArgs, StatusTool: t.StatusTool,
-			ParamLocks: t.ParamLocks,
-			Limits: exports.Limits{
-				Timeout:      t.Timeout,
-				Retries:      t.Retries,
-				Concurrency:  t.Concurrency,
-				Rate:         t.Rate,
-				MaxBytes:     t.MaxBytes,
-				MaxLines:     t.MaxLines,
-				CacheSeconds: t.CacheSeconds,
-				MaxTokens:    t.MaxTokens,
-				RedactFields: t.RedactFields,
-			},
-		}
-		tool.Aliases, tool.Keywords, tool.ContextArgs = t.Aliases, t.Keywords, t.ContextArgs
-		tool.Canonical = t.Canonical
-		spec.Tools = append(spec.Tools, tool)
-	}
-	for _, r := range cfg.Resources {
-		spec.Resources = append(
-			spec.Resources,
-			exports.Resource{
-				Name:        r.Name,
-				Description: r.Description,
-				Upstream:    r.Upstream,
-				URITemplate: r.URITemplate,
-				Allow:       r.Allow,
-				MaxBytes:    r.MaxBytes,
-			},
-		)
-	}
-	for _, p := range cfg.Prompts {
-		spec.Prompts = append(
-			spec.Prompts,
-			exports.Prompt{
-				Name:        p.Name,
-				Description: p.Description,
-				Upstream:    p.Upstream,
-				Prompt:      p.Prompt,
-			},
-		)
-	}
-	catalog, err := exports.Compile(spec)
-	if err != nil {
-		return nil, err
-	}
-	if err := materializeRoles(catalog, cfg.Roles); err != nil {
-		return nil, err
-	}
-	return catalog, nil
+	return cat, nil
+}
+
+// UpstreamSettings converts controlplane.Upstream into connector.Upstream.
+func UpstreamSettings(b controlplane.Upstream) connector.Upstream {
+	return upstreamSettings(b)
 }
 
 func upstreamSettings(b controlplane.Upstream) connector.Upstream {
@@ -253,6 +194,11 @@ type assetEntry struct {
 	OwnerTeam   string            `json:"ownerTeam"`
 	Criticality string            `json:"criticality"`
 	Labels      map[string]string `json:"labels"`
+}
+
+// LoadInventoryWithOverlay loads static asset inventory merged with dynamic records.
+func LoadInventoryWithOverlay(ctx context.Context, path string, extra []brokercp.AssetRecord) (*canonicalizer.FileInventory, error) {
+	return loadInventoryWithOverlay(ctx, path, extra)
 }
 
 func loadInventoryWithOverlay(ctx context.Context, path string, extra []brokercp.AssetRecord) (*canonicalizer.FileInventory, error) {

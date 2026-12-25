@@ -50,7 +50,7 @@ describe("App RBAC", () => {
 			}
 			if (url === "/admin/snapshot") {
 				return Promise.resolve(
-					jsonResponse({ upstreams: [], exports: [], plugins: [] }),
+					jsonResponse({ upstreams: [], capabilities: [], plugins: [] }),
 				);
 			}
 			if (url === "/admin/status") {
@@ -110,7 +110,7 @@ describe("App RBAC", () => {
 				return Promise.resolve(
 					jsonResponse({
 						upstreams: [{ name: "mongo", source: "db", transport: "stdio" }],
-						exports: [],
+						capabilities: [],
 						plugins: [],
 					}),
 				);
@@ -219,7 +219,7 @@ describe("App RBAC", () => {
 								endpoint: "https://mcp.example/grafana",
 							},
 						],
-						exports: [],
+						capabilities: [],
 						plugins: [],
 					}),
 				);

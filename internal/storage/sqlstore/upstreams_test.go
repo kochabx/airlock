@@ -50,7 +50,6 @@ func TestStoreCRUDAndKVSecrets(t *testing.T) {
 		Name:     "github",
 		Enabled:  true,
 		Upstream: json.RawMessage(`{"transport":"stdio","container":{"image":"ghcr.io/github/mcp:v1"}}`),
-		Rules:    json.RawMessage(`[{"name":"gh-read","upstream":"github","match":["*"],"access":"read"}]`),
 	}
 	created, err := st.Create(ctx, rec, map[string]string{"TOKEN": "ghp_123", "ORG": "acme"}, "alice", 10)
 	if err != nil {

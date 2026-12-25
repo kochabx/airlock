@@ -15,7 +15,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/protocol"
-	"github.com/kochabx/airlock/internal/exports"
+	bindpkg "github.com/kochabx/airlock/internal/dataplane/binding"
 
 	"github.com/kochabx/airlock/internal/storage/redisstore"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -32,8 +32,8 @@ func TestCompositeParallelAndFailure(t *testing.T) {
 			<-release
 			return &broker.Result{Data: map[string]any{"ok": true}, Trusted: true}, nil
 		}
-		pipeline := broker.NewPipeline(terminal, exports.Middleware(func(context.Context) exports.View { return c }))
-		s := NewServer(pipeline, func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}}, false, nil)
+		pipeline := broker.NewPipeline(terminal, bindpkg.Middleware(func(context.Context) bindpkg.View { return c }))
+		s := NewServer(pipeline, func() broker.CapabilityIndex { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}}, false, nil)
 		plan := protocol.Composite{Name: "gateway.composite.test", InputSchema: map[string]any{"type": "object"}, Steps: []protocol.CompositeStep{{ID: "a", Tool: "k8s.read"}, {ID: "b", Tool: "k8s.read"}}}
 		s.ConfigureOptimization(OptimizationSettings{Composites: []protocol.Composite{plan}})
 		request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: plan.Name, Arguments: []byte("{}")}}
@@ -57,7 +57,7 @@ func TestCompositeParallelAndFailure(t *testing.T) {
 
 func TestArtifactRoundTripAndScope(t *testing.T) {
 	c := catalog(t)
-	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "stable"}, false, nil)
+	s := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "stable"}, false, nil)
 	s.ConfigureOptimization(OptimizationSettings{Artifacts: true, ArtifactThreshold: 4096})
 	rows := []any{}
 	for range 100 {
@@ -90,7 +90,7 @@ func TestArtifactRoundTripAndScope(t *testing.T) {
 
 func TestCompleteJSONDelivery(t *testing.T) {
 	c := catalog(t)
-	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "stable"}, false, nil)
+	s := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "stable"}, false, nil)
 	s.ConfigureOptimization(OptimizationSettings{Artifacts: true})
 	request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "k8s.read", Arguments: []byte("{}")}}
 	cursor := strings.Repeat("翻页", 150)
@@ -177,8 +177,8 @@ func TestCompositeStepFailureSkipsDependent(t *testing.T) {
 	pipeline := broker.NewPipeline(func(context.Context, *broker.Call) (*broker.Result, error) {
 		called++
 		return nil, broker.Deny(broker.OutcomeDownstreamError, "test_failure", "safe failure")
-	}, exports.Middleware(func(context.Context) exports.View { return c }))
-	s := NewServer(pipeline, func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}}, false, nil)
+	}, bindpkg.Middleware(func(context.Context) bindpkg.View { return c }))
+	s := NewServer(pipeline, func() broker.CapabilityIndex { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}}, false, nil)
 	plan := protocol.Composite{Name: "gateway.composite.failure", InputSchema: map[string]any{"type": "object"}, Steps: []protocol.CompositeStep{
 		{ID: "a", Tool: "k8s.read", Arguments: map[string]any{}},
 		{ID: "b", Tool: "k8s.read", DependsOn: []string{"a"}, Arguments: map[string]any{}},
@@ -198,7 +198,7 @@ func TestArtifactRedisSharingExpiryAndReauthorization(t *testing.T) {
 	c := catalog(t)
 	p := broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "session"}
 	makeServer := func() *Server {
-		s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, p, false, nil)
+		s := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, p, false, nil)
 		s.Sessions = redisstore.Sessions{Client: client}
 		return s
 	}
@@ -232,7 +232,7 @@ func TestArtifactRedisSharingExpiryAndReauthorization(t *testing.T) {
 func TestIndexedArtifactPaging(t *testing.T) {
 	c := catalog(t)
 	principal := broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "stable"}
-	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, principal, false, nil)
+	s := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, principal, false, nil)
 	rows := make([]any, 40)
 	for i := range rows {
 		rows[i] = map[string]any{"id": i, "text": strings.Repeat("x", 2000)}
@@ -289,7 +289,7 @@ func TestIndexedArtifactPaging(t *testing.T) {
 func BenchmarkArtifactDelivery(b *testing.B) {
 	c := catalog(b)
 	p := broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "stable"}
-	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, p, false, nil)
+	s := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, p, false, nil)
 	s.ConfigureOptimization(OptimizationSettings{Artifacts: true})
 	rows := make([]any, 1024)
 	for i := range rows {
@@ -374,7 +374,7 @@ func TestArtifactArrayPageExactBudget(t *testing.T) {
 func TestConfiguredResponseBudget(t *testing.T) {
 	c := catalog(t)
 	principal := broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "stable"}
-	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, principal, false, nil)
+	s := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, principal, false, nil)
 	request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "k8s.read", Arguments: []byte("{}")}}
 	result := &broker.Result{
 		Text:     strings.Repeat("x", 1024),
@@ -418,7 +418,7 @@ func TestArtifactDeliveryErrorsGuideRecovery(t *testing.T) {
 		{code: "artifact_store_unavailable", sessionID: "stable", dataBytes: 2048, retryable: true},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
-			s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{
+			s := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{
 				Subject: "reader", Roles: []string{"reader"}, SessionID: tc.sessionID,
 			}, false, nil)
 			s.Sessions = noSessions{}
@@ -480,7 +480,7 @@ func errorHint(t *testing.T, result *mcp.CallToolResult, code string) string {
 
 func TestArtifactHeterogeneousJSONGuidance(t *testing.T) {
 	c := catalog(t)
-	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "stable"}, false, nil)
+	s := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "stable"}, false, nil)
 	s.ConfigureOptimization(OptimizationSettings{Artifacts: true, ArtifactThreshold: 1024})
 	pods := make([]any, 40)
 	for i := range pods {
@@ -557,7 +557,7 @@ func TestArtifactHeterogeneousJSONGuidance(t *testing.T) {
 func TestArtifactLegacyPointerHint(t *testing.T) {
 	c := catalog(t)
 	p := broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "stable"}
-	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, p, false, nil)
+	s := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, p, false, nil)
 	owner := artifactOwner(p)
 	legacy, err := json.Marshal(artifact{Owner: owner, Version: s.artifactVersion(), Tool: "k8s.read", Data: map[string]any{"pods": []any{1, 2}}, Expires: time.Now().Add(time.Hour)})
 	if err != nil {
@@ -577,7 +577,7 @@ func TestArtifactLegacyPointerHint(t *testing.T) {
 
 func TestArtifactReferenceStructureFitsBudget(t *testing.T) {
 	c := catalog(t)
-	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "stable"}, false, nil)
+	s := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "stable"}, false, nil)
 	s.ConfigureOptimization(OptimizationSettings{Artifacts: true, ArtifactThreshold: 1024, MaxResponseBytes: 1024})
 	value := map[string]any{}
 	for i := range 40 {
@@ -601,7 +601,7 @@ func TestArtifactReferenceStructureFitsBudget(t *testing.T) {
 
 func TestArtifactTextPaging(t *testing.T) {
 	c := catalog(t)
-	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "stable"}, false, nil)
+	s := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "stable"}, false, nil)
 	s.ConfigureOptimization(OptimizationSettings{Artifacts: true, ArtifactThreshold: 1024})
 	var english, chinese strings.Builder
 	for i := range 400 {
@@ -673,7 +673,7 @@ func TestArtifactTextPaging(t *testing.T) {
 
 func TestArtifactLongStringFieldPages(t *testing.T) {
 	c := catalog(t)
-	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "stable"}, false, nil)
+	s := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "stable"}, false, nil)
 	s.ConfigureOptimization(OptimizationSettings{Artifacts: true, ArtifactThreshold: 1024})
 	logs := strings.Repeat("日志行\n", 4000)
 	ref := spillJSON(t, s, map[string]any{"logs": logs})
@@ -686,7 +686,7 @@ func TestArtifactLongStringFieldPages(t *testing.T) {
 
 func TestUnwrappedInlineAndMinimalArtifactShape(t *testing.T) {
 	c := catalog(t)
-	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "stable"}, false, nil)
+	s := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "stable"}, false, nil)
 	s.ConfigureOptimization(OptimizationSettings{Artifacts: true, ArtifactThreshold: 1024})
 	request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "k8s.read", Arguments: []byte("{}")}}
 
@@ -740,7 +740,7 @@ func TestUnwrappedInlineAndMinimalArtifactShape(t *testing.T) {
 
 func TestAirlockConditionalNoticeContent(t *testing.T) {
 	c := catalog(t)
-	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "stable"}, false, nil)
+	s := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{Subject: "reader", Roles: []string{"reader"}, SessionID: "stable"}, false, nil)
 	s.ConfigureOptimization(OptimizationSettings{Artifacts: true, ArtifactThreshold: 1024})
 	request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "k8s.read", Arguments: []byte("{}")}}
 

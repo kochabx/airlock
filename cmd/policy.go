@@ -13,9 +13,10 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/app"
+	"github.com/kochabx/airlock/internal/app/policyops"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/policy"
+	"github.com/kochabx/airlock/internal/dataplane/policy"
 
 	"github.com/spf13/cobra"
 )
@@ -106,7 +107,16 @@ func policyCommand(path *string, logger *slog.Logger) *cobra.Command {
 				return err
 			}
 			defer func() { _ = file.Close() }()
-			return app.ShadowCompare(cmd.Context(), cfg, candidate, file, cmd.OutOrStdout())
+			var tools []string
+			if store, closeStore, err := app.OpenCapabilities(cmd.Context(), cfg); err == nil {
+				defer func() { _ = closeStore() }()
+				if active, err := store.ListTools(cmd.Context(), "", "active"); err == nil {
+					for _, t := range active {
+						tools = append(tools, t.ExposedName)
+					}
+				}
+			}
+			return policyops.ShadowCompare(cmd.Context(), cfg, tools, candidate, file, cmd.OutOrStdout())
 		},
 	}
 	shadow.Flags().StringVar(&candidate, "candidate", "", "Candidate policy directory")
@@ -142,7 +152,7 @@ func policyServeCommand(logger *slog.Logger) *cobra.Command {
 				return err
 			}
 			defer listener.Close()
-			publisher := app.BundleServer(dir, string(private), string(seed), logger)
+			publisher := policyops.BundleServer(dir, string(private), string(seed), logger)
 			if notifyURL != "" {
 				ctx, cancel := context.WithCancel(cmd.Context())
 				done := make(chan struct{})

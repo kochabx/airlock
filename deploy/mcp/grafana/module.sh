@@ -34,7 +34,7 @@ mcp_grafana_seed_dir() {
 }
 
 mcp_grafana_k8s_install() {
-  local mcp_dir="$DEPLOY_ROOT/kubernetes/mcp/grafana"
+  local mcp_dir="$DEPLOY_ROOT/mcp/grafana/k8s"
 
   log '安装 Grafana MCP'
   kubectl create namespace mcp-system --dry-run=client -o yaml | kubectl apply -f -
@@ -46,7 +46,7 @@ mcp_grafana_k8s_install() {
   helm upgrade --install grafana-mcp grafana-mcp --kube-context "$EXPECTED_CONTEXT" \
     --repo "$GRAFANA_MCP_REPO" --version "${GRAFANA_CHART_VERSION:-0.41.0}" \
     --namespace mcp-system --create-namespace \
-    --values "$REPO_ROOT/examples/kubernetes/mcp/grafana-values.yaml" \
+    --values "$REPO_ROOT/examples/mcp/grafana/k8s-values.yaml" \
     --set-string grafana.url="${GRAFANA_URL:?设置 Grafana 实例地址}" \
     --set-string "allowedHosts.extra[0]=$MCP_GATEWAY_HOST" \
     --set-string "allowedHosts.extra[1]=${GRAFANA_MCP_AUTHORITY:-$MCP_GATEWAY_HOST}" \

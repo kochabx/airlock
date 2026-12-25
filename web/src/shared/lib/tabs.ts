@@ -4,12 +4,11 @@ import type { SystemRole } from "@/shared/lib/types.ts";
 export type Tab =
 	| "approvals"
 	| "grants"
-	| "registry"
+	| "tools"
 	| "status"
 	| "audit"
 	| "config"
 	| "governance"
-	| "exports"
 	| "roles"
 	| "users"
 	| "account";
@@ -25,12 +24,11 @@ interface TabSpec {
 export const tabs: Record<Tab, TabSpec> = {
 	approvals: { title: "审批中心", roles: ["approver", "break-glass"] },
 	grants: { title: "提权审批", roles: ["approver"] },
-	registry: { title: "工具目录", roles: [] },
+	tools: { title: "工具目录", roles: [] },
 	status: { title: "运行观测", roles: ["admin", "auditor"] },
 	audit: { title: "审计检索", roles: ["admin", "auditor"] },
 	config: { title: "上游配置", roles: ["admin", "auditor"] },
 	governance: { title: "运行治理", roles: ["admin", "auditor"] },
-	exports: { title: "工具版本审核", roles: ["approver"] },
 	roles: { title: "角色管理", roles: ["admin", "auditor"] },
 	users: { title: "账户管理", roles: ["admin"] },
 	account: { title: "我的账号", roles: [] },

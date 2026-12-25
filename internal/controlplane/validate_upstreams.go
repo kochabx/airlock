@@ -6,7 +6,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -33,31 +32,6 @@ func checkUpstreams(cfg *Config) error {
 func checkScope(label, scope string) error {
 	if !broker.ValidToolScope(scope) {
 		return fmt.Errorf("%s: invalid scope %q", label, scope)
-	}
-	return nil
-}
-
-func checkRules(cfg *Config) error {
-	for _, tool := range cfg.Tools {
-		if err := checkScope(fmt.Sprintf("tool %q", tool.Name), tool.Scope); err != nil {
-			return err
-		}
-	}
-	for i, rule := range cfg.Rules {
-		if err := checkScope(fmt.Sprintf("rule %d", i+1), rule.Scope); err != nil {
-			return err
-		}
-		for _, server := range rule.Upstreams() {
-			if _, ok := cfg.Upstreams[server]; !ok {
-				return fmt.Errorf("rule %d references unknown upstream %q", i+1, server)
-			}
-		}
-		// A malformed glob would silently match nothing.
-		for _, pattern := range slices.Concat(rule.Match, rule.Exclude) {
-			if _, err := path.Match(pattern, ""); err != nil {
-				return fmt.Errorf("rule %d: invalid pattern %q: %w", i+1, pattern, err)
-			}
-		}
 	}
 	return nil
 }
@@ -198,9 +172,8 @@ var dynamicUpstreamName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
 var dynamicValidator = validator.New(validator.WithRequiredStructEnabled())
 
-// ValidateDynamicUpstream checks a DB-managed upstream and its rules before
-// persistence or overlay merge.
-func ValidateDynamicUpstream(cfg Config, name string, u *Upstream, rules []Rule) error {
+// ValidateDynamicUpstream checks a DB-managed upstream before persistence or overlay merge.
+func ValidateDynamicUpstream(cfg Config, name string, u *Upstream) error {
 	if !dynamicUpstreamName.MatchString(name) {
 		return fmt.Errorf("invalid upstream name %q", name)
 	}
@@ -219,23 +192,5 @@ func ValidateDynamicUpstream(cfg Config, name string, u *Upstream, rules []Rule)
 	if u.Transport == broker.TransportOpenAPI && (u.OpenAPI == nil || len(u.OpenAPI.SpecData) == 0) {
 		return errors.New("openapi spec content is required")
 	}
-	if err := checkUpstream("", name, u, nil); err != nil {
-		return err
-	}
-	tmp := Config{
-		Upstreams: map[string]Upstream{name: *u},
-		Rules:     rules,
-	}
-	for i, r := range rules {
-		if err := dynamicValidator.Struct(r); err != nil {
-			return fmt.Errorf("rule %d: %w", i+1, err)
-		}
-		if r.Upstream != name {
-			return fmt.Errorf("rule %d must target upstream %q", i+1, name)
-		}
-		if r.Access == string(broker.AccessWrite) && strings.TrimSpace(r.Impact) == "" {
-			return fmt.Errorf("rule %d: write access requires impact", i+1)
-		}
-	}
-	return checkRules(&tmp)
+	return checkUpstream("", name, u, nil)
 }

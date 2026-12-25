@@ -2,18 +2,19 @@ package app
 
 import (
 	"context"
-
-	"github.com/kochabx/airlock/internal/storage/sqldb"
-	"github.com/kochabx/airlock/internal/storage/sqlstore"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/kochabx/airlock/internal/controlplane"
-
+	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/dataplane/connector"
+	"github.com/kochabx/airlock/internal/controlplane/manage"
+	"github.com/kochabx/airlock/internal/storage/sqldb"
+	"github.com/kochabx/airlock/internal/storage/sqlstore"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -33,39 +34,54 @@ func slowUpstream(t *testing.T, delay time.Duration) string {
 	return httpServer.URL
 }
 
-// discoverTime runs one discovery over n slow upstreams and returns how long
-// it took and how many descriptors it recorded.
 func discoverTime(t *testing.T, n int) (time.Duration, int) {
 	db, err := sqldb.OpenSQLite(t.Context(), ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	store, err := sqlstore.OpenReviews(t.Context(), db)
+	store, err := sqlstore.OpenCapabilities(t.Context(), db, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := controlplane.Config{Upstreams: map[string]controlplane.Upstream{}}
+	sources := map[string]*connector.MCP{}
 	for i := range n {
 		name := string(rune('a' + i))
-		cfg.Upstreams[name] = controlplane.Upstream{Transport: "http", Endpoint: slowUpstream(t, 150*time.Millisecond)}
-		cfg.Rules = append(cfg.Rules, controlplane.Rule{Upstream: name, Match: []string{"events_*"}, Access: "read", Scope: "upstream"})
+		src := connector.NewMCP(connector.Upstream{Transport: broker.TransportHTTP, Endpoint: slowUpstream(t, 150*time.Millisecond)})
+		if err := src.Start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = src.Stop() })
+		sources[name] = src
 	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	start := time.Now()
-	out, err := Discover(t.Context(), cfg, store, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
-	if err != nil || len(out.Failed) > 0 {
-		t.Fatalf("discover: %v %v", err, out.Failed)
+	var (
+		wg    sync.WaitGroup
+		mu    sync.Mutex
+		total int
+	)
+	for name, src := range sources {
+		wg.Go(func() {
+			added, _, _, err := manage.DiscoverUpstream(t.Context(), store, name, src, false, logger)
+			if err != nil {
+				t.Errorf("discover %s: %v", name, err)
+				return
+			}
+			mu.Lock()
+			total += added
+			mu.Unlock()
+		})
 	}
-	return time.Since(start), out.Pending
+	wg.Wait()
+	return time.Since(start), total
 }
 
-// TestDiscoverFetchesUpstreamsInParallel: four slow upstreams take about as
-// long as one, and every upstream's tool is still recorded.
 func TestDiscoverFetchesUpstreamsInParallel(t *testing.T) {
 	one, _ := discoverTime(t, 1)
-	four, pending := discoverTime(t, 4)
-	if pending != 4 {
-		t.Fatalf("pending = %d, want 4", pending)
+	four, added := discoverTime(t, 4)
+	if added != 4 {
+		t.Fatalf("added = %d, want 4", added)
 	}
 	if four > 2*one {
 		t.Fatalf("4 upstreams took %v, 1 took %v: fetched one after another", four, one)

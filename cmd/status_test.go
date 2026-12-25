@@ -14,10 +14,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/kochabx/airlock/internal/app"
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
-	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/dataplane/connector"
 	"github.com/kochabx/airlock/internal/ingress/admin"
 	"github.com/kochabx/airlock/internal/ingress/httpserver"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -27,7 +27,7 @@ type statusAdmin struct{}
 
 func (statusAdmin) Snapshot(context.Context) map[string]any { return nil }
 func (statusAdmin) Status(context.Context) any {
-	return app.Status{ConfigVersion: "v7", PolicyVersion: "p3", ToolReviews: map[string]int{"approved": 12, "pending": 2},
+	return app.Status{ConfigVersion: "v7", PolicyVersion: "p3", ToolStates: map[string]int{"active": 12, "discovered": 2, "drifted": 0},
 		Upstreams: []app.UpstreamStatus{{Name: "k8s", Transport: "http", Healthy: true, Circuit: "closed", Pins: 12}, {Name: "ssh", Transport: "http", Error: "timeout", Circuit: "open", DriftPaused: true},
 			{Name: "local", Transport: "stdio", Error: "unreachable", Circuit: "open", Stderr: &connector.StderrSnapshot{Lines: []connector.StderrLine{{Time: time.Now(), Line: "npm ERR! token=[redacted:token]"}}, Dropped: 7}}}}
 }
@@ -63,7 +63,7 @@ func TestStatusCLI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"v7", "p3", "12 approved, 2 pending review", "k8s", "ok", "DOWN (timeout)", "open", "PAUSED", "stderr local", "7 dropped", "npm ERR! token=[redacted:token]"} {
+	for _, want := range []string{"v7", "p3", "12 active, 2 discovered, 0 drifted", "k8s", "ok", "DOWN (timeout)", "open", "PAUSED", "stderr local", "7 dropped", "npm ERR! token=[redacted:token]"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status lacks %q:\n%s", want, out)
 		}

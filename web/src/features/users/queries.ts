@@ -31,11 +31,11 @@ export function useResetTOTPMutation() {
 
 export function useDeleteUserMutation() {
 	return useConsoleMutation({
-		mutationFn: (username: string, iamSignature) =>
+		mutationFn: (username: string, signature) =>
 			api("DELETE", resourcePath(API.users, username), undefined, {
-				iamSignature,
+				signature,
 			}),
-		iamSign: true,
+		sign: true,
 		invalidateKeys: [queryKeys.users, queryKeys.roles],
 		invalidateStatus: true,
 		successMessage: "账户已删除",
@@ -57,17 +57,17 @@ export function useSaveUserMutation() {
 					scopes: Record<string, string[]>;
 				};
 			},
-			iamSignature,
+			signature,
 		) =>
 			vars.editingUsername
 				? api<{ password?: string }>(
 						"PUT",
 						resourcePath(API.users, vars.editingUsername),
 						vars.body,
-						{ iamSignature },
+						{ signature },
 					)
-				: post<{ password?: string }>(API.users, vars.body, { iamSignature }),
-		iamSign: true,
+				: post<{ password?: string }>(API.users, vars.body, { signature }),
+		sign: true,
 		invalidateKeys: [queryKeys.users, queryKeys.roles],
 		invalidateStatus: true,
 		successMessage: (_data, vars) =>
@@ -79,14 +79,14 @@ export function useIssueServiceTokenMutation() {
 	return useConsoleMutation({
 		mutationFn: (
 			vars: { owner: string; name: string; ttlDays: number },
-			iamSignature,
+			signature,
 		) =>
 			post<{ secret: string }>(
 				`${resourcePath(API.users, vars.owner)}/tokens`,
 				{ name: vars.name, ttlDays: vars.ttlDays },
-				{ iamSignature },
+				{ signature },
 			),
-		iamSign: true,
+		sign: true,
 		invalidateKeys: [queryKeys.users],
 		invalidateStatus: true,
 		successMessage: "令牌已签发",

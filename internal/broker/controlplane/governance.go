@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
-	"github.com/kochabx/airlock/internal/dlp"
+	"github.com/kochabx/airlock/internal/dataplane/dlp"
 	"time"
 )
 

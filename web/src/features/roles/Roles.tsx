@@ -4,7 +4,7 @@ import { useDeleteRoleMutation } from "@/features/roles/queries.ts";
 import { RoleEditor } from "@/features/roles/RoleEditorModal.tsx";
 import { RoleList } from "@/features/roles/RoleList.tsx";
 import { API, get } from "@/shared/api/client.ts";
-import type { RegistryView, RoleView, Snapshot } from "@/shared/lib/types.ts";
+import type { RoleView, Snapshot, ToolsView } from "@/shared/lib/types.ts";
 import { queryKeys } from "@/shared/query/client.ts";
 import { useConsoleQuery } from "@/shared/query/useConsoleQuery.ts";
 import { useFeedback } from "@/shared/ui/feedback.tsx";
@@ -37,8 +37,8 @@ export function Roles({ readOnly }: { readOnly: boolean }) {
 	}, [editing, readOnly]);
 
 	const { data: registryData } = useQuery({
-		queryKey: queryKeys.registry,
-		queryFn: ({ signal }) => get<RegistryView>(API.registry, { signal }),
+		queryKey: queryKeys.tools,
+		queryFn: ({ signal }) => get<ToolsView>(API.tools, { signal }),
 		enabled: Boolean(editing) && !readOnly,
 		retry: false,
 	});

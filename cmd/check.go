@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/kochabx/airlock/internal/app"
+	"github.com/kochabx/airlock/internal/app/preflight"
 	"github.com/spf13/cobra"
 )
 
@@ -16,7 +17,7 @@ func checkCommand(path *string) *cobra.Command {
 			if p == "" {
 				return app.ErrConfigPathRequired
 			}
-			report := app.Check(cmd.Context(), p)
+			report := preflight.Check(cmd.Context(), p)
 			if err := report.Write(cmd.OutOrStdout(), asJSON); err != nil {
 				return err
 			}

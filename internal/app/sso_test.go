@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/controlplane"
 
 	"github.com/kochabx/airlock/internal/storage/sqldb"

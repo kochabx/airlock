@@ -1,0 +1,41 @@
+# Envoy Gateway setup for the MCP Gateway (deploy/kubernetes/gateway/README.md).
+# Apply after installing the Envoy Gateway Helm chart and before gateway.yaml:
+#
+#   kubectl apply -f deploy/kubernetes/gateway/envoy-gateway.yaml
+#
+# A dedicated GatewayClass (envoy-mcp) carries the proxy settings, so other
+# Gateways in the cluster are not affected. Set MCP_GATEWAY_CLASS=envoy-mcp.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: mcp-gateway
+  namespace: envoy-gateway-system
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        replicas: 2
+      envoyPDB:
+        minAvailable: 1
+      envoyService:
+        # Fixed name instead of envoy-mcp-gateway-mcp-<hash>, so the
+        # ExternalName in gateway.yaml can point at it.
+        name: mcp-gateway
+        # Same-cluster Airlock only. When Airlock runs outside the cluster
+        # (deploy/README.md), use an internal LoadBalancer
+        # (or NodePort) and restrict loadBalancerSourceRanges to Airlock's
+        # egress addresses.
+        type: ClusterIP
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: envoy-mcp
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+  parametersRef:
+    group: gateway.envoyproxy.io
+    kind: EnvoyProxy
+    name: mcp-gateway
+    namespace: envoy-gateway-system

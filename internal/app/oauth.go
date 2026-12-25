@@ -12,7 +12,7 @@ import (
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/netguard"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/oauth"
+	"github.com/kochabx/airlock/internal/controlplane/oauth"
 
 	"github.com/kochabx/airlock/internal/storage/sqlstore"
 )

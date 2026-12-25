@@ -1,7 +1,7 @@
 syntax = "proto3";
 package airlock.hooks.v1;
 
-option go_package = "github.com/kochabx/airlock/internal/plugin;plugin";
+option go_package = "github.com/kochabx/airlock/internal/controlplane/plugin;plugin";
 
 import "google/protobuf/struct.proto";
 import "google/protobuf/empty.proto";

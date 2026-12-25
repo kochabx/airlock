@@ -8,7 +8,7 @@ import (
 
 func TestCommandNames(t *testing.T) {
 	root := NewRoot(slog.New(slog.DiscardHandler))
-	for _, args := range [][]string{{"check"}, {"exports", "sync"}, {"exports", "pin"}, {"plugin", "install"}, {"plugin", "upgrade"}, {"plugin", "uninstall"}, {"policy", "serve"}} {
+	for _, args := range [][]string{{"check"}, {"tools", "list"}, {"tools", "approve"}, {"sign"}, {"plugin", "install"}, {"plugin", "upgrade"}, {"plugin", "uninstall"}, {"policy", "serve"}} {
 		cmd, _, err := root.Find(args)
 		if err != nil || cmd.Name() != args[len(args)-1] {
 			t.Errorf("%v: %v %v", args, cmd, err)
@@ -41,7 +41,7 @@ func TestVisibleCommands(t *testing.T) {
 			names = append(names, c.Name())
 		}
 	}
-	if got := strings.Join(names, " "); got != "serve runner stdio-bridge init check status config exports policy approval audit account iam plugin" {
+	if got := strings.Join(names, " "); got != "serve runner stdio-bridge init check status config tools policy approval audit account sign plugin" {
 		t.Errorf("commands: %s", got)
 	}
 }

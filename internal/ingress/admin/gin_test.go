@@ -14,13 +14,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kochabx/airlock/internal/approval"
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/approval"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/broker/plans"
-	"github.com/kochabx/airlock/internal/exports"
+	"github.com/kochabx/airlock/internal/dataplane/binding"
 
 	"github.com/kochabx/airlock/internal/storage/memstore"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -67,7 +67,7 @@ func (a fakeAdmin) Sync(_ context.Context, wait bool) (string, controlplane.Sync
 		return "", controlplane.SyncStatus{State: controlplane.SyncPending}, nil
 	}
 	if a.fail {
-		return "", controlplane.SyncStatus{}, errors.New("open /etc/airlock/exports.yaml: secret path detail")
+		return "", controlplane.SyncStatus{}, errors.New("open /etc/airlock/binding.yaml: secret path detail")
 	}
 	return "v2", controlplane.SyncStatus{}, nil
 }
@@ -194,8 +194,8 @@ func TestSessionHeaderScopesPseudonymSessions(t *testing.T) {
 		seen <- call.Principal.SessionID
 		return &broker.Result{Data: map[string]any{}, Trusted: true}, nil
 	}
-	pipeline := broker.NewPipeline(terminal, exports.Middleware(func(context.Context) exports.View { return c }))
-	server := NewServer(pipeline, func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
+	pipeline := broker.NewPipeline(terminal, binding.Middleware(func(context.Context) binding.View { return c }))
+	server := NewServer(pipeline, func() broker.CapabilityIndex { return c }, broker.Principal{}, false, nil)
 	h := HTTP{Agent: Tokens{"t": {Subject: "dev", Roles: []string{"reader"}}}, Server: server.MCP}.Handler()
 	call := func(session string) string {
 		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"k8s.read","arguments":{}}}`

@@ -15,23 +15,23 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kochabx/airlock/internal/approval"
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/approval"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/broker/plans"
-	"github.com/kochabx/airlock/internal/exports"
+	"github.com/kochabx/airlock/internal/dataplane/binding"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/kochabx/airlock/internal/storage/memstore"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func catalog(t testing.TB) *exports.Catalog {
+func catalog(t testing.TB) *binding.Index {
 	schema := map[string]any{"type": "object", "additionalProperties": false}
-	c, err := exports.Compile(exports.Spec{
+	c, err := binding.Compile(binding.Spec{
 		Upstreams: map[string]bool{"k8s": true},
-		Tools: []exports.Tool{
+		Tools: []binding.Tool{
 			{Name: "k8s.read", Description: "Read.", Upstream: "k8s", Tool: "read", Access: "read", InputSchema: schema},
 			{Name: "k8s.admin", Description: "Admin only.", Upstream: "k8s", Tool: "admin", Access: "read", InputSchema: schema},
 		},
@@ -39,7 +39,7 @@ func catalog(t testing.TB) *exports.Catalog {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.AssignRoles(func(b exports.Binding) []string {
+	if err := c.AssignRoles(func(b binding.Binding) []string {
 		if b.Meta.Name == "k8s.admin" {
 			return []string{"sre"}
 		}
@@ -51,11 +51,11 @@ func catalog(t testing.TB) *exports.Catalog {
 }
 
 // echoPipeline resolves capabilities and returns who called.
-func echoPipeline(c *exports.Catalog) *broker.Pipeline {
+func echoPipeline(c *binding.Index) *broker.Pipeline {
 	terminal := func(_ context.Context, call *broker.Call) (*broker.Result, error) {
 		return &broker.Result{Data: map[string]any{"subject": call.Principal.Subject}, Trusted: true}, nil
 	}
-	return broker.NewPipeline(terminal, exports.Middleware(func(context.Context) exports.View { return c }))
+	return broker.NewPipeline(terminal, binding.Middleware(func(context.Context) binding.View { return c }))
 }
 
 func connect(t testing.TB, handler http.Handler, token string) *mcp.ClientSession {
@@ -85,7 +85,7 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f
 
 func TestPerPrincipalViewsAndIdentity(t *testing.T) {
 	c := catalog(t)
-	server := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
+	server := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{}, false, nil)
 	tokens := Tokens{
 		"dev-token": {Subject: "dev", Agent: "a", Roles: []string{"reader"}},
 		"sre-token": {Subject: "oncall", Agent: "a", Roles: []string{"sre"}},
@@ -225,7 +225,7 @@ func TestOIDCAndCertificates(t *testing.T) {
 // call_tool runs them through the pipeline like a direct call.
 func TestToolSearch(t *testing.T) {
 	c := catalog(t)
-	server := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
+	server := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{}, false, nil)
 	server.Search = &ToolSearch{AlwaysList: []string{"k8s.re*"}}
 	server.Sync(nil)
 	tokens := Tokens{

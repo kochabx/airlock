@@ -1,5 +1,5 @@
 # Plain HTTP on :8000; TLS and client-certificate checks happen on the mcp
-# Gateway (deploy/kubernetes/mcp/gateway), and NetworkPolicy admits only it.
+# Gateway (deploy/kubernetes/gateway), and NetworkPolicy admits only it.
 disableWrite: true
 extraArgs:
   - --transport=streamable-http

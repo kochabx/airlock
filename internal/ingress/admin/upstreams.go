@@ -15,7 +15,6 @@ type UpstreamCreateRequest struct {
 	Name     string            `json:"name"`
 	Enabled  bool              `json:"enabled"`
 	Upstream jsontext.Value    `json:"upstream"`
-	Rules    jsontext.Value    `json:"rules"`
 	Secrets  map[string]string `json:"secrets,omitempty"`
 }
 
@@ -24,7 +23,6 @@ type UpstreamUpdateRequest struct {
 	Enabled       bool                              `json:"enabled"`
 	Version       int64                             `json:"version"`
 	Upstream      jsontext.Value                    `json:"upstream"`
-	Rules         jsontext.Value                    `json:"rules"`
 	SecretAction  controlplane.UpstreamSecretAction `json:"secretAction"`
 	Secrets       map[string]string                 `json:"secrets,omitempty"`
 	SecretDeletes []string                          `json:"secretDeletes,omitempty"`

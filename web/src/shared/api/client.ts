@@ -21,9 +21,9 @@ const errorText: Record<string, string> = {
 	totp_verification_unavailable:
 		"网关暂时无法验证验证码，请联系管理员检查网关日志。",
 	totp_unavailable: "无法绑定验证器：网关未配置 secretKey",
-	iam_signature_required: "此 IAM 变更需要服务器端签名确认",
-	iam_signature_invalid: "IAM 签名无效、已过期或已被使用",
-	iam_signature_unavailable: "网关未配置 IAM 签名密钥",
+	signature_required: "此高敏变更需要服务器端签名确认",
+	signature_invalid: "签名无效、已过期或已被使用",
+	signature_unavailable: "网关未配置变更签名密钥（signPublicKey）",
 	rate_limited: "请求太频繁，请稍后再试",
 	forbidden: "没有权限执行此操作",
 	self_delete: "不能删除自己的账户",
@@ -34,7 +34,7 @@ const errorText: Record<string, string> = {
 	method_not_allowed: "不支持的请求方法",
 	sync_rejected: "配置同步失败，请查看网关日志",
 	sync_unavailable: "暂时无法调度配置同步，请稍后重试",
-	registry_unavailable: "工具目录暂不可用",
+	tools_unavailable: "工具目录暂不可用",
 	unavailable: "服务或依赖暂不可用",
 };
 const errorLabel: Record<string, string> = {
@@ -69,8 +69,8 @@ export function describeError(
 	return data?.message || code || fallback;
 }
 
-export type IAMSignChallenge = Omit<
-	components["schemas"]["IAMSignChallenge"],
+export type SignChallenge = Omit<
+	components["schemas"]["SignatureChallenge"],
 	"error" | "message" | "accounts"
 >;
 
@@ -86,11 +86,11 @@ export class ApiError extends Error {
 	}
 }
 
-export function iamSignChallenge(err: unknown): IAMSignChallenge | null {
+export function signChallenge(err: unknown): SignChallenge | null {
 	if (
 		!(err instanceof ApiError) ||
 		err.status !== 428 ||
-		err.code !== "iam_signature_required" ||
+		err.code !== "signature_required" ||
 		!err.data ||
 		typeof err.data !== "object"
 	) {
@@ -135,7 +135,7 @@ export interface RequestOptions {
 	contentType?: string;
 	signal?: AbortSignal;
 	totp?: string;
-	iamSignature?: string;
+	signature?: string;
 }
 
 export function isAbort(err: unknown): boolean {
@@ -155,7 +155,7 @@ export async function api<T = unknown>(
 	const sessionGeneration = generation;
 	const headers: Record<string, string> = {};
 	if (opts.totp) headers["X-Airlock-TOTP"] = opts.totp;
-	if (opts.iamSignature) headers["X-Airlock-IAM-Signature"] = opts.iamSignature;
+	if (opts.signature) headers["X-Airlock-Signature"] = opts.signature;
 	const init: RequestInit = {
 		method,
 		headers,

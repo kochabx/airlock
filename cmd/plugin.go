@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 
 	"github.com/kochabx/airlock/internal/app"
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/plugin"
+	"github.com/kochabx/airlock/internal/controlplane/plugin"
 
 	"github.com/spf13/cobra"
 )

@@ -1,66 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSaveRoleMutation } from "@/features/roles/queries.ts";
+import { RolePermissionRows } from "@/features/roles/RolePermissionRows.tsx";
+import { RolePreviewPanel } from "@/features/roles/RolePreviewPanel.tsx";
+import {
+	computeToolCandidatesByRow,
+	draftsFromPermissions,
+	type PermissionDraft,
+	permissionsFromDrafts,
+	readRoleExample,
+	reservedRoleNames,
+} from "@/features/roles/roleDraft.ts";
 import { API, api } from "@/shared/api/client.ts";
-import { list } from "@/shared/lib/format.ts";
 import type {
 	ApiSchemas,
-	RegistryTool,
-	RoleMatchGroup,
-	RolePermission,
-	RolePermissionKind,
 	RolePreview,
 	RoleView,
+	ToolView,
 } from "@/shared/lib/types.ts";
 import { ExamplePopover } from "@/shared/ui/ExamplePopover.tsx";
 import { useFeedback } from "@/shared/ui/feedback.tsx";
-import { Choices, Modal, Select } from "@/shared/ui/ui.tsx";
-
-const kindLabels: Record<RolePermissionKind, string> = {
-	tool: "工具",
-	resource: "资源",
-	prompt: "提示词",
-	llm: "LLM 路由",
-	a2a: "A2A 代理",
-};
-const kindOptions = Object.entries(kindLabels).map(([value, label]) => ({
-	value,
-	label,
-}));
-const groups: Record<RoleMatchGroup, string> = {
-	tools: "工具",
-	resources: "资源",
-	prompts: "提示词",
-	llmRoutes: "LLM 路由",
-	a2aAgents: "A2A 代理",
-};
-const reserved = ["admin", "approver", "auditor", "break-glass"];
-const readRoleExample = JSON.stringify(
-	{
-		name: "read",
-		description: "所有工具的只读权限",
-		enabled: true,
-		permissions: [{ kind: "tool", access: ["read"], match: ["*"] }],
-	},
-	null,
-	2,
-);
-
-interface PermissionDraft
-	extends Omit<RolePermission, "match" | "exclude" | "upstreams"> {
-	id: number;
-	upstreams: string;
-	match: string;
-	exclude: string;
-}
-
-function matchGlob(pattern: string, value: string): boolean {
-	if (pattern === "*") return true;
-	const escaped = pattern
-		.replace(/[.+^${}()|[\]\\]/g, "\\$&")
-		.replace(/\*/g, ".*")
-		.replace(/\?/g, ".");
-	return new RegExp(`^${escaped}$`).test(value);
-}
+import { Modal } from "@/shared/ui/ui.tsx";
 
 export function RoleEditor({
 	role,
@@ -73,7 +32,7 @@ export function RoleEditor({
 	role: RoleView | null;
 	readOnly: boolean;
 	upstreams: string[];
-	tools: RegistryTool[];
+	tools: ToolView[];
 	close: () => void;
 	saved: () => Promise<void>;
 }) {
@@ -81,28 +40,16 @@ export function RoleEditor({
 	const [description, setDescription] = useState(role?.description ?? "");
 	const [enabled, setEnabled] = useState(role?.enabled ?? true);
 	const [rows, setRows] = useState<PermissionDraft[]>(() =>
-		(role?.permissions ?? []).map((p, id) => ({
-			...p,
-			id,
-			upstreams: p.upstreams?.join(", ") ?? "",
-			match: p.match.join(", "),
-			exclude: p.exclude?.join(", ") ?? "",
-		})),
+		draftsFromPermissions(role?.permissions),
 	);
 	const nextId = useRef(rows.length);
 	const [preview, setPreview] = useState<RolePreview | null>(role);
 	const [previewError, setPreviewError] = useState("");
 	const saveMutation = useSaveRoleMutation();
 	const busy = saveMutation.isPending;
-	const { askTOTP, withIAMSign, fail, copy } = useFeedback();
+	const { askTOTP, withSign, fail, copy } = useFeedback();
 
-	const permissions: RolePermission[] = rows.map((p) => ({
-		kind: p.kind,
-		access: p.access,
-		match: list(p.match),
-		exclude: list(p.exclude),
-		upstreams: list(p.upstreams),
-	}));
+	const permissions = permissionsFromDrafts(rows);
 	const previewBody = JSON.stringify({ permissions });
 	useEffect(() => {
 		if (readOnly || !enabled) return;
@@ -110,7 +57,7 @@ export function RoleEditor({
 		const timer = setTimeout(() => {
 			void api<RolePreview>(
 				"POST",
-				API.roles + "/preview",
+				`${API.roles}/preview`,
 				JSON.parse(previewBody),
 				{ signal: request.signal },
 			).then(
@@ -134,7 +81,7 @@ export function RoleEditor({
 		};
 	}, [previewBody, readOnly, enabled]);
 
-	const update = (id: number, patch: Partial<PermissionDraft>) => {
+	const updateRow = (id: number, patch: Partial<PermissionDraft>) => {
 		setPreview(null);
 		setPreviewError("");
 		setRows((values) =>
@@ -142,37 +89,30 @@ export function RoleEditor({
 		);
 	};
 
-	const toolCandidatesByRow = useMemo(() => {
-		const map = new Map<
-			number,
-			{ candidates: string[]; unexposedCount: number }
-		>();
-		if (readOnly) return map;
-		for (const row of rows) {
-			if (row.kind !== "tool") continue;
-			const ups = list(row.upstreams);
-			const acc = row.access ?? [];
-			const inScope = tools.filter(
-				(t) => !ups.length || ups.some((p) => matchGlob(p, t.upstream)),
-			);
-			const candidates = inScope
-				.filter(
-					(t) =>
-						Boolean(t.access) &&
-						(!acc.length ||
-							(t.access !== "" &&
-								t.access !== "deny" &&
-								acc.includes(t.access))),
-				)
-				.map((t) => t.name);
-			const unexposedCount = inScope.filter((t) => !t.access).length;
-			map.set(row.id, { candidates, unexposedCount });
-		}
-		return map;
-	}, [rows, tools, readOnly]);
+	const removeRow = (id: number) => {
+		setPreview(null);
+		setRows((values) => values.filter((p) => p.id !== id));
+	};
+
+	const addRow = () => {
+		const id = nextId.current++;
+		setPreview(null);
+		setRows((values) => [
+			...values,
+			{ id, kind: "tool", upstreams: "", match: "", exclude: "" },
+		]);
+	};
+
+	const toolCandidatesByRow = useMemo(
+		() => (readOnly ? new Map() : computeToolCandidatesByRow(rows, tools)),
+		[rows, tools, readOnly],
+	);
 
 	const save = async () => {
-		if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name) || reserved.includes(name)) {
+		if (
+			!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name) ||
+			reservedRoleNames.includes(name)
+		) {
 			fail(
 				new Error(
 					"角色名称须以小写字母或数字开头，可包含短横线，且不能使用控制台角色名称",
@@ -195,13 +135,13 @@ export function RoleEditor({
 			role ? "更新角色" : "新建角色",
 			`输入验证码以保存「${name}」。`,
 			(totp) =>
-				withIAMSign((iamSignature) =>
+				withSign((signature) =>
 					saveMutation.mutateAsync({
 						isUpdate: Boolean(role),
 						name,
 						body,
 						totp,
-						iamSignature,
+						signature,
 					}),
 				),
 			"保存",
@@ -250,32 +190,21 @@ export function RoleEditor({
 									code={readRoleExample}
 									tip="点击「填入示例」将一键填入所有工具的只读权限配置，可在右侧实时查看命中的工具。"
 									onApply={() => {
+										const nextRow: PermissionDraft = {
+											id: nextId.current++,
+											kind: "tool",
+											access: ["read"],
+											upstreams: "",
+											match: "*",
+											exclude: "",
+										};
 										if (!role) {
 											setName("read");
 											setDescription("所有工具的只读权限");
 											setEnabled(true);
-											setRows([
-												{
-													id: nextId.current++,
-													kind: "tool",
-													access: ["read"],
-													upstreams: "",
-													match: "*",
-													exclude: "",
-												},
-											]);
+											setRows([nextRow]);
 										} else {
-											setRows((values) => [
-												...values,
-												{
-													id: nextId.current++,
-													kind: "tool",
-													access: ["read"],
-													upstreams: "",
-													match: "*",
-													exclude: "",
-												},
-											]);
+											setRows((values) => [...values, nextRow]);
 										}
 										setPreview(null);
 										setPreviewError("");
@@ -311,200 +240,23 @@ export function RoleEditor({
 								启用角色
 							</label>
 						</fieldset>
-						<h3>授权条目</h3>
-						{!rows.length && <p className="dim">当前没有授权条目。</p>}
-						{rows.map((row, idx) => (
-							<fieldset
-								disabled={readOnly || busy}
-								key={row.id}
-								className="role-permission role-fields subcard"
-							>
-								<div className="role-permission-head">
-									<span className="role-permission-title">
-										授权条目 #{idx + 1}
-									</span>
-									{!readOnly && (
-										<button
-											type="button"
-											className="danger-outline small"
-											onClick={() => {
-												setPreview(null);
-												setRows((values) =>
-													values.filter((p) => p.id !== row.id),
-												);
-											}}
-										>
-											删除授权条目
-										</button>
-									)}
-								</div>
-								<div className="role-permission-row">
-									<div className="field">
-										类型
-										<Select
-											label="类型"
-											value={row.kind}
-											options={kindOptions}
-											disabled={readOnly || busy}
-											onChange={(value) =>
-												update(row.id, {
-													kind: value as RolePermissionKind,
-													access: [],
-												})
-											}
-										/>
-									</div>
-									<div className="field">
-										访问级别（留空不限）
-										<Choices
-											label="访问级别"
-											options={
-												row.kind === "tool" || row.kind === "a2a"
-													? ["read", "write", "destructive"]
-													: ["read"]
-											}
-											selected={row.access ?? []}
-											onChange={(access) =>
-												update(row.id, {
-													access: access as RolePermission["access"],
-												})
-											}
-											disabled={readOnly || busy}
-										/>
-									</div>
-								</div>
-								<label className="field">
-									上游范围（留空匹配全部）
-									<input
-										value={row.upstreams}
-										placeholder="例如 k8s, mongo-*"
-										onChange={(e) =>
-											update(row.id, { upstreams: e.target.value })
-										}
-									/>
-								</label>
-								{["tool", "resource", "prompt"].includes(row.kind) &&
-									!!upstreams.length &&
-									!readOnly && (
-										<Choices
-											label="选择已有上游"
-											options={upstreams}
-											selected={list(row.upstreams)}
-											onChange={(values) =>
-												update(row.id, { upstreams: values.join(", ") })
-											}
-											disabled={busy}
-										/>
-									)}
-								<label className="field">
-									匹配模式
-									<input
-										required
-										value={row.match}
-										placeholder="例如 pods_*, k8s.nodes_*"
-										onChange={(e) => update(row.id, { match: e.target.value })}
-									/>
-								</label>
-								{row.kind === "tool" &&
-									!readOnly &&
-									(() => {
-										const entry = toolCandidatesByRow.get(row.id);
-										if (!entry) return null;
-										const { candidates, unexposedCount } = entry;
-										if (!candidates.length && unexposedCount === 0) return null;
-										return (
-											<>
-												{candidates.length > 0 && (
-													<div className="role-tool-choices">
-														<Choices
-															label="选择已暴露工具"
-															options={["*", ...candidates]}
-															selected={list(row.match)}
-															onChange={(values) =>
-																update(row.id, { match: values.join(", ") })
-															}
-															disabled={busy}
-														/>
-													</div>
-												)}
-												{unexposedCount > 0 && (
-													<p className="dim">
-														另有 {unexposedCount}{" "}
-														个未暴露工具，请先前往「工具目录」审核暴露。
-													</p>
-												)}
-											</>
-										);
-									})()}
-								<label className="field">
-									排除模式
-									<input
-										value={row.exclude}
-										placeholder="例如 *secret*"
-										onChange={(e) =>
-											update(row.id, { exclude: e.target.value })
-										}
-									/>
-								</label>
-							</fieldset>
-						))}
-						{!readOnly && (
-							<button
-								type="button"
-								className="secondary"
-								disabled={busy}
-								onClick={() => {
-									const id = nextId.current++;
-									setPreview(null);
-									setRows((values) => [
-										...values,
-										{ id, kind: "tool", upstreams: "", match: "", exclude: "" },
-									]);
-								}}
-							>
-								添加授权条目
-							</button>
-						)}
+						<RolePermissionRows
+							rows={rows}
+							upstreams={upstreams}
+							toolCandidatesByRow={toolCandidatesByRow}
+							readOnly={readOnly}
+							busy={busy}
+							onUpdate={updateRow}
+							onRemove={removeRow}
+							onAdd={addRow}
+						/>
 					</div>
-					<aside
-						className="role-preview"
-						aria-label={readOnly ? "当前授权" : "授权预览"}
-						aria-live="polite"
-					>
-						<h3>{readOnly ? "当前授权" : "授权预览"}</h3>
-						{!enabled ? (
-							<p>角色禁用时，所有能力均不授权。</p>
-						) : previewError ? (
-							<p className="callout warn">{previewError}</p>
-						) : preview?.counts && preview?.matched ? (
-							Object.entries(groups).map(([key, label]) => {
-								const group = key as RoleMatchGroup;
-								const matched = preview.matched?.[group] ?? [];
-								return (
-									<details key={key} open={!!preview.counts?.[group]}>
-										<summary>
-											{label} · {preview.counts?.[group] ?? 0}
-										</summary>
-										{matched.length > 0 && (
-											<ul>
-												{matched.map((match) => (
-													<li key={match.name}>
-														<strong className="mono">{match.name}</strong>
-														<br />
-														<span className="dim">
-															{match.upstream} · {match.access}
-														</span>
-													</li>
-												))}
-											</ul>
-										)}
-									</details>
-								);
-							})
-						) : (
-							<p className="dim">正在匹配能力…</p>
-						)}
-					</aside>
+					<RolePreviewPanel
+						readOnly={readOnly}
+						enabled={enabled}
+						preview={preview}
+						previewError={previewError}
+					/>
 				</div>
 				<div className="modal-foot">
 					<button

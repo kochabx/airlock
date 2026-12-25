@@ -20,7 +20,6 @@ export const queryClient = createQueryClient();
 export const queryKeys = {
 	approvals: ["approvals"] as const,
 	grants: ["grants"] as const,
-	exports: ["exports"] as const,
 	governance: ["governance"] as const,
 	upstreams: ["upstreams"] as const,
 	status: ["status"] as const,
@@ -28,9 +27,8 @@ export const queryKeys = {
 	users: ["users"] as const,
 	account: ["account"] as const,
 	audit: ["audit"] as const,
-	registry: ["registry"] as const,
-	exportTools: ["exportTools"] as const,
-	exportRules: ["exportRules"] as const,
-	exportResources: ["exportResources"] as const,
-	exportPrompts: ["exportPrompts"] as const,
+	tools: ["tools"] as const,
+	adminTools: ["registryTools"] as const,
+	adminResources: ["registryResources"] as const,
+	adminPrompts: ["registryPrompts"] as const,
 };

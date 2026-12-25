@@ -20,11 +20,6 @@ export const Config = lazy(() =>
 		default: m.Config,
 	})),
 );
-export const Exports = lazy(() =>
-	import("@/features/registry/Exports.tsx").then((m) => ({
-		default: m.Exports,
-	})),
-);
 export const Governance = lazy(() =>
 	import("@/features/governance/Governance.tsx").then((m) => ({
 		default: m.Governance,
@@ -40,9 +35,9 @@ export const OAuthConsent = lazy(() =>
 		default: m.OAuthConsent,
 	})),
 );
-export const Registry = lazy(() =>
-	import("@/features/registry/Registry.tsx").then((m) => ({
-		default: m.Registry,
+export const Tools = lazy(() =>
+	import("@/features/tools/Tools.tsx").then((m) => ({
+		default: m.Tools,
 	})),
 );
 export const Status = lazy(() =>
@@ -60,10 +55,9 @@ const preloaders: Record<string, () => Promise<unknown>> = {
 	approvals: () => import("@/features/approvals/Approvals.tsx"),
 	audit: () => import("@/features/audit/Audit.tsx"),
 	config: () => import("@/features/upstreams/Config.tsx"),
-	exports: () => import("@/features/registry/Exports.tsx"),
 	governance: () => import("@/features/governance/Governance.tsx"),
 	grants: () => import("@/features/approvals/Grants.tsx"),
-	registry: () => import("@/features/registry/Registry.tsx"),
+	tools: () => import("@/features/tools/Tools.tsx"),
 	status: () => import("@/features/status/Status.tsx"),
 	roles: () => import("@/features/roles/Roles.tsx"),
 	users: () => import("@/features/users/Users.tsx"),

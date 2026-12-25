@@ -41,7 +41,7 @@ check_mcp_route() {
 deploy_envoy() (
   log '应用 CRD 并部署 Envoy Gateway'
   local mode=$1 envoy_version=${ENVOY_GATEWAY_VERSION:-v1.10.0}
-  local gateway_dir="$DEPLOY_ROOT/kubernetes/mcp/gateway"
+  local gateway_dir="$DEPLOY_ROOT/kubernetes/gateway"
   local crd_dir gateway_api=true existing_gateway_crd
   local -a helm_flags=(--reuse-values)
   if [[ $mode == install ]]; then
@@ -76,7 +76,7 @@ deploy_envoy() (
 
 install_gateway() {
   local certs="$DEPLOY_ROOT/kubernetes/pki/certs.sh"
-  local gateway_dir="$DEPLOY_ROOT/kubernetes/mcp/gateway"
+  local gateway_dir="$DEPLOY_ROOT/kubernetes/gateway"
   export MCP_GATEWAY_CLASS=${MCP_GATEWAY_CLASS:-envoy-mcp}
 
   local existing_tls

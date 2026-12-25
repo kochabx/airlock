@@ -13,7 +13,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/protocol"
-	"github.com/kochabx/airlock/internal/exports"
+	"github.com/kochabx/airlock/internal/dataplane/binding"
 
 	"github.com/kochabx/airlock/internal/storage/memstore"
 	"github.com/kochabx/airlock/internal/storage/redisstore"
@@ -23,7 +23,7 @@ import (
 
 func TestOptimizedDiscoveryActivationOverMCP(t *testing.T) {
 	c := catalog(t)
-	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
+	s := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{}, false, nil)
 	s.Sessions = &memstore.Sessions{}
 	s.ConfigureOptimization(OptimizationSettings{CompactDescriptions: true, Artifacts: true})
 	s.Search = &ToolSearch{}
@@ -70,8 +70,8 @@ func TestCompositeThreeReadsOverMCP(t *testing.T) {
 	pipeline := broker.NewPipeline(func(context.Context, *broker.Call) (*broker.Result, error) {
 		downstream.Add(1)
 		return &broker.Result{Data: map[string]any{"ok": true}, Trusted: true}, nil
-	}, exports.Middleware(func(context.Context) exports.View { return c }))
-	s := NewServer(pipeline, func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
+	}, binding.Middleware(func(context.Context) binding.View { return c }))
+	s := NewServer(pipeline, func() broker.CapabilityIndex { return c }, broker.Principal{}, false, nil)
 	plan := protocol.Composite{
 		Name: "gateway.composite.pod_diagnosis", Description: "Fetch pod status, events and logs.",
 		InputSchema: map[string]any{"type": "object"},
@@ -112,8 +112,8 @@ func TestMCPArtifactSessionsOverHTTP(t *testing.T) {
 						Text:     `{"items":["` + strings.Repeat("x", 2048) + `","second"],"continue":"cursor","empty":null}`,
 						Metadata: map[string]any{"kind": "untrusted_tool_output"},
 					}, nil
-				}, exports.Middleware(func(context.Context) exports.View { return c }))
-				s := NewServer(pipeline, func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
+				}, binding.Middleware(func(context.Context) binding.View { return c }))
+				s := NewServer(pipeline, func() broker.CapabilityIndex { return c }, broker.Principal{}, false, nil)
 				s.Sessions = store
 				s.ConfigureOptimization(OptimizationSettings{Artifacts: true, ArtifactThreshold: 1024})
 				s.Sync(nil)

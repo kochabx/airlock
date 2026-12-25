@@ -6,7 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"github.com/kochabx/airlock/internal/secrets"
+	"github.com/kochabx/airlock/internal/dataplane/secrets"
 	"io"
 	"maps"
 	"math"
@@ -19,12 +19,12 @@ import (
 
 	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
-	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/dataplane/binding"
+	"github.com/kochabx/airlock/internal/dataplane/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/egress"
-	"github.com/kochabx/airlock/internal/exports"
-	"github.com/kochabx/airlock/internal/plugin"
-	"github.com/kochabx/airlock/internal/policy"
+	"github.com/kochabx/airlock/internal/dataplane/egress"
+	"github.com/kochabx/airlock/internal/controlplane/plugin"
+	"github.com/kochabx/airlock/internal/dataplane/policy"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/sync/errgroup"
@@ -34,7 +34,7 @@ import (
 // the connectors and execution controls that serve it. Reloads build a new
 // runtime and swap it atomically; the hot path only reads maps.
 type runtime struct {
-	catalog     *exports.Catalog
+	index       *binding.Index
 	readCache   connector.ReadCache
 	upstreams   map[string]controlplane.Upstream // settings each connector was built from
 	downstreams map[string]*connector.MCP        // serves reads and writes per upstream
@@ -82,28 +82,30 @@ func (rt *runtime) addDownstream(name string, source *connector.MCP, started boo
 }
 
 type control struct {
-	limits exports.Limits
+	limits binding.Limits
 	*connector.Control
 }
 
-func (rt *runtime) lookup(kind, name string) (exports.Binding, bool) {
-	return rt.catalog.Lookup(kind, name)
+func (rt *runtime) lookup(kind, name string) (binding.Binding, bool) {
+	return rt.index.Lookup(kind, name)
 }
 
-// names lists capability names in a stable order for policy compilation.
-func (rt *runtime) names() []string {
+// CatalogNames lists capability names in a stable order for policy compilation.
+func CatalogNames(cat *binding.Index, cfg *controlplane.Config) []string {
 	var names []string
-	for _, b := range rt.bindings() {
-		names = append(names, b.Meta.Name)
+	for _, kind := range []string{binding.KindTool, binding.KindResource, binding.KindPrompt} {
+		for _, b := range cat.Bindings(kind) {
+			names = append(names, b.Meta.Name)
+		}
 	}
-	if rt.effectiveCfg != nil {
-		if rt.effectiveCfg.A2A != nil {
-			for name := range rt.effectiveCfg.A2A.Agents {
+	if cfg != nil {
+		if cfg.A2A != nil {
+			for name := range cfg.A2A.Agents {
 				names = append(names, name)
 			}
 		}
-		if rt.effectiveCfg.LLM != nil {
-			for name := range rt.effectiveCfg.LLM.Routes {
+		if cfg.LLM != nil {
+			for name := range cfg.LLM.Routes {
 				names = append(names, name)
 			}
 		}
@@ -112,10 +114,15 @@ func (rt *runtime) names() []string {
 	return names
 }
 
-func (rt *runtime) bindings() []exports.Binding {
-	var out []exports.Binding
-	for _, kind := range []string{exports.KindTool, exports.KindResource, exports.KindPrompt} {
-		out = append(out, rt.catalog.Bindings(kind)...)
+// names lists capability names in a stable order for policy compilation.
+func (rt *runtime) names() []string {
+	return CatalogNames(rt.index, rt.effectiveCfg)
+}
+
+func (rt *runtime) bindings() []binding.Binding {
+	var out []binding.Binding
+	for _, kind := range []string{binding.KindTool, binding.KindResource, binding.KindPrompt} {
+		out = append(out, rt.index.Bindings(kind)...)
 	}
 	return out
 }
@@ -141,13 +148,13 @@ func (gw *Gateway) build(
 	prev *runtime,
 	upstreamsRev string,
 ) (_ *runtime, err error) {
-	catalog, err := compileCatalog(cfg)
+	cat, err := compileCatalog(ctx, gw.Capabilities, cfg)
 	if err != nil {
 		return nil, err
 	}
 	// rt is a local so `return nil, err` cannot hide it from the cleanup.
 	rt := &runtime{
-		catalog:      catalog,
+		index:      cat,
 		effectiveCfg: &cfg,
 		upstreams:    map[string]controlplane.Upstream{},
 		downstreams:  map[string]*connector.MCP{},
@@ -157,7 +164,7 @@ func (gw *Gateway) build(
 	}
 	rt.readCache.Observe = observeResponses(cfg)
 	rt.readCache.TTL = func(name string) int {
-		b, _ := rt.lookup(exports.KindTool, name)
+		b, _ := rt.lookup(binding.KindTool, name)
 		return b.Limits.CacheSeconds
 	}
 	defer func() {
@@ -247,7 +254,7 @@ func collectPluginBackends(plugins []plugin.Loaded) (map[string]plugin.Loaded, m
 	return pluginBackends, used
 }
 
-func collectRuntimePins(rt *runtime, bindings []exports.Binding, used map[string]bool) error {
+func collectRuntimePins(rt *runtime, bindings []binding.Binding, used map[string]bool) error {
 	for _, b := range bindings {
 		// A routed binding pins the same descriptor on every target server.
 		for _, server := range b.Upstreams() {
@@ -283,7 +290,7 @@ func (gw *Gateway) startOrReuseUpstreams(
 	ctx context.Context,
 	cfg controlplane.Config,
 	rt, prev *runtime,
-	bindings []exports.Binding,
+	bindings []binding.Binding,
 	used, watched map[string]bool,
 	stdio bool,
 ) error {
@@ -329,7 +336,7 @@ func retireRemovedUpstreams(rt, prev *runtime) {
 	}
 }
 
-func assignRuntimeControls(rt, prev *runtime, bindings []exports.Binding) {
+func assignRuntimeControls(rt, prev *runtime, bindings []binding.Binding) {
 	for _, b := range bindings {
 		if prev != nil {
 			if c, ok := prev.controls[b.Meta.Name]; ok && reflect.DeepEqual(c.limits, b.Limits) {
@@ -346,7 +353,7 @@ func assignRuntimeControls(rt, prev *runtime, bindings []exports.Binding) {
 
 // reuse carries a live backend into the next runtime. New pins for an MCP
 // backend are checked against the downstream now and applied on swap.
-func (gw *Gateway) reuse(ctx context.Context, rt, prev *runtime, name string, bindings []exports.Binding) error {
+func (gw *Gateway) reuse(ctx context.Context, rt, prev *runtime, name string, bindings []binding.Binding) error {
 	source, ok := prev.downstreams[name]
 	if !ok {
 		return nil
@@ -377,7 +384,7 @@ func (gw *Gateway) startMCP(
 	rt *runtime,
 	name string,
 	settings controlplane.Upstream,
-	bindings []exports.Binding,
+	bindings []binding.Binding,
 	waitForRunner bool,
 ) error {
 	startup, cancel := context.WithTimeout(ctx, startupTimeout)
@@ -420,7 +427,7 @@ func (gw *Gateway) startMCP(
 		gw.logger.Warn("upstream paused at startup: a downstream descriptor differs from the approved one", "upstream", name)
 	}
 	for _, b := range bindings {
-		if slices.Contains(b.Upstreams(), name) && b.Meta.Kind == exports.KindTool && !tools[b.DownstreamID] {
+		if slices.Contains(b.Upstreams(), name) && b.Meta.Kind == binding.KindTool && !tools[b.DownstreamID] {
 			if source.Paused() {
 				continue // a pinned tool that disappeared is drift too: paused above
 			}
@@ -453,7 +460,7 @@ func (gw *Gateway) newMCP(cfg *controlplane.Config, name string, settings contro
 	}
 	source := connector.NewMCP(u)
 	source.OnDrift = gw.driftAlert(name)
-	if gw.ToolReviews != nil {
+	if gw.Capabilities != nil {
 		source.Discover = gw.scanTools(name, source)
 	}
 	source.Name, source.Drift = name, gw.drift
@@ -505,11 +512,11 @@ func (gw *Gateway) discoverPrompts(
 	rt *runtime,
 	name string,
 	source *connector.MCP,
-	bindings []exports.Binding,
+	bindings []binding.Binding,
 ) error {
 	var prompts map[string]*mcp.Prompt
 	for _, b := range bindings {
-		if b.ConnectorID != name || b.Meta.Kind != exports.KindPrompt {
+		if b.ConnectorID != name || b.Meta.Kind != binding.KindPrompt {
 			continue
 		}
 		if prompts == nil {
@@ -534,8 +541,8 @@ func (gw *Gateway) discoverPrompts(
 
 // validate checks that every binding has a server able to serve it.
 func (rt *runtime) validate() error {
-	for _, kind := range []string{exports.KindTool, exports.KindResource, exports.KindPrompt} {
-		for _, b := range rt.catalog.Bindings(kind) {
+	for _, kind := range []string{binding.KindTool, binding.KindResource, binding.KindPrompt} {
+		for _, b := range rt.index.Bindings(kind) {
 			meta := b.Meta
 			source, ok := rt.downstreams[meta.Connector]
 			if !ok {

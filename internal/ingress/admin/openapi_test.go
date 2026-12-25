@@ -3,7 +3,6 @@ package admin_test
 import (
 	"context"
 	"encoding/json"
-	"encoding/json/jsontext"
 	"io"
 	"maps"
 	"net/http"
@@ -15,13 +14,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kochabx/airlock/internal/approval"
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/approval"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/ingress/console"
-	"github.com/kochabx/airlock/internal/oauth"
+	"github.com/kochabx/airlock/internal/controlplane/oauth"
 
 	"github.com/gin-gonic/gin"
 	"github.com/kochabx/airlock/internal/storage/memstore"
@@ -155,12 +154,12 @@ func TestOpenAPICoversRoutes(t *testing.T) {
 		Agent:     Tokens{"agent-token": {Subject: "agent"}},
 		Reviewer:  Tokens{"alice": {Subject: "alice", SystemRoles: []string{iam.RoleApprover}}},
 		AdminAuth: Tokens{"admin-token": {Subject: "admin", SystemRoles: []string{iam.RoleAdmin}}},
-		Admin:     fakeAdmin{}, Upstreams: fakeUpstreams{}, Roles: struct{ RoleManager }{}, Governance: fakeGovernance{}, ExportsConfig: fakeExportsConfig{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
-		Plans: approval.Desk{Store: memstore.NewPlanStore(), TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: fakeGrants{}, Exports: fakeExports{}, Pending: &controlplane.PendingHub{},
+		Admin:     fakeAdmin{}, Upstreams: fakeUpstreams{}, Roles: struct{ RoleManager }{}, Governance: fakeGovernance{}, Capabilities: fakeCatalog{}, CapabilityOps: fakeCapabilityOps{}, Server: mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil),
+		Plans: approval.Desk{Store: memstore.NewPlanStore(), TOTP: approval.InsecureAcceptAnyTOTP()}, Grants: fakeGrants{}, Pending: &controlplane.PendingHub{},
 		Audit: &audit.JSONL{Writer: io.Discard}, UI: true,
 		AuditSearch:  func(context.Context, AuditQuery) (broker.AuditPage, error) { return broker.AuditPage{}, nil },
 		AuditSummary: func(context.Context, time.Time, time.Time, int) (broker.AuditSummary, error) { return broker.AuditSummary{}, nil },
-		Registry:    func(context.Context, broker.Principal) (RegistryView, error) { return RegistryView{}, nil },
+		Tools:    func(context.Context, broker.Principal) (ToolsView, error) { return ToolsView{}, nil },
 		OAuth:       &oauth.Server{},
 		Resource:    &ProtectedResource{Resource: "https://airlock.example/mcp", AuthorizationServers: []string{"https://idp.example"}},
 		A2A:         http.NotFoundHandler(),
@@ -212,7 +211,7 @@ func TestOpenAPIProblemCodes(t *testing.T) {
 	}
 	call := regexp.MustCompile(`(?:httpserver\.)?[Pp]roblem\(\s*c,\s*[^,]+,\s*(?:"([a-z_]+)"|(?:httpserver\.)?([Cc]ode[A-Za-z]+))\s*,`)
 	declaration := regexp.MustCompile(`(?m)^\s*([Cc]ode[A-Za-z]+)\s*=\s*"([a-z_]+)"`)
-	bodyCode := regexp.MustCompile(`"error":\s*"(iam_signature_required|role_referenced)"`)
+	bodyCode := regexp.MustCompile(`"error":\s*"(signature_required|role_referenced)"`)
 	codes := map[string]string{}
 	referenced := map[string]bool{}
 	used := map[string]bool{}
@@ -353,37 +352,52 @@ func (fakeGovernance) PutPolicy(context.Context, controlplane.CustomPolicyRecord
 }
 func (fakeGovernance) DeletePolicy(context.Context, string, string) error { return nil }
 
-type fakeExportsConfig struct{}
+type fakeCatalog struct{}
 
-func (fakeExportsConfig) List(context.Context, controlplane.ExportKind) ([]controlplane.ExportRecord, error) {
+func (fakeCatalog) ListTools(context.Context, string, controlplane.ToolState) ([]controlplane.ToolRecord, error) {
 	return nil, nil
 }
-func (fakeExportsConfig) PutTool(context.Context, string, jsontext.Value, bool, int64, string) (controlplane.ExportRecord, error) {
-	return controlplane.ExportRecord{}, nil
+func (fakeCatalog) GetTool(context.Context, string, string) (controlplane.ToolRecord, error) {
+	return controlplane.ToolRecord{}, nil
 }
-func (fakeExportsConfig) BatchPutTools(context.Context, []controlplane.ExportToolBatchItem, string) ([]controlplane.ExportRecord, error) {
+func (fakeCatalog) ListVariants(context.Context, string, string) ([]controlplane.ToolVariant, error) {
 	return nil, nil
 }
-func (fakeExportsConfig) Delete(context.Context, controlplane.ExportKind, string, int64) error {
-	return nil
+func (fakeCatalog) UpsertToolSpec(context.Context, string, string, controlplane.ToolSpec, string, int64) (controlplane.ToolRecord, error) {
+	return controlplane.ToolRecord{}, nil
 }
-func (fakeExportsConfig) CreateRule(context.Context, jsontext.Value, bool, string) (controlplane.ExportRecord, error) {
-	return controlplane.ExportRecord{}, nil
+func (fakeCatalog) ApproveTool(context.Context, string, string, string, *controlplane.ToolSpec, string, int64) (controlplane.ToolRecord, error) {
+	return controlplane.ToolRecord{}, nil
 }
-func (fakeExportsConfig) UpdateRule(context.Context, string, jsontext.Value, bool, int64, int64, string) (controlplane.ExportRecord, error) {
-	return controlplane.ExportRecord{}, nil
+func (fakeCatalog) DisableTool(context.Context, string, string, string, int64) (controlplane.ToolRecord, error) {
+	return controlplane.ToolRecord{}, nil
 }
-func (fakeExportsConfig) ReorderRules(context.Context, []string, string) error { return nil }
-func (fakeExportsConfig) PutResource(context.Context, string, jsontext.Value, bool, int64, string) (controlplane.ExportRecord, error) {
-	return controlplane.ExportRecord{}, nil
+func (fakeCatalog) RejectTool(context.Context, string, string, string, int64) (controlplane.ToolRecord, error) {
+	return controlplane.ToolRecord{}, nil
 }
-func (fakeExportsConfig) PutPrompt(context.Context, string, jsontext.Value, bool, int64, string) (controlplane.ExportRecord, error) {
-	return controlplane.ExportRecord{}, nil
+func (fakeCatalog) PutVariant(context.Context, controlplane.ToolVariant, string, int64) (controlplane.ToolVariant, error) {
+	return controlplane.ToolVariant{}, nil
 }
-func (fakeExportsConfig) Preview(context.Context, controlplane.ExportKind, jsontext.Value) (controlplane.ExportPreviewResult, error) {
-	return controlplane.ExportPreviewResult{}, nil
+func (fakeCatalog) DeleteVariant(context.Context, string, string, int64) error { return nil }
+func (fakeCatalog) ListResources(context.Context) ([]controlplane.ResourceRecord, error) {
+	return nil, nil
 }
-func (fakeExportsConfig) ImportYAML(context.Context, []byte, string, string) (int, error) {
+func (fakeCatalog) PutResource(context.Context, controlplane.ResourceRecord, string, int64) (controlplane.ResourceRecord, error) {
+	return controlplane.ResourceRecord{}, nil
+}
+func (fakeCatalog) DeleteResource(context.Context, string, int64) error { return nil }
+func (fakeCatalog) ListPrompts(context.Context) ([]controlplane.PromptRecord, error) {
+	return nil, nil
+}
+func (fakeCatalog) PutPrompt(context.Context, controlplane.PromptRecord, string, int64) (controlplane.PromptRecord, error) {
+	return controlplane.PromptRecord{}, nil
+}
+func (fakeCatalog) DeletePrompt(context.Context, string, int64) error { return nil }
+
+type fakeCapabilityOps struct{}
+
+func (fakeCapabilityOps) Sync(context.Context) (int, int, int, error)   { return 0, 0, 0, nil }
+func (fakeCapabilityOps) ExportSnapshot(context.Context) (any, error)   { return nil, nil }
+func (fakeCapabilityOps) ImportSnapshot(context.Context, []byte, bool, string) (int, error) {
 	return 0, nil
 }
-func (fakeExportsConfig) ExportYAML(context.Context) ([]byte, error) { return nil, nil }

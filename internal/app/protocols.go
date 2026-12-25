@@ -6,10 +6,10 @@ import (
 	"net/http"
 	"reflect"
 
-	"github.com/kochabx/airlock/internal/a2a"
+	"github.com/kochabx/airlock/internal/ingress/a2a"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/llm"
+	"github.com/kochabx/airlock/internal/ingress/llm"
 )
 
 // protocols are the A2A gateway and LLM proxy one configuration builds.

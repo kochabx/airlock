@@ -16,7 +16,7 @@ func TestSecretReferencesParse(t *testing.T) {
 	main := mainFile + "secretKey: '${AIRLOCK_TEST_AGENT}'\n" +
 		"metrics: {listen: '127.0.0.1:9464', token: '${_ID_TOKEN2}'}\n" +
 		"approval:\n  notify:\n    - type: webhook\n      url: \"${HOOK_URL}\"\n      secret: ${HOOK_SECRET}\n"
-	dir := writeFiles(t, map[string]string{"airlock.yaml": main, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+	dir := writeFiles(t, map[string]string{"airlock.yaml": main, "upstreams.yaml": upstreamsFile})
 	cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +47,7 @@ func TestPlaintextSecretsRejected(t *testing.T) {
 		"plain metrics token":   {mainFile + "metrics: {listen: '127.0.0.1:9464', token: s3cret}\n", upstreamsFile},
 		"plain dsn":             {mainFile + "storage: {postgres: {dsn: 'postgres://u:p@db/plans'}, redis: {address: 'r:6379'}}\n", upstreamsFile},
 	} {
-		dir := writeFiles(t, map[string]string{"airlock.yaml": c.main, "upstreams.yaml": c.upstreams, "exports.yaml": exportsFile})
+		dir := writeFiles(t, map[string]string{"airlock.yaml": c.main, "upstreams.yaml": c.upstreams})
 		_, err := Load(filepath.Join(dir, "airlock.yaml"))
 		if err == nil {
 			t.Errorf("%s: accepted", name)
@@ -73,13 +73,13 @@ func TestOldEnvKeysRejected(t *testing.T) {
 		"secrets: {vault: {address: 'https://v.example', tokenEnv: T}}\n",
 		"audit: {clickhouse: {url: 'https://c.example', table: t, passwordEnv: T}}\n",
 	} {
-		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + extra, "upstreams.yaml": upstreamsFile, "exports.yaml": exportsFile})
+		dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile + extra, "upstreams.yaml": upstreamsFile})
 		if _, err := Load(filepath.Join(dir, "airlock.yaml")); err == nil {
 			t.Errorf("old key accepted: %q", extra)
 		}
 	}
 	stdio := "upstreams:\n  local: {transport: stdio, container: {image: 'mcp/local:1', env: {HOME: /tmp}}}\n"
-	dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile, "upstreams.yaml": stdio, "exports.yaml": strings.Replace(exportsFile, "Grafana-Prod", "local", 1)})
+	dir := writeFiles(t, map[string]string{"airlock.yaml": mainFile, "upstreams.yaml": stdio})
 	if cfg, err := Load(filepath.Join(dir, "airlock.yaml")); err != nil || cfg.Upstreams["local"].Container == nil || len(cfg.Upstreams["local"].Container.Env) != 1 {
 		t.Fatalf("stdio container env: %v", err)
 	}
@@ -88,23 +88,14 @@ func TestOldEnvKeysRejected(t *testing.T) {
 func TestOtherStringsNotExpanded(t *testing.T) {
 	t.Setenv("foo", "EXPANDED")
 	t.Setenv("HOME", "EXPANDED")
-	tools := strings.Replace(exportsFile, "description: Query.", "description: 'Costs ${foo} or $HOME, see $1'", 1)
-	tools = strings.Replace(tools, "datasourceUid: {type: string, minLength: 1}", "datasourceUid: {type: string, pattern: '^${foo}$'}", 1)
 	main := mainFile + "egress:\n  customRules: [{id: x, infoType: CREDENTIAL_TOKEN, confidence: 0.95, pattern: '(tok)_${foo}_$1'}]\n"
-	dir := writeFiles(t, map[string]string{"airlock.yaml": main, "upstreams.yaml": upstreamsFile, "exports.yaml": tools})
+	dir := writeFiles(t, map[string]string{"airlock.yaml": main, "upstreams.yaml": upstreamsFile})
 	cfg, err := Load(filepath.Join(dir, "airlock.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.Tools[0].Description; got != "Costs ${foo} or $HOME, see $1" {
-		t.Errorf("description expanded: %q", got)
-	}
 	if got := cfg.Egress.CustomRules[0].Pattern; got != "(tok)_${foo}_$1" {
 		t.Errorf("pattern expanded: %q", got)
-	}
-	props := cfg.Tools[0].InputSchema["properties"].(map[string]any)
-	if got := props["datasourceUid"].(map[string]any)["pattern"]; got != "^${foo}$" {
-		t.Errorf("schema expanded: %q", got)
 	}
 }
 

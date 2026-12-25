@@ -2,14 +2,12 @@ package manage
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 	"uuid"
 
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"
@@ -18,7 +16,7 @@ import (
 // UpstreamsService manages dynamic upstreams, validation, history, and runner integration.
 type UpstreamsService struct {
 	Store        brokercp.UpstreamStore
-	Exports      brokercp.ExportsStore
+	Catalog      brokercp.CapabilityStore
 	StaticCfg    func() controlplane.Config
 	LiveCfg      func() controlplane.Config
 	HasRunner    func() bool
@@ -128,7 +126,6 @@ func (s *UpstreamsService) Create(
 	name string,
 	enabled bool,
 	u controlplane.Upstream,
-	rules []controlplane.Rule,
 	secretKV map[string]string,
 	actor string,
 ) (brokercp.UpstreamRecord, error) {
@@ -138,7 +135,7 @@ func (s *UpstreamsService) Create(
 	if s.isStatic(name) {
 		return brokercp.UpstreamRecord{}, brokercp.ErrUpstreamStaticConflict
 	}
-	if err := controlplane.ValidateDynamicUpstream(s.liveConfig(), name, &u, rules); err != nil {
+	if err := controlplane.ValidateDynamicUpstream(s.liveConfig(), name, &u); err != nil {
 		return brokercp.UpstreamRecord{}, fmt.Errorf("%w: %w", brokercp.ErrUpstreamInvalid, err)
 	}
 	if u.Transport == broker.TransportStdio && !s.hasRunner() {
@@ -151,16 +148,11 @@ func (s *UpstreamsService) Create(
 	if err != nil {
 		return brokercp.UpstreamRecord{}, err
 	}
-	rJSON, err := json.Marshal(rules)
-	if err != nil {
-		return brokercp.UpstreamRecord{}, err
-	}
 	rec := brokercp.UpstreamRecord{
 		Name:        name,
 		Enabled:     enabled,
 		ImageDigest: u.PinnedDigest,
 		Upstream:    uJSON,
-		Rules:       rJSON,
 	}
 	created, err := s.Store.Create(ctx, rec, secretKV, actor, s.maxUpstreams())
 	if err != nil {
@@ -178,7 +170,6 @@ func (s *UpstreamsService) Update(
 	expectedVersion int64,
 	enabled bool,
 	u controlplane.Upstream,
-	rules []controlplane.Rule,
 	secretAction brokercp.UpstreamSecretAction,
 	secretUpdates map[string]string,
 	secretDeletes []string,
@@ -190,7 +181,7 @@ func (s *UpstreamsService) Update(
 	if s.isStatic(name) {
 		return brokercp.UpstreamRecord{}, brokercp.ErrUpstreamStaticConflict
 	}
-	if err := controlplane.ValidateDynamicUpstream(s.liveConfig(), name, &u, rules); err != nil {
+	if err := controlplane.ValidateDynamicUpstream(s.liveConfig(), name, &u); err != nil {
 		return brokercp.UpstreamRecord{}, fmt.Errorf("%w: %w", brokercp.ErrUpstreamInvalid, err)
 	}
 	if u.Transport == broker.TransportStdio && !s.hasRunner() {
@@ -203,16 +194,11 @@ func (s *UpstreamsService) Update(
 	if err != nil {
 		return brokercp.UpstreamRecord{}, err
 	}
-	rJSON, err := json.Marshal(rules)
-	if err != nil {
-		return brokercp.UpstreamRecord{}, err
-	}
 	rec := brokercp.UpstreamRecord{
 		Name:        name,
 		Enabled:     enabled,
 		ImageDigest: u.PinnedDigest,
 		Upstream:    uJSON,
-		Rules:       rJSON,
 	}
 	update := s.Store.UpdateImage
 	if rec.ImageDigest == "" && u.Transport == broker.TransportStdio && u.Container != nil {
@@ -237,8 +223,8 @@ func (s *UpstreamsService) Update(
 	return updated, nil
 }
 
-// Delete deletes a DB-managed upstream and cascades to any DB-managed exports
-// referencing it. Static configuration references are rejected.
+// Delete deletes a DB-managed upstream and cascades to any catalog entries
+// referencing it.
 func (s *UpstreamsService) Delete(ctx context.Context, name, actor string) error {
 	if err := s.ensureStore(); err != nil {
 		return err
@@ -246,81 +232,69 @@ func (s *UpstreamsService) Delete(ctx context.Context, name, actor string) error
 	if s.isStatic(name) {
 		return brokercp.ErrUpstreamStaticConflict
 	}
-	if s.staticReferencesUpstream(name) {
-		return fmt.Errorf("%w: static configuration references upstream %q", brokercp.ErrUpstreamStaticConflict, name)
-	}
 	if err := s.Store.Delete(ctx, name); err != nil {
 		return err
 	}
-	deletedExports, cascadeErr := s.deleteUpstreamExports(ctx, name)
+	deletedCatalog, cascadeErr := s.deleteUpstreamCatalog(ctx, name)
 	detail := ""
-	if deletedExports > 0 {
-		detail = fmt.Sprintf("exports_deleted=%d", deletedExports)
+	if deletedCatalog > 0 {
+		detail = fmt.Sprintf("catalog_deleted=%d", deletedCatalog)
 	}
 	s.auditChange(ctx, actor, broker.OutcomeUpstreamDeleted, name, detail)
-	if deletedExports > 0 && s.RequestSync != nil {
-		s.RequestSync(brokercp.DomainUpstreams, brokercp.PendingUpstreams, brokercp.PendingExports)
+	if deletedCatalog > 0 && s.RequestSync != nil {
+		s.RequestSync(brokercp.DomainUpstreams, brokercp.PendingUpstreams, brokercp.PendingCapabilities)
 	} else {
 		s.syncAfterChange()
 	}
 	return cascadeErr
 }
 
-func (s *UpstreamsService) staticReferencesUpstream(name string) bool {
-	if s.StaticCfg == nil {
-		return false
-	}
-	cfg := s.StaticCfg()
-	for _, t := range cfg.Tools {
-		if t.Upstream == name {
-			return true
-		}
-	}
-	for _, r := range cfg.Rules {
-		if slices.Contains(r.Upstreams(), name) {
-			return true
-		}
-	}
-	for _, r := range cfg.Resources {
-		if r.Upstream == name {
-			return true
-		}
-	}
-	for _, p := range cfg.Prompts {
-		if p.Upstream == name {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *UpstreamsService) deleteUpstreamExports(ctx context.Context, upstream string) (int, error) {
-	if s.Exports == nil {
+func (s *UpstreamsService) deleteUpstreamCatalog(ctx context.Context, upstream string) (int, error) {
+	if s.Catalog == nil {
 		return 0, nil
-	}
-	records, err := s.Exports.List(ctx, "")
-	if err != nil {
-		return 0, err
 	}
 	var (
 		deleted int
 		errs    []error
 	)
-	for _, rec := range records {
-		var ref struct {
-			Upstream string `json:"upstream"`
-		}
-		if err := json.Unmarshal(rec.Spec, &ref); err != nil || ref.Upstream != upstream {
-			continue
-		}
-		if err := s.Exports.Delete(ctx, rec.Kind, rec.ID, 0); err != nil {
-			if errors.Is(err, brokercp.ErrExportNotFound) {
+	if tools, err := s.Catalog.ListTools(ctx, upstream, ""); err != nil {
+		errs = append(errs, err)
+	} else {
+		for _, t := range tools {
+			if err := s.Catalog.DeleteTool(ctx, t.Upstream, t.Downstream); err != nil && !errors.Is(err, brokercp.ErrToolNotFound) {
+				errs = append(errs, err)
 				continue
 			}
-			errs = append(errs, err)
-			continue
+			deleted++
 		}
-		deleted++
+	}
+	if resources, err := s.Catalog.ListResources(ctx); err != nil {
+		errs = append(errs, err)
+	} else {
+		for _, r := range resources {
+			if r.Upstream != upstream {
+				continue
+			}
+			if err := s.Catalog.DeleteResource(ctx, r.Name, 0); err != nil && !errors.Is(err, brokercp.ErrToolNotFound) {
+				errs = append(errs, err)
+				continue
+			}
+			deleted++
+		}
+	}
+	if prompts, err := s.Catalog.ListPrompts(ctx); err != nil {
+		errs = append(errs, err)
+	} else {
+		for _, p := range prompts {
+			if p.Upstream != upstream {
+				continue
+			}
+			if err := s.Catalog.DeletePrompt(ctx, p.Name, 0); err != nil && !errors.Is(err, brokercp.ErrToolNotFound) {
+				errs = append(errs, err)
+				continue
+			}
+			deleted++
+		}
 	}
 	return deleted, errors.Join(errs...)
 }
@@ -351,13 +325,7 @@ func (s *UpstreamsService) Upgrade(ctx context.Context, name, newImage, actor st
 	if newImage != "" {
 		u.Container.Image = newImage
 	}
-	var rules []controlplane.Rule
-	if len(rec.Rules) > 0 {
-		if err := json.Unmarshal(rec.Rules, &rules, json.RejectUnknownMembers(true)); err != nil {
-			return brokercp.UpstreamRecord{}, err
-		}
-	}
-	if err := controlplane.ValidateDynamicUpstream(s.liveConfig(), name, &u, rules); err != nil {
+	if err := controlplane.ValidateDynamicUpstream(s.liveConfig(), name, &u); err != nil {
 		return brokercp.UpstreamRecord{}, fmt.Errorf("%w: %w", brokercp.ErrUpstreamInvalid, err)
 	}
 	raw, err := MarshalDynamicUpstream(u)

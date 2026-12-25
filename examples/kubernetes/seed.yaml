@@ -1,5 +1,5 @@
 # Every MCP server is reached through the mcp Gateway with mTLS
-# (deploy/kubernetes/mcp/gateway), using the tls defaults in airlock.yaml. Replace mcp.internal.example with
+# (deploy/kubernetes/gateway), using the tls defaults in airlock.yaml. Replace mcp.internal.example with
 # the value of MCP_GATEWAY_HOST; it must resolve to the Gateway address and
 # match the Gateway certificate's SAN.
 upstreams:
@@ -25,17 +25,12 @@ upstreams:
       openSeconds: 30
       halfOpenMaxCalls: 1
 
-# Only explicitly named tools enter review. New tools are never implicitly read-only.
-# Explicit tools take precedence over rules with the same exposed name; use
-# them when the description must tell the agent which tool to pick.
+# Seed governance specs for discovered tools. Tools only become active once
+# their downstream descriptor SHA-256 is approved with `airlock sign`.
 tools:
-  - name: k8s.pods_log
-    upstream: k8s
-    tool: pods_log
-    description: >-
-      仅读取单个现存 Pod 容器的控制台标准输出（stdout/stderr，等同 kubectl logs），适用于查看容器启动输出、进程崩溃或直接输出到控制台的日志；不包含容器内日志文件、已销毁 Pod 历史日志或跨 Pod/按关键词检索的业务日志（此类日志请优先使用日志平台或专用日志查询工具）。
-      tail 范围为 1-2000（默认 100，勿传更大值）；仅当容器 restartCount > 0 且需查看上次退出前的控制台输出时才设 previous=true。
-      Read only a single existing pod container's console output (stdout/stderr, kubectl logs), not in-container log files or centralized/historical log search; tail 1-2000, set previous=true only when restartCount > 0.
+  - upstream: k8s
+    downstream: pods_log
+    exposedName: k8s.pods_log
     access: read
     scope: namespace
     aliases:
@@ -55,66 +50,70 @@ tools:
     concurrency: 4
     maxBytes: 262144
     maxLines: 2000
-    inputSchema:
-      type: object
-      additionalProperties: false
-      properties:
-        namespace:
-          type: string
-          minLength: 1
-          description: 命名空间名称
-        name:
-          type: string
-          minLength: 1
-          description: Pod 名称
-        container:
-          type: string
-          minLength: 1
-          description: 容器名；Pod 有多个容器时填写
-        tail:
-          type: integer
-          minimum: 1
-          maximum: 2000
-          description: 从末尾读取的行数（1-2000），默认 100
-        previous:
-          type: boolean
-          description: 读取上一次已退出容器的控制台日志；仅 restartCount > 0 时设为 true
-      required:
-        - namespace
-        - name
-rules:
-  # All namespaces: scope namespace still applies each account's namespace
-  # grants ("*" or none means all), so one account can be narrowed later.
-  - name: k8s-read
-    upstream: k8s
-    match:
-      - namespaces_list
-      - pods_list
-      - pods_list_in_namespace
-      - pods_get
-      - events_list
+  - upstream: k8s
+    downstream: namespaces_list
+    exposedName: k8s.namespaces_list
     access: read
     scope: namespace
-    <<: &readLimits
-      timeoutSeconds: 20
-      retries: 1
-      maxBytes: 262144
-      cacheSeconds: 5
-  - name: grafana-datasources
-    upstream: grafana
-    match:
-      - list_datasources
+    timeoutSeconds: 20
+    retries: 1
+    maxBytes: 262144
+    cacheSeconds: 5
+  - upstream: k8s
+    downstream: pods_list
+    exposedName: k8s.pods_list
+    access: read
+    scope: namespace
+    timeoutSeconds: 20
+    retries: 1
+    maxBytes: 262144
+    cacheSeconds: 5
+  - upstream: k8s
+    downstream: pods_list_in_namespace
+    exposedName: k8s.pods_list_in_namespace
+    access: read
+    scope: namespace
+    timeoutSeconds: 20
+    retries: 1
+    maxBytes: 262144
+    cacheSeconds: 5
+  - upstream: k8s
+    downstream: pods_get
+    exposedName: k8s.pods_get
+    access: read
+    scope: namespace
+    timeoutSeconds: 20
+    retries: 1
+    maxBytes: 262144
+    cacheSeconds: 5
+  - upstream: k8s
+    downstream: events_list
+    exposedName: k8s.events_list
+    access: read
+    scope: namespace
+    timeoutSeconds: 20
+    retries: 1
+    maxBytes: 262144
+    cacheSeconds: 5
+  - upstream: grafana
+    downstream: list_datasources
+    exposedName: grafana.list_datasources
     access: read
     scope: upstream
-    <<: *readLimits
-  - name: grafana-promql
-    upstream: grafana
-    match:
-      - query_prometheus
+    timeoutSeconds: 20
+    retries: 1
+    maxBytes: 262144
+    cacheSeconds: 5
+  - upstream: grafana
+    downstream: query_prometheus
+    exposedName: grafana.query_prometheus
     access: read
     scope: upstream
     canonical:
       kind: promql
       arg: expr
-    <<: *readLimits
+    timeoutSeconds: 20
+    retries: 1
     concurrency: 4
+    maxBytes: 262144
+    cacheSeconds: 5

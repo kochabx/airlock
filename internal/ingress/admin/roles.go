@@ -104,7 +104,7 @@ func (h *Handler) putRole(c *gin.Context) {
 		}
 		if count > 0 {
 			summary := fmt.Sprintf("update role %s (%d bound accounts)", name, count)
-			if !h.requireIAMSign(c, "role.update", name, req, summary) {
+			if !h.requireChangeSign(c, "iam", "role.update", name, req, summary) {
 				return
 			}
 		}

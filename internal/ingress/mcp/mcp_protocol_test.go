@@ -13,7 +13,7 @@ import (
 func TestModernMCPOverHTTP(t *testing.T) {
 	const version = "2026-07-28"
 	c := catalog(t)
-	s := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
+	s := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{}, false, nil)
 	h := httpserver.Server{Data: httpserver.DataPlaneConfig{
 		Agent:  httpserver.Tokens{"reader": {Subject: "reader", Roles: []string{"reader"}}},
 		Server: s.MCP,

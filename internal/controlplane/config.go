@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker/protocol"
-	"github.com/kochabx/airlock/internal/dlp"
+	"github.com/kochabx/airlock/internal/dataplane/dlp"
 )
 
 // Configuration model: the types airlock.yaml, upstreams.yaml and
@@ -140,18 +140,17 @@ type Config struct {
 	// domain-separated subkeys are derived via HKDF-SHA256 for plans, TOTP,
 	// dynamic upstream secrets, console sessions and OAuth tokens.
 	SecretKey SecretString `json:"secretKey"`
-	// IAMSignPublicKey optionally pins an Ed25519 public key (hex or base64)
-	// for verifying server-side `airlock iam sign` signatures; when empty,
+	// SignPublicKey optionally pins an Ed25519 public key (hex or base64)
+	// for verifying server-side `airlock sign` signatures; when empty,
 	// HMAC-SHA256 derived from SecretKey is used.
-	IAMSignPublicKey string `json:"iamSignPublicKey"`
+	SignPublicKey string `json:"signPublicKey"`
 	// Stdio identifies the single local caller in stdio mode (no listen);
 	// over HTTP every caller authenticates as itself.
 	Stdio Stdio `json:"stdio"`
 
-	// Servers and capabilities come from upstreamsFile / exportsFile, or are
-	// written inline below in this file; each pair is one or the other.
+	// UpstreamsFile optionally loads static upstreams from a separate file
+	// instead of inline upstreams below.
 	UpstreamsFile string `json:"upstreamsFile" reload:"hot"`
-	ExportsFile   string `json:"exportsFile" reload:"hot"`
 	LogFile       string `json:"logFile"`
 	AssetsFile    string `json:"assetsFile" reload:"hot"`
 	// Users, their roles, TOTP and API tokens live in the account store
@@ -174,13 +173,6 @@ type Config struct {
 	Secrets   Secrets             `json:"secrets"`
 	Audit     Audit               `json:"audit"`
 	Upstreams map[string]Upstream `json:"upstreams" validate:"dive" reload:"hot" source:"db"`
-	Tools     []Tool              `json:"tools" validate:"dive" reload:"hot" source:"db"`
-	Resources []Resource          `json:"resources" validate:"dive" reload:"hot" source:"db"`
-	Prompts   []Prompt            `json:"prompts" validate:"dive" reload:"hot" source:"db"`
-	// Rules are the batch exposure rules (policy). The downstream
-	// descriptors they expose come from review records in the approval
-	// database, which the gateway expands them from (ExpandFromStore).
-	Rules []Rule `json:"rules" validate:"dive" reload:"hot" source:"db"`
 	// Path is the file the configuration was loaded from, for synchronization.
 	Path string `json:"-"`
 }

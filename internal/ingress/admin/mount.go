@@ -35,16 +35,7 @@ type AdminAPI interface {
 	ResumeUpstream(ctx context.Context, server string) error
 }
 
-// ExportReview is the tool review desk behind /exports. Approvals need the
-// reviewer's TOTP.
-type ExportReview interface {
-	ListExports(ctx context.Context, state string) ([]controlplane.ToolReview, error)
-	ApproveExport(ctx context.Context, id string, p broker.Principal, totp string) (controlplane.ToolReview, error)
-	ApproveExports(ctx context.Context, ids []string, p broker.Principal, totp string) (controlplane.ReviewBatch, error)
-	RejectExport(ctx context.Context, id string, p broker.Principal) (controlplane.ToolReview, error)
-}
-
-// Config configures all management-plane routes (/approvals, /grants, /exports,
+// Config configures all management-plane routes (/approvals, /grants,
 // /access, /registry, /events, /admin/*, /account, /oauth/consent).
 type Config struct {
 	EffectiveConfig func() (any, error)
@@ -53,21 +44,21 @@ type Config struct {
 	Requester       broker.AuthN
 	Plans           broker.PlanDesk
 	Grants          broker.GrantDesk
-	Exports         ExportReview
 	Pending         *controlplane.PendingHub
 	Admin           AdminAPI
 	Upstreams       UpstreamManager
 	Roles           RoleManager
 	Governance      GovernanceManager
-	ExportsConfig   ExportsConfigManager
+	Capabilities    CapabilityManager
+	CapabilityOps   CapabilityOps
 	AuditSearch     func(ctx context.Context, q AuditQuery) (broker.AuditPage, error)
 	AuditSummary    func(ctx context.Context, since, until time.Time, buckets int) (broker.AuditSummary, error)
-	Registry        RegistrySource
+	Tools           ToolsSource
 	Directory       iam.AccountDirectory
 	APITokens       iam.TokenManager
 	Security        iam.AccountSecurity
 	TOTP            httpserver.TOTPChecker
-	IAMGuard        iam.ChangeGuard
+	ChangeGuard     controlplane.ChangeGuard
 	UserOptions     func(context.Context) (UserOptions, error)
 	OAuth           iam.OAuthServer
 	UI              bool
@@ -97,14 +88,6 @@ func Mount(engine *gin.Engine, rt *httpserver.Runtime, cfg Config) {
 		grants.GET("", h.listGrants)
 		grants.POST("/:id/approve", httpserver.LimitBody(httpserver.MaxSmallJSONBody), h.grantAction(actionApprove))
 		grants.POST("/:id/revoke", httpserver.LimitBody(httpserver.MaxSmallJSONBody), h.grantAction(actionRevoke))
-	}
-	if h.Reviewer != nil && h.Exports != nil {
-		review := engine.Group("/exports", append(guards(h.Reviewer, httpserver.PlaneReviewer),
-			httpserver.RequireRole(iam.RoleApprover))...)
-		review.GET("", h.listExports)
-		review.POST("/approve", httpserver.LimitBody(64<<10), h.approveExports)
-		review.POST("/:id/approve", httpserver.LimitBody(httpserver.MaxSmallJSONBody), h.exportAction(actionApprove))
-		review.POST("/:id/reject", httpserver.LimitBody(httpserver.MaxSmallJSONBody), h.exportAction(actionReject))
 	}
 	if (h.Pending != nil && (h.Reviewer != nil || h.AdminAuth != nil)) || (h.AdminAuth != nil && h.Admin != nil) {
 		reviewLimit := rt.Limiter(httpserver.PlaneReviewer)
@@ -141,8 +124,8 @@ func Mount(engine *gin.Engine, rt *httpserver.Runtime, cfg Config) {
 		access.POST("", httpserver.LimitBody(8<<10), h.requestGrant)
 		access.POST("/:id/revoke", httpserver.LimitBody(httpserver.MaxSmallJSONBody), h.grantAction(actionWithdraw))
 	}
-	if h.Requester != nil && h.Registry != nil {
-		engine.GET("/registry", append(guards(h.Requester, httpserver.PlaneRequest), h.registry)...)
+	if h.Requester != nil && h.Tools != nil {
+		engine.GET("/tools", append(guards(h.Requester, httpserver.PlaneRequest), h.registry)...)
 	}
 	if h.AdminAuth != nil && h.Admin != nil {
 		observe := engine.Group("/admin", guards(h.AdminAuth, httpserver.PlaneObserve)...)
@@ -163,7 +146,7 @@ func Mount(engine *gin.Engine, rt *httpserver.Runtime, cfg Config) {
 		h.mountUpstreams(observe, adminGroup)
 		h.mountRoles(observe, adminGroup)
 		h.mountGovernance(observe, adminGroup)
-		mountExportsConfig(observe, adminGroup, h)
+		h.mountRegistryAdmin(observe, adminGroup)
 	}
 	if h.OAuth != nil && h.Requester != nil && h.UI {
 		h.mountOAuthConsole(engine, guards)

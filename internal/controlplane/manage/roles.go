@@ -9,12 +9,12 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/broker/iam"
+	"github.com/kochabx/airlock/internal/dataplane/binding"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/exports"
 )
 
 const auditTimeout = 5 * time.Second
@@ -29,7 +29,7 @@ type Capability struct {
 type Capabilities map[string][]Capability
 
 // BuildCapabilities constructs Capabilities from live bindings and config.
-func BuildCapabilities(bindings []exports.Binding, cfg *controlplane.Config) Capabilities {
+func BuildCapabilities(bindings []binding.Binding, cfg *controlplane.Config) Capabilities {
 	out := Capabilities{}
 	for _, b := range bindings {
 		key := b.Meta.Kind + "s"

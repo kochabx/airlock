@@ -76,12 +76,12 @@ test-pg: ## 使用临时 Docker PostgreSQL 运行存储与审批测试
 		sleep 1; \
 	done; \
 	if [ "$$ready" -ne 1 ]; then echo "PostgreSQL did not become ready in time" >&2; exit 1; fi; \
-	CGO_ENABLED=1 AIRLOCK_TEST_POSTGRES_DSN='postgres://airlock:airlock@127.0.0.1:55432/airlock?sslmode=disable' $(GO) test -race -count=1 ./internal/approval/ ./internal/storage/...
+	CGO_ENABLED=1 AIRLOCK_TEST_POSTGRES_DSN='postgres://airlock:airlock@127.0.0.1:55432/airlock?sslmode=disable' $(GO) test -race -count=1 ./internal/dataplane/approval/ ./internal/storage/...
 	$(call ok,PostgreSQL 集成测试通过)
 
 policy-test: ## 运行 OPA Rego 策略与绕过测试套件
 	$(call log,运行 OPA 策略测试...)
-	$(GO) run . policy test internal/policy internal/policy/testdata/custom
+	$(GO) run . policy test internal/dataplane/policy internal/dataplane/policy/testdata/custom
 
 vet: ## 运行 go vet 静态检查
 	$(call log,运行 go vet...)
@@ -119,7 +119,7 @@ ui-check: ui-install ## 运行前端格式、类型、Lint 与单元测试
 bench: ## 运行管道与核心模块微基准测试
 	$(call log,运行微基准测试...)
 	$(GO) test ./internal/app/ -run '^$$' -bench BenchmarkPipelineOverhead -benchtime 3s -cpu 1,4,8
-	$(GO) test ./internal/broker/ ./internal/canonicalizer/ ./internal/policy/ ./internal/egress/ -run '^$$' -bench . -benchtime 2s
+	$(GO) test ./internal/broker/ ./internal/dataplane/canonicalizer/ ./internal/dataplane/policy/ ./internal/dataplane/egress/ -run '^$$' -bench . -benchtime 2s
 
 # Layered end-to-end benchmark (L0 direct ... L4 full pipeline) over loopback Streamable HTTP.
 bench-e2e: ## 运行端到端分层基准测试（输出至 BENCH_OUT）

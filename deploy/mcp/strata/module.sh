@@ -87,7 +87,7 @@ _strata_ensure_secret() {
 }
 
 mcp_strata_k8s_install() {
-  local chart_dir mcp_dir="$DEPLOY_ROOT/kubernetes/mcp/strata"
+  local chart_dir mcp_dir="$DEPLOY_ROOT/mcp/strata/k8s"
   chart_dir=$(_strata_resolve_chart)
 
   log '安装 Strata MCP'

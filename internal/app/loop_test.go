@@ -53,7 +53,7 @@ func TestLoopGuardEndToEnd(t *testing.T) {
 }
 
 // TestLoopGuardStopsRepeatedInvalidArguments: repeated schema-validation
-// rejections from exports.Middleware must be counted and blocked by LoopGuard.
+// rejections from binding.Middleware must be counted and blocked by LoopGuard.
 func TestLoopGuardStopsRepeatedInvalidArguments(t *testing.T) {
 	_, path := writeConfig(t, opsTools)
 	raw, _ := os.ReadFile(path)

@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/ingress/admin"
@@ -196,7 +196,7 @@ func TestReconcilerSharedEpochAndRevision(t *testing.T) {
 		}
 	}
 	waitForCluster(0)
-	if _, err := first.govSvc.UpdateLimits(ctx, controlplane.Limits{PerPrincipal: 11}, "admin"); err != nil {
+	if _, err := first.manage.govSvc.UpdateLimits(ctx, controlplane.Limits{PerPrincipal: 11}, "admin"); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := (adminAPI{first}).Sync(ctx, true); err != nil {
@@ -215,19 +215,19 @@ func TestReconcilerSharedEpochAndRevision(t *testing.T) {
 	}
 }
 
-func TestReconcilerExportsRevisionConverges(t *testing.T) {
+func TestReconcilerCatalogRevisionConverges(t *testing.T) {
 	gw := newReconcilerTestGateway(t)
 	ctx := t.Context()
 
-	if _, err := gw.store.Exports.Put(ctx, brokercp.ExportRecord{
-		Kind:    brokercp.ExportKindRule,
-		ID:      "r1",
-		Enabled: true,
-		Spec:    []byte(`{"name":"r1","upstream":"missing","match":["*"],"access":"read"}`),
+	if _, err := gw.store.Catalog.PutResource(ctx, brokercp.ResourceRecord{
+		Name:     "r1",
+		Upstream: "missing",
+		Enabled:  true,
+		Spec:     brokercp.ResourceSpec{URITemplate: "res://{id}"},
 	}, "admin", 0); err != nil {
-		t.Fatalf("Put export rule: %v", err)
+		t.Fatalf("PutResource: %v", err)
 	}
-	gw.requestSync("exports", brokercp.PendingExports)
+	gw.requestSync("catalog", brokercp.PendingCapabilities)
 	if err := gw.WaitSync(ctx); err != nil {
 		t.Fatalf("WaitSync: %v", err)
 	}
@@ -247,7 +247,7 @@ func TestReconcilerExportsRevisionConverges(t *testing.T) {
 		syncs.Add(1)
 		return origBuild(ctx)
 	}
-	gw.reconciler.Load().TriggerRevisionCheck()
+	gw.manage.reconciler.Load().TriggerRevisionCheck()
 	time.Sleep(250 * time.Millisecond)
 	if n := syncs.Load(); n != 0 {
 		t.Fatalf("expected 0 extra syncs after convergence, got %d", n)

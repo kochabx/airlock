@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -50,46 +51,34 @@ func TestOpenAPIThroughPipeline(t *testing.T) {
 		return "upstreams:\n  billing:\n    transport: openapi\n    endpoint: " + api.URL + "/api\n    openapi:\n      specFile: billing.yaml\n" +
 			"      operations:\n        - {id: listInvoices, readOnly: true}\n        - {id: createInvoice}\n"
 	}
-	exports := `tools:
-  - name: billing.list
-    description: List invoices of a customer.
-    upstream: billing
-    tool: listInvoices
-    access: read
-    scope: upstream
-    inputSchema: {type: object, properties: {customer: {type: string}}, required: [customer], additionalProperties: false}
-  - name: billing.create
-    description: Create an invoice.
-    upstream: billing
-    tool: createInvoice
-    access: write
-    scope: upstream
-    impact: Bills a customer.
-    inputSchema:
-      type: object
-      properties: {body: {type: object, properties: {amount: {type: number}}, required: [amount], additionalProperties: false}}
-      required: [body]
-      additionalProperties: false
-  - name: billing.create_unsafe
-    description: Create an invoice, wrongly exposed as a read.
-    upstream: billing
-    tool: createInvoice
-    access: read
-    scope: upstream
-    inputSchema: {type: object, properties: {body: {type: object}}, additionalProperties: false}
-`
-	setup := func() *mcp.ClientSession {
-		dir, path := writeConfig(t, exports)
+	setup := func() (*Gateway, *mcp.ClientSession) {
+		dir, path := writeConfig(t, "")
 		if err := os.WriteFile(filepath.Join(dir, "upstreams.yaml"), []byte(upstreams()), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(dir, "billing.yaml"), []byte(invoiceSpec), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		_, session, _ := start(t, path)
-		return session
+		gw, session, _ := start(t, path)
+		if _, _, _, err := gw.SyncCapabilities(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := gw.Capabilities.ApproveTool(t.Context(), "billing", "listInvoices", "", &brokercp.ToolSpec{
+			ExposedName: "billing.list", Access: "read", Scope: "upstream",
+		}, "alice", 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := gw.Capabilities.ApproveTool(t.Context(), "billing", "createInvoice", "", &brokercp.ToolSpec{
+			ExposedName: "billing.create", Access: "write", Scope: "upstream", Impact: "Bills a customer.",
+		}, "alice", 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := gw.Plane.Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return gw, session
 	}
-	session := setup()
+	gw, session := setup()
 	call := func(name string, args map[string]any) *mcp.CallToolResult {
 		t.Helper()
 		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
@@ -115,6 +104,14 @@ func TestOpenAPIThroughPipeline(t *testing.T) {
 		t.Fatalf("a write must stop at a plan: %s (posts %d)", text(planned), posts.Load())
 	}
 
+	if _, err := gw.Capabilities.ApproveTool(t.Context(), "billing", "createInvoice", "", &brokercp.ToolSpec{
+		ExposedName: "billing.create_unsafe", Access: "read", Scope: "upstream",
+	}, "alice", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gw.Plane.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	unsafe := call("billing.create_unsafe", map[string]any{"body": map[string]any{"amount": 10}})
 	if !unsafe.IsError || posts.Load() != 0 {
 		t.Fatalf("a POST exposed as read reached the API: %s (posts %d)", text(unsafe), posts.Load())

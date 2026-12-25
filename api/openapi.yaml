@@ -31,8 +31,8 @@ tags:
     description: Tool descriptor review (approver)
   - name: oauth
     description: Built-in OAuth 2.1 authorization server for MCP clients (authorizationServer)
-  - name: registry
-    description: Tool registry and onboarding templates (any signed-in user)
+  - name: tools
+    description: Visible tools and capability management (any signed-in user for GET /tools, admins for /admin/*)
   - name: account
     description: Own profile and API tokens
   - name: admin
@@ -143,11 +143,11 @@ components:
         application/problem+json:
           schema:
             $ref: "#/components/schemas/Problem"
-    IAMSignatureRequired:
+    SignatureRequired:
       description: A server-side signature is required to complete this change.
       content:
         application/json:
-          schema: {$ref: "#/components/schemas/IAMSignChallenge"}
+          schema: {$ref: "#/components/schemas/SignatureChallenge"}
     Limited:
       description: Too many requests from this principal or address
       content:
@@ -187,32 +187,33 @@ components:
             - totp_replayed
             - totp_verification_unavailable
             - totp_unavailable
-            - iam_signature_required
+            - signature_required
             - role_referenced
-            - iam_signature_invalid
-            - iam_signature_unavailable
+            - signature_invalid
+            - signature_unavailable
             - invalid_credentials
             - setup_token_invalid
             - sso_failed
             - sso_unavailable
             - self_delete
-            - review_changed
+            - capability_unavailable
             - sync_rejected
             - sync_unavailable
             - audit_unavailable
             - audit_unsearchable
-            - registry_unavailable
+            - tools_unavailable
             - console_not_built
             - internal_error
             - unavailable
         message:
           type: string
         accounts: {type: array, items: {type: string}}
-    IAMSignChallenge:
+    SignatureChallenge:
       allOf:
         - $ref: "#/components/schemas/Problem"
       properties:
-        error: {const: iam_signature_required}
+        error: {const: signature_required}
+        domain: {type: string}
         changeId: {type: string}
         command: {type: string}
         summary: {type: string}
@@ -751,7 +752,7 @@ components:
       required: [items]
       properties:
         items: {type: array, items: {$ref: "#/components/schemas/GovernanceCompositeRecord"}}
-    RegistryTool:
+    ToolView:
       type: object
       description: A live tool. available says whether the caller may call it; administrators also see tools reserved for other roles.
       required: [name, description, upstream, protocol, access, scope, approval, roles, available]
@@ -789,14 +790,14 @@ components:
         inputSchema: {type: object, additionalProperties: true}
         available: {type: boolean}
         status: {type: string, enum: [available, restricted, pending, rejected, unexported]}
-    RegistryView:
+    ToolsView:
       type: object
       required: [tools]
       properties:
         tools:
           type: array
           items:
-            $ref: "#/components/schemas/RegistryTool"
+            $ref: "#/components/schemas/ToolView"
     Grant:
       type: object
       required:
@@ -2847,11 +2848,11 @@ paths:
           $ref: "#/components/responses/Conflict"
         "503":
           $ref: "#/components/responses/AuditUnavailable"
-  /registry:
+  /tools:
     get:
       tags:
-        - registry
-      operationId: getRegistry
+        - tools
+      operationId: getTools
       summary: Live tools and onboarding templates visible to the caller
       description: >-
         Read-only. Onboarding stays GitOps: copy a template's snippets into a
@@ -2863,13 +2864,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/RegistryView"
+                $ref: "#/components/schemas/ToolsView"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/Limited"
         "503":
-          description: No configuration is serving (registry_unavailable)
+          description: No configuration is serving (tools_unavailable)
           content:
             application/problem+json:
               schema:
@@ -2944,132 +2945,6 @@ paths:
       responses:
         "204":
           $ref: "#/components/responses/NoContent"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
-        "503":
-          $ref: "#/components/responses/AuditUnavailable"
-  /exports:
-    get:
-      tags:
-        - exports
-      operationId: listExports
-      summary: Tool descriptors recorded for review
-      parameters:
-        - name: state
-          in: query
-          description: Empty lists every state
-          schema:
-            type: string
-            enum:
-              - pending
-              - approved
-              - rejected
-              - superseded
-      responses:
-        "200":
-          description: Review records, each with its matching rule
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ListExportsResponse"}
-        "400":
-          $ref: "#/components/responses/Invalid"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-  /exports/approve:
-    post:
-      tags:
-        - exports
-      operationId: approveExports
-      summary: Approve several tool descriptors with one TOTP code
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: "#/components/schemas/ApproveExportsRequest"}
-      responses:
-        "202":
-          description: Review decision saved and synchronization scheduled
-          headers:
-            X-Airlock-Sync:
-              $ref: "#/components/headers/SyncPending"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/BulkReviewResult"
-        "400":
-          $ref: "#/components/responses/Invalid"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "503":
-          $ref: "#/components/responses/AuditUnavailable"
-  /exports/{id}/approve:
-    parameters:
-      - $ref: "#/components/parameters/ID"
-    post:
-      tags:
-        - exports
-      operationId: approveExport
-      summary: Approve one tool descriptor
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ReviewAction"
-      responses:
-        "202":
-          description: Review decision saved and synchronization scheduled
-          headers:
-            X-Airlock-Sync:
-              $ref: "#/components/headers/SyncPending"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ReviewResult"
-        "400":
-          $ref: "#/components/responses/Invalid"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          description: review_changed (decided or superseded meanwhile) or conflict
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/Problem"
-        "503":
-          $ref: "#/components/responses/AuditUnavailable"
-  /exports/{id}/reject:
-    parameters:
-      - $ref: "#/components/parameters/ID"
-    post:
-      tags:
-        - exports
-      operationId: rejectExport
-      summary: Reject one tool descriptor
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ReviewAction"
-      responses:
-        "202":
-          description: Review decision saved and synchronization scheduled
-          headers:
-            X-Airlock-Sync:
-              $ref: "#/components/headers/SyncPending"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ReviewResult"
-        "400":
-          $ref: "#/components/responses/Invalid"
-        "403":
-          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -3740,7 +3615,7 @@ paths:
             schema: {$ref: "#/components/schemas/UpdateRoleRequest"}
       responses:
         "428":
-          $ref: "#/components/responses/IAMSignatureRequired"
+          $ref: "#/components/responses/SignatureRequired"
         "200":
           description: Updated and queued for synchronization
           content:
@@ -4188,7 +4063,7 @@ paths:
               $ref: "#/components/schemas/UserRequest"
       responses:
         "428":
-          $ref: "#/components/responses/IAMSignatureRequired"
+          $ref: "#/components/responses/SignatureRequired"
         "201":
           description: Created; a user's temporary password is shown once
           content:
@@ -4228,7 +4103,7 @@ paths:
               $ref: "#/components/schemas/UserRequest"
       responses:
         "428":
-          $ref: "#/components/responses/IAMSignatureRequired"
+          $ref: "#/components/responses/SignatureRequired"
         "200":
           description: Updated account
           content:
@@ -4248,7 +4123,7 @@ paths:
       summary: Delete a user (the name stays reserved)
       responses:
         "428":
-          $ref: "#/components/responses/IAMSignatureRequired"
+          $ref: "#/components/responses/SignatureRequired"
         "204":
           $ref: "#/components/responses/NoContent"
         "409":
@@ -4277,7 +4152,7 @@ paths:
               $ref: "#/components/schemas/TokenCreateRequest"
       responses:
         "428":
-          $ref: "#/components/responses/IAMSignatureRequired"
+          $ref: "#/components/responses/SignatureRequired"
         "201":
           description: Issued; the secret is shown once
           content:
@@ -4689,246 +4564,212 @@ paths:
       responses:
         "200":
           description: Anthropic message JSON or SSE stream
-  /admin/exports/tools:
+  /admin/tools:
     get:
-      tags: [exports]
-      operationId: listDynamicExportTools
-      summary: List dynamic tool export overrides
-      responses:
-        "200":
-          description: Dynamic tool export list
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ExportListResponse"}
-  /admin/exports/tools/batch:
-    post:
-      tags: [exports]
-      operationId: batchPutDynamicExportTools
-      summary: Batch create or update dynamic tool exports
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: "#/components/schemas/ExportToolsBatchRequest"}
-      responses:
-        "200":
-          description: Saved dynamic tool export list
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ExportListResponse"}
-  /admin/exports/tools/{name}:
-    parameters:
-      - name: name
-        in: path
-        required: true
-        schema: {type: string}
-    put:
-      tags: [exports]
-      operationId: putDynamicExportTool
-      summary: Create or update a dynamic tool export
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: "#/components/schemas/ExportMutationRequest"}
-      responses:
-        "200":
-          description: Saved dynamic tool export
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ExportRecord"}
-    delete:
-      tags: [exports]
-      operationId: deleteDynamicExportTool
-      summary: Delete a dynamic tool export
-      responses:
-        "204":
-          description: Deleted
-  /admin/exports/rules:
-    get:
-      tags: [exports]
-      operationId: listDynamicExportRules
-      summary: List dynamic exposure rules
-      responses:
-        "200":
-          description: Dynamic exposure rule list
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ExportListResponse"}
-    post:
-      tags: [exports]
-      operationId: createDynamicExportRule
-      summary: Create a dynamic exposure rule
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: "#/components/schemas/ExportMutationRequest"}
-      responses:
-        "201":
-          description: Created dynamic exposure rule
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ExportRecord"}
-  /admin/exports/rules/{id}:
-    parameters:
-      - name: id
-        in: path
-        required: true
-        schema: {type: string}
-    put:
-      tags: [exports]
-      operationId: updateDynamicExportRule
-      summary: Update a dynamic exposure rule
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: "#/components/schemas/ExportMutationRequest"}
-      responses:
-        "200":
-          description: Updated dynamic exposure rule
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ExportRecord"}
-    delete:
-      tags: [exports]
-      operationId: deleteDynamicExportRule
-      summary: Delete a dynamic exposure rule
-      responses:
-        "204":
-          description: Deleted
-  /admin/exports/rules/reorder:
-    post:
-      tags: [exports]
-      operationId: reorderDynamicExportRules
-      summary: Reorder dynamic exposure rules
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: "#/components/schemas/ExportRuleReorderRequest"}
-      responses:
-        "204":
-          description: Reordered
-  /admin/exports/resources:
-    get:
-      tags: [exports]
-      operationId: listDynamicExportResources
-      summary: List dynamic resource exports
-      responses:
-        "200":
-          description: Dynamic resource export list
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ExportListResponse"}
-  /admin/exports/resources/{name}:
-    parameters:
-      - name: name
-        in: path
-        required: true
-        schema: {type: string}
-    put:
-      tags: [exports]
-      operationId: putDynamicExportResource
-      summary: Create or update a dynamic resource export
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: "#/components/schemas/ExportMutationRequest"}
-      responses:
-        "200":
-          description: Saved dynamic resource export
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ExportRecord"}
-    delete:
-      tags: [exports]
-      operationId: deleteDynamicExportResource
-      summary: Delete a dynamic resource export
-      responses:
-        "204":
-          description: Deleted
-  /admin/exports/prompts:
-    get:
-      tags: [exports]
-      operationId: listDynamicExportPrompts
-      summary: List dynamic prompt exports
-      responses:
-        "200":
-          description: Dynamic prompt export list
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ExportListResponse"}
-  /admin/exports/prompts/{name}:
-    parameters:
-      - name: name
-        in: path
-        required: true
-        schema: {type: string}
-    put:
-      tags: [exports]
-      operationId: putDynamicExportPrompt
-      summary: Create or update a dynamic prompt export
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: "#/components/schemas/ExportMutationRequest"}
-      responses:
-        "200":
-          description: Saved dynamic prompt export
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ExportRecord"}
-    delete:
-      tags: [exports]
-      operationId: deleteDynamicExportPrompt
-      summary: Delete a dynamic prompt export
-      responses:
-        "204":
-          description: Deleted
-  /admin/exports/preview:
-    post:
-      tags: [exports]
-      operationId: previewDynamicExport
-      summary: Dry-run preview a draft tool or rule against discovered downstream tools
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: "#/components/schemas/ExportPreviewRequest"}
-      responses:
-        "200":
-          description: Preview result
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ExportPreviewResult"}
-  /admin/config/import:
-    post:
-      tags: [admin]
-      operationId: importConfigBundle
-      summary: Import a YAML or JSON configuration bundle into the control-plane database
+      tags: [tools]
+      operationId: listAdminTools
+      summary: List all tools in the unified catalog
       parameters:
-        - name: mode
+        - name: upstream
           in: query
-          required: false
-          schema: {type: string, enum: [create-only, replace], default: create-only}
+          schema: {type: string}
+        - name: state
+          in: query
+          schema: {type: string, enum: [discovered, active, disabled, rejected, drifted]}
+      responses:
+        "200":
+          description: Catalog tool list
+  /admin/tools/{upstream}/{downstream}:
+    parameters:
+      - name: upstream
+        in: path
+        required: true
+        schema: {type: string}
+      - name: downstream
+        in: path
+        required: true
+        schema: {type: string}
+    get:
+      tags: [tools]
+      operationId: getAdminTool
+      summary: Get one tool and its variants
+      responses:
+        "200":
+          description: Tool detail and variants
+    put:
+      tags: [tools]
+      operationId: putAdminToolSpec
+      summary: Update tool governance spec (requires signature if modifying active security fields)
+      responses:
+        "200":
+          description: Updated tool
+        "428":
+          $ref: "#/components/responses/SignatureRequired"
+  /admin/tools/{upstream}/{downstream}/approve:
+    parameters:
+      - name: upstream
+        in: path
+        required: true
+        schema: {type: string}
+      - name: downstream
+        in: path
+        required: true
+        schema: {type: string}
+    post:
+      tags: [tools]
+      operationId: approveAdminTool
+      summary: Approve pending descriptor SHA-256 and activate tool
+      responses:
+        "200":
+          description: Activated tool
+        "428":
+          $ref: "#/components/responses/SignatureRequired"
+  /admin/tools/{upstream}/{downstream}/disable:
+    parameters:
+      - name: upstream
+        in: path
+        required: true
+        schema: {type: string}
+      - name: downstream
+        in: path
+        required: true
+        schema: {type: string}
+    post:
+      tags: [tools]
+      operationId: disableAdminTool
+      summary: Disable a tool (requires admin TOTP)
+      responses:
+        "200":
+          description: Disabled tool
+  /admin/tools/{upstream}/{downstream}/reject:
+    parameters:
+      - name: upstream
+        in: path
+        required: true
+        schema: {type: string}
+      - name: downstream
+        in: path
+        required: true
+        schema: {type: string}
+    post:
+      tags: [tools]
+      operationId: rejectAdminTool
+      summary: Reject a discovered tool descriptor (requires admin TOTP)
+      responses:
+        "200":
+          description: Rejected tool
+  /admin/tools/{upstream}/{downstream}/variants/{name}:
+    parameters:
+      - name: upstream
+        in: path
+        required: true
+        schema: {type: string}
+      - name: downstream
+        in: path
+        required: true
+        schema: {type: string}
+      - name: name
+        in: path
+        required: true
+        schema: {type: string}
+    put:
+      tags: [tools]
+      operationId: putToolVariant
+      summary: Create or update a derived tool variant
+      responses:
+        "200":
+          description: Saved variant
+        "428":
+          $ref: "#/components/responses/SignatureRequired"
+    delete:
+      tags: [tools]
+      operationId: deleteToolVariant
+      summary: Delete a derived tool variant (requires admin TOTP)
+      responses:
+        "204":
+          description: Deleted
+  /admin/resources:
+    get:
+      tags: [tools]
+      operationId: listAdminResources
+      summary: List catalog resources
+      responses:
+        "200":
+          description: Resource list
+  /admin/resources/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema: {type: string}
+    put:
+      tags: [tools]
+      operationId: putAdminResource
+      summary: Create or update a catalog resource
+      responses:
+        "200":
+          description: Saved resource
+    delete:
+      tags: [tools]
+      operationId: deleteAdminResource
+      summary: Delete a catalog resource
+      responses:
+        "204":
+          description: Deleted
+  /admin/prompts:
+    get:
+      tags: [tools]
+      operationId: listAdminPrompts
+      summary: List catalog prompts
+      responses:
+        "200":
+          description: Prompt list
+  /admin/prompts/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema: {type: string}
+    put:
+      tags: [tools]
+      operationId: putAdminPrompt
+      summary: Create or update a catalog prompt
+      responses:
+        "200":
+          description: Saved prompt
+    delete:
+      tags: [tools]
+      operationId: deleteAdminPrompt
+      summary: Delete a catalog prompt
+      responses:
+        "204":
+          description: Deleted
+  /admin/tools/sync:
+    post:
+      tags: [tools]
+      operationId: syncTools
+      summary: Probe all active upstreams and record discovered/drifted tools
+      responses:
+        "200":
+          description: Sync summary
+  /admin/tools/snapshot:
+    get:
+      tags: [tools]
+      operationId: exportCapabilitySnapshot
+      summary: Export active catalog snapshot
+      responses:
+        "200":
+          description: Catalog snapshot
+    post:
+      tags: [tools]
+      operationId: importCapabilitySnapshot
+      summary: Import catalog snapshot
+      parameters:
+        - name: approve
+          in: query
+          schema: {type: boolean}
       responses:
         "200":
           description: Import summary
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ImportConfigBundleResponse"}
-  /admin/config/export:
-    get:
-      tags: [admin]
-      operationId: exportConfigBundle
-      summary: Export current dynamic upstreams and exports as YAML
-      responses:
-        "200":
-          description: YAML configuration bundle
-          content:
-            application/yaml:
-              schema: {type: string}
+        "428":
+          $ref: "#/components/responses/SignatureRequired"

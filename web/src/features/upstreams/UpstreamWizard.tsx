@@ -1,17 +1,19 @@
 import { type FormEvent, useEffect, useReducer, useRef } from "react";
+import {
+	useCreateUpstreamMutation,
+	useUpdateUpstreamMutation,
+} from "@/features/upstreams/queries.ts";
 import { StepAuth } from "@/features/upstreams/StepAuth.tsx";
 import { StepTransportHTTP } from "@/features/upstreams/StepTransportHTTP.tsx";
 import { StepTransportOpenAPI } from "@/features/upstreams/StepTransportOpenAPI.tsx";
 import { StepTransportStdio } from "@/features/upstreams/StepTransportStdio.tsx";
 import {
 	buildUpstreamConfig,
-	createUpstream,
 	draftFromRecord,
 	emptyDraft,
 	parseKVLines,
 	transportOptions,
 	type UpstreamDraft,
-	updateUpstream,
 } from "@/features/upstreams/upstreams.ts";
 import {
 	buildWizardSubmission,
@@ -28,7 +30,6 @@ import {
 import type {
 	DynamicUpstream,
 	UpstreamCapabilities,
-	UpstreamRule,
 } from "@/shared/lib/types.ts";
 import { useFeedback } from "@/shared/ui/feedback.tsx";
 import { SegmentedSwitch } from "@/shared/ui/SegmentedSwitch.tsx";
@@ -55,7 +56,6 @@ interface WizardState {
 	httpSecretValue: string;
 	httpExternalRef: string;
 	operationKeys: string[];
-	busy: boolean;
 	readingSpec: boolean;
 	tab: WizardTab;
 	validationMessage: string;
@@ -83,7 +83,6 @@ type WizardAction =
 			type: "setOperationKeys";
 			next: string[] | ((prev: string[]) => string[]);
 	  }
-	| { type: "setBusy"; busy: boolean }
 	| { type: "setReadingSpec"; reading: boolean }
 	| { type: "setTab"; tab: WizardTab }
 	| { type: "setValidation"; tab?: WizardTab; message: string };
@@ -134,7 +133,6 @@ function initWizardState({
 		httpSecretValue: "",
 		httpExternalRef: initHttp.externalRef,
 		operationKeys: draft.openapiOperations.map(() => nextRowKey()),
-		busy: false,
 		readingSpec: false,
 		tab: "basic",
 		validationMessage: "",
@@ -188,8 +186,6 @@ function wizardReducer(state: WizardState, action: WizardAction): WizardState {
 						? action.next(state.operationKeys)
 						: action.next,
 			};
-		case "setBusy":
-			return { ...state, busy: action.busy };
 		case "setReadingSpec":
 			return { ...state, readingSpec: action.reading };
 		case "setTab":
@@ -215,12 +211,13 @@ function UpstreamForm({
 	initialDraft,
 }: Omit<Props, "open">) {
 	const { notify, fail, guard, askTOTP } = useFeedback();
+	const createMutation = useCreateUpstreamMutation();
+	const updateMutation = useUpdateUpstreamMutation();
 	const [state, dispatch] = useReducer(
 		wizardReducer,
 		{ editing, initialDraft },
 		initWizardState,
 	);
-	const submitting = useRef(false);
 	const modalBodyRef = useRef<HTMLDivElement>(null);
 	const {
 		draft,
@@ -234,11 +231,11 @@ function UpstreamForm({
 		httpSecretValue,
 		httpExternalRef,
 		operationKeys,
-		busy,
 		readingSpec,
 		tab,
 		validationMessage,
 	} = state;
+	const busy = createMutation.isPending || updateMutation.isPending;
 
 	useEffect(() => {
 		if (validationMessage) {
@@ -252,7 +249,7 @@ function UpstreamForm({
 
 	const handleSubmit = (e: FormEvent) => {
 		e.preventDefault();
-		if (submitting.current || readingSpec) return;
+		if (busy || readingSpec) return;
 		dispatch({ type: "setValidation", message: "" });
 		const validationErr = validateWizardDraft(
 			draft,
@@ -300,75 +297,61 @@ function UpstreamForm({
 			return;
 		}
 
-		submitting.current = true;
-		dispatch({ type: "setBusy", busy: true });
 		void guard(async () => {
-			try {
-				const upstream = buildUpstreamConfig(submitDraft, editing?.upstream);
-				const rules = draft.rules.map((r) => {
-					const scope = (r.scope?.trim() || undefined) as UpstreamRule["scope"];
-					const scopeArg = scope ? r.scopeArg?.trim() || undefined : undefined;
-					return { ...r, upstream: upstreamName, scope, scopeArg };
-				});
-				let saved: DynamicUpstream | true | null;
-				if (editing) {
-					saved = await askTOTP(
-						"保存上游变更",
-						`请输入管理员 TOTP 验证码以保存「${editing.name}」的更改`,
-						(code) =>
-							updateUpstream(
-								editing.name,
-								{
-									enabled: draft.enabled,
-									version: editing.version,
-									upstream,
-									rules,
-									secretAction: "keep",
-									secrets:
-										Object.keys(secretsMap).length > 0 ? secretsMap : undefined,
-									secretDeletes:
-										secretDeletes.length > 0 ? secretDeletes : undefined,
-								},
-								code,
-							),
-						"保存",
+			const upstream = buildUpstreamConfig(submitDraft, editing?.upstream);
+			let saved: DynamicUpstream | true | symbol | null;
+			if (editing) {
+				saved = await askTOTP(
+					"保存上游变更",
+					`请输入管理员 TOTP 验证码以保存「${editing.name}」的更改`,
+					(code) =>
+						updateMutation.mutateAsync({
+							name: editing.name,
+							body: {
+								enabled: draft.enabled,
+								version: editing.version,
+								upstream,
+								secretAction: "keep",
+								secrets:
+									Object.keys(secretsMap).length > 0 ? secretsMap : undefined,
+								secretDeletes:
+									secretDeletes.length > 0 ? secretDeletes : undefined,
+							},
+							totp: code,
+						}),
+					"保存",
+				);
+				if (saved && saved !== true && typeof saved !== "symbol") {
+					notify(
+						`已更新上游 ${saved.name}（版本 ${saved.version}），后台同步中`,
 					);
-					if (saved && saved !== true) {
-						notify(
-							`已更新上游 ${saved.name}（版本 ${saved.version}），后台同步中`,
-						);
-					}
-				} else {
-					saved = await askTOTP(
-						"安装动态上游",
-						`请输入管理员 TOTP 验证码以安装「${upstreamName}」`,
-						(code) =>
-							createUpstream(
-								{
-									name: upstreamName,
-									enabled: draft.enabled,
-									upstream,
-									rules,
-									secrets:
-										Object.keys(secretsMap).length > 0 ? secretsMap : undefined,
-								},
-								code,
-							),
-						"安装",
+				}
+			} else {
+				saved = await askTOTP(
+					"安装动态上游",
+					`请输入管理员 TOTP 验证码以安装「${upstreamName}」`,
+					(code) =>
+						createMutation.mutateAsync({
+							body: {
+								name: upstreamName,
+								enabled: draft.enabled,
+								upstream,
+								secrets:
+									Object.keys(secretsMap).length > 0 ? secretsMap : undefined,
+							},
+							totp: code,
+						}),
+					"安装",
+				);
+				if (saved && saved !== true && typeof saved !== "symbol") {
+					notify(
+						`已安装上游 ${saved.name}，后台同步中；同步完成后请前往「工具目录」审核暴露工具`,
 					);
-					if (saved && saved !== true) {
-						notify(
-							`已安装上游 ${saved.name}，后台同步中；同步完成后请前往「工具目录」审核暴露工具`,
-						);
-					}
 				}
-				if (saved && saved !== true) {
-					onSaved(saved);
-					onClose();
-				}
-			} finally {
-				submitting.current = false;
-				dispatch({ type: "setBusy", busy: false });
+			}
+			if (saved && saved !== true && typeof saved !== "symbol") {
+				onSaved(saved);
+				onClose();
 			}
 		});
 	};
@@ -404,21 +387,6 @@ function UpstreamForm({
 
 					{tab === "basic" && (
 						<div className="form-stack">
-							{editing && draft.rules.length > 0 && (
-								<div className="inline-row">
-									<span className="dim">
-										该上游包含 {draft.rules.length}{" "}
-										条旧版暴露规则（建议迁移至「工具目录」统一管理）
-									</span>
-									<button
-										type="button"
-										className="ghost small"
-										onClick={() => set("rules", [])}
-									>
-										清除旧规则
-									</button>
-								</div>
-							)}
 							<div className="form-grid">
 								<label className="field">
 									上游名称

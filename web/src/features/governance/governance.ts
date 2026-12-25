@@ -2,6 +2,16 @@ import { API, del, get, post, put, resourcePath } from "@/shared/api/client.ts";
 
 import type { components } from "@/shared/api/openapi.gen.ts";
 
+export type GovernanceSection =
+	| "egress"
+	| "limits"
+	| "notify"
+	| "policies"
+	| "extensions";
+
+let govRowSeq = 1;
+export const nextGovKey = () => `gov-${govRowSeq++}`;
+
 export type EgressSettings = components["schemas"]["GovernanceEgressSettings"];
 export type EgressRuleList = {
 	rules: components["schemas"]["DLPRuleStatus"][];

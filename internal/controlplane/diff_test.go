@@ -8,7 +8,6 @@ import (
 func TestCheckReload(t *testing.T) {
 	base := Config{Listen: "127.0.0.1:8080"}
 	reloadable := base
-	reloadable.Tools = []Tool{{Name: "x"}}
 	reloadable.Limits.Global = 10
 	reloadable.Egress.Allowlist.Keys = []string{"id"}
 	reloadable.AssetsFile = "assets.yaml"

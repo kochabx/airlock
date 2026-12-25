@@ -1,0 +1,98 @@
+# MCP Gateway（Envoy Gateway + mTLS）
+
+所有 MCP 共用的入口：终止 TLS，只放行持有 Airlock 客户端证书的连接，再按路径转发到各 MCP。命令在仓库根目录执行，默认使用同集群配置（`ENVOY_GATEWAY_VERSION=v1.10.0`、`MCP_GATEWAY_CLASS=envoy-mcp`、`MCP_GATEWAY_HOST=mcp.mcp-gateway.svc.cluster.local`），可直接复制执行；Airlock 在集群外时先 `export MCP_GATEWAY_HOST=<对外域名>`。
+
+| 文件 | 作用 |
+|---|---|
+| [envoy-gateway.yaml](envoy-gateway.yaml) | EnvoyProxy（2 副本、PDB、固定 Service 名 `mcp-gateway`）和专用 GatewayClass `envoy-mcp` |
+| [certs.sh](../../pki/certs.sh) | 签发、续期 Gateway 证书和 Airlock 客户端证书，创建对应 Secret/ConfigMap |
+| [gateway.yaml](gateway.yaml) | `mcp-gateway` 命名空间、`mcp` Gateway（443、mTLS）、ExternalName Service `mcp` |
+
+各 MCP 的 HTTPRoute 放在各自目录里。
+
+## 1. 安装 Envoy Gateway
+
+标准安装和重复部署使用 [统一安装命令](../README.md#安装)。Envoy Gateway 管理其代理 Pod。安装命令会等待 CRD 注册、GatewayClass 被接受，并在签发证书后创建 Gateway。
+
+代理 Service 默认使用 ClusterIP。主机部署按 [Gateway 对集群外暴露](../../../README.md#gateway-对集群外暴露) 配置内网地址。将定制的 EnvoyProxy 和 GatewayClass 保存为私有清单，并在安装或重跑前设置 `ENVOY_PROXY_MANIFEST`，让安装命令沿用站点配置。
+
+## 2. 签发证书
+
+| 证书 | 存放位置 | 用途 |
+|---|---|---|
+| Gateway 服务端证书 | Secret `mcp-gateway/mcp-gateway-tls` | SAN 为 `$MCP_GATEWAY_HOST`，Airlock 用 `ca.crt` 校验它 |
+| Airlock 客户端 CA | ConfigMap `mcp-gateway/airlock-client-ca`（键 `ca.crt`） | Gateway 用它校验调用方 |
+| Airlock 客户端证书 | Secret `airlock/airlock-mcp-client` | `CN=airlock`、用途 `clientAuth`，挂载到 `/etc/airlock-client/` |
+| 信任包 | Secret `airlock/airlock-trust` | `ca.crt`，含签发 Gateway 证书的 CA，挂载到 `/etc/airlock-trust/` |
+
+- `certs.sh` 在 `/etc/airlock/certs`（`CERT_DIR`）中工作，私钥只存在这里，不输出到终端。
+- 运行前确保 `ca.crt` 里已有 Redis、PostgreSQL 等 CA；脚本只追加，不删除。
+- 后两行的 `airlock` 命名空间用 `AIRLOCK_NAMESPACE` 改。Airlock 在另一个集群时用 `AIRLOCK_CONTEXT` 指定上下文；在集群外主机时设 `AIRLOCK_NAMESPACE=none`，再用 `certs.sh export` 导出（见 [部署方式](../../../README.md)）。
+
+**没有内部 CA**：一条命令完成。
+
+```bash
+deploy/kubernetes/pki/certs.sh all
+```
+
+本地签发的证书默认有效 10 年（3650 天）。如需立即重签已签发的 Gateway 和客户端证书：
+
+```bash
+RENEW=1 deploy/kubernetes/pki/certs.sh all
+```
+
+依次执行：
+
+1. `request`：生成 Gateway 私钥和 CSR，SAN 为 `$MCP_GATEWAY_HOST`。
+2. `sign`：首次运行时创建本地 CA `mcp-ca`（10 年）并追加到 `ca.crt`，签发 Gateway 证书（默认 3650 天，可用 `CERT_DAYS` 覆盖）。
+3. `client`：创建专用客户端 CA `client-ca`（10 年），签发 Airlock 客户端证书（默认 3650 天，可用 `CLIENT_DAYS` 覆盖）。
+4. `apply`：校验证书链、用途和 SAN，创建 Secret 和 ConfigMap。
+
+**用内部 CA 签 Gateway 证书**：
+
+1. `deploy/kubernetes/pki/certs.sh request`，把 `mcp-gateway.csr` 交给证书管理员申请 TLS 服务端证书。
+2. 签回的 PEM 链存为 `mcp-gateway.crt`（服务端证书在前，后跟中间证书），签发 CA 的公共证书保存到同目录的 `gateway-ca.crt`，脚本会按本地 CA、Gateway CA 和外部数据库 CA 文件生成 `ca.crt`。
+3. 依次执行 `certs.sh client`、`certs.sh apply`。
+
+> 客户端证书始终由脚本的专用 CA 签发。Gateway API 不能按证书 CN 过滤，所以这个 CA 必须只给 Airlock 签证书，不要用企业通用 CA 代替。
+
+**检查点：** `deploy/kubernetes/pki/certs.sh status` 显示各证书的主题、SAN、到期时间符合预期。
+
+## 3. 安装 Gateway
+
+```bash
+MCP_GATEWAY_CLASS=${MCP_GATEWAY_CLASS:-envoy-mcp} \
+MCP_GATEWAY_HOST=${MCP_GATEWAY_HOST:-mcp.mcp-gateway.svc.cluster.local} \
+envsubst '$MCP_GATEWAY_CLASS $MCP_GATEWAY_HOST' < deploy/kubernetes/gateway/gateway.yaml | kubectl apply -f -
+kubectl -n mcp-gateway wait gateway/mcp --for=condition=Programmed --timeout=5m
+```
+
+[gateway.yaml](gateway.yaml) 创建：
+
+- 443 端口的 HTTPS listener，使用 `mcp-gateway-tls`。
+- `spec.tls.frontend` 用 `airlock-client-ca` 校验客户端证书，模式 `AllowValidOnly`：没有合法证书的连接在握手阶段就被拒绝。
+- 只接受 `mcp-system` 和 `acorn` 命名空间的 HTTPRoute。
+- ExternalName Service `mcp` → 固定名字的代理 Service：同集群的 Airlock 直接用 `mcp.mcp-gateway.svc.cluster.local`，不用配 DNS。
+
+`MCP_GATEWAY_HOST` 用其他域名时，查出 Gateway 地址，在内部 DNS（或 CoreDNS 自定义区域）里把域名解析过去：
+
+```bash
+kubectl -n mcp-gateway get gateway mcp -o jsonpath='{.status.addresses[*].value}'
+```
+
+**检查点：**
+
+```bash
+kubectl -n mcp-gateway describe gateway mcp
+kubectl -n envoy-gateway-system get pods -l gateway.envoyproxy.io/owning-gateway-name=mcp
+```
+
+- Gateway `Programmed` 为 `True`，listener 的 `ResolvedRefs` 为 `True`。报 `InvalidCACertificateRef` 说明 `airlock-client-ca` 不存在，先执行 `certs.sh apply`。
+- 有 2 个代理 Pod 在运行。
+
+## 4. 证书维护
+
+- **查看**：`certs.sh status`。
+- **续期**：重新执行 `certs.sh all`。30 天内到期、或 SAN 与 `$MCP_GATEWAY_HOST` 不符的证书沿用原私钥重签，其余跳过；`RENEW=1` 强制重签。内部 CA 签发的 Gateway 证书：替换 `mcp-gateway.crt` 后执行 `certs.sh apply`。
+- **生效**：Envoy Gateway 监听 Secret 变化自动加载新服务端证书；Airlock 每次新握手重新读取客户端证书，Secret 同步到挂载卷（约一分钟）后生效，都不用重启。
+- **换客户端 CA**：先把新旧两个 CA 都放进 `airlock-client-ca`，换完 Airlock 证书后再删旧 CA。

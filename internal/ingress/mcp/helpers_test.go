@@ -7,15 +7,15 @@ import (
 	"testing"
 
 	"github.com/kochabx/airlock/internal/broker"
-	"github.com/kochabx/airlock/internal/exports"
+	bindpkg "github.com/kochabx/airlock/internal/dataplane/binding"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func catalog(t testing.TB) *exports.Catalog {
+func catalog(t testing.TB) *bindpkg.Index {
 	schema := map[string]any{"type": "object", "additionalProperties": false}
-	c, err := exports.Compile(exports.Spec{
+	c, err := bindpkg.Compile(bindpkg.Spec{
 		Upstreams: map[string]bool{"k8s": true},
-		Tools: []exports.Tool{
+		Tools: []bindpkg.Tool{
 			{Name: "k8s.read", Description: "Read.", Upstream: "k8s", Tool: "read", Access: "read", InputSchema: schema},
 			{Name: "k8s.admin", Description: "Admin only.", Upstream: "k8s", Tool: "admin", Access: "read", InputSchema: schema},
 		},
@@ -23,7 +23,7 @@ func catalog(t testing.TB) *exports.Catalog {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.AssignRoles(func(b exports.Binding) []string {
+	if err := c.AssignRoles(func(b bindpkg.Binding) []string {
 		if b.Meta.Name == "k8s.admin" {
 			return []string{"sre"}
 		}
@@ -34,11 +34,11 @@ func catalog(t testing.TB) *exports.Catalog {
 	return c
 }
 
-func echoPipeline(c *exports.Catalog) *broker.Pipeline {
+func echoPipeline(c *bindpkg.Index) *broker.Pipeline {
 	terminal := func(_ context.Context, call *broker.Call) (*broker.Result, error) {
 		return &broker.Result{Data: map[string]any{"subject": call.Principal.Subject}, Trusted: true}, nil
 	}
-	return broker.NewPipeline(terminal, exports.Middleware(func(context.Context) exports.View { return c }))
+	return broker.NewPipeline(terminal, bindpkg.Middleware(func(context.Context) bindpkg.View { return c }))
 }
 
 func connect(t testing.TB, handler http.Handler, token string) *mcp.ClientSession {

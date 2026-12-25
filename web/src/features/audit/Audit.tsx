@@ -14,7 +14,7 @@ import { AuditTable } from "@/features/audit/AuditTable.tsx";
 import { type AuditField, isPreRecord } from "@/features/audit/auditUtils.tsx";
 import { API, get } from "@/shared/api/client.ts";
 import { byNewest, label } from "@/shared/lib/format.ts";
-import type { AuditEvent, RegistryView } from "@/shared/lib/types.ts";
+import type { AuditEvent, ToolsView } from "@/shared/lib/types.ts";
 import { queryKeys } from "@/shared/query/client.ts";
 import { useConsoleQuery } from "@/shared/query/useConsoleQuery.ts";
 import { useFeedback } from "@/shared/ui/feedback.tsx";
@@ -143,8 +143,8 @@ export function Audit() {
 		(e) => !filters.hidePre || !isPreRecord(e.result),
 	);
 	const { data: registryData } = useQuery({
-		queryKey: queryKeys.registry,
-		queryFn: ({ signal }) => get<RegistryView>(API.registry, { signal }),
+		queryKey: queryKeys.tools,
+		queryFn: ({ signal }) => get<ToolsView>(API.tools, { signal }),
 		retry: false,
 	});
 	const suggestions = useMemo(() => {

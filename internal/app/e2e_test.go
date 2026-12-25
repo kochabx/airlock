@@ -10,7 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -24,10 +25,10 @@ func writeConfig(t *testing.T, tools string) (string, string) {
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	t.Setenv("XDG_STATE_HOME", dir) // default sqlite store, one per test
 	files := map[string]string{
-		"airlock.yaml":   "stdio: {principal: sre-bot, agent: test, roles: [fixture]}\nroles:\n  fixture:\n    enabled: true\n    permissions: [{kind: tool, match: ['*']}, {kind: resource, match: ['*']}, {kind: prompt, match: ['*']}]\n  sre:\n    enabled: true\n    permissions: [{kind: tool, match: [ops.restart]}]\n  readonly:\n    enabled: true\n    permissions: [{kind: tool, access: [read], match: [ops.run]}]\nupstreamsFile: upstreams.yaml\nexportsFile: exports.yaml\nassetsFile: assets.yaml\naudit:\n  file: audit.jsonl\n  hashChain: true\n",
+		"airlock.yaml":   "stdio: {principal: sre-bot, agent: test, roles: [fixture]}\nroles:\n  fixture:\n    enabled: true\n    permissions: [{kind: tool, match: ['*']}, {kind: resource, match: ['*']}, {kind: prompt, match: ['*']}]\n  sre:\n    enabled: true\n    permissions: [{kind: tool, match: [ops.restart]}]\n  readonly:\n    enabled: true\n    permissions: [{kind: tool, access: [read], match: [ops.run]}]\nupstreamsFile: upstreams.yaml\nassetsFile: assets.yaml\naudit:\n  file: audit.jsonl\n  hashChain: true\n",
 		"upstreams.yaml": "upstreams:\n  ops:\n    transport: stdio\n    container:\n      image: mock/ops:latest\n      args: [\"-test.run=^TestMCPChild$\"]\n",
 		"assets.yaml":    "assets:\n  web-prod: {ownerTeam: sre, criticality: P1}\n  web-stg: {ownerTeam: sre, criticality: P3}\n",
-		"exports.yaml":   tools,
+		"binding.yaml":   tools,
 	}
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
@@ -85,6 +86,9 @@ func startWith(t *testing.T, path string, options *mcp.ClientOptions) (*Gateway,
 	if err != nil {
 		t.Fatal(err)
 	}
+	if catRaw, err := os.ReadFile(filepath.Join(filepath.Dir(path), "binding.yaml")); err == nil && len(strings.TrimSpace(string(catRaw))) > 0 {
+		seedLegacyCatalogFile(t, gw, catRaw)
+	}
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	server := gw.Server(nil)
 	go func() { _ = server.Run(t.Context(), serverTransport) }()
@@ -100,6 +104,74 @@ func startWith(t *testing.T, path string, options *mcp.ClientOptions) (*Gateway,
 	return gw, session, func() string {
 		raw, _ := os.ReadFile(cfg.Audit.File)
 		return string(raw)
+	}
+}
+
+func seedLegacyCatalogFile(t *testing.T, gw *Gateway, raw []byte) {
+	t.Helper()
+	var doc struct {
+		Tools     []controlplane.Tool           `json:"tools"`
+		Resources []brokercp.ResourceSpec       `json:"resources"`
+		Prompts   []brokercp.PromptSpec         `json:"prompts"`
+	}
+	if err := controlplane.Decode(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var seeds []testToolSeed
+	for _, item := range doc.Tools {
+		seeds = append(seeds, testToolSeed{
+			Upstream:    item.Upstream,
+			Downstream:  item.Tool,
+			Description: item.Description,
+			InputSchema: item.InputSchema,
+			Spec: brokercp.ToolSpec{
+				ExposedName:  item.Name,
+				Access:       item.Access,
+				Scope:        item.Scope,
+				ScopeArg:     item.ScopeArg,
+				Impact:       item.Impact,
+				Approval:     item.Approval,
+				DryRunTool:   item.DryRunTool,
+				DryRunArgs:   item.DryRunArgs,
+				StatusTool:   item.StatusTool,
+				Canonical:    item.Canonical,
+				ParamLocks:   item.ParamLocks,
+				ContextArgs:  item.ContextArgs,
+				SecretRef:    item.SecretRef,
+				Aliases:      item.Aliases,
+				Keywords:     item.Keywords,
+				Timeout:      item.Timeout,
+				Retries:      item.Retries,
+				Concurrency:  item.Concurrency,
+				Rate:         item.Rate,
+				MaxBytes:     item.MaxBytes,
+				MaxLines:     item.MaxLines,
+				CacheSeconds: item.CacheSeconds,
+				MaxTokens:    item.MaxTokens,
+				RedactFields: item.RedactFields,
+			},
+		})
+	}
+	for _, r := range doc.Resources {
+		if _, err := gw.Capabilities.PutResource(t.Context(), brokercp.ResourceRecord{
+			Name: r.Name, Upstream: r.Upstream, Enabled: true, Spec: r,
+		}, "test", 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range doc.Prompts {
+		if _, err := gw.Capabilities.PutPrompt(t.Context(), brokercp.PromptRecord{
+			Name: p.Name, Upstream: p.Upstream, Enabled: true, Spec: p,
+		}, "test", 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(seeds) > 0 {
+		seedTestTools(t, gw, seeds...)
+	} else if len(doc.Resources) > 0 || len(doc.Prompts) > 0 {
+		if _, err := gw.Plane.Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -199,9 +271,10 @@ func TestResourcesPromptsAndReload(t *testing.T) {
       required: [command, host]
       additionalProperties: false
 resources:`, 1)
-	if err := os.WriteFile(filepath.Join(dir, "exports.yaml"), []byte(extra), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "binding.yaml"), []byte(extra), 0600); err != nil {
 		t.Fatal(err)
 	}
+	seedLegacyCatalogFile(t, gw, []byte(extra))
 	if _, err := gw.Plane.Sync(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +317,7 @@ func TestAgentGetsStructuredDenial(t *testing.T) {
 	if strings.Contains(text(result), "destructive_command") {
 		t.Fatal("denial leaks the policy rule name")
 	}
-	result, _ = session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ops.run", Arguments: map[string]any{"command": "uptime"}})
+	result, _ = session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ops.run", Arguments: map[string]any{"command": "uptime", "host": "web-stg", "extra": 1}})
 	if d, _ := result.StructuredContent.(map[string]any); d["error"] != "schema_validation_failed" {
 		t.Fatalf("schema failure not explained: %v", d)
 	}

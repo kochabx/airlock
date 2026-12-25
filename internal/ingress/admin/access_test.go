@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kochabx/airlock/internal/approval"
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/approval"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker"
 	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/broker/plans"
@@ -73,7 +73,7 @@ func TestAccessIsSelfService(t *testing.T) {
 // itself over MCP; values outside its options are refused.
 func TestAccessTools(t *testing.T) {
 	c := catalog(t)
-	server := NewServer(echoPipeline(c), func() broker.CapabilityCatalog { return c }, broker.Principal{}, false, nil)
+	server := NewServer(echoPipeline(c), func() broker.CapabilityIndex { return c }, broker.Principal{}, false, nil)
 	desk := approval.GrantDesk{Store: memstore.NewPlanStore(), Options: accessOptions, TOTP: approval.InsecureAcceptAnyTOTP()}
 	server.Access = &Access{Desk: desk, Audit: &audit.JSONL{Writer: io.Discard}}
 	server.Sync(nil)

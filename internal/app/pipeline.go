@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/kochabx/airlock/internal/approval"
-	"github.com/kochabx/airlock/internal/audit"
+	"github.com/kochabx/airlock/internal/dataplane/approval"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
 	"github.com/kochabx/airlock/internal/broker"
-	"github.com/kochabx/airlock/internal/connector"
+	"github.com/kochabx/airlock/internal/dataplane/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
-	"github.com/kochabx/airlock/internal/exports"
-	"github.com/kochabx/airlock/internal/policy"
+	"github.com/kochabx/airlock/internal/dataplane/binding"
+	"github.com/kochabx/airlock/internal/dataplane/policy"
 )
 
 func (gw *Gateway) buildPipeline(cfg controlplane.Config, sink audit.Sink) error {
@@ -40,14 +40,14 @@ func (gw *Gateway) buildPipeline(cfg controlplane.Config, sink audit.Sink) error
 }
 
 func (gw *Gateway) buildReadAuthorizationPipeline(cfg controlplane.Config) *broker.Pipeline {
-	view := func(ctx context.Context) exports.View { return gw.callRuntime(ctx).catalog }
+	view := func(ctx context.Context) binding.View { return gw.callRuntime(ctx).index }
 	// AuthorizeRead re-checks a read against the live catalog, policy and
 	// access windows without running it: no audit record, loop count,
 	// history entry, egress or post-call hook.
 	return broker.NewPipeline(
 		func(context.Context, *broker.Call) (*broker.Result, error) { return &broker.Result{}, nil },
 		gw.pinRuntime,
-		exports.Middleware(view),
+		binding.Middleware(view),
 		broker.ReadOnlyExecutionGuard,
 		gw.perRuntime(func(c *callControls) broker.Middleware { return c.canonical }),
 		(&policy.History{Store: gw.store.History}).Attach(),
@@ -74,7 +74,7 @@ func (gw *Gateway) buildCallPipeline(
 	middlewares []broker.Middleware,
 	forensics *audit.Forensics,
 ) *broker.Pipeline {
-	view := func(ctx context.Context) exports.View { return gw.callRuntime(ctx).catalog }
+	view := func(ctx context.Context) binding.View { return gw.callRuntime(ctx).index }
 	return broker.NewPipeline(gw.terminal, append(
 		middlewares,
 		audit.Middleware(sink, cfg.Audit.Failure, gw.logger, gw.scrubLine),
@@ -83,10 +83,10 @@ func (gw *Gateway) buildCallPipeline(
 		gw.perRuntime(func(c *callControls) broker.Middleware { return c.quota }),
 		approval.Load(gw.Plans, gw.autoExecutes),
 		gw.perRuntime(func(c *callControls) broker.Middleware { return c.agentLoop }),
-		// Loop protection runs before exports.Middleware so repeated
+		// Loop protection runs before binding.Middleware so repeated
 		// invalid_arguments, unknown_tool, and param_locked failures are tracked.
 		gw.perRuntime(func(c *callControls) broker.Middleware { return c.loop }),
-		exports.Middleware(view),
+		binding.Middleware(view),
 		broker.ReadOnlyExecutionGuard,
 		// Per-tool quotas need the resolved binding.
 		connector.QuotaMiddleware(gw.store.Limiter, connector.Quotas{PerTool: gw.toolRate}),
