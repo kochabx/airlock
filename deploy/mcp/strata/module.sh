@@ -51,6 +51,19 @@ mcp_strata_seed_dir() {
   printf '%s\n' "$MCP_ROOT/strata/seed"
 }
 
+mcp_strata_preflight() {
+  local mcp_dir="$DEPLOY_ROOT/mcp/strata/k8s"
+  local f
+  for f in httproute.yaml networkpolicy.yaml; do
+    [[ -f "$mcp_dir/$f" ]] || die "缺少 Strata MCP 所需文件：$mcp_dir/$f"
+  done
+  if [[ -n ${STRATA_CHART_DIR:-} ]]; then
+    [[ -f "$STRATA_CHART_DIR/Chart.yaml" ]] || die "找不到 Strata Chart：$STRATA_CHART_DIR/Chart.yaml"
+  else
+    require_tools git
+  fi
+}
+
 _strata_resolve_chart() {
   if [[ -n ${STRATA_CHART_DIR:-} ]]; then
     [[ -f "$STRATA_CHART_DIR/Chart.yaml" ]] || die "找不到 Strata Chart：$STRATA_CHART_DIR/Chart.yaml"

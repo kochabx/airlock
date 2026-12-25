@@ -33,8 +33,18 @@ mcp_grafana_seed_dir() {
   printf '%s\n' "$MCP_ROOT/grafana/seed"
 }
 
+mcp_grafana_preflight() {
+  local mcp_dir="$DEPLOY_ROOT/mcp/grafana/k8s"
+  local f
+  for f in values.yaml networkpolicy.yaml httproute.yaml; do
+    [[ -f "$mcp_dir/$f" ]] || die "缺少 Grafana MCP 所需文件：$mcp_dir/$f"
+  done
+}
+
 mcp_grafana_k8s_install() {
   local mcp_dir="$DEPLOY_ROOT/mcp/grafana/k8s"
+  local existing_deploy
+  existing_deploy=$(kubectl -n mcp-system get deployment grafana-mcp --ignore-not-found -o name)
 
   log '安装 Grafana MCP'
   kubectl create namespace mcp-system --dry-run=client -o yaml | kubectl apply -f -
@@ -46,7 +56,7 @@ mcp_grafana_k8s_install() {
   helm upgrade --install grafana-mcp grafana-mcp --kube-context "$EXPECTED_CONTEXT" \
     --repo "$GRAFANA_MCP_REPO" --version "${GRAFANA_CHART_VERSION:-0.41.0}" \
     --namespace mcp-system --create-namespace \
-    --values "$REPO_ROOT/examples/mcp/grafana/k8s-values.yaml" \
+    --values "$mcp_dir/values.yaml" \
     --set-string grafana.url="${GRAFANA_URL:?设置 Grafana 实例地址}" \
     --set-string "allowedHosts.extra[0]=$MCP_GATEWAY_HOST" \
     --set-string "allowedHosts.extra[1]=${GRAFANA_MCP_AUTHORITY:-$MCP_GATEWAY_HOST}" \
@@ -54,8 +64,10 @@ mcp_grafana_k8s_install() {
   envsubst "\$MCP_GATEWAY_HOST" < "$mcp_dir/httproute.yaml" | kubectl apply -f -
 
   # The chart injects the backend token as an environment variable. Reload it on a rerun.
-  kubectl -n mcp-system rollout restart deployment/grafana-mcp
-  kubectl -n mcp-system rollout status deployment/grafana-mcp --timeout=5m
+  if [[ -n $existing_deploy ]]; then
+    kubectl -n mcp-system rollout restart deployment/grafana-mcp
+    kubectl -n mcp-system rollout status deployment/grafana-mcp --timeout=5m
+  fi
   check_mcp_route grafana-mcp
 
   local server_token

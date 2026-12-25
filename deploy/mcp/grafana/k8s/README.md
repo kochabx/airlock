@@ -4,7 +4,7 @@
 
 | 文件 | 作用 |
 |---|---|
-| [grafana-values.yaml](../../../../examples/mcp/grafana/k8s-values.yaml) | 开启入口 Bearer 认证（`serverAuth`），只启用只读的 datasource 和 prometheus 工具 |
+| [values.yaml](values.yaml) | 开启入口 Bearer 认证（`serverAuth`），只启用只读的 datasource 和 prometheus 工具 |
 | [networkpolicy.yaml](networkpolicy.yaml) | 只允许 `mcp` Gateway 的代理 Pod 访问 8000 |
 | [httproute.yaml](httproute.yaml) | `/grafana/mcp` → `grafana-mcp:8000/mcp`，请求超时 300 秒 |
 

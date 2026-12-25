@@ -371,6 +371,29 @@ check_airlock() {
   kubectl -n "$AIRLOCK_NAMESPACE" exec "deployment/$AIRLOCK_RELEASE" -- airlock check -c /etc/airlock/airlock.yaml
 }
 
+_k8s_preflight_files() {
+  local -a mcps=("$@")
+  local f m
+  [[ -x "$DEPLOY_ROOT/kubernetes/pki/certs.sh" ]] || die '找不到可执行脚本：deploy/kubernetes/pki/certs.sh'
+  [[ -f "$REPO_ROOT/charts/Chart.yaml" ]] || die '找不到 Helm Chart：charts/Chart.yaml'
+  if [[ ${PROFILE:-} == ha ]]; then
+    for f in "$REPO_ROOT/examples/kubernetes/helm/airlock-values.yaml" "$REPO_ROOT/charts/files/airlock-ha.yaml"; do
+      [[ -f $f ]] || die "缺少 HA 部署所需文件：$f"
+    done
+  fi
+  if [[ ${GATEWAY_ENABLED:-false} == true ]]; then
+    for f in "$DEPLOY_ROOT/kubernetes/gateway/envoy-gateway.yaml" "$DEPLOY_ROOT/kubernetes/gateway/gateway.yaml"; do
+      [[ -f $f ]] || die "缺少 Gateway 部署所需文件：$f"
+    done
+  fi
+  for m in "${mcps[@]}"; do
+    [[ -n $m ]] || continue
+    if mcp_has_hook "$m" preflight; then
+      mcp_call "$m" preflight
+    fi
+  done
+}
+
 driver_install() {
   local chart="$REPO_ROOT/charts"
   local certs="$DEPLOY_ROOT/kubernetes/pki/certs.sh"
@@ -390,6 +413,8 @@ driver_install() {
   else
     GATEWAY_ENABLED=false
   fi
+
+  _k8s_preflight_files "${SELECTED_MCPS[@]}"
 
   local m
   for m in "${SELECTED_MCPS[@]}"; do
@@ -524,6 +549,9 @@ driver_add_mcp() {
     return 0
   fi
 
+  GATEWAY_ENABLED=true
+  _k8s_preflight_files "${added_mcps[@]}"
+
   for m in "${added_mcps[@]}"; do
     mcp_call "$m" prompt
   done
@@ -531,7 +559,6 @@ driver_add_mcp() {
   work_dir=$(mktemp -d)
   trap 'rm -rf "${work_dir:-}"' EXIT
 
-  GATEWAY_ENABLED=true
   if [[ $prev_gateway_enabled != true ]]; then
     install_gateway
   fi
@@ -621,18 +648,19 @@ driver_uninstall() {
   select_context "${EXPECTED_CONTEXT:-}"
 
   local cert_dir=${CERT_DIR:-$DEFAULT_CERT_DIR}
-  if ! confirm_yes "确认删除集群 $EXPECTED_CONTEXT 中 airlock、mcp-system、mcp-gateway、envoy-gateway-system 命名空间及其全部资源（含内置数据库 PVC），并删除 $cert_dir 中的本地证书？"; then
+  local ns=${AIRLOCK_NAMESPACE:-airlock}
+  if ! confirm_yes "确认删除集群 $EXPECTED_CONTEXT 中 $ns、mcp-system、mcp-gateway、envoy-gateway-system 命名空间及其全部资源（含内置数据库 PVC），并删除 $cert_dir 中的本地证书？"; then
     echo '已取消卸载。'
     return 0
   fi
 
-  uninstall_release "${AIRLOCK_RELEASE:-airlock}" "${AIRLOCK_NAMESPACE:-airlock}"
+  uninstall_release "${AIRLOCK_RELEASE:-airlock}" "$ns"
   local m
   for m in "${MCP_REGISTERED[@]}"; do
     mcp_call "$m" k8s_uninstall || true
   done
   uninstall_gateway
-  kubectl delete namespace airlock mcp-system mcp-gateway envoy-gateway-system \
+  kubectl delete namespace "$ns" mcp-system mcp-gateway envoy-gateway-system \
     --ignore-not-found --wait=true --timeout=5m
   _k8s_remove_local_certs "$cert_dir"
   printf '\n'

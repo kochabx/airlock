@@ -19,6 +19,14 @@ mcp_kubernetes_seed_dir() {
   printf '%s\n' "$MCP_ROOT/kubernetes/seed"
 }
 
+mcp_kubernetes_preflight() {
+  local mcp_dir="$DEPLOY_ROOT/mcp/kubernetes/k8s"
+  local f
+  for f in rbac.yaml networkpolicy.yaml kubeconfig.yaml httproute.yaml; do
+    [[ -f "$mcp_dir/$f" ]] || die "缺少 Kubernetes MCP 所需文件：$mcp_dir/$f"
+  done
+}
+
 mcp_kubernetes_k8s_install() {
   local mcp_dir="$DEPLOY_ROOT/mcp/kubernetes/k8s"
   local replicas=2
