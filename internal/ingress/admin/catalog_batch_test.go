@@ -47,6 +47,23 @@ func (s *stubBatchCatalog) ApproveTool(_ context.Context, upstream, downstream, 
 		Version:        2,
 	}, nil
 }
+func (s *stubBatchCatalog) BatchApproveTools(ctx context.Context, items []controlplane.BatchToolItem, actor string) ([]controlplane.ToolRecord, []controlplane.BatchToolFailure, error) {
+	approved := make([]controlplane.ToolRecord, 0, len(items))
+	failed := make([]controlplane.BatchToolFailure, 0)
+	for _, item := range items {
+		rec, err := s.ApproveTool(ctx, item.Upstream, item.Downstream, item.SHA256, nil, actor, item.Version)
+		if err != nil {
+			failed = append(failed, controlplane.BatchToolFailure{
+				Upstream:   item.Upstream,
+				Downstream: item.Downstream,
+				Error:      err.Error(),
+			})
+			continue
+		}
+		approved = append(approved, rec)
+	}
+	return approved, failed, nil
+}
 func (s *stubBatchCatalog) DisableTool(context.Context, string, string, string, int64) (controlplane.ToolRecord, error) {
 	return controlplane.ToolRecord{}, nil
 }
@@ -63,6 +80,23 @@ func (s *stubBatchCatalog) RejectTool(_ context.Context, upstream, downstream, _
 		State:       controlplane.ToolRejected,
 		Version:     2,
 	}, nil
+}
+func (s *stubBatchCatalog) BatchRejectTools(ctx context.Context, items []controlplane.BatchToolItem, actor string) ([]controlplane.ToolRecord, []controlplane.BatchToolFailure, error) {
+	rejected := make([]controlplane.ToolRecord, 0, len(items))
+	failed := make([]controlplane.BatchToolFailure, 0)
+	for _, item := range items {
+		rec, err := s.RejectTool(ctx, item.Upstream, item.Downstream, actor, item.Version)
+		if err != nil {
+			failed = append(failed, controlplane.BatchToolFailure{
+				Upstream:   item.Upstream,
+				Downstream: item.Downstream,
+				Error:      err.Error(),
+			})
+			continue
+		}
+		rejected = append(rejected, rec)
+	}
+	return rejected, failed, nil
 }
 func (s *stubBatchCatalog) PutVariant(context.Context, controlplane.ToolVariant, string, int64) (controlplane.ToolVariant, error) {
 	return controlplane.ToolVariant{}, nil

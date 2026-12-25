@@ -2,12 +2,15 @@ package manage
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/kochabx/airlock/internal/broker"
 	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
-	"github.com/kochabx/airlock/internal/dataplane/binding"
+	"github.com/kochabx/airlock/internal/broker/iam"
 	"github.com/kochabx/airlock/internal/controlplane"
+	"github.com/kochabx/airlock/internal/dataplane/audit"
+	"github.com/kochabx/airlock/internal/dataplane/binding"
 	"github.com/kochabx/airlock/internal/storage/memstore"
 )
 
@@ -64,12 +67,12 @@ func TestCatalogServiceDiscoverApproveCompileAndVariants(t *testing.T) {
 	// Security-sensitive edit on active tool requires signature.
 	nextSpec := rec.Spec
 	nextSpec.Scope = "upstream"
-	if !RequiresSignForSpecUpdate(rec, nextSpec) {
+	if !brokercp.RequiresSignForSpecUpdate(rec, nextSpec) {
 		t.Fatal("expected RequiresSignForSpecUpdate=true when changing scope on active tool")
 	}
 	metaOnly := rec.Spec
 	metaOnly.Aliases = []string{"logs"}
-	if RequiresSignForSpecUpdate(rec, metaOnly) {
+	if brokercp.RequiresSignForSpecUpdate(rec, metaOnly) {
 		t.Fatal("expected RequiresSignForSpecUpdate=false when changing only aliases")
 	}
 
@@ -121,5 +124,96 @@ func TestCatalogServiceDiscoverApproveCompileAndVariants(t *testing.T) {
 	}
 	if _, ok := cat2.Lookup(binding.KindTool, "orders.pods_log"); ok {
 		t.Fatal("variant of drifted tool must not be in compiled catalog")
+	}
+}
+
+func TestCatalogServiceBatchAndToolsForRoles(t *testing.T) {
+	ctx := t.Context()
+	store := memstore.NewCatalogStore()
+	var syncCalls, auditCalls int
+	svc := &CatalogService{
+		Store: store,
+		RequestSync: func(string, ...brokercp.PendingKind) {
+			syncCalls++
+		},
+		WriteAudit: func(context.Context, audit.Event) {
+			auditCalls++
+		},
+	}
+
+	d1 := broker.Descriptor{Name: "list_datasources", Description: "List datasources"}
+	d2 := broker.Descriptor{Name: "query_prometheus", Description: "Query prometheus"}
+	sha1, _ := broker.Fingerprint(d1)
+	sha2, _ := broker.Fingerprint(d2)
+
+	if _, _, _, err := DiscoverUpstream(ctx, store, "grafana", stubDescriptorSource{descs: []broker.Descriptor{d1, d2}}, false, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &controlplane.Config{
+		Upstreams: map[string]controlplane.Upstream{
+			"grafana": {Transport: broker.TransportHTTP, Endpoint: "https://grafana.example/mcp"},
+		},
+		Roles: map[string]controlplane.Role{
+			"observer": {
+				Enabled: true,
+				Permissions: []controlplane.RolePermission{
+					{Kind: broker.KindTool, Upstreams: []string{"grafana"}, Access: []string{"read"}, Match: []string{"*"}},
+				},
+			},
+		},
+	}
+	adminPrincipal := broker.Principal{Subject: "admin", SystemRoles: []string{iam.RoleAdmin}}
+	emptyCat, err := binding.Compile(binding.Spec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Discovered tools should already show matching roles before approval/reconcile.
+	view, err := ToolsFor(ctx, adminPrincipal, cfg, emptyCat, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Tools) != 2 {
+		t.Fatalf("expected 2 tools, got %d", len(view.Tools))
+	}
+	for _, tv := range view.Tools {
+		if !slices.Equal(tv.Roles, []string{"observer"}) {
+			t.Fatalf("expected discovered tool %s roles=[observer], got %v", tv.Name, tv.Roles)
+		}
+	}
+
+	// Batch approve emits 1 audit event and 1 sync request.
+	approved, failed, err := svc.BatchApproveTools(ctx, []brokercp.BatchToolItem{
+		{Upstream: "grafana", Downstream: "list_datasources", SHA256: sha1, Version: 1},
+		{Upstream: "grafana", Downstream: "query_prometheus", SHA256: sha2, Version: 1},
+	}, "admin")
+	if err != nil || len(approved) != 2 || len(failed) != 0 {
+		t.Fatalf("BatchApproveTools = (%d, %d, %v)", len(approved), len(failed), err)
+	}
+	if syncCalls != 1 || auditCalls != 1 {
+		t.Fatalf("expected 1 sync and 1 audit call, got sync=%d audit=%d", syncCalls, auditCalls)
+	}
+
+	// Freshly approved tools before reconciler updates binding.Index should still report roles.
+	viewAfter, err := ToolsFor(ctx, adminPrincipal, cfg, emptyCat, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tv := range viewAfter.Tools {
+		if !slices.Equal(tv.Roles, []string{"observer"}) {
+			t.Fatalf("expected approved tool %s roles=[observer], got %v", tv.Name, tv.Roles)
+		}
+	}
+
+	// Batch reject emits 1 audit event and 1 sync request.
+	rejected, failed, err := svc.BatchRejectTools(ctx, []brokercp.BatchToolItem{
+		{Upstream: "grafana", Downstream: "list_datasources", Version: 2},
+	}, "admin")
+	if err != nil || len(rejected) != 1 || len(failed) != 0 {
+		t.Fatalf("BatchRejectTools = (%d, %d, %v)", len(rejected), len(failed), err)
+	}
+	if syncCalls != 2 || auditCalls != 2 {
+		t.Fatalf("expected 2 sync and 2 audit calls, got sync=%d audit=%d", syncCalls, auditCalls)
 	}
 }

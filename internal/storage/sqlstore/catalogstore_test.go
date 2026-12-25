@@ -157,3 +157,59 @@ func TestCatalogStoreResourcesPromptsAndMeta(t *testing.T) {
 		t.Fatalf("GetMeta = (%q, %v, %v)", val, found, err)
 	}
 }
+
+func TestCatalogStoreBatchApproveAndSetState(t *testing.T) {
+	ctx := t.Context()
+	st := openTestCatalog(t, true)
+	changes := 0
+	st.SetOnChange(func() { changes++ })
+
+	d1 := broker.Descriptor{Name: "t1", Description: "first"}
+	d2 := broker.Descriptor{Name: "t2", Description: "second"}
+	sha1, _ := broker.Fingerprint(d1)
+	sha2, _ := broker.Fingerprint(d2)
+
+	seq, err := st.BeginScan(ctx, "grafana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := st.CommitScan(ctx, "grafana", seq, []broker.Descriptor{d1, d2}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	changes = 0
+
+	approved, failed, err := st.BatchApproveTools(ctx, []controlplane.BatchToolItem{
+		{Upstream: "grafana", Downstream: "t1", SHA256: sha1, Version: 1},
+		{Upstream: "grafana", Downstream: "t2", SHA256: sha2, Version: 1},
+		{Upstream: "grafana", Downstream: "missing", Version: 1},
+	}, "alice", func(spec controlplane.ToolSpec) (controlplane.ToolSpec, error) {
+		if spec.Access == "" {
+			spec.Access = string(broker.AccessRead)
+		}
+		return spec, nil
+	})
+	if err != nil {
+		t.Fatalf("BatchApproveTools: %v", err)
+	}
+	if len(approved) != 2 || len(failed) != 1 || failed[0].Downstream != "missing" {
+		t.Fatalf("unexpected BatchApproveTools result: approved=%d failed=%+v", len(approved), failed)
+	}
+	if changes != 1 {
+		t.Fatalf("expected 1 onChange notification for batch approve, got %d", changes)
+	}
+
+	changes = 0
+	rejected, failed, err := st.BatchSetToolState(ctx, []controlplane.BatchToolItem{
+		{Upstream: "grafana", Downstream: "t1", Version: 2},
+		{Upstream: "grafana", Downstream: "t2", Version: 999}, // version conflict
+	}, controlplane.ToolRejected, "alice")
+	if err != nil {
+		t.Fatalf("BatchSetToolState: %v", err)
+	}
+	if len(rejected) != 1 || rejected[0].State != controlplane.ToolRejected || len(failed) != 1 {
+		t.Fatalf("unexpected BatchSetToolState result: rejected=%+v failed=%+v", rejected, failed)
+	}
+	if changes != 1 {
+		t.Fatalf("expected 1 onChange notification for batch state update, got %d", changes)
+	}
+}

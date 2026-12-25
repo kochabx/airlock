@@ -162,17 +162,19 @@ func (s *CatalogStore) UpsertToolSpec(_ context.Context, upstream, downstream, e
 	return cur, nil
 }
 
-func (s *CatalogStore) ApproveTool(_ context.Context, upstream, downstream, expectedSHA256 string, spec *controlplane.ToolSpec, actor string, expectedVersion int64) (controlplane.ToolRecord, error) {
-	now := time.Now().UTC()
-	s.mu.Lock()
-	k := mToolKey(upstream, downstream)
+func (s *CatalogStore) approveToolLocked(
+	item controlplane.BatchToolItem,
+	spec *controlplane.ToolSpec,
+	prepare func(controlplane.ToolSpec) (controlplane.ToolSpec, error),
+	actor string,
+	now time.Time,
+) (controlplane.ToolRecord, error) {
+	k := mToolKey(item.Upstream, item.Downstream)
 	cur, ok := s.tools[k]
 	if !ok {
-		s.mu.Unlock()
 		return controlplane.ToolRecord{}, controlplane.ErrToolNotFound
 	}
-	if expectedVersion != 0 && cur.Version != expectedVersion {
-		s.mu.Unlock()
+	if item.Version != 0 && cur.Version != item.Version {
 		return controlplane.ToolRecord{}, controlplane.ErrToolConflict
 	}
 	targetSHA := cur.PendingSHA256
@@ -182,27 +184,35 @@ func (s *CatalogStore) ApproveTool(_ context.Context, upstream, downstream, expe
 		targetDesc = cur.ApprovedDescriptor
 	}
 	if targetSHA == "" {
-		s.mu.Unlock()
 		return controlplane.ToolRecord{}, controlplane.ErrToolInvalid
 	}
-	if expectedSHA256 != "" && expectedSHA256 != targetSHA {
-		s.mu.Unlock()
+	if item.SHA256 != "" && item.SHA256 != targetSHA {
 		return controlplane.ToolRecord{}, controlplane.ErrToolConflict
 	}
+	finalSpec := cur.Spec
 	if spec != nil {
-		cur.Spec = *spec
+		finalSpec = *spec
 	}
-	if cur.Spec.ExposedName != "" {
-		cur.ExposedName = cur.Spec.ExposedName
+	if prepare != nil {
+		var err error
+		finalSpec, err = prepare(finalSpec)
+		if err != nil {
+			return controlplane.ToolRecord{}, err
+		}
+	}
+	newExposed := cur.ExposedName
+	if finalSpec.ExposedName != "" {
+		newExposed = finalSpec.ExposedName
 	} else {
-		cur.Spec.ExposedName = cur.ExposedName
+		finalSpec.ExposedName = cur.ExposedName
 	}
 	for otherK, other := range s.tools {
-		if otherK != k && other.ExposedName == cur.ExposedName {
-			s.mu.Unlock()
+		if otherK != k && other.ExposedName == newExposed {
 			return controlplane.ToolRecord{}, controlplane.ErrToolConflict
 		}
 	}
+	cur.Spec = finalSpec
+	cur.ExposedName = newExposed
 	cur.State = controlplane.ToolActive
 	cur.ApprovedSHA256 = targetSHA
 	cur.ApprovedDescriptor = targetDesc
@@ -215,9 +225,83 @@ func (s *CatalogStore) ApproveTool(_ context.Context, upstream, downstream, expe
 	cur.UpdatedBy = actor
 	cur.UpdatedAt = now
 	s.tools[k] = cur
+	return cur, nil
+}
+
+func (s *CatalogStore) ApproveTool(_ context.Context, upstream, downstream, expectedSHA256 string, spec *controlplane.ToolSpec, actor string, expectedVersion int64) (controlplane.ToolRecord, error) {
+	now := time.Now().UTC()
+	s.mu.Lock()
+	cur, err := s.approveToolLocked(controlplane.BatchToolItem{
+		Upstream:   upstream,
+		Downstream: downstream,
+		SHA256:     expectedSHA256,
+		Version:    expectedVersion,
+	}, spec, nil, actor, now)
+	if err != nil {
+		s.mu.Unlock()
+		return controlplane.ToolRecord{}, err
+	}
 	s.rev++
 	s.mu.Unlock()
 	s.notify()
+	return cur, nil
+}
+
+func (s *CatalogStore) BatchApproveTools(
+	_ context.Context,
+	items []controlplane.BatchToolItem,
+	actor string,
+	prepare func(controlplane.ToolSpec) (controlplane.ToolSpec, error),
+) ([]controlplane.ToolRecord, []controlplane.BatchToolFailure, error) {
+	now := time.Now().UTC()
+	approved := make([]controlplane.ToolRecord, 0, len(items))
+	failed := make([]controlplane.BatchToolFailure, 0)
+
+	s.mu.Lock()
+	for _, item := range items {
+		cur, err := s.approveToolLocked(item, nil, prepare, actor, now)
+		if err != nil {
+			failed = append(failed, controlplane.BatchToolFailure{
+				Upstream:   item.Upstream,
+				Downstream: item.Downstream,
+				Error:      err.Error(),
+			})
+			continue
+		}
+		approved = append(approved, cur)
+	}
+	if len(approved) > 0 {
+		s.rev++
+	}
+	s.mu.Unlock()
+	if len(approved) > 0 {
+		s.notify()
+	}
+	return approved, failed, nil
+}
+
+func (s *CatalogStore) setToolStateLocked(
+	item controlplane.BatchToolItem,
+	state controlplane.ToolState,
+	actor string,
+	now time.Time,
+) (controlplane.ToolRecord, error) {
+	k := mToolKey(item.Upstream, item.Downstream)
+	cur, ok := s.tools[k]
+	if !ok {
+		return controlplane.ToolRecord{}, controlplane.ErrToolNotFound
+	}
+	if item.Version != 0 && cur.Version != item.Version {
+		return controlplane.ToolRecord{}, controlplane.ErrToolConflict
+	}
+	if state == controlplane.ToolActive && cur.ApprovedSHA256 == "" {
+		return controlplane.ToolRecord{}, controlplane.ErrToolInvalid
+	}
+	cur.State = state
+	cur.Version++
+	cur.UpdatedBy = actor
+	cur.UpdatedAt = now
+	s.tools[k] = cur
 	return cur, nil
 }
 
@@ -227,29 +311,55 @@ func (s *CatalogStore) SetToolState(_ context.Context, upstream, downstream stri
 	}
 	now := time.Now().UTC()
 	s.mu.Lock()
-	k := mToolKey(upstream, downstream)
-	cur, ok := s.tools[k]
-	if !ok {
+	cur, err := s.setToolStateLocked(controlplane.BatchToolItem{
+		Upstream:   upstream,
+		Downstream: downstream,
+		Version:    expectedVersion,
+	}, state, actor, now)
+	if err != nil {
 		s.mu.Unlock()
-		return controlplane.ToolRecord{}, controlplane.ErrToolNotFound
+		return controlplane.ToolRecord{}, err
 	}
-	if expectedVersion != 0 && cur.Version != expectedVersion {
-		s.mu.Unlock()
-		return controlplane.ToolRecord{}, controlplane.ErrToolConflict
-	}
-	if state == controlplane.ToolActive && cur.ApprovedSHA256 == "" {
-		s.mu.Unlock()
-		return controlplane.ToolRecord{}, controlplane.ErrToolInvalid
-	}
-	cur.State = state
-	cur.Version++
-	cur.UpdatedBy = actor
-	cur.UpdatedAt = now
-	s.tools[k] = cur
 	s.rev++
 	s.mu.Unlock()
 	s.notify()
 	return cur, nil
+}
+
+func (s *CatalogStore) BatchSetToolState(
+	_ context.Context,
+	items []controlplane.BatchToolItem,
+	state controlplane.ToolState,
+	actor string,
+) ([]controlplane.ToolRecord, []controlplane.BatchToolFailure, error) {
+	if !controlplane.ValidToolState(state) {
+		return nil, nil, controlplane.ErrToolInvalid
+	}
+	now := time.Now().UTC()
+	updated := make([]controlplane.ToolRecord, 0, len(items))
+	failed := make([]controlplane.BatchToolFailure, 0)
+
+	s.mu.Lock()
+	for _, item := range items {
+		cur, err := s.setToolStateLocked(item, state, actor, now)
+		if err != nil {
+			failed = append(failed, controlplane.BatchToolFailure{
+				Upstream:   item.Upstream,
+				Downstream: item.Downstream,
+				Error:      err.Error(),
+			})
+			continue
+		}
+		updated = append(updated, cur)
+	}
+	if len(updated) > 0 {
+		s.rev++
+	}
+	s.mu.Unlock()
+	if len(updated) > 0 {
+		s.notify()
+	}
+	return updated, failed, nil
 }
 
 func (s *CatalogStore) DeleteTool(_ context.Context, upstream, downstream string) error {

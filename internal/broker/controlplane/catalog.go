@@ -205,6 +205,21 @@ type ToolView struct {
 	VariantCount       int                   `json:"variantCount,omitempty"`
 }
 
+// BatchToolItem identifies one tool in a batch approve/reject request.
+type BatchToolItem struct {
+	Upstream   string `json:"upstream"`
+	Downstream string `json:"downstream"`
+	SHA256     string `json:"sha256,omitempty"`
+	Version    int64  `json:"version,omitempty"`
+}
+
+// BatchToolFailure records a per-tool error during a batch operation.
+type BatchToolFailure struct {
+	Upstream   string `json:"upstream"`
+	Downstream string `json:"downstream"`
+	Error      string `json:"error"`
+}
+
 // CatalogStore persists unified tools, derived variants, resources, prompts,
 // and discovery scan state.
 type CatalogStore interface {
@@ -214,7 +229,9 @@ type CatalogStore interface {
 	GetTool(ctx context.Context, upstream, downstream string) (ToolRecord, error)
 	UpsertToolSpec(ctx context.Context, upstream, downstream, exposedName string, spec ToolSpec, actor string, expectedVersion int64) (ToolRecord, error)
 	ApproveTool(ctx context.Context, upstream, downstream, expectedSHA256 string, spec *ToolSpec, actor string, expectedVersion int64) (ToolRecord, error)
+	BatchApproveTools(ctx context.Context, items []BatchToolItem, actor string, prepare func(ToolSpec) (ToolSpec, error)) ([]ToolRecord, []BatchToolFailure, error)
 	SetToolState(ctx context.Context, upstream, downstream string, state ToolState, actor string, expectedVersion int64) (ToolRecord, error)
+	BatchSetToolState(ctx context.Context, items []BatchToolItem, state ToolState, actor string) ([]ToolRecord, []BatchToolFailure, error)
 	DeleteTool(ctx context.Context, upstream, downstream string) error
 
 	BeginScan(ctx context.Context, upstream string) (int64, error)

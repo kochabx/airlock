@@ -29,8 +29,10 @@ type CatalogManager interface {
 	ListVariants(ctx context.Context, upstream, downstream string) ([]brokercp.ToolVariant, error)
 	UpsertToolSpec(ctx context.Context, upstream, downstream string, spec brokercp.ToolSpec, actor string, expectedVersion int64) (brokercp.ToolRecord, error)
 	ApproveTool(ctx context.Context, upstream, downstream, expectedSHA256 string, spec *brokercp.ToolSpec, actor string, expectedVersion int64) (brokercp.ToolRecord, error)
+	BatchApproveTools(ctx context.Context, items []brokercp.BatchToolItem, actor string) ([]brokercp.ToolRecord, []brokercp.BatchToolFailure, error)
 	DisableTool(ctx context.Context, upstream, downstream, actor string, expectedVersion int64) (brokercp.ToolRecord, error)
 	RejectTool(ctx context.Context, upstream, downstream, actor string, expectedVersion int64) (brokercp.ToolRecord, error)
+	BatchRejectTools(ctx context.Context, items []brokercp.BatchToolItem, actor string) ([]brokercp.ToolRecord, []brokercp.BatchToolFailure, error)
 	PutVariant(ctx context.Context, v brokercp.ToolVariant, actor string, expectedVersion int64) (brokercp.ToolVariant, error)
 	DeleteVariant(ctx context.Context, name, actor string, expectedVersion int64) error
 	ListResources(ctx context.Context) ([]brokercp.ResourceRecord, error)
@@ -76,21 +78,24 @@ type stateActionRequest struct {
 	Version int64 `json:"version"`
 }
 
-type batchToolItem struct {
-	Upstream   string `json:"upstream"`
-	Downstream string `json:"downstream"`
-	SHA256     string `json:"sha256,omitempty"`
-	Version    int64  `json:"version,omitempty"`
-}
+const (
+	maxBatchToolItems       = 200
+	maxToolBodyBytes        = 256 << 10
+	maxCatalogItemBodyBytes = 128 << 10
+
+	actionToolSpecUpdate   = "tool.spec.update"
+	actionToolApprove      = "tool.approve"
+	actionToolBatchApprove = "tool.batch_approve"
+	actionVariantPut       = "variant.put"
+
+	guardToolDisable     = "catalog.tool.disable"
+	guardToolReject      = "catalog.tool.reject"
+	guardToolBatchReject = "catalog.tool.batch_reject"
+	guardVariantDelete   = "catalog.variant.delete"
+)
 
 type batchToolsRequest struct {
-	Items []batchToolItem `json:"items"`
-}
-
-type batchToolFailure struct {
-	Upstream   string `json:"upstream"`
-	Downstream string `json:"downstream"`
-	Error      string `json:"error"`
+	Items []brokercp.BatchToolItem `json:"items"`
 }
 
 type putVariantRequest struct {
@@ -132,21 +137,21 @@ func (h *Handler) mountRegistryAdmin(observe, adminGroup *gin.RouterGroup) {
 	if h.Catalog != nil {
 		observe.GET("/tools", h.listCatalogTools)
 		observe.GET("/tools/:upstream/:downstream", h.getCatalogTool)
-		adminGroup.PUT("/tools/:upstream/:downstream", httpserver.LimitBody(256<<10), h.putCatalogToolSpec)
-		adminGroup.POST("/tools/approve", httpserver.LimitBody(256<<10), h.batchApproveCatalogTools)
-		adminGroup.POST("/tools/reject", httpserver.LimitBody(256<<10), h.batchRejectCatalogTools)
-		adminGroup.POST("/tools/:upstream/:downstream/approve", httpserver.LimitBody(256<<10), h.approveCatalogTool)
+		adminGroup.PUT("/tools/:upstream/:downstream", httpserver.LimitBody(maxToolBodyBytes), h.putCatalogToolSpec)
+		adminGroup.POST("/tools/approve", httpserver.LimitBody(maxToolBodyBytes), h.batchApproveCatalogTools)
+		adminGroup.POST("/tools/reject", httpserver.LimitBody(maxToolBodyBytes), h.batchRejectCatalogTools)
+		adminGroup.POST("/tools/:upstream/:downstream/approve", httpserver.LimitBody(maxToolBodyBytes), h.approveCatalogTool)
 		adminGroup.POST("/tools/:upstream/:downstream/disable", httpserver.LimitBody(httpserver.MaxSmallJSONBody), h.disableCatalogTool)
 		adminGroup.POST("/tools/:upstream/:downstream/reject", httpserver.LimitBody(httpserver.MaxSmallJSONBody), h.rejectCatalogTool)
-		adminGroup.PUT("/tools/:upstream/:downstream/variants/:name", httpserver.LimitBody(128<<10), h.putCatalogVariant)
+		adminGroup.PUT("/tools/:upstream/:downstream/variants/:name", httpserver.LimitBody(maxCatalogItemBodyBytes), h.putCatalogVariant)
 		adminGroup.DELETE("/tools/:upstream/:downstream/variants/:name", httpserver.LimitBody(httpserver.MaxSmallJSONBody), h.deleteCatalogVariant)
 
 		observe.GET("/resources", h.listCatalogResources)
-		adminGroup.PUT("/resources/:name", httpserver.LimitBody(128<<10), h.putCatalogResource)
+		adminGroup.PUT("/resources/:name", httpserver.LimitBody(maxCatalogItemBodyBytes), h.putCatalogResource)
 		adminGroup.DELETE("/resources/:name", h.deleteCatalogResource)
 
 		observe.GET("/prompts", h.listCatalogPrompts)
-		adminGroup.PUT("/prompts/:name", httpserver.LimitBody(128<<10), h.putCatalogPrompt)
+		adminGroup.PUT("/prompts/:name", httpserver.LimitBody(maxCatalogItemBodyBytes), h.putCatalogPrompt)
 		adminGroup.DELETE("/prompts/:name", h.deleteCatalogPrompt)
 	}
 	if h.CatalogOps != nil {
@@ -207,7 +212,7 @@ func (h *Handler) putCatalogToolSpec(c *gin.Context) {
 	if err == nil && brokercp.RequiresSignForSpecUpdate(cur, req.Spec) {
 		target := uri.Upstream + "/" + uri.Downstream
 		summary := fmt.Sprintf("update active tool spec %s (access=%s, scope=%s)", target, req.Spec.Access, req.Spec.Scope)
-		if !h.requireChangeSign(c, "catalog", "tool.spec.update", target, req, summary) {
+		if !h.requireChangeSign(c, brokercp.DomainCatalog, actionToolSpecUpdate, target, req, summary) {
 			return
 		}
 	}
@@ -232,7 +237,7 @@ func (h *Handler) approveCatalogTool(c *gin.Context) {
 	}
 	target := uri.Upstream + "/" + uri.Downstream
 	summary := fmt.Sprintf("approve and activate tool %s (sha256=%s)", target, req.SHA256)
-	if !h.requireChangeSign(c, "catalog", "tool.approve", target, req, summary) {
+	if !h.requireChangeSign(c, brokercp.DomainCatalog, actionToolApprove, target, req, summary) {
 		return
 	}
 	rec, err := h.Catalog.ApproveTool(c.Request.Context(), uri.Upstream, uri.Downstream, req.SHA256, req.Spec, httpserver.Actor(c).Subject, req.Version)
@@ -249,7 +254,7 @@ func (h *Handler) disableCatalogTool(c *gin.Context) {
 		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid tool identifier")
 		return
 	}
-	if !h.adminGuard(c, "catalog.tool.disable", uri.Upstream+"/"+uri.Downstream) {
+	if !h.adminGuard(c, guardToolDisable, uri.Upstream+"/"+uri.Downstream) {
 		return
 	}
 	var req stateActionRequest
@@ -271,7 +276,7 @@ func (h *Handler) rejectCatalogTool(c *gin.Context) {
 		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid tool identifier")
 		return
 	}
-	if !h.adminGuard(c, "catalog.tool.reject", uri.Upstream+"/"+uri.Downstream) {
+	if !h.adminGuard(c, guardToolReject, uri.Upstream+"/"+uri.Downstream) {
 		return
 	}
 	var req stateActionRequest
@@ -287,12 +292,12 @@ func (h *Handler) rejectCatalogTool(c *gin.Context) {
 	httpserver.WriteJSON(c, http.StatusOK, rec)
 }
 
-func validateBatchToolItems(items []batchToolItem) error {
+func validateBatchToolItems(items []brokercp.BatchToolItem) error {
 	if len(items) == 0 {
 		return errors.New("items must not be empty")
 	}
-	if len(items) > 200 {
-		return errors.New("items must not exceed 200")
+	if len(items) > maxBatchToolItems {
+		return fmt.Errorf("items must not exceed %d", maxBatchToolItems)
 	}
 	for i, item := range items {
 		if item.Upstream == "" || item.Downstream == "" {
@@ -302,34 +307,33 @@ func validateBatchToolItems(items []batchToolItem) error {
 	return nil
 }
 
-func (h *Handler) batchApproveCatalogTools(c *gin.Context) {
+func bindBatchToolsRequest(c *gin.Context) (batchToolsRequest, bool) {
 	var req batchToolsRequest
 	if err := c.ShouldBindWith(&req, httpserver.StrictJSON{}); err != nil {
 		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, err.Error())
-		return
+		return batchToolsRequest{}, false
 	}
 	if err := validateBatchToolItems(req.Items); err != nil {
 		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, err.Error())
+		return batchToolsRequest{}, false
+	}
+	return req, true
+}
+
+func (h *Handler) batchApproveCatalogTools(c *gin.Context) {
+	req, ok := bindBatchToolsRequest(c)
+	if !ok {
 		return
 	}
 	summary := fmt.Sprintf("batch approve and activate %d tool(s)", len(req.Items))
-	if !h.requireChangeSign(c, "catalog", "tool.batch_approve", "catalog", req, summary) {
+	if !h.requireChangeSign(c, brokercp.DomainCatalog, actionToolBatchApprove, brokercp.DomainCatalog, req, summary) {
 		return
 	}
 	actor := httpserver.Actor(c).Subject
-	approved := make([]brokercp.ToolRecord, 0, len(req.Items))
-	failed := make([]batchToolFailure, 0)
-	for _, item := range req.Items {
-		rec, err := h.Catalog.ApproveTool(c.Request.Context(), item.Upstream, item.Downstream, item.SHA256, nil, actor, item.Version)
-		if err != nil {
-			failed = append(failed, batchToolFailure{
-				Upstream:   item.Upstream,
-				Downstream: item.Downstream,
-				Error:      err.Error(),
-			})
-			continue
-		}
-		approved = append(approved, rec)
+	approved, failed, err := h.Catalog.BatchApproveTools(c.Request.Context(), req.Items, actor)
+	if err != nil {
+		h.catalogError(c, err)
+		return
 	}
 	httpserver.WriteJSON(c, http.StatusOK, gin.H{
 		"approved": approved,
@@ -338,32 +342,18 @@ func (h *Handler) batchApproveCatalogTools(c *gin.Context) {
 }
 
 func (h *Handler) batchRejectCatalogTools(c *gin.Context) {
-	var req batchToolsRequest
-	if err := c.ShouldBindWith(&req, httpserver.StrictJSON{}); err != nil {
-		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, err.Error())
+	req, ok := bindBatchToolsRequest(c)
+	if !ok {
 		return
 	}
-	if err := validateBatchToolItems(req.Items); err != nil {
-		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, err.Error())
-		return
-	}
-	if !h.adminGuard(c, "catalog.tool.batch_reject", fmt.Sprintf("%d tools", len(req.Items))) {
+	if !h.adminGuard(c, guardToolBatchReject, fmt.Sprintf("%d tools", len(req.Items))) {
 		return
 	}
 	actor := httpserver.Actor(c).Subject
-	rejected := make([]brokercp.ToolRecord, 0, len(req.Items))
-	failed := make([]batchToolFailure, 0)
-	for _, item := range req.Items {
-		rec, err := h.Catalog.RejectTool(c.Request.Context(), item.Upstream, item.Downstream, actor, item.Version)
-		if err != nil {
-			failed = append(failed, batchToolFailure{
-				Upstream:   item.Upstream,
-				Downstream: item.Downstream,
-				Error:      err.Error(),
-			})
-			continue
-		}
-		rejected = append(rejected, rec)
+	rejected, failed, err := h.Catalog.BatchRejectTools(c.Request.Context(), req.Items, actor)
+	if err != nil {
+		h.catalogError(c, err)
+		return
 	}
 	httpserver.WriteJSON(c, http.StatusOK, gin.H{
 		"rejected": rejected,
@@ -384,7 +374,7 @@ func (h *Handler) putCatalogVariant(c *gin.Context) {
 	}
 	target := uri.Upstream + "/" + uri.Downstream + "/" + uri.Name
 	summary := fmt.Sprintf("upsert tool variant %s", target)
-	if !h.requireChangeSign(c, "catalog", "variant.put", target, req, summary) {
+	if !h.requireChangeSign(c, brokercp.DomainCatalog, actionVariantPut, target, req, summary) {
 		return
 	}
 	enabled := true
@@ -411,7 +401,7 @@ func (h *Handler) deleteCatalogVariant(c *gin.Context) {
 		httpserver.Problem(c, http.StatusBadRequest, httpserver.CodeInvalidRequest, "invalid variant identifier")
 		return
 	}
-	if !h.adminGuard(c, "catalog.variant.delete", uri.Name) {
+	if !h.adminGuard(c, guardVariantDelete, uri.Name) {
 		return
 	}
 	if err := h.Catalog.DeleteVariant(c.Request.Context(), uri.Name, httpserver.Actor(c).Subject, 0); err != nil {

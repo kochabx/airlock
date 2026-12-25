@@ -29,6 +29,30 @@ type CatalogService struct {
 	WriteAudit  func(ctx context.Context, event audit.Event)
 }
 
+const (
+	auditOutcomeToolApproved       = "tool_approved"
+	auditOutcomeToolsBatchApproved = "tools_batch_approved"
+	auditOutcomeToolDisabled       = "tool_disabled"
+	auditOutcomeToolRejected       = "tool_rejected"
+	auditOutcomeToolsBatchRejected = "tools_batch_rejected"
+	auditTargetBatch               = "batch"
+	batchAuditMaxNames             = 10
+)
+
+func defaultExposedName(upstream, downstream string) string {
+	return upstream + "." + downstream
+}
+
+func prepareApproveSpec(spec brokercp.ToolSpec) (brokercp.ToolSpec, error) {
+	if spec.Access == "" {
+		spec.Access = string(broker.AccessRead)
+	}
+	if err := ValidateToolSpec(spec, true); err != nil {
+		return brokercp.ToolSpec{}, err
+	}
+	return spec, nil
+}
+
 func (s *CatalogService) checkStore() error {
 	if s == nil || s.Store == nil {
 		return brokercp.ErrCatalogDisabled
@@ -103,11 +127,6 @@ func ValidateToolSpec(spec brokercp.ToolSpec, requireAccess bool) error {
 	return nil
 }
 
-// RequiresSignForSpecUpdate delegates to brokercp.RequiresSignForSpecUpdate.
-func RequiresSignForSpecUpdate(cur brokercp.ToolRecord, next brokercp.ToolSpec) bool {
-	return brokercp.RequiresSignForSpecUpdate(cur, next)
-}
-
 func (s *CatalogService) UpsertToolSpec(
 	ctx context.Context,
 	upstream, downstream string,
@@ -123,7 +142,7 @@ func (s *CatalogService) UpsertToolSpec(
 	}
 	exposedName := spec.ExposedName
 	if exposedName == "" {
-		exposedName = upstream + "." + downstream
+		exposedName = defaultExposedName(upstream, downstream)
 	}
 	rec, err := s.Store.UpsertToolSpec(ctx, upstream, downstream, exposedName, spec, actor, expectedVersion)
 	if err != nil {
@@ -145,11 +164,11 @@ func (s *CatalogService) ApproveTool(
 	if err := s.checkStore(); err != nil {
 		return brokercp.ToolRecord{}, err
 	}
+	var prepared brokercp.ToolSpec
 	if spec != nil {
-		if spec.Access == "" {
-			spec.Access = string(broker.AccessRead)
-		}
-		if err := ValidateToolSpec(*spec, true); err != nil {
+		var err error
+		prepared, err = prepareApproveSpec(*spec)
+		if err != nil {
 			return brokercp.ToolRecord{}, err
 		}
 	} else {
@@ -157,22 +176,37 @@ func (s *CatalogService) ApproveTool(
 		if err != nil {
 			return brokercp.ToolRecord{}, err
 		}
-		merged := cur.Spec
-		if merged.Access == "" {
-			merged.Access = string(broker.AccessRead)
-		}
-		if err := ValidateToolSpec(merged, true); err != nil {
+		prepared, err = prepareApproveSpec(cur.Spec)
+		if err != nil {
 			return brokercp.ToolRecord{}, err
 		}
-		spec = &merged
 	}
-	rec, err := s.Store.ApproveTool(ctx, upstream, downstream, expectedSHA256, spec, actor, expectedVersion)
+	rec, err := s.Store.ApproveTool(ctx, upstream, downstream, expectedSHA256, &prepared, actor, expectedVersion)
 	if err != nil {
 		return brokercp.ToolRecord{}, err
 	}
-	s.auditEvent(ctx, actor, "tool_approved", upstream+"/"+downstream, "sha256="+rec.ApprovedSHA256)
+	s.auditEvent(ctx, actor, auditOutcomeToolApproved, upstream+"/"+downstream, "sha256="+rec.ApprovedSHA256)
 	s.sync()
 	return rec, nil
+}
+
+func (s *CatalogService) BatchApproveTools(
+	ctx context.Context,
+	items []brokercp.BatchToolItem,
+	actor string,
+) ([]brokercp.ToolRecord, []brokercp.BatchToolFailure, error) {
+	if err := s.checkStore(); err != nil {
+		return nil, nil, err
+	}
+	approved, failed, err := s.Store.BatchApproveTools(ctx, items, actor, prepareApproveSpec)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(approved) > 0 {
+		s.auditEvent(ctx, actor, auditOutcomeToolsBatchApproved, auditTargetBatch, batchAuditDetail(approved))
+		s.sync()
+	}
+	return approved, failed, nil
 }
 
 func (s *CatalogService) DisableTool(ctx context.Context, upstream, downstream, actor string, expectedVersion int64) (brokercp.ToolRecord, error) {
@@ -183,7 +217,7 @@ func (s *CatalogService) DisableTool(ctx context.Context, upstream, downstream, 
 	if err != nil {
 		return brokercp.ToolRecord{}, err
 	}
-	s.auditEvent(ctx, actor, "tool_disabled", upstream+"/"+downstream, "disabled")
+	s.auditEvent(ctx, actor, auditOutcomeToolDisabled, upstream+"/"+downstream, "disabled")
 	s.sync()
 	return rec, nil
 }
@@ -196,9 +230,43 @@ func (s *CatalogService) RejectTool(ctx context.Context, upstream, downstream, a
 	if err != nil {
 		return brokercp.ToolRecord{}, err
 	}
-	s.auditEvent(ctx, actor, "tool_rejected", upstream+"/"+downstream, "rejected")
+	s.auditEvent(ctx, actor, auditOutcomeToolRejected, upstream+"/"+downstream, "rejected")
 	s.sync()
 	return rec, nil
+}
+
+func (s *CatalogService) BatchRejectTools(
+	ctx context.Context,
+	items []brokercp.BatchToolItem,
+	actor string,
+) ([]brokercp.ToolRecord, []brokercp.BatchToolFailure, error) {
+	if err := s.checkStore(); err != nil {
+		return nil, nil, err
+	}
+	rejected, failed, err := s.Store.BatchSetToolState(ctx, items, brokercp.ToolRejected, actor)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(rejected) > 0 {
+		s.auditEvent(ctx, actor, auditOutcomeToolsBatchRejected, auditTargetBatch, batchAuditDetail(rejected))
+		s.sync()
+	}
+	return rejected, failed, nil
+}
+
+func batchAuditDetail(records []brokercp.ToolRecord) string {
+	names := make([]string, 0, min(len(records), batchAuditMaxNames))
+	for i, rec := range records {
+		if i >= batchAuditMaxNames {
+			break
+		}
+		names = append(names, rec.Upstream+"/"+rec.Downstream)
+	}
+	detail := fmt.Sprintf("count=%d tools=%s", len(records), strings.Join(names, ","))
+	if len(records) > batchAuditMaxNames {
+		detail += fmt.Sprintf(" (+%d more)", len(records)-batchAuditMaxNames)
+	}
+	return detail
 }
 
 func (s *CatalogService) PutVariant(ctx context.Context, v brokercp.ToolVariant, actor string, expectedVersion int64) (brokercp.ToolVariant, error) {
@@ -544,9 +612,11 @@ func ToolsFor(
 		if desc.Name == "" {
 			desc = rec.PendingDescriptor
 		}
-		roles := []string{}
+		var roles []string
 		if live && b.Meta.Roles != nil {
 			roles = b.Meta.Roles
+		} else {
+			roles = recordRoles(rec, cfg.Roles)
 		}
 		tool := brokercp.ToolView{
 			Name:             rec.ExposedName,
@@ -646,4 +716,29 @@ func upstreamProtocol(u controlplane.Upstream) string {
 	default:
 		return string(u.Transport)
 	}
+}
+
+func recordRoles(rec brokercp.ToolRecord, roles map[string]controlplane.Role) []string {
+	if len(roles) == 0 {
+		return []string{}
+	}
+	name := rec.ExposedName
+	if name == "" {
+		name = defaultExposedName(rec.Upstream, rec.Downstream)
+	}
+	access := broker.AccessLevel(rec.Spec.Access)
+	if access == "" {
+		access = broker.AccessRead
+	}
+	matched := Target{
+		kind:      broker.KindTool,
+		name:      name,
+		raw:       rec.Downstream,
+		access:    access,
+		upstreams: []string{rec.Upstream},
+	}.Roles(roles)
+	if matched == nil {
+		return []string{}
+	}
+	return matched
 }

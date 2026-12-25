@@ -369,11 +369,17 @@ func (fakeCatalog) UpsertToolSpec(context.Context, string, string, controlplane.
 func (fakeCatalog) ApproveTool(context.Context, string, string, string, *controlplane.ToolSpec, string, int64) (controlplane.ToolRecord, error) {
 	return controlplane.ToolRecord{}, nil
 }
+func (fakeCatalog) BatchApproveTools(context.Context, []controlplane.BatchToolItem, string) ([]controlplane.ToolRecord, []controlplane.BatchToolFailure, error) {
+	return nil, nil, nil
+}
 func (fakeCatalog) DisableTool(context.Context, string, string, string, int64) (controlplane.ToolRecord, error) {
 	return controlplane.ToolRecord{}, nil
 }
 func (fakeCatalog) RejectTool(context.Context, string, string, string, int64) (controlplane.ToolRecord, error) {
 	return controlplane.ToolRecord{}, nil
+}
+func (fakeCatalog) BatchRejectTools(context.Context, []controlplane.BatchToolItem, string) ([]controlplane.ToolRecord, []controlplane.BatchToolFailure, error) {
+	return nil, nil, nil
 }
 func (fakeCatalog) PutVariant(context.Context, controlplane.ToolVariant, string, int64) (controlplane.ToolVariant, error) {
 	return controlplane.ToolVariant{}, nil
