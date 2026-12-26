@@ -94,17 +94,21 @@ func (h *Handler) putRole(c *gin.Context) {
 		result, err = h.Roles.Create(ctx, req, subject)
 		status = http.StatusCreated
 	} else {
-		if !h.roleAdminGuard(c, "role_update", name) {
-			return
-		}
 		count, countErr := h.Roles.BoundCount(ctx, name)
 		if countErr != nil {
 			h.roleError(c, countErr)
 			return
 		}
-		if count > 0 {
+		if count > 0 && h.ChangeGuard != nil {
 			summary := fmt.Sprintf("update role %s (%d bound accounts)", name, count)
 			if !h.requireChangeSign(c, "iam", "role.update", name, req, summary) {
+				return
+			}
+			if _, ok := h.adminAudit(c, "role_update", name); !ok {
+				return
+			}
+		} else {
+			if !h.roleAdminGuard(c, "role_update", name) {
 				return
 			}
 		}

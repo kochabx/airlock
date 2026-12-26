@@ -131,20 +131,36 @@ export function RoleEditor({
 			permissions,
 			version: role?.version,
 		};
-		const result = await askTOTP(
-			role ? "更新角色" : "新建角色",
-			`输入验证码以保存「${name}」。`,
-			(totp) =>
-				withSign((signature) =>
+		const result = await (role && role.boundAccounts > 0
+			? withSign((signature) =>
 					saveMutation.mutateAsync({
-						isUpdate: Boolean(role),
+						isUpdate: true,
 						name,
 						body,
-						totp,
 						signature,
 					}),
-				),
-			"保存",
+				)
+			: withSign((signature) =>
+					signature
+						? saveMutation.mutateAsync({
+								isUpdate: Boolean(role),
+								name,
+								body,
+								signature,
+							})
+						: askTOTP(
+								role ? "更新角色" : "新建角色",
+								`输入验证码以保存「${name}」。`,
+								(totp) =>
+									saveMutation.mutateAsync({
+										isUpdate: Boolean(role),
+										name,
+										body,
+										totp,
+									}),
+								"保存",
+							),
+				)
 		).catch((err) => {
 			fail(err);
 			return null;

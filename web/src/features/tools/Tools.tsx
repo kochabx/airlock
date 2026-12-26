@@ -601,14 +601,18 @@ export function Tools({
 										<tr key={key}>
 											{canManage && (
 												<td>
-													{reviewable && (
-														<input
-															type="checkbox"
-															aria-label={`选择 ${t.name}`}
-															checked={checkedKeys.has(key)}
-															onChange={() => toggleRow(key)}
-														/>
-													)}
+													<input
+														type="checkbox"
+														aria-label={`选择 ${t.name}`}
+														disabled={!reviewable}
+														title={
+															!reviewable
+																? "已启用工具请通过右侧「管理」操作"
+																: undefined
+														}
+														checked={reviewable && checkedKeys.has(key)}
+														onChange={() => reviewable && toggleRow(key)}
+													/>
 												</td>
 											)}
 											<td>

@@ -33,6 +33,12 @@ import (
 // runtime is one immutable generation of the data plane: the catalog plus
 // the connectors and execution controls that serve it. Reloads build a new
 // runtime and swap it atomically; the hot path only reads maps.
+type driftedPin struct {
+	tool     string
+	expected string
+	actual   string
+}
+
 type runtime struct {
 	index       *binding.Index
 	readCache   connector.ReadCache
@@ -41,6 +47,7 @@ type runtime struct {
 	controls    map[string]*control              // by binding name
 	prompts     map[string]*mcp.Prompt
 	pins        map[string]map[string]string // MCP backend -> tool -> fingerprint
+	drifted     map[string][]driftedPin      // MCP backend -> pins that drifted during reuse
 	// calls are the reloadable call controls (inventory, egress, limits).
 	calls *callControls
 	// effectiveCfg is the configuration used to construct this serving generation.
@@ -160,7 +167,7 @@ func (gw *Gateway) build(
 		downstreams:  map[string]*connector.MCP{},
 		controls:     map[string]*control{},
 		prompts:      map[string]*mcp.Prompt{},
-		pins:         map[string]map[string]string{}, previous: prev,
+		pins:         map[string]map[string]string{}, drifted: map[string][]driftedPin{}, previous: prev,
 	}
 	rt.readCache.Observe = observeResponses(cfg)
 	rt.readCache.TTL = func(name string) int {
@@ -362,16 +369,31 @@ func (gw *Gateway) reuse(ctx context.Context, rt, prev *runtime, name string, bi
 	if want := rt.pins[name]; !maps.Equal(want, source.Pins()) {
 		check, cancel := context.WithTimeout(ctx, startupTimeout)
 		defer cancel()
-		current, err := source.Fingerprints(check)
+		descriptors, err := source.Descriptors(check)
 		if err != nil {
 			return fmt.Errorf("verify new pins: %w", err)
 		}
+		current := make(map[string]string, len(descriptors))
+		for _, d := range descriptors {
+			sum, err := broker.Fingerprint(d)
+			if err != nil {
+				return fmt.Errorf("verify new pins: %w", err)
+			}
+			current[d.Name] = sum
+		}
+		var mismatched []driftedPin
 		for tool, pin := range want {
 			if current[tool] != pin {
-				return fmt.Errorf(
-					"pin for %s does not match the live downstream descriptor; run `airlock exports sync` and review the change",
-					tool,
-				)
+				mismatched = append(mismatched, driftedPin{tool: tool, expected: pin, actual: current[tool]})
+			}
+		}
+		if len(mismatched) > 0 {
+			rt.buildMu.Lock()
+			rt.drifted[name] = mismatched
+			rt.buildMu.Unlock()
+			gw.logger.Warn("downstream descriptor drifted during sync; recorded for catalog review", "upstream", name, "count", len(mismatched))
+			if _, _, err := gw.commitDescriptors(check, name, descriptors); err != nil {
+				gw.logger.Warn("record drifted descriptors in catalog failed", "upstream", name, "error", err)
 			}
 		}
 	}
@@ -569,9 +591,15 @@ func (gw *Gateway) activate(rt *runtime) {
 				source.PauseUpstream()
 				gw.logger.Warn("drift marks unavailable; upstream paused", "upstream", name, "error", err)
 			}
+			for _, d := range rt.drifted[name] {
+				_ = source.MarkDrifted(ctx, d.tool, d.expected, d.actual)
+			}
 			cancel()
 			gw.logger.Info("downstream pins updated", "upstream", name)
 		}
+	}
+	if len(rt.drifted) > 0 && gw.Catalog != nil {
+		gw.requestSync("catalog_drift", brokercp.PendingSync)
 	}
 	prev := rt.previous
 	rt.previous = nil

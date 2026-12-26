@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/kochabx/airlock/internal/broker"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/dataplane/connector"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane/manage"
@@ -72,15 +73,38 @@ func (gw *Gateway) scanTools(
 		if gw.caps.live.Load() != rt {
 			return nil
 		}
-		_, drifted, _, err := gw.Catalog.CommitScan(ctx, name, seq, tools, manage.DescriptorSignals, gw.caps.autoApprove)
+		_, drifted, approved, err := gw.Catalog.CommitScan(ctx, name, seq, tools, manage.DescriptorSignals, gw.caps.autoApprove)
 		if err != nil {
 			return err
 		}
 		if drifted > 0 {
 			gw.recordDrift(ctx, name, "downstream tool descriptor changed")
 		}
+		if drifted > 0 || approved > 0 {
+			gw.requestSync("catalog_scan", brokercp.PendingSync)
+		}
 		return nil
 	}
+}
+
+func (gw *Gateway) commitDescriptors(ctx context.Context, name string, tools []broker.Descriptor) (drifted, approved int, err error) {
+	if gw.Catalog == nil {
+		return 0, 0, nil
+	}
+	seq, err := gw.Catalog.BeginScan(ctx, name)
+	if err != nil {
+		return 0, 0, err
+	}
+	gw.caps.discovering.Lock()
+	defer gw.caps.discovering.Unlock()
+	_, drifted, approved, err = gw.Catalog.CommitScan(ctx, name, seq, tools, manage.DescriptorSignals, gw.caps.autoApprove)
+	if err != nil {
+		return 0, 0, err
+	}
+	if drifted > 0 {
+		gw.recordDrift(ctx, name, "downstream tool descriptor changed")
+	}
+	return drifted, approved, nil
 }
 
 func (gw *Gateway) published(rt *runtime) {

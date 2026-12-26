@@ -325,9 +325,8 @@ func markSyncPending(c *gin.Context) {
 	c.Header("X-Airlock-Sync", string(controlplane.SyncPending))
 }
 
-func (h *Handler) adminGuard(c *gin.Context, action, target string) bool {
+func (h *Handler) adminAudit(c *gin.Context, action, target string) (broker.AuditEvent, bool) {
 	p := httpserver.Actor(c)
-	ctx := c.Request.Context()
 	event := broker.AuditEvent{
 		Time:      time.Now().UTC(),
 		TraceID:   uuid.NewV7().String(),
@@ -338,11 +337,21 @@ func (h *Handler) adminGuard(c *gin.Context, action, target string) bool {
 		Reason:    target,
 		Result:    "admin_intent",
 	}
-	if err := h.writeAudit(ctx, event); err != nil {
+	if err := h.writeAudit(c.Request.Context(), event); err != nil {
 		httpserver.ProblemAuditUnavailable(c)
+		return broker.AuditEvent{}, false
+	}
+	return event, true
+}
+
+func (h *Handler) adminGuard(c *gin.Context, action, target string) bool {
+	event, ok := h.adminAudit(c, action, target)
+	if !ok {
 		return false
 	}
 	if h.TOTP != nil {
+		p := httpserver.Actor(c)
+		ctx := c.Request.Context()
 		code := strings.TrimSpace(c.GetHeader("X-Airlock-TOTP"))
 		if err := h.TOTP.Verify(ctx, p.Subject, code); err != nil {
 			event.Decision, event.Result = broker.DecisionDeny, httpserver.AuditTOTPRejected

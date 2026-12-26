@@ -22,7 +22,7 @@ export function useSaveRoleMutation() {
 			isUpdate: boolean;
 			name: string;
 			body: ApiSchemas["RoleWrite"];
-			totp: string;
+			totp?: string;
 			signature?: string;
 		}) =>
 			api<Role>(

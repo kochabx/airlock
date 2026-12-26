@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	brokercp "github.com/kochabx/airlock/internal/broker/controlplane"
 	"github.com/kochabx/airlock/internal/controlplane"
 	"github.com/kochabx/airlock/internal/storage/sqldb"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -152,4 +153,54 @@ func sharedStorage(t *testing.T, r *controlplane.Redis) {
 		return prev(ctx, st, opts)
 	}
 	t.Cleanup(func() { openBackend = prev })
+}
+
+// TestDriftDuringSyncRecordsCatalogDrifted verifies that when a pinned tool's
+// downstream descriptor changes before a config sync (Gateway.reuse), sync
+// succeeds instead of failing, marks the drifted tool as `drifted` in the
+// catalog for UI review, and prevents calls to the drifted tool.
+func TestDriftDuringSyncRecordsCatalogDrifted(t *testing.T) {
+	_, path := writeConfig(t, "")
+	gw, session, _ := start(t, path)
+	if _, _, _, err := gw.SyncCatalog(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, dn := range []string{"pods_get", "mutate"} {
+		if _, err := gw.Catalog.ApproveTool(t.Context(), "ops", dn, "", &brokercp.ToolSpec{Access: "read", Scope: "upstream"}, "alice", 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := gw.Plane.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mutate the downstream descriptor for pods_get before the next sync.
+	if r, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ops.mutate", Arguments: map[string]any{}}); err != nil || r.IsError {
+		t.Fatalf("mutate failed: err=%v res=%+v", err, r)
+	}
+
+	// Approve another tool so rt.pins changes and Gateway.reuse checks pins.
+	if _, err := gw.Catalog.ApproveTool(t.Context(), "ops", "events_list", "", &brokercp.ToolSpec{Access: "read", Scope: "upstream"}, "alice", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gw.Plane.Sync(t.Context()); err != nil {
+		t.Fatalf("Plane.Sync failed on drift: %v", err)
+	}
+
+	rec, err := gw.Catalog.GetTool(t.Context(), "ops", "pods_get")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.State != brokercp.ToolDrifted {
+		t.Fatalf("pods_get state = %q, want %q", rec.State, brokercp.ToolDrifted)
+	}
+	if rec.PendingSHA256 == "" || rec.PendingSHA256 == rec.ApprovedSHA256 {
+		t.Fatalf("pods_get pendingSha256 = %q, approved = %q", rec.PendingSHA256, rec.ApprovedSHA256)
+	}
+
+	// Drifted tool must not be callable (paused or removed from active bindings).
+	r, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ops.pods_get", Arguments: map[string]any{}})
+	if err == nil && (r == nil || !r.IsError) {
+		t.Fatalf("drifted tool pods_get unexpectedly succeeded: %+v", r)
+	}
 }

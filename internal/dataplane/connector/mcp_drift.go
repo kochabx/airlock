@@ -195,21 +195,35 @@ func (s *MCP) readTools(ctx context.Context, session *mcp.ClientSession, collect
 		if hashes[tool] == expected {
 			continue
 		}
-		s.PauseUpstream()
-		if _, already := s.paused.LoadOrStore(tool, true); !already && s.OnDrift != nil {
-			s.OnDrift(tool, expected, hashes[tool])
-		}
-		if s.Drift != nil {
-			mark := broker.DriftMark{Upstream: s.Name, Tool: tool, Expected: expected, Actual: hashes[tool]}
-			if err := s.Drift.Report(ctx, mark); err != nil {
-				reportErrs = append(reportErrs, fmt.Errorf("%w for %s: %w", errDriftReport, tool, err))
-			}
+		if err := s.MarkDrifted(ctx, tool, expected, hashes[tool]); err != nil {
+			reportErrs = append(reportErrs, err)
 		}
 	}
 	if err := errors.Join(reportErrs...); err != nil {
 		return nil, nil, err
 	}
 	return hashes, all, nil
+}
+
+// MarkDrifted pauses the upstream for a drifted tool, fires OnDrift once
+// (and triggers a catalog rescan when configured), and reports the drift mark.
+func (s *MCP) MarkDrifted(ctx context.Context, tool, expected, actual string) error {
+	s.PauseUpstream()
+	if _, already := s.paused.LoadOrStore(tool, true); !already {
+		if s.OnDrift != nil {
+			s.OnDrift(tool, expected, actual)
+		}
+		if s.Discover != nil && s.scanCtx != nil {
+			s.Rescan()
+		}
+	}
+	if s.Drift != nil {
+		mark := broker.DriftMark{Upstream: s.Name, Tool: tool, Expected: expected, Actual: actual}
+		if err := s.Drift.Report(ctx, mark); err != nil {
+			return fmt.Errorf("%w for %s: %w", errDriftReport, tool, err)
+		}
+	}
+	return nil
 }
 
 // Describe converts a downstream MCP tool into a capability descriptor.

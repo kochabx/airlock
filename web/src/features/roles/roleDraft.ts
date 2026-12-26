@@ -77,6 +77,13 @@ export function permissionsFromDrafts(
 	}));
 }
 
+function isExposedTool(
+	t: ToolView,
+): t is ToolView & { access: "read" | "write" | "destructive" } {
+	const active = t.state ? t.state === "active" : Boolean(t.available);
+	return active && t.access !== "" && t.access !== "deny";
+}
+
 export function computeToolCandidatesByRow(
 	rows: PermissionDraft[],
 	tools: ToolView[],
@@ -94,13 +101,10 @@ export function computeToolCandidatesByRow(
 		);
 		const candidates = inScope
 			.filter(
-				(t) =>
-					Boolean(t.access) &&
-					(!acc.length ||
-						(t.access !== "" && t.access !== "deny" && acc.includes(t.access))),
+				(t) => isExposedTool(t) && (!acc.length || acc.includes(t.access)),
 			)
 			.map((t) => t.name);
-		const unexposedCount = inScope.filter((t) => !t.access).length;
+		const unexposedCount = inScope.filter((t) => !isExposedTool(t)).length;
 		map.set(row.id, { candidates, unexposedCount });
 	}
 	return map;

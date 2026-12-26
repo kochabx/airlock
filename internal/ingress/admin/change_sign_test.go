@@ -243,9 +243,9 @@ func TestAdminChangeSignFlow(t *testing.T) {
 		t.Fatalf("unbound role PUT = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
 
-	// 6. Bound role PUT requires signature (428 -> sign -> 200).
+	// 6. Bound role PUT requires signature only (428 -> sign -> 200), without TOTP.
 	roleBody := `{"enabled":true,"permissions":[]}`
-	rec = doAdminReq(t, h, http.MethodPut, "/admin/roles/bound-role", roleBody, totp, "")
+	rec = doAdminReq(t, h, http.MethodPut, "/admin/roles/bound-role", roleBody, "", "")
 	if rec.Code != http.StatusPreconditionRequired {
 		t.Fatalf("bound role PUT without sig = %d, want 428: %s", rec.Code, rec.Body.String())
 	}
@@ -256,7 +256,7 @@ func TestAdminChangeSignFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec = doAdminReq(t, h, http.MethodPut, "/admin/roles/bound-role", roleBody, totp, intent.ID+"."+controlplane.SignHMAC(hmacKey, intent))
+	rec = doAdminReq(t, h, http.MethodPut, "/admin/roles/bound-role", roleBody, "", intent.ID+"."+controlplane.SignHMAC(hmacKey, intent))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("bound role PUT with sig = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
@@ -270,5 +270,69 @@ func TestAdminChangeSignUnavailableFailsClosed(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "signature_unavailable") {
 		t.Fatalf("expected signature_unavailable, got %s", rec.Body.String())
+	}
+}
+
+func TestAdminBoundRoleUpdateUsesSignatureOnly(t *testing.T) {
+	hmacKey := []byte("test-hmac-key-for-admin-change-sign")
+	accStore := newAccounts(t)
+	chgStore := &memAdminChangeStore{}
+	key := make([]byte, 20)
+	now := time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC)
+	code := approval.TOTPCode(key, now.Unix()/30)
+	guard := &testChangeGuard{store: chgStore, hmacKey: hmacKey}
+	roles := &stubRoleManager{bound: map[string]int{"bound-role": 2, "free-role": 0}}
+	h := httpserver.Server{
+		Admin: httpserver.AdminPlaneConfig{Mount: func(e *gin.Engine, rt *httpserver.Runtime) {
+			admin.Mount(e, rt, admin.Config{
+				AdminAuth:   httpserver.Tokens{"admin": {Subject: "root", SystemRoles: []string{iam.RoleAdmin}}},
+				Admin:       stubAdminAPI{},
+				Directory:   accStore,
+				APITokens:   accStore,
+				Security:    accStore,
+				Roles:       roles,
+				ChangeGuard: guard,
+				TOTP: &approval.TOTP{
+					Lookup: func(context.Context, string) ([]byte, error) { return key, nil },
+					Replay: &approval.MemoryReplay{},
+					Now:    func() time.Time { return now },
+				},
+			})
+		}},
+	}.Handler()
+
+	roleBody := `{"enabled":true,"permissions":[]}`
+
+	// 1. Bound role PUT without signature and without TOTP returns 428.
+	rec := doAdminReq(t, h, http.MethodPut, "/admin/roles/bound-role", roleBody, "", "")
+	if rec.Code != http.StatusPreconditionRequired {
+		t.Fatalf("bound role PUT without sig = %d, want 428: %s", rec.Code, rec.Body.String())
+	}
+	var chal struct {
+		ChangeID string `json:"changeId"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &chal); err != nil {
+		t.Fatal(err)
+	}
+	intent, err := chgStore.GetChange(t.Context(), chal.ChangeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := intent.ID + "." + controlplane.SignHMAC(hmacKey, intent)
+
+	// 2. Bound role PUT with valid signature and NO TOTP succeeds with 200 OK.
+	rec = doAdminReq(t, h, http.MethodPut, "/admin/roles/bound-role", roleBody, "", sig)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bound role PUT with sig only = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Unbound role PUT still requires TOTP (403 without TOTP, 200 with TOTP and no sig).
+	rec = doAdminReq(t, h, http.MethodPut, "/admin/roles/free-role", roleBody, "", "")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("unbound role PUT without TOTP = %d, want 403: %s", rec.Code, rec.Body.String())
+	}
+	rec = doAdminReq(t, h, http.MethodPut, "/admin/roles/free-role", roleBody, code, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unbound role PUT with TOTP = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
 }

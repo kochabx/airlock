@@ -133,7 +133,7 @@ func (d *checker) servers(ctx context.Context) {
 				"upstream "+name,
 				checkFail,
 				"descriptor changed: "+strings.Join(changed, ", "),
-				"Review the change with `airlock exports pin` and update schemaSha256, or `airlock exports sync` and review it (console or `airlock exports review`).",
+				"Review and approve the changed descriptor in the console Tool Catalog (or with `airlock tools`).",
 			)
 		case len(unpinned) > 0:
 			d.add(

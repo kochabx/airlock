@@ -114,8 +114,10 @@ export function Stats({ plans }: { plans: Plan[] }) {
 		decidedAt,
 		(p) => decidedAt(p) - Date.parse(p.created),
 	);
-	const all = latency.flat().filter((v) => v >= 0);
-	const avg = all.length ? sum(all) / all.length : 0;
+	const todayLatency = latency[6].filter((v) => v >= 0);
+	const todayAvg = todayLatency.length
+		? sum(todayLatency) / todayLatency.length
+		: 0;
 	const closed = plans.filter(filters.closed);
 	const closedDays = series(closed, (p) => Date.parse(p.created));
 	const todayClosed = closedDays[6].length;
@@ -153,11 +155,13 @@ export function Stats({ plans }: { plans: Plan[] }) {
 			/>
 			<Stat
 				kind="info"
-				title="平均审批耗时（7 天）"
+				title="今日审批耗时"
 				icon="M3 12h4l3-8 4 16 3-8h4"
-				value={avg > 0 ? fmtDuration(avg) : "0"}
+				value={todayAvg > 0 ? fmtDuration(todayAvg) : "0"}
 				hint={
-					all.length ? "近 7 天 " + all.length + " 个计划" : "近 7 天没有审批"
+					todayLatency.length
+						? "今日 " + todayLatency.length + " 个计划"
+						: "今日没有审批"
 				}
 				spark={latency.map((d) => (d.length ? sum(d) / d.length : 0))}
 			/>
