@@ -23,6 +23,11 @@ const (
 	readTimeout       = 15 * time.Second
 	idleTimeout       = 60 * time.Second
 	writeTimeout      = 5 * time.Minute
+	mcpSSEKeepalive   = 25 * time.Second
 
 	maxIdPResponseBytes = MaxIdPResponseBytes
 )
+
+// mcpSSEKeepaliveInterval is the interval for SSE keepalive comments on /mcp;
+// mutable in tests.
+var mcpSSEKeepaliveInterval = mcpSSEKeepalive

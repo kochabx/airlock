@@ -222,7 +222,10 @@ func (s *Server) mountData(engine *gin.Engine) {
 	}
 	stream := mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return s.Data.Server },
-		&mcp.StreamableHTTPOptions{Stateless: true},
+		&mcp.StreamableHTTPOptions{
+			Stateless:                    true,
+			PropagateRequestCancellation: true,
+		},
 	)
 	verified := auth.RequireBearerToken(func(ctx context.Context, _ string, r *http.Request) (*auth.TokenInfo, error) {
 		p, ok := r.Context().Value(principalCtxKey{}).(broker.Principal)
@@ -251,7 +254,14 @@ func (s *Server) mountData(engine *gin.Engine) {
 		if s.Data.MCPSessions != nil {
 			r = r.WithContext(context.WithValue(r.Context(), mcpSessionHeaderKey{}, c.Writer.Header()))
 		}
-		verified.ServeHTTP(c.Writer, r)
+		var w http.ResponseWriter = c.Writer
+		if strings.Contains(c.Request.Header.Get(protocol.HeaderAccept), protocol.MediaTypeEventStream) {
+			_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Time{})
+			kw := newSSEKeepaliveWriter(c.Writer, mcpSSEKeepaliveInterval)
+			defer kw.Close()
+			w = kw
+		}
+		verified.ServeHTTP(w, r)
 		if size := c.Writer.Size(); size >= 0 {
 			mcpHTTPResponseBytes.Record(r.Context(), int64(size))
 		}

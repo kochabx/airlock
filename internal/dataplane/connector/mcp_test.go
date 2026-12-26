@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
+	"github.com/kochabx/airlock/internal/broker/protocol"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -458,4 +460,160 @@ func TestHTTPClientStandaloneSSEIgnoresRequestTimeout(t *testing.T) {
 	if err != nil || !strings.Contains(string(buf[:n]), "event: message") {
 		t.Fatalf("SSE read after request timeout: n=%d err=%v body=%q", n, err, string(buf[:n]))
 	}
+}
+
+func TestHTTPClientPOSTSSEIdleTimeoutAndEventLimit(t *testing.T) {
+	t.Run("active-stream-outlives-request-timeout", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			flusher := w.(http.Flusher)
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			flusher.Flush()
+			for range 4 {
+				select {
+				case <-time.After(400 * time.Millisecond):
+					_, _ = w.Write([]byte("event: message\ndata: {}\n\n"))
+					flusher.Flush()
+				case <-r.Context().Done():
+					return
+				}
+			}
+		}))
+		defer srv.Close()
+
+		client, err := HTTPClient(t.Context(), Upstream{Timeout: 1}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL, nil)
+		req.Header.Set("Accept", "text/event-stream")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("POST SSE failed: %v", err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("active POST SSE failed: %v", err)
+		}
+		if strings.Count(string(body), "event: message") != 4 {
+			t.Fatalf("got %d events, want 4: %q", strings.Count(string(body), "event: message"), string(body))
+		}
+	})
+
+	t.Run("idle-stream-times-out", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			flusher := w.(http.Flusher)
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("event: message\ndata: {}\n\n"))
+			flusher.Flush()
+			<-r.Context().Done()
+		}))
+		defer srv.Close()
+
+		client, err := HTTPClient(t.Context(), Upstream{Timeout: 1}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL, nil)
+		req.Header.Set("Accept", "text/event-stream")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("POST SSE failed: %v", err)
+		}
+		defer resp.Body.Close()
+		_, err = io.ReadAll(resp.Body)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("idle POST SSE err = %v, want context.DeadlineExceeded", err)
+		}
+	})
+
+	t.Run("per-event-size-limit", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if r.URL.Query().Get("oversize") == "1" {
+				_, _ = w.Write([]byte("data: " + strings.Repeat("x", 80) + "\n\n"))
+				return
+			}
+			for range 5 {
+				_, _ = w.Write([]byte("data: " + strings.Repeat("a", 20) + "\n\n"))
+			}
+		}))
+		defer srv.Close()
+
+		client, err := HTTPClient(t.Context(), Upstream{MaxDownstreamBytes: 64}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		okReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL, nil)
+		resp, err := client.Do(okReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || len(body) <= 64 {
+			t.Fatalf("expected >64 total bytes across small events, got len=%d err=%v", len(body), err)
+		}
+
+		badReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"?oversize=1", nil)
+		resp2, err := client.Do(badReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.ReadAll(resp2.Body)
+		resp2.Body.Close()
+		if !errors.Is(err, ErrResponseTooLarge) {
+			t.Fatalf("oversized single SSE event err = %v, want ErrResponseTooLarge", err)
+		}
+	})
+}
+
+func TestProgressRelayDropsOldestWhenFull(t *testing.T) {
+	unblock := make(chan struct{})
+	firstEntered := make(chan struct{})
+	var once sync.Once
+	var mu sync.Mutex
+	var seen []float64
+
+	relay := newProgressRelay(func(p protocol.Progress) {
+		once.Do(func() {
+			close(firstEntered)
+			<-unblock
+		})
+		mu.Lock()
+		seen = append(seen, p.Progress)
+		mu.Unlock()
+	})
+	defer relay.close()
+
+	// Send first item and wait until consumer goroutine is blocked on it.
+	relay.send(protocol.Progress{Progress: 1})
+	<-firstEntered
+
+	const total = progressQueue + 10
+	for i := 2; i <= total; i++ {
+		relay.send(protocol.Progress{Progress: float64(i)})
+	}
+	close(unblock)
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		last := float64(0)
+		if len(seen) > 0 {
+			last = seen[len(seen)-1]
+		}
+		mu.Unlock()
+		if last == float64(total) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	t.Fatalf("expected latest progress %d to be delivered, got %v", total, seen)
 }

@@ -3,9 +3,12 @@ package connector
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/kochabx/airlock/internal/broker"
@@ -113,14 +116,39 @@ func isSubscriptionStream(r *http.Request) bool {
 		(r.Method == http.MethodPost && r.Header.Get(protocol.HeaderMCPMethod) == "subscriptions/listen")
 }
 
+func isEventStreamResponse(resp *http.Response) bool {
+	if resp == nil {
+		return false
+	}
+	ct := resp.Header.Get(protocol.HeaderContentType)
+	if ct == "" {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(ct)), protocol.MediaTypeEventStream)
+	}
+	return mediaType == protocol.MediaTypeEventStream
+}
+
 func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	ctx := r.Context()
-	var cancel context.CancelFunc
+	reqCtx := ctx
+	var (
+		cancel   context.CancelFunc
+		timer    *time.Timer
+		timedOut *atomic.Bool
+	)
 	subscription := isSubscriptionStream(r)
 	if !subscription && h.timeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, h.timeout)
+		reqCtx, cancel = context.WithCancel(ctx)
+		timedOut = new(atomic.Bool)
+		timer = time.AfterFunc(h.timeout, func() {
+			timedOut.Store(true)
+			cancel()
+		})
 	}
-	req := r.Clone(ctx)
+	req := r.Clone(reqCtx)
 	if c, ok := ctx.Value(credentialKey{}).(credential); ok {
 		req.Header.Set(c.header, c.value)
 	} else if h.header != "" {
@@ -128,29 +156,99 @@ func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	resp, err := h.next.RoundTrip(req)
 	if err != nil {
+		if timer != nil {
+			timer.Stop()
+		}
 		if cancel != nil {
 			cancel()
 		}
+		if timedOut != nil && timedOut.Load() && ctx.Err() == nil {
+			return nil, fmt.Errorf("%w: %w", context.DeadlineExceeded, err)
+		}
 		return nil, err
 	}
+	sse := isEventStreamResponse(resp)
 	if !subscription && h.limit > 0 {
-		resp.Body = &limitedBody{ReadCloser: resp.Body, remaining: h.limit}
+		if sse {
+			resp.Body = &limitedSSEBody{ReadCloser: resp.Body, limit: h.limit}
+		} else {
+			resp.Body = &limitedBody{ReadCloser: resp.Body, remaining: h.limit}
+		}
 	}
 	if cancel != nil {
-		resp.Body = &cancelOnCloseBody{ReadCloser: resp.Body, cancel: cancel}
+		resp.Body = &timeoutBody{
+			ReadCloser:  resp.Body,
+			cancel:      cancel,
+			timer:       timer,
+			timeout:     h.timeout,
+			resetOnRead: sse,
+			timedOut:    timedOut,
+			parentCtx:   ctx,
+		}
 	}
 	return resp, nil
 }
 
-type cancelOnCloseBody struct {
+type timeoutBody struct {
 	io.ReadCloser
-	cancel context.CancelFunc
+	cancel      context.CancelFunc
+	timer       *time.Timer
+	timeout     time.Duration
+	resetOnRead bool
+	timedOut    *atomic.Bool
+	parentCtx   context.Context
 }
 
-func (b *cancelOnCloseBody) Close() error {
+func (b *timeoutBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if b.resetOnRead && n > 0 && err == nil {
+		b.timer.Reset(b.timeout)
+	}
+	if err != nil && b.timedOut.Load() && b.parentCtx.Err() == nil {
+		return n, fmt.Errorf("%w: %w", context.DeadlineExceeded, err)
+	}
+	return n, err
+}
+
+func (b *timeoutBody) Close() error {
+	b.timer.Stop()
 	err := b.ReadCloser.Close()
 	b.cancel()
 	return err
+}
+
+type limitedSSEBody struct {
+	io.ReadCloser
+	limit      int64
+	eventBytes int64
+	trailingNL int
+}
+
+func (b *limitedSSEBody) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	n, err := b.ReadCloser.Read(p)
+	for _, ch := range p[:n] {
+		switch ch {
+		case '\r':
+			b.eventBytes++
+		case '\n':
+			b.trailingNL++
+			if b.trailingNL >= 2 {
+				b.eventBytes = 0
+			} else {
+				b.eventBytes++
+			}
+		default:
+			b.trailingNL = 0
+			b.eventBytes++
+		}
+		if b.eventBytes > b.limit {
+			return 0, ErrResponseTooLarge
+		}
+	}
+	return n, err
 }
 
 func (h headerTransport) CloseIdleConnections() {

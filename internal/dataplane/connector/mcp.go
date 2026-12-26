@@ -256,6 +256,15 @@ func (r *progressRelay) send(p protocol.Progress) {
 	}
 	select {
 	case r.queue <- p:
+		return
+	default:
+	}
+	select {
+	case <-r.queue:
+	default:
+	}
+	select {
+	case r.queue <- p:
 	default:
 	}
 }
